@@ -3,6 +3,7 @@
 #   test-db.sh up    start container tivio-testdb on 127.0.0.1:55432 and apply all migrations
 #   test-db.sh down  remove the container
 #   test-db.sh url   print the connection URL of the tivio_app role
+#   test-db.sh admin-url  print the superuser URL (tests create auth.users rows with it)
 set -euo pipefail
 
 NAME=tivio-testdb
@@ -95,9 +96,14 @@ url() {
     echo "postgres://tivio_app:test@127.0.0.1:$PORT/postgres"
 }
 
+admin_url() {
+    echo "postgres://supabase_admin:test@127.0.0.1:$PORT/postgres"
+}
+
 case "${1:-}" in
     up) up ;;
     down) down ;;
     url) url ;;
-    *) echo "usage: $0 up|down|url" >&2; exit 2 ;;
+    admin-url) admin_url ;;
+    *) echo "usage: $0 up|down|url|admin-url" >&2; exit 2 ;;
 esac

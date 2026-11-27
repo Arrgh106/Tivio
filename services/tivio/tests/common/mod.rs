@@ -1,0 +1,117 @@
+//! Shared helpers for integration tests.
+//!
+//! Database tests need `TEST_DATABASE_URL` (the `tivio_app` role, see
+//! `scripts/test-db.sh url`). Creating users in `auth.users` needs a superuser
+//! connection: `TEST_DATABASE_ADMIN_URL` (see `scripts/test-db.sh admin-url`);
+//! when unset it is derived from `TEST_DATABASE_URL` by switching the role to
+//! `supabase_admin`, which shares the password of the throwaway database.
+#![allow(dead_code)]
+
+use std::io::Write;
+
+use jsonwebtoken::{EncodingKey, Header};
+use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
+use tivio::config::Config;
+use tivio::{AppState, UserId};
+
+pub const JWT_SECRET: &str = "test-jwt-secret-with-at-least-32-characters";
+pub const SECRET_KEY: [u8; 32] = [7u8; 32];
+
+/// Returns the test database URL, or prints a notice and `None` when unset.
+pub fn db_url(test: &str) -> Option<String> {
+    match std::env::var("TEST_DATABASE_URL") {
+        Ok(url) if !url.is_empty() => Some(url),
+        _ => {
+            // Written past the test harness's output capture so the skip is visible.
+            let _ = writeln!(
+                std::io::stderr(),
+                "{test}: übersprungen, TEST_DATABASE_URL ist nicht gesetzt"
+            );
+            None
+        }
+    }
+}
+
+fn admin_url(db_url: &str) -> String {
+    match std::env::var("TEST_DATABASE_ADMIN_URL") {
+        Ok(url) if !url.is_empty() => url,
+        _ => db_url.replacen("://tivio_app:", "://supabase_admin:", 1),
+    }
+}
+
+pub fn config(db_url: &str, gotrue_url: &str) -> Config {
+    Config {
+        database_url: db_url.to_owned(),
+        jwt_secret: JWT_SECRET.to_owned(),
+        gotrue_url: gotrue_url.to_owned(),
+        anon_key: "anon-key".to_owned(),
+        service_role_key: "service-key".to_owned(),
+        secret_key: SECRET_KEY,
+        public_url: "https://tivio.example".to_owned(),
+        tmdb_api_key: None,
+        bootstrap_admin_email: None,
+        listen: "127.0.0.1:0".parse().unwrap(),
+    }
+}
+
+pub async fn pool(db_url: &str) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(2)
+        .connect(db_url)
+        .await
+        .expect("connect to test database")
+}
+
+pub async fn state(db_url: &str, gotrue_url: &str) -> AppState {
+    AppState::new(config(db_url, gotrue_url), pool(db_url).await)
+}
+
+/// Creates a user in `auth.users` and returns its id and e-mail address.
+pub async fn create_user(db_url: &str) -> (UserId, String) {
+    let id = uuid::Uuid::new_v4();
+    let email = format!("test-{id}@tivio.test");
+    let admin = pool(&admin_url(db_url)).await;
+    sqlx::query("INSERT INTO auth.users (id, email, aud, role) VALUES ($1, $2, 'authenticated', 'authenticated')")
+        .bind(id)
+        .bind(&email)
+        .execute(&admin)
+        .await
+        .expect("insert auth user");
+    admin.close().await;
+    (id, email)
+}
+
+/// Bans a user in `auth.users` for the next hour.
+pub async fn ban_user(db_url: &str, id: UserId) {
+    let admin = pool(&admin_url(db_url)).await;
+    sqlx::query("UPDATE auth.users SET banned_until = now() + interval '1 hour' WHERE id = $1")
+        .bind(id)
+        .execute(&admin)
+        .await
+        .expect("ban auth user");
+    admin.close().await;
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// An HS256 access token like GoTrue issues, expiring `exp_in` seconds from now.
+pub fn access_token(user: UserId, exp_in: i64) -> String {
+    let claims = serde_json::json!({
+        "sub": user.to_string(),
+        "aud": "authenticated",
+        "role": "authenticated",
+        "exp": now() + exp_in,
+    });
+    jsonwebtoken::encode(
+        &Header::default(),
+        &claims,
+        &EncodingKey::from_secret(JWT_SECRET.as_bytes()),
+    )
+    .unwrap()
+}

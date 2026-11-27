@@ -14,3 +14,6 @@ dashboard/
 *.dump
 *.sql.gz
 .DS_Store
+
+# Rust build output
+services/tivio/target/
