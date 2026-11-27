@@ -205,37 +205,52 @@ fn forwarded(value: &str) -> HeaderMap {
     headers
 }
 
-fn trusted() -> Vec<ipnet::IpNet> {
-    ["10.0.0.0/8", "172.16.0.0/12", "127.0.0.0/8"]
-        .iter()
-        .map(|n| n.parse().unwrap())
-        .collect()
+fn peer() -> SocketAddr {
+    "172.18.0.3:5000".parse().unwrap()
+}
+
+fn addr(ip: &str) -> IpAddr {
+    ip.parse().unwrap()
 }
 
 #[test]
-fn client_ip_ignores_forwarded_for_from_untrusted_peer() {
-    let peer: SocketAddr = "203.0.113.7:5000".parse().unwrap();
-    let ip = session::client_ip(&forwarded("198.51.100.1"), peer, &trusted());
-    assert_eq!(ip, "203.0.113.7".parse::<IpAddr>().unwrap());
+fn client_ip_one_hop_takes_rightmost_entry() {
+    // Caddy appended the real client; the client forged the entries before it.
+    let headers = forwarded("198.51.100.66, 203.0.113.9");
+    assert_eq!(session::client_ip(&headers, peer(), 1), addr("203.0.113.9"));
+    // Several header lines count as one list.
+    let mut headers = forwarded("198.51.100.66");
+    headers.append("x-forwarded-for", "203.0.113.9".parse().unwrap());
+    assert_eq!(session::client_ip(&headers, peer(), 1), addr("203.0.113.9"));
 }
 
 #[test]
-fn client_ip_walks_trusted_chain() {
-    let peer: SocketAddr = "172.18.0.3:5000".parse().unwrap();
-    // Client spoofed the first entry; NPM appended the real address, Caddy its own.
+fn client_ip_two_hops_skips_forged_entries() {
     let headers = forwarded("198.51.100.66, 203.0.113.9, 172.18.0.2");
-    let ip = session::client_ip(&headers, peer, &trusted());
-    assert_eq!(ip, "203.0.113.9".parse::<IpAddr>().unwrap());
-    // No header: the trusted peer itself.
-    let ip = session::client_ip(&HeaderMap::new(), peer, &trusted());
-    assert_eq!(ip, "172.18.0.3".parse::<IpAddr>().unwrap());
-    // Garbage in the chain stops the walk at the last trusted hop.
-    let ip = session::client_ip(&forwarded("203.0.113.9, unsinn"), peer, &trusted());
-    assert_eq!(ip, "172.18.0.3".parse::<IpAddr>().unwrap());
-    // IPv4-mapped IPv6 peers are treated as IPv4.
+    assert_eq!(session::client_ip(&headers, peer(), 2), addr("203.0.113.9"));
+    // Malformed entries count as entries but are never returned.
+    let headers = forwarded("unsinn, 172.18.0.2");
+    assert_eq!(session::client_ip(&headers, peer(), 2), addr("172.18.0.3"));
+    let headers = forwarded("203.0.113.9, unsinn");
+    assert_eq!(session::client_ip(&headers, peer(), 2), addr("203.0.113.9"));
+}
+
+#[test]
+fn client_ip_falls_back_to_peer() {
+    // No header, too few entries, or no proxies at all.
+    assert_eq!(
+        session::client_ip(&HeaderMap::new(), peer(), 1),
+        addr("172.18.0.3")
+    );
+    let headers = forwarded("203.0.113.9");
+    assert_eq!(session::client_ip(&headers, peer(), 2), addr("172.18.0.3"));
+    assert_eq!(session::client_ip(&headers, peer(), 0), addr("172.18.0.3"));
+    // IPv4-mapped IPv6 addresses are treated as IPv4.
     let mapped: SocketAddr = "[::ffff:10.0.0.5]:5000".parse().unwrap();
-    let ip = session::client_ip(&forwarded("203.0.113.9"), mapped, &trusted());
-    assert_eq!(ip, "203.0.113.9".parse::<IpAddr>().unwrap());
+    assert_eq!(
+        session::client_ip(&HeaderMap::new(), mapped, 0),
+        addr("10.0.0.5")
+    );
 }
 
 #[tokio::test]
@@ -361,8 +376,35 @@ async fn invalid_refresh_redirects_to_login() {
 }
 
 #[tokio::test]
+async fn refused_or_garbled_refresh_logs_out() {
+    let responses = [
+        ResponseTemplate::new(401),
+        ResponseTemplate::new(404),
+        ResponseTemplate::new(422),
+        ResponseTemplate::new(200).set_body_string("kein json"),
+    ];
+    for template in responses {
+        let gotrue = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(template)
+            .expect(1)
+            .mount(&gotrue)
+            .await;
+        let app = app(common::lazy_state(&gotrue.uri()));
+        let expired = session(common::access_token(uuid::Uuid::new_v4(), -3600), "rt");
+        let response = app
+            .oneshot(get_with_cookie("/manage/test", &cookie(&expired)))
+            .await
+            .unwrap();
+        assert_redirects_to_login(&response);
+        assert_cookie_cleared(&response);
+    }
+}
+
+#[tokio::test]
 async fn gotrue_outage_keeps_session() {
-    for code in [429u16, 500, 503] {
+    for code in [408u16, 429, 500, 503] {
         let gotrue = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/token"))

@@ -20,7 +20,6 @@ use axum::response::{IntoResponse, Redirect, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, Mac};
-use ipnet::IpNet;
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
@@ -148,31 +147,29 @@ pub fn verify_csrf(key: &[u8; 32], session_id: &str, presented: &str) -> bool {
     }
 }
 
-/// The client address: the peer, or, behind a trusted proxy, the rightmost
-/// `X-Forwarded-For` entry that is not itself a trusted proxy.
-pub fn client_ip(headers: &HeaderMap, peer: SocketAddr, trusted: &[IpNet]) -> IpAddr {
-    let is_trusted = |ip: &IpAddr| trusted.iter().any(|net| net.contains(ip));
-    let mut client = peer.ip().to_canonical();
-    if !is_trusted(&client) {
-        return client;
-    }
-    let hops: Vec<&str> = headers
+/// The client address behind `hops` reverse proxies.
+///
+/// Each proxy appends the address it received the request from to
+/// `X-Forwarded-For`, so the client is the entry at position `hops - 1`
+/// counted from the right; anything further left may be forged by the client.
+/// Without proxies, or when that entry is missing or malformed, the peer.
+pub fn client_ip(headers: &HeaderMap, peer: SocketAddr, hops: u8) -> IpAddr {
+    let peer = peer.ip().to_canonical();
+    let Some(from_right) = usize::from(hops).checked_sub(1) else {
+        return peer;
+    };
+    let entries: Vec<&str> = headers
         .get_all("x-forwarded-for")
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(','))
         .collect();
-    for hop in hops.iter().rev() {
-        let Ok(ip) = hop.trim().parse::<IpAddr>() else {
-            return client;
-        };
-        let ip = ip.to_canonical();
-        if !is_trusted(&ip) {
-            return ip;
-        }
-        client = ip;
-    }
-    client
+    entries
+        .iter()
+        .rev()
+        .nth(from_right)
+        .and_then(|entry| entry.trim().parse::<IpAddr>().ok())
+        .map_or(peer, |ip| ip.to_canonical())
 }
 
 /// The client address of a request, see [`client_ip`]. Needs the server to
@@ -190,7 +187,7 @@ impl FromRequestParts<AppState> for ClientIp {
         Ok(ClientIp(client_ip(
             &parts.headers,
             *peer,
-            &state.config.trusted_proxies,
+            state.config.proxy_hops,
         )))
     }
 }
@@ -211,7 +208,7 @@ enum Auth {
     Refreshed(Session),
     /// The cookie is useless (forged, too old, refresh refused): remove it.
     Invalid,
-    /// GoTrue unreachable, overloaded or failing: keep the cookie, answer 503.
+    /// GoTrue unreachable, timed out, overloaded or failing: keep the cookie, answer 503.
     Unavailable,
 }
 
@@ -258,7 +255,8 @@ async fn authenticate(state: &AppState, data: SessionData) -> Auth {
                 Auth::Invalid
             }
         },
-        Err(GoTrueError::Rejected(status)) if matches!(status.as_u16(), 400 | 401 | 403 | 404) => {
+        Err(e @ (GoTrueError::Rejected(_) | GoTrueError::Decode)) => {
+            tracing::info!(error = %e, "Sitzung von GoTrue nicht erneuert, Abmeldung");
             Auth::Invalid
         }
         Err(e) => {

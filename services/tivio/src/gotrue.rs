@@ -21,7 +21,7 @@ pub enum GoTrueError {
     /// GoTrue answered with an error status (wrong password, invalid token, ...).
     #[error("GoTrue lehnte die Anfrage ab ({0})")]
     Rejected(StatusCode),
-    /// GoTrue is overloaded or failing (429, 5xx): try again later.
+    /// GoTrue timed out, is overloaded or failing (408, 429, 5xx): try again later.
     #[error("GoTrue vorübergehend nicht verfügbar ({0})")]
     Unavailable(StatusCode),
     #[error("GoTrue nicht erreichbar")]
@@ -174,7 +174,10 @@ async fn send(request: RequestBuilder) -> Result<reqwest::Response> {
         .await
         .map_err(|e| GoTrueError::Transport(e.without_url()))?;
     let status = response.status();
-    if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+    if status == StatusCode::REQUEST_TIMEOUT
+        || status == StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error()
+    {
         return Err(GoTrueError::Unavailable(status));
     }
     if !status.is_success() {
@@ -254,7 +257,7 @@ mod tests {
 
     #[tokio::test]
     async fn overload_and_server_errors_are_unavailable() {
-        for code in [429, 500, 502, 503] {
+        for code in [408, 429, 500, 502, 503] {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
                 .respond_with(ResponseTemplate::new(code))

@@ -1,29 +1,25 @@
 //! In-memory login rate limit.
 //!
-//! Limits failed logins to 5 per (IP, e-mail) in 5 minutes and 20 per e-mail
-//! in 15 minutes regardless of IP. An attempt is reserved atomically before
-//! GoTrue is asked ([`LoginLimiter::try_begin`]), so parallel requests cannot
-//! slip past the limit; the reservation counts as a failure unless the login
-//! succeeds ([`LoginAttempt::succeeded`]). E-mail addresses are only kept as
-//! SHA-256 hashes, the number of tracked keys is capped.
+//! Limits failed logins to 5 per (IP, e-mail) in 5 minutes, 20 per e-mail in
+//! 15 minutes regardless of IP, and 50 per IP in 15 minutes across all
+//! e-mails. An attempt is reserved atomically before GoTrue is asked
+//! ([`LoginLimiter::try_begin`]), so parallel requests cannot slip past the
+//! limit; the reservation counts as a failure unless the login succeeds
+//! ([`LoginAttempt::succeeded`]). E-mail addresses are only kept as SHA-256
+//! hashes. At most [`MAX_KEYS`] counters are kept; when the table is full,
+//! the least recently active ones are evicted.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-const PAIR_MAX: usize = 5;
-const PAIR_WINDOW: Duration = Duration::from_secs(5 * 60);
-const EMAIL_MAX: usize = 20;
-const EMAIL_WINDOW: Duration = Duration::from_secs(15 * 60);
-/// Most (IP, e-mail) plus e-mail keys tracked; beyond, new keys are refused.
-const MAX_KEYS: usize = 10_000;
-/// Smallest size that triggers the amortised sweep.
+/// Most counters tracked; beyond, the least recently active are evicted.
+pub const MAX_KEYS: usize = 10_000;
+/// Smallest size that triggers the amortised sweep of expired counters.
 const MIN_SWEEP_SIZE: usize = 64;
-/// When the table is full, expired entries are swept at most this often.
-const FULL_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 type EmailHash = [u8; 32];
 
@@ -31,51 +27,86 @@ fn email_hash(email: &str) -> EmailHash {
     Sha256::digest(email.trim().to_lowercase().as_bytes()).into()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Key {
+    Pair(IpAddr, EmailHash),
+    Email(EmailHash),
+    Ip(IpAddr),
+}
+
+impl Key {
+    /// (most failures, window) of this kind of counter.
+    fn limit(self) -> (usize, Duration) {
+        match self {
+            Key::Pair(..) => (5, Duration::from_secs(5 * 60)),
+            Key::Email(_) => (20, Duration::from_secs(15 * 60)),
+            Key::Ip(_) => (50, Duration::from_secs(15 * 60)),
+        }
+    }
+
+    fn keys(ip: IpAddr, email: EmailHash) -> [Key; 3] {
+        [Key::Pair(ip, email), Key::Email(email), Key::Ip(ip)]
+    }
+}
+
+struct Counter {
+    attempts: Vec<Instant>,
+    /// Position in the activity order (`State::by_activity`).
+    seq: u64,
+}
+
 #[derive(Default)]
 struct State {
-    pairs: HashMap<(IpAddr, EmailHash), Vec<Instant>>,
-    emails: HashMap<EmailHash, Vec<Instant>>,
+    counters: HashMap<Key, Counter>,
+    /// Activity order: smallest sequence number = least recently active.
+    by_activity: BTreeMap<u64, Key>,
+    next_seq: u64,
     size_at_last_sweep: usize,
-    last_sweep: Option<Instant>,
 }
 
-fn prune(attempts: &mut Vec<Instant>, now: Instant, window: Duration) {
+fn prune(key: Key, attempts: &mut Vec<Instant>, now: Instant) {
+    let (_, window) = key.limit();
     attempts.retain(|t| now.saturating_duration_since(*t) < window);
-}
-
-fn remove_one(attempts: Option<&mut Vec<Instant>>, at: Instant) {
-    if let Some(attempts) = attempts
-        && let Some(pos) = attempts.iter().position(|t| *t == at)
-    {
-        attempts.swap_remove(pos);
-    }
 }
 
 impl State {
     fn len(&self) -> usize {
-        self.pairs.len() + self.emails.len()
+        self.counters.len()
+    }
+
+    /// Marks the counter as just active, creating it if needed.
+    fn touch(&mut self, key: Key) -> &mut Counter {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.by_activity.insert(seq, key);
+        let counter = self.counters.entry(key).or_insert(Counter {
+            attempts: Vec::new(),
+            seq,
+        });
+        if counter.seq != seq {
+            self.by_activity.remove(&counter.seq);
+            counter.seq = seq;
+        }
+        counter
+    }
+
+    fn evict_oldest(&mut self) {
+        if let Some((_, key)) = self.by_activity.pop_first() {
+            self.counters.remove(&key);
+        }
     }
 
     fn sweep_if_due(&mut self, now: Instant) {
-        let len = self.len();
-        let doubled = len >= MIN_SWEEP_SIZE.max(2 * self.size_at_last_sweep);
-        let full_and_stale = len >= MAX_KEYS
-            && self
-                .last_sweep
-                .is_none_or(|t| now.saturating_duration_since(t) >= FULL_SWEEP_INTERVAL);
-        if !(doubled || full_and_stale) {
+        if self.len() < MIN_SWEEP_SIZE.max(2 * self.size_at_last_sweep) {
             return;
         }
-        self.pairs.retain(|_, a| {
-            prune(a, now, PAIR_WINDOW);
-            !a.is_empty()
+        self.counters.retain(|key, counter| {
+            prune(*key, &mut counter.attempts, now);
+            !counter.attempts.is_empty()
         });
-        self.emails.retain(|_, a| {
-            prune(a, now, EMAIL_WINDOW);
-            !a.is_empty()
-        });
+        let counters = &self.counters;
+        self.by_activity.retain(|_, key| counters.contains_key(key));
         self.size_at_last_sweep = self.len();
-        self.last_sweep = Some(now);
     }
 }
 
@@ -98,8 +129,13 @@ impl LoginAttempt<'_> {
     /// The login worked: release the reservation.
     pub fn succeeded(self) {
         let mut state = self.limiter.lock();
-        remove_one(state.pairs.get_mut(&(self.ip, self.email)), self.at);
-        remove_one(state.emails.get_mut(&self.email), self.at);
+        for key in Key::keys(self.ip, self.email) {
+            if let Some(counter) = state.counters.get_mut(&key)
+                && let Some(pos) = counter.attempts.iter().position(|t| *t == self.at)
+            {
+                counter.attempts.swap_remove(pos);
+            }
+        }
     }
 }
 
@@ -108,35 +144,40 @@ impl LoginLimiter {
         LoginLimiter::default()
     }
 
-    /// Reserves a login attempt, or `None` when the limit is reached.
+    /// Reserves a login attempt, or `None` when a limit is reached.
     pub fn try_begin(&self, ip: IpAddr, email: &str) -> Option<LoginAttempt<'_>> {
         self.try_begin_at(ip, email, Instant::now())
     }
 
     pub fn try_begin_at(&self, ip: IpAddr, email: &str, now: Instant) -> Option<LoginAttempt<'_>> {
         let email = email_hash(email);
-        let pair = (ip, email);
+        let keys = Key::keys(ip, email);
         let mut state = self.lock();
         state.sweep_if_due(now);
 
-        let new_keys = usize::from(!state.pairs.contains_key(&pair))
-            + usize::from(!state.emails.contains_key(&email));
-        if new_keys > 0 && state.len() + new_keys > MAX_KEYS {
+        // Existing counters become the most recently active, so the eviction
+        // below never removes them.
+        let mut limited = false;
+        for key in keys {
+            if let Some(counter) = state.counters.get_mut(&key) {
+                prune(key, &mut counter.attempts, now);
+                limited |= counter.attempts.len() >= key.limit().0;
+                state.touch(key);
+            }
+        }
+        if limited {
             return None;
         }
-        let pair_count = state.pairs.get_mut(&pair).map_or(0, |a| {
-            prune(a, now, PAIR_WINDOW);
-            a.len()
-        });
-        let email_count = state.emails.get_mut(&email).map_or(0, |a| {
-            prune(a, now, EMAIL_WINDOW);
-            a.len()
-        });
-        if pair_count >= PAIR_MAX || email_count >= EMAIL_MAX {
-            return None;
+        let missing = keys
+            .iter()
+            .filter(|key| !state.counters.contains_key(key))
+            .count();
+        while state.len() + missing > MAX_KEYS {
+            state.evict_oldest();
         }
-        state.pairs.entry(pair).or_default().push(now);
-        state.emails.entry(email).or_default().push(now);
+        for key in keys {
+            state.touch(key).attempts.push(now);
+        }
         Some(LoginAttempt {
             limiter: self,
             ip,
@@ -150,11 +191,6 @@ impl LoginLimiter {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
-
-    #[cfg(test)]
-    fn tracked_keys(&self) -> usize {
-        self.lock().len()
-    }
 }
 
 #[cfg(test)]
@@ -165,16 +201,18 @@ mod tests {
         IpAddr::from([192, 0, 2, last])
     }
 
+    fn nth_ip(n: usize) -> IpAddr {
+        let [_, a, b, c] = (n as u32).to_be_bytes();
+        IpAddr::from([10, a, b, c])
+    }
+
     #[test]
     fn stores_only_email_hashes() {
         let limiter = LoginLimiter::new();
         assert!(limiter.try_begin(ip(1), "Geheim@Example.de").is_some());
         let state = limiter.lock();
-        assert!(
-            state
-                .emails
-                .contains_key(&email_hash(" geheim@example.de "))
-        );
+        let hash = email_hash(" geheim@example.de ");
+        assert!(state.counters.contains_key(&Key::Email(hash)));
     }
 
     #[test]
@@ -195,6 +233,23 @@ mod tests {
     }
 
     #[test]
+    fn per_ip_limit_across_emails() {
+        let limiter = LoginLimiter::new();
+        let start = Instant::now();
+        for i in 0..50 {
+            let email = format!("u{i}@b.de");
+            assert!(limiter.try_begin_at(ip(1), &email, start).is_some(), "{i}");
+        }
+        // The spraying IP is stopped, also for fresh e-mail addresses ...
+        assert!(limiter.try_begin_at(ip(1), "neu@b.de", start).is_none());
+        // ... while another IP still gets in, even for a sprayed address.
+        assert!(limiter.try_begin_at(ip(2), "u0@b.de", start).is_some());
+        assert!(limiter.try_begin_at(ip(2), "neu@b.de", start).is_some());
+        let later = start + Duration::from_secs(15 * 60 + 1);
+        assert!(limiter.try_begin_at(ip(1), "neu@b.de", later).is_some());
+    }
+
+    #[test]
     fn success_releases_reservation() {
         let limiter = LoginLimiter::new();
         let start = Instant::now();
@@ -211,22 +266,46 @@ mod tests {
     }
 
     #[test]
-    fn full_table_refuses_new_keys_until_entries_expire() {
+    fn full_table_evicts_least_recently_active() {
         let limiter = LoginLimiter::new();
         let start = Instant::now();
-        // Each attempt adds one pair key and one e-mail key.
-        for i in 0..MAX_KEYS / 2 {
+        // Each attempt from a fresh IP with a fresh e-mail adds three counters.
+        let attempts = MAX_KEYS / 3 + 10;
+        for i in 0..attempts {
             let email = format!("u{i}@b.de");
-            drop(limiter.try_begin_at(ip(1), &email, start).unwrap());
+            assert!(
+                limiter.try_begin_at(nth_ip(i), &email, start).is_some(),
+                "{i}"
+            );
         }
-        assert_eq!(limiter.tracked_keys(), MAX_KEYS);
-        assert!(limiter.try_begin_at(ip(2), "neu@b.de", start).is_none());
-        // Existing keys keep working within their limit.
-        assert!(limiter.try_begin_at(ip(1), "u0@b.de", start).is_some());
-        // Once the entries expired, a sweep makes room again.
-        let later = start + EMAIL_WINDOW + Duration::from_secs(1);
-        assert!(limiter.try_begin_at(ip(2), "neu@b.de", later).is_some());
-        assert_eq!(limiter.tracked_keys(), 2);
+        assert_eq!(limiter.lock().len(), MAX_KEYS);
+        // A newcomer is admitted, not refused.
+        assert!(limiter.try_begin_at(ip(1), "neu@b.de", start).is_some());
+        let state = limiter.lock();
+        assert_eq!(state.len(), MAX_KEYS);
+        assert_eq!(state.by_activity.len(), MAX_KEYS);
+        // The oldest counters are gone, the newest are kept.
+        assert!(!state.counters.contains_key(&Key::Ip(nth_ip(0))));
+        assert!(state.counters.contains_key(&Key::Ip(nth_ip(attempts - 1))));
+        assert!(state.counters.contains_key(&Key::Ip(ip(1))));
+    }
+
+    #[test]
+    fn recently_active_counters_survive_eviction() {
+        let limiter = LoginLimiter::new();
+        let start = Instant::now();
+        for _ in 0..5 {
+            drop(limiter.try_begin_at(ip(1), "opfer@b.de", start).unwrap());
+        }
+        for i in 0..MAX_KEYS {
+            let email = format!("u{i}@b.de");
+            let _ = limiter.try_begin_at(nth_ip(i), &email, start);
+            if i % 1000 == 0 {
+                // The blocked pair keeps trying, which keeps its counter fresh.
+                assert!(limiter.try_begin_at(ip(1), "opfer@b.de", start).is_none());
+            }
+        }
+        assert!(limiter.try_begin_at(ip(1), "opfer@b.de", start).is_none());
     }
 
     #[test]
@@ -240,10 +319,11 @@ mod tests {
                     .is_some()
             );
         }
-        // 80 keys reached the first threshold (64) at a time nothing had expired.
+        // One IP counter plus two counters per attempt: 81. The first sweep
+        // ran at 65 counters, when nothing had expired; no sweep since.
         let state = limiter.lock();
-        assert_eq!(state.size_at_last_sweep, 64);
-        assert_eq!(state.len(), 80);
+        assert_eq!(state.size_at_last_sweep, 65);
+        assert_eq!(state.len(), 81);
     }
 
     #[test]
@@ -265,6 +345,6 @@ mod tests {
                 .filter(|ok| *ok)
                 .count()
         });
-        assert_eq!(granted, PAIR_MAX);
+        assert_eq!(granted, 5);
     }
 }

@@ -52,7 +52,7 @@ pub fn config(db_url: &str, gotrue_url: &str) -> Config {
         tmdb_api_key: None,
         bootstrap_admin_email: None,
         listen: "127.0.0.1:0".parse().unwrap(),
-        trusted_proxies: vec!["127.0.0.0/8".parse().unwrap()],
+        proxy_hops: 1,
     }
 }
 

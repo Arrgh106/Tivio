@@ -4,12 +4,10 @@ use std::fmt;
 use std::net::SocketAddr;
 
 use anyhow::{Context, anyhow, bail};
-use ipnet::IpNet;
 
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
-/// Private networks and loopback: the reverse proxies in front of the service.
-const DEFAULT_TRUSTED_PROXIES: &str =
-    "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8,::1/128,fc00::/7";
+/// Caddy is the one reverse proxy in front of the service by default.
+const DEFAULT_PROXY_HOPS: u8 = 1;
 
 pub struct Config {
     pub database_url: String,
@@ -24,8 +22,9 @@ pub struct Config {
     pub tmdb_api_key: Option<String>,
     pub bootstrap_admin_email: Option<String>,
     pub listen: SocketAddr,
-    /// Proxies whose `X-Forwarded-For` is believed (TIVIO_TRUSTED_PROXIES).
-    pub trusted_proxies: Vec<IpNet>,
+    /// Number of reverse proxies in front of the service, Caddy included
+    /// (TIVIO_PROXY_HOPS); decides which `X-Forwarded-For` entry is the client.
+    pub proxy_hops: u8,
 }
 
 impl Config {
@@ -63,24 +62,14 @@ impl Config {
             tmdb_api_key: optional("TMDB_API_KEY"),
             bootstrap_admin_email: optional("TIVIO_BOOTSTRAP_ADMIN_EMAIL"),
             listen,
-            trusted_proxies: parse_proxies(
-                optional("TIVIO_TRUSTED_PROXIES")
-                    .as_deref()
-                    .unwrap_or(DEFAULT_TRUSTED_PROXIES),
-            )?,
+            proxy_hops: match optional("TIVIO_PROXY_HOPS") {
+                Some(value) => value
+                    .parse()
+                    .context("TIVIO_PROXY_HOPS muss eine Zahl von 0 bis 255 sein")?,
+                None => DEFAULT_PROXY_HOPS,
+            },
         })
     }
-}
-
-fn parse_proxies(list: &str) -> anyhow::Result<Vec<IpNet>> {
-    list.split(',')
-        .map(str::trim)
-        .filter(|cidr| !cidr.is_empty())
-        .map(|cidr| {
-            cidr.parse()
-                .with_context(|| format!("TIVIO_TRUSTED_PROXIES: ungültiges Netz {cidr}"))
-        })
-        .collect()
 }
 
 fn parse_secret_key(hex_key: &str) -> anyhow::Result<[u8; 32]> {
@@ -105,7 +94,7 @@ impl fmt::Debug for Config {
             )
             .field("bootstrap_admin_email", &self.bootstrap_admin_email)
             .field("listen", &self.listen)
-            .field("trusted_proxies", &self.trusted_proxies)
+            .field("proxy_hops", &self.proxy_hops)
             .finish_non_exhaustive()
     }
 }
@@ -155,24 +144,16 @@ mod tests {
     }
 
     #[test]
-    fn trusted_proxies_default_and_override() {
-        let config = load(&env(&[])).unwrap();
-        assert_eq!(config.trusted_proxies.len(), 6);
-        assert!(
-            config
-                .trusted_proxies
-                .iter()
-                .any(|n| n.contains(&"172.18.0.5".parse::<std::net::IpAddr>().unwrap()))
-        );
-        let config = load(&env(&[("TIVIO_TRUSTED_PROXIES", "10.1.0.0/16, ::1/128")])).unwrap();
-        assert_eq!(
-            config.trusted_proxies,
-            vec![
-                "10.1.0.0/16".parse::<IpNet>().unwrap(),
-                "::1/128".parse().unwrap()
-            ]
-        );
-        assert!(load(&env(&[("TIVIO_TRUSTED_PROXIES", "kein-netz")])).is_err());
+    fn proxy_hops_default_and_override() {
+        assert_eq!(load(&env(&[])).unwrap().proxy_hops, 1);
+        let config = load(&env(&[("TIVIO_PROXY_HOPS", "2")])).unwrap();
+        assert_eq!(config.proxy_hops, 2);
+        let config = load(&env(&[("TIVIO_PROXY_HOPS", "0")])).unwrap();
+        assert_eq!(config.proxy_hops, 0);
+        for bad in ["-1", "zwei", "300"] {
+            let err = load(&env(&[("TIVIO_PROXY_HOPS", bad)])).unwrap_err();
+            assert!(err.to_string().contains("TIVIO_PROXY_HOPS"), "{bad}");
+        }
     }
 
     #[test]
