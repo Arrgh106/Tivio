@@ -889,10 +889,215 @@ async fn audit_log_is_paged_and_escaped() {
 }
 
 // ---------------------------------------------------------------------------
+// Deleting an owner of offered sources
+// ---------------------------------------------------------------------------
+
+/// Answers GoTrue's account deletion like the real one: the `auth.users` row
+/// goes, and the foreign keys cascade into the tivio tables.
+struct DeleteAuthUser {
+    db_url: String,
+    user: UserId,
+}
+
+impl wiremock::Respond for DeleteAuthUser {
+    fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+        let (db_url, user) = (self.db_url.clone(), self.user);
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let admin = common::admin_pool(&db_url).await;
+                    sqlx::query("DELETE FROM auth.users WHERE id = $1")
+                        .bind(user)
+                        .execute(&admin)
+                        .await
+                        .unwrap();
+                    admin.close().await;
+                });
+        })
+        .join()
+        .unwrap();
+        ResponseTemplate::new(200).set_body_json(json!({}))
+    }
+}
+
+async fn managed_addon(pool: &PgPool, user: UserId) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT count(*) FROM public.addons
+                  WHERE user_id = $1 AND managed_by = 'tivio'),
+                (SELECT count(*) FROM tivio.profile_addon_keys WHERE user_id = $1)",
+    )
+    .bind(user)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn delete_owner_removes_recipients_addon_rows() {
+    let Some((db_url, gotrue, state)) = setup("delete_owner_removes_recipients_addon_rows").await
+    else {
+        return;
+    };
+    let admin = admin_user(&db_url, &state.db).await;
+    let (owner, _) = common::create_user(&db_url).await;
+    let (recipient, _) = common::create_user(&db_url).await;
+    let plex = plex_server("TOK-OFFER").await;
+    let owner_actor = Actor {
+        user_id: owner,
+        is_admin: false,
+    };
+    let recipient_actor = Actor {
+        user_id: recipient,
+        is_admin: false,
+    };
+    let source = db::create_source(
+        &state.db,
+        &common::SECRET_KEY,
+        &owner_actor,
+        owner,
+        NewSource {
+            kind: SourceType::Plex,
+            name: "Geteilt".to_owned(),
+            internal_url: Some(plex.uri()),
+            public_url: "https://plex.example".to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap();
+    let credential = AccessCredential::Plex {
+        token: "TOK-OFFER".to_owned(),
+    }
+    .to_json();
+    db::offer_source(
+        &state.db,
+        &common::SECRET_KEY,
+        &owner_actor,
+        source.id,
+        recipient,
+        &credential,
+    )
+    .await
+    .unwrap();
+    db::decide_offer(
+        &state.db,
+        PUBLIC_URL,
+        &recipient_actor,
+        source.id,
+        recipient,
+        true,
+    )
+    .await
+    .unwrap();
+    for index in [1, 2] {
+        db::assign(
+            &state.db,
+            db::Instance {
+                key: &common::SECRET_KEY,
+                public_url: PUBLIC_URL,
+            },
+            &recipient_actor,
+            source.id,
+            ProfileRef {
+                user_id: recipient,
+                profile_index: index,
+            },
+            None,
+            0,
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(managed_addon(&state.db, recipient).await, (2, 2));
+
+    Mock::given(method("DELETE"))
+        .and(path(format!("/admin/users/{owner}")))
+        .respond_with(DeleteAuthUser {
+            db_url: db_url.clone(),
+            user: owner,
+        })
+        .expect(1)
+        .mount(&gotrue)
+        .await;
+    let app = app(state.clone());
+    let response = app
+        .clone()
+        .oneshot(browser(admin).post(&format!("/manage/verwaltung/konten/{owner}/loeschen"), &[]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    // The cascade took the assignments; the recipient's managed rows and
+    // keys followed.
+    assert_eq!(managed_addon(&state.db, recipient).await, (0, 0));
+    let actions: Vec<String> = audit_rows(&state.db, admin)
+        .await
+        .into_iter()
+        .map(|r| r.0)
+        .collect();
+    assert_eq!(actions, ["account.delete"]);
+}
+
+// ---------------------------------------------------------------------------
 // Invitation page
 // ---------------------------------------------------------------------------
 
 const PASSWORD: &str = "ein-gutes-passwort";
+const INVALID: &str = "Dieser Link ist ungültig oder abgelaufen.";
+
+fn invite_post(
+    cookie: Option<&str>,
+    origin: Option<&str>,
+    ip: SocketAddr,
+    fields: &[(&str, &str)],
+) -> Request<Body> {
+    let mut request = anonymous_post("/manage/einladung", origin, fields);
+    if let Some(cookie) = cookie {
+        request
+            .headers_mut()
+            .insert(header::COOKIE, cookie.parse().unwrap());
+    }
+    request.extensions_mut().insert(ConnectInfo(ip));
+    request
+}
+
+fn passwords() -> [(&'static str, &'static str); 2] {
+    [("password", PASSWORD), ("password_confirm", PASSWORD)]
+}
+
+fn set_cookies(response: &Response) -> Vec<String> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .collect()
+}
+
+fn clears_invite_cookie(cookies: &[String]) -> bool {
+    cookies
+        .iter()
+        .any(|c| c.starts_with("tivio_invite=;") && c.contains("Max-Age=0"))
+}
+
+/// Follows an invitation link: the token goes into the cookie; returns the
+/// `name=value` pair to send back.
+async fn open_link(app: &Router, token: &str) -> String {
+    let response = app
+        .clone()
+        .oneshot(anonymous_get(&format!("/manage/einladung?token={token}")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage/einladung");
+    let cookies = set_cookies(&response);
+    assert_eq!(cookies.len(), 1, "{cookies:?}");
+    cookies[0].split(';').next().unwrap().to_owned()
+}
 
 #[tokio::test]
 async fn invite_with_bad_token_friendly_error() {
@@ -901,6 +1106,9 @@ async fn invite_with_bad_token_friendly_error() {
     };
     Mock::given(method("POST"))
         .and(path("/verify"))
+        .and(body_json(
+            json!({ "type": "recovery", "token_hash": "abc-token" }),
+        ))
         .respond_with(
             ResponseTemplate::new(403)
                 .set_body_json(json!({ "error": "Token has expired or is invalid" })),
@@ -916,30 +1124,62 @@ async fn invite_with_bad_token_friendly_error() {
         .await;
     let app = app(state.clone());
 
-    // The form itself.
-    let (status, html) = send(&app, anonymous_get("/manage/einladung?token=abc")).await;
+    // The link: token into a sealed, narrow cookie, then the bare path.
+    let response = app
+        .clone()
+        .oneshot(anonymous_get("/manage/einladung?token=abc-token"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage/einladung");
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let set = set_cookies(&response).remove(0);
+    assert!(set.starts_with("tivio_invite="), "{set}");
+    assert!(!set.contains("abc-token"), "{set}");
+    for flag in [
+        "Max-Age=900",
+        "HttpOnly",
+        "Secure",
+        "SameSite=Lax",
+        "Path=/manage/einladung",
+    ] {
+        assert!(set.contains(flag), "{flag}: {set}");
+    }
+    let cookie = set.split(';').next().unwrap().to_owned();
+
+    // The form, without the token anywhere in the page.
+    let mut request = anonymous_get("/manage/einladung");
+    request
+        .headers_mut()
+        .insert(header::COOKIE, cookie.parse().unwrap());
+    let (status, html) = send(&app, request).await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("name=\"password_confirm\""), "{html}");
-    // Without a token: the friendly message right away.
-    let (status, html) = send(&app, anonymous_get("/manage/einladung")).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(
-        html.contains("Dieser Link ist ungültig oder abgelaufen."),
-        "{html}"
-    );
+    assert!(!html.contains("abc-token"), "{html}");
+    assert!(!html.contains("name=\"token\""), "{html}");
+
+    // Without (or with a forged) cookie: the friendly message right away.
+    for bad in [None, Some("tivio_invite=gefaelscht")] {
+        let mut request = anonymous_get("/manage/einladung");
+        if let Some(bad) = bad {
+            request
+                .headers_mut()
+                .insert(header::COOKIE, bad.parse().unwrap());
+        }
+        let (status, html) = send(&app, request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(html.contains(INVALID), "{html}");
+    }
 
     // Passwords are checked before GoTrue is asked.
     for (password, confirm) in [("kurz", "kurz"), (PASSWORD, "anders-als-oben")] {
         let (status, html) = send(
             &app,
-            anonymous_post(
-                "/manage/einladung",
+            invite_post(
+                Some(&cookie),
                 Some(PUBLIC_URL),
-                &[
-                    ("token", "abc"),
-                    ("password", password),
-                    ("password_confirm", confirm),
-                ],
+                peer(),
+                &[("password", password), ("password_confirm", confirm)],
             ),
         )
         .await;
@@ -950,36 +1190,104 @@ async fn invite_with_bad_token_friendly_error() {
     // A foreign page cannot post the form.
     let (status, _) = send(
         &app,
-        anonymous_post(
-            "/manage/einladung",
+        invite_post(
+            Some(&cookie),
             Some("https://evil.example"),
-            &[
-                ("token", "abc"),
-                ("password", PASSWORD),
-                ("password_confirm", PASSWORD),
-            ],
+            peer(),
+            &passwords(),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // Expired or invalid token: friendly, no session.
+    // The token is only taken from the cookie, not from the URL or a field.
+    let mut request = invite_post(
+        None,
+        Some(PUBLIC_URL),
+        peer(),
+        &[
+            ("token", "abc-token"),
+            ("password", PASSWORD),
+            ("password_confirm", PASSWORD),
+        ],
+    );
+    *request.uri_mut() = "/manage/einladung?token=abc-token".parse().unwrap();
+    let (status, html) = send(&app, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains(INVALID), "{html}");
+
+    // Expired or invalid token: friendly, no session, cookie dropped.
     let response = app
         .clone()
-        .oneshot(anonymous_post(
-            "/manage/einladung?token=abc",
+        .oneshot(invite_post(
+            Some(&cookie),
             Some(PUBLIC_URL),
-            &[("password", PASSWORD), ("password_confirm", PASSWORD)],
+            peer(),
+            &passwords(),
         ))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(response.headers().get(header::SET_COOKIE).is_none());
-    let html = body_text(response).await;
+    let cookies = set_cookies(&response);
     assert!(
-        html.contains("Dieser Link ist ungültig oder abgelaufen."),
-        "{html}"
+        cookies.iter().all(|c| !c.starts_with("tivio_session=")),
+        "{cookies:?}"
     );
+    assert!(clears_invite_cookie(&cookies), "{cookies:?}");
+    let html = body_text(response).await;
+    assert!(html.contains(INVALID), "{html}");
+}
+
+#[tokio::test]
+async fn invite_rate_limit_is_per_token() {
+    let Some((_db_url, gotrue, state)) = setup("invite_rate_limit_is_per_token").await else {
+        return;
+    };
+    // Every token is refused; 20 guesses on X plus one on Y reach GoTrue.
+    Mock::given(method("POST"))
+        .and(path("/verify"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({ "error": "invalid" })))
+        .expect(21)
+        .mount(&gotrue)
+        .await;
+    let app = app(state.clone());
+    let ip = |n: u8| -> SocketAddr { format!("198.51.100.{n}:40000").parse().unwrap() };
+    let x = open_link(&app, "token-x").await;
+    let y = open_link(&app, "token-y").await;
+
+    // Token X: 5 failures from each of four clients (the per-client limit).
+    for client in 1..=4 {
+        for attempt in 1..=5 {
+            let (status, _) = send(
+                &app,
+                invite_post(Some(&x), Some(PUBLIC_URL), ip(client), &passwords()),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "client {client}, attempt {attempt}"
+            );
+        }
+    }
+    // X is now blocked for the first client and, after 20 failures, for
+    // every client.
+    for client in [1, 5] {
+        let (status, _) = send(
+            &app,
+            invite_post(Some(&x), Some(PUBLIC_URL), ip(client), &passwords()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "client {client}");
+    }
+    // Token Y from another client is not affected: it reaches GoTrue.
+    let (status, html) = send(
+        &app,
+        invite_post(Some(&y), Some(PUBLIC_URL), ip(6), &passwords()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains(INVALID), "{html}");
 }
 
 #[tokio::test]
@@ -1015,33 +1323,34 @@ async fn invite_sets_password_and_signs_in() {
         .await;
     let app = app(state.clone());
 
+    let invite = open_link(&app, "gut").await;
     let response = app
         .clone()
-        .oneshot(anonymous_post(
-            "/manage/einladung",
+        .oneshot(invite_post(
+            Some(&invite),
             Some(PUBLIC_URL),
-            &[
-                ("token", "gut"),
-                ("password", PASSWORD),
-                ("password_confirm", PASSWORD),
-            ],
+            peer(),
+            &passwords(),
         ))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/manage");
-    let cookie = response.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
+    let cookies = set_cookies(&response);
+    // Signed in, and the invitation cookie is gone.
+    assert!(clears_invite_cookie(&cookies), "{cookies:?}");
+    let session = cookies
+        .iter()
+        .find(|c| c.starts_with("tivio_session="))
+        .expect("session cookie")
         .split(';')
         .next()
         .unwrap()
         .to_owned();
-    assert!(cookie.starts_with("tivio_session="), "{cookie}");
     let (status, _) = send(
         &app,
         Request::get("/manage")
-            .header(header::COOKIE, &cookie)
+            .header(header::COOKIE, &session)
             .body(Body::empty())
             .unwrap(),
     )

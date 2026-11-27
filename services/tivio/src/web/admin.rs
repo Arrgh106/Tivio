@@ -39,7 +39,8 @@ const AUDIT_MAX_PAGE: i64 = 1_000_000;
 
 /// Serialises the changes that can affect the number of admins (ban,
 /// delete, grant, revoke): the last-admin check and the change must not
-/// interleave with another admin's. One process serves the instance.
+/// interleave with another admin's. Within the process this mutex; across
+/// processes their transactions also take [`db::lock_admin_changes`].
 static ADMIN_CHANGES: Mutex<()> = Mutex::const_new(());
 
 pub fn routes() -> Router<AppState> {
@@ -470,9 +471,12 @@ async fn set_banned(
         Ok(tx) => tx,
         Err(e) => return internal(lang, e),
     };
-    if let Err(e) =
+    let disabled = async {
+        db::lock_admin_changes(&mut tx).await?;
         db::set_account_disabled_in(&mut tx, &account.actor, target.user_id, banned).await
-    {
+    }
+    .await;
+    if let Err(e) = disabled {
         return internal(lang, e);
     }
     // GoTrue first decides; without its consent the transaction rolls back.
@@ -547,8 +551,11 @@ pub async fn delete(
         Ok(tx) => tx,
         Err(e) => return internal(lang, e),
     };
-    // No row locks in this transaction: GoTrue's delete cascades into the
-    // tivio tables and would wait for them.
+    // No row locks in this transaction (only the advisory lock): GoTrue's
+    // delete cascades into the tivio tables and would wait for them.
+    if let Err(e) = db::lock_admin_changes(&mut tx).await {
+        return internal(lang, e);
+    }
     match db::ensure_other_admin(&mut tx, target.user_id).await {
         Ok(()) => {}
         Err(db::Error::LastAdmin) => {
@@ -557,6 +564,13 @@ pub async fn delete(
         }
         Err(e) => return internal(lang, e),
     }
+    // Other accounts' profiles that use the target's sources (accepted
+    // offers): the cascade drops their assignments, their managed add-on
+    // rows and keys must follow.
+    let foreign = match db::foreign_profiles_of_owner(&mut tx, target.user_id).await {
+        Ok(foreign) => foreign,
+        Err(e) => return internal(lang, e),
+    };
     if let Err(e) = db::audit(
         &mut *tx,
         &account.actor,
@@ -581,7 +595,16 @@ pub async fn delete(
         )
         .await;
     }
-    if let Err(e) = tx.commit().await {
+    let committed = tx.commit().await;
+    // The account is gone either way: tidy up the other accounts' add-ons.
+    if let Err(e) = db::resync_profiles(&state.db, &state.config.public_url, &foreign).await {
+        let profiles: Vec<String> = foreign
+            .iter()
+            .map(|p| format!("{}:{}", p.user_id, p.profile_index))
+            .collect();
+        tracing::error!(error = %e, user = %target.user_id, ?profiles, "Konto gelöscht, Add-on-Zeilen anderer Konten nicht abgeglichen");
+    }
+    if let Err(e) = committed {
         tracing::error!(error = %e, user = %target.user_id, "Konto gelöscht, Protokolleintrag fehlgeschlagen");
         return internal(lang, e);
     }
@@ -604,6 +627,7 @@ pub async fn grant(
     }
     let granted = async {
         let mut tx = state.db.begin().await?;
+        db::lock_admin_changes(&mut tx).await?;
         db::grant_admin_in(&mut tx, &account.actor, target.user_id).await?;
         tx.commit().await?;
         Ok::<_, db::Error>(())
@@ -627,6 +651,7 @@ pub async fn revoke(
     }
     let revoked = async {
         let mut tx = state.db.begin().await?;
+        db::lock_admin_changes(&mut tx).await?;
         db::revoke_admin_in(&mut tx, &account.actor, target.user_id).await?;
         tx.commit().await?;
         Ok::<_, db::Error>(())

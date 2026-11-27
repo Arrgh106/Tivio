@@ -7,7 +7,10 @@
 
 use sqlx::{PgConnection, PgPool};
 
-use super::{Actor, Error, SourceType, UserId, account_label, audit};
+use super::{
+    Actor, Error, ProfileRef, SourceType, UserId, account_label, audit, profile_refs,
+    sync_addon_rows,
+};
 
 /// Audit target of an account: `account:{user_id}`.
 pub fn account_audit_target(user: UserId) -> String {
@@ -324,4 +327,51 @@ pub async fn audit_entries(
     .bind(limit)
     .fetch_all(db)
     .await?)
+}
+
+/// Key of the advisory lock that serialises admin-count changes across
+/// processes ("tivioadm").
+const ADMIN_CHANGES_LOCK: i64 = 0x7469_7669_6f61_646d;
+
+/// Takes the transaction-scoped advisory lock for changes that can affect
+/// the number of usable admins (grant, revoke, ban, delete). It does not
+/// touch any row, so GoTrue's cascades never wait for it.
+pub async fn lock_admin_changes(conn: &mut PgConnection) -> Result<(), Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(ADMIN_CHANGES_LOCK)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Profiles of other accounts that have a source of `owner` assigned (through
+/// accepted offers). Deleting `owner` removes those assignments by cascade;
+/// their managed add-on rows must then be synced with [`resync_profiles`].
+pub async fn foreign_profiles_of_owner(
+    conn: &mut PgConnection,
+    owner: UserId,
+) -> Result<Vec<ProfileRef>, Error> {
+    let rows: Vec<(UserId, i16)> = sqlx::query_as(
+        "SELECT DISTINCT ps.user_id, ps.profile_index
+           FROM tivio.profile_sources ps
+           JOIN tivio.sources s ON s.id = ps.source_id
+          WHERE s.owner_user_id = $1 AND ps.user_id <> $1",
+    )
+    .bind(owner)
+    .fetch_all(conn)
+    .await?;
+    Ok(profile_refs(rows))
+}
+
+/// Brings the managed add-on rows of `profiles` in line with their
+/// assignments, in a transaction of its own.
+pub async fn resync_profiles(
+    db: &PgPool,
+    public_url: &str,
+    profiles: &[ProfileRef],
+) -> Result<(), Error> {
+    let mut tx = db.begin().await?;
+    sync_addon_rows(&mut tx, public_url, profiles).await?;
+    tx.commit().await?;
+    Ok(())
 }
