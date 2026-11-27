@@ -12,19 +12,20 @@
 //! ([`LoginAttempt::succeeded`]). E-mail addresses are only kept as SHA-256
 //! hashes.
 //!
-//! Memory is bounded without ever dropping a counter that currently blocks,
-//! and a full table never refuses a login by itself:
-//! - client and (client, e-mail) counters: at most [`MAX_KEYS`]; to make room,
-//!   expired counters go first, then the least recently active ones that do
-//!   not block, looking at no more than [`EVICTION_SCAN`] counters. If that
-//!   frees too little, the attempt goes ahead without the missing counters.
+//! Memory is bounded without ever dropping a counter that currently blocks:
+//! - client and (client, e-mail) counters: at most [`MAX_KEYS`]. Blocking
+//!   counters are kept apart from the others, so making room only looks at
+//!   counters that may go: expired ones first, then the least recently active.
 //! - e-mail counters: a separate table of at most [`MAX_EMAILS`] that only
-//!   loses expired entries; when it is full, an e-mail address not yet tracked
-//!   goes ahead without a counter.
+//!   loses expired entries.
 //!
-//! Existing counters of an attempt are always checked and, unless the login
-//! succeeds, incremented.
+//! A full table neither refuses an attempt by itself nor lets it through
+//! without a limit: an attempt for which a counter cannot be created is
+//! charged to one overflow counter shared by all such attempts
+//! ([`OVERFLOW_LIMIT`]). Only attempts that need it are refused while it is
+//! at its limit.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Mutex;
@@ -40,8 +41,10 @@ pub const MAX_EMAILS: usize = 100_000;
 const MIN_SWEEP_SIZE: usize = 64;
 /// A full e-mail table is swept for expired entries at most this often.
 const FULL_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
-/// Most counters one attempt inspects to make room.
-const EVICTION_SCAN: usize = 256;
+/// Failed attempts without their own counters, across all such attempts.
+const OVERFLOW_LIMIT: (usize, Duration) = (30, Duration::from_secs(60));
+/// A saturated table is reported at most this often.
+const WARN_INTERVAL: Duration = Duration::from_secs(60);
 
 const PAIR_LIMIT: (usize, Duration) = (5, Duration::from_secs(5 * 60));
 const EMAIL_LIMIT: (usize, Duration) = (20, Duration::from_secs(15 * 60));
@@ -80,6 +83,21 @@ fn prune(attempts: &mut Vec<Instant>, (_, window): (usize, Duration), now: Insta
     attempts.retain(|t| now.saturating_duration_since(*t) < window);
 }
 
+/// Adds `at`, keeping the attempts in ascending order.
+fn insert_sorted(attempts: &mut Vec<Instant>, at: Instant) {
+    let pos = attempts.partition_point(|t| *t <= at);
+    attempts.insert(pos, at);
+}
+
+/// Removes one attempt made at `at`, keeping the order.
+fn remove_one(attempts: Option<&mut Vec<Instant>>, at: Instant) {
+    if let Some(attempts) = attempts
+        && let Some(pos) = attempts.iter().position(|t| *t == at)
+    {
+        attempts.remove(pos);
+    }
+}
+
 /// Counters that may be evicted while they do not block.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
@@ -96,90 +114,209 @@ impl Key {
     }
 }
 
-struct Counter {
-    attempts: Vec<Instant>,
-    /// Position in the activity order (`Clients::by_activity`).
-    seq: u64,
+/// Where a counter is filed in [`Indexes`].
+#[derive(Clone, Copy)]
+enum Slot {
+    /// Does not block and may be evicted. `activity` is its last attempt,
+    /// `expiry` the time that attempt expires.
+    Evictable { expiry: Instant, activity: Instant },
+    /// Blocks until the given time.
+    Blocking(Instant),
 }
 
-/// Client and (client, e-mail) counters with an activity order for eviction.
+impl Slot {
+    /// `attempts` in ascending order; `fallback` stands in for the last
+    /// attempt of an empty counter.
+    fn of(key: Key, attempts: &[Instant], fallback: Instant) -> Slot {
+        let (limit, window) = key.limit();
+        if attempts.len() >= limit {
+            Slot::Blocking(attempts[attempts.len() - limit] + window)
+        } else {
+            let activity = attempts.last().copied().unwrap_or(fallback);
+            Slot::Evictable {
+                expiry: activity + window,
+                activity,
+            }
+        }
+    }
+}
+
+struct Counter {
+    /// Ascending.
+    attempts: Vec<Instant>,
+    /// Unique per counter; breaks ties in the indexes.
+    id: u64,
+    slot: Option<Slot>,
+}
+
+type Index = BTreeMap<(Instant, u64), Key>;
+
+/// Orders of the client counters. Blocking counters are only in `blocking`,
+/// so making room never has to step over them.
+#[derive(Default)]
+struct Indexes {
+    /// Non-blocking counters by the time their last attempt expires.
+    by_expiry: Index,
+    /// Non-blocking counters by their last attempt, least recent first.
+    by_activity: Index,
+    /// Blocking counters by the time they stop blocking.
+    blocking: Index,
+}
+
+impl Indexes {
+    fn insert(&mut self, slot: Slot, id: u64, key: Key) {
+        match slot {
+            Slot::Evictable { expiry, activity } => {
+                self.by_expiry.insert((expiry, id), key);
+                self.by_activity.insert((activity, id), key);
+            }
+            Slot::Blocking(until) => {
+                self.blocking.insert((until, id), key);
+            }
+        }
+    }
+
+    fn remove(&mut self, slot: Slot, id: u64) {
+        match slot {
+            Slot::Evictable { expiry, activity } => {
+                self.by_expiry.remove(&(expiry, id));
+                self.by_activity.remove(&(activity, id));
+            }
+            Slot::Blocking(until) => {
+                self.blocking.remove(&(until, id));
+            }
+        }
+    }
+
+    /// Files the counter anew after its attempts changed.
+    fn refile(&mut self, key: Key, counter: &mut Counter, fallback: Instant) {
+        if let Some(old) = counter.slot {
+            self.remove(old, counter.id);
+        }
+        let slot = Slot::of(key, &counter.attempts, fallback);
+        self.insert(slot, counter.id, key);
+        counter.slot = Some(slot);
+    }
+}
+
+/// Client and (client, e-mail) counters.
 #[derive(Default)]
 struct Clients {
     counters: HashMap<Key, Counter>,
-    /// Smallest sequence number = least recently active.
-    by_activity: BTreeMap<u64, Key>,
-    next_seq: u64,
+    index: Indexes,
+    next_id: u64,
     size_at_last_sweep: usize,
-    #[cfg(test)]
-    last_scan: usize,
 }
 
 impl Clients {
-    /// Marks the counter as just active, creating it if needed.
-    fn touch(&mut self, key: Key) -> &mut Counter {
-        let seq = self.next_seq;
-        self.next_seq += 1;
-        self.by_activity.insert(seq, key);
-        let counter = self.counters.entry(key).or_insert(Counter {
-            attempts: Vec::new(),
-            seq,
-        });
-        if counter.seq != seq {
-            self.by_activity.remove(&counter.seq);
-            counter.seq = seq;
+    /// Prunes an existing counter; `Some(true)` if it blocks.
+    fn check(&mut self, key: Key, now: Instant) -> Option<bool> {
+        let counter = self.counters.get_mut(&key)?;
+        prune(&mut counter.attempts, key.limit(), now);
+        self.index.refile(key, counter, now);
+        Some(counter.attempts.len() >= key.limit().0)
+    }
+
+    /// Counts an attempt, creating the counter if needed.
+    fn add(&mut self, key: Key, now: Instant) {
+        let counter = match self.counters.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let id = self.next_id;
+                self.next_id += 1;
+                entry.insert(Counter {
+                    attempts: Vec::new(),
+                    id,
+                    slot: None,
+                })
+            }
+        };
+        insert_sorted(&mut counter.attempts, now);
+        self.index.refile(key, counter, now);
+    }
+
+    /// Takes back the attempt made at `at`.
+    fn release(&mut self, key: Key, at: Instant) {
+        if let Some(counter) = self.counters.get_mut(&key) {
+            remove_one(Some(&mut counter.attempts), at);
+            self.index.refile(key, counter, at);
         }
-        counter
     }
 
     fn sweep_if_due(&mut self, now: Instant) {
         if self.counters.len() < MIN_SWEEP_SIZE.max(2 * self.size_at_last_sweep) {
             return;
         }
+        let index = &mut self.index;
         self.counters.retain(|key, counter| {
             prune(&mut counter.attempts, key.limit(), now);
-            !counter.attempts.is_empty()
+            if counter.attempts.is_empty() {
+                if let Some(slot) = counter.slot {
+                    index.remove(slot, counter.id);
+                }
+                false
+            } else {
+                index.refile(*key, counter, now);
+                true
+            }
         });
-        let counters = &self.counters;
-        self.by_activity.retain(|_, key| counters.contains_key(key));
         self.size_at_last_sweep = self.counters.len();
     }
 
+    /// Moves the counter whose block ended first back among the evictable
+    /// ones. Returns whether there was one.
+    fn release_ended_block(&mut self, now: Instant) -> bool {
+        let Some(entry) = self.index.blocking.first_entry() else {
+            return false;
+        };
+        if entry.key().0 > now {
+            return false;
+        }
+        let key = entry.remove();
+        let counter = self.counters.get_mut(&key).expect("index matches table");
+        counter.slot = None;
+        prune(&mut counter.attempts, key.limit(), now);
+        self.index.refile(key, counter, now);
+        true
+    }
+
+    /// The counter to evict next, never one of `keep`: an expired one if
+    /// there is one, else the least recently active. Blocking counters are
+    /// not in these indexes; `keep` holds at most two keys, so this is
+    /// O(log n).
+    fn candidate(&self, keep: &[Key], now: Instant) -> Option<Key> {
+        let first = |index: &Index| {
+            index
+                .iter()
+                .find(|(_, key)| !keep.contains(key))
+                .map(|(&(at, _), &key)| (at, key))
+        };
+        match first(&self.index.by_expiry)? {
+            (expiry, key) if expiry <= now => Some(key),
+            _ => first(&self.index.by_activity).map(|(_, key)| key),
+        }
+    }
+
     /// Frees room for up to `needed` new counters without touching `keep` or
-    /// any blocking counter: expired counters first, then the least recently
-    /// active non-blocking ones, inspecting at most [`EVICTION_SCAN`] counters.
-    /// Returns how many new counters fit afterwards (possibly fewer than
-    /// `needed`).
+    /// any blocking counter. Returns how many new counters fit afterwards
+    /// (fewer than `needed` only if no other counter may go).
     fn make_room(&mut self, needed: usize, keep: &[Key], now: Instant, max: usize) -> usize {
-        let excess = (self.counters.len() + needed).saturating_sub(max);
-        if excess > 0 {
-            let mut expired = Vec::new();
-            let mut inactive = Vec::new();
-            let mut scan = self.by_activity.iter().take(EVICTION_SCAN);
-            for (seq, key) in scan.by_ref() {
-                if keep.contains(key) {
+        let mut excess = (self.counters.len() + needed).saturating_sub(max);
+        while excess > 0 {
+            // Counters whose block has ended become candidates again, one
+            // per step, so each eviction does a bounded amount of work.
+            let released = self.release_ended_block(now);
+            let Some(key) = self.candidate(keep, now) else {
+                if released {
                     continue;
                 }
-                let counter = self.counters.get_mut(key).expect("index matches table");
-                prune(&mut counter.attempts, key.limit(), now);
-                if counter.attempts.is_empty() {
-                    expired.push(*seq);
-                    if expired.len() >= excess {
-                        break;
-                    }
-                } else if counter.attempts.len() < key.limit().0 {
-                    inactive.push(*seq);
-                }
+                break;
+            };
+            let counter = self.counters.remove(&key).expect("index matches table");
+            if let Some(slot) = counter.slot {
+                self.index.remove(slot, counter.id);
             }
-            #[cfg(test)]
-            {
-                let not_inspected = scan.count();
-                self.last_scan = EVICTION_SCAN.min(self.by_activity.len()) - not_inspected;
-            }
-            for seq in expired.into_iter().chain(inactive).take(excess) {
-                if let Some(key) = self.by_activity.remove(&seq) {
-                    self.counters.remove(&key);
-                }
-            }
+            excess -= 1;
         }
         max.saturating_sub(self.counters.len()).min(needed)
     }
@@ -217,6 +354,9 @@ impl Emails {
 struct State {
     clients: Clients,
     emails: Emails,
+    /// Attempts charged because one of their counters could not be created.
+    overflow: Vec<Instant>,
+    last_warning: Option<Instant>,
 }
 
 pub struct LoginLimiter {
@@ -240,27 +380,24 @@ pub struct LoginAttempt<'a> {
     keys: [Option<Key>; 2],
     /// The e-mail counter, if this attempt was counted in it.
     email: Option<EmailHash>,
+    /// Whether this attempt was charged to the overflow counter.
+    overflow: bool,
     at: Instant,
-}
-
-fn remove_one(attempts: Option<&mut Vec<Instant>>, at: Instant) {
-    if let Some(attempts) = attempts
-        && let Some(pos) = attempts.iter().position(|t| *t == at)
-    {
-        attempts.swap_remove(pos);
-    }
 }
 
 impl LoginAttempt<'_> {
     /// The login worked: release the reservation.
     pub fn succeeded(self) {
-        let mut state = self.limiter.lock();
+        let mut guard = self.limiter.lock();
+        let state = &mut *guard;
         for key in self.keys.into_iter().flatten() {
-            let counter = state.clients.counters.get_mut(&key);
-            remove_one(counter.map(|c| &mut c.attempts), self.at);
+            state.clients.release(key, self.at);
         }
         if let Some(email) = self.email {
             remove_one(state.emails.counters.get_mut(&email), self.at);
+        }
+        if self.overflow {
+            remove_one(Some(&mut state.overflow), self.at);
         }
     }
 }
@@ -279,8 +416,8 @@ impl LoginLimiter {
     }
 
     /// Reserves a login attempt, or `None` when a limit is reached. A full
-    /// table alone never refuses: the attempt then goes ahead without the
-    /// counters that do not fit.
+    /// table alone never refuses: an attempt whose counters do not fit is
+    /// charged to the shared overflow counter instead.
     pub fn try_begin(&self, ip: IpAddr, email: &str) -> Option<LoginAttempt<'_>> {
         self.try_begin_at(ip, email, Instant::now())
     }
@@ -294,18 +431,15 @@ impl LoginLimiter {
             Key::Pair(pair_group(ip), email),
         ];
         let mut guard = self.lock();
-        let State { clients, emails } = &mut *guard;
+        let state = &mut *guard;
+        let clients = &mut state.clients;
+        let emails = &mut state.emails;
         clients.sweep_if_due(now);
         emails.sweep_if_due(now, self.max_emails);
 
-        // Existing counters become the most recently active.
         let mut limited = false;
         for key in keys {
-            if let Some(counter) = clients.counters.get_mut(&key) {
-                prune(&mut counter.attempts, key.limit(), now);
-                limited |= counter.attempts.len() >= key.limit().0;
-                clients.touch(key);
-            }
+            limited |= clients.check(key, now) == Some(true);
         }
         if let Some(attempts) = emails.counters.get_mut(&email) {
             prune(attempts, EMAIL_LIMIT, now);
@@ -320,26 +454,45 @@ impl LoginLimiter {
             .filter(|key| !clients.counters.contains_key(key))
             .count();
         let mut room = clients.make_room(missing, &keys, now, self.max_keys);
-        let mut counted = [None; 2];
-        for (slot, key) in counted.iter_mut().zip(keys) {
-            if !clients.counters.contains_key(&key) {
-                if room == 0 {
-                    continue;
-                }
+        let counted = keys.map(|key| {
+            if clients.counters.contains_key(&key) {
+                Some(key)
+            } else if room > 0 {
                 room -= 1;
+                Some(key)
+            } else {
+                None
             }
-            clients.touch(key).attempts.push(now);
-            *slot = Some(key);
-        }
+        });
         let email_counted =
             emails.counters.contains_key(&email) || emails.counters.len() < self.max_emails;
+
+        let overflow = counted.contains(&None) || !email_counted;
+        if overflow {
+            let warned = state.last_warning;
+            if warned.is_none_or(|t| now.saturating_duration_since(t) >= WARN_INTERVAL) {
+                state.last_warning = Some(now);
+                tracing::warn!(
+                    "login rate limit table full; attempts without own counters share the overflow limit"
+                );
+            }
+            prune(&mut state.overflow, OVERFLOW_LIMIT, now);
+            if state.overflow.len() >= OVERFLOW_LIMIT.0 {
+                return None;
+            }
+            insert_sorted(&mut state.overflow, now);
+        }
+        for key in counted.into_iter().flatten() {
+            state.clients.add(key, now);
+        }
         if email_counted {
-            emails.counters.entry(email).or_default().push(now);
+            state.emails.counters.entry(email).or_default().push(now);
         }
         Some(LoginAttempt {
             limiter: self,
             keys: counted,
             email: email_counted.then_some(email),
+            overflow,
             at: now,
         })
     }
@@ -456,7 +609,8 @@ mod tests {
         assert!(limiter.try_begin_at(ip(1), "neu@b.de", start).is_some());
         let state = limiter.lock();
         assert_eq!(state.clients.counters.len(), MAX_KEYS);
-        assert_eq!(state.clients.by_activity.len(), MAX_KEYS);
+        assert_eq!(state.clients.index.by_activity.len(), MAX_KEYS);
+        assert!(state.clients.index.blocking.is_empty());
         // The oldest counters are gone, the newest are kept.
         let clients = &state.clients.counters;
         assert!(!clients.contains_key(&Key::Client(nth_ip(0))));
@@ -504,57 +658,51 @@ mod tests {
         assert!(limiter.try_begin_at(ip(100), "zweit@b.de", start).is_none());
     }
 
-    #[test]
-    fn full_table_of_blocking_counters_admits_new_clients_untracked() {
-        let limiter = LoginLimiter::with_caps(2, 100);
-        let start = Instant::now();
-        // The pair (ip 1, a) blocks ...
-        for _ in 0..5 {
-            fail(&limiter, ip(1), "a@b.de", start);
-        }
-        // ... and the table is full: further e-mails from ip 1 get no pair
-        // counter, but ip 1's existing client counter still counts them.
-        for i in 0..45 {
-            fail(&limiter, ip(1), &format!("u{i}@b.de"), start);
-        }
-        assert!(limiter.try_begin_at(ip(1), "neu@b.de", start).is_none());
-        // A new client is admitted untracked, beyond the pair limit.
-        for _ in 0..10 {
-            fail(&limiter, ip(2), "b@b.de", start);
-        }
-        // The blocked pair and client stay blocked, nothing was evicted.
-        assert!(limiter.try_begin_at(ip(1), "a@b.de", start).is_none());
-        let state = limiter.lock();
-        assert_eq!(state.clients.counters.len(), 2);
-        assert!(state.clients.counters.contains_key(&Key::Client(ip(1))));
-        // Untracked keys leave no counter behind; e-mail counters still count.
-        assert_eq!(state.emails.counters[&email_hash("b@b.de")].len(), 10);
-    }
-
-    #[test]
-    fn eviction_scan_is_bounded() {
-        // 40 clients, each with ten blocking pairs and a blocking client
-        // counter: 440 blocking counters, more than one scan inspects.
-        let max_keys = 40 * 11;
-        let limiter = LoginLimiter::with_caps(max_keys, MAX_EMAILS);
-        let start = Instant::now();
-        for i in 0..40 {
-            for k in 0..10 {
-                for _ in 0..5 {
-                    fail(&limiter, nth_ip(i), &format!("u{i}-{k}@b.de"), start);
+    /// Fills a table of 11 counters with blocking ones: ip 1 fails five
+    /// times on each of ten addresses (ten blocking pairs, a blocking client
+    /// counter). The last failure is returned still held.
+    fn fill_with_blocking(limiter: &LoginLimiter, start: Instant) -> LoginAttempt<'_> {
+        for k in 0..10 {
+            for n in 0..5 {
+                if (k, n) != (9, 4) {
+                    fail(limiter, ip(1), &format!("u{k}@b.de"), start);
                 }
             }
         }
-        assert!(limiter.try_begin_at(nth_ip(0), "neu@b.de", start).is_none());
-        fail(&limiter, ip(250), "neu@b.de", start);
-        let state = limiter.lock();
-        assert_eq!(state.clients.counters.len(), max_keys);
-        assert_eq!(state.clients.last_scan, EVICTION_SCAN);
-        assert!(EVICTION_SCAN < max_keys);
+        limiter
+            .try_begin_at(ip(1), "u9@b.de", start)
+            .expect("allowed")
     }
 
     #[test]
-    fn full_email_table_admits_new_addresses_untracked() {
+    fn full_table_of_blocking_counters_charges_overflow() {
+        let limiter = LoginLimiter::with_caps(11, 100);
+        let start = Instant::now();
+        let held = fill_with_blocking(&limiter, start);
+        // New clients find no room and share the overflow counter: 30 pass ...
+        for i in 0..30 {
+            fail(&limiter, nth_ip(i), &format!("x{i}@b.de"), start);
+        }
+        // ... then every attempt that would need it is refused.
+        assert!(
+            limiter
+                .try_begin_at(nth_ip(30), "x30@b.de", start)
+                .is_none()
+        );
+        assert!(limiter.try_begin_at(nth_ip(0), "x0@b.de", start).is_none());
+        {
+            let state = limiter.lock();
+            assert_eq!(state.clients.counters.len(), 11);
+            assert_eq!(state.overflow.len(), 30);
+        }
+        // An attempt whose counters all exist does not need the overflow.
+        held.succeeded();
+        fail(&limiter, ip(1), "u9@b.de", start);
+        assert_eq!(limiter.lock().overflow.len(), 30);
+    }
+
+    #[test]
+    fn full_email_table_charges_overflow() {
         let limiter = LoginLimiter::with_caps(MAX_KEYS, 3);
         let start = Instant::now();
         for i in 0..20 {
@@ -562,17 +710,103 @@ mod tests {
         }
         fail(&limiter, ip(30), "u1@b.de", start);
         fail(&limiter, ip(31), "u2@b.de", start);
-        // A new address is admitted untracked, beyond the e-mail limit.
-        for i in 0..25 {
+        // A new address gets no counter but is charged to the overflow:
+        // 30 failures pass, then new addresses are refused.
+        for i in 0..30 {
             fail(&limiter, nth_ip(i), "neu@b.de", start);
         }
-        // The blocked address stays blocked; an existing one still counts.
-        assert!(limiter.try_begin_at(ip(99), "opfer@b.de", start).is_none());
+        assert!(
+            limiter
+                .try_begin_at(nth_ip(30), "neu@b.de", start)
+                .is_none()
+        );
+        assert!(limiter.try_begin_at(nth_ip(31), "x@b.de", start).is_none());
+        // Tracked addresses go on as before.
         fail(&limiter, ip(99), "u1@b.de", start);
+        assert!(limiter.try_begin_at(ip(98), "opfer@b.de", start).is_none());
         let state = limiter.lock();
         assert_eq!(state.emails.counters.len(), 3);
-        assert!(!state.emails.counters.contains_key(&email_hash("neu@b.de")));
         assert_eq!(state.emails.counters[&email_hash("u1@b.de")].len(), 2);
+        assert_eq!(state.overflow.len(), 30);
+    }
+
+    #[test]
+    fn blocking_counters_do_not_hide_evictable_ones() {
+        // 330 blocking counters (30 clients with ten blocking pairs each and
+        // a blocking client counter), then two evictable ones behind them.
+        let max_keys = 30 * 11 + 2;
+        let limiter = LoginLimiter::with_caps(max_keys, MAX_EMAILS);
+        let start = Instant::now();
+        for i in 0..30 {
+            for k in 0..10 {
+                for _ in 0..5 {
+                    fail(&limiter, nth_ip(i), &format!("u{i}-{k}@b.de"), start);
+                }
+            }
+        }
+        fail(&limiter, ip(250), "b@b.de", start);
+        // A new client takes the evictable places and gets real counters.
+        fail(&limiter, ip(251), "neu@b.de", start);
+        let state = limiter.lock();
+        let clients = &state.clients.counters;
+        assert_eq!(clients.len(), max_keys);
+        assert!(clients.contains_key(&Key::Client(ip(251))));
+        assert!(clients.contains_key(&Key::Pair(ip(251), email_hash("neu@b.de"))));
+        assert!(!clients.contains_key(&Key::Client(ip(250))));
+        assert_eq!(state.clients.index.blocking.len(), 330);
+        assert_eq!(state.clients.index.by_activity.len(), 2);
+        assert!(state.overflow.is_empty());
+    }
+
+    #[test]
+    fn ended_blocks_become_evictable() {
+        let limiter = LoginLimiter::with_caps(11, 100);
+        let start = Instant::now();
+        drop(fill_with_blocking(&limiter, start));
+        // The pairs stop blocking after 5 minutes, the client counter not.
+        let later = start + Duration::from_secs(5 * 60 + 1);
+        fail(&limiter, ip(2), "neu@b.de", later);
+        assert!(limiter.try_begin_at(ip(1), "u0@b.de", later).is_none());
+        let state = limiter.lock();
+        assert!(state.clients.counters.contains_key(&Key::Client(ip(2))));
+        assert!(state.clients.counters.contains_key(&Key::Client(ip(1))));
+        assert!(state.overflow.is_empty());
+    }
+
+    #[test]
+    fn overflow_recovers_after_a_minute() {
+        let limiter = LoginLimiter::with_caps(11, 100);
+        let start = Instant::now();
+        drop(fill_with_blocking(&limiter, start));
+        for i in 0..30 {
+            fail(&limiter, nth_ip(i), &format!("x{i}@b.de"), start);
+        }
+        let soon = start + Duration::from_secs(59);
+        assert!(limiter.try_begin_at(nth_ip(30), "x30@b.de", soon).is_none());
+        let later = start + Duration::from_secs(61);
+        fail(&limiter, nth_ip(30), "x30@b.de", later);
+        // The blocking counters still block.
+        assert!(limiter.try_begin_at(ip(1), "u0@b.de", later).is_none());
+    }
+
+    #[test]
+    fn success_releases_overflow_charge() {
+        let limiter = LoginLimiter::with_caps(11, 100);
+        let start = Instant::now();
+        drop(fill_with_blocking(&limiter, start));
+        for i in 0..30 {
+            let attempt = limiter.try_begin_at(nth_ip(i), &format!("x{i}@b.de"), start);
+            attempt.expect("allowed").succeeded();
+        }
+        assert!(limiter.lock().overflow.is_empty());
+        for i in 30..60 {
+            fail(&limiter, nth_ip(i), &format!("x{i}@b.de"), start);
+        }
+        assert!(
+            limiter
+                .try_begin_at(nth_ip(60), "x60@b.de", start)
+                .is_none()
+        );
     }
 
     #[test]
