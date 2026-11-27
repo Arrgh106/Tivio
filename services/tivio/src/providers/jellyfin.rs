@@ -323,6 +323,18 @@ impl StreamProvider for Jellyfin {
     }
 }
 
+/// Connection test with the admin key: `GET /Users` must answer with a list.
+pub async fn probe(internal: &Url, admin_key: &str) -> super::Probe {
+    #[derive(Deserialize)]
+    struct AnyUser {}
+    let result = client()
+        .get(endpoint(internal, &["Users"]))
+        .header("Authorization", auth_header(admin_key))
+        .send()
+        .await;
+    super::Probe::from_response(result, |_: Vec<AnyUser>| super::Probe::Connected).await
+}
+
 /// All users of the server (admin key). Returns `(id, name)`.
 pub async fn list_users(internal: &Url, admin_key: &str) -> anyhow::Result<Vec<(String, String)>> {
     #[derive(Deserialize)]

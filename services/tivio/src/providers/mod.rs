@@ -8,6 +8,45 @@ pub mod xtream;
 
 use async_trait::async_trait;
 
+/// Outcome of a connection test from the web UI. Deliberately coarse: it
+/// never carries a server's response, an address or a credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Probe {
+    Connected,
+    /// No connection, timeout, TLS failure or a redirect.
+    Unreachable,
+    /// The server rejected the credential (401/403, Xtream `auth: 0`).
+    AuthFailed,
+    /// Something answered, but not like this server type does.
+    Unexpected,
+}
+
+impl Probe {
+    /// Classifies a response; for a success, `check` decides on the parsed body.
+    async fn from_response<T: serde::de::DeserializeOwned>(
+        result: reqwest::Result<reqwest::Response>,
+        check: impl FnOnce(T) -> Probe,
+    ) -> Probe {
+        let Ok(resp) = result else {
+            return Probe::Unreachable;
+        };
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Probe::AuthFailed;
+        }
+        if status.is_redirection() {
+            return Probe::Unreachable;
+        }
+        if !status.is_success() {
+            return Probe::Unexpected;
+        }
+        match resp.json::<T>().await {
+            Ok(body) => check(body),
+            Err(_) => Probe::Unexpected,
+        }
+    }
+}
+
 /// What the add-on was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaRef {

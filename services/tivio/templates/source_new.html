@@ -1,0 +1,72 @@
+<div>
+  <a href="/manage/quellen" class="text-link">← {{ t.back_to_sources }}</a>
+  <h1 class="page-title mt-3">{{ t.source_new_title }}</h1>
+  <p class="page-subtitle">{{ t.source_new_subtitle }}</p>
+</div>
+
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger mt-6">{{ error }}</p>
+{% endif %}
+
+<form method="post" action="/manage/quellen/neu" class="source-form panel mt-6 max-w-3xl space-y-6" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <fieldset>
+    <legend class="field-label">{{ t.field_kind }}</legend>
+    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {% for k in kinds %}
+      <label class="kind-option">
+        <input type="radio" name="kind" value="{{ k.value }}" class="sr-only"{% if k.checked %} checked{% endif %}>
+        <span class="font-semibold">{{ k.label }}</span>
+        <span class="text-[0.75rem] text-muted">{{ k.hint }}</span>
+      </label>
+      {% endfor %}
+      <label class="kind-option">
+        <input type="radio" name="kind" value="m3u" class="sr-only" disabled>
+        <span class="flex items-center gap-2 font-semibold">M3U <span class="tag">{{ t.tag_soon }}</span></span>
+        <span class="text-[0.75rem] text-muted">{{ t.kind_m3u_hint }}</span>
+      </label>
+    </div>
+  </fieldset>
+
+  <div class="grid gap-5 md:grid-cols-2">
+    <div class="md:col-span-2">
+      <label for="source-name" class="field-label">{{ t.field_name }}</label>
+      <input id="source-name" name="name" type="text" required maxlength="60" value="{{ values.name }}" class="field-input">
+    </div>
+    <div>
+      <label for="source-public" class="field-label">{{ t.field_public_url }}</label>
+      <input id="source-public" name="public_url" type="url" required maxlength="500" value="{{ values.public_url }}" placeholder="https://" class="field-input">
+      <p class="field-hint">{{ t.field_public_url_hint }}</p>
+    </div>
+    <div>
+      <label for="source-internal" class="field-label">{{ t.field_internal_url }}</label>
+      <input id="source-internal" name="internal_url" type="url" maxlength="500" value="{{ values.internal_url }}" placeholder="http://" class="field-input">
+      <p class="field-hint">{{ t.field_internal_url_hint }}</p>
+    </div>
+  </div>
+
+  <div class="kind-fields kind-jellyfin">
+    <label for="source-admin-key" class="field-label">{{ t.field_admin_key }}</label>
+    <input id="source-admin-key" name="admin_key" type="password" autocomplete="off" maxlength="1000" class="field-input">
+    <p class="field-hint">{{ t.field_admin_key_hint }}</p>
+  </div>
+  <p class="kind-fields kind-plex text-[0.8125rem] text-muted">{{ t.plex_new_hint }}</p>
+  <div class="kind-fields kind-xtream">
+    <div class="grid gap-5 md:grid-cols-2">
+      <div>
+        <label for="source-xt-user" class="field-label">{{ t.field_username }}</label>
+        <input id="source-xt-user" name="xtream_username" type="text" autocomplete="off" maxlength="1000" class="field-input">
+      </div>
+      <div>
+        <label for="source-xt-pass" class="field-label">{{ t.field_password }}</label>
+        <input id="source-xt-pass" name="xtream_password" type="password" autocomplete="off" maxlength="1000" class="field-input">
+      </div>
+    </div>
+    <p class="field-hint">{{ t.xtream_login_hint }}</p>
+  </div>
+
+  <div class="flex justify-end gap-2 border-t border-line pt-5">
+    <a href="/manage/quellen" class="btn h-10">{{ t.cancel }}</a>
+    <button type="submit" class="btn-primary">{{ t.create }}</button>
+  </div>
+</form>

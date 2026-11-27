@@ -161,6 +161,32 @@ fn client() -> &'static Client {
     })
 }
 
+/// Connection test: `GET player_api.php?username=..&password=..` (no action)
+/// answers with `user_info.auth` 1 for a valid login and 0 otherwise. The
+/// URL (it holds the credentials) is never logged or returned.
+pub async fn probe(internal: &Url, user: &str, pass: &str) -> super::Probe {
+    #[derive(Deserialize)]
+    struct Login {
+        user_info: UserInfo,
+    }
+    #[derive(Deserialize)]
+    struct UserInfo {
+        #[serde(default)]
+        auth: Value,
+    }
+    let mut url = endpoint(internal, &["player_api.php"]);
+    url.query_pairs_mut()
+        .append_pair("username", user)
+        .append_pair("password", pass);
+    let result = client().get(url).send().await;
+    super::Probe::from_response(result, |login: Login| match login.user_info.auth {
+        Value::Number(n) if n.as_u64() == Some(1) => super::Probe::Connected,
+        Value::String(s) if s.trim() == "1" => super::Probe::Connected,
+        _ => super::Probe::AuthFailed,
+    })
+    .await
+}
+
 /// `GET player_api.php?username=..&password=..&action=..`. Neither the URL nor
 /// the credentials appear in the errors.
 async fn api<T: DeserializeOwned>(

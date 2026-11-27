@@ -1,0 +1,175 @@
+<div class="flex flex-wrap items-start justify-between gap-4">
+  <div class="min-w-0">
+    <a href="/manage/quellen" class="text-link">← {{ t.back_to_sources }}</a>
+    <div class="mt-3 flex min-w-0 items-center gap-3">
+      <h1 class="page-title min-w-0 truncate">{{ title }}</h1>
+      <span class="tag">{{ kind_label }}</span>
+    </div>
+    <p class="page-subtitle">{{ t.source_edit_subtitle }}</p>
+  </div>
+  <div class="flex flex-col items-end gap-2">
+    <button type="button" class="btn h-10 px-4" hx-post="/manage/quellen/{{ id }}/test" hx-target="#test-result" hx-swap="innerHTML" hx-disabled-elt="this">{{ t.test_connection }}</button>
+    <p id="test-result" class="min-h-5 text-right" aria-live="polite"></p>
+  </div>
+</div>
+
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger mt-6">{{ error }}</p>
+{% endif %}
+
+{% if let Some(confirm) = plex_confirm %}
+<div role="alert" class="alert-warning mt-6">
+  <p class="font-semibold">{{ t.plex_owner_title }}</p>
+  <p class="mt-1">{{ confirm.name }} · {{ t.plex_owner_text }}</p>
+  <form method="post" action="/manage/quellen/{{ id }}/profile/{{ confirm.index }}" class="mt-4 space-y-4" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="max-w-md">
+      <label for="plex-confirm-token" class="field-label">{{ t.field_plex_token }}</label>
+      <input id="plex-confirm-token" name="token" type="password" required autocomplete="off" maxlength="1000" class="field-input">
+    </div>
+    <label class="checkbox-row">
+      <input type="checkbox" name="owner_ack" value="on" required class="checkbox">
+      <span>{{ t.plex_owner_ack }}</span>
+    </label>
+    <div class="flex gap-2">
+      <button type="submit" class="btn-primary">{{ t.plex_owner_save }}</button>
+      <a href="/manage/quellen/{{ id }}" class="btn h-10">{{ t.cancel }}</a>
+    </div>
+  </form>
+</div>
+{% endif %}
+
+<h2 class="section-label mt-10">{{ t.section_settings }}</h2>
+<form method="post" action="/manage/quellen/{{ id }}" class="panel mt-3 space-y-5" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="grid gap-5 md:grid-cols-2">
+    <div class="md:col-span-2">
+      <label for="source-name" class="field-label">{{ t.field_name }}</label>
+      <input id="source-name" name="name" type="text" required maxlength="60" value="{{ values.name }}" class="field-input">
+    </div>
+    <div>
+      <label for="source-public" class="field-label">{{ t.field_public_url }}</label>
+      <input id="source-public" name="public_url" type="url" required maxlength="500" value="{{ values.public_url }}" class="field-input">
+      <p class="field-hint">{{ t.field_public_url_hint }}</p>
+    </div>
+    <div>
+      <label for="source-internal" class="field-label">{{ t.field_internal_url }}</label>
+      <input id="source-internal" name="internal_url" type="url" maxlength="500" value="{{ values.internal_url }}" placeholder="http://" class="field-input">
+      <p class="field-hint">{{ t.field_internal_url_hint }}</p>
+    </div>
+    {% if kind == "jellyfin" %}
+    <div class="md:col-span-2">
+      <label for="source-admin-key" class="field-label">{{ t.field_admin_key }}</label>
+      <input id="source-admin-key" name="admin_key" type="password" autocomplete="off" maxlength="1000" placeholder="{{ t.secret_unchanged }}" class="field-input">
+      <p class="field-hint">{{ t.field_admin_key_hint }} {{ t.secret_unchanged_hint }}</p>
+    </div>
+    {% else if kind == "xtream" %}
+    <div>
+      <label for="source-xt-user" class="field-label">{{ t.field_username }}</label>
+      <input id="source-xt-user" name="xtream_username" type="text" autocomplete="off" maxlength="1000" placeholder="{{ t.secret_unchanged }}" class="field-input">
+    </div>
+    <div>
+      <label for="source-xt-pass" class="field-label">{{ t.field_password }}</label>
+      <input id="source-xt-pass" name="xtream_password" type="password" autocomplete="off" maxlength="1000" placeholder="{{ t.secret_unchanged }}" class="field-input">
+    </div>
+    <p class="field-hint -mt-3 md:col-span-2">{{ t.xtream_login_hint }} {{ t.secret_unchanged_hint }}</p>
+    {% endif %}
+  </div>
+  <div class="flex justify-end border-t border-line pt-5">
+    <button type="submit" class="btn-primary">{{ t.save }}</button>
+  </div>
+</form>
+
+<h2 class="section-label mt-10">{{ t.source_profiles }}</h2>
+{% if kind == "jellyfin" && jellyfin_failed %}
+<p class="alert-warning mt-3">{{ t.jellyfin_users_failed }}</p>
+{% endif %}
+<ul class="mt-3 space-y-3">
+  {% for p in rows %}
+  <li class="card py-4" data-profile="{{ p.index }}">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex min-w-0 items-center gap-3">
+        <svg class="avatar" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ p.color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="16" font-weight="600">{{ p.initial }}</text></svg>
+        <div class="min-w-0">
+          <p class="truncate font-semibold">{{ p.name }}</p>
+          <p class="text-[0.8125rem] {% if p.missing %}text-warning{% else %}text-muted{% endif %}">{{ p.status }}</p>
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" class="btn" popovertarget="access-{{ p.index }}">{% if p.assigned %}{{ t.access_change }}{% else %}{{ t.source_assign }}{% endif %}</button>
+        {% if p.assigned %}
+        <form method="post" action="/manage/quellen/{{ id }}/profile/{{ p.index }}" class="contents">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="action" value="remove">
+          <button type="submit" class="btn btn-danger">{{ t.source_unassign }}</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+
+    <div id="access-{{ p.index }}" popover class="dialog">
+      <h3 class="text-lg font-semibold">{{ t.access_heading }} {{ p.name }}</h3>
+      <form method="post" action="/manage/quellen/{{ id }}/profile/{{ p.index }}" class="mt-5 space-y-4" autocomplete="off">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        {% if kind == "jellyfin" %}
+        {% if jellyfin_failed %}
+        <p class="alert-warning">{{ t.jellyfin_users_failed }}</p>
+        {% else %}
+        <div>
+          <label for="jf-user-{{ p.index }}" class="field-label">{{ t.field_jellyfin_user }}</label>
+          <select id="jf-user-{{ p.index }}" name="jellyfin_user" required class="field-input field-select">
+            <option value="">{{ t.jellyfin_user_choose }}</option>
+            {% for u in jellyfin_users %}
+            <option value="{{ u.id }}">{{ u.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div>
+          <label for="jf-pass-{{ p.index }}" class="field-label">{{ t.field_jellyfin_password }}</label>
+          <input id="jf-pass-{{ p.index }}" name="password" type="password" autocomplete="off" maxlength="1000" class="field-input">
+          <p class="field-hint">{{ t.jellyfin_password_hint }}</p>
+        </div>
+        {% endif %}
+        {% else if kind == "plex" %}
+        <div>
+          <label for="plex-token-{{ p.index }}" class="field-label">{{ t.field_plex_token }}</label>
+          <input id="plex-token-{{ p.index }}" name="token" type="password" autocomplete="off" maxlength="1000"{% if p.has_credential %} placeholder="{{ t.secret_unchanged }}"{% else %} required{% endif %} class="field-input">
+          <p class="field-hint">{{ t.plex_token_hint }}</p>
+        </div>
+        {% else %}
+        <div>
+          <label for="xt-user-{{ p.index }}" class="field-label">{{ t.field_username }}</label>
+          <input id="xt-user-{{ p.index }}" name="xtream_username" type="text" autocomplete="off" maxlength="1000"{% if p.has_credential %} placeholder="{{ t.secret_unchanged }}"{% endif %} class="field-input">
+        </div>
+        <div>
+          <label for="xt-pass-{{ p.index }}" class="field-label">{{ t.field_password }}</label>
+          <input id="xt-pass-{{ p.index }}" name="xtream_password" type="password" autocomplete="off" maxlength="1000"{% if p.has_credential %} placeholder="{{ t.secret_unchanged }}"{% endif %} class="field-input">
+          <p class="field-hint">{{ t.xtream_profile_hint }}</p>
+        </div>
+        {% endif %}
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="btn" popovertarget="access-{{ p.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
+          {% if !(kind == "jellyfin" && jellyfin_failed) %}
+          <button type="submit" class="btn-primary">{% if p.assigned %}{{ t.save }}{% else %}{{ t.source_assign }}{% endif %}</button>
+          {% endif %}
+        </div>
+      </form>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+
+<h2 class="section-label mt-10">{{ t.source_delete_heading }}</h2>
+<div class="panel mt-3 flex flex-wrap items-center justify-between gap-4">
+  <p class="text-sm text-muted">{{ t.source_delete_card }}</p>
+  <button type="button" class="btn btn-danger" popovertarget="source-delete">{{ t.source_delete }}</button>
+</div>
+<div id="source-delete" popover class="dialog">
+  <h3 class="text-lg font-semibold">{{ t.source_delete_heading }}</h3>
+  <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ title }}</strong> · {{ t.source_delete_text }}</p>
+  <form method="post" action="/manage/quellen/{{ id }}/loeschen" class="mt-5 flex justify-end gap-2">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="button" class="btn" popovertarget="source-delete" popovertargetaction="hide">{{ t.cancel }}</button>
+    <button type="submit" class="btn btn-danger">{{ t.source_delete_confirm }}</button>
+  </form>
+</div>

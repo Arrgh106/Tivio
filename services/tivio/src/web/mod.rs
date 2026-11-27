@@ -4,6 +4,7 @@ pub mod layout;
 pub mod login;
 pub mod origin;
 pub mod profiles;
+pub mod sources;
 
 use axum::extract::{FromRequestParts, Path};
 use axum::http::request::Parts;
@@ -25,6 +26,7 @@ pub const OVERVIEW_PATH: &str = "/manage";
 pub fn routes() -> Router<AppState> {
     Router::new()
         .merge(profiles::routes())
+        .merge(sources::routes())
         .route(
             crate::session::LOGIN_PATH,
             get(login::form).post(login::submit),

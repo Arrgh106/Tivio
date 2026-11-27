@@ -1,0 +1,106 @@
+<div class="flex flex-wrap items-start justify-between gap-4">
+  <div>
+    <h1 class="page-title">{{ t.sources_title }}</h1>
+    <p class="page-subtitle">{{ t.sources_subtitle }}</p>
+  </div>
+  <a href="/manage/quellen/neu" class="btn-primary">{{ t.sources_add }}</a>
+</div>
+
+<h2 class="section-label mt-10">{{ t.sources_own }}</h2>
+{% if own.is_empty() %}
+<p class="card mt-3 text-sm text-muted">{{ t.sources_empty }}</p>
+{% else %}
+<ul class="mt-3 space-y-3">
+  {% for s in own %}
+  <li class="card" data-source="{{ s.id }}">
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <div class="flex min-w-0 items-center gap-3">
+        <h3 class="min-w-0 truncate text-lg font-semibold">{{ s.name }}</h3>
+        <span class="tag">{{ s.kind }}</span>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <a href="/manage/quellen/{{ s.id }}" class="btn">{{ t.source_edit }}</a>
+        <button type="button" class="btn btn-danger" popovertarget="source-delete-{{ s.id }}">{{ t.source_delete }}</button>
+      </div>
+    </div>
+    <dl class="mt-4 grid gap-x-8 gap-y-3 text-[0.8125rem] sm:flex sm:flex-wrap">
+      <div class="min-w-0">
+        <dt class="text-muted">{{ t.source_address }}</dt>
+        <dd class="truncate">{{ s.address }}</dd>
+      </div>
+      <div class="min-w-0">
+        <dt class="text-muted">{{ t.source_profiles }}</dt>
+        <dd>{{ s.profiles }}</dd>
+      </div>
+    </dl>
+
+    <div id="source-delete-{{ s.id }}" popover class="dialog">
+      <h3 class="text-lg font-semibold">{{ t.source_delete_heading }}</h3>
+      <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ s.name }}</strong> · {{ t.source_delete_text }}</p>
+      <form method="post" action="/manage/quellen/{{ s.id }}/loeschen" class="mt-5 flex justify-end gap-2">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="button" class="btn" popovertarget="source-delete-{{ s.id }}" popovertargetaction="hide">{{ t.cancel }}</button>
+        <button type="submit" class="btn btn-danger">{{ t.source_delete_confirm }}</button>
+      </form>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+{% if !offers.is_empty() %}
+<h2 class="section-label mt-10">{{ t.sources_accepted }}</h2>
+<ul class="mt-3 space-y-3">
+  {% for s in offers %}
+  <li class="card" data-source="{{ s.id }}">
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <div class="flex min-w-0 items-center gap-3">
+        <h3 class="min-w-0 truncate text-lg font-semibold">{{ s.name }}</h3>
+        <span class="tag">{{ s.kind }}</span>
+        <span class="tag">{{ t.tag_via_offer }}</span>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" class="btn" popovertarget="source-assign-{{ s.id }}">{{ t.source_assign_profiles }}</button>
+      </div>
+    </div>
+    <dl class="mt-4 grid gap-x-8 gap-y-3 text-[0.8125rem] sm:flex sm:flex-wrap">
+      <div class="min-w-0">
+        <dt class="text-muted">{{ t.source_owner }}</dt>
+        <dd class="truncate">{{ s.owner }}</dd>
+      </div>
+      <div class="min-w-0">
+        <dt class="text-muted">{{ t.source_profiles }}</dt>
+        <dd>{{ s.profiles }}</dd>
+      </div>
+    </dl>
+
+    <div id="source-assign-{{ s.id }}" popover class="dialog">
+      <h3 class="text-lg font-semibold">{{ t.source_assign_profiles }}</h3>
+      <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ s.name }}</strong> · {{ t.source_offer_hint }}</p>
+      <ul class="mt-5 divide-y divide-line">
+        {% for p in s.toggles %}
+        <li class="flex items-center justify-between gap-3 py-2.5">
+          <div class="flex min-w-0 items-center gap-3">
+            <svg class="avatar-sm" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ p.color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="16" font-weight="600">{{ p.initial }}</text></svg>
+            <span class="min-w-0 truncate text-sm font-medium">{{ p.name }}</span>
+          </div>
+          <form method="post" action="/manage/quellen/{{ s.id }}/profile/{{ p.index }}" class="contents">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            {% if p.assigned %}
+            <input type="hidden" name="action" value="remove">
+            <button type="submit" class="btn btn-danger">{{ t.source_unassign }}</button>
+            {% else %}
+            <button type="submit" class="btn">{{ t.source_assign }}</button>
+            {% endif %}
+          </form>
+        </li>
+        {% endfor %}
+      </ul>
+      <div class="mt-5 flex justify-end">
+        <button type="button" class="btn" popovertarget="source-assign-{{ s.id }}" popovertargetaction="hide">{{ t.close }}</button>
+      </div>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}

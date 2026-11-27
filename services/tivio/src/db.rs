@@ -476,9 +476,22 @@ async fn managed_source(
     .ok_or(Error::NotFound)
 }
 
-/// Creates a source for `owner`: the owner itself or an admin.
+/// [`create_source_in`] on its own.
 pub async fn create_source(
     db: &PgPool,
+    key: &[u8; 32],
+    actor: &Actor,
+    owner: UserId,
+    new: NewSource,
+) -> Result<Source, Error> {
+    let mut conn = db.acquire().await?;
+    create_source_in(&mut conn, key, actor, owner, new).await
+}
+
+/// Creates a source for `owner` (the owner itself or an admin), inside the
+/// caller's transaction, so the web layer can write its audit entry with it.
+pub async fn create_source_in(
+    conn: &mut sqlx::PgConnection,
     key: &[u8; 32],
     actor: &Actor,
     owner: UserId,
@@ -506,13 +519,12 @@ pub async fn create_source(
     .bind(&new.public_url)
     .bind(&new.config)
     .bind(secret_enc)
-    .fetch_one(db)
+    .fetch_one(conn)
     .await?;
     Ok(source)
 }
 
-/// Updates a source the actor manages; returns it and every profile (of any
-/// account) that has it assigned.
+/// [`update_source_in`] in its own transaction.
 pub async fn update_source(
     db: &PgPool,
     key: &[u8; 32],
@@ -521,7 +533,23 @@ pub async fn update_source(
     change: UpdateSource,
 ) -> Result<(Source, Vec<ProfileRef>), Error> {
     let mut tx = db.begin().await?;
-    let kind = managed_source(&mut tx, actor, id, "FOR UPDATE").await?.kind;
+    let result = update_source_in(&mut tx, key, actor, id, change).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+/// Updates a source the actor manages, inside the caller's transaction;
+/// returns it and every profile (of any account) that has it assigned.
+pub async fn update_source_in(
+    conn: &mut sqlx::PgConnection,
+    key: &[u8; 32],
+    actor: &Actor,
+    id: uuid::Uuid,
+    change: UpdateSource,
+) -> Result<(Source, Vec<ProfileRef>), Error> {
+    let kind = managed_source(&mut *conn, actor, id, "FOR UPDATE")
+        .await?
+        .kind;
     let (replace_secret, secret_enc) = match &change.secret {
         SecretChange::Keep => (false, None),
         SecretChange::Clear => (true, None),
@@ -542,15 +570,13 @@ pub async fn update_source(
     .bind(&change.config)
     .bind(replace_secret)
     .bind(secret_enc)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *conn)
     .await?;
-    let affected = assigned_profiles(&mut tx, id, None).await?;
-    tx.commit().await?;
+    let affected = assigned_profiles(conn, id, None).await?;
     Ok((source, affected))
 }
 
-/// Deletes a source the actor manages, with its offers and assignments;
-/// returns the profiles (of any account) that had it assigned.
+/// [`delete_source_in`] in its own transaction.
 pub async fn delete_source(
     db: &PgPool,
     public_url: &str,
@@ -558,23 +584,36 @@ pub async fn delete_source(
     id: uuid::Uuid,
 ) -> Result<Vec<ProfileRef>, Error> {
     let mut tx = db.begin().await?;
+    let affected = delete_source_in(&mut tx, public_url, actor, id).await?;
+    tx.commit().await?;
+    Ok(affected)
+}
+
+/// Deletes a source the actor manages, with its offers and assignments,
+/// inside the caller's transaction; returns the profiles (of any account)
+/// that had it assigned.
+pub async fn delete_source_in(
+    conn: &mut sqlx::PgConnection,
+    public_url: &str,
+    actor: &Actor,
+    id: uuid::Uuid,
+) -> Result<Vec<ProfileRef>, Error> {
     // Lock first: a concurrent assign either finishes before (and is returned
     // here) or fails on the missing source afterwards.
-    managed_source(&mut tx, actor, id, "FOR UPDATE").await?;
+    managed_source(&mut *conn, actor, id, "FOR UPDATE").await?;
     let rows: Vec<(UserId, i16)> = sqlx::query_as(
         "DELETE FROM tivio.profile_sources WHERE source_id = $1
           RETURNING user_id, profile_index",
     )
     .bind(id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *conn)
     .await?;
     sqlx::query("DELETE FROM tivio.sources WHERE id = $1")
         .bind(id)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
     let affected = profile_refs(rows);
-    sync_addon_rows(&mut tx, public_url, &affected).await?;
-    tx.commit().await?;
+    sync_addon_rows(conn, public_url, &affected).await?;
     Ok(affected)
 }
 
@@ -883,8 +922,7 @@ pub async fn assign_in(
     Ok(())
 }
 
-/// Removes a source from a profile: admins, the source's owner, or the
-/// account the profile belongs to.
+/// [`unassign_in`] in its own transaction.
 pub async fn unassign(
     db: &PgPool,
     public_url: &str,
@@ -892,11 +930,31 @@ pub async fn unassign(
     source_id: uuid::Uuid,
     target: ProfileRef,
 ) -> Result<(), Error> {
-    let source = get_source(db, source_id).await?.ok_or(Error::NotFound)?;
+    let mut tx = db.begin().await?;
+    unassign_in(&mut tx, public_url, actor, source_id, target).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Removes a source from a profile, inside the caller's transaction: admins,
+/// the source's owner, or the account the profile belongs to.
+pub async fn unassign_in(
+    conn: &mut sqlx::PgConnection,
+    public_url: &str,
+    actor: &Actor,
+    source_id: uuid::Uuid,
+    target: ProfileRef,
+) -> Result<(), Error> {
+    let source = sqlx::query_as::<_, Source>(&format!(
+        "SELECT {SOURCE_COLUMNS} FROM tivio.sources WHERE id = $1"
+    ))
+    .bind(source_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(Error::NotFound)?;
     if !crate::authz::can_manage_source(actor, &source) && actor.user_id != target.user_id {
         return Err(Error::NotFound);
     }
-    let mut tx = db.begin().await?;
     let deleted = sqlx::query(
         "DELETE FROM tivio.profile_sources
           WHERE source_id = $1 AND user_id = $2 AND profile_index = $3",
@@ -904,13 +962,12 @@ pub async fn unassign(
     .bind(source_id)
     .bind(target.user_id)
     .bind(target.profile_index)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
     if deleted.rows_affected() == 0 {
         return Err(Error::NotFound);
     }
-    crate::addon_rows::sync_profile_addon_in(&mut tx, public_url, target).await?;
-    tx.commit().await?;
+    crate::addon_rows::sync_profile_addon_in(conn, public_url, target).await?;
     Ok(())
 }
 
@@ -1316,5 +1373,81 @@ pub async fn open_offer_count(db: &PgPool, actor: &Actor, user: UserId) -> Resul
     )
     .bind(user)
     .fetch_one(db)
+    .await?)
+}
+
+// ---------------------------------------------------------------------------
+// Source pages
+// ---------------------------------------------------------------------------
+
+/// A source offered to the account and accepted: what the recipient may see
+/// (never addresses or credentials).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct AcceptedSource {
+    pub id: uuid::Uuid,
+    pub name: String,
+    pub kind: SourceType,
+    /// `accounts_meta.display_name` of the owner, else its e-mail address.
+    pub owner_name: String,
+}
+
+/// An assignment of one source in one of the account's profiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
+pub struct SourceProfile {
+    pub profile_index: i16,
+    /// A profile-level credential is stored (it is never decrypted here).
+    pub has_credential: bool,
+}
+
+/// Sources the account owns, by name.
+pub async fn owned_sources(db: &PgPool, actor: &Actor, user: UserId) -> Result<Vec<Source>, Error> {
+    ensure_account(actor, user)?;
+    Ok(sqlx::query_as::<_, Source>(&format!(
+        "SELECT {SOURCE_COLUMNS} FROM tivio.sources WHERE owner_user_id = $1 ORDER BY name, id"
+    ))
+    .bind(user)
+    .fetch_all(db)
+    .await?)
+}
+
+/// Offers the account has accepted, by name.
+pub async fn accepted_sources(
+    db: &PgPool,
+    actor: &Actor,
+    user: UserId,
+) -> Result<Vec<AcceptedSource>, Error> {
+    ensure_account(actor, user)?;
+    Ok(sqlx::query_as(
+        "SELECT s.id, s.name, s.type AS kind,
+                coalesce(nullif(btrim(m.display_name), ''), u.email::text, '') AS owner_name
+           FROM tivio.source_offers o
+           JOIN tivio.sources s ON s.id = o.source_id
+           LEFT JOIN tivio.accounts_meta m ON m.user_id = s.owner_user_id
+           LEFT JOIN auth.users u ON u.id = s.owner_user_id
+          WHERE o.to_user_id = $1 AND o.state = 'accepted'
+          ORDER BY s.name, s.id",
+    )
+    .bind(user)
+    .fetch_all(db)
+    .await?)
+}
+
+/// The account's profiles that have `source_id` assigned.
+pub async fn source_profiles(
+    db: &PgPool,
+    actor: &Actor,
+    user: UserId,
+    source_id: uuid::Uuid,
+) -> Result<Vec<SourceProfile>, Error> {
+    ensure_account(actor, user)?;
+    Ok(sqlx::query_as(
+        "SELECT profile_index, credential_enc IS NOT NULL AS has_credential
+           FROM tivio.profile_sources
+          WHERE source_id = $1 AND user_id = $2
+          ORDER BY profile_index",
+    )
+    .bind(source_id)
+    .bind(user)
+    .fetch_all(db)
     .await?)
 }

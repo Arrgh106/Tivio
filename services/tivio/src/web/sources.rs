@@ -1,0 +1,1232 @@
+//! Source pages under `/manage/quellen`: the account's own sources (create,
+//! edit, connection test, delete, per-profile access) and the offers it has
+//! accepted (assign to its profiles only).
+//!
+//! Only the signed-in account's own sources open here, admins included (the
+//! admin view of all sources is a separate page): any other id is `404`
+//! without data, whether it does not exist, belongs to someone else or is an
+//! accepted offer (those only allow `…/profile/{index}`). Secrets are never
+//! sent back: secret fields are not prefilled, connection tests and errors
+//! only name a coarse outcome. Every change writes its audit entry in the
+//! same transaction.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::time::Duration;
+
+use askama::Template;
+use axum::extract::{FromRequestParts, Path, State};
+use axum::http::StatusCode;
+use axum::http::request::Parts;
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Form, Router};
+use reqwest::Url;
+use serde::Deserialize;
+use serde_json::json;
+
+use super::profiles::{ProfileIndex, kind_label, not_found, parse_color};
+use super::{Account, layout};
+use crate::AppState;
+use crate::db::{
+    self, AccessCredential, Actor, Profile, ProfileRef, SecretChange, Source, SourceSecret,
+    SourceType,
+};
+use crate::i18n::{Lang, Texts};
+use crate::providers::{Probe, jellyfin, plex, xtream};
+
+const LIST_PATH: &str = "/manage/quellen";
+const NAME_MAX_CHARS: usize = 60;
+const URL_MAX_LEN: usize = 500;
+const SECRET_MAX_LEN: usize = 1000;
+/// Limit for every request the pages make to a media server.
+pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route(LIST_PATH, get(list))
+        .route("/manage/quellen/neu", get(new_form).post(create))
+        .route("/manage/quellen/{id}", get(edit).post(update))
+        .route("/manage/quellen/{id}/test", post(test))
+        .route("/manage/quellen/{id}/profile/{index}", post(assign))
+        .route("/manage/quellen/{id}/loeschen", post(delete))
+}
+
+fn internal(lang: Lang, e: impl std::fmt::Display) -> Response {
+    tracing::error!(error = %e, "Quellenverwaltung: Fehler");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        lang.texts().error_internal,
+    )
+        .into_response()
+}
+
+fn see_other(path: &str) -> Response {
+    Redirect::to(path).into_response()
+}
+
+fn edit_path(id: uuid::Uuid) -> String {
+    format!("{LIST_PATH}/{id}")
+}
+
+/// Audit target of a source: `source:{id}`.
+fn audit_target(id: uuid::Uuid) -> String {
+    format!("source:{id}")
+}
+
+fn kind_value(kind: SourceType) -> &'static str {
+    match kind {
+        SourceType::Jellyfin => "jellyfin",
+        SourceType::Plex => "plex",
+        SourceType::Xtream => "xtream",
+        SourceType::M3u => "m3u",
+    }
+}
+
+/// `None` when `future` takes longer than [`REMOTE_TIMEOUT`].
+async fn within<T>(future: impl Future<Output = T>) -> Option<T> {
+    tokio::time::timeout(REMOTE_TIMEOUT, future).await.ok()
+}
+
+/// The `{id}` of a source route; `404` unless it is a UUID.
+pub struct SourceId(uuid::Uuid);
+
+impl<S: Send + Sync> FromRequestParts<S> for SourceId {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
+        let Path(params) = Path::<HashMap<String, String>>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| not_found())?;
+        params
+            .get("id")
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .map(SourceId)
+            .ok_or_else(not_found)
+    }
+}
+
+/// A source of the signed-in account; `None` for every other id (the
+/// handlers answer `404`).
+async fn own_source(
+    state: &AppState,
+    actor: &Actor,
+    id: uuid::Uuid,
+) -> Result<Option<Source>, db::Error> {
+    Ok(db::get_source_for(&state.db, actor, id)
+        .await?
+        .filter(|source| source.owner_user_id == actor.user_id))
+}
+
+/// Where the server itself sends its requests.
+fn query_url(source: &Source) -> Option<Url> {
+    Url::parse(source.internal_url.as_deref().unwrap_or(&source.public_url)).ok()
+}
+
+async fn stored_secret(state: &AppState, actor: &Actor, source: &Source) -> Option<SourceSecret> {
+    match db::source_secret(&state.db, &state.config.secret_key, actor, source.id).await {
+        Ok(Some(plain)) => SourceSecret::parse(source.kind, &plain).ok().flatten(),
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!(source = %source.id, error = %e, "Quellen-Zugang nicht lesbar");
+            None
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// View models
+// ---------------------------------------------------------------------------
+
+/// A profile as the source pages show it.
+struct ProfileChip {
+    index: i16,
+    name: String,
+    initial: String,
+    color: String,
+}
+
+fn chips(t: &Texts, profiles: Vec<Profile>) -> Vec<ProfileChip> {
+    profiles
+        .into_iter()
+        .map(|p| {
+            let name = match p.name.trim() {
+                "" => format!("{} {}", t.profile_fallback, p.profile_index),
+                name => name.to_owned(),
+            };
+            ProfileChip {
+                index: p.profile_index,
+                initial: name
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().collect())
+                    .unwrap_or_default(),
+                color: parse_color(&p.avatar_color_hex)
+                    .unwrap_or_else(|| db::DEFAULT_AVATAR_COLOR.to_owned()),
+                name,
+            }
+        })
+        .collect()
+}
+
+/// Form values that may be shown again: never a secret, and an address only
+/// when it carries no credentials.
+#[derive(Default)]
+struct Values {
+    kind: String,
+    name: String,
+    public_url: String,
+    internal_url: String,
+}
+
+fn echo_url(value: &str) -> String {
+    if value.contains('@') {
+        String::new()
+    } else {
+        value.trim().to_owned()
+    }
+}
+
+impl Values {
+    fn from_form(form: &SourceForm) -> Values {
+        Values {
+            kind: form.kind.clone(),
+            name: form.name.trim().to_owned(),
+            public_url: echo_url(&form.public_url),
+            internal_url: echo_url(&form.internal_url),
+        }
+    }
+
+    fn from_source(source: &Source) -> Values {
+        Values {
+            kind: kind_value(source.kind).to_owned(),
+            name: source.name.clone(),
+            public_url: source.public_url.clone(),
+            internal_url: source.internal_url.clone().unwrap_or_default(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// List
+// ---------------------------------------------------------------------------
+
+struct OwnCard {
+    id: uuid::Uuid,
+    name: String,
+    kind: &'static str,
+    address: String,
+    profiles: String,
+}
+
+struct Toggle {
+    index: i16,
+    name: String,
+    initial: String,
+    color: String,
+    assigned: bool,
+}
+
+struct OfferCard {
+    id: uuid::Uuid,
+    name: String,
+    kind: &'static str,
+    owner: String,
+    profiles: String,
+    toggles: Vec<Toggle>,
+}
+
+#[derive(Template)]
+#[template(path = "sources.html")]
+struct ListTemplate<'a> {
+    t: &'static Texts,
+    csrf: &'a str,
+    own: Vec<OwnCard>,
+    offers: Vec<OfferCard>,
+}
+
+pub async fn list(State(state): State<AppState>, lang: Lang, account: Account) -> Response {
+    let t = lang.texts();
+    let actor = &account.actor;
+    let me = actor.user_id;
+    let loaded = async {
+        Ok::<_, db::Error>((
+            db::owned_sources(&state.db, actor, me).await?,
+            db::accepted_sources(&state.db, actor, me).await?,
+            db::list_profiles(&state.db, actor, me).await?,
+            db::profile_source_names(&state.db, actor, me).await?,
+        ))
+    }
+    .await;
+    let (owned, accepted, profiles, assigned) = match loaded {
+        Ok(loaded) => loaded,
+        Err(e) => return internal(lang, e),
+    };
+    let profiles = chips(t, profiles);
+    let names_of = |source: uuid::Uuid| {
+        let names: Vec<&str> = profiles
+            .iter()
+            .filter(|p| {
+                assigned
+                    .iter()
+                    .any(|a| a.source_id == source && a.profile_index == p.index)
+            })
+            .map(|p| p.name.as_str())
+            .collect();
+        if names.is_empty() {
+            t.source_no_profiles.to_owned()
+        } else {
+            names.join(", ")
+        }
+    };
+    let own = owned
+        .iter()
+        .map(|s| OwnCard {
+            id: s.id,
+            name: s.name.clone(),
+            kind: kind_label(s.kind),
+            address: s.public_url.clone(),
+            profiles: names_of(s.id),
+        })
+        .collect();
+    let offers = accepted
+        .iter()
+        .map(|s| OfferCard {
+            id: s.id,
+            name: s.name.clone(),
+            kind: kind_label(s.kind),
+            owner: s.owner_name.clone(),
+            profiles: names_of(s.id),
+            toggles: profiles
+                .iter()
+                .map(|p| Toggle {
+                    index: p.index,
+                    name: p.name.clone(),
+                    initial: p.initial.clone(),
+                    color: p.color.clone(),
+                    assigned: assigned
+                        .iter()
+                        .any(|a| a.source_id == s.id && a.profile_index == p.index),
+                })
+                .collect(),
+        })
+        .collect();
+    let body = layout::render(&ListTemplate {
+        t,
+        csrf: &account.csrf,
+        own,
+        offers,
+    });
+    layout::page(
+        lang,
+        t.sources_title,
+        Some(account.viewer(layout::Nav::Sources)),
+        body,
+    )
+    .into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Create
+// ---------------------------------------------------------------------------
+
+struct KindOption {
+    value: &'static str,
+    label: &'static str,
+    hint: &'static str,
+    checked: bool,
+}
+
+#[derive(Template)]
+#[template(path = "source_new.html")]
+struct NewTemplate<'a> {
+    t: &'static Texts,
+    csrf: &'a str,
+    values: Values,
+    kinds: Vec<KindOption>,
+    error: Option<&'a str>,
+}
+
+fn new_page(
+    lang: Lang,
+    account: &Account,
+    status: StatusCode,
+    values: Values,
+    error: Option<&str>,
+) -> Response {
+    let t = lang.texts();
+    let selected = match values.kind.as_str() {
+        kind @ ("plex" | "xtream") => kind,
+        _ => "jellyfin",
+    };
+    let kinds = [
+        ("jellyfin", "Jellyfin", t.kind_jellyfin_hint),
+        ("plex", "Plex", t.kind_plex_hint),
+        ("xtream", "Xtream", t.kind_xtream_hint),
+    ]
+    .into_iter()
+    .map(|(value, label, hint)| KindOption {
+        value,
+        label,
+        hint,
+        checked: value == selected,
+    })
+    .collect();
+    let body = layout::render(&NewTemplate {
+        t,
+        csrf: &account.csrf,
+        values,
+        kinds,
+        error,
+    });
+    (
+        status,
+        layout::page(
+            lang,
+            t.source_new_title,
+            Some(account.viewer(layout::Nav::Sources)),
+            body,
+        ),
+    )
+        .into_response()
+}
+
+pub async fn new_form(lang: Lang, account: Account) -> Response {
+    new_page(lang, &account, StatusCode::OK, Values::default(), None)
+}
+
+/// The create and edit form. Secrets are only read, never shown again.
+#[derive(Deserialize, Default)]
+pub struct SourceForm {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    public_url: String,
+    #[serde(default)]
+    internal_url: String,
+    #[serde(default)]
+    admin_key: String,
+    #[serde(default)]
+    xtream_username: String,
+    #[serde(default)]
+    xtream_password: String,
+}
+
+/// An http(s) address with a host and without credentials, query or fragment.
+fn valid_url(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > URL_MAX_LEN {
+        return None;
+    }
+    let url = Url::parse(value).ok()?;
+    let ok = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some_and(|h| !h.is_empty())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    ok.then(|| value.to_owned())
+}
+
+fn valid_secret(value: &str) -> bool {
+    value.len() <= SECRET_MAX_LEN && !value.chars().any(char::is_control)
+}
+
+/// Name and addresses of a source.
+struct Common {
+    name: String,
+    public_url: String,
+    internal_url: Option<String>,
+}
+
+impl SourceForm {
+    fn common(&self, t: &'static Texts) -> Result<Common, &'static str> {
+        let name = self.name.trim();
+        if name.is_empty()
+            || name.chars().count() > NAME_MAX_CHARS
+            || name.chars().any(char::is_control)
+        {
+            return Err(t.error_source_name);
+        }
+        let public_url = valid_url(&self.public_url).ok_or(t.error_source_url)?;
+        let internal_url = match self.internal_url.trim() {
+            "" => None,
+            value => Some(valid_url(value).ok_or(t.error_source_url)?),
+        };
+        Ok(Common {
+            name: name.to_owned(),
+            public_url,
+            internal_url,
+        })
+    }
+
+    /// Admin key and Xtream login as entered (`None` when left empty).
+    fn admin_key(&self, t: &'static Texts) -> Result<Option<String>, &'static str> {
+        match self.admin_key.trim() {
+            "" => Ok(None),
+            key if valid_secret(key) => Ok(Some(key.to_owned())),
+            _ => Err(t.error_admin_key),
+        }
+    }
+
+    fn xtream_login(
+        &self,
+        t: &'static Texts,
+    ) -> Result<(Option<String>, Option<String>), &'static str> {
+        let username = self.xtream_username.trim();
+        let password = self.xtream_password.as_str();
+        if !valid_secret(username) || !valid_secret(password) {
+            return Err(t.error_xtream_login);
+        }
+        let some = |v: &str| (!v.is_empty()).then(|| v.to_owned());
+        Ok((some(username), some(password)))
+    }
+}
+
+pub async fn create(
+    State(state): State<AppState>,
+    lang: Lang,
+    account: Account,
+    Form(form): Form<SourceForm>,
+) -> Response {
+    let t = lang.texts();
+    let values = Values::from_form(&form);
+    let kind = match form.kind.as_str() {
+        "jellyfin" => SourceType::Jellyfin,
+        "plex" => SourceType::Plex,
+        "xtream" => SourceType::Xtream,
+        // M3U follows in phase 2.
+        _ => {
+            return new_page(
+                lang,
+                &account,
+                StatusCode::BAD_REQUEST,
+                values,
+                Some(t.error_source_kind),
+            );
+        }
+    };
+    let invalid = |message| {
+        new_page(
+            lang,
+            &account,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Values::from_form(&form),
+            Some(message),
+        )
+    };
+    let common = match form.common(t) {
+        Ok(common) => common,
+        Err(message) => return invalid(message),
+    };
+    let secret = match kind {
+        SourceType::Jellyfin => match form.admin_key(t) {
+            Ok(Some(admin_key)) => Some(SourceSecret::JellyfinAdmin { admin_key }),
+            Ok(None) => return invalid(t.error_admin_key),
+            Err(message) => return invalid(message),
+        },
+        SourceType::Xtream => match form.xtream_login(t) {
+            Ok((Some(username), Some(password))) => {
+                Some(SourceSecret::Xtream { username, password })
+            }
+            Ok(_) => return invalid(t.error_xtream_login),
+            Err(message) => return invalid(message),
+        },
+        SourceType::Plex | SourceType::M3u => None,
+    };
+    let new = db::NewSource {
+        kind,
+        name: common.name,
+        internal_url: common.internal_url,
+        public_url: common.public_url,
+        config: json!({}),
+        secret: secret.map(|s| s.to_json()),
+    };
+    let actor = &account.actor;
+    let created = async {
+        let mut tx = state.db.begin().await?;
+        let source =
+            db::create_source_in(&mut tx, &state.config.secret_key, actor, actor.user_id, new)
+                .await?;
+        db::audit(
+            &mut *tx,
+            actor,
+            "source.create",
+            &audit_target(source.id),
+            json!({ "name": source.name, "type": kind_value(kind) }),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok::<_, db::Error>(source.id)
+    }
+    .await;
+    match created {
+        Ok(id) => see_other(&edit_path(id)),
+        Err(e) => internal(lang, e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Edit page
+// ---------------------------------------------------------------------------
+
+/// One profile on the edit page with the state of its access.
+struct AccessRow {
+    index: i16,
+    name: String,
+    initial: String,
+    color: String,
+    assigned: bool,
+    has_credential: bool,
+    status: &'static str,
+    /// The profile is assigned but gets no streams (no access stored).
+    missing: bool,
+}
+
+struct PlexConfirm {
+    index: i16,
+    name: String,
+}
+
+struct JellyfinUser {
+    id: String,
+    name: String,
+}
+
+#[derive(Template)]
+#[template(path = "source_edit.html")]
+struct EditTemplate<'a> {
+    t: &'static Texts,
+    csrf: &'a str,
+    id: uuid::Uuid,
+    title: String,
+    kind: &'static str,
+    kind_label: &'static str,
+    values: Values,
+    error: Option<&'a str>,
+    rows: Vec<AccessRow>,
+    jellyfin_users: Vec<JellyfinUser>,
+    jellyfin_failed: bool,
+    plex_confirm: Option<PlexConfirm>,
+}
+
+/// The Jellyfin server's users, listed with the stored admin key.
+async fn jellyfin_users(
+    state: &AppState,
+    actor: &Actor,
+    source: &Source,
+) -> Option<Vec<(String, String)>> {
+    let Some(SourceSecret::JellyfinAdmin { admin_key }) = stored_secret(state, actor, source).await
+    else {
+        return None;
+    };
+    let url = query_url(source)?;
+    match within(jellyfin::list_users(&url, &admin_key)).await {
+        Some(Ok(users)) => Some(users),
+        Some(Err(e)) => {
+            tracing::info!(source = %source.id, error = %e, "Jellyfin-Benutzer nicht ladbar");
+            None
+        }
+        None => {
+            tracing::info!(source = %source.id, "Jellyfin-Benutzer: Zeitlimit");
+            None
+        }
+    }
+}
+
+/// What the edit page shows besides the stored state.
+struct EditView<'a> {
+    status: StatusCode,
+    values: Values,
+    error: Option<&'a str>,
+    /// Profile whose Plex owner token needs the acknowledgement.
+    plex_confirm: Option<i16>,
+}
+
+impl EditView<'_> {
+    fn of(source: &Source) -> EditView<'static> {
+        EditView {
+            status: StatusCode::OK,
+            values: Values::from_source(source),
+            error: None,
+            plex_confirm: None,
+        }
+    }
+}
+
+/// Renders the edit page of an own source.
+async fn edit_page(
+    state: &AppState,
+    lang: Lang,
+    account: &Account,
+    source: &Source,
+    view: EditView<'_>,
+) -> Response {
+    let EditView {
+        status,
+        values,
+        error,
+        plex_confirm,
+    } = view;
+    let t = lang.texts();
+    let actor = &account.actor;
+    let me = actor.user_id;
+    let loaded = async {
+        Ok::<_, db::Error>((
+            db::list_profiles(&state.db, actor, me).await?,
+            db::source_profiles(&state.db, actor, me, source.id).await?,
+        ))
+    }
+    .await;
+    let (profiles, assigned) = match loaded {
+        Ok(loaded) => loaded,
+        Err(e) => return internal(lang, e),
+    };
+    let rows: Vec<AccessRow> = chips(t, profiles)
+        .into_iter()
+        .map(|p| {
+            let assignment = assigned.iter().find(|a| a.profile_index == p.index);
+            let has_credential = assignment.is_some_and(|a| a.has_credential);
+            let (status, missing) = match assignment {
+                None => (t.access_none, false),
+                Some(_) if has_credential => (t.access_own, false),
+                Some(_) if source.kind == SourceType::Xtream => (t.access_source_wide, false),
+                Some(_) => (t.access_missing, true),
+            };
+            AccessRow {
+                index: p.index,
+                name: p.name,
+                initial: p.initial,
+                color: p.color,
+                assigned: assignment.is_some(),
+                has_credential,
+                status,
+                missing,
+            }
+        })
+        .collect();
+    let (jellyfin_users, jellyfin_failed) = if source.kind == SourceType::Jellyfin {
+        match jellyfin_users(state, actor, source).await {
+            Some(users) => (
+                users
+                    .into_iter()
+                    .map(|(id, name)| JellyfinUser { id, name })
+                    .collect(),
+                false,
+            ),
+            None => (Vec::new(), true),
+        }
+    } else {
+        (Vec::new(), false)
+    };
+    let plex_confirm = plex_confirm.and_then(|index| {
+        rows.iter().find(|r| r.index == index).map(|r| PlexConfirm {
+            index,
+            name: r.name.clone(),
+        })
+    });
+    let body = layout::render(&EditTemplate {
+        t,
+        csrf: &account.csrf,
+        id: source.id,
+        title: source.name.clone(),
+        kind: kind_value(source.kind),
+        kind_label: kind_label(source.kind),
+        values,
+        error,
+        rows,
+        jellyfin_users,
+        jellyfin_failed,
+        plex_confirm,
+    });
+    (
+        status,
+        layout::page(
+            lang,
+            &source.name,
+            Some(account.viewer(layout::Nav::Sources)),
+            body,
+        ),
+    )
+        .into_response()
+}
+
+pub async fn edit(
+    State(state): State<AppState>,
+    lang: Lang,
+    account: Account,
+    SourceId(id): SourceId,
+) -> Response {
+    let source = match own_source(&state, &account.actor, id).await {
+        Ok(Some(source)) => source,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(lang, e),
+    };
+    edit_page(&state, lang, &account, &source, EditView::of(&source)).await
+}
+
+pub async fn update(
+    State(state): State<AppState>,
+    lang: Lang,
+    account: Account,
+    SourceId(id): SourceId,
+    Form(form): Form<SourceForm>,
+) -> Response {
+    let t = lang.texts();
+    let actor = &account.actor;
+    let source = match own_source(&state, actor, id).await {
+        Ok(Some(source)) => source,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(lang, e),
+    };
+    let checked = async {
+        let common = form.common(t)?;
+        let secret = match source.kind {
+            SourceType::Jellyfin => match form.admin_key(t)? {
+                Some(admin_key) => {
+                    SecretChange::Set(SourceSecret::JellyfinAdmin { admin_key }.to_json())
+                }
+                None => SecretChange::Keep,
+            },
+            SourceType::Xtream => match form.xtream_login(t)? {
+                (None, None) => SecretChange::Keep,
+                // Each field left empty keeps its stored value.
+                (username, password) => {
+                    let (old_user, old_pass) = match stored_secret(&state, actor, &source).await {
+                        Some(SourceSecret::Xtream { username, password }) => {
+                            (Some(username), Some(password))
+                        }
+                        _ => (None, None),
+                    };
+                    match (username.or(old_user), password.or(old_pass)) {
+                        (Some(username), Some(password)) => {
+                            SecretChange::Set(SourceSecret::Xtream { username, password }.to_json())
+                        }
+                        _ => return Err(t.error_xtream_login),
+                    }
+                }
+            },
+            SourceType::Plex | SourceType::M3u => SecretChange::Keep,
+        };
+        Ok((common, secret))
+    }
+    .await;
+    let (common, secret) = match checked {
+        Ok(checked) => checked,
+        Err(message) => {
+            let mut values = Values::from_form(&form);
+            values.kind = kind_value(source.kind).to_owned();
+            let view = EditView {
+                status: StatusCode::UNPROCESSABLE_ENTITY,
+                values,
+                error: Some(message),
+                plex_confirm: None,
+            };
+            return edit_page(&state, lang, &account, &source, view).await;
+        }
+    };
+    let secret_changed = matches!(secret, SecretChange::Set(_));
+    let change = db::UpdateSource {
+        name: common.name,
+        internal_url: common.internal_url,
+        public_url: common.public_url,
+        config: source.config.clone(),
+        secret,
+    };
+    let updated = async {
+        let mut tx = state.db.begin().await?;
+        let (source, _) =
+            db::update_source_in(&mut tx, &state.config.secret_key, actor, id, change).await?;
+        db::audit(
+            &mut *tx,
+            actor,
+            "source.update",
+            &audit_target(id),
+            json!({ "name": source.name, "secret_changed": secret_changed }),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok::<_, db::Error>(())
+    }
+    .await;
+    match updated {
+        Ok(()) => see_other(&edit_path(id)),
+        Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
+        Err(e) => internal(lang, e),
+    }
+}
+
+pub async fn delete(
+    State(state): State<AppState>,
+    lang: Lang,
+    account: Account,
+    SourceId(id): SourceId,
+) -> Response {
+    let actor = &account.actor;
+    let source = match own_source(&state, actor, id).await {
+        Ok(Some(source)) => source,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(lang, e),
+    };
+    let deleted = async {
+        let mut tx = state.db.begin().await?;
+        let affected = db::delete_source_in(&mut tx, &state.config.public_url, actor, id).await?;
+        db::audit(
+            &mut *tx,
+            actor,
+            "source.delete",
+            &audit_target(id),
+            json!({ "name": source.name, "profiles": affected.len() }),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok::<_, db::Error>(())
+    }
+    .await;
+    match deleted {
+        Ok(()) => see_other(LIST_PATH),
+        Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
+        Err(e) => internal(lang, e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Connection test (htmx)
+// ---------------------------------------------------------------------------
+
+#[derive(Template)]
+#[template(path = "source_test.html")]
+struct TestTemplate {
+    ok: bool,
+    text: &'static str,
+}
+
+/// Tests the connection over the internal address with the stored secret.
+async fn probe(state: &AppState, actor: &Actor, source: &Source) -> Probe {
+    let Some(url) = query_url(source) else {
+        return Probe::Unreachable;
+    };
+    let secret = stored_secret(state, actor, source).await;
+    let check = async {
+        match (source.kind, secret) {
+            (SourceType::Jellyfin, Some(SourceSecret::JellyfinAdmin { admin_key })) => {
+                jellyfin::probe(&url, &admin_key).await
+            }
+            (SourceType::Plex, _) => plex::probe(&url).await,
+            (SourceType::Xtream, Some(SourceSecret::Xtream { username, password })) => {
+                xtream::probe(&url, &username, &password).await
+            }
+            // No stored credential to test with.
+            _ => Probe::AuthFailed,
+        }
+    };
+    within(check).await.unwrap_or(Probe::Unreachable)
+}
+
+pub async fn test(
+    State(state): State<AppState>,
+    lang: Lang,
+    account: Account,
+    SourceId(id): SourceId,
+) -> Response {
+    let t = lang.texts();
+    let source = match own_source(&state, &account.actor, id).await {
+        Ok(Some(source)) => source,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(lang, e),
+    };
+    let outcome = probe(&state, &account.actor, &source).await;
+    tracing::info!(source = %id, ?outcome, "Verbindungstest");
+    let (ok, text) = match outcome {
+        Probe::Connected => (true, t.test_connected),
+        Probe::Unreachable => (false, t.test_unreachable),
+        Probe::AuthFailed => (false, t.test_auth_failed),
+        Probe::Unexpected => (false, t.test_unexpected),
+    };
+    Html(layout::render(&TestTemplate { ok, text })).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Assignment to a profile
+// ---------------------------------------------------------------------------
+
+/// Assign (default) or remove (`action=remove`) a source for one profile,
+/// with the profile's own access for own sources. Passwords are only used
+/// for the Jellyfin login and never stored or shown.
+#[derive(Deserialize, Default)]
+pub struct AccessForm {
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    jellyfin_user: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    token: String,
+    #[serde(default)]
+    owner_ack: String,
+    #[serde(default)]
+    xtream_username: String,
+    #[serde(default)]
+    xtream_password: String,
+}
+
+/// Logs the chosen Jellyfin user in once and returns its access.
+async fn jellyfin_access(
+    state: &AppState,
+    t: &'static Texts,
+    actor: &Actor,
+    source: &Source,
+    form: &AccessForm,
+) -> Result<AccessCredential, &'static str> {
+    let user_id = form.jellyfin_user.trim();
+    if user_id.is_empty() {
+        return Err(t.error_jellyfin_user);
+    }
+    if !valid_secret(&form.password) {
+        return Err(t.error_jellyfin_login);
+    }
+    let url = query_url(source).ok_or(t.jellyfin_users_failed)?;
+    let users = jellyfin_users(state, actor, source)
+        .await
+        .ok_or(t.jellyfin_users_failed)?;
+    let (_, name) = users
+        .into_iter()
+        .find(|(id, _)| id == user_id)
+        .ok_or(t.error_jellyfin_user)?;
+    match within(jellyfin::user_token(&url, &name, &form.password)).await {
+        Some(Ok(token)) => Ok(AccessCredential::Jellyfin {
+            user_id: user_id.to_owned(),
+            token,
+        }),
+        Some(Err(e)) => {
+            tracing::info!(source = %source.id, error = %e, "Jellyfin-Profilzugang: Anmeldung fehlgeschlagen");
+            Err(t.error_jellyfin_login)
+        }
+        None => Err(t.error_jellyfin_login),
+    }
+}
+
+async fn is_owner_token(source: &Source, token: &str) -> bool {
+    match query_url(source) {
+        Some(url) => within(plex::is_owner_token(&url, token))
+            .await
+            .unwrap_or(false),
+        None => false,
+    }
+}
+
+/// What to do with an assignment request of an own source.
+enum Access {
+    /// Assign with this access (`None`: the source-wide Xtream login).
+    Save(Option<AccessCredential>),
+    /// Nothing entered for an existing assignment: keep it as it is.
+    Keep,
+    /// Show the edit page again with this message.
+    Invalid(&'static str),
+    /// Plex owner token without acknowledgement.
+    ConfirmOwner,
+}
+
+async fn own_access(
+    state: &AppState,
+    t: &'static Texts,
+    actor: &Actor,
+    source: &Source,
+    form: &AccessForm,
+    current: Option<db::SourceProfile>,
+) -> Access {
+    let has_credential = current.is_some_and(|c| c.has_credential);
+    match source.kind {
+        SourceType::Jellyfin => match jellyfin_access(state, t, actor, source, form).await {
+            Ok(access) => Access::Save(Some(access)),
+            Err(message) => Access::Invalid(message),
+        },
+        SourceType::Plex => {
+            let token = form.token.trim();
+            if token.is_empty() {
+                return if has_credential {
+                    Access::Keep
+                } else {
+                    Access::Invalid(t.error_plex_token)
+                };
+            }
+            if !valid_secret(token) {
+                return Access::Invalid(t.error_plex_token);
+            }
+            if form.owner_ack.is_empty() && is_owner_token(source, token).await {
+                return Access::ConfirmOwner;
+            }
+            Access::Save(Some(AccessCredential::Plex {
+                token: token.to_owned(),
+            }))
+        }
+        SourceType::Xtream => {
+            let username = form.xtream_username.trim();
+            let password = form.xtream_password.as_str();
+            if !valid_secret(username) || !valid_secret(password) {
+                return Access::Invalid(t.error_xtream_login);
+            }
+            match (username.is_empty(), password.is_empty()) {
+                (true, true) if current.is_some() => Access::Keep,
+                (true, true) => Access::Save(None),
+                (false, false) => Access::Save(Some(AccessCredential::Xtream {
+                    username: username.to_owned(),
+                    password: password.to_owned(),
+                })),
+                _ => Access::Invalid(t.error_xtream_login),
+            }
+        }
+        SourceType::M3u => Access::Invalid(t.error_source_kind),
+    }
+}
+
+pub async fn assign(
+    State(state): State<AppState>,
+    lang: Lang,
+    account: Account,
+    SourceId(id): SourceId,
+    ProfileIndex(index): ProfileIndex,
+    Form(form): Form<AccessForm>,
+) -> Response {
+    let t = lang.texts();
+    let actor = &account.actor;
+    let me = actor.user_id;
+    match db::list_profiles(&state.db, actor, me).await {
+        Ok(profiles) if profiles.iter().any(|p| p.profile_index == index) => {}
+        Ok(_) => return not_found(),
+        Err(e) => return internal(lang, e),
+    }
+    let own = match own_source(&state, actor, id).await {
+        Ok(own) => own,
+        Err(e) => return internal(lang, e),
+    };
+    if own.is_none() {
+        match db::accepted_sources(&state.db, actor, me).await {
+            Ok(accepted) if accepted.iter().any(|s| s.id == id) => {}
+            Ok(_) => return not_found(),
+            Err(e) => return internal(lang, e),
+        }
+    }
+    let back = match own {
+        Some(_) => edit_path(id),
+        None => LIST_PATH.to_owned(),
+    };
+    let target = ProfileRef {
+        user_id: me,
+        profile_index: index,
+    };
+
+    if form.action == "remove" {
+        let removed = async {
+            let mut tx = state.db.begin().await?;
+            db::unassign_in(&mut tx, &state.config.public_url, actor, id, target).await?;
+            db::audit(
+                &mut *tx,
+                actor,
+                "source.unassign",
+                &audit_target(id),
+                json!({ "profile": db::profile_audit_target(me, index) }),
+            )
+            .await?;
+            tx.commit().await?;
+            Ok::<_, db::Error>(())
+        }
+        .await;
+        return match removed {
+            Ok(()) => see_other(&back),
+            Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
+            Err(e) => internal(lang, e),
+        };
+    }
+
+    // Accepted offers take no access of their own: the offer's applies.
+    let credential = match &own {
+        None => None,
+        Some(source) => {
+            let current = match db::source_profiles(&state.db, actor, me, id).await {
+                Ok(rows) => rows.into_iter().find(|r| r.profile_index == index),
+                Err(e) => return internal(lang, e),
+            };
+            match own_access(&state, t, actor, source, &form, current).await {
+                Access::Save(credential) => credential,
+                Access::Keep => return see_other(&back),
+                Access::Invalid(message) => {
+                    let view = EditView {
+                        status: StatusCode::UNPROCESSABLE_ENTITY,
+                        error: Some(message),
+                        ..EditView::of(source)
+                    };
+                    return edit_page(&state, lang, &account, source, view).await;
+                }
+                Access::ConfirmOwner => {
+                    let view = EditView {
+                        status: StatusCode::UNPROCESSABLE_ENTITY,
+                        plex_confirm: Some(index),
+                        ..EditView::of(source)
+                    };
+                    return edit_page(&state, lang, &account, source, view).await;
+                }
+            }
+        }
+    };
+    let own_credential = credential.is_some();
+    let plain = credential.map(|c| c.to_json());
+    let instance = db::Instance {
+        key: &state.config.secret_key,
+        public_url: &state.config.public_url,
+    };
+    let saved = async {
+        let mut tx = state.db.begin().await?;
+        db::assign_in(&mut tx, instance, actor, id, target, plain.as_deref(), 0).await?;
+        db::audit(
+            &mut *tx,
+            actor,
+            "source.assign",
+            &audit_target(id),
+            json!({
+                "profile": db::profile_audit_target(me, index),
+                "own_access": own_credential,
+            }),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok::<_, db::Error>(())
+    }
+    .await;
+    match saved {
+        Ok(()) => see_other(&back),
+        Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
+        Err(e) => internal(lang, e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_url;
+
+    #[test]
+    fn urls_are_http_without_credentials() {
+        for good in [
+            "http://192.168.3.28:8096",
+            "https://jelly.example.de",
+            " https://example.de/jellyfin/ ",
+        ] {
+            assert_eq!(valid_url(good).as_deref(), Some(good.trim()), "{good}");
+        }
+        for bad in [
+            "",
+            "jelly.example.de",
+            "ftp://example.de",
+            "https://user:pw@example.de",
+            "https://user@example.de",
+            "https://example.de/?api_key=x",
+            "https://example.de/#x",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(valid_url(bad), None, "{bad}");
+        }
+    }
+}

@@ -393,6 +393,34 @@ impl StreamProvider for Plex {
     }
 }
 
+/// Connection test without a token (Plex sources have none; tokens are per
+/// profile): `GET /identity` must name the server's machine identifier.
+pub async fn probe(internal: &Url) -> super::Probe {
+    #[derive(Deserialize)]
+    struct Identity {
+        #[serde(rename = "MediaContainer")]
+        container: IdentityContainer,
+    }
+    #[derive(Deserialize)]
+    struct IdentityContainer {
+        #[serde(rename = "machineIdentifier", default)]
+        machine_identifier: String,
+    }
+    let result = client()
+        .get(endpoint(internal, &["identity"]))
+        .header("Accept", "application/json")
+        .send()
+        .await;
+    super::Probe::from_response(result, |id: Identity| {
+        if id.container.machine_identifier.is_empty() {
+            super::Probe::Unexpected
+        } else {
+            super::Probe::Connected
+        }
+    })
+    .await
+}
+
 /// Whether `token` is the token of the server owner (for the UI warning: a
 /// profile should use a restricted shared-user token). Local PMS-only check:
 /// `GET /myplex/account` answers 200 to the admin/owner token; shared and

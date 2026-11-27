@@ -48,7 +48,7 @@ pub fn routes() -> Router<AppState> {
     router
 }
 
-fn not_found() -> Response {
+pub(super) fn not_found() -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
 
@@ -135,7 +135,7 @@ impl FromRequestParts<AppState> for Scope {
 }
 
 /// The `{index}` of a profile route; `404` unless it is 1..=6.
-pub struct ProfileIndex(i16);
+pub struct ProfileIndex(pub i16);
 
 impl<S: Send + Sync> FromRequestParts<S> for ProfileIndex {
     type Rejection = Response;
@@ -176,7 +176,7 @@ struct ProfileView {
     sources: Vec<SourceTag>,
 }
 
-fn kind_label(kind: SourceType) -> &'static str {
+pub(super) fn kind_label(kind: SourceType) -> &'static str {
     match kind {
         SourceType::Jellyfin => "Jellyfin",
         SourceType::Plex => "Plex",
@@ -234,7 +234,7 @@ async fn load_views(
 }
 
 /// `#RRGGBB` (any case) normalised to upper case, like the apps store it.
-fn parse_color(value: &str) -> Option<String> {
+pub(super) fn parse_color(value: &str) -> Option<String> {
     let hex = value.trim().strip_prefix('#')?;
     (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| format!("#{}", hex.to_ascii_uppercase()))
