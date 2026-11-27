@@ -137,4 +137,48 @@ ROLLBACK;
 SQL
 ok "profile_index CHECK, profile deletion, tivio_app rights, user cascade"
 
+# 7. Managed add-on rows survive the app's sync_push_addons (migration 13).
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-0000000000c1', 'tivio-c@example.test');
+INSERT INTO public.addons (user_id, profile_id, url, name, enabled, sort_order, managed_by) VALUES
+  ('00000000-0000-0000-0000-0000000000c1', 2, 'https://m/manifest.json', 'Managed', true, 0, 'tivio');
+INSERT INTO public.addons (user_id, profile_id, url, name) VALUES
+  ('00000000-0000-0000-0000-0000000000c1', 2, 'https://old/manifest.json', 'Old');
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000c1', true);
+SET LOCAL ROLE authenticated;
+
+-- A push without the managed URL keeps the managed row; unmanaged rows not in the push go.
+SELECT public.sync_push_addons('[{"url":"https://a/manifest.json","name":"A"}]'::jsonb, 2);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.addons WHERE profile_id = 2 AND url = 'https://m/manifest.json' AND managed_by = 'tivio') <> 1 THEN
+    RAISE EXCEPTION 'FAIL managed add-on row was deleted by sync_push_addons';
+  END IF;
+  IF (SELECT count(*) FROM public.addons WHERE profile_id = 2 AND url = 'https://a/manifest.json') <> 1 THEN
+    RAISE EXCEPTION 'FAIL pushed add-on was not inserted';
+  END IF;
+  IF (SELECT count(*) FROM public.addons WHERE profile_id = 2 AND url = 'https://old/manifest.json') <> 0 THEN
+    RAISE EXCEPTION 'FAIL unmanaged add-on not in the push survived';
+  END IF;
+END $$;
+
+-- A push naming the managed URL changes only enabled and sort_order.
+SELECT public.sync_push_addons('[{"url":"https://m/manifest.json","name":"x","enabled":false,"sort_order":9}]'::jsonb, 2);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.addons WHERE profile_id = 2 AND url = 'https://m/manifest.json'
+        AND enabled = false AND sort_order = 9 AND name = 'Managed' AND managed_by = 'tivio') <> 1 THEN
+    RAISE EXCEPTION 'FAIL managed add-on row was overwritten beyond enabled/sort_order';
+  END IF;
+  IF (SELECT count(*) FROM public.addons WHERE profile_id = 2 AND url = 'https://a/manifest.json') <> 0 THEN
+    RAISE EXCEPTION 'FAIL unmanaged add-on not in the push survived the second push';
+  END IF;
+END $$;
+RESET ROLE;
+ROLLBACK;
+SQL
+ok "managed add-on rows protected from sync_push_addons"
+
 echo "tivio schema checks passed"
