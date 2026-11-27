@@ -152,9 +152,14 @@ pub fn verify_csrf(key: &[u8; 32], session_id: &str, presented: &str) -> bool {
 /// Each proxy appends the address it received the request from to
 /// `X-Forwarded-For`, so the client is the entry at position `hops - 1`
 /// counted from the right; anything further left may be forged by the client.
-/// Without proxies, or when that entry is missing or malformed, the peer.
+/// The header is only believed when the peer is on the internal network
+/// (loopback, private or link-local: where Caddy runs). Without proxies, from
+/// any other peer, or when that entry is missing or malformed: the peer.
 pub fn client_ip(headers: &HeaderMap, peer: SocketAddr, hops: u8) -> IpAddr {
     let peer = peer.ip().to_canonical();
+    if !is_internal(peer) {
+        return peer;
+    }
     let Some(from_right) = usize::from(hops).checked_sub(1) else {
         return peer;
     };
@@ -170,6 +175,13 @@ pub fn client_ip(headers: &HeaderMap, peer: SocketAddr, hops: u8) -> IpAddr {
         .nth(from_right)
         .and_then(|entry| entry.trim().parse::<IpAddr>().ok())
         .map_or(peer, |ip| ip.to_canonical())
+}
+
+fn is_internal(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
 }
 
 /// The client address of a request, see [`client_ip`]. Needs the server to

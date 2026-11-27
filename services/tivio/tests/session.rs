@@ -236,6 +236,33 @@ fn client_ip_two_hops_skips_forged_entries() {
 }
 
 #[test]
+fn client_ip_ignores_forwarded_for_from_public_peer() {
+    let headers = forwarded("198.51.100.66, 203.0.113.9");
+    for public in ["203.0.113.7:5000", "[2001:db8::7]:5000"] {
+        let peer: SocketAddr = public.parse().unwrap();
+        assert_eq!(session::client_ip(&headers, peer, 1), peer.ip());
+        assert_eq!(session::client_ip(&headers, peer, 2), peer.ip());
+    }
+    // Internal peers of every kind are believed.
+    for internal in [
+        "127.0.0.1:1",
+        "10.0.0.2:1",
+        "192.168.1.2:1",
+        "169.254.0.2:1",
+        "[::1]:1",
+        "[fd00::2]:1",
+        "[fe80::2]:1",
+    ] {
+        let peer: SocketAddr = internal.parse().unwrap();
+        assert_eq!(
+            session::client_ip(&headers, peer, 1),
+            addr("203.0.113.9"),
+            "{internal}"
+        );
+    }
+}
+
+#[test]
 fn client_ip_falls_back_to_peer() {
     // No header, too few entries, or no proxies at all.
     assert_eq!(
