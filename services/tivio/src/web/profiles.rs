@@ -288,9 +288,14 @@ pub async fn overview(
     let api = UserApi::new(&state, session);
     let (mut sync, mut sync_error) = (None, None);
     if !scope.admin {
-        match sync_data::overview_summary(&api, lang, profil.unwrap_or(1)).await {
+        let tz = &state.config.timezone;
+        match sync_data::overview_summary(&api, lang, tz, profil.unwrap_or(1)).await {
             Ok(summary) => sync = Some(summary),
-            Err(NuvioError::Unauthorized) => return sync::session_rejected(),
+            // Only GoTrue ends the session; a Kong 401 after a successful
+            // renewal must not log out (that would loop), it is a notice.
+            Err(NuvioError::Unauthorized) if api.session_ended() => {
+                return sync::session_rejected();
+            }
             Err(e) => sync_error = Some(sync::failure_parts(t, e).1),
         }
     }

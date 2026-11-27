@@ -36,6 +36,9 @@ pub struct Config {
     /// reach private and loopback addresses. By default only sources owned
     /// by admins may (SSRF guard, see [`crate::net`]).
     pub allow_private_sources: bool,
+    /// Zone every time in the UI is shown and entered in (`TIVIO_TIMEZONE`,
+    /// IANA name, default `Europe/Berlin`); stored and sent as UTC (R40).
+    pub timezone: jiff::tz::TimeZone,
 }
 
 impl Config {
@@ -88,6 +91,15 @@ impl Config {
                 Some("true" | "1") => true,
                 Some(_) => bail!("TIVIO_ALLOW_PRIVATE_SOURCES muss true oder false sein"),
             },
+            timezone: {
+                let name = optional("TIVIO_TIMEZONE")
+                    .unwrap_or_else(|| crate::time::DEFAULT_TIMEZONE.to_owned());
+                crate::time::zone(&name).map_err(|_| {
+                    anyhow!(
+                        "TIVIO_TIMEZONE ist keine bekannte Zeitzone (IANA-Name wie Europe/Berlin)"
+                    )
+                })?
+            },
         })
     }
 }
@@ -117,6 +129,7 @@ impl fmt::Debug for Config {
             .field("listen", &self.listen)
             .field("proxy_hops", &self.proxy_hops)
             .field("allow_private_sources", &self.allow_private_sources)
+            .field("timezone", &self.timezone.iana_name())
             .finish_non_exhaustive()
     }
 }
@@ -191,6 +204,18 @@ mod tests {
     fn kong_url_can_be_overridden() {
         let config = load(&env(&[("KONG_URL", "http://127.0.0.1:8000/")])).unwrap();
         assert_eq!(config.kong_url, "http://127.0.0.1:8000");
+    }
+
+    #[test]
+    fn timezone_default_override_and_invalid() {
+        let config = load(&env(&[])).unwrap();
+        assert_eq!(config.timezone.iana_name(), Some("Europe/Berlin"));
+        let config = load(&env(&[("TIVIO_TIMEZONE", "America/New_York")])).unwrap();
+        assert_eq!(config.timezone.iana_name(), Some("America/New_York"));
+        for bad in ["Mars/Olympus", "Berlin", "Europe/../etc"] {
+            let err = load(&env(&[("TIVIO_TIMEZONE", bad)])).unwrap_err();
+            assert!(err.to_string().contains("TIVIO_TIMEZONE"), "{bad}");
+        }
     }
 
     #[test]

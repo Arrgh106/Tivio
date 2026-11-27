@@ -1,8 +1,9 @@
 //! Shared parts of the sync-data pages (Nuvio dashboard sections): calls to
 //! Kong on the user's behalf ([`UserApi`]), the profile selector
 //! (`?profil=N`, profiles 1–6 of the signed-in account) and the framed error
-//! pages. Everything here acts on the signed-in account only, with its own
-//! access token (spec 7.9).
+//! pages, plus the scaffolding every sync page shares ([`SyncRequest`],
+//! [`SyncPage`]). Everything here acts on the signed-in account only, with
+//! its own access token (spec 7.9).
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -56,6 +57,8 @@ pub struct UserApi<'a> {
     state: &'a AppState,
     session: Mutex<SessionData>,
     refreshed: AtomicBool,
+    /// GoTrue refused the refresh: the session is over.
+    ended: AtomicBool,
 }
 
 impl<'a> UserApi<'a> {
@@ -64,7 +67,15 @@ impl<'a> UserApi<'a> {
             state,
             session: Mutex::new(session),
             refreshed: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
         }
+    }
+
+    /// Whether GoTrue refused to renew the session during this request. Only
+    /// then is a [`NuvioError::Unauthorized`] a reason to log out; a Kong
+    /// `401` after a successful renewal is Kong's problem, not the session's.
+    pub fn session_ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
 
     fn token(&self) -> String {
@@ -93,7 +104,10 @@ impl<'a> UserApi<'a> {
                 self.refreshed.store(true, Ordering::SeqCst);
                 f(token).await
             }
-            Err(RefreshError::Rejected) => Err(NuvioError::Unauthorized),
+            Err(RefreshError::Rejected) => {
+                self.ended.store(true, Ordering::SeqCst);
+                Err(NuvioError::Unauthorized)
+            }
             Err(RefreshError::Unavailable) => Err(NuvioError::Unavailable),
         }
     }
@@ -299,6 +313,148 @@ pub fn failure(
     }
     let (status, message) = failure_parts(lang.texts(), error);
     error_page(lang, account, nav, title, status, message)
+}
+
+/// What every sync page request extracts: the account, its session for
+/// Kong and the `?profil=N` choice.
+pub struct SyncRequest {
+    pub state: AppState,
+    pub lang: Lang,
+    pub account: Account,
+    pub session: SessionData,
+    pub profil: Option<i16>,
+}
+
+impl FromRequestParts<AppState> for SyncRequest {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        let Ok(lang) = Lang::from_request_parts(parts, state).await;
+        let account = Account::from_request_parts(parts, state).await?;
+        let session::UserSession(session) =
+            session::UserSession::from_request_parts(parts, state).await?;
+        let Ok(ProfileParam(profil)) = ProfileParam::from_request_parts(parts, state).await;
+        Ok(SyncRequest {
+            state: state.clone(),
+            lang,
+            account,
+            session,
+            profil,
+        })
+    }
+}
+
+impl SyncRequest {
+    /// Kong access for the user; hand the response to [`UserApi::finish`].
+    pub fn api(&self) -> UserApi<'_> {
+        UserApi::new(&self.state, self.session.clone())
+    }
+}
+
+/// A sync page of one profile: the frame, the profile selector and the
+/// account's profiles.
+pub struct SyncPage<'a> {
+    pub lang: Lang,
+    pub account: &'a Account,
+    pub api: &'a UserApi<'a>,
+    pub nav: layout::Nav,
+    pub title: &'static str,
+    pub profil: i16,
+    pub profiles: Vec<SyncProfile>,
+}
+
+impl<'a> SyncPage<'a> {
+    /// Checks `?profil=N` (`400`), loads the profiles and requires the chosen
+    /// one (`404`).
+    pub async fn load(
+        req: &'a SyncRequest,
+        api: &'a UserApi<'a>,
+        nav: layout::Nav,
+        title: &'static str,
+    ) -> Result<SyncPage<'a>, Box<Response>> {
+        let (lang, account) = (req.lang, &req.account);
+        let t = lang.texts();
+        let Some(profil) = req.profil else {
+            return Err(Box::new(error_page(
+                lang,
+                account,
+                nav,
+                title,
+                StatusCode::BAD_REQUEST,
+                t.error_sync_profile,
+            )));
+        };
+        let profiles = load_profiles(api, t)
+            .await
+            .map_err(|e| Box::new(failure(lang, account, nav, title, e)))?;
+        if !profiles.iter().any(|p| p.index == profil) {
+            return Err(Box::new(error_page(
+                lang,
+                account,
+                nav,
+                title,
+                StatusCode::NOT_FOUND,
+                t.error_sync_profile_missing,
+            )));
+        }
+        Ok(SyncPage {
+            lang,
+            account,
+            api,
+            nav,
+            title,
+            profil,
+            profiles,
+        })
+    }
+
+    pub fn t(&self) -> &'static Texts {
+        self.lang.texts()
+    }
+
+    /// The chosen profile.
+    pub fn profile(&self) -> &SyncProfile {
+        self.profiles
+            .iter()
+            .find(|p| p.index == self.profil)
+            .expect("checked in load")
+    }
+
+    /// The profile selector of the page at `base`.
+    pub fn tabs(&self, base: &str) -> Vec<ProfileTab> {
+        tabs(base, &self.profiles, self.profil)
+    }
+
+    /// `body` in the page frame.
+    pub fn frame(&self, status: StatusCode, body: String) -> Response {
+        (
+            status,
+            layout::page(
+                self.lang,
+                self.title,
+                Some(self.account.viewer(self.nav)),
+                body,
+            ),
+        )
+            .into_response()
+    }
+
+    /// The frame with only a message.
+    pub fn error_page(&self, status: StatusCode, message: &str) -> Response {
+        error_page(
+            self.lang,
+            self.account,
+            self.nav,
+            self.title,
+            status,
+            message,
+        )
+    }
+
+    /// The page cannot be shown at all.
+    pub fn fail(&self, error: NuvioError) -> Response {
+        failure(self.lang, self.account, self.nav, self.title, error)
+    }
 }
 
 /// HTML escaping for the texts of [`error_page`].

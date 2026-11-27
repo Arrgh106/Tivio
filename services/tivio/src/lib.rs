@@ -13,6 +13,7 @@ pub mod nuvio;
 pub mod providers;
 pub mod redact;
 pub mod session;
+pub mod time;
 pub mod tmdb;
 pub mod web;
 

@@ -81,6 +81,7 @@ impl Browser {
 struct Setup {
     app: Router,
     kong: MockServer,
+    gotrue: MockServer,
     user: UserId,
     b: Browser,
 }
@@ -96,6 +97,7 @@ async fn setup(test: &str) -> Option<Setup> {
     Some(Setup {
         app: tivio::app(state, web::routes()),
         kong,
+        gotrue,
         user,
         b: browser(user),
     })
@@ -127,6 +129,20 @@ impl Setup {
             .and(has_header("authorization", self.b.bearer().as_str()))
             .and(body_json(args))
             .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .mount(&self.kong)
+            .await;
+    }
+
+    /// Like [`Setup::rpc`], but only for the first call (later calls fall
+    /// through to the next matching mock).
+    async fn rpc_once(&self, name: &str, args: Value, answer: Value) {
+        Mock::given(method("POST"))
+            .and(path(format!("/rest/v1/rpc/{name}")))
+            .and(has_header("authorization", self.b.bearer().as_str()))
+            .and(body_json(args))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .up_to_n_times(1)
+            .with_priority(1)
             .mount(&self.kong)
             .await;
     }
@@ -254,6 +270,26 @@ async fn progress_add_pushes_entry_with_user_token() {
     };
     s.profiles().await;
     s.accept_rpc("sync_push_watch_progress").await;
+    // The re-read after the push finds both entries (later than "now").
+    let later = now_ms() + 3_600_000;
+    let applied = json!([
+        {"progress_key": "tt0903747_s1e3", "content_id": "tt0903747", "content_type": "series",
+         "season": 1, "episode": 3, "position": 750_000, "duration": 2_820_000, "last_watched": later},
+        {"progress_key": "tmdb:603", "content_id": "tmdb:603", "content_type": "movie",
+         "position": 3_600_000, "duration": 8_160_000, "last_watched": later}
+    ]);
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 2, "p_limit": 50}),
+        applied.clone(),
+    )
+    .await;
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 1, "p_limit": 50}),
+        applied,
+    )
+    .await;
 
     let before = now_ms();
     let response = s
@@ -310,6 +346,7 @@ async fn progress_add_pushes_entry_with_user_token() {
     ))
     .await;
     let bodies = s.bodies("sync_push_watch_progress").await;
+    assert_eq!(bodies.len(), 2);
     let entry = &bodies[1]["p_entries"][0];
     assert_eq!(entry["progress_key"], "tmdb:603");
     assert_eq!(entry["video_id"], "tmdb:603");
@@ -492,11 +529,17 @@ async fn progress_delete_all_pulls_everything_and_deletes_all_keys() {
         return;
     };
     s.profiles().await;
-    // Without a limit, like the dashboard's "Delete all".
-    s.rpc(
+    // Without a limit, like the dashboard's "Delete all"; afterwards empty.
+    s.rpc_once(
         "sync_pull_watch_progress",
         json!({"p_profile_id": 1}),
         progress_rows(),
+    )
+    .await;
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 1}),
+        json!([]),
     )
     .await;
     s.expect_rpc(
@@ -679,10 +722,16 @@ async fn library_delete_and_delete_all() {
     assert_eq!(location(&response), "/manage/bibliothek?profil=3");
 
     // Delete all: the first 500 again and again, deleted in one batch each.
-    s.rpc(
+    s.rpc_once(
         "sync_pull_library",
         json!({"p_limit": 500, "p_offset": 0, "p_profile_id": 1}),
         json!([library_row(0), library_row(1)]),
+    )
+    .await;
+    s.rpc(
+        "sync_pull_library",
+        json!({"p_limit": 500, "p_offset": 0, "p_profile_id": 1}),
+        json!([]),
     )
     .await;
     s.expect_rpc(
@@ -757,6 +806,9 @@ async fn watched_lists_a_page_of_fifty_with_navigation() {
     assert!(html.contains("Breaking Bad"), "{html}");
     assert!(html.contains("tt0133093"), "{html}");
     assert!(html.contains("S1 · E2"), "{html}");
+    // 11:06 UTC in Berlin's winter time.
+    assert!(html.contains("18.11.2026, 12:06"), "{html}");
+    assert!(!html.contains("UTC"), "{html}");
     // 100 < 120: there is a third page.
     assert!(
         html.contains(r#"href="/manage/gesehen?profil=1&seite=1""#),
@@ -792,12 +844,12 @@ async fn watched_add_pushes_item() {
         return;
     };
     s.profiles().await;
-    // 2026-11-20 20:15 UTC
+    // 2026-11-20 20:15 in Berlin (CET) = 19:15 UTC
     s.expect_rpc(
         "sync_push_watched_items",
         json!({"p_items": [{
             "content_id": "tt0903747", "content_type": "series", "title": "Breaking Bad",
-            "season": 2, "episode": 5, "watched_at": 1_795_205_700_000_i64
+            "season": 2, "episode": 5, "watched_at": 1_795_202_100_000_i64
         }], "p_profile_id": 2}),
         1,
     )
@@ -881,6 +933,32 @@ async fn watched_add_rejects_half_an_episode() {
         ))
         .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    // Non-ASCII input is refused, not a panic.
+    let response = s
+        .send(s.b.post(
+            "/manage/gesehen/hinzufuegen?profil=1",
+            &[
+                ("content_id", "tt0903747"),
+                ("content_type", "movie"),
+                ("watched_at", "202ä-11-27T10:00"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body_text(response).await.contains("gültiges Datum"));
+    // 29.03.2026 02:30 does not exist in Berlin (clock change).
+    let response = s
+        .send(s.b.post(
+            "/manage/gesehen/hinzufuegen?profil=1",
+            &[
+                ("content_id", "tt0903747"),
+                ("content_type", "movie"),
+                ("watched_at", "2026-03-29T02:30"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body_text(response).await.contains("Zeitumstellung"));
 }
 
 #[tokio::test]
@@ -923,10 +1001,16 @@ async fn watched_delete_and_delete_all() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
 
     // Delete all: pages of 1000 from the start, as the dashboard does.
-    s.rpc(
+    s.rpc_once(
         "sync_pull_watched_items",
         json!({"p_page": 1, "p_page_size": 1000, "p_profile_id": 2}),
         watched_rows(),
+    )
+    .await;
+    s.rpc(
+        "sync_pull_watched_items",
+        json!({"p_page": 1, "p_page_size": 1000, "p_profile_id": 2}),
+        json!([]),
     )
     .await;
     s.expect_rpc(
@@ -981,7 +1065,8 @@ async fn mount_overview(s: &Setup) {
         "list_my_sessions",
         json!({}),
         json!([
-            {"session_id": "s1", "last_active_at": "2026-11-27T19:17:38.5+00:00", "client_name": "Nuvio TV"},
+            {"session_id": "s0", "last_active_at": "2026-11-27T21:00:00+00:00", "client_name": "Nuvio Web", "is_current": true},
+            {"session_id": "s1", "last_active_at": "2026-11-27T19:17:38.5+00:00", "client_name": "Nuvio TV", "is_current": false},
             {"session_id": "s2", "last_active_at": "2026-11-26T08:00:00+00:00", "client_name": "Nuvio Mobile"}
         ]),
     )
@@ -1012,8 +1097,10 @@ async fn overview_shows_sync_counters_and_last_sync() {
     assert!(counter(&html, "Bibliothek", 11), "{html}");
     assert!(counter(&html, "Sammlungen", 2), "{html}");
     assert!(counter(&html, "Gesehen", 42), "{html}");
-    assert!(html.contains("Letzte Synchronisation"));
-    assert!(html.contains("27.11.2026, 19:17 UTC"), "{html}");
+    assert!(html.contains("Letzte App-Aktivität"));
+    // 19:17 UTC in Berlin; the current session (22:00 local) does not count.
+    assert!(html.contains("27.11.2026, 20:17"), "{html}");
+    assert!(!html.contains("22:00"), "{html}");
     assert!(
         html.contains(r#"href="/manage/fortschritt?profil=1""#),
         "{html}"
@@ -1056,4 +1143,157 @@ async fn overview_renders_without_kong() {
         "{html}"
     );
     assert!(!html.contains("stat-label"), "{html}");
+}
+
+// ---------------------------------------------------------------------------
+// Fix round 1
+// ---------------------------------------------------------------------------
+
+/// GoTrue renews the session, exactly `times` times.
+async fn mount_refresh(s: &Setup, fresh: &str, times: u64) {
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(query_param("grant_type", "refresh_token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": fresh,
+            "refresh_token": "rt-neu",
+            "expires_in": 3600,
+            "expires_at": common::now() + 3600,
+            "user": { "id": s.user },
+        })))
+        .expect(times)
+        .mount(&s.gotrue)
+        .await;
+}
+
+fn session_cookie(response: &Response) -> Option<String> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .find(|c| c.starts_with("tivio_session="))
+        .map(|c| c.split(';').next().unwrap().to_owned())
+}
+
+/// The overview never logs out because of Kong: a 401 after a successful
+/// renewal shows the Tivio parts with the notice and keeps the session.
+#[tokio::test]
+async fn overview_kong_401_after_refresh_keeps_the_session() {
+    let Some(s) = setup("overview_kong_401_after_refresh_keeps_the_session").await else {
+        return;
+    };
+    let fresh = common::access_token(s.user, 3700);
+    mount_refresh(&s, &fresh, 1).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_profiles"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(2)
+        .mount(&s.kong)
+        .await;
+    let response = s.send(s.b.get("/manage")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = session_cookie(&response).expect("renewed session cookie");
+    assert_ne!(cookie, "tivio_session=", "not a logout");
+    let html = body_text(response).await;
+    assert!(html.contains("Offene Angebote"), "{html}");
+    assert!(
+        html.contains("Die Synchronisationsdaten sind gerade nicht erreichbar"),
+        "{html}"
+    );
+}
+
+/// When GoTrue refuses the renewal, the session is over.
+#[tokio::test]
+async fn overview_refused_refresh_logs_out() {
+    let Some(s) = setup("overview_refused_refresh_logs_out").await else {
+        return;
+    };
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": "invalid_grant"})))
+        .mount(&s.gotrue)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_profiles"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&s.kong)
+        .await;
+    let response = s.send(s.b.get("/manage")).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage/anmelden");
+    assert_eq!(session_cookie(&response).as_deref(), Some("tivio_session="));
+}
+
+/// An entry the RPC skips (newer watched record, later deletion) is
+/// reported, not shown as success.
+#[tokio::test]
+async fn progress_add_skipped_by_the_rpc_is_reported() {
+    let Some(s) = setup("progress_add_skipped_by_the_rpc_is_reported").await else {
+        return;
+    };
+    s.profiles().await;
+    s.accept_rpc("sync_push_watch_progress").await;
+    // The re-read does not contain the new entry.
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 1, "p_limit": 50}),
+        progress_rows(),
+    )
+    .await;
+    let response = s
+        .send(s.b.post(
+            "/manage/fortschritt/hinzufuegen?profil=1",
+            &[
+                ("content_id", "tt0111161"),
+                ("content_type", "movie"),
+                ("position", "10"),
+                ("duration", "142"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("nicht übernommen"), "{html}");
+    assert!(html.contains("tt0133093"), "{html}");
+    assert_eq!(s.bodies("sync_push_watch_progress").await.len(), 1);
+}
+
+/// Stored keys go out unchanged; rows the RPC does not remove end the loop
+/// with a message instead of a silent success.
+#[tokio::test]
+async fn delete_all_sends_stored_keys_and_reports_leftovers() {
+    let Some(s) = setup("delete_all_sends_stored_keys_and_reports_leftovers").await else {
+        return;
+    };
+    s.profiles().await;
+    let stuck = json!([
+        {"progress_key": " tt9 ", "content_id": " tt9", "content_type": "movie",
+         "position": 1, "duration": 2, "last_watched": 1}
+    ]);
+    // Every read still finds the row.
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 1}),
+        stuck.clone(),
+    )
+    .await;
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 1, "p_limit": 50}),
+        stuck,
+    )
+    .await;
+    s.expect_rpc(
+        "sync_delete_watch_progress",
+        json!({"p_keys": [" tt9 ", " tt9"], "p_profile_id": 1}),
+        1,
+    )
+    .await;
+    let response = s
+        .send(s.b.post("/manage/fortschritt/alle-loeschen?profil=1", &[]))
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let html = body_text(response).await;
+    assert!(html.contains("Nicht alle Einträge"), "{html}");
 }

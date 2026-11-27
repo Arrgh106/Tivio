@@ -1363,3 +1363,50 @@ async fn invite_sets_password_and_signs_in() {
     .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+// ---------------------------------------------------------------------------
+// R40: times in TIVIO_TIMEZONE (tests run with Europe/Berlin)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn admin_times_are_shown_in_the_configured_zone() {
+    let Some((db_url, _gotrue, state)) =
+        setup("admin_times_are_shown_in_the_configured_zone").await
+    else {
+        return;
+    };
+    let admin = admin_user(&db_url, &state.db).await;
+    let me = Actor {
+        user_id: admin,
+        is_admin: true,
+    };
+    let superuser = common::admin_pool(&db_url).await;
+    // Winter: 23:30 UTC is already the next day in Berlin.
+    sqlx::query("UPDATE auth.users SET created_at = '2025-01-04T23:30:00Z' WHERE id = $1")
+        .bind(admin)
+        .execute(&superuser)
+        .await
+        .unwrap();
+    let action = format!("test.zone.{}", uuid::Uuid::new_v4().simple());
+    db::audit(&state.db, &me, &action, "", json!({}))
+        .await
+        .unwrap();
+    // Summer: CEST, UTC+2.
+    sqlx::query("UPDATE tivio.audit_log SET at = '2025-07-01T10:15:30Z' WHERE action = $1")
+        .bind(&action)
+        .execute(&superuser)
+        .await
+        .unwrap();
+    superuser.close().await;
+
+    let app = app(state.clone());
+    let a = browser(admin);
+    let (status, html) = send(&app, a.get("/manage/verwaltung")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("05.01.2025"), "{html}");
+    let (status, html) = send(&app, a.get("/manage/verwaltung/protokoll")).await;
+    assert_eq!(status, StatusCode::OK);
+    let row = &html[html.find(&action).map(|i| i.saturating_sub(600)).unwrap()..];
+    assert!(row.contains("01.07.2025, 12:15:30"), "{row}");
+    assert!(!html.contains("UTC"), "{html}");
+}

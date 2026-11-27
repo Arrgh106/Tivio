@@ -365,7 +365,6 @@ pub struct Texts {
     pub field_duration: &'static str,
     pub time_hint: &'static str,
     pub episode_hint: &'static str,
-    pub utc: &'static str,
     pub error_content_id: &'static str,
     pub error_content_type: &'static str,
     pub error_episode: &'static str,
@@ -427,6 +426,9 @@ pub struct Texts {
     pub overview_last_sync: &'static str,
     pub overview_last_sync_hint: &'static str,
     pub overview_never: &'static str,
+    pub error_watched_at_gap: &'static str,
+    pub error_sync_delete_incomplete: &'static str,
+    pub progress_not_applied: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

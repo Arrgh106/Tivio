@@ -32,8 +32,9 @@ pub struct AccountRow {
     /// Banned in GoTrue or disabled in Tivio.
     pub banned: bool,
     pub is_admin: bool,
-    /// `YYYY-MM-DD` (UTC); `None` when GoTrue has no date.
-    pub created: Option<String>,
+    /// Milliseconds since the epoch; `None` when GoTrue has no date. Shown
+    /// in the configured zone (see [`crate::time`]).
+    pub created_ms: Option<i64>,
 }
 
 /// Every account that is not deleted, by name (display name, else e-mail).
@@ -47,7 +48,7 @@ pub async fn admin_accounts(db: &PgPool) -> Result<Vec<AccountRow>, Error> {
                 (SELECT count(*) FROM tivio.sources s WHERE s.owner_user_id = u.id) AS sources,
                 coalesce(u.banned_until > now(), false) OR m.disabled_at IS NOT NULL AS banned,
                 EXISTS (SELECT 1 FROM tivio.instance_admins a WHERE a.user_id = u.id) AS is_admin,
-                to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS created
+                (extract(epoch FROM u.created_at) * 1000)::bigint AS created_ms
            FROM auth.users u
            LEFT JOIN tivio.accounts_meta m ON m.user_id = u.id
           WHERE u.deleted_at IS NULL
@@ -68,7 +69,7 @@ pub async fn admin_account(db: &PgPool, user: UserId) -> Result<Option<AccountRo
                 0::int8 AS sources,
                 coalesce(u.banned_until > now(), false) OR m.disabled_at IS NOT NULL AS banned,
                 EXISTS (SELECT 1 FROM tivio.instance_admins a WHERE a.user_id = u.id) AS is_admin,
-                NULL::text AS created
+                NULL::int8 AS created_ms
            FROM auth.users u
            LEFT JOIN tivio.accounts_meta m ON m.user_id = u.id
           WHERE u.id = $1 AND u.deleted_at IS NULL",
@@ -290,8 +291,8 @@ pub async fn all_sources(db: &PgPool, actor: &Actor) -> Result<Vec<SourceOvervie
 /// One audit log entry with its actor's name parts.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct AuditEntry {
-    /// `YYYY-MM-DD HH:MM:SS` (UTC).
-    pub at: String,
+    /// Milliseconds since the epoch (shown in the configured zone).
+    pub at_ms: i64,
     pub actor_user_id: Option<UserId>,
     pub actor_display_name: Option<String>,
     /// `None` when the acting account no longer exists.
@@ -312,7 +313,7 @@ pub async fn audit_entries(
         return Err(Error::NotFound);
     }
     Ok(sqlx::query_as(
-        "SELECT to_char(l.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS at,
+        "SELECT (extract(epoch FROM l.at) * 1000)::bigint AS at_ms,
                 l.actor_user_id,
                 nullif(btrim(m.display_name), '') AS actor_display_name,
                 u.email::text AS actor_email,

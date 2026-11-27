@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use askama::Template;
-use axum::extract::{Path, State};
+use axum::extract::Path;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -27,13 +27,12 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::sync::{self, ProfileParam, SyncProfile, UserApi};
+use super::sync::{self, SyncPage, SyncProfile, SyncRequest, UserApi};
 use super::{Account, layout};
 use crate::AppState;
-use crate::i18n::{Lang, Texts};
+use crate::i18n::Texts;
 use crate::net::{self, NetPolicy};
 use crate::nuvio::NuvioError;
-use crate::session::UserSession;
 
 const URL_MAX_LEN: usize = 2048;
 const NAME_MAX_CHARS: usize = 100;
@@ -100,49 +99,22 @@ pub fn routes(kind: &'static ListKind) -> Router<AppState> {
     Router::new()
         .route(
             base,
-            get(
-                move |State(state): State<AppState>,
-                      lang: Lang,
-                      account: Account,
-                      UserSession(session): UserSession,
-                      profil: ProfileParam| async move {
-                    handle(kind, &state, lang, &account, session, profil, Op::Show).await
-                },
-            ),
+            get(move |req: SyncRequest| handle(kind, req, Op::Show)),
         )
         .route(
             &format!("{base}/hinzufuegen"),
-            post(
-                move |State(state): State<AppState>,
-                      lang: Lang,
-                      account: Account,
-                      UserSession(session): UserSession,
-                      profil: ProfileParam,
-                      Form(form): Form<EntryForm>| async move {
-                    handle(kind, &state, lang, &account, session, profil, Op::Add(form)).await
-                },
-            ),
+            post(move |req: SyncRequest, Form(form): Form<EntryForm>| {
+                handle(kind, req, Op::Add(form))
+            }),
         )
         .route(
             &format!("{base}/alle-loeschen"),
-            post(
-                move |State(state): State<AppState>,
-                      lang: Lang,
-                      account: Account,
-                      UserSession(session): UserSession,
-                      profil: ProfileParam| async move {
-                    handle(kind, &state, lang, &account, session, profil, Op::DeleteAll).await
-                },
-            ),
+            post(move |req: SyncRequest| handle(kind, req, Op::DeleteAll)),
         )
         .route(
             &format!("{base}/{{id}}/{{action}}"),
             post(
-                move |State(state): State<AppState>,
-                      lang: Lang,
-                      account: Account,
-                      UserSession(session): UserSession,
-                      profil: ProfileParam,
+                move |req: SyncRequest,
                       Path((id, action)): Path<(String, String)>,
                       Form(form): Form<EntryForm>| async move {
                     let action = match action.as_str() {
@@ -153,68 +125,42 @@ pub fn routes(kind: &'static ListKind) -> Router<AppState> {
                         _ => None,
                     };
                     let Some(action) = action else {
-                        let t = lang.texts();
+                        let t = req.lang.texts();
                         return sync::error_page(
-                            lang,
-                            &account,
+                            req.lang,
+                            &req.account,
                             kind.nav,
                             (kind.texts)(t).title,
                             StatusCode::NOT_FOUND,
                             t.error_sync_entry_missing,
                         );
                     };
-                    let op = Op::Change(id, action, form);
-                    handle(kind, &state, lang, &account, session, profil, op).await
+                    handle(kind, req, Op::Change(id, action, form)).await
                 },
             ),
         )
 }
 
 /// Runs `op` with the user's Kong access and adds a renewed session cookie.
-async fn handle(
-    kind: &'static ListKind,
-    state: &AppState,
-    lang: Lang,
-    account: &Account,
-    session: crate::session::SessionData,
-    ProfileParam(profil): ProfileParam,
-    op: Op,
-) -> Response {
-    let api = UserApi::new(state, session);
-    let response = run(kind, state, lang, account, &api, profil, op).await;
+async fn handle(kind: &'static ListKind, req: SyncRequest, op: Op) -> Response {
+    let api = req.api();
+    let response = run(kind, &req, &api, op).await;
     api.finish(response)
 }
 
-async fn run(
-    kind: &'static ListKind,
-    state: &AppState,
-    lang: Lang,
-    account: &Account,
-    api: &UserApi<'_>,
-    profil: Option<i16>,
-    op: Op,
-) -> Response {
-    let t = lang.texts();
-    let framed = |status, message| {
-        sync::error_page(
-            lang,
-            account,
-            kind.nav,
-            (kind.texts)(t).title,
-            status,
-            message,
-        )
-    };
-    let Some(profil) = profil else {
-        return framed(StatusCode::BAD_REQUEST, t.error_sync_profile);
+async fn run(kind: &'static ListKind, req: &SyncRequest, api: &UserApi<'_>, op: Op) -> Response {
+    let t = req.lang.texts();
+    let page = match SyncPage::load(req, api, kind.nav, (kind.texts)(t).title).await {
+        Ok(page) => page,
+        Err(response) => return *response,
     };
     // A new add-on's manifest is fetched before the list is loaded, so the
     // list that is checked again before the push is as fresh as possible.
     let mut prepared = None;
     if let Op::Add(form) = &op {
-        prepared = Some(prepare_new(kind, state, account, form, t).await);
+        prepared = Some(prepare_new(kind, &req.state, &req.account, form, t).await);
     }
-    let ctx = match Ctx::load(kind, lang, account, api, profil).await {
+    let ctx = match Ctx::load(kind, page).await {
         Ok(ctx) => ctx,
         Err(response) => return *response,
     };
@@ -228,7 +174,7 @@ async fn run(
             let kept: Vec<Row> = ctx.rows.iter().filter(|r| r.managed()).cloned().collect();
             ctx.push(kept).await
         }
-        Op::Change(id, action, form) => ctx.change(state, &id, action, form).await,
+        Op::Change(id, action, form) => ctx.change(&req.state, &id, action, form).await,
     }
 }
 
@@ -352,72 +298,38 @@ async fn prepare_new(
 /// Everything a request on a list works with.
 struct Ctx<'a> {
     kind: &'static ListKind,
-    lang: Lang,
-    account: &'a Account,
-    api: &'a UserApi<'a>,
-    profil: i16,
-    profiles: Vec<SyncProfile>,
+    page: SyncPage<'a>,
     /// The profile shows profile 1's list and cannot change it.
     read_only: bool,
     rows: Vec<Row>,
 }
 
 impl<'a> Ctx<'a> {
-    async fn load(
-        kind: &'static ListKind,
-        lang: Lang,
-        account: &'a Account,
-        api: &'a UserApi<'a>,
-        profil: i16,
-    ) -> Result<Ctx<'a>, Box<Response>> {
-        let t = lang.texts();
-        let title = (kind.texts)(t).title;
-        let fail = |e| Box::new(sync::failure(lang, account, kind.nav, title, e));
-        let profiles = sync::load_profiles(api, t).await.map_err(fail)?;
-        let Some(profile) = profiles.iter().find(|p| p.index == profil) else {
-            return Err(Box::new(sync::error_page(
-                lang,
-                account,
-                kind.nav,
-                title,
-                StatusCode::NOT_FOUND,
-                t.error_sync_profile_missing,
-            )));
-        };
-        let read_only = (kind.uses_primary)(profile);
-        let source = if read_only { 1 } else { profil };
-        let rows = read_rows(kind, api, account, source).await.map_err(fail)?;
+    async fn load(kind: &'static ListKind, page: SyncPage<'a>) -> Result<Ctx<'a>, Box<Response>> {
+        let read_only = (kind.uses_primary)(page.profile());
+        let source = if read_only { 1 } else { page.profil };
+        let rows = read_rows(kind, page.api, page.account, source)
+            .await
+            .map_err(|e| Box::new(page.fail(e)))?;
         Ok(Ctx {
             kind,
-            lang,
-            account,
-            api,
-            profil,
-            profiles,
+            page,
             read_only,
             rows,
         })
     }
 
     fn texts(&self) -> (&'static Texts, ListTexts) {
-        let t = self.lang.texts();
+        let t = self.page.t();
         (t, (self.kind.texts)(t))
     }
 
     fn back(&self) -> Response {
-        Redirect::to(&format!("{}?profil={}", self.kind.base, self.profil)).into_response()
+        Redirect::to(&format!("{}?profil={}", self.kind.base, self.page.profil)).into_response()
     }
 
     fn framed(&self, status: StatusCode, message: &str) -> Response {
-        let (_, lt) = self.texts();
-        sync::error_page(
-            self.lang,
-            self.account,
-            self.kind.nav,
-            lt.title,
-            status,
-            message,
-        )
+        self.page.error_page(status, message)
     }
 
     fn page(
@@ -428,7 +340,6 @@ impl<'a> Ctx<'a> {
         form: &FormState,
     ) -> Response {
         let (t, lt) = self.texts();
-        let title = lt.title;
         let movable: Vec<usize> = movable_positions(list);
         let rows: Vec<RowView> = list
             .iter()
@@ -447,11 +358,11 @@ impl<'a> Ctx<'a> {
         let new_form = form.row.is_none() && (!form.url.is_empty() || !form.name.is_empty());
         let body = layout::render(&ListTemplate {
             t,
-            csrf: &self.account.csrf,
+            csrf: &self.page.account.csrf,
             base: self.kind.base,
             id_prefix: self.kind.id_prefix,
-            profil: self.profil,
-            tabs: sync::tabs(self.kind.base, &self.profiles, self.profil),
+            profil: self.page.profil,
+            tabs: self.page.tabs(self.kind.base),
             read_only: self.read_only,
             can_delete_all: !self.read_only && list.iter().any(|r| !r.managed()),
             count_label,
@@ -462,16 +373,7 @@ impl<'a> Ctx<'a> {
             rows,
             lt,
         });
-        (
-            status,
-            layout::page(
-                self.lang,
-                title,
-                Some(self.account.viewer(self.kind.nav)),
-                body,
-            ),
-        )
-            .into_response()
+        self.page.frame(status, body)
     }
 
     fn refuse(&self, status: StatusCode, message: &str) -> Response {
@@ -499,7 +401,7 @@ impl<'a> Ctx<'a> {
         form: EntryForm,
         prepared: Result<(String, Option<String>), &'static str>,
     ) -> Response {
-        let t = self.lang.texts();
+        let t = self.page.t();
         if self.read_only {
             return self.refuse(StatusCode::CONFLICT, t.error_sync_primary);
         }
@@ -530,7 +432,7 @@ impl<'a> Ctx<'a> {
         action: Action,
         form: EntryForm,
     ) -> Response {
-        let t = self.lang.texts();
+        let t = self.page.t();
         let Some(index) = self.rows.iter().position(|r| r.id == id) else {
             return self.framed(StatusCode::NOT_FOUND, t.error_sync_entry_missing);
         };
@@ -571,7 +473,7 @@ impl<'a> Ctx<'a> {
                     return self.refuse_form(t.error_sync_duplicate, state_of());
                 }
                 let name = if self.kind.manifest && url != rows[index].url {
-                    match manifest_name(state, self.account, &url, name, t).await {
+                    match manifest_name(state, self.page.account, &url, name, t).await {
                         Ok(name) => name,
                         Err(message) => return self.refuse_form(message, state_of()),
                     }
@@ -590,7 +492,7 @@ impl<'a> Ctx<'a> {
     /// Replaces the profile's list with `rows` (in this order) through
     /// `sync_push_{table}` – unless the list changed since it was loaded.
     async fn push(&self, rows: Vec<Row>) -> Response {
-        let t = self.lang.texts();
+        let t = self.page.t();
         if self.read_only {
             return self.refuse(StatusCode::CONFLICT, t.error_sync_primary);
         }
@@ -601,7 +503,14 @@ impl<'a> Ctx<'a> {
                 self.refuse(status, message)
             }
         };
-        let current = match read_rows(self.kind, self.api, self.account, self.profil).await {
+        let current = match read_rows(
+            self.kind,
+            self.page.api,
+            self.page.account,
+            self.page.profil,
+        )
+        .await
+        {
             Ok(current) => current,
             Err(e) => return fail(e),
         };
@@ -631,10 +540,10 @@ impl<'a> Ctx<'a> {
             .collect();
         let args = json!({
             format!("p_{}", self.kind.table): items,
-            "p_profile_id": self.profil,
+            "p_profile_id": self.page.profil,
         });
         let rpc = format!("sync_push_{}", self.kind.table);
-        match self.api.rpc::<Value>(&rpc, args).await {
+        match self.page.api.rpc::<Value>(&rpc, args).await {
             Ok(_) => self.back(),
             Err(e) => fail(e),
         }

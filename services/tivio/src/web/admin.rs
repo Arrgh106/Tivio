@@ -183,7 +183,10 @@ async fn accounts_page(
             sources: row.sources,
             banned: row.banned,
             is_admin: row.is_admin,
-            created: row.created.unwrap_or_default(),
+            created: row
+                .created_ms
+                .map(|ms| crate::time::format_date(&state.config.timezone, lang, ms))
+                .unwrap_or_default(),
             is_me: row.user_id == me,
         })
         .collect();
@@ -797,7 +800,7 @@ pub async fn audit_log(
                 other => other.to_string(),
             };
             AuditView {
-                at: row.at,
+                at: crate::time::format_seconds(&state.config.timezone, lang, row.at_ms),
                 actor: who,
                 action: row.action,
                 target: row.target.unwrap_or_default(),

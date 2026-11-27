@@ -18,6 +18,9 @@
 {% if let Some(error) = error %}
 <p role="alert" class="alert-danger mt-6">{{ error }}</p>
 {% endif %}
+{% if let Some(notice) = notice %}
+<p role="status" class="alert-warning mt-6">{{ notice }}</p>
+{% endif %}
 
 {% if rows.is_empty() %}
 <div class="card mt-6 py-12 text-center">

@@ -20,7 +20,11 @@
 //!   pages of 1000 from the start until none are left.
 //! - Overview: `get_sync_overview` (counts per profile),
 //!   `sync_pull_collections` (number of collections) and `list_my_sessions`
-//!   (last activity of a Nuvio app).
+//!   (last activity of a Nuvio app on another device).
+//!
+//! "Delete all" deletes the stored keys unchanged and in rounds until a read
+//! finds nothing; a round that brings no key not already deleted, or too
+//! many rounds, is reported as incomplete instead of succeeding silently.
 //!
 //! The rows only carry ids; titles are not looked up (no TMDB calls here).
 
@@ -28,20 +32,21 @@ use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use askama::Template;
-use axum::extract::{Query, State};
+use axum::extract::Query;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
+use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::sync::{self, ProfileParam, ProfileTab, SyncProfile, UserApi};
-use super::{Account, layout};
+use super::layout;
+use super::sync::{self, ProfileTab, SyncPage, SyncRequest, UserApi};
 use crate::AppState;
 use crate::i18n::{Lang, Texts};
 use crate::nuvio::NuvioError;
-use crate::session::{SessionData, UserSession};
+use crate::time::{self, LocalTimeError};
 
 /// The dashboard lists the latest 50 progress entries.
 const PROGRESS_LIMIT: usize = 50;
@@ -124,122 +129,45 @@ fn section_routes(section: Section) -> Router<AppState> {
     Router::new()
         .route(
             base,
-            get(
-                move |State(state): State<AppState>,
-                      lang: Lang,
-                      account: Account,
-                      UserSession(session): UserSession,
-                      profil: ProfileParam,
-                      Query(view): Query<View>| async move {
-                    handle(
-                        section,
-                        &state,
-                        lang,
-                        &account,
-                        session,
-                        profil,
-                        Op::Show(view),
-                    )
-                    .await
-                },
-            ),
+            get(move |req: SyncRequest, Query(view): Query<View>| {
+                handle(section, req, Op::Show(view))
+            }),
         )
         .route(
             &format!("{base}/hinzufuegen"),
-            post(
-                move |State(state): State<AppState>,
-                      lang: Lang,
-                      account: Account,
-                      UserSession(session): UserSession,
-                      profil: ProfileParam,
-                      Form(form): Form<ItemForm>| async move {
-                    handle(
-                        section,
-                        &state,
-                        lang,
-                        &account,
-                        session,
-                        profil,
-                        Op::Add(form),
-                    )
-                    .await
-                },
-            ),
+            post(move |req: SyncRequest, Form(form): Form<ItemForm>| {
+                handle(section, req, Op::Add(form))
+            }),
         )
         .route(
             &format!("{base}/loeschen"),
-            post(
-                move |State(state): State<AppState>,
-                      lang: Lang,
-                      account: Account,
-                      UserSession(session): UserSession,
-                      profil: ProfileParam,
-                      Form(form): Form<ItemForm>| async move {
-                    let op = Op::Delete(form);
-                    handle(section, &state, lang, &account, session, profil, op).await
-                },
-            ),
+            post(move |req: SyncRequest, Form(form): Form<ItemForm>| {
+                handle(section, req, Op::Delete(form))
+            }),
         )
         .route(
             &format!("{base}/alle-loeschen"),
-            post(
-                move |State(state): State<AppState>,
-                      lang: Lang,
-                      account: Account,
-                      UserSession(session): UserSession,
-                      profil: ProfileParam| async move {
-                    handle(
-                        section,
-                        &state,
-                        lang,
-                        &account,
-                        session,
-                        profil,
-                        Op::DeleteAll,
-                    )
-                    .await
-                },
-            ),
+            post(move |req: SyncRequest| handle(section, req, Op::DeleteAll)),
         )
 }
 
 /// Runs `op` with the user's Kong access and adds a renewed session cookie.
-async fn handle(
-    section: Section,
-    state: &AppState,
-    lang: Lang,
-    account: &Account,
-    session: SessionData,
-    ProfileParam(profil): ProfileParam,
-    op: Op,
-) -> Response {
-    let api = UserApi::new(state, session);
-    let response = run(section, lang, account, &api, profil, op).await;
+async fn handle(section: Section, req: SyncRequest, op: Op) -> Response {
+    let api = req.api();
+    let response = run(section, &req, &api, op).await;
     api.finish(response)
 }
 
-async fn run(
-    section: Section,
-    lang: Lang,
-    account: &Account,
-    api: &UserApi<'_>,
-    profil: Option<i16>,
-    op: Op,
-) -> Response {
-    let t = lang.texts();
-    let Some(profil) = profil else {
-        return sync::error_page(
-            lang,
-            account,
-            section.nav(),
-            section.title(t),
-            StatusCode::BAD_REQUEST,
-            t.error_sync_profile,
-        );
-    };
-    let ctx = match Ctx::load(section, lang, account, api, profil).await {
-        Ok(ctx) => ctx,
+async fn run(section: Section, req: &SyncRequest, api: &UserApi<'_>, op: Op) -> Response {
+    let title = section.title(req.lang.texts());
+    let page = match SyncPage::load(req, api, section.nav(), title).await {
+        Ok(page) => page,
         Err(response) => return *response,
+    };
+    let ctx = Ctx {
+        section,
+        page,
+        tz: &req.state.config.timezone,
     };
     match op {
         Op::Show(view) => {
@@ -409,64 +337,45 @@ struct WatchedRow {
 
 struct Ctx<'a> {
     section: Section,
-    lang: Lang,
-    account: &'a Account,
-    api: &'a UserApi<'a>,
-    profil: i16,
-    profiles: Vec<SyncProfile>,
+    page: SyncPage<'a>,
+    /// Zone of the UI (`TIVIO_TIMEZONE`).
+    tz: &'a TimeZone,
+}
+
+/// Why "delete all" did not finish.
+enum ClearError {
+    Kong(NuvioError),
+    /// Rows remain that the RPC does not remove.
+    Incomplete,
+}
+
+/// A message above the list.
+#[derive(Clone, Copy)]
+enum Alert<'m> {
+    Error(&'m str),
+    Notice(&'m str),
 }
 
 impl<'a> Ctx<'a> {
-    async fn load(
-        section: Section,
-        lang: Lang,
-        account: &'a Account,
-        api: &'a UserApi<'a>,
-        profil: i16,
-    ) -> Result<Ctx<'a>, Box<Response>> {
-        let t = lang.texts();
-        let title = section.title(t);
-        let profiles = sync::load_profiles(api, t)
-            .await
-            .map_err(|e| Box::new(sync::failure(lang, account, section.nav(), title, e)))?;
-        if !profiles.iter().any(|p| p.index == profil) {
-            return Err(Box::new(sync::error_page(
-                lang,
-                account,
-                section.nav(),
-                title,
-                StatusCode::NOT_FOUND,
-                t.error_sync_profile_missing,
-            )));
-        }
-        Ok(Ctx {
-            section,
-            lang,
-            account,
-            api,
-            profil,
-            profiles,
-        })
-    }
-
     fn t(&self) -> &'static Texts {
-        self.lang.texts()
+        self.page.t()
     }
 
-    /// The page cannot be shown at all (list not loadable).
-    fn fail(&self, error: NuvioError) -> Response {
-        sync::failure(
-            self.lang,
-            self.account,
-            self.section.nav(),
-            self.section.title(self.t()),
-            error,
-        )
+    fn lang(&self) -> Lang {
+        self.page.lang
+    }
+
+    fn api(&self) -> &UserApi<'a> {
+        self.page.api
+    }
+
+    fn profil(&self) -> i16 {
+        self.page.profil
     }
 
     /// Back to the list, keeping the view state of `form`.
     fn back(&self, form: &ItemForm) -> Response {
-        let mut url = format!("{}?profil={}", self.section.base(), self.profil);
+        let mut url = format!("{}?profil={}", self.section.base(), self.profil());
         match self.section {
             Section::Progress if form.ausblenden == "1" => url.push_str("&ausblenden=1"),
             Section::Library | Section::Watched => {
@@ -486,79 +395,64 @@ impl<'a> Ctx<'a> {
             return sync::session_rejected();
         }
         let (status, message) = sync::failure_parts(self.t(), error);
-        self.show(status, Some(message), view, form).await
-    }
-
-    fn frame(&self, status: StatusCode, body: String) -> Response {
-        let title = self.section.title(self.t());
-        (
-            status,
-            layout::page(
-                self.lang,
-                title,
-                Some(self.account.viewer(self.section.nav())),
-                body,
-            ),
-        )
-            .into_response()
-    }
-
-    fn tabs(&self) -> Vec<ProfileTab> {
-        sync::tabs(self.section.base(), &self.profiles, self.profil)
+        self.show(status, Some(Alert::Error(message)), view, form)
+            .await
     }
 
     /// Loads the list and renders the page.
     async fn show(
         &self,
         status: StatusCode,
-        error: Option<&str>,
+        alert: Option<Alert<'_>>,
         view: &View,
         form: &FormState,
     ) -> Response {
         match self.section {
             Section::Progress => match self.pull_progress(Some(PROGRESS_LIMIT)).await {
-                Ok(rows) => self.progress_page(status, error, view, form, rows).await,
-                Err(e) => self.fail(e),
+                Ok(rows) => self.progress_page(status, alert, view, form, rows).await,
+                Err(e) => self.page.fail(e),
             },
             Section::Library => match self.pull_library().await {
-                Ok(rows) => self.library_page(status, error, view, form, &rows),
-                Err(e) => self.fail(e),
+                Ok(rows) => self.library_page(status, alert, view, form, &rows),
+                Err(e) => self.page.fail(e),
             },
             Section::Watched => {
                 let page = view.page();
                 match self.pull_watched(page, WATCHED_PAGE).await {
-                    Ok(rows) => self.watched_page(status, error, page, form, rows).await,
-                    Err(e) => self.fail(e),
+                    Ok(rows) => self.watched_page(status, alert, page, form, rows).await,
+                    Err(e) => self.page.fail(e),
                 }
             }
         }
     }
 
+    async fn refuse(&self, message: &str, view: &View, form: &FormState) -> Response {
+        self.show(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some(Alert::Error(message)),
+            view,
+            form,
+        )
+        .await
+    }
+
     async fn add(&self, form: ItemForm) -> Response {
         let view = form.view();
         let state = FormState::of(&form);
+        let now = now_ms();
         let checked = match self.section {
-            Section::Progress => progress_entry(&form, self.t(), now_ms()),
-            Section::Library => library_item(&form, self.t(), now_ms()),
-            Section::Watched => watched_item(&form, self.t(), now_ms()),
+            Section::Progress => progress_entry(&form, self.t(), now),
+            Section::Library => library_item(&form, self.t(), now),
+            Section::Watched => watched_item(&form, self.t(), self.tz, now),
         };
         let item = match checked {
             Ok(item) => item,
-            Err(message) => {
-                return self
-                    .show(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        Some(message),
-                        &view,
-                        &state,
-                    )
-                    .await;
-            }
+            Err(message) => return self.refuse(message, &view, &state).await,
         };
         let result = match self.section {
             Section::Progress => {
-                let args = json!({"p_entries": [item], "p_profile_id": self.profil});
-                self.api
+                let args = json!({"p_entries": [&item], "p_profile_id": self.profil()});
+                self.api()
                     .rpc::<Value>("sync_push_watch_progress", args)
                     .await
             }
@@ -567,31 +461,69 @@ impl<'a> Ctx<'a> {
                 // with the empty form values; refuse instead.
                 let rows = match self.pull_library().await {
                     Ok(rows) => rows,
-                    Err(e) => return self.fail(e),
+                    Err(e) => return self.page.fail(e),
                 };
                 if rows.iter().any(|r| {
                     r.content_id == item["content_id"] && r.content_type == item["content_type"]
                 }) {
                     return self.library_page(
                         StatusCode::UNPROCESSABLE_ENTITY,
-                        Some(self.t().library_duplicate),
+                        Some(Alert::Error(self.t().library_duplicate)),
                         &view,
                         &state,
                         &rows,
                     );
                 }
-                let args = json!({"p_items": [item], "p_profile_id": self.profil});
-                self.api.rpc::<Value>("sync_push_library_items", args).await
+                let args = json!({"p_items": [item], "p_profile_id": self.profil()});
+                self.api()
+                    .rpc::<Value>("sync_push_library_items", args)
+                    .await
             }
             Section::Watched => {
-                let args = json!({"p_items": [item], "p_profile_id": self.profil});
-                self.api.rpc::<Value>("sync_push_watched_items", args).await
+                let args = json!({"p_items": [item], "p_profile_id": self.profil()});
+                self.api()
+                    .rpc::<Value>("sync_push_watched_items", args)
+                    .await
             }
         };
-        match result {
-            Ok(_) => self.back(&form),
-            Err(e) => self.write_failed(e, &view, &state).await,
+        if let Err(e) = result {
+            return self.write_failed(e, &view, &state).await;
         }
+        if self.section == Section::Progress {
+            return self.check_progress_applied(&form, &item, &view).await;
+        }
+        self.back(&form)
+    }
+
+    /// `sync_push_watch_progress` silently skips an entry when a newer
+    /// watched record or a later deletion of the same key exists. Read the
+    /// list again and say so instead of reporting success.
+    async fn check_progress_applied(&self, form: &ItemForm, item: &Value, view: &View) -> Response {
+        let rows = match self.pull_progress(Some(PROGRESS_LIMIT)).await {
+            Ok(rows) => rows,
+            Err(NuvioError::Unauthorized) if self.api().session_ended() => {
+                return sync::session_rejected();
+            }
+            // The push went through; the check is only a courtesy.
+            Err(_) => return self.back(form),
+        };
+        let applied = rows.iter().any(|r| {
+            item["progress_key"] == r.progress_key.as_str()
+                && r.last_watched.unwrap_or(0) >= item["last_watched"].as_i64().unwrap_or(0)
+                && item["position"].as_i64() == r.position
+                && item["duration"].as_i64() == r.duration
+        });
+        if applied {
+            return self.back(form);
+        }
+        self.progress_page(
+            StatusCode::OK,
+            Some(Alert::Notice(self.t().progress_not_applied)),
+            view,
+            &FormState::default(),
+            rows,
+        )
+        .await
     }
 
     async fn delete(&self, form: ItemForm) -> Response {
@@ -603,12 +535,7 @@ impl<'a> Ctx<'a> {
         };
         let Some(keys) = keys else {
             return self
-                .show(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Some(self.t().error_sync_key),
-                    &view,
-                    &FormState::default(),
-                )
+                .refuse(self.t().error_sync_key, &view, &FormState::default())
                 .await;
         };
         let rpc = match self.section {
@@ -616,24 +543,27 @@ impl<'a> Ctx<'a> {
             Section::Library => "sync_delete_library_items",
             Section::Watched => "sync_delete_watched_items",
         };
-        let args = json!({"p_keys": keys, "p_profile_id": self.profil});
-        match self.api.rpc::<Value>(rpc, args).await {
+        let args = json!({"p_keys": keys, "p_profile_id": self.profil()});
+        match self.api().rpc::<Value>(rpc, args).await {
             Ok(_) => self.back(&form),
             Err(e) => self.write_failed(e, &view, &FormState::default()).await,
         }
     }
 
     async fn delete_all(&self) -> Response {
-        let result = match self.section {
-            Section::Progress => self.clear_progress().await,
-            Section::Library => self.clear_library().await,
-            Section::Watched => self.clear_watched().await,
-        };
+        let result = self.clear().await;
+        let (view, form) = (View::default(), FormState::default());
         match result {
             Ok(()) => self.back(&ItemForm::default()),
-            Err(e) => {
-                self.write_failed(e, &View::default(), &FormState::default())
-                    .await
+            Err(ClearError::Kong(e)) => self.write_failed(e, &view, &form).await,
+            Err(ClearError::Incomplete) => {
+                self.show(
+                    StatusCode::CONFLICT,
+                    Some(Alert::Error(self.t().error_sync_delete_incomplete)),
+                    &view,
+                    &form,
+                )
+                .await
             }
         }
     }
@@ -641,11 +571,11 @@ impl<'a> Ctx<'a> {
     // --- Kong calls --------------------------------------------------------
 
     async fn pull_progress(&self, limit: Option<usize>) -> Result<Vec<ProgressRow>, NuvioError> {
-        let mut args = json!({"p_profile_id": self.profil});
+        let mut args = json!({"p_profile_id": self.profil()});
         if let Some(limit) = limit {
             args["p_limit"] = json!(limit);
         }
-        self.api.rpc("sync_pull_watch_progress", args).await
+        self.api().rpc("sync_pull_watch_progress", args).await
     }
 
     /// The whole library, newest first.
@@ -665,93 +595,100 @@ impl<'a> Ctx<'a> {
 
     async fn pull_library_batch(&self, offset: usize) -> Result<Vec<LibraryRow>, NuvioError> {
         let args =
-            json!({"p_limit": LIBRARY_BATCH, "p_offset": offset, "p_profile_id": self.profil});
-        self.api.rpc("sync_pull_library", args).await
+            json!({"p_limit": LIBRARY_BATCH, "p_offset": offset, "p_profile_id": self.profil()});
+        self.api().rpc("sync_pull_library", args).await
     }
 
     async fn pull_watched(&self, page: usize, size: usize) -> Result<Vec<WatchedRow>, NuvioError> {
-        let args = json!({"p_page": page, "p_page_size": size, "p_profile_id": self.profil});
-        self.api.rpc("sync_pull_watched_items", args).await
+        let args = json!({"p_page": page, "p_page_size": size, "p_profile_id": self.profil()});
+        self.api().rpc("sync_pull_watched_items", args).await
     }
 
-    async fn clear_progress(&self) -> Result<(), NuvioError> {
-        let rows = self.pull_progress(None).await?;
-        let mut keys = Keys::default();
-        for row in &rows {
-            for key in progress_keys(
-                &row.progress_key,
-                &row.content_id,
-                &row.content_type,
-                row.season,
-                row.episode,
-            ) {
-                keys.push(key);
-            }
-        }
-        if keys.list.is_empty() {
-            return Ok(());
-        }
-        let args = json!({"p_keys": keys.list, "p_profile_id": self.profil});
-        self.api
-            .rpc::<Value>("sync_delete_watch_progress", args)
-            .await
-            .map(drop)
+    async fn delete_keys(&self, rpc: &str, keys: &[Value]) -> Result<(), NuvioError> {
+        let args = json!({"p_keys": keys, "p_profile_id": self.profil()});
+        self.api().rpc::<Value>(rpc, args).await.map(drop)
     }
 
-    async fn clear_library(&self) -> Result<(), NuvioError> {
+    /// "Delete all" in rounds: read what is left (stored keys, unchanged),
+    /// delete it, until a read finds no rows. A round without a key that was
+    /// not deleted before means the RPC does not remove these rows: that is
+    /// reported, as is running out of rounds.
+    async fn clear(&self) -> Result<(), ClearError> {
+        let mut deleted: HashSet<String> = HashSet::new();
         for _ in 0..MAX_ROUNDS {
-            let batch = self.pull_library_batch(0).await?;
-            let mut seen = HashSet::new();
-            let keys: Vec<Value> = batch
-                .iter()
-                .filter(|r| !r.content_id.trim().is_empty() && !r.content_type.trim().is_empty())
-                .filter(|r| {
-                    seen.insert(format!(
-                        "{}:{}",
-                        r.content_type.trim().to_lowercase(),
-                        r.content_id.trim()
-                    ))
-                })
-                .map(|r| json!({"content_id": r.content_id.trim(), "content_type": r.content_type.trim()}))
+            let (left, keys) = self.clear_pull().await.map_err(ClearError::Kong)?;
+            if left == 0 {
+                return Ok(());
+            }
+            let fresh: Vec<Value> = keys
+                .into_iter()
+                .filter(|k| deleted.insert(k.to_string()))
                 .collect();
-            if keys.is_empty() {
-                return Ok(());
+            if fresh.is_empty() {
+                return Err(ClearError::Incomplete);
             }
-            for chunk in keys.chunks(LIBRARY_BATCH) {
-                let args = json!({"p_keys": chunk, "p_profile_id": self.profil});
-                self.api
-                    .rpc::<Value>("sync_delete_library_items", args)
-                    .await?;
-            }
-            if batch.len() < LIBRARY_BATCH {
-                return Ok(());
-            }
+            self.clear_delete(&fresh).await.map_err(ClearError::Kong)?;
         }
-        Ok(())
+        Err(ClearError::Incomplete)
     }
 
-    async fn clear_watched(&self) -> Result<(), NuvioError> {
-        for _ in 0..MAX_ROUNDS {
-            let batch = self.pull_watched(1, WATCHED_CLEAR_BATCH).await?;
-            let mut seen = HashSet::new();
-            let keys: Vec<Value> = batch
-                .iter()
-                .filter(|r| !r.content_id.trim().is_empty())
-                .filter(|r| seen.insert((r.content_id.trim().to_owned(), r.season, r.episode)))
-                .map(|r| watched_key(r.content_id.trim(), r.season, r.episode))
-                .collect();
-            if keys.is_empty() {
-                return Ok(());
+    /// The rows left and their keys, read as the dashboard does: progress
+    /// without a limit, the library's first 500, the history's first 1000.
+    async fn clear_pull(&self) -> Result<(usize, Vec<Value>), NuvioError> {
+        Ok(match self.section {
+            Section::Progress => {
+                let rows = self.pull_progress(None).await?;
+                let keys = rows
+                    .iter()
+                    .flat_map(|r| {
+                        progress_keys(
+                            &r.progress_key,
+                            &r.content_id,
+                            &r.content_type,
+                            r.season,
+                            r.episode,
+                        )
+                    })
+                    .map(Value::from)
+                    .collect();
+                (rows.len(), keys)
             }
-            let args = json!({"p_keys": keys, "p_profile_id": self.profil});
-            self.api
-                .rpc::<Value>("sync_delete_watched_items", args)
-                .await?;
-            if batch.len() < WATCHED_CLEAR_BATCH {
-                return Ok(());
+            Section::Library => {
+                let rows = self.pull_library_batch(0).await?;
+                let keys = rows
+                    .iter()
+                    .filter(|r| {
+                        !r.content_id.trim().is_empty() && !r.content_type.trim().is_empty()
+                    })
+                    .map(|r| json!({"content_id": r.content_id, "content_type": r.content_type}))
+                    .collect();
+                (rows.len(), keys)
+            }
+            Section::Watched => {
+                let rows = self.pull_watched(1, WATCHED_CLEAR_BATCH).await?;
+                let keys = rows
+                    .iter()
+                    .filter(|r| !r.content_id.trim().is_empty())
+                    .map(|r| watched_key(&r.content_id, r.season, r.episode))
+                    .collect();
+                (rows.len(), keys)
+            }
+        })
+    }
+
+    /// Progress and history in one call each (as the dashboard), the
+    /// library in batches of at most 500.
+    async fn clear_delete(&self, keys: &[Value]) -> Result<(), NuvioError> {
+        match self.section {
+            Section::Progress => self.delete_keys("sync_delete_watch_progress", keys).await,
+            Section::Watched => self.delete_keys("sync_delete_watched_items", keys).await,
+            Section::Library => {
+                for chunk in keys.chunks(LIBRARY_BATCH) {
+                    self.delete_keys("sync_delete_library_items", chunk).await?;
+                }
+                Ok(())
             }
         }
-        Ok(())
     }
 
     // --- Pages -------------------------------------------------------------
@@ -759,7 +696,7 @@ impl<'a> Ctx<'a> {
     async fn progress_page(
         &self,
         status: StatusCode,
-        error: Option<&str>,
+        alert: Option<Alert<'_>>,
         view: &View,
         form: &FormState,
         mut rows: Vec<ProgressRow>,
@@ -768,12 +705,9 @@ impl<'a> Ctx<'a> {
         rows.sort_by_key(|r| std::cmp::Reverse(r.last_watched.unwrap_or(0)));
         let loaded = rows.len();
         let hide = view.hide_completed();
-        let views: Vec<ProgressView> = rows
+        let visible: Vec<ProgressView> = rows
             .iter()
-            .map(|r| ProgressView::new(r, self.lang))
-            .collect();
-        let visible: Vec<ProgressView> = views
-            .into_iter()
+            .map(|r| ProgressView::new(r, self.lang(), self.tz))
             .filter(|v| !hide || v.percent < COMPLETED_PERCENT)
             .collect();
         let hidden = loaded - visible.len();
@@ -791,8 +725,7 @@ impl<'a> Ctx<'a> {
         // Like the dashboard: only the latest 50 are loaded; the total comes
         // from the overview counts.
         if loaded >= PROGRESS_LIMIT {
-            let total = self.overview_count("watch_progress", self.profil).await;
-            match total {
+            match self.overview_count("watch_progress").await {
                 Some(total) if total > loaded as i64 => count_label.push_str(&format!(
                     " · {} {loaded} {} {total}",
                     t.progress_latest, t.progress_of
@@ -801,27 +734,29 @@ impl<'a> Ctx<'a> {
                 None => count_label.push_str(&format!(" · {} {loaded}", t.progress_latest)),
             }
         }
+        let (error, notice) = split_alert(alert);
         let body = layout::render(&ProgressTemplate {
             t,
-            csrf: &self.account.csrf,
+            csrf: &self.page.account.csrf,
             base: self.section.base(),
-            profil: self.profil,
-            tabs: self.tabs(),
+            profil: self.profil(),
+            tabs: self.page.tabs(self.section.base()),
             count_label,
             error,
+            notice,
             hide,
             all_completed: hide && visible.is_empty() && loaded > 0,
             can_delete_all: loaded > 0,
             rows: visible,
             form,
         });
-        self.frame(status, body)
+        self.page.frame(status, body)
     }
 
     fn library_page(
         &self,
         status: StatusCode,
-        error: Option<&str>,
+        alert: Option<Alert<'_>>,
         view: &View,
         form: &FormState,
         rows: &[LibraryRow],
@@ -839,12 +774,13 @@ impl<'a> Ctx<'a> {
         if total > LIBRARY_PAGE {
             count_label.push_str(&format!(" · {} {}–{end}", t.library_showing, start + 1));
         }
+        let (error, _) = split_alert(alert);
         let body = layout::render(&LibraryTemplate {
             t,
-            csrf: &self.account.csrf,
+            csrf: &self.page.account.csrf,
             base: self.section.base(),
-            profil: self.profil,
-            tabs: self.tabs(),
+            profil: self.profil(),
+            tabs: self.page.tabs(self.section.base()),
             count_label,
             error,
             page,
@@ -852,17 +788,17 @@ impl<'a> Ctx<'a> {
             has_next: page < pages,
             rows: rows[start..end]
                 .iter()
-                .map(|r| LibraryView::new(r, self.lang))
+                .map(|r| LibraryView::new(r, self.lang(), self.tz))
                 .collect(),
             form,
         });
-        self.frame(status, body)
+        self.page.frame(status, body)
     }
 
     async fn watched_page(
         &self,
         status: StatusCode,
-        error: Option<&str>,
+        alert: Option<Alert<'_>>,
         page: usize,
         form: &FormState,
         rows: Vec<WatchedRow>,
@@ -871,9 +807,10 @@ impl<'a> Ctx<'a> {
         // The dashboard's exact count; without it, a full page means "more".
         let query = format!(
             "select=id&user_id=eq.{}&profile_id=eq.{}",
-            self.account.actor.user_id, self.profil
+            self.page.account.actor.user_id,
+            self.profil()
         );
-        let total = match self.api.count("watched_items", &query).await {
+        let total = match self.api().count("watched_items", &query).await {
             Ok(total) => total,
             Err(NuvioError::Unauthorized) => return sync::session_rejected(),
             Err(_) => None,
@@ -894,12 +831,13 @@ impl<'a> Ctx<'a> {
             plural(titles.len(), t.watched_titles_one, t.watched_titles_many),
             t.watched_on_page,
         );
+        let (error, _) = split_alert(alert);
         let body = layout::render(&WatchedTemplate {
             t,
-            csrf: &self.account.csrf,
+            csrf: &self.page.account.csrf,
             base: self.section.base(),
-            profil: self.profil,
-            tabs: self.tabs(),
+            profil: self.profil(),
+            tabs: self.page.tabs(self.section.base()),
             count_label,
             error,
             page,
@@ -908,17 +846,26 @@ impl<'a> Ctx<'a> {
             can_delete_all: !rows.is_empty() || page > 1,
             rows: rows
                 .iter()
-                .map(|r| WatchedView::new(r, self.lang))
+                .map(|r| WatchedView::new(r, self.lang(), self.tz))
                 .collect(),
             form,
         });
-        self.frame(status, body)
+        self.page.frame(status, body)
     }
 
-    /// One count of `get_sync_overview`; `None` when it is not available.
-    async fn overview_count(&self, key: &str, profile: i16) -> Option<i64> {
-        let counts: Value = self.api.rpc("get_sync_overview", json!({})).await.ok()?;
-        counts[key][profile.to_string()].as_i64()
+    /// One count of `get_sync_overview` for this profile; `None` when it is
+    /// not available.
+    async fn overview_count(&self, key: &str) -> Option<i64> {
+        let counts: Value = self.api().rpc("get_sync_overview", json!({})).await.ok()?;
+        counts[key][self.profil().to_string()].as_i64()
+    }
+}
+
+fn split_alert(alert: Option<Alert<'_>>) -> (Option<&str>, Option<&str>) {
+    match alert {
+        Some(Alert::Error(m)) => (Some(m), None),
+        Some(Alert::Notice(m)) => (None, Some(m)),
+        None => (None, None),
     }
 }
 
@@ -1102,7 +1049,12 @@ fn library_item(form: &ItemForm, t: &'static Texts, now: i64) -> Result<Value, &
 }
 
 /// The `p_items` element of `sync_push_watched_items`.
-fn watched_item(form: &ItemForm, t: &'static Texts, now: i64) -> Result<Value, &'static str> {
+fn watched_item(
+    form: &ItemForm,
+    t: &'static Texts,
+    tz: &TimeZone,
+    now: i64,
+) -> Result<Value, &'static str> {
     let id = valid_content_id(&form.content_id).ok_or(t.error_content_id)?;
     let kind = valid_type(&form.content_type).ok_or(t.error_content_type)?;
     let title = valid_title(&form.name, t)?;
@@ -1114,7 +1066,10 @@ fn watched_item(form: &ItemForm, t: &'static Texts, now: i64) -> Result<Value, &
     let watched_at = if form.watched_at.trim().is_empty() {
         now
     } else {
-        parse_datetime_local(&form.watched_at).ok_or(t.error_watched_at)?
+        time::parse_local(tz, &form.watched_at).map_err(|e| match e {
+            LocalTimeError::Invalid => t.error_watched_at,
+            LocalTimeError::Gap => t.error_watched_at_gap,
+        })?
     };
     Ok(json!({
         "content_id": id,
@@ -1135,14 +1090,15 @@ struct Keys {
 
 impl Keys {
     fn push(&mut self, key: String) {
-        if !key.is_empty() && self.seen.insert(key.clone()) {
+        if !key.trim().is_empty() && self.seen.insert(key.clone()) {
             self.list.push(key);
         }
     }
 }
 
 /// The keys the dashboard deletes for a progress row: the stored key, the
-/// content id, and for episodes also `{id}_s{n}e{m}`.
+/// content id, and for episodes also `{id}_s{n}e{m}`. Stored values are sent
+/// unchanged (a trimmed key would not match a stored one with spaces).
 fn progress_keys(
     key: &str,
     content_id: &str,
@@ -1151,9 +1107,9 @@ fn progress_keys(
     episode: Option<i64>,
 ) -> Vec<String> {
     let mut keys = Keys::default();
-    keys.push(key.trim().to_owned());
-    let id = content_id.trim();
-    if !id.is_empty() {
+    keys.push(key.to_owned());
+    let id = content_id;
+    if !id.trim().is_empty() {
         keys.push(id.to_owned());
         if !content_type.trim().eq_ignore_ascii_case("movie")
             && let (Some(s), Some(e)) = (season, episode)
@@ -1202,154 +1158,10 @@ fn watched_delete_key(form: &ItemForm) -> Option<Value> {
 // Time
 // ---------------------------------------------------------------------------
 
-/// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// The date of a day number from [`days_from_civil`].
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, day)
-}
-
-fn days_in_month(year: i64, month: i64) -> i64 {
-    days_from_civil(
-        if month == 12 { year + 1 } else { year },
-        if month == 12 { 1 } else { month + 1 },
-        1,
-    ) - days_from_civil(year, month, 1)
-}
-
-/// Milliseconds of a UTC date and time, after range checks.
-fn utc_ms(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> Option<i64> {
-    let valid = (1970..=9999).contains(&year)
-        && (1..=12).contains(&month)
-        && day >= 1
-        && day <= days_in_month(year, month)
-        && (0..24).contains(&hour)
-        && (0..60).contains(&minute)
-        && (0..60).contains(&second);
-    valid.then(|| {
-        ((days_from_civil(year, month, day) * 24 + hour) * 60 + minute) * 60_000 + second * 1000
-    })
-}
-
-/// Fixed-width decimal field of `s` at `range`.
-fn field(s: &str, range: std::ops::Range<usize>) -> Option<i64> {
-    let part = s.get(range)?;
-    part.bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| part.parse().ok())?
-}
-
-/// `YYYY-MM-DDTHH:MM[:SS]` (the value of `<input type="datetime-local">`),
-/// read as UTC.
-fn parse_datetime_local(value: &str) -> Option<i64> {
-    let s = value.trim();
-    if !(s.len() == 16 || s.len() == 19) || &s[4..5] != "-" || &s[7..8] != "-" {
-        return None;
-    }
-    if !matches!(&s[10..11], "T" | " ") || &s[13..14] != ":" {
-        return None;
-    }
-    let second = if s.len() == 19 {
-        if &s[16..17] != ":" {
-            return None;
-        }
-        field(s, 17..19)?
-    } else {
-        0
-    };
-    utc_ms(
-        field(s, 0..4)?,
-        field(s, 5..7)?,
-        field(s, 8..10)?,
-        field(s, 11..13)?,
-        field(s, 14..16)?,
-        second,
-    )
-}
-
-/// A PostgREST `timestamptz` (`2026-11-27T19:17:38.5+00:00`, `…Z`) in ms.
-fn parse_timestamp(value: &str) -> Option<i64> {
-    let s = value.trim();
-    if !s.is_ascii() || s.len() < 19 {
-        return None;
-    }
-    let base = parse_datetime_local(&s[..19])?;
-    let mut rest = &s[19..];
-    let mut millis = 0;
-    if let Some(frac) = rest.strip_prefix('.') {
-        let digits = frac.bytes().take_while(u8::is_ascii_digit).count();
-        if digits == 0 {
-            return None;
-        }
-        let ms: String = frac[..digits]
-            .chars()
-            .chain("000".chars())
-            .take(3)
-            .collect();
-        millis = ms.parse::<i64>().ok()?;
-        rest = &frac[digits..];
-    }
-    let offset_min = match rest {
-        "" | "Z" | "z" => 0,
-        _ => {
-            let sign = match &rest[..1] {
-                "+" => 1,
-                "-" => -1,
-                _ => return None,
-            };
-            let digits = rest[1..].replace(':', "");
-            if !(digits.len() == 2 || digits.len() == 4)
-                || !digits.bytes().all(|b| b.is_ascii_digit())
-            {
-                return None;
-            }
-            let hours: i64 = digits[..2].parse().ok()?;
-            let minutes: i64 = if digits.len() == 4 {
-                digits[2..].parse().ok()?
-            } else {
-                0
-            };
-            sign * (hours * 60 + minutes)
-        }
-    };
-    Some(base + millis - offset_min * 60_000)
-}
-
-/// `27.11.2026, 19:17 UTC` (de) or `2026-11-27 19:17 UTC` (en).
-pub(super) fn format_ms(lang: Lang, ms: i64) -> String {
-    let minutes = ms.div_euclid(60_000);
-    let (days, minute_of_day) = (minutes.div_euclid(1440), minutes.rem_euclid(1440));
-    let (year, month, day) = civil_from_days(days);
-    let (hour, minute) = (minute_of_day / 60, minute_of_day % 60);
-    let utc = lang.texts().utc;
-    match lang {
-        Lang::De => format!("{day:02}.{month:02}.{year}, {hour:02}:{minute:02} {utc}"),
-        Lang::En => format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02} {utc}"),
-    }
-}
-
-/// A stored epoch time, or `–` for none.
-fn format_opt(lang: Lang, ms: Option<i64>) -> String {
+/// A stored epoch time in the UI zone, or `–` for none.
+fn format_opt(tz: &TimeZone, lang: Lang, ms: Option<i64>) -> String {
     match ms {
-        Some(ms) if ms > 0 => format_ms(lang, ms),
+        Some(ms) if ms > 0 => time::format_minutes(tz, lang, ms),
         _ => "–".to_owned(),
     }
 }
@@ -1411,7 +1223,7 @@ struct ProgressView {
 }
 
 impl ProgressView {
-    fn new(row: &ProgressRow, lang: Lang) -> ProgressView {
+    fn new(row: &ProgressRow, lang: Lang, tz: &TimeZone) -> ProgressView {
         let t = lang.texts();
         let position = row.position.unwrap_or(0);
         let duration = row.duration.unwrap_or(0);
@@ -1425,7 +1237,7 @@ impl ProgressView {
             episode: opt_number(row.episode),
             clock: format!("{} / {}", format_clock(position), format_clock(duration)),
             percent: percent(position, duration),
-            last_watched: format_opt(lang, row.last_watched),
+            last_watched: format_opt(tz, lang, row.last_watched),
         }
     }
 }
@@ -1439,13 +1251,13 @@ struct LibraryView {
 }
 
 impl LibraryView {
-    fn new(row: &LibraryRow, lang: Lang) -> LibraryView {
+    fn new(row: &LibraryRow, lang: Lang, tz: &TimeZone) -> LibraryView {
         LibraryView {
             content_id: row.content_id.clone(),
             content_type: row.content_type.clone(),
             type_label: type_label(lang.texts(), &row.content_type),
             name: row.name.as_deref().unwrap_or("").trim().to_owned(),
-            added: format_opt(lang, row.added_at),
+            added: format_opt(tz, lang, row.added_at),
         }
     }
 }
@@ -1461,7 +1273,7 @@ struct WatchedView {
 }
 
 impl WatchedView {
-    fn new(row: &WatchedRow, lang: Lang) -> WatchedView {
+    fn new(row: &WatchedRow, lang: Lang, tz: &TimeZone) -> WatchedView {
         let t = lang.texts();
         WatchedView {
             content_id: row.content_id.clone(),
@@ -1470,7 +1282,7 @@ impl WatchedView {
             episode_label: episode_label(t, row.season, row.episode),
             season: opt_number(row.season),
             episode: opt_number(row.episode),
-            watched: format_opt(lang, row.watched_at),
+            watched: format_opt(tz, lang, row.watched_at),
         }
     }
 }
@@ -1485,6 +1297,8 @@ struct ProgressTemplate<'a> {
     tabs: Vec<ProfileTab>,
     count_label: String,
     error: Option<&'a str>,
+    /// A hint that is not an error (an entry the RPC skipped).
+    notice: Option<&'a str>,
     hide: bool,
     all_completed: bool,
     can_delete_all: bool,
@@ -1552,17 +1366,21 @@ pub struct SyncSummary {
 struct SessionRow {
     #[serde(default)]
     last_active_at: Option<String>,
+    /// The session of this request (Tivio's own, should it be listed).
+    #[serde(default)]
+    is_current: Option<bool>,
 }
 
 /// Counters of profile `requested` (profile 1 when the account has no such
 /// profile), as the Nuvio dashboard's overview shows them: plugins and
 /// add-ons of the profile whose lists apply, the rest of the profile itself.
-/// "Last sync" is the latest activity of a Nuvio app (`list_my_sessions`);
-/// the dashboard shows the time of its own last action instead, which has no
-/// meaning for a server-rendered page.
+/// "Letzte App-Aktivität" is the latest activity of a Nuvio app session other
+/// than the current one (`list_my_sessions`); the dashboard's "Last Sync" is
+/// the time of its own last action, which means nothing here.
 pub async fn overview_summary(
     api: &UserApi<'_>,
     lang: Lang,
+    tz: &TimeZone,
     requested: i16,
 ) -> Result<SyncSummary, NuvioError> {
     let t = lang.texts();
@@ -1583,9 +1401,13 @@ pub async fn overview_summary(
     {
         Ok(rows) => rows
             .iter()
-            .filter_map(|r| r.last_active_at.as_deref().and_then(parse_timestamp))
+            .filter(|r| r.is_current != Some(true))
+            .filter_map(|r| r.last_active_at.as_deref().and_then(time::parse_timestamp))
             .max()
-            .map_or_else(|| t.overview_never.to_owned(), |ms| format_ms(lang, ms)),
+            .map_or_else(
+                || t.overview_never.to_owned(),
+                |ms| time::format_minutes(tz, lang, ms),
+            ),
         Err(NuvioError::Unauthorized) => return Err(NuvioError::Unauthorized),
         Err(_) => "–".to_owned(),
     };
@@ -1708,48 +1530,6 @@ mod tests {
         assert_eq!(percent(2_520_000, 8_160_000), 31);
         assert_eq!(percent(5, 0), 0);
         assert_eq!(percent(10, 5), 100);
-    }
-
-    #[test]
-    fn dates() {
-        assert_eq!(
-            parse_datetime_local("2026-11-20T20:15"),
-            Some(1_795_205_700_000)
-        );
-        assert_eq!(parse_datetime_local("1970-01-01T00:00:01"), Some(1000));
-        for bad in [
-            "",
-            "2026-02-30T10:00",
-            "2026-11-20",
-            "2026-13-01T00:00",
-            "20261120T2015",
-            "2026-11-20T24:00",
-            "1969-12-31T23:59",
-        ] {
-            assert_eq!(parse_datetime_local(bad), None, "{bad}");
-        }
-        assert!(parse_datetime_local("2024-02-29T12:00").is_some());
-        assert_eq!(
-            parse_timestamp("2026-11-27T19:17:38.5+00:00"),
-            Some(parse_datetime_local("2026-11-27T19:17:38").unwrap() + 500)
-        );
-        assert_eq!(
-            parse_timestamp("2026-11-27T20:17:38+01:00"),
-            parse_datetime_local("2026-11-27T19:17:38")
-        );
-        assert_eq!(
-            parse_timestamp("2026-11-27 19:17:38.123456Z"),
-            Some(parse_datetime_local("2026-11-27T19:17:38").unwrap() + 123)
-        );
-        assert_eq!(parse_timestamp("gestern"), None);
-        assert_eq!(parse_timestamp("2026-11-27T19:17:38+1"), None);
-        let ms = parse_datetime_local("2026-11-27T19:17").unwrap();
-        assert_eq!(format_ms(Lang::De, ms), "27.11.2026, 19:17 UTC");
-        assert_eq!(format_ms(Lang::En, ms), "2026-11-27 19:17 UTC");
-        for days in [-1, 0, 59, 60, 365, 11_016, 20_784, 2_932_896] {
-            let (y, m, d) = civil_from_days(days);
-            assert_eq!(days_from_civil(y, m, d), days);
-        }
     }
 
     #[test]

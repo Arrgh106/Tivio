@@ -58,6 +58,7 @@ pub fn config(db_url: &str, gotrue_url: &str) -> Config {
         // The fixtures talk to wiremock on 127.0.0.1; the SSRF tests switch
         // this off again (see `web_sources.rs`).
         allow_private_sources: true,
+        timezone: tivio::time::zone("Europe/Berlin").unwrap(),
     }
 }
 
