@@ -1,0 +1,38 @@
+use super::Texts;
+
+pub const TEXTS: Texts = Texts {
+    html_lang: "en",
+    skip_to_content: "Skip to content",
+    nav_label: "Main navigation",
+    nav_home: "Tivio – home",
+    nav_overview: "Overview",
+    nav_profiles: "Profiles",
+    nav_sources: "Sources",
+    nav_offers: "Offers",
+    nav_account: "Account",
+    nav_sections: "Sections",
+    group_general: "General",
+    group_sources: "Sources",
+    group_admin: "Administration",
+    nav_admin_accounts: "Accounts",
+    nav_admin_sources: "All sources",
+    nav_admin_audit: "Audit log",
+    nav_login: "Log in",
+    nav_logout: "Log out",
+    theme_toggle: "Toggle light/dark mode",
+
+    login_title: "Log in",
+    login_heading: "Welcome back.",
+    login_subtitle: "Manage your household's sources, profiles and offers.",
+    login_email: "Email",
+    login_email_placeholder: "you@example.com",
+    login_password: "Password",
+    login_submit: "Log in",
+    login_failed: "Wrong email or password.",
+    login_rate_limited: "Too many attempts. Please try again later.",
+    login_unavailable: "Login is currently unavailable. Please try again later.",
+    login_footnote: "Accounts are handed out by your household's administrator. Tivio does not host or provide media.",
+
+    overview_title: "Overview",
+    overview_subtitle: "Your profiles, sources and open offers will appear here soon.",
+};

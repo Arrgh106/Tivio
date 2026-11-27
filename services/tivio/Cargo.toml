@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 aes-gcm = "0.10"
 anyhow = "1"
+askama = "0.14"
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "form", "json"] }
 base64 = "0.22"

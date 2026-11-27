@@ -1,0 +1,38 @@
+use super::Texts;
+
+pub const TEXTS: Texts = Texts {
+    html_lang: "de",
+    skip_to_content: "Zum Inhalt springen",
+    nav_label: "Hauptnavigation",
+    nav_home: "Tivio – Startseite",
+    nav_overview: "Übersicht",
+    nav_profiles: "Profile",
+    nav_sources: "Quellen",
+    nav_offers: "Angebote",
+    nav_account: "Konto",
+    nav_sections: "Bereiche",
+    group_general: "Allgemein",
+    group_sources: "Quellen",
+    group_admin: "Verwaltung",
+    nav_admin_accounts: "Konten",
+    nav_admin_sources: "Alle Quellen",
+    nav_admin_audit: "Protokoll",
+    nav_login: "Anmelden",
+    nav_logout: "Abmelden",
+    theme_toggle: "Hell/Dunkel umschalten",
+
+    login_title: "Anmelden",
+    login_heading: "Willkommen zurück.",
+    login_subtitle: "Verwalte die Quellen, Profile und Angebote deines Haushalts.",
+    login_email: "E-Mail",
+    login_email_placeholder: "du@beispiel.de",
+    login_password: "Passwort",
+    login_submit: "Anmelden",
+    login_failed: "E-Mail oder Passwort falsch.",
+    login_rate_limited: "Zu viele Versuche. Bitte später erneut versuchen.",
+    login_unavailable: "Anmeldung derzeit nicht möglich. Bitte später erneut versuchen.",
+    login_footnote: "Zugänge vergibt der Administrator deines Haushalts. Tivio stellt selbst keine Medien bereit.",
+
+    overview_title: "Übersicht",
+    overview_subtitle: "Hier erscheinen bald deine Profile, Quellen und offenen Angebote.",
+};

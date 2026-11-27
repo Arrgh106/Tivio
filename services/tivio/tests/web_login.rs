@@ -1,0 +1,524 @@
+mod common;
+
+use std::net::SocketAddr;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Request, StatusCode, header};
+use axum::response::Response;
+use http_body_util::BodyExt;
+use serde_json::json;
+use tivio::db::{self, Actor};
+use tivio::i18n::Lang;
+use tivio::session::{self, SessionData, Tokens};
+use tivio::web::{self, layout};
+use tower::ServiceExt;
+use wiremock::matchers::{body_json, header as has_header, method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn app(state: tivio::AppState) -> Router {
+    tivio::app(state, web::routes())
+}
+
+async fn body_text(response: Response) -> String {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn peer() -> SocketAddr {
+    "192.0.2.10:40000".parse().unwrap()
+}
+
+fn login_request(email: &str, password: &str) -> Request<Body> {
+    let body = form_urlencoded::Serializer::new(String::new())
+        .append_pair("email", email)
+        .append_pair("password", password)
+        .finish();
+    let mut request = Request::post("/manage/anmelden")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body))
+        .unwrap();
+    request.extensions_mut().insert(ConnectInfo(peer()));
+    request
+}
+
+fn token_body(access_token: &str) -> serde_json::Value {
+    json!({
+        "access_token": access_token,
+        "refresh_token": "rt",
+        "expires_in": 3600,
+        "expires_at": common::now() + 3600,
+        "user": { "id": uuid::Uuid::nil() },
+    })
+}
+
+fn set_cookies(response: &Response) -> Vec<String> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .collect()
+}
+
+fn cookie(session: &SessionData) -> String {
+    let set_cookie = session::session_cookie(&common::SECRET_KEY, session);
+    set_cookie.split(';').next().unwrap().to_owned()
+}
+
+fn session_for(access_token: String, refresh_token: &str) -> SessionData {
+    SessionData::new(Tokens {
+        access_token,
+        refresh_token: refresh_token.to_owned(),
+        expires_at: 0,
+    })
+}
+
+fn logout_request(cookie: &str, csrf: &str) -> Request<Body> {
+    Request::post("/manage/abmelden")
+        .header(header::COOKIE, cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("csrf={csrf}")))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn login_page_has_no_signup_link() {
+    let app = app(common::lazy_state("http://127.0.0.1:9"));
+    let response = app
+        .oneshot(
+            Request::get("/manage/anmelden")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    let html = body_text(response).await;
+    assert!(html.contains("Willkommen zurück."), "{html}");
+    assert!(html.contains(r#"autocomplete="email""#));
+    assert!(html.contains(r#"autocomplete="current-password""#));
+    assert!(html.contains(&format!("/manage/static/{VERSION}/app.css")));
+    assert!(html.contains(&format!("/manage/static/{VERSION}/htmx.min.js")));
+    let lower = html.to_lowercase();
+    assert!(!lower.contains("registr"), "{html}");
+    assert!(!lower.contains("konto erstellen"), "{html}");
+    assert!(!lower.contains("nuvio"), "{html}");
+}
+
+#[tokio::test]
+async fn login_page_follows_accept_language() {
+    let app = app(common::lazy_state("http://127.0.0.1:9"));
+    let request = |lang: &str| {
+        Request::get("/manage/anmelden")
+            .header(header::ACCEPT_LANGUAGE, lang)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let html = body_text(
+        app.clone()
+            .oneshot(request("en-US,en;q=0.9"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(html.contains("Welcome back."), "{html}");
+    assert!(html.contains(r#"<html lang="en""#));
+    let html = body_text(app.clone().oneshot(request("fr, de;q=0.5")).await.unwrap()).await;
+    assert!(html.contains("Willkommen zurück."), "{html}");
+    let html = body_text(app.oneshot(request("fr")).await.unwrap()).await;
+    assert!(html.contains(r#"<html lang="de""#), "{html}");
+}
+
+#[test]
+fn accept_language_parsing() {
+    assert_eq!(Lang::from_accept_language(""), Lang::De);
+    assert_eq!(Lang::from_accept_language("en"), Lang::En);
+    assert_eq!(
+        Lang::from_accept_language("en-GB;q=0.8, de;q=0.9"),
+        Lang::De
+    );
+    assert_eq!(Lang::from_accept_language("de;q=0, en;q=0.1"), Lang::En);
+    assert_eq!(Lang::from_accept_language("*"), Lang::De);
+    assert_eq!(Lang::from_accept_language("EN-us"), Lang::En);
+}
+
+#[tokio::test]
+async fn wrong_password_generic_message() {
+    let gotrue = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({ "error": "invalid_grant" })))
+        .expect(1)
+        .mount(&gotrue)
+        .await;
+    let app = app(common::lazy_state(&gotrue.uri()));
+    let response = app
+        .oneshot(login_request("anna@tivio.test", "geheim-123"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(set_cookies(&response).is_empty());
+    let html = body_text(response).await;
+    assert!(html.contains("E-Mail oder Passwort falsch."), "{html}");
+    assert!(html.contains(r#"value="anna@tivio.test""#), "{html}");
+    assert!(!html.contains("geheim-123"));
+}
+
+#[tokio::test]
+async fn successful_login_sets_cookie_and_redirects_to_overview() {
+    let gotrue = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(query_param("grant_type", "password"))
+        .and(body_json(
+            json!({ "email": "anna@tivio.test", "password": "richtig" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(token_body("at")))
+        .expect(1)
+        .mount(&gotrue)
+        .await;
+    let app = app(common::lazy_state(&gotrue.uri()));
+    let response = app
+        .oneshot(login_request(" anna@tivio.test ", "richtig"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/manage");
+    let cookies = set_cookies(&response);
+    assert_eq!(cookies.len(), 1, "{cookies:?}");
+    assert!(cookies[0].starts_with("tivio_session="), "{cookies:?}");
+    assert!(!cookies[0].contains("Max-Age=0"), "{cookies:?}");
+    assert!(cookies[0].contains("HttpOnly"), "{cookies:?}");
+}
+
+#[tokio::test]
+async fn exhausted_rate_limit_answers_429() {
+    let gotrue = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(400))
+        .expect(5)
+        .mount(&gotrue)
+        .await;
+    let app = app(common::lazy_state(&gotrue.uri()));
+    for _ in 0..5 {
+        let response = app
+            .clone()
+            .oneshot(login_request("anna@tivio.test", "falsch"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let response = app
+        .oneshot(login_request("anna@tivio.test", "falsch"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let html = body_text(response).await;
+    assert!(
+        html.contains("Zu viele Versuche. Bitte später erneut versuchen."),
+        "{html}"
+    );
+    assert!(html.contains(r#"value="anna@tivio.test""#));
+}
+
+#[tokio::test]
+async fn gotrue_unavailable_answers_503_and_is_not_counted() {
+    let gotrue = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(6)
+        .with_priority(1)
+        .expect(6)
+        .mount(&gotrue)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(token_body("at")))
+        .with_priority(2)
+        .expect(1)
+        .mount(&gotrue)
+        .await;
+    let app = app(common::lazy_state(&gotrue.uri()));
+    for _ in 0..6 {
+        let response = app
+            .clone()
+            .oneshot(login_request("anna@tivio.test", "richtig"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let html = body_text(response).await;
+        assert!(
+            html.contains("Anmeldung derzeit nicht möglich. Bitte später erneut versuchen."),
+            "{html}"
+        );
+    }
+    let response = app
+        .oneshot(login_request("anna@tivio.test", "richtig"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn unreachable_gotrue_answers_503() {
+    let app = app(common::lazy_state("http://127.0.0.1:9"));
+    let response = app
+        .oneshot(login_request("anna@tivio.test", "pw"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn logout_calls_gotrue_and_clears_cookie() {
+    let gotrue = MockServer::start().await;
+    let user = uuid::Uuid::new_v4();
+    let access = common::access_token(user, 3600);
+    Mock::given(method("POST"))
+        .and(path("/logout"))
+        .and(query_param("scope", "local"))
+        .and(has_header("apikey", "anon-key"))
+        .and(has_header(
+            "authorization",
+            format!("Bearer {access}").as_str(),
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&gotrue)
+        .await;
+    let app = app(common::lazy_state(&gotrue.uri()));
+    let valid = session_for(access, "rt");
+    let csrf = session::csrf_token(&common::SECRET_KEY, &valid.session_id);
+    let response = app
+        .oneshot(logout_request(&cookie(&valid), &csrf))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/manage/anmelden");
+    let cookies = set_cookies(&response);
+    assert_eq!(cookies.len(), 1, "{cookies:?}");
+    assert!(cookies[0].starts_with("tivio_session=;"), "{cookies:?}");
+    assert!(cookies[0].contains("Max-Age=0"), "{cookies:?}");
+}
+
+#[tokio::test]
+async fn logout_after_silent_refresh_still_clears_cookie() {
+    let gotrue = MockServer::start().await;
+    let user = uuid::Uuid::new_v4();
+    let fresh = common::access_token(user, 3600);
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(query_param("grant_type", "refresh_token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(token_body(&fresh)))
+        .expect(1)
+        .mount(&gotrue)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/logout"))
+        .and(has_header(
+            "authorization",
+            format!("Bearer {fresh}").as_str(),
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&gotrue)
+        .await;
+    let app = app(common::lazy_state(&gotrue.uri()));
+    let expired = session_for(common::access_token(user, -3600), "rt-old");
+    let csrf = session::csrf_token(&common::SECRET_KEY, &expired.session_id);
+    let response = app
+        .oneshot(logout_request(&cookie(&expired), &csrf))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let cookies = set_cookies(&response);
+    assert_eq!(cookies.len(), 1, "{cookies:?}");
+    assert!(cookies[0].starts_with("tivio_session=;"), "{cookies:?}");
+}
+
+#[tokio::test]
+async fn logout_survives_gotrue_errors() {
+    let gotrue = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/logout"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&gotrue)
+        .await;
+    let app = app(common::lazy_state(&gotrue.uri()));
+    let valid = session_for(common::access_token(uuid::Uuid::new_v4(), 3600), "rt");
+    let csrf = session::csrf_token(&common::SECRET_KEY, &valid.session_id);
+    let response = app
+        .oneshot(logout_request(&cookie(&valid), &csrf))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(set_cookies(&response)[0].contains("Max-Age=0"));
+}
+
+#[tokio::test]
+async fn logout_needs_csrf_token() {
+    let gotrue = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/logout"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(0)
+        .mount(&gotrue)
+        .await;
+    let app = app(common::lazy_state(&gotrue.uri()));
+    let valid = session_for(common::access_token(uuid::Uuid::new_v4(), 3600), "rt");
+    let response = app
+        .oneshot(logout_request(&cookie(&valid), "00"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn static_asset_served_without_session() {
+    let app = app(common::lazy_state("http://127.0.0.1:9"));
+    let get = |uri: String| {
+        Request::get(uri)
+            .header(header::COOKIE, "tivio_session=kaputt")
+            .body(Body::empty())
+            .unwrap()
+    };
+    for (file, content_type) in [
+        ("app.css", "text/css"),
+        ("htmx.min.js", "text/javascript"),
+        ("tivio-wordmark.svg", "image/svg+xml"),
+        ("fonts/InterVariable.woff2", "font/woff2"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(get(format!("/manage/static/{VERSION}/{file}")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{file}");
+        let headers = response.headers();
+        assert!(
+            headers[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with(content_type),
+            "{file}"
+        );
+        assert!(
+            headers[header::CACHE_CONTROL]
+                .to_str()
+                .unwrap()
+                .contains("immutable")
+        );
+        // Not behind the session middleware: a broken cookie is left alone.
+        assert!(headers.get(header::SET_COOKIE).is_none(), "{file}");
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.len() > 100, "{file}");
+    }
+    for uri in [
+        "/manage/static/0.0.0-alt/app.css".to_owned(),
+        format!("/manage/static/{VERSION}/fehlt.css"),
+        format!("/manage/static/{VERSION}/../Cargo.toml"),
+    ] {
+        let response = app.clone().oneshot(get(uri.clone())).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
+fn actor(is_admin: bool) -> Actor {
+    Actor {
+        user_id: uuid::Uuid::new_v4(),
+        is_admin,
+    }
+}
+
+#[test]
+fn layout_nav_shows_admin_only_for_admins() {
+    let render = |actor: &Actor| {
+        let viewer = layout::Viewer {
+            actor,
+            email: "anna@tivio.test",
+            csrf: "tok",
+            active: layout::Nav::Sources,
+        };
+        layout::page(Lang::De, "Test", Some(viewer), String::from("<p>x</p>")).0
+    };
+    let user = render(&actor(false));
+    assert!(user.contains(r#"href="/manage/quellen""#), "{user}");
+    assert!(user.contains("Abmelden"));
+    assert!(user.contains("anna@tivio.test"));
+    assert!(user.contains(r#"name="csrf" value="tok""#), "{user}");
+    assert!(
+        user.contains(
+            r#"<a href="/manage/quellen" class="side-link side-link-active" aria-current="page">"#
+        ),
+        "{user}"
+    );
+    assert!(!user.contains(r#"data-nav-group="admin""#), "{user}");
+    assert!(!user.contains("Verwaltung"), "{user}");
+    assert!(!user.contains("/manage/verwaltung"), "{user}");
+    let admin = render(&actor(true));
+    assert!(admin.contains(r#"data-nav-group="admin""#), "{admin}");
+    assert!(admin.contains("Verwaltung"));
+    assert!(admin.contains(r#"href="/manage/verwaltung""#), "{admin}");
+    assert!(
+        admin.contains(r#"href="/manage/verwaltung/protokoll""#),
+        "{admin}"
+    );
+    let anonymous = layout::page(Lang::De, "Test", None, String::new()).0;
+    assert!(!anonymous.contains("Abmelden"));
+    assert!(!anonymous.contains("/manage/quellen"));
+    assert!(anonymous.contains(r#"href="/manage/anmelden""#));
+}
+
+#[tokio::test]
+async fn nav_shows_admin_only_for_admins() {
+    let Some(db_url) = common::db_url("nav_shows_admin_only_for_admins") else {
+        return;
+    };
+    let state = common::state(&db_url, "http://127.0.0.1:9").await;
+    let (user, email) = common::create_user(&db_url).await;
+    let app = app(state.clone());
+    let overview = |cookie: String| {
+        Request::get("/manage")
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let valid = session_for(common::access_token(user, 3600), "rt");
+
+    let response = app.clone().oneshot(overview(cookie(&valid))).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("Übersicht"), "{html}");
+    assert!(html.contains(r#"href="/manage/profile""#), "{html}");
+    assert!(!html.contains("/manage/verwaltung"), "{html}");
+    assert!(!html.contains(r#"data-nav-group="admin""#), "{html}");
+
+    db::bootstrap_admin(&state.db, &email).await.unwrap();
+    let html = body_text(app.oneshot(overview(cookie(&valid))).await.unwrap()).await;
+    assert!(html.contains(r#"href="/manage/verwaltung""#), "{html}");
+    assert!(html.contains(r#"data-nav-group="admin""#), "{html}");
+}
+
+#[tokio::test]
+async fn overview_without_session_redirects_to_login() {
+    let app = app(common::lazy_state("http://127.0.0.1:9"));
+    let response = app
+        .oneshot(Request::get("/manage").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/manage/anmelden");
+}

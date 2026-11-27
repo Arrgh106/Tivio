@@ -7,10 +7,12 @@ pub mod config;
 pub mod crypto;
 pub mod db;
 pub mod gotrue;
+pub mod i18n;
 pub mod providers;
 pub mod redact;
 pub mod session;
 pub mod tmdb;
+pub mod web;
 
 use std::sync::Arc;
 
@@ -64,8 +66,9 @@ impl AppState {
 }
 
 /// The HTTP application: `/manage/healthz` plus the given `/manage` routes,
-/// all behind the session and CSRF middleware, and the Stremio add-on under
-/// `/addon`, which is not (it is authenticated by the key in its path).
+/// all behind the session and CSRF middleware, the static UI assets (public,
+/// outside the middleware) and the Stremio add-on under `/addon`, which is
+/// not behind it either (it is authenticated by the key in its path).
 pub fn app(state: AppState, manage: Router<AppState>) -> Router {
     Router::new()
         .route("/manage/healthz", get(healthz))
@@ -74,6 +77,7 @@ pub fn app(state: AppState, manage: Router<AppState>) -> Router {
             state.clone(),
             session::middleware,
         ))
+        .merge(web::static_routes())
         .merge(addon::routes())
         .with_state(state)
 }

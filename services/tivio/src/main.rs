@@ -1,5 +1,4 @@
 use anyhow::Context;
-use axum::Router;
 use tivio::config::Config;
 use tivio::db::BootstrapOutcome;
 use tivio::{AppState, db};
@@ -37,7 +36,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let listen = config.listen;
-    let app = tivio::app(AppState::new(config, pool), Router::new());
+    let app = tivio::app(AppState::new(config, pool), tivio::web::routes());
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("bind {listen}"))?;

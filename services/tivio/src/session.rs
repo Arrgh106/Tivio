@@ -8,6 +8,7 @@
 
 mod limiter;
 
+use std::convert::Infallible;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
@@ -208,6 +209,8 @@ impl FromRequestParts<AppState> for ClientIp {
 #[derive(Clone)]
 struct Session {
     user_id: UserId,
+    /// From the access token's `email` claim; shown in the UI only.
+    email: Option<String>,
     data: SessionData,
 }
 
@@ -227,9 +230,11 @@ enum Auth {
 #[derive(Deserialize)]
 struct Claims {
     sub: UserId,
+    #[serde(default)]
+    email: Option<String>,
 }
 
-fn decode_access(secret: &str, token: &str) -> Result<UserId, ErrorKind> {
+fn decode_access(secret: &str, token: &str) -> Result<Claims, ErrorKind> {
     let mut validation = Validation::new(Algorithm::HS256);
     validation.set_audience(&["authenticated"]);
     validation.set_required_spec_claims(&["exp", "sub", "aud"]);
@@ -239,7 +244,7 @@ fn decode_access(secret: &str, token: &str) -> Result<UserId, ErrorKind> {
         &DecodingKey::from_secret(secret.as_bytes()),
         &validation,
     )
-    .map(|data| data.claims.sub)
+    .map(|data| data.claims)
     .map_err(|e| e.into_kind())
 }
 
@@ -249,14 +254,21 @@ async fn authenticate(state: &AppState, data: SessionData) -> Auth {
     }
     let secret = &state.config.jwt_secret;
     match decode_access(secret, &data.tokens.access_token) {
-        Ok(user_id) => return Auth::Valid(Session { user_id, data }),
+        Ok(claims) => {
+            return Auth::Valid(Session {
+                user_id: claims.sub,
+                email: claims.email,
+                data,
+            });
+        }
         Err(ErrorKind::ExpiredSignature) => {}
         Err(_) => return Auth::Invalid,
     }
     match state.gotrue.refresh(&data.tokens.refresh_token).await {
         Ok(renewed) => match decode_access(secret, &renewed.access_token) {
-            Ok(user_id) => Auth::Refreshed(Session {
-                user_id,
+            Ok(claims) => Auth::Refreshed(Session {
+                user_id: claims.sub,
+                email: claims.email,
                 data: SessionData {
                     tokens: renewed,
                     ..data
@@ -372,7 +384,15 @@ pub async fn middleware(
     }
 
     let mut response = next.run(request).await;
-    if let Some(value) = set_cookie {
+    // A handler that sets the session cookie itself (login, logout) has the
+    // last word; appending the refreshed cookie after it would undo a logout.
+    let prefix = format!("{COOKIE_NAME}=");
+    let handler_set = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .any(|v| v.as_bytes().starts_with(prefix.as_bytes()));
+    if let Some(value) = set_cookie.filter(|_| !handler_set) {
         let value = HeaderValue::from_str(&value).expect("cookie is ASCII");
         response.headers_mut().append(header::SET_COOKIE, value);
     }
@@ -433,5 +453,40 @@ impl FromRequestParts<AppState> for CsrfToken {
             &state.config.secret_key,
             &session.data.session_id,
         )))
+    }
+}
+
+/// The GoTrue tokens of the request's session, if it has a valid one (for
+/// logout). Never rejects.
+pub struct SessionTokens(pub Option<Tokens>);
+
+impl<S: Send + Sync> FromRequestParts<S> for SessionTokens {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
+        Ok(SessionTokens(
+            parts
+                .extensions
+                .get::<Session>()
+                .map(|session| session.data.tokens.clone()),
+        ))
+    }
+}
+
+/// E-mail address of the signed-in account as GoTrue put it into the access
+/// token; empty when there is no session or no such claim. For display only.
+pub struct SessionEmail(pub String);
+
+impl<S: Send + Sync> FromRequestParts<S> for SessionEmail {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
+        Ok(SessionEmail(
+            parts
+                .extensions
+                .get::<Session>()
+                .and_then(|session| session.email.clone())
+                .unwrap_or_default(),
+        ))
     }
 }

@@ -115,6 +115,16 @@ impl GoTrue {
         send(request).await.map(drop)
     }
 
+    /// Ends the session of `access_token` (its refresh tokens) in GoTrue.
+    /// `scope=local` leaves the user's other sessions alone, e.g. the
+    /// household's apps on the same GoTrue.
+    pub async fn logout(&self, access_token: &str) -> Result<()> {
+        let request = self
+            .public(Method::POST, "/logout?scope=local")
+            .bearer_auth(access_token);
+        send(request).await.map(drop)
+    }
+
     /// Creates a confirmed account with a random password nobody knows;
     /// the user sets their own through a recovery link.
     pub async fn admin_create_user(&self, email: &str) -> Result<UserId> {
@@ -305,6 +315,21 @@ mod tests {
             .set_password("user-at", "neu")
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn logout_uses_user_token_and_local_scope() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/logout"))
+            .and(query_param("scope", "local"))
+            .and(header("authorization", "Bearer user-at"))
+            .and(header("apikey", "anon"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        client(&server).logout("user-at").await.unwrap();
     }
 
     #[tokio::test]

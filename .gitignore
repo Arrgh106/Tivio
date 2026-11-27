@@ -17,3 +17,5 @@ dashboard/
 
 # Rust build output
 services/tivio/target/
+# Tailwind standalone CLI and other local build tools (not committed)
+services/tivio/tools/
