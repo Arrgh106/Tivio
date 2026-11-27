@@ -86,7 +86,8 @@ soll. Das Projekt bleibt Open Source, damit andere Selbsthoster es nutzen.
 - Kein funktionierender Mailversand (`SMTP_HOST=supabase-mail` ist ein
   Platzhalter). Einladungen und Passwort-Resets müssen ohne E-Mail gehen.
 - Nuvio-Account-Dashboard ist nur als fertiges Image verfügbar (Quellcode
-  privat) und wird nicht verändert. Es bleibt unter `/account` erreichbar.
+  privat) und wird nicht verändert. Es wird durch Tivio ersetzt und aus dem
+  Stack entfernt (siehe 7.9).
 - Lizenz: Backend Apache 2.0 (NOTICE beibehalten). Name und Logo „Nuvio“
   werden in der neuen Oberfläche nicht verwendet; eigener Schriftzug „Tivio“.
 - Referenzinstallation: Unraid, `/mnt/cache/appdata/tivio`, öffentlich unter
@@ -341,6 +342,43 @@ Sitzungsablauf entsprechend GoTrue-Refresh.
   Nummer; `./nuvio migrate` spielt sie ein. Backup (`./nuvio backup`) muss das
   Schema `tivio` mit sichern.
 - Ziel-RAM des Dienstes: im Leerlauf < 50 MB.
+
+### 7.9 Ein einziges Dashboard (Nachtrag 2026-11-27, vom Nutzer entschieden)
+
+Tivio ersetzt das Nuvio-Account-Dashboard vollständig: Es gibt nur noch eine
+Weboberfläche, im selben Gestaltungskonzept. „Erstmal alles von Nuvio
+einplanen, rausschmeißen kann man immer noch.“ Übernommen werden alle Bereiche
+des Nuvio-Dashboards (Stand Image `nuviowebsite` 1.5.12):
+
+| Bereich | Funktionen |
+|---|---|
+| Übersicht | Konto, aktives Profil, letzte Synchronisation, Zähler (Plugins, Add-ons, Fortschritt, Bibliothek, Sammlungen, Gesehen), Profilkarten — plus Tivio-Quellen und offene Angebote |
+| Profile | wie 7.7 (Task 11) |
+| Plugins | Liste pro Profil, hinzufügen, bearbeiten, löschen, alle löschen, neu laden |
+| Add-ons | Liste pro Profil (Name, Manifest-URL), hinzufügen, bearbeiten, löschen, alle löschen, Reihenfolge hoch/runter; das verwaltete Tivio-Add-on ist sichtbar, aber nicht änderbar |
+| Fortschritt | Einträge pro Profil, „Abgeschlossene ausblenden“, hinzufügen, löschen, alle löschen |
+| Bibliothek | Einträge pro Profil, hinzufügen, löschen, alle löschen |
+| Sammlungen | Liste, anlegen/bearbeiten (Ordner, Quellen: Add-on-Kataloge, TMDB, Trakt-Listen), löschen, alle löschen, Export/Import (JSON) |
+| Gesehen | Verlauf pro Profil (seitenweise), hinzufügen, löschen, alle löschen |
+| TV-Einstellungen | Einstellungen des Android-TV-Clients pro Profil, gruppiert (Darstellung, Erlebnis, Layout, Wiedergabe, Integrationen, Erweitert), Suche, Neu laden / Verwerfen / Speichern |
+| Mobile-Einstellungen | ebenso für iOS/Android (Layout, Wiedergabe, Streams, Inhalte, Integrationen, Trakt, Benachrichtigungen) |
+| Geräte | angemeldete Geräte/Browser, einzeln abmelden, alle anderen abmelden |
+| Erweitert | Konto endgültig löschen (Gefahrenzone) |
+| Konto | Passwort ändern (neu, im Nuvio-Dashboard nicht vorhanden) |
+
+Umsetzungsgrundsatz: Alles, was Nuvio-Synchronisationsdaten betrifft, ruft
+**dieselben Supabase-Schnittstellen auf wie das Nuvio-Dashboard** (RPCs wie
+`sync_pull_*`/`sync_push_*`, `list_my_sessions`, `revoke_my_session`,
+Edge-Function `delete-account` …) — über Kong mit dem Access-Token des
+angemeldeten Nutzers und dem Anon-Schlüssel. Dadurch gelten exakt dieselben
+Rechte (RLS), dieselben Sync-Ereignisse und dieselbe Validierung wie bisher;
+Tivio greift für diese Daten nicht direkt mit `tivio_app` auf die Tabellen zu.
+Der Super-Admin sieht und ändert Nuvio-Synchronisationsdaten fremder Konten
+nicht (nur Konten, Profile und Quellen).
+
+Das Nuvio-Dashboard (`account-dashboard`) wird aus dem Stack entfernt; die
+Domain-Wurzel führt nach `/manage`. Passwort-Reset-Links von GoTrue landen auf
+Tivios „Passwort festlegen“-Seite.
 
 ## 8. Phasen
 

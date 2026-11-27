@@ -373,6 +373,70 @@ pub struct Actor { pub user_id: UserId, pub is_admin: bool }
 - [ ] **Step 2:** FAIL. **Step 3:** Implementieren. **Step 4:** PASS.
 - [ ] **Step 5: Commit** `feat(tivio): Super-Admin und Einladungen`
 
+### Task 14a: Nuvio-Schnittstelle als Nutzer, Add-ons und Plugins
+
+Spec 7.9. Grundlage für alle Nuvio-Datenbereiche.
+
+**Files:**
+- Create: `src/nuvio.rs` (Client), `src/web/addons.rs`, `src/web/plugins.rs`, `templates/addons.html`, `templates/plugins.html`, `tests/web_addons.rs`
+- Modify: `src/config.rs` (`KONG_URL`, Standard `http://kong:8000`), `src/web/mod.rs`, `src/web/layout.rs` (Seitenleiste: Gruppe SYNC-DATEN)
+
+**Interfaces:**
+- Produces: `NuvioClient { kong_url, anon_key }` mit `rpc<T: DeserializeOwned>(&self, access_token: &str, name: &str, args: serde_json::Value) -> Result<T, NuvioError>` (POST `{kong}/rest/v1/rpc/{name}`, Header `apikey: anon`, `Authorization: Bearer <user access token>`), `function(&self, access_token, name, body)` für Edge-Functions (`/functions/v1/{name}`). Access-Token aus der Sitzung (`CurrentUser`/Session liefert es). Fehler ohne Token/Body im Text.
+- Welche RPCs und Argumente das Nuvio-Dashboard nutzt, ermittelt der Implementierer aus den Migrationen (`database/migrations/*.sql`: `sync_pull_addons`/`sync_push_addons`, `sync_pull_plugins`/`sync_push_plugins` usw.) und den öffentlich ausgelieferten JS-Bündeln des Dashboards (`https://uni-tivio.duckdns.org/_next/static/...`, nur lesen).
+- Seitenleiste erhält Gruppe „SYNC-DATEN“: Plugins, Add-ons, Fortschritt, Bibliothek, Sammlungen, Gesehen; Gruppe „SYSTEM“: TV-Einstellungen, Mobile-Einstellungen; Gruppe „KONTO“: Geräte, Erweitert (Reihenfolge wie im Nuvio-Dashboard).
+- Profilauswahl oben auf jeder Sync-Seite (Profil 1–6 des eigenen Kontos).
+- `GET/POST /manage/addons?profil=N`: Liste (Name aus Manifest, URL), hinzufügen (URL, Manifest wird serverseitig mit Zeitlimit geladen und geprüft, nur `https://` oder `http://` LAN), bearbeiten, löschen, alle löschen, hoch/runter. Schreiben = vollständige Liste über `sync_push_addons`; die verwaltete Tivio-Zeile wird angezeigt („von Tivio verwaltet“), ist nicht lösch-/editierbar.
+- `GET/POST /manage/plugins?profil=N`: entsprechend für Plugins.
+
+- [ ] Tests (wiremock für Kong/PostgREST): Liste rendert; Hinzufügen ruft `sync_push_addons` mit der erweiterten Liste und dem Nutzer-Token; Tivio-Zeile ohne Löschknopf; Reihenfolge; Manifest-Fehler → Meldung ohne Absturz; fremdes Profil-Index außerhalb 1..6 → 400.
+- [ ] Implementieren, Tests grün, Commit `feat(tivio): Add-ons und Plugins im Dashboard`
+
+### Task 14b: Fortschritt, Bibliothek, Gesehen, Übersicht-Zähler
+
+**Files:** `src/web/sync_data.rs`, `templates/progress.html`, `templates/library.html`, `templates/watched.html`, `tests/web_sync_data.rs`; Modify `templates/overview.html`
+
+**Interfaces:**
+- Seiten `/manage/fortschritt`, `/manage/bibliothek`, `/manage/gesehen` (je `?profil=N`, seitenweise wie Nuvio): Liste, „Abgeschlossene ausblenden“ (Fortschritt), hinzufügen (Formular mit Typ, ID, Staffel/Folge, Position/Dauer wo nötig), löschen, alle löschen — ausschließlich über die vorhandenen RPCs (`sync_pull_watch_progress`, `sync_push_watch_progress`, `sync_delete_watch_progress`, `sync_pull_library`, `sync_push_library_items`, `sync_delete_library_items`, `sync_pull_watched_items`, `sync_push_watched_items`, `sync_delete_watched_items` …; exakte Signaturen aus den Migrationen).
+- Übersicht: Zählerkarten wie Nuvio (Plugins, Add-ons, Fortschritt, Bibliothek, Sammlungen, Gesehen) über `get_sync_overview` (oder gleichwertige RPC), letzte Synchronisation.
+
+- [ ] Tests je Seite (Liste, Hinzufügen, Löschen, Alle löschen → richtige RPC mit Nutzer-Token), Zähler in der Übersicht.
+- [ ] Commit `feat(tivio): Fortschritt, Bibliothek und Gesehen im Dashboard`
+
+### Task 14c: Sammlungen
+
+**Files:** `src/web/collections.rs`, `templates/collections*.html`, `tests/web_collections.rs`
+
+**Interfaces:**
+- `/manage/sammlungen?profil=N`: Liste (Sammlungen, Ordner, Quellen-Zähler, „Aktualisiert“), anlegen aus Vorlage (TMDB, Trakt, Add-on, leer), bearbeiten (Titel, Ordner, Quellen: Add-on-Katalog / TMDB-Feed / öffentliche Trakt-Liste, Artwork-URL), löschen, alle löschen, Export (JSON-Download), Import (JSON-Upload, Größenlimit 1 MB, Schema-Prüfung). Lesen/Schreiben über `sync_pull_collections`/`sync_push_collections`; das JSON-Format der Sammlungen wird aus dem Nuvio-Client-Code (NuvioTV/NuvioMobile, GPL, öffentlich) bzw. dem Dashboard-Bündel übernommen und in `src/collections_model.rs` als serde-Typen abgebildet (unbekannte Felder bleiben beim Speichern erhalten).
+
+- [ ] Tests: Roundtrip Export→Import ändert nichts; unbekannte Felder bleiben erhalten; Import mit kaputtem JSON → Meldung; Speichern ruft `sync_push_collections`.
+- [ ] Commit `feat(tivio): Sammlungen im Dashboard`
+
+### Task 14d: TV- und Mobile-Einstellungen
+
+**Files:** `src/settings_schema/` (Definitionen), `src/web/settings.rs`, `templates/settings.html`, `tests/web_settings.rs`
+
+**Interfaces:**
+- Einstellungs-Editor pro Profil für TV (`/manage/tv-einstellungen`) und Mobil (`/manage/mobil-einstellungen`): Kategorien-Reiter wie Nuvio (TV: Darstellung, Erlebnis, Layout, Wiedergabe, Integrationen, Erweitert; Mobil: Layout, Wiedergabe, Streams, Inhalte & Entdecken, Integrationen, Trakt, Benachrichtigungen), Suche, Neu laden / Verwerfen / Speichern, „Aktualisiert“.
+- Datenquelle: `sync_pull_profile_settings_blob` / `sync_push_profile_settings_blob_guarded` (Signaturen aus den Migrationen). Das Blob wird als JSON gelesen; **nur bekannte Schlüssel werden im Formular gezeigt, alle anderen bleiben beim Speichern unverändert erhalten**; gespeichert wird mit Konfliktschutz (guarded, mit dem gelesenen Stand), Konflikt → Meldung „Inzwischen geändert, bitte neu laden“.
+- Die Definitionen (Schlüssel, Typ, Optionen, Standardwert, deutsche Bezeichnung, Kategorie) liegen als Daten in `src/settings_schema/{tv,mobile}.json`, abgeleitet aus dem Client-Code (NuvioTV, NuvioMobile; GPL, öffentlich) bzw. dem Dashboard-Bündel. Feldtypen: Schalter, Auswahl (Kacheln wie Nuvio), Zahl mit Grenzen, Text.
+
+- [ ] Tests: unbekannte Schlüssel bleiben erhalten; Speichern sendet nur geänderte Werte im Gesamt-Blob; Konflikt wird angezeigt; Suche filtert Felder; Werte außerhalb der Grenzen → Fehlermeldung.
+- [ ] Commit `feat(tivio): TV- und Mobile-Einstellungen im Dashboard`
+
+### Task 14e: Geräte, Erweitert, Passwort
+
+**Files:** `src/web/devices.rs`, `src/web/account.rs`, `templates/devices.html`, `templates/advanced.html`, `tests/web_account.rs`
+
+**Interfaces:**
+- `/manage/geraete`: angemeldete Geräte/Browser wie Nuvio („Dieses Gerät“, zuletzt aktiv, angemeldet seit, App/Version/System), „Abmelden“ je Gerät, „Alle anderen Geräte abmelden“ — über `list_my_sessions` / `revoke_my_session` (bzw. was das Dashboard nutzt); Hinweis wie Nuvio, dass ein Gerät bis zum Ablauf seines kurzlebigen Tokens aktiv bleiben kann.
+- `/manage/erweitert`: Gefahrenzone „Konto endgültig löschen“ mit Bestätigung (E-Mail eintippen) → Edge-Function `delete-account` als Nutzer; der letzte Super-Admin kann sein Konto hier nicht löschen.
+- `/manage/konto/passwort`: aktuelles + neues Passwort (zweimal), Mindestlänge 10; Prüfung des aktuellen Passworts per GoTrue-Login, Änderung per `set_password`; danach bleibt die Sitzung gültig.
+
+- [ ] Tests: Geräte-Liste und Abmelden rufen die richtigen RPCs; Konto löschen verlangt korrekte E-Mail; letzter Admin blockiert; Passwortwechsel mit falschem aktuellem Passwort → Fehler, kein `set_password`-Aufruf.
+- [ ] Commit `feat(tivio): Geräte, Konto löschen und Passwort ändern`
+
 ### Task 15: Einbau in den Stack, Image, Doku
 
 **Files:**
@@ -382,7 +446,7 @@ pub struct Actor { pub user_id: UserId, pub is_admin: bool }
 **Interfaces:**
 - Dockerfile: mehrstufig, Build mit `rust:1-bookworm` + Tailwind-Standalone-CLI, Laufzeit `gcr.io/distroless/cc-debian12:nonroot`; `HEALTHCHECK` über `tivio healthcheck` (Unterbefehl, ruft `/manage/healthz`).
 - `compose.yml`: Dienst `tivio` (Image `${TIVIO_IMAGE:-ghcr.io/arrgh106/tivio:latest}`, `depends_on: db healthy, auth healthy`, Umgebung `DATABASE_URL=postgres://tivio_app:${TIVIO_DB_PASSWORD}@db:5432/${POSTGRES_DB}`, `JWT_SECRET`, `GOTRUE_URL=http://auth:9999`, `ANON_KEY`, `SERVICE_ROLE_KEY`, `TIVIO_SECRET_KEY`, `TIVIO_PUBLIC_URL=${SUPABASE_PUBLIC_URL}`, `TMDB_API_KEY`, `TIVIO_BOOTSTRAP_ADMIN_EMAIL`), Logging wie die anderen Dienste, kein veröffentlichter Port.
-- Caddyfile: vor `handle @backend` ein `@tivio path /manage /manage/* /addon/*` → `reverse_proxy tivio:8080`.
+- Caddyfile: vor `handle @backend` ein `@tivio path /manage /manage/* /addon/*` → `reverse_proxy tivio:8080`. Spec 7.9: der bisherige Fallback `handle { reverse_proxy account-dashboard:8080 }` wird zu einer Weiterleitung `/` → `/manage` (303) und `reverse_proxy tivio:8080` für alles Übrige; der Dienst `account-dashboard` wird aus `compose.yml` entfernt (inkl. `depends_on`/Healthchecks, die auf ihn zeigen, und `nuvio`-Skriptprüfungen wie `check_services`/`doctor`). `SITE_URL`/`ADDITIONAL_REDIRECT_URLS` so setzen, dass GoTrue-Recovery-Links auf `{public}/manage/einladung` führen; `KONG_URL=http://kong:8000` für den tivio-Dienst.
 - `nuvio`: neue Funktion `ensure_tivio_secrets` (setzt `TIVIO_SECRET_KEY` = 64 Hex, `TIVIO_DB_PASSWORD` = 48 Hex nur, wenn fehlend), aufgerufen in `up` vor `docker compose up`; in `configure_instance` `ALTER ROLE tivio_app PASSWORD …`; `check_services` prüft `/manage/healthz`; `create_backup` nimmt `--schema=tivio` mit auf.
 - `generate-secrets.sh`: dieselben zwei Variablen für Neuinstallationen. `.env.example`: neue Variablen mit Kommentar; `TMDB_API_KEY=` und `TIVIO_BOOTSTRAP_ADMIN_EMAIL=` leer.
 - `publish-tivio.yml`: baut bei Push auf `main` (Pfad `services/tivio/**`) für `linux/amd64,linux/arm64` nach `ghcr.io/arrgh106/tivio`.
