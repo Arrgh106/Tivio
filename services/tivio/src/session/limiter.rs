@@ -2,7 +2,9 @@
 //!
 //! Limits failed logins to 5 per (client, e-mail) in 5 minutes, 20 per e-mail
 //! in 15 minutes regardless of client, and 50 per client in 15 minutes across
-//! all e-mails. A client is an IPv4 address or an IPv6 /64 network.
+//! all e-mails. IPv4 addresses (also IPv4-mapped) count per address; for
+//! IPv6 the per-client counter groups the /48 network and the (client, e-mail)
+//! counter the /64 network.
 //!
 //! An attempt is reserved atomically before GoTrue is asked
 //! ([`LoginLimiter::try_begin`]), so parallel requests cannot slip past the
@@ -10,13 +12,18 @@
 //! ([`LoginAttempt::succeeded`]). E-mail addresses are only kept as SHA-256
 //! hashes.
 //!
-//! Memory is bounded without ever dropping a counter that currently blocks:
+//! Memory is bounded without ever dropping a counter that currently blocks,
+//! and a full table never refuses a login by itself:
 //! - client and (client, e-mail) counters: at most [`MAX_KEYS`]; to make room,
 //!   expired counters go first, then the least recently active ones that do
-//!   not block; if only blocking counters are left, the new key is refused.
+//!   not block, looking at no more than [`EVICTION_SCAN`] counters. If that
+//!   frees too little, the attempt goes ahead without the missing counters.
 //! - e-mail counters: a separate table of at most [`MAX_EMAILS`] that only
-//!   loses expired entries; when it is full of active ones, only requests for
-//!   an e-mail address not yet tracked are refused.
+//!   loses expired entries; when it is full, an e-mail address not yet tracked
+//!   goes ahead without a counter.
+//!
+//! Existing counters of an attempt are always checked and, unless the login
+//! succeeds, incremented.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv6Addr};
@@ -33,8 +40,8 @@ pub const MAX_EMAILS: usize = 100_000;
 const MIN_SWEEP_SIZE: usize = 64;
 /// A full e-mail table is swept for expired entries at most this often.
 const FULL_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
-/// How far past enough evictable counters the search for expired ones goes.
-const EXPIRED_LOOKAHEAD: usize = 256;
+/// Most counters one attempt inspects to make room.
+const EVICTION_SCAN: usize = 256;
 
 const PAIR_LIMIT: (usize, Duration) = (5, Duration::from_secs(5 * 60));
 const EMAIL_LIMIT: (usize, Duration) = (20, Duration::from_secs(15 * 60));
@@ -46,15 +53,27 @@ fn email_hash(email: &str) -> EmailHash {
     Sha256::digest(email.trim().to_lowercase().as_bytes()).into()
 }
 
-/// IPv4 addresses as they are, IPv6 addresses reduced to their /64 network.
-fn client_group(ip: IpAddr) -> IpAddr {
+/// IPv4 addresses as they are, IPv6 addresses reduced to their network of
+/// `16 * segments` bits.
+fn ip_group(ip: IpAddr, segments: usize) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(v6) => {
-            let s = v6.segments();
-            IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+            let mut s = v6.segments();
+            s[segments..].fill(0);
+            IpAddr::V6(Ipv6Addr::from(s))
         }
         v4 => v4,
     }
+}
+
+/// Group of the per-client counter: IPv6 /48.
+fn client_group(ip: IpAddr) -> IpAddr {
+    ip_group(ip, 3)
+}
+
+/// Client part of the (client, e-mail) counter: IPv6 /64.
+fn pair_group(ip: IpAddr) -> IpAddr {
+    ip_group(ip, 4)
 }
 
 fn prune(attempts: &mut Vec<Instant>, (_, window): (usize, Duration), now: Instant) {
@@ -91,6 +110,8 @@ struct Clients {
     by_activity: BTreeMap<u64, Key>,
     next_seq: u64,
     size_at_last_sweep: usize,
+    #[cfg(test)]
+    last_scan: usize,
 }
 
 impl Clients {
@@ -123,47 +144,44 @@ impl Clients {
         self.size_at_last_sweep = self.counters.len();
     }
 
-    /// Frees room for `needed` new counters without touching `keep` or any
-    /// blocking counter: expired counters first, then the least recently
-    /// active non-blocking ones. Returns false (evicting nothing) if impossible.
-    fn make_room(&mut self, needed: usize, keep: &[Key], now: Instant, max: usize) -> bool {
+    /// Frees room for up to `needed` new counters without touching `keep` or
+    /// any blocking counter: expired counters first, then the least recently
+    /// active non-blocking ones, inspecting at most [`EVICTION_SCAN`] counters.
+    /// Returns how many new counters fit afterwards (possibly fewer than
+    /// `needed`).
+    fn make_room(&mut self, needed: usize, keep: &[Key], now: Instant, max: usize) -> usize {
         let excess = (self.counters.len() + needed).saturating_sub(max);
-        if excess == 0 {
-            return true;
-        }
-        let mut expired = Vec::new();
-        let mut inactive = Vec::new();
-        let mut scanned_after_enough = 0;
-        for (seq, key) in &self.by_activity {
-            if expired.len() >= excess {
-                break;
-            }
-            if expired.len() + inactive.len() >= excess {
-                scanned_after_enough += 1;
-                if scanned_after_enough > EXPIRED_LOOKAHEAD {
-                    break;
+        if excess > 0 {
+            let mut expired = Vec::new();
+            let mut inactive = Vec::new();
+            let mut scan = self.by_activity.iter().take(EVICTION_SCAN);
+            for (seq, key) in scan.by_ref() {
+                if keep.contains(key) {
+                    continue;
+                }
+                let counter = self.counters.get_mut(key).expect("index matches table");
+                prune(&mut counter.attempts, key.limit(), now);
+                if counter.attempts.is_empty() {
+                    expired.push(*seq);
+                    if expired.len() >= excess {
+                        break;
+                    }
+                } else if counter.attempts.len() < key.limit().0 {
+                    inactive.push(*seq);
                 }
             }
-            if keep.contains(key) {
-                continue;
+            #[cfg(test)]
+            {
+                let not_inspected = scan.count();
+                self.last_scan = EVICTION_SCAN.min(self.by_activity.len()) - not_inspected;
             }
-            let counter = self.counters.get_mut(key).expect("index matches table");
-            prune(&mut counter.attempts, key.limit(), now);
-            if counter.attempts.is_empty() {
-                expired.push(*seq);
-            } else if counter.attempts.len() < key.limit().0 {
-                inactive.push(*seq);
-            }
-        }
-        if expired.len() + inactive.len() < excess {
-            return false;
-        }
-        for seq in expired.into_iter().chain(inactive).take(excess) {
-            if let Some(key) = self.by_activity.remove(&seq) {
-                self.counters.remove(&key);
+            for seq in expired.into_iter().chain(inactive).take(excess) {
+                if let Some(key) = self.by_activity.remove(&seq) {
+                    self.counters.remove(&key);
+                }
             }
         }
-        true
+        max.saturating_sub(self.counters.len()).min(needed)
     }
 }
 
@@ -218,8 +236,10 @@ impl Default for LoginLimiter {
 #[must_use = "an attempt counts as failed unless `succeeded` is called"]
 pub struct LoginAttempt<'a> {
     limiter: &'a LoginLimiter,
-    client: IpAddr,
-    email: EmailHash,
+    /// The client counters this attempt was counted in.
+    keys: [Option<Key>; 2],
+    /// The e-mail counter, if this attempt was counted in it.
+    email: Option<EmailHash>,
     at: Instant,
 }
 
@@ -235,11 +255,13 @@ impl LoginAttempt<'_> {
     /// The login worked: release the reservation.
     pub fn succeeded(self) {
         let mut state = self.limiter.lock();
-        for key in [Key::Pair(self.client, self.email), Key::Client(self.client)] {
+        for key in self.keys.into_iter().flatten() {
             let counter = state.clients.counters.get_mut(&key);
             remove_one(counter.map(|c| &mut c.attempts), self.at);
         }
-        remove_one(state.emails.counters.get_mut(&self.email), self.at);
+        if let Some(email) = self.email {
+            remove_one(state.emails.counters.get_mut(&email), self.at);
+        }
     }
 }
 
@@ -256,15 +278,21 @@ impl LoginLimiter {
         }
     }
 
-    /// Reserves a login attempt, or `None` when a limit is reached.
+    /// Reserves a login attempt, or `None` when a limit is reached. A full
+    /// table alone never refuses: the attempt then goes ahead without the
+    /// counters that do not fit.
     pub fn try_begin(&self, ip: IpAddr, email: &str) -> Option<LoginAttempt<'_>> {
         self.try_begin_at(ip, email, Instant::now())
     }
 
     pub fn try_begin_at(&self, ip: IpAddr, email: &str, now: Instant) -> Option<LoginAttempt<'_>> {
-        let client = client_group(ip);
         let email = email_hash(email);
-        let keys = [Key::Pair(client, email), Key::Client(client)];
+        // Client counter first: if only one new counter fits, it is the one
+        // that also catches spraying across e-mail addresses.
+        let keys = [
+            Key::Client(client_group(ip)),
+            Key::Pair(pair_group(ip), email),
+        ];
         let mut guard = self.lock();
         let State { clients, emails } = &mut *guard;
         clients.sweep_if_due(now);
@@ -279,12 +307,9 @@ impl LoginLimiter {
                 clients.touch(key);
             }
         }
-        match emails.counters.get_mut(&email) {
-            Some(attempts) => {
-                prune(attempts, EMAIL_LIMIT, now);
-                limited |= attempts.len() >= EMAIL_LIMIT.0;
-            }
-            None => limited |= emails.counters.len() >= self.max_emails,
+        if let Some(attempts) = emails.counters.get_mut(&email) {
+            prune(attempts, EMAIL_LIMIT, now);
+            limited |= attempts.len() >= EMAIL_LIMIT.0;
         }
         if limited {
             return None;
@@ -294,17 +319,27 @@ impl LoginLimiter {
             .iter()
             .filter(|key| !clients.counters.contains_key(key))
             .count();
-        if !clients.make_room(missing, &keys, now, self.max_keys) {
-            return None;
-        }
-        for key in keys {
+        let mut room = clients.make_room(missing, &keys, now, self.max_keys);
+        let mut counted = [None; 2];
+        for (slot, key) in counted.iter_mut().zip(keys) {
+            if !clients.counters.contains_key(&key) {
+                if room == 0 {
+                    continue;
+                }
+                room -= 1;
+            }
             clients.touch(key).attempts.push(now);
+            *slot = Some(key);
         }
-        emails.counters.entry(email).or_default().push(now);
+        let email_counted =
+            emails.counters.contains_key(&email) || emails.counters.len() < self.max_emails;
+        if email_counted {
+            emails.counters.entry(email).or_default().push(now);
+        }
         Some(LoginAttempt {
             limiter: self,
-            client,
-            email,
+            keys: counted,
+            email: email_counted.then_some(email),
             at: now,
         })
     }
@@ -373,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn ipv6_clients_are_grouped_by_64() {
+    fn ipv6_pairs_are_grouped_by_64() {
         let limiter = LoginLimiter::new();
         let start = Instant::now();
         let v6 = |s: &str| s.parse::<IpAddr>().unwrap();
@@ -470,32 +505,100 @@ mod tests {
     }
 
     #[test]
-    fn only_blocking_counters_left_refuses_new_keys() {
+    fn full_table_of_blocking_counters_admits_new_clients_untracked() {
         let limiter = LoginLimiter::with_caps(2, 100);
         let start = Instant::now();
+        // The pair (ip 1, a) blocks ...
         for _ in 0..5 {
             fail(&limiter, ip(1), "a@b.de", start);
         }
-        // Only ip 1's client counter could go, but two places are needed.
-        assert!(limiter.try_begin_at(ip(2), "b@b.de", start).is_none());
+        // ... and the table is full: further e-mails from ip 1 get no pair
+        // counter, but ip 1's existing client counter still counts them.
+        for i in 0..45 {
+            fail(&limiter, ip(1), &format!("u{i}@b.de"), start);
+        }
+        assert!(limiter.try_begin_at(ip(1), "neu@b.de", start).is_none());
+        // A new client is admitted untracked, beyond the pair limit.
+        for _ in 0..10 {
+            fail(&limiter, ip(2), "b@b.de", start);
+        }
+        // The blocked pair and client stay blocked, nothing was evicted.
         assert!(limiter.try_begin_at(ip(1), "a@b.de", start).is_none());
-        // Once the block expired, the counter can go.
-        let later = start + Duration::from_secs(5 * 60 + 1);
-        assert!(limiter.try_begin_at(ip(2), "b@b.de", later).is_some());
+        let state = limiter.lock();
+        assert_eq!(state.clients.counters.len(), 2);
+        assert!(state.clients.counters.contains_key(&Key::Client(ip(1))));
+        // Untracked keys leave no counter behind; e-mail counters still count.
+        assert_eq!(state.emails.counters[&email_hash("b@b.de")].len(), 10);
     }
 
     #[test]
-    fn full_email_table_refuses_only_new_addresses() {
+    fn eviction_scan_is_bounded() {
+        // 40 clients, each with ten blocking pairs and a blocking client
+        // counter: 440 blocking counters, more than one scan inspects.
+        let max_keys = 40 * 11;
+        let limiter = LoginLimiter::with_caps(max_keys, MAX_EMAILS);
+        let start = Instant::now();
+        for i in 0..40 {
+            for k in 0..10 {
+                for _ in 0..5 {
+                    fail(&limiter, nth_ip(i), &format!("u{i}-{k}@b.de"), start);
+                }
+            }
+        }
+        assert!(limiter.try_begin_at(nth_ip(0), "neu@b.de", start).is_none());
+        fail(&limiter, ip(250), "neu@b.de", start);
+        let state = limiter.lock();
+        assert_eq!(state.clients.counters.len(), max_keys);
+        assert_eq!(state.clients.last_scan, EVICTION_SCAN);
+        assert!(EVICTION_SCAN < max_keys);
+    }
+
+    #[test]
+    fn full_email_table_admits_new_addresses_untracked() {
         let limiter = LoginLimiter::with_caps(MAX_KEYS, 3);
         let start = Instant::now();
-        for i in 0..3 {
-            fail(&limiter, ip(i), &format!("u{i}@b.de"), start);
+        for i in 0..20 {
+            fail(&limiter, ip(i / 4), "opfer@b.de", start);
         }
-        assert!(limiter.try_begin_at(ip(9), "neu@b.de", start).is_none());
-        assert!(limiter.try_begin_at(ip(9), "u0@b.de", start).is_some());
-        // Expired entries are swept to make room again.
-        let later = start + Duration::from_secs(15 * 60 + 1);
-        assert!(limiter.try_begin_at(ip(9), "neu@b.de", later).is_some());
+        fail(&limiter, ip(30), "u1@b.de", start);
+        fail(&limiter, ip(31), "u2@b.de", start);
+        // A new address is admitted untracked, beyond the e-mail limit.
+        for i in 0..25 {
+            fail(&limiter, nth_ip(i), "neu@b.de", start);
+        }
+        // The blocked address stays blocked; an existing one still counts.
+        assert!(limiter.try_begin_at(ip(99), "opfer@b.de", start).is_none());
+        fail(&limiter, ip(99), "u1@b.de", start);
+        let state = limiter.lock();
+        assert_eq!(state.emails.counters.len(), 3);
+        assert!(!state.emails.counters.contains_key(&email_hash("neu@b.de")));
+        assert_eq!(state.emails.counters[&email_hash("u1@b.de")].len(), 2);
+    }
+
+    #[test]
+    fn ipv6_client_counter_groups_by_48_pair_by_64() {
+        let limiter = LoginLimiter::new();
+        let start = Instant::now();
+        let v6 = |s: &str| s.parse::<IpAddr>().unwrap();
+        for i in 1..=5 {
+            fail(&limiter, v6(&format!("2001:db8:0:1::{i}")), "a@b.de", start);
+        }
+        // Same /64: the pair blocks; other /64 in the same /48: it does not.
+        assert!(
+            limiter
+                .try_begin_at(v6("2001:db8:0:1::99"), "a@b.de", start)
+                .is_none()
+        );
+        fail(&limiter, v6("2001:db8:0:2::1"), "a@b.de", start);
+        // 50 failures spread over many /64s of one /48 block the whole /48 ...
+        for i in 0..44 {
+            let addr = v6(&format!("2001:db8:0:{:x}::1", 0x100 + i));
+            fail(&limiter, addr, &format!("u{i}@b.de"), start);
+        }
+        let fresh_64 = v6("2001:db8:0:ffff::1");
+        assert!(limiter.try_begin_at(fresh_64, "neu@b.de", start).is_none());
+        // ... but not the neighbouring /48.
+        fail(&limiter, v6("2001:db8:1::1"), "neu@b.de", start);
     }
 
     #[test]
