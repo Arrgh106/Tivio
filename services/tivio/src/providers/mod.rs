@@ -50,7 +50,7 @@ impl std::fmt::Debug for StreamCandidate {
 }
 
 /// Masks secrets in a URL for logs and `Debug` output: the values of the
-/// `api_key` / `X-Plex-Token` / `username` / `password` query parameters and the
+/// `api_key` / `X-Plex-Token` / `token` / `username` / `password` query parameters and the
 /// two path segments (user, password) following `/movie/`, `/series/`, `/live/`
 /// (Xtream stream URLs).
 pub fn redact_url(url: &str) -> String {
@@ -75,7 +75,7 @@ pub fn redact_url(url: &str) -> String {
     out
 }
 
-const SECRET_PARAMS: [&str; 4] = ["api_key", "x-plex-token", "username", "password"];
+const SECRET_PARAMS: [&str; 5] = ["api_key", "x-plex-token", "token", "username", "password"];
 
 fn redact_path(base: &str) -> String {
     // "https://host/a/b" splits into ["https:", "", "host", "a", "b"]; the host

@@ -1,5 +1,6 @@
 //! Tivio service: admin web UI under `/manage`, Stremio add-on under `/addon`.
 
+pub mod addon;
 pub mod addon_rows;
 pub mod authz;
 pub mod config;
@@ -7,6 +8,7 @@ pub mod crypto;
 pub mod db;
 pub mod gotrue;
 pub mod providers;
+pub mod redact;
 pub mod session;
 pub mod tmdb;
 
@@ -21,7 +23,11 @@ use sqlx::PgPool;
 use crate::config::Config;
 pub use crate::db::UserId;
 use crate::gotrue::GoTrue;
+use crate::providers::jellyfin::JellyfinIndexCache;
+use crate::providers::plex::PlexIndexCache;
+use crate::providers::xtream::XtreamIndexCache;
 use crate::session::LoginLimiter;
+use crate::tmdb::Tmdb;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -29,6 +35,11 @@ pub struct AppState {
     pub db: PgPool,
     pub gotrue: GoTrue,
     pub login_limiter: Arc<LoginLimiter>,
+    /// Library indexes and the TMDB client, shared by all add-on requests.
+    pub jellyfin_index: Arc<JellyfinIndexCache>,
+    pub plex_index: Arc<PlexIndexCache>,
+    pub xtream_index: Arc<XtreamIndexCache>,
+    pub tmdb: Arc<Tmdb>,
 }
 
 impl AppState {
@@ -38,17 +49,23 @@ impl AppState {
             &config.anon_key,
             &config.service_role_key,
         );
+        let tmdb = Arc::new(Tmdb::new(config.tmdb_api_key.clone()));
         AppState {
             config: Arc::new(config),
             db,
             gotrue,
             login_limiter: Arc::new(LoginLimiter::new()),
+            jellyfin_index: Arc::default(),
+            plex_index: Arc::default(),
+            xtream_index: Arc::default(),
+            tmdb,
         }
     }
 }
 
 /// The HTTP application: `/manage/healthz` plus the given `/manage` routes,
-/// all behind the session and CSRF middleware.
+/// all behind the session and CSRF middleware, and the Stremio add-on under
+/// `/addon`, which is not (it is authenticated by the key in its path).
 pub fn app(state: AppState, manage: Router<AppState>) -> Router {
     Router::new()
         .route("/manage/healthz", get(healthz))
@@ -57,6 +74,7 @@ pub fn app(state: AppState, manage: Router<AppState>) -> Router {
             state.clone(),
             session::middleware,
         ))
+        .merge(addon::routes())
         .with_state(state)
 }
 
