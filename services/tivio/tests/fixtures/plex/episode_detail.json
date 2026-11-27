@@ -1,0 +1,9 @@
+{"MediaContainer":{"size":1,"Metadata":[
+ {"ratingKey":"805","type":"episode","title":"S2E5","parentIndex":2,"index":5,
+  "Media":[{"id":1805,"width":1920,"height":1080,"videoResolution":"1080","container":"mkv",
+    "Part":[{"id":2805,"key":"/library/parts/2805/1700000005/ep5.mkv","file":"/data/Serien/Breaking Test/S02/ep5.mkv","size":1073741824,
+      "Stream":[
+       {"id":11,"streamType":1,"codec":"hevc","index":0,"width":1920,"height":1080,"colorTrc":"arib-std-b67"},
+       {"id":12,"streamType":2,"codec":"ac3","index":1,"language":"Deutsch","languageCode":"ger"}
+      ]}]}]}
+]}}

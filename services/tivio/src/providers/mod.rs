@@ -1,7 +1,9 @@
 //! Stream providers: look up a requested movie/episode on a media server
 //! and return direct-play stream candidates.
 
+pub mod index_cache;
 pub mod jellyfin;
+pub mod plex;
 
 use async_trait::async_trait;
 

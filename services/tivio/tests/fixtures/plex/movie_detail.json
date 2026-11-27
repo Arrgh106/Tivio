@@ -1,0 +1,20 @@
+{"MediaContainer":{"size":1,"Metadata":[
+ {"ratingKey":"501","type":"movie","title":"Wanted Movie","year":1999,
+  "Media":[
+   {"id":1001,"duration":7200000,"bitrate":60000,"width":3840,"height":2160,"videoResolution":"4k","container":"mkv","videoCodec":"hevc",
+    "Part":[{"id":2001,"key":"/library/parts/2001/1700000000/file.mkv","duration":7200000,"file":"/data/Filme/Wanted (1999)/Wanted.2160p.mkv","size":52428800000,"container":"mkv",
+      "Stream":[
+       {"id":1,"streamType":1,"codec":"hevc","index":0,"width":3840,"height":2160,"DOVIPresent":true,"colorTrc":"smpte2084","colorSpace":"bt2020nc"},
+       {"id":2,"streamType":2,"codec":"eac3","index":1,"language":"Deutsch","languageTag":"de","languageCode":"ger"},
+       {"id":3,"streamType":2,"codec":"eac3","index":2,"language":"English","languageTag":"en","languageCode":"eng"},
+       {"id":4,"streamType":2,"codec":"aac","index":3,"language":"English","languageTag":"en","languageCode":"eng"},
+       {"id":5,"streamType":3,"codec":"srt","index":4,"language":"Francais","languageCode":"fre"}
+      ]}]},
+   {"id":1002,"width":1920,"height":800,"videoResolution":"1080","container":"mkv","videoCodec":"h264",
+    "Part":[{"id":2002,"key":"/library/parts/2002/1700000001/Wanted%20%281999%29.mkv","file":"/data/Filme/Wanted (1999)/Wanted.1080p.mkv","size":8589934592,"container":"mkv",
+      "Stream":[
+       {"id":6,"streamType":1,"codec":"h264","index":0,"width":1920,"height":800,"colorTrc":"bt709"},
+       {"id":7,"streamType":2,"codec":"ac3","index":1,"language":"English","languageCode":"eng"}
+      ]}]}
+  ]}
+]}}

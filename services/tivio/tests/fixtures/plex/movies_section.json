@@ -1,0 +1,7 @@
+{"MediaContainer":{"size":2,"totalSize":2,"offset":0,"allowSync":true,"title1":"Filme","viewGroup":"movie","Metadata":[
+ {"ratingKey":"501","key":"/library/metadata/501/children","guid":"plex://movie/5d776825880197001ec9082d","type":"movie","title":"Wanted Movie","year":1999,
+  "Guid":[{"id":"imdb://tt0133093"},{"id":"tmdb://603"},{"id":"tvdb://169"}],
+  "Media":[{"id":1001,"videoResolution":"4k","width":3840,"height":2160,"Part":[{"id":2001,"key":"/library/parts/2001/1700000000/file.mkv","file":"/data/Filme/Wanted (1999)/Wanted.2160p.mkv","size":52428800000}]}]},
+ {"ratingKey":"502","key":"/library/metadata/502/children","guid":"plex://movie/5d776825880197001ec90999","type":"movie","title":"Other Movie","year":2001,
+  "Guid":[{"id":"imdb://tt0000502"},{"id":"tmdb://502"}]}
+]}}

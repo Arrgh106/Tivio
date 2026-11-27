@@ -13,16 +13,14 @@
 //! playback devices need it in the URL. URLs with tokens are never logged.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use reqwest::{Client, Url};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use tokio::time::Instant;
 
+use super::index_cache::IndexCache;
 use super::{MediaRef, StreamCandidate, StreamProvider};
 
 const PAGE_SIZE: usize = 500;
@@ -48,92 +46,23 @@ struct Index {
     series: KindIndex,
 }
 
-/// (internal URL, sha256 of the user token)
-type SlotKey = (String, [u8; 32]);
-
-struct Slot {
-    current: RwLock<Option<(Instant, Arc<Index>)>>,
-    /// Single-flight guard for the first (synchronous) build.
-    building: tokio::sync::Mutex<()>,
-    refreshing: AtomicBool,
-}
-
-impl Slot {
-    fn current(&self) -> Option<(Instant, Arc<Index>)> {
-        self.current.read().unwrap().clone()
-    }
-
-    async fn build_and_store(&self, internal: &Url, token: &str) -> anyhow::Result<Arc<Index>> {
-        let idx = Arc::new(build_index(internal, token).await?);
-        *self.current.write().unwrap() = Some((Instant::now(), idx.clone()));
-        Ok(idx)
-    }
-}
-
 /// In-memory library indexes, keyed by (internal URL, sha256 of the user token);
 /// the clear token is never a key. Hold one in the application state and share
 /// it between all `Jellyfin` values.
-pub struct JellyfinIndexCache {
-    ttl: Duration,
-    slots: Mutex<HashMap<SlotKey, Arc<Slot>>>,
-}
-
-impl Default for JellyfinIndexCache {
-    fn default() -> Self {
-        Self::with_ttl(Duration::from_secs(15 * 60))
-    }
-}
+#[derive(Default)]
+pub struct JellyfinIndexCache(IndexCache<Index>);
 
 impl JellyfinIndexCache {
     pub fn with_ttl(ttl: Duration) -> Self {
-        Self {
-            ttl,
-            slots: Mutex::new(HashMap::new()),
-        }
+        Self(IndexCache::with_ttl(ttl))
     }
 
-    /// Fresh index; a stale one is served while a background refresh runs. The
-    /// first build runs in its own task so a caller timeout does not abort it.
     async fn index(&self, internal: &Url, token: &str) -> anyhow::Result<Arc<Index>> {
-        let key = (
-            internal.to_string(),
-            <[u8; 32]>::from(Sha256::digest(token)),
-        );
-        let slot = self
-            .slots
-            .lock()
-            .unwrap()
-            .entry(key)
-            .or_insert_with(|| {
-                Arc::new(Slot {
-                    current: RwLock::new(None),
-                    building: tokio::sync::Mutex::new(()),
-                    refreshing: AtomicBool::new(false),
-                })
+        self.0
+            .get("Jellyfin", internal, token, |u, t| async move {
+                build_index(&u, &t).await
             })
-            .clone();
-        if let Some((built, idx)) = slot.current() {
-            if built.elapsed() >= self.ttl && !slot.refreshing.swap(true, Ordering::AcqRel) {
-                let (slot, internal, token) = (slot.clone(), internal.clone(), token.to_string());
-                tokio::spawn(async move {
-                    if let Err(e) = slot.build_and_store(&internal, &token).await {
-                        tracing::warn!(error = %e, "Jellyfin-Index konnte nicht aktualisiert werden");
-                    }
-                    slot.refreshing.store(false, Ordering::Release);
-                });
-            }
-            return Ok(idx);
-        }
-        let (internal, token) = (internal.clone(), token.to_string());
-        tokio::spawn(async move {
-            let _guard = slot.building.lock().await;
-            if let Some((_, idx)) = slot.current() {
-                return Ok(idx);
-            }
-            slot.build_and_store(&internal, &token).await
-        })
-        .await
-        .context("Jellyfin-Index abgebrochen")?
+            .await
     }
 }
 
@@ -209,7 +138,7 @@ async fn get_items(
         .context("Jellyfin-Antwort nicht lesbar")
 }
 
-fn client() -> &'static Client {
+pub(super) fn client() -> &'static Client {
     static C: OnceLock<Client> = OnceLock::new();
     C.get_or_init(|| {
         Client::builder()
@@ -256,7 +185,7 @@ struct MediaStream {
     video_range_type: Option<String>,
 }
 
-fn endpoint(base: &Url, segments: &[&str]) -> Url {
+pub(super) fn endpoint(base: &Url, segments: &[&str]) -> Url {
     let mut u = base.clone();
     u.set_query(None);
     if let Ok(mut s) = u.path_segments_mut() {
@@ -342,7 +271,7 @@ fn hdr(range_type: &str) -> Option<&'static str> {
 }
 
 /// ISO 639-2 (or -1) to lower-case two-letter code where known.
-fn lang(code: &str) -> Option<String> {
+pub(super) fn lang(code: &str) -> Option<String> {
     let c = code.to_ascii_lowercase();
     let mapped = match c.as_str() {
         "" | "und" | "zxx" | "mul" => return None,

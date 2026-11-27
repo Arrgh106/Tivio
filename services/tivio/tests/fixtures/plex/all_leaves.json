@@ -1,0 +1,5 @@
+{"MediaContainer":{"size":3,"totalSize":3,"Metadata":[
+ {"ratingKey":"801","type":"episode","title":"S1E1","parentIndex":1,"index":1,"grandparentRatingKey":"700"},
+ {"ratingKey":"804","type":"episode","title":"S2E4","parentIndex":2,"index":4,"grandparentRatingKey":"700"},
+ {"ratingKey":"805","type":"episode","title":"S2E5","parentIndex":2,"index":5,"grandparentRatingKey":"700"}
+]}}
