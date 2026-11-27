@@ -11,6 +11,7 @@ pub mod plugins;
 pub mod profiles;
 pub mod sources;
 pub mod sync;
+pub mod sync_data;
 pub mod sync_list;
 
 use axum::extract::{FromRequestParts, Path};
@@ -38,6 +39,7 @@ pub fn routes() -> Router<AppState> {
         .merge(admin::routes())
         .merge(addons::routes())
         .merge(plugins::routes())
+        .merge(sync_data::routes())
         .route(
             crate::session::INVITE_PATH,
             get(invite::form).post(invite::submit),

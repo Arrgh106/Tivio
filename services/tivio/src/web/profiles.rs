@@ -18,10 +18,14 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
 
+use super::sync::{self, ProfileParam, ProfileTab, UserApi};
+use super::sync_data::{self, SyncSummary};
 use super::{Account, OVERVIEW_PATH, layout};
 use crate::AppState;
 use crate::db::{self, MAX_PROFILES, Profile, ProfileSourceName, SourceType, UserId};
 use crate::i18n::{Lang, Texts};
+use crate::nuvio::NuvioError;
+use crate::session::UserSession;
 
 /// Base of the admin variant's route patterns and URLs.
 const ADMIN_BASE_PATTERN: &str = "/manage/konten/{user_id}";
@@ -254,9 +258,21 @@ struct OverviewTemplate<'a> {
     profile_count: usize,
     open_offers: i64,
     profiles: Vec<ProfileView>,
+    /// Nuvio sync data of the signed-in account (never for another account).
+    sync: Option<SyncSummary>,
+    /// Profile selector of the sync part (`sync_profiles.html`).
+    tabs: Vec<ProfileTab>,
+    /// Why the sync part is missing.
+    sync_error: Option<&'static str>,
 }
 
-pub async fn overview(State(state): State<AppState>, lang: Lang, scope: Scope) -> Response {
+pub async fn overview(
+    State(state): State<AppState>,
+    lang: Lang,
+    scope: Scope,
+    UserSession(session): UserSession,
+    ProfileParam(profil): ProfileParam,
+) -> Response {
     let t = lang.texts();
     let profiles = match load_views(&state, &scope, t).await {
         Ok(profiles) => profiles,
@@ -267,6 +283,21 @@ pub async fn overview(State(state): State<AppState>, lang: Lang, scope: Scope) -
             Ok(n) => n,
             Err(e) => return internal(lang, e),
         };
+    // The sync counters (Nuvio's overview); the admin does not see another
+    // account's sync data. Without Kong the Tivio parts still show.
+    let api = UserApi::new(&state, session);
+    let (mut sync, mut sync_error) = (None, None);
+    if !scope.admin {
+        match sync_data::overview_summary(&api, lang, profil.unwrap_or(1)).await {
+            Ok(summary) => sync = Some(summary),
+            Err(NuvioError::Unauthorized) => return sync::session_rejected(),
+            Err(e) => sync_error = Some(sync::failure_parts(t, e).1),
+        }
+    }
+    let tabs = sync
+        .as_mut()
+        .map(|s: &mut SyncSummary| std::mem::take(&mut s.tabs))
+        .unwrap_or_default();
     let body = layout::render(&OverviewTemplate {
         t,
         email: &scope.email,
@@ -275,14 +306,19 @@ pub async fn overview(State(state): State<AppState>, lang: Lang, scope: Scope) -
         profile_count: profiles.len(),
         open_offers,
         profiles,
+        sync,
+        tabs,
+        sync_error,
     });
-    layout::page(
-        lang,
-        t.overview_title,
-        Some(scope.account.viewer(scope.nav(layout::Nav::Overview))),
-        body,
+    api.finish(
+        layout::page(
+            lang,
+            t.overview_title,
+            Some(scope.account.viewer(scope.nav(layout::Nav::Overview))),
+            body,
+        )
+        .into_response(),
     )
-    .into_response()
 }
 
 // ---------------------------------------------------------------------------

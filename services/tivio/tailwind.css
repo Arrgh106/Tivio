@@ -390,6 +390,51 @@
     @apply h-8 px-2.5 text-[0.75rem] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent;
   }
 
+  /* Progress, library and watched rows. */
+  .entry-id {
+    @apply min-w-0 truncate font-mono text-[0.8125rem] font-semibold;
+  }
+  .entry-meta {
+    @apply mt-1 truncate text-[0.75rem] text-muted;
+  }
+  .progress-meter {
+    @apply h-1.5 w-full max-w-72 appearance-none overflow-hidden rounded-pill border-0 bg-fg/10;
+  }
+  .progress-meter::-webkit-progress-bar {
+    @apply rounded-pill bg-fg/10;
+  }
+  .progress-meter::-webkit-progress-value {
+    @apply rounded-pill bg-fg;
+  }
+  .progress-meter::-moz-progress-bar {
+    @apply rounded-pill bg-fg;
+  }
+  /* "Abgeschlossene ausblenden": a link that looks like a checkbox. */
+  .check-toggle {
+    @apply font-medium text-muted hover:text-fg;
+  }
+  .check-toggle[aria-checked="true"] {
+    @apply text-fg;
+  }
+  .check-box {
+    @apply inline-grid size-4 shrink-0 place-items-center rounded-[0.3rem] border border-fg/35;
+  }
+  .check-toggle[aria-checked="true"] .check-box {
+    @apply border-fg bg-fg;
+  }
+  .check-toggle[aria-checked="true"] .check-box::after {
+    content: "";
+    @apply mb-0.5 h-2 w-1 rotate-45 border-r-2 border-b-2 border-bg;
+  }
+
+  /* Overview counters (Nuvio "Sync Data"). */
+  .stat-link {
+    @apply flex h-full flex-col rounded-card bg-card px-4 py-4 transition-colors hover:bg-hover;
+  }
+  .stat-label {
+    @apply mt-1 text-[0.75rem] text-muted;
+  }
+
   /* Connection test result (htmx fragment). */
   .test-result {
     @apply inline-flex items-center gap-2 text-[0.8125rem] font-medium;

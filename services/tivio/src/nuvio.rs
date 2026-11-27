@@ -8,6 +8,9 @@
 //! - [`NuvioClient::select`]: PostgREST table read under RLS,
 //!   `GET {kong}/rest/v1/{table}?{query}` (the dashboard lists add-ons and
 //!   plugins this way)
+//! - [`NuvioClient::count`]: exact row count under RLS, the same read with
+//!   `Prefer: count=exact` and `Range: 0-0` (the dashboard counts the
+//!   watched history this way)
 //! - [`NuvioClient::function`]: edge function, `POST {kong}/functions/v1/{name}`
 //!
 //! Access tokens, request bodies and upstream responses never appear in
@@ -125,6 +128,33 @@ impl NuvioClient {
         self.send(request, table).await
     }
 
+    /// Counts the rows of `table` matching `query` from the `Content-Range`
+    /// answer (`0-0/123`); `None` when Kong sends no total.
+    pub async fn count(
+        &self,
+        access_token: &str,
+        table: &str,
+        query: &str,
+    ) -> Result<Option<u64>, NuvioError> {
+        if !valid_name(table) {
+            return Err(NuvioError::Rejected(400));
+        }
+        let request = self
+            .request(
+                Method::GET,
+                &format!("/rest/v1/{table}?{query}"),
+                access_token,
+            )
+            .header("Prefer", "count=exact")
+            .header("Range", "0-0");
+        let response = self.execute(request, table).await?;
+        Ok(response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range_total))
+    }
+
     /// Calls the edge function `name` with a JSON `body`.
     pub async fn function<T: DeserializeOwned>(
         &self,
@@ -141,12 +171,13 @@ impl NuvioClient {
         self.send(request, name).await
     }
 
-    async fn send<T: DeserializeOwned>(
+    /// Sends `request`; anything but a 2xx becomes a [`NuvioError`].
+    async fn execute(
         &self,
         request: RequestBuilder,
         what: &str,
-    ) -> Result<T, NuvioError> {
-        let mut response = request.send().await.map_err(|e| {
+    ) -> Result<reqwest::Response, NuvioError> {
+        let response = request.send().await.map_err(|e| {
             // reqwest errors carry the URL, which holds no secret here
             // (the token travels in a header), but keep the log short.
             tracing::warn!(
@@ -166,6 +197,15 @@ impl NuvioClient {
                 s => NuvioError::Rejected(s.as_u16()),
             });
         }
+        Ok(response)
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+        what: &str,
+    ) -> Result<T, NuvioError> {
+        let mut response = self.execute(request, what).await?;
         let mut body = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -190,9 +230,22 @@ impl NuvioClient {
     }
 }
 
+/// The total of a PostgREST `Content-Range` (`0-0/123`, `*/0`).
+fn parse_content_range_total(value: &str) -> Option<u64> {
+    value.rsplit_once('/')?.1.trim().parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_range_total() {
+        assert_eq!(parse_content_range_total("0-0/123"), Some(123));
+        assert_eq!(parse_content_range_total("*/0"), Some(0));
+        assert_eq!(parse_content_range_total("0-0/*"), None);
+        assert_eq!(parse_content_range_total("kaputt"), None);
+    }
 
     #[test]
     fn names_are_plain_identifiers() {

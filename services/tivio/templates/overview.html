@@ -19,6 +19,33 @@
   </div>
 </div>
 
+{% if let Some(sync) = sync %}
+<section class="mt-10" aria-labelledby="sync-heading">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h2 id="sync-heading" class="section-label">{{ t.overview_sync_heading }}</h2>
+    {% include "sync_profiles.html" %}
+  </div>
+  <div class="mt-3 grid gap-3 sm:grid-cols-2">
+    <div class="stat-card">
+      <p class="section-label">{{ t.overview_active_profile }}</p>
+      <p class="mt-2 flex min-w-0 items-center gap-2 font-semibold"><svg class="avatar-xs" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ sync.profile_color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="18" font-weight="600">{{ sync.profile_initial }}</text></svg><span class="truncate">{{ sync.profile_name }}</span></p>
+    </div>
+    <div class="stat-card">
+      <p class="section-label">{{ t.overview_last_sync }}</p>
+      <p class="mt-2 font-semibold tabular-nums">{{ sync.last_sync }}</p>
+      <p class="mt-0.5 text-[0.75rem] text-muted">{{ t.overview_last_sync_hint }}</p>
+    </div>
+  </div>
+  <ul class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+    {% for c in sync.counters %}
+    <li><a href="{{ c.href }}" class="stat-link"><span class="stat-number">{{ c.value }}</span><span class="stat-label">{{ c.label }}</span></a></li>
+    {% endfor %}
+  </ul>
+</section>
+{% else if let Some(message) = sync_error %}
+<p role="status" class="alert-warning mt-10">{{ message }}</p>
+{% endif %}
+
 <div class="mt-10 flex items-baseline justify-between">
   <h2 class="section-label">{{ t.section_profiles }}</h2>
   <a href="{{ profiles_url }}" class="text-link">{{ t.manage_link }}</a>

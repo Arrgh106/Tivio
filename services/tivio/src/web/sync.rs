@@ -121,6 +121,12 @@ impl<'a> UserApi<'a> {
             .await
     }
 
+    /// See [`crate::nuvio::NuvioClient::count`].
+    pub async fn count(&self, table: &str, query: &str) -> Result<Option<u64>, NuvioError> {
+        self.call(|token| async move { self.state.nuvio.count(&token, table, query).await })
+            .await
+    }
+
     /// Adds the renewed session cookie to `response` when the session was
     /// refreshed here, unless the response sets the cookie itself (logout).
     pub fn finish(&self, mut response: Response) -> Response {

@@ -1,0 +1,12 @@
+<div>
+  <label for="content-id-new" class="field-label">{{ t.field_content_id }}</label>
+  <input id="content-id-new" name="content_id" type="text" required maxlength="200" value="{{ form.content_id }}" placeholder="tt0133093" class="field-input" autocomplete="off" spellcheck="false">
+  <p class="field-hint">{{ t.content_id_hint }}</p>
+</div>
+<div>
+  <label for="content-type-new" class="field-label">{{ t.field_content_type }}</label>
+  <select id="content-type-new" name="content_type" class="field-input field-select">
+    <option value="movie"{% if !form.is_series() %} selected{% endif %}>{{ t.type_movie }}</option>
+    <option value="series"{% if form.is_series() %} selected{% endif %}>{{ t.type_series }}</option>
+  </select>
+</div>

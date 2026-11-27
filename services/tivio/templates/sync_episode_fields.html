@@ -1,0 +1,10 @@
+<div class="grid grid-cols-2 gap-3">
+  <div>
+    <label for="season-new" class="field-label">{{ t.field_season }}</label>
+    <input id="season-new" name="season" type="number" min="0" max="10000" inputmode="numeric" value="{{ form.season }}" class="field-input">
+  </div>
+  <div>
+    <label for="episode-new" class="field-label">{{ t.field_episode }}</label>
+    <input id="episode-new" name="episode" type="number" min="0" max="100000" inputmode="numeric" value="{{ form.episode }}" class="field-input">
+  </div>
+</div>

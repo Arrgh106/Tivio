@@ -1,0 +1,107 @@
+{% include "sync_profiles.html" %}
+
+<div class="mt-8 flex flex-wrap items-start justify-between gap-4">
+  <div>
+    <h1 class="page-title">{{ t.watched_title }}</h1>
+    <p class="page-subtitle">{{ count_label }}</p>
+  </div>
+  <div class="flex flex-wrap items-center gap-2">
+    <a href="{{ base }}?profil={{ profil }}{% if page > 1 %}&seite={{ page }}{% endif %}" class="btn">{{ t.sync_refresh }}</a>
+    {% if can_delete_all %}
+    <button type="button" class="btn btn-danger" popovertarget="watched-delete-all">{{ t.sync_delete_all }}</button>
+    {% endif %}
+    <button type="button" class="btn-primary" popovertarget="watched-new">{{ t.watched_add }}</button>
+  </div>
+</div>
+
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger mt-6">{{ error }}</p>
+{% endif %}
+
+{% if rows.is_empty() %}
+<div class="card mt-6 py-12 text-center">
+  <p class="text-sm text-muted">{{ t.watched_empty }}</p>
+  <button type="button" class="btn mt-4" popovertarget="watched-new">{{ t.watched_add_first }}</button>
+</div>
+{% else %}
+<ul class="sync-list mt-6">
+  {% for r in rows %}
+  <li class="sync-row">
+    <div class="min-w-0 sm:flex-1">
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
+        {% if r.title.is_empty() %}
+        <p class="entry-id">{{ r.content_id }}</p>
+        {% else %}
+        <p class="min-w-0 truncate text-sm font-semibold">{{ r.title }}</p>
+        {% endif %}
+        <span class="tag shrink-0">{{ r.type_label }}</span>
+        {% if let Some(label) = r.episode_label %}<span class="tag shrink-0 tabular-nums">{{ label }}</span>{% endif %}
+      </div>
+      <p class="entry-meta">{% if !r.title.is_empty() %}<span class="font-mono">{{ r.content_id }}</span> · {% endif %}{{ r.watched }}</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <button type="button" class="btn btn-sm btn-danger" popovertarget="watched-delete-{{ loop.index }}">{{ t.sync_delete }}</button>
+    </div>
+
+    <div id="watched-delete-{{ loop.index }}" popover class="dialog">
+      <h3 class="text-lg font-semibold">{{ t.watched_delete_heading }}</h3>
+      <p class="mt-2 break-words text-sm text-muted"><strong class="text-fg">{% if r.title.is_empty() %}{{ r.content_id }}{% else %}{{ r.title }}{% endif %}{% if let Some(label) = r.episode_label %} · {{ label }}{% endif %}</strong> · {{ t.watched_delete_text }}</p>
+      <form method="post" action="{{ base }}/loeschen?profil={{ profil }}" class="mt-5 flex justify-end gap-2">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="content_id" value="{{ r.content_id }}">
+        <input type="hidden" name="season" value="{{ r.season }}">
+        <input type="hidden" name="episode" value="{{ r.episode }}">
+        <input type="hidden" name="seite" value="{{ page }}">
+        <button type="button" class="btn" popovertarget="watched-delete-{{ loop.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
+        <button type="submit" class="btn btn-danger">{{ t.sync_delete }}</button>
+      </form>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+{% if has_prev || has_next %}
+<nav class="mt-6 flex items-center gap-3" aria-label="{{ t.page_label }}">
+  {% if has_prev %}<a href="{{ base }}?profil={{ profil }}&seite={{ page - 1 }}" class="btn">← {{ t.page_newer }}</a>{% endif %}
+  <span class="text-[0.8125rem] text-muted">{{ t.page_label }} {{ page }}</span>
+  {% if has_next %}<a href="{{ base }}?profil={{ profil }}&seite={{ page + 1 }}" class="btn">{{ t.page_older }} →</a>{% endif %}
+</nav>
+{% endif %}
+
+<div id="watched-new" popover class="dialog">
+  <h3 class="text-lg font-semibold">{{ t.watched_add }}</h3>
+  <form method="post" action="{{ base }}/hinzufuegen?profil={{ profil }}" class="mt-5 space-y-4">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% include "sync_entry_fields.html" %}
+    <div>
+      <label for="title-new" class="field-label">{{ t.field_title }}</label>
+      <input id="title-new" name="name" type="text" maxlength="200" value="{{ form.name }}" class="field-input">
+    </div>
+    <div>
+      {% include "sync_episode_fields.html" %}
+      <p class="field-hint">{{ t.watched_episode_hint }}</p>
+    </div>
+    <div>
+      <label for="watched-at-new" class="field-label">{{ t.watched_at_label }}</label>
+      <input id="watched-at-new" name="watched_at" type="datetime-local" value="{{ form.watched_at }}" class="field-input">
+      <p class="field-hint">{{ t.watched_at_hint }}</p>
+    </div>
+    <div class="flex justify-end gap-2 pt-2">
+      <button type="button" class="btn" popovertarget="watched-new" popovertargetaction="hide">{{ t.cancel }}</button>
+      <button type="submit" class="btn-primary">{{ t.create }}</button>
+    </div>
+  </form>
+</div>
+
+{% if can_delete_all %}
+<div id="watched-delete-all" popover class="dialog">
+  <h3 class="text-lg font-semibold">{{ t.watched_delete_all_heading }}</h3>
+  <p class="mt-2 text-sm text-muted">{{ t.watched_delete_all_text }}</p>
+  <form method="post" action="{{ base }}/alle-loeschen?profil={{ profil }}" class="mt-5 flex justify-end gap-2">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="button" class="btn" popovertarget="watched-delete-all" popovertargetaction="hide">{{ t.cancel }}</button>
+    <button type="submit" class="btn btn-danger">{{ t.sync_delete_all }}</button>
+  </form>
+</div>
+{% endif %}
