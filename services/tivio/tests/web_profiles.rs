@@ -1,0 +1,582 @@
+mod common;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use axum::response::Response;
+use http_body_util::BodyExt;
+use serde_json::json;
+use sqlx::PgPool;
+use tivio::db::{self, Actor, Instance, NewSource, ProfileRef, SourceType};
+use tivio::session::{self, SessionData, Tokens};
+use tivio::{UserId, web};
+use tower::ServiceExt;
+
+fn app(state: tivio::AppState) -> Router {
+    tivio::app(state, web::routes())
+}
+
+async fn body_text(response: Response) -> String {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// A signed-in browser: session cookie plus its CSRF token.
+struct Browser {
+    cookie: String,
+    csrf: String,
+}
+
+fn browser(user: UserId) -> Browser {
+    let session = SessionData::new(Tokens {
+        access_token: common::access_token(user, 3600),
+        refresh_token: "rt".to_owned(),
+        expires_at: 0,
+    });
+    let set_cookie = session::session_cookie(&common::SECRET_KEY, &session);
+    Browser {
+        cookie: set_cookie.split(';').next().unwrap().to_owned(),
+        csrf: session::csrf_token(&common::SECRET_KEY, &session.session_id),
+    }
+}
+
+impl Browser {
+    fn get(&self, uri: &str) -> Request<Body> {
+        Request::get(uri)
+            .header(header::COOKIE, &self.cookie)
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn post(&self, uri: &str, fields: &[(&str, &str)]) -> Request<Body> {
+        let mut form = form_urlencoded::Serializer::new(String::new());
+        form.append_pair("csrf", &self.csrf);
+        for (name, value) in fields {
+            form.append_pair(name, value);
+        }
+        Request::post(uri)
+            .header(header::COOKIE, &self.cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form.finish()))
+            .unwrap()
+    }
+}
+
+async fn setup(test: &str) -> Option<(String, tivio::AppState)> {
+    let db_url = common::db_url(test)?;
+    let state = common::state(&db_url, "http://127.0.0.1:9").await;
+    Some((db_url, state))
+}
+
+async fn profile_rows(pool: &PgPool, user: UserId) -> Vec<(i32, String, String, bool)> {
+    sqlx::query_as(
+        "SELECT profile_index, name, avatar_color_hex, pin_enabled FROM public.profiles
+          WHERE user_id = $1 ORDER BY profile_index",
+    )
+    .bind(user)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn insert_profile(pool: &PgPool, user: UserId, index: i32, name: &str) {
+    sqlx::query(
+        "INSERT INTO public.profiles (user_id, profile_index, profile_id, name)
+         VALUES ($1, $2, $2, $3)",
+    )
+    .bind(user)
+    .bind(index)
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn audit_actions(pool: &PgPool, actor: UserId) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT action, target FROM tivio.audit_log WHERE actor_user_id = $1 ORDER BY id",
+    )
+    .bind(actor)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+fn location(response: &Response) -> &str {
+    response.headers()[header::LOCATION].to_str().unwrap()
+}
+
+#[tokio::test]
+async fn seventh_profile_rejected() {
+    let Some((db_url, state)) = setup("seventh_profile_rejected").await else {
+        return;
+    };
+    let (user, _) = common::create_user(&db_url).await;
+    let app = app(state.clone());
+    let b = browser(user);
+
+    // Profile 1 counts as present even without a public.profiles row.
+    for n in 2..=6 {
+        let name = format!("Kind {n}");
+        let response = app
+            .clone()
+            .oneshot(b.post(
+                "/manage/profile",
+                &[("name", &name), ("avatar_color", "#ff8800")],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "profile {n}");
+        assert_eq!(location(&response), "/manage/profile");
+    }
+    let rows = profile_rows(&state.db, user).await;
+    let indices: Vec<i32> = rows.iter().map(|r| r.0).collect();
+    assert_eq!(indices, vec![2, 3, 4, 5, 6]);
+    assert_eq!(rows[0].1, "Kind 2");
+    assert_eq!(rows[0].2, "#FF8800");
+
+    let response = app
+        .clone()
+        .oneshot(b.post(
+            "/manage/profile",
+            &[("name", "Zu viel"), ("avatar_color", "#112233")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let html = body_text(response).await;
+    assert!(
+        html.contains("Es sind bereits 6 Profile angelegt."),
+        "{html}"
+    );
+    assert_eq!(profile_rows(&state.db, user).await.len(), 5);
+
+    let actions = audit_actions(&state.db, user).await;
+    assert_eq!(actions.len(), 5, "{actions:?}");
+    assert_eq!(
+        actions[0],
+        ("profile.create".to_owned(), format!("profile:{user}:2"))
+    );
+}
+
+#[tokio::test]
+async fn create_and_edit_validate_input() {
+    let Some((db_url, state)) = setup("create_and_edit_validate_input").await else {
+        return;
+    };
+    let (user, _) = common::create_user(&db_url).await;
+    let app = app(state.clone());
+    let b = browser(user);
+
+    for (name, color) in [
+        ("Anna", "rot"),
+        ("Anna", "#12345"),
+        ("Anna", "#12345G"),
+        ("   ", "#123456"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(b.post(
+                "/manage/profile",
+                &[("name", name), ("avatar_color", color)],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{name}/{color}"
+        );
+    }
+    assert!(profile_rows(&state.db, user).await.is_empty());
+
+    // Editing profile 1 without a row creates it.
+    let response = app
+        .clone()
+        .oneshot(b.post(
+            "/manage/profile/1",
+            &[("name", " Papa "), ("avatar_color", "#aabbcc")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let rows = profile_rows(&state.db, user).await;
+    assert_eq!(
+        rows,
+        vec![(1, "Papa".to_owned(), "#AABBCC".to_owned(), false)]
+    );
+    // And again (update path).
+    let response = app
+        .clone()
+        .oneshot(b.post(
+            "/manage/profile/1",
+            &[("name", "Papa 2"), ("avatar_color", "#000000")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(profile_rows(&state.db, user).await[0].1, "Papa 2");
+
+    // Profiles 2..6 are not created by editing; out-of-range indices are 404.
+    for uri in [
+        "/manage/profile/3",
+        "/manage/profile/0",
+        "/manage/profile/7",
+        "/manage/profile/x",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(b.post(uri, &[("name", "X"), ("avatar_color", "#000000")]))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    let actions = audit_actions(&state.db, user).await;
+    assert_eq!(actions.len(), 2);
+    assert_eq!(actions[0].0, "profile.update");
+}
+
+#[tokio::test]
+async fn profile_1_cannot_be_deleted() {
+    let Some((db_url, state)) = setup("profile_1_cannot_be_deleted").await else {
+        return;
+    };
+    let (user, _) = common::create_user(&db_url).await;
+    insert_profile(&state.db, user, 1, "Haupt").await;
+    let app = app(state.clone());
+    let b = browser(user);
+
+    let response = app
+        .clone()
+        .oneshot(b.post("/manage/profile/1/loeschen", &[]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let html = body_text(response).await;
+    assert!(
+        html.contains("Profil 1 ist das Hauptprofil und kann nicht gelöscht werden."),
+        "{html}"
+    );
+    assert_eq!(profile_rows(&state.db, user).await.len(), 1);
+
+    // The list offers no delete button for profile 1.
+    let html = body_text(app.oneshot(b.get("/manage/profile")).await.unwrap()).await;
+    assert!(html.contains("Haupt"), "{html}");
+    assert!(
+        !html.contains(r#"action="/manage/profile/1/loeschen""#),
+        "{html}"
+    );
+    assert!(audit_actions(&state.db, user).await.is_empty());
+}
+
+#[tokio::test]
+async fn delete_profile_removes_tivio_assignments() {
+    let Some((db_url, state)) = setup("delete_profile_removes_tivio_assignments").await else {
+        return;
+    };
+    let (user, _) = common::create_user(&db_url).await;
+    let app = app(state.clone());
+    let b = browser(user);
+    let response = app
+        .clone()
+        .oneshot(b.post(
+            "/manage/profile",
+            &[("name", "Gast"), ("avatar_color", "#123456")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    let actor = Actor {
+        user_id: user,
+        is_admin: false,
+    };
+    let source = db::create_source(
+        &state.db,
+        &common::SECRET_KEY,
+        &actor,
+        user,
+        NewSource {
+            kind: SourceType::Plex,
+            name: "Wohnzimmer-Plex".to_owned(),
+            internal_url: None,
+            public_url: "https://plex.example".to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap();
+    let target = ProfileRef {
+        user_id: user,
+        profile_index: 2,
+    };
+    db::assign(
+        &state.db,
+        Instance {
+            key: &common::SECRET_KEY,
+            public_url: "https://tivio.example",
+        },
+        &actor,
+        source.id,
+        target,
+        Some(br#"{"token":"plex-geheim"}"#),
+        0,
+    )
+    .await
+    .unwrap();
+    let count = |sql: &'static str| {
+        let pool = state.db.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sql)
+                .bind(user)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let assignments =
+        "SELECT count(*) FROM tivio.profile_sources WHERE user_id = $1 AND profile_index = 2";
+    let keys =
+        "SELECT count(*) FROM tivio.profile_addon_keys WHERE user_id = $1 AND profile_index = 2";
+    let managed = "SELECT count(*) FROM public.addons
+                    WHERE user_id = $1 AND profile_id = 2 AND managed_by IS NOT NULL";
+    assert_eq!(count(assignments).await, 1);
+    assert_eq!(count(keys).await, 1);
+    assert_eq!(count(managed).await, 1);
+
+    // The overview lists the source by name, never its credential.
+    let html = body_text(app.clone().oneshot(b.get("/manage")).await.unwrap()).await;
+    assert!(html.contains("Gast"), "{html}");
+    assert!(html.contains("Wohnzimmer-Plex"), "{html}");
+    assert!(!html.contains("plex-geheim"), "{html}");
+
+    let response = app
+        .clone()
+        .oneshot(b.post("/manage/profile/2/loeschen", &[]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage/profile");
+    assert!(profile_rows(&state.db, user).await.is_empty());
+    assert_eq!(count(assignments).await, 0);
+    assert_eq!(count(keys).await, 0);
+    assert_eq!(count(managed).await, 0);
+    let actions = audit_actions(&state.db, user).await;
+    assert_eq!(
+        actions.last().unwrap(),
+        &("profile.delete".to_owned(), format!("profile:{user}:2"))
+    );
+
+    // Deleting again: gone.
+    let response = app
+        .oneshot(b.post("/manage/profile/2/loeschen", &[]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn pin_reset_clears_pin() {
+    let Some((db_url, state)) = setup("pin_reset_clears_pin").await else {
+        return;
+    };
+    let (user, _) = common::create_user(&db_url).await;
+    insert_profile(&state.db, user, 3, "Kind").await;
+    sqlx::query(
+        "UPDATE public.profiles
+            SET pin_enabled = true, pin_hash = 'hash', failed_pin_attempts = 2,
+                pin_locked_until = now() + interval '1 hour'
+          WHERE user_id = $1 AND profile_index = 3",
+    )
+    .bind(user)
+    .execute(&state.db)
+    .await
+    .unwrap();
+    let app = app(state.clone());
+    let b = browser(user);
+
+    let html = body_text(app.clone().oneshot(b.get("/manage/profile")).await.unwrap()).await;
+    assert!(
+        html.contains(r#"action="/manage/profile/3/pin-zuruecksetzen""#),
+        "{html}"
+    );
+
+    let response = app
+        .clone()
+        .oneshot(b.post("/manage/profile/3/pin-zuruecksetzen", &[]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let row: (bool, Option<String>, i32, bool) = sqlx::query_as(
+        "SELECT pin_enabled, pin_hash, failed_pin_attempts, pin_locked_until IS NULL
+           FROM public.profiles WHERE user_id = $1 AND profile_index = 3",
+    )
+    .bind(user)
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    assert_eq!(row, (false, None, 0, true));
+    assert_eq!(
+        audit_actions(&state.db, user).await,
+        vec![("profile.pin_reset".to_owned(), format!("profile:{user}:3"))]
+    );
+
+    let response = app
+        .oneshot(b.post("/manage/profile/4/pin-zuruecksetzen", &[]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn overview_shows_profiles_and_open_offers() {
+    let Some((db_url, state)) = setup("overview_shows_profiles_and_open_offers").await else {
+        return;
+    };
+    let (user, _) = common::create_user(&db_url).await;
+    let (owner, _) = common::create_user(&db_url).await;
+    insert_profile(&state.db, user, 2, "Lea").await;
+    let owner_actor = Actor {
+        user_id: owner,
+        is_admin: false,
+    };
+    for name in ["Fremd-A", "Fremd-B"] {
+        let source = db::create_source(
+            &state.db,
+            &common::SECRET_KEY,
+            &owner_actor,
+            owner,
+            NewSource {
+                kind: SourceType::Plex,
+                name: name.to_owned(),
+                internal_url: None,
+                public_url: "https://plex.example".to_owned(),
+                config: json!({}),
+                secret: None,
+            },
+        )
+        .await
+        .unwrap();
+        db::offer_source(
+            &state.db,
+            &common::SECRET_KEY,
+            &owner_actor,
+            source.id,
+            user,
+            br#"{"token":"angebots-geheim"}"#,
+        )
+        .await
+        .unwrap();
+    }
+    let app = app(state.clone());
+    let html = body_text(app.oneshot(browser(user).get("/manage")).await.unwrap()).await;
+    // Profile 1 placeholder plus profile 2.
+    assert!(html.contains("Profil 1"), "{html}");
+    assert!(html.contains("Lea"), "{html}");
+    assert!(html.contains("Offene Angebote"), "{html}");
+    assert!(html.contains(r#"data-open-offers="2""#), "{html}");
+    // Offered but not accepted: no source name, no credential.
+    assert!(!html.contains("Fremd-A"), "{html}");
+    assert!(!html.contains("angebots-geheim"), "{html}");
+    assert!(!html.to_lowercase().contains("nuvio"), "{html}");
+    assert!(!html.contains(" style="), "inline styles would be blocked");
+}
+
+#[tokio::test]
+async fn foreign_account_profile_route_404_for_non_admin() {
+    let Some((db_url, state)) = setup("foreign_account_profile_route_404_for_non_admin").await
+    else {
+        return;
+    };
+    let (user, _) = common::create_user(&db_url).await;
+    let (other, _) = common::create_user(&db_url).await;
+    insert_profile(&state.db, other, 2, "Fremdes Profil").await;
+    let app = app(state.clone());
+    let b = browser(user);
+
+    let base = format!("/manage/konten/{other}");
+    for uri in [base.clone(), format!("{base}/profile")] {
+        let response = app.clone().oneshot(b.get(&uri)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        let html = body_text(response).await;
+        assert!(!html.contains("Fremdes Profil"), "{html}");
+    }
+    // Even the own account is not reachable through the admin prefix.
+    let response = app
+        .clone()
+        .oneshot(b.get(&format!("/manage/konten/{user}/profile")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    for (uri, fields) in [
+        (
+            format!("{base}/profile"),
+            vec![("name", "X"), ("avatar_color", "#000000")],
+        ),
+        (
+            format!("{base}/profile/2"),
+            vec![("name", "Übernommen"), ("avatar_color", "#000000")],
+        ),
+        (format!("{base}/profile/2/pin-zuruecksetzen"), vec![]),
+        (format!("{base}/profile/2/loeschen"), vec![]),
+    ] {
+        let response = app.clone().oneshot(b.post(&uri, &fields)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    assert_eq!(
+        profile_rows(&state.db, other).await,
+        vec![(2, "Fremdes Profil".to_owned(), "#1E88E5".to_owned(), false)]
+    );
+    // The own routes only ever address the own account.
+    let response = app
+        .clone()
+        .oneshot(b.post("/manage/profile/2/loeschen", &[]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(profile_rows(&state.db, other).await.len(), 1);
+    assert!(audit_actions(&state.db, user).await.is_empty());
+
+    // An admin manages the other account through the prefix.
+    let (admin, admin_email) = common::create_user(&db_url).await;
+    db::bootstrap_admin(&state.db, &admin_email).await.unwrap();
+    let a = browser(admin);
+    let response = app
+        .clone()
+        .oneshot(a.get(&format!("{base}/profile")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("Fremdes Profil"), "{html}");
+    assert!(
+        html.contains(&format!(r#"action="{base}/profile/2/loeschen""#)),
+        "{html}"
+    );
+    let response = app.clone().oneshot(a.get(&base)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = app
+        .clone()
+        .oneshot(a.post(
+            &format!("{base}/profile/2"),
+            &[("name", "Umbenannt"), ("avatar_color", "#00ff00")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), format!("{base}/profile"));
+    assert_eq!(profile_rows(&state.db, other).await[0].1, "Umbenannt");
+    assert_eq!(
+        audit_actions(&state.db, admin).await,
+        vec![("profile.update".to_owned(), format!("profile:{other}:2"))]
+    );
+    // Unknown or malformed account ids: 404 for admins too.
+    for uri in [
+        format!("/manage/konten/{}/profile", uuid::Uuid::new_v4()),
+        "/manage/konten/kein-uuid/profile".to_owned(),
+    ] {
+        let response = app.clone().oneshot(a.get(&uri)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+}

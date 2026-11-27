@@ -3,18 +3,17 @@
 pub mod layout;
 pub mod login;
 pub mod origin;
+pub mod profiles;
 
-use askama::Template;
 use axum::extract::{FromRequestParts, Path};
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Router, middleware};
 
 use crate::AppState;
 use crate::db::Actor;
-use crate::i18n::{Lang, Texts};
 use crate::session::{CsrfToken, CurrentAccount};
 
 /// URL prefix of the static assets; changes with every release (cache busting).
@@ -25,7 +24,7 @@ pub const OVERVIEW_PATH: &str = "/manage";
 /// Page routes; they run behind the session and CSRF middleware.
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route(OVERVIEW_PATH, get(overview))
+        .merge(profiles::routes())
         .route(
             crate::session::LOGIN_PATH,
             get(login::form).post(login::submit),
@@ -113,21 +112,4 @@ impl FromRequestParts<AppState> for Account {
         let CsrfToken(csrf) = CsrfToken::from_request_parts(parts, state).await?;
         Ok(Account { actor, email, csrf })
     }
-}
-
-#[derive(Template)]
-#[template(path = "overview.html")]
-struct OverviewTemplate {
-    t: &'static Texts,
-}
-
-/// Placeholder overview; filled in by the profile and source pages.
-async fn overview(lang: Lang, account: Account) -> Html<String> {
-    let t = lang.texts();
-    layout::page(
-        lang,
-        t.overview_title,
-        Some(account.viewer(layout::Nav::Overview)),
-        layout::render(&OverviewTemplate { t }),
-    )
 }

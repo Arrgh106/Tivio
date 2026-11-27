@@ -999,3 +999,272 @@ pub async fn audit(
     .await?;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Profiles (`public.profiles`, shared with the Nuvio apps)
+// ---------------------------------------------------------------------------
+
+/// Highest `profile_index` an account can have.
+pub const MAX_PROFILES: i16 = 6;
+/// What the apps store for a profile without a chosen colour.
+pub const DEFAULT_AVATAR_COLOR: &str = "#1E88E5";
+
+/// A profile as the web UI shows it. Profile 1 always exists for the apps,
+/// which create its row lazily; without a row it is `stored: false`.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct Profile {
+    pub profile_index: i16,
+    pub name: String,
+    pub avatar_color_hex: String,
+    pub pin_enabled: bool,
+    pub stored: bool,
+}
+
+/// A source assigned to a profile, without any credential (for overviews).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct ProfileSourceName {
+    pub profile_index: i16,
+    pub source_id: uuid::Uuid,
+    pub name: String,
+    pub kind: SourceType,
+    /// The account owns the source (otherwise it came through an offer).
+    pub is_own: bool,
+}
+
+/// Profile management is for the account itself and for admins; anyone else
+/// gets `NotFound`, so foreign accounts cannot be probed.
+fn ensure_account(actor: &Actor, user: UserId) -> Result<(), Error> {
+    if actor.is_admin || actor.user_id == user {
+        Ok(())
+    } else {
+        Err(Error::NotFound)
+    }
+}
+
+fn ensure_index(index: i16) -> Result<(), Error> {
+    if (1..=MAX_PROFILES).contains(&index) {
+        Ok(())
+    } else {
+        Err(Error::NotFound)
+    }
+}
+
+/// E-mail address of an account (empty if it has none); `None` if it does not exist.
+pub async fn account_email(db: &PgPool, user: UserId) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT coalesce(email::text, '') FROM auth.users WHERE id = $1")
+        .bind(user)
+        .fetch_optional(db)
+        .await
+}
+
+/// The account's profiles by index; profile 1 is always included.
+pub async fn list_profiles(
+    db: &PgPool,
+    actor: &Actor,
+    user: UserId,
+) -> Result<Vec<Profile>, Error> {
+    ensure_account(actor, user)?;
+    let mut profiles: Vec<Profile> = sqlx::query_as(
+        "SELECT profile_index::int2 AS profile_index, name, avatar_color_hex, pin_enabled,
+                true AS stored
+           FROM public.profiles
+          WHERE user_id = $1 AND profile_index BETWEEN 1 AND $2
+          ORDER BY profile_index",
+    )
+    .bind(user)
+    .bind(i32::from(MAX_PROFILES))
+    .fetch_all(db)
+    .await?;
+    if profiles.first().is_none_or(|p| p.profile_index != 1) {
+        profiles.insert(
+            0,
+            Profile {
+                profile_index: 1,
+                name: String::new(),
+                avatar_color_hex: DEFAULT_AVATAR_COLOR.to_owned(),
+                pin_enabled: false,
+                stored: false,
+            },
+        );
+    }
+    Ok(profiles)
+}
+
+/// Creates a profile at the lowest free index 2..=6 (profile 1 always counts
+/// as taken); `None` when all six exist. The apps' insert trigger adds the
+/// default add-ons.
+pub async fn create_profile(
+    db: &PgPool,
+    actor: &Actor,
+    user: UserId,
+    name: &str,
+    avatar_color_hex: &str,
+) -> Result<Option<i16>, Error> {
+    ensure_account(actor, user)?;
+    // A concurrent create may take the same index; ON CONFLICT then yields no
+    // row and the next round picks another one.
+    for _ in 0..MAX_PROFILES {
+        let created: Option<i16> = sqlx::query_scalar(
+            "INSERT INTO public.profiles (user_id, profile_index, profile_id, name, avatar_color_hex)
+             SELECT $1, i, i, $2, $3
+               FROM generate_series(2, $4) AS i
+              WHERE NOT EXISTS (SELECT 1 FROM public.profiles p
+                                 WHERE p.user_id = $1 AND p.profile_index = i)
+              ORDER BY i LIMIT 1
+             ON CONFLICT (user_id, profile_index) DO NOTHING
+             RETURNING profile_index::int2",
+        )
+        .bind(user)
+        .bind(name)
+        .bind(avatar_color_hex)
+        .bind(i32::from(MAX_PROFILES))
+        .fetch_optional(db)
+        .await?;
+        if created.is_some() {
+            return Ok(created);
+        }
+        let taken: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM public.profiles
+              WHERE user_id = $1 AND profile_index BETWEEN 2 AND $2",
+        )
+        .bind(user)
+        .bind(i32::from(MAX_PROFILES))
+        .fetch_one(db)
+        .await?;
+        if taken >= i64::from(MAX_PROFILES - 1) {
+            return Ok(None);
+        }
+    }
+    Ok(None)
+}
+
+/// Renames and recolours a profile. Profile 1 is created when it has no row
+/// yet; any other missing profile is `NotFound`.
+pub async fn update_profile(
+    db: &PgPool,
+    actor: &Actor,
+    user: UserId,
+    index: i16,
+    name: &str,
+    avatar_color_hex: &str,
+) -> Result<(), Error> {
+    ensure_account(actor, user)?;
+    ensure_index(index)?;
+    let updated = if index == 1 {
+        sqlx::query(
+            "INSERT INTO public.profiles (user_id, profile_index, profile_id, name, avatar_color_hex)
+             VALUES ($1, 1, 1, $2, $3)
+             ON CONFLICT (user_id, profile_index) DO UPDATE
+                SET name = EXCLUDED.name, avatar_color_hex = EXCLUDED.avatar_color_hex,
+                    updated_at = now()",
+        )
+        .bind(user)
+        .bind(name)
+        .bind(avatar_color_hex)
+        .execute(db)
+        .await?
+    } else {
+        sqlx::query(
+            "UPDATE public.profiles SET name = $3, avatar_color_hex = $4, updated_at = now()
+              WHERE user_id = $1 AND profile_index = $2",
+        )
+        .bind(user)
+        .bind(i32::from(index))
+        .bind(name)
+        .bind(avatar_color_hex)
+        .execute(db)
+        .await?
+    };
+    if updated.rows_affected() == 0 {
+        return Err(Error::NotFound);
+    }
+    Ok(())
+}
+
+/// Removes a profile's PIN the way the apps' `clear_profile_pin` does (that
+/// function needs the end user's session, so the service cannot call it).
+pub async fn reset_profile_pin(
+    db: &PgPool,
+    actor: &Actor,
+    user: UserId,
+    index: i16,
+) -> Result<(), Error> {
+    ensure_account(actor, user)?;
+    ensure_index(index)?;
+    let updated = sqlx::query(
+        "UPDATE public.profiles
+            SET pin_enabled = false, pin_hash = NULL, pin_updated_at = now(),
+                failed_pin_attempts = 0, pin_locked_until = NULL, updated_at = now()
+          WHERE user_id = $1 AND profile_index = $2",
+    )
+    .bind(user)
+    .bind(i32::from(index))
+    .execute(db)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(Error::NotFound);
+    }
+    Ok(())
+}
+
+/// Deletes a profile (2..=6). The apps' delete trigger removes all
+/// profile-scoped data with it, including the Tivio assignments, the add-on
+/// key and the managed add-on row.
+pub async fn delete_profile(
+    db: &PgPool,
+    actor: &Actor,
+    user: UserId,
+    index: i16,
+) -> Result<(), Error> {
+    ensure_account(actor, user)?;
+    ensure_index(index)?;
+    if index == 1 {
+        return Err(Error::Invalid("Profil 1 kann nicht gelöscht werden"));
+    }
+    let deleted =
+        sqlx::query("DELETE FROM public.profiles WHERE user_id = $1 AND profile_index = $2")
+            .bind(user)
+            .bind(i32::from(index))
+            .execute(db)
+            .await?;
+    if deleted.rows_affected() == 0 {
+        return Err(Error::NotFound);
+    }
+    Ok(())
+}
+
+/// Names of the sources each profile of the account uses, in display order:
+/// the same selection as [`assignments_for_profile`], but nothing is decrypted.
+pub async fn profile_source_names(
+    db: &PgPool,
+    actor: &Actor,
+    user: UserId,
+) -> Result<Vec<ProfileSourceName>, Error> {
+    ensure_account(actor, user)?;
+    Ok(sqlx::query_as(
+        "SELECT ps.profile_index, s.id AS source_id, s.name, s.type AS kind,
+                s.owner_user_id = ps.user_id AS is_own
+           FROM tivio.profile_sources ps
+           JOIN tivio.sources s ON s.id = ps.source_id
+           LEFT JOIN tivio.source_offers o
+                  ON o.source_id = ps.source_id AND o.to_user_id = ps.user_id
+                 AND o.state = 'accepted'
+          WHERE ps.user_id = $1 AND ps.enabled
+            AND (s.owner_user_id = ps.user_id OR o.source_id IS NOT NULL)
+          ORDER BY ps.profile_index, ps.sort_order, s.name, s.id",
+    )
+    .bind(user)
+    .fetch_all(db)
+    .await?)
+}
+
+/// Number of offers to the account that wait for a decision.
+pub async fn open_offer_count(db: &PgPool, actor: &Actor, user: UserId) -> Result<i64, Error> {
+    ensure_account(actor, user)?;
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM tivio.source_offers WHERE to_user_id = $1 AND state = 'offered'",
+    )
+    .bind(user)
+    .fetch_one(db)
+    .await?)
+}

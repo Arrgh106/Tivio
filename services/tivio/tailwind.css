@@ -162,6 +162,33 @@
   .card {
     @apply rounded-card bg-card p-5;
   }
+  .stat-card {
+    @apply rounded-card bg-card px-4 py-4;
+  }
+  .stat-number {
+    @apply text-2xl font-bold tracking-[-0.02em];
+  }
+  .text-link {
+    @apply text-[0.8125rem] text-muted transition-colors hover:text-fg;
+  }
+  .tag {
+    @apply inline-flex items-center rounded-md bg-hover px-2 py-0.5 text-[0.75rem] text-muted;
+  }
+  .avatar {
+    @apply size-10 shrink-0 select-none;
+  }
+
+  /* Popover dialogs (HTML popover attribute, no script needed). */
+  .dialog {
+    @apply m-auto w-[min(26rem,calc(100vw-2rem))] rounded-card border border-line bg-bg p-6 text-fg;
+    box-shadow: 0 24px 48px -12px rgb(0 0 0 / 0.45);
+  }
+  .dialog::backdrop {
+    background: rgb(0 0 0 / 0.45);
+  }
+  .field-color {
+    @apply block h-12 w-20 cursor-pointer rounded-field border border-field-border bg-field p-1;
+  }
 
   /* Forms. */
   .field-label {

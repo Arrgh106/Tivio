@@ -1,0 +1,104 @@
+<div class="flex flex-wrap items-start justify-between gap-4">
+  <div>
+    <h1 class="page-title">{{ t.profiles_title }}</h1>
+    <p class="page-subtitle">{% if admin %}{{ t.overview_admin_label }}: {{ email }} · {% endif %}{{ profiles.len() }} {{ t.profiles_count_of }}</p>
+  </div>
+  {% if can_add %}
+  <button type="button" class="btn-primary" popovertarget="profile-new">{{ t.profiles_add }}</button>
+  {% endif %}
+</div>
+<p class="mt-6 text-[0.8125rem] text-muted">{{ t.profiles_hint }}</p>
+
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger mt-6">{{ error }}</p>
+{% endif %}
+
+<ul class="mt-6 space-y-3">
+  {% for p in profiles %}
+  <li class="card" data-profile="{{ p.index }}">
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <div class="flex min-w-0 items-center gap-3">
+        <svg class="avatar" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ p.color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="16" font-weight="600">{{ p.initial }}</text></svg>
+        <h2 class="min-w-0 truncate text-lg font-semibold">{{ p.name }}</h2>
+        {% if p.index == 1 %}<span class="tag">{{ t.tag_primary }}</span>{% endif %}
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" class="btn" popovertarget="profile-edit-{{ p.index }}">{{ t.profile_edit }}</button>
+        {% if p.pin_enabled %}
+        <form method="post" action="{{ profiles_url }}/{{ p.index }}/pin-zuruecksetzen" class="contents">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button type="submit" class="btn">{{ t.profile_pin_reset }}</button>
+        </form>
+        {% endif %}
+        {% if p.index != 1 %}
+        <button type="button" class="btn btn-danger" popovertarget="profile-delete-{{ p.index }}">{{ t.profile_delete }}</button>
+        {% endif %}
+      </div>
+    </div>
+    <dl class="mt-4 flex flex-wrap gap-x-8 gap-y-3 text-[0.8125rem]">
+      <div>
+        <dt class="text-muted">{{ t.info_sources }}</dt>
+        <dd>{% if p.sources.is_empty() %}{{ t.no_sources }}{% else %}{% for s in p.sources %}{% if !loop.first %}, {% endif %}{{ s.name }}{% if !s.is_own %} ({{ t.tag_via_offer }}){% endif %}{% endfor %}{% endif %}</dd>
+      </div>
+      <div>
+        <dt class="text-muted">{{ t.info_pin }}</dt>
+        <dd>{% if p.pin_enabled %}{{ t.pin_on }}{% else %}{{ t.pin_off }}{% endif %}</dd>
+      </div>
+    </dl>
+
+    <div id="profile-edit-{{ p.index }}" popover class="dialog">
+      <h3 class="text-lg font-semibold">{{ t.profile_edit_heading }}</h3>
+      <form method="post" action="{{ profiles_url }}/{{ p.index }}" class="mt-5 space-y-4">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div>
+          <label for="name-{{ p.index }}" class="field-label">{{ t.field_name }}</label>
+          <input id="name-{{ p.index }}" name="name" type="text" required maxlength="40" value="{{ p.raw_name }}" placeholder="{{ p.name }}" class="field-input">
+        </div>
+        <div>
+          <label for="color-{{ p.index }}" class="field-label">{{ t.field_avatar_color }}</label>
+          <input id="color-{{ p.index }}" name="avatar_color" type="color" value="{{ p.color|lower }}" class="field-color">
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="btn" popovertarget="profile-edit-{{ p.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
+          <button type="submit" class="btn-primary">{{ t.save }}</button>
+        </div>
+      </form>
+    </div>
+
+    {% if p.index != 1 %}
+    <div id="profile-delete-{{ p.index }}" popover class="dialog">
+      <h3 class="text-lg font-semibold">{{ t.profile_delete_heading }}</h3>
+      <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ p.name }}</strong> · {{ t.profile_delete_text }}</p>
+      <form method="post" action="{{ profiles_url }}/{{ p.index }}/loeschen" class="mt-5 flex justify-end gap-2">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="button" class="btn" popovertarget="profile-delete-{{ p.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
+        <button type="submit" class="btn btn-danger">{{ t.profile_delete_confirm }}</button>
+      </form>
+    </div>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+
+{% if can_add %}
+<div id="profile-new" popover class="dialog">
+  <h3 class="text-lg font-semibold">{{ t.profile_new_heading }}</h3>
+  <form method="post" action="{{ profiles_url }}" class="mt-5 space-y-4">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div>
+      <label for="name-new" class="field-label">{{ t.field_name }}</label>
+      <input id="name-new" name="name" type="text" required maxlength="40" class="field-input">
+    </div>
+    <div>
+      <label for="color-new" class="field-label">{{ t.field_avatar_color }}</label>
+      <input id="color-new" name="avatar_color" type="color" value="#1e88e5" class="field-color">
+    </div>
+    <div class="flex justify-end gap-2 pt-2">
+      <button type="button" class="btn" popovertarget="profile-new" popovertargetaction="hide">{{ t.cancel }}</button>
+      <button type="submit" class="btn-primary">{{ t.create }}</button>
+    </div>
+  </form>
+</div>
+{% else %}
+<p class="mt-6 text-[0.8125rem] text-muted">{{ t.profiles_max_reached }}</p>
+{% endif %}
