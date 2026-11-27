@@ -40,8 +40,8 @@ pub async fn sync_profile_addon(
 ///   add-ons and the switch turned off;
 /// - no assignments: row and key are removed.
 ///
-/// Returns the plaintext key only when a new one was made. A profile without
-/// a `public.profiles` row gets no row and no key (nothing to show it in).
+/// Returns the plaintext key only when a new one was made. Whether a
+/// `public.profiles` row exists does not matter, except for the copy step.
 pub async fn sync_profile_addon_in(
     conn: &mut PgConnection,
     public_url: &str,
@@ -61,6 +61,8 @@ pub async fn sync_profile_addon_in(
         return Ok(None);
     }
 
+    // public.addons is keyed by (user_id, profile_id) alone; the managed row
+    // does not need a public.profiles row (profile 1 often has none).
     let uses_primary: Option<bool> = sqlx::query_scalar(
         "SELECT uses_primary_addons FROM public.profiles
           WHERE user_id = $1 AND profile_index = $2 FOR UPDATE",
@@ -69,10 +71,7 @@ pub async fn sync_profile_addon_in(
     .bind(i32::from(p.profile_index))
     .fetch_optional(&mut *conn)
     .await?;
-    let Some(uses_primary) = uses_primary else {
-        return Ok(None);
-    };
-    if uses_primary && p.profile_index > 1 {
+    if uses_primary == Some(true) && p.profile_index > 1 {
         copy_primary_addons(conn, p).await?;
     }
 

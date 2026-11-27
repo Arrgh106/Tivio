@@ -470,21 +470,40 @@ async fn rotate_replaces_key_and_url() {
 }
 
 #[tokio::test]
-async fn missing_profile_row_is_skipped() {
-    let Some((url, pool)) = setup("missing_profile_row_is_skipped").await else {
+async fn profile_without_profiles_row_gets_managed_row() {
+    let Some((url, pool)) = setup("profile_without_profiles_row_gets_managed_row").await else {
         return;
     };
     let (a, _) = common::create_user(&url).await;
-    let p = profile(a, 6);
+    // Profile 1 has add-ons (auth trigger) but no public.profiles row.
+    let p1 = profile(a, 1);
+    let profiles: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM public.profiles WHERE user_id = $1")
+            .bind(a)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(profiles, 0);
+    let unmanaged_before = all_rows(&pool, p1).await;
     let source = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
         .await
         .unwrap();
-    db::assign(&pool, INSTANCE, &actor(a), source.id, p, None, 0)
+
+    db::assign(&pool, INSTANCE, &actor(a), source.id, p1, None, 0)
         .await
         .unwrap();
-    assert!(managed_rows(&pool, p).await.is_empty());
-    assert!(key_hash(&pool, p).await.is_none());
-    db::unassign(&pool, PUBLIC_URL, &actor(a), source.id, p)
+    let rows = managed_rows(&pool, p1).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1.as_deref(), Some("Tivio"));
+    assert_eq!(
+        key_hash(&pool, p1).await,
+        Some(tivio::crypto::hash_addon_key(key_of(&rows[0].0)))
+    );
+
+    db::unassign(&pool, PUBLIC_URL, &actor(a), source.id, p1)
         .await
         .unwrap();
+    assert!(managed_rows(&pool, p1).await.is_empty());
+    assert!(key_hash(&pool, p1).await.is_none());
+    assert_eq!(all_rows(&pool, p1).await, unmanaged_before);
 }
