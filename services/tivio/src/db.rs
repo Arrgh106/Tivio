@@ -1457,12 +1457,12 @@ pub async fn open_offer_count(db: &PgPool, actor: &Actor, user: UserId) -> Resul
 
 /// A source offered to the account and accepted: what the recipient may see
 /// (never addresses or credentials).
-#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcceptedSource {
     pub id: uuid::Uuid,
     pub name: String,
     pub kind: SourceType,
-    /// `accounts_meta.display_name` of the owner, else its e-mail address.
+    /// The owner as [`account_label`] names it to the viewer.
     pub owner_name: String,
 }
 
@@ -1492,19 +1492,34 @@ pub async fn accepted_sources(
     user: UserId,
 ) -> Result<Vec<AcceptedSource>, Error> {
     ensure_account(actor, user)?;
-    Ok(sqlx::query_as(
-        "SELECT s.id, s.name, s.type AS kind,
-                coalesce(nullif(btrim(m.display_name), ''), u.email::text, '') AS owner_name
-           FROM tivio.source_offers o
-           JOIN tivio.sources s ON s.id = o.source_id
-           LEFT JOIN tivio.accounts_meta m ON m.user_id = s.owner_user_id
-           LEFT JOIN auth.users u ON u.id = s.owner_user_id
-          WHERE o.to_user_id = $1 AND o.state = 'accepted'
-          ORDER BY s.name, s.id",
-    )
+    type Row = (
+        uuid::Uuid,
+        String,
+        SourceType,
+        Option<String>,
+        Option<String>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT s.id, s.name, s.type AS kind, {ACCOUNT_NAME_PARTS}
+               FROM tivio.source_offers o
+               JOIN tivio.sources s ON s.id = o.source_id
+               LEFT JOIN tivio.accounts_meta m ON m.user_id = s.owner_user_id
+               LEFT JOIN auth.users u ON u.id = s.owner_user_id
+              WHERE o.to_user_id = $1 AND o.state = 'accepted'
+              ORDER BY s.name, s.id"
+    ))
     .bind(user)
     .fetch_all(db)
-    .await?)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, kind, display_name, email)| AcceptedSource {
+            id,
+            name,
+            kind,
+            owner_name: account_label(display_name.as_deref(), email.as_deref(), actor),
+        })
+        .collect())
 }
 
 /// The account's profiles that have `source_id` assigned.
@@ -1531,37 +1546,89 @@ pub async fn source_profiles(
 // Offer pages
 // ---------------------------------------------------------------------------
 
-/// Display name of an account (aliases `m` = accounts_meta, `u` = auth.users):
-/// `accounts_meta.display_name`, else its e-mail address.
-const ACCOUNT_NAME: &str = "coalesce(nullif(btrim(m.display_name), ''), u.email::text, '')";
+/// The parts of another account's name (aliases `m` = accounts_meta,
+/// `u` = auth.users): trimmed display name (or NULL) and e-mail address.
+/// Always turned into text with [`account_label`].
+const ACCOUNT_NAME_PARTS: &str =
+    "nullif(btrim(m.display_name), '') AS display_name, u.email::text AS email";
+
+/// How another account is named to `viewer` (R35): its display name, else
+/// its e-mail address, which only admins see in full; everyone else gets
+/// [`mask_email`].
+pub fn account_label(display_name: Option<&str>, email: Option<&str>, viewer: &Actor) -> String {
+    match (display_name.map(str::trim).filter(|n| !n.is_empty()), email) {
+        (Some(name), _) => name.to_owned(),
+        (None, Some(email)) if viewer.is_admin => email.to_owned(),
+        (None, Some(email)) => mask_email(email),
+        (None, None) => String::new(),
+    }
+}
+
+/// `thomas@mailbox.org` → `t***@m***.org`: first character of the local
+/// part and of the domain, plus the top-level domain.
+pub fn mask_email(email: &str) -> String {
+    fn first(part: &str) -> String {
+        part.chars().next().map(String::from).unwrap_or_default() + "***"
+    }
+    let email = email.trim();
+    if email.is_empty() {
+        return String::new();
+    }
+    let Some((local, domain)) = email.rsplit_once('@') else {
+        return first(email);
+    };
+    match domain.rsplit_once('.') {
+        Some((host, tld)) if !host.is_empty() && !tld.is_empty() => {
+            format!("{}@{}.{tld}", first(local), first(host))
+        }
+        _ => format!("{}@{}", first(local), first(domain)),
+    }
+}
 
 /// An account a source can be offered to.
-#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountName {
     pub user_id: UserId,
     pub name: String,
 }
 
-/// Accounts the actor can offer its sources to: every account except its own
-/// and except deleted, banned or disabled ones, by name.
+fn by_name<T>(items: &mut [T], name: impl Fn(&T) -> (String, UserId)) {
+    items.sort_by_cached_key(|item| {
+        let (name, id) = name(item);
+        (name.to_lowercase(), id)
+    });
+}
+
+/// Accounts the actor can offer its sources to: every account with a
+/// confirmed e-mail address except its own and except deleted, banned or
+/// disabled ones, by name.
 pub async fn offer_targets(db: &PgPool, actor: &Actor) -> Result<Vec<AccountName>, Error> {
-    Ok(sqlx::query_as(&format!(
-        "SELECT u.id AS user_id, {ACCOUNT_NAME} AS name
+    let rows: Vec<(UserId, Option<String>, Option<String>)> = sqlx::query_as(&format!(
+        "SELECT u.id, {ACCOUNT_NAME_PARTS}
            FROM auth.users u
            LEFT JOIN tivio.accounts_meta m ON m.user_id = u.id
           WHERE u.id <> $1
+            AND u.email_confirmed_at IS NOT NULL
             AND u.deleted_at IS NULL
             AND (u.banned_until IS NULL OR u.banned_until <= now())
-            AND m.disabled_at IS NULL
-          ORDER BY lower({ACCOUNT_NAME}), u.id"
+            AND m.disabled_at IS NULL"
     ))
     .bind(actor.user_id)
     .fetch_all(db)
-    .await?)
+    .await?;
+    let mut targets: Vec<AccountName> = rows
+        .into_iter()
+        .map(|(user_id, display_name, email)| AccountName {
+            user_id,
+            name: account_label(display_name.as_deref(), email.as_deref(), actor),
+        })
+        .collect();
+    by_name(&mut targets, |t| (t.name.clone(), t.user_id));
+    Ok(targets)
 }
 
 /// An offer of a source as its owner sees it (never its access).
-#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SentOffer {
     pub to_user_id: UserId,
     pub name: String,
@@ -1577,27 +1644,36 @@ pub async fn sent_offers(
     if get_source_for(db, actor, source_id).await?.is_none() {
         return Err(Error::NotFound);
     }
-    Ok(sqlx::query_as(&format!(
-        "SELECT o.to_user_id, {ACCOUNT_NAME} AS name, o.state
-           FROM tivio.source_offers o
-           LEFT JOIN auth.users u ON u.id = o.to_user_id
-           LEFT JOIN tivio.accounts_meta m ON m.user_id = o.to_user_id
-          WHERE o.source_id = $1
-          ORDER BY lower({ACCOUNT_NAME}), o.to_user_id"
+    let rows: Vec<(UserId, Option<String>, Option<String>, OfferState)> = sqlx::query_as(&format!(
+        "SELECT o.to_user_id, {ACCOUNT_NAME_PARTS}, o.state
+               FROM tivio.source_offers o
+               LEFT JOIN auth.users u ON u.id = o.to_user_id
+               LEFT JOIN tivio.accounts_meta m ON m.user_id = o.to_user_id
+              WHERE o.source_id = $1"
     ))
     .bind(source_id)
     .fetch_all(db)
-    .await?)
+    .await?;
+    let mut sent: Vec<SentOffer> = rows
+        .into_iter()
+        .map(|(to_user_id, display_name, email, state)| SentOffer {
+            to_user_id,
+            name: account_label(display_name.as_deref(), email.as_deref(), actor),
+            state,
+        })
+        .collect();
+    by_name(&mut sent, |o| (o.name.clone(), o.to_user_id));
+    Ok(sent)
 }
 
 /// An offer to the account, open or accepted: what the recipient may see
 /// (never addresses or credentials).
-#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivedOffer {
     pub id: uuid::Uuid,
     pub name: String,
     pub kind: SourceType,
-    /// `accounts_meta.display_name` of the owner, else its e-mail address.
+    /// The owner as [`account_label`] names it to the viewer.
     pub owner_name: String,
     pub state: OfferState,
 }
@@ -1609,8 +1685,16 @@ pub async fn received_offers(
     user: UserId,
 ) -> Result<Vec<ReceivedOffer>, Error> {
     ensure_account(actor, user)?;
-    Ok(sqlx::query_as(&format!(
-        "SELECT s.id, s.name, s.type AS kind, {ACCOUNT_NAME} AS owner_name, o.state
+    type Row = (
+        uuid::Uuid,
+        String,
+        SourceType,
+        Option<String>,
+        Option<String>,
+        OfferState,
+    );
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "SELECT s.id, s.name, s.type AS kind, {ACCOUNT_NAME_PARTS}, o.state
            FROM tivio.source_offers o
            JOIN tivio.sources s ON s.id = o.source_id
            LEFT JOIN tivio.accounts_meta m ON m.user_id = s.owner_user_id
@@ -1620,5 +1704,44 @@ pub async fn received_offers(
     ))
     .bind(user)
     .fetch_all(db)
-    .await?)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, name, kind, display_name, email, state)| ReceivedOffer {
+                id,
+                name,
+                kind,
+                owner_name: account_label(display_name.as_deref(), email.as_deref(), actor),
+                state,
+            },
+        )
+        .collect())
+}
+
+#[cfg(test)]
+mod account_name_tests {
+    use super::*;
+
+    #[test]
+    fn emails_are_masked_for_non_admins() {
+        assert_eq!(mask_email("thomas@mailbox.org"), "t***@m***.org");
+        assert_eq!(mask_email("a.b@sub.example.co.uk"), "a***@s***.uk");
+        assert_eq!(mask_email("x@localhost"), "x***@l***");
+        assert_eq!(mask_email("kein-at"), "k***");
+        assert_eq!(mask_email(""), "");
+        let user = Actor {
+            user_id: uuid::Uuid::nil(),
+            is_admin: false,
+        };
+        let admin = Actor {
+            is_admin: true,
+            ..user
+        };
+        let email = Some("thomas@mailbox.org");
+        assert_eq!(account_label(Some(" Thomas "), email, &user), "Thomas");
+        assert_eq!(account_label(Some("  "), email, &user), "t***@m***.org");
+        assert_eq!(account_label(None, email, &admin), "thomas@mailbox.org");
+        assert_eq!(account_label(None, None, &user), "");
+    }
 }

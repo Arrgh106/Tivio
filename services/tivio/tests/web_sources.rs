@@ -489,7 +489,9 @@ async fn accepted_source_edit_404_assign_ok() {
     assert!(html.contains("Plex Familie"), "{html}");
     assert!(html.contains("Familie A"), "{html}");
     assert!(!html.contains(&a_email), "{html}");
-    assert!(html.contains(&c_email), "{html}");
+    // Without a display name only a masked address is shown (R35).
+    assert!(!html.contains(&c_email), "{html}");
+    assert!(html.contains("t***@t***.test"), "{html}");
     for leak in [
         "plex-geheim",
         "192.168.3.99",

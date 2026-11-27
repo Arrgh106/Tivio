@@ -36,6 +36,7 @@
       <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ o.name }}</strong> · {{ o.owner }}</p>
       <form method="post" action="/manage/angebote/{{ o.id }}/annehmen" class="mt-5">
         <input type="hidden" name="csrf" value="{{ csrf }}">
+        {% if !profiles.is_empty() %}
         <fieldset>
           <legend class="field-label">{{ t.offer_accept_text }}</legend>
           <ul class="mt-1 divide-y divide-line">
@@ -52,9 +53,14 @@
             {% endfor %}
           </ul>
         </fieldset>
+        {% else %}
+        <p class="alert-warning" data-no-profiles>{{ t.offer_no_profiles }} <a href="/manage/profile" class="font-semibold underline underline-offset-2">{{ t.offer_no_profiles_link }}</a></p>
+        {% endif %}
         <div class="mt-5 flex justify-end gap-2">
           <button type="button" class="btn" popovertarget="offer-accept-{{ o.id }}" popovertargetaction="hide">{{ t.cancel }}</button>
+          {% if !profiles.is_empty() %}
           <button type="submit" class="btn-primary">{{ t.offer_accept }}</button>
+          {% endif %}
         </div>
       </form>
     </div>

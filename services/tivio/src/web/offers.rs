@@ -314,6 +314,20 @@ pub async fn offer(
         )
         .await;
     };
+    // Cheap check before any login against the media server; repeated
+    // under the row lock below.
+    match db::sent_offers(&state.db, actor, id).await {
+        Ok(sent)
+            if sent
+                .iter()
+                .any(|s| s.to_user_id == to_user && s.state == OfferState::Accepted) =>
+        {
+            let problem = Problem::Invalid(t.error_offer_accepted);
+            return problem_page(&state, lang, &account, &source, problem, to_user, false).await;
+        }
+        Ok(_) => {}
+        Err(e) => return internal(lang, e),
+    }
     let access = match offer_access(&state, t, actor, &source, &form).await {
         Ok(access) => access,
         Err(problem) => {
@@ -710,5 +724,52 @@ pub async fn decline(
         Ok(Outcome::Done) => see_other(OFFERS_PATH),
         Ok(Outcome::WrongState) | Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
         Err(e) => internal(lang, e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card() -> OfferCard {
+        OfferCard {
+            id: uuid::Uuid::nil(),
+            name: "Plex Familie".to_owned(),
+            kind: "Plex",
+            owner: "Familie N.".to_owned(),
+            profiles: String::new(),
+        }
+    }
+
+    fn render(profiles: Vec<ProfileOption>) -> String {
+        layout::render(&OffersTemplate {
+            t: Lang::De.texts(),
+            csrf: "tok",
+            open: vec![card()],
+            accepted: Vec::new(),
+            profiles,
+            error: None,
+        })
+    }
+
+    #[test]
+    fn accept_dialog_without_profiles_links_to_profiles() {
+        let html = render(Vec::new());
+        assert!(html.contains("Lege zuerst ein Profil an."), "{html}");
+        assert!(html.contains(r#"href="/manage/profile""#), "{html}");
+        assert!(!html.contains(r#"name="profile""#), "{html}");
+        assert!(
+            !html.contains(r#"type="submit" class="btn-primary""#),
+            "{html}"
+        );
+
+        let html = render(vec![ProfileOption {
+            index: 1,
+            name: "Thomas".to_owned(),
+            initial: "T".to_owned(),
+            color: "#E53935".to_owned(),
+        }]);
+        assert!(!html.contains("Lege zuerst ein Profil an."), "{html}");
+        assert!(html.contains(r#"name="profile" value="1""#), "{html}");
     }
 }

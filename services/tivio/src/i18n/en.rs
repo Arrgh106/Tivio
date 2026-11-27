@@ -196,4 +196,6 @@ pub const TEXTS: Texts = Texts {
     offer_plex_owner_ack: "I know this account gets full access",
     error_offer_account: "Please choose an account from the list.",
     error_offer_accepted: "This account has already accepted the offer. Use “Change access” to change its access.",
+    offer_no_profiles: "Create a profile first.",
+    offer_no_profiles_link: "Go to profiles",
 };

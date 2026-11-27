@@ -639,8 +639,10 @@ async fn accept_assigns_selected_profiles_and_creates_addon_rows() {
     assert!(assignment(&state.db, source, b, 2).await.is_none());
 
     // An accepted offer is not offered again; its access changes separately
-    // and it stays accepted with its assignments.
-    let (status, _, _) = send(
+    // and it stays accepted with its assignments. The refusal comes before
+    // any request to the media server (no owner check).
+    let requests_before = plex.received_requests().await.unwrap().len();
+    let (status, html, _) = send(
         &app,
         owner.post(
             &format!("/manage/quellen/{source}/anbieten"),
@@ -649,6 +651,11 @@ async fn accept_assigns_selected_profiles_and_creates_addon_rows() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("bereits angenommen"), "{html}");
+    assert_eq!(
+        plex.received_requests().await.unwrap().len(),
+        requests_before
+    );
     let (status, _, _) = send(
         &app,
         owner.post(
@@ -777,4 +784,84 @@ async fn revoke_removes_from_recipient_overview() {
         audit_actions(&state.db, b).await,
         ["offer.accept", "offer.accept", "offer.decline"]
     );
+}
+
+async fn make_admin(pool: &PgPool, user: UserId) {
+    sqlx::query("INSERT INTO tivio.instance_admins (user_id) VALUES ($1)")
+        .bind(user)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn other_accounts_emails_masked_for_non_admins() {
+    let Some((db_url, state)) = setup("other_accounts_emails_masked_for_non_admins").await else {
+        return;
+    };
+    let plex = plex_server().await;
+    // Neither account has a display name; all test addresses end in @tivio.test.
+    let (a, a_email) = common::create_user(&db_url).await;
+    let (b, b_email) = common::create_user(&db_url).await;
+    let (unconfirmed, _) = common::create_user_with(&db_url, false).await;
+    let masked = "t***@t***.test";
+    let app = app(state.clone());
+    let owner = browser(a);
+    let recipient = browser(b);
+    let source = plex_source(&app, &owner, &plex.uri()).await;
+    let edit = format!("/manage/quellen/{source}");
+
+    // Target dropdown: masked, without the unconfirmed account.
+    let (_, html, _) = send(&app, owner.get(&edit)).await;
+    assert!(html.contains(&format!(r#"value="{b}""#)), "{html}");
+    assert!(html.contains(masked), "{html}");
+    assert!(!html.contains(&b_email), "{html}");
+    assert!(
+        !html.contains(&format!(r#"value="{unconfirmed}""#)),
+        "{html}"
+    );
+    // Unconfirmed accounts are refused on submit as well.
+    let (status, _, _) = send(
+        &app,
+        owner.post(
+            &format!("{edit}/anbieten"),
+            &[("to_user", &unconfirmed.to_string()), ("token", "t")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(offer(&state, source, unconfirmed).await.is_none());
+
+    offer_and_accept(&app, &owner, &recipient, source, b, "angebot-token").await;
+    let (status, _, _) = send(
+        &app,
+        owner.post(
+            &format!("{edit}/anbieten"),
+            &[("to_user", &b.to_string()), ("token", "x")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Owner's sent-offers list: masked.
+    let (_, html, _) = send(&app, owner.get(&edit)).await;
+    assert!(html.contains(&format!(r#"data-offer-to="{b}""#)), "{html}");
+    assert!(html.contains(masked), "{html}");
+    assert!(!html.contains(&b_email), "{html}");
+    // Recipient: offers page and sources list name the owner masked.
+    for page in ["/manage/angebote", "/manage/quellen"] {
+        let (_, html, _) = send(&app, recipient.get(page)).await;
+        assert!(html.contains(masked), "{page}: {html}");
+        assert!(!html.contains(&a_email), "{page}: {html}");
+    }
+
+    // Admins see the full addresses.
+    make_admin(&state.db, a).await;
+    make_admin(&state.db, b).await;
+    let (_, html, _) = send(&app, owner.get(&edit)).await;
+    assert!(html.contains(&b_email), "{html}");
+    for page in ["/manage/angebote", "/manage/quellen"] {
+        let (_, html, _) = send(&app, recipient.get(page)).await;
+        assert!(html.contains(&a_email), "{page}: {html}");
+    }
 }

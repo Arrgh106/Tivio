@@ -210,6 +210,8 @@ pub struct Texts {
     pub offer_plex_owner_ack: &'static str,
     pub error_offer_account: &'static str,
     pub error_offer_accepted: &'static str,
+    pub offer_no_profiles: &'static str,
+    pub offer_no_profiles_link: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
