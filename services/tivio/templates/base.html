@@ -48,7 +48,7 @@
       <p class="nav-group-label">{{ group.label }}</p>
       <ul class="mt-1 space-y-0.5">
         {% for link in group.links %}
-        <li><a href="{{ link.href }}" class="side-link{% if link.active %} side-link-active{% endif %}"{% if link.active %} aria-current="page"{% endif %}>{{ link.label }}</a></li>
+        <li><a href="{{ link.href }}" class="side-link{% if link.active %} side-link-active{% endif %}"{% if link.active %} aria-current="page"{% endif %}>{{ link.label }}{% if link.badge > 0 %} <span class="side-badge" data-offer-badge="{{ link.badge }}"><span class="sr-only">(</span>{{ link.badge }}<span class="sr-only"> {{ t.offers_open_sr }})</span></span>{% endif %}</a></li>
         {% endfor %}
       </ul>
     </div>

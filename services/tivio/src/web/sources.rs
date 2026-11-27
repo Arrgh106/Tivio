@@ -53,7 +53,7 @@ pub fn routes() -> Router<AppState> {
         .route("/manage/quellen/{id}/loeschen", post(delete))
 }
 
-fn internal(lang: Lang, e: impl std::fmt::Display) -> Response {
+pub(super) fn internal(lang: Lang, e: impl std::fmt::Display) -> Response {
     tracing::error!(error = %e, "Quellenverwaltung: Fehler");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -62,16 +62,16 @@ fn internal(lang: Lang, e: impl std::fmt::Display) -> Response {
         .into_response()
 }
 
-fn see_other(path: &str) -> Response {
+pub(super) fn see_other(path: &str) -> Response {
     Redirect::to(path).into_response()
 }
 
-fn edit_path(id: uuid::Uuid) -> String {
+pub(super) fn edit_path(id: uuid::Uuid) -> String {
     format!("{LIST_PATH}/{id}")
 }
 
 /// Audit target of a source: `source:{id}`.
-fn audit_target(id: uuid::Uuid) -> String {
+pub(super) fn audit_target(id: uuid::Uuid) -> String {
     format!("source:{id}")
 }
 
@@ -90,7 +90,7 @@ async fn within<T>(future: impl Future<Output = T>) -> Option<T> {
 }
 
 /// The `{id}` of a source route; `404` unless it is a UUID.
-pub struct SourceId(uuid::Uuid);
+pub struct SourceId(pub uuid::Uuid);
 
 impl<S: Send + Sync> FromRequestParts<S> for SourceId {
     type Rejection = Response;
@@ -109,7 +109,7 @@ impl<S: Send + Sync> FromRequestParts<S> for SourceId {
 
 /// A source of the signed-in account; `None` for every other id (the
 /// handlers answer `404`).
-async fn own_source(
+pub(super) async fn own_source(
     state: &AppState,
     actor: &Actor,
     id: uuid::Uuid,
@@ -130,7 +130,11 @@ fn policy(state: &AppState, actor: &Actor) -> NetPolicy {
     NetPolicy::for_owner(actor.is_admin, state.config.allow_private_sources)
 }
 
-async fn stored_secret(state: &AppState, actor: &Actor, source: &Source) -> Option<SourceSecret> {
+pub(super) async fn stored_secret(
+    state: &AppState,
+    actor: &Actor,
+    source: &Source,
+) -> Option<SourceSecret> {
     match db::source_secret(&state.db, &state.config.secret_key, actor, source.id).await {
         Ok(Some(plain)) => SourceSecret::parse(source.kind, &plain).ok().flatten(),
         Ok(None) => None,
@@ -146,14 +150,14 @@ async fn stored_secret(state: &AppState, actor: &Actor, source: &Source) -> Opti
 // ---------------------------------------------------------------------------
 
 /// A profile as the source pages show it.
-struct ProfileChip {
-    index: i16,
-    name: String,
-    initial: String,
-    color: String,
+pub(super) struct ProfileChip {
+    pub(super) index: i16,
+    pub(super) name: String,
+    pub(super) initial: String,
+    pub(super) color: String,
 }
 
-fn chips(t: &Texts, profiles: Vec<Profile>) -> Vec<ProfileChip> {
+pub(super) fn chips(t: &Texts, profiles: Vec<Profile>) -> Vec<ProfileChip> {
     profiles
         .into_iter()
         .map(|p| {
@@ -438,7 +442,7 @@ fn valid_url(value: &str) -> Option<String> {
     ok.then(|| value.to_owned())
 }
 
-fn valid_secret(value: &str) -> bool {
+pub(super) fn valid_secret(value: &str) -> bool {
     value.len() <= SECRET_MAX_LEN && !value.chars().any(char::is_control)
 }
 
@@ -626,6 +630,7 @@ struct EditTemplate<'a> {
     plex_confirm: Option<PlexConfirm>,
     /// Only admins get the internal-address field.
     admin: bool,
+    offers: super::offers::OwnerOffers,
 }
 
 /// The Jellyfin server's users, listed with the stored admin key; the error
@@ -659,28 +664,31 @@ async fn jellyfin_users(
 }
 
 /// What the edit page shows besides the stored state.
-struct EditView<'a> {
-    status: StatusCode,
+pub(super) struct EditView<'a> {
+    pub(super) status: StatusCode,
     values: Values,
-    error: Option<&'a str>,
+    pub(super) error: Option<&'a str>,
     /// Profile whose Plex token needs the acknowledgement, and whether the
     /// owner check was inconclusive.
     plex_confirm: Option<(i16, bool)>,
+    /// Offer whose Plex token needs the acknowledgement.
+    pub(super) offer_confirm: Option<super::offers::OfferConfirm>,
 }
 
 impl EditView<'_> {
-    fn of(source: &Source) -> EditView<'static> {
+    pub(super) fn of(source: &Source) -> EditView<'static> {
         EditView {
             status: StatusCode::OK,
             values: Values::from_source(source),
             error: None,
             plex_confirm: None,
+            offer_confirm: None,
         }
     }
 }
 
 /// Renders the edit page of an own source.
-async fn edit_page(
+pub(super) async fn edit_page(
     state: &AppState,
     lang: Lang,
     account: &Account,
@@ -692,6 +700,7 @@ async fn edit_page(
         values,
         error,
         plex_confirm,
+        offer_confirm,
     } = view;
     let t = lang.texts();
     let actor = &account.actor;
@@ -705,6 +714,10 @@ async fn edit_page(
     .await;
     let (profiles, assigned) = match loaded {
         Ok(loaded) => loaded,
+        Err(e) => return internal(lang, e),
+    };
+    let offers = match super::offers::owner_offers(state, t, actor, source, offer_confirm).await {
+        Ok(offers) => offers,
         Err(e) => return internal(lang, e),
     };
     let rows: Vec<AccessRow> = chips(t, profiles)
@@ -765,6 +778,7 @@ async fn edit_page(
         jellyfin_error,
         plex_confirm,
         admin: actor.is_admin,
+        offers,
     });
     (
         status,
@@ -848,6 +862,7 @@ pub async fn update(
                 values,
                 error: Some(message),
                 plex_confirm: None,
+                offer_confirm: None,
             };
             return edit_page(&state, lang, &account, &source, view).await;
         }
@@ -1006,19 +1021,21 @@ pub struct AccessForm {
     xtream_password: String,
 }
 
-/// Logs the chosen Jellyfin user in once and returns its access.
-async fn jellyfin_access(
+/// Logs the chosen Jellyfin user in once with `password` (used for this
+/// login only, never stored or logged) and returns its access.
+pub(super) async fn jellyfin_login(
     state: &AppState,
     t: &'static Texts,
     actor: &Actor,
     source: &Source,
-    form: &AccessForm,
+    user_id: &str,
+    password: &str,
 ) -> Result<AccessCredential, &'static str> {
-    let user_id = form.jellyfin_user.trim();
+    let user_id = user_id.trim();
     if user_id.is_empty() {
         return Err(t.error_jellyfin_user);
     }
-    if !valid_secret(&form.password) {
+    if !valid_secret(password) {
         return Err(t.error_jellyfin_login);
     }
     let url = query_url(source).ok_or(t.jellyfin_users_failed)?;
@@ -1030,7 +1047,7 @@ async fn jellyfin_access(
     match within(jellyfin::user_token(
         &url,
         &name,
-        &form.password,
+        password,
         policy(state, actor),
     ))
     .await
@@ -1049,7 +1066,7 @@ async fn jellyfin_access(
 }
 
 /// The Plex owner check; a timeout or failure is [`plex::OwnerCheck::Unknown`].
-async fn owner_check(
+pub(super) async fn owner_check(
     state: &AppState,
     actor: &Actor,
     source: &Source,
@@ -1086,10 +1103,13 @@ async fn own_access(
 ) -> Access {
     let has_credential = current.is_some_and(|c| c.has_credential);
     match source.kind {
-        SourceType::Jellyfin => match jellyfin_access(state, t, actor, source, form).await {
-            Ok(access) => Access::Save(Some(access)),
-            Err(message) => Access::Invalid(message),
-        },
+        SourceType::Jellyfin => {
+            match jellyfin_login(state, t, actor, source, &form.jellyfin_user, &form.password).await
+            {
+                Ok(access) => Access::Save(Some(access)),
+                Err(message) => Access::Invalid(message),
+            }
+        }
         SourceType::Plex => {
             let token = form.token.trim();
             if token.is_empty() {

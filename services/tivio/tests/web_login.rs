@@ -451,6 +451,7 @@ fn layout_nav_shows_admin_only_for_admins() {
             email: "anna@tivio.test",
             csrf: "tok",
             active: layout::Nav::Sources,
+            open_offers: 0,
         };
         layout::page(Lang::De, "Test", Some(viewer), String::from("<p>x</p>")).0
     };
@@ -481,6 +482,7 @@ fn layout_nav_shows_admin_only_for_admins() {
             email: "anna@tivio.test",
             csrf: "tok",
             active: layout::Nav::Overview,
+            open_offers: 0,
         }),
         String::new(),
     )

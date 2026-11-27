@@ -663,11 +663,7 @@ pub async fn source_secret(
     })
 }
 
-/// Offers a source the actor manages to another account, with the access its
-/// profiles will use (plaintext JSON of an [`AccessCredential`]). Offering
-/// again replaces the access; an accepted offer stays accepted, any other
-/// becomes pending again. Returns the recipient's profiles that have the
-/// source assigned (their access changed).
+/// [`offer_source_in`] in its own transaction.
 pub async fn offer_source(
     db: &PgPool,
     key: &[u8; 32],
@@ -677,7 +673,25 @@ pub async fn offer_source(
     credential: &[u8],
 ) -> Result<Vec<ProfileRef>, Error> {
     let mut tx = db.begin().await?;
-    let source = managed_source(&mut tx, actor, source_id, "FOR SHARE").await?;
+    let affected = offer_source_in(&mut tx, key, actor, source_id, to_user, credential).await?;
+    tx.commit().await?;
+    Ok(affected)
+}
+
+/// Offers a source the actor manages to another account, with the access its
+/// profiles will use (plaintext JSON of an [`AccessCredential`]), inside the
+/// caller's transaction. Offering again replaces the access; an accepted
+/// offer stays accepted, any other becomes pending again. Returns the
+/// recipient's profiles that have the source assigned (their access changed).
+pub async fn offer_source_in(
+    conn: &mut sqlx::PgConnection,
+    key: &[u8; 32],
+    actor: &Actor,
+    source_id: uuid::Uuid,
+    to_user: UserId,
+    credential: &[u8],
+) -> Result<Vec<ProfileRef>, Error> {
+    let source = managed_source(&mut *conn, actor, source_id, "FOR SHARE").await?;
     if credential.trim_ascii().is_empty() {
         return Err(Error::Invalid("ein Angebot braucht einen Zugang"));
     }
@@ -704,18 +718,61 @@ pub async fn offer_source(
     .bind(source_id)
     .bind(to_user)
     .bind(sealed)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
-    let affected = assigned_profiles(&mut tx, source_id, Some(to_user)).await?;
+    Ok(assigned_profiles(conn, source_id, Some(to_user)).await?)
+}
+
+/// State of the offer of `source_id` to `to_user`, locked `FOR UPDATE` until
+/// the caller's transaction ends; `None` without an offer. Only for admins,
+/// the source's owner and the recipient (`NotFound` for anyone else).
+pub async fn offer_state_in(
+    conn: &mut sqlx::PgConnection,
+    actor: &Actor,
+    source_id: uuid::Uuid,
+    to_user: UserId,
+) -> Result<Option<OfferState>, Error> {
+    let owner: Option<UserId> =
+        sqlx::query_scalar("SELECT owner_user_id FROM tivio.sources WHERE id = $1")
+            .bind(source_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let allowed = owner
+        .is_some_and(|owner| actor.is_admin || actor.user_id == owner || actor.user_id == to_user);
+    if !allowed {
+        return Err(Error::NotFound);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT state FROM tivio.source_offers
+          WHERE source_id = $1 AND to_user_id = $2 FOR UPDATE",
+    )
+    .bind(source_id)
+    .bind(to_user)
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// [`decide_offer_in`] in its own transaction.
+pub async fn decide_offer(
+    db: &PgPool,
+    public_url: &str,
+    actor: &Actor,
+    source_id: uuid::Uuid,
+    to_user: UserId,
+    accept: bool,
+) -> Result<Vec<ProfileRef>, Error> {
+    let mut tx = db.begin().await?;
+    let affected = decide_offer_in(&mut tx, public_url, actor, source_id, to_user, accept).await?;
     tx.commit().await?;
     Ok(affected)
 }
 
-/// Accepts or declines an offer made to `to_user` (the recipient or an admin).
-/// Declining (also after accepting) removes the source from all of the
-/// recipient's profiles; returns those profiles.
-pub async fn decide_offer(
-    db: &PgPool,
+/// Accepts or declines an offer made to `to_user` (the recipient or an
+/// admin), inside the caller's transaction. Declining (also after accepting)
+/// removes the source from all of the recipient's profiles and syncs their
+/// add-on rows; returns those profiles.
+pub async fn decide_offer_in(
+    conn: &mut sqlx::PgConnection,
     public_url: &str,
     actor: &Actor,
     source_id: uuid::Uuid,
@@ -730,7 +787,6 @@ pub async fn decide_offer(
     } else {
         OfferState::Declined
     };
-    let mut tx = db.begin().await?;
     let updated = sqlx::query(
         "UPDATE tivio.source_offers SET state = $3, decided_at = now()
           WHERE source_id = $1 AND to_user_id = $2",
@@ -738,7 +794,7 @@ pub async fn decide_offer(
     .bind(source_id)
     .bind(to_user)
     .bind(state)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
     if updated.rows_affected() == 0 {
         return Err(Error::NotFound);
@@ -746,10 +802,9 @@ pub async fn decide_offer(
     let affected = if accept {
         Vec::new()
     } else {
-        remove_assignments(&mut tx, source_id, to_user).await?
+        remove_assignments(&mut *conn, source_id, to_user).await?
     };
-    sync_addon_rows(&mut tx, public_url, &affected).await?;
-    tx.commit().await?;
+    sync_addon_rows(conn, public_url, &affected).await?;
     Ok(affected)
 }
 
@@ -786,8 +841,7 @@ async fn remove_assignments(
     Ok(profile_refs(rows))
 }
 
-/// Withdraws an offer of a source the actor manages: deletes it and the
-/// source's assignments in the recipient's profiles; returns those profiles.
+/// [`revoke_offer_in`] in its own transaction.
 pub async fn revoke_offer(
     db: &PgPool,
     public_url: &str,
@@ -796,21 +850,35 @@ pub async fn revoke_offer(
     to_user: UserId,
 ) -> Result<Vec<ProfileRef>, Error> {
     let mut tx = db.begin().await?;
-    managed_source(&mut tx, actor, source_id, "FOR SHARE").await?;
+    let affected = revoke_offer_in(&mut tx, public_url, actor, source_id, to_user).await?;
+    tx.commit().await?;
+    Ok(affected)
+}
+
+/// Withdraws an offer of a source the actor manages, inside the caller's
+/// transaction: deletes it and the source's assignments in the recipient's
+/// profiles (syncing their add-on rows); returns those profiles.
+pub async fn revoke_offer_in(
+    conn: &mut sqlx::PgConnection,
+    public_url: &str,
+    actor: &Actor,
+    source_id: uuid::Uuid,
+    to_user: UserId,
+) -> Result<Vec<ProfileRef>, Error> {
+    managed_source(&mut *conn, actor, source_id, "FOR SHARE").await?;
     // Waits for an assign holding the offer row (FOR SHARE) to commit; the
     // DELETE below then sees and removes that assignment too.
     let deleted =
         sqlx::query("DELETE FROM tivio.source_offers WHERE source_id = $1 AND to_user_id = $2")
             .bind(source_id)
             .bind(to_user)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
     if deleted.rows_affected() == 0 {
         return Err(Error::NotFound);
     }
-    let affected = remove_assignments(&mut tx, source_id, to_user).await?;
-    sync_addon_rows(&mut tx, public_url, &affected).await?;
-    tx.commit().await?;
+    let affected = remove_assignments(&mut *conn, source_id, to_user).await?;
+    sync_addon_rows(conn, public_url, &affected).await?;
     Ok(affected)
 }
 
@@ -1454,6 +1522,102 @@ pub async fn source_profiles(
           ORDER BY profile_index",
     )
     .bind(source_id)
+    .bind(user)
+    .fetch_all(db)
+    .await?)
+}
+
+// ---------------------------------------------------------------------------
+// Offer pages
+// ---------------------------------------------------------------------------
+
+/// Display name of an account (aliases `m` = accounts_meta, `u` = auth.users):
+/// `accounts_meta.display_name`, else its e-mail address.
+const ACCOUNT_NAME: &str = "coalesce(nullif(btrim(m.display_name), ''), u.email::text, '')";
+
+/// An account a source can be offered to.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct AccountName {
+    pub user_id: UserId,
+    pub name: String,
+}
+
+/// Accounts the actor can offer its sources to: every account except its own
+/// and except deleted, banned or disabled ones, by name.
+pub async fn offer_targets(db: &PgPool, actor: &Actor) -> Result<Vec<AccountName>, Error> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT u.id AS user_id, {ACCOUNT_NAME} AS name
+           FROM auth.users u
+           LEFT JOIN tivio.accounts_meta m ON m.user_id = u.id
+          WHERE u.id <> $1
+            AND u.deleted_at IS NULL
+            AND (u.banned_until IS NULL OR u.banned_until <= now())
+            AND m.disabled_at IS NULL
+          ORDER BY lower({ACCOUNT_NAME}), u.id"
+    ))
+    .bind(actor.user_id)
+    .fetch_all(db)
+    .await?)
+}
+
+/// An offer of a source as its owner sees it (never its access).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct SentOffer {
+    pub to_user_id: UserId,
+    pub name: String,
+    pub state: OfferState,
+}
+
+/// Offers of a source the actor manages, by recipient name.
+pub async fn sent_offers(
+    db: &PgPool,
+    actor: &Actor,
+    source_id: uuid::Uuid,
+) -> Result<Vec<SentOffer>, Error> {
+    if get_source_for(db, actor, source_id).await?.is_none() {
+        return Err(Error::NotFound);
+    }
+    Ok(sqlx::query_as(&format!(
+        "SELECT o.to_user_id, {ACCOUNT_NAME} AS name, o.state
+           FROM tivio.source_offers o
+           LEFT JOIN auth.users u ON u.id = o.to_user_id
+           LEFT JOIN tivio.accounts_meta m ON m.user_id = o.to_user_id
+          WHERE o.source_id = $1
+          ORDER BY lower({ACCOUNT_NAME}), o.to_user_id"
+    ))
+    .bind(source_id)
+    .fetch_all(db)
+    .await?)
+}
+
+/// An offer to the account, open or accepted: what the recipient may see
+/// (never addresses or credentials).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct ReceivedOffer {
+    pub id: uuid::Uuid,
+    pub name: String,
+    pub kind: SourceType,
+    /// `accounts_meta.display_name` of the owner, else its e-mail address.
+    pub owner_name: String,
+    pub state: OfferState,
+}
+
+/// Open and accepted offers to the account: open ones first, then by name.
+pub async fn received_offers(
+    db: &PgPool,
+    actor: &Actor,
+    user: UserId,
+) -> Result<Vec<ReceivedOffer>, Error> {
+    ensure_account(actor, user)?;
+    Ok(sqlx::query_as(&format!(
+        "SELECT s.id, s.name, s.type AS kind, {ACCOUNT_NAME} AS owner_name, o.state
+           FROM tivio.source_offers o
+           JOIN tivio.sources s ON s.id = o.source_id
+           LEFT JOIN tivio.accounts_meta m ON m.user_id = s.owner_user_id
+           LEFT JOIN auth.users u ON u.id = s.owner_user_id
+          WHERE o.to_user_id = $1 AND o.state IN ('offered', 'accepted')
+          ORDER BY o.state = 'accepted', s.name, s.id"
+    ))
     .bind(user)
     .fetch_all(db)
     .await?)

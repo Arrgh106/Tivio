@@ -164,6 +164,12 @@
   .side-link-active {
     @apply bg-hover font-semibold text-fg;
   }
+  .side-link:has(.side-badge) {
+    @apply flex items-center justify-between gap-2;
+  }
+  .side-badge {
+    @apply inline-grid h-5 min-w-5 place-items-center rounded-pill bg-fg px-1.5 text-[0.7rem] font-semibold tabular-nums text-bg;
+  }
 
   /* Page content. */
   .page-title {
@@ -221,6 +227,9 @@
   .btn-danger {
     @apply text-danger hover:bg-danger-bg;
   }
+  .btn-solid {
+    @apply border-fg bg-fg text-bg hover:bg-fg/85;
+  }
   .btn-primary {
     @apply inline-flex h-10 cursor-pointer items-center justify-center rounded-pill bg-fg px-5 text-sm font-semibold text-bg transition-opacity hover:opacity-90;
   }
@@ -259,6 +268,10 @@
   }
   .avatar-sm {
     @apply size-8 shrink-0 select-none;
+  }
+  /* Marks an offer that waits for a decision. */
+  .offer-dot {
+    @apply size-2 shrink-0 rounded-full bg-accent;
   }
 
   /* Source type choice: radio buttons as cards, the matching fields shown
