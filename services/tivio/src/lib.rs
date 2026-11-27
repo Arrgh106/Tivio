@@ -1,5 +1,6 @@
 //! Tivio service: admin web UI under `/manage`, Stremio add-on under `/addon`.
 
+pub mod authz;
 pub mod config;
 pub mod crypto;
 pub mod db;
