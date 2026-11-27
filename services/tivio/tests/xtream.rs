@@ -1,0 +1,369 @@
+use std::sync::Arc;
+
+use serde_json::json;
+use tivio::providers::xtream::{Xtream, XtreamIndexCache};
+use tivio::providers::{MediaRef, StreamCandidate, StreamProvider};
+use tivio::tmdb::{MediaKind, Tmdb};
+use wiremock::matchers::{method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn provider(server: &MockServer, tmdb: Tmdb) -> Xtream {
+    Xtream {
+        internal: server.uri().parse().unwrap(),
+        public: "https://tv.example.org/".parse().unwrap(),
+        user: "uschi".into(),
+        pass: "p4ss".into(),
+        tmdb: Arc::new(tmdb),
+        cache: Arc::new(XtreamIndexCache::default()),
+    }
+}
+
+fn api(action: &str) -> wiremock::MockBuilder {
+    Mock::given(method("GET"))
+        .and(path("/player_api.php"))
+        .and(query_param("username", "uschi"))
+        .and(query_param("password", "p4ss"))
+        .and(query_param("action", action))
+}
+
+async fn mount_lists(server: &MockServer) {
+    api("get_vod_streams")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"stream_id": 11, "name": "Matrix", "tmdb": "603", "container_extension": "mkv"},
+            {"stream_id": 12, "name": "Number", "tmdb": 604, "container_extension": "mp4"},
+            {"stream_id": 13, "name": "Zero", "tmdb": "0", "container_extension": "mp4"},
+            {"stream_id": 14, "name": "Empty", "tmdb": "", "container_extension": "mp4"},
+            {"stream_id": 15, "name": "Missing", "container_extension": "mp4"},
+            {"stream_id": 16, "name": "Junk", "tmdb": "abc", "container_extension": "mp4"},
+            {"stream_id": 17, "name": "Negative", "tmdb": -5, "container_extension": "mp4"},
+            {"stream_id": 18, "name": "Null", "tmdb": null, "container_extension": "mp4"},
+            {"stream_id": 19, "name": "Float", "tmdb": 1.5, "container_extension": "mp4"}
+        ])))
+        .mount(server)
+        .await;
+    api("get_series")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"series_id": 70, "name": "Show", "tmdb": "1396"},
+            {"series_id": 71, "name": "NoId", "tmdb": "0"}
+        ])))
+        .mount(server)
+        .await;
+}
+
+fn movie(tmdb: u64) -> MediaRef {
+    MediaRef::Movie {
+        imdb: None,
+        tmdb: Some(tmdb),
+    }
+}
+
+fn urls(v: &[StreamCandidate]) -> Vec<&str> {
+    v.iter().map(|c| c.url.as_str()).collect()
+}
+
+fn tmdb_at(server: &MockServer, key: Option<&str>) -> Tmdb {
+    Tmdb::with_base_url(key.map(str::to_string), server.uri().parse().unwrap())
+}
+
+#[tokio::test]
+async fn movie_by_tmdb() {
+    let server = MockServer::start().await;
+    mount_lists(&server).await;
+    let p = provider(&server, Tmdb::new(None));
+    let r = p.streams(&movie(603)).await.unwrap();
+    assert_eq!(urls(&r), ["https://tv.example.org/movie/uschi/p4ss/11.mkv"]);
+    let r = p.streams(&movie(604)).await.unwrap();
+    assert_eq!(urls(&r), ["https://tv.example.org/movie/uschi/p4ss/12.mp4"]);
+    assert!(p.streams(&movie(999)).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn items_without_tmdb_are_skipped() {
+    let server = MockServer::start().await;
+    mount_lists(&server).await;
+    let p = provider(&server, Tmdb::new(None));
+    // 0 and 1 are what the invalid ids could have been coerced to.
+    for t in [0, 1, 5] {
+        assert!(p.streams(&movie(t)).await.unwrap().is_empty(), "{t}");
+    }
+    // series 71 has tmdb "0": never found, not even under 0
+    let ep = MediaRef::Episode {
+        imdb: None,
+        tmdb: Some(0),
+        season: 1,
+        episode: 1,
+    };
+    assert!(p.streams(&ep).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn index_is_cached_between_requests() {
+    let server = MockServer::start().await;
+    api("get_vod_streams")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    api("get_series")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let p = provider(&server, Tmdb::new(None));
+    p.streams(&movie(1)).await.unwrap();
+    p.streams(&movie(2)).await.unwrap();
+}
+
+#[tokio::test]
+async fn imdb_request_maps_via_tmdb() {
+    let server = MockServer::start().await;
+    mount_lists(&server).await;
+    let tmdb_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0133093"))
+        .and(query_param("external_source", "imdb_id"))
+        .and(query_param("api_key", "TMDBKEY"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "movie_results": [{"id": 603}], "tv_results": []
+        })))
+        .expect(1)
+        .mount(&tmdb_server)
+        .await;
+    let p = provider(&server, tmdb_at(&tmdb_server, Some("TMDBKEY")));
+    let m = MediaRef::Movie {
+        imdb: Some("tt0133093".into()),
+        tmdb: None,
+    };
+    let r = p.streams(&m).await.unwrap();
+    assert_eq!(urls(&r), ["https://tv.example.org/movie/uschi/p4ss/11.mkv"]);
+    // second lookup is served from the TMDB cache (expect(1) above)
+    assert_eq!(p.streams(&m).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn tmdb_negative_result_is_cached_too() {
+    let tmdb_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0000001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "movie_results": [], "tv_results": []
+        })))
+        .expect(1)
+        .mount(&tmdb_server)
+        .await;
+    let t = tmdb_at(&tmdb_server, Some("K"));
+    assert_eq!(t.imdb_to_tmdb("tt0000001", MediaKind::Movie).await, None);
+    assert_eq!(t.imdb_to_tmdb("tt0000001", MediaKind::Movie).await, None);
+}
+
+#[tokio::test]
+async fn tmdb_series_uses_tv_results() {
+    let tmdb_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0903747"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "movie_results": [{"id": 1}], "tv_results": [{"id": 1396}]
+        })))
+        .mount(&tmdb_server)
+        .await;
+    let t = tmdb_at(&tmdb_server, Some("K"));
+    assert_eq!(
+        t.imdb_to_tmdb("tt0903747", MediaKind::Series).await,
+        Some(1396)
+    );
+    assert_eq!(t.imdb_to_tmdb("tt0903747", MediaKind::Movie).await, Some(1));
+}
+
+#[tokio::test]
+async fn no_tmdb_key_means_no_imdb_mapping() {
+    let server = MockServer::start().await;
+    mount_lists(&server).await;
+    let tmdb_server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "movie_results": [{"id": 603}], "tv_results": []
+        })))
+        .expect(0)
+        .mount(&tmdb_server)
+        .await;
+    let p = provider(&server, tmdb_at(&tmdb_server, None));
+    let m = MediaRef::Movie {
+        imdb: Some("tt0133093".into()),
+        tmdb: None,
+    };
+    assert!(p.streams(&m).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn tmdb_failure_is_none_and_key_not_in_debug() {
+    let t = Tmdb::with_base_url(
+        Some("SECRETKEY".into()),
+        "http://127.0.0.1:1/".parse().unwrap(),
+    );
+    assert_eq!(t.imdb_to_tmdb("tt1", MediaKind::Movie).await, None);
+    assert!(!format!("{t:?}").contains("SECRETKEY"));
+}
+
+#[tokio::test]
+async fn tmdb_redirect_is_not_followed() {
+    let target = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "movie_results": [{"id": 603}], "tv_results": []
+        })))
+        .mount(&target)
+        .await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", target.uri()))
+        .mount(&server)
+        .await;
+    let t = tmdb_at(&server, Some("K"));
+    assert_eq!(t.imdb_to_tmdb("tt1", MediaKind::Movie).await, None);
+    assert!(target.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn episode_url() {
+    let server = MockServer::start().await;
+    mount_lists(&server).await;
+    api("get_series_info")
+        .and(query_param("series_id", "70"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "episodes": {
+                "1": [
+                    {"id": "9001", "episode_num": 1, "season": 1, "container_extension": "mkv"},
+                    {"id": 9002, "episode_num": "2", "season": 1, "container_extension": "mp4"}
+                ],
+                "2": [
+                    {"id": "9101", "episode_num": 1, "season": 2, "container_extension": "avi"}
+                ]
+            }
+        })))
+        .mount(&server)
+        .await;
+    let p = provider(&server, Tmdb::new(None));
+    let ep = |season, episode| MediaRef::Episode {
+        imdb: None,
+        tmdb: Some(1396),
+        season,
+        episode,
+    };
+    let r = p.streams(&ep(1, 2)).await.unwrap();
+    assert_eq!(
+        urls(&r),
+        ["https://tv.example.org/series/uschi/p4ss/9002.mp4"]
+    );
+    let r = p.streams(&ep(2, 1)).await.unwrap();
+    assert_eq!(
+        urls(&r),
+        ["https://tv.example.org/series/uschi/p4ss/9101.avi"]
+    );
+    assert!(p.streams(&ep(3, 1)).await.unwrap().is_empty());
+    assert!(p.streams(&ep(1, 9)).await.unwrap().is_empty());
+}
+
+fn no_secrets(e: &anyhow::Error, secrets: &[&str]) {
+    for s in [format!("{e:#}"), format!("{e:?}")] {
+        for secret in secrets {
+            assert!(!s.contains(secret), "{secret} leaked in: {s}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn errors_do_not_leak_credentials() {
+    // unreachable: reqwest's own error would print the URL with the query
+    let p = Xtream {
+        internal: "http://127.0.0.1:1/".parse().unwrap(),
+        public: "https://tv.example.org/".parse().unwrap(),
+        user: "SECRETUSER".into(),
+        pass: "SECRETPASS".into(),
+        tmdb: Arc::new(Tmdb::new(None)),
+        cache: Arc::default(),
+    };
+    let e = p.streams(&movie(1)).await.unwrap_err();
+    no_secrets(&e, &["SECRETUSER", "SECRETPASS"]);
+}
+
+#[tokio::test]
+async fn http_error_and_garbage_do_not_leak_credentials() {
+    let server = MockServer::start().await;
+    api("get_vod_streams")
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let p = provider(&server, Tmdb::new(None));
+    let e = p.streams(&movie(1)).await.unwrap_err();
+    no_secrets(&e, &["uschi", "p4ss"]);
+
+    let server = MockServer::start().await;
+    api("get_vod_streams")
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>nope"))
+        .mount(&server)
+        .await;
+    let p = provider(&server, Tmdb::new(None));
+    let e = p.streams(&movie(1)).await.unwrap_err();
+    no_secrets(&e, &["uschi", "p4ss"]);
+}
+
+#[tokio::test]
+async fn series_info_error_does_not_leak_credentials() {
+    let server = MockServer::start().await;
+    mount_lists(&server).await;
+    api("get_series_info")
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let p = provider(&server, Tmdb::new(None));
+    let ep = MediaRef::Episode {
+        imdb: None,
+        tmdb: Some(1396),
+        season: 1,
+        episode: 1,
+    };
+    let e = p.streams(&ep).await.unwrap_err();
+    no_secrets(&e, &["uschi", "p4ss"]);
+}
+
+#[tokio::test]
+async fn redirects_are_not_followed() {
+    let target = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&target)
+        .await;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "Location",
+            format!("{}/redir?username=uschi&password=p4ss", target.uri()),
+        ))
+        .mount(&server)
+        .await;
+    let p = provider(&server, Tmdb::new(None));
+    let e = p.streams(&movie(1)).await.unwrap_err();
+    no_secrets(&e, &["uschi", "p4ss"]);
+    assert!(
+        target.received_requests().await.unwrap().is_empty(),
+        "redirect was followed"
+    );
+}
+
+#[test]
+fn candidate_debug_redacts_xtream_credentials() {
+    let c = StreamCandidate {
+        url: "https://tv.example.org/movie/SECRETUSER/SECRETPASS/11.mkv".into(),
+        height: None,
+        hdr: None,
+        languages: vec![],
+        size_bytes: None,
+        filename: None,
+    };
+    let d = format!("{c:?} {:#?}", vec![c.clone()]);
+    assert!(
+        !d.contains("SECRETUSER") && !d.contains("SECRETPASS"),
+        "{d}"
+    );
+    assert!(d.contains("11.mkv"));
+}

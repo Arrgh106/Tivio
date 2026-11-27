@@ -8,6 +8,7 @@ pub mod db;
 pub mod gotrue;
 pub mod providers;
 pub mod session;
+pub mod tmdb;
 
 use std::sync::Arc;
 

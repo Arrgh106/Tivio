@@ -1,0 +1,276 @@
+//! Xtream Codes provider (IPTV VOD / series).
+//!
+//! `player_api.php?action=get_vod_streams` and `get_series` list the whole
+//! catalogue, so one pass per source builds an in-memory index (TMDB id ->
+//! items), cached by [`XtreamIndexCache`] (keyed by internal URL and a hash of
+//! the credentials). The 6 h TTL with stale-while-refresh gives "refresh on
+//! first access, then every 6 h in the background"; titles without a usable
+//! TMDB id (a positive integer) are left out. A movie lookup is then free;
+//! an episode lookup is one `get_series_info` request per matching series.
+//!
+//! Queries go to `internal`; stream URLs are built on `public`:
+//! `{public}/movie/{user}/{pass}/{stream_id}.{ext}` and
+//! `{public}/series/{user}/{pass}/{episode_id}.{ext}`. The credentials sit in
+//! request URLs (path and query), so errors are stripped of the URL
+//! (`without_url`), redirects are not followed and URLs are only logged through
+//! [`super::redact_url`].
+
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use reqwest::{Client, Url, redirect};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use super::index_cache::IndexCache;
+use super::jellyfin::endpoint;
+use super::{MediaRef, StreamCandidate, StreamProvider};
+use crate::tmdb::{MediaKind, Tmdb};
+
+/// Refresh interval of the catalogue index.
+pub const REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+
+pub struct Xtream {
+    pub internal: Url,
+    pub public: Url,
+    pub user: String,
+    pub pass: String,
+    pub tmdb: Arc<Tmdb>,
+    pub cache: Arc<XtreamIndexCache>,
+}
+
+/// TMDB id -> playable items of one Xtream account.
+#[derive(Default)]
+pub struct XtreamIndex {
+    /// (stream_id, container_extension)
+    movies: HashMap<u64, Vec<(u64, String)>>,
+    /// series_id
+    series: HashMap<u64, Vec<u64>>,
+}
+
+/// Shared index cache; hold one in the application state.
+pub struct XtreamIndexCache(IndexCache<XtreamIndex>);
+
+impl Default for XtreamIndexCache {
+    fn default() -> Self {
+        Self::with_ttl(REFRESH_INTERVAL)
+    }
+}
+
+impl XtreamIndexCache {
+    pub fn with_ttl(ttl: Duration) -> Self {
+        Self(IndexCache::with_ttl(ttl))
+    }
+
+    async fn index(&self, x: &Xtream) -> anyhow::Result<Arc<XtreamIndex>> {
+        let creds = format!("{}:{}", x.user, x.pass);
+        let (user, pass) = (x.user.clone(), x.pass.clone());
+        self.0
+            .get("Xtream", &x.internal, &creds, |internal, _| async move {
+                XtreamIndex::refresh(&internal, &user, &pass).await
+            })
+            .await
+    }
+}
+
+impl XtreamIndex {
+    /// Loads `get_vod_streams` and `get_series` and builds the index.
+    pub async fn refresh(internal: &Url, user: &str, pass: &str) -> anyhow::Result<Self> {
+        let vod: Vec<VodItem> = api(internal, user, pass, "get_vod_streams", &[]).await?;
+        let series: Vec<SeriesItem> = api(internal, user, pass, "get_series", &[]).await?;
+        let mut index = Self::default();
+        for v in vod {
+            let (Some(tmdb), Some(id), Some(ext)) = (
+                positive_int(&v.tmdb),
+                positive_int(&v.stream_id),
+                v.container_extension.filter(|e| valid_extension(e)),
+            ) else {
+                continue;
+            };
+            index.movies.entry(tmdb).or_default().push((id, ext));
+        }
+        for s in series {
+            let (Some(tmdb), Some(id)) = (positive_int(&s.tmdb), positive_int(&s.series_id)) else {
+                continue;
+            };
+            index.series.entry(tmdb).or_default().push(id);
+        }
+        Ok(index)
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct VodItem {
+    stream_id: Value,
+    tmdb: Value,
+    container_extension: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SeriesItem {
+    series_id: Value,
+    tmdb: Value,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SeriesInfo {
+    /// Season number (as string) -> episodes; `[]` when empty.
+    episodes: Value,
+}
+
+/// Providers send ids as numbers, numeric strings, `""`, `"0"` or not at all;
+/// only a positive integer counts.
+fn positive_int(v: &Value) -> Option<u64> {
+    match v {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+    .filter(|n| *n > 0)
+}
+
+fn valid_extension(e: &str) -> bool {
+    !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn client() -> &'static Client {
+    static C: OnceLock<Client> = OnceLock::new();
+    C.get_or_init(|| {
+        Client::builder()
+            // catalogues can be large
+            .timeout(Duration::from_secs(120))
+            // the credentials are part of the URL and would follow a redirect
+            .redirect(redirect::Policy::none())
+            .build()
+            .expect("reqwest client")
+    })
+}
+
+/// `GET player_api.php?username=..&password=..&action=..`. Neither the URL nor
+/// the credentials appear in the errors.
+async fn api<T: DeserializeOwned>(
+    internal: &Url,
+    user: &str,
+    pass: &str,
+    action: &str,
+    extra: &[(&str, &str)],
+) -> anyhow::Result<T> {
+    let mut url = endpoint(internal, &["player_api.php"]);
+    url.query_pairs_mut()
+        .append_pair("username", user)
+        .append_pair("password", pass)
+        .append_pair("action", action)
+        .extend_pairs(extra);
+    let resp = client()
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| e.without_url())
+        .context("Xtream nicht erreichbar")?;
+    let status = resp.status();
+    if !status.is_success() {
+        bail!("Xtream antwortete mit {status}");
+    }
+    resp.json()
+        .await
+        .map_err(|e| e.without_url())
+        .context("Xtream-Antwort nicht lesbar")
+}
+
+impl Xtream {
+    fn stream_url(&self, kind: &str, id: u64, ext: &str) -> StreamCandidate {
+        let url = endpoint(
+            &self.public,
+            &[kind, &self.user, &self.pass, &format!("{id}.{ext}")],
+        );
+        StreamCandidate {
+            url: url.into(),
+            height: None,
+            hdr: None,
+            languages: Vec::new(),
+            size_bytes: None,
+            filename: None,
+        }
+    }
+
+    async fn tmdb_id(&self, imdb: Option<&str>, tmdb: Option<u64>, kind: MediaKind) -> Option<u64> {
+        match (tmdb, imdb) {
+            (Some(t), _) => Some(t),
+            (None, Some(i)) => self.tmdb.imdb_to_tmdb(i, kind).await,
+            (None, None) => None,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl StreamProvider for Xtream {
+    async fn streams(&self, m: &MediaRef) -> anyhow::Result<Vec<StreamCandidate>> {
+        match m {
+            MediaRef::Movie { imdb, tmdb } => {
+                let Some(id) = self.tmdb_id(imdb.as_deref(), *tmdb, MediaKind::Movie).await else {
+                    return Ok(Vec::new());
+                };
+                let index = self.cache.index(self).await?;
+                Ok(index
+                    .movies
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .map(|(stream_id, ext)| self.stream_url("movie", *stream_id, ext))
+                    .collect())
+            }
+            MediaRef::Episode {
+                imdb,
+                tmdb,
+                season,
+                episode,
+            } => {
+                let Some(id) = self
+                    .tmdb_id(imdb.as_deref(), *tmdb, MediaKind::Series)
+                    .await
+                else {
+                    return Ok(Vec::new());
+                };
+                let index = self.cache.index(self).await?;
+                let mut out = Vec::new();
+                for series_id in index.series.get(&id).into_iter().flatten() {
+                    let info: SeriesInfo = api(
+                        &self.internal,
+                        &self.user,
+                        &self.pass,
+                        "get_series_info",
+                        &[("series_id", &series_id.to_string())],
+                    )
+                    .await?;
+                    let episodes = info
+                        .episodes
+                        .get(season.to_string())
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten();
+                    for ep in episodes {
+                        let number = ep.get("episode_num").and_then(positive_int);
+                        let ext = ep
+                            .get("container_extension")
+                            .and_then(Value::as_str)
+                            .filter(|e| valid_extension(e));
+                        if let (true, Some(ep_id), Some(ext)) = (
+                            number == Some(u64::from(*episode)),
+                            ep.get("id").and_then(positive_int),
+                            ext,
+                        ) {
+                            out.push(self.stream_url("series", ep_id, ext));
+                        }
+                    }
+                }
+                Ok(out)
+            }
+        }
+    }
+}
