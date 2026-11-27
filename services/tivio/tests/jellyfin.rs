@@ -446,3 +446,58 @@ fn label_format() {
     };
     assert_eq!(label("X", &sd), "X · SD");
 }
+
+#[tokio::test]
+async fn title_in_two_libraries_yields_candidates_from_both() {
+    let server = MockServer::start().await;
+    let second_movie = "ffffffff000000000000000000000006";
+    let second_show = "99999999000000000000000000000009";
+    scan_mock()
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "Items": [
+                {"Id": MOVIE_ID, "Type": "Movie", "ProviderIds": {"Imdb": "tt0133093"}},
+                {"Id": second_movie, "Type": "Movie", "ProviderIds": {"Imdb": "tt0133093", "Tmdb": "603"}},
+                {"Id": "cccccccc000000000000000000000003", "Type": "Series", "ProviderIds": {"Imdb": "tt0903747"}},
+                {"Id": second_show, "Type": "Series", "ProviderIds": {"Imdb": "tt0903747"}}
+            ],
+            "TotalRecordCount": 4
+        })))
+        .mount(&server)
+        .await;
+    detail_mock()
+        .respond_with(json("movie_detail.json"))
+        .mount(&server)
+        .await;
+    let mut other = fixture("movie_detail.json");
+    other["Items"][0]["Id"] = second_movie.into();
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("ids", second_movie))
+        .respond_with(ResponseTemplate::new(200).set_body_json(other))
+        .mount(&server)
+        .await;
+    mount_episodes(&server).await;
+    let mut ep = fixture("episodes_s2.json");
+    ep["Items"][1]["Id"] = "88888888000000000000000000000008".into();
+    Mock::given(method("GET"))
+        .and(path(format!("/Shows/{second_show}/Episodes")))
+        .and(query_param("season", "2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(ep))
+        .mount(&server)
+        .await;
+    let p = provider(&server);
+    let c = p.streams(&movie()).await.unwrap();
+    assert_eq!(c.len(), 4, "2 media sources in each of 2 libraries");
+    assert!(c.iter().any(|c| c.url.contains(MOVIE_ID)));
+    assert!(c.iter().any(|c| c.url.contains(second_movie)));
+    let c = p.streams(&episode()).await.unwrap();
+    assert_eq!(c.len(), 2);
+    assert!(
+        c.iter()
+            .any(|c| c.url.contains("eeeeeeee000000000000000000000005"))
+    );
+    assert!(
+        c.iter()
+            .any(|c| c.url.contains("88888888000000000000000000000008"))
+    );
+}

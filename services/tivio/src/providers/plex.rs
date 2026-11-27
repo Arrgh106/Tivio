@@ -22,7 +22,6 @@
 //! custom token header would be forwarded to the target) and URLs with tokens
 //! are never logged or put into errors.
 
-use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -30,7 +29,7 @@ use anyhow::{Context, bail};
 use reqwest::{Client, Url, redirect};
 use serde::Deserialize;
 
-use super::index_cache::IndexCache;
+use super::index_cache::{IndexCache, KindIndex};
 use super::jellyfin::{endpoint, lang};
 use super::{MediaRef, StreamCandidate, StreamProvider};
 
@@ -42,12 +41,6 @@ pub struct Plex {
     pub public: Url,
     pub token: String,
     pub cache: Arc<PlexIndexCache>,
-}
-
-#[derive(Default)]
-struct KindIndex {
-    imdb: HashMap<String, String>,
-    tmdb: HashMap<String, String>,
 }
 
 /// External-id to ratingKey maps of everything one token can see.
@@ -205,6 +198,7 @@ async fn get(
 async fn build_index(internal: &Url, token: &str) -> anyhow::Result<Index> {
     let mut index = Index::default();
     let sections = get(internal, token, &["library", "sections"], &[]).await?;
+    let (mut ok, mut failed_count) = (0usize, 0usize);
     for dir in sections.directories {
         if dir.kind != "movie" && dir.kind != "show" {
             continue;
@@ -214,10 +208,11 @@ async fn build_index(internal: &Url, token: &str) -> anyhow::Result<Index> {
         } else {
             &mut index.shows
         };
+        let mut failed = false;
         for page in 0..MAX_PAGES {
             let start = page * PAGE_SIZE;
             let (start_s, size_s) = (start.to_string(), PAGE_SIZE.to_string());
-            let c = get(
+            let c = match get(
                 internal,
                 token,
                 &["library", "sections", &dir.key, "all"],
@@ -227,20 +222,23 @@ async fn build_index(internal: &Url, token: &str) -> anyhow::Result<Index> {
                     ("X-Plex-Container-Size", &size_s),
                 ],
             )
-            .await?;
+            .await
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    // the error text carries no URL or token
+                    tracing::warn!(section = %dir.key, error = %e, "Plex-Bibliothek uebersprungen");
+                    failed = true;
+                    break;
+                }
+            };
             let n = c.metadata.len();
             for it in c.metadata {
                 for g in &it.guids {
                     let Some((scheme, value)) = g.id.split_once("://") else {
                         continue;
                     };
-                    let map = match scheme.to_ascii_lowercase().as_str() {
-                        "imdb" => &mut kind.imdb,
-                        "tmdb" => &mut kind.tmdb,
-                        _ => continue,
-                    };
-                    map.entry(value.to_ascii_lowercase())
-                        .or_insert_with(|| it.rating_key.clone());
+                    kind.add(scheme, value, &it.rating_key);
                 }
             }
             let done = match c.total_size {
@@ -251,6 +249,14 @@ async fn build_index(internal: &Url, token: &str) -> anyhow::Result<Index> {
                 break;
             }
         }
+        if failed {
+            failed_count += 1;
+        } else {
+            ok += 1;
+        }
+    }
+    if ok == 0 && failed_count > 0 {
+        bail!("Plex: keine Bibliothek lesbar");
     }
     Ok(index)
 }
@@ -260,20 +266,15 @@ impl Plex {
         get(&self.internal, &self.token, segments, &[]).await
     }
 
-    async fn find_key(
+    async fn find_keys(
         &self,
         show: bool,
         imdb: Option<&str>,
         tmdb: Option<u64>,
-    ) -> anyhow::Result<Option<String>> {
+    ) -> anyhow::Result<Vec<String>> {
         let index = self.cache.index(&self.internal, &self.token).await?;
         let kind = if show { &index.shows } else { &index.movies };
-        if let Some(imdb) = imdb
-            && let Some(k) = kind.imdb.get(&imdb.to_ascii_lowercase())
-        {
-            return Ok(Some(k.clone()));
-        }
-        Ok(tmdb.and_then(|t| kind.tmdb.get(&t.to_string()).cloned()))
+        Ok(kind.find(imdb, tmdb))
     }
 
     /// Full item (with streams) by ratingKey, as candidates.
@@ -361,10 +362,11 @@ impl StreamProvider for Plex {
     async fn streams(&self, m: &MediaRef) -> anyhow::Result<Vec<StreamCandidate>> {
         match m {
             MediaRef::Movie { imdb, tmdb } => {
-                let Some(key) = self.find_key(false, imdb.as_deref(), *tmdb).await? else {
-                    return Ok(vec![]);
-                };
-                self.item_candidates(&key).await
+                let mut out = Vec::new();
+                for key in self.find_keys(false, imdb.as_deref(), *tmdb).await? {
+                    out.extend(self.item_candidates(&key).await?);
+                }
+                Ok(out)
             }
             MediaRef::Episode {
                 imdb,
@@ -372,19 +374,18 @@ impl StreamProvider for Plex {
                 season,
                 episode,
             } => {
-                let Some(show) = self.find_key(true, imdb.as_deref(), *tmdb).await? else {
-                    return Ok(vec![]);
-                };
-                let leaves = self
-                    .get(&["library", "metadata", &show, "allLeaves"])
-                    .await?;
                 let mut out = Vec::new();
-                for ep in leaves
-                    .metadata
-                    .iter()
-                    .filter(|e| e.parent_index == Some(*season) && e.index == Some(*episode))
-                {
-                    out.extend(self.item_candidates(&ep.rating_key).await?);
+                for show in self.find_keys(true, imdb.as_deref(), *tmdb).await? {
+                    let leaves = self
+                        .get(&["library", "metadata", &show, "allLeaves"])
+                        .await?;
+                    for ep in leaves
+                        .metadata
+                        .iter()
+                        .filter(|e| e.parent_index == Some(*season) && e.index == Some(*episode))
+                    {
+                        out.extend(self.item_candidates(&ep.rating_key).await?);
+                    }
                 }
                 Ok(out)
             }
@@ -392,17 +393,47 @@ impl StreamProvider for Plex {
     }
 }
 
-/// Whether `token` is the server owner's token (for the UI warning: a profile
-/// should use a restricted shared-user token). Local PMS-only check:
-/// `GET /myplex/account` answers 200 only to the admin/owner token; shared and
-/// managed users get 401/403. Any error (unreachable, redirect, other status)
-/// counts as "not proven owner" and returns `false`; the body is not read.
+/// Whether `token` is the token of the server owner (for the UI warning: a
+/// profile should use a restricted shared-user token). Local PMS-only check:
+/// `GET /myplex/account` answers 200 to the admin/owner token; shared and
+/// managed users get 401/403. But IP-allowlisted or unclaimed servers may
+/// answer 200 to any token, so when the body carries `MyPlex.authToken` it must
+/// equal `token` (constant-time compare); without that field the status alone
+/// decides. Any request failure or redirect returns `false`. The body is never
+/// logged or returned.
 pub async fn is_owner_token(internal: &Url, token: &str) -> bool {
-    let resp = client()
+    use sha2::{Digest, Sha256};
+    let Ok(resp) = client()
         .get(endpoint(internal, &["myplex", "account"]))
         .header("X-Plex-Token", token)
         .header("Accept", "application/json")
         .send()
-        .await;
-    matches!(resp, Ok(r) if r.status() == reqwest::StatusCode::OK)
+        .await
+    else {
+        return false;
+    };
+    if resp.status() != reqwest::StatusCode::OK {
+        return false;
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Account {
+        #[serde(rename = "MyPlex")]
+        my_plex: MyPlex,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct MyPlex {
+        #[serde(rename = "authToken")]
+        auth_token: Option<String>,
+    }
+    let acct: Account = resp.json().await.unwrap_or_default();
+    match acct.my_plex.auth_token.filter(|t| !t.is_empty()) {
+        // compare fixed-length digests without early exit
+        Some(t) => {
+            let (a, b) = (Sha256::digest(t), Sha256::digest(token));
+            a.iter().zip(b.iter()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+        }
+        None => true,
+    }
 }

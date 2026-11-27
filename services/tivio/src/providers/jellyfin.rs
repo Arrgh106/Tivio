@@ -12,7 +12,6 @@
 //! `Authorization` header; stream URLs use `public` and carry `api_key=` because
 //! playback devices need it in the URL. URLs with tokens are never logged.
 
-use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -20,7 +19,7 @@ use anyhow::{Context, bail};
 use reqwest::{Client, Url};
 use serde::Deserialize;
 
-use super::index_cache::IndexCache;
+use super::index_cache::{IndexCache, KindIndex};
 use super::{MediaRef, StreamCandidate, StreamProvider};
 
 const PAGE_SIZE: usize = 500;
@@ -31,12 +30,6 @@ pub struct Jellyfin {
     pub public: Url,
     pub token: String,
     pub cache: Arc<JellyfinIndexCache>,
-}
-
-#[derive(Default)]
-struct KindIndex {
-    imdb: HashMap<String, String>,
-    tmdb: HashMap<String, String>,
 }
 
 /// Provider-id to item-id maps of one user's library.
@@ -97,13 +90,7 @@ async fn build_index(internal: &Url, token: &str) -> anyhow::Result<Index> {
                 _ => continue,
             };
             for (k, v) in &it.provider_ids {
-                let map = match k.to_ascii_lowercase().as_str() {
-                    "imdb" => &mut kind.imdb,
-                    "tmdb" => &mut kind.tmdb,
-                    _ => continue,
-                };
-                map.entry(v.to_ascii_lowercase())
-                    .or_insert_with(|| it.id.clone());
+                kind.add(k, v, &it.id);
             }
         }
         if n < PAGE_SIZE {
@@ -203,21 +190,16 @@ impl Jellyfin {
         get_items(&self.internal, &self.token, segments, query).await
     }
 
-    /// Looks the item id up in the (cached) library index.
-    async fn find_id(
+    /// Looks all item ids (one per library copy) up in the (cached) index.
+    async fn find_ids(
         &self,
         series: bool,
         imdb: Option<&str>,
         tmdb: Option<u64>,
-    ) -> anyhow::Result<Option<String>> {
+    ) -> anyhow::Result<Vec<String>> {
         let index = self.cache.index(&self.internal, &self.token).await?;
         let kind = if series { &index.series } else { &index.movies };
-        if let Some(imdb) = imdb
-            && let Some(id) = kind.imdb.get(&imdb.to_ascii_lowercase())
-        {
-            return Ok(Some(id.clone()));
-        }
-        Ok(tmdb.and_then(|t| kind.tmdb.get(&t.to_string()).cloned()))
+        Ok(kind.find(imdb, tmdb))
     }
 
     fn candidates(&self, item: &Item) -> Vec<StreamCandidate> {
@@ -299,17 +281,19 @@ impl StreamProvider for Jellyfin {
         let fields = "MediaSources,MediaStreams,ProviderIds";
         match m {
             MediaRef::Movie { imdb, tmdb } => {
-                let Some(id) = self.find_id(false, imdb.as_deref(), *tmdb).await? else {
-                    return Ok(vec![]);
-                };
-                let r = self
-                    .get(&["Items"], &[("ids", &id), ("fields", fields)])
-                    .await?;
-                Ok(r.items
-                    .iter()
-                    .filter(|i| i.id == id)
-                    .flat_map(|i| self.candidates(i))
-                    .collect())
+                let mut out = Vec::new();
+                for id in self.find_ids(false, imdb.as_deref(), *tmdb).await? {
+                    let r = self
+                        .get(&["Items"], &[("ids", &id), ("fields", fields)])
+                        .await?;
+                    out.extend(
+                        r.items
+                            .iter()
+                            .filter(|i| i.id == id)
+                            .flat_map(|i| self.candidates(i)),
+                    );
+                }
+                Ok(out)
             }
             MediaRef::Episode {
                 imdb,
@@ -317,21 +301,23 @@ impl StreamProvider for Jellyfin {
                 season,
                 episode,
             } => {
-                let Some(series) = self.find_id(true, imdb.as_deref(), *tmdb).await? else {
-                    return Ok(vec![]);
-                };
                 let season = season.to_string();
-                let r = self
-                    .get(
-                        &["Shows", &series, "Episodes"],
-                        &[("season", &season), ("fields", fields)],
-                    )
-                    .await?;
-                Ok(r.items
-                    .iter()
-                    .filter(|i| i.index_number == Some(*episode))
-                    .flat_map(|i| self.candidates(i))
-                    .collect())
+                let mut out = Vec::new();
+                for series in self.find_ids(true, imdb.as_deref(), *tmdb).await? {
+                    let r = self
+                        .get(
+                            &["Shows", &series, "Episodes"],
+                            &[("season", &season), ("fields", fields)],
+                        )
+                        .await?;
+                    out.extend(
+                        r.items
+                            .iter()
+                            .filter(|i| i.index_number == Some(*episode))
+                            .flat_map(|i| self.candidates(i)),
+                    );
+                }
+                Ok(out)
             }
         }
     }

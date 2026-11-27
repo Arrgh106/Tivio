@@ -426,23 +426,156 @@ async fn redirect_target_with_token_is_not_echoed() {
     );
 }
 
+fn account(auth_token: Option<&str>) -> ResponseTemplate {
+    let body = match auth_token {
+        Some(t) => serde_json::json!({"MyPlex": {"authToken": t, "username": "owner"}}),
+        None => serde_json::json!({"MyPlex": {"username": "owner"}}),
+    };
+    ResponseTemplate::new(200).set_body_json(body)
+}
+
+async fn owner_check(resp: ResponseTemplate, token: &str) -> bool {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/myplex/account"))
+        .respond_with(resp)
+        .mount(&server)
+        .await;
+    is_owner_token(&server.uri().parse().unwrap(), token).await
+}
+
 #[tokio::test]
 async fn owner_token_detected() {
+    // 200 with matching authToken: owner
+    assert!(owner_check(account(Some("OWNER")), "OWNER").await);
+    // 200 but another account authToken (open/unclaimed server): not owner
+    assert!(!owner_check(account(Some("OWNER")), "SHARED").await);
+    // 200 without the field: status-only fallback
+    assert!(owner_check(account(None), "ANY").await);
+    // 401 / unreachable: not owner
+    assert!(!owner_check(ResponseTemplate::new(401), "SHARED").await);
+    let dead: reqwest::Url = "http://127.0.0.1:1/".parse().unwrap();
+    assert!(!is_owner_token(&dead, "OWNER").await);
+}
+
+#[tokio::test]
+async fn owner_check_sends_token_in_header_only() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/myplex/account"))
         .and(header("x-plex-token", "OWNER"))
-        .respond_with(json("account.json"))
+        .respond_with(account(Some("OWNER")))
         .mount(&server)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/myplex/account"))
-        .respond_with(ResponseTemplate::new(401))
+    assert!(is_owner_token(&server.uri().parse().unwrap(), "OWNER").await);
+    for r in server.received_requests().await.unwrap() {
+        assert!(!r.url.as_str().contains("OWNER"));
+    }
+}
+
+fn metadata_of(key: &str, file_name: &str) -> serde_json::Value {
+    serde_json::json!({"MediaContainer": {"Metadata": [{
+        "ratingKey": key, "type": "movie",
+        "Media": [{"width": 1920, "height": 1080, "Part": [{
+            "key": format!("/library/parts/{key}/1/{file_name}"), "size": 1,
+            "Stream": [{"streamType": 1}]}]}]}]}})
+}
+
+#[tokio::test]
+async fn title_in_two_sections_yields_candidates_from_both() {
+    let server = MockServer::start().await;
+    sections_mock()
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": {"Directory": [
+                {"key": "1", "type": "movie"}, {"key": "2", "type": "show"},
+                {"key": "4", "type": "movie"}, {"key": "5", "type": "show"}]}
+        })))
         .mount(&server)
         .await;
-    let url: reqwest::Url = server.uri().parse().unwrap();
-    assert!(is_owner_token(&url, "OWNER").await);
-    assert!(!is_owner_token(&url, "SHARED").await);
-    let dead: reqwest::Url = "http://127.0.0.1:1/".parse().unwrap();
-    assert!(!is_owner_token(&dead, "OWNER").await);
+    let item = |key: &str, imdb: &str| {
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": {"totalSize": 1, "Metadata": [
+                {"ratingKey": key, "Guid": [{"id": format!("imdb://{imdb}")}, {"id": "tmdb://603"}]}]}
+        }))
+    };
+    scan_mock("1")
+        .respond_with(item("501", "tt0133093"))
+        .mount(&server)
+        .await;
+    scan_mock("4")
+        .respond_with(item("601", "tt0133093"))
+        .mount(&server)
+        .await;
+    scan_mock("2")
+        .respond_with(item("700", "tt0903747"))
+        .mount(&server)
+        .await;
+    scan_mock("5")
+        .respond_with(item("710", "tt0903747"))
+        .mount(&server)
+        .await;
+    api("/library/metadata/501")
+        .respond_with(json("movie_detail.json"))
+        .mount(&server)
+        .await;
+    api("/library/metadata/601")
+        .respond_with(ResponseTemplate::new(200).set_body_json(metadata_of("601", "4k.mkv")))
+        .mount(&server)
+        .await;
+    mount_episodes(&server).await;
+    api("/library/metadata/710/allLeaves")
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": {"Metadata": [{"ratingKey": "905", "parentIndex": 2, "index": 5}]}
+        })))
+        .mount(&server)
+        .await;
+    api("/library/metadata/905")
+        .respond_with(ResponseTemplate::new(200).set_body_json(metadata_of("905", "e5.mkv")))
+        .mount(&server)
+        .await;
+    let p = provider(&server);
+    // tmdb and imdb both hit the same items: still no duplicates
+    let c = p.streams(&movie()).await.unwrap();
+    assert_eq!(c.len(), 3, "2 parts from section 1 + 1 from section 4");
+    assert!(c.iter().any(|c| c.url.contains("/library/parts/601/")));
+    let c = p.streams(&episode()).await.unwrap();
+    assert_eq!(c.len(), 2);
+    assert!(c.iter().any(|c| c.url.contains("/library/parts/2805/")));
+    assert!(c.iter().any(|c| c.url.contains("/library/parts/905/")));
+}
+
+#[tokio::test]
+async fn failing_section_is_skipped_but_all_failing_is_an_error() {
+    let server = MockServer::start().await;
+    sections_mock()
+        .respond_with(json("sections.json"))
+        .mount(&server)
+        .await;
+    scan_mock("1")
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    scan_mock("2")
+        .respond_with(json("shows_section.json"))
+        .mount(&server)
+        .await;
+    mount_episodes(&server).await;
+    let p = provider(&server);
+    // the show section still works although the movie section is down
+    assert_eq!(p.streams(&episode()).await.unwrap().len(), 1);
+    assert!(p.streams(&movie()).await.unwrap().is_empty());
+
+    let down = MockServer::start().await;
+    sections_mock()
+        .respond_with(json("sections.json"))
+        .mount(&down)
+        .await;
+    for s in ["1", "2"] {
+        scan_mock(s)
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&down)
+            .await;
+    }
+    let e = format!("{:#}", provider(&down).streams(&movie()).await.unwrap_err());
+    assert!(!e.contains("PROFILETOKEN"), "{e}");
 }
