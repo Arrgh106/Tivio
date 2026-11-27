@@ -118,7 +118,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA tivio GRANT ALL ON TABLES TO tivio_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA tivio GRANT ALL ON SEQUENCES TO tivio_app;
 
 GRANT USAGE ON SCHEMA auth TO tivio_app;
-GRANT SELECT (id, email, banned_until, created_at) ON auth.users TO tivio_app;
+GRANT SELECT (id, email, email_confirmed_at, banned_until, deleted_at, created_at) ON auth.users TO tivio_app;
 
 GRANT USAGE ON SCHEMA public TO tivio_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.profiles TO tivio_app;

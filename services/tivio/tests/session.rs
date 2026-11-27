@@ -1,16 +1,20 @@
 mod common;
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::extract::ConnectInfo;
+use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::routing::get;
 use axum::{Form, Router};
 use http_body_util::BodyExt;
 use serde_json::json;
-use tivio::session::{self, CsrfToken, CurrentUser, LoginLimiter, Tokens};
+use tivio::db::BootstrapOutcome;
+use tivio::session::{
+    self, ClientIp, CsrfToken, CurrentUser, LoginLimiter, SESSION_MAX_AGE_SECS, SessionData, Tokens,
+};
 use tivio::{AppState, crypto, db};
 use tower::ServiceExt;
 use wiremock::matchers::{body_json, method, path, query_param};
@@ -37,15 +41,20 @@ async fn token(CsrfToken(token): CsrfToken) -> String {
     token
 }
 
+async fn ip(ClientIp(ip): ClientIp) -> String {
+    ip.to_string()
+}
+
 fn app(state: AppState) -> Router {
     let routes = Router::new()
         .route("/manage/test", get(whoami).post(echo))
-        .route("/manage/test/csrf", get(token));
+        .route("/manage/test/csrf", get(token))
+        .route("/manage/test/ip", get(ip));
     tivio::app(state, routes)
 }
 
-fn cookie(tokens: &Tokens) -> String {
-    let set_cookie = session::session_cookie(&common::SECRET_KEY, tokens);
+fn cookie(session: &SessionData) -> String {
+    let set_cookie = session::session_cookie(&common::SECRET_KEY, session);
     set_cookie.split(';').next().unwrap().to_owned()
 }
 
@@ -55,6 +64,10 @@ fn tokens(access_token: String, refresh_token: &str, expires_at: i64) -> Tokens 
         refresh_token: refresh_token.to_owned(),
         expires_at,
     }
+}
+
+fn session(access_token: String, refresh_token: &str) -> SessionData {
+    SessionData::new(tokens(access_token, refresh_token, 0))
 }
 
 async fn body_text(response: axum::response::Response) -> String {
@@ -73,6 +86,17 @@ fn post_form(cookie: &str) -> axum::http::request::Builder {
     Request::post("/manage/test")
         .header(header::COOKIE, cookie)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+}
+
+fn assert_redirects_to_login(response: &axum::response::Response) {
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/manage/anmelden");
+}
+
+fn assert_cookie_cleared(response: &axum::response::Response) {
+    let set_cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(set_cookie.starts_with("tivio_session=;"), "{set_cookie}");
+    assert!(set_cookie.contains("Max-Age=0"), "{set_cookie}");
 }
 
 #[test]
@@ -107,51 +131,124 @@ fn login_rate_limit() {
     let ip: IpAddr = "192.0.2.1".parse().unwrap();
     let start = Instant::now();
     for _ in 0..5 {
-        assert!(limiter.check_at(ip, "a@b.de", start));
-        limiter.record_failure_at(ip, "a@b.de", start);
+        // Dropping the attempt without `succeeded` counts it as a failure.
+        drop(limiter.try_begin_at(ip, "a@b.de", start).expect("allowed"));
     }
     // 6th attempt within 5 minutes is refused, also with different spelling.
-    assert!(!limiter.check_at(ip, "a@b.de", start + Duration::from_secs(299)));
-    assert!(!limiter.check_at(ip, " A@B.de ", start));
+    let soon = start + Duration::from_secs(299);
+    assert!(limiter.try_begin_at(ip, "a@b.de", soon).is_none());
+    assert!(limiter.try_begin_at(ip, " A@B.de ", start).is_none());
     // Other e-mail or other IP is unaffected.
-    assert!(limiter.check_at(ip, "c@b.de", start));
-    assert!(limiter.check_at("192.0.2.2".parse().unwrap(), "a@b.de", start));
+    assert!(limiter.try_begin_at(ip, "c@b.de", start).is_some());
+    let other_ip = "192.0.2.2".parse().unwrap();
+    assert!(limiter.try_begin_at(other_ip, "a@b.de", start).is_some());
     // After the window the attempts expire.
-    assert!(limiter.check_at(ip, "a@b.de", start + Duration::from_secs(301)));
-    // A successful login clears the counter.
-    limiter.clear(ip, "a@b.de");
-    assert!(limiter.check_at(ip, "a@b.de", start));
-    // The public API uses the real clock.
-    assert!(limiter.check(ip, "a@b.de"));
+    let later = start + Duration::from_secs(301);
+    assert!(limiter.try_begin_at(ip, "a@b.de", later).is_some());
 }
 
 #[test]
-fn csrf_token_depends_on_refresh_token_and_key() {
-    let a = tokens("x".into(), "rt-a", 0);
-    let b = tokens("x".into(), "rt-b", 0);
-    let ta = session::csrf_token(&common::SECRET_KEY, &a);
-    assert_eq!(ta, session::csrf_token(&common::SECRET_KEY, &a));
-    assert_ne!(ta, session::csrf_token(&common::SECRET_KEY, &b));
-    assert_ne!(ta, session::csrf_token(&[1u8; 32], &a));
-    assert!(session::verify_csrf(&common::SECRET_KEY, &a, &ta));
-    assert!(!session::verify_csrf(&common::SECRET_KEY, &b, &ta));
-    assert!(!session::verify_csrf(&common::SECRET_KEY, &a, "not-hex"));
+fn csrf_token_depends_on_session_id_and_key() {
+    let a = session("x".into(), "rt");
+    let b = session("x".into(), "rt");
+    assert_ne!(a.session_id, b.session_id);
+    assert_eq!(a.session_id.len(), 32);
+    let ta = session::csrf_token(&common::SECRET_KEY, &a.session_id);
+    assert_eq!(ta, session::csrf_token(&common::SECRET_KEY, &a.session_id));
+    assert_ne!(ta, session::csrf_token(&common::SECRET_KEY, &b.session_id));
+    assert_ne!(ta, session::csrf_token(&[1u8; 32], &a.session_id));
+    assert!(session::verify_csrf(
+        &common::SECRET_KEY,
+        &a.session_id,
+        &ta
+    ));
+    assert!(!session::verify_csrf(
+        &common::SECRET_KEY,
+        &b.session_id,
+        &ta
+    ));
+    assert!(!session::verify_csrf(
+        &common::SECRET_KEY,
+        &a.session_id,
+        "not-hex"
+    ));
 }
 
 #[test]
-fn tokens_debug_hides_secrets() {
-    let t = tokens("secret-access".into(), "secret-refresh", 1);
-    let debug = format!("{t:?}");
-    assert!(!debug.contains("secret-access"));
-    assert!(!debug.contains("secret-refresh"));
+fn debug_hides_secrets() {
+    let s = session("secret-access".into(), "secret-refresh");
+    for debug in [format!("{:?}", s.tokens), format!("{s:?}")] {
+        assert!(!debug.contains("secret-access"));
+        assert!(!debug.contains("secret-refresh"));
+        assert!(!debug.contains(&s.session_id));
+    }
 }
 
 #[test]
 fn session_cookie_flags() {
-    let set_cookie = session::session_cookie(&common::SECRET_KEY, &tokens("a".into(), "r", 0));
+    let set_cookie = session::session_cookie(&common::SECRET_KEY, &session("a".into(), "r"));
     assert!(set_cookie.starts_with("tivio_session="));
     assert!(set_cookie.ends_with(EXPECTED_COOKIE_FLAGS), "{set_cookie}");
+    assert!(set_cookie.contains("; Max-Age=1209600;"), "{set_cookie}");
     assert!(!set_cookie.contains("\"r\""), "cookie must be sealed");
+
+    // Max-Age counts down to the end of the 14 days, not from the refresh.
+    let mut older = session("a".into(), "r");
+    older.issued_at -= 1000;
+    let set_cookie = session::session_cookie(&common::SECRET_KEY, &older);
+    assert!(set_cookie.contains("; Max-Age=1208600;"), "{set_cookie}");
+}
+
+fn forwarded(value: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-forwarded-for", value.parse().unwrap());
+    headers
+}
+
+fn trusted() -> Vec<ipnet::IpNet> {
+    ["10.0.0.0/8", "172.16.0.0/12", "127.0.0.0/8"]
+        .iter()
+        .map(|n| n.parse().unwrap())
+        .collect()
+}
+
+#[test]
+fn client_ip_ignores_forwarded_for_from_untrusted_peer() {
+    let peer: SocketAddr = "203.0.113.7:5000".parse().unwrap();
+    let ip = session::client_ip(&forwarded("198.51.100.1"), peer, &trusted());
+    assert_eq!(ip, "203.0.113.7".parse::<IpAddr>().unwrap());
+}
+
+#[test]
+fn client_ip_walks_trusted_chain() {
+    let peer: SocketAddr = "172.18.0.3:5000".parse().unwrap();
+    // Client spoofed the first entry; NPM appended the real address, Caddy its own.
+    let headers = forwarded("198.51.100.66, 203.0.113.9, 172.18.0.2");
+    let ip = session::client_ip(&headers, peer, &trusted());
+    assert_eq!(ip, "203.0.113.9".parse::<IpAddr>().unwrap());
+    // No header: the trusted peer itself.
+    let ip = session::client_ip(&HeaderMap::new(), peer, &trusted());
+    assert_eq!(ip, "172.18.0.3".parse::<IpAddr>().unwrap());
+    // Garbage in the chain stops the walk at the last trusted hop.
+    let ip = session::client_ip(&forwarded("203.0.113.9, unsinn"), peer, &trusted());
+    assert_eq!(ip, "172.18.0.3".parse::<IpAddr>().unwrap());
+    // IPv4-mapped IPv6 peers are treated as IPv4.
+    let mapped: SocketAddr = "[::ffff:10.0.0.5]:5000".parse().unwrap();
+    let ip = session::client_ip(&forwarded("203.0.113.9"), mapped, &trusted());
+    assert_eq!(ip, "203.0.113.9".parse::<IpAddr>().unwrap());
+}
+
+#[tokio::test]
+async fn client_ip_extractor_uses_connect_info() {
+    let app = app(common::lazy_state("http://127.0.0.1:9"));
+    let peer: SocketAddr = "127.0.0.1:4000".parse().unwrap();
+    let request = Request::get("/manage/test/ip")
+        .header("x-forwarded-for", "203.0.113.9")
+        .extension(ConnectInfo(peer))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(body_text(response).await, "203.0.113.9");
 }
 
 #[tokio::test]
@@ -178,11 +275,8 @@ async fn expired_access_refreshes_silently() {
         .await;
     let app = app(common::state(&db_url, &gotrue.uri()).await);
 
-    let expired = tokens(
-        common::access_token(user, -3600),
-        "rt-old",
-        common::now() - 3600,
-    );
+    let expired = session(common::access_token(user, -3600), "rt-old");
+    let csrf_before = session::csrf_token(&common::SECRET_KEY, &expired.session_id);
     let response = app
         .clone()
         .oneshot(get_with_cookie("/manage/test", &cookie(&expired)))
@@ -208,13 +302,22 @@ async fn expired_access_refreshes_silently() {
     assert_eq!(response.status(), StatusCode::OK);
     assert!(response.headers().get(header::SET_COOKIE).is_none());
 
-    // The CSRF token handed to forms follows the renewed refresh token.
+    // The CSRF token survives the refresh: forms open in other tabs stay valid.
     let response = app
+        .clone()
         .oneshot(get_with_cookie("/manage/test/csrf", renewed))
         .await
         .unwrap();
-    let expected = session::csrf_token(&common::SECRET_KEY, &tokens(String::new(), "rt-new", 0));
-    assert_eq!(body_text(response).await, expected);
+    assert_eq!(body_text(response).await, csrf_before);
+    let response = app
+        .oneshot(
+            post_form(renewed)
+                .body(Body::from(format!("x=7&csrf={csrf_before}")))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -235,39 +338,91 @@ async fn invalid_refresh_redirects_to_login() {
     let app = app(common::state(&db_url, &gotrue.uri()).await);
     let (user, _) = common::create_user(&db_url).await;
 
-    let expired = tokens(
-        common::access_token(user, -3600),
-        "rt-bad",
-        common::now() - 3600,
-    );
+    let expired = session(common::access_token(user, -3600), "rt-bad");
     let response = app
         .clone()
         .oneshot(get_with_cookie("/manage/test", &cookie(&expired)))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(response.headers()[header::LOCATION], "/manage/anmelden");
-    // The dead session cookie is removed.
-    let set_cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
-    assert!(set_cookie.starts_with("tivio_session=;"), "{set_cookie}");
-    assert!(set_cookie.contains("Max-Age=0"), "{set_cookie}");
+    assert_redirects_to_login(&response);
+    assert_cookie_cleared(&response);
 
     // No cookie, a forged cookie, or a token with a wrong signature: same redirect.
-    let forged = tokens("x".into(), "y", 0);
-    let wrong_key = session::session_cookie(&[9u8; 32], &forged);
+    let wrong_key = session::session_cookie(&[9u8; 32], &session("x".into(), "y"));
     for request in [
         Request::get("/manage/test").body(Body::empty()).unwrap(),
         get_with_cookie("/manage/test", "tivio_session=bm9wZQ"),
         get_with_cookie("/manage/test", wrong_key.split(';').next().unwrap()),
-        get_with_cookie(
-            "/manage/test",
-            &cookie(&tokens("not.a.jwt".into(), "rt", 0)),
-        ),
+        get_with_cookie("/manage/test", &cookie(&session("not.a.jwt".into(), "rt"))),
     ] {
         let response = app.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(response.headers()[header::LOCATION], "/manage/anmelden");
+        assert_redirects_to_login(&response);
     }
+}
+
+#[tokio::test]
+async fn gotrue_outage_keeps_session() {
+    for code in [429u16, 500, 503] {
+        let gotrue = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(code))
+            .expect(1)
+            .mount(&gotrue)
+            .await;
+        let app = app(common::lazy_state(&gotrue.uri()));
+        let expired = session(common::access_token(uuid::Uuid::new_v4(), -3600), "rt");
+        let response = app
+            .oneshot(get_with_cookie("/manage/test", &cookie(&expired)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{code}");
+        assert!(
+            response.headers().get(header::SET_COOKIE).is_none(),
+            "{code}"
+        );
+    }
+
+    // GoTrue not reachable at all.
+    let app = app(common::lazy_state("http://127.0.0.1:9"));
+    let expired = session(common::access_token(uuid::Uuid::new_v4(), -3600), "rt");
+    let response = app
+        .oneshot(get_with_cookie("/manage/test", &cookie(&expired)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+}
+
+#[tokio::test]
+async fn session_older_than_14_days_is_rejected() {
+    let gotrue = MockServer::start().await;
+    // Must not even try to refresh.
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&gotrue)
+        .await;
+    let app = app(common::lazy_state(&gotrue.uri()));
+    let user = uuid::Uuid::new_v4();
+
+    let mut old = session(common::access_token(user, 3600), "rt");
+    old.issued_at = common::now() - SESSION_MAX_AGE_SECS - 1;
+    let response = app
+        .clone()
+        .oneshot(get_with_cookie("/manage/test", &cookie(&old)))
+        .await
+        .unwrap();
+    assert_redirects_to_login(&response);
+    assert_cookie_cleared(&response);
+
+    let mut old = session(common::access_token(user, -3600), "rt");
+    old.issued_at = common::now() - SESSION_MAX_AGE_SECS - 1;
+    let response = app
+        .oneshot(get_with_cookie("/manage/test", &cookie(&old)))
+        .await
+        .unwrap();
+    assert_redirects_to_login(&response);
 }
 
 #[tokio::test]
@@ -279,13 +434,12 @@ async fn banned_user_redirects_to_login() {
     let (user, _) = common::create_user(&db_url).await;
     common::ban_user(&db_url, user).await;
 
-    let valid = tokens(common::access_token(user, 3600), "rt", common::now() + 3600);
+    let valid = session(common::access_token(user, 3600), "rt");
     let response = app
         .oneshot(get_with_cookie("/manage/test", &cookie(&valid)))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(response.headers()[header::LOCATION], "/manage/anmelden");
+    assert_redirects_to_login(&response);
 }
 
 #[tokio::test]
@@ -295,14 +449,11 @@ async fn post_without_csrf_is_rejected() {
     };
     let app = app(common::state(&db_url, "http://127.0.0.1:9").await);
     let (user, _) = common::create_user(&db_url).await;
-    let valid = tokens(
-        common::access_token(user, 3600),
-        "rt-1",
-        common::now() + 3600,
-    );
+    let valid = session(common::access_token(user, 3600), "rt-1");
     let cookie = cookie(&valid);
-    let csrf = session::csrf_token(&common::SECRET_KEY, &valid);
-    let other = session::csrf_token(&common::SECRET_KEY, &tokens(String::new(), "rt-2", 0));
+    let csrf = session::csrf_token(&common::SECRET_KEY, &valid.session_id);
+    let other_session = session(String::new(), "rt-1");
+    let other = session::csrf_token(&common::SECRET_KEY, &other_session.session_id);
 
     let send = |request: Request<Body>| app.clone().oneshot(request);
 
@@ -384,23 +535,49 @@ async fn bootstrap_admin_is_idempotent() {
     let state = common::state(&db_url, "http://127.0.0.1:9").await;
     let (user, email) = common::create_user(&db_url).await;
 
-    assert!(
-        !db::bootstrap_admin(&state.db, "nobody@tivio.test")
-            .await
-            .unwrap()
-    );
-    assert!(
-        db::bootstrap_admin(&state.db, &email.to_uppercase())
-            .await
-            .unwrap()
-    );
-    assert!(db::bootstrap_admin(&state.db, &email).await.unwrap());
+    let outcome = db::bootstrap_admin(&state.db, "nobody@tivio.test").await;
+    assert_eq!(outcome.unwrap(), BootstrapOutcome::NotFound);
+    let outcome = db::bootstrap_admin(&state.db, &email.to_uppercase()).await;
+    assert_eq!(outcome.unwrap(), BootstrapOutcome::Promoted);
+    let outcome = db::bootstrap_admin(&state.db, &email).await;
+    assert_eq!(outcome.unwrap(), BootstrapOutcome::Promoted);
 
     let app = app(state);
-    let valid = tokens(common::access_token(user, 3600), "rt", common::now() + 3600);
+    let valid = session(common::access_token(user, 3600), "rt");
     let response = app
         .oneshot(get_with_cookie("/manage/test", &cookie(&valid)))
         .await
         .unwrap();
     assert_eq!(body_text(response).await, format!("{user} admin=true"));
+}
+
+#[tokio::test]
+async fn bootstrap_admin_skips_ineligible_accounts() {
+    let Some(db_url) = common::db_url("bootstrap_admin_skips_ineligible_accounts") else {
+        return;
+    };
+    let state = common::state(&db_url, "http://127.0.0.1:9").await;
+    let is_admin = |user| {
+        let db = state.db.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM tivio.instance_admins WHERE user_id = $1)",
+            )
+            .bind(user)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+        }
+    };
+
+    let (unconfirmed, email) = common::create_user_with(&db_url, false).await;
+    let outcome = db::bootstrap_admin(&state.db, &email).await.unwrap();
+    assert_eq!(outcome, BootstrapOutcome::NotEligible);
+    assert!(!is_admin(unconfirmed).await);
+
+    let (banned, email) = common::create_user(&db_url).await;
+    common::ban_user(&db_url, banned).await;
+    let outcome = db::bootstrap_admin(&state.db, &email).await.unwrap();
+    assert_eq!(outcome, BootstrapOutcome::NotEligible);
+    assert!(!is_admin(banned).await);
 }

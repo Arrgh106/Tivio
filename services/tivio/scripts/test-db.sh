@@ -72,6 +72,8 @@ CREATE TABLE IF NOT EXISTS storage.objects (
 ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 CREATE TABLE IF NOT EXISTS auth.sessions (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
 ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS banned_until timestamptz;
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email_confirmed_at timestamptz;
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 SQL
 
     # Remaining migrations in order, like `nuvio migrate`.

@@ -52,6 +52,7 @@ pub fn config(db_url: &str, gotrue_url: &str) -> Config {
         tmdb_api_key: None,
         bootstrap_admin_email: None,
         listen: "127.0.0.1:0".parse().unwrap(),
+        trusted_proxies: vec!["127.0.0.0/8".parse().unwrap()],
     }
 }
 
@@ -67,17 +68,33 @@ pub async fn state(db_url: &str, gotrue_url: &str) -> AppState {
     AppState::new(config(db_url, gotrue_url), pool(db_url).await)
 }
 
-/// Creates a user in `auth.users` and returns its id and e-mail address.
+/// State whose pool never connects: for tests that must not reach the database.
+pub fn lazy_state(gotrue_url: &str) -> AppState {
+    let url = "postgres://nobody:nothing@127.0.0.1:9/none";
+    let pool = PgPoolOptions::new().connect_lazy(url).unwrap();
+    AppState::new(config(url, gotrue_url), pool)
+}
+
+/// Creates a confirmed user in `auth.users` and returns its id and e-mail address.
 pub async fn create_user(db_url: &str) -> (UserId, String) {
+    create_user_with(db_url, true).await
+}
+
+/// Creates a user whose e-mail address is confirmed or not.
+pub async fn create_user_with(db_url: &str, confirmed: bool) -> (UserId, String) {
     let id = uuid::Uuid::new_v4();
     let email = format!("test-{id}@tivio.test");
     let admin = pool(&admin_url(db_url)).await;
-    sqlx::query("INSERT INTO auth.users (id, email, aud, role) VALUES ($1, $2, 'authenticated', 'authenticated')")
-        .bind(id)
-        .bind(&email)
-        .execute(&admin)
-        .await
-        .expect("insert auth user");
+    sqlx::query(
+        "INSERT INTO auth.users (id, email, aud, role, email_confirmed_at)
+         VALUES ($1, $2, 'authenticated', 'authenticated', CASE WHEN $3 THEN now() END)",
+    )
+    .bind(id)
+    .bind(&email)
+    .bind(confirmed)
+    .execute(&admin)
+    .await
+    .expect("insert auth user");
     admin.close().await;
     (id, email)
 }

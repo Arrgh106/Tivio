@@ -1,6 +1,7 @@
 use anyhow::Context;
 use axum::Router;
 use tivio::config::Config;
+use tivio::db::BootstrapOutcome;
 use tivio::{AppState, db};
 use tracing_subscriber::EnvFilter;
 
@@ -18,13 +19,20 @@ async fn main() -> anyhow::Result<()> {
         .context("Datenbankverbindung fehlgeschlagen")?;
 
     if let Some(email) = &config.bootstrap_admin_email {
-        if db::bootstrap_admin(&pool, email)
+        match db::bootstrap_admin(&pool, email)
             .await
             .context("Bootstrap-Admin")?
         {
-            tracing::info!("Bootstrap-Admin ist eingetragen");
-        } else {
-            tracing::warn!("TIVIO_BOOTSTRAP_ADMIN_EMAIL: kein Konto mit dieser Adresse");
+            BootstrapOutcome::Promoted => tracing::info!("Bootstrap-Admin ist eingetragen"),
+            BootstrapOutcome::NotFound => {
+                tracing::warn!("TIVIO_BOOTSTRAP_ADMIN_EMAIL: kein Konto mit dieser Adresse")
+            }
+            BootstrapOutcome::Ambiguous => tracing::warn!(
+                "TIVIO_BOOTSTRAP_ADMIN_EMAIL: mehrere Konten mit dieser Adresse, niemand wird Admin"
+            ),
+            BootstrapOutcome::NotEligible => tracing::warn!(
+                "TIVIO_BOOTSTRAP_ADMIN_EMAIL: Konto unbestätigt, gelöscht oder gesperrt, wird nicht Admin"
+            ),
         }
     }
 
@@ -34,9 +42,12 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("bind {listen}"))?;
     tracing::info!(%listen, "tivio läuft");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown())
+    .await?;
     Ok(())
 }
 

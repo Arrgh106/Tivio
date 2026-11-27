@@ -1,18 +1,18 @@
-//! Cookie session, silent refresh, CSRF protection and login rate limit.
+//! Cookie session, silent refresh, CSRF protection, client IP and login rate limit.
 //!
-//! The session cookie holds the GoTrue tokens, sealed with `secret_key`
-//! (AAD `session`). [`middleware`] opens it, checks CSRF on state-changing
-//! requests, renews an expired access token through the refresh token and
-//! stores the session in the request; [`CurrentUser`] then loads the actor.
+//! The session cookie holds a [`SessionData`] (GoTrue tokens, a random session
+//! id and the login time), sealed with `secret_key` (AAD `session`).
+//! [`middleware`] opens it, checks CSRF on state-changing requests, renews an
+//! expired access token through the refresh token and stores the session in
+//! the request; [`CurrentUser`] then loads the actor.
 
-use std::collections::HashMap;
+mod limiter;
+
 use std::fmt;
-use std::net::IpAddr;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::net::{IpAddr, SocketAddr};
 
 use axum::body::{Body, to_bytes};
-use axum::extract::{FromRequestParts, Request, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
@@ -20,11 +20,13 @@ use axum::response::{IntoResponse, Redirect, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, Mac};
+use ipnet::IpNet;
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
+pub use self::limiter::{LoginAttempt, LoginLimiter};
 use crate::db::{self, Actor, UserId};
 use crate::gotrue::GoTrueError;
 use crate::{AppState, crypto};
@@ -33,6 +35,8 @@ pub const COOKIE_NAME: &str = "tivio_session";
 pub const LOGIN_PATH: &str = "/manage/anmelden";
 const COOKIE_FLAGS: &str = "HttpOnly; Secure; SameSite=Lax; Path=/manage";
 const COOKIE_AAD: &str = "session";
+/// A session ends 14 days after login, refreshes do not extend it.
+pub const SESSION_MAX_AGE_SECS: i64 = 14 * 24 * 60 * 60;
 pub const CSRF_FIELD: &str = "csrf";
 pub const CSRF_HEADER: &str = "x-csrf-token";
 /// POST targets reachable without a session (the login form itself).
@@ -57,17 +61,52 @@ impl fmt::Debug for Tokens {
     }
 }
 
+/// Content of the session cookie.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SessionData {
+    pub tokens: Tokens,
+    /// Random 128-bit id (hex), fixed for the whole session; basis of the CSRF token.
+    pub session_id: String,
+    /// Unix seconds of the login; kept across refreshes.
+    pub issued_at: i64,
+}
+
+impl SessionData {
+    /// A new session right after login.
+    pub fn new(tokens: Tokens) -> SessionData {
+        SessionData {
+            tokens,
+            session_id: hex::encode(rand::random::<[u8; 16]>()),
+            issued_at: unix_now(),
+        }
+    }
+
+    fn expired(&self, now: i64) -> bool {
+        now - self.issued_at >= SESSION_MAX_AGE_SECS
+    }
+}
+
+impl fmt::Debug for SessionData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionData")
+            .field("issued_at", &self.issued_at)
+            .finish_non_exhaustive()
+    }
+}
+
 pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// `Set-Cookie` value carrying the sealed tokens.
-pub fn session_cookie(key: &[u8; 32], tokens: &Tokens) -> String {
-    let json = serde_json::to_vec(tokens).expect("tokens serialize");
+/// `Set-Cookie` value carrying the sealed session; expires with the session.
+pub fn session_cookie(key: &[u8; 32], session: &SessionData) -> String {
+    let json = serde_json::to_vec(session).expect("session serializes");
     let value = URL_SAFE_NO_PAD.encode(crypto::seal(key, COOKIE_AAD, &json));
-    format!("{COOKIE_NAME}={value}; {COOKIE_FLAGS}")
+    let max_age =
+        (SESSION_MAX_AGE_SECS - (unix_now() - session.issued_at)).clamp(0, SESSION_MAX_AGE_SECS);
+    format!("{COOKIE_NAME}={value}; Max-Age={max_age}; {COOKIE_FLAGS}")
 }
 
 /// `Set-Cookie` value that removes the session cookie.
@@ -84,28 +123,75 @@ fn cookie_value(headers: &HeaderMap) -> Option<&str> {
         .find_map(|pair| pair.trim().strip_prefix(COOKIE_NAME)?.strip_prefix('='))
 }
 
-fn open_cookie(key: &[u8; 32], value: &str) -> Option<Tokens> {
+fn open_cookie(key: &[u8; 32], value: &str) -> Option<SessionData> {
     let sealed = URL_SAFE_NO_PAD.decode(value).ok()?;
     let json = crypto::open(key, COOKIE_AAD, &sealed).ok()?;
     serde_json::from_slice(&json).ok()
 }
 
-fn csrf_mac(key: &[u8; 32], tokens: &Tokens) -> Hmac<Sha256> {
+fn csrf_mac(key: &[u8; 32], session_id: &str) -> Hmac<Sha256> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
-    mac.update(tokens.refresh_token.as_bytes());
+    mac.update(session_id.as_bytes());
     mac
 }
 
-/// CSRF token for forms of this session: HMAC-SHA256 over the refresh token, hex.
-pub fn csrf_token(key: &[u8; 32], tokens: &Tokens) -> String {
-    hex::encode(csrf_mac(key, tokens).finalize().into_bytes())
+/// CSRF token of a session: HMAC-SHA256 over the session id, hex.
+pub fn csrf_token(key: &[u8; 32], session_id: &str) -> String {
+    hex::encode(csrf_mac(key, session_id).finalize().into_bytes())
 }
 
 /// Constant-time check of a presented CSRF token.
-pub fn verify_csrf(key: &[u8; 32], tokens: &Tokens, presented: &str) -> bool {
+pub fn verify_csrf(key: &[u8; 32], session_id: &str, presented: &str) -> bool {
     match hex::decode(presented) {
-        Ok(bytes) => csrf_mac(key, tokens).verify_slice(&bytes).is_ok(),
+        Ok(bytes) => csrf_mac(key, session_id).verify_slice(&bytes).is_ok(),
         Err(_) => false,
+    }
+}
+
+/// The client address: the peer, or, behind a trusted proxy, the rightmost
+/// `X-Forwarded-For` entry that is not itself a trusted proxy.
+pub fn client_ip(headers: &HeaderMap, peer: SocketAddr, trusted: &[IpNet]) -> IpAddr {
+    let is_trusted = |ip: &IpAddr| trusted.iter().any(|net| net.contains(ip));
+    let mut client = peer.ip().to_canonical();
+    if !is_trusted(&client) {
+        return client;
+    }
+    let hops: Vec<&str> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .collect();
+    for hop in hops.iter().rev() {
+        let Ok(ip) = hop.trim().parse::<IpAddr>() else {
+            return client;
+        };
+        let ip = ip.to_canonical();
+        if !is_trusted(&ip) {
+            return ip;
+        }
+        client = ip;
+    }
+    client
+}
+
+/// The client address of a request, see [`client_ip`]. Needs the server to
+/// run with `into_make_service_with_connect_info::<SocketAddr>()`.
+pub struct ClientIp(pub IpAddr);
+
+impl FromRequestParts<AppState> for ClientIp {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, StatusCode> {
+        let Some(ConnectInfo(peer)) = parts.extensions.get::<ConnectInfo<SocketAddr>>() else {
+            tracing::error!("Verbindungsdaten fehlen (ConnectInfo nicht eingerichtet)");
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        };
+        Ok(ClientIp(client_ip(
+            &parts.headers,
+            *peer,
+            &state.config.trusted_proxies,
+        )))
     }
 }
 
@@ -113,15 +199,19 @@ pub fn verify_csrf(key: &[u8; 32], tokens: &Tokens, presented: &str) -> bool {
 #[derive(Clone)]
 struct Session {
     user_id: UserId,
-    tokens: Tokens,
+    data: SessionData,
 }
+
+/// Marks a request whose session could not be checked because GoTrue is down.
+#[derive(Clone)]
+struct SessionUnavailable;
 
 enum Auth {
     Valid(Session),
     Refreshed(Session),
-    /// The cookie is useless (forged, wrong key, refresh refused): remove it.
+    /// The cookie is useless (forged, too old, refresh refused): remove it.
     Invalid,
-    /// GoTrue unreachable: no session for this request, but keep the cookie.
+    /// GoTrue unreachable, overloaded or failing: keep the cookie, answer 503.
     Unavailable,
 }
 
@@ -144,25 +234,33 @@ fn decode_access(secret: &str, token: &str) -> Result<UserId, ErrorKind> {
     .map_err(|e| e.into_kind())
 }
 
-async fn authenticate(state: &AppState, tokens: Tokens) -> Auth {
+async fn authenticate(state: &AppState, data: SessionData) -> Auth {
+    if data.expired(unix_now()) {
+        return Auth::Invalid;
+    }
     let secret = &state.config.jwt_secret;
-    match decode_access(secret, &tokens.access_token) {
-        Ok(user_id) => return Auth::Valid(Session { user_id, tokens }),
+    match decode_access(secret, &data.tokens.access_token) {
+        Ok(user_id) => return Auth::Valid(Session { user_id, data }),
         Err(ErrorKind::ExpiredSignature) => {}
         Err(_) => return Auth::Invalid,
     }
-    match state.gotrue.refresh(&tokens.refresh_token).await {
+    match state.gotrue.refresh(&data.tokens.refresh_token).await {
         Ok(renewed) => match decode_access(secret, &renewed.access_token) {
             Ok(user_id) => Auth::Refreshed(Session {
                 user_id,
-                tokens: renewed,
+                data: SessionData {
+                    tokens: renewed,
+                    ..data
+                },
             }),
             Err(_) => {
                 tracing::warn!("GoTrue lieferte ein ungültiges Access-Token");
                 Auth::Invalid
             }
         },
-        Err(GoTrueError::Rejected(_)) => Auth::Invalid,
+        Err(GoTrueError::Rejected(status)) if matches!(status.as_u16(), 400 | 401 | 403 | 404) => {
+            Auth::Invalid
+        }
         Err(e) => {
             tracing::warn!(error = %e, "Sitzung konnte nicht erneuert werden");
             Auth::Unavailable
@@ -185,13 +283,13 @@ fn forbidden() -> Response {
 /// Returns the request (body restored) if it carries a valid CSRF token.
 async fn check_csrf(
     key: &[u8; 32],
-    tokens: &Tokens,
+    session_id: &str,
     request: Request,
 ) -> Result<Request, StatusCode> {
     if let Some(presented) = request.headers().get(CSRF_HEADER) {
         let ok = presented
             .to_str()
-            .is_ok_and(|p| verify_csrf(key, tokens, p));
+            .is_ok_and(|p| verify_csrf(key, session_id, p));
         return if ok {
             Ok(request)
         } else {
@@ -212,7 +310,7 @@ async fn check_csrf(
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
     let ok = form_urlencoded::parse(&bytes)
         .find(|(name, _)| name == CSRF_FIELD)
-        .is_some_and(|(_, value)| verify_csrf(key, tokens, &value));
+        .is_some_and(|(_, value)| verify_csrf(key, session_id, &value));
     if !ok {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -234,10 +332,10 @@ pub async fn middleware(
 
     let safe = matches!(*request.method(), Method::GET | Method::HEAD);
     if !safe && !CSRF_EXEMPT.contains(&path) {
-        let Some(Some(tokens)) = &cookie else {
+        let Some(Some(data)) = &cookie else {
             return forbidden();
         };
-        request = match check_csrf(key, tokens, request).await {
+        request = match check_csrf(key, &data.session_id, request).await {
             Ok(request) => request,
             Err(StatusCode::FORBIDDEN) => return forbidden(),
             Err(status) => return status.into_response(),
@@ -245,21 +343,22 @@ pub async fn middleware(
     }
 
     let mut set_cookie = None;
-    let auth = match cookie {
-        None => Auth::Unavailable,
-        Some(None) => Auth::Invalid,
-        Some(Some(tokens)) => authenticate(&state, tokens).await,
-    };
-    match auth {
-        Auth::Valid(session) => {
-            request.extensions_mut().insert(session);
-        }
-        Auth::Refreshed(session) => {
-            set_cookie = Some(session_cookie(key, &session.tokens));
-            request.extensions_mut().insert(session);
-        }
-        Auth::Invalid => set_cookie = Some(clear_cookie()),
-        Auth::Unavailable => {}
+    match cookie {
+        None => {}
+        Some(None) => set_cookie = Some(clear_cookie()),
+        Some(Some(data)) => match authenticate(&state, data).await {
+            Auth::Valid(session) => {
+                request.extensions_mut().insert(session);
+            }
+            Auth::Refreshed(session) => {
+                set_cookie = Some(session_cookie(key, &session.data));
+                request.extensions_mut().insert(session);
+            }
+            Auth::Invalid => set_cookie = Some(clear_cookie()),
+            Auth::Unavailable => {
+                request.extensions_mut().insert(SessionUnavailable);
+            }
+        },
     }
 
     let mut response = next.run(request).await;
@@ -270,7 +369,16 @@ pub async fn middleware(
     response
 }
 
-fn to_login() -> Response {
+/// Rejection when the request has no usable session: `303` to the login page,
+/// or `503` when the session could not be checked because GoTrue is down.
+fn no_session(parts: &Parts) -> Response {
+    if parts.extensions.get::<SessionUnavailable>().is_some() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die Anmeldung ist gerade nicht erreichbar. Bitte später erneut versuchen.",
+        )
+            .into_response();
+    }
     Redirect::to(LOGIN_PATH).into_response()
 }
 
@@ -285,11 +393,11 @@ impl FromRequestParts<AppState> for CurrentUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let Some(session) = parts.extensions.get::<Session>() else {
-            return Err(to_login());
+            return Err(no_session(parts));
         };
         match db::load_actor(&state.db, session.user_id).await {
             Ok(Some(actor)) => Ok(CurrentUser(actor)),
-            Ok(None) => Err(to_login()),
+            Ok(None) => Err(Redirect::to(LOGIN_PATH).into_response()),
             Err(e) => {
                 tracing::error!(error = %e, "Konto konnte nicht geladen werden");
                 Err(StatusCode::INTERNAL_SERVER_ERROR.into_response())
@@ -309,75 +417,11 @@ impl FromRequestParts<AppState> for CsrfToken {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let Some(session) = parts.extensions.get::<Session>() else {
-            return Err(to_login());
+            return Err(no_session(parts));
         };
         Ok(CsrfToken(csrf_token(
             &state.config.secret_key,
-            &session.tokens,
+            &session.data.session_id,
         )))
-    }
-}
-
-const MAX_FAILURES: usize = 5;
-const FAILURE_WINDOW: Duration = Duration::from_secs(5 * 60);
-/// Above this many tracked (IP, e-mail) pairs, expired ones are swept.
-const SWEEP_THRESHOLD: usize = 1024;
-
-/// In-memory limit of failed logins: at most 5 per (IP, e-mail) in 5 minutes.
-#[derive(Default)]
-pub struct LoginLimiter {
-    failures: Mutex<HashMap<(IpAddr, String), Vec<Instant>>>,
-}
-
-fn limiter_key(ip: IpAddr, email: &str) -> (IpAddr, String) {
-    (ip, email.trim().to_lowercase())
-}
-
-fn recent(attempts: &[Instant], now: Instant) -> usize {
-    attempts
-        .iter()
-        .filter(|t| now.saturating_duration_since(**t) < FAILURE_WINDOW)
-        .count()
-}
-
-impl LoginLimiter {
-    pub fn new() -> LoginLimiter {
-        LoginLimiter::default()
-    }
-
-    /// Whether another login attempt is allowed.
-    pub fn check(&self, ip: IpAddr, email: &str) -> bool {
-        self.check_at(ip, email, Instant::now())
-    }
-
-    pub fn record_failure(&self, ip: IpAddr, email: &str) {
-        self.record_failure_at(ip, email, Instant::now());
-    }
-
-    /// Forgets the failures after a successful login.
-    pub fn clear(&self, ip: IpAddr, email: &str) {
-        self.lock().remove(&limiter_key(ip, email));
-    }
-
-    pub fn check_at(&self, ip: IpAddr, email: &str, now: Instant) -> bool {
-        self.lock()
-            .get(&limiter_key(ip, email))
-            .is_none_or(|a| recent(a, now) < MAX_FAILURES)
-    }
-
-    pub fn record_failure_at(&self, ip: IpAddr, email: &str, now: Instant) {
-        let mut failures = self.lock();
-        if failures.len() >= SWEEP_THRESHOLD {
-            failures.retain(|_, attempts| recent(attempts, now) > 0);
-        }
-        let attempts = failures.entry(limiter_key(ip, email)).or_default();
-        attempts.retain(|t| now.saturating_duration_since(*t) < FAILURE_WINDOW);
-        attempts.push(now);
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(IpAddr, String), Vec<Instant>>> {
-        self.failures
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }

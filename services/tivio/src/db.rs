@@ -63,28 +63,49 @@ pub async fn connect(database_url: &str) -> sqlx::Result<PgPool> {
         .await
 }
 
-/// Makes the account with this e-mail address an instance admin (idempotent).
-/// Returns whether the account exists.
-pub async fn bootstrap_admin(db: &PgPool, email: &str) -> sqlx::Result<bool> {
-    let user: Option<UserId> =
-        sqlx::query_scalar("SELECT id FROM auth.users WHERE lower(email) = lower($1)")
-            .bind(email.trim())
-            .fetch_optional(db)
-            .await?;
-    let Some(user) = user else { return Ok(false) };
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootstrapOutcome {
+    /// The account is (now) an instance admin.
+    Promoted,
+    NotFound,
+    /// More than one account has this address (case-insensitive).
+    Ambiguous,
+    /// E-mail not confirmed, account deleted or banned.
+    NotEligible,
+}
+
+/// Makes the account with this e-mail address an instance admin (idempotent),
+/// but only if exactly one account has it and that one is confirmed, not
+/// deleted and not banned.
+pub async fn bootstrap_admin(db: &PgPool, email: &str) -> sqlx::Result<BootstrapOutcome> {
+    let rows: Vec<(UserId, bool)> = sqlx::query_as(
+        "SELECT id,
+                email_confirmed_at IS NOT NULL AND deleted_at IS NULL
+                AND (banned_until IS NULL OR banned_until <= now())
+           FROM auth.users WHERE lower(email) = lower($1) LIMIT 2",
+    )
+    .bind(email.trim())
+    .fetch_all(db)
+    .await?;
+    let user = match rows.as_slice() {
+        [] => return Ok(BootstrapOutcome::NotFound),
+        [(user, true)] => *user,
+        [_] => return Ok(BootstrapOutcome::NotEligible),
+        _ => return Ok(BootstrapOutcome::Ambiguous),
+    };
     sqlx::query(
         "INSERT INTO tivio.instance_admins (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
     )
     .bind(user)
     .execute(db)
     .await?;
-    Ok(true)
+    Ok(BootstrapOutcome::Promoted)
 }
 
-/// Loads the actor for a signed-in user; `None` if the account is gone or banned.
+/// Loads the actor for a signed-in user; `None` if the account is gone, deleted or banned.
 pub async fn load_actor(db: &PgPool, user_id: UserId) -> sqlx::Result<Option<Actor>> {
     let row: Option<(bool, bool)> = sqlx::query_as(
-        "SELECT coalesce(u.banned_until > now(), false),
+        "SELECT coalesce(u.banned_until > now(), false) OR u.deleted_at IS NOT NULL,
                 EXISTS (SELECT 1 FROM tivio.instance_admins a WHERE a.user_id = u.id)
            FROM auth.users u WHERE u.id = $1",
     )
