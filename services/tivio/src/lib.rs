@@ -6,6 +6,7 @@ pub mod config;
 pub mod crypto;
 pub mod db;
 pub mod gotrue;
+pub mod providers;
 pub mod session;
 
 use std::sync::Arc;

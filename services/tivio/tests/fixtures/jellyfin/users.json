@@ -1,0 +1,4 @@
+[
+  {"Name": "Anna", "ServerId": "srv", "Id": "11111111111111111111111111111111", "HasPassword": true, "Policy": {"IsAdministrator": false}},
+  {"Name": "Bob", "ServerId": "srv", "Id": "22222222222222222222222222222222", "HasPassword": true, "Policy": {"IsAdministrator": true}}
+]

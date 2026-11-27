@@ -1,0 +1,13 @@
+{
+  "Items": [
+    {"Name": "Four", "ServerId": "srv", "Id": "dddddddd000000000000000000000004", "Type": "Episode", "IndexNumber": 4, "ParentIndexNumber": 2,
+     "MediaSources": [{"Protocol": "File", "Id": "ep4", "Path": "/data/Serien/S02E04.mkv", "Type": "Default", "Container": "mkv", "Size": 1000,
+       "MediaStreams": [{"Type": "Video", "Codec": "h264", "Width": 1280, "Height": 720, "VideoRangeType": "SDR", "Index": 0}]}]},
+    {"Name": "Five", "ServerId": "srv", "Id": "eeeeeeee000000000000000000000005", "Type": "Episode", "IndexNumber": 5, "ParentIndexNumber": 2,
+     "MediaSources": [{"Protocol": "File", "Id": "ep5", "Path": "/data/Serien/Wanted Show S02E05.mkv", "Type": "Default", "Container": "mkv", "Size": 2000,
+       "MediaStreams": [{"Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080, "VideoRangeType": "HDR10", "Index": 0},
+                        {"Type": "Audio", "Codec": "aac", "Language": "deu", "Index": 1}]}]}
+  ],
+  "TotalRecordCount": 2,
+  "StartIndex": 0
+}

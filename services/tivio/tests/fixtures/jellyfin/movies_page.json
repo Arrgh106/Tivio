@@ -1,0 +1,8 @@
+{
+  "Items": [
+    {"Name": "Other Movie", "ServerId": "srv", "Id": "aaaaaaaa000000000000000000000001", "Type": "Movie", "ProviderIds": {"Imdb": "tt0000001", "Tmdb": "111"}},
+    {"Name": "Wanted Movie", "ServerId": "srv", "Id": "bbbbbbbb000000000000000000000002", "Type": "Movie", "ProviderIds": {"Imdb": "tt0133093", "Tmdb": "603"}}
+  ],
+  "TotalRecordCount": 2,
+  "StartIndex": 0
+}

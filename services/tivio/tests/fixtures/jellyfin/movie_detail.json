@@ -1,0 +1,33 @@
+{
+  "Items": [
+    {
+      "Name": "Wanted Movie", "ServerId": "srv", "Id": "bbbbbbbb000000000000000000000002", "Type": "Movie",
+      "ProviderIds": {"Imdb": "tt0133093", "Tmdb": "603"},
+      "MediaSources": [
+        {
+          "Protocol": "File", "Id": "ms4k", "Path": "/data/Filme/Wanted (1999)/Wanted.2160p.mkv",
+          "Type": "Default", "Container": "mkv", "Size": 52428800000,
+          "Name": "Wanted 2160p", "SupportsDirectPlay": true, "SupportsDirectStream": true,
+          "MediaStreams": [
+            {"Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 2160, "VideoRange": "HDR", "VideoRangeType": "DOVIWithHDR10", "Index": 0, "IsDefault": true},
+            {"Type": "Audio", "Codec": "eac3", "Language": "ger", "Index": 1, "IsDefault": true},
+            {"Type": "Audio", "Codec": "eac3", "Language": "eng", "Index": 2, "IsDefault": false},
+            {"Type": "Audio", "Codec": "aac", "Language": "eng", "Index": 3, "IsDefault": false},
+            {"Type": "Subtitle", "Codec": "subrip", "Language": "fra", "Index": 4, "IsDefault": false}
+          ]
+        },
+        {
+          "Protocol": "File", "Id": "ms1080", "Path": "/data/Filme/Wanted (1999)/Wanted.1080p.mkv",
+          "Type": "Default", "Container": "mkv", "Size": 8589934592,
+          "Name": "Wanted 1080p", "SupportsDirectPlay": true, "SupportsDirectStream": true,
+          "MediaStreams": [
+            {"Type": "Video", "Codec": "h264", "Width": 1920, "Height": 800, "VideoRange": "SDR", "VideoRangeType": "SDR", "Index": 0, "IsDefault": true},
+            {"Type": "Audio", "Codec": "ac3", "Language": "eng", "Index": 1, "IsDefault": true}
+          ]
+        }
+      ]
+    }
+  ],
+  "TotalRecordCount": 1,
+  "StartIndex": 0
+}
