@@ -545,6 +545,7 @@ pub async fn update_source(
 /// returns the profiles (of any account) that had it assigned.
 pub async fn delete_source(
     db: &PgPool,
+    public_url: &str,
     actor: &Actor,
     id: uuid::Uuid,
 ) -> Result<Vec<ProfileRef>, Error> {
@@ -563,8 +564,10 @@ pub async fn delete_source(
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    let affected = profile_refs(rows);
+    sync_addon_rows(&mut tx, public_url, &affected).await?;
     tx.commit().await?;
-    Ok(profile_refs(rows))
+    Ok(affected)
 }
 
 async fn get_source(db: &PgPool, id: uuid::Uuid) -> sqlx::Result<Option<Source>> {
@@ -663,6 +666,7 @@ pub async fn offer_source(
 /// recipient's profiles; returns those profiles.
 pub async fn decide_offer(
     db: &PgPool,
+    public_url: &str,
     actor: &Actor,
     source_id: uuid::Uuid,
     to_user: UserId,
@@ -694,8 +698,26 @@ pub async fn decide_offer(
     } else {
         remove_assignments(&mut tx, source_id, to_user).await?
     };
+    sync_addon_rows(&mut tx, public_url, &affected).await?;
     tx.commit().await?;
     Ok(affected)
+}
+
+/// Brings the managed add-on rows of `profiles` in line with their
+/// assignments (see [`crate::addon_rows::sync_profile_addon_in`]), in a fixed
+/// order so that concurrent transactions take the profile locks alike.
+async fn sync_addon_rows(
+    conn: &mut sqlx::PgConnection,
+    public_url: &str,
+    profiles: &[ProfileRef],
+) -> Result<(), Error> {
+    let mut sorted = profiles.to_vec();
+    sorted.sort_by_key(|p| (p.user_id, p.profile_index));
+    sorted.dedup();
+    for p in sorted {
+        crate::addon_rows::sync_profile_addon_in(conn, public_url, p).await?;
+    }
+    Ok(())
 }
 
 async fn remove_assignments(
@@ -718,6 +740,7 @@ async fn remove_assignments(
 /// source's assignments in the recipient's profiles; returns those profiles.
 pub async fn revoke_offer(
     db: &PgPool,
+    public_url: &str,
     actor: &Actor,
     source_id: uuid::Uuid,
     to_user: UserId,
@@ -736,14 +759,32 @@ pub async fn revoke_offer(
         return Err(Error::NotFound);
     }
     let affected = remove_assignments(&mut tx, source_id, to_user).await?;
+    sync_addon_rows(&mut tx, public_url, &affected).await?;
     tx.commit().await?;
     Ok(affected)
+}
+
+/// Instance-wide settings a write needs besides the database: the key that
+/// seals stored credentials and the public base URL of the managed add-on.
+#[derive(Clone, Copy)]
+pub struct Instance<'a> {
+    pub key: &'a [u8; 32],
+    pub public_url: &'a str,
+}
+
+impl std::fmt::Debug for Instance<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Instance")
+            .field("key", &"<redacted>")
+            .field("public_url", &self.public_url)
+            .finish()
+    }
 }
 
 /// [`assign_in`] in its own transaction.
 pub async fn assign(
     db: &PgPool,
-    key: &[u8; 32],
+    instance: Instance<'_>,
     actor: &Actor,
     source_id: uuid::Uuid,
     target: ProfileRef,
@@ -752,7 +793,7 @@ pub async fn assign(
 ) -> Result<(), Error> {
     let mut tx = db.begin().await?;
     assign_in(
-        &mut tx, key, actor, source_id, target, credential, sort_order,
+        &mut tx, instance, actor, source_id, target, credential, sort_order,
     )
     .await?;
     tx.commit().await?;
@@ -769,13 +810,14 @@ pub async fn assign(
 /// removes this assignment as well.
 pub async fn assign_in(
     conn: &mut sqlx::PgConnection,
-    key: &[u8; 32],
+    instance: Instance<'_>,
     actor: &Actor,
     source_id: uuid::Uuid,
     target: ProfileRef,
     credential: Option<&[u8]>,
     sort_order: i32,
 ) -> Result<(), Error> {
+    let Instance { key, public_url } = instance;
     if !(1..=6).contains(&target.profile_index) {
         return Err(Error::Invalid("Profilnummer muss zwischen 1 und 6 liegen"));
     }
@@ -829,6 +871,7 @@ pub async fn assign_in(
     .bind(sealed)
     .execute(&mut *conn)
     .await?;
+    crate::addon_rows::sync_profile_addon_in(conn, public_url, target).await?;
     Ok(())
 }
 
@@ -836,6 +879,7 @@ pub async fn assign_in(
 /// account the profile belongs to.
 pub async fn unassign(
     db: &PgPool,
+    public_url: &str,
     actor: &Actor,
     source_id: uuid::Uuid,
     target: ProfileRef,
@@ -844,6 +888,7 @@ pub async fn unassign(
     if !crate::authz::can_manage_source(actor, &source) && actor.user_id != target.user_id {
         return Err(Error::NotFound);
     }
+    let mut tx = db.begin().await?;
     let deleted = sqlx::query(
         "DELETE FROM tivio.profile_sources
           WHERE source_id = $1 AND user_id = $2 AND profile_index = $3",
@@ -851,11 +896,13 @@ pub async fn unassign(
     .bind(source_id)
     .bind(target.user_id)
     .bind(target.profile_index)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
     if deleted.rows_affected() == 0 {
         return Err(Error::NotFound);
     }
+    crate::addon_rows::sync_profile_addon_in(&mut tx, public_url, target).await?;
+    tx.commit().await?;
     Ok(())
 }
 

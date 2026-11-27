@@ -10,6 +10,11 @@ use tivio::db::{
 };
 
 const KEY: [u8; 32] = common::SECRET_KEY;
+const PUBLIC_URL: &str = "https://tivio.example";
+const INSTANCE: db::Instance = db::Instance {
+    key: &KEY,
+    public_url: PUBLIC_URL,
+};
 
 fn actor(user_id: UserId) -> Actor {
     Actor {
@@ -105,7 +110,7 @@ async fn shared_source(
     db::offer_source(pool, &KEY, &actor(a), source.id, b, &access("tok-b"))
         .await
         .unwrap();
-    db::decide_offer(pool, &actor(b), source.id, b, true)
+    db::decide_offer(pool, PUBLIC_URL, &actor(b), source.id, b, true)
         .await
         .unwrap();
     source
@@ -168,7 +173,7 @@ async fn assign_foreign_without_offer_forbidden() {
         .await
         .unwrap();
 
-    let err = db::assign(&pool, &KEY, &ob, source.id, profile(b, 1), None, 0)
+    let err = db::assign(&pool, INSTANCE, &ob, source.id, profile(b, 1), None, 0)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Forbidden), "{err:?}");
@@ -177,21 +182,29 @@ async fn assign_foreign_without_offer_forbidden() {
     db::offer_source(&pool, &KEY, &oa, source.id, b, &access("tok-b"))
         .await
         .unwrap();
-    let err = db::assign(&pool, &KEY, &ob, source.id, profile(b, 1), None, 0)
+    let err = db::assign(&pool, INSTANCE, &ob, source.id, profile(b, 1), None, 0)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Forbidden), "{err:?}");
     // Nor for an admin: the data rule holds for everyone.
     let (adm, _) = common::create_user(&url).await;
-    let err = db::assign(&pool, &KEY, &admin(adm), source.id, profile(b, 1), None, 0)
-        .await
-        .unwrap_err();
+    let err = db::assign(
+        &pool,
+        INSTANCE,
+        &admin(adm),
+        source.id,
+        profile(b, 1),
+        None,
+        0,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, Error::Forbidden), "{err:?}");
 
-    db::decide_offer(&pool, &ob, source.id, b, true)
+    db::decide_offer(&pool, PUBLIC_URL, &ob, source.id, b, true)
         .await
         .unwrap();
-    db::assign(&pool, &KEY, &ob, source.id, profile(b, 1), None, 0)
+    db::assign(&pool, INSTANCE, &ob, source.id, profile(b, 1), None, 0)
         .await
         .unwrap();
     let assigned = db::assignments_for_profile(&pool, &KEY, profile(b, 1))
@@ -201,7 +214,7 @@ async fn assign_foreign_without_offer_forbidden() {
     assert_eq!(assigned[0].source.id, source.id);
 
     // The owner cannot place its source into the recipient's profiles.
-    let err = db::assign(&pool, &KEY, &oa, source.id, profile(b, 2), None, 0)
+    let err = db::assign(&pool, INSTANCE, &oa, source.id, profile(b, 2), None, 0)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Forbidden), "{err:?}");
@@ -209,7 +222,7 @@ async fn assign_foreign_without_offer_forbidden() {
     // A per-profile credential is only for the owner's own profiles.
     let err = db::assign(
         &pool,
-        &KEY,
+        INSTANCE,
         &ob,
         source.id,
         profile(b, 2),
@@ -229,11 +242,19 @@ async fn declining_offer_removes_recipient_assignments() {
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
     let source = shared_source(&pool, a, b, None).await;
-    db::assign(&pool, &KEY, &actor(b), source.id, profile(b, 4), None, 0)
-        .await
-        .unwrap();
+    db::assign(
+        &pool,
+        INSTANCE,
+        &actor(b),
+        source.id,
+        profile(b, 4),
+        None,
+        0,
+    )
+    .await
+    .unwrap();
 
-    let affected = db::decide_offer(&pool, &actor(b), source.id, b, false)
+    let affected = db::decide_offer(&pool, PUBLIC_URL, &actor(b), source.id, b, false)
         .await
         .unwrap();
     assert_eq!(affected, vec![profile(b, 4)]);
@@ -280,9 +301,17 @@ async fn non_owner_cannot_touch_foreign_source() {
     let (c, _) = common::create_user(&url).await;
     // b even has an accepted offer: still no owner rights.
     let source = shared_source(&pool, a, b, Some("admin-key")).await;
-    db::assign(&pool, &KEY, &actor(a), source.id, profile(a, 1), None, 0)
-        .await
-        .unwrap();
+    db::assign(
+        &pool,
+        INSTANCE,
+        &actor(a),
+        source.id,
+        profile(a, 1),
+        None,
+        0,
+    )
+    .await
+    .unwrap();
 
     for other in [b, c] {
         let o = actor(other);
@@ -301,13 +330,17 @@ async fn non_owner_cannot_touch_foreign_source() {
             .await
             .unwrap_err();
         assert!(matches!(err, Error::NotFound), "{err:?}");
-        let err = db::delete_source(&pool, &o, source.id).await.unwrap_err();
+        let err = db::delete_source(&pool, PUBLIC_URL, &o, source.id)
+            .await
+            .unwrap_err();
         assert!(matches!(err, Error::NotFound), "{err:?}");
         let err = db::offer_source(&pool, &KEY, &o, source.id, c, &access("x"))
             .await
             .unwrap_err();
         assert!(matches!(err, Error::NotFound), "{err:?}");
-        let err = db::revoke_offer(&pool, &o, source.id, b).await.unwrap_err();
+        let err = db::revoke_offer(&pool, PUBLIC_URL, &o, source.id, b)
+            .await
+            .unwrap_err();
         assert!(matches!(err, Error::NotFound), "{err:?}");
         let err = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
             .await
@@ -315,7 +348,7 @@ async fn non_owner_cannot_touch_foreign_source() {
         assert!(matches!(err, Error::Forbidden), "{err:?}");
     }
     // A third account cannot remove the owner's assignment either.
-    let err = db::unassign(&pool, &actor(c), source.id, profile(a, 1))
+    let err = db::unassign(&pool, PUBLIC_URL, &actor(c), source.id, profile(a, 1))
         .await
         .unwrap_err();
     assert!(matches!(err, Error::NotFound), "{err:?}");
@@ -357,14 +390,14 @@ async fn third_account_cannot_decide_offer() {
         .await
         .unwrap();
     for other in [a, c] {
-        let err = db::decide_offer(&pool, &actor(other), source.id, b, true)
+        let err = db::decide_offer(&pool, PUBLIC_URL, &actor(other), source.id, b, true)
             .await
             .unwrap_err();
         assert!(matches!(err, Error::Forbidden), "{err:?}");
     }
     // An admin may decide for the recipient.
     let (adm, _) = common::create_user(&url).await;
-    db::decide_offer(&pool, &admin(adm), source.id, b, true)
+    db::decide_offer(&pool, PUBLIC_URL, &admin(adm), source.id, b, true)
         .await
         .unwrap();
 }
@@ -378,17 +411,19 @@ async fn revoke_removes_recipient_assignments() {
     let (b, _) = common::create_user(&url).await;
     let (oa, ob) = (actor(a), actor(b));
     let source = shared_source(&pool, a, b, None).await;
-    db::assign(&pool, &KEY, &oa, source.id, profile(a, 1), None, 0)
+    db::assign(&pool, INSTANCE, &oa, source.id, profile(a, 1), None, 0)
         .await
         .unwrap();
-    db::assign(&pool, &KEY, &ob, source.id, profile(b, 2), None, 0)
+    db::assign(&pool, INSTANCE, &ob, source.id, profile(b, 2), None, 0)
         .await
         .unwrap();
-    db::assign(&pool, &KEY, &ob, source.id, profile(b, 3), None, 1)
+    db::assign(&pool, INSTANCE, &ob, source.id, profile(b, 3), None, 1)
         .await
         .unwrap();
 
-    let mut affected = db::revoke_offer(&pool, &oa, source.id, b).await.unwrap();
+    let mut affected = db::revoke_offer(&pool, PUBLIC_URL, &oa, source.id, b)
+        .await
+        .unwrap();
     affected.sort_by_key(|p| p.profile_index);
     assert_eq!(affected, vec![profile(b, 2), profile(b, 3)]);
     for index in [2, 3] {
@@ -408,11 +443,11 @@ async fn revoke_removes_recipient_assignments() {
         1
     );
     // The offer is gone, so assigning again is forbidden.
-    let err = db::assign(&pool, &KEY, &ob, source.id, profile(b, 2), None, 0)
+    let err = db::assign(&pool, INSTANCE, &ob, source.id, profile(b, 2), None, 0)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Forbidden), "{err:?}");
-    let err = db::revoke_offer(&pool, &oa, source.id, b)
+    let err = db::revoke_offer(&pool, PUBLIC_URL, &oa, source.id, b)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::NotFound), "{err:?}");
@@ -443,14 +478,23 @@ async fn revoke_waits_for_concurrent_assign() {
     // Assign inside a transaction that stays open.
     let assign_pool = common::pool(&url).await;
     let mut tx = assign_pool.begin().await.unwrap();
-    db::assign_in(&mut tx, &KEY, &actor(b), source.id, profile(b, 6), None, 0)
-        .await
-        .unwrap();
+    db::assign_in(
+        &mut tx,
+        INSTANCE,
+        &actor(b),
+        source.id,
+        profile(b, 6),
+        None,
+        0,
+    )
+    .await
+    .unwrap();
 
     // Revoke concurrently: it must block on the offer row.
     let revoke_pool = common::pool(&url).await;
-    let revoke =
-        tokio::spawn(async move { db::revoke_offer(&revoke_pool, &actor(a), source.id, b).await });
+    let revoke = tokio::spawn(async move {
+        db::revoke_offer(&revoke_pool, PUBLIC_URL, &actor(a), source.id, b).await
+    });
     let mut blocked = false;
     for _ in 0..100 {
         if lock_waiters(&pool, "DELETE FROM tivio.source_offers").await > 0 {
@@ -498,13 +542,22 @@ async fn delete_waits_for_concurrent_assign() {
 
     let assign_pool = common::pool(&url).await;
     let mut tx = assign_pool.begin().await.unwrap();
-    db::assign_in(&mut tx, &KEY, &actor(a), source.id, profile(a, 2), None, 0)
-        .await
-        .unwrap();
+    db::assign_in(
+        &mut tx,
+        INSTANCE,
+        &actor(a),
+        source.id,
+        profile(a, 2),
+        None,
+        0,
+    )
+    .await
+    .unwrap();
 
     let delete_pool = common::pool(&url).await;
-    let delete =
-        tokio::spawn(async move { db::delete_source(&delete_pool, &actor(a), source.id).await });
+    let delete = tokio::spawn(async move {
+        db::delete_source(&delete_pool, PUBLIC_URL, &actor(a), source.id).await
+    });
     let mut blocked = false;
     for _ in 0..100 {
         if lock_waiters(&pool, "FROM tivio.sources WHERE id = $1 FOR UPDATE").await > 0 {
@@ -534,14 +587,24 @@ async fn delete_source_cascades() {
     let (b, _) = common::create_user(&url).await;
     let oa = actor(a);
     let source = shared_source(&pool, a, b, Some("admin-key")).await;
-    db::assign(&pool, &KEY, &oa, source.id, profile(a, 1), None, 0)
+    db::assign(&pool, INSTANCE, &oa, source.id, profile(a, 1), None, 0)
         .await
         .unwrap();
-    db::assign(&pool, &KEY, &actor(b), source.id, profile(b, 5), None, 0)
-        .await
-        .unwrap();
+    db::assign(
+        &pool,
+        INSTANCE,
+        &actor(b),
+        source.id,
+        profile(b, 5),
+        None,
+        0,
+    )
+    .await
+    .unwrap();
 
-    let mut affected = db::delete_source(&pool, &oa, source.id).await.unwrap();
+    let mut affected = db::delete_source(&pool, PUBLIC_URL, &oa, source.id)
+        .await
+        .unwrap();
     affected.sort_by_key(|p| (p.user_id == b, p.profile_index));
     assert_eq!(affected, vec![profile(a, 1), profile(b, 5)]);
 
@@ -564,7 +627,9 @@ async fn delete_source_cascades() {
             .await
             .unwrap();
     assert_eq!(offers, 0);
-    let err = db::delete_source(&pool, &oa, source.id).await.unwrap_err();
+    let err = db::delete_source(&pool, PUBLIC_URL, &oa, source.id)
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::NotFound), "{err:?}");
 }
 
@@ -583,7 +648,7 @@ async fn credential_precedence() {
     // Own profile with its own credential.
     db::assign(
         &pool,
-        &KEY,
+        INSTANCE,
         &oa,
         source.id,
         profile(a, 1),
@@ -598,7 +663,7 @@ async fn credential_precedence() {
     assert!(matches!(&got[0].credential, Credential::Profile(c) if *c == access("tok-a1")));
 
     // Jellyfin without a profile credential: the admin key never reaches a profile.
-    db::assign(&pool, &KEY, &oa, source.id, profile(a, 2), None, 0)
+    db::assign(&pool, INSTANCE, &oa, source.id, profile(a, 2), None, 0)
         .await
         .unwrap();
     let got = db::assignments_for_profile(&pool, &KEY, profile(a, 2))
@@ -614,7 +679,7 @@ async fn credential_precedence() {
     let iptv = db::create_source(&pool, &KEY, &oa, a, xtream("pw-wide"))
         .await
         .unwrap();
-    db::assign(&pool, &KEY, &oa, iptv.id, profile(a, 4), None, 0)
+    db::assign(&pool, INSTANCE, &oa, iptv.id, profile(a, 4), None, 0)
         .await
         .unwrap();
     let got = db::assignments_for_profile(&pool, &KEY, profile(a, 4))
@@ -628,7 +693,7 @@ async fn credential_precedence() {
     let px = db::create_source(&pool, &KEY, &oa, a, plex())
         .await
         .unwrap();
-    db::assign(&pool, &KEY, &oa, px.id, profile(a, 5), None, 0)
+    db::assign(&pool, INSTANCE, &oa, px.id, profile(a, 5), None, 0)
         .await
         .unwrap();
     let got = db::assignments_for_profile(&pool, &KEY, profile(a, 5))
@@ -644,10 +709,10 @@ async fn credential_precedence() {
     db::offer_source(&pool, &KEY, &oa, source.id, b, &access("tok-b"))
         .await
         .unwrap();
-    db::decide_offer(&pool, &ob, source.id, b, true)
+    db::decide_offer(&pool, PUBLIC_URL, &ob, source.id, b, true)
         .await
         .unwrap();
-    db::assign(&pool, &KEY, &ob, source.id, profile(b, 1), None, 0)
+    db::assign(&pool, INSTANCE, &ob, source.id, profile(b, 1), None, 0)
         .await
         .unwrap();
     let got = db::assignments_for_profile(&pool, &KEY, profile(b, 1))
@@ -664,10 +729,10 @@ async fn credential_precedence() {
     db::offer_source(&pool, &KEY, &oa, iptv.id, b, &offer_login)
         .await
         .unwrap();
-    db::decide_offer(&pool, &ob, iptv.id, b, true)
+    db::decide_offer(&pool, PUBLIC_URL, &ob, iptv.id, b, true)
         .await
         .unwrap();
-    db::assign(&pool, &KEY, &ob, iptv.id, profile(b, 2), None, 0)
+    db::assign(&pool, INSTANCE, &ob, iptv.id, profile(b, 2), None, 0)
         .await
         .unwrap();
     let got = db::assignments_for_profile(&pool, &KEY, profile(b, 2))
@@ -689,7 +754,7 @@ async fn credential_precedence() {
     let plain = db::create_source(&pool, &KEY, &oa, a, jellyfin(None))
         .await
         .unwrap();
-    db::assign(&pool, &KEY, &oa, plain.id, profile(a, 3), None, 0)
+    db::assign(&pool, INSTANCE, &oa, plain.id, profile(a, 3), None, 0)
         .await
         .unwrap();
     let got = db::assignments_for_profile(&pool, &KEY, profile(a, 3))
@@ -711,10 +776,10 @@ async fn assignments_ordered_and_unassign() {
     let second = db::create_source(&pool, &KEY, &oa, a, jellyfin(None))
         .await
         .unwrap();
-    db::assign(&pool, &KEY, &oa, first.id, profile(a, 1), None, 5)
+    db::assign(&pool, INSTANCE, &oa, first.id, profile(a, 1), None, 5)
         .await
         .unwrap();
-    db::assign(&pool, &KEY, &oa, second.id, profile(a, 1), None, 1)
+    db::assign(&pool, INSTANCE, &oa, second.id, profile(a, 1), None, 1)
         .await
         .unwrap();
     let ids: Vec<_> = db::assignments_for_profile(&pool, &KEY, profile(a, 1))
@@ -725,7 +790,7 @@ async fn assignments_ordered_and_unassign() {
         .collect();
     assert_eq!(ids, vec![second.id, first.id]);
 
-    db::unassign(&pool, &oa, second.id, profile(a, 1))
+    db::unassign(&pool, PUBLIC_URL, &oa, second.id, profile(a, 1))
         .await
         .unwrap();
     let ids: Vec<_> = db::assignments_for_profile(&pool, &KEY, profile(a, 1))
@@ -735,12 +800,12 @@ async fn assignments_ordered_and_unassign() {
         .map(|x| x.source.id)
         .collect();
     assert_eq!(ids, vec![first.id]);
-    let err = db::unassign(&pool, &oa, second.id, profile(a, 1))
+    let err = db::unassign(&pool, PUBLIC_URL, &oa, second.id, profile(a, 1))
         .await
         .unwrap_err();
     assert!(matches!(err, Error::NotFound), "{err:?}");
 
-    let err = db::assign(&pool, &KEY, &oa, first.id, profile(a, 7), None, 0)
+    let err = db::assign(&pool, INSTANCE, &oa, first.id, profile(a, 7), None, 0)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err:?}");
@@ -758,7 +823,7 @@ async fn recipient_and_owner_may_unassign_recipient_profile() {
     for index in [1, 2] {
         db::assign(
             &pool,
-            &KEY,
+            INSTANCE,
             &actor(b),
             source.id,
             profile(b, index),
@@ -768,10 +833,10 @@ async fn recipient_and_owner_may_unassign_recipient_profile() {
         .await
         .unwrap();
     }
-    db::unassign(&pool, &actor(b), source.id, profile(b, 1))
+    db::unassign(&pool, PUBLIC_URL, &actor(b), source.id, profile(b, 1))
         .await
         .unwrap();
-    db::unassign(&pool, &actor(a), source.id, profile(b, 2))
+    db::unassign(&pool, PUBLIC_URL, &actor(a), source.id, profile(b, 2))
         .await
         .unwrap();
 }
@@ -824,7 +889,7 @@ async fn update_source_keeps_or_replaces_secret() {
     let source = db::create_source(&pool, &KEY, &oa, a, jellyfin(Some("old")))
         .await
         .unwrap();
-    db::assign(&pool, &KEY, &oa, source.id, profile(a, 2), None, 0)
+    db::assign(&pool, INSTANCE, &oa, source.id, profile(a, 2), None, 0)
         .await
         .unwrap();
     let change = |secret| UpdateSource {
