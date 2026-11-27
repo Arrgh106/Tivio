@@ -35,7 +35,12 @@ struct Browser {
 }
 
 fn browser(user: UserId) -> Browser {
-    let token = common::access_token(user, 3600);
+    browser_with(user, 3600)
+}
+
+/// A browser whose access token expires in `exp_in` seconds (refresh token `rt`).
+fn browser_with(user: UserId, exp_in: i64) -> Browser {
+    let token = common::access_token(user, exp_in);
     let session = SessionData::new(Tokens {
         access_token: token.clone(),
         refresh_token: "rt".to_owned(),
@@ -75,37 +80,67 @@ impl Browser {
     }
 }
 
+/// The session cookie a response sets, as a `Cookie` header value.
+fn set_cookie(response: &Response) -> Option<String> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .find(|c| c.starts_with("tivio_session="))
+        .map(|c| c.split(';').next().unwrap().to_owned())
+}
+
 struct Setup {
     app: Router,
     kong: MockServer,
+    gotrue: MockServer,
+    state: tivio::AppState,
     user: UserId,
     b: Browser,
 }
 
 async fn setup(test: &str) -> Option<Setup> {
+    setup_with(test, true).await
+}
+
+/// `allow_private`: TIVIO_ALLOW_PRIVATE_SOURCES (the SSRF tests turn it off).
+async fn setup_with(test: &str, allow_private: bool) -> Option<Setup> {
     let db_url = common::db_url(test)?;
     let kong = MockServer::start().await;
-    let mut config = common::config(&db_url, "http://127.0.0.1:9");
+    let gotrue = MockServer::start().await;
+    let mut config = common::config(&db_url, &gotrue.uri());
     config.kong_url = kong.uri();
+    config.allow_private_sources = allow_private;
     let state = tivio::AppState::new(config, common::pool(&db_url).await);
     let (user, _) = common::create_user(&db_url).await;
     let b = browser(user);
     Some(Setup {
-        app: tivio::app(state, web::routes()),
+        app: tivio::app(state.clone(), web::routes()),
         kong,
+        gotrue,
+        state,
         user,
         b,
     })
+}
+
+fn bearer(token: &str) -> String {
+    format!("Bearer {token}")
 }
 
 impl Setup {
     /// `sync_pull_profiles`: profile 1 without a row, 2 and 3 named; 3 uses
     /// profile 1's add-ons and plugins.
     async fn profiles(&self) {
+        self.profiles_for(&self.b.token).await;
+    }
+
+    async fn profiles_for(&self, token: &str) {
         Mock::given(method("POST"))
             .and(path("/rest/v1/rpc/sync_pull_profiles"))
             .and(has_header("apikey", "anon-key"))
-            .and(has_header("authorization", self.b.bearer().as_str()))
+            .and(has_header("authorization", bearer(token).as_str()))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 {"profile_index": 2, "name": "Kinder", "uses_primary_addons": false,
                  "uses_primary_plugins": false, "avatar_color_hex": "#FF8800"},
@@ -118,13 +153,17 @@ impl Setup {
 
     /// The table read the Nuvio dashboard makes, for `table` and profile `n`.
     async fn rows(&self, table: &str, n: u8, rows: Value) {
+        self.rows_for(table, n, rows, &self.b.token).await;
+    }
+
+    async fn rows_for(&self, table: &str, n: u8, rows: Value, token: &str) {
         Mock::given(method("GET"))
             .and(path(format!("/rest/v1/{table}")))
             .and(query_param("user_id", format!("eq.{}", self.user)))
             .and(query_param("profile_id", format!("eq.{n}")))
             .and(query_param("order", "sort_order.asc,created_at.asc"))
             .and(has_header("apikey", "anon-key"))
-            .and(has_header("authorization", self.b.bearer().as_str()))
+            .and(has_header("authorization", bearer(token).as_str()))
             .respond_with(ResponseTemplate::new(200).set_body_json(rows))
             .mount(&self.kong)
             .await;
@@ -141,6 +180,20 @@ impl Setup {
             ))
             .respond_with(ResponseTemplate::new(204))
             .expect(1)
+            .mount(&self.kong)
+            .await;
+    }
+
+    /// Expects `times` identical pushes.
+    async fn expect_push_n(&self, table: &str, n: u8, items: Value, times: u64) {
+        Mock::given(method("POST"))
+            .and(path(format!("/rest/v1/rpc/sync_push_{table}")))
+            .and(has_header("authorization", self.b.bearer().as_str()))
+            .and(body_json(
+                json!({ format!("p_{table}"): items, "p_profile_id": n }),
+            ))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(times)
             .mount(&self.kong)
             .await;
     }
@@ -424,6 +477,22 @@ async fn delete_keeps_others_and_managed_row_is_protected() {
         ))
         .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let html = body_text(response).await;
+    assert!(html.contains("Dieser Eintrag existiert nicht"), "{html}");
+    assert!(html.contains(r#"data-nav-group="sync""#), "framed: {html}");
+    // Unknown action.
+    let response = s
+        .send(s.b.post(
+            "/manage/addons/11111111-1111-1111-1111-111111111111/umdrehen",
+            &[],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(
+        body_text(response)
+            .await
+            .contains(r#"data-nav-group="sync""#)
+    );
 }
 
 #[tokio::test]
@@ -433,29 +502,43 @@ async fn move_up_and_down_swap_neighbours() {
     };
     s.profiles().await;
     s.rows("addons", 1, addon_rows()).await;
-    // "Up" on the third row swaps it with the managed row.
-    s.expect_push(
+    // R39: the managed row keeps its place. "Up" on the third row skips
+    // over it and swaps with the first; "down" on the first does the same.
+    s.expect_push_n(
         "addons",
         1,
         json!([
+            pushed("https://subs.example/manifest.json", Value::Null, false, 0),
+            pushed(MANAGED_URL, json!("Tivio"), true, 1),
             pushed(
                 "https://cinemeta.example/manifest.json",
                 json!("Cinemeta"),
                 true,
-                0
+                2
             ),
-            pushed("https://subs.example/manifest.json", Value::Null, false, 1),
-            pushed(MANAGED_URL, json!("Tivio"), true, 2),
         ]),
+        2,
     )
     .await;
-    let response = s
-        .send(s.b.post(
-            "/manage/addons/33333333-3333-3333-3333-333333333333/hoch",
-            &[],
-        ))
-        .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    for (id, action) in [
+        ("33333333-3333-3333-3333-333333333333", "hoch"),
+        ("11111111-1111-1111-1111-111111111111", "runter"),
+    ] {
+        let response = s
+            .send(s.b.post(&format!("/manage/addons/{id}/{action}"), &[]))
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{action}");
+    }
+    // The buttons: the first movable row has "up" disabled, the last "down".
+    let html = body_text(s.send(s.b.get("/manage/addons")).await).await;
+    let up_first = "/manage/addons/11111111-1111-1111-1111-111111111111/hoch?profil=1";
+    let after = &html[html.find(up_first).expect("up form of the first row")..];
+    let button = &after[..after.find("</button>").unwrap()];
+    assert!(button.contains("disabled"), "{button}");
+    let down_last = "/manage/addons/33333333-3333-3333-3333-333333333333/runter?profil=1";
+    let after = &html[html.find(down_last).expect("down form of the last row")..];
+    let button = &after[..after.find("</button>").unwrap()];
+    assert!(button.contains("disabled"), "{button}");
 
     // "Up" on the first and "down" on the last row change nothing.
     for (id, action) in [
@@ -542,11 +625,20 @@ async fn profile_outside_range_is_400_and_unknown_profile_404() {
         ] {
             let response = s.send(request).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{profil}");
+            let html = body_text(response).await;
+            assert!(html.contains("Ungültiges Profil"), "{html}");
+            assert!(html.contains(r#"data-nav-group="sync""#), "framed: {html}");
         }
     }
     // In range, but the account has no profile 5.
     let response = s.send(s.b.get("/manage/addons?profil=5")).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let html = body_text(response).await;
+    assert!(
+        html.contains("Dieses Profil gibt es in deinem Konto nicht"),
+        "{html}"
+    );
+    assert!(html.contains(r#"data-nav-group="sync""#), "framed: {html}");
 }
 
 #[tokio::test]
@@ -616,6 +708,14 @@ async fn kong_401_ends_the_session() {
     let Some(s) = setup("kong_401_ends_the_session").await else {
         return;
     };
+    // The refresh is refused too: only then does the session end.
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(query_param("grant_type", "refresh_token"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": "invalid_grant"})))
+        .expect(1)
+        .mount(&s.gotrue)
+        .await;
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/sync_pull_profiles"))
         .respond_with(ResponseTemplate::new(401).set_body_string(r#"{"message":"JWT expired"}"#))
@@ -750,4 +850,249 @@ async fn plugin_delete_all_pushes_empty_list() {
     let response = s.send(s.b.post("/manage/plugins/alle-loeschen", &[])).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/manage/plugins?profil=1");
+}
+
+// ---------------------------------------------------------------------------
+// Fix round 1
+// ---------------------------------------------------------------------------
+
+/// GoTrue answers the refresh of `rt` with `fresh`, exactly `times` times.
+async fn mount_refresh(gotrue: &MockServer, user: UserId, fresh: &str, times: u64) {
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(query_param("grant_type", "refresh_token"))
+        .and(body_json(json!({ "refresh_token": "rt" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": fresh,
+            "refresh_token": "rt-neu",
+            "expires_in": 3600,
+            "expires_at": common::now() + 3600,
+            "user": { "id": user },
+        })))
+        .expect(times)
+        .mount(gotrue)
+        .await;
+}
+
+/// R38 (b): Kong refuses the token, the handler renews the session once,
+/// repeats the call and hands the new cookie to the browser.
+#[tokio::test]
+async fn kong_401_refreshes_and_retries() {
+    let Some(s) = setup("kong_401_refreshes_and_retries").await else {
+        return;
+    };
+    // A token issued later than the browser's (different `exp`).
+    let fresh = common::access_token(s.user, 3700);
+    assert_ne!(fresh, s.b.token);
+    mount_refresh(&s.gotrue, s.user, &fresh, 1).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_profiles"))
+        .and(has_header("authorization", s.b.bearer().as_str()))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"message": "JWT expired"})))
+        .expect(1)
+        .mount(&s.kong)
+        .await;
+    s.profiles_for(&fresh).await;
+    s.rows_for("addons", 1, addon_rows(), &fresh).await;
+
+    let response = s.send(s.b.get("/manage/addons")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = set_cookie(&response).expect("renewed session cookie");
+    assert_ne!(cookie, "tivio_session=", "not a logout");
+    assert!(body_text(response).await.contains("Cinemeta"));
+
+    // The renewed cookie carries the new token: Kong accepts it directly
+    // (GoTrue allows only the one refresh above).
+    let response = s
+        .send(
+            Request::get("/manage/addons")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+/// A second 401 after the refresh ends the session (no refresh loop).
+#[tokio::test]
+async fn kong_401_after_refresh_ends_the_session() {
+    let Some(s) = setup("kong_401_after_refresh_ends_the_session").await else {
+        return;
+    };
+    let fresh = common::access_token(s.user, 3700);
+    mount_refresh(&s.gotrue, s.user, &fresh, 1).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_profiles"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(2)
+        .mount(&s.kong)
+        .await;
+    let response = s.send(s.b.get("/manage/addons")).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage/anmelden");
+    assert_eq!(set_cookie(&response).as_deref(), Some("tivio_session="));
+}
+
+/// R38 (a): a token that expires within 60 s is renewed by the middleware
+/// before the handler calls Kong.
+#[tokio::test]
+async fn near_expiry_token_is_refreshed_before_kong() {
+    let Some(mut s) = setup("near_expiry_token_is_refreshed_before_kong").await else {
+        return;
+    };
+    s.b = browser_with(s.user, 30);
+    let fresh = common::access_token(s.user, 3600);
+    mount_refresh(&s.gotrue, s.user, &fresh, 1).await;
+    // Kong knows only the new token; the old one would get wiremock's 404.
+    s.profiles_for(&fresh).await;
+    s.rows_for("addons", 1, addon_rows(), &fresh).await;
+    let response = s.send(s.b.get("/manage/addons")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = set_cookie(&response).expect("renewed session cookie");
+    assert_ne!(cookie, "tivio_session=");
+    let requests = s.kong.received_requests().await.unwrap();
+    let old = s.b.bearer();
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.headers.get("authorization").unwrap().to_str().unwrap() != old),
+        "the near-expiry token reached Kong"
+    );
+}
+
+async fn make_admin(state: &tivio::AppState, user: UserId) {
+    sqlx::query("INSERT INTO tivio.instance_admins (user_id) VALUES ($1)")
+        .bind(user)
+        .execute(&state.db)
+        .await
+        .unwrap();
+}
+
+/// SSRF guard: without TIVIO_ALLOW_PRIVATE_SOURCES a non-admin cannot make
+/// the server fetch a loopback address; nothing is requested or pushed.
+#[tokio::test]
+async fn manifest_on_private_address_blocked_for_non_admin() {
+    let Some(s) = setup_with("manifest_on_private_address_blocked_for_non_admin", false).await
+    else {
+        return;
+    };
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"Intern"}"#))
+        .expect(0)
+        .mount(&server)
+        .await;
+    s.profiles().await;
+    s.rows("addons", 1, json!([])).await;
+    s.forbid_push("addons").await;
+    for url in [
+        format!("{}/manifest.json", server.uri()),
+        format!("http://localhost:{}/manifest.json", server.address().port()),
+    ] {
+        let response = s
+            .send(s.b.post("/manage/addons/hinzufuegen", &[("url", &url)]))
+            .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{url}");
+        let html = body_text(response).await;
+        assert!(
+            html.contains("nicht erreichbar oder nicht erlaubt"),
+            "{url}: {html}"
+        );
+    }
+}
+
+/// Admins may add add-ons on private addresses (their LAN).
+#[tokio::test]
+async fn manifest_on_private_address_allowed_for_admin() {
+    let Some(s) = setup_with("manifest_on_private_address_allowed_for_admin", false).await else {
+        return;
+    };
+    make_admin(&s.state, s.user).await;
+    let server = addon_server(200, r#"{"id":"lan","name":"LAN-Katalog"}"#).await;
+    let url = format!("{}/manifest.json", server.uri());
+    s.profiles().await;
+    s.rows("addons", 1, json!([])).await;
+    s.expect_push(
+        "addons",
+        1,
+        json!([pushed(&url, json!("LAN-Katalog"), true, 0)]),
+    )
+    .await;
+    let response = s
+        .send(s.b.post(
+            "/manage/addons/hinzufuegen",
+            &[("url", &url), ("enabled", "on")],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+/// Lost update: the list changed between loading and pushing → 409,
+/// nothing written, the fresh list is shown.
+#[tokio::test]
+async fn list_changed_in_between_is_not_overwritten() {
+    let Some(s) = setup("list_changed_in_between_is_not_overwritten").await else {
+        return;
+    };
+    s.profiles().await;
+    // First read: the known list; every later read: an app added a row.
+    Mock::given(method("GET"))
+        .and(path("/rest/v1/addons"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(addon_rows()))
+        .up_to_n_times(1)
+        .mount(&s.kong)
+        .await;
+    let mut changed = addon_rows();
+    changed.as_array_mut().unwrap().push(json!({
+        "id": "66666666-6666-6666-6666-666666666666", "url": "https://neu-vom-tv.example/manifest.json",
+        "name": "Vom Fernseher", "enabled": true, "sort_order": 3, "managed_by": null
+    }));
+    s.rows("addons", 1, changed).await;
+    s.forbid_push("addons").await;
+
+    let response = s
+        .send(s.b.post(
+            "/manage/addons/11111111-1111-1111-1111-111111111111/loeschen",
+            &[],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let html = body_text(response).await;
+    assert!(html.contains("zwischenzeitlich geändert"), "{html}");
+    assert!(html.contains("Vom Fernseher"), "fresh list shown: {html}");
+}
+
+/// A failed edit keeps what was entered in the edit dialog.
+#[tokio::test]
+async fn failed_edit_keeps_entered_values() {
+    let Some(s) = setup("failed_edit_keeps_entered_values").await else {
+        return;
+    };
+    s.profiles().await;
+    s.rows("addons", 1, addon_rows()).await;
+    s.forbid_push("addons").await;
+    let response = s
+        .send(s.b.post(
+            "/manage/addons/11111111-1111-1111-1111-111111111111/bearbeiten",
+            &[("url", "ftp://falsch.example/x"), ("name", "Mein Name")],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(response).await;
+    assert!(
+        html.contains("Bitte eine gültige http(s)-Adresse"),
+        "{html}"
+    );
+    let dialog = &html[html
+        .find(r#"id="addon-edit-11111111-1111-1111-1111-111111111111""#)
+        .unwrap()..];
+    let dialog = &dialog[..dialog.find("</form>").unwrap()];
+    assert!(
+        dialog.contains(r#"value="ftp://falsch.example/x""#),
+        "{dialog}"
+    );
+    assert!(dialog.contains(r#"value="Mein Name""#), "{dialog}");
+    // The unticked checkbox stays unticked.
+    assert!(!dialog.contains("checked"), "{dialog}");
 }

@@ -282,14 +282,20 @@ async fn offer_requires_credential() {
     let (banned, _) = common::create_user(&db_url).await;
     let (disabled, _) = common::create_user(&db_url).await;
     display_name(&state.db, b, "Familie B").await;
-    display_name(&state.db, banned, "Gesperrt Bann").await;
+    // The page lists every active account of the shared test database, so
+    // the hidden accounts get names unique to this run.
+    let marker = &uuid::Uuid::new_v4().simple().to_string()[..12];
+    let banned_name = format!("Gesperrt Bann {marker}");
+    let disabled_name = format!("Gesperrt Konto {marker}");
+    display_name(&state.db, banned, &banned_name).await;
     display_name(&state.db, a, "Ich Selbst").await;
     common::ban_user(&db_url, banned).await;
     sqlx::query(
         "INSERT INTO tivio.accounts_meta (user_id, display_name, disabled_at)
-         VALUES ($1, 'Gesperrt Konto', now())",
+         VALUES ($1, $2, now())",
     )
     .bind(disabled)
+    .bind(&disabled_name)
     .execute(&state.db)
     .await
     .unwrap();
@@ -306,7 +312,7 @@ async fn offer_requires_credential() {
     for hidden in [a, banned, disabled] {
         assert!(!html.contains(&format!(r#"value="{hidden}""#)), "{hidden}");
     }
-    assert!(!html.contains("Gesperrt"), "{html}");
+    assert!(!html.contains(marker), "{html}");
 
     // No access: refused, nothing stored.
     let b_text = b.to_string();

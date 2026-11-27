@@ -650,3 +650,94 @@ async fn bootstrap_admin_skips_ineligible_accounts() {
     assert_eq!(outcome, BootstrapOutcome::NotEligible);
     assert!(!is_admin(banned).await);
 }
+
+/// R38: a token that expires within the margin is renewed before the
+/// request runs, so the handler's upstream calls never use it.
+#[tokio::test]
+async fn near_expiry_access_refreshes_proactively() {
+    let Some(db_url) = common::db_url("near_expiry_access_refreshes_proactively") else {
+        return;
+    };
+    let gotrue = MockServer::start().await;
+    let (user, _) = common::create_user(&db_url).await;
+    let fresh = common::access_token(user, 3600);
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(query_param("grant_type", "refresh_token"))
+        .and(body_json(json!({ "refresh_token": "rt-old" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": fresh,
+            "refresh_token": "rt-new",
+            "expires_in": 3600,
+            "expires_at": common::now() + 3600,
+            "user": { "id": user },
+        })))
+        .expect(1)
+        .mount(&gotrue)
+        .await;
+    let app = app(common::state(&db_url, &gotrue.uri()).await);
+
+    let soon = session(common::access_token(user, 30), "rt-old");
+    let response = app
+        .clone()
+        .oneshot(get_with_cookie("/manage/test", &cookie(&soon)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let set_cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(set_cookie.starts_with("tivio_session="), "{set_cookie}");
+    assert!(!set_cookie.contains("Max-Age=0"), "{set_cookie}");
+
+    // Far from expiry: no refresh (the mock allows exactly one).
+    let renewed = set_cookie.split(';').next().unwrap().to_owned();
+    let response = app
+        .clone()
+        .oneshot(get_with_cookie("/manage/test", &renewed))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+}
+
+/// A near-expiry token that GoTrue cannot renew right now still serves the
+/// request (it is valid); a rejected refresh ends the session.
+#[tokio::test]
+async fn near_expiry_refresh_failure() {
+    let Some(db_url) = common::db_url("near_expiry_refresh_failure") else {
+        return;
+    };
+    let gotrue = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(body_json(json!({ "refresh_token": "rt-down" })))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&gotrue)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(body_json(json!({ "refresh_token": "rt-revoked" })))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": "invalid_grant"})))
+        .mount(&gotrue)
+        .await;
+    let (user, _) = common::create_user(&db_url).await;
+    let app = app(common::state(&db_url, &gotrue.uri()).await);
+
+    let down = session(common::access_token(user, 30), "rt-down");
+    let response = app
+        .clone()
+        .oneshot(get_with_cookie("/manage/test", &cookie(&down)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get(header::SET_COOKIE).is_none());
+
+    let revoked = session(common::access_token(user, 30), "rt-revoked");
+    let response = app
+        .clone()
+        .oneshot(get_with_cookie("/manage/test", &cookie(&revoked)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let set_cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(set_cookie.contains("Max-Age=0"), "{set_cookie}");
+}

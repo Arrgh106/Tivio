@@ -686,6 +686,12 @@ async fn cannot_delete_last_admin() {
     // The last-admin guard, with every other admin gone (inside a transaction
     // that is rolled back, the test database is shared).
     let mut tx = state.db.begin().await.unwrap();
+    // Lock the table first: tests running in parallel insert and delete
+    // admin rows; deleting row by row against them could deadlock (40P01).
+    sqlx::query("LOCK TABLE tivio.instance_admins IN EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM tivio.instance_admins WHERE user_id <> $1")
         .bind(admin)
         .execute(&mut *tx)

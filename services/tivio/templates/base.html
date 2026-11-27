@@ -42,6 +42,8 @@
     <p class="nav-group-label px-0">Tivio</p>
     {% if !email.is_empty() %}<p class="mt-1.5 truncate text-[0.95rem]" title="{{ email }}">{{ email }}</p>{% endif %}
   </div>
+  <details class="sidebar-menu">
+  <summary class="sidebar-summary">{{ t.nav_menu }}</summary>
   <div class="sidebar-groups">
     {% for group in groups %}
     <div data-nav-group="{{ group.id }}">
@@ -54,6 +56,7 @@
     </div>
     {% endfor %}
   </div>
+  </details>
 </aside>
 <main id="main" class="content">
 {{ body|safe }}

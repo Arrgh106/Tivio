@@ -231,9 +231,15 @@ enum Auth {
 #[derive(Deserialize)]
 struct Claims {
     sub: UserId,
+    exp: i64,
 }
 
-fn decode_access(secret: &str, token: &str) -> Result<UserId, ErrorKind> {
+/// An access token that expires within this many seconds is renewed before
+/// the request runs, so calls made with it (Kong) do not hit its expiry.
+pub const REFRESH_MARGIN_SECS: i64 = 60;
+
+/// Subject and expiry (Unix seconds) of a valid access token.
+fn decode_access(secret: &str, token: &str) -> Result<(UserId, i64), ErrorKind> {
     let mut validation = Validation::new(Algorithm::HS256);
     validation.set_audience(&["authenticated"]);
     validation.set_required_spec_claims(&["exp", "sub", "aud"]);
@@ -243,42 +249,78 @@ fn decode_access(secret: &str, token: &str) -> Result<UserId, ErrorKind> {
         &DecodingKey::from_secret(secret.as_bytes()),
         &validation,
     )
-    .map(|data| data.claims.sub)
+    .map(|data| (data.claims.sub, data.claims.exp))
     .map_err(|e| e.into_kind())
 }
 
-async fn authenticate(state: &AppState, data: SessionData) -> Auth {
-    if data.expired(unix_now()) {
-        return Auth::Invalid;
-    }
-    let secret = &state.config.jwt_secret;
-    match decode_access(secret, &data.tokens.access_token) {
-        Ok(user_id) => return Auth::Valid(Session { user_id, data }),
-        Err(ErrorKind::ExpiredSignature) => {}
-        Err(_) => return Auth::Invalid,
-    }
+/// Why a session could not be renewed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshError {
+    /// GoTrue refused the refresh token (or answered nonsense): the session
+    /// is over.
+    Rejected,
+    /// GoTrue is unreachable, timed out or failing: try again later.
+    Unavailable,
+}
+
+/// Renews the session's tokens through GoTrue; the session id and login
+/// time stay. Used by the middleware and by handlers whose upstream call
+/// was refused with the current access token (see `web::sync`).
+pub async fn refresh_session(
+    state: &AppState,
+    data: &SessionData,
+) -> Result<SessionData, RefreshError> {
     match state.gotrue.refresh(&data.tokens.refresh_token).await {
-        Ok(renewed) => match decode_access(secret, &renewed.access_token) {
-            Ok(user_id) => Auth::Refreshed(Session {
-                user_id,
-                data: SessionData {
-                    tokens: renewed,
-                    ..data
-                },
+        Ok(renewed) => match decode_access(&state.config.jwt_secret, &renewed.access_token) {
+            Ok(_) => Ok(SessionData {
+                tokens: renewed,
+                ..data.clone()
             }),
             Err(_) => {
                 tracing::warn!("GoTrue lieferte ein ungültiges Access-Token");
-                Auth::Invalid
+                Err(RefreshError::Rejected)
             }
         },
         Err(e @ (GoTrueError::Rejected(_) | GoTrueError::Decode)) => {
             tracing::info!(error = %e, "Sitzung von GoTrue nicht erneuert, Abmeldung");
-            Auth::Invalid
+            Err(RefreshError::Rejected)
         }
         Err(e) => {
             tracing::warn!(error = %e, "Sitzung konnte nicht erneuert werden");
-            Auth::Unavailable
+            Err(RefreshError::Unavailable)
         }
+    }
+}
+
+async fn authenticate(state: &AppState, data: SessionData) -> Auth {
+    let now = unix_now();
+    if data.expired(now) {
+        return Auth::Invalid;
+    }
+    let secret = &state.config.jwt_secret;
+    // Still valid, but about to expire: renew now; if GoTrue is merely
+    // unreachable, the current token still works for this request.
+    let fallback = match decode_access(secret, &data.tokens.access_token) {
+        Ok((user_id, exp)) if exp - now > REFRESH_MARGIN_SECS => {
+            return Auth::Valid(Session { user_id, data });
+        }
+        Ok((user_id, _)) => Some(user_id),
+        Err(ErrorKind::ExpiredSignature) => None,
+        Err(_) => return Auth::Invalid,
+    };
+    match refresh_session(state, &data).await {
+        Ok(renewed) => match decode_access(secret, &renewed.tokens.access_token) {
+            Ok((user_id, _)) => Auth::Refreshed(Session {
+                user_id,
+                data: renewed,
+            }),
+            Err(_) => Auth::Invalid,
+        },
+        Err(RefreshError::Rejected) => Auth::Invalid,
+        Err(RefreshError::Unavailable) => match fallback {
+            Some(user_id) => Auth::Valid(Session { user_id, data }),
+            None => Auth::Unavailable,
+        },
     }
 }
 
@@ -514,18 +556,19 @@ impl<S: Send + Sync> FromRequestParts<S> for SessionTokens {
     }
 }
 
-/// The access token of the request's session, for calls to the Supabase
-/// interfaces on the user's behalf (see [`crate::nuvio`]). The middleware has
-/// already renewed an expired one. Rejects like [`CurrentAccount`] without a
-/// usable session. Never log it.
-pub struct AccessToken(pub String);
+/// The session of the request (GoTrue tokens, session id, login time), for
+/// calls to the Supabase interfaces on the user's behalf (see
+/// [`crate::nuvio`]). The middleware has already renewed a token that was
+/// expired or about to expire. Rejects like [`CurrentAccount`] without a
+/// usable session. Never log the tokens.
+pub struct UserSession(pub SessionData);
 
-impl FromRequestParts<AppState> for AccessToken {
+impl FromRequestParts<AppState> for UserSession {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &AppState) -> Result<Self, Self::Rejection> {
         match parts.extensions.get::<Session>() {
-            Some(session) => Ok(AccessToken(session.data.tokens.access_token.clone())),
+            Some(session) => Ok(UserSession(session.data.clone())),
             None => Err(no_session(parts)),
         }
     }

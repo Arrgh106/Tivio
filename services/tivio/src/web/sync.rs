@@ -1,43 +1,145 @@
-//! Shared parts of the sync-data pages (Nuvio dashboard sections): the
-//! profile selector (`?profil=N`, profiles 1–6 of the signed-in account) and
-//! the answers for failed Kong calls. Everything here acts on the signed-in
-//! account only, with its own access token (spec 7.9).
+//! Shared parts of the sync-data pages (Nuvio dashboard sections): calls to
+//! Kong on the user's behalf ([`UserApi`]), the profile selector
+//! (`?profil=N`, profiles 1–6 of the signed-in account) and the framed error
+//! pages. Everything here acts on the signed-in account only, with its own
+//! access token (spec 7.9).
 
 use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::extract::{FromRequestParts, Query};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use super::{Account, layout};
+use crate::AppState;
 use crate::db::MAX_PROFILES;
 use crate::i18n::{Lang, Texts};
-use crate::nuvio::{NuvioClient, NuvioError};
-use crate::session;
+use crate::nuvio::NuvioError;
+use crate::session::{self, RefreshError, SessionData};
 
-/// The `profil` query parameter: 1 when absent, `400` unless it is 1..=6.
+/// The `profil` query parameter: 1 when absent, `None` unless it is 1..=6
+/// (the page answers `400` with its frame, see [`error_page`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProfileParam(pub i16);
+pub struct ProfileParam(pub Option<i16>);
 
 impl<S: Send + Sync> FromRequestParts<S> for ProfileParam {
-    type Rejection = Response;
+    type Rejection = Infallible;
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
-        let bad = || (StatusCode::BAD_REQUEST, "Ungültiges Profil.").into_response();
-        let Query(params) = Query::<HashMap<String, String>>::from_request_parts(parts, state)
-            .await
-            .map_err(|_| bad())?;
-        match params.get("profil") {
-            None => Ok(ProfileParam(1)),
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Infallible> {
+        let Ok(Query(params)) =
+            Query::<HashMap<String, String>>::from_request_parts(parts, state).await
+        else {
+            return Ok(ProfileParam(None));
+        };
+        Ok(ProfileParam(match params.get("profil") {
+            None => Some(1),
             Some(value) => value
                 .parse::<i16>()
                 .ok()
-                .filter(|i| (1..=MAX_PROFILES).contains(i))
-                .map(ProfileParam)
-                .ok_or_else(bad),
+                .filter(|i| (1..=MAX_PROFILES).contains(i)),
+        }))
+    }
+}
+
+/// Kong calls with the session's access token. A `401` is answered once per
+/// request by renewing the session through GoTrue and repeating the call;
+/// [`UserApi::finish`] then hands the renewed session to the browser. Only
+/// when GoTrue refuses the refresh does the call fail with
+/// [`NuvioError::Unauthorized`] (→ [`session_rejected`]).
+pub struct UserApi<'a> {
+    state: &'a AppState,
+    session: Mutex<SessionData>,
+    refreshed: AtomicBool,
+}
+
+impl<'a> UserApi<'a> {
+    pub fn new(state: &'a AppState, session: SessionData) -> UserApi<'a> {
+        UserApi {
+            state,
+            session: Mutex::new(session),
+            refreshed: AtomicBool::new(false),
         }
+    }
+
+    fn token(&self) -> String {
+        self.session
+            .lock()
+            .expect("session lock")
+            .tokens
+            .access_token
+            .clone()
+    }
+
+    async fn call<T, F, Fut>(&self, f: F) -> Result<T, NuvioError>
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<T, NuvioError>>,
+    {
+        match f(self.token()).await {
+            Err(NuvioError::Unauthorized) if !self.refreshed.load(Ordering::SeqCst) => {}
+            other => return other,
+        }
+        let current = self.session.lock().expect("session lock").clone();
+        match session::refresh_session(self.state, &current).await {
+            Ok(renewed) => {
+                let token = renewed.tokens.access_token.clone();
+                *self.session.lock().expect("session lock") = renewed;
+                self.refreshed.store(true, Ordering::SeqCst);
+                f(token).await
+            }
+            Err(RefreshError::Rejected) => Err(NuvioError::Unauthorized),
+            Err(RefreshError::Unavailable) => Err(NuvioError::Unavailable),
+        }
+    }
+
+    /// See [`crate::nuvio::NuvioClient::rpc`].
+    pub async fn rpc<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        args: serde_json::Value,
+    ) -> Result<T, NuvioError> {
+        self.call(|token| {
+            let args = args.clone();
+            async move { self.state.nuvio.rpc(&token, name, args).await }
+        })
+        .await
+    }
+
+    /// See [`crate::nuvio::NuvioClient::select`].
+    pub async fn select<T: DeserializeOwned>(
+        &self,
+        table: &str,
+        query: &str,
+    ) -> Result<Vec<T>, NuvioError> {
+        self.call(|token| async move { self.state.nuvio.select(&token, table, query).await })
+            .await
+    }
+
+    /// Adds the renewed session cookie to `response` when the session was
+    /// refreshed here, unless the response sets the cookie itself (logout).
+    pub fn finish(&self, mut response: Response) -> Response {
+        if !self.refreshed.load(Ordering::SeqCst) {
+            return response;
+        }
+        let prefix = format!("{}=", session::COOKIE_NAME);
+        let sets_own = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .any(|v| v.as_bytes().starts_with(prefix.as_bytes()));
+        if !sets_own {
+            let data = self.session.lock().expect("session lock").clone();
+            let cookie = session::session_cookie(&self.state.config.secret_key, &data);
+            let value = HeaderValue::from_str(&cookie).expect("cookie is ASCII");
+            response.headers_mut().append(header::SET_COOKIE, value);
+        }
+        response
     }
 }
 
@@ -69,14 +171,8 @@ pub struct SyncProfile {
 /// The account's profiles through `sync_pull_profiles` (as the Nuvio
 /// dashboard loads them), ordered; profile 1 is always there, even without
 /// a stored row.
-pub async fn load_profiles(
-    nuvio: &NuvioClient,
-    access_token: &str,
-    t: &Texts,
-) -> Result<Vec<SyncProfile>, NuvioError> {
-    let pulled: Vec<PulledProfile> = nuvio
-        .rpc(access_token, "sync_pull_profiles", serde_json::json!({}))
-        .await?;
+pub async fn load_profiles(api: &UserApi<'_>, t: &Texts) -> Result<Vec<SyncProfile>, NuvioError> {
+    let pulled: Vec<PulledProfile> = api.rpc("sync_pull_profiles", serde_json::json!({})).await?;
     let mut profiles: Vec<SyncProfile> = pulled
         .into_iter()
         .filter(|p| (1..=MAX_PROFILES).contains(&p.profile_index))
@@ -142,8 +238,8 @@ pub fn tabs(base: &str, profiles: &[SyncProfile], active: i16) -> Vec<ProfileTab
         .collect()
 }
 
-/// `303` to the login page that also removes the session cookie: Kong
-/// refused the session's access token, so the session is useless.
+/// `303` to the login page that also removes the session cookie: the
+/// session can no longer be renewed, so it is useless.
 pub fn session_rejected() -> Response {
     let mut response = Redirect::to(session::LOGIN_PATH).into_response();
     let cookie = HeaderValue::from_str(&session::clear_cookie()).expect("cookie is ASCII");
@@ -162,20 +258,15 @@ pub fn failure_parts(t: &'static Texts, error: NuvioError) -> (StatusCode, &'sta
     }
 }
 
-/// The answer when a sync page cannot be shown at all: login on `401`,
-/// otherwise the page frame with a friendly message.
-pub fn failure(
+/// The page frame with a heading and a friendly message.
+pub fn error_page(
     lang: Lang,
     account: &Account,
     nav: layout::Nav,
     title: &str,
-    error: NuvioError,
+    status: StatusCode,
+    message: &str,
 ) -> Response {
-    if error == NuvioError::Unauthorized {
-        return session_rejected();
-    }
-    let t = lang.texts();
-    let (status, message) = failure_parts(t, error);
     let body = format!(
         r#"<h1 class="page-title">{}</h1><p role="alert" class="alert-danger mt-6">{}</p>"#,
         escape_html(title),
@@ -188,7 +279,23 @@ pub fn failure(
         .into_response()
 }
 
-/// Minimal HTML escaping for the two texts above (both are ours, but stay safe).
+/// The answer when a sync page cannot be shown at all: login when the
+/// session is over, otherwise the framed page with a friendly message.
+pub fn failure(
+    lang: Lang,
+    account: &Account,
+    nav: layout::Nav,
+    title: &str,
+    error: NuvioError,
+) -> Response {
+    if error == NuvioError::Unauthorized {
+        return session_rejected();
+    }
+    let (status, message) = failure_parts(lang.texts(), error);
+    error_page(lang, account, nav, title, status, message)
+}
+
+/// HTML escaping for the texts of [`error_page`].
 fn escape_html(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {

@@ -109,10 +109,12 @@ pub async fn admin_pool(db_url: &str) -> PgPool {
     pool(&admin_url(db_url)).await
 }
 
-/// Bans a user in `auth.users` for the next hour.
+/// Bans a user in `auth.users` for good (100 years): a shorter ban expires
+/// while the account stays in the shared test database and would show up
+/// as active in later runs.
 pub async fn ban_user(db_url: &str, id: UserId) {
     let admin = pool(&admin_url(db_url)).await;
-    sqlx::query("UPDATE auth.users SET banned_until = now() + interval '1 hour' WHERE id = $1")
+    sqlx::query("UPDATE auth.users SET banned_until = now() + interval '100 years' WHERE id = $1")
         .bind(id)
         .execute(&admin)
         .await
