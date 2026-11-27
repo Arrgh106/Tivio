@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Throwaway Postgres for Tivio integration tests.
+#   test-db.sh up    start container tivio-testdb on 127.0.0.1:55432 and apply all migrations
+#   test-db.sh down  remove the container
+#   test-db.sh url   print the connection URL of the tivio_app role
+set -euo pipefail
+
+NAME=tivio-testdb
+PORT=55432
+IMAGE=supabase/postgres:17.6.1.084
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+# Docker Desktop on Windows needs native paths for bind mounts.
+if ! WROOT=$(cd "$ROOT" && pwd -W 2>/dev/null); then WROOT=$ROOT; fi
+export MSYS_NO_PATHCONV=1
+
+admin_psql() {
+    docker exec -i "$NAME" psql -v ON_ERROR_STOP=1 -U supabase_admin -d postgres "$@"
+}
+
+baseline_applied() {
+    [ "$(admin_psql -Atqc "select exists(select 1 from nuvio_migrations.schema_migrations where version = '00000000000000')" 2>/dev/null || true)" = "t" ]
+}
+
+up() {
+    if docker ps -a --format '{{.Names}}' | grep -qx "$NAME"; then
+        echo "$NAME already exists; run '$0 down' first" >&2
+        exit 1
+    fi
+
+    # Same init scripts and environment as the db service in compose.yml.
+    docker run -d --name "$NAME" \
+        -p "127.0.0.1:$PORT:5432" \
+        -e POSTGRES_HOST=/var/run/postgresql \
+        -e PGPORT=5432 -e POSTGRES_PORT=5432 \
+        -e PGPASSWORD=test -e POSTGRES_PASSWORD=test \
+        -e PGDATABASE=postgres -e POSTGRES_DB=postgres \
+        -e JWT_SECRET=test-jwt-secret-with-at-least-32-characters \
+        -e JWT_EXP=7200 \
+        -v "$WROOT/volumes/db/realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:ro" \
+        -v "$WROOT/volumes/db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:ro" \
+        -v "$WROOT/volumes/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro" \
+        -v "$WROOT/volumes/db/jwt.sql:/docker-entrypoint-initdb.d/init-scripts/99-jwt.sql:ro" \
+        -v "$WROOT/volumes/db/_supabase.sql:/docker-entrypoint-initdb.d/migrations/97-_supabase.sql:ro" \
+        -v "$WROOT/volumes/db/logs.sql:/docker-entrypoint-initdb.d/migrations/99-logs.sql:ro" \
+        -v "$WROOT/volumes/db/pooler.sql:/docker-entrypoint-initdb.d/migrations/99-pooler.sql:ro" \
+        -v "$WROOT/database/migrations/00000000000000_baseline.sql:/docker-entrypoint-initdb.d/migrations/99999999990000-nuvio-baseline.sql:ro" \
+        -v "$WROOT/database/migrations/00000000000001_auth_trigger.sql:/docker-entrypoint-initdb.d/migrations/99999999990001-nuvio-auth-trigger.sql:ro" \
+        "$IMAGE" \
+        postgres -c config_file=/etc/postgresql/postgresql.conf -c log_min_messages=fatal >/dev/null
+
+    # Ready once init is done: same condition as the compose healthcheck.
+    for _ in $(seq 1 120); do
+        baseline_applied && break
+        sleep 2
+    done
+    if ! baseline_applied; then
+        echo "database did not become ready" >&2
+        docker logs --tail 40 "$NAME" >&2
+        exit 1
+    fi
+
+    # The storage and auth services are not part of the test database; stand in
+    # for the tables that migrations 2 and 6 expect them to have created.
+    admin_psql -q >/dev/null <<'SQL'
+CREATE SCHEMA IF NOT EXISTS storage;
+CREATE TABLE IF NOT EXISTS storage.buckets (
+    id text PRIMARY KEY, name text NOT NULL, public boolean DEFAULT false,
+    file_size_limit bigint, allowed_mime_types text[]);
+CREATE TABLE IF NOT EXISTS storage.objects (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bucket_id text, name text);
+ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS auth.sessions (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS banned_until timestamptz;
+SQL
+
+    # Remaining migrations in order, like `nuvio migrate`.
+    for migration in "$ROOT"/database/migrations/*.sql; do
+        version=$(basename "$migration")
+        version=${version%%_*}
+        applied=$(admin_psql -Atqc "select exists(select 1 from nuvio_migrations.schema_migrations where version = '$version')")
+        [ "$applied" = "t" ] && continue
+        echo "Applying $(basename "$migration")"
+        admin_psql -q < "$migration" >/dev/null
+    done
+
+    admin_psql -qc "ALTER ROLE tivio_app WITH PASSWORD 'test'" >/dev/null
+    echo "ready: $(url)"
+}
+
+down() {
+    docker rm -f -v "$NAME" >/dev/null 2>&1 || true
+}
+
+url() {
+    echo "postgres://tivio_app:test@127.0.0.1:$PORT/postgres"
+}
+
+case "${1:-}" in
+    up) up ;;
+    down) down ;;
+    url) url ;;
+    *) echo "usage: $0 up|down|url" >&2; exit 2 ;;
+esac
