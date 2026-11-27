@@ -165,6 +165,11 @@ pub struct Texts {
     pub error_plex_token: &'static str,
     pub error_jellyfin_user: &'static str,
     pub error_jellyfin_login: &'static str,
+    pub test_blocked: &'static str,
+    pub test_no_credential: &'static str,
+    pub error_internal_url_admin: &'static str,
+    pub plex_unknown_title: &'static str,
+    pub plex_unknown_text: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

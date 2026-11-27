@@ -33,6 +33,7 @@ use crate::db::{
     SourceType,
 };
 use crate::i18n::{Lang, Texts};
+use crate::net::{self, NetPolicy};
 use crate::providers::{Probe, jellyfin, plex, xtream};
 
 const LIST_PATH: &str = "/manage/quellen";
@@ -123,6 +124,12 @@ fn query_url(source: &Source) -> Option<Url> {
     Url::parse(source.internal_url.as_deref().unwrap_or(&source.public_url)).ok()
 }
 
+/// Address policy for the signed-in account's own sources: private
+/// addresses only for admins (SSRF guard, see [`crate::net`]).
+fn policy(state: &AppState, actor: &Actor) -> NetPolicy {
+    NetPolicy::for_owner(actor.is_admin, state.config.allow_private_sources)
+}
+
 async fn stored_secret(state: &AppState, actor: &Actor, source: &Source) -> Option<SourceSecret> {
     match db::source_secret(&state.db, &state.config.secret_key, actor, source.id).await {
         Ok(Some(plain)) => SourceSecret::parse(source.kind, &plain).ok().flatten(),
@@ -170,7 +177,7 @@ fn chips(t: &Texts, profiles: Vec<Profile>) -> Vec<ProfileChip> {
 }
 
 /// Form values that may be shown again: never a secret, and an address only
-/// when it carries no credentials.
+/// when it is valid.
 #[derive(Default)]
 struct Values {
     kind: String,
@@ -179,12 +186,10 @@ struct Values {
     internal_url: String,
 }
 
+/// An entered address is shown again only when it is valid (and so carries
+/// no credentials); anything else blanks the field.
 fn echo_url(value: &str) -> String {
-    if value.contains('@') {
-        String::new()
-    } else {
-        value.trim().to_owned()
-    }
+    valid_url(value).unwrap_or_default()
 }
 
 impl Values {
@@ -342,6 +347,8 @@ struct KindOption {
 struct NewTemplate<'a> {
     t: &'static Texts,
     csrf: &'a str,
+    /// Only admins get the internal-address field.
+    admin: bool,
     values: Values,
     kinds: Vec<KindOption>,
     error: Option<&'a str>,
@@ -375,6 +382,7 @@ fn new_page(
     let body = layout::render(&NewTemplate {
         t,
         csrf: &account.csrf,
+        admin: account.actor.is_admin,
         values,
         kinds,
         error,
@@ -442,7 +450,9 @@ struct Common {
 }
 
 impl SourceForm {
-    fn common(&self, t: &'static Texts) -> Result<Common, &'static str> {
+    /// Name and addresses; only admins may set an internal address (it
+    /// usually points into the private network).
+    fn common(&self, t: &'static Texts, admin: bool) -> Result<Common, &'static str> {
         let name = self.name.trim();
         if name.is_empty()
             || name.chars().count() > NAME_MAX_CHARS
@@ -453,6 +463,7 @@ impl SourceForm {
         let public_url = valid_url(&self.public_url).ok_or(t.error_source_url)?;
         let internal_url = match self.internal_url.trim() {
             "" => None,
+            _ if !admin => return Err(t.error_internal_url_admin),
             value => Some(valid_url(value).ok_or(t.error_source_url)?),
         };
         Ok(Common {
@@ -517,7 +528,7 @@ pub async fn create(
             Some(message),
         )
     };
-    let common = match form.common(t) {
+    let common = match form.common(t, account.actor.is_admin) {
         Ok(common) => common,
         Err(message) => return invalid(message),
     };
@@ -588,6 +599,8 @@ struct AccessRow {
 struct PlexConfirm {
     index: i16,
     name: String,
+    /// The owner check could not be made (as opposed to: it is the owner token).
+    unknown: bool,
 }
 
 struct JellyfinUser {
@@ -608,30 +621,39 @@ struct EditTemplate<'a> {
     error: Option<&'a str>,
     rows: Vec<AccessRow>,
     jellyfin_users: Vec<JellyfinUser>,
-    jellyfin_failed: bool,
+    /// Why the Jellyfin users could not be listed.
+    jellyfin_error: Option<&'static str>,
     plex_confirm: Option<PlexConfirm>,
+    /// Only admins get the internal-address field.
+    admin: bool,
 }
 
-/// The Jellyfin server's users, listed with the stored admin key.
+/// The Jellyfin server's users, listed with the stored admin key; the error
+/// is the message to show.
 async fn jellyfin_users(
     state: &AppState,
+    t: &'static Texts,
     actor: &Actor,
     source: &Source,
-) -> Option<Vec<(String, String)>> {
+) -> Result<Vec<(String, String)>, &'static str> {
     let Some(SourceSecret::JellyfinAdmin { admin_key }) = stored_secret(state, actor, source).await
     else {
-        return None;
+        return Err(t.jellyfin_users_failed);
     };
-    let url = query_url(source)?;
-    match within(jellyfin::list_users(&url, &admin_key)).await {
-        Some(Ok(users)) => Some(users),
+    let url = query_url(source).ok_or(t.jellyfin_users_failed)?;
+    match within(jellyfin::list_users(&url, &admin_key, policy(state, actor))).await {
+        Some(Ok(users)) => Ok(users),
+        Some(Err(e)) if net::is_blocked_anyhow(&e) => {
+            tracing::info!(source = %source.id, error = "blocked", "Jellyfin-Benutzer nicht ladbar");
+            Err(t.test_blocked)
+        }
         Some(Err(e)) => {
             tracing::info!(source = %source.id, error = %e, "Jellyfin-Benutzer nicht ladbar");
-            None
+            Err(t.jellyfin_users_failed)
         }
         None => {
             tracing::info!(source = %source.id, "Jellyfin-Benutzer: Zeitlimit");
-            None
+            Err(t.jellyfin_users_failed)
         }
     }
 }
@@ -641,8 +663,9 @@ struct EditView<'a> {
     status: StatusCode,
     values: Values,
     error: Option<&'a str>,
-    /// Profile whose Plex owner token needs the acknowledgement.
-    plex_confirm: Option<i16>,
+    /// Profile whose Plex token needs the acknowledgement, and whether the
+    /// owner check was inconclusive.
+    plex_confirm: Option<(i16, bool)>,
 }
 
 impl EditView<'_> {
@@ -707,24 +730,25 @@ async fn edit_page(
             }
         })
         .collect();
-    let (jellyfin_users, jellyfin_failed) = if source.kind == SourceType::Jellyfin {
-        match jellyfin_users(state, actor, source).await {
-            Some(users) => (
+    let (jellyfin_users, jellyfin_error) = if source.kind == SourceType::Jellyfin {
+        match jellyfin_users(state, t, actor, source).await {
+            Ok(users) => (
                 users
                     .into_iter()
                     .map(|(id, name)| JellyfinUser { id, name })
                     .collect(),
-                false,
+                None,
             ),
-            None => (Vec::new(), true),
+            Err(message) => (Vec::new(), Some(message)),
         }
     } else {
-        (Vec::new(), false)
+        (Vec::new(), None)
     };
-    let plex_confirm = plex_confirm.and_then(|index| {
+    let plex_confirm = plex_confirm.and_then(|(index, unknown)| {
         rows.iter().find(|r| r.index == index).map(|r| PlexConfirm {
             index,
             name: r.name.clone(),
+            unknown,
         })
     });
     let body = layout::render(&EditTemplate {
@@ -738,8 +762,9 @@ async fn edit_page(
         error,
         rows,
         jellyfin_users,
-        jellyfin_failed,
+        jellyfin_error,
         plex_confirm,
+        admin: actor.is_admin,
     });
     (
         status,
@@ -782,7 +807,7 @@ pub async fn update(
         Err(e) => return internal(lang, e),
     };
     let checked = async {
-        let common = form.common(t)?;
+        let common = form.common(t, actor.is_admin)?;
         let secret = match source.kind {
             SourceType::Jellyfin => match form.admin_key(t)? {
                 Some(admin_key) => {
@@ -830,7 +855,12 @@ pub async fn update(
     let secret_changed = matches!(secret, SecretChange::Set(_));
     let change = db::UpdateSource {
         name: common.name,
-        internal_url: common.internal_url,
+        // Non-admins never see or change the internal address.
+        internal_url: if actor.is_admin {
+            common.internal_url
+        } else {
+            source.internal_url.clone()
+        },
         public_url: common.public_url,
         config: source.config.clone(),
         secret,
@@ -909,17 +939,18 @@ async fn probe(state: &AppState, actor: &Actor, source: &Source) -> Probe {
         return Probe::Unreachable;
     };
     let secret = stored_secret(state, actor, source).await;
+    let policy = policy(state, actor);
     let check = async {
         match (source.kind, secret) {
             (SourceType::Jellyfin, Some(SourceSecret::JellyfinAdmin { admin_key })) => {
-                jellyfin::probe(&url, &admin_key).await
+                jellyfin::probe(&url, &admin_key, policy).await
             }
-            (SourceType::Plex, _) => plex::probe(&url).await,
+            (SourceType::Plex, _) => plex::probe(&url, policy).await,
             (SourceType::Xtream, Some(SourceSecret::Xtream { username, password })) => {
-                xtream::probe(&url, &username, &password).await
+                xtream::probe(&url, &username, &password, policy).await
             }
-            // No stored credential to test with.
-            _ => Probe::AuthFailed,
+            // No stored (or no readable) credential to test with.
+            _ => Probe::NoCredential,
         }
     };
     within(check).await.unwrap_or(Probe::Unreachable)
@@ -944,6 +975,8 @@ pub async fn test(
         Probe::Unreachable => (false, t.test_unreachable),
         Probe::AuthFailed => (false, t.test_auth_failed),
         Probe::Unexpected => (false, t.test_unexpected),
+        Probe::Blocked => (false, t.test_blocked),
+        Probe::NoCredential => (false, t.test_no_credential),
     };
     Html(layout::render(&TestTemplate { ok, text })).into_response()
 }
@@ -989,18 +1022,24 @@ async fn jellyfin_access(
         return Err(t.error_jellyfin_login);
     }
     let url = query_url(source).ok_or(t.jellyfin_users_failed)?;
-    let users = jellyfin_users(state, actor, source)
-        .await
-        .ok_or(t.jellyfin_users_failed)?;
+    let users = jellyfin_users(state, t, actor, source).await?;
     let (_, name) = users
         .into_iter()
         .find(|(id, _)| id == user_id)
         .ok_or(t.error_jellyfin_user)?;
-    match within(jellyfin::user_token(&url, &name, &form.password)).await {
+    match within(jellyfin::user_token(
+        &url,
+        &name,
+        &form.password,
+        policy(state, actor),
+    ))
+    .await
+    {
         Some(Ok(token)) => Ok(AccessCredential::Jellyfin {
             user_id: user_id.to_owned(),
             token,
         }),
+        Some(Err(e)) if net::is_blocked_anyhow(&e) => Err(t.test_blocked),
         Some(Err(e)) => {
             tracing::info!(source = %source.id, error = %e, "Jellyfin-Profilzugang: Anmeldung fehlgeschlagen");
             Err(t.error_jellyfin_login)
@@ -1009,12 +1048,18 @@ async fn jellyfin_access(
     }
 }
 
-async fn is_owner_token(source: &Source, token: &str) -> bool {
+/// The Plex owner check; a timeout or failure is [`plex::OwnerCheck::Unknown`].
+async fn owner_check(
+    state: &AppState,
+    actor: &Actor,
+    source: &Source,
+    token: &str,
+) -> plex::OwnerCheck {
     match query_url(source) {
-        Some(url) => within(plex::is_owner_token(&url, token))
+        Some(url) => within(plex::owner_check(&url, token, policy(state, actor)))
             .await
-            .unwrap_or(false),
-        None => false,
+            .unwrap_or(plex::OwnerCheck::Unknown),
+        None => plex::OwnerCheck::Unknown,
     }
 }
 
@@ -1026,8 +1071,9 @@ enum Access {
     Keep,
     /// Show the edit page again with this message.
     Invalid(&'static str),
-    /// Plex owner token without acknowledgement.
-    ConfirmOwner,
+    /// Plex owner token (or one that could not be checked, `true`) without
+    /// acknowledgement.
+    ConfirmOwner(bool),
 }
 
 async fn own_access(
@@ -1056,8 +1102,12 @@ async fn own_access(
             if !valid_secret(token) {
                 return Access::Invalid(t.error_plex_token);
             }
-            if form.owner_ack.is_empty() && is_owner_token(source, token).await {
-                return Access::ConfirmOwner;
+            if form.owner_ack.is_empty() {
+                match owner_check(state, actor, source, token).await {
+                    plex::OwnerCheck::NotOwner => {}
+                    plex::OwnerCheck::Owner => return Access::ConfirmOwner(false),
+                    plex::OwnerCheck::Unknown => return Access::ConfirmOwner(true),
+                }
             }
             Access::Save(Some(AccessCredential::Plex {
                 token: token.to_owned(),
@@ -1161,10 +1211,10 @@ pub async fn assign(
                     };
                     return edit_page(&state, lang, &account, source, view).await;
                 }
-                Access::ConfirmOwner => {
+                Access::ConfirmOwner(unknown) => {
                     let view = EditView {
                         status: StatusCode::UNPROCESSABLE_ENTITY,
-                        plex_confirm: Some(index),
+                        plex_confirm: Some((index, unknown)),
                         ..EditView::of(source)
                     };
                     return edit_page(&state, lang, &account, source, view).await;

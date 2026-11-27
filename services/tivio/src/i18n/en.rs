@@ -151,4 +151,9 @@ pub const TEXTS: Texts = Texts {
     error_plex_token: "Please enter a Plex token.",
     error_jellyfin_user: "Please choose a Jellyfin user.",
     error_jellyfin_login: "Signing in to Jellyfin failed. Check the password.",
+    test_blocked: "Address not allowed. Only public addresses are permitted for this source.",
+    test_no_credential: "No credentials stored.",
+    error_internal_url_admin: "Only administrators can set an internal address.",
+    plex_unknown_title: "Could not check whether this token has full access.",
+    plex_unknown_text: "If it is the server owner's token, a profile gets full access to all libraries and settings with it. Enter the token again and confirm to save.",
 };

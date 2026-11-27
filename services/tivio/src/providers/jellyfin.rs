@@ -12,7 +12,7 @@
 //! `Authorization` header; stream URLs use `public` and carry `api_key=` because
 //! playback devices need it in the URL. URLs with tokens are never logged.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -21,6 +21,7 @@ use serde::Deserialize;
 
 use super::index_cache::{IndexCache, KindIndex};
 use super::{MediaRef, StreamCandidate, StreamProvider};
+use crate::net::{self, NetPolicy};
 
 const PAGE_SIZE: usize = 500;
 const MAX_PAGES: usize = 100;
@@ -30,6 +31,8 @@ pub struct Jellyfin {
     pub public: Url,
     pub token: String,
     pub cache: Arc<JellyfinIndexCache>,
+    /// Which addresses `internal` may resolve to (see [`crate::net`]).
+    pub policy: NetPolicy,
 }
 
 /// Provider-id to item-id maps of one user's library.
@@ -50,17 +53,22 @@ impl JellyfinIndexCache {
         Self(IndexCache::with_ttl(ttl))
     }
 
-    async fn index(&self, internal: &Url, token: &str) -> anyhow::Result<Arc<Index>> {
+    async fn index(
+        &self,
+        internal: &Url,
+        token: &str,
+        policy: NetPolicy,
+    ) -> anyhow::Result<Arc<Index>> {
         self.0
-            .get("Jellyfin", internal, token, |u, t| async move {
-                build_index(&u, &t).await
+            .get("Jellyfin", internal, token, move |u, t| async move {
+                build_index(&u, &t, policy).await
             })
             .await
     }
 }
 
 /// One paged pass over movies and series; covers IMDb and TMDB ids.
-async fn build_index(internal: &Url, token: &str) -> anyhow::Result<Index> {
+async fn build_index(internal: &Url, token: &str, policy: NetPolicy) -> anyhow::Result<Index> {
     let mut index = Index::default();
     for page in 0..MAX_PAGES {
         let start = (page * PAGE_SIZE).to_string();
@@ -68,6 +76,7 @@ async fn build_index(internal: &Url, token: &str) -> anyhow::Result<Index> {
         let r = get_items(
             internal,
             token,
+            policy,
             &["Items"],
             &[
                 ("includeItemTypes", "Movie,Series"),
@@ -103,12 +112,14 @@ async fn build_index(internal: &Url, token: &str) -> anyhow::Result<Index> {
 async fn get_items(
     internal: &Url,
     token: &str,
+    policy: NetPolicy,
     segments: &[&str],
     query: &[(&str, &str)],
 ) -> anyhow::Result<ItemsResult> {
+    net::check_url(internal, policy)?;
     let mut url = endpoint(internal, segments);
     url.query_pairs_mut().extend_pairs(query);
-    let resp = client()
+    let resp = client(policy)
         .get(url)
         .header("Authorization", auth_header(token))
         .send()
@@ -125,14 +136,11 @@ async fn get_items(
         .context("Jellyfin-Antwort nicht lesbar")
 }
 
-pub(super) fn client() -> &'static Client {
-    static C: OnceLock<Client> = OnceLock::new();
-    C.get_or_init(|| {
-        Client::builder()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .expect("reqwest client")
-    })
+/// Clients per address policy; redirects are never followed (the token
+/// header would travel along).
+fn client(policy: NetPolicy) -> &'static Client {
+    static CLIENTS: net::Clients = net::Clients::new(Duration::from_secs(10));
+    CLIENTS.get(policy)
 }
 
 #[derive(Deserialize, Default)]
@@ -187,7 +195,7 @@ fn auth_header(token: &str) -> String {
 
 impl Jellyfin {
     async fn get(&self, segments: &[&str], query: &[(&str, &str)]) -> anyhow::Result<ItemsResult> {
-        get_items(&self.internal, &self.token, segments, query).await
+        get_items(&self.internal, &self.token, self.policy, segments, query).await
     }
 
     /// Looks all item ids (one per library copy) up in the (cached) index.
@@ -197,7 +205,10 @@ impl Jellyfin {
         imdb: Option<&str>,
         tmdb: Option<u64>,
     ) -> anyhow::Result<Vec<String>> {
-        let index = self.cache.index(&self.internal, &self.token).await?;
+        let index = self
+            .cache
+            .index(&self.internal, &self.token, self.policy)
+            .await?;
         let kind = if series { &index.series } else { &index.movies };
         Ok(kind.find(imdb, tmdb))
     }
@@ -324,10 +335,13 @@ impl StreamProvider for Jellyfin {
 }
 
 /// Connection test with the admin key: `GET /Users` must answer with a list.
-pub async fn probe(internal: &Url, admin_key: &str) -> super::Probe {
+pub async fn probe(internal: &Url, admin_key: &str, policy: NetPolicy) -> super::Probe {
     #[derive(Deserialize)]
     struct AnyUser {}
-    let result = client()
+    if net::check_url(internal, policy).is_err() {
+        return super::Probe::Blocked;
+    }
+    let result = client(policy)
         .get(endpoint(internal, &["Users"]))
         .header("Authorization", auth_header(admin_key))
         .send()
@@ -336,14 +350,19 @@ pub async fn probe(internal: &Url, admin_key: &str) -> super::Probe {
 }
 
 /// All users of the server (admin key). Returns `(id, name)`.
-pub async fn list_users(internal: &Url, admin_key: &str) -> anyhow::Result<Vec<(String, String)>> {
+pub async fn list_users(
+    internal: &Url,
+    admin_key: &str,
+    policy: NetPolicy,
+) -> anyhow::Result<Vec<(String, String)>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct User {
         id: String,
         name: String,
     }
-    let resp = client()
+    net::check_url(internal, policy)?;
+    let resp = client(policy)
         .get(endpoint(internal, &["Users"]))
         .header("Authorization", auth_header(admin_key))
         .send()
@@ -363,13 +382,19 @@ pub async fn list_users(internal: &Url, admin_key: &str) -> anyhow::Result<Vec<(
 }
 
 /// Logs in by name and returns the user's access token. The password is not kept.
-pub async fn user_token(internal: &Url, username: &str, password: &str) -> anyhow::Result<String> {
+pub async fn user_token(
+    internal: &Url,
+    username: &str,
+    password: &str,
+    policy: NetPolicy,
+) -> anyhow::Result<String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Auth {
         access_token: String,
     }
-    let resp = client()
+    net::check_url(internal, policy)?;
+    let resp = client(policy)
         .post(endpoint(internal, &["Users", "AuthenticateByName"]))
         .header(
             "Authorization",

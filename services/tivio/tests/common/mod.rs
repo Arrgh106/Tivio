@@ -53,6 +53,9 @@ pub fn config(db_url: &str, gotrue_url: &str) -> Config {
         bootstrap_admin_email: None,
         listen: "127.0.0.1:0".parse().unwrap(),
         proxy_hops: 1,
+        // The fixtures talk to wiremock on 127.0.0.1; the SSRF tests switch
+        // this off again (see `web_sources.rs`).
+        allow_private_sources: true,
     }
 }
 

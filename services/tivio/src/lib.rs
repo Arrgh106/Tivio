@@ -8,6 +8,7 @@ pub mod crypto;
 pub mod db;
 pub mod gotrue;
 pub mod i18n;
+pub mod net;
 pub mod providers;
 pub mod redact;
 pub mod session;

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tivio::net::NetPolicy;
 use tivio::providers::jellyfin::{Jellyfin, JellyfinIndexCache, list_users, user_token};
 use tivio::providers::{MediaRef, StreamCandidate, StreamProvider, label};
 use wiremock::matchers::{body_json, header, method, path, query_param};
@@ -26,6 +27,7 @@ fn provider_with(server: &MockServer, token: &str, cache: &Arc<JellyfinIndexCach
         public: "https://jelly.example.org/".parse().unwrap(),
         token: token.into(),
         cache: cache.clone(),
+        policy: NetPolicy::AllowPrivate,
     }
 }
 
@@ -307,14 +309,22 @@ async fn errors_do_not_leak_secrets() {
         public: "https://jelly.example.org/".parse().unwrap(),
         token: "SECRETTOKEN".into(),
         cache: Arc::default(),
+        policy: NetPolicy::AllowPrivate,
     };
     let e = format!("{:#}", p.streams(&movie()).await.unwrap_err());
     assert!(!e.contains("SECRETTOKEN"), "{e}");
-    let e = format!("{:#}", list_users(&dead, "ADMINKEY").await.unwrap_err());
+    let e = format!(
+        "{:#}",
+        list_users(&dead, "ADMINKEY", NetPolicy::AllowPrivate)
+            .await
+            .unwrap_err()
+    );
     assert!(!e.contains("ADMINKEY"), "{e}");
     let e = format!(
         "{:#}",
-        user_token(&dead, "Anna", "PASSWORD").await.unwrap_err()
+        user_token(&dead, "Anna", "PASSWORD", NetPolicy::AllowPrivate)
+            .await
+            .unwrap_err()
     );
     assert!(!e.contains("PASSWORD"), "{e}");
 }
@@ -337,9 +347,19 @@ async fn redirect_target_with_token_is_not_echoed() {
         .mount(&server)
         .await;
     let url: reqwest::Url = server.uri().parse().unwrap();
-    let e = format!("{:#}", list_users(&url, "ADMINKEY").await.unwrap_err());
+    let e = format!(
+        "{:#}",
+        list_users(&url, "ADMINKEY", NetPolicy::AllowPrivate)
+            .await
+            .unwrap_err()
+    );
     assert!(!e.contains("LEAKME") && !e.contains("ADMINKEY"), "{e}");
-    let e = format!("{:#}", user_token(&url, "Anna", "PW").await.unwrap_err());
+    let e = format!(
+        "{:#}",
+        user_token(&url, "Anna", "PW", NetPolicy::AllowPrivate)
+            .await
+            .unwrap_err()
+    );
     assert!(!e.contains("LEAKME"), "{e}");
     let e = format!(
         "{:#}",
@@ -357,9 +377,13 @@ async fn list_users_uses_admin_key() {
         .respond_with(json("users.json"))
         .mount(&server)
         .await;
-    let u = list_users(&server.uri().parse().unwrap(), "ADMIN")
-        .await
-        .unwrap();
+    let u = list_users(
+        &server.uri().parse().unwrap(),
+        "ADMIN",
+        NetPolicy::AllowPrivate,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         u,
         vec![
@@ -386,9 +410,14 @@ async fn user_token_authenticates_by_name() {
         .respond_with(json("auth.json"))
         .mount(&server)
         .await;
-    let t = user_token(&server.uri().parse().unwrap(), "Anna", "geheim")
-        .await
-        .unwrap();
+    let t = user_token(
+        &server.uri().parse().unwrap(),
+        "Anna",
+        "geheim",
+        NetPolicy::AllowPrivate,
+    )
+    .await
+    .unwrap();
     assert_eq!(t, "USERTOKEN");
 
     let bad = MockServer::start().await;
@@ -396,9 +425,14 @@ async fn user_token_authenticates_by_name() {
         .respond_with(ResponseTemplate::new(401))
         .mount(&bad)
         .await;
-    let e = user_token(&bad.uri().parse().unwrap(), "Anna", "geheim")
-        .await
-        .unwrap_err();
+    let e = user_token(
+        &bad.uri().parse().unwrap(),
+        "Anna",
+        "geheim",
+        NetPolicy::AllowPrivate,
+    )
+    .await
+    .unwrap_err();
     assert!(!format!("{e:#}").contains("geheim"));
 }
 

@@ -9,7 +9,9 @@ use std::hash::Hash;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use reqwest::{Client, Url, redirect};
+use reqwest::{Client, Url};
+
+use crate::net::NetPolicy;
 use serde::Deserialize;
 
 const MAX_ENTRIES: usize = 10_000;
@@ -45,18 +47,17 @@ impl Tmdb {
             "https://api.themoviedb.org/"
                 .parse()
                 .expect("static TMDB URL"),
+            NetPolicy::Public,
         )
     }
 
-    pub fn with_base_url(key: Option<String>, base: Url) -> Self {
+    /// TMDB at another base URL; production always uses [`Tmdb::new`] with
+    /// the public-only policy, tests pass a local mock with `AllowPrivate`.
+    pub fn with_base_url(key: Option<String>, base: Url, policy: NetPolicy) -> Self {
         Self {
             key: key.filter(|k| !k.is_empty()),
             base,
-            client: Client::builder()
-                .timeout(Duration::from_secs(5))
-                .redirect(redirect::Policy::none())
-                .build()
-                .expect("reqwest client"),
+            client: crate::net::client(policy, Duration::from_secs(5)),
             cache: Mutex::new(TtlCache::new(MAX_ENTRIES)),
         }
     }

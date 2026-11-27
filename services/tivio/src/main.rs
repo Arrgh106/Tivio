@@ -13,6 +13,11 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let config = Config::from_env()?;
+    if config.allow_private_sources {
+        tracing::warn!(
+            "TIVIO_ALLOW_PRIVATE_SOURCES ist an: Quellen aller Konten dürfen private Adressen erreichen (nur für Tests)"
+        );
+    }
     let pool = db::connect(&config.database_url)
         .await
         .context("Datenbankverbindung fehlgeschlagen")?;

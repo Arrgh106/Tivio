@@ -238,6 +238,49 @@ async fn unknown_key_empty_streams() {
     );
 }
 
+/// Sources of non-admins must not reach private addresses (R33): with the
+/// production default the stream lookup sends nothing to a loopback server;
+/// once the owner is an admin the same source works.
+#[tokio::test]
+async fn private_source_of_non_admin_is_not_queried() {
+    let Some(url) = common::db_url("private_source_of_non_admin_is_not_queried") else {
+        return;
+    };
+    let pool = common::pool(&url).await;
+    let mut config = common::config(&url, "http://127.0.0.1:9");
+    config.allow_private_sources = false;
+    let app = tivio::app(
+        tivio::AppState::new(config, common::pool(&url).await),
+        Router::new(),
+    );
+    let (a, _) = common::create_user(&url).await;
+    let server = MockServer::start().await;
+    mount_plex(
+        &server,
+        "TOK-A",
+        fixture("movie_detail.json"),
+        Duration::ZERO,
+    )
+    .await;
+    let s = plex_source(&pool, a, "privat", &server).await;
+    let p = profile(a, 1);
+    assign(&pool, &s, p, Some("TOK-A"), 0).await;
+    let key = addon_key(&pool, p).await;
+
+    assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "a blocked source reached the server"
+    );
+
+    sqlx::query("INSERT INTO tivio.instance_admins (user_id) VALUES ($1)")
+        .bind(a)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(streams(&app, &key, "movie", "tt0133093").await.len(), 2);
+}
+
 #[tokio::test]
 async fn stream_object_shape() {
     let Some((url, pool, app)) = setup("stream_object_shape").await else {

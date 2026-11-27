@@ -16,11 +16,11 @@
 //! [`super::redact_url`].
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use reqwest::{Client, Url, redirect};
+use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -28,6 +28,7 @@ use serde_json::Value;
 use super::index_cache::IndexCache;
 use super::jellyfin::endpoint;
 use super::{MediaRef, StreamCandidate, StreamProvider};
+use crate::net::{self, NetPolicy};
 use crate::tmdb::{MediaKind, Tmdb};
 
 /// Refresh interval of the catalogue index.
@@ -40,6 +41,8 @@ pub struct Xtream {
     pub pass: String,
     pub tmdb: Arc<Tmdb>,
     pub cache: Arc<XtreamIndexCache>,
+    /// Which addresses `internal` may resolve to (see [`crate::net`]).
+    pub policy: NetPolicy,
 }
 
 /// TMDB id -> playable items of one Xtream account.
@@ -67,20 +70,30 @@ impl XtreamIndexCache {
 
     async fn index(&self, x: &Xtream) -> anyhow::Result<Arc<XtreamIndex>> {
         let creds = format!("{}:{}", x.user, x.pass);
-        let (user, pass) = (x.user.clone(), x.pass.clone());
+        let (user, pass, policy) = (x.user.clone(), x.pass.clone(), x.policy);
         self.0
-            .get("Xtream", &x.internal, &creds, |internal, _| async move {
-                XtreamIndex::refresh(&internal, &user, &pass).await
-            })
+            .get(
+                "Xtream",
+                &x.internal,
+                &creds,
+                move |internal, _| async move {
+                    XtreamIndex::refresh(&internal, &user, &pass, policy).await
+                },
+            )
             .await
     }
 }
 
 impl XtreamIndex {
     /// Loads `get_vod_streams` and `get_series` and builds the index.
-    pub async fn refresh(internal: &Url, user: &str, pass: &str) -> anyhow::Result<Self> {
-        let vod: Vec<VodItem> = api(internal, user, pass, "get_vod_streams", &[]).await?;
-        let series: Vec<SeriesItem> = api(internal, user, pass, "get_series", &[]).await?;
+    pub async fn refresh(
+        internal: &Url,
+        user: &str,
+        pass: &str,
+        policy: NetPolicy,
+    ) -> anyhow::Result<Self> {
+        let vod: Vec<VodItem> = api(internal, user, pass, policy, "get_vod_streams", &[]).await?;
+        let series: Vec<SeriesItem> = api(internal, user, pass, policy, "get_series", &[]).await?;
         let mut index = Self::default();
         for v in vod {
             let (Some(tmdb), Some(id), Some(ext)) = (
@@ -148,23 +161,17 @@ fn valid_extension(e: &str) -> bool {
     !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-fn client() -> &'static Client {
-    static C: OnceLock<Client> = OnceLock::new();
-    C.get_or_init(|| {
-        Client::builder()
-            // catalogues can be large
-            .timeout(Duration::from_secs(120))
-            // the credentials are part of the URL and would follow a redirect
-            .redirect(redirect::Policy::none())
-            .build()
-            .expect("reqwest client")
-    })
+/// Clients per address policy. Catalogues can be large (long timeout); the
+/// credentials are part of the URL, so redirects are never followed.
+fn client(policy: NetPolicy) -> &'static Client {
+    static CLIENTS: net::Clients = net::Clients::new(Duration::from_secs(120));
+    CLIENTS.get(policy)
 }
 
 /// Connection test: `GET player_api.php?username=..&password=..` (no action)
 /// answers with `user_info.auth` 1 for a valid login and 0 otherwise. The
 /// URL (it holds the credentials) is never logged or returned.
-pub async fn probe(internal: &Url, user: &str, pass: &str) -> super::Probe {
+pub async fn probe(internal: &Url, user: &str, pass: &str, policy: NetPolicy) -> super::Probe {
     #[derive(Deserialize)]
     struct Login {
         user_info: UserInfo,
@@ -178,7 +185,10 @@ pub async fn probe(internal: &Url, user: &str, pass: &str) -> super::Probe {
     url.query_pairs_mut()
         .append_pair("username", user)
         .append_pair("password", pass);
-    let result = client().get(url).send().await;
+    if net::check_url(internal, policy).is_err() {
+        return super::Probe::Blocked;
+    }
+    let result = client(policy).get(url).send().await;
     super::Probe::from_response(result, |login: Login| match login.user_info.auth {
         Value::Number(n) if n.as_u64() == Some(1) => super::Probe::Connected,
         Value::String(s) if s.trim() == "1" => super::Probe::Connected,
@@ -193,16 +203,18 @@ async fn api<T: DeserializeOwned>(
     internal: &Url,
     user: &str,
     pass: &str,
+    policy: NetPolicy,
     action: &str,
     extra: &[(&str, &str)],
 ) -> anyhow::Result<T> {
+    net::check_url(internal, policy)?;
     let mut url = endpoint(internal, &["player_api.php"]);
     url.query_pairs_mut()
         .append_pair("username", user)
         .append_pair("password", pass)
         .append_pair("action", action)
         .extend_pairs(extra);
-    let resp = client()
+    let resp = client(policy)
         .get(url)
         .send()
         .await
@@ -284,6 +296,7 @@ impl StreamProvider for Xtream {
                         &self.internal,
                         &self.user,
                         &self.pass,
+                        self.policy,
                         "get_series_info",
                         &[("series_id", &series_id.to_string())],
                     )

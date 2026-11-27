@@ -25,6 +25,11 @@ pub struct Config {
     /// Number of reverse proxies in front of the service, Caddy included
     /// (TIVIO_PROXY_HOPS); decides which `X-Forwarded-For` entry is the client.
     pub proxy_hops: u8,
+    /// DANGEROUS, for tests and local development only
+    /// (`TIVIO_ALLOW_PRIVATE_SOURCES=true`): sources of every account may
+    /// reach private and loopback addresses. By default only sources owned
+    /// by admins may (SSRF guard, see [`crate::net`]).
+    pub allow_private_sources: bool,
 }
 
 impl Config {
@@ -68,6 +73,11 @@ impl Config {
                     .context("TIVIO_PROXY_HOPS muss eine Zahl von 0 bis 255 sein")?,
                 None => DEFAULT_PROXY_HOPS,
             },
+            allow_private_sources: match optional("TIVIO_ALLOW_PRIVATE_SOURCES").as_deref() {
+                None | Some("false" | "0") => false,
+                Some("true" | "1") => true,
+                Some(_) => bail!("TIVIO_ALLOW_PRIVATE_SOURCES muss true oder false sein"),
+            },
         })
     }
 }
@@ -95,6 +105,7 @@ impl fmt::Debug for Config {
             .field("bootstrap_admin_email", &self.bootstrap_admin_email)
             .field("listen", &self.listen)
             .field("proxy_hops", &self.proxy_hops)
+            .field("allow_private_sources", &self.allow_private_sources)
             .finish_non_exhaustive()
     }
 }
@@ -141,6 +152,14 @@ mod tests {
         assert_eq!(config.listen, "0.0.0.0:8080".parse().unwrap());
         assert_eq!(config.tmdb_api_key, None);
         assert_eq!(config.bootstrap_admin_email.as_deref(), Some("a@b.de"));
+    }
+
+    #[test]
+    fn private_sources_off_by_default() {
+        assert!(!load(&env(&[])).unwrap().allow_private_sources);
+        let on = load(&env(&[("TIVIO_ALLOW_PRIVATE_SOURCES", "true")])).unwrap();
+        assert!(on.allow_private_sources);
+        assert!(load(&env(&[("TIVIO_ALLOW_PRIVATE_SOURCES", "ja")])).is_err());
     }
 
     #[test]

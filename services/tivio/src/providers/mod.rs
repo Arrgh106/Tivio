@@ -19,6 +19,10 @@ pub enum Probe {
     AuthFailed,
     /// Something answered, but not like this server type does.
     Unexpected,
+    /// The address is not allowed for this source (see [`crate::net`]).
+    Blocked,
+    /// No credential is stored to test with.
+    NoCredential,
 }
 
 impl Probe {
@@ -27,8 +31,10 @@ impl Probe {
         result: reqwest::Result<reqwest::Response>,
         check: impl FnOnce(T) -> Probe,
     ) -> Probe {
-        let Ok(resp) = result else {
-            return Probe::Unreachable;
+        let resp = match result {
+            Ok(resp) => resp,
+            Err(e) if crate::net::is_blocked_error(&e) => return Probe::Blocked,
+            Err(_) => return Probe::Unreachable,
         };
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {

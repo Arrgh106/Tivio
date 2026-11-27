@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tivio::net::NetPolicy;
 use tivio::providers::plex::{Plex, PlexIndexCache, is_owner_token};
 use tivio::providers::{MediaRef, StreamProvider};
 use wiremock::matchers::{header, method, path, query_param};
@@ -21,6 +22,7 @@ fn provider_with(server: &MockServer, token: &str, cache: &Arc<PlexIndexCache>) 
         public: "https://plex.example.org/".parse().unwrap(),
         token: token.into(),
         cache: cache.clone(),
+        policy: NetPolicy::AllowPrivate,
     }
 }
 
@@ -392,6 +394,7 @@ async fn errors_do_not_leak_secrets() {
         public: "https://plex.example.org/".parse().unwrap(),
         token: "SECRETTOKEN".into(),
         cache: Arc::default(),
+        policy: NetPolicy::AllowPrivate,
     };
     let e = format!("{:#}", p.streams(&movie()).await.unwrap_err());
     assert!(!e.contains("SECRETTOKEN"), "{e}");
@@ -419,7 +422,14 @@ async fn redirect_target_with_token_is_not_echoed() {
     );
     assert!(!e.contains("LEAKME") && !e.contains("PROFILETOKEN"), "{e}");
     // the owner check swallows errors and must not report an owner on a redirect
-    assert!(!is_owner_token(&server.uri().parse().unwrap(), "PROFILETOKEN").await);
+    assert!(
+        !is_owner_token(
+            &server.uri().parse().unwrap(),
+            "PROFILETOKEN",
+            NetPolicy::AllowPrivate
+        )
+        .await
+    );
     assert!(
         target.received_requests().await.unwrap().is_empty(),
         "redirect must not be followed"
@@ -441,7 +451,12 @@ async fn owner_check(resp: ResponseTemplate, token: &str) -> bool {
         .respond_with(resp)
         .mount(&server)
         .await;
-    is_owner_token(&server.uri().parse().unwrap(), token).await
+    is_owner_token(
+        &server.uri().parse().unwrap(),
+        token,
+        NetPolicy::AllowPrivate,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -455,7 +470,7 @@ async fn owner_token_detected() {
     // 401 / unreachable: not owner
     assert!(!owner_check(ResponseTemplate::new(401), "SHARED").await);
     let dead: reqwest::Url = "http://127.0.0.1:1/".parse().unwrap();
-    assert!(!is_owner_token(&dead, "OWNER").await);
+    assert!(!is_owner_token(&dead, "OWNER", NetPolicy::AllowPrivate).await);
 }
 
 #[tokio::test]
@@ -467,7 +482,14 @@ async fn owner_check_sends_token_in_header_only() {
         .respond_with(account(Some("OWNER")))
         .mount(&server)
         .await;
-    assert!(is_owner_token(&server.uri().parse().unwrap(), "OWNER").await);
+    assert!(
+        is_owner_token(
+            &server.uri().parse().unwrap(),
+            "OWNER",
+            NetPolicy::AllowPrivate
+        )
+        .await
+    );
     for r in server.received_requests().await.unwrap() {
         assert!(!r.url.as_str().contains("OWNER"));
     }
@@ -578,4 +600,42 @@ async fn failing_section_is_skipped_but_all_failing_is_an_error() {
     }
     let e = format!("{:#}", provider(&down).streams(&movie()).await.unwrap_err());
     assert!(!e.contains("PROFILETOKEN"), "{e}");
+}
+
+/// R32: a failed check is `Unknown` (the UI then warns), never "not owner".
+#[tokio::test]
+async fn owner_check_is_tri_state() {
+    use tivio::providers::plex::{OwnerCheck, owner_check as check};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/myplex/account"))
+        .and(header("X-Plex-Token", "SHARED"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/myplex/account"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let url = server.uri().parse().unwrap();
+    assert_eq!(
+        check(&url, "SHARED", NetPolicy::AllowPrivate).await,
+        OwnerCheck::NotOwner
+    );
+    assert_eq!(
+        check(&url, "OTHER", NetPolicy::AllowPrivate).await,
+        OwnerCheck::Unknown
+    );
+    let dead = "http://127.0.0.1:9".parse().unwrap();
+    assert_eq!(
+        check(&dead, "X", NetPolicy::AllowPrivate).await,
+        OwnerCheck::Unknown
+    );
+    // A blocked address is not asked at all.
+    assert_eq!(
+        check(&url, "SHARED", NetPolicy::Public).await,
+        OwnerCheck::Unknown
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }

@@ -25,6 +25,7 @@ use sqlx::PgPool;
 
 use crate::AppState;
 use crate::db::{AccessCredential, Assignment, Credential, ProfileRef, Source};
+use crate::net::{self, NetPolicy};
 use crate::providers::jellyfin::Jellyfin;
 use crate::providers::plex::Plex;
 use crate::providers::xtream::Xtream;
@@ -236,18 +237,24 @@ fn provider_for(
         Some(u) if !u.is_empty() => u.parse().map_err(|_| "url")?,
         _ => public.clone(),
     };
+    let policy = NetPolicy::for_owner(a.owner_is_admin, state.config.allow_private_sources);
+    if net::check_url(&internal, policy).is_err() {
+        return Err("blocked");
+    }
     Ok(Some(match credential {
         AccessCredential::Jellyfin { token, .. } => Box::new(Jellyfin {
             internal,
             public,
             token,
             cache: state.jellyfin_index.clone(),
+            policy,
         }),
         AccessCredential::Plex { token } => Box::new(Plex {
             internal,
             public,
             token,
             cache: state.plex_index.clone(),
+            policy,
         }),
         AccessCredential::Xtream { username, password } => Box::new(Xtream {
             internal,
@@ -256,6 +263,7 @@ fn provider_for(
             pass: password,
             tmdb: state.tmdb.clone(),
             cache: state.xtream_index.clone(),
+            policy,
         }),
     }))
 }

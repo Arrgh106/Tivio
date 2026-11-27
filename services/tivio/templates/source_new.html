@@ -33,16 +33,18 @@
       <label for="source-name" class="field-label">{{ t.field_name }}</label>
       <input id="source-name" name="name" type="text" required maxlength="60" value="{{ values.name }}" class="field-input">
     </div>
-    <div>
+    <div{% if !admin %} class="md:col-span-2"{% endif %}>
       <label for="source-public" class="field-label">{{ t.field_public_url }}</label>
       <input id="source-public" name="public_url" type="url" required maxlength="500" value="{{ values.public_url }}" placeholder="https://" class="field-input">
       <p class="field-hint">{{ t.field_public_url_hint }}</p>
     </div>
+    {% if admin %}
     <div>
       <label for="source-internal" class="field-label">{{ t.field_internal_url }}</label>
       <input id="source-internal" name="internal_url" type="url" maxlength="500" value="{{ values.internal_url }}" placeholder="http://" class="field-input">
       <p class="field-hint">{{ t.field_internal_url_hint }}</p>
     </div>
+    {% endif %}
   </div>
 
   <div class="kind-fields kind-jellyfin">

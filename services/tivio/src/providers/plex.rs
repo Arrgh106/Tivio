@@ -22,16 +22,17 @@
 //! custom token header would be forwarded to the target) and URLs with tokens
 //! are never logged or put into errors.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use reqwest::{Client, Url, redirect};
+use reqwest::{Client, Url};
 use serde::Deserialize;
 
 use super::index_cache::{IndexCache, KindIndex};
 use super::jellyfin::{endpoint, lang};
 use super::{MediaRef, StreamCandidate, StreamProvider};
+use crate::net::{self, NetPolicy};
 
 const PAGE_SIZE: usize = 500;
 const MAX_PAGES: usize = 100;
@@ -41,6 +42,8 @@ pub struct Plex {
     pub public: Url,
     pub token: String,
     pub cache: Arc<PlexIndexCache>,
+    /// Which addresses `internal` may resolve to (see [`crate::net`]).
+    pub policy: NetPolicy,
 }
 
 /// External-id to ratingKey maps of everything one token can see.
@@ -60,24 +63,25 @@ impl PlexIndexCache {
         Self(IndexCache::with_ttl(ttl))
     }
 
-    async fn index(&self, internal: &Url, token: &str) -> anyhow::Result<Arc<Index>> {
+    async fn index(
+        &self,
+        internal: &Url,
+        token: &str,
+        policy: NetPolicy,
+    ) -> anyhow::Result<Arc<Index>> {
         self.0
-            .get("Plex", internal, token, |u, t| async move {
-                build_index(&u, &t).await
+            .get("Plex", internal, token, move |u, t| async move {
+                build_index(&u, &t, policy).await
             })
             .await
     }
 }
 
-fn client() -> &'static Client {
-    static C: OnceLock<Client> = OnceLock::new();
-    C.get_or_init(|| {
-        Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(redirect::Policy::none())
-            .build()
-            .expect("reqwest client")
-    })
+/// Clients per address policy; redirects are never followed (the custom
+/// token header would be forwarded to the target).
+fn client(policy: NetPolicy) -> &'static Client {
+    static CLIENTS: net::Clients = net::Clients::new(Duration::from_secs(10));
+    CLIENTS.get(policy)
 }
 
 #[derive(Deserialize, Default)]
@@ -167,14 +171,16 @@ struct Stream {
 async fn get(
     internal: &Url,
     token: &str,
+    policy: NetPolicy,
     segments: &[&str],
     query: &[(&str, &str)],
 ) -> anyhow::Result<Container> {
+    net::check_url(internal, policy)?;
     let mut url = endpoint(internal, segments);
     if !query.is_empty() {
         url.query_pairs_mut().extend_pairs(query);
     }
-    let resp = client()
+    let resp = client(policy)
         .get(url)
         .header("X-Plex-Token", token)
         .header("Accept", "application/json")
@@ -195,9 +201,9 @@ async fn get(
 }
 
 /// One pass over all movie and show sections; covers IMDb and TMDB ids.
-async fn build_index(internal: &Url, token: &str) -> anyhow::Result<Index> {
+async fn build_index(internal: &Url, token: &str, policy: NetPolicy) -> anyhow::Result<Index> {
     let mut index = Index::default();
-    let sections = get(internal, token, &["library", "sections"], &[]).await?;
+    let sections = get(internal, token, policy, &["library", "sections"], &[]).await?;
     let (mut ok, mut failed_count) = (0usize, 0usize);
     for dir in sections.directories {
         if dir.kind != "movie" && dir.kind != "show" {
@@ -215,6 +221,7 @@ async fn build_index(internal: &Url, token: &str) -> anyhow::Result<Index> {
             let c = match get(
                 internal,
                 token,
+                policy,
                 &["library", "sections", &dir.key, "all"],
                 &[
                     ("includeGuids", "1"),
@@ -263,7 +270,7 @@ async fn build_index(internal: &Url, token: &str) -> anyhow::Result<Index> {
 
 impl Plex {
     async fn get(&self, segments: &[&str]) -> anyhow::Result<Container> {
-        get(&self.internal, &self.token, segments, &[]).await
+        get(&self.internal, &self.token, self.policy, segments, &[]).await
     }
 
     async fn find_keys(
@@ -272,7 +279,10 @@ impl Plex {
         imdb: Option<&str>,
         tmdb: Option<u64>,
     ) -> anyhow::Result<Vec<String>> {
-        let index = self.cache.index(&self.internal, &self.token).await?;
+        let index = self
+            .cache
+            .index(&self.internal, &self.token, self.policy)
+            .await?;
         let kind = if show { &index.shows } else { &index.movies };
         Ok(kind.find(imdb, tmdb))
     }
@@ -395,7 +405,7 @@ impl StreamProvider for Plex {
 
 /// Connection test without a token (Plex sources have none; tokens are per
 /// profile): `GET /identity` must name the server's machine identifier.
-pub async fn probe(internal: &Url) -> super::Probe {
+pub async fn probe(internal: &Url, policy: NetPolicy) -> super::Probe {
     #[derive(Deserialize)]
     struct Identity {
         #[serde(rename = "MediaContainer")]
@@ -406,7 +416,10 @@ pub async fn probe(internal: &Url) -> super::Probe {
         #[serde(rename = "machineIdentifier", default)]
         machine_identifier: String,
     }
-    let result = client()
+    if net::check_url(internal, policy).is_err() {
+        return super::Probe::Blocked;
+    }
+    let result = client(policy)
         .get(endpoint(internal, &["identity"]))
         .header("Accept", "application/json")
         .send()
@@ -421,27 +434,44 @@ pub async fn probe(internal: &Url) -> super::Probe {
     .await
 }
 
+/// Result of [`owner_check`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnerCheck {
+    Owner,
+    NotOwner,
+    /// The server could not be asked (no answer, timeout, blocked address,
+    /// redirect or an error status): the UI warns as for an owner token.
+    Unknown,
+}
+
 /// Whether `token` is the token of the server owner (for the UI warning: a
 /// profile should use a restricted shared-user token). Local PMS-only check:
 /// `GET /myplex/account` answers 200 to the admin/owner token; shared and
 /// managed users get 401/403. But IP-allowlisted or unclaimed servers may
 /// answer 200 to any token, so when the body carries `MyPlex.authToken` it must
 /// equal `token` (constant-time compare); without that field the status alone
-/// decides. Any request failure or redirect returns `false`. The body is never
-/// logged or returned.
-pub async fn is_owner_token(internal: &Url, token: &str) -> bool {
+/// decides. 401/403 mean not the owner; any other failure is
+/// [`OwnerCheck::Unknown`]. The body is never logged or returned.
+pub async fn owner_check(internal: &Url, token: &str, policy: NetPolicy) -> OwnerCheck {
     use sha2::{Digest, Sha256};
-    let Ok(resp) = client()
+    if net::check_url(internal, policy).is_err() {
+        return OwnerCheck::Unknown;
+    }
+    let Ok(resp) = client(policy)
         .get(endpoint(internal, &["myplex", "account"]))
         .header("X-Plex-Token", token)
         .header("Accept", "application/json")
         .send()
         .await
     else {
-        return false;
+        return OwnerCheck::Unknown;
     };
-    if resp.status() != reqwest::StatusCode::OK {
-        return false;
+    match resp.status() {
+        reqwest::StatusCode::OK => {}
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+            return OwnerCheck::NotOwner;
+        }
+        _ => return OwnerCheck::Unknown,
     }
     #[derive(Deserialize, Default)]
     #[serde(default)]
@@ -456,12 +486,22 @@ pub async fn is_owner_token(internal: &Url, token: &str) -> bool {
         auth_token: Option<String>,
     }
     let acct: Account = resp.json().await.unwrap_or_default();
-    match acct.my_plex.auth_token.filter(|t| !t.is_empty()) {
+    let owner = match acct.my_plex.auth_token.filter(|t| !t.is_empty()) {
         // compare fixed-length digests without early exit
         Some(t) => {
             let (a, b) = (Sha256::digest(t), Sha256::digest(token));
             a.iter().zip(b.iter()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
         }
         None => true,
+    };
+    if owner {
+        OwnerCheck::Owner
+    } else {
+        OwnerCheck::NotOwner
     }
+}
+
+/// [`owner_check`] as a yes/no: only a confirmed owner token is `true`.
+pub async fn is_owner_token(internal: &Url, token: &str, policy: NetPolicy) -> bool {
+    owner_check(internal, token, policy).await == OwnerCheck::Owner
 }

@@ -350,6 +350,9 @@ impl std::fmt::Debug for Credential {
 pub struct Assignment {
     pub source: Source,
     pub credential: Credential,
+    /// The source's owner is an instance admin: only then may the source
+    /// reach private addresses (see [`crate::net::NetPolicy::for_owner`]).
+    pub owner_is_admin: bool,
 }
 
 /// A new source; `secret` is the plaintext JSON of a [`SourceSecret`].
@@ -978,6 +981,7 @@ struct AssignmentRow {
     secret_enc: Option<Vec<u8>>,
     profile_enc: Option<Vec<u8>>,
     offer_enc: Option<Vec<u8>>,
+    owner_is_admin: bool,
 }
 
 /// Enabled sources of a profile in display order, with the decrypted
@@ -994,7 +998,9 @@ pub async fn assignments_for_profile(
     let rows: Vec<AssignmentRow> = sqlx::query_as(
         "SELECT s.id, s.owner_user_id, s.type AS kind, s.name, s.internal_url,
                 s.public_url, s.config, s.secret_enc,
-                ps.credential_enc AS profile_enc, o.credential_enc AS offer_enc
+                ps.credential_enc AS profile_enc, o.credential_enc AS offer_enc,
+                EXISTS (SELECT 1 FROM tivio.instance_admins a
+                         WHERE a.user_id = s.owner_user_id) AS owner_is_admin
            FROM tivio.profile_sources ps
            JOIN tivio.sources s ON s.id = ps.source_id
            LEFT JOIN tivio.source_offers o
@@ -1031,6 +1037,7 @@ pub async fn assignments_for_profile(
             Ok(Assignment {
                 source: row.source,
                 credential,
+                owner_is_admin: row.owner_is_admin,
             })
         })
         .collect()

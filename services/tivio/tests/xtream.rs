@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use serde_json::json;
+use tivio::net::NetPolicy;
 use tivio::providers::xtream::{Xtream, XtreamIndexCache};
 use tivio::providers::{MediaRef, StreamCandidate, StreamProvider};
 use tivio::tmdb::{MediaKind, Tmdb};
@@ -15,6 +16,7 @@ fn provider(server: &MockServer, tmdb: Tmdb) -> Xtream {
         pass: "p4ss".into(),
         tmdb: Arc::new(tmdb),
         cache: Arc::new(XtreamIndexCache::default()),
+        policy: NetPolicy::AllowPrivate,
     }
 }
 
@@ -62,7 +64,11 @@ fn urls(v: &[StreamCandidate]) -> Vec<&str> {
 }
 
 fn tmdb_at(server: &MockServer, key: Option<&str>) -> Tmdb {
-    Tmdb::with_base_url(key.map(str::to_string), server.uri().parse().unwrap())
+    Tmdb::with_base_url(
+        key.map(str::to_string),
+        server.uri().parse().unwrap(),
+        NetPolicy::AllowPrivate,
+    )
 }
 
 #[tokio::test]
@@ -199,6 +205,7 @@ async fn tmdb_failure_is_none_and_key_not_in_debug() {
     let t = Tmdb::with_base_url(
         Some("SECRETKEY".into()),
         "http://127.0.0.1:1/".parse().unwrap(),
+        NetPolicy::AllowPrivate,
     );
     assert_eq!(t.imdb_to_tmdb("tt1", MediaKind::Movie).await, None);
     assert!(!format!("{t:?}").contains("SECRETKEY"));
@@ -281,6 +288,7 @@ async fn errors_do_not_leak_credentials() {
         pass: "SECRETPASS".into(),
         tmdb: Arc::new(Tmdb::new(None)),
         cache: Arc::default(),
+        policy: NetPolicy::AllowPrivate,
     };
     let e = p.streams(&movie(1)).await.unwrap_err();
     no_secrets(&e, &["SECRETUSER", "SECRETPASS"]);

@@ -19,8 +19,8 @@
 
 {% if let Some(confirm) = plex_confirm %}
 <div role="alert" class="alert-warning mt-6">
-  <p class="font-semibold">{{ t.plex_owner_title }}</p>
-  <p class="mt-1">{{ confirm.name }} · {{ t.plex_owner_text }}</p>
+  <p class="font-semibold">{% if confirm.unknown %}{{ t.plex_unknown_title }}{% else %}{{ t.plex_owner_title }}{% endif %}</p>
+  <p class="mt-1">{{ confirm.name }} · {% if confirm.unknown %}{{ t.plex_unknown_text }}{% else %}{{ t.plex_owner_text }}{% endif %}</p>
   <form method="post" action="/manage/quellen/{{ id }}/profile/{{ confirm.index }}" class="mt-4 space-y-4" autocomplete="off">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="max-w-md">
@@ -47,16 +47,18 @@
       <label for="source-name" class="field-label">{{ t.field_name }}</label>
       <input id="source-name" name="name" type="text" required maxlength="60" value="{{ values.name }}" class="field-input">
     </div>
-    <div>
+    <div{% if !admin %} class="md:col-span-2"{% endif %}>
       <label for="source-public" class="field-label">{{ t.field_public_url }}</label>
       <input id="source-public" name="public_url" type="url" required maxlength="500" value="{{ values.public_url }}" class="field-input">
       <p class="field-hint">{{ t.field_public_url_hint }}</p>
     </div>
+    {% if admin %}
     <div>
       <label for="source-internal" class="field-label">{{ t.field_internal_url }}</label>
       <input id="source-internal" name="internal_url" type="url" maxlength="500" value="{{ values.internal_url }}" placeholder="http://" class="field-input">
       <p class="field-hint">{{ t.field_internal_url_hint }}</p>
     </div>
+    {% endif %}
     {% if kind == "jellyfin" %}
     <div class="md:col-span-2">
       <label for="source-admin-key" class="field-label">{{ t.field_admin_key }}</label>
@@ -81,8 +83,8 @@
 </form>
 
 <h2 class="section-label mt-10">{{ t.source_profiles }}</h2>
-{% if kind == "jellyfin" && jellyfin_failed %}
-<p class="alert-warning mt-3">{{ t.jellyfin_users_failed }}</p>
+{% if let Some(message) = jellyfin_error %}
+<p class="alert-warning mt-3">{{ message }}</p>
 {% endif %}
 <ul class="mt-3 space-y-3">
   {% for p in rows %}
@@ -112,8 +114,8 @@
       <form method="post" action="/manage/quellen/{{ id }}/profile/{{ p.index }}" class="mt-5 space-y-4" autocomplete="off">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         {% if kind == "jellyfin" %}
-        {% if jellyfin_failed %}
-        <p class="alert-warning">{{ t.jellyfin_users_failed }}</p>
+        {% if let Some(message) = jellyfin_error %}
+        <p class="alert-warning">{{ message }}</p>
         {% else %}
         <div>
           <label for="jf-user-{{ p.index }}" class="field-label">{{ t.field_jellyfin_user }}</label>
@@ -149,7 +151,7 @@
         {% endif %}
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" class="btn" popovertarget="access-{{ p.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
-          {% if !(kind == "jellyfin" && jellyfin_failed) %}
+          {% if jellyfin_error.is_none() %}
           <button type="submit" class="btn-primary">{% if p.assigned %}{{ t.save }}{% else %}{{ t.source_assign }}{% endif %}</button>
           {% endif %}
         </div>

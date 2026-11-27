@@ -205,7 +205,6 @@ async fn edit_page_never_prefills_secrets() {
             ("kind", "jellyfin"),
             ("name", "Jellyfin Keller"),
             ("public_url", "https://jelly.example"),
-            ("internal_url", "http://192.168.3.28:8096"),
             ("admin_key", "jf-admin-geheim"),
         ],
     )
@@ -439,10 +438,17 @@ async fn accepted_source_edit_404_assign_ok() {
             ("kind", "plex"),
             ("name", "Plex Familie"),
             ("public_url", "https://plex-geheim.example"),
-            ("internal_url", "http://192.168.3.99:32400"),
         ],
     )
     .await;
+    // An internal address (set by an admin) must not leak either.
+    sqlx::query(
+        "UPDATE tivio.sources SET internal_url = 'http://192.168.3.99:32400' WHERE id = $1",
+    )
+    .bind(plex)
+    .execute(&state.db)
+    .await
+    .unwrap();
     // A second owner without a display name: the e-mail address is shown.
     let c_source = xtream_source(&app, &browser(c), "http://c.example", "c-user", "c-pass").await;
     for (owner_id, source) in [(a, plex), (c, c_source)] {
@@ -593,8 +599,7 @@ async fn plex_owner_token_warning_shown() {
         &[
             ("kind", "plex"),
             ("name", "Plex"),
-            ("public_url", "https://plex.example"),
-            ("internal_url", &server.uri()),
+            ("public_url", &server.uri()),
         ],
     )
     .await;
@@ -720,8 +725,7 @@ async fn jellyfin_assignment_logs_in_once() {
         &[
             ("kind", "jellyfin"),
             ("name", "Jellyfin"),
-            ("public_url", "https://jelly.example"),
-            ("internal_url", &server.uri()),
+            ("public_url", &server.uri()),
             ("admin_key", "jf-admin-key"),
         ],
     )
@@ -1021,4 +1025,294 @@ async fn create_validates_and_delete_removes() {
         .map(|(action, _)| action)
         .collect();
     assert_eq!(actions, ["source.create", "source.assign", "source.delete"]);
+}
+
+// ---------------------------------------------------------------------------
+// Fix round 1: SSRF guard (R33), Plex owner check unknown (R32)
+// ---------------------------------------------------------------------------
+
+/// State with the production default: sources of non-admins may only reach
+/// public addresses.
+async fn guarded_setup(test: &str) -> Option<(String, tivio::AppState)> {
+    let db_url = common::db_url(test)?;
+    let mut config = common::config(&db_url, "http://127.0.0.1:9");
+    config.allow_private_sources = false;
+    let state = tivio::AppState::new(config, common::pool(&db_url).await);
+    Some((db_url, state))
+}
+
+async fn make_admin(pool: &PgPool, user: UserId) {
+    sqlx::query("INSERT INTO tivio.instance_admins (user_id) VALUES ($1)")
+        .bind(user)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn test_result(app: &Router, b: &Browser, id: uuid::Uuid) -> String {
+    let response = app
+        .clone()
+        .oneshot(b.htmx_post(&format!("/manage/quellen/{id}/test")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    body_text(response).await
+}
+
+#[tokio::test]
+async fn private_addresses_blocked_for_non_admin_sources() {
+    let Some((db_url, state)) =
+        guarded_setup("private_addresses_blocked_for_non_admin_sources").await
+    else {
+        return;
+    };
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/player_api.php"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"user_info": {"auth": 1}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/Users"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"Id": "u", "Name": "U"}])))
+        .mount(&server)
+        .await;
+    let (user, _) = common::create_user(&db_url).await;
+    let (admin, _) = common::create_user(&db_url).await;
+    make_admin(&state.db, admin).await;
+    let app = app(state.clone());
+    let b = browser(user);
+    let a = browser(admin);
+    let port = server.address().port();
+
+    // Loopback by IP literal and by a name that resolves to it.
+    let literal = xtream_source(&app, &b, &server.uri(), "u", "p").await;
+    let named = xtream_source(&app, &b, &format!("http://localhost:{port}"), "u", "p").await;
+    for id in [literal, named] {
+        let html = test_result(&app, &b, id).await;
+        assert!(html.contains("Adresse nicht erlaubt"), "{html}");
+        assert!(
+            !html.contains("127.0.0.1") && !html.contains("localhost"),
+            "{html}"
+        );
+    }
+    // The Jellyfin user list (edit page) is blocked as well.
+    let jellyfin = create(
+        &app,
+        &b,
+        &[
+            ("kind", "jellyfin"),
+            ("name", "Jellyfin"),
+            ("public_url", &server.uri()),
+            ("admin_key", "k"),
+        ],
+    )
+    .await;
+    let html = body_text(
+        app.clone()
+            .oneshot(b.get(&format!("/manage/quellen/{jellyfin}")))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(html.contains("Adresse nicht erlaubt"), "{html}");
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "a blocked source reached the server"
+    );
+
+    // The same address works for a source owned by an admin.
+    let admin_source = xtream_source(&app, &a, &server.uri(), "u", "p").await;
+    let html = test_result(&app, &a, admin_source).await;
+    assert!(html.contains("Verbunden"), "{html}");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+
+    // Only admins get, and may set, the internal address.
+    let html = body_text(
+        app.clone()
+            .oneshot(b.get("/manage/quellen/neu"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(!html.contains(r#"name="internal_url""#), "{html}");
+    let html = body_text(
+        app.clone()
+            .oneshot(a.get("/manage/quellen/neu"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(html.contains(r#"name="internal_url""#), "{html}");
+    let count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM tivio.sources WHERE owner_user_id = $1")
+            .bind(user)
+            .fetch_one(&state.db)
+            .await
+            .unwrap()
+    };
+    let before = count().await;
+    let response = app
+        .clone()
+        .oneshot(b.post(
+            "/manage/quellen/neu",
+            &[
+                ("kind", "plex"),
+                ("name", "Plex"),
+                ("public_url", "https://plex.example"),
+                ("internal_url", "http://192.168.3.99:32400"),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(response).await;
+    assert!(html.contains("nur Administratoren"), "{html}");
+    assert_eq!(count().await, before);
+
+    // An internal address an admin set stays when the owner edits the source.
+    sqlx::query("UPDATE tivio.sources SET internal_url = 'http://10.0.0.5:8080' WHERE id = $1")
+        .bind(literal)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let html = body_text(
+        app.clone()
+            .oneshot(b.get(&format!("/manage/quellen/{literal}")))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(!html.contains(r#"name="internal_url""#), "{html}");
+    let response = app
+        .clone()
+        .oneshot(b.post(
+            &format!("/manage/quellen/{literal}"),
+            &[
+                ("name", "Umbenannt"),
+                ("public_url", "https://iptv.example"),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let response = app
+        .clone()
+        .oneshot(b.post(
+            &format!("/manage/quellen/{literal}"),
+            &[
+                ("name", "Anders"),
+                ("public_url", "https://iptv.example"),
+                ("internal_url", "http://127.0.0.1:1"),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let source = db::get_source_for(&state.db, &actor(user), literal)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(source.name, "Umbenannt");
+    assert_eq!(source.internal_url.as_deref(), Some("http://10.0.0.5:8080"));
+}
+
+#[tokio::test]
+async fn plex_owner_check_unknown_requires_ack() {
+    let Some((db_url, state)) = setup("plex_owner_check_unknown_requires_ack").await else {
+        return;
+    };
+    let hanging = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/myplex/account"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+        .mount(&hanging)
+        .await;
+    let failing = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/myplex/account"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&failing)
+        .await;
+
+    let (user, _) = common::create_user(&db_url).await;
+    let app = app(state.clone());
+    let b = browser(user);
+    for server in [&hanging, &failing] {
+        let id = create(
+            &app,
+            &b,
+            &[
+                ("kind", "plex"),
+                ("name", "Plex"),
+                ("public_url", &server.uri()),
+            ],
+        )
+        .await;
+        let profile_url = format!("/manage/quellen/{id}/profile/1");
+        let started = Instant::now();
+        let response = app
+            .clone()
+            .oneshot(b.post(&profile_url, &[("token", "unklar-token")]))
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let html = body_text(response).await;
+        assert!(
+            html.contains("Konnte nicht geprüft werden, ob dieser Token Vollzugriff hat."),
+            "{html}"
+        );
+        assert!(html.contains(r#"name="owner_ack""#), "{html}");
+        assert!(!html.contains("unklar-token"));
+        assert!(assignment(&state.db, id, user, 1).await.is_none());
+
+        let response = app
+            .clone()
+            .oneshot(b.post(
+                &profile_url,
+                &[("token", "unklar-token"), ("owner_ack", "on")],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert!(assignment(&state.db, id, user, 1).await.is_some());
+    }
+}
+
+#[tokio::test]
+async fn test_without_credential_and_invalid_urls_not_echoed() {
+    let Some((db_url, state)) = setup("test_without_credential_and_invalid_urls_not_echoed").await
+    else {
+        return;
+    };
+    let (user, _) = common::create_user(&db_url).await;
+    let app = app(state.clone());
+    let b = browser(user);
+    let id = xtream_source(&app, &b, "https://iptv.example", "u", "p").await;
+    sqlx::query("UPDATE tivio.sources SET secret_enc = NULL WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let html = test_result(&app, &b, id).await;
+    assert!(html.contains("Kein Zugang hinterlegt"), "{html}");
+    assert!(!html.contains("Anmeldung abgelehnt"), "{html}");
+
+    let response = app
+        .clone()
+        .oneshot(b.post(
+            "/manage/quellen/neu",
+            &[
+                ("kind", "plex"),
+                ("name", "Plex"),
+                ("public_url", "javascript:kaputt-adresse"),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(response).await;
+    assert!(!html.contains("kaputt-adresse"), "{html}");
+    assert!(html.contains(r#"value="Plex""#), "{html}");
 }
