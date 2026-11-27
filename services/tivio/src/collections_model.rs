@@ -49,7 +49,8 @@ pub struct Collection {
     pub id: String,
     #[serde(default, deserialize_with = "lenient_string")]
     pub title: String,
-    #[serde(default)]
+    /// `null` reads as no folders (the clients tolerate it as well).
+    #[serde(default, deserialize_with = "lenient_folders")]
     pub folders: Vec<Folder>,
     /// Every other field, unchanged (`backdropImageUrl`, `viewMode`, …).
     #[serde(flatten)]
@@ -70,10 +71,11 @@ pub struct Folder {
     pub extra: Map<String, Value>,
 }
 
-/// One source of a folder, kept as the object it was read as.
+/// One source of a folder, kept exactly as it was read – normally an
+/// object; anything else is carried along unchanged (not shown, no fields).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Source(pub Map<String, Value>);
+pub struct Source(pub Value);
 
 /// What a source draws from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +94,10 @@ fn lenient_string<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
         Value::Null => Ok(String::new()),
         _ => Err(de::Error::custom("expected a string")),
     }
+}
+
+fn lenient_folders<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Folder>, D::Error> {
+    Ok(Option::<Vec<Folder>>::deserialize(d)?.unwrap_or_default())
 }
 
 fn text(map: &Map<String, Value>, key: &str) -> String {
@@ -121,7 +127,7 @@ fn last_digits(s: &str) -> Option<u64> {
 
 impl Source {
     pub fn provider(&self) -> Provider {
-        match text(&self.0, "provider").to_ascii_lowercase().as_str() {
+        match self.text("provider").to_ascii_lowercase().as_str() {
             "tmdb" => Provider::Tmdb,
             "trakt" => Provider::Trakt,
             _ => Provider::Addon,
@@ -130,7 +136,15 @@ impl Source {
 
     /// A field as trimmed text (empty when missing).
     pub fn text(&self, key: &str) -> String {
-        text(&self.0, key)
+        match &self.0 {
+            Value::Object(map) => text(map, key),
+            _ => String::new(),
+        }
+    }
+
+    /// A regular source (an object); anything else is only carried along.
+    pub fn is_object(&self) -> bool {
+        self.0.is_object()
     }
 
     pub fn tmdb_id(&self) -> Option<u64> {
@@ -219,10 +233,8 @@ impl Source {
     }
 
     fn from_value(value: Value) -> Source {
-        match value {
-            Value::Object(map) => Source(map),
-            _ => unreachable!("built from an object"),
-        }
+        debug_assert!(value.is_object());
+        Source(value)
     }
 }
 
@@ -271,7 +283,7 @@ impl Folder {
                     for (k, v) in item {
                         source.insert(k.clone(), v.clone());
                     }
-                    Source(source)
+                    Source(Value::Object(source))
                 })
                 .collect(),
             _ => Vec::new(),
@@ -544,7 +556,7 @@ fn check_source(item: &Value, at: Position) -> Result<(), ImportError> {
     let Value::Object(map) = item else {
         return fail(Problem::NotObject);
     };
-    let source = Source(map.clone());
+    let source = Source(Value::Object(map.clone()));
     match source.provider() {
         Provider::Tmdb => {
             let mut kind = source.text("tmdbSourceType");
@@ -642,6 +654,34 @@ mod tests {
         back[0]["folders"][1]["id"] = json!(7);
         assert_eq!(back, sample());
         assert_eq!(totals(&collections), (1, 2, 2));
+    }
+
+    #[test]
+    fn null_folders_and_odd_sources_are_read_and_kept() {
+        let stored = json!([
+            {"id": "a", "title": "A", "folders": null},
+            {"id": "b", "title": "B", "folders": [
+                {"id": "f", "title": "F", "sources": ["kaputt", 7, {"provider": "trakt", "traktListId": 3}]}
+            ]}
+        ]);
+        let collections = read_stored(&stored).unwrap();
+        assert!(collections[0].folders.is_empty());
+        let sources = collections[1].folders[0].effective_sources();
+        assert_eq!(sources.len(), 3);
+        assert!(!sources[0].is_object());
+        assert_eq!(sources[0].provider(), Provider::Addon);
+        assert_eq!(sources[0].text("title"), "");
+        assert_eq!(sources[2].trakt_list_id(), Some(3));
+        // The odd entries travel along unchanged.
+        let back = to_value(&collections);
+        assert_eq!(back[1], stored[1]);
+        assert_eq!(back[0]["folders"], json!([]));
+        // A source change keeps them; catalogSources only lists add-on objects.
+        let mut folder = collections[1].folders[0].clone();
+        folder.set_sources(sources);
+        let value = serde_json::to_value(&folder).unwrap();
+        assert_eq!(value["sources"][0], "kaputt");
+        assert_eq!(value["catalogSources"], json!([]));
     }
 
     #[test]

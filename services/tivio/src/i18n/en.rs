@@ -530,4 +530,6 @@ pub const TEXTS: Texts = Texts {
     tmdb_discover: "Discover",
     field_source_title: "Source name (optional)",
     collection_delete: "Delete collection",
+    error_action_unknown: "This action does not exist.",
+    collections_import_replaces_unknown: "The import replaces all existing collections of this profile (number unknown, the stored format is not readable) on all devices.",
 };

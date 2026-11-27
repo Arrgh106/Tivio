@@ -1295,3 +1295,212 @@ async fn kong_failures_are_not_echoed() {
     assert!(!html.contains("GEHEIMER-UPSTREAM-TEXT"), "{html}");
     assert!(html.contains("Filmabend"), "{html}");
 }
+
+// ---------------------------------------------------------------------------
+// Fix round 1: odd or unreadable stored documents, broken uploads, cache
+// ---------------------------------------------------------------------------
+
+/// Readable, but with `folders: null` and sources that are no objects.
+fn odd() -> Value {
+    json!([
+        {"id": "c-null", "title": "Ohne Ordner", "folders": null},
+        {"id": "c-odd", "title": "Seltsam", "folders": [
+            {"id": "f", "title": "Gemischt",
+             "sources": ["kaputt", {"provider": "trakt", "title": "Liste", "traktListId": 5}]}
+        ]}
+    ])
+}
+
+#[tokio::test]
+async fn odd_documents_are_listed_and_edited_without_losing_entries() {
+    let Some(s) = setup("odd_documents_are_listed_and_edited_without_losing_entries").await else {
+        return;
+    };
+    s.profiles().await;
+    s.collections(1, Some(odd())).await;
+    s.accept_push().await;
+    let st = fingerprint(&odd());
+
+    let response = s.send(s.b.get("/manage/sammlungen")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("Ohne Ordner"), "{html}");
+    assert!(html.contains("Seltsam"), "{html}");
+
+    let response = s.send(s.b.get("/manage/sammlungen/c-odd?profil=1")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("Trakt-Liste · Liste · 5"), "{html}");
+    assert!(!html.contains("kaputt"), "{html}");
+    // The second entry keeps its index for deleting.
+    assert!(html.contains("/ordner/0/quelle/1/loeschen"), "{html}");
+
+    let response = s
+        .send(s.b.post(
+            "/manage/sammlungen/c-odd/ordner/0/quelle-neu?profil=1",
+            &[("art", "trakt"), ("trakt", "9"), ("stand", &st)],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let pushed = s.pushed_collections().await;
+    let sources = &pushed[1]["folders"][0]["sources"];
+    assert_eq!(sources[0], "kaputt");
+    assert_eq!(sources[2]["traktListId"], 9);
+}
+
+/// Not a list of collection objects at all.
+fn unreadable() -> Value {
+    json!([1, {"id": "x", "title": "Rest"}])
+}
+
+#[tokio::test]
+async fn unreadable_document_can_be_deleted_or_replaced() {
+    let Some(s) = setup("unreadable_document_can_be_deleted_or_replaced").await else {
+        return;
+    };
+    s.profiles().await;
+    s.collections(1, Some(unreadable())).await;
+    let st = fingerprint(&unreadable());
+    let file = json!([{"id": "neu", "title": "Neu", "folders": []}]);
+    s.expect_push(1, json!([]), 1).await;
+    s.expect_push(1, file.clone(), 1).await;
+
+    let response = s.send(s.b.get("/manage/sammlungen")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("unbekanntes Format"), "{html}");
+    assert!(
+        html.contains(r#"popovertarget="sammlungen-delete-all""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"popovertarget="sammlungen-import""#),
+        "{html}"
+    );
+    assert!(html.contains(&st), "{html}");
+
+    // Editing is not possible, recovering is.
+    let response = s.send(s.b.get("/manage/sammlungen/x?profil=1")).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let response = s
+        .send(s.b.post(
+            "/manage/sammlungen/alle-loeschen?profil=1",
+            &[("stand", &st)],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    let response = s
+        .send(s.b.upload(
+            "/manage/sammlungen/import?profil=1",
+            &[("stand", &st)],
+            Some(("neu.json", file.to_string().as_bytes())),
+            true,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("Anzahl unbekannt"), "{html}");
+    let data = hidden(&html, "daten");
+    assert_eq!(hidden(&html, "stand"), st);
+    let response = s
+        .send(s.b.upload(
+            "/manage/sammlungen/import/bestaetigen?profil=1",
+            &[("daten", &data), ("stand", &st)],
+            None,
+            true,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn broken_confirmation_upload_is_refused() {
+    let Some(s) = setup("broken_confirmation_upload_is_refused").await else {
+        return;
+    };
+    s.profiles().await;
+    s.collections(1, Some(stored())).await;
+    s.forbid_push().await;
+    // The stream ends inside the `daten` part (no closing boundary).
+    let body = format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{}\r\n\
+         --{BOUNDARY}\r\nContent-Disposition: form-data; name=\"stand\"\r\n\r\n{}\r\n\
+         --{BOUNDARY}\r\nContent-Disposition: form-data; name=\"daten\"\r\n\r\n{}",
+        s.b.csrf,
+        stand(),
+        stored()
+    );
+    let request = Request::post("/manage/sammlungen/import/bestaetigen?profil=1")
+        .header(header::COOKIE, &s.b.cookie)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .body(Body::from(body))
+        .unwrap();
+    let response = s.send(request).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body_text(response).await.contains("Bitte eine JSON-Datei"));
+}
+
+#[tokio::test]
+async fn unknown_collection_action_is_named() {
+    let Some(s) = setup("unknown_collection_action_is_named").await else {
+        return;
+    };
+    s.profiles().await;
+    s.collections(1, Some(stored())).await;
+    s.forbid_push().await;
+    let response = s
+        .send(s.b.post(
+            "/manage/sammlungen/collection-aaaa1111/zaubern?profil=1",
+            &[("stand", &stand())],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let html = body_text(response).await;
+    assert!(html.contains("Diese Aktion gibt es nicht."), "{html}");
+    let response = s
+        .send(s.b.post(
+            "/manage/sammlungen/collection-aaaa1111/ordner/x/loeschen?profil=1",
+            &[("stand", &stand())],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(body_text(response).await.contains("Diesen Ordner"));
+}
+
+#[tokio::test]
+async fn manifests_are_cached_between_page_views() {
+    let Some(s) = setup("manifests_are_cached_between_page_views").await else {
+        return;
+    };
+    s.profiles().await;
+    s.collections(1, Some(stored())).await;
+    let manifest = format!("{}/cache/manifest.json", s.kong.uri());
+    Mock::given(method("GET"))
+        .and(path("/rest/v1/addons"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": "a1", "url": manifest, "name": "Demo", "enabled": true, "sort_order": 0}
+        ])))
+        .mount(&s.kong)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cache/manifest.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "com.demo", "name": "Demo",
+            "catalogs": [{"type": "movie", "id": "top", "name": "Top-Filme"}]
+        })))
+        .expect(1)
+        .mount(&s.kong)
+        .await;
+    for uri in [
+        "/manage/sammlungen/collection-aaaa1111?profil=1",
+        "/manage/sammlungen/neu?profil=1",
+        "/manage/sammlungen/collection-aaaa1111?profil=1",
+    ] {
+        let html = body_text(s.send(s.b.get(uri)).await).await;
+        assert!(html.contains("Demo · Top-Filme"), "{uri}: {html}");
+    }
+}

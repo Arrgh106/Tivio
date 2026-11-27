@@ -544,6 +544,8 @@ pub struct Texts {
     pub tmdb_discover: &'static str,
     pub field_source_title: &'static str,
     pub collection_delete: &'static str,
+    pub error_action_unknown: &'static str,
+    pub collections_import_replaces_unknown: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -10,7 +10,7 @@
     <a href="/manage/sammlungen?profil={{ profil }}" class="btn">{{ t.sync_refresh }}</a>
     <a href="/manage/sammlungen/export?profil={{ profil }}" class="btn" download>{{ t.collections_export }}</a>
     <button type="button" class="btn" popovertarget="sammlungen-import">{{ t.collections_import }}</button>
-    {% if !cards.is_empty() %}
+    {% if !cards.is_empty() || unreadable %}
     <button type="button" class="btn btn-danger" popovertarget="sammlungen-delete-all">{{ t.sync_delete_all }}</button>
     {% endif %}
     <a href="/manage/sammlungen/neu?profil={{ profil }}" class="btn-primary">{{ t.collections_create }}</a>
@@ -28,7 +28,8 @@
 </div>
 <p class="mt-3 text-[0.8125rem] text-muted">{{ t.collections_sources_hint }}</p>
 
-{% if cards.is_empty() %}
+{% if unreadable %}
+{% else if cards.is_empty() %}
 <div class="card mt-6 py-12 text-center">
   <p class="text-sm font-semibold">{{ t.collections_empty }}</p>
   <p class="mt-1 text-sm text-muted">{{ t.collections_empty_hint }}</p>
@@ -93,7 +94,7 @@
   </form>
 </div>
 
-{% if !cards.is_empty() %}
+{% if !cards.is_empty() || unreadable %}
 <div id="sammlungen-delete-all" popover class="dialog">
   <h3 class="text-lg font-semibold">{{ t.collections_delete_all_heading }}</h3>
   <p class="mt-2 text-sm text-muted">{{ t.collections_delete_all_text }}</p>

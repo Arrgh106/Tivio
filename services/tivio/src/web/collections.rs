@@ -20,6 +20,8 @@
 //! collections (ruling R41).
 
 use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use askama::Template;
 use axum::extract::{Multipart, Path};
@@ -29,7 +31,7 @@ use axum::routing::{get, post};
 use axum::{Form, Router};
 use futures_util::future::join_all;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::layout::{self, Nav};
 use super::sync::{self, SyncPage, SyncRequest, UserApi};
@@ -112,7 +114,7 @@ pub fn routes() -> Router<AppState> {
                         "bearbeiten" => Op::Change(cid, Change::Collection, f),
                         "loeschen" => Op::Change(cid, Change::DeleteCollection, f),
                         "ordner-neu" => Op::Change(cid, Change::AddFolder, f),
-                        _ => Op::Missing,
+                        _ => Op::Missing(Missing::Action),
                     };
                     handle(req, op)
                 },
@@ -134,7 +136,7 @@ pub fn routes() -> Router<AppState> {
                     };
                     let op = match (fi.parse::<usize>(), change) {
                         (Ok(fi), Some(change)) => Op::Change(cid, Change::Folder(fi, change), f),
-                        _ => Op::Missing,
+                        _ => Op::Missing(Missing::Folder),
                     };
                     handle(req, op)
                 },
@@ -148,7 +150,7 @@ pub fn routes() -> Router<AppState> {
                  Form(f): Form<Fields>| {
                     let op = match (fi.parse::<usize>(), si.parse::<usize>()) {
                         (Ok(fi), Ok(si)) => Op::Change(cid, Change::DeleteSource(fi, si), f),
-                        _ => Op::Missing,
+                        _ => Op::Missing(Missing::Folder),
                     };
                     handle(req, op)
                 },
@@ -168,7 +170,16 @@ enum Op {
     Import(Upload),
     ImportConfirm(Upload),
     /// Unknown action or index in the path.
-    Missing,
+    Missing(Missing),
+}
+
+/// What an unknown path names.
+#[derive(Clone, Copy)]
+enum Missing {
+    /// An action of a collection that does not exist.
+    Action,
+    /// A folder or source index that is not a number, or an unknown folder action.
+    Folder,
 }
 
 /// A change of one collection.
@@ -387,19 +398,36 @@ impl<'a> Ctx<'a> {
 
     async fn run(self, op: Op) -> Response {
         let t = self.t();
-        if let Op::Export = op {
-            return self.export();
-        }
+        // Export, import and deleting all work without reading the stored
+        // document: they are the way out of an unreadable one.
+        let op = match op {
+            Op::Export => return self.export(),
+            Op::Import(upload) => return self.import(upload),
+            Op::ImportConfirm(upload) => return self.import_confirm(upload).await,
+            Op::DeleteAll(fields) => {
+                if let Some(response) = self.stale(&fields.stand) {
+                    return response;
+                }
+                return self.push(&[], self.list_url()).await;
+            }
+            Op::Missing(missing) => {
+                let message = match missing {
+                    Missing::Action => t.error_action_unknown,
+                    Missing::Folder => t.error_folder_missing,
+                };
+                return self.page.error_page(StatusCode::NOT_FOUND, message);
+            }
+            op => op,
+        };
         let Some(collections) = self.collections.clone() else {
-            return self
-                .page
-                .error_page(StatusCode::BAD_GATEWAY, t.error_collections_format);
+            let status = match op {
+                Op::List => StatusCode::OK,
+                _ => StatusCode::BAD_GATEWAY,
+            };
+            return self.list_page(status, Some(t.error_collections_format));
         };
         match op {
-            Op::List | Op::Export => self.list_page(StatusCode::OK, None),
-            Op::Missing => self
-                .page
-                .error_page(StatusCode::NOT_FOUND, t.error_folder_missing),
+            Op::List => self.list_page(StatusCode::OK, None),
             Op::New => self.new_page(StatusCode::OK, None, None).await,
             Op::Edit(cid) => match position(&collections, &cid) {
                 Some(ci) => self.edit_page(ci, StatusCode::OK, None, &Kept::None).await,
@@ -428,15 +456,12 @@ impl<'a> Ctx<'a> {
                     }
                 }
             }
-            Op::DeleteAll(fields) => {
-                if let Some(response) = self.stale(&fields.stand) {
-                    return response;
-                }
-                self.push(&[], self.list_url()).await
-            }
             Op::Change(cid, change, fields) => self.change(collections, &cid, change, fields).await,
-            Op::Import(upload) => self.import(upload),
-            Op::ImportConfirm(upload) => self.import_confirm(upload).await,
+            Op::Export
+            | Op::Import(_)
+            | Op::ImportConfirm(_)
+            | Op::DeleteAll(_)
+            | Op::Missing(_) => unreachable!("handled above"),
         }
     }
 
@@ -623,12 +648,12 @@ impl<'a> Ctx<'a> {
                 return self.list_page(StatusCode::UNPROCESSABLE_ENTITY, Some(&message));
             }
         };
-        let existing = self.collections.as_ref().map_or(0, Vec::len);
         let (collections, folders, sources) = model::totals(&imported);
-        let replaces = match existing {
-            0 => t.collections_import_replaces_none.to_owned(),
-            1 => t.collections_import_replaces_one.to_owned(),
-            n => t.collections_import_replaces.replace("{n}", &n.to_string()),
+        let replaces = match self.collections.as_ref().map(Vec::len) {
+            None => t.collections_import_replaces_unknown.to_owned(),
+            Some(0) => t.collections_import_replaces_none.to_owned(),
+            Some(1) => t.collections_import_replaces_one.to_owned(),
+            Some(n) => t.collections_import_replaces.replace("{n}", &n.to_string()),
         };
         let file_name: String = file_name
             .chars()
@@ -658,6 +683,9 @@ impl<'a> Ctx<'a> {
         if upload.too_large {
             return self.list_page(StatusCode::PAYLOAD_TOO_LARGE, Some(t.error_import_size));
         }
+        if upload.broken {
+            return self.list_page(StatusCode::UNPROCESSABLE_ENTITY, Some(t.error_import_file));
+        }
         if let Some(response) = self.stale(upload.field("stand")) {
             return response;
         }
@@ -678,7 +706,14 @@ impl<'a> Ctx<'a> {
         let t = self.t();
         let empty = Vec::new();
         let collections = self.collections.as_ref().unwrap_or(&empty);
-        let (count, folders, sources) = model::totals(collections);
+        // An unreadable document has no numbers to show.
+        let (count, folders, sources) = match &self.collections {
+            Some(c) => {
+                let (a, b, c) = model::totals(c);
+                (a.to_string(), b.to_string(), c.to_string())
+            }
+            None => ("–".to_owned(), "–".to_owned(), "–".to_owned()),
+        };
         let cards = collections
             .iter()
             .enumerate()
@@ -719,6 +754,7 @@ impl<'a> Ctx<'a> {
             folders,
             sources,
             cards,
+            unreadable: self.collections.is_none(),
             error,
             stand: &self.stand,
         });
@@ -801,6 +837,8 @@ impl<'a> Ctx<'a> {
                         .effective_sources()
                         .iter()
                         .enumerate()
+                        // Entries that are no objects are kept, not shown.
+                        .filter(|(_, s)| s.is_object())
                         .map(|(si, s)| source_view(t, s, si, &labels))
                         .collect(),
                     edit_title: edit.map_or_else(|| f.title.clone(), |k| k.titel.clone()),
@@ -872,15 +910,10 @@ impl<'a> Ctx<'a> {
             .filter(|a| a.enabled)
             .take(MAX_ADDONS)
             .collect();
-        let manifests = join_all(
-            enabled
-                .iter()
-                .map(|a| sync_list::fetch_manifest(&a.url, policy)),
-        )
-        .await;
+        let manifests = join_all(enabled.iter().map(|a| cached_manifest(&a.url, policy))).await;
         let mut catalogs: Vec<Catalog> = Vec::new();
         for (addon, manifest) in enabled.iter().zip(manifests) {
-            let Ok(manifest) = manifest else {
+            let Some(manifest) = manifest else {
                 continue;
             };
             let Some(addon_id) = manifest
@@ -927,6 +960,38 @@ impl<'a> Ctx<'a> {
         }
         catalogs
     }
+}
+
+/// How long a fetched manifest (or a failed fetch) is reused.
+const MANIFEST_TTL: Duration = Duration::from_secs(10 * 60);
+/// Most cached manifests; expired entries are dropped first.
+const MANIFEST_CACHE_MAX: usize = 256;
+
+type ManifestCache = HashMap<(String, NetPolicy), (Instant, Option<Arc<Map<String, Value>>>)>;
+
+/// Manifests by URL and network policy, so re-rendering the edit page
+/// does not fetch every add-on again. Only in memory; URLs are not logged.
+static MANIFESTS: LazyLock<Mutex<ManifestCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The manifest of `url`, from the cache when fetched in the last 10 minutes.
+async fn cached_manifest(url: &str, policy: NetPolicy) -> Option<Arc<Map<String, Value>>> {
+    let key = (url.to_owned(), policy);
+    if let Some((at, manifest)) = MANIFESTS.lock().expect("manifest cache").get(&key)
+        && at.elapsed() < MANIFEST_TTL
+    {
+        return manifest.clone();
+    }
+    let manifest = sync_list::fetch_manifest(url, policy)
+        .await
+        .ok()
+        .map(Arc::new);
+    let mut cache = MANIFESTS.lock().expect("manifest cache");
+    cache.retain(|_, (at, _)| at.elapsed() < MANIFEST_TTL);
+    if cache.len() >= MANIFEST_CACHE_MAX {
+        cache.clear();
+    }
+    cache.insert(key, (Instant::now(), manifest.clone()));
+    manifest
 }
 
 /// A catalog that only answers searches cannot fill a row.
@@ -1326,10 +1391,13 @@ struct ListTemplate<'a> {
     tabs: Vec<sync::ProfileTab>,
     subtitle: String,
     updated: String,
-    count: usize,
-    folders: usize,
-    sources: usize,
+    count: String,
+    folders: String,
+    sources: String,
     cards: Vec<CollectionCard>,
+    /// The stored document is not readable: only export, import and
+    /// deleting all are offered.
+    unreadable: bool,
     error: Option<&'a str>,
     stand: &'a str,
 }

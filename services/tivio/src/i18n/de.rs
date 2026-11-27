@@ -530,4 +530,6 @@ pub const TEXTS: Texts = Texts {
     tmdb_discover: "Entdecken",
     field_source_title: "Name der Quelle (optional)",
     collection_delete: "Sammlung löschen",
+    error_action_unknown: "Diese Aktion gibt es nicht.",
+    collections_import_replaces_unknown: "Der Import ersetzt alle vorhandenen Sammlungen dieses Profils (Anzahl unbekannt, das gespeicherte Format ist nicht lesbar) auf allen Geräten.",
 };
