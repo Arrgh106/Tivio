@@ -1,10 +1,14 @@
 //! Database pool and shared types.
 
+mod admin;
+
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+
+pub use self::admin::*;
 
 pub type UserId = uuid::Uuid;
 
@@ -102,7 +106,8 @@ pub async fn bootstrap_admin(db: &PgPool, email: &str) -> sqlx::Result<Bootstrap
     Ok(BootstrapOutcome::Promoted)
 }
 
-/// Loads the actor for a signed-in user; `None` if the account is gone, deleted or banned.
+/// Loads the actor for a signed-in user; `None` if the account is gone,
+/// deleted, banned or disabled.
 pub async fn load_actor(db: &PgPool, user_id: UserId) -> sqlx::Result<Option<Actor>> {
     Ok(load_account(db, user_id).await?.map(|(actor, _)| actor))
 }
@@ -110,7 +115,9 @@ pub async fn load_actor(db: &PgPool, user_id: UserId) -> sqlx::Result<Option<Act
 /// [`load_actor`] plus the account's e-mail address (empty if it has none).
 pub async fn load_account(db: &PgPool, user_id: UserId) -> sqlx::Result<Option<(Actor, String)>> {
     let row: Option<(bool, bool, Option<String>)> = sqlx::query_as(
-        "SELECT coalesce(u.banned_until > now(), false) OR u.deleted_at IS NOT NULL,
+        "SELECT coalesce(u.banned_until > now(), false) OR u.deleted_at IS NOT NULL
+                OR EXISTS (SELECT 1 FROM tivio.accounts_meta m
+                            WHERE m.user_id = u.id AND m.disabled_at IS NOT NULL),
                 EXISTS (SELECT 1 FROM tivio.instance_admins a WHERE a.user_id = u.id),
                 u.email::text
            FROM auth.users u WHERE u.id = $1",
@@ -143,6 +150,9 @@ pub enum Error {
     NotFound,
     #[error("ungültige Angabe: {0}")]
     Invalid(&'static str),
+    /// The change would leave the instance without a usable admin.
+    #[error("letzter Administrator")]
+    LastAdmin,
     #[error("gespeicherter Zugang nicht lesbar")]
     Crypto(#[from] crate::crypto::CryptoError),
     #[error(transparent)]

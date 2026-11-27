@@ -1,0 +1,13 @@
+<a href="/manage/verwaltung" class="text-link">← {{ t.back_to_accounts }}</a>
+<h1 class="page-title mt-3">{{ title }}</h1>
+<p class="page-subtitle">{{ t.admin_link_for }} <strong class="font-semibold text-fg">{{ name }}</strong></p>
+
+<div class="panel mt-8 max-w-3xl">
+  <label for="invite-link" class="field-label">{{ t.admin_link_label }}</label>
+  <div class="flex flex-col gap-3 sm:flex-row">
+    <input id="invite-link" type="text" readonly value="{{ link }}" class="field-input font-mono text-[0.8125rem]" data-select-all spellcheck="false">
+    <button type="button" class="btn-primary h-12 shrink-0 px-6" data-copy="invite-link" data-copied="{{ t.copied }}">{{ t.copy }}</button>
+  </div>
+  <p class="alert-warning mt-4">{{ t.admin_link_text }}</p>
+</div>
+<script src="{{ static_prefix }}/copy.js?v={{ asset_version }}" defer></script>

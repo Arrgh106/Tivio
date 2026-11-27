@@ -1,0 +1,39 @@
+<h1 class="page-title">{{ t.nav_admin_audit }}</h1>
+<p class="page-subtitle">{{ t.admin_audit_subtitle }}</p>
+
+{% if entries.is_empty() %}
+<p class="card mt-8 text-sm text-muted">{{ t.audit_empty }}</p>
+{% else %}
+<div class="table-wrap mt-8">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">{{ t.audit_col_time }}</th>
+        <th scope="col">{{ t.audit_col_actor }}</th>
+        <th scope="col">{{ t.audit_col_action }}</th>
+        <th scope="col">{{ t.audit_col_target }}</th>
+        <th scope="col">{{ t.audit_col_details }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for e in entries %}
+      <tr>
+        <td class="whitespace-nowrap tabular-nums">{{ e.at }}</td>
+        <td class="min-w-32 max-w-56 break-words">{{ e.actor }}</td>
+        <td class="whitespace-nowrap"><span class="tag font-mono">{{ e.action }}</span></td>
+        <td class="audit-mono">{{ e.target }}</td>
+        <td class="audit-mono">{{ e.details }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{% if has_newer || has_older %}
+<nav class="mt-6 flex items-center gap-3" aria-label="{{ t.page_label }}">
+  {% if has_newer %}<a href="/manage/verwaltung/protokoll?seite={{ page - 1 }}" class="btn">← {{ t.page_newer }}</a>{% endif %}
+  <span class="text-[0.8125rem] text-muted">{{ t.page_label }} {{ page }}</span>
+  {% if has_older %}<a href="/manage/verwaltung/protokoll?seite={{ page + 1 }}" class="btn">{{ t.page_older }} →</a>{% endif %}
+</nav>
+{% endif %}

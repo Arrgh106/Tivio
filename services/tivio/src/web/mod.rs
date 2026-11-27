@@ -1,5 +1,7 @@
 //! Web UI under `/manage`: pages, login and the static assets they use.
 
+pub mod admin;
+pub mod invite;
 pub mod layout;
 pub mod login;
 pub mod offers;
@@ -29,6 +31,11 @@ pub fn routes() -> Router<AppState> {
         .merge(profiles::routes())
         .merge(sources::routes())
         .merge(offers::routes())
+        .merge(admin::routes())
+        .route(
+            crate::session::INVITE_PATH,
+            get(invite::form).post(invite::submit),
+        )
         .route(
             crate::session::LOGIN_PATH,
             get(login::form).post(login::submit),
@@ -48,6 +55,11 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         "app.css",
         "text/css; charset=utf-8",
         include_bytes!("../../assets/app.css"),
+    ),
+    (
+        "copy.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../assets/copy.js"),
     ),
     (
         "htmx.min.js",

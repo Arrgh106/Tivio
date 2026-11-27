@@ -1,0 +1,327 @@
+//! Super-admin data: the account list, account metadata, admin rights, the
+//! overview of all sources and the audit log.
+//!
+//! Account changes that also happen in GoTrue (create, ban, delete) keep
+//! their database part and its audit entry in one transaction of the caller,
+//! see `web::admin`. None of these functions ever reads a credential.
+
+use sqlx::{PgConnection, PgPool};
+
+use super::{Actor, Error, SourceType, UserId, account_label, audit};
+
+/// Audit target of an account: `account:{user_id}`.
+pub fn account_audit_target(user: UserId) -> String {
+    format!("account:{user}")
+}
+
+/// An account in the admin list.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct AccountRow {
+    pub user_id: UserId,
+    /// Trimmed display name, `None` when unset or blank.
+    pub display_name: Option<String>,
+    /// Full address (admins see it, R35); empty when the account has none.
+    pub email: String,
+    /// Profile 1 always counts, like in the profile pages.
+    pub profiles: i64,
+    /// Sources the account owns.
+    pub sources: i64,
+    /// Banned in GoTrue or disabled in Tivio.
+    pub banned: bool,
+    pub is_admin: bool,
+    /// `YYYY-MM-DD` (UTC); `None` when GoTrue has no date.
+    pub created: Option<String>,
+}
+
+/// Every account that is not deleted, by name (display name, else e-mail).
+pub async fn admin_accounts(db: &PgPool) -> Result<Vec<AccountRow>, Error> {
+    Ok(sqlx::query_as(
+        "SELECT u.id AS user_id,
+                nullif(btrim(m.display_name), '') AS display_name,
+                coalesce(u.email::text, '') AS email,
+                1 + (SELECT count(*) FROM public.profiles p
+                      WHERE p.user_id = u.id AND p.profile_index BETWEEN 2 AND 6) AS profiles,
+                (SELECT count(*) FROM tivio.sources s WHERE s.owner_user_id = u.id) AS sources,
+                coalesce(u.banned_until > now(), false) OR m.disabled_at IS NOT NULL AS banned,
+                EXISTS (SELECT 1 FROM tivio.instance_admins a WHERE a.user_id = u.id) AS is_admin,
+                to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS created
+           FROM auth.users u
+           LEFT JOIN tivio.accounts_meta m ON m.user_id = u.id
+          WHERE u.deleted_at IS NULL
+          ORDER BY lower(coalesce(nullif(btrim(m.display_name), ''), u.email::text, '')), u.id",
+    )
+    .fetch_all(db)
+    .await?)
+}
+
+/// One account an admin action is about; `None` when it does not exist or
+/// is deleted.
+pub async fn admin_account(db: &PgPool, user: UserId) -> Result<Option<AccountRow>, Error> {
+    Ok(sqlx::query_as(
+        "SELECT u.id AS user_id,
+                nullif(btrim(m.display_name), '') AS display_name,
+                coalesce(u.email::text, '') AS email,
+                0::int8 AS profiles,
+                0::int8 AS sources,
+                coalesce(u.banned_until > now(), false) OR m.disabled_at IS NOT NULL AS banned,
+                EXISTS (SELECT 1 FROM tivio.instance_admins a WHERE a.user_id = u.id) AS is_admin,
+                NULL::text AS created
+           FROM auth.users u
+           LEFT JOIN tivio.accounts_meta m ON m.user_id = u.id
+          WHERE u.id = $1 AND u.deleted_at IS NULL",
+    )
+    .bind(user)
+    .fetch_optional(db)
+    .await?)
+}
+
+/// Stores the metadata of an account GoTrue just created, with its audit
+/// entry, inside the caller's transaction.
+pub async fn create_account_meta_in(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    user: UserId,
+    email: &str,
+    display_name: &str,
+) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO tivio.accounts_meta (user_id, display_name, created_by)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (user_id) DO UPDATE
+            SET display_name = excluded.display_name, created_by = excluded.created_by",
+    )
+    .bind(user)
+    .bind(display_name)
+    .bind(actor.user_id)
+    .execute(&mut *conn)
+    .await?;
+    audit(
+        &mut *conn,
+        actor,
+        "account.create",
+        &account_audit_target(user),
+        serde_json::json!({ "email": email, "display_name": display_name }),
+    )
+    .await
+}
+
+/// Sets or clears `accounts_meta.disabled_at`, with its audit entry
+/// (`account.ban` / `account.unban`), inside the caller's transaction.
+pub async fn set_account_disabled_in(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    user: UserId,
+    disabled: bool,
+) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO tivio.accounts_meta (user_id, disabled_at)
+         VALUES ($1, CASE WHEN $2 THEN now() END)
+         ON CONFLICT (user_id) DO UPDATE
+            SET disabled_at = CASE WHEN $2 THEN coalesce(tivio.accounts_meta.disabled_at, now()) END",
+    )
+    .bind(user)
+    .bind(disabled)
+    .execute(&mut *conn)
+    .await?;
+    let action = if disabled {
+        "account.ban"
+    } else {
+        "account.unban"
+    };
+    audit(
+        &mut *conn,
+        actor,
+        action,
+        &account_audit_target(user),
+        serde_json::json!({}),
+    )
+    .await
+}
+
+/// `Err(LastAdmin)` when `target` is an admin and no other usable admin
+/// (not deleted, banned or disabled) exists.
+///
+/// Takes no locks: account deletion runs it while GoTrue removes the account,
+/// whose cascade would wait for them. Callers serialise admin changes
+/// themselves (`web::admin` holds one lock for all of them; revoking also
+/// locks the admin rows, see [`revoke_admin_in`]).
+pub async fn ensure_other_admin(conn: &mut PgConnection, target: UserId) -> Result<(), Error> {
+    let (is_admin, others): (bool, i64) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM tivio.instance_admins WHERE user_id = $1),
+                (SELECT count(*)
+                   FROM tivio.instance_admins a
+                   JOIN auth.users u ON u.id = a.user_id
+                   LEFT JOIN tivio.accounts_meta m ON m.user_id = a.user_id
+                  WHERE a.user_id <> $1
+                    AND u.deleted_at IS NULL
+                    AND (u.banned_until IS NULL OR u.banned_until <= now())
+                    AND m.disabled_at IS NULL)",
+    )
+    .bind(target)
+    .fetch_one(conn)
+    .await?;
+    if is_admin && others == 0 {
+        Err(Error::LastAdmin)
+    } else {
+        Ok(())
+    }
+}
+
+/// Makes `target` an admin; `false` when it already was. Audits `admin.grant`.
+pub async fn grant_admin_in(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    target: UserId,
+) -> Result<bool, Error> {
+    let inserted = sqlx::query(
+        "INSERT INTO tivio.instance_admins (user_id, granted_by) VALUES ($1, $2)
+         ON CONFLICT (user_id) DO NOTHING",
+    )
+    .bind(target)
+    .bind(actor.user_id)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected()
+        > 0;
+    if inserted {
+        audit(
+            &mut *conn,
+            actor,
+            "admin.grant",
+            &account_audit_target(target),
+            serde_json::json!({}),
+        )
+        .await?;
+    }
+    Ok(inserted)
+}
+
+/// Takes the admin right from `target`; `false` when it had none,
+/// `Err(LastAdmin)` when it is the last usable admin. Locks all admin rows,
+/// so two admins cannot revoke each other at once. Audits `admin.revoke`.
+pub async fn revoke_admin_in(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    target: UserId,
+) -> Result<bool, Error> {
+    let admins: Vec<UserId> =
+        sqlx::query_scalar("SELECT user_id FROM tivio.instance_admins ORDER BY user_id FOR UPDATE")
+            .fetch_all(&mut *conn)
+            .await?;
+    if !admins.contains(&target) {
+        return Ok(false);
+    }
+    ensure_other_admin(&mut *conn, target).await?;
+    sqlx::query("DELETE FROM tivio.instance_admins WHERE user_id = $1")
+        .bind(target)
+        .execute(&mut *conn)
+        .await?;
+    audit(
+        &mut *conn,
+        actor,
+        "admin.revoke",
+        &account_audit_target(target),
+        serde_json::json!({}),
+    )
+    .await?;
+    Ok(true)
+}
+
+/// A source in the admin overview: no address, no credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceOverview {
+    pub id: uuid::Uuid,
+    pub name: String,
+    pub kind: SourceType,
+    /// The owner as [`account_label`] names it to an admin.
+    pub owner: String,
+    /// Profiles (of any account) the source is assigned to.
+    pub profiles: i64,
+    /// Offers to other accounts that are not declined.
+    pub offers: i64,
+}
+
+/// All sources of all accounts, by owner and name.
+pub async fn all_sources(db: &PgPool, actor: &Actor) -> Result<Vec<SourceOverview>, Error> {
+    if !actor.is_admin {
+        return Err(Error::NotFound);
+    }
+    type Row = (
+        uuid::Uuid,
+        String,
+        SourceType,
+        Option<String>,
+        Option<String>,
+        i64,
+        i64,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT s.id, s.name, s.type AS kind,
+                nullif(btrim(m.display_name), ''), u.email::text,
+                (SELECT count(*) FROM tivio.profile_sources ps WHERE ps.source_id = s.id),
+                (SELECT count(*) FROM tivio.source_offers o
+                  WHERE o.source_id = s.id AND o.state <> 'declined')
+           FROM tivio.sources s
+           LEFT JOIN auth.users u ON u.id = s.owner_user_id
+           LEFT JOIN tivio.accounts_meta m ON m.user_id = s.owner_user_id",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut sources: Vec<SourceOverview> = rows
+        .into_iter()
+        .map(
+            |(id, name, kind, display_name, email, profiles, offers)| SourceOverview {
+                id,
+                name,
+                kind,
+                owner: account_label(display_name.as_deref(), email.as_deref(), actor),
+                profiles,
+                offers,
+            },
+        )
+        .collect();
+    sources.sort_by_cached_key(|s| (s.owner.to_lowercase(), s.name.to_lowercase(), s.id));
+    Ok(sources)
+}
+
+/// One audit log entry with its actor's name parts.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct AuditEntry {
+    /// `YYYY-MM-DD HH:MM:SS` (UTC).
+    pub at: String,
+    pub actor_user_id: Option<UserId>,
+    pub actor_display_name: Option<String>,
+    /// `None` when the acting account no longer exists.
+    pub actor_email: Option<String>,
+    pub action: String,
+    pub target: Option<String>,
+    pub details: serde_json::Value,
+}
+
+/// Audit entries, newest first: `limit` entries after skipping `offset`.
+pub async fn audit_entries(
+    db: &PgPool,
+    actor: &Actor,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<AuditEntry>, Error> {
+    if !actor.is_admin {
+        return Err(Error::NotFound);
+    }
+    Ok(sqlx::query_as(
+        "SELECT to_char(l.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS at,
+                l.actor_user_id,
+                nullif(btrim(m.display_name), '') AS actor_display_name,
+                u.email::text AS actor_email,
+                l.action, l.target, l.details
+           FROM tivio.audit_log l
+           LEFT JOIN auth.users u ON u.id = l.actor_user_id
+           LEFT JOIN tivio.accounts_meta m ON m.user_id = l.actor_user_id
+          ORDER BY l.id DESC
+          OFFSET $1 LIMIT $2",
+    )
+    .bind(offset)
+    .bind(limit)
+    .fetch_all(db)
+    .await?)
+}

@@ -1,0 +1,31 @@
+<h1 class="page-title">{{ t.nav_admin_sources }}</h1>
+<p class="page-subtitle max-w-2xl">{{ t.admin_sources_subtitle }}</p>
+
+{% if sources.is_empty() %}
+<p class="card mt-8 text-sm text-muted">{{ t.admin_sources_empty }}</p>
+{% else %}
+<ul class="mt-8 space-y-3">
+  {% for s in sources %}
+  <li class="card" data-source="{{ s.id }}">
+    <div class="flex min-w-0 items-center gap-3">
+      <h2 class="min-w-0 truncate text-lg font-semibold">{{ s.name }}</h2>
+      <span class="tag">{{ s.kind }}</span>
+    </div>
+    <dl class="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 text-[0.8125rem] sm:flex sm:flex-wrap sm:gap-x-8">
+      <div class="col-span-2 min-w-0">
+        <dt class="text-muted">{{ t.source_owner }}</dt>
+        <dd class="truncate">{{ s.owner }}</dd>
+      </div>
+      <div>
+        <dt class="text-muted">{{ t.source_profiles }}</dt>
+        <dd class="tabular-nums">{{ s.profiles }}</dd>
+      </div>
+      <div>
+        <dt class="text-muted">{{ t.admin_col_offers }}</dt>
+        <dd class="tabular-nums">{{ s.offers }}</dd>
+      </div>
+    </dl>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}

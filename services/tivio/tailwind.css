@@ -199,6 +199,29 @@
   .avatar {
     @apply size-10 shrink-0 select-none;
   }
+  .tag-danger {
+    @apply bg-danger-bg text-danger;
+  }
+
+  /* Tables (audit log): they scroll inside their frame, never the page. */
+  .table-wrap {
+    @apply max-w-full overflow-x-auto rounded-card border border-line;
+  }
+  .data-table {
+    @apply w-full border-collapse text-left text-[0.8125rem];
+  }
+  .data-table th {
+    @apply whitespace-nowrap border-b border-line bg-card px-4 py-2.5 text-[0.7rem] font-semibold uppercase tracking-[0.06em] text-muted;
+  }
+  .data-table td {
+    @apply border-b border-line px-4 py-2.5 align-top;
+  }
+  .data-table tbody tr:last-child td {
+    @apply border-b-0;
+  }
+  .audit-mono {
+    @apply min-w-48 max-w-md break-all font-mono text-[0.75rem] text-muted;
+  }
 
   /* Popover dialogs (HTML popover attribute, no script needed). */
   .dialog {
