@@ -11,20 +11,20 @@ use std::collections::HashMap;
 use askama::Template;
 use axum::Form;
 use axum::Router;
-use axum::extract::{FromRequestParts, Path, State};
+use axum::extract::{FromRequestParts, MatchedPath, Path, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
-use serde_json::json;
 
 use super::{Account, OVERVIEW_PATH, layout};
 use crate::AppState;
 use crate::db::{self, MAX_PROFILES, Profile, ProfileSourceName, SourceType, UserId};
 use crate::i18n::{Lang, Texts};
 
-/// URL prefix of the admin variant.
+/// Base of the admin variant's route patterns and URLs.
+const ADMIN_BASE_PATTERN: &str = "/manage/konten/{user_id}";
 const ADMIN_PREFIX: &str = "/manage/konten/";
 const NAME_MAX_CHARS: usize = 40;
 
@@ -33,7 +33,7 @@ pub fn routes() -> Router<AppState> {
     let mut router = Router::new();
     for (overview_path, base) in [
         (OVERVIEW_PATH, "/manage"),
-        ("/manage/konten/{user_id}", "/manage/konten/{user_id}"),
+        (ADMIN_BASE_PATTERN, ADMIN_BASE_PATTERN),
     ] {
         router = router
             .route(overview_path, get(overview))
@@ -91,7 +91,12 @@ impl FromRequestParts<AppState> for Scope {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
         let account = Account::from_request_parts(parts, state).await?;
-        if !parts.uri.path().starts_with(ADMIN_PREFIX) {
+        // The route pattern, not the URI, decides: only routes registered
+        // under the admin base carry a target account.
+        let Some(pattern) = parts.extensions.get::<MatchedPath>() else {
+            return Err(internal(Lang::default(), "Routenmuster fehlt"));
+        };
+        if !pattern.as_str().starts_with(ADMIN_BASE_PATTERN) {
             return Ok(Scope {
                 target: account.actor.user_id,
                 email: account.email.clone(),
@@ -358,24 +363,6 @@ impl ProfileForm {
     }
 }
 
-fn audit_target(user: UserId, index: i16) -> String {
-    format!("profile:{user}:{index}")
-}
-
-/// Writes the audit entry; a failure is logged, the change itself stands.
-async fn audit(
-    state: &AppState,
-    scope: &Scope,
-    action: &str,
-    index: i16,
-    details: serde_json::Value,
-) {
-    let target = audit_target(scope.target, index);
-    if let Err(e) = db::audit(&state.db, &scope.account.actor, action, &target, details).await {
-        tracing::error!(error = %e, action, target, "Protokolleintrag fehlgeschlagen");
-    }
-}
-
 fn back(scope: &Scope) -> Response {
     Redirect::to(&scope.profiles_url()).into_response()
 }
@@ -401,17 +388,7 @@ pub async fn create(
         }
     };
     match db::create_profile(&state.db, &scope.account.actor, scope.target, &name, &color).await {
-        Ok(Some(index)) => {
-            audit(
-                &state,
-                &scope,
-                "profile.create",
-                index,
-                json!({ "name": name, "avatar_color": color }),
-            )
-            .await;
-            back(&scope)
-        }
+        Ok(Some(_)) => back(&scope),
         Ok(None) => {
             profiles_page(
                 &state,
@@ -457,17 +434,7 @@ pub async fn update(
     )
     .await
     {
-        Ok(()) => {
-            audit(
-                &state,
-                &scope,
-                "profile.update",
-                index,
-                json!({ "name": name, "avatar_color": color }),
-            )
-            .await;
-            back(&scope)
-        }
+        Ok(()) => back(&scope),
         Err(db::Error::NotFound) => not_found(),
         Err(e) => internal(lang, e),
     }
@@ -480,10 +447,7 @@ pub async fn reset_pin(
     ProfileIndex(index): ProfileIndex,
 ) -> Response {
     match db::reset_profile_pin(&state.db, &scope.account.actor, scope.target, index).await {
-        Ok(()) => {
-            audit(&state, &scope, "profile.pin_reset", index, json!({})).await;
-            back(&scope)
-        }
+        Ok(()) => back(&scope),
         Err(db::Error::NotFound) => not_found(),
         Err(e) => internal(lang, e),
     }
@@ -500,10 +464,7 @@ pub async fn delete(
         return profiles_page(&state, lang, &scope, StatusCode::CONFLICT, Some(message)).await;
     }
     match db::delete_profile(&state.db, &scope.account.actor, scope.target, index).await {
-        Ok(()) => {
-            audit(&state, &scope, "profile.delete", index, json!({})).await;
-            back(&scope)
-        }
+        Ok(()) => back(&scope),
         Err(db::Error::NotFound) => not_found(),
         Err(e) => internal(lang, e),
     }

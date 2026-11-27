@@ -67,6 +67,22 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
     ),
 ];
 
+/// Short content hash of all assets. The asset URLs carry it as `?v=`, so a
+/// changed stylesheet is fetched again even when the version in the path is
+/// unchanged (the responses are cached as immutable).
+pub fn asset_version() -> &'static str {
+    static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for (name, _, bytes) in ASSETS {
+            hash.update(name.as_bytes());
+            hash.update(bytes);
+        }
+        hex::encode(&hash.finalize()[..6])
+    });
+    &VERSION
+}
+
 async fn asset(Path((version, file)): Path<(String, String)>) -> Response {
     if version != env!("CARGO_PKG_VERSION") {
         return StatusCode::NOT_FOUND.into_response();

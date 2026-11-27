@@ -23,7 +23,7 @@
   <h2 class="section-label">{{ t.section_profiles }}</h2>
   <a href="{{ profiles_url }}" class="text-link">{{ t.manage_link }}</a>
 </div>
-<ul class="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+<ul class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
   {% for p in profiles %}
   <li class="card" data-profile="{{ p.index }}">
     <div class="flex items-center gap-3">

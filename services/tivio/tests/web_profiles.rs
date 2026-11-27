@@ -580,3 +580,83 @@ async fn foreign_account_profile_route_404_for_non_admin() {
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
     }
 }
+
+#[tokio::test]
+async fn failed_audit_rolls_back_profile_change() {
+    let Some((db_url, state)) = setup("failed_audit_rolls_back_profile_change").await else {
+        return;
+    };
+    let (user, _) = common::create_user(&db_url).await;
+    insert_profile(&state.db, user, 3, "Bleibt").await;
+    let admin = common::admin_pool(&db_url).await;
+    let suffix = user.simple().to_string();
+    let function = format!("tivio.test_fail_audit_{suffix}");
+    let trigger = format!("test_fail_audit_{suffix}");
+    sqlx::raw_sql(&format!(
+        "CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS
+           $f$ BEGIN RAISE EXCEPTION 'audit kaputt'; END $f$;
+         CREATE TRIGGER {trigger} BEFORE INSERT ON tivio.audit_log FOR EACH ROW
+           WHEN (NEW.target LIKE 'profile:{user}:%') EXECUTE FUNCTION {function}();"
+    ))
+    .execute(&admin)
+    .await
+    .unwrap();
+
+    let app = app(state.clone());
+    let b = browser(user);
+    let requests = [
+        b.post(
+            "/manage/profile",
+            &[("name", "Neu"), ("avatar_color", "#123456")],
+        ),
+        b.post(
+            "/manage/profile/3",
+            &[("name", "Anders"), ("avatar_color", "#123456")],
+        ),
+        b.post("/manage/profile/3/loeschen", &[]),
+    ];
+    let mut statuses = Vec::new();
+    for request in requests {
+        statuses.push(app.clone().oneshot(request).await.unwrap().status());
+    }
+
+    sqlx::raw_sql(&format!(
+        "DROP TRIGGER {trigger} ON tivio.audit_log; DROP FUNCTION {function}();"
+    ))
+    .execute(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
+
+    assert_eq!(statuses, vec![StatusCode::INTERNAL_SERVER_ERROR; 3]);
+    // No change without its audit entry.
+    assert_eq!(
+        profile_rows(&state.db, user).await,
+        vec![(3, "Bleibt".to_owned(), "#1E88E5".to_owned(), false)]
+    );
+}
+
+#[tokio::test]
+async fn asset_links_carry_content_hash() {
+    // Assets are cached as immutable: a changed stylesheet needs a new URL
+    // even when the crate version stays the same.
+    let app = app(common::lazy_state("http://127.0.0.1:9"));
+    let html = body_text(
+        app.oneshot(
+            Request::get("/manage/anmelden")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap(),
+    )
+    .await;
+    let version = web::asset_version();
+    assert_eq!(version.len(), 12);
+    for file in ["app.css", "htmx.min.js", "tivio-wordmark.svg"] {
+        assert!(
+            html.contains(&format!("/{file}?v={version}\"")),
+            "{file}: {html}"
+        );
+    }
+}

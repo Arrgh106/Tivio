@@ -105,6 +105,8 @@ struct Base<'a> {
     t: &'static Texts,
     title: &'a str,
     static_prefix: &'static str,
+    /// Content hash of the assets, appended as `?v=` (see [`super::asset_version`]).
+    asset_version: &'static str,
     wordmark: &'static str,
     theme_script: &'static str,
     /// Whether the overview (the "Konto" pill) is the current page.
@@ -127,6 +129,7 @@ pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -
         t,
         title,
         static_prefix: STATIC_PREFIX,
+        asset_version: super::asset_version(),
         wordmark: WORDMARK.trim_end(),
         theme_script: THEME_SCRIPT,
         account_current: viewer.as_ref().is_some_and(|v| v.active == Nav::Overview),

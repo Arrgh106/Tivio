@@ -99,6 +99,11 @@ pub async fn create_user_with(db_url: &str, confirmed: bool) -> (UserId, String)
     (id, email)
 }
 
+/// A superuser connection, e.g. for test-only triggers.
+pub async fn admin_pool(db_url: &str) -> PgPool {
+    pool(&admin_url(db_url)).await
+}
+
 /// Bans a user in `auth.users` for the next hour.
 pub async fn ban_user(db_url: &str, id: UserId) {
     let admin = pool(&admin_url(db_url)).await;

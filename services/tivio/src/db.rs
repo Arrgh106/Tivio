@@ -980,8 +980,9 @@ pub async fn assignments_for_profile(
 }
 
 /// Appends an audit entry; `details` must not contain secrets.
-pub async fn audit(
-    db: &PgPool,
+/// Takes any executor, so a change and its entry can share a transaction.
+pub async fn audit<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     actor: &Actor,
     action: &str,
     target: &str,
@@ -1002,6 +1003,10 @@ pub async fn audit(
 
 // ---------------------------------------------------------------------------
 // Profiles (`public.profiles`, shared with the Nuvio apps)
+//
+// Every change writes its audit entry (`profile.*`, target
+// `profile:{user_id}:{index}`) in the same transaction: no change without
+// its entry.
 // ---------------------------------------------------------------------------
 
 /// Highest `profile_index` an account can have.
@@ -1039,6 +1044,11 @@ fn ensure_account(actor: &Actor, user: UserId) -> Result<(), Error> {
     } else {
         Err(Error::NotFound)
     }
+}
+
+/// Audit target of a profile: `profile:{user_id}:{index}`.
+pub fn profile_audit_target(user: UserId, index: i16) -> String {
+    format!("profile:{user}:{index}")
 }
 
 fn ensure_index(index: i16) -> Result<(), Error> {
@@ -1104,6 +1114,7 @@ pub async fn create_profile(
     // A concurrent create may take the same index; ON CONFLICT then yields no
     // row and the next round picks another one.
     for _ in 0..MAX_PROFILES {
+        let mut tx = db.begin().await?;
         let created: Option<i16> = sqlx::query_scalar(
             "INSERT INTO public.profiles (user_id, profile_index, profile_id, name, avatar_color_hex)
              SELECT $1, i, i, $2, $3
@@ -1118,10 +1129,19 @@ pub async fn create_profile(
         .bind(name)
         .bind(avatar_color_hex)
         .bind(i32::from(MAX_PROFILES))
-        .fetch_optional(db)
+        .fetch_optional(&mut *tx)
         .await?;
-        if created.is_some() {
-            return Ok(created);
+        if let Some(index) = created {
+            audit(
+                &mut *tx,
+                actor,
+                "profile.create",
+                &profile_audit_target(user, index),
+                serde_json::json!({ "name": name, "avatar_color": avatar_color_hex }),
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(Some(index));
         }
         let taken: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM public.profiles
@@ -1129,7 +1149,7 @@ pub async fn create_profile(
         )
         .bind(user)
         .bind(i32::from(MAX_PROFILES))
-        .fetch_one(db)
+        .fetch_one(&mut *tx)
         .await?;
         if taken >= i64::from(MAX_PROFILES - 1) {
             return Ok(None);
@@ -1150,6 +1170,7 @@ pub async fn update_profile(
 ) -> Result<(), Error> {
     ensure_account(actor, user)?;
     ensure_index(index)?;
+    let mut tx = db.begin().await?;
     let updated = if index == 1 {
         sqlx::query(
             "INSERT INTO public.profiles (user_id, profile_index, profile_id, name, avatar_color_hex)
@@ -1161,7 +1182,7 @@ pub async fn update_profile(
         .bind(user)
         .bind(name)
         .bind(avatar_color_hex)
-        .execute(db)
+        .execute(&mut *tx)
         .await?
     } else {
         sqlx::query(
@@ -1172,12 +1193,21 @@ pub async fn update_profile(
         .bind(i32::from(index))
         .bind(name)
         .bind(avatar_color_hex)
-        .execute(db)
+        .execute(&mut *tx)
         .await?
     };
     if updated.rows_affected() == 0 {
         return Err(Error::NotFound);
     }
+    audit(
+        &mut *tx,
+        actor,
+        "profile.update",
+        &profile_audit_target(user, index),
+        serde_json::json!({ "name": name, "avatar_color": avatar_color_hex }),
+    )
+    .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -1191,6 +1221,7 @@ pub async fn reset_profile_pin(
 ) -> Result<(), Error> {
     ensure_account(actor, user)?;
     ensure_index(index)?;
+    let mut tx = db.begin().await?;
     let updated = sqlx::query(
         "UPDATE public.profiles
             SET pin_enabled = false, pin_hash = NULL, pin_updated_at = now(),
@@ -1199,11 +1230,20 @@ pub async fn reset_profile_pin(
     )
     .bind(user)
     .bind(i32::from(index))
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
     if updated.rows_affected() == 0 {
         return Err(Error::NotFound);
     }
+    audit(
+        &mut *tx,
+        actor,
+        "profile.pin_reset",
+        &profile_audit_target(user, index),
+        serde_json::json!({}),
+    )
+    .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -1221,15 +1261,25 @@ pub async fn delete_profile(
     if index == 1 {
         return Err(Error::Invalid("Profil 1 kann nicht gelöscht werden"));
     }
+    let mut tx = db.begin().await?;
     let deleted =
         sqlx::query("DELETE FROM public.profiles WHERE user_id = $1 AND profile_index = $2")
             .bind(user)
             .bind(i32::from(index))
-            .execute(db)
+            .execute(&mut *tx)
             .await?;
     if deleted.rows_affected() == 0 {
         return Err(Error::NotFound);
     }
+    audit(
+        &mut *tx,
+        actor,
+        "profile.delete",
+        &profile_audit_target(user, index),
+        serde_json::json!({}),
+    )
+    .await?;
+    tx.commit().await?;
     Ok(())
 }
 
