@@ -84,7 +84,7 @@ impl XtreamIndex {
         let mut index = Self::default();
         for v in vod {
             let (Some(tmdb), Some(id), Some(ext)) = (
-                positive_int(&v.tmdb),
+                positive_int(&v.tmdb).or_else(|| positive_int(&v.tmdb_id)),
                 positive_int(&v.stream_id),
                 v.container_extension.filter(|e| valid_extension(e)),
             ) else {
@@ -93,7 +93,10 @@ impl XtreamIndex {
             index.movies.entry(tmdb).or_default().push((id, ext));
         }
         for s in series {
-            let (Some(tmdb), Some(id)) = (positive_int(&s.tmdb), positive_int(&s.series_id)) else {
+            let (Some(tmdb), Some(id)) = (
+                positive_int(&s.tmdb).or_else(|| positive_int(&s.tmdb_id)),
+                positive_int(&s.series_id),
+            ) else {
                 continue;
             };
             index.series.entry(tmdb).or_default().push(id);
@@ -107,6 +110,7 @@ impl XtreamIndex {
 struct VodItem {
     stream_id: Value,
     tmdb: Value,
+    tmdb_id: Value,
     container_extension: Option<String>,
 }
 
@@ -115,6 +119,7 @@ struct VodItem {
 struct SeriesItem {
     series_id: Value,
     tmdb: Value,
+    tmdb_id: Value,
 }
 
 #[derive(Deserialize, Default)]
@@ -133,6 +138,10 @@ fn positive_int(v: &Value) -> Option<u64> {
         _ => None,
     }
     .filter(|n| *n > 0)
+}
+
+fn is_dot_segment(s: &str) -> bool {
+    matches!(s, "." | "..")
 }
 
 fn valid_extension(e: &str) -> bool {
@@ -211,6 +220,11 @@ impl Xtream {
 #[async_trait::async_trait]
 impl StreamProvider for Xtream {
     async fn streams(&self, m: &MediaRef) -> anyhow::Result<Vec<StreamCandidate>> {
+        // "." and ".." as path segments are collapsed by every URL parser (even
+        // as %2e), so such credentials cannot form a stream URL.
+        if is_dot_segment(&self.user) || is_dot_segment(&self.pass) {
+            bail!("Xtream-Zugangsdaten lassen sich nicht in eine Stream-URL einsetzen");
+        }
         match m {
             MediaRef::Movie { imdb, tmdb } => {
                 let Some(id) = self.tmdb_id(imdb.as_deref(), *tmdb, MediaKind::Movie).await else {
@@ -240,14 +254,22 @@ impl StreamProvider for Xtream {
                 let index = self.cache.index(self).await?;
                 let mut out = Vec::new();
                 for series_id in index.series.get(&id).into_iter().flatten() {
-                    let info: SeriesInfo = api(
+                    let info: SeriesInfo = match api(
                         &self.internal,
                         &self.user,
                         &self.pass,
                         "get_series_info",
                         &[("series_id", &series_id.to_string())],
                     )
-                    .await?;
+                    .await
+                    {
+                        Ok(i) => i,
+                        Err(e) => {
+                            // one broken series must not hide the others
+                            tracing::warn!(error = %e, "Xtream-Serieninfo nicht verfuegbar");
+                            continue;
+                        }
+                    };
                     let episodes = info
                         .episodes
                         .get(season.to_string())

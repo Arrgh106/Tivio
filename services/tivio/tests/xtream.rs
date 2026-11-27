@@ -308,7 +308,7 @@ async fn http_error_and_garbage_do_not_leak_credentials() {
 }
 
 #[tokio::test]
-async fn series_info_error_does_not_leak_credentials() {
+async fn series_info_error_is_skipped() {
     let server = MockServer::start().await;
     mount_lists(&server).await;
     api("get_series_info")
@@ -322,8 +322,8 @@ async fn series_info_error_does_not_leak_credentials() {
         season: 1,
         episode: 1,
     };
-    let e = p.streams(&ep).await.unwrap_err();
-    no_secrets(&e, &["uschi", "p4ss"]);
+    // a failing series is skipped (warned without URL), not an error
+    assert!(p.streams(&ep).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -366,4 +366,164 @@ fn candidate_debug_redacts_xtream_credentials() {
         "{d}"
     );
     assert!(d.contains("11.mkv"));
+}
+
+fn creds_provider(server: &MockServer, user: &str, pass: &str) -> Xtream {
+    Xtream {
+        user: user.into(),
+        pass: pass.into(),
+        ..provider(server, Tmdb::new(None))
+    }
+}
+
+async fn mount_one_movie(server: &MockServer, user: &str, pass: &str) {
+    Mock::given(method("GET"))
+        .and(path("/player_api.php"))
+        .and(query_param("username", user))
+        .and(query_param("password", pass))
+        .and(query_param("action", "get_vod_streams"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"stream_id": 11, "tmdb": 603, "container_extension": "mkv"}
+        ])))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/player_api.php"))
+        .and(query_param("action", "get_series"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn special_characters_in_credentials_are_encoded_in_stream_urls() {
+    let server = MockServer::start().await;
+    let (user, pass) = ("u@x y", "p/ss?#%..");
+    mount_one_movie(&server, user, pass).await;
+    let p = creds_provider(&server, user, pass);
+    let r = p.streams(&movie(603)).await.unwrap();
+    let url = r[0].url.as_str();
+    assert_eq!(
+        url,
+        "https://tv.example.org/movie/u@x%20y/p%2Fss%3F%23%25../11.mkv"
+    );
+    let parsed: reqwest::Url = url.parse().unwrap();
+    assert_eq!(parsed.path_segments().unwrap().count(), 4);
+    let d = tivio::providers::redact_url(url);
+    assert_eq!(d, "https://tv.example.org/movie/***/***/11.mkv");
+}
+
+#[tokio::test]
+async fn dot_segment_credentials_are_refused() {
+    let server = MockServer::start().await;
+    mount_one_movie(&server, "uschi", "..").await;
+    let p = creds_provider(&server, "uschi", "..");
+    // no parser keeps ".." as a path segment, so no URL is built at all
+    let e = p.streams(&movie(603)).await.unwrap_err();
+    no_secrets(&e, &["uschi", ".."]);
+    let p = creds_provider(&server, "..", "x");
+    assert!(p.streams(&movie(603)).await.is_err());
+}
+
+#[tokio::test]
+async fn transient_tmdb_error_is_not_cached() {
+    let tmdb_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0133093"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&tmdb_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0133093"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "movie_results": [{"id": 603}], "tv_results": []
+        })))
+        .with_priority(2)
+        .mount(&tmdb_server)
+        .await;
+    let t = tmdb_at(&tmdb_server, Some("K"));
+    assert_eq!(t.imdb_to_tmdb("tt0133093", MediaKind::Movie).await, None);
+    assert_eq!(
+        t.imdb_to_tmdb("tt0133093", MediaKind::Movie).await,
+        Some(603)
+    );
+}
+
+#[tokio::test]
+async fn tmdb_id_is_an_alias_of_tmdb() {
+    let server = MockServer::start().await;
+    api("get_vod_streams")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"stream_id": 21, "tmdb_id": "700", "container_extension": "mp4"},
+            {"stream_id": 22, "tmdb": "0", "tmdb_id": 701, "container_extension": "mp4"}
+        ])))
+        .mount(&server)
+        .await;
+    api("get_series")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"series_id": 80, "tmdb_id": 1399}
+        ])))
+        .mount(&server)
+        .await;
+    api("get_series_info")
+        .and(query_param("series_id", "80"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "episodes": {"1": [{"id": "5", "episode_num": 1, "container_extension": "mkv"}]}
+        })))
+        .mount(&server)
+        .await;
+    let p = provider(&server, Tmdb::new(None));
+    let r = p.streams(&movie(700)).await.unwrap();
+    assert_eq!(urls(&r), ["https://tv.example.org/movie/uschi/p4ss/21.mp4"]);
+    let r = p.streams(&movie(701)).await.unwrap();
+    assert_eq!(urls(&r), ["https://tv.example.org/movie/uschi/p4ss/22.mp4"]);
+    let ep = MediaRef::Episode {
+        imdb: None,
+        tmdb: Some(1399),
+        season: 1,
+        episode: 1,
+    };
+    assert_eq!(p.streams(&ep).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn one_failing_series_info_keeps_the_other_episodes() {
+    let server = MockServer::start().await;
+    api("get_vod_streams")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    api("get_series")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"series_id": 90, "tmdb": 1396},
+            {"series_id": 91, "tmdb": 1396}
+        ])))
+        .mount(&server)
+        .await;
+    api("get_series_info")
+        .and(query_param("series_id", "90"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    api("get_series_info")
+        .and(query_param("series_id", "91"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "episodes": {"1": [{"id": "77", "episode_num": 1, "container_extension": "mkv"}]}
+        })))
+        .mount(&server)
+        .await;
+    let p = provider(&server, Tmdb::new(None));
+    let ep = MediaRef::Episode {
+        imdb: None,
+        tmdb: Some(1396),
+        season: 1,
+        episode: 1,
+    };
+    let r = p.streams(&ep).await.unwrap();
+    assert_eq!(
+        urls(&r),
+        ["https://tv.example.org/series/uschi/p4ss/77.mkv"]
+    );
 }
