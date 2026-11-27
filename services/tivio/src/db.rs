@@ -104,16 +104,24 @@ pub async fn bootstrap_admin(db: &PgPool, email: &str) -> sqlx::Result<Bootstrap
 
 /// Loads the actor for a signed-in user; `None` if the account is gone, deleted or banned.
 pub async fn load_actor(db: &PgPool, user_id: UserId) -> sqlx::Result<Option<Actor>> {
-    let row: Option<(bool, bool)> = sqlx::query_as(
+    Ok(load_account(db, user_id).await?.map(|(actor, _)| actor))
+}
+
+/// [`load_actor`] plus the account's e-mail address (empty if it has none).
+pub async fn load_account(db: &PgPool, user_id: UserId) -> sqlx::Result<Option<(Actor, String)>> {
+    let row: Option<(bool, bool, Option<String>)> = sqlx::query_as(
         "SELECT coalesce(u.banned_until > now(), false) OR u.deleted_at IS NOT NULL,
-                EXISTS (SELECT 1 FROM tivio.instance_admins a WHERE a.user_id = u.id)
+                EXISTS (SELECT 1 FROM tivio.instance_admins a WHERE a.user_id = u.id),
+                u.email::text
            FROM auth.users u WHERE u.id = $1",
     )
     .bind(user_id)
     .fetch_optional(db)
     .await?;
     Ok(match row {
-        Some((false, is_admin)) => Some(Actor { user_id, is_admin }),
+        Some((false, is_admin, email)) => {
+            Some((Actor { user_id, is_admin }, email.unwrap_or_default()))
+        }
         _ => None,
     })
 }

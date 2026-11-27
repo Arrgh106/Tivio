@@ -13,7 +13,7 @@ use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
 use axum::body::{Body, to_bytes};
-use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
+use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
@@ -209,8 +209,6 @@ impl FromRequestParts<AppState> for ClientIp {
 #[derive(Clone)]
 struct Session {
     user_id: UserId,
-    /// From the access token's `email` claim; shown in the UI only.
-    email: Option<String>,
     data: SessionData,
 }
 
@@ -230,11 +228,9 @@ enum Auth {
 #[derive(Deserialize)]
 struct Claims {
     sub: UserId,
-    #[serde(default)]
-    email: Option<String>,
 }
 
-fn decode_access(secret: &str, token: &str) -> Result<Claims, ErrorKind> {
+fn decode_access(secret: &str, token: &str) -> Result<UserId, ErrorKind> {
     let mut validation = Validation::new(Algorithm::HS256);
     validation.set_audience(&["authenticated"]);
     validation.set_required_spec_claims(&["exp", "sub", "aud"]);
@@ -244,7 +240,7 @@ fn decode_access(secret: &str, token: &str) -> Result<Claims, ErrorKind> {
         &DecodingKey::from_secret(secret.as_bytes()),
         &validation,
     )
-    .map(|data| data.claims)
+    .map(|data| data.claims.sub)
     .map_err(|e| e.into_kind())
 }
 
@@ -254,21 +250,14 @@ async fn authenticate(state: &AppState, data: SessionData) -> Auth {
     }
     let secret = &state.config.jwt_secret;
     match decode_access(secret, &data.tokens.access_token) {
-        Ok(claims) => {
-            return Auth::Valid(Session {
-                user_id: claims.sub,
-                email: claims.email,
-                data,
-            });
-        }
+        Ok(user_id) => return Auth::Valid(Session { user_id, data }),
         Err(ErrorKind::ExpiredSignature) => {}
         Err(_) => return Auth::Invalid,
     }
     match state.gotrue.refresh(&data.tokens.refresh_token).await {
         Ok(renewed) => match decode_access(secret, &renewed.access_token) {
-            Ok(claims) => Auth::Refreshed(Session {
-                user_id: claims.sub,
-                email: claims.email,
+            Ok(user_id) => Auth::Refreshed(Session {
+                user_id,
                 data: SessionData {
                     tokens: renewed,
                     ..data
@@ -412,6 +401,23 @@ fn no_session(parts: &Parts) -> Response {
     Redirect::to(LOGIN_PATH).into_response()
 }
 
+/// Loads the signed-in, not banned account of the request: `Ok(None)` without
+/// a usable session or when the account is gone or banned.
+async fn load_account(
+    parts: &Parts,
+    state: &AppState,
+) -> Result<Option<(Actor, String)>, StatusCode> {
+    let Some(session) = parts.extensions.get::<Session>() else {
+        return Ok(None);
+    };
+    db::load_account(&state.db, session.user_id)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "Konto konnte nicht geladen werden");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
+}
+
 /// The signed-in, not banned account; otherwise a `303` to the login page.
 pub struct CurrentUser(pub Actor);
 
@@ -422,16 +428,48 @@ impl FromRequestParts<AppState> for CurrentUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let Some(session) = parts.extensions.get::<Session>() else {
+        let CurrentAccount { actor, .. } = CurrentAccount::from_request_parts(parts, state).await?;
+        Ok(CurrentUser(actor))
+    }
+}
+
+/// `Option<CurrentUser>`: `None` instead of the redirect (e.g. for the login page).
+impl OptionalFromRequestParts<AppState> for CurrentUser {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Option<Self>, Self::Rejection> {
+        Ok(load_account(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?
+            .map(|(actor, _)| CurrentUser(actor)))
+    }
+}
+
+/// Like [`CurrentUser`], with the account's e-mail address from `auth.users`.
+pub struct CurrentAccount {
+    pub actor: Actor,
+    pub email: String,
+}
+
+impl FromRequestParts<AppState> for CurrentAccount {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if parts.extensions.get::<Session>().is_none() {
             return Err(no_session(parts));
-        };
-        match db::load_actor(&state.db, session.user_id).await {
-            Ok(Some(actor)) => Ok(CurrentUser(actor)),
-            Ok(None) => Err(Redirect::to(LOGIN_PATH).into_response()),
-            Err(e) => {
-                tracing::error!(error = %e, "Konto konnte nicht geladen werden");
-                Err(StatusCode::INTERNAL_SERVER_ERROR.into_response())
-            }
+        }
+        match load_account(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?
+        {
+            Some((actor, email)) => Ok(CurrentAccount { actor, email }),
+            None => Err(Redirect::to(LOGIN_PATH).into_response()),
         }
     }
 }
@@ -469,24 +507,6 @@ impl<S: Send + Sync> FromRequestParts<S> for SessionTokens {
                 .extensions
                 .get::<Session>()
                 .map(|session| session.data.tokens.clone()),
-        ))
-    }
-}
-
-/// E-mail address of the signed-in account as GoTrue put it into the access
-/// token; empty when there is no session or no such claim. For display only.
-pub struct SessionEmail(pub String);
-
-impl<S: Send + Sync> FromRequestParts<S> for SessionEmail {
-    type Rejection = Infallible;
-
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
-        Ok(SessionEmail(
-            parts
-                .extensions
-                .get::<Session>()
-                .and_then(|session| session.email.clone())
-                .unwrap_or_default(),
         ))
     }
 }

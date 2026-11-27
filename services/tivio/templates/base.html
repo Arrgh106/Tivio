@@ -5,24 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{{ title }} · Tivio</title>
-<script>
-(function () {
-  var root = document.documentElement, key = "tivio-theme";
-  try {
-    var stored = localStorage.getItem(key);
-    if (stored === "light" || stored === "dark") root.setAttribute("data-theme", stored);
-  } catch (e) {}
-  document.addEventListener("click", function (event) {
-    var button = event.target.closest && event.target.closest("[data-theme-toggle]");
-    if (!button) return;
-    var current = root.getAttribute("data-theme") ||
-      (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-    var next = current === "dark" ? "light" : "dark";
-    root.setAttribute("data-theme", next);
-    try { localStorage.setItem(key, next); } catch (e) {}
-  });
-})();
-</script>
+<meta name="htmx-config" content='{"allowEval": false, "includeIndicatorStyles": false}'>
+<script>{{ theme_script|safe }}</script>
 <link rel="preload" href="{{ static_prefix }}/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="{{ static_prefix }}/app.css">
 <link rel="icon" type="image/svg+xml" href="{{ static_prefix }}/tivio-wordmark.svg">
@@ -36,7 +20,7 @@
     <a href="/manage" class="nav-wordmark" aria-label="{{ t.nav_home }}">{{ wordmark|safe }}</a>
     <span class="mx-1 h-5 w-px shrink-0 bg-white/15" aria-hidden="true"></span>
     {% if let Some(email) = email %}
-    <a href="/manage" class="nav-current" aria-current="page">{{ t.nav_account }}</a>
+    <a href="/manage" class="nav-current"{% if account_current %} aria-current="page"{% endif %}>{{ t.nav_account }}</a>
     {% if !email.is_empty() %}<span class="nav-email hidden sm:block" title="{{ email }}">{{ email }}</span>{% endif %}
     <form method="post" action="/manage/abmelden" class="contents">
       {% if let Some(csrf) = csrf %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endif %}

@@ -46,6 +46,7 @@ pub struct Texts {
     pub login_rate_limited: &'static str,
     pub login_unavailable: &'static str,
     pub login_footnote: &'static str,
+    pub request_rejected: &'static str,
 
     pub overview_title: &'static str,
     pub overview_subtitle: &'static str,

@@ -32,6 +32,7 @@ pub const TEXTS: Texts = Texts {
     login_rate_limited: "Too many attempts. Please try again later.",
     login_unavailable: "Login is currently unavailable. Please try again later.",
     login_footnote: "Accounts are handed out by your household's administrator. Tivio does not host or provide media.",
+    request_rejected: "This request did not come from this page. Please reload it and try again.",
 
     overview_title: "Overview",
     overview_subtitle: "Your profiles, sources and open offers will appear here soon.",

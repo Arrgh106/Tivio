@@ -2,19 +2,20 @@
 
 pub mod layout;
 pub mod login;
+pub mod origin;
 
 use askama::Template;
-use axum::Router;
 use axum::extract::{FromRequestParts, Path};
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::{Router, middleware};
 
 use crate::AppState;
 use crate::db::Actor;
 use crate::i18n::{Lang, Texts};
-use crate::session::{CsrfToken, CurrentUser, SessionEmail};
+use crate::session::{CsrfToken, CurrentAccount};
 
 /// URL prefix of the static assets; changes with every release (cache busting).
 pub const STATIC_PREFIX: &str = concat!("/manage/static/", env!("CARGO_PKG_VERSION"));
@@ -30,6 +31,7 @@ pub fn routes() -> Router<AppState> {
             get(login::form).post(login::submit),
         )
         .route("/manage/abmelden", post(login::logout))
+        .layer(middleware::map_response(layout::security_headers))
 }
 
 /// Static assets: no session needed, so they live outside the middleware.
@@ -106,9 +108,9 @@ impl FromRequestParts<AppState> for Account {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
-        let CurrentUser(actor) = CurrentUser::from_request_parts(parts, state).await?;
+        let CurrentAccount { actor, email } =
+            CurrentAccount::from_request_parts(parts, state).await?;
         let CsrfToken(csrf) = CsrfToken::from_request_parts(parts, state).await?;
-        let Ok(SessionEmail(email)) = SessionEmail::from_request_parts(parts, state).await;
         Ok(Account { actor, email, csrf })
     }
 }

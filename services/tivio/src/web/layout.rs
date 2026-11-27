@@ -1,8 +1,14 @@
 //! The page frame: floating navigation pill, sidebar for signed-in accounts,
 //! theme handling and the static assets.
 
+use std::sync::LazyLock;
+
 use askama::Template;
-use axum::response::Html;
+use axum::http::{HeaderValue, header};
+use axum::response::{Html, Response};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use sha2::{Digest, Sha256};
 
 use super::STATIC_PREFIX;
 use crate::db::Actor;
@@ -100,6 +106,9 @@ struct Base<'a> {
     title: &'a str,
     static_prefix: &'static str,
     wordmark: &'static str,
+    theme_script: &'static str,
+    /// Whether the overview (the "Konto" pill) is the current page.
+    account_current: bool,
     /// `Some` for signed-in pages.
     email: Option<&'a str>,
     csrf: Option<&'a str>,
@@ -119,6 +128,8 @@ pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -
         title,
         static_prefix: STATIC_PREFIX,
         wordmark: WORDMARK.trim_end(),
+        theme_script: THEME_SCRIPT,
+        account_current: viewer.as_ref().is_some_and(|v| v.active == Nav::Overview),
         email: viewer.as_ref().map(|v| v.email),
         csrf: viewer.as_ref().map(|v| v.csrf),
         groups: viewer
@@ -134,4 +145,50 @@ pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -
 /// which ours never do.
 pub fn render<T: Template>(template: &T) -> String {
     template.render().expect("template renders")
+}
+
+/// The inline `<head>` script: applies a stored theme before the first paint
+/// (no flash of the wrong theme) and handles the toggle. Its hash goes into
+/// the Content-Security-Policy, so it is defined once, here.
+pub const THEME_SCRIPT: &str = r#"(function () {
+  var root = document.documentElement, key = "tivio-theme";
+  try {
+    var stored = localStorage.getItem(key);
+    if (stored === "light" || stored === "dark") root.setAttribute("data-theme", stored);
+  } catch (e) {}
+  document.addEventListener("click", function (event) {
+    var button = event.target.closest && event.target.closest("[data-theme-toggle]");
+    if (!button) return;
+    var current = root.getAttribute("data-theme") ||
+      (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    var next = current === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    try { localStorage.setItem(key, next); } catch (e) {}
+  });
+})();"#;
+
+/// Content-Security-Policy of all pages. htmx runs with `allowEval` and
+/// `includeIndicatorStyles` off (see `base.html`), so it needs no
+/// `unsafe-eval` and no inline styles.
+pub static CONTENT_SECURITY_POLICY: LazyLock<String> = LazyLock::new(|| {
+    let hash = STANDARD.encode(Sha256::digest(THEME_SCRIPT.as_bytes()));
+    format!(
+        "default-src 'self'; script-src 'self' 'sha256-{hash}'; style-src 'self';          img-src 'self' data:; font-src 'self'; frame-ancestors 'none';          base-uri 'none'; form-action 'self'"
+    )
+});
+
+/// Security headers for every page response under `/manage`.
+pub async fn security_headers(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    let csp = HeaderValue::from_str(&CONTENT_SECURITY_POLICY).expect("CSP is ASCII");
+    headers.insert(header::CONTENT_SECURITY_POLICY, csp);
+    for (name, value) in [
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::REFERRER_POLICY, "same-origin"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    headers.append(header::VARY, HeaderValue::from_static("Accept-Language"));
+    response
 }

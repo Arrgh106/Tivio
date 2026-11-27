@@ -32,6 +32,7 @@ pub const TEXTS: Texts = Texts {
     login_rate_limited: "Zu viele Versuche. Bitte später erneut versuchen.",
     login_unavailable: "Anmeldung derzeit nicht möglich. Bitte später erneut versuchen.",
     login_footnote: "Zugänge vergibt der Administrator deines Haushalts. Tivio stellt selbst keine Medien bereit.",
+    request_rejected: "Die Anfrage kam nicht von dieser Seite. Bitte die Seite neu laden und erneut versuchen.",
 
     overview_title: "Übersicht",
     overview_subtitle: "Hier erscheinen bald deine Profile, Quellen und offenen Angebote.",

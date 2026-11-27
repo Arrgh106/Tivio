@@ -3,15 +3,15 @@
 use askama::Template;
 use axum::Form;
 use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
-use super::{OVERVIEW_PATH, layout};
+use super::{OVERVIEW_PATH, layout, origin};
 use crate::AppState;
 use crate::gotrue::GoTrueError;
 use crate::i18n::{Lang, Texts};
-use crate::session::{self, ClientIp, SessionData, SessionTokens};
+use crate::session::{self, ClientIp, CurrentUser, SessionData, SessionTokens};
 
 #[derive(Template)]
 #[template(path = "login.html")]
@@ -28,7 +28,11 @@ fn login_page(lang: Lang, status: StatusCode, email: &str, error: Option<&str>) 
     (status, layout::page(lang, t.login_title, None, body)).into_response()
 }
 
-pub async fn form(lang: Lang) -> Response {
+/// The login form; signed-in accounts go straight to the overview.
+pub async fn form(lang: Lang, user: Option<CurrentUser>) -> Response {
+    if user.is_some() {
+        return Redirect::to(OVERVIEW_PATH).into_response();
+    }
     login_page(lang, StatusCode::OK, "", None)
 }
 
@@ -44,9 +48,15 @@ pub async fn submit(
     State(state): State<AppState>,
     lang: Lang,
     ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     Form(form): Form<LoginForm>,
 ) -> Response {
     let t = lang.texts();
+    // Login CSRF: a foreign page must not log the browser into another account.
+    if !origin::is_same_origin(&headers, &state.config.public_url) {
+        tracing::info!(%ip, "Anmeldung von fremder Seite abgewiesen");
+        return login_page(lang, StatusCode::FORBIDDEN, "", Some(t.request_rejected));
+    }
     let email = form.email.trim();
     if email.is_empty() || form.password.is_empty() {
         return login_page(lang, StatusCode::OK, email, Some(t.login_failed));

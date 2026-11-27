@@ -468,6 +468,27 @@ fn layout_nav_shows_admin_only_for_admins() {
     assert!(!user.contains(r#"data-nav-group="admin""#), "{user}");
     assert!(!user.contains("Verwaltung"), "{user}");
     assert!(!user.contains("/manage/verwaltung"), "{user}");
+    // "Konto" is only the current page on the overview.
+    assert!(
+        user.contains(r#"<a href="/manage" class="nav-current">"#),
+        "{user}"
+    );
+    let on_overview = layout::page(
+        Lang::De,
+        "Test",
+        Some(layout::Viewer {
+            actor: &actor(false),
+            email: "anna@tivio.test",
+            csrf: "tok",
+            active: layout::Nav::Overview,
+        }),
+        String::new(),
+    )
+    .0;
+    assert!(
+        on_overview.contains(r#"<a href="/manage" class="nav-current" aria-current="page">"#),
+        "{on_overview}"
+    );
     let admin = render(&actor(true));
     assert!(admin.contains(r#"data-nav-group="admin""#), "{admin}");
     assert!(admin.contains("Verwaltung"));
@@ -505,6 +526,22 @@ async fn nav_shows_admin_only_for_admins() {
     assert!(html.contains(r#"href="/manage/profile""#), "{html}");
     assert!(!html.contains("/manage/verwaltung"), "{html}");
     assert!(!html.contains(r#"data-nav-group="admin""#), "{html}");
+    // The e-mail from auth.users, in the sidebar and the nav pill.
+    assert!(html.matches(email.as_str()).count() >= 2, "{html}");
+
+    // Signed in: the login page forwards to the overview.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/manage/anmelden")
+                .header(header::COOKIE, cookie(&valid))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/manage");
 
     db::bootstrap_admin(&state.db, &email).await.unwrap();
     let html = body_text(app.oneshot(overview(cookie(&valid))).await.unwrap()).await;
@@ -521,4 +558,123 @@ async fn overview_without_session_redirects_to_login() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/manage/anmelden");
+}
+
+fn with_header(mut request: Request<Body>, name: header::HeaderName, value: &str) -> Request<Body> {
+    request
+        .headers_mut()
+        .insert(name, header::HeaderValue::from_str(value).unwrap());
+    request
+}
+
+#[tokio::test]
+async fn login_from_foreign_origin_is_rejected() {
+    let gotrue = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(token_body("at")))
+        .expect(0)
+        .mount(&gotrue)
+        .await;
+    let app = app(common::lazy_state(&gotrue.uri()));
+    for (name, value) in [
+        (header::ORIGIN, "https://evil.example"),
+        (header::ORIGIN, "null"),
+        (header::REFERER, "https://evil.example/login.html"),
+    ] {
+        let request = with_header(login_request("anna@tivio.test", "pw"), name.clone(), value);
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{name}: {value}");
+        assert!(set_cookies(&response).is_empty());
+        let html = body_text(response).await;
+        assert!(
+            html.contains("Die Anfrage kam nicht von dieser Seite."),
+            "{html}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn login_from_own_origin_works() {
+    let gotrue = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(token_body("at")))
+        .expect(3)
+        .mount(&gotrue)
+        .await;
+    let app = app(common::lazy_state(&gotrue.uri()));
+    // common::config uses https://tivio.example as public URL.
+    for request in [
+        with_header(
+            login_request("anna@tivio.test", "pw"),
+            header::ORIGIN,
+            "https://tivio.example",
+        ),
+        with_header(
+            login_request("anna@tivio.test", "pw"),
+            header::REFERER,
+            "https://tivio.example/manage/anmelden",
+        ),
+        // Neither header: not a browser form post, allowed.
+        login_request("anna@tivio.test", "pw"),
+    ] {
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    }
+}
+
+#[tokio::test]
+async fn pages_send_security_headers() {
+    use base64::Engine;
+    use sha2::Digest;
+
+    let app = app(common::lazy_state("http://127.0.0.1:9"));
+    for uri in ["/manage/anmelden", "/manage"] {
+        let response = app
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let headers = response.headers();
+        assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY", "{uri}");
+        assert_eq!(headers[header::REFERRER_POLICY], "same-origin", "{uri}");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{uri}");
+        assert_eq!(headers[header::VARY], "Accept-Language", "{uri}");
+        assert!(
+            headers[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains("frame-ancestors 'none'")
+        );
+    }
+
+    let response = app
+        .oneshot(
+            Request::get("/manage/anmelden")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        csp.starts_with("default-src 'self'; script-src 'self' 'sha256-"),
+        "{csp}"
+    );
+    assert!(csp.contains("style-src 'self';"), "{csp}");
+    assert!(!csp.contains("unsafe"), "{csp}");
+    let html = body_text(response).await;
+    // Every inline script must be covered by the policy.
+    let inline: Vec<&str> = html
+        .split("<script>")
+        .skip(1)
+        .map(|rest| rest.split("</script>").next().unwrap())
+        .collect();
+    assert_eq!(inline.len(), 1, "{html}");
+    let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(inline[0]));
+    assert!(csp.contains(&format!("'sha256-{hash}'")), "{csp}");
+    assert!(!html.contains(" style="), "inline styles would be blocked");
 }
