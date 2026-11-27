@@ -58,28 +58,51 @@ INSERT INTO tivio.profile_addon_keys (user_id, profile_index, key_hash) VALUES
 INSERT INTO tivio.source_offers (source_id, to_user_id, credential_enc)
   VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a2', '\x00');
 
--- delete_profile_scoped_data(user, 3) removes profile 3 only.
-SELECT public.delete_profile_scoped_data('00000000-0000-0000-0000-0000000000a1', 3);
+-- tivio_app can read and write public.profiles and public.addons despite RLS.
+SET LOCAL ROLE tivio_app;
+SELECT count(*) FROM public.profiles;
+INSERT INTO public.profiles (user_id, profile_index, profile_id, name) VALUES
+  ('00000000-0000-0000-0000-0000000000a1', 3, 3, 'P3'),
+  ('00000000-0000-0000-0000-0000000000a1', 4, 4, 'P4');
+UPDATE public.profiles SET name = 'P3b'
+  WHERE user_id = '00000000-0000-0000-0000-0000000000a1' AND profile_index = 3;
+INSERT INTO public.addons (user_id, profile_id, url, name)
+  VALUES ('00000000-0000-0000-0000-0000000000a1', 3, 'https://x.test/manifest.json', 'A');
+SELECT count(*) FROM public.addons;
+UPDATE public.addons SET name = 'B' WHERE user_id = '00000000-0000-0000-0000-0000000000a1' AND profile_id = 3 AND url = 'https://x.test/manifest.json';
+DO $$
+BEGIN
+  IF (SELECT name FROM public.profiles WHERE user_id = '00000000-0000-0000-0000-0000000000a1' AND profile_index = 3) <> 'P3b'
+     OR (SELECT count(*) FROM public.addons WHERE user_id = '00000000-0000-0000-0000-0000000000a1' AND profile_id = 3 AND url = 'https://x.test/manifest.json' AND name = 'B') <> 1 THEN
+    RAISE EXCEPTION 'FAIL tivio_app writes on profiles/addons had no effect';
+  END IF;
+END $$;
+DELETE FROM public.addons WHERE user_id = '00000000-0000-0000-0000-0000000000a1' AND profile_id = 3 AND url = 'https://x.test/manifest.json';
+
+-- Not allowed to call the SECURITY DEFINER cleanup function directly.
+DO $$
+BEGIN
+  BEGIN
+    PERFORM public.delete_profile_scoped_data('00000000-0000-0000-0000-0000000000a1', 3);
+    RAISE EXCEPTION 'FAIL tivio_app can execute delete_profile_scoped_data';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+END $$;
+
+-- Deleting the profile row removes profile 3's tivio data (via the existing
+-- profile delete trigger) and leaves profile 4.
+DELETE FROM public.profiles
+  WHERE user_id = '00000000-0000-0000-0000-0000000000a1' AND profile_index = 3;
+RESET ROLE;
 DO $$
 BEGIN
   IF (SELECT count(*) FROM tivio.profile_sources WHERE profile_index = 3) <> 0
      OR (SELECT count(*) FROM tivio.profile_addon_keys WHERE profile_index = 3) <> 0 THEN
-    RAISE EXCEPTION 'FAIL profile 3 rows survived delete_profile_scoped_data';
+    RAISE EXCEPTION 'FAIL profile 3 rows survived the profile delete';
   END IF;
   IF (SELECT count(*) FROM tivio.profile_sources WHERE profile_index = 4) <> 1
      OR (SELECT count(*) FROM tivio.profile_addon_keys WHERE profile_index = 4) <> 1 THEN
-    RAISE EXCEPTION 'FAIL profile 4 rows were removed by delete_profile_scoped_data';
-  END IF;
-END $$;
-
--- tivio_app may call it (a later task deletes profiles that way).
-SET LOCAL ROLE tivio_app;
-SELECT public.delete_profile_scoped_data('00000000-0000-0000-0000-0000000000a1', 4);
-RESET ROLE;
-DO $$
-BEGIN
-  IF (SELECT count(*) FROM tivio.profile_sources) <> 0 THEN
-    RAISE EXCEPTION 'FAIL tivio_app could not delete profile 4 via the function';
+    RAISE EXCEPTION 'FAIL profile 4 rows were removed by the profile 3 delete';
   END IF;
 END $$;
 

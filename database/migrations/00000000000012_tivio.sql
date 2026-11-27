@@ -16,6 +16,11 @@ BEGIN
 END
 $$;
 
+-- Trusted server role, like service_role: public.profiles and public.addons
+-- have RLS policies written for end users (auth.uid()), which tivio_app would
+-- never satisfy. The table grants below stay narrow.
+ALTER ROLE tivio_app BYPASSRLS;
+
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
@@ -199,9 +204,6 @@ begin
     where user_id = p_user_id and profile_index = p_profile_id;
 end;
 $function$;
-
--- A later task deletes profiles through this function as tivio_app.
-GRANT EXECUTE ON FUNCTION public.delete_profile_scoped_data(uuid, integer) TO tivio_app;
 
 INSERT INTO nuvio_migrations.schema_migrations (version)
 VALUES ('00000000000012')
