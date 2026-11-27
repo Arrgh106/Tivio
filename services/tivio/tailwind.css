@@ -435,6 +435,31 @@
     @apply mt-1 text-[0.75rem] text-muted;
   }
 
+  /* Collections (Nuvio "Collections"). */
+  .folder-chip {
+    @apply max-w-full truncate rounded-md bg-hover px-2 py-1 text-[0.75rem] text-muted;
+  }
+  .template-card {
+    @apply flex min-w-0 flex-col rounded-card border border-line p-5 sm:p-6;
+  }
+  .eyebrow {
+    @apply text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-muted;
+  }
+  .field-file {
+    @apply block w-full min-w-0 text-[0.8125rem] text-muted file:mr-3 file:h-9 file:cursor-pointer file:rounded-pill file:border file:border-solid file:border-line file:bg-transparent file:px-3.5 file:text-[0.8125rem] file:font-medium file:text-fg hover:file:bg-hover;
+  }
+  .source-list {
+    @apply divide-y divide-line overflow-hidden rounded-field border border-line;
+  }
+  .source-row {
+    @apply flex min-w-0 items-center justify-between gap-3 px-3 py-2;
+  }
+  .source-kind-form:has(input[name="art"][value="tmdb"]:checked) .art-tmdb,
+  .source-kind-form:has(input[name="art"][value="trakt"]:checked) .art-trakt,
+  .source-kind-form:has(input[name="art"][value="addon"]:checked) .art-addon {
+    @apply block;
+  }
+
   /* Connection test result (htmx fragment). */
   .test-result {
     @apply inline-flex items-center gap-2 text-[0.8125rem] font-medium;

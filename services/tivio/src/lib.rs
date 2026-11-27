@@ -3,6 +3,7 @@
 pub mod addon;
 pub mod addon_rows;
 pub mod authz;
+pub mod collections_model;
 pub mod config;
 pub mod crypto;
 pub mod db;

@@ -46,6 +46,9 @@ pub const CSRF_HEADER: &str = "x-csrf-token";
 const CSRF_EXEMPT: &[&str] = &[LOGIN_PATH, INVITE_PATH];
 /// Largest form body buffered to look for the CSRF field.
 const MAX_FORM_BYTES: usize = 1024 * 1024;
+/// Largest `multipart/form-data` body (file uploads): room for a 1 MB file,
+/// so the page can answer a too-large file with its own message.
+pub const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
 
 /// GoTrue session tokens.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -352,12 +355,16 @@ async fn check_csrf(
             Err(StatusCode::FORBIDDEN)
         };
     }
-    let is_form = request
+    let content_type = request
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"));
-    if !is_form {
+        .unwrap_or("")
+        .to_owned();
+    if content_type.starts_with("multipart/form-data") {
+        return check_multipart_csrf(key, session_id, request, content_type).await;
+    }
+    if !content_type.starts_with("application/x-www-form-urlencoded") {
         return Err(StatusCode::FORBIDDEN);
     }
     let (parts, body) = request.into_parts();
@@ -367,6 +374,43 @@ async fn check_csrf(
     let ok = form_urlencoded::parse(&bytes)
         .find(|(name, _)| name == CSRF_FIELD)
         .is_some_and(|(_, value)| verify_csrf(key, session_id, &value));
+    if !ok {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(Request::from_parts(parts, Body::from(bytes)))
+}
+
+/// The CSRF field of a `multipart/form-data` body (file uploads, which a
+/// plain form without script cannot send with a header).
+async fn check_multipart_csrf(
+    key: &[u8; 32],
+    session_id: &str,
+    request: Request,
+    content_type: String,
+) -> Result<Request, StatusCode> {
+    use axum::extract::{FromRequest, Multipart};
+
+    let (parts, body) = request.into_parts();
+    let bytes = to_bytes(body, MAX_UPLOAD_BYTES)
+        .await
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+    let copy = Request::builder()
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(bytes.clone()))
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    let mut multipart = Multipart::from_request(copy, &())
+        .await
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    let mut ok = false;
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if field.name() == Some(CSRF_FIELD) {
+            ok = field
+                .text()
+                .await
+                .is_ok_and(|value| verify_csrf(key, session_id, &value));
+            break;
+        }
+    }
     if !ok {
         return Err(StatusCode::FORBIDDEN);
     }

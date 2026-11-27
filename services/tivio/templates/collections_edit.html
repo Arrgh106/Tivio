@@ -1,0 +1,235 @@
+{% include "sync_profiles.html" %}
+
+<div class="mt-8 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+  <div class="min-w-0">
+    <a href="{{ back }}" class="text-link">← {{ t.collections_back }}</a>
+    <div class="mt-3 flex min-w-0 flex-wrap items-center gap-2">
+      <h1 class="page-title min-w-0 break-words">{{ title }}</h1>
+      <span class="tag">{{ view_mode }}</span>
+      {% if pinned %}<span class="tag">{{ t.collections_pinned }}</span>{% endif %}
+    </div>
+    <p class="mt-1 break-all font-mono text-[0.75rem] text-muted">{{ id }}</p>
+    <p class="mt-2 text-[0.8125rem] text-muted">{{ counts }}</p>
+  </div>
+  <div class="flex shrink-0 flex-wrap items-center gap-2">
+    <button type="button" class="btn btn-danger" popovertarget="collection-delete">{{ t.collection_delete }}</button>
+  </div>
+</div>
+
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger mt-6">{{ error }}</p>
+{% endif %}
+
+<section class="panel mt-6">
+  <h2 class="section-label">{{ t.collections_general }}</h2>
+  <form method="post" action="{{ base }}/bearbeiten?profil={{ profil }}" class="mt-4 grid gap-4 md:grid-cols-2">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="stand" value="{{ stand }}">
+    <div>
+      <label for="collection-title" class="field-label">{{ t.field_title }}</label>
+      <input id="collection-title" name="titel" type="text" required maxlength="200" value="{{ edit_title }}" class="field-input">
+    </div>
+    <div>
+      <label for="collection-backdrop" class="field-label">{{ t.field_backdrop }}</label>
+      <input id="collection-backdrop" name="hintergrund" type="url" maxlength="2048" value="{{ edit_backdrop }}" placeholder="https://" class="field-input" autocomplete="off" spellcheck="false">
+      <p class="field-hint">{{ t.artwork_hint }}</p>
+    </div>
+    <div class="flex justify-end md:col-span-2"><button type="submit" class="btn-primary">{{ t.save }}</button></div>
+  </form>
+</section>
+
+<div class="mt-8 flex flex-wrap items-center justify-between gap-3">
+  <h2 class="text-lg font-semibold">{{ t.folders_heading }}</h2>
+  <button type="button" class="btn" popovertarget="folder-new">{{ t.folder_add }}</button>
+</div>
+
+{% if folders.is_empty() %}
+<div class="card mt-4 py-10 text-center">
+  <p class="text-sm text-muted">{{ t.collections_no_folders }}</p>
+  <button type="button" class="btn mt-4" popovertarget="folder-new">{{ t.folder_add }}</button>
+</div>
+{% endif %}
+
+{% for f in folders %}
+<section class="card mt-4 min-w-0" data-folder="{{ f.index }}">
+  <div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+    <div class="min-w-0">
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
+        <h3 class="min-w-0 break-words font-semibold">{{ f.title }}</h3>
+        <span class="tag">{{ f.shape_label }}</span>
+      </div>
+      {% if !f.cover.is_empty() %}<p class="mt-1 truncate text-[0.75rem] text-muted" title="{{ f.cover }}">{{ f.cover }}</p>{% endif %}
+    </div>
+    <div class="flex shrink-0 flex-wrap items-center gap-2">
+      <button type="button" class="btn btn-sm" popovertarget="folder-edit-{{ f.index }}">{{ t.sync_edit }}</button>
+      <form method="post" action="{{ base }}/ordner/{{ f.index }}/hoch?profil={{ profil }}" class="contents">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="stand" value="{{ stand }}">
+        <button type="submit" class="btn btn-sm" aria-label="{{ t.sync_move_up_label }}"{% if f.first %} disabled{% endif %}>{{ t.sync_move_up }}</button>
+      </form>
+      <form method="post" action="{{ base }}/ordner/{{ f.index }}/runter?profil={{ profil }}" class="contents">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="stand" value="{{ stand }}">
+        <button type="submit" class="btn btn-sm" aria-label="{{ t.sync_move_down_label }}"{% if f.last %} disabled{% endif %}>{{ t.sync_move_down }}</button>
+      </form>
+      <button type="button" class="btn btn-sm btn-danger" popovertarget="folder-delete-{{ f.index }}">{{ t.sync_delete }}</button>
+    </div>
+  </div>
+
+  {% if f.sources.is_empty() %}
+  <p class="mt-4 text-[0.8125rem] text-muted">{{ t.folder_no_sources }}</p>
+  {% else %}
+  <ul class="source-list mt-4">
+    {% for s in f.sources %}
+    <li class="source-row">
+      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <span class="tag shrink-0">{{ s.provider }}</span>
+        <p class="min-w-0 break-words text-[0.8125rem] font-medium">{{ s.label }}</p>
+        <span class="shrink-0 text-[0.75rem] text-muted">{{ s.media }}</span>
+      </div>
+      <form method="post" action="{{ base }}/ordner/{{ f.index }}/quelle/{{ s.index }}/loeschen?profil={{ profil }}" class="shrink-0">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="stand" value="{{ stand }}">
+        <button type="submit" class="btn btn-sm btn-danger">{{ t.sync_delete }}</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <button type="button" class="btn btn-sm mt-3" popovertarget="source-new-{{ f.index }}">{{ t.source_add }}</button>
+
+  <div id="folder-edit-{{ f.index }}" popover class="dialog">
+    <h3 class="text-lg font-semibold">{{ t.folder_edit_heading }}</h3>
+    <form method="post" action="{{ base }}/ordner/{{ f.index }}/bearbeiten?profil={{ profil }}" class="mt-5 space-y-4">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="stand" value="{{ stand }}">
+      <div>
+        <label for="folder-title-{{ f.index }}" class="field-label">{{ t.field_title }}</label>
+        <input id="folder-title-{{ f.index }}" name="titel" type="text" required maxlength="200" value="{{ f.edit_title }}" class="field-input">
+      </div>
+      <div>
+        <label for="folder-cover-{{ f.index }}" class="field-label">{{ t.field_cover }}</label>
+        <input id="folder-cover-{{ f.index }}" name="cover" type="url" maxlength="2048" value="{{ f.edit_cover }}" placeholder="https://" class="field-input" autocomplete="off" spellcheck="false">
+        <p class="field-hint">{{ t.artwork_hint }}</p>
+      </div>
+      <div>
+        <label for="folder-shape-{{ f.index }}" class="field-label">{{ t.field_tile_shape }}</label>
+        <select id="folder-shape-{{ f.index }}" name="kachel" class="field-input field-select">
+          {% for s in f.shapes %}<option value="{{ s.value }}"{% if s.selected %} selected{% endif %}>{{ s.label }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button type="button" class="btn" popovertarget="folder-edit-{{ f.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
+        <button type="submit" class="btn-primary">{{ t.save }}</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="folder-delete-{{ f.index }}" popover class="dialog">
+    <h3 class="text-lg font-semibold">{{ t.folder_delete_heading }}</h3>
+    <p class="mt-2 break-words text-sm text-muted"><strong class="text-fg">{{ f.title }}</strong> · {{ t.folder_delete_text }}</p>
+    <form method="post" action="{{ base }}/ordner/{{ f.index }}/loeschen?profil={{ profil }}" class="mt-5 flex justify-end gap-2">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="stand" value="{{ stand }}">
+      <button type="button" class="btn" popovertarget="folder-delete-{{ f.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
+      <button type="submit" class="btn btn-danger">{{ t.sync_delete }}</button>
+    </form>
+  </div>
+
+  <div id="source-new-{{ f.index }}" popover class="dialog">
+    <h3 class="text-lg font-semibold">{{ t.source_add }}</h3>
+    <p class="mt-1 text-[0.8125rem] text-muted">{{ f.title }}</p>
+    <form method="post" action="{{ base }}/ordner/{{ f.index }}/quelle-neu?profil={{ profil }}" class="source-kind-form mt-5 space-y-4">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="stand" value="{{ stand }}">
+      <fieldset class="grid gap-2 sm:grid-cols-3">
+        <legend class="field-label">{{ t.field_kind }}</legend>
+        <label class="kind-option"><span class="flex items-center gap-2 text-sm font-medium"><input type="radio" name="art" value="tmdb"{% if f.art == "tmdb" %} checked{% endif %}> {{ t.source_kind_tmdb }}</span></label>
+        <label class="kind-option"><span class="flex items-center gap-2 text-sm font-medium"><input type="radio" name="art" value="trakt"{% if f.art == "trakt" %} checked{% endif %}> {{ t.source_kind_trakt }}</span></label>
+        <label class="kind-option"><span class="flex items-center gap-2 text-sm font-medium"><input type="radio" name="art" value="addon"{% if f.art == "addon" %} checked{% endif %}{% if f.catalogs.is_empty() %} disabled{% endif %}> {{ t.source_kind_addon }}</span></label>
+      </fieldset>
+      <div class="kind-fields art-tmdb space-y-4">
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label for="tmdb-type-{{ f.index }}" class="field-label">{{ t.field_tmdb_type }}</label>
+            <select id="tmdb-type-{{ f.index }}" name="tmdb_typ" class="field-input field-select">
+              {% for k in f.tmdb_types %}<option value="{{ k.value }}"{% if k.selected %} selected{% endif %}>{{ k.label }}</option>{% endfor %}
+            </select>
+          </div>
+          <div>
+            <label for="tmdb-id-{{ f.index }}" class="field-label">{{ t.field_tmdb_id }}</label>
+            <input id="tmdb-id-{{ f.index }}" name="tmdb_id" type="text" maxlength="2048" value="{{ f.tmdb_id }}" placeholder="213" class="field-input" autocomplete="off" spellcheck="false">
+            <p class="field-hint">{{ t.tmdb_id_hint }}</p>
+          </div>
+        </div>
+      </div>
+      <div class="kind-fields art-trakt">
+        <label for="trakt-{{ f.index }}" class="field-label">{{ t.field_trakt }}</label>
+        <input id="trakt-{{ f.index }}" name="trakt" type="text" maxlength="2048" value="{{ f.trakt }}" placeholder="https://trakt.tv/lists/123456" class="field-input" autocomplete="off" spellcheck="false">
+        <p class="field-hint">{{ t.trakt_hint }}</p>
+      </div>
+      <div class="kind-fields art-addon">
+        <label for="catalog-{{ f.index }}" class="field-label">{{ t.field_catalog }}</label>
+        {% if f.catalogs.is_empty() %}
+        <p class="text-[0.8125rem] text-muted">{{ t.template_addon_none }}</p>
+        {% else %}
+        <select id="catalog-{{ f.index }}" name="katalog" class="field-input field-select">
+          {% for c in f.catalogs %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}
+        </select>
+        {% endif %}
+      </div>
+      <div class="kind-fields art-tmdb art-trakt">
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label for="media-{{ f.index }}" class="field-label">{{ t.field_media }}</label>
+            <select id="media-{{ f.index }}" name="medium" class="field-input field-select">
+              {% for m in f.media %}<option value="{{ m.value }}"{% if m.selected %} selected{% endif %}>{{ m.label }}</option>{% endfor %}
+            </select>
+          </div>
+          <div>
+            <label for="source-title-{{ f.index }}" class="field-label">{{ t.field_source_title }}</label>
+            <input id="source-title-{{ f.index }}" name="quelle_titel" type="text" maxlength="200" value="{{ f.source_title }}" class="field-input">
+          </div>
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button type="button" class="btn" popovertarget="source-new-{{ f.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
+        <button type="submit" class="btn-primary">{{ t.source_add }}</button>
+      </div>
+    </form>
+  </div>
+</section>
+{% endfor %}
+
+<div id="folder-new" popover class="dialog">
+  <h3 class="text-lg font-semibold">{{ t.folder_add }}</h3>
+  <form method="post" action="{{ base }}/ordner-neu?profil={{ profil }}" class="mt-5 space-y-4">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="stand" value="{{ stand }}">
+    <div>
+      <label for="folder-new-title" class="field-label">{{ t.field_title }}</label>
+      <input id="folder-new-title" name="titel" type="text" required maxlength="200" value="{{ new_folder_title }}" class="field-input">
+    </div>
+    <div>
+      <label for="folder-new-shape" class="field-label">{{ t.field_tile_shape }}</label>
+      <select id="folder-new-shape" name="kachel" class="field-input field-select">
+        {% for s in new_folder_shapes %}<option value="{{ s.value }}"{% if s.selected %} selected{% endif %}>{{ s.label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="flex justify-end gap-2 pt-2">
+      <button type="button" class="btn" popovertarget="folder-new" popovertargetaction="hide">{{ t.cancel }}</button>
+      <button type="submit" class="btn-primary">{{ t.create }}</button>
+    </div>
+  </form>
+</div>
+
+<div id="collection-delete" popover class="dialog">
+  <h3 class="text-lg font-semibold">{{ t.collections_delete_heading }}</h3>
+  <p class="mt-2 break-words text-sm text-muted"><strong class="text-fg">{{ title }}</strong> · {{ t.collections_delete_text }}</p>
+  <form method="post" action="{{ base }}/loeschen?profil={{ profil }}" class="mt-5 flex justify-end gap-2">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="stand" value="{{ stand }}">
+    <button type="button" class="btn" popovertarget="collection-delete" popovertargetaction="hide">{{ t.cancel }}</button>
+    <button type="submit" class="btn btn-danger">{{ t.sync_delete }}</button>
+  </form>
+</div>

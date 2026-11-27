@@ -1,0 +1,107 @@
+{% include "sync_profiles.html" %}
+
+<div class="mt-8 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+  <div class="min-w-0">
+    <h1 class="page-title">{{ t.collections_title }}</h1>
+    <p class="page-subtitle max-w-2xl">{{ subtitle }}</p>
+    <p class="mt-2 text-[0.75rem] text-muted">{{ t.collections_updated }} {{ updated }}</p>
+  </div>
+  <div class="flex flex-wrap items-center gap-2">
+    <a href="/manage/sammlungen?profil={{ profil }}" class="btn">{{ t.sync_refresh }}</a>
+    <a href="/manage/sammlungen/export?profil={{ profil }}" class="btn" download>{{ t.collections_export }}</a>
+    <button type="button" class="btn" popovertarget="sammlungen-import">{{ t.collections_import }}</button>
+    {% if !cards.is_empty() %}
+    <button type="button" class="btn btn-danger" popovertarget="sammlungen-delete-all">{{ t.sync_delete_all }}</button>
+    {% endif %}
+    <a href="/manage/sammlungen/neu?profil={{ profil }}" class="btn-primary">{{ t.collections_create }}</a>
+  </div>
+</div>
+
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger mt-6">{{ error }}</p>
+{% endif %}
+
+<div class="mt-6 grid grid-cols-3 gap-3">
+  <div class="stat-card"><span class="stat-number" data-stat="collections">{{ count }}</span><p class="stat-label">{{ t.stat_collections }}</p></div>
+  <div class="stat-card"><span class="stat-number" data-stat="folders">{{ folders }}</span><p class="stat-label">{{ t.stat_folders }}</p></div>
+  <div class="stat-card"><span class="stat-number" data-stat="sources">{{ sources }}</span><p class="stat-label">{{ t.stat_sources }}</p></div>
+</div>
+<p class="mt-3 text-[0.8125rem] text-muted">{{ t.collections_sources_hint }}</p>
+
+{% if cards.is_empty() %}
+<div class="card mt-6 py-12 text-center">
+  <p class="text-sm font-semibold">{{ t.collections_empty }}</p>
+  <p class="mt-1 text-sm text-muted">{{ t.collections_empty_hint }}</p>
+  <a href="/manage/sammlungen/neu?profil={{ profil }}" class="btn mt-4">{{ t.collections_create }}</a>
+</div>
+{% else %}
+<ul class="mt-6 space-y-3">
+  {% for c in cards %}
+  <li class="card min-w-0" data-collection="{{ c.id }}">
+    <div class="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div class="min-w-0">
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
+          <h2 class="min-w-0 break-words text-base font-semibold"><a href="{{ c.href }}" class="hover:underline">{{ c.title }}</a></h2>
+          {% if c.pinned %}<span class="tag">{{ t.collections_pinned }}</span>{% endif %}
+        </div>
+        <p class="mt-0.5 break-all font-mono text-[0.75rem] text-muted">{{ c.id }}</p>
+        <p class="mt-2 text-[0.8125rem] text-muted">{{ c.counts }}</p>
+      </div>
+      <div class="flex shrink-0 flex-wrap items-center gap-2">
+        <a href="{{ c.href }}" class="btn btn-sm">{{ t.sync_edit }}</a>
+        <button type="button" class="btn btn-sm btn-danger" popovertarget="sammlung-delete-{{ c.index }}">{{ t.sync_delete }}</button>
+      </div>
+    </div>
+    {% if c.chips.is_empty() %}
+    <p class="mt-3 text-[0.8125rem] text-muted">{{ t.collections_no_folders }}</p>
+    {% else %}
+    <div class="mt-3 flex min-w-0 flex-wrap gap-2">
+      {% for chip in c.chips %}<span class="folder-chip">{{ chip }}</span>{% endfor %}
+      {% if c.more > 0 %}<span class="folder-chip">+{{ c.more }} {{ t.collections_more }}</span>{% endif %}
+    </div>
+    {% endif %}
+
+    <div id="sammlung-delete-{{ c.index }}" popover class="dialog">
+      <h3 class="text-lg font-semibold">{{ t.collections_delete_heading }}</h3>
+      <p class="mt-2 break-words text-sm text-muted"><strong class="text-fg">{{ c.title }}</strong> · {{ t.collections_delete_text }}</p>
+      <form method="post" action="{{ c.delete_action }}" class="mt-5 flex justify-end gap-2">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="stand" value="{{ stand }}">
+        <button type="button" class="btn" popovertarget="sammlung-delete-{{ c.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
+        <button type="submit" class="btn btn-danger">{{ t.sync_delete }}</button>
+      </form>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+<div id="sammlungen-import" popover class="dialog">
+  <h3 class="text-lg font-semibold">{{ t.collections_import_heading }}</h3>
+  <p class="mt-2 text-[0.8125rem] text-muted">{{ t.collections_import_hint }}</p>
+  <form method="post" action="/manage/sammlungen/import?profil={{ profil }}" enctype="multipart/form-data" class="mt-5 space-y-4">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="stand" value="{{ stand }}">
+    <div>
+      <label for="import-file" class="field-label">{{ t.field_file }}</label>
+      <input id="import-file" name="datei" type="file" accept=".json,application/json" required class="field-file">
+    </div>
+    <div class="flex justify-end gap-2 pt-2">
+      <button type="button" class="btn" popovertarget="sammlungen-import" popovertargetaction="hide">{{ t.cancel }}</button>
+      <button type="submit" class="btn-primary">{{ t.collections_import_check }}</button>
+    </div>
+  </form>
+</div>
+
+{% if !cards.is_empty() %}
+<div id="sammlungen-delete-all" popover class="dialog">
+  <h3 class="text-lg font-semibold">{{ t.collections_delete_all_heading }}</h3>
+  <p class="mt-2 text-sm text-muted">{{ t.collections_delete_all_text }}</p>
+  <form method="post" action="/manage/sammlungen/alle-loeschen?profil={{ profil }}" class="mt-5 flex justify-end gap-2">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="stand" value="{{ stand }}">
+    <button type="button" class="btn" popovertarget="sammlungen-delete-all" popovertargetaction="hide">{{ t.cancel }}</button>
+    <button type="submit" class="btn btn-danger">{{ t.sync_delete_all }}</button>
+  </form>
+</div>
+{% endif %}

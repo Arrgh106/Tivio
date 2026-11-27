@@ -1,0 +1,23 @@
+{% include "sync_profiles.html" %}
+
+<div class="mt-8">
+  <a href="{{ back }}" class="text-link">← {{ t.collections_back }}</a>
+  <h1 class="page-title mt-3">{{ t.collections_import_confirm_title }}</h1>
+  <p class="page-subtitle break-all"><span class="font-mono text-fg">{{ file_name }}</span> {{ t.collections_import_contains }}</p>
+</div>
+
+<div class="mt-6 grid grid-cols-3 gap-3">
+  <div class="stat-card"><span class="stat-number" data-import="collections">{{ collections }}</span><p class="stat-label">{{ t.stat_collections }}</p></div>
+  <div class="stat-card"><span class="stat-number" data-import="folders">{{ folders }}</span><p class="stat-label">{{ t.stat_folders }}</p></div>
+  <div class="stat-card"><span class="stat-number" data-import="sources">{{ sources }}</span><p class="stat-label">{{ t.stat_sources }}</p></div>
+</div>
+
+<p role="status" class="alert-warning mt-6">{{ replaces }}</p>
+
+<form method="post" action="{{ action }}" enctype="multipart/form-data" class="mt-6 flex flex-wrap justify-end gap-2">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="stand" value="{{ stand }}">
+  <input type="hidden" name="daten" value="{{ data }}">
+  <a href="{{ back }}" class="btn">{{ t.cancel }}</a>
+  <button type="submit" class="btn btn-danger">{{ t.collections_import_replace }}</button>
+</form>

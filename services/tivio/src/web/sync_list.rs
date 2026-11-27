@@ -564,6 +564,37 @@ async fn read_rows(
     api.select(kind.table, &query).await
 }
 
+/// An add-on of a profile's list (for the collections' catalog sources).
+pub(super) struct InstalledAddon {
+    pub url: String,
+    pub name: Option<String>,
+    pub enabled: bool,
+}
+
+/// The add-ons `profile` uses: its own list, or profile 1's when it shares
+/// the primary add-ons.
+pub(super) async fn installed_addons(
+    api: &UserApi<'_>,
+    account: &Account,
+    profile: &SyncProfile,
+) -> Result<Vec<InstalledAddon>, NuvioError> {
+    let source = if profile.uses_primary_addons {
+        1
+    } else {
+        profile.index
+    };
+    let kind = &super::addons::ADDONS;
+    Ok(read_rows(kind, api, account, source)
+        .await?
+        .into_iter()
+        .map(|row| InstalledAddon {
+            url: row.url,
+            name: row.name,
+            enabled: row.enabled,
+        })
+        .collect())
+}
+
 /// Indices of the rows that can be moved (all but the managed ones), in order.
 fn movable_positions(rows: &[Row]) -> Vec<usize> {
     rows.iter()
@@ -576,7 +607,7 @@ fn movable_positions(rows: &[Row]) -> Vec<usize> {
 /// An http(s) URL with a host, without credentials or fragment. Add-on URLs
 /// are normalised like the Nuvio dashboard does: `/manifest.json` is
 /// appended when the path does not end with it.
-fn valid_url(value: &str, manifest: bool) -> Option<String> {
+pub(super) fn valid_url(value: &str, manifest: bool) -> Option<String> {
     let value = value.trim();
     if value.is_empty() || value.len() > URL_MAX_LEN {
         return None;
@@ -601,7 +632,7 @@ fn valid_url(value: &str, manifest: bool) -> Option<String> {
     (normalised.len() <= URL_MAX_LEN).then_some(normalised)
 }
 
-enum ManifestError {
+pub(super) enum ManifestError {
     /// The address is not allowed for this account (SSRF guard).
     Blocked,
     /// Not reachable, not 2xx, too large or not a JSON object.
@@ -612,12 +643,37 @@ static MANIFEST_CLIENTS: LazyLock<net::Clients> =
     LazyLock::new(|| net::Clients::new(MANIFEST_TIMEOUT));
 
 /// Loads an add-on manifest and returns its `name` (trimmed, at most 100
-/// characters). The URL may carry the add-on's configuration and secrets,
-/// so it is never logged; neither is anything the server answered.
+/// characters).
 async fn fetch_manifest_name(
     url: &str,
     policy: NetPolicy,
 ) -> Result<Option<String>, ManifestError> {
+    let manifest = fetch_manifest(url, policy).await?;
+    Ok(manifest
+        .get("name")
+        .and_then(Value::as_str)
+        .map(clean_name)
+        .filter(|n| !n.is_empty()))
+}
+
+/// `value` without control characters, at most 100 characters, trimmed.
+pub(super) fn clean_name(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(NAME_MAX_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// Loads an add-on manifest (a JSON object). The URL may carry the add-on's
+/// configuration and secrets, so it is never logged; neither is anything
+/// the server answered.
+pub(super) async fn fetch_manifest(
+    url: &str,
+    policy: NetPolicy,
+) -> Result<serde_json::Map<String, Value>, ManifestError> {
     let parsed = Url::parse(url).map_err(|_| ManifestError::Failed)?;
     net::check_url(&parsed, policy).map_err(|_| ManifestError::Blocked)?;
     let mut response = MANIFEST_CLIENTS
@@ -654,18 +710,7 @@ async fn fetch_manifest_name(
     let Ok(Value::Object(manifest)) = serde_json::from_slice::<Value>(&body) else {
         return Err(ManifestError::Failed);
     };
-    Ok(manifest
-        .get("name")
-        .and_then(Value::as_str)
-        .map(|n| {
-            n.chars()
-                .filter(|c| !c.is_control())
-                .take(NAME_MAX_CHARS)
-                .collect::<String>()
-                .trim()
-                .to_owned()
-        })
-        .filter(|n| !n.is_empty()))
+    Ok(manifest)
 }
 
 // ---------------------------------------------------------------------------
