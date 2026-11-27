@@ -8,6 +8,8 @@ use anyhow::{Context, anyhow, bail};
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
 /// Caddy is the one reverse proxy in front of the service by default.
 const DEFAULT_PROXY_HOPS: u8 = 1;
+/// Kong inside the compose stack.
+const DEFAULT_KONG_URL: &str = "http://kong:8000";
 
 pub struct Config {
     pub database_url: String,
@@ -16,6 +18,10 @@ pub struct Config {
     pub gotrue_url: String,
     pub anon_key: String,
     pub service_role_key: String,
+    /// Kong base URL without trailing slash (`KONG_URL`): the Supabase
+    /// interfaces (PostgREST, edge functions) the Nuvio sync data is read and
+    /// written through, with the signed-in user's access token.
+    pub kong_url: String,
     /// AES-256-GCM key for stored credentials and the session cookie.
     pub secret_key: [u8; 32],
     pub public_url: String,
@@ -60,6 +66,10 @@ impl Config {
             gotrue_url: required("GOTRUE_URL")?.trim_end_matches('/').to_owned(),
             anon_key: required("ANON_KEY")?,
             service_role_key: required("SERVICE_ROLE_KEY")?,
+            kong_url: optional("KONG_URL")
+                .unwrap_or_else(|| DEFAULT_KONG_URL.to_owned())
+                .trim_end_matches('/')
+                .to_owned(),
             secret_key: parse_secret_key(&required("TIVIO_SECRET_KEY")?)?,
             public_url: required("TIVIO_PUBLIC_URL")?
                 .trim_end_matches('/')
@@ -97,6 +107,7 @@ impl fmt::Debug for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Config")
             .field("gotrue_url", &self.gotrue_url)
+            .field("kong_url", &self.kong_url)
             .field("public_url", &self.public_url)
             .field(
                 "tmdb_api_key",
@@ -148,6 +159,7 @@ mod tests {
         .unwrap();
         assert_eq!(config.secret_key, [0xab; 32]);
         assert_eq!(config.gotrue_url, "http://auth:9999");
+        assert_eq!(config.kong_url, "http://kong:8000");
         assert_eq!(config.public_url, "https://tivio.example");
         assert_eq!(config.listen, "0.0.0.0:8080".parse().unwrap());
         assert_eq!(config.tmdb_api_key, None);
@@ -173,6 +185,12 @@ mod tests {
             let err = load(&env(&[("TIVIO_PROXY_HOPS", bad)])).unwrap_err();
             assert!(err.to_string().contains("TIVIO_PROXY_HOPS"), "{bad}");
         }
+    }
+
+    #[test]
+    fn kong_url_can_be_overridden() {
+        let config = load(&env(&[("KONG_URL", "http://127.0.0.1:8000/")])).unwrap();
+        assert_eq!(config.kong_url, "http://127.0.0.1:8000");
     }
 
     #[test]

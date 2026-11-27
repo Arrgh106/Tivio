@@ -54,7 +54,12 @@
 }
 
 @layer base {
+  /* Native controls and scrollbars follow an explicit theme choice. */
+  [data-theme="light"] {
+    color-scheme: light;
+  }
   [data-theme="dark"] {
+    color-scheme: dark;
     --color-bg: #121212;
     --color-fg: #f5f5f7;
     --color-muted: #9b9ba3;
@@ -147,6 +152,9 @@
   @media (min-width: 900px) {
     .sidebar {
       @apply fixed bottom-0 left-0 top-28 w-60 overflow-y-auto border-b-0 border-r pt-6;
+      /* With the sync-data groups the sidebar can outgrow short windows. */
+      scrollbar-width: thin;
+      scrollbar-color: var(--color-line) transparent;
     }
     .sidebar-groups {
       @apply block space-y-5;
@@ -320,6 +328,35 @@
   .source-form:has(input[name="kind"][value="plex"]:checked) .kind-plex,
   .source-form:has(input[name="kind"][value="xtream"]:checked) .kind-xtream {
     @apply block;
+  }
+
+  /* Sync-data pages: profile selector and the add-on/plugin lists. */
+  .profile-chips {
+    @apply flex flex-wrap gap-2;
+  }
+  .profile-chip {
+    @apply inline-flex h-9 max-w-48 items-center gap-2 rounded-pill border border-line pl-1 pr-3.5 text-[0.8125rem] font-medium text-muted transition-colors hover:bg-hover hover:text-fg;
+  }
+  .profile-chip-active {
+    @apply border-fg bg-fg text-bg hover:bg-fg hover:text-bg;
+  }
+  .avatar-xs {
+    @apply size-7 shrink-0 select-none;
+  }
+  .sync-list {
+    @apply divide-y divide-line overflow-hidden rounded-card bg-card;
+  }
+  .sync-row {
+    @apply flex min-w-0 flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4;
+  }
+  .status-dot {
+    @apply size-1.5 shrink-0 rounded-full bg-fg/20;
+  }
+  .status-dot-on {
+    @apply bg-ok;
+  }
+  .btn-sm {
+    @apply h-8 px-2.5 text-[0.75rem] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent;
   }
 
   /* Connection test result (htmx fragment). */

@@ -513,3 +513,20 @@ impl<S: Send + Sync> FromRequestParts<S> for SessionTokens {
         ))
     }
 }
+
+/// The access token of the request's session, for calls to the Supabase
+/// interfaces on the user's behalf (see [`crate::nuvio`]). The middleware has
+/// already renewed an expired one. Rejects like [`CurrentAccount`] without a
+/// usable session. Never log it.
+pub struct AccessToken(pub String);
+
+impl FromRequestParts<AppState> for AccessToken {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _: &AppState) -> Result<Self, Self::Rejection> {
+        match parts.extensions.get::<Session>() {
+            Some(session) => Ok(AccessToken(session.data.tokens.access_token.clone())),
+            None => Err(no_session(parts)),
+        }
+    }
+}

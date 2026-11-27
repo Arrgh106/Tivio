@@ -19,11 +19,21 @@ use crate::i18n::{Lang, Texts};
 pub enum Nav {
     Overview,
     Profiles,
+    Plugins,
+    Addons,
+    Progress,
+    Library,
+    Collections,
+    Watched,
+    TvSettings,
+    MobileSettings,
     Sources,
     Offers,
     AdminAccounts,
     AdminSources,
     AdminAudit,
+    Devices,
+    Advanced,
 }
 
 /// The signed-in account a page is rendered for.
@@ -69,6 +79,36 @@ fn groups(t: &'static Texts, is_admin: bool, active: Nav, open_offers: i64) -> V
                 link(Nav::Profiles, "/manage/profile", t.nav_profiles),
             ],
         },
+        // Sync data, system and account as in the Nuvio dashboard; the
+        // pages work on the signed-in account's own data.
+        NavGroup {
+            id: "sync",
+            label: t.group_sync,
+            links: vec![
+                link(Nav::Plugins, "/manage/plugins", t.nav_plugins),
+                link(Nav::Addons, "/manage/addons", t.nav_addons),
+                link(Nav::Progress, "/manage/fortschritt", t.nav_progress),
+                link(Nav::Library, "/manage/bibliothek", t.nav_library),
+                link(Nav::Collections, "/manage/sammlungen", t.nav_collections),
+                link(Nav::Watched, "/manage/gesehen", t.nav_watched),
+            ],
+        },
+        NavGroup {
+            id: "system",
+            label: t.group_system,
+            links: vec![
+                link(
+                    Nav::TvSettings,
+                    "/manage/tv-einstellungen",
+                    t.nav_tv_settings,
+                ),
+                link(
+                    Nav::MobileSettings,
+                    "/manage/mobile-einstellungen",
+                    t.nav_mobile_settings,
+                ),
+            ],
+        },
         NavGroup {
             id: "sources",
             label: t.group_sources,
@@ -101,6 +141,14 @@ fn groups(t: &'static Texts, is_admin: bool, active: Nav, open_offers: i64) -> V
             ],
         });
     }
+    groups.push(NavGroup {
+        id: "account",
+        label: t.group_account,
+        links: vec![
+            link(Nav::Devices, "/manage/geraete", t.nav_devices),
+            link(Nav::Advanced, "/manage/erweitert", t.nav_advanced),
+        ],
+    });
     groups
 }
 

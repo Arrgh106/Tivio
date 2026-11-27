@@ -1,13 +1,17 @@
 //! Web UI under `/manage`: pages, login and the static assets they use.
 
+pub mod addons;
 pub mod admin;
 pub mod invite;
 pub mod layout;
 pub mod login;
 pub mod offers;
 pub mod origin;
+pub mod plugins;
 pub mod profiles;
 pub mod sources;
+pub mod sync;
+pub mod sync_list;
 
 use axum::extract::{FromRequestParts, Path};
 use axum::http::request::Parts;
@@ -32,6 +36,8 @@ pub fn routes() -> Router<AppState> {
         .merge(sources::routes())
         .merge(offers::routes())
         .merge(admin::routes())
+        .merge(addons::routes())
+        .merge(plugins::routes())
         .route(
             crate::session::INVITE_PATH,
             get(invite::form).post(invite::submit),
