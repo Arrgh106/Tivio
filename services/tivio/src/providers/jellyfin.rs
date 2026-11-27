@@ -1,22 +1,27 @@
 //! Jellyfin provider.
 //!
 //! API notes (OpenAPI 12.4.0, <https://api.jellyfin.org/>): `GET /Items` has no
-//! documented filter that matches a provider-id *value* (only `hasImdbId` /
-//! `hasTmdbId`), so the library is paged with `hasImdbId=true` (or
-//! `hasTmdbId=true`) plus `Fields=ProviderIds` and matched client-side. Only the
-//! matching item is then fetched again (`ids=`) with `MediaSources`/`MediaStreams`.
-//! Episodes: `GET /Shows/{seriesId}/Episodes?season=N`, matched on `IndexNumber`.
+//! documented filter that matches a provider-id *value*, so one paged pass over
+//! `IncludeItemTypes=Movie,Series` with `Fields=ProviderIds` builds an in-memory
+//! index (provider id -> item id) per user, cached by [`JellyfinIndexCache`]
+//! (TTL, stale-while-refresh, single-flight). A movie lookup is then one `ids=`
+//! request (with `MediaSources`/`MediaStreams`); an episode lookup is
+//! `GET /Shows/{seriesId}/Episodes?season=N`, matched on `IndexNumber`.
 //!
 //! All API calls go to `internal` with the profile's own user token in the
 //! `Authorization` header; stream URLs use `public` and carry `api_key=` because
 //! playback devices need it in the URL. URLs with tokens are never logged.
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use reqwest::{Client, Url};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use tokio::time::Instant;
 
 use super::{MediaRef, StreamCandidate, StreamProvider};
 
@@ -27,6 +32,181 @@ pub struct Jellyfin {
     pub internal: Url,
     pub public: Url,
     pub token: String,
+    pub cache: Arc<JellyfinIndexCache>,
+}
+
+#[derive(Default)]
+struct KindIndex {
+    imdb: HashMap<String, String>,
+    tmdb: HashMap<String, String>,
+}
+
+/// Provider-id to item-id maps of one user's library.
+#[derive(Default)]
+struct Index {
+    movies: KindIndex,
+    series: KindIndex,
+}
+
+/// (internal URL, sha256 of the user token)
+type SlotKey = (String, [u8; 32]);
+
+struct Slot {
+    current: RwLock<Option<(Instant, Arc<Index>)>>,
+    /// Single-flight guard for the first (synchronous) build.
+    building: tokio::sync::Mutex<()>,
+    refreshing: AtomicBool,
+}
+
+impl Slot {
+    fn current(&self) -> Option<(Instant, Arc<Index>)> {
+        self.current.read().unwrap().clone()
+    }
+
+    async fn build_and_store(&self, internal: &Url, token: &str) -> anyhow::Result<Arc<Index>> {
+        let idx = Arc::new(build_index(internal, token).await?);
+        *self.current.write().unwrap() = Some((Instant::now(), idx.clone()));
+        Ok(idx)
+    }
+}
+
+/// In-memory library indexes, keyed by (internal URL, sha256 of the user token);
+/// the clear token is never a key. Hold one in the application state and share
+/// it between all `Jellyfin` values.
+pub struct JellyfinIndexCache {
+    ttl: Duration,
+    slots: Mutex<HashMap<SlotKey, Arc<Slot>>>,
+}
+
+impl Default for JellyfinIndexCache {
+    fn default() -> Self {
+        Self::with_ttl(Duration::from_secs(15 * 60))
+    }
+}
+
+impl JellyfinIndexCache {
+    pub fn with_ttl(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            slots: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Fresh index; a stale one is served while a background refresh runs. The
+    /// first build runs in its own task so a caller timeout does not abort it.
+    async fn index(&self, internal: &Url, token: &str) -> anyhow::Result<Arc<Index>> {
+        let key = (
+            internal.to_string(),
+            <[u8; 32]>::from(Sha256::digest(token)),
+        );
+        let slot = self
+            .slots
+            .lock()
+            .unwrap()
+            .entry(key)
+            .or_insert_with(|| {
+                Arc::new(Slot {
+                    current: RwLock::new(None),
+                    building: tokio::sync::Mutex::new(()),
+                    refreshing: AtomicBool::new(false),
+                })
+            })
+            .clone();
+        if let Some((built, idx)) = slot.current() {
+            if built.elapsed() >= self.ttl && !slot.refreshing.swap(true, Ordering::AcqRel) {
+                let (slot, internal, token) = (slot.clone(), internal.clone(), token.to_string());
+                tokio::spawn(async move {
+                    if let Err(e) = slot.build_and_store(&internal, &token).await {
+                        tracing::warn!(error = %e, "Jellyfin-Index konnte nicht aktualisiert werden");
+                    }
+                    slot.refreshing.store(false, Ordering::Release);
+                });
+            }
+            return Ok(idx);
+        }
+        let (internal, token) = (internal.clone(), token.to_string());
+        tokio::spawn(async move {
+            let _guard = slot.building.lock().await;
+            if let Some((_, idx)) = slot.current() {
+                return Ok(idx);
+            }
+            slot.build_and_store(&internal, &token).await
+        })
+        .await
+        .context("Jellyfin-Index abgebrochen")?
+    }
+}
+
+/// One paged pass over movies and series; covers IMDb and TMDB ids.
+async fn build_index(internal: &Url, token: &str) -> anyhow::Result<Index> {
+    let mut index = Index::default();
+    for page in 0..MAX_PAGES {
+        let start = (page * PAGE_SIZE).to_string();
+        let limit = PAGE_SIZE.to_string();
+        let r = get_items(
+            internal,
+            token,
+            &["Items"],
+            &[
+                ("includeItemTypes", "Movie,Series"),
+                ("recursive", "true"),
+                ("fields", "ProviderIds"),
+                ("sortBy", "SortName,ProductionYear"),
+                ("sortOrder", "Ascending"),
+                ("enableUserData", "false"),
+                ("enableImages", "false"),
+                ("startIndex", &start),
+                ("limit", &limit),
+            ],
+        )
+        .await?;
+        let n = r.items.len();
+        for it in r.items {
+            let kind = match it.kind.as_str() {
+                "Movie" => &mut index.movies,
+                "Series" => &mut index.series,
+                _ => continue,
+            };
+            for (k, v) in &it.provider_ids {
+                let map = match k.to_ascii_lowercase().as_str() {
+                    "imdb" => &mut kind.imdb,
+                    "tmdb" => &mut kind.tmdb,
+                    _ => continue,
+                };
+                map.entry(v.to_ascii_lowercase())
+                    .or_insert_with(|| it.id.clone());
+            }
+        }
+        if n < PAGE_SIZE {
+            break;
+        }
+    }
+    Ok(index)
+}
+
+async fn get_items(
+    internal: &Url,
+    token: &str,
+    segments: &[&str],
+    query: &[(&str, &str)],
+) -> anyhow::Result<ItemsResult> {
+    let mut url = endpoint(internal, segments);
+    url.query_pairs_mut().extend_pairs(query);
+    let resp = client()
+        .get(url)
+        .header("Authorization", auth_header(token))
+        .send()
+        .await
+        .map_err(|e| e.without_url())
+        .context("Jellyfin nicht erreichbar")?;
+    let status = resp.status();
+    if !status.is_success() {
+        bail!("Jellyfin antwortete mit {status}");
+    }
+    resp.json()
+        .await
+        .map_err(|e| e.without_url())
+        .context("Jellyfin-Antwort nicht lesbar")
 }
 
 fn client() -> &'static Client {
@@ -49,6 +229,8 @@ struct ItemsResult {
 #[serde(rename_all = "PascalCase", default)]
 struct Item {
     id: String,
+    #[serde(rename = "Type")]
+    kind: String,
     index_number: Option<u32>,
     provider_ids: std::collections::HashMap<String, String>,
     media_sources: Vec<MediaSource>,
@@ -89,83 +271,24 @@ fn auth_header(token: &str) -> String {
 
 impl Jellyfin {
     async fn get(&self, segments: &[&str], query: &[(&str, &str)]) -> anyhow::Result<ItemsResult> {
-        let mut url = endpoint(&self.internal, segments);
-        url.query_pairs_mut().extend_pairs(query);
-        let resp = client()
-            .get(url)
-            .header("Authorization", auth_header(&self.token))
-            .send()
-            .await
-            .map_err(|e| e.without_url())
-            .context("Jellyfin nicht erreichbar")?;
-        let status = resp.status();
-        if !status.is_success() {
-            bail!("Jellyfin antwortete mit {status}");
-        }
-        resp.json()
-            .await
-            .map_err(|e| e.without_url())
-            .context("Jellyfin-Antwort nicht lesbar")
+        get_items(&self.internal, &self.token, segments, query).await
     }
 
-    /// Finds the item id of `kind` (`Movie`/`Series`) by provider id.
+    /// Looks the item id up in the (cached) library index.
     async fn find_id(
         &self,
-        kind: &str,
+        series: bool,
         imdb: Option<&str>,
         tmdb: Option<u64>,
     ) -> anyhow::Result<Option<String>> {
+        let index = self.cache.index(&self.internal, &self.token).await?;
+        let kind = if series { &index.series } else { &index.movies };
         if let Some(imdb) = imdb
-            && let Some(id) = self.scan(kind, "hasImdbId", "Imdb", imdb).await?
+            && let Some(id) = kind.imdb.get(&imdb.to_ascii_lowercase())
         {
-            return Ok(Some(id));
+            return Ok(Some(id.clone()));
         }
-        if let Some(tmdb) = tmdb {
-            return self
-                .scan(kind, "hasTmdbId", "Tmdb", &tmdb.to_string())
-                .await;
-        }
-        Ok(None)
-    }
-
-    async fn scan(
-        &self,
-        kind: &str,
-        has_param: &str,
-        key: &str,
-        value: &str,
-    ) -> anyhow::Result<Option<String>> {
-        for page in 0..MAX_PAGES {
-            let start = (page * PAGE_SIZE).to_string();
-            let limit = PAGE_SIZE.to_string();
-            let r = self
-                .get(
-                    &["Items"],
-                    &[
-                        ("includeItemTypes", kind),
-                        ("recursive", "true"),
-                        (has_param, "true"),
-                        ("fields", "ProviderIds"),
-                        ("enableUserData", "false"),
-                        ("enableImages", "false"),
-                        ("startIndex", &start),
-                        ("limit", &limit),
-                    ],
-                )
-                .await?;
-            let n = r.items.len();
-            if let Some(i) = r.items.iter().find(|i| {
-                i.provider_ids
-                    .iter()
-                    .any(|(k, v)| k.eq_ignore_ascii_case(key) && v.eq_ignore_ascii_case(value))
-            }) {
-                return Ok(Some(i.id.clone()));
-            }
-            if n < PAGE_SIZE {
-                break;
-            }
-        }
-        Ok(None)
+        Ok(tmdb.and_then(|t| kind.tmdb.get(&t.to_string()).cloned()))
     }
 
     fn candidates(&self, item: &Item) -> Vec<StreamCandidate> {
@@ -247,7 +370,7 @@ impl StreamProvider for Jellyfin {
         let fields = "MediaSources,MediaStreams,ProviderIds";
         match m {
             MediaRef::Movie { imdb, tmdb } => {
-                let Some(id) = self.find_id("Movie", imdb.as_deref(), *tmdb).await? else {
+                let Some(id) = self.find_id(false, imdb.as_deref(), *tmdb).await? else {
                     return Ok(vec![]);
                 };
                 let r = self
@@ -265,7 +388,7 @@ impl StreamProvider for Jellyfin {
                 season,
                 episode,
             } => {
-                let Some(series) = self.find_id("Series", imdb.as_deref(), *tmdb).await? else {
+                let Some(series) = self.find_id(true, imdb.as_deref(), *tmdb).await? else {
                     return Ok(vec![]);
                 };
                 let season = season.to_string();

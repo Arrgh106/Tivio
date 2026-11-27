@@ -1,7 +1,0 @@
-{
-  "Items": [
-    {"Name": "Wanted Show", "ServerId": "srv", "Id": "cccccccc000000000000000000000003", "Type": "Series", "ProviderIds": {"Imdb": "tt0903747", "Tmdb": "1396", "Tvdb": "81189"}}
-  ],
-  "TotalRecordCount": 1,
-  "StartIndex": 0
-}

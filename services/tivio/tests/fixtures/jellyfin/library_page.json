@@ -1,0 +1,9 @@
+{
+  "Items": [
+    {"Name": "Other Movie", "ServerId": "srv", "Id": "aaaaaaaa000000000000000000000001", "Type": "Movie", "ProviderIds": {"Imdb": "tt0000001", "Tmdb": "111"}},
+    {"Name": "Wanted Movie", "ServerId": "srv", "Id": "bbbbbbbb000000000000000000000002", "Type": "Movie", "ProviderIds": {"Imdb": "tt0133093", "Tmdb": "603"}},
+    {"Name": "Wanted Show", "ServerId": "srv", "Id": "cccccccc000000000000000000000003", "Type": "Series", "ProviderIds": {"Imdb": "tt0903747", "Tmdb": "1396", "Tvdb": "81189"}}
+  ],
+  "TotalRecordCount": 3,
+  "StartIndex": 0
+}

@@ -1,7 +1,12 @@
-use tivio::providers::jellyfin::{Jellyfin, list_users, user_token};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tivio::providers::jellyfin::{Jellyfin, JellyfinIndexCache, list_users, user_token};
 use tivio::providers::{MediaRef, StreamCandidate, StreamProvider, label};
 use wiremock::matchers::{body_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const MOVIE_ID: &str = "bbbbbbbb000000000000000000000002";
 
 fn fixture(name: &str) -> serde_json::Value {
     let p = format!(
@@ -15,28 +20,50 @@ fn json(name: &str) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(fixture(name))
 }
 
-fn provider(server: &MockServer) -> Jellyfin {
+fn provider_with(server: &MockServer, token: &str, cache: &Arc<JellyfinIndexCache>) -> Jellyfin {
     Jellyfin {
         internal: server.uri().parse().unwrap(),
         public: "https://jelly.example.org/".parse().unwrap(),
-        token: "TOKEN".into(),
+        token: token.into(),
+        cache: cache.clone(),
     }
 }
 
-async fn mount_movie(server: &MockServer) {
+fn provider(server: &MockServer) -> Jellyfin {
+    provider_with(server, "TOKEN", &Arc::new(JellyfinIndexCache::default()))
+}
+
+fn scan_mock() -> wiremock::MockBuilder {
     Mock::given(method("GET"))
         .and(path("/Items"))
-        .and(query_param("includeItemTypes", "Movie"))
-        .and(query_param("hasImdbId", "true"))
+        .and(query_param("includeItemTypes", "Movie,Series"))
         .and(query_param("recursive", "true"))
+        .and(query_param("fields", "ProviderIds"))
+}
+
+fn detail_mock() -> wiremock::MockBuilder {
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("ids", MOVIE_ID))
         .and(header("authorization", "MediaBrowser Token=\"TOKEN\""))
-        .respond_with(json("movies_page.json"))
+}
+
+async fn mount_movie(server: &MockServer) {
+    scan_mock()
+        .respond_with(json("library_page.json"))
         .mount(server)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/Items"))
-        .and(query_param("ids", "bbbbbbbb000000000000000000000002"))
+    detail_mock()
         .respond_with(json("movie_detail.json"))
+        .mount(server)
+        .await;
+}
+
+async fn mount_episodes(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/Shows/cccccccc000000000000000000000003/Episodes"))
+        .and(query_param("season", "2"))
+        .respond_with(json("episodes_s2.json"))
         .mount(server)
         .await;
 }
@@ -45,6 +72,15 @@ fn movie() -> MediaRef {
     MediaRef::Movie {
         imdb: Some("tt0133093".into()),
         tmdb: Some(603),
+    }
+}
+
+fn episode() -> MediaRef {
+    MediaRef::Episode {
+        imdb: Some("tt0903747".into()),
+        tmdb: None,
+        season: 2,
+        episode: 5,
     }
 }
 
@@ -86,60 +122,34 @@ async fn two_media_sources_two_candidates() {
 #[tokio::test]
 async fn movie_falls_back_to_tmdb_and_no_match_is_empty() {
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/Items"))
-        .and(query_param("hasTmdbId", "true"))
-        .respond_with(json("movies_page.json"))
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/Items"))
-        .and(query_param("ids", "bbbbbbbb000000000000000000000002"))
-        .respond_with(json("movie_detail.json"))
-        .mount(&server)
-        .await;
+    mount_movie(&server).await;
     let p = provider(&server);
-    let hit = p
-        .streams(&MediaRef::Movie {
-            imdb: None,
-            tmdb: Some(603),
-        })
-        .await
-        .unwrap();
-    assert_eq!(hit.len(), 2);
-    let miss = p
-        .streams(&MediaRef::Movie {
-            imdb: None,
-            tmdb: Some(999),
-        })
-        .await
-        .unwrap();
-    assert!(miss.is_empty());
+    let by_tmdb = MediaRef::Movie {
+        imdb: None,
+        tmdb: Some(603),
+    };
+    assert_eq!(p.streams(&by_tmdb).await.unwrap().len(), 2);
+    let imdb_miss_tmdb_hit = MediaRef::Movie {
+        imdb: Some("tt9999999".into()),
+        tmdb: Some(603),
+    };
+    assert_eq!(p.streams(&imdb_miss_tmdb_hit).await.unwrap().len(), 2);
+    let miss = MediaRef::Movie {
+        imdb: None,
+        tmdb: Some(999),
+    };
+    assert!(p.streams(&miss).await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn episode_lookup() {
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/Items"))
-        .and(query_param("includeItemTypes", "Series"))
-        .and(query_param("hasImdbId", "true"))
-        .respond_with(json("series_page.json"))
+    scan_mock()
+        .respond_with(json("library_page.json"))
         .mount(&server)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/Shows/cccccccc000000000000000000000003/Episodes"))
-        .and(query_param("season", "2"))
-        .respond_with(json("episodes_s2.json"))
-        .mount(&server)
-        .await;
-    let m = MediaRef::Episode {
-        imdb: Some("tt0903747".into()),
-        tmdb: None,
-        season: 2,
-        episode: 5,
-    };
-    let c = provider(&server).streams(&m).await.unwrap();
+    mount_episodes(&server).await;
+    let c = provider(&server).streams(&episode()).await.unwrap();
     assert_eq!(c.len(), 1);
     assert!(
         c[0].url
@@ -162,26 +172,22 @@ async fn paging_continues_until_short_page() {
             })
         })
         .collect();
-    Mock::given(method("GET"))
-        .and(path("/Items"))
+    scan_mock()
         .and(query_param("startIndex", "0"))
-        .and(query_param("hasImdbId", "true"))
         .respond_with(
             ResponseTemplate::new(200)
-                .set_body_json(serde_json::json!({"Items": full, "TotalRecordCount": 502})),
+                .set_body_json(serde_json::json!({"Items": full, "TotalRecordCount": 503})),
         )
+        .expect(1)
         .mount(&server)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/Items"))
+    scan_mock()
         .and(query_param("startIndex", "500"))
-        .and(query_param("hasImdbId", "true"))
-        .respond_with(json("movies_page.json"))
+        .respond_with(json("library_page.json"))
+        .expect(1)
         .mount(&server)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/Items"))
-        .and(query_param("ids", "bbbbbbbb000000000000000000000002"))
+    detail_mock()
         .respond_with(json("movie_detail.json"))
         .mount(&server)
         .await;
@@ -190,14 +196,156 @@ async fn paging_continues_until_short_page() {
 }
 
 #[tokio::test]
-async fn server_error_does_not_leak_token() {
+async fn second_lookup_does_not_rescan() {
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(500))
+    scan_mock()
+        .respond_with(json("library_page.json"))
+        .expect(1)
         .mount(&server)
         .await;
-    let e = provider(&server).streams(&movie()).await.unwrap_err();
-    assert!(!format!("{e:#}").contains("TOKEN"));
+    detail_mock()
+        .respond_with(json("movie_detail.json"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    mount_episodes(&server).await;
+    let p = provider(&server);
+    p.streams(&movie()).await.unwrap();
+    p.streams(&movie()).await.unwrap();
+    // movies and series share the single pass
+    assert_eq!(p.streams(&episode()).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_first_lookups_build_once() {
+    let server = MockServer::start().await;
+    scan_mock()
+        .respond_with(json("library_page.json").set_delay(Duration::from_millis(200)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    detail_mock()
+        .respond_with(json("movie_detail.json"))
+        .mount(&server)
+        .await;
+    let p = provider(&server);
+    let m = movie();
+    let (a, b) = tokio::join!(p.streams(&m), p.streams(&m));
+    assert_eq!(a.unwrap().len(), 2);
+    assert_eq!(b.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn stale_index_is_served_while_refreshing() {
+    let server = MockServer::start().await;
+    scan_mock()
+        .respond_with(json("library_page.json"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    // the refresh sees an empty library, but only after a delay
+    scan_mock()
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"Items": [], "TotalRecordCount": 0}))
+                .set_delay(Duration::from_millis(500)),
+        )
+        .mount(&server)
+        .await;
+    detail_mock()
+        .respond_with(json("movie_detail.json"))
+        .mount(&server)
+        .await;
+    let cache = Arc::new(JellyfinIndexCache::with_ttl(Duration::ZERO));
+    let p = provider_with(&server, "TOKEN", &cache);
+    assert_eq!(p.streams(&movie()).await.unwrap().len(), 2);
+    let t = Instant::now();
+    assert_eq!(
+        p.streams(&movie()).await.unwrap().len(),
+        2,
+        "stale index must still answer"
+    );
+    assert!(
+        t.elapsed() < Duration::from_millis(400),
+        "must not wait for the refresh"
+    );
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(
+        p.streams(&movie()).await.unwrap().is_empty(),
+        "refreshed index replaced the stale one"
+    );
+}
+
+#[tokio::test]
+async fn index_is_keyed_per_token() {
+    let server = MockServer::start().await;
+    scan_mock()
+        .respond_with(json("library_page.json"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("ids", MOVIE_ID))
+        .respond_with(json("movie_detail.json"))
+        .mount(&server)
+        .await;
+    let cache = Arc::new(JellyfinIndexCache::default());
+    let a = provider_with(&server, "TOKEN-A", &cache);
+    let b = provider_with(&server, "TOKEN-B", &cache);
+    a.streams(&movie()).await.unwrap();
+    b.streams(&movie()).await.unwrap();
+    a.streams(&movie()).await.unwrap();
+    b.streams(&movie()).await.unwrap();
+}
+
+#[tokio::test]
+async fn errors_do_not_leak_secrets() {
+    let dead: reqwest::Url = "http://127.0.0.1:1/".parse().unwrap();
+    let p = Jellyfin {
+        internal: dead.clone(),
+        public: "https://jelly.example.org/".parse().unwrap(),
+        token: "SECRETTOKEN".into(),
+        cache: Arc::default(),
+    };
+    let e = format!("{:#}", p.streams(&movie()).await.unwrap_err());
+    assert!(!e.contains("SECRETTOKEN"), "{e}");
+    let e = format!("{:#}", list_users(&dead, "ADMINKEY").await.unwrap_err());
+    assert!(!e.contains("ADMINKEY"), "{e}");
+    let e = format!(
+        "{:#}",
+        user_token(&dead, "Anna", "PASSWORD").await.unwrap_err()
+    );
+    assert!(!e.contains("PASSWORD"), "{e}");
+}
+
+#[tokio::test]
+async fn redirect_target_with_token_is_not_echoed() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("Location", "http://127.0.0.1:1/x?api_key=LEAKME"),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("Location", "http://127.0.0.1:1/x?api_key=LEAKME"),
+        )
+        .mount(&server)
+        .await;
+    let url: reqwest::Url = server.uri().parse().unwrap();
+    let e = format!("{:#}", list_users(&url, "ADMINKEY").await.unwrap_err());
+    assert!(!e.contains("LEAKME") && !e.contains("ADMINKEY"), "{e}");
+    let e = format!("{:#}", user_token(&url, "Anna", "PW").await.unwrap_err());
+    assert!(!e.contains("LEAKME"), "{e}");
+    let e = format!(
+        "{:#}",
+        provider(&server).streams(&movie()).await.unwrap_err()
+    );
+    assert!(!e.contains("LEAKME") && !e.contains("TOKEN"), "{e}");
 }
 
 #[tokio::test]
@@ -252,6 +400,26 @@ async fn user_token_authenticates_by_name() {
         .await
         .unwrap_err();
     assert!(!format!("{e:#}").contains("geheim"));
+}
+
+#[test]
+fn candidate_debug_redacts_tokens() {
+    let c = StreamCandidate {
+        url: "https://j.example/Videos/1/stream?static=true&api_key=SECRET&mediaSourceId=a".into(),
+        height: None,
+        hdr: None,
+        languages: vec![],
+        size_bytes: None,
+        filename: None,
+    };
+    let d = format!("{c:?} {:#?}", vec![c.clone()]);
+    assert!(!d.contains("SECRET"), "{d}");
+    assert!(d.contains("api_key=***") && d.contains("static=true"));
+    let plex = StreamCandidate {
+        url: "https://p.example/x?X-Plex-Token=PLEXSECRET".into(),
+        ..c
+    };
+    assert!(!format!("{plex:?}").contains("PLEXSECRET"));
 }
 
 #[test]

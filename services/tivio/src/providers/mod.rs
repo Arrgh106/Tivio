@@ -21,7 +21,7 @@ pub enum MediaRef {
 }
 
 /// One playable version of an item on a media server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StreamCandidate {
     pub url: String,
     pub height: Option<u32>,
@@ -31,6 +31,38 @@ pub struct StreamCandidate {
     pub languages: Vec<String>,
     pub size_bytes: Option<u64>,
     pub filename: Option<String>,
+}
+
+impl std::fmt::Debug for StreamCandidate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamCandidate")
+            .field("url", &redact_url(&self.url))
+            .field("height", &self.height)
+            .field("hdr", &self.hdr)
+            .field("languages", &self.languages)
+            .field("size_bytes", &self.size_bytes)
+            .field("filename", &self.filename)
+            .finish()
+    }
+}
+
+/// Replaces the values of `api_key` / `X-Plex-Token` query parameters with `***`.
+pub fn redact_url(url: &str) -> String {
+    let Some((base, query)) = url.split_once('?') else {
+        return url.to_string();
+    };
+    let parts: Vec<String> = query
+        .split('&')
+        .map(|p| match p.split_once('=') {
+            Some((k, _))
+                if k.eq_ignore_ascii_case("api_key") || k.eq_ignore_ascii_case("x-plex-token") =>
+            {
+                format!("{k}=***")
+            }
+            _ => p.to_string(),
+        })
+        .collect();
+    format!("{base}?{}", parts.join("&"))
 }
 
 #[async_trait]
