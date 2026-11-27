@@ -314,8 +314,10 @@ impl std::fmt::Debug for AccessCredential {
 }
 
 /// The decrypted credential that applies to an assignment, by precedence
-/// profile > offer > source-wide. Plaintext JSON: `Profile`/`Offer` in the
-/// [`AccessCredential`] format, `SourceWide` in the [`SourceSecret`] format.
+/// profile > offer > source-wide. `SourceWide` exists only for Xtream sources
+/// assigned to the owner's own profiles, so every variant holds plaintext JSON
+/// in the [`AccessCredential`] format (the Xtream source secret has the same
+/// format). Jellyfin and Plex without profile or offer access give `None`.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Credential {
     Profile(Vec<u8>),
@@ -448,12 +450,35 @@ async fn assigned_profiles(
     Ok(profile_refs(rows))
 }
 
+/// Loads and locks a source the actor may manage; `NotFound` otherwise, so
+/// that other accounts cannot probe which sources exist.
+async fn managed_source(
+    conn: &mut sqlx::PgConnection,
+    actor: &Actor,
+    id: uuid::Uuid,
+    lock: &str,
+) -> Result<Source, Error> {
+    sqlx::query_as::<_, Source>(&format!(
+        "SELECT {SOURCE_COLUMNS} FROM tivio.sources WHERE id = $1 {lock}"
+    ))
+    .bind(id)
+    .fetch_optional(conn)
+    .await?
+    .filter(|source| crate::authz::can_manage_source(actor, source))
+    .ok_or(Error::NotFound)
+}
+
+/// Creates a source for `owner`: the owner itself or an admin.
 pub async fn create_source(
     db: &PgPool,
     key: &[u8; 32],
+    actor: &Actor,
     owner: UserId,
     new: NewSource,
 ) -> Result<Source, Error> {
+    if !actor.is_admin && actor.user_id != owner {
+        return Err(Error::Forbidden);
+    }
     let id = uuid::Uuid::new_v4();
     let secret_enc = match &new.secret {
         Some(plain) => seal_source_secret(key, id, new.kind, plain)?,
@@ -478,20 +503,17 @@ pub async fn create_source(
     Ok(source)
 }
 
-/// Updates a source; returns it and every profile (of any account) that has it assigned.
+/// Updates a source the actor manages; returns it and every profile (of any
+/// account) that has it assigned.
 pub async fn update_source(
     db: &PgPool,
     key: &[u8; 32],
+    actor: &Actor,
     id: uuid::Uuid,
     change: UpdateSource,
 ) -> Result<(Source, Vec<ProfileRef>), Error> {
     let mut tx = db.begin().await?;
-    let kind: SourceType =
-        sqlx::query_scalar("SELECT type FROM tivio.sources WHERE id = $1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(Error::NotFound)?;
+    let kind = managed_source(&mut tx, actor, id, "FOR UPDATE").await?.kind;
     let (replace_secret, secret_enc) = match &change.secret {
         SecretChange::Keep => (false, None),
         SecretChange::Clear => (true, None),
@@ -519,10 +541,17 @@ pub async fn update_source(
     Ok((source, affected))
 }
 
-/// Deletes a source with its offers and assignments; returns the profiles
-/// (of any account) that had it assigned.
-pub async fn delete_source(db: &PgPool, id: uuid::Uuid) -> Result<Vec<ProfileRef>, Error> {
+/// Deletes a source the actor manages, with its offers and assignments;
+/// returns the profiles (of any account) that had it assigned.
+pub async fn delete_source(
+    db: &PgPool,
+    actor: &Actor,
+    id: uuid::Uuid,
+) -> Result<Vec<ProfileRef>, Error> {
     let mut tx = db.begin().await?;
+    // Lock first: a concurrent assign either finishes before (and is returned
+    // here) or fails on the missing source afterwards.
+    managed_source(&mut tx, actor, id, "FOR UPDATE").await?;
     let rows: Vec<(UserId, i16)> = sqlx::query_as(
         "DELETE FROM tivio.profile_sources WHERE source_id = $1
           RETURNING user_id, profile_index",
@@ -530,13 +559,10 @@ pub async fn delete_source(db: &PgPool, id: uuid::Uuid) -> Result<Vec<ProfileRef
     .bind(id)
     .fetch_all(&mut *tx)
     .await?;
-    let deleted = sqlx::query("DELETE FROM tivio.sources WHERE id = $1")
+    sqlx::query("DELETE FROM tivio.sources WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    if deleted.rows_affected() == 0 {
-        return Err(Error::NotFound);
-    }
     tx.commit().await?;
     Ok(profile_refs(rows))
 }
@@ -561,52 +587,53 @@ pub async fn get_source_for(
         .filter(|source| crate::authz::can_manage_source(actor, source)))
 }
 
-/// Decrypted source-wide secret (plaintext JSON); `None` if none is stored.
+/// Decrypted source-wide secret (plaintext JSON) of a source the actor
+/// manages; `None` if none is stored.
 pub async fn source_secret(
     db: &PgPool,
     key: &[u8; 32],
+    actor: &Actor,
     id: uuid::Uuid,
 ) -> Result<Option<Vec<u8>>, Error> {
-    let sealed: Option<Vec<u8>> =
-        sqlx::query_scalar("SELECT secret_enc FROM tivio.sources WHERE id = $1")
+    let row: Option<(UserId, Option<Vec<u8>>)> =
+        sqlx::query_as("SELECT owner_user_id, secret_enc FROM tivio.sources WHERE id = $1")
             .bind(id)
             .fetch_optional(db)
-            .await?
-            .ok_or(Error::NotFound)?;
+            .await?;
+    let sealed = match row {
+        Some((owner, sealed)) if actor.is_admin || actor.user_id == owner => sealed,
+        _ => return Err(Error::NotFound),
+    };
     Ok(match sealed {
         Some(sealed) => Some(crate::crypto::open(key, &source_aad(id), &sealed)?),
         None => None,
     })
 }
 
-/// Offers a source to another account with the access its profiles will use
-/// (plaintext JSON of an [`AccessCredential`]). Offering again replaces the
-/// access; an accepted offer stays accepted, any other becomes pending again.
-/// Returns the recipient's profiles that have the source assigned (their
-/// access changed).
+/// Offers a source the actor manages to another account, with the access its
+/// profiles will use (plaintext JSON of an [`AccessCredential`]). Offering
+/// again replaces the access; an accepted offer stays accepted, any other
+/// becomes pending again. Returns the recipient's profiles that have the
+/// source assigned (their access changed).
 pub async fn offer_source(
     db: &PgPool,
     key: &[u8; 32],
+    actor: &Actor,
     source_id: uuid::Uuid,
     to_user: UserId,
     credential: &[u8],
 ) -> Result<Vec<ProfileRef>, Error> {
+    let mut tx = db.begin().await?;
+    let source = managed_source(&mut tx, actor, source_id, "FOR SHARE").await?;
     if credential.trim_ascii().is_empty() {
         return Err(Error::Invalid("ein Angebot braucht einen Zugang"));
     }
-    let mut tx = db.begin().await?;
-    let (owner, kind): (UserId, SourceType) =
-        sqlx::query_as("SELECT owner_user_id, type FROM tivio.sources WHERE id = $1 FOR SHARE")
-            .bind(source_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(Error::NotFound)?;
-    if owner == to_user {
+    if source.owner_user_id == to_user {
         return Err(Error::Invalid(
             "eine Quelle kann nicht dem eigenen Konto angeboten werden",
         ));
     }
-    AccessCredential::parse(kind, credential)?;
+    AccessCredential::parse(source.kind, credential)?;
     let sealed = crate::crypto::seal(key, &offer_aad(source_id, to_user), credential);
     sqlx::query(
         "INSERT INTO tivio.source_offers (source_id, to_user_id, state, credential_enc)
@@ -631,14 +658,19 @@ pub async fn offer_source(
     Ok(affected)
 }
 
-/// Accepts or declines an offer. Declining (also after accepting) removes the
-/// source from all of the recipient's profiles; returns those profiles.
+/// Accepts or declines an offer made to `to_user` (the recipient or an admin).
+/// Declining (also after accepting) removes the source from all of the
+/// recipient's profiles; returns those profiles.
 pub async fn decide_offer(
     db: &PgPool,
+    actor: &Actor,
     source_id: uuid::Uuid,
     to_user: UserId,
     accept: bool,
 ) -> Result<Vec<ProfileRef>, Error> {
+    if !crate::authz::can_decide_offer(actor, to_user) {
+        return Err(Error::Forbidden);
+    }
     let state = if accept {
         OfferState::Accepted
     } else {
@@ -682,14 +714,18 @@ async fn remove_assignments(
     Ok(profile_refs(rows))
 }
 
-/// Withdraws an offer: deletes it and the source's assignments in the
-/// recipient's profiles; returns those profiles.
+/// Withdraws an offer of a source the actor manages: deletes it and the
+/// source's assignments in the recipient's profiles; returns those profiles.
 pub async fn revoke_offer(
     db: &PgPool,
+    actor: &Actor,
     source_id: uuid::Uuid,
     to_user: UserId,
 ) -> Result<Vec<ProfileRef>, Error> {
     let mut tx = db.begin().await?;
+    managed_source(&mut tx, actor, source_id, "FOR SHARE").await?;
+    // Waits for an assign holding the offer row (FOR SHARE) to commit; the
+    // DELETE below then sees and removes that assignment too.
     let deleted =
         sqlx::query("DELETE FROM tivio.source_offers WHERE source_id = $1 AND to_user_id = $2")
             .bind(source_id)
@@ -704,13 +740,37 @@ pub async fn revoke_offer(
     Ok(affected)
 }
 
-/// Assigns a source to a profile (or updates credential and order of an
-/// existing assignment). A foreign account's profile needs an accepted offer
-/// and takes no own credential (the offer's access applies), else `Forbidden`.
-/// `credential` is the plaintext JSON of an [`AccessCredential`].
+/// [`assign_in`] in its own transaction.
 pub async fn assign(
     db: &PgPool,
     key: &[u8; 32],
+    actor: &Actor,
+    source_id: uuid::Uuid,
+    target: ProfileRef,
+    credential: Option<&[u8]>,
+    sort_order: i32,
+) -> Result<(), Error> {
+    let mut tx = db.begin().await?;
+    assign_in(
+        &mut tx, key, actor, source_id, target, credential, sort_order,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Assigns a source to a profile (or updates credential and order of an
+/// existing assignment), inside the caller's transaction. Allowed per
+/// [`crate::authz::can_assign`]; in addition a foreign account's profile always
+/// needs an accepted offer and takes no own credential (the offer's access
+/// applies), else `Forbidden`. `credential` is the plaintext JSON of an
+/// [`AccessCredential`]. Holds the source and offer rows `FOR SHARE` until the
+/// transaction ends, so a concurrent revoke, decline or delete waits and then
+/// removes this assignment as well.
+pub async fn assign_in(
+    conn: &mut sqlx::PgConnection,
+    key: &[u8; 32],
+    actor: &Actor,
     source_id: uuid::Uuid,
     target: ProfileRef,
     credential: Option<&[u8]>,
@@ -719,31 +779,33 @@ pub async fn assign(
     if !(1..=6).contains(&target.profile_index) {
         return Err(Error::Invalid("Profilnummer muss zwischen 1 und 6 liegen"));
     }
-    let mut tx = db.begin().await?;
-    let (owner, kind): (UserId, SourceType) =
-        sqlx::query_as("SELECT owner_user_id, type FROM tivio.sources WHERE id = $1 FOR SHARE")
-            .bind(source_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(Error::NotFound)?;
-    if owner != target.user_id {
-        // FOR SHARE: a concurrent revoke/decline waits until this assignment
-        // is committed and then removes it as well.
+    let source = sqlx::query_as::<_, Source>(&format!(
+        "SELECT {SOURCE_COLUMNS} FROM tivio.sources WHERE id = $1 FOR SHARE"
+    ))
+    .bind(source_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(Error::NotFound)?;
+    let foreign = source.owner_user_id != target.user_id;
+    let accepted = foreign && {
         let state: Option<OfferState> = sqlx::query_scalar(
             "SELECT state FROM tivio.source_offers
               WHERE source_id = $1 AND to_user_id = $2 FOR SHARE",
         )
         .bind(source_id)
         .bind(target.user_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await?;
-        if state != Some(OfferState::Accepted) || credential.is_some() {
-            return Err(Error::Forbidden);
-        }
+        state == Some(OfferState::Accepted)
+    };
+    if !crate::authz::can_assign(actor, &source, &target, accepted)
+        || (foreign && (!accepted || credential.is_some()))
+    {
+        return Err(Error::Forbidden);
     }
     let sealed = match credential {
         Some(plain) => {
-            AccessCredential::parse(kind, plain)?;
+            AccessCredential::parse(source.kind, plain)?;
             Some(crate::crypto::seal(
                 key,
                 &profile_source_aad(source_id, target),
@@ -765,14 +827,23 @@ pub async fn assign(
     .bind(target.profile_index)
     .bind(sort_order)
     .bind(sealed)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
-    tx.commit().await?;
     Ok(())
 }
 
-/// Removes a source from a profile.
-pub async fn unassign(db: &PgPool, source_id: uuid::Uuid, target: ProfileRef) -> Result<(), Error> {
+/// Removes a source from a profile: admins, the source's owner, or the
+/// account the profile belongs to.
+pub async fn unassign(
+    db: &PgPool,
+    actor: &Actor,
+    source_id: uuid::Uuid,
+    target: ProfileRef,
+) -> Result<(), Error> {
+    let source = get_source(db, source_id).await?.ok_or(Error::NotFound)?;
+    if !crate::authz::can_manage_source(actor, &source) && actor.user_id != target.user_id {
+        return Err(Error::NotFound);
+    }
     let deleted = sqlx::query(
         "DELETE FROM tivio.profile_sources
           WHERE source_id = $1 AND user_id = $2 AND profile_index = $3",
@@ -800,6 +871,9 @@ struct AssignmentRow {
 /// Enabled sources of a profile in display order, with the decrypted
 /// credential each one uses. Foreign sources appear only while their offer is
 /// accepted and never fall back to the owner's source-wide secret.
+///
+/// No actor: this serves the add-on, which is authenticated by the profile's
+/// add-on key and only ever gets the profile's own assignments.
 pub async fn assignments_for_profile(
     db: &PgPool,
     key: &[u8; 32],
@@ -834,8 +908,10 @@ pub async fn assignments_for_profile(
                 (None, Some(sealed), _) if !own => {
                     Credential::Offer(open(offer_aad(id, profile.user_id), sealed)?)
                 }
-                // Never the owner's source-wide secret for a foreign account.
-                (None, _, Some(sealed)) if own => {
+                // Only Xtream falls back to the source-wide login, and never
+                // for a foreign account. The Jellyfin admin key never reaches
+                // a profile.
+                (None, _, Some(sealed)) if own && row.source.kind == SourceType::Xtream => {
                     Credential::SourceWide(open(source_aad(id), sealed)?)
                 }
                 _ => Credential::None,
