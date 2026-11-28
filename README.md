@@ -117,7 +117,8 @@ and returns a direct URL. The video never passes through Tivio.
 
 The full documentation is at
 **[arrgh106.github.io/Tivio](https://arrgh106.github.io/Tivio/)**. It covers
-installation (Docker Compose, existing reverse proxy, Unraid), accounts,
+installation (Docker Compose, the All-in-One container, existing reverse proxy,
+Unraid), accounts,
 sources, submitting and granting, connecting the apps, backups, updates,
 configuration and security.
 

@@ -1,17 +1,27 @@
 ---
 title: Unraid
-description: Tivio heute auf Unraid mit dem Compose-basierten Startskript betreiben. Eine Vorlage für Community Applications ist geplant.
+description: Tivio auf Unraid mit der All-in-One-Vorlage oder mit dem Compose-basierten Startskript installieren.
 ---
 
-:::note[Community Applications: geplant]
-Für Tivio gibt es noch keine Vorlage in Community Applications. Tivio besteht
-aus mehreren Diensten (Datenbank, Anmeldung, API-Gateway, Storage, Functions,
-Caddy und Tivio selbst) und wird auf Unraid genauso installiert wie auf jedem
-Linux-Server: mit dem Repository und dem Startskript `./tivio`, das Docker
-Compose nutzt.
-:::
+Am einfachsten läuft Tivio auf Unraid mit der **All-in-One-Vorlage**: ein
+Container mit dem kompletten Backend, eingerichtet über die Docker-Seite von
+Unraid wie jede andere App. Sie funktioniert mit Nginx Proxy Manager oder jedem
+anderen Reverse Proxy. Folge der Seite [All-in-One-Container](/Tivio/de/install/all-in-one/):
+Sie behandelt die Vorlage, den Pfad für `/config` (ein Cache- oder
+Plattenpfad, nicht `/mnt/user`), das Stopp-Timeout, den ersten Admin, den
+HTTPS-Modus und den Umzug von Compose.
 
-## Bevor du anfängst
+Tivio ist noch nicht in den Community Applications gelistet. Bis dahin fügst
+du die Vorlage mit ihrem Link hinzu: `https://raw.githubusercontent.com/Arrgh106/Tivio/main/unraid/tivio-aio.xml`.
+
+## Alternative: Docker Compose
+
+Bevorzugst du getrennte Dienste oder betreibst Tivio schon mit Compose, wird
+Tivio auf Unraid genauso installiert wie auf jedem Linux-Server: mit dem
+Repository und dem Startskript `./tivio`, das Docker Compose nutzt. Der Rest
+dieser Seite beschreibt diese Variante.
+
+### Bevor du anfängst
 
 Öffne ein Terminal auf dem Unraid-Server (Web-Terminal oder SSH) und prüfe die
 Werkzeuge, die das Startskript braucht:
@@ -27,7 +37,7 @@ Alle vier müssen funktionieren. Fehlt `docker compose`, installiere ein
 Plugin, das die Docker-Compose-CLI mitbringt, zum Beispiel
 **Docker Compose Manager** aus Community Applications.
 
-## Installieren
+### Installieren
 
 Klone das Repository auf das Array oder einen Pool, nicht ins
 Root-Dateisystem, das Unraid im RAM hält. Ein `appdata`-Share ist ein guter
@@ -45,7 +55,7 @@ Sicherungen in `backups/`, beides bleibt also auf dem Share.
 
 Für ein lokal gebautes Image (`TIVIO_IMAGE=tivio:local` in der `.env`) führst du vor `./tivio up` zuerst `docker build -t tivio:local services/tivio` aus, sonst versucht Compose, es herunterzuladen.
 
-## Mit Nginx Proxy Manager auf Unraid
+### Mit Nginx Proxy Manager auf Unraid
 
 Auf den meisten Unraid-Servern läuft schon ein Reverse Proxy wie Nginx Proxy
 Manager auf den Ports 80 und 443. Nimm dann den Modus mit externem Proxy:
@@ -67,13 +77,13 @@ den Container von Nginx Proxy Manager neu, etwa nach einem Update oder einer
 verbinde ihn bei Bedarf erneut.
 :::
 
-## Start nach einem Neustart
+### Start nach einem Neustart
 
 Die Tivio-Container haben die Restart-Policy `unless-stopped`. Docker startet
 sie also wieder, sobald der Docker-Dienst hochkommt. Prüf nach einem Neustart
 mit `./tivio doctor`, ob alles in Ordnung ist.
 
-## Updates und Sicherungen
+### Updates und Sicherungen
 
 Die Docker-Seite von Unraid zeigt die Tivio-Container an. Aktualisiere oder
 erstelle sie dort aber nicht neu. Nimm das Startskript, wie unter

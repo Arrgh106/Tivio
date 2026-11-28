@@ -35,6 +35,18 @@ sicheren Ort auf, getrennt von den Sicherungen.
 
 Sicherungen enthalten Kontodaten und Storage-Dateien. Bewahr sie sicher auf.
 
+## All-in-One-Container
+
+Im [All-in-One-Container](/Tivio/de/install/all-in-one/) entstehen dieselben
+Sicherungen mit `docker exec tivio-aio tivio backup` und
+`docker exec tivio-aio tivio restore NAME --yes`. Sie liegen in
+`/config/backups`, und das Format ist in beiden Richtungen gleich, so ziehst
+du auch zwischen Compose und All-in-One um. Die Geheimnisse stehen in
+`/config/secrets.env` statt in der `.env`: Sichere auch diese Datei getrennt.
+Spiel nur Sicherungen ein, denen du vertraust: Die Wiederherstellung läuft als
+Datenbank-Superuser, und der Schlüssel-Fingerabdruck ist eine
+Verträglichkeitsprüfung, keine Authentifizierung.
+
 ## Eine Sicherung wiederherstellen
 
 ```sh

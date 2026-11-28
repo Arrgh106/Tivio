@@ -38,6 +38,18 @@ Issue.
   geprüft ist.
 - Halte Betriebssystem und Docker Engine des Hosts aktuell.
 
+## All-in-One-Container
+
+Der [All-in-One-Container](/Tivio/de/install/all-in-one/) braucht einige
+zusätzliche Vorkehrungen. Im Proxy-Modus vertraut Tivio `X-Forwarded-For` über
+zwei Stationen, deshalb darf nur der Reverse Proxy seinen HTTP-Port erreichen,
+zum Beispiel über ein gemeinsames Docker-Netz ohne veröffentlichten Port oder
+per Firewall-Regel. Sonst könnte ein Gerät im LAN seine Adresse fälschen und
+die Begrenzungen umgehen. Meide Host-Netzwerk: Es legt die Ports der internen
+Dienste (`5432`, `3000`, `9999` und weitere) auf das Loopback-Interface des
+Hosts. Die Geheimnisse liegen in `/config/secrets.env`; halte `/config` auf
+einem Platten- oder Cache-Pfad. Spiel nur Sicherungen ein, denen du vertraust.
+
 ## Geheimnisse
 
 `./tivio setup` erzeugt für jede Installation neue Geheimnisse und schreibt sie

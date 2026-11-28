@@ -121,8 +121,8 @@ zurück. Das Video selbst läuft nie über Tivio.
 
 Die vollständige Dokumentation findest du unter
 **[arrgh106.github.io/Tivio/de](https://arrgh106.github.io/Tivio/de/)**. Sie
-behandelt die Installation (Docker Compose, vorhandener Reverse Proxy,
-Unraid), Konten, Quellen, Einreichen und Vergeben, die Verbindung der Apps,
+behandelt die Installation (Docker Compose, All-in-One-Container, vorhandener
+Reverse Proxy, Unraid), Konten, Quellen, Einreichen und Vergeben, die Verbindung der Apps,
 Sicherungen, Updates, Einstellungen und Sicherheit.
 
 Siehe auch [SECURITY.md](SECURITY.md) und [CONTRIBUTING.md](CONTRIBUTING.md)

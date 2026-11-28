@@ -7,6 +7,14 @@ Alle Einstellungen stehen in der `.env` im Checkout. `./tivio setup` legt sie
 aus `.env.example` an und erzeugt die Geheimnisse. Nach einer Änderung startest
 du `./tivio up`. Committe die `.env` nie.
 
+Im [All-in-One-Container](/Tivio/de/install/all-in-one/) sind dieselben
+Einstellungen Container-Variablen (zum Beispiel `TIVIO_DOMAIN`,
+`TIVIO_PROXY_MODE`, `TIVIO_PUBLIC_URL`, `TIVIO_BOOTSTRAP_ADMIN_EMAIL`,
+`TMDB_API_KEY`, `TZ` als Zeitzone) oder Zeilen in `/config/overrides.env`. Die
+reinen Compose-Einträge unten (`COMPOSE_FILE`, Ports, `TIVIO_PROXY_NETWORK`,
+`*_IMAGE`) gelten dort nicht. Im Proxy-Modus ist `TIVIO_PROXY_HOPS` `2`, im
+HTTPS-Modus `1`, automatisch gesetzt.
+
 ## Installation
 
 | Variable | Standard | Bedeutung |

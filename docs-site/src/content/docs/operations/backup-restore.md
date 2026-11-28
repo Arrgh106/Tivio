@@ -33,6 +33,17 @@ apart from the backups.
 
 Backups contain account records and Storage files. Store them securely.
 
+## All-in-One container
+
+In the [All-in-One container](/Tivio/install/all-in-one/) the same backups
+are made with `docker exec tivio-aio tivio backup` and
+`docker exec tivio-aio tivio restore NAME --yes`. They land in
+`/config/backups`, and the format is the same in both directions, so it is
+also the way to move between Compose and All-in-One. The secrets are in
+`/config/secrets.env` instead of `.env`: back that file up separately too.
+Only restore backups you trust: the restore runs as the database superuser
+and the key fingerprint is a compatibility check, not authentication.
+
 ## Restore a backup
 
 ```sh

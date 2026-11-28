@@ -31,6 +31,18 @@ Please do not open a public issue for security problems.
 - Keep the automatic safety backup until a restore has been verified.
 - Keep the host operating system and Docker Engine updated.
 
+## All-in-One container
+
+The [All-in-One container](/Tivio/install/all-in-one/) needs a few extra
+precautions. In proxy mode Tivio trusts `X-Forwarded-For` over two hops, so
+only the reverse proxy may reach its HTTP port, for example through a shared
+Docker network without a published port, or a firewall rule. Otherwise a LAN
+client could forge its address and dodge the rate limits. Avoid host
+networking: it puts the internal service ports (`5432`, `3000`, `9999` and
+others) on the host's loopback interface. The secrets are in
+`/config/secrets.env`; keep `/config` on a disk or cache path. Only restore
+backups you trust.
+
 ## Secrets
 
 `./tivio setup` generates fresh secrets for each deployment and writes them to
