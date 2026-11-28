@@ -687,7 +687,15 @@
   }
   .switch::after {
     content: "";
-    @apply absolute left-1 top-1 size-6 rounded-full bg-white shadow-sm transition-all dark:bg-black;
+    @apply absolute left-1 top-1 size-6 rounded-full bg-white shadow-sm transition-all;
+  }
+  [data-theme="dark"] .switch:not(:checked)::after {
+    @apply bg-black;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .switch:not(:checked)::after {
+      @apply bg-black;
+    }
   }
   .switch:checked {
     @apply border-fg bg-fg;
