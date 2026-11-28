@@ -138,35 +138,110 @@ Zertifikat an und legt es in `/config/caddy` ab. In diesem Modus steht genau
 ein Proxy (Caddy) vor Tivio; der Wert wird automatisch gesetzt.
 
 :::caution
-Mit Host-Netzwerk liegen alle internen Dienste des Containers (Postgres auf
-`5432`, Tivio auf `3000`, das Gateway auf `8000`, `9999` und weitere) auf dem
-Loopback-Interface des Hosts. Sie hören nur auf `127.0.0.1`, aber jedes andere
-Programm auf dem Host kann sie erreichen. Nimm lieber eine eigene IP-Adresse;
-nutze Host-Netzwerk nur, wenn du das in Kauf nimmst und keiner dieser Ports
-schon belegt ist.
+Mit Host-Netzwerk liegen alle internen Dienste des Containers auf dem
+Loopback-Interface des Hosts:
+
+| Port | Dienst |
+| --- | --- |
+| `3000` | PostgREST (sein Admin-Port `3001` auf `::1`) |
+| `5000` | Storage |
+| `5001` | imgproxy |
+| `5432` | Postgres |
+| `8000` | API-Gateway |
+| `8080` | Tivio |
+| `9000` | Edge Functions |
+| `9999` | GoTrue |
+
+Sie hören nur auf Loopback, aber jedes andere Programm auf dem Host kann sie
+erreichen. Caddy selbst hört auf `80` (und im HTTPS-Modus auf `443`) auf allen
+Interfaces. Nimm lieber eine eigene IP-Adresse; nutze Host-Netzwerk nur, wenn
+du das in Kauf nimmst und keiner dieser Ports schon belegt ist. `8080` und
+`3000` sind auf einem Host oft belegt, zum Beispiel durch eine andere
+Weboberfläche oder eine Compose-Installation von Tivio.
 :::
 
 ## Von Compose umziehen
 
 Eine vorhandene Compose-Installation (gleiche Schlüssel, gleiche Daten) lässt
 sich in den All-in-One-Container umziehen. Behalte die Domain, dann bleiben die
-Geräte angemeldet.
+Geräte angemeldet. Die Schritte gehen von Unraid mit Nginx Proxy Manager aus,
+mit dem Compose-Ordner in `/mnt/user/appdata/tivio` und dem neuen Ordner für
+`/config` in `/mnt/cache/appdata/tivio-aio`; pass die Pfade an deine an.
 
-1. Auf dem alten Server: `./tivio backup`.
-2. Lege den Ordner für `/config` an, zum Beispiel
-   `/mnt/cache/appdata/tivio-aio`, und kopiere hinein:
-   - die alte `.env` als `import.env`,
-   - den Sicherungsordner (`backups/tivio-…`) nach `backups/`.
-3. Starte den Container mit der Vorlage und derselben Domain. Beim ersten Start
-   übernimmt er Schlüssel und Einstellungen aus `import.env` und benennt die
-   Datei in `import.env.done` um.
-4. Stelle die Daten wieder her:
+1. **Bring die Compose-Installation auf den aktuellen Stand**, denselben wie
+   das All-in-One-Image. Die Wiederherstellung prüft beides: Eine Sicherung
+   von einem älteren Startskript hat keinen Schlüssel-Fingerabdruck und wird
+   abgelehnt, eine Sicherung mit einer anderen Zahl von Migrationen ebenso. Im
+   Compose-Ordner:
+
+   ```sh
+   cd /mnt/user/appdata/tivio
+   git pull --ff-only
+   ./tivio pull
+   ./tivio up
+   ```
+
+   `./tivio up` entfernt dabei auch die Container der Dienste, die es nicht
+   mehr gibt (Kong, Supavisor). Siehe [Aktualisieren](/Tivio/de/operations/updating/).
+2. **Mach die letzte Sicherung und stoppe Compose direkt danach**, damit
+   nichts verloren geht, was die Apps später schreiben (Fortschritt, Sync):
+
+   ```sh
+   ./tivio backup && ./tivio down
+   ```
+
+   Merk dir den Namen der Sicherung, den der erste Befehl ausgibt
+   (`backups/tivio-20261128T091500Z-a1b2c3`). `./tivio down` gibt auch den
+   Port `8080` frei, den das Compose-Gateway auf `127.0.0.1` belegt und mit
+   dem der Web-Port der Vorlage sonst kollidiert. Die Compose-Daten bleiben
+   als Rückfallebene im Ordner.
+3. **Bereite `/config` vor**, vor dem ersten Start des Containers, damit der
+   Container die Dateien und ihren Besitzer übernimmt:
+
+   ```sh
+   mkdir -p /mnt/cache/appdata/tivio-aio/backups
+   cp /mnt/user/appdata/tivio/.env /mnt/cache/appdata/tivio-aio/import.env
+   cp -a /mnt/user/appdata/tivio/backups/tivio-20261128T091500Z-a1b2c3        /mnt/cache/appdata/tivio-aio/backups/
+   ```
+
+   `import.env` muss eine normale Datei sein, kein Link.
+4. **Starte den Container** wie unter [Auf Unraid installieren](#auf-unraid-installieren),
+   mit derselben Domain wie bisher (`grep '^TIVIO_DOMAIN=' .env` im
+   Compose-Ordner zeigt sie). Beim ersten Start übernimmt er Schlüssel und
+   Einstellungen aus `import.env` und benennt die Datei in `import.env.done`
+   um. Warte, bis `docker exec tivio-aio tivio doctor` keinen Fehler mehr
+   meldet.
+5. **Stelle die Daten wieder her:**
 
    ```sh
    docker exec tivio-aio tivio restore tivio-20261128T091500Z-a1b2c3 --yes
    ```
 
-5. Stoppe den Compose-Stack, wenn alles funktioniert (`./tivio down`).
+6. **Stell den Reverse Proxy um.** Bearbeite in Nginx Proxy Manager den
+   Proxy-Host der Domain: Forward Hostname / IP ist die IP des Unraid-Servers,
+   Forward Port `8080` (statt `tivio-gateway` und `80`). Liegen Nginx Proxy
+   Manager und `tivio-aio` in einem gemeinsamen eigenen Docker-Netz, nimm
+   `tivio-aio` und Port `80`. Websockets Support und Zertifikat bleiben, wie
+   sie sind. Wer den Port erreichen sollte, steht unter
+   [Reverse Proxy](#reverse-proxy).
+7. **Prüfe es:**
+
+   ```sh
+   docker exec tivio-aio tivio doctor --public
+   ```
+
+   Melde dich danach unter `/manage` an und öffne eine Nuvio-App: Sie sollte
+   noch angemeldet sein und ihre Profile und ihren Fortschritt zeigen.
+8. **Entferne Compose**, wenn alles eine Weile läuft. Die Container sind
+   schon weg; lösch den Ordner `/mnt/user/appdata/tivio` (die Sicherung
+   behalten) und, wenn nichts anderes es nutzt, das Netz:
+   `docker network rm tivio-proxy`.
+
+Geht vor Schritt 8 etwas schief, stoppe den Container und starte Compose mit
+`./tivio up` im Ordner wieder: Seine Daten sind auf dem Stand der Sicherung.
+Was inzwischen geschrieben wurde, liegt nur im Container; um es mitzunehmen,
+mach dort eine Sicherung (`docker exec tivio-aio tivio backup`) und stelle sie
+in Compose wieder her.
 
 Eine Wiederherstellung nimmt nur Sicherungen, die mit denselben Schlüsseln
 gemacht wurden. Spiel nur Sicherungen ein, denen du vertraust: Die
