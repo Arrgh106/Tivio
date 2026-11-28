@@ -708,7 +708,8 @@ pub async fn delete_source(
     Ok(affected)
 }
 
-/// Deletes a source the actor manages, with its accesses, grants (each
+/// Deletes a source the actor manages (an admin at other accounts' sources
+/// only while private or rejected), with its accesses, grants (each
 /// audited) and assignments, inside the caller's transaction; returns the
 /// profiles (of any account) that had it assigned.
 pub async fn delete_source_in(
@@ -719,7 +720,17 @@ pub async fn delete_source_in(
 ) -> Result<Vec<ProfileRef>, Error> {
     // Lock first: a concurrent assign (holding the source FOR SHARE) either
     // finishes before (and is returned here) or fails on the missing source.
-    managed_source(&mut *conn, actor, id, "FOR UPDATE").await?;
+    let source = managed_source(&mut *conn, actor, id, "FOR UPDATE").await?;
+    // R11: an admin deletes its own sources at any status, other accounts'
+    // only while they are private or rejected (never submitted/accepted).
+    if actor.user_id != source.owner_user_id
+        && matches!(
+            source.status,
+            SourceStatus::Submitted | SourceStatus::Accepted
+        )
+    {
+        return Err(Error::Forbidden);
+    }
     let rows: Vec<(UserId, i16)> = sqlx::query_as(
         "DELETE FROM tivio.profile_sources WHERE source_id = $1
           RETURNING user_id, profile_index",

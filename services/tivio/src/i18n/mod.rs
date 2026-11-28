@@ -182,6 +182,7 @@ pub struct Texts {
     pub source_delete: &'static str,
     pub source_delete_heading: &'static str,
     pub source_delete_text: &'static str,
+    pub admin_source_delete_owner_only: &'static str,
     pub source_delete_confirm: &'static str,
     pub source_assign_profiles: &'static str,
     pub source_assign: &'static str,

@@ -197,9 +197,14 @@
 
 <h2 class="section-label mt-10">{{ t.source_delete_heading }}</h2>
 <div class="panel mt-3 flex flex-wrap items-center justify-between gap-4">
+  {% if rights.delete %}
   <p class="text-sm text-muted">{{ t.source_delete_card }}</p>
   <button type="button" class="btn btn-danger" popovertarget="source-delete">{{ t.source_delete }}</button>
+  {% else %}
+  <p class="text-sm text-muted">{{ t.admin_source_delete_owner_only }}</p>
+  {% endif %}
 </div>
+{% if rights.delete %}
 <div id="source-delete" popover class="dialog">
   <h3 class="dialog-title">{{ t.source_delete_heading }}</h3>
   <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ title }}</strong> · {{ t.source_delete_text }}</p>
@@ -209,3 +214,4 @@
     <button type="submit" class="btn btn-danger">{{ t.source_delete_confirm }}</button>
   </form>
 </div>
+{% endif %}

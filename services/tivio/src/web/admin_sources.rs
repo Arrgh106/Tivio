@@ -284,6 +284,9 @@ struct Rights {
     distribute: bool,
     /// Only the owner deletes accesses.
     owner: bool,
+    /// Deleting: the owner's own sources always, other accounts' only while
+    /// private or rejected (R11).
+    delete: bool,
 }
 
 impl Rights {
@@ -292,6 +295,11 @@ impl Rights {
         Rights {
             distribute: source.status == SourceStatus::Accepted || owner,
             owner,
+            delete: owner
+                || !matches!(
+                    source.status,
+                    SourceStatus::Submitted | SourceStatus::Accepted
+                ),
         }
     }
 }
@@ -424,7 +432,8 @@ async fn source_page(
             item: AccessItem::of(t, access),
         })
         .collect();
-    // Banned accounts are no grant targets (also refused in the db).
+    // Banned, disabled (both `banned` in the row) and deleted accounts (not
+    // listed at all) are no grant targets (also refused in the db).
     let accounts = accounts
         .iter()
         .filter(|row| !row.banned)
@@ -538,6 +547,9 @@ pub async fn delete(
     Admin(account): Admin,
     AnySource(source): AnySource,
 ) -> Response {
+    if !Rights::of(&account.actor, &source).delete {
+        return refused(lang, db::Error::Forbidden);
+    }
     match sources::store_source_delete(&state, &account.actor, &source).await {
         Ok(()) => see_other(&account_path(source.owner_user_id)),
         Err(e) => refused(lang, e),

@@ -2434,6 +2434,58 @@ async fn admin_manages_the_sources_and_profiles_of_an_account() {
 }
 
 #[tokio::test]
+async fn admin_deletes_foreign_sources_only_while_private_or_rejected() {
+    let Some((db_url, _gotrue, state)) =
+        setup("admin_deletes_foreign_sources_only_while_private_or_rejected").await
+    else {
+        return;
+    };
+    let _lock = SUBMISSIONS.lock().await;
+    let admin = admin_user(&db_url, &state.db).await;
+    let (owner, _) = common::create_user(&db_url).await;
+    let private = owned_source(&state, owner, SourceType::Xtream, "P", "https://p.example").await;
+    let submitted = owned_source(&state, owner, SourceType::Xtream, "S", "https://s.example").await;
+    let accepted = owned_source(&state, owner, SourceType::Xtream, "A", "https://a.example").await;
+    submit(&state, owner, submitted).await;
+    submit(&state, owner, accepted).await;
+    accept(&state, admin, accepted).await;
+    let app = app(state.clone());
+    for id in [submitted, accepted] {
+        let uri = format!("/manage/verwaltung/quellen/{id}/loeschen");
+        let (status, _) = send(&app, browser(admin).post(&uri, &[])).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+        assert!(source_status(&state.db, id).await.is_some());
+        // The page offers no delete button, only the hint.
+        let (_, html) = send(
+            &app,
+            browser(admin).get(&format!("/manage/verwaltung/quellen/{id}")),
+        )
+        .await;
+        assert!(!html.contains("popovertarget=\"source-delete\""), "{html}");
+        assert!(
+            html.contains("only the owner can delete them")
+                || html.contains("kann sie nur der Inhaber"),
+            "{html}"
+        );
+    }
+    let (status, _) = send(
+        &app,
+        browser(admin).post(
+            &format!("/manage/verwaltung/quellen/{private}/loeschen"),
+            &[],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(source_status(&state.db, private).await, None);
+    // The owner still deletes the accepted source.
+    db::delete_source(&state.db, PUBLIC_URL, &user_actor(owner), accepted)
+        .await
+        .unwrap();
+    assert_eq!(source_status(&state.db, accepted).await, None);
+}
+
+#[tokio::test]
 async fn granting_admin_accepts_the_accounts_sources() {
     let Some((db_url, gotrue, state)) = setup("granting_admin_accepts_the_accounts_sources").await
     else {

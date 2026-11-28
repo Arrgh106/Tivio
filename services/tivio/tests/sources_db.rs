@@ -507,6 +507,63 @@ async fn admin_may_not_delete_access_of_submitted_source() {
 }
 
 #[tokio::test]
+async fn admin_deletes_foreign_sources_only_while_private_or_rejected() {
+    let Some((url, pool)) =
+        setup("admin_deletes_foreign_sources_only_while_private_or_rejected").await
+    else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let (adm, _) = common::create_user(&url).await;
+    let o = actor(a);
+    let private = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+        .await
+        .unwrap();
+    let submitted = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+        .await
+        .unwrap();
+    let accepted = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+        .await
+        .unwrap();
+    let rejected = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+        .await
+        .unwrap();
+    for id in [submitted.id, accepted.id, rejected.id] {
+        db::submit_source(&pool, PUBLIC_URL, &o, id).await.unwrap();
+    }
+    db::accept_source(&pool, PUBLIC_URL, &admin(adm), accepted.id)
+        .await
+        .unwrap();
+    db::reject_source(&pool, PUBLIC_URL, &admin(adm), rejected.id)
+        .await
+        .unwrap();
+    // Submitted and accepted: the owner's alone.
+    for id in [submitted.id, accepted.id] {
+        assert_err!(
+            db::delete_source(&pool, PUBLIC_URL, &admin(adm), id).await,
+            Error::Forbidden
+        );
+    }
+    // Private and rejected: the admin may.
+    for id in [private.id, rejected.id] {
+        db::delete_source(&pool, PUBLIC_URL, &admin(adm), id)
+            .await
+            .unwrap();
+    }
+    // The owner deletes at any status.
+    for id in [submitted.id, accepted.id] {
+        db::delete_source(&pool, PUBLIC_URL, &o, id).await.unwrap();
+    }
+    // An admin's own accepted source: its own to delete.
+    let own = db::create_source(&pool, &KEY, &admin(adm), adm, jellyfin(None))
+        .await
+        .unwrap();
+    db::delete_source(&pool, PUBLIC_URL, &admin(adm), own.id)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn list_accesses_shows_state_without_recipient() {
     let Some((url, pool)) = setup("list_accesses_shows_state_without_recipient").await else {
         return;

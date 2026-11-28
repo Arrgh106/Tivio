@@ -194,6 +194,7 @@ pub const TEXTS: Texts = Texts {
     source_edit_subtitle: "Änderungen gelten sofort für alle Profile, denen die Quelle zugewiesen ist.",
     back_to_sources: "Quellen",
     section_settings: "Einstellungen",
+    admin_source_delete_owner_only: "Eingereichte und angenommene Quellen kannst du ablehnen; löschen kann sie nur der Inhaber.",
     source_delete_card: "Entfernt die Quelle mit allen Zugängen, Vergaben und Zuweisungen.",
     test_connection: "Verbindung testen",
     test_connected: "Verbunden",

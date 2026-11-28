@@ -194,6 +194,7 @@ pub const TEXTS: Texts = Texts {
     source_edit_subtitle: "Changes apply right away to every profile the source is assigned to.",
     back_to_sources: "Sources",
     section_settings: "Settings",
+    admin_source_delete_owner_only: "Submitted and accepted sources can be rejected; only the owner can delete them.",
     source_delete_card: "Removes the source with all its accesses, grants and assignments.",
     test_connection: "Test connection",
     test_connected: "Connected",
