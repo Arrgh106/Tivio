@@ -1060,7 +1060,16 @@ async fn create_validates_and_delete_removes() {
         .into_iter()
         .map(|(action, _)| action)
         .collect();
-    assert_eq!(actions, ["source.create", "source.assign", "source.delete"]);
+    // The profile's own access went with the source: its grant is logged too.
+    assert_eq!(
+        actions,
+        [
+            "source.create",
+            "source.assign",
+            "access.grant_dropped",
+            "source.delete"
+        ]
+    );
 }
 
 // ---------------------------------------------------------------------------

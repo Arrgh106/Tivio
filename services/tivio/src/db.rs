@@ -696,9 +696,9 @@ pub async fn delete_source(
     Ok(affected)
 }
 
-/// Deletes a source the actor manages, with its accesses, grants and
-/// assignments, inside the caller's transaction; returns the profiles (of
-/// any account) that had it assigned.
+/// Deletes a source the actor manages, with its accesses, grants (each
+/// audited) and assignments, inside the caller's transaction; returns the
+/// profiles (of any account) that had it assigned.
 pub async fn delete_source_in(
     conn: &mut sqlx::PgConnection,
     public_url: &str,
@@ -715,6 +715,16 @@ pub async fn delete_source_in(
     .bind(id)
     .fetch_all(&mut *conn)
     .await?;
+    let granted: Vec<(uuid::Uuid, UserId)> = sqlx::query_as(
+        "SELECT id, granted_to FROM tivio.source_accesses
+          WHERE source_id = $1 AND granted_to IS NOT NULL ORDER BY id",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (access, holder) in granted {
+        audit_dropped_grant(&mut *conn, actor, id, access, holder, "source_deleted").await?;
+    }
     sqlx::query("DELETE FROM tivio.sources WHERE id = $1")
         .bind(id)
         .execute(&mut *conn)

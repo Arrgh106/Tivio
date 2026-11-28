@@ -1117,6 +1117,15 @@ async fn delete_source_cascades() {
             .await
             .unwrap();
     assert_eq!(accesses, 0);
+    // Every grant that went is in the audit log.
+    assert_eq!(
+        dropped_grants(&pool, access).await,
+        [(b.to_string(), "source_deleted".to_owned())]
+    );
+    assert_eq!(
+        dropped_grants(&pool, own).await,
+        [(a.to_string(), "source_deleted".to_owned())]
+    );
     assert_err!(
         db::delete_source(&pool, PUBLIC_URL, &o, source.id).await,
         Error::NotFound
