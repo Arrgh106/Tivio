@@ -38,7 +38,8 @@
 	}
 
 	handle / {
-		redir /manage 303
+		# "*" is required: a leading path would be read as a matcher.
+		redir * /manage 303
 	}
 
 	handle {

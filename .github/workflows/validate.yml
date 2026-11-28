@@ -67,6 +67,18 @@ jobs:
             -v "$GITHUB_WORKSPACE/volumes/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
             caddy:2.10.0-alpine \
             caddy validate --config /etc/caddy/Caddyfile
+          # The domain root must redirect to Tivio (no upstream needed for it).
+          docker run -d --name caddy-route-test -p 127.0.0.1:18090:80 \
+            -e NUVIO_CADDY_ADDRESS=:80 \
+            -e ANON_KEY=test_publishable_key \
+            -v "$GITHUB_WORKSPACE/volumes/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2.10.0-alpine
+          trap 'docker rm -f caddy-route-test >/dev/null' EXIT
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            curl -fsS -o /dev/null http://127.0.0.1:18090/health && break
+            sleep 1
+          done
+          test "$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:18090/)" = "303 http://127.0.0.1:18090/manage"
       - name: Verify domain conversion preserves existing configuration
         run: |
           changed_keys='^(COMPOSE_FILE|NUVIO_PROXY_MODE|NUVIO_PROXY_PORT|NUVIO_DOMAIN|SUPABASE_PUBLIC_URL|API_EXTERNAL_URL|SITE_URL|ADDITIONAL_REDIRECT_URLS|MAILER_EXTERNAL_HOSTS|WEBAUTHN_RP_ID|WEBAUTHN_RP_ORIGINS|TIVIO_PROXY_HOPS)='
