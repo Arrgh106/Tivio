@@ -2034,6 +2034,8 @@ async fn admin_grants_accesses_of_accepted_sources() {
     let (owner, _) = common::create_user(&db_url).await;
     let (bea, _) = common::create_user(&db_url).await;
     let (carl, carl_email) = common::create_user(&db_url).await;
+    let (banned, banned_email) = common::create_user(&db_url).await;
+    common::ban_user(&db_url, banned).await;
     set_display_name(&state.db, bea, "Bea Empfängerin").await;
     let source = owned_source(&state, owner, SourceType::Xtream, "IPTV", &server.uri()).await;
     let gast1 = xtream_access(&state, owner, source, "gast1").await;
@@ -2061,6 +2063,16 @@ async fn admin_grants_accesses_of_accepted_sources() {
     assert!(html.contains(&carl_email), "{html}");
     assert!(!html.contains(" selected"), "nothing preselected: {html}");
     assert!(!html.contains("xt-pass"), "{html}");
+    // Banned accounts are no grant targets: not offered, a forged post is refused.
+    assert!(!html.contains(&banned_email), "{html}");
+    assert!(!html.contains(&banned.to_string()), "{html}");
+    let (status, html) = send(&app, a.post(&grant1, &[("account", &banned.to_string())])).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("gesperrt"), "{html}");
+    assert_eq!(holder(&state.db, gast1).await, Some(None));
+    let in_db = db::grant_access(&state.db, &admin_actor(admin), gast1, banned).await;
+    assert!(matches!(in_db, Err(db::Error::Invalid(_))), "{in_db:?}");
+    assert_eq!(holder(&state.db, gast1).await, Some(None));
 
     let response = app
         .clone()
@@ -2317,7 +2329,8 @@ async fn admin_manages_the_sources_and_profiles_of_an_account() {
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(assigned_access(&state.db, shared, bea, 2).await, None);
 
-    // A new source for Bea: hers, private, no internal address (she is no admin).
+    // A new source for Bea: hers, accepted right away (created by the admin,
+    // R8), no internal address (she is no admin).
     let new_page = format!("{page}/neu");
     let (status, html) = send(&app, a.get(&new_page)).await;
     assert_eq!(status, StatusCode::OK);
@@ -2362,7 +2375,7 @@ async fn admin_manages_the_sources_and_profiles_of_an_account() {
             .fetch_one(&state.db)
             .await
             .unwrap();
-    assert_eq!((created_owner, status), (bea, db::SourceStatus::Private));
+    assert_eq!((created_owner, status), (bea, db::SourceStatus::Accepted));
 
     // Editing a foreign accepted source keeps its status and grants.
     let response = app
@@ -2417,6 +2430,7 @@ async fn admin_manages_the_sources_and_profiles_of_an_account() {
     );
     assert_eq!(rows[0].2["profile"], format!("profile:{bea}:2"));
     assert_eq!(rows[2].2["owner"], bea.to_string());
+    assert_eq!(rows[2].2["status"], "accepted");
 }
 
 #[tokio::test]

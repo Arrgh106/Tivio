@@ -189,12 +189,13 @@ async fn admin_sees_all() {
     };
     let (a, _) = common::create_user(&url).await;
     let (adm, _) = common::create_user(&url).await;
-    // An admin may also create sources for another account; they start private.
+    // An admin may also create sources for another account; they start
+    // accepted (R8), so the admin can set up and grant accesses at once.
     let source = db::create_source(&pool, &KEY, &admin(adm), a, jellyfin(Some("k")))
         .await
         .unwrap();
     assert_eq!(source.owner_user_id, a);
-    assert_eq!(source.status, SourceStatus::Private);
+    assert_eq!(source.status, SourceStatus::Accepted);
     let seen = db::get_source_for(&pool, &admin(adm), source.id)
         .await
         .unwrap();

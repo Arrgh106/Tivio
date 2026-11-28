@@ -424,8 +424,10 @@ async fn source_page(
             item: AccessItem::of(t, access),
         })
         .collect();
+    // Banned accounts are no grant targets (also refused in the db).
     let accounts = accounts
         .iter()
+        .filter(|row| !row.banned)
         .map(|row| AccountOption {
             id: row.user_id,
             text: match row.display_name.as_deref() {
@@ -733,6 +735,14 @@ pub async fn grant(
         Err(_) => Ok(None),
     };
     let to = match target {
+        Ok(Some(row)) if row.banned => {
+            let view = PageView::failed(
+                &source,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                t.error_account_banned,
+            );
+            return source_page(&state, lang, &account, &source, view).await;
+        }
         Ok(Some(row)) => row.user_id,
         Ok(None) => {
             let view = PageView::failed(
@@ -749,6 +759,12 @@ pub async fn grant(
         // Never moved from the account that holds it.
         Err(db::Error::AlreadyGranted) => {
             let view = PageView::failed(&source, StatusCode::CONFLICT, t.error_access_taken);
+            source_page(&state, lang, &account, &source, view).await
+        }
+        // Banned meanwhile (checked again in the db).
+        Err(db::Error::Invalid(_)) => {
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            let view = PageView::failed(&source, status, t.error_account_banned);
             source_page(&state, lang, &account, &source, view).await
         }
         Err(e) => refused(lang, e),

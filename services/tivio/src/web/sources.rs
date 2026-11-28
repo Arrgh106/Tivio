@@ -673,7 +673,11 @@ pub(super) async fn store_new_source(
     let kind = new.kind;
     let mut tx = state.db.begin().await?;
     let source = db::create_source_in(&mut tx, &state.config.secret_key, actor, owner, new).await?;
-    let mut details = json!({ "name": source.name, "type": kind_value(kind) });
+    let mut details = json!({
+        "name": source.name,
+        "type": kind_value(kind),
+        "status": status_value(source.status),
+    });
     if owner != actor.user_id {
         details["owner"] = json!(owner);
     }

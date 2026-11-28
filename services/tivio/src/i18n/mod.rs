@@ -363,6 +363,7 @@ pub struct Texts {
     pub access_revoke_heading: &'static str,
     pub access_revoke_text_admin: &'static str,
     pub error_account_required: &'static str,
+    pub error_account_banned: &'static str,
     pub error_admin_forbidden: &'static str,
     pub admin_audit_subtitle: &'static str,
     pub audit_col_time: &'static str,

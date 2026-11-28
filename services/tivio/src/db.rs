@@ -547,7 +547,9 @@ pub async fn create_source(
 
 /// Creates a source for `owner` (the owner itself or an admin), inside the
 /// caller's transaction, so the web layer can write its audit entry with it.
-/// It starts private, or accepted when the owner is an instance admin.
+/// It starts private, or accepted when the owner is an instance admin or an
+/// admin creates it for another account (R8: the admin then sets up and
+/// grants its accesses without a submission round).
 pub async fn create_source_in(
     conn: &mut sqlx::PgConnection,
     key: &[u8; 32],
@@ -563,11 +565,13 @@ pub async fn create_source_in(
         Some(plain) => seal_source_secret(key, id, new.kind, plain)?,
         None => None,
     };
-    let status = if is_instance_admin(&mut *conn, actor, owner).await? {
-        SourceStatus::Accepted
-    } else {
-        SourceStatus::Private
-    };
+    let created_by_admin_for_other = actor.is_admin && actor.user_id != owner;
+    let status =
+        if created_by_admin_for_other || is_instance_admin(&mut *conn, actor, owner).await? {
+            SourceStatus::Accepted
+        } else {
+            SourceStatus::Private
+        };
     let source = sqlx::query_as::<_, Source>(&format!(
         "INSERT INTO tivio.sources
              (id, owner_user_id, type, name, internal_url, public_url, config, secret_enc, status)
@@ -1352,8 +1356,9 @@ pub async fn grant_access(
 ///   accepted sources (its own are always accepted).
 ///
 /// An access held by another account is never moved (`AlreadyGranted`);
-/// granting to the holder again changes nothing. Assignments are a separate
-/// step, so no add-on row changes here.
+/// granting to the holder again changes nothing. A banned, disabled or
+/// deleted account gets no new grant (`Invalid`). Assignments are a
+/// separate step, so no add-on row changes here.
 pub async fn grant_access_in(
     conn: &mut sqlx::PgConnection,
     actor: &Actor,
@@ -1374,6 +1379,20 @@ pub async fn grant_access_in(
         Some(holder) if holder == to_user => Ok(()),
         Some(_) => Err(Error::AlreadyGranted),
         None => {
+            let blocked: Option<bool> = sqlx::query_scalar(
+                "SELECT coalesce(u.banned_until > now(), false) OR u.deleted_at IS NOT NULL
+                        OR EXISTS (SELECT 1 FROM tivio.accounts_meta m
+                                    WHERE m.user_id = u.id AND m.disabled_at IS NOT NULL)
+                   FROM auth.users u WHERE u.id = $1",
+            )
+            .bind(to_user)
+            .fetch_optional(&mut *conn)
+            .await?;
+            match blocked {
+                None => return Err(Error::NotFound),
+                Some(true) => return Err(Error::Invalid("gesperrtes Konto bekommt keine Vergabe")),
+                Some(false) => {}
+            }
             sqlx::query(
                 "UPDATE tivio.source_accesses
                     SET granted_to = $2, granted_at = now(), updated_at = now()
