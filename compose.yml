@@ -35,6 +35,8 @@ services:
     environment:
       DATABASE_URL: postgres://tivio_app:${TIVIO_DB_PASSWORD:-}@db:5432/${POSTGRES_DB}
       JWT_SECRET: ${JWT_SECRET}
+      # Tivio supports HS256 only and refuses to start when JWT_KEYS is set.
+      JWT_KEYS: ${JWT_KEYS:-}
       GOTRUE_URL: http://auth:9999
       KONG_URL: http://kong:8000
       ANON_KEY: ${ANON_KEY}
