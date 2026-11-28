@@ -28,6 +28,7 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::nav_count::AddonBadge;
 use super::sync::{self, SyncPage, SyncProfile, SyncRequest, UserApi};
 use super::{Account, layout};
 use crate::AppState;
@@ -377,7 +378,14 @@ impl<'a> Ctx<'a> {
             rows,
             lt,
         });
-        self.page.frame(status, body)
+        let mut response = self.page.frame(status, body);
+        if self.kind.table == "addons" {
+            // The sidebar shows this count too; no second request for it.
+            response
+                .extensions_mut()
+                .insert(AddonBadge::Known(count as u64));
+        }
+        response
     }
 
     fn refuse(&self, status: StatusCode, message: &str) -> Response {

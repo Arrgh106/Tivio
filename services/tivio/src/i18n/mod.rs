@@ -248,6 +248,8 @@ pub struct Texts {
     pub plex_unknown_text: &'static str,
 
     pub offers_open_sr: &'static str,
+    /// After the sidebar's add-on count, for screen readers: "(3 installiert)".
+    pub addons_installed_sr: &'static str,
     pub offers_title: &'static str,
     pub offers_subtitle: &'static str,
     pub offers_open: &'static str,

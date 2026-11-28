@@ -18,6 +18,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
 
+use super::nav_count::AddonBadge;
 use super::sync::{self, ProfileParam, ProfileTab, UserApi};
 use super::sync_data::{self, SyncSummary};
 use super::{Account, OVERVIEW_PATH, layout};
@@ -304,6 +305,12 @@ pub async fn overview(
             Err(e) => sync_error = Some(sync::failure_parts(t, e).1),
         }
     }
+    // The sidebar counts the main profile's add-ons; when the overview's
+    // profile uses that list, its count is the same number.
+    let addon_badge = sync
+        .as_ref()
+        .filter(|s| s.addon_source == 1)
+        .map(|s| AddonBadge::Known(u64::try_from(s.addon_count).unwrap_or(0)));
     let tabs = sync
         .as_mut()
         .map(|s: &mut SyncSummary| std::mem::take(&mut s.tabs))
@@ -320,15 +327,17 @@ pub async fn overview(
         tabs,
         sync_error,
     });
-    api.finish(
-        layout::page(
-            lang,
-            t.overview_title,
-            Some(scope.account.viewer(scope.nav(layout::Nav::Overview))),
-            body,
-        )
-        .into_response(),
+    let mut response = layout::page(
+        lang,
+        t.overview_title,
+        Some(scope.account.viewer(scope.nav(layout::Nav::Overview))),
+        body,
     )
+    .into_response();
+    if let Some(badge) = addon_badge {
+        response.extensions_mut().insert(badge);
+    }
+    api.finish(response)
 }
 
 // ---------------------------------------------------------------------------

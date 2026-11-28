@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use super::nav_count::AddonBadge;
 use super::{Account, layout};
 use crate::AppState;
 use crate::db::MAX_PROFILES;
@@ -447,42 +448,59 @@ impl<'a> SyncPage<'a> {
         tabs(base, &self.profiles, self.profil)
     }
 
+    /// The sidebar's add-on count follows the selected profile (its add-on
+    /// list: profile 1's when it uses the primary add-ons).
+    fn with_addon_badge(&self, mut response: Response) -> Response {
+        let profile = self.profile();
+        let source = if profile.uses_primary_addons {
+            1
+        } else {
+            profile.index
+        };
+        response
+            .extensions_mut()
+            .insert(AddonBadge::Profile(source));
+        response
+    }
+
     /// `body` in the page frame.
     pub fn frame(&self, status: StatusCode, body: String) -> Response {
-        (
-            status,
-            layout::page(
-                self.lang,
-                self.title,
-                Some(self.account.viewer(self.nav)),
-                body,
-            ),
+        self.with_addon_badge(
+            (
+                status,
+                layout::page(
+                    self.lang,
+                    self.title,
+                    Some(self.account.viewer(self.nav)),
+                    body,
+                ),
+            )
+                .into_response(),
         )
-            .into_response()
     }
 
     /// The frame with only a message.
     pub fn error_page(&self, status: StatusCode, message: &str) -> Response {
-        error_page(
+        self.with_addon_badge(error_page(
             self.lang,
             self.account,
             self.nav,
             self.title,
             status,
             message,
-        )
+        ))
     }
 
     /// The page cannot be shown at all (see [`failure`]).
     pub fn fail(&self, error: NuvioError) -> Response {
-        failure(
+        self.with_addon_badge(failure(
             self.lang,
             self.account,
             self.nav,
             self.title,
             self.api,
             error,
-        )
+        ))
     }
 }
 

@@ -234,6 +234,7 @@ pub const TEXTS: Texts = Texts {
     plex_unknown_text: "If it is the server owner's token, a profile gets full access to all libraries and settings with it. Enter the token again and confirm to save.",
 
     offers_open_sr: "open",
+    addons_installed_sr: "installed",
     offers_title: "Offers",
     offers_subtitle: "Sources other accounts offer you. You only see name, type and owner; the access stays with the owner.",
     offers_open: "Open",

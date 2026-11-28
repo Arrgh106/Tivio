@@ -85,6 +85,11 @@ pub fn app(state: AppState, manage: Router<AppState>) -> Router {
     Router::new()
         .route("/manage/healthz", get(healthz))
         .merge(manage)
+        // Inside the session middleware: it needs the authenticated session.
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            web::nav_count::middleware,
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             session::middleware,

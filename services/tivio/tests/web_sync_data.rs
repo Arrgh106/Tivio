@@ -1131,6 +1131,15 @@ async fn overview_shows_sync_counters_and_last_sync() {
     );
     // The Tivio parts are still there.
     assert!(html.contains("Offene Angebote"));
+    // The sidebar shows the tile's add-on count without a second request.
+    assert!(html.contains(r#"data-addon-badge="3""#), "{html}");
+    let addon_requests = |requests: Vec<wiremock::Request>| {
+        requests
+            .iter()
+            .filter(|r| r.url.path() == "/rest/v1/addons")
+            .count()
+    };
+    assert_eq!(addon_requests(s.kong.received_requests().await.unwrap()), 1);
 
     // Profile 3 uses profile 1's add-ons and plugins.
     let html = body_text(s.send(s.b.get("/manage?profil=3")).await).await;

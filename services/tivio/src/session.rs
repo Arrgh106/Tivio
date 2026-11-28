@@ -623,6 +623,15 @@ impl<S: Send + Sync> FromRequestParts<S> for SessionTokens {
     }
 }
 
+/// The user and session of a request the [`middleware`] authenticated
+/// (`None` without a usable session), for code outside the extractors such
+/// as [`crate::web::nav_count`]. Never log the tokens.
+pub fn session_of(extensions: &axum::http::Extensions) -> Option<(UserId, &SessionData)> {
+    extensions
+        .get::<Session>()
+        .map(|session| (session.user_id, &session.data))
+}
+
 /// The session of the request (GoTrue tokens, session id, login time), for
 /// calls to the Supabase interfaces on the user's behalf (see
 /// [`crate::nuvio`]). The middleware has already renewed a token that was

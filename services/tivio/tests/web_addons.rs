@@ -1192,3 +1192,165 @@ async fn failed_edit_keeps_entered_values() {
     // The unticked checkbox stays unticked.
     assert!(!dialog.contains("checked"), "{dialog}");
 }
+
+// ---------------------------------------------------------------------------
+// Add-on count in the sidebar
+// ---------------------------------------------------------------------------
+
+impl Setup {
+    /// The count of the visible add-ons of profile `n` (Kong answers
+    /// `status`, with `total` in `Content-Range`), called exactly `times`
+    /// times when given.
+    async fn addon_count(&self, n: u8, status: u16, total: u64, times: Option<u64>) {
+        let mut mock = Mock::given(method("GET"))
+            .and(path("/rest/v1/addons"))
+            .and(query_param("select", "id"))
+            .and(query_param("user_id", format!("eq.{}", self.user)))
+            .and(query_param("profile_id", format!("eq.{n}")))
+            .and(query_param("managed_by", "is.null"))
+            .and(has_header("prefer", "count=exact"))
+            .and(has_header("apikey", "anon-key"))
+            .and(has_header("authorization", self.b.bearer().as_str()))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("content-range", format!("0-0/{total}").as_str())
+                    .set_body_json(json!([])),
+            );
+        if let Some(times) = times {
+            mock = mock.expect(times);
+        }
+        mock.mount(&self.kong).await;
+    }
+
+    /// Any count request is a failure.
+    async fn forbid_addon_count(&self) {
+        Mock::given(method("GET"))
+            .and(path("/rest/v1/addons"))
+            .and(query_param("managed_by", "is.null"))
+            .respond_with(ResponseTemplate::new(206))
+            .expect(0)
+            .mount(&self.kong)
+            .await;
+    }
+}
+
+/// The value of the sidebar's add-on badge, if any.
+fn addon_badge(html: &str) -> Option<u64> {
+    assert!(
+        !html.contains("tivio:addon-count"),
+        "placeholder left: {html}"
+    );
+    let start = html.find(r#"data-addon-badge=""#)? + r#"data-addon-badge=""#.len();
+    let end = start + html[start..].find('"').unwrap();
+    Some(html[start..end].parse().unwrap())
+}
+
+#[tokio::test]
+async fn sidebar_addon_count_uses_main_profile_on_other_pages() {
+    let Some(s) = setup("sidebar_addon_count_uses_main_profile_on_other_pages").await else {
+        return;
+    };
+    s.addon_count(1, 206, 3, Some(1)).await;
+    s.addon_count(2, 206, 7, Some(0)).await;
+    // `?profil=2` means nothing on the sources page.
+    let response = s.send(s.b.get("/manage/quellen?profil=2")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert_eq!(addon_badge(&html), Some(3), "{html}");
+    // Next to "Add-ons", readable for screen readers.
+    assert!(
+        html.contains(r#"Add-ons <span class="side-badge" data-addon-badge="3"><span class="sr-only">(</span>3<span class="sr-only"> installiert)</span></span></a>"#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn sidebar_addon_count_zero_shows_nothing() {
+    let Some(s) = setup("sidebar_addon_count_zero_shows_nothing").await else {
+        return;
+    };
+    s.addon_count(1, 206, 0, Some(1)).await;
+    let html = body_text(s.send(s.b.get("/manage/quellen")).await).await;
+    assert_eq!(addon_badge(&html), None, "{html}");
+    assert!(html.contains(r#"class="side-link">Add-ons</a>"#), "{html}");
+}
+
+#[tokio::test]
+async fn sidebar_addon_count_follows_the_selected_profile() {
+    let Some(s) = setup("sidebar_addon_count_follows_the_selected_profile").await else {
+        return;
+    };
+    s.profiles().await;
+    s.rows("plugins", 2, plugin_rows()).await;
+    s.rows("plugins", 1, plugin_rows()).await;
+    s.addon_count(1, 206, 9, Some(1)).await;
+    s.addon_count(2, 206, 5, Some(1)).await;
+    let html = body_text(s.send(s.b.get("/manage/plugins?profil=2")).await).await;
+    assert_eq!(addon_badge(&html), Some(5), "{html}");
+    // Profile 3 uses profile 1's add-ons.
+    let html = body_text(s.send(s.b.get("/manage/plugins?profil=3")).await).await;
+    assert_eq!(addon_badge(&html), Some(9), "{html}");
+}
+
+#[tokio::test]
+async fn addons_page_passes_its_own_count_to_the_sidebar() {
+    let Some(s) = setup("addons_page_passes_its_own_count_to_the_sidebar").await else {
+        return;
+    };
+    s.profiles().await;
+    s.rows("addons", 1, addon_rows()).await;
+    s.forbid_addon_count().await;
+    let html = body_text(s.send(s.b.get("/manage/addons")).await).await;
+    // Two visible add-ons; the managed one is not counted.
+    assert_eq!(addon_badge(&html), Some(2), "{html}");
+}
+
+#[tokio::test]
+async fn sidebar_addon_count_failure_keeps_the_page() {
+    let Some(s) = setup("sidebar_addon_count_failure_keeps_the_page").await else {
+        return;
+    };
+    s.addon_count(1, 500, 3, Some(1)).await;
+    let response = s.send(s.b.get("/manage/quellen")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert_eq!(addon_badge(&html), None, "{html}");
+    assert!(html.contains(r#"href="/manage/addons""#), "{html}");
+}
+
+#[tokio::test]
+async fn sidebar_addon_count_timeout_keeps_the_page() {
+    let Some(s) = setup("sidebar_addon_count_timeout_keeps_the_page").await else {
+        return;
+    };
+    Mock::given(method("GET"))
+        .and(path("/rest/v1/addons"))
+        .and(query_param("managed_by", "is.null"))
+        .respond_with(
+            ResponseTemplate::new(206)
+                .insert_header("content-range", "0-0/3")
+                .set_delay(std::time::Duration::from_secs(5)),
+        )
+        .mount(&s.kong)
+        .await;
+    let started = std::time::Instant::now();
+    let response = s.send(s.b.get("/manage/quellen")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert_eq!(addon_badge(&html), None, "{html}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+}
+
+#[tokio::test]
+async fn htmx_requests_get_no_addon_count() {
+    let Some(s) = setup("htmx_requests_get_no_addon_count").await else {
+        return;
+    };
+    s.forbid_addon_count().await;
+    let mut request = s.b.get("/manage/quellen");
+    request
+        .headers_mut()
+        .insert("hx-request", "true".parse().unwrap());
+    let html = body_text(s.send(request).await).await;
+    assert_eq!(addon_badge(&html), None, "{html}");
+}

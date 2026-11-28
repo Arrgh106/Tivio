@@ -8,6 +8,7 @@ pub mod devices;
 pub mod invite;
 pub mod layout;
 pub mod login;
+pub mod nav_count;
 pub mod offers;
 pub mod origin;
 pub mod plugins;

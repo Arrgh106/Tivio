@@ -234,6 +234,7 @@ pub const TEXTS: Texts = Texts {
     plex_unknown_text: "Ist es der Token des Server-Eigentümers, hat ein Profil damit Vollzugriff auf alle Bibliotheken und Einstellungen. Zum Speichern den Token erneut eingeben und bestätigen.",
 
     offers_open_sr: "offen",
+    addons_installed_sr: "installiert",
     offers_title: "Angebote",
     offers_subtitle: "Quellen, die andere Konten dir anbieten. Du siehst nur Name, Typ und Eigentümer; der Zugang bleibt beim Eigentümer.",
     offers_open: "Offen",

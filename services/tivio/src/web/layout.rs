@@ -55,6 +55,9 @@ struct NavLink {
     active: bool,
     /// Count shown next to the label (none when 0).
     badge: i64,
+    /// Trusted HTML after the label: the add-on count's placeholder, filled
+    /// in by [`super::nav_count::middleware`].
+    slot: &'static str,
 }
 
 struct NavGroup {
@@ -70,6 +73,11 @@ fn groups(t: &'static Texts, is_admin: bool, active: Nav, open_offers: i64) -> V
         label,
         active: nav == active,
         badge: if nav == Nav::Offers { open_offers } else { 0 },
+        slot: if nav == Nav::Addons {
+            super::nav_count::SLOT
+        } else {
+            ""
+        },
     };
     let mut groups = vec![
         NavGroup {
