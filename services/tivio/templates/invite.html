@@ -1,33 +1,37 @@
-<div class="mx-auto w-full max-w-md">
-  <h1 class="text-[2.75rem] font-bold leading-[1.1] tracking-[-0.035em] sm:text-5xl">{{ t.invite_heading }}</h1>
-  {% if form %}
-  <p class="mt-3 text-[1.0625rem] leading-relaxed text-muted">{{ t.invite_subtitle }}</p>
-  {% endif %}
+<div class="auth-page">
+<section class="auth-shell" aria-labelledby="auth-title">
+  <header class="auth-intro">
+    <h1 id="auth-title" class="auth-title">{{ t.invite_heading }}</h1>
+    {% if form %}
+    <p class="auth-description">{{ t.invite_subtitle }}</p>
+    {% endif %}
+  </header>
 
   {% if let Some(error) = error %}
-  <p role="alert" class="alert-danger mt-8">{{ error }}</p>
+  <p role="alert" class="alert-danger mt-7">{{ error }}</p>
   {% endif %}
 
   {% if form %}
-  <form method="post" action="/manage/einladung" class="mt-8 space-y-5">
+  <form method="post" action="/manage/einladung" class="auth-form">
     <div>
       <label for="password" class="field-label">{{ t.field_new_password }}</label>
       <input id="password" name="password" type="password" autocomplete="new-password" required minlength="10" maxlength="72"
-             aria-describedby="password-hint" class="field-input" autofocus>
+             aria-describedby="password-hint" class="field-input field-input-auth" autofocus>
       <p id="password-hint" class="field-hint">{{ t.invite_password_hint }}</p>
     </div>
     <div>
       <label for="password_confirm" class="field-label">{{ t.field_password_confirm }}</label>
       <input id="password_confirm" name="password_confirm" type="password" autocomplete="new-password" required minlength="10" maxlength="72"
-             class="field-input">
+             class="field-input field-input-auth">
     </div>
-    <div class="pt-5">
+    <div class="pt-3">
       <button type="submit" class="btn-block">{{ t.invite_submit }}</button>
     </div>
   </form>
   {% else %}
-  <p class="mt-8"><a href="/manage/anmelden" class="btn-primary">{{ t.to_login }}</a></p>
+  <p class="mt-7"><a href="/manage/anmelden" class="btn-block">{{ t.to_login }}</a></p>
   {% endif %}
 
-  <p class="mt-8 max-w-sm text-[0.8125rem] leading-relaxed text-muted">{{ t.login_footnote }}</p>
+  <p class="auth-note">{{ t.login_footnote }}</p>
+</section>
 </div>

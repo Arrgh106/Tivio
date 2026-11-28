@@ -1,5 +1,9 @@
-<div class="mx-auto w-full max-w-md">
-  <h1 class="text-[2.75rem] font-bold leading-[1.1] tracking-[-0.035em] sm:text-5xl">{{ t.deleted_title }}</h1>
-  <p class="mt-3 text-[1.0625rem] leading-relaxed text-muted">{{ t.deleted_text }}</p>
-  <a href="{{ login_path }}" class="btn-block mt-8">{{ t.deleted_login }}</a>
+<div class="auth-page">
+<section class="auth-shell" aria-labelledby="auth-title">
+  <header class="auth-intro">
+    <h1 id="auth-title" class="auth-title">{{ t.deleted_title }}</h1>
+    <p class="auth-description">{{ t.deleted_text }}</p>
+  </header>
+  <a href="{{ login_path }}" class="btn-block mt-7">{{ t.deleted_login }}</a>
+</section>
 </div>
