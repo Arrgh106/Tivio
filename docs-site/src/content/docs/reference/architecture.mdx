@@ -40,9 +40,7 @@ it.
 | `rest` | PostgREST: the database API the apps use. |
 | `storage`, `imgproxy` | File storage for avatars and covers. |
 | `functions` | Edge Functions: health check, account deletion, TV sign-in, tracker sign-in. |
-| `db`, `supavisor` | Postgres 17 and its connection pooler. |
-| `meta`, `studio` | Optional Supabase Studio (`--with-studio`). |
-| `realtime` | Optional Realtime service (`--with-realtime`). |
+| `db` | Postgres 17. Reachable only inside the Compose network. |
 
 Containers are named `tivio-<service>-1`.
 
@@ -105,8 +103,6 @@ migration is recorded so that it runs only once.
 | `80`, `443` | Bundled Caddy: HTTP validation and HTTPS |
 | `8080` | External-proxy gateway on `127.0.0.1` |
 | `3000` | Local mode: Tivio web UI |
-| `8000` | Local mode: Kong API and optional Studio |
-| `5432` | Local Postgres session pooling |
-| `6543` | Local Postgres transaction pooling |
+| `8000` | Local mode: API gateway |
 
-The local Tivio, Kong and database ports bind to `127.0.0.1`.
+The local Tivio and API gateway ports bind to `127.0.0.1`.

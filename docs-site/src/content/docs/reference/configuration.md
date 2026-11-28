@@ -19,7 +19,6 @@ Never commit `.env`.
 | `TIVIO_PORT` | `3000` | Local mode only: loopback port of the web UI. |
 | `TIVIO_IMAGE` | `ghcr.io/arrgh106/tivio:latest` | Image of the Tivio service, for example `tivio:local` for a local build. |
 | `COMPOSE_FILE` | `compose.yml:compose.local.yml` | Compose files of the deployment mode. Written by `setup` and `set-domain`. |
-| `COMPOSE_PROFILES` | empty | Optional services: `studio`, `realtime` (`--with-studio`, `--with-realtime`). |
 
 ## Tivio service
 

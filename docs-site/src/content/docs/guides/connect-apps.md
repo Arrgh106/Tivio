@@ -12,7 +12,7 @@ Publishable key:   <generated public key>
 ```
 
 The publishable key is public client configuration. Keep the service-role
-key, database passwords and Studio credentials on the server.
+key and the database passwords on the server.
 
 ## Use a self-hosted server
 

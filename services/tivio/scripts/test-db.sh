@@ -44,13 +44,11 @@ up() {
         -e PGDATABASE=postgres -e POSTGRES_DB=postgres \
         -e JWT_SECRET=test-jwt-secret-with-at-least-32-characters \
         -e JWT_EXP=7200 \
-        -v "$WROOT/volumes/db/realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:ro" \
         -v "$WROOT/volumes/db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:ro" \
         -v "$WROOT/volumes/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro" \
         -v "$WROOT/volumes/db/jwt.sql:/docker-entrypoint-initdb.d/init-scripts/99-jwt.sql:ro" \
         -v "$WROOT/volumes/db/_supabase.sql:/docker-entrypoint-initdb.d/migrations/97-_supabase.sql:ro" \
         -v "$WROOT/volumes/db/logs.sql:/docker-entrypoint-initdb.d/migrations/99-logs.sql:ro" \
-        -v "$WROOT/volumes/db/pooler.sql:/docker-entrypoint-initdb.d/migrations/99-pooler.sql:ro" \
         -v "$WROOT/database/migrations/00000000000000_baseline.sql:/docker-entrypoint-initdb.d/migrations/99999999990000-tivio-baseline.sql:ro" \
         -v "$WROOT/database/migrations/00000000000001_auth_trigger.sql:/docker-entrypoint-initdb.d/migrations/99999999990001-tivio-auth-trigger.sql:ro" \
         "$IMAGE" \

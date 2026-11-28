@@ -49,11 +49,11 @@ jobs:
       - name: Validate Compose
         run: |
           docker compose config --quiet
-          test -z "$(docker compose config --services | grep -E '^(studio|meta|realtime)$')"
+          # Kong, Supavisor, Studio (with meta) and Realtime are gone, also
+          # behind a profile.
+          test -z "$(docker compose --profile '*' config --services | grep -Ex 'kong|supavisor|studio|meta|realtime')"
           test "$(docker compose config --services | grep -Ec '^tivio$')" -eq 1
           test -z "$(docker compose config --services | grep -E '^caddy$')"
-          docker compose --profile studio --profile realtime config --quiet
-          test "$(docker compose --profile studio --profile realtime config --services | grep -Ec '^(studio|meta|realtime)$')" -eq 3
           docker compose -f compose.yml -f compose.production.yml config --quiet
           test "$(docker compose -f compose.yml -f compose.production.yml config --services | grep -Ec '^tivio$')" -eq 1
           test "$(docker compose -f compose.yml -f compose.production.yml config --services | grep -Ec '^caddy$')" -eq 1

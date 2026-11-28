@@ -21,10 +21,10 @@ Issue.
   TLS-Zertifikat.
 - Lass das Gateway für den externen Proxy an localhost oder an das eigene
   Docker-Proxy-Netz gebunden (`TIVIO_PROXY_NETWORK`, Standard `tivio-proxy`).
-- Lass die Ports von Postgres und Pooler an localhost oder ein
-  vertrauenswürdiges Netz gebunden.
-- Behalte `SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY`, die Datenbank-Zugangsdaten
-  und die Studio-Zugangsdaten auf dem Server.
+- Veröffentliche den Postgres-Port nicht: Die Datenbank ist nur im
+  Compose-Netz erreichbar.
+- Behalte `SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY` und die
+  Datenbank-Zugangsdaten auf dem Server.
 - Nimm in den Apps den Publishable Key, den `./tivio credentials` anzeigt.
 - Lass die öffentliche Registrierung auf einer öffentlichen Domain aus
   (`DISABLE_SIGNUP=true`, der Standard für neue Installationen).

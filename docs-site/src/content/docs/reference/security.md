@@ -18,9 +18,10 @@ Please do not open a public issue for security problems.
 - In external-proxy mode, let that proxy obtain and renew the TLS certificate.
 - Keep the external-proxy gateway bound to localhost or the dedicated proxy
   Docker network (`TIVIO_PROXY_NETWORK`, default `tivio-proxy`).
-- Keep the Postgres and pooler ports bound to localhost or a trusted network.
-- Keep `SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY`, the database credentials and
-  the Studio credentials on the server.
+- Do not publish the Postgres port: the database is reachable only inside the
+  Compose network.
+- Keep `SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY` and the database credentials
+  on the server.
 - Use the publishable key shown by `./tivio credentials` in the apps.
 - Keep public sign-up off on a public domain (`DISABLE_SIGNUP=true`, the
   default for new installations). `./tivio doctor` warns otherwise.

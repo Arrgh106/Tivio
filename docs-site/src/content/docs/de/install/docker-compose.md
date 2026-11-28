@@ -18,7 +18,7 @@ für den Zugriff per SSH.
 Das mitgelieferte Caddy belegt die TCP-Ports `80` und `443`. Läuft auf dem
 Server schon ein Reverse Proxy auf diesen Ports, nimm den
 [Modus mit externem Proxy](/Tivio/de/install/external-proxy/). Die Ports
-`3000`, `8000`, `5432` und `6543` bleiben privat. Ist ein benötigter
+`3000` und `8000` bleiben privat. Ist ein benötigter
 Proxy-Port belegt, nennt das Setup den Prozess, der ihn nutzt, bevor es
 irgendeine Konfiguration schreibt.
 
@@ -132,8 +132,6 @@ Nach der Änderung der URL müssen sich die Apps unter Umständen neu anmelden.
 | `--proxy bundled\|external` | Mitgeliefertes Caddy (Standard mit Domain) oder ein [vorhandener Reverse Proxy](/Tivio/de/install/external-proxy/) |
 | `--proxy-port PORT` | Loopback-Port des Gateways im externen Modus (Standard `8080`) |
 | `--catalog-url URL` | Ein anderer Standardkatalog (`DEFAULT_CATALOG_URL`) |
-| `--with-studio` | Supabase Studio einschalten (`COMPOSE_PROFILES`) |
-| `--with-realtime` | Den Realtime-Dienst einschalten (`COMPOSE_PROFILES`) |
 | `--import-account`, `--no-import-account` | Nach dem ersten `./tivio up` ein Nuvio-Cloud-Konto übernehmen oder die Frage überspringen |
 
 Für ein lokal gebautes Image (`TIVIO_IMAGE=tivio:local` in der `.env`) führst du vor `./tivio up` zuerst `docker build -t tivio:local services/tivio` aus, sonst versucht Compose, es herunterzuladen.
@@ -152,7 +150,7 @@ Für ein lokal gebautes Image (`TIVIO_IMAGE=tivio:local` in der `.env`) führst 
 | `./tivio migrate` | Migrationen einspielen und Dateien anlegen |
 | `./tivio configure` | Instanz-Einstellungen aus der `.env` übernehmen |
 | `./tivio doctor` | Tivio, Discovery, Auth, REST, Storage und Functions prüfen |
-| `./tivio credentials` | Daten für Tivio, die Apps und Studio anzeigen |
+| `./tivio credentials` | Daten für Tivio und die Apps anzeigen |
 | `./tivio import-account [--email EMAIL] [--yes]` | Ein offizielles Nuvio-Konto übernehmen |
 | `./tivio backup` | Datenbank (mit Tivio) und lokalen Storage sichern |
 | `./tivio restore BACKUP_DIR --yes` | Datenbank und lokalen Storage wiederherstellen |

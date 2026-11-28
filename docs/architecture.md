@@ -22,9 +22,6 @@ HTTPS browser/client --> Bundled Caddy or existing reverse proxy
 Local browser --+--> Tivio (localhost:3000)
                 +--> Kong API gateway (localhost:8000)
 
-SSH tunnel ------------> Kong localhost route --> Studio (optional)
-                                                  +-- postgres-meta
-
 ./tivio commands
     +-- migrations ------------> PostgreSQL
     +-- tivio_app password ----> PostgreSQL
@@ -79,9 +76,6 @@ See the user documentation for
 [sources](https://arrgh106.github.io/Tivio/guides/sources/) and
 [configuration](https://arrgh106.github.io/Tivio/reference/configuration/).
 
-If you enable Studio, it runs in the same deployment. You can reach it through
-an SSH tunnel to the localhost Kong port.
-
 ## Database
 
 PostgreSQL stores accounts, profiles, add-ons, plugins, library items, watch
@@ -115,11 +109,9 @@ signed-in account or a one-time sign-in code.
 | `80` and `443` | Caddy HTTP validation and HTTPS traffic |
 | `8080` | External-proxy gateway on localhost (`TIVIO_PROXY_PORT`) |
 | `3000` | Local Tivio web interface (`TIVIO_PORT`) |
-| `8000` | Local Kong API and optional Studio |
-| `5432` | Local PostgreSQL session pooling |
-| `6543` | Local PostgreSQL transaction pooling |
+| `8000` | Local API gateway |
 
-The local Tivio, Kong, and database ports bind to the server's `127.0.0.1`
+The local Tivio and API gateway ports bind to the server's `127.0.0.1`
 interface. Bundled Caddy publishes ports `80` and `443`. In external-proxy
 mode, the gateway stays on localhost port `8080`, and the existing proxy
 publishes HTTPS.

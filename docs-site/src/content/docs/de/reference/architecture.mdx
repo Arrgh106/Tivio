@@ -40,9 +40,7 @@ ist ein einzelner Rust-Dienst daneben.
 | `rest` | PostgREST: die Datenbank-API, die die Apps nutzen. |
 | `storage`, `imgproxy` | Dateispeicher für Avatare und Cover. |
 | `functions` | Edge Functions: Gesundheitsprüfung, Kontolöschung, TV-Anmeldung, Tracker-Anmeldung. |
-| `db`, `supavisor` | Postgres 17 und sein Connection Pooler. |
-| `meta`, `studio` | Optional Supabase Studio (`--with-studio`). |
-| `realtime` | Optional der Realtime-Dienst (`--with-realtime`). |
+| `db` | Postgres 17. Nur im Compose-Netz erreichbar. |
 
 Die Container heißen `tivio-<service>-1`.
 
@@ -108,8 +106,6 @@ einmal läuft.
 | `80`, `443` | Mitgeliefertes Caddy: HTTP-Validierung und HTTPS |
 | `8080` | Gateway für den externen Proxy auf `127.0.0.1` |
 | `3000` | Lokaler Modus: Tivio-Weboberfläche |
-| `8000` | Lokaler Modus: Kong-API und optional Studio |
-| `5432` | Lokales Postgres, Session-Pooling |
-| `6543` | Lokales Postgres, Transaction-Pooling |
+| `8000` | Lokaler Modus: API-Gateway |
 
-Die lokalen Ports von Tivio, Kong und der Datenbank lauschen auf `127.0.0.1`.
+Die lokalen Ports von Tivio und dem API-Gateway lauschen auf `127.0.0.1`.

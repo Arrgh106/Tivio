@@ -19,7 +19,6 @@ du `./tivio up`. Committe die `.env` nie.
 | `TIVIO_PORT` | `3000` | Nur im lokalen Modus: Loopback-Port der Weboberfläche. |
 | `TIVIO_IMAGE` | `ghcr.io/arrgh106/tivio:latest` | Image des Tivio-Dienstes, zum Beispiel `tivio:local` für einen lokalen Build. |
 | `COMPOSE_FILE` | `compose.yml:compose.local.yml` | Compose-Dateien des Installationsmodus. Wird von `setup` und `set-domain` geschrieben. |
-| `COMPOSE_PROFILES` | leer | Optionale Dienste: `studio`, `realtime` (`--with-studio`, `--with-realtime`). |
 
 ## Tivio-Dienst
 

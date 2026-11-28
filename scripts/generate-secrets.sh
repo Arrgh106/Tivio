@@ -53,13 +53,8 @@ set_env POSTGRES_PASSWORD "$(openssl rand -hex 24)"
 set_env JWT_SECRET "$jwt_secret"
 set_env ANON_KEY "$(sign_token anon)"
 set_env SERVICE_ROLE_KEY "$(sign_token service_role)"
-set_env DASHBOARD_PASSWORD "$(openssl rand -hex 20)"
-set_env SECRET_KEY_BASE "$(openssl rand -hex 48)"
-set_env VAULT_ENC_KEY "$(openssl rand -hex 16)"
-set_env PG_META_CRYPTO_KEY "$(openssl rand -hex 32)"
 set_env S3_PROTOCOL_ACCESS_KEY_ID "$(openssl rand -hex 16)"
 set_env S3_PROTOCOL_ACCESS_KEY_SECRET "$(openssl rand -hex 32)"
-set_env POOLER_TENANT_ID "$(openssl rand -hex 8)"
 # Tivio: key for stored source credentials and session cookies (64 hex),
 # password of the tivio_app database role (48 hex).
 set_env TIVIO_SECRET_KEY "$(openssl rand -hex 32)"

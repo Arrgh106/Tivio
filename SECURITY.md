@@ -16,9 +16,10 @@ Please do not open a public issue for security problems.
   renew the TLS certificate.
 - Keep the external-proxy gateway bound to localhost or the dedicated
   proxy Docker network (`TIVIO_PROXY_NETWORK`, default `tivio-proxy`).
-- Keep PostgreSQL and pooler ports bound to localhost or a trusted network.
-- Keep `SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY`, database credentials, and
-  Studio credentials on the server.
+- Do not publish the PostgreSQL port: the database is reachable only inside
+  the Compose network.
+- Keep `SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY`, and database credentials on
+  the server.
 - Use the publishable key shown by `./tivio credentials` in the Nuvio apps.
 - Keep public sign-up off on a public domain (`DISABLE_SIGNUP=true`, the
   default for new installations); `./tivio doctor` warns otherwise.

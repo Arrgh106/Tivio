@@ -16,8 +16,8 @@ devices, or local mode for testing and access over SSH.
 
 Bundled Caddy uses TCP ports `80` and `443`. If the server already has a
 reverse proxy on those ports, use
-[external-proxy mode](/Tivio/install/external-proxy/). Keep ports `3000`,
-`8000`, `5432` and `6543` private. If a required proxy port is busy, setup
+[external-proxy mode](/Tivio/install/external-proxy/). Keep ports `3000` and
+`8000` private. If a required proxy port is busy, setup
 reports the process that uses it before it writes any configuration.
 
 ## HTTPS with a domain
@@ -127,8 +127,6 @@ may need to sign in again after the URL changes.
 | `--proxy bundled\|external` | Bundled Caddy (default with a domain) or an [existing reverse proxy](/Tivio/install/external-proxy/) |
 | `--proxy-port PORT` | Loopback port of the gateway in external mode (default `8080`) |
 | `--catalog-url URL` | A different default catalog (`DEFAULT_CATALOG_URL`) |
-| `--with-studio` | Enable Supabase Studio (`COMPOSE_PROFILES`) |
-| `--with-realtime` | Enable the Realtime service (`COMPOSE_PROFILES`) |
 | `--import-account`, `--no-import-account` | Import a Nuvio Cloud account after the first `./tivio up`, or skip the question |
 
 To use a locally built image (`TIVIO_IMAGE=tivio:local` in `.env`), run `docker build -t tivio:local services/tivio` before `./tivio up`; otherwise Compose tries to pull it.
@@ -147,7 +145,7 @@ To use a locally built image (`TIVIO_IMAGE=tivio:local` in `.env`), run `docker 
 | `./tivio migrate` | Apply migrations and seed assets |
 | `./tivio configure` | Apply instance settings from `.env` |
 | `./tivio doctor` | Check Tivio, Discovery, Auth, REST, Storage and Functions |
-| `./tivio credentials` | Show Tivio, client and Studio details |
+| `./tivio credentials` | Show Tivio and client details |
 | `./tivio import-account [--email EMAIL] [--yes]` | Import an official Nuvio account |
 | `./tivio backup` | Back up the database (with Tivio) and local Storage |
 | `./tivio restore BACKUP_DIR --yes` | Restore the database and local Storage |

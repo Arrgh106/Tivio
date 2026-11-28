@@ -22,11 +22,6 @@ require_env() {
             ""|compose.yml) export COMPOSE_FILE=compose.yml:compose.local.yml ;;
         esac
     fi
-
-    # Preserve the service set used before COMPOSE_PROFILES was introduced.
-    if ! grep -q '^COMPOSE_PROFILES=' .env && [ "${COMPOSE_PROFILES+x}" != "x" ]; then
-        export COMPOSE_PROFILES=studio,realtime
-    fi
 }
 
 require_docker() {
@@ -36,21 +31,6 @@ require_docker() {
 
 env_value() {
     grep "^$1=" .env | head -n 1 | cut -d= -f2-
-}
-
-active_profiles() {
-    if [ "${COMPOSE_PROFILES+x}" = "x" ]; then
-        printf '%s\n' "$COMPOSE_PROFILES"
-    else
-        env_value COMPOSE_PROFILES
-    fi
-}
-
-profile_enabled() {
-    case ",$(active_profiles)," in
-        *,"$1",*) return 0 ;;
-        *) return 1 ;;
-    esac
 }
 
 validate_http_url() {
@@ -373,9 +353,9 @@ start_stack() {
     migrate
     configure_instance
     # --remove-orphans drops containers of services no longer in the compose
-    # files, notably the former account-dashboard (it would keep the old
-    # routes alive and, in local mode, hold port 3000). Services of disabled
-    # profiles are still defined and therefore kept.
+    # files: the former account-dashboard (it would keep the old routes alive
+    # and, in local mode, hold port 3000), Kong, Supavisor, Studio, its meta
+    # service and Realtime.
     docker compose up -d --wait --remove-orphans
 }
 
@@ -405,8 +385,6 @@ setup() {
     proxy_port=8080
     proxy_port_set=0
     catalog_url=""
-    with_studio=0
-    with_realtime=0
     import_account_choice=""
 
     while [ $# -gt 0 ]; do
@@ -415,8 +393,6 @@ setup() {
             --proxy) [ $# -ge 2 ] || die "--proxy needs bundled or external"; proxy_mode=$2; shift 2 ;;
             --proxy-port) [ $# -ge 2 ] || die "--proxy-port needs a value"; proxy_port=$2; proxy_port_set=1; shift 2 ;;
             --catalog-url) [ $# -ge 2 ] || die "--catalog-url needs a value"; catalog_url=$2; shift 2 ;;
-            --with-studio) with_studio=1; shift ;;
-            --with-realtime) with_realtime=1; shift ;;
             --import-account) import_account_choice="yes"; shift ;;
             --no-import-account) import_account_choice="no"; shift ;;
             -h|--help) usage; exit 0 ;;
@@ -448,18 +424,6 @@ setup() {
 
     cp .env.example .env
     sh scripts/generate-secrets.sh
-
-    profiles=""
-    if [ "$with_studio" -eq 1 ]; then
-        profiles="studio"
-    fi
-    if [ "$with_realtime" -eq 1 ]; then
-        [ -z "$profiles" ] || profiles="${profiles},"
-        profiles="${profiles}realtime"
-    fi
-    set_env COMPOSE_PROFILES "$profiles"
-    COMPOSE_PROFILES=$profiles
-    export COMPOSE_PROFILES
 
     if [ -n "$catalog_url" ]; then
         validate_http_url "$catalog_url" "--catalog-url"
@@ -784,13 +748,6 @@ credentials() {
     echo "Backend URL:       $backend_url"
     echo "Discovery endpoint: ${backend_url%/}/.well-known/nuvio"
     echo "Publishable key:   $(env_value ANON_KEY)"
-    if profile_enabled studio; then
-        echo "Studio URL:        http://localhost:$(env_value KONG_HTTP_PORT)"
-        echo "Studio username:   $(env_value DASHBOARD_USERNAME)"
-        echo "Studio password:   $(env_value DASHBOARD_PASSWORD)"
-    else
-        echo "Studio:            disabled"
-    fi
 }
 
 import_account() {
@@ -975,7 +932,6 @@ Usage: ./tivio <command>
 Commands:
   setup [--domain HOST] [--proxy bundled|external] [--proxy-port PORT]
         [--catalog-url URL]
-        [--with-studio] [--with-realtime]
         [--import-account | --no-import-account]
                                           Configure a local or HTTPS deployment
   set-domain HOST [--proxy bundled|external] [--proxy-port PORT]
@@ -988,7 +944,7 @@ Commands:
   migrate                                 Apply migrations and seed assets
   configure                               Apply instance settings from .env
   doctor                                  Check Tivio, Discovery, Auth, REST, Storage, and Functions
-  credentials                             Show Tivio, client, and Studio details
+  credentials                             Show Tivio and client details
   import-account [--email EMAIL] [--yes]  Import an official Nuvio account
   backup                                  Back up database (with Tivio) and local Storage
   restore BACKUP_DIR --yes                Restore database and local Storage

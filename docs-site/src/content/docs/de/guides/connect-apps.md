@@ -12,8 +12,7 @@ Publishable key:   <generated public key>
 ```
 
 Der Publishable Key ist öffentliche Client-Konfiguration. Den
-Service-Role-Key, die Datenbank-Passwörter und die Studio-Zugangsdaten
-behältst du auf dem Server.
+Service-Role-Key und die Datenbank-Passwörter behältst du auf dem Server.
 
 ## Einen selbst gehosteten Server nutzen
 
