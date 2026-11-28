@@ -233,6 +233,36 @@ Seiten (englisch, `src/content/docs/`). Die Inhalte kommen fachlich aus `docs/se
   - `git grep -n -i nuvio`. Erlaubt sind nur noch App-Schnittstellen, Herkunftsangabe und Nicht-Verbunden-Hinweis, „works with the Nuvio apps“, und `docs/superpowers/**`. Zu jeder verbleibenden Gruppe einen Satz Begründung in den Bericht.
 - [ ] **Step 4:** Commit `refactor: klarer Schnitt, keine Nuvio-Übergangslogik mehr`.
 
+### Task 7c: So viel Tivio wie möglich, auch DB-Interna (Nutzerentscheidung, siehe Spec „Änderung 2026-11-28 (2)“)
+
+**Grenzregel:** Umbenannt wird alles, was die Nuvio-Apps nicht selbst über das Netz ansprechen.
+
+**Bleibt unverändert:**
+- `/.well-known/nuvio` samt Antwortinhalt `"service":"nuvio"`;
+- jede Funktion, Tabelle und View im Schema `public`, die über PostgREST/RPC erreichbar ist, samt Namen und Signatur;
+- Edge-Function-Pfade und -Namen;
+- Storage-API-Bucket-Namen, die Apps in URLs nutzen (z. B. `avatars`);
+- App-Werte (`NUVIO_SYNC`, Client-Namen wie „Nuvio TV“);
+- die nuvio.tv-Katalog- und Cloud-URLs (echter Fremddienst) und das `nuvio_account_backup`-Importformat;
+- NOTICE, Nicht-Verbunden-Hinweise, „works with the Nuvio apps“;
+- `docs/superpowers/**`.
+
+**Umbenennen:**
+- `GLOBAL_S3_BUCKET` und `STORAGE_TENANT_ID` → `tivio`;
+- die Caddy-`/health`-Antwort → `tivio`;
+- der Kong-Dienstname `nuvio-discovery` → `tivio-discovery` (der Pfad bleibt);
+- die Schemata `nuvio_private` → `tivio_private` und `nuvio_migrations` → `tivio_migrations` in Grund-Migration, Migrationen 12/13, Launcher (`migrate`, backup/restore-Prüfungen), `scripts/test-db.sh`, Tests und Doku;
+- die Datei `99999999990000-nuvio-baseline.sql` → `…-tivio-baseline.sql` mit allen Mounts und Verweisen;
+- interne Funktionen und Einstellungen mit `nuvio`-Namen, die nicht in `public` per API erreichbar sind;
+- interne Rust-Namen (`src/nuvio.rs`, `NuvioClient`, `NuvioError`, `AppState.nuvio`) auf neutrale Namen, z. B. `sync_api`/`SyncClient`;
+- übrige Anzeigetexte.
+
+**Prüfen:**
+- `tivio-testdb` frisch aufsetzen (`scripts/test-db.sh down && up`);
+- `cargo test` (alles grün), `tests/assert-schema.sh` bzw. `assert-tivio-schema.sh` gegen eine frische DB, soweit lokal möglich;
+- `sh tests/unit-compose-names.sh`, `docker compose config -q`, docs-Build;
+- `git grep -n -i nuvio` mit begründeten Restgruppen.
+
 ### Task 8: Veröffentlichen (Controller)
 
 - [ ] **Step 1:** Ganzer Zweig grün:
