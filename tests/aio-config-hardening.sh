@@ -7,6 +7,9 @@
 #   S1: hostile lines in /config/secrets.env (TIVIO_PATH, PATH, LD_PRELOAD,
 #       ENV, TIVIO_RUN) are ignored; the real secrets still load.
 #   M2: the base image's POSTGRES_DB does not beat overrides.env.
+#   L1: a symbolic link (or a directory) in place of secrets.env,
+#       overrides.env, import.env, import.env.done or imported.env stops
+#       init before root chowns, chmods or reads the link target.
 # Usage: AIO_IMAGE=tivio-aio:local tests/aio-config-hardening.sh
 # Needs docker and a built image (aio/build.sh --load). Uses alpine:3.20 to
 # remove files owned by the container's users.
@@ -79,4 +82,30 @@ ok "M2 overrides.env POSTGRES_DB beats the base image ENV" "POSTGRES_DB='otherdb
 ok "M2 explicit container variable still wins" "POSTGRES_DB='thirddb'" "$(init_db -e POSTGRES_DB=thirddb)"
 docker run --rm -v "$CFG:/config" alpine:3.20 rm -f /config/overrides.env
 ok "M2 default without overrides" "POSTGRES_DB='postgres'" "$(init_db)"
+
+# L1: /config and its single files belong to PUID, so PUID can swap one of
+# them for a symbolic link. init (root) must refuse to start and leave the
+# link target alone: no chown, no chmod, nothing read from it.
+shadow_before=$(docker run --rm --entrypoint stat "$IMG" -c '%U:%G %a' /etc/shadow)
+pg_version_before=$(docker run --rm -v "$CFG:/config" alpine:3.20 stat -c '%u:%g %a' /config/postgres/data/PG_VERSION)
+# link_case FILE TARGET: FILE in /config becomes a link to TARGET (a path in
+# the container) for one init run. Prints "rc=N|TARGET owner mode|errors".
+link_case() {
+    docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "[ ! -e /config/$1 ] || mv /config/$1 /config/$1.keep; ln -s '$2' /config/$1"
+    docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c \
+        "/usr/local/lib/tivio-aio/init >/dev/null 2>/tmp/err; rc=\$?; printf 'rc=%s|%s|%s' \"\$rc\" \"\$(stat -c '%U:%G %a' '$2')\" \"\$(grep -c 'is a symbolic link' /tmp/err)\""
+    docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "rm -f /config/$1; [ ! -e /config/$1.keep ] || mv /config/$1.keep /config/$1"
+}
+for user_file in secrets.env overrides.env import.env import.env.done imported.env; do
+    ok "L1 $user_file -> /etc/shadow refused, target untouched" "rc=1|$shadow_before|1" "$(link_case "$user_file" /etc/shadow)"
+done
+# A target inside /config that root would otherwise hand to PUID.
+docker run --rm -v "$CFG:/config" alpine:3.20 ln -s /config/postgres/data/PG_VERSION /config/overrides.env
+ok "L1 overrides.env -> PG_VERSION refused" "1" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null 2>&1; echo $?')"
+ok "L1 PG_VERSION keeps its owner and mode" "$pg_version_before" "$(docker run --rm -v "$CFG:/config" alpine:3.20 stat -c '%u:%g %a' /config/postgres/data/PG_VERSION)"
+docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'rm -f /config/overrides.env; mkdir /config/import.env'
+ok "L1 import.env as a directory refused" "1|1" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null 2>/tmp/err; rc=$?; printf "%s|%s" "$rc" "$(grep -c "is not a regular file" /tmp/err)"')"
+docker run --rm -v "$CFG:/config" alpine:3.20 rmdir /config/import.env
+ok "L1 init runs again without the links" "POSTGRES_DB='postgres'" "$(init_db)"
+ok "L1 secrets.env still PUID's and 0600" "99:100 600" "$(docker run --rm -v "$CFG:/config" alpine:3.20 stat -c '%u:%g %a' /config/secrets.env)"
 [ "$fails" -eq 0 ] && echo "aio-config-hardening: OK" || { echo "aio-config-hardening: FAILED"; exit 1; }

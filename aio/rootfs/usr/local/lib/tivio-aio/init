@@ -120,12 +120,26 @@ chmod 0700 "$CONFIG/caddy"
 owned_by tivio-functions:tivio-functions "$CONFIG/cache"
 chmod 0700 "$CONFIG/cache"
 chown tivio-caddy:tivio-caddy "$TIVIO_RUN/gateway"
+# The single files in /config belong to PUID, and so does /config: PUID can
+# replace any of them with a symbolic link (to a file of Postgres or of the
+# image). Root reads or changes them only after this check, and changes
+# them without following a link: chown -h, chmod as PUID.
+check_user_file() {
+    [ ! -L "$1" ] || die "$1 is a symbolic link; put the file itself into $CONFIG"
+    [ ! -e "$1" ] || [ -f "$1" ] || die "$1 is not a regular file"
+}
+own_user_file() {
+    chown -h "$PUID:$PGID" "$1"
+    s6-applyuidgid -u "$PUID" -g "$PGID" -G "$PGID" chmod 0600 "$1"
+}
+for user_file in "$SECRETS" "$OVERRIDES" "$IMPORT" "$IMPORT.done" "$IMPORTED"; do
+    check_user_file "$user_file"
+done
 # Files a user may put into /config can hold secrets (SMTP_PASS, a Compose
 # .env): readable by PUID/PGID only, never by the service users.
 for user_file in "$OVERRIDES" "$IMPORT" "$IMPORT.done" "$IMPORTED"; do
     [ -f "$user_file" ] || continue
-    chown "$PUID:$PGID" "$user_file"
-    chmod 0600 "$user_file"
+    own_user_file "$user_file"
 done
 # Backups, exports and the readable configuration: PUID/PGID.
 owned_by "$PUID:$PGID" "$CONFIG/backups"
@@ -157,8 +171,8 @@ if [ ! -f "$SECRETS" ]; then
         printf '%s=%s\n' "$key" "$value" >> "$secrets_temp"
     done
     tivio_fill_secrets "$secrets_temp"
-    chown "$PUID:$PGID" "$secrets_temp"
-    chmod 0600 "$secrets_temp"
+    # Created 0600 by root (umask 077).
+    chown -h "$PUID:$PGID" "$secrets_temp"
     mv "$secrets_temp" "$SECRETS"
     trap - EXIT
     if [ -n "$tivio_generated_secrets" ]; then
@@ -183,11 +197,10 @@ if [ ! -f "$SECRETS" ]; then
             fi
             printf '%s\n' "$line"
         done >> "$imported_temp"
-        chown "$PUID:$PGID" "$imported_temp"
-        chmod 0600 "$imported_temp"
+        chown -h "$PUID:$PGID" "$imported_temp"
         mv "$imported_temp" "$IMPORTED"
+        # import.env is already PUID's and 0600 (above); mv keeps that.
         mv "$IMPORT" "$IMPORT.done"
-        chmod 0600 "$IMPORT.done"
         info "imported $IMPORT (now $IMPORT.done); its other settings are in $IMPORTED"
     fi
 else
@@ -203,8 +216,7 @@ else
     # Secrets added by a newer version; existing keys are checked.
     tivio_fill_secrets "$SECRETS"
     [ -z "$tivio_generated_secrets" ] || info "generated secrets in $SECRETS: $tivio_generated_secrets"
-    chown "$PUID:$PGID" "$SECRETS"
-    chmod 0600 "$SECRETS"
+    own_user_file "$SECRETS"
 fi
 
 # --- 3. Settings -------------------------------------------------------------
