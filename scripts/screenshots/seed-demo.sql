@@ -30,14 +30,16 @@ INSERT INTO tivio.instance_admins (user_id) VALUES ('00000000-0000-4000-a000-000
 
 -- Profiles: Anna, Ben and Kinder in Anna's account; Opa and Oma at the
 -- grandparents; one each for the neighbours and for Ben's account.
-INSERT INTO public.profiles (user_id, profile_index, profile_id, name, avatar_color_hex) VALUES
-    ('00000000-0000-4000-a000-00000000a001', 1, 1, 'Anna', '#8B7CFF'),
-    ('00000000-0000-4000-a000-00000000a001', 2, 2, 'Ben', '#1E88E5'),
-    ('00000000-0000-4000-a000-00000000a001', 3, 3, 'Kinder', '#F4511E'),
-    ('00000000-0000-4000-a000-00000000a002', 1, 1, 'Opa', '#43A047'),
-    ('00000000-0000-4000-a000-00000000a002', 2, 2, 'Oma', '#8E24AA'),
-    ('00000000-0000-4000-a000-00000000a003', 1, 1, 'Nachbarn', '#00897B'),
-    ('00000000-0000-4000-a000-00000000a004', 1, 1, 'Ben', '#FB8C00');
+-- Avatars from the catalog (migration 5), as the apps store them; Oma and
+-- the neighbours keep their initials.
+INSERT INTO public.profiles (user_id, profile_index, profile_id, name, avatar_color_hex, avatar_id) VALUES
+    ('00000000-0000-4000-a000-00000000a001', 1, 1, 'Anna', '#8B7CFF', 'avatar_linear_woman_teal'),
+    ('00000000-0000-4000-a000-00000000a001', 2, 2, 'Ben', '#1E88E5', 'avatar_linear_man_navy'),
+    ('00000000-0000-4000-a000-00000000a001', 3, 3, 'Kinder', '#F4511E', 'avatar_aang'),
+    ('00000000-0000-4000-a000-00000000a002', 1, 1, 'Opa', '#43A047', 'avatar_linear_man_green'),
+    ('00000000-0000-4000-a000-00000000a002', 2, 2, 'Oma', '#8E24AA', NULL),
+    ('00000000-0000-4000-a000-00000000a003', 1, 1, 'Nachbarn', '#00897B', NULL),
+    ('00000000-0000-4000-a000-00000000a004', 1, 1, 'Ben', '#FB8C00', 'avatar_linear_man_navy');
 
 -- Sources:
 -- - Anna's Jellyfin, accepted (admin-owned). Its internal address lets the
