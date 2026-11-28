@@ -340,7 +340,7 @@ ensure_external_proxy_network() {
     [ "$(deployment_proxy_mode)" = "external" ] || return 0
 
     proxy_network=$(env_value TIVIO_PROXY_NETWORK 2>/dev/null || true)
-    [ -n "$proxy_network" ] || proxy_network="nuvio-proxy"
+    [ -n "$proxy_network" ] || proxy_network="tivio-proxy"
     case "$proxy_network" in
         *[!A-Za-z0-9_.-]*) die "TIVIO_PROXY_NETWORK contains unsupported characters" ;;
     esac
@@ -397,10 +397,33 @@ ensure_tivio_proxy_hops() {
     esac
 }
 
+# Installs from before the rename ran as compose project "nuvio" (containers
+# nuvio-*). The project is now "tivio"; starting it while the old containers
+# still hold the ports would fail. Remove only the old containers and network
+# (never volumes: no -v), the data stays in the volumes.
+# Sets LEGACY_PROJECT_RETIRED=1 when something was removed.
+retire_legacy_project() {
+    LEGACY_PROJECT_RETIRED=0
+    legacy_containers=$(docker ps -aq --filter "label=com.docker.compose.project=nuvio" 2>/dev/null || true)
+    [ -n "$legacy_containers" ] || return 0
+    echo "Removing the containers of the former project 'nuvio' (volumes are kept)..."
+    docker compose -p nuvio down --remove-orphans
+    LEGACY_PROJECT_RETIRED=1
+}
+
+# backup and restore need the database container of the current project.
+retire_legacy_project_and_start_db() {
+    retire_legacy_project
+    if [ "$LEGACY_PROJECT_RETIRED" = "1" ]; then
+        docker compose up -d --wait db
+    fi
+}
+
 # Starts the stack. Tivio (and Caddy, which waits for it) can only become
 # healthy once the migrations have created the tivio_app role and
 # configure_instance has set its password, so everything else comes first.
 start_stack() {
+    retire_legacy_project
     base_services=$(docker compose config --services | awk '$0 != "tivio" && $0 != "caddy" { print }')
     # shellcheck disable=SC2086
     docker compose up -d --wait $base_services
@@ -426,6 +449,7 @@ print_external_proxy_instructions() {
     echo "Next:"
     echo "1. Configure ${external_domain} in your existing reverse proxy."
     echo "2. Proxy it to http://127.0.0.1:${external_port}."
+    echo "   A proxy in Docker on the shared network can use tivio-gateway:80 instead (the old name nuvio-gateway still works for one release)."
     echo "3. Obtain and install a TLS certificate for ${external_domain}."
     echo "4. Run ./tivio doctor."
     echo ""
@@ -842,7 +866,7 @@ create_backup() {
     command -v openssl >/dev/null 2>&1 || die "openssl is required"
     mkdir -p backups
     db_name=$(env_value POSTGRES_DB)
-    backup_id="nuvio-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 3)"
+    backup_id="tivio-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 3)"
     target="$ROOT/backups/$backup_id"
     mkdir -m 700 "$target"
 
@@ -896,6 +920,7 @@ backup() {
     ensure_tivio_secrets
     ensure_tivio_proxy_hops
     ensure_external_proxy_network
+    retire_legacy_project_and_start_db
     stop_writers
     trap 'docker compose up -d >/dev/null 2>&1 || true' 0 1 2 15
     create_backup
@@ -925,12 +950,15 @@ restore() {
     [ "${1:-}" = "--yes" ] || die "restore is destructive; rerun with: ./tivio restore $backup_dir --yes"
     ensure_tivio_secrets
     ensure_tivio_proxy_hops
+    retire_legacy_project_and_start_db
 
     case "$backup_dir" in
         /*) ;;
         *) backup_dir="$ROOT/$backup_dir" ;;
     esac
 
+    # Backups made before the rename are called nuvio-*, new ones tivio-*; the
+    # layout is identical, so both are restored the same way.
     [ -d "$backup_dir" ] || die "backup directory not found: $backup_dir"
     for file in database.dump storage.tar.gz manifest.env SHA256SUMS; do
         [ -f "$backup_dir/$file" ] || die "backup is missing $file"

@@ -5,7 +5,7 @@
 	}
 }
 
-{$NUVIO_CADDY_ADDRESS} {
+{$TIVIO_CADDY_ADDRESS} {
 	encode zstd gzip
 
 	@health path /health /healthz

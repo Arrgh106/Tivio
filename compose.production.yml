@@ -18,9 +18,9 @@ services:
       - "80:80"
       - "443:443"
     environment:
-      NUVIO_CADDY_CONFIG_VERSION: "tivio-v1"
-      NUVIO_CADDY_ADDRESS: ${NUVIO_DOMAIN}
-      NUVIO_DOMAIN: ${NUVIO_DOMAIN}
+      TIVIO_CADDY_CONFIG_VERSION: "tivio-v1"
+      TIVIO_CADDY_ADDRESS: ${TIVIO_DOMAIN}
+      TIVIO_DOMAIN: ${TIVIO_DOMAIN}
       ANON_KEY: ${ANON_KEY}
     volumes:
       - ./volumes/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro

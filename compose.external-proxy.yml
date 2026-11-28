@@ -15,10 +15,10 @@ services:
       tivio:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${NUVIO_PROXY_PORT:-8080}:80"
+      - "127.0.0.1:${TIVIO_PROXY_PORT:-8080}:80"
     environment:
-      NUVIO_CADDY_CONFIG_VERSION: "tivio-v1"
-      NUVIO_CADDY_ADDRESS: :80
+      TIVIO_CADDY_CONFIG_VERSION: "tivio-v1"
+      TIVIO_CADDY_ADDRESS: :80
       ANON_KEY: ${ANON_KEY}
     volumes:
       - ./volumes/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
@@ -28,6 +28,8 @@ services:
       default:
       proxy:
         aliases:
+          - tivio-gateway
+          # Kept for one release: reverse proxies that still point at the old name.
           - nuvio-gateway
 
 volumes:
@@ -36,5 +38,5 @@ volumes:
 
 networks:
   proxy:
-    name: ${NUVIO_PROXY_NETWORK:-nuvio-proxy}
+    name: ${TIVIO_PROXY_NETWORK:-tivio-proxy}
     external: true

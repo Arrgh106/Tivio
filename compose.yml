@@ -1,7 +1,7 @@
-# Adapted from Supabase self-hosting configuration and modified for Nuvio.
-# Use ./nuvio for setup and normal operations.
+# Adapted from Supabase self-hosting configuration and modified for Tivio.
+# Use ./tivio for setup and normal operations.
 
-name: nuvio
+name: tivio
 
 x-logging: &default-logging
   driver: json-file
@@ -14,7 +14,7 @@ services:
   # Web UI (/manage) and household add-on (/addon), see docs/tivio.md.
   # Internal only: Caddy routes to it; compose.local.yml publishes a loopback
   # port for the local mode. It connects as the tivio_app role, whose password
-  # ./nuvio configure sets from TIVIO_DB_PASSWORD after the migrations.
+  # ./tivio configure sets from TIVIO_DB_PASSWORD after the migrations.
   tivio:
     image: ${TIVIO_IMAGE:-ghcr.io/arrgh106/tivio:latest}
     restart: unless-stopped
@@ -134,7 +134,7 @@ services:
       KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
       KONG_PROXY_ACCESS_LOG: /dev/stdout combined
       # Bump when bind-mounted gateway configuration requires recreation.
-      NUVIO_GATEWAY_CONFIG_VERSION: "discovery-v1"
+      TIVIO_GATEWAY_CONFIG_VERSION: "discovery-v1"
       #KONG_SSL_CERT: /home/kong/server.crt
       #KONG_SSL_CERT_KEY: /home/kong/server.key
       SUPABASE_PUBLIC_URL: ${SUPABASE_PUBLIC_URL}
@@ -638,5 +638,8 @@ services:
 
 volumes:
   db-config:
+    name: ${TIVIO_VOLUME_PREFIX:-tivio}_db-config
   deno-cache:
+    name: ${TIVIO_VOLUME_PREFIX:-tivio}_deno-cache
   storage-data:
+    name: ${TIVIO_VOLUME_PREFIX:-tivio}_storage-data
