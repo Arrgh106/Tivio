@@ -90,12 +90,9 @@ server to the app.
 | Accounts, profiles, add-ons, plugins, library, progress, settings, devices | Postgres (schemas `public`, `auth`) |
 | Sources, offers, assignments, add-on keys, admins, audit log | Postgres (schema `tivio`), credentials encrypted with `TIVIO_SECRET_KEY` |
 | File metadata | Postgres (schema `storage`) |
-| Files (avatars, covers) | Docker volume `<prefix>_storage-data` |
+| Files (avatars, covers) | Docker volume `tivio_storage-data` |
 | Database files | `volumes/db/data/` in the checkout |
 | Settings and secrets | `.env` |
-
-`<prefix>` is `TIVIO_VOLUME_PREFIX`: `tivio` on new installations, `nuvio` on
-upgraded ones.
 
 `./tivio up` and `./tivio migrate` apply pending database migrations and keep
 the built-in avatar catalog complete without replacing uploaded files. Each

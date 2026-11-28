@@ -20,8 +20,7 @@ Issue.
 - Im Modus mit externem Proxy holt und erneuert dieser Proxy das
   TLS-Zertifikat.
 - Lass das Gateway für den externen Proxy an localhost oder an das eigene
-  Docker-Proxy-Netz gebunden (`TIVIO_PROXY_NETWORK`: `tivio-proxy` bei neuen
-  Installationen, `nuvio-proxy` bei umgestiegenen).
+  Docker-Proxy-Netz gebunden (`TIVIO_PROXY_NETWORK`, Standard `tivio-proxy`).
 - Lass die Ports von Postgres und Pooler an localhost oder ein
   vertrauenswürdiges Netz gebunden.
 - Behalte `SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY`, die Datenbank-Zugangsdaten

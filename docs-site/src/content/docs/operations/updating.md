@@ -72,8 +72,3 @@ minutes.
 
 The time zone rules for `TIVIO_TIMEZONE` are compiled into the image. When the
 rules of your zone change, pull a newer image or rebuild it.
-
-## Upgrading from Nuvio self-host
-
-The first `./tivio up` on an old Nuvio self-host installation migrates its
-settings. See [Upgrade from Nuvio self-host](/Tivio/upgrade-from-nuvio/).

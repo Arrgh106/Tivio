@@ -165,9 +165,6 @@ The Compose project is called `tivio`, so the containers are named
 | Caddy certificates | Docker volumes `tivio_caddy-data`, `tivio_caddy-config` |
 | Backups | `backups/` in the checkout |
 
-Installations upgraded from Nuvio self-host keep their `nuvio_*` volumes
-(`TIVIO_VOLUME_PREFIX=nuvio`).
-
 ## Next steps
 
 - [Accounts and profiles](/Tivio/guides/accounts-and-profiles/)

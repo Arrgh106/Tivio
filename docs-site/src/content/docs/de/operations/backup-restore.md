@@ -54,11 +54,6 @@ Die Wiederherstellung:
 
 Behalte die Sicherheitskopie, bis du die Wiederherstellung geprüft hast.
 
-Sicherungen aus der Zeit vor der Umbenennung von Nuvio self-host heißen
-`nuvio-…`. Sie haben denselben Aufbau und werden genauso wiederhergestellt.
-Eine Sicherung aus der Zeit vor Tivio wird mit leeren Tivio-Tabellen
-wiederhergestellt.
-
 ## Vor einem Update
 
 Erstell die Sicherung immer **bevor** du den Checkout aktualisierst.

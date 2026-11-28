@@ -71,5 +71,4 @@ die deutschen Bezeichnungen.
 
 Tivio basiert auf [NuvioMedia/self-host](https://github.com/NuvioMedia/self-host)
 und funktioniert mit den Nuvio-Apps. Es ist ein unabhängiges Projekt und weder
-mit Nuvio verbunden noch von Nuvio unterstützt. Betreibst du heute Nuvio
-self-host, lies [Umstieg von Nuvio self-host](/Tivio/de/upgrade-from-nuvio/).
+mit Nuvio verbunden noch von Nuvio unterstützt.

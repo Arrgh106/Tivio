@@ -15,8 +15,7 @@ Please do not open a public issue for security problems.
 - If you use external-proxy mode, let that proxy or hosting panel obtain and
   renew the TLS certificate.
 - Keep the external-proxy gateway bound to localhost or the dedicated
-  proxy Docker network (`TIVIO_PROXY_NETWORK`, `tivio-proxy` on new
-  installations; upgraded installations keep `nuvio-proxy`).
+  proxy Docker network (`TIVIO_PROXY_NETWORK`, default `tivio-proxy`).
 - Keep PostgreSQL and pooler ports bound to localhost or a trusted network.
 - Keep `SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY`, database credentials, and
   Studio credentials on the server.

@@ -108,15 +108,6 @@ them. It serves the web UI and the add-on and keeps its own data in Postgres.
 When an app asks for a stream, the add-on looks the title up on your servers
 and returns a direct URL. The video never passes through Tivio.
 
-## Upgrading from Nuvio self-host
-
-Take a backup with `./nuvio backup`, then update the checkout and run
-`./tivio up` (`./nuvio` keeps working as a forwarder). The `NUVIO_*` settings
-are migrated automatically, and a backup of `.env` is kept. Volumes and the
-proxy network keep their old names, so your data and the connection to your
-reverse proxy stay as they are. Details:
-[Upgrade from Nuvio self-host](https://arrgh106.github.io/Tivio/upgrade-from-nuvio/).
-
 ## Documentation
 
 The full documentation is at

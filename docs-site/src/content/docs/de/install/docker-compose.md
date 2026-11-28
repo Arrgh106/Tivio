@@ -170,9 +170,6 @@ Das Compose-Projekt heißt `tivio`, die Container heißen also
 | Caddy-Zertifikate | Docker-Volumes `tivio_caddy-data`, `tivio_caddy-config` |
 | Sicherungen | `backups/` im Checkout |
 
-Von Nuvio self-host umgestiegene Installationen behalten ihre
-`nuvio_*`-Volumes (`TIVIO_VOLUME_PREFIX=nuvio`).
-
 ## Wie es weitergeht
 
 - [Konten und Profile](/Tivio/de/guides/accounts-and-profiles/)

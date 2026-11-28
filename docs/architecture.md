@@ -33,17 +33,17 @@ SSH tunnel ------------> Kong localhost route --> Studio (optional)
 
 ## Names
 
-| What | New installations | Upgraded from Nuvio self-host |
-| --- | --- | --- |
-| Launcher | `./tivio` | `./nuvio` still forwards to `./tivio` for one release and prints a notice on stderr |
-| Settings in `.env` | `TIVIO_*` | `NUVIO_*` lines are renamed to `TIVIO_*` on the first run of `./tivio` (the old file is kept as `.env.bak-<time>`) |
-| Compose project and containers | `tivio`, containers `tivio-<service>-1` | same; the old `nuvio-<service>-1` containers are removed on the first run |
-| Docker volumes | `tivio_*` (`TIVIO_VOLUME_PREFIX=tivio`) | `nuvio_*` (`TIVIO_VOLUME_PREFIX=nuvio`), no data is copied |
-| External-proxy network | `tivio-proxy` (`TIVIO_PROXY_NETWORK`) | `nuvio-proxy` |
-| Gateway aliases on that network | `tivio-gateway` | `tivio-gateway` and, for one release, `nuvio-gateway` |
-| Backup folders | `backups/tivio-<time>-<id>` | `backups/nuvio-…` are still restored |
+| What | Name |
+| --- | --- |
+| Launcher | `./tivio` |
+| Settings in `.env` | `TIVIO_*` |
+| Compose project and containers | `tivio`, containers `tivio-<service>-1` |
+| Docker volumes | `tivio_*` |
+| External-proxy network | `tivio-proxy` (`TIVIO_PROXY_NETWORK`) |
+| Gateway alias on that network | `tivio-gateway` |
+| Backup folders | `backups/tivio-<time>-<id>` |
 
-Names the Nuvio apps rely on do not change: the Supabase functions, tables and
+Names the Nuvio apps rely on keep their Nuvio spelling: the Supabase functions, tables and
 migrations in `database/`, the Edge Function paths, the discovery endpoint
 `/.well-known/nuvio`, and app values such as `NUVIO_SYNC` and `NUVIO_CLIENTS`.
 
@@ -92,7 +92,7 @@ recorded so it does not run twice.
 ## Storage
 
 PostgreSQL stores file metadata, while the files themselves live in the
-Docker volume `${TIVIO_VOLUME_PREFIX}_storage-data`. The `avatars` and
+Docker volume `tivio_storage-data`. The `avatars` and
 `covers` storage areas are created automatically. `./tivio up` and
 `./tivio migrate` keep the built-in avatar catalog complete without replacing
 uploaded files.

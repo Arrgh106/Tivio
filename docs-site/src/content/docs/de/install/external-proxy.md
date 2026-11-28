@@ -26,11 +26,7 @@ Wegen:
 | Einem Proxy in Docker im gemeinsamen Netz | `http://tivio-gateway:80` |
 
 `./tivio up` legt das gemeinsame Docker-Netz `tivio-proxy`
-(`TIVIO_PROXY_NETWORK`) an, falls es noch nicht existiert. Von Nuvio
-self-host umgestiegene Installationen behalten das Netz `nuvio-proxy`, und
-das Gateway antwortet eine Version lang noch auf den alten Alias
-`nuvio-gateway`. Siehe
-[Umstieg von Nuvio self-host](/Tivio/de/upgrade-from-nuvio/#dein-reverse-proxy).
+(`TIVIO_PROXY_NETWORK`) an, falls es noch nicht existiert.
 
 Dein Proxy beendet HTTPS und leitet alle Anfragen für den Hostnamen an das
 Gateway weiter. Er kümmert sich um das Zertifikat und dessen Erneuerung.
@@ -64,11 +60,6 @@ NPM-Oberfläche):
 | Forward Port | `80` |
 | Websockets Support | an |
 | SSL | Zertifikat anfordern oder auswählen, Force SSL einschalten |
-
-Auf einer umgestiegenen Installation nimmst du im Befehl oben das Netz
-`nuvio-proxy`. Der Forward Hostname darf vorerst `nuvio-gateway` bleiben.
-Stell ihn aber auf `tivio-gateway` um, denn der alte Alias fällt in einer
-späteren Version weg.
 
 Läuft Nginx Proxy Manager dagegen direkt auf dem Host, leite an `127.0.0.1`
 Port `8080` weiter.

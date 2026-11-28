@@ -65,7 +65,6 @@ export default defineConfig({
 					translations: { de: 'Referenz' },
 					items: ['reference/configuration', 'reference/architecture', 'reference/security'],
 				},
-				'upgrade-from-nuvio',
 			],
 		}),
 	],

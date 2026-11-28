@@ -50,10 +50,6 @@ The restore:
 
 Keep the safety backup until you have verified the restore.
 
-Backups made before the rename from Nuvio self-host are called `nuvio-…`. They
-have the same layout and are restored the same way. A backup from before
-Tivio restores with empty Tivio tables.
-
 ## Before updating
 
 Always take the backup **before** you update the checkout. `./tivio backup`

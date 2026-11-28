@@ -24,10 +24,7 @@ gateway (its internal Caddy). You can reach that gateway in two ways:
 | A proxy in Docker on the shared network | `http://tivio-gateway:80` |
 
 `./tivio up` creates the shared Docker network `tivio-proxy`
-(`TIVIO_PROXY_NETWORK`) if it does not exist. Installations upgraded from
-Nuvio self-host keep the network `nuvio-proxy`, and the gateway still answers
-to the old alias `nuvio-gateway` for one release. See
-[Upgrade from Nuvio self-host](/Tivio/upgrade-from-nuvio/#your-reverse-proxy).
+(`TIVIO_PROXY_NETWORK`) if it does not exist.
 
 Your proxy terminates HTTPS and forwards all requests for the hostname to the
 gateway. It is responsible for the certificate and its renewal.
@@ -60,10 +57,6 @@ Then add a proxy host:
 | Forward Port | `80` |
 | Websockets Support | on |
 | SSL | request or select a certificate, enable Force SSL |
-
-On an upgraded installation, use the network `nuvio-proxy` in the command
-above. The forward hostname can stay `nuvio-gateway` for now, but switch it to
-`tivio-gateway`, because the old alias will be removed in a later release.
 
 If Nginx Proxy Manager runs directly on the host instead, forward to
 `127.0.0.1` port `8080`.

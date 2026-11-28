@@ -17,8 +17,7 @@ Please do not open a public issue for security problems.
   reverse proxy.
 - In external-proxy mode, let that proxy obtain and renew the TLS certificate.
 - Keep the external-proxy gateway bound to localhost or the dedicated proxy
-  Docker network (`TIVIO_PROXY_NETWORK`: `tivio-proxy` on new installations,
-  `nuvio-proxy` on upgraded ones).
+  Docker network (`TIVIO_PROXY_NETWORK`, default `tivio-proxy`).
 - Keep the Postgres and pooler ports bound to localhost or a trusted network.
 - Keep `SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY`, the database credentials and
   the Studio credentials on the server.

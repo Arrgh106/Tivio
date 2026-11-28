@@ -67,10 +67,10 @@ with your change, because the Docker image does not run Tailwind.
 
 ### Launcher and stack
 
-The launcher has shell unit tests that run without Docker:
+A shell unit test checks the names in the Compose files. It needs
+`docker compose`, but no running stack:
 
 ```sh
-./tests/unit-env-migration.sh
 ./tests/unit-compose-names.sh
 ```
 

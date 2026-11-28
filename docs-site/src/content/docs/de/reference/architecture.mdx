@@ -92,12 +92,9 @@ Authentifizierung. Das Video läuft direkt vom Medienserver zur App.
 | Konten, Profile, Add-ons, Plugins, Bibliothek, Fortschritt, Einstellungen, Geräte | Postgres (Schemas `public`, `auth`) |
 | Quellen, Angebote, Zuweisungen, Add-on-Schlüssel, Admins, Protokoll | Postgres (Schema `tivio`), Zugangsdaten verschlüsselt mit `TIVIO_SECRET_KEY` |
 | Datei-Metadaten | Postgres (Schema `storage`) |
-| Dateien (Avatare, Cover) | Docker-Volume `<prefix>_storage-data` |
+| Dateien (Avatare, Cover) | Docker-Volume `tivio_storage-data` |
 | Datenbankdateien | `volumes/db/data/` im Checkout |
 | Einstellungen und Geheimnisse | `.env` |
-
-`<prefix>` ist `TIVIO_VOLUME_PREFIX`: `tivio` bei neuen Installationen,
-`nuvio` bei umgestiegenen.
 
 `./tivio up` und `./tivio migrate` spielen ausstehende Datenbank-Migrationen
 ein und halten den mitgelieferten Avatar-Katalog vollständig, ohne

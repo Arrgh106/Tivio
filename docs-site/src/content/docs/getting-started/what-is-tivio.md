@@ -67,5 +67,4 @@ labels.
 
 Tivio is based on [NuvioMedia/self-host](https://github.com/NuvioMedia/self-host)
 and works with the Nuvio apps. It is an independent project and is not
-affiliated with or endorsed by Nuvio. If you run Nuvio self-host today, see
-[Upgrade from Nuvio self-host](/Tivio/upgrade-from-nuvio/).
+affiliated with or endorsed by Nuvio.

@@ -7,19 +7,14 @@ All settings live in `.env` in the checkout. `./tivio setup` creates it from
 `.env.example` and generates the secrets. After a change, run `./tivio up`.
 Never commit `.env`.
 
-Settings from Nuvio self-host called `NUVIO_*` are renamed to `TIVIO_*`
-automatically on the first run of `./tivio`. See
-[Upgrade from Nuvio self-host](/Tivio/upgrade-from-nuvio/).
-
 ## Deployment
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `TIVIO_VOLUME_PREFIX` | `tivio` | Prefix of the Docker volumes. Installations from before the rename keep `nuvio`, set by `./tivio` on the first run, so their data stays. |
 | `TIVIO_PROXY_MODE` | `local` | `local`, `bundled` or `external`. Written by `setup` and `set-domain`. |
 | `TIVIO_DOMAIN` | `localhost` | Public hostname. Written by `setup --domain` and `set-domain`. |
 | `TIVIO_PROXY_PORT` | `8080` | External-proxy mode: loopback port of the HTTP gateway (`--proxy-port`). |
-| `TIVIO_PROXY_NETWORK` | `tivio-proxy` | External-proxy mode: Docker network shared with a proxy in Docker. Upgraded installations keep `nuvio-proxy`. Letters, digits, `_`, `.` and `-` only. |
+| `TIVIO_PROXY_NETWORK` | `tivio-proxy` | External-proxy mode: Docker network shared with a proxy in Docker. Letters, digits, `_`, `.` and `-` only. |
 | `TIVIO_PROXY_HOPS` | `1` | Reverse proxies in front of Tivio, see [below](#tivio_proxy_hops). |
 | `TIVIO_PORT` | `3000` | Local mode only: loopback port of the web UI. |
 | `TIVIO_IMAGE` | `ghcr.io/arrgh106/tivio:latest` | Image of the Tivio service, for example `tivio:local` for a local build. |

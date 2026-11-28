@@ -74,8 +74,3 @@ Ein erster Build dauert ein paar Minuten.
 
 Die Zeitzonenregeln für `TIVIO_TIMEZONE` sind ins Image eingebaut. Ändern
 sich die Regeln deiner Zone, hol ein neueres Image oder bau es neu.
-
-## Umstieg von Nuvio self-host
-
-Das erste `./tivio up` auf einer alten Nuvio-self-host-Installation übernimmt
-deren Einstellungen. Siehe [Umstieg von Nuvio self-host](/Tivio/de/upgrade-from-nuvio/).
