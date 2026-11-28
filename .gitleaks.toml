@@ -1,4 +1,4 @@
-title = "Nuvio gitleaks configuration"
+title = "Tivio gitleaks configuration"
 
 [extend]
 useDefault = true

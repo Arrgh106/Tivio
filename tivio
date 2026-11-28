@@ -12,63 +12,8 @@ die() {
 }
 
 
-# Translate settings from the former NUVIO_* names to TIVIO_*. Idempotent;
-# a no-op unless something has to change. Existing installs keep their Docker
-# volumes via TIVIO_VOLUME_PREFIX=nuvio (new installs use "tivio").
-migrate_env() {
-    [ -f .env ] || return 0
-
-    legacy_count=0
-    legacy_install=0
-    if grep -q '^NUVIO_[A-Za-z0-9_]*=' .env; then
-        legacy_install=1
-    elif ! grep -q '^TIVIO_VOLUME_PREFIX=' .env \
-        && [ "${TIVIO_NO_DOCKER_DETECT:-}" != "1" ] \
-        && command -v docker >/dev/null 2>&1 \
-        && docker volume ls -q 2>/dev/null | grep -qx 'nuvio_storage-data'; then
-        legacy_install=2
-    fi
-    [ "$legacy_install" -ne 0 ] || return 0
-
-    migrated_env=$(mktemp ./.env.tmp.XXXXXX)
-    while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in
-            NUVIO_[A-Za-z0-9_]*=*)
-                legacy_name=${line%%=*}
-                new_name="TIVIO_${legacy_name#NUVIO_}"
-                legacy_count=$((legacy_count + 1))
-                # An explicit TIVIO_ setting wins over the old one.
-                if ! grep -q "^${new_name}=" .env; then
-                    printf '%s=%s\n' "$new_name" "${line#*=}"
-                fi
-                ;;
-            *) printf '%s\n' "$line" ;;
-        esac
-    done < .env > "$migrated_env"
-
-    if ! grep -q '^TIVIO_VOLUME_PREFIX=' "$migrated_env"; then
-        printf 'TIVIO_VOLUME_PREFIX=nuvio\n' >> "$migrated_env"
-    fi
-    if grep -q '^TIVIO_PROXY_MODE=external$' "$migrated_env" \
-        && ! grep -q '^TIVIO_PROXY_NETWORK=' "$migrated_env"; then
-        printf 'TIVIO_PROXY_NETWORK=nuvio-proxy\n' >> "$migrated_env"
-    fi
-
-    env_backup=".env.bak-$(date -u +%Y%m%dT%H%M%SZ)"
-    [ ! -e "$env_backup" ] || env_backup="$env_backup-$$"
-    cp -p .env "$env_backup"
-    chmod 600 "$env_backup" "$migrated_env"
-    mv "$migrated_env" .env
-
-    if [ "$legacy_install" -eq 1 ]; then
-        echo "Migrated $legacy_count settings from NUVIO_* to TIVIO_* (backup: $env_backup)" >&2
-    else
-        echo "Found existing nuvio_* Docker volumes; set TIVIO_VOLUME_PREFIX=nuvio (backup: $env_backup)" >&2
-    fi
-}
 require_env() {
     [ -f .env ] || die "not configured; run ./tivio setup first"
-    migrate_env
 
     # Add the local port overlay for configurations created before it existed.
     if [ "${COMPOSE_FILE+x}" != "x" ]; then
@@ -397,33 +342,10 @@ ensure_tivio_proxy_hops() {
     esac
 }
 
-# Installs from before the rename ran as compose project "nuvio" (containers
-# nuvio-*). The project is now "tivio"; starting it while the old containers
-# still hold the ports would fail. Remove only the old containers and network
-# (never volumes: no -v), the data stays in the volumes.
-# Sets LEGACY_PROJECT_RETIRED=1 when something was removed.
-retire_legacy_project() {
-    LEGACY_PROJECT_RETIRED=0
-    legacy_containers=$(docker ps -aq --filter "label=com.docker.compose.project=nuvio" 2>/dev/null || true)
-    [ -n "$legacy_containers" ] || return 0
-    echo "Removing the containers of the former project 'nuvio' (volumes are kept)..."
-    docker compose -p nuvio down --remove-orphans
-    LEGACY_PROJECT_RETIRED=1
-}
-
-# backup and restore need the database container of the current project.
-retire_legacy_project_and_start_db() {
-    retire_legacy_project
-    if [ "$LEGACY_PROJECT_RETIRED" = "1" ]; then
-        docker compose up -d --wait db
-    fi
-}
-
 # Starts the stack. Tivio (and Caddy, which waits for it) can only become
 # healthy once the migrations have created the tivio_app role and
 # configure_instance has set its password, so everything else comes first.
 start_stack() {
-    retire_legacy_project
     base_services=$(docker compose config --services | awk '$0 != "tivio" && $0 != "caddy" { print }')
     # shellcheck disable=SC2086
     docker compose up -d --wait $base_services
@@ -449,7 +371,7 @@ print_external_proxy_instructions() {
     echo "Next:"
     echo "1. Configure ${external_domain} in your existing reverse proxy."
     echo "2. Proxy it to http://127.0.0.1:${external_port}."
-    echo "   A proxy in Docker on the shared network can use tivio-gateway:80 instead (the old name nuvio-gateway still works for one release)."
+    echo "   A proxy in Docker on the shared network can use tivio-gateway:80 instead."
     echo "3. Obtain and install a TLS certificate for ${external_domain}."
     echo "4. Run ./tivio doctor."
     echo ""
@@ -920,7 +842,6 @@ backup() {
     ensure_tivio_secrets
     ensure_tivio_proxy_hops
     ensure_external_proxy_network
-    retire_legacy_project_and_start_db
     stop_writers
     trap 'docker compose up -d >/dev/null 2>&1 || true' 0 1 2 15
     create_backup
@@ -950,15 +871,12 @@ restore() {
     [ "${1:-}" = "--yes" ] || die "restore is destructive; rerun with: ./tivio restore $backup_dir --yes"
     ensure_tivio_secrets
     ensure_tivio_proxy_hops
-    retire_legacy_project_and_start_db
 
     case "$backup_dir" in
         /*) ;;
         *) backup_dir="$ROOT/$backup_dir" ;;
     esac
 
-    # Backups made before the rename are called nuvio-*, new ones tivio-*; the
-    # layout is identical, so both are restored the same way.
     [ -d "$backup_dir" ] || die "backup directory not found: $backup_dir"
     for file in database.dump storage.tar.gz manifest.env SHA256SUMS; do
         [ -f "$backup_dir/$file" ] || die "backup is missing $file"
@@ -1061,8 +979,6 @@ command=${1:-help}
 [ $# -eq 0 ] || shift
 
 case "$command" in
-    __migrate-env) migrate_env ;; # hidden: used by tests/unit-env-migration.sh
-    __retire-legacy) retire_legacy_project ;; # hidden: used by tests/unit-env-migration.sh
     setup) setup "$@" ;;
     set-domain) set_domain "$@" ;;
     up)

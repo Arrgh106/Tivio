@@ -1,3 +1,0 @@
-#!/bin/sh
-echo "./nuvio is deprecated, use ./tivio" >&2
-exec "$(dirname "$0")/tivio" "$@"

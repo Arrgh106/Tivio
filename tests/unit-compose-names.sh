@@ -1,8 +1,7 @@
 #!/bin/sh
-# Unit test for the Tivio rename in the Compose files: project name, volume
-# names (new installs "tivio", old installs keep "nuvio"), proxy network and
-# gateway aliases. Needs `docker compose config` and jq (or node), but no
-# running containers.
+# Unit test for the names in the Compose files: project "tivio", volumes
+# "tivio_*", proxy network "tivio-proxy" and the gateway alias "tivio-gateway".
+# Needs `docker compose config` and jq (or node), but no running containers.
 set -eu
 
 REPO=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -61,8 +60,8 @@ resolve() {
     args=""
     for f in "$@"; do args="$args -f $f"; done
     # shellcheck disable=SC2086
-    (cd "$dir" && env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u TIVIO_VOLUME_PREFIX \
-        -u TIVIO_PROXY_NETWORK docker compose $args config --format json)
+    (cd "$dir" && env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u TIVIO_PROXY_NETWORK \
+        docker compose $args config --format json)
 }
 
 expect() {
@@ -72,20 +71,16 @@ expect() {
     [ "$got" = "$want" ] || fail "$label: expected '$want', got '$got'"
 }
 
-# Names of settings that are app values and may keep the NUVIO_ spelling.
-ALLOWLIST='NUVIO_SYNC|NUVIO_CLIENTS'
-
-no_legacy_vars() {
+# no_nuvio_vars LABEL JSON: the resolved configuration names no NUVIO_* setting.
+no_nuvio_vars() {
     label=$1
-    json=$2
-    hits=$(printf '%s' "$json" | grep -o 'NUVIO_[A-Z0-9_]*' | sort -u \
-        | grep -vxE "$ALLOWLIST" || true)
-    [ -z "$hits" ] || fail "$label: resolved config still names $hits"
+    hits=$(printf '%s' "$2" | grep -o 'NUVIO_[A-Z0-9_]*' | sort -u || true)
+    [ -z "$hits" ] || fail "$label: resolved config names $hits"
 }
 
 # all_volumes_prefixed LABEL PREFIX JSON: every named volume of the resolved
-# configuration must start with PREFIX_ (no fixed list, so a newly added,
-# unpinned volume fails here).
+# configuration must start with PREFIX_ (no fixed list, so a newly added
+# volume with its own name fails here).
 all_volumes_prefixed() {
     label=$1
     prefix=$2
@@ -99,57 +94,25 @@ all_volumes_prefixed() {
     done
 }
 
-# --- new install ------------------------------------------------------------
 new_env fresh
 fresh=$(resolve "$WORK/fresh" compose.yml compose.external-proxy.yml)
-expect "fresh project name" tivio "$(printf '%s' "$fresh" | query '.name')"
-expect "fresh storage volume" tivio_storage-data "$(printf '%s' "$fresh" | query '.volumes["storage-data"].name')"
-expect "fresh db-config volume" tivio_db-config "$(printf '%s' "$fresh" | query '.volumes["db-config"].name')"
-expect "fresh deno-cache volume" tivio_deno-cache "$(printf '%s' "$fresh" | query '.volumes["deno-cache"].name')"
-expect "fresh proxy network" tivio-proxy "$(printf '%s' "$fresh" | query '.networks.proxy.name')"
-expect "fresh gateway aliases" nuvio-gateway,tivio-gateway \
+expect "project name" tivio "$(printf '%s' "$fresh" | query '.name')"
+expect "storage volume" tivio_storage-data "$(printf '%s' "$fresh" | query '.volumes["storage-data"].name')"
+expect "db-config volume" tivio_db-config "$(printf '%s' "$fresh" | query '.volumes["db-config"].name')"
+expect "deno-cache volume" tivio_deno-cache "$(printf '%s' "$fresh" | query '.volumes["deno-cache"].name')"
+expect "proxy network" tivio-proxy "$(printf '%s' "$fresh" | query '.networks.proxy.name')"
+expect "gateway aliases" tivio-gateway \
     "$(printf '%s' "$fresh" | query '.services.caddy.networks.proxy.aliases | sort | join(",")')"
-no_legacy_vars "fresh external" "$fresh"
-no_legacy_vars "fresh local" "$(resolve "$WORK/fresh" compose.yml compose.local.yml)"
-no_legacy_vars "fresh bundled" "$(resolve "$WORK/fresh" compose.yml compose.production.yml)"
 for combo in "compose.yml compose.local.yml" "compose.yml compose.production.yml" "compose.yml compose.external-proxy.yml"; do
     # shellcheck disable=SC2086
-    all_volumes_prefixed "fresh [$combo]" tivio "$(resolve "$WORK/fresh" $combo)"
+    resolved=$(resolve "$WORK/fresh" $combo)
+    expect "project name [$combo]" tivio "$(printf '%s' "$resolved" | query '.name')"
+    all_volumes_prefixed "[$combo]" tivio "$resolved"
+    no_nuvio_vars "[$combo]" "$resolved"
 done
 
-# .env.example itself must default to the new names.
-grep -qx 'TIVIO_VOLUME_PREFIX=tivio' "$REPO/.env.example" || fail ".env.example volume prefix is not tivio"
+# .env.example itself must default to the Tivio network name.
 grep -qx 'TIVIO_PROXY_NETWORK=tivio-proxy' "$REPO/.env.example" || fail ".env.example proxy network is not tivio-proxy"
-
-# --- old install (settings as written by the migration) ---------------------
-new_env legacy
-printf 'TIVIO_VOLUME_PREFIX=nuvio\nTIVIO_PROXY_NETWORK=nuvio-proxy\n' >> "$WORK/legacy/.env"
-# Later assignments win, so drop the example defaults to keep the file honest.
-grep -v '^TIVIO_VOLUME_PREFIX=tivio$\|^TIVIO_PROXY_NETWORK=tivio-proxy$' "$WORK/legacy/.env" > "$WORK/legacy/.env.new"
-mv "$WORK/legacy/.env.new" "$WORK/legacy/.env"
-legacy=$(resolve "$WORK/legacy" compose.yml compose.external-proxy.yml)
-expect "legacy project name" tivio "$(printf '%s' "$legacy" | query '.name')"
-expect "legacy storage volume" nuvio_storage-data "$(printf '%s' "$legacy" | query '.volumes["storage-data"].name')"
-expect "legacy db-config volume" nuvio_db-config "$(printf '%s' "$legacy" | query '.volumes["db-config"].name')"
-expect "legacy deno-cache volume" nuvio_deno-cache "$(printf '%s' "$legacy" | query '.volumes["deno-cache"].name')"
-expect "legacy proxy network" nuvio-proxy "$(printf '%s' "$legacy" | query '.networks.proxy.name')"
-expect "legacy gateway aliases" nuvio-gateway,tivio-gateway \
-    "$(printf '%s' "$legacy" | query '.services.caddy.networks.proxy.aliases | sort | join(",")')"
-for combo in "compose.yml compose.local.yml" "compose.yml compose.production.yml" "compose.yml compose.external-proxy.yml"; do
-    # shellcheck disable=SC2086
-    all_volumes_prefixed "legacy [$combo]" nuvio "$(resolve "$WORK/legacy" $combo)"
-done
-
-
-# --- launcher: legacy project removal and backup ids ------------------------
-grep -q 'com.docker.compose.project=nuvio' "$REPO/tivio" || fail "launcher does not look for the legacy project"
-grep -q 'docker compose -p nuvio down --remove-orphans' "$REPO/tivio" || fail "launcher does not remove the legacy project"
-grep -q 'compose -p nuvio down.* -v' "$REPO/tivio" && fail "legacy removal must never use -v"
 grep -q 'backup_id="tivio-' "$REPO/tivio" || fail "new backups are not named tivio-*"
-# Every start path calls the retirement first.
-for fn in start_stack backup restore; do
-    sed -n "/^$fn() {/,/^}/p" "$REPO/tivio" | grep -q 'retire_legacy_project' \
-        || fail "$fn does not retire the legacy project"
-done
 
 echo "unit-compose-names: OK"

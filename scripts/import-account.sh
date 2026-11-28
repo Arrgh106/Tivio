@@ -300,7 +300,7 @@ case "$account_email" in
 esac
 
 umask 077
-import_tmp=$(mktemp -d "${TMPDIR:-/tmp}/nuvio-account-import.XXXXXX")
+import_tmp=$(mktemp -d "${TMPDIR:-/tmp}/tivio-account-import.XXXXXX")
 terminal_echo_disabled=0
 cleanup_import() {
     if [ "$terminal_echo_disabled" -eq 1 ]; then

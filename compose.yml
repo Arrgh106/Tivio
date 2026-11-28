@@ -639,8 +639,5 @@ services:
 
 volumes:
   db-config:
-    name: ${TIVIO_VOLUME_PREFIX:-tivio}_db-config
   deno-cache:
-    name: ${TIVIO_VOLUME_PREFIX:-tivio}_deno-cache
   storage-data:
-    name: ${TIVIO_VOLUME_PREFIX:-tivio}_storage-data

@@ -29,14 +29,10 @@ services:
       proxy:
         aliases:
           - tivio-gateway
-          # Kept for one release: reverse proxies that still point at the old name.
-          - nuvio-gateway
 
 volumes:
   caddy-data:
-    name: ${TIVIO_VOLUME_PREFIX:-tivio}_caddy-data
   caddy-config:
-    name: ${TIVIO_VOLUME_PREFIX:-tivio}_caddy-config
 
 networks:
   proxy:
