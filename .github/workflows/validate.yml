@@ -31,6 +31,7 @@ jobs:
           sh -n scripts/import-account.sh
           sh -n tests/assert-schema.sh
           sh -n tests/assert-tivio-schema.sh
+          sh -n tests/assert-source-access-migration.sh
           sh -n tests/smoke-account-import.sh
           sh -n tests/smoke-signup.sh
           sh -n tests/smoke-backup-restore.sh

@@ -63,7 +63,7 @@ backup_output=$(./tivio backup)
 backup_dir=$(printf '%s\n' "$backup_output" | sed -n 's/^Backup written to //p' | tail -n 1)
 [ -f "$backup_dir/database.dump" ] || fail "backup wrote no database dump"
 toc=$(docker compose exec -T db pg_restore -l < "$backup_dir/database.dump")
-for table in sources source_offers profile_sources profile_addon_keys instance_admins accounts_meta audit_log; do
+for table in sources source_accesses profile_sources profile_addon_keys instance_admins accounts_meta audit_log; do
     printf '%s\n' "$toc" | grep -Eq "TABLE DATA tivio $table " || fail "backup lacks tivio.$table"
 done
 echo "OK  Backup contains schema tivio"
