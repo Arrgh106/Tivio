@@ -14,6 +14,9 @@ TIVIO_SHARE=/usr/local/share/tivio
 # Settings resolved at start (secrets included), readable by root only.
 TIVIO_RUN=/run/tivio
 TIVIO_RUNTIME_ENV=$TIVIO_RUN/runtime.env
+# Nothing sourced later (runtime.env, image-env) may change these: an
+# assignment to them stops the script instead.
+readonly TIVIO_PATH TIVIO_CONFIG TIVIO_SHARE TIVIO_RUN TIVIO_RUNTIME_ENV
 
 die() {
     echo "tivio-aio: error: $*" >&2
@@ -35,8 +38,8 @@ load_runtime_env() {
     # shellcheck disable=SC1090
     . "$TIVIO_RUNTIME_ENV"
     # init only writes allowlisted keys; the program search path of the
-    # root scripts stays fixed regardless.
-    PATH=$TIVIO_PATH
+    # root scripts stays fixed regardless (a literal, not a variable).
+    PATH=/command:/nix/var/nix/profiles/default/bin:/usr/lib/postgresql/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     export PATH
 }
 

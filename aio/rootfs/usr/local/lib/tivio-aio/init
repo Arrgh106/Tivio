@@ -313,16 +313,32 @@ fi
 # Last value per key wins; the file is written as sh assignments (single
 # quotes), read by the services with load_runtime_env.
 cat "$work/defaults" "$work/derived" "$work/user" > "$work/all"
-read_settings "$SECRETS" >> "$work/all"
+# secrets.env belongs to PUID like the Compose .env: only the secret keys
+# are read from it.
+read_settings "$SECRETS" | while IFS= read -r line; do
+    if is_secret_key "${line%%=*}"; then
+        printf '%s\n' "$line"
+    else
+        info "warning: ignoring ${line%%=*} in $SECRETS (only secrets belong there)" >&2
+    fi
+done >> "$work/all"
 {
     printf 'TIVIO_CADDY_ADDRESS=%s\n' "$caddy_address"
     printf 'POSTGRES_HOST=db\n'
     printf 'POSTGRES_PORT=5432\n'
 } >> "$work/all"
+# Final allowlist of runtime.env: the settings keys, the secrets and the
+# image's own TIVIO_CADDY_ADDRESS. Nothing else (PATH, LD_*, IFS, ENV, the
+# TIVIO_* variables of these scripts) can ever become an assignment there.
+{
+    settings_keys
+    printf '%s\n' $TIVIO_SECRET_NAMES TIVIO_CADDY_ADDRESS
+} > "$work/allowed"
 runtime_temp=$(mktemp "$TIVIO_RUN/runtime.env.XXXXXX")
-# Only KEY=value lines become assignments (no stray output can slip in).
 awk '
+    NR == FNR { allowed[$0] = 1; next }
     !/^[A-Za-z_][A-Za-z0-9_]*=/ { next }
+    { if (!(substr($0, 1, index($0, "=") - 1) in allowed)) next }
     {
         eq = index($0, "=")
         key = substr($0, 1, eq - 1)
@@ -337,7 +353,7 @@ awk '
             printf "%s=\047%s\047\n", order[i], value
         }
     }
-' "$work/all" > "$runtime_temp"
+' "$work/allowed" "$work/all" > "$runtime_temp"
 chmod 0600 "$runtime_temp"
 mv "$runtime_temp" "$TIVIO_RUNTIME_ENV"
 

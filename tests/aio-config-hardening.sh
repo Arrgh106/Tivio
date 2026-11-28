@@ -4,6 +4,8 @@
 #       /config/import.env are ignored with a warning; planted programs on
 #       such a PATH never run (also after a restart).
 #   M7: /config/postgres/data is 0700 right after the first start.
+#   S1: hostile lines in /config/secrets.env (TIVIO_PATH, PATH, LD_PRELOAD,
+#       ENV, TIVIO_RUN) are ignored; the real secrets still load.
 #   M2: the base image's POSTGRES_DB does not beat overrides.env.
 # Usage: AIO_IMAGE=tivio-aio:local tests/aio-config-hardening.sh
 # Needs docker and a built image (aio/build.sh --load). Uses alpine:3.20 to
@@ -39,7 +41,7 @@ docker run -d --name "$NAME" -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.tes
 until [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME")" = healthy ] || [ "$(docker inspect -f '{{.State.Status}}' "$NAME")" != running ]; do sleep 2; done
 ok "first start healthy" "running healthy" "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$NAME")"
 ok "M7 data dir mode on the first start" "700 postgres" "$(docker exec "$NAME" stat -c '%a %U' /config/postgres/data)"
-ok "I1 no planted program ran" "" "$(docker exec "$NAME" sh -c 'ls /config | grep PWNED')"
+ok "I1 no planted program ran" "" "$(ls "$CFG" | grep PWNED)"
 ok "I1 runtime.env has no PATH/LD_PRELOAD/unknown keys" "0" "$(docker exec "$NAME" sh -c "grep -cE '^(PATH|LD_PRELOAD|FOO_UNKNOWN|BAR_UNKNOWN)=' /run/tivio/runtime.env")"
 ok "I1 imported.env has no PATH/unknown keys" "0" "$(docker exec "$NAME" sh -c "grep -cE '^(PATH|BAR_UNKNOWN)=' /config/imported.env")"
 echo "warnings:"; docker logs "$NAME" 2>&1 | grep "ignoring unknown setting" | sed 's/^/  /'
@@ -48,7 +50,24 @@ ok "allowed override still applies (GoTrue)" "GOTRUE_SMTP_SENDER_NAME=OverrideCh
 ok "PATH of the migrate script's world unchanged (tivio env)" "PATH=/command:/nix/var/nix/profiles/default/bin:/usr/lib/postgresql/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "$(docker exec -u tivio-tivio "$NAME" sh -c 'pid=$(ps -o pid,user | awk "\$2 ~ /^tivio-ti/ {print \$1; exit}"); tr "\0" "\n" < /proc/$pid/environ | grep ^PATH=')"
 docker stop -t 30 "$NAME" >/dev/null; docker start "$NAME" >/dev/null
 until [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME")" = healthy ] || [ "$(docker inspect -f '{{.State.Status}}' "$NAME")" != running ]; do sleep 2; done
-ok "restart healthy, still no planted program ran" "running healthy|" "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$NAME")|$(docker exec "$NAME" sh -c 'ls /config | grep PWNED')"
+ok "restart healthy, still no planted program ran" "running healthy|" "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$NAME")|$(ls "$CFG" | grep PWNED)"
+docker stop -t 30 "$NAME" >/dev/null
+
+# S1: secrets.env belongs to PUID and is untrusted too. Hostile lines next to
+# the real secrets: none of them reaches runtime.env, the planted programs
+# never run, and the real secrets still load.
+anon=$(grep '^ANON_KEY=' "$W/.env" | cut -d= -f2-)
+docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'printf "%s\n" "TIVIO_PATH=/config/evil" "PATH=/config/evil" "LD_PRELOAD=/config/evil/x.so" "ENV=/config/evil/env.sh" "TIVIO_RUN=/config/evil" >> /config/secrets.env'
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+docker start "$NAME" >/dev/null
+until [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME")" = healthy ] || [ "$(docker inspect -f '{{.State.Status}}' "$NAME")" != running ]; do sleep 2; done
+ok "S1 start with hostile secrets.env healthy" "running healthy" "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$NAME")"
+ok "S1 no planted program ran" "" "$(ls "$CFG" | grep PWNED)"
+ok "S1 runtime.env has none of the hostile keys" "0" "$(docker exec "$NAME" sh -c "grep -cE '^(TIVIO_PATH|PATH|LD_PRELOAD|ENV|TIVIO_RUN)=' /run/tivio/runtime.env")"
+ok "S1 legitimate secrets still load (discovery key = ANON_KEY)" "$anon" "$(docker exec "$NAME" wget -q -O - http://127.0.0.1:8000/.well-known/nuvio | sed -n 's/.*"publishable_key":"\([^"]*\)".*/\1/p')"
+ok "S1 Tivio healthy with the stored secrets" "200" "$(docker exec "$NAME" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:80/manage/healthz)"
+echo "warnings:"; docker logs --since "$since" "$NAME" 2>&1 | grep "only secrets belong there" | sed 's/^/  /'
+ok "S1 warned about the five keys" "5" "$(docker logs --since "$since" "$NAME" 2>&1 | grep -c 'only secrets belong there')"
 docker rm -f "$NAME" >/dev/null
 
 # M2: POSTGRES_DB of the base image does not beat overrides.env; an explicit

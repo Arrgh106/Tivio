@@ -142,6 +142,16 @@ with `JWT_SECRET`. After that the file is authoritative: a container variable
 with a different value stops the start. `import.env` is renamed to
 `import.env.done`.
 
+`secrets.env` belongs to `PUID:PGID` (0600), like the Compose `.env` belongs
+to the host user: the owner of the appdata share can back it up and move it
+to another installation. Since that user is not root inside the container,
+the file is treated as untrusted input. Only the secret key names are read
+from it, and `runtime.env` has a final allowlist: the settings keys, the
+secrets and `TIVIO_CADDY_ADDRESS`. So `PATH`, `LD_*`, `IFS`, `ENV` or the
+scripts' own `TIVIO_*` variables can never come from there. On top of that,
+the root scripts set `PATH` from a literal after loading the settings, and
+their path variables are `readonly`.
+
 ### /config
 
 | Path | Owner | Mode |
