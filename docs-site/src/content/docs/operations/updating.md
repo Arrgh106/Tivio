@@ -43,6 +43,18 @@ description: Back up first, update the checkout, pull or build the image, then r
 Run `./tivio up` after updating, before other commands such as
 `./tivio backup`.
 
+## Rollback
+
+A backup can only be restored into the same version it was made with:
+`./tivio restore` refuses a backup whose number of database migrations differs
+from the current database. To go back to an earlier version, check out the
+previous version, start with a fresh database, run `./tivio up`, and then
+restore:
+
+```sh
+./tivio restore BACKUP --yes
+```
+
 ## Image from GHCR
 
 `ghcr.io/arrgh106/tivio` is built for `linux/amd64` and `linux/arm64` and

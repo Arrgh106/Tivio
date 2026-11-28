@@ -916,8 +916,8 @@ restore() {
     esac
     db_name=$(env_value POSTGRES_DB)
     current_migration_count=$(docker compose exec -T db psql -U supabase_admin -d "$db_name" -Atc "select count(*) from tivio_migrations.schema_migrations")
-    if [ "$backup_migration_count" -gt "$current_migration_count" ]; then
-        die "backup uses a newer database schema; update this checkout before restoring"
+    if [ "$backup_migration_count" -ne "$current_migration_count" ]; then
+        die "backup has $backup_migration_count migrations, this database has $current_migration_count. A backup can only be restored into the same version: check out the version that matches the backup, set up a fresh database, run ./tivio up, then restore."
     fi
 
     stop_writers

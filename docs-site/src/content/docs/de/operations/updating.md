@@ -44,6 +44,18 @@ description: Zuerst sichern, dann den Checkout aktualisieren, das Image holen od
 Starte nach einem Update `./tivio up`, bevor du andere Befehle wie
 `./tivio backup` ausführst.
 
+## Zurückrollen
+
+Ein Backup lässt sich nur in dieselbe Version zurückspielen, mit der es
+erstellt wurde: `./tivio restore` lehnt ein Backup ab, dessen Anzahl an
+Datenbank-Migrationen von der aktuellen Datenbank abweicht. Willst du auf eine
+frühere Version zurück, checke die vorherige Version aus, starte mit einer
+frischen Datenbank, führe `./tivio up` aus und spiele dann das Backup ein:
+
+```sh
+./tivio restore BACKUP --yes
+```
+
 ## Image von GHCR
 
 `ghcr.io/arrgh106/tivio` wird für `linux/amd64` und `linux/arm64` gebaut und
