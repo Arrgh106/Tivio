@@ -206,6 +206,10 @@ pub async fn ensure_other_admin(conn: &mut PgConnection, target: UserId) -> Resu
 }
 
 /// Makes `target` an admin; `false` when it already was. Audits `admin.grant`.
+///
+/// Sources of an admin are always accepted: its private, submitted and
+/// rejected sources become accepted in the same transaction, each audited
+/// as `source.accept` (reason `owner_admin`).
 pub async fn grant_admin_in(
     conn: &mut PgConnection,
     actor: &Actor,
@@ -230,8 +234,44 @@ pub async fn grant_admin_in(
             serde_json::json!({}),
         )
         .await?;
+        let accepted: Vec<(uuid::Uuid, String, SourceStatus)> = sqlx::query_as(
+            "WITH old AS (
+                 SELECT id, status FROM tivio.sources
+                  WHERE owner_user_id = $1 AND status <> 'accepted'
+                  ORDER BY id
+                  FOR UPDATE
+             )
+             UPDATE tivio.sources s SET status = 'accepted', updated_at = now()
+               FROM old WHERE s.id = old.id
+             RETURNING s.id, s.name, old.status",
+        )
+        .bind(target)
+        .fetch_all(&mut *conn)
+        .await?;
+        for (id, name, from) in accepted {
+            audit(
+                &mut *conn,
+                actor,
+                "source.accept",
+                &format!("source:{id}"),
+                serde_json::json!({ "name": name, "from": from, "reason": "owner_admin" }),
+            )
+            .await?;
+        }
     }
     Ok(inserted)
+}
+
+/// How many sources wait for an admin's decision (admins only).
+pub async fn submitted_count(db: &PgPool, actor: &Actor) -> Result<i64, Error> {
+    if !actor.is_admin {
+        return Err(Error::Forbidden);
+    }
+    Ok(
+        sqlx::query_scalar("SELECT count(*) FROM tivio.sources WHERE status = 'submitted'")
+            .fetch_one(db)
+            .await?,
+    )
 }
 
 /// Takes the admin right from `target`; `false` when it had none,
