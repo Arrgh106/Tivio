@@ -111,7 +111,7 @@ impl Catalog {
     }
 }
 
-/// Catalog ids are plain identifiers (`avatar_aang`).
+/// Catalog ids are plain identifiers (`avatar_linear_woman_teal`).
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 100
@@ -276,9 +276,21 @@ mod tests {
     #[test]
     fn catalog_keeps_only_safe_files_and_groups_them() {
         let catalog = Catalog::from_entries(vec![
-            entry("avatar_aang", "avatar_aang_1.png", "Animation"),
-            entry("avatar_katara", "avatar_katara_2.png", "animation"),
-            entry("avatar_ash", "avatar_ash_3.png", "anime"),
+            entry(
+                "avatar_linear_woman_teal",
+                "avatar_linear_teal_1.png",
+                "Animation",
+            ),
+            entry(
+                "avatar_linear_man_purple",
+                "avatar_linear_purple_2.png",
+                "animation",
+            ),
+            entry(
+                "avatar_linear_woman_red",
+                "avatar_linear_red_3.png",
+                "anime",
+            ),
             entry("avatar_up", "../geheim.png", "anime"),
             entry("avatar_svg", "bild.svg", "anime"),
             entry("avatar_dot", ".png", "anime"),
@@ -292,24 +304,37 @@ mod tests {
         assert_eq!(
             groups,
             vec![
-                ("animation", vec!["avatar_aang", "avatar_katara"]),
-                ("anime", vec!["avatar_ash"]),
+                (
+                    "animation",
+                    vec!["avatar_linear_woman_teal", "avatar_linear_man_purple"]
+                ),
+                ("anime", vec!["avatar_linear_woman_red"]),
             ]
         );
-        let aang = catalog.get("avatar_aang").unwrap();
-        assert_eq!(aang.image, format!("{STORAGE_PREFIX}avatar_aang_1.png"));
-        assert_eq!(aang.color.as_deref(), Some("#00A0A8"));
+        let teal = catalog.get("avatar_linear_woman_teal").unwrap();
+        assert_eq!(
+            teal.image,
+            format!("{STORAGE_PREFIX}avatar_linear_teal_1.png")
+        );
+        assert_eq!(teal.color.as_deref(), Some("#00A0A8"));
     }
 
     #[test]
     fn own_url_wins_over_catalog_id() {
-        let catalog = Catalog::from_entries(vec![entry("avatar_aang", "a.png", "anime")]);
+        let catalog =
+            Catalog::from_entries(vec![entry("avatar_linear_woman_teal", "a.png", "anime")]);
         assert_eq!(
-            catalog.image_for(Some("avatar_aang"), Some("https://x.example/b.png")),
+            catalog.image_for(
+                Some("avatar_linear_woman_teal"),
+                Some("https://x.example/b.png")
+            ),
             Some("https://x.example/b.png".to_owned())
         );
         assert_eq!(
-            catalog.image_for(Some("avatar_aang"), Some("http://x.example/b.png")),
+            catalog.image_for(
+                Some("avatar_linear_woman_teal"),
+                Some("http://x.example/b.png")
+            ),
             Some(format!("{STORAGE_PREFIX}a.png"))
         );
         assert_eq!(catalog.image_for(Some("avatar_fehlt"), None), None);

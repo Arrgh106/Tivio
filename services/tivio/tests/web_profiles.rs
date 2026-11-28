@@ -831,7 +831,7 @@ use serde_json::Value;
 use wiremock::matchers::{body_json, header as has_header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const AANG: &str = "/storage/v1/object/public/avatars/avatar_aang_1772809370453.png";
+const MAX: &str = "/storage/v1/object/public/avatars/avatar_linear_purple_v3.png";
 const LIN: &str = "/storage/v1/object/public/avatars/avatar_linear_teal_v3.png";
 
 struct KongSetup {
@@ -881,10 +881,10 @@ async fn mount_catalog(kong: &MockServer) {
         .and(has_header("apikey", "anon-key"))
         .and(has_header("authorization", "Bearer anon-key"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            {"id": "avatar_aang", "display_name": "Aang",
-             "storage_path": "avatar_aang_1772809370453.png", "category": "animation",
-             "sort_order": 1, "is_active": true, "created_at": "2026-03-06T17:21:42Z",
-             "bg_color": "#0060F8"},
+            {"id": "avatar_linear_man_purple", "display_name": "Max",
+             "storage_path": "avatar_linear_purple_v3.png", "category": "linear",
+             "sort_order": 36, "is_active": true, "created_at": "2026-03-24T05:39:36Z",
+             "bg_color": "#6B21A8"},
             {"id": "avatar_linear_woman_teal", "display_name": "Lin",
              "storage_path": "avatar_linear_teal_v3.png", "category": "linear",
              "sort_order": 35, "is_active": true, "created_at": "2026-03-24T05:39:36Z",
@@ -1000,10 +1000,12 @@ async fn catalog_avatar_is_saved_through_the_rpc_and_shown() {
 
     // The dialog offers the catalog grouped by category, as images.
     let html = s.html("/manage/profile").await;
-    assert!(html.contains(AANG), "{html}");
+    assert!(html.contains(MAX), "{html}");
     assert!(html.contains(LIN), "{html}");
-    assert!(html.contains(r#"value="id:avatar_aang""#), "{html}");
-    assert!(html.contains("Animation"), "{html}");
+    assert!(
+        html.contains(r#"value="id:avatar_linear_man_purple""#),
+        "{html}"
+    );
     assert!(html.contains("Linear"), "{html}");
     // A catalog entry with an unusable path is left out.
     assert!(!html.contains("auth/v1/admin"), "{html}");
@@ -1019,7 +1021,7 @@ async fn catalog_avatar_is_saved_through_the_rpc_and_shown() {
             json!(true),
             None,
             true,
-            Some("avatar_aang"),
+            Some("avatar_linear_man_purple"),
             true,
         ),
         patched(2, false),
@@ -1031,7 +1033,7 @@ async fn catalog_avatar_is_saved_through_the_rpc_and_shown() {
             &[
                 ("name", " Lea "),
                 ("avatar_color", "#ff8800"),
-                ("avatar", "id:avatar_aang"),
+                ("avatar", "id:avatar_linear_man_purple"),
                 ("avatar_url", "https://ignoriert.example/x.png"),
                 ("shared", "1"),
                 ("uses_primary_plugins", "1"),
@@ -1059,15 +1061,17 @@ async fn catalog_avatar_is_saved_through_the_rpc_and_shown() {
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
     // What the apps saved is shown on the cards and the overview.
-    sqlx::query("UPDATE public.profiles SET avatar_id = 'avatar_aang' WHERE user_id = $1")
-        .bind(s.user)
-        .execute(&s.state.db)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE public.profiles SET avatar_id = 'avatar_linear_man_purple' WHERE user_id = $1",
+    )
+    .bind(s.user)
+    .execute(&s.state.db)
+    .await
+    .unwrap();
     for uri in ["/manage/profile", "/manage"] {
         let html = s.html(uri).await;
         assert!(
-            html.contains(&format!(r#"<img src="{AANG}""#)),
+            html.contains(&format!(r#"<img src="{MAX}""#)),
             "{uri}: {html}"
         );
         assert!(
@@ -1208,7 +1212,7 @@ async fn initials_clear_avatar_id_and_url() {
     let (other, _) = common::create_user(&s.db_url).await;
     insert_profile(&s.state.db, other, 2, "Kind").await;
     sqlx::query(
-        "UPDATE public.profiles SET avatar_id = 'avatar_aang' WHERE user_id = $1 AND profile_index = 2",
+        "UPDATE public.profiles SET avatar_id = 'avatar_linear_man_purple' WHERE user_id = $1 AND profile_index = 2",
     )
     .bind(other)
     .execute(&s.state.db)
@@ -1263,7 +1267,7 @@ async fn initials_clear_avatar_id_and_url() {
     }
     // A form without the avatar field leaves the avatar alone.
     sqlx::query(
-        "UPDATE public.profiles SET avatar_id = 'avatar_aang' WHERE user_id = $1 AND profile_index = 2",
+        "UPDATE public.profiles SET avatar_id = 'avatar_linear_man_purple' WHERE user_id = $1 AND profile_index = 2",
     )
     .bind(other)
     .execute(&s.state.db)
@@ -1278,7 +1282,7 @@ async fn initials_clear_avatar_id_and_url() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         avatar_columns(&s.state.db, other, 2).await,
-        (Some("avatar_aang".to_owned()), None)
+        (Some("avatar_linear_man_purple".to_owned()), None)
     );
 }
 
@@ -1726,7 +1730,10 @@ async fn admin_edits_avatar_and_switches_but_cannot_set_pin() {
     let base = format!("/manage/konten/{other}/profile");
 
     let html = body_text(s.send(a.get(&base)).await).await;
-    assert!(html.contains(r#"value="id:avatar_aang""#), "{html}");
+    assert!(
+        html.contains(r#"value="id:avatar_linear_man_purple""#),
+        "{html}"
+    );
     assert!(html.contains(r#"name="uses_primary_addons""#), "{html}");
     assert!(
         html.contains(&format!(r#"action="{base}/2/pin-zuruecksetzen""#)),
@@ -1757,7 +1764,7 @@ async fn admin_edits_avatar_and_switches_but_cannot_set_pin() {
             &[
                 ("name", "Kind"),
                 ("avatar_color", "#123456"),
-                ("avatar", "id:avatar_aang"),
+                ("avatar", "id:avatar_linear_man_purple"),
                 ("shared", "1"),
                 ("uses_primary_addons", "1"),
             ],
@@ -1766,7 +1773,7 @@ async fn admin_edits_avatar_and_switches_but_cannot_set_pin() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         avatar_columns(&s.state.db, other, 2).await,
-        (Some("avatar_aang".to_owned()), None)
+        (Some("avatar_linear_man_purple".to_owned()), None)
     );
     assert_eq!(shared_flags(&s.state.db, other, 2).await, (true, false));
     let response = s
@@ -1797,7 +1804,7 @@ async fn admin_edits_avatar_and_switches_but_cannot_set_pin() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         avatar_columns(&s.state.db, other, 2).await,
-        (Some("avatar_aang".to_owned()), None)
+        (Some("avatar_linear_man_purple".to_owned()), None)
     );
 }
 
@@ -1856,9 +1863,9 @@ async fn profile_chips_show_avatar_images() {
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/sync_pull_profiles"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            {"profile_index": 1, "name": "Anna", "avatar_id": "avatar_aang",
+            {"profile_index": 1, "name": "Anna", "avatar_id": "avatar_linear_man_purple",
              "avatar_color_hex": "#FF8800"},
-            {"profile_index": 2, "name": "Ben", "avatar_id": "avatar_aang",
+            {"profile_index": 2, "name": "Ben", "avatar_id": "avatar_linear_man_purple",
              "avatar_url": "https://bilder.example/ben.png", "avatar_color_hex": "#1E88E5"},
             {"profile_index": 3, "name": "Gast", "avatar_color_hex": "#1E88E5"}
         ])))
@@ -1870,7 +1877,7 @@ async fn profile_chips_show_avatar_images() {
         .mount(&s.kong)
         .await;
     let html = s.html("/manage/plugins").await;
-    assert!(html.contains(&format!(r#"<img src="{AANG}""#)), "{html}");
+    assert!(html.contains(&format!(r#"<img src="{MAX}""#)), "{html}");
     // The custom URL wins over the catalog id, like in the apps.
     assert!(
         html.contains(r#"<img src="https://bilder.example/ben.png""#),
@@ -1887,7 +1894,7 @@ async fn catalog_images_are_served_locally() {
         return;
     };
     Mock::given(method("GET"))
-        .and(path(AANG))
+        .and(path(MAX))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "image/png")
@@ -1905,7 +1912,7 @@ async fn catalog_images_are_served_locally() {
         .mount(&s.kong)
         .await;
     let get = |uri: &str| Request::get(uri).body(Body::empty()).unwrap();
-    let response = s.send(get(AANG)).await;
+    let response = s.send(get(MAX)).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
     assert_eq!(
@@ -1924,8 +1931,8 @@ async fn catalog_images_are_served_locally() {
         "/storage/v1/object/public/avatars/boese.png",
         "/storage/v1/object/public/avatars/fehlt.png",
         "/storage/v1/object/public/avatars/..%2F..%2Frest%2Fv1%2Fprofiles",
-        "/storage/v1/object/public/anderer/avatar_aang_1772809370453.png",
-        "/storage/v1/object/sign/avatars/avatar_aang_1772809370453.png",
+        "/storage/v1/object/public/anderer/avatar_linear_purple_v3.png",
+        "/storage/v1/object/sign/avatars/avatar_linear_purple_v3.png",
     ] {
         let response = s.send(get(uri)).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
@@ -1987,7 +1994,7 @@ async fn app_http_avatar_does_not_block_saving() {
         let pool = s.state.db.clone();
         async move {
             sqlx::query(
-                "UPDATE public.profiles SET avatar_url = $2, avatar_id = 'avatar_aang'
+                "UPDATE public.profiles SET avatar_url = $2, avatar_id = 'avatar_linear_man_purple'
                   WHERE user_id = $1 AND profile_index = 2",
             )
             .bind(user)
@@ -2060,7 +2067,10 @@ async fn app_http_avatar_does_not_block_saving() {
     assert_eq!(profile_rows(&s.state.db, other).await[0].1, "Kind neu");
     assert_eq!(
         avatar_columns(&s.state.db, other, 2).await,
-        (Some("avatar_aang".to_owned()), Some(http_url.to_owned()))
+        (
+            Some("avatar_linear_man_purple".to_owned()),
+            Some(http_url.to_owned())
+        )
     );
 
     // A shown avatar is still pre-selected.
@@ -2072,6 +2082,9 @@ async fn app_http_avatar_does_not_block_saving() {
     let html = body_text(s.send(a.get(&base)).await).await;
     let checked = checked_avatar_radios(&html, 2);
     assert_eq!(checked.len(), 1, "{html}");
-    assert!(checked[0].contains("id:avatar_aang"), "{checked:?}");
+    assert!(
+        checked[0].contains("id:avatar_linear_man_purple"),
+        "{checked:?}"
+    );
     assert!(!html.contains("data-avatar-unusable"), "{html}");
 }

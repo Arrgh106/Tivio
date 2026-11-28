@@ -77,9 +77,9 @@ mod tests {
     #[test]
     fn image_is_drawn_over_the_initial_and_escaped() {
         let catalog = Catalog::from_entries(vec![CatalogEntry {
-            id: "avatar_aang".to_owned(),
-            display_name: "Aang".to_owned(),
-            storage_path: "aang.png".to_owned(),
+            id: "avatar_linear_woman_teal".to_owned(),
+            display_name: "Lin".to_owned(),
+            storage_path: "lin.png".to_owned(),
             category: None,
             bg_color: None,
         }]);
@@ -90,12 +90,18 @@ mod tests {
         assert!(html.contains(r##"fill="#FF8800""##), "{html}");
         assert!(!html.contains("<img"), "{html}");
 
-        let figure = Avatar::new("Lea", "kaputt", Some("avatar_aang"), None, &catalog);
+        let figure = Avatar::new(
+            "Lea",
+            "kaputt",
+            Some("avatar_linear_woman_teal"),
+            None,
+            &catalog,
+        );
         assert_eq!(figure.color, crate::db::DEFAULT_AVATAR_COLOR);
         assert!(
             figure
                 .html("avatar")
-                .contains(r#"<img src="/storage/v1/object/public/avatars/aang.png""#)
+                .contains(r#"<img src="/storage/v1/object/public/avatars/lin.png""#)
         );
 
         let own = Avatar::new(
