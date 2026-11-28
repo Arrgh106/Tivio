@@ -49,7 +49,6 @@ pub const TEXTS: Texts = Texts {
     sync_trust_hint: "Nur Erweiterungen aus vertrauenswürdigen Quellen hinzufügen.",
     sync_switch_primary: "Zu Profil 1 wechseln",
     field_url: "Adresse (URL)",
-    tag_managed: "Von Tivio verwaltet",
     error_sync_unavailable: "Die Synchronisationsdaten sind gerade nicht erreichbar. Bitte später erneut versuchen.",
     error_sync_forbidden: "Zugriff auf die Synchronisationsdaten wurde verweigert.",
     error_sync_rejected: "Die Änderung wurde nicht übernommen. Bitte die Eingaben prüfen.",

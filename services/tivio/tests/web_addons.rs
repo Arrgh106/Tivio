@@ -244,8 +244,8 @@ async fn addon_server(status: u16, body: &str) -> MockServer {
 }
 
 #[tokio::test]
-async fn addon_list_renders_with_managed_row() {
-    let Some(s) = setup("addon_list_renders_with_managed_row").await else {
+async fn addon_list_renders_and_hides_managed_row() {
+    let Some(s) = setup("addon_list_renders_and_hides_managed_row").await else {
         return;
     };
     s.profiles().await;
@@ -258,11 +258,13 @@ async fn addon_list_renders_with_managed_row() {
     assert!(html.contains("https://cinemeta.example/manifest.json"));
     // Without a stored name the host stands in.
     assert!(html.contains("subs.example"));
-    assert!(html.contains("3 Add-ons installiert"), "{html}");
-    assert!(html.contains("Von Tivio verwaltet"));
-    // The managed row's key never reaches the page, nor do its actions.
+    // The managed Tivio row is not listed and not counted.
+    assert!(html.contains("2 Add-ons installiert"), "{html}");
+    assert!(!html.contains("Von Tivio verwaltet"));
+    assert!(!html.contains("tivio.example"), "{html}");
     assert!(!html.contains("GEHEIMERSCHLUESSEL123"), "{html}");
     let managed = "22222222-2222-2222-2222-222222222222";
+    assert!(!html.contains(managed), "{html}");
     assert!(!html.contains(&format!("addon-delete-{managed}")));
     assert!(!html.contains(&format!("addon-edit-{managed}")));
     assert!(!html.contains(&format!("/manage/addons/{managed}/")));
@@ -529,8 +531,13 @@ async fn move_up_and_down_swap_neighbours() {
             .await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER, "{action}");
     }
-    // The buttons: the first movable row has "up" disabled, the last "down".
+    // The buttons: the first visible row has "up" disabled, the last
+    // "down"; the hidden managed row in between is not listed.
     let html = body_text(s.send(s.b.get("/manage/addons")).await).await;
+    assert!(
+        !html.contains("22222222-2222-2222-2222-222222222222"),
+        "{html}"
+    );
     let up_first = "/manage/addons/11111111-1111-1111-1111-111111111111/hoch?profil=1";
     let after = &html[html.find(up_first).expect("up form of the first row")..];
     let button = &after[..after.find("</button>").unwrap()];
@@ -605,6 +612,28 @@ async fn delete_all_keeps_managed_row() {
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/manage/addons?profil=2");
+}
+
+#[tokio::test]
+async fn only_managed_row_shows_the_empty_state() {
+    let Some(s) = setup("only_managed_row_shows_the_empty_state").await else {
+        return;
+    };
+    s.profiles().await;
+    s.rows(
+        "addons",
+        1,
+        json!([{"id": "22222222-2222-2222-2222-222222222222", "url": MANAGED_URL,
+                "name": "Tivio", "enabled": true, "sort_order": 0,
+                "managed_by": "tivio", "profile_id": 1}]),
+    )
+    .await;
+    let html = body_text(s.send(s.b.get("/manage/addons")).await).await;
+    assert!(html.contains("0 Add-ons installiert"), "{html}");
+    assert!(html.contains("empty-state"), "{html}");
+    assert!(!html.contains("data-entry="), "{html}");
+    // Nothing the user could delete: no "Alle löschen".
+    assert!(!html.contains("/manage/addons/alle-loeschen"), "{html}");
 }
 
 #[tokio::test]

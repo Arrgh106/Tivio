@@ -11,8 +11,9 @@
 //!
 //! The managed Tivio add-on row (`managed_by = 'tivio'`) keeps its place
 //! and travels along unchanged; `sync_push_addons` keeps it in any case.
-//! Its URL carries the profile's add-on key, so it is never shown, put into
-//! a form or logged.
+//! It cannot be changed here, so the page does not list it at all (nor do
+//! the counts); its URL carries the profile's add-on key, so it is never
+//! shown, put into a form or logged.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -340,10 +341,13 @@ impl<'a> Ctx<'a> {
         form: &FormState,
     ) -> Response {
         let (t, lt) = self.texts();
+        // Only the visible (not managed) rows are listed and counted; `i`
+        // stays the index in the full list, as the move actions use it.
         let movable: Vec<usize> = movable_positions(list);
         let rows: Vec<RowView> = list
             .iter()
             .enumerate()
+            .filter(|(_, row)| !row.managed())
             .map(|(i, row)| RowView::new(self.kind, &lt, row, i, &movable, form))
             .collect();
         let count = rows.len();
@@ -448,7 +452,12 @@ impl<'a> Ctx<'a> {
                 rows.remove(index);
             }
             Action::Up | Action::Down => {
-                // Managed rows keep their place: neighbours skip over them.
+                // Reorder rule: moves act on the visible list. A visible row
+                // swaps with its visible neighbour; hidden managed rows keep
+                // their index in the full list (neighbours skip over them),
+                // so they are never lost or duplicated. `push` sends the full
+                // list with `sort_order` renumbered 0..n in this order, as
+                // the apps push it.
                 let movable = movable_positions(&rows);
                 let k = movable
                     .iter()
@@ -563,6 +572,13 @@ async fn read_rows(
         account.actor.user_id
     );
     api.select(kind.table, &query).await
+}
+
+/// PostgREST query counting the add-ons of profile `source` that the
+/// add-ons page lists: all but the managed ones (see the module docs). The
+/// overview tile and the sidebar count use it, so all three numbers agree.
+pub(super) fn visible_addons_query(user: crate::db::UserId, source: i16) -> String {
+    format!("select=id&user_id=eq.{user}&profile_id=eq.{source}&managed_by=is.null")
 }
 
 /// An add-on of a profile's list (for the collections' catalog sources).
@@ -749,10 +765,8 @@ pub(super) async fn fetch_manifest(
 struct RowView {
     id: String,
     name: String,
-    /// Shown address; the managed row's key is masked.
     url: String,
     enabled: bool,
-    managed: bool,
     /// First / last of the movable rows ("Hoch" / "Runter" disabled).
     first: bool,
     last: bool,
@@ -783,13 +797,8 @@ impl RowView {
         RowView {
             id: row.id.clone(),
             name,
-            url: if row.managed() {
-                mask_managed_url(&row.url)
-            } else {
-                row.url.clone()
-            },
+            url: row.url.clone(),
             enabled: row.enabled,
-            managed: row.managed(),
             first: movable.first() == Some(&i),
             last: movable.last() == Some(&i),
             edit_url: if failed_edit {
@@ -816,17 +825,6 @@ fn host_label(url: &str) -> Option<String> {
     let url = Url::parse(url).ok()?;
     let host = url.host_str()?;
     Some(host.strip_prefix("www.").unwrap_or(host).to_owned())
-}
-
-/// `https://tivio.example/addon/…/manifest.json`: the key stays hidden.
-fn mask_managed_url(url: &str) -> String {
-    match Url::parse(url) {
-        Ok(url) => format!(
-            "{}/addon/…/manifest.json",
-            url.origin().ascii_serialization()
-        ),
-        Err(_) => "…".to_owned(),
-    }
 }
 
 #[derive(Template)]
@@ -889,13 +887,6 @@ mod tests {
             valid_url(&format!("https://a.example/{}", "x".repeat(3000)), false),
             None
         );
-    }
-
-    #[test]
-    fn managed_url_is_masked() {
-        let masked = mask_managed_url("https://tivio.example/addon/SECRET/manifest.json");
-        assert_eq!(masked, "https://tivio.example/addon/…/manifest.json");
-        assert!(!mask_managed_url("kaputt").contains("kaputt"));
     }
 
     #[test]

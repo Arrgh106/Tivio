@@ -1034,8 +1034,32 @@ async fn watched_delete_and_delete_all() {
 // Übersicht
 // ---------------------------------------------------------------------------
 
+/// The visible (not managed) add-ons of `profile`: `total`.
+async fn mount_addon_count(s: &Setup, profile: u8, total: u64) {
+    Mock::given(method("GET"))
+        .and(path("/rest/v1/addons"))
+        .and(query_param("select", "id"))
+        .and(query_param("user_id", format!("eq.{}", s.user)))
+        .and(query_param("profile_id", format!("eq.{profile}")))
+        .and(query_param("managed_by", "is.null"))
+        .and(has_header("prefer", "count=exact"))
+        .and(has_header("range", "0-0"))
+        .and(has_header("apikey", "anon-key"))
+        .and(has_header("authorization", s.b.bearer().as_str()))
+        .respond_with(
+            ResponseTemplate::new(206)
+                .insert_header("content-range", format!("0-0/{total}").as_str())
+                .set_body_json(json!([{"id": "a1"}])),
+        )
+        .mount(&s.kong)
+        .await;
+}
+
 async fn mount_overview(s: &Setup) {
     s.profiles().await;
+    // `get_sync_overview` counts the managed Tivio add-on too (4); the tile
+    // shows the visible ones (3), as the add-ons page does.
+    mount_addon_count(s, 1, 3).await;
     s.rpc(
         "get_sync_overview",
         json!({}),
@@ -1092,7 +1116,7 @@ async fn overview_shows_sync_counters_and_last_sync() {
     let html = body_text(response).await;
     assert!(html.contains("Synchronisierte Daten"), "{html}");
     assert!(counter(&html, "Plugins", 2), "{html}");
-    assert!(counter(&html, "Add-ons", 4), "{html}");
+    assert!(counter(&html, "Add-ons", 3), "{html}");
     assert!(counter(&html, "Fortschritt", 3), "{html}");
     assert!(counter(&html, "Bibliothek", 11), "{html}");
     assert!(counter(&html, "Sammlungen", 2), "{html}");
@@ -1112,7 +1136,7 @@ async fn overview_shows_sync_counters_and_last_sync() {
     let html = body_text(s.send(s.b.get("/manage?profil=3")).await).await;
     assert!(html.contains("Gast"), "{html}");
     assert!(counter(&html, "Plugins", 2), "{html}");
-    assert!(counter(&html, "Add-ons", 4), "{html}");
+    assert!(counter(&html, "Add-ons", 3), "{html}");
     assert!(counter(&html, "Fortschritt", 9), "{html}");
     assert!(counter(&html, "Bibliothek", 5), "{html}");
     assert!(counter(&html, "Sammlungen", 0), "{html}");

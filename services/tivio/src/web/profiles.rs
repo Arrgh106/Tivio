@@ -294,7 +294,7 @@ pub async fn overview(
     let (mut sync, mut sync_error) = (None, None);
     if !scope.admin {
         let tz = &state.config.timezone;
-        match sync_data::overview_summary(&api, lang, tz, profil.unwrap_or(1)).await {
+        match sync_data::overview_summary(&api, scope.target, lang, tz, profil.unwrap_or(1)).await {
             Ok(summary) => sync = Some(summary),
             // Only GoTrue ends the session; a Kong 401 after a successful
             // renewal must not log out (that would loop), it is a notice.

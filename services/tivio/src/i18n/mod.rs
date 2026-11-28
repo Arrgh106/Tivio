@@ -63,7 +63,6 @@ pub struct Texts {
     pub sync_trust_hint: &'static str,
     pub sync_switch_primary: &'static str,
     pub field_url: &'static str,
-    pub tag_managed: &'static str,
     pub error_sync_unavailable: &'static str,
     pub error_sync_forbidden: &'static str,
     pub error_sync_rejected: &'static str,

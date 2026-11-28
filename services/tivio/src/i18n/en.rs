@@ -49,7 +49,6 @@ pub const TEXTS: Texts = Texts {
     sync_trust_hint: "Only add integrations from sources you trust.",
     sync_switch_primary: "Switch to profile 1",
     field_url: "Address (URL)",
-    tag_managed: "Managed by Tivio",
     error_sync_unavailable: "The sync data is unavailable right now. Please try again later.",
     error_sync_forbidden: "Access to the sync data was denied.",
     error_sync_rejected: "The change was not accepted. Please check your input.",

@@ -1364,6 +1364,10 @@ pub struct SyncSummary {
     pub profile_color: String,
     pub last_sync: String,
     pub counters: Vec<Counter>,
+    /// The profile whose add-on list applies and its add-on count (the
+    /// visible ones, as on the add-ons page).
+    pub addon_source: i16,
+    pub addon_count: i64,
 }
 
 #[derive(Deserialize)]
@@ -1383,6 +1387,7 @@ struct SessionRow {
 /// the time of its own last action, which means nothing here.
 pub async fn overview_summary(
     api: &UserApi<'_>,
+    user: crate::db::UserId,
     lang: Lang,
     tz: &TimeZone,
     requested: i16,
@@ -1433,6 +1438,15 @@ pub async fn overview_summary(
     } else {
         index
     };
+    // `get_sync_overview` counts the managed Tivio add-on too, which the
+    // add-ons page does not list; count the visible ones instead.
+    let addon_count = api
+        .count(
+            "addons",
+            &super::sync_list::visible_addons_query(user, addons_of),
+        )
+        .await?
+        .map_or(0, |n| i64::try_from(n).unwrap_or(i64::MAX));
     let link = |path: &str| format!("{path}?profil={index}");
     let counters = vec![
         Counter {
@@ -1442,7 +1456,7 @@ pub async fn overview_summary(
         },
         Counter {
             label: t.nav_addons,
-            value: count("addons", addons_of),
+            value: addon_count,
             href: link("/manage/addons"),
         },
         Counter {
@@ -1478,6 +1492,8 @@ pub async fn overview_summary(
         profile_color: profile.color,
         last_sync,
         counters,
+        addon_source: addons_of,
+        addon_count,
     })
 }
 
