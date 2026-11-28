@@ -262,7 +262,6 @@ struct OverviewTemplate<'a> {
     admin: bool,
     profiles_url: String,
     profile_count: usize,
-    open_offers: i64,
     profiles: Vec<ProfileView>,
     /// Nuvio sync data of the signed-in account (never for another account).
     sync: Option<SyncSummary>,
@@ -284,11 +283,6 @@ pub async fn overview(
         Ok(profiles) => profiles,
         Err(e) => return internal(lang, e),
     };
-    let open_offers =
-        match db::open_offer_count(&state.db, &scope.account.actor, scope.target).await {
-            Ok(n) => n,
-            Err(e) => return internal(lang, e),
-        };
     // The sync counters (Nuvio's overview); the admin does not see another
     // account's sync data. Without Kong the Tivio parts still show.
     let api = UserApi::new(&state, session);
@@ -321,7 +315,6 @@ pub async fn overview(
         admin: scope.admin,
         profiles_url: scope.profiles_url(),
         profile_count: profiles.len(),
-        open_offers,
         profiles,
         sync,
         tabs,

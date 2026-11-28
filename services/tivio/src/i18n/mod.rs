@@ -238,6 +238,8 @@ pub struct Texts {
     pub error_source_kind: &'static str,
     pub error_admin_key: &'static str,
     pub error_xtream_login: &'static str,
+    pub error_access_required: &'static str,
+    pub source_access_choose: &'static str,
     pub error_plex_token: &'static str,
     pub error_jellyfin_user: &'static str,
     pub error_jellyfin_login: &'static str,

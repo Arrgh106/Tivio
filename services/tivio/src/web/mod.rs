@@ -9,7 +9,6 @@ pub mod invite;
 pub mod layout;
 pub mod login;
 pub mod nav_count;
-pub mod offers;
 pub mod origin;
 pub mod plugins;
 pub mod profiles;
@@ -40,7 +39,6 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .merge(profiles::routes())
         .merge(sources::routes())
-        .merge(offers::routes())
         .merge(admin::routes())
         .merge(addons::routes())
         .merge(plugins::routes())
@@ -139,8 +137,6 @@ pub struct Account {
     pub actor: Actor,
     pub email: String,
     pub csrf: String,
-    /// Offers to the account that wait for a decision (sidebar badge).
-    pub open_offers: i64,
 }
 
 impl Account {
@@ -150,7 +146,6 @@ impl Account {
             email: &self.email,
             csrf: &self.csrf,
             active,
-            open_offers: self.open_offers,
         }
     }
 }
@@ -162,18 +157,6 @@ impl FromRequestParts<AppState> for Account {
         let CurrentAccount { actor, email } =
             CurrentAccount::from_request_parts(parts, state).await?;
         let CsrfToken(csrf) = CsrfToken::from_request_parts(parts, state).await?;
-        // Only for the badge: a failure must not break the page.
-        let open_offers = crate::db::open_offer_count(&state.db, &actor, actor.user_id)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "Offene Angebote nicht zählbar");
-                0
-            });
-        Ok(Account {
-            actor,
-            email,
-            csrf,
-            open_offers,
-        })
+        Ok(Account { actor, email, csrf })
     }
 }

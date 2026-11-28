@@ -224,6 +224,8 @@ pub const TEXTS: Texts = Texts {
     error_source_kind: "This source type is not supported.",
     error_admin_key: "Please enter the admin API key.",
     error_xtream_login: "Please enter username and password.",
+    error_access_required: "Please choose an access.",
+    source_access_choose: "Choose an access",
     error_plex_token: "Please enter a Plex token.",
     error_jellyfin_user: "Please choose a Jellyfin user.",
     error_jellyfin_login: "Signing in to Jellyfin failed. Check the password.",

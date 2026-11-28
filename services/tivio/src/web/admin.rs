@@ -567,8 +567,8 @@ pub async fn delete(
         }
         Err(e) => return internal(lang, e),
     }
-    // Other accounts' profiles that use the target's sources (accepted
-    // offers): the cascade drops their assignments, their managed add-on
+    // Other accounts' profiles that use the target's sources (through
+    // grants): the cascade drops their assignments, their managed add-on
     // rows and keys must follow.
     let foreign = match db::foreign_profiles_of_owner(&mut tx, target.user_id).await {
         Ok(foreign) => foreign,
@@ -691,7 +691,7 @@ struct SourceView {
     kind: &'static str,
     owner: String,
     profiles: i64,
-    offers: i64,
+    grants: i64,
 }
 
 #[derive(Template)]
@@ -715,7 +715,7 @@ pub async fn sources(State(state): State<AppState>, lang: Lang, Admin(account): 
             kind: kind_label(s.kind),
             owner: s.owner,
             profiles: s.profiles,
-            offers: s.offers,
+            grants: s.grants,
         })
         .collect();
     let body = layout::render(&SourcesTemplate { t, sources });

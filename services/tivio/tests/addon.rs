@@ -18,10 +18,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const KEY: [u8; 32] = common::SECRET_KEY;
 const PUBLIC_URL: &str = "https://tivio.example";
-const INSTANCE: db::Instance = db::Instance {
-    key: &KEY,
-    public_url: PUBLIC_URL,
-};
 
 fn actor(user_id: UserId) -> Actor {
     Actor {
@@ -109,28 +105,32 @@ async fn plex_source(pool: &PgPool, owner: UserId, name: &str, server: &MockServ
     .unwrap()
 }
 
-async fn assign(
-    pool: &PgPool,
-    source: &Source,
-    p: ProfileRef,
-    token: Option<&str>,
-    sort_order: i32,
-) {
-    let cred = token.map(|t| {
-        AccessCredential::Plex {
-            token: t.to_owned(),
-        }
-        .to_json()
-    });
-    db::assign(
-        pool,
-        INSTANCE,
-        &actor(source.owner_user_id),
-        source.id,
-        p,
-        cred.as_deref(),
-        sort_order,
+/// Gives profile `p` (of the source's owner) its own access with `token`,
+/// at position `sort_order`.
+async fn assign(pool: &PgPool, source: &Source, p: ProfileRef, token: &str, sort_order: i32) {
+    let owner = actor(source.owner_user_id);
+    let credential = AccessCredential::Plex {
+        token: token.to_owned(),
+    };
+    let label = format!("Profil {}", p.profile_index);
+    let access = db::create_access(pool, &KEY, &owner, source.id, &label, &credential)
+        .await
+        .unwrap();
+    db::grant_access(pool, &owner, access, p.user_id)
+        .await
+        .unwrap();
+    db::assign_profile(pool, PUBLIC_URL, &owner, p, access)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE tivio.profile_sources SET sort_order = $4
+          WHERE source_id = $1 AND user_id = $2 AND profile_index = $3",
     )
+    .bind(source.id)
+    .bind(p.user_id)
+    .bind(p.profile_index)
+    .bind(sort_order)
+    .execute(pool)
     .await
     .unwrap();
 }
@@ -264,7 +264,7 @@ async fn private_source_of_non_admin_is_not_queried() {
     .await;
     let s = plex_source(&pool, a, "privat", &server).await;
     let p = profile(a, 1);
-    assign(&pool, &s, p, Some("TOK-A"), 0).await;
+    assign(&pool, &s, p, "TOK-A", 0).await;
     let key = addon_key(&pool, p).await;
 
     assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
@@ -297,7 +297,7 @@ async fn stream_object_shape() {
     .await;
     let s = plex_source(&pool, a, "keller", &server).await;
     let p = profile(a, 1);
-    assign(&pool, &s, p, Some("TOK-A"), 0).await;
+    assign(&pool, &s, p, "TOK-A", 0).await;
     let key = addon_key(&pool, p).await;
 
     let list = streams(&app, &key, "movie", "tt0133093").await;
@@ -340,7 +340,7 @@ async fn malformed_ids_and_wrong_types_give_empty_lists() {
     .await;
     let s = plex_source(&pool, a, "malformed", &server).await;
     let p = profile(a, 1);
-    assign(&pool, &s, p, Some("TOK-M"), 0).await;
+    assign(&pool, &s, p, "TOK-M", 0).await;
     let key = addon_key(&pool, p).await;
     assert_eq!(streams(&app, &key, "movie", "tt0133093").await.len(), 2);
 
@@ -392,7 +392,7 @@ async fn deleted_profile_empty_streams() {
     )
     .await;
     let s = plex_source(&pool, a, "deleted", &server).await;
-    assign(&pool, &s, p, Some("TOK-D"), 0).await;
+    assign(&pool, &s, p, "TOK-D", 0).await;
     let key = addon_key(&pool, p).await;
     assert_eq!(streams(&app, &key, "movie", "tt0133093").await.len(), 2);
 
@@ -420,7 +420,7 @@ async fn banned_account_empty_streams() {
     .await;
     let s = plex_source(&pool, a, "banned", &server).await;
     let p = profile(a, 1);
-    assign(&pool, &s, p, Some("TOK-B"), 0).await;
+    assign(&pool, &s, p, "TOK-B", 0).await;
     let key = addon_key(&pool, p).await;
     assert_eq!(streams(&app, &key, "movie", "tt0133093").await.len(), 2);
 
@@ -444,7 +444,7 @@ async fn disabled_account_empty_streams() {
     .await;
     let s = plex_source(&pool, a, "disabled", &server).await;
     let p = profile(a, 1);
-    assign(&pool, &s, p, Some("TOK-X"), 0).await;
+    assign(&pool, &s, p, "TOK-X", 0).await;
     let key = addon_key(&pool, p).await;
     assert_eq!(streams(&app, &key, "movie", "tt0133093").await.len(), 2);
 
@@ -454,32 +454,6 @@ async fn disabled_account_empty_streams() {
         .await
         .unwrap();
     assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
-}
-
-#[tokio::test]
-async fn source_without_credential_is_skipped() {
-    let Some((url, pool, app)) = setup("source_without_credential_is_skipped").await else {
-        return;
-    };
-    let (a, _) = common::create_user(&url).await;
-    let with = MockServer::start().await;
-    mount_plex(&with, "TOK-W", fixture("movie_detail.json"), Duration::ZERO).await;
-    let without = MockServer::start().await;
-    let s_with = plex_source(&pool, a, "mit", &with).await;
-    let s_without = plex_source(&pool, a, "ohne", &without).await;
-    let p = profile(a, 1);
-    assign(&pool, &s_without, p, None, 0).await;
-    assign(&pool, &s_with, p, Some("TOK-W"), 1).await;
-    let key = addon_key(&pool, p).await;
-
-    let list = streams(&app, &key, "movie", "tt0133093").await;
-    assert_eq!(list.len(), 2);
-    assert!(
-        urls(&list)
-            .iter()
-            .all(|u| u.starts_with("https://mit.example/"))
-    );
-    assert!(without.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -501,8 +475,8 @@ async fn slow_source_does_not_block() {
     let s_slow = plex_source(&pool, a, "langsam", &slow).await;
     let s_fast = plex_source(&pool, a, "schnell", &fast).await;
     let p = profile(a, 1);
-    assign(&pool, &s_slow, p, Some("TOK-S"), 0).await;
-    assign(&pool, &s_fast, p, Some("TOK-F"), 1).await;
+    assign(&pool, &s_slow, p, "TOK-S", 0).await;
+    assign(&pool, &s_fast, p, "TOK-F", 1).await;
     let key = addon_key(&pool, p).await;
 
     let started = Instant::now();
@@ -540,8 +514,8 @@ async fn streams_sorted_by_assignment_then_quality() {
     let s_second = plex_source(&pool, a, "a-zweit", &second).await;
     let s_first = plex_source(&pool, a, "b-erst", &first).await;
     let p = profile(a, 1);
-    assign(&pool, &s_second, p, Some("TOK-2"), 5).await;
-    assign(&pool, &s_first, p, Some("TOK-1"), 1).await;
+    assign(&pool, &s_second, p, "TOK-2", 5).await;
+    assign(&pool, &s_first, p, "TOK-1", 1).await;
     let key = addon_key(&pool, p).await;
 
     let list = streams(&app, &key, "movie", "tt0133093").await;
@@ -580,8 +554,8 @@ async fn other_profile_credentials_never_returned() {
     .await;
     let s = plex_source(&pool, a, "geteilt", &server).await;
     let (p1, p2) = (profile(a, 1), profile(a, 2));
-    assign(&pool, &s, p1, Some("TOKEN-ONE"), 0).await;
-    assign(&pool, &s, p2, Some("TOKEN-TWO"), 0).await;
+    assign(&pool, &s, p1, "TOKEN-ONE", 0).await;
+    assign(&pool, &s, p2, "TOKEN-TWO", 0).await;
     let key2 = addon_key(&pool, p2).await;
 
     let (status, _, body) = request(

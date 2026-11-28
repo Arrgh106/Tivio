@@ -28,7 +28,6 @@ pub enum Nav {
     TvSettings,
     MobileSettings,
     Sources,
-    Offers,
     AdminAccounts,
     AdminSources,
     AdminAudit,
@@ -45,8 +44,6 @@ pub struct Viewer<'a> {
     /// For the logout form and htmx requests.
     pub csrf: &'a str,
     pub active: Nav,
-    /// Open offers to the account, shown as a badge on "Angebote".
-    pub open_offers: i64,
 }
 
 struct NavLink {
@@ -67,12 +64,12 @@ struct NavGroup {
     links: Vec<NavLink>,
 }
 
-fn groups(t: &'static Texts, is_admin: bool, active: Nav, open_offers: i64) -> Vec<NavGroup> {
+fn groups(t: &'static Texts, is_admin: bool, active: Nav) -> Vec<NavGroup> {
     let link = |nav, href, label| NavLink {
         href,
         label,
         active: nav == active,
-        badge: if nav == Nav::Offers { open_offers } else { 0 },
+        badge: 0,
         slot: if nav == Nav::Addons {
             super::nav_count::SLOT
         } else {
@@ -121,10 +118,7 @@ fn groups(t: &'static Texts, is_admin: bool, active: Nav, open_offers: i64) -> V
         NavGroup {
             id: "sources",
             label: t.group_sources,
-            links: vec![
-                link(Nav::Sources, "/manage/quellen", t.nav_sources),
-                link(Nav::Offers, "/manage/angebote", t.nav_offers),
-            ],
+            links: vec![link(Nav::Sources, "/manage/quellen", t.nav_sources)],
         },
     ];
     if is_admin {
@@ -195,7 +189,7 @@ pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -
     let t = lang.texts();
     let groups = viewer
         .as_ref()
-        .map(|v| groups(t, v.actor.is_admin, v.active, v.open_offers))
+        .map(|v| groups(t, v.actor.is_admin, v.active))
         .unwrap_or_default();
     let current_label = groups
         .iter()

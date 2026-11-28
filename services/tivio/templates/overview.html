@@ -23,18 +23,10 @@
     <p class="fact-label">{{ t.stat_profiles }}</p>
     <p class="fact-value">{{ profile_count }} <span class="font-normal text-muted">{{ t.stat_profiles_of }}</span></p>
   </div>
-  <div class="stat-card" data-open-offers="{{ open_offers }}">
-    <p class="fact-label">{{ t.stat_open_offers }}</p>
-    <p class="flex items-baseline justify-between gap-3"><span class="fact-value">{{ open_offers }}</span>{% if !admin %}<a href="/manage/angebote" class="text-link">{{ t.open_offers_link }}</a>{% endif %}</p>
-  </div>
   {% endif %}
 </div>
 
 {% if let Some(sync) = sync %}
-<p class="status-note flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1" data-open-offers="{{ open_offers }}">
-  <span>{{ t.stat_open_offers }}: <span class="font-semibold text-fg tabular-nums">{{ open_offers }}</span></span>
-  {% if !admin %}<a href="/manage/angebote" class="text-link">{{ t.open_offers_link }}</a>{% endif %}
-</p>
 <section aria-labelledby="sync-heading">
   <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
     <h2 id="sync-heading" class="section-label">{{ t.overview_sync_heading }}</h2>

@@ -1130,7 +1130,7 @@ async fn overview_shows_sync_counters_and_last_sync() {
         "{html}"
     );
     // The Tivio parts are still there.
-    assert!(html.contains("Offene Angebote"));
+    assert!(html.contains(r#"id="profiles-heading""#));
     // The sidebar shows the tile's add-on count without a second request.
     assert!(html.contains(r#"data-addon-badge="3""#), "{html}");
     let addon_requests = |requests: Vec<wiremock::Request>| {
@@ -1170,7 +1170,7 @@ async fn overview_renders_without_kong() {
     let response = app.oneshot(b.get("/manage")).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_text(response).await;
-    assert!(html.contains("Offene Angebote"), "{html}");
+    assert!(html.contains(r#"id="profiles-heading""#), "{html}");
     assert!(
         html.contains("Die Synchronisationsdaten sind gerade nicht erreichbar"),
         "{html}"
@@ -1229,7 +1229,7 @@ async fn overview_kong_401_after_refresh_keeps_the_session() {
     let cookie = session_cookie(&response).expect("renewed session cookie");
     assert_ne!(cookie, "tivio_session=", "not a logout");
     let html = body_text(response).await;
-    assert!(html.contains("Offene Angebote"), "{html}");
+    assert!(html.contains(r#"id="profiles-heading""#), "{html}");
     assert!(
         html.contains("Die Synchronisationsdaten sind gerade nicht erreichbar"),
         "{html}"

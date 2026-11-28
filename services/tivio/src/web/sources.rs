@@ -1,11 +1,13 @@
 //! Source pages under `/manage/quellen`: the account's own sources (create,
-//! edit, connection test, delete, per-profile access) and the offers it has
-//! accepted (assign to its profiles only).
+//! edit, connection test, delete, per-profile access) and the sources an
+//! admin granted to it (assign one of its accesses to its profiles only).
 //!
 //! Only the signed-in account's own sources open here, admins included (the
 //! admin view of all sources is a separate page): any other id is `404`
-//! without data, whether it does not exist, belongs to someone else or is an
-//! accepted offer (those only allow `…/profile/{index}`). Secrets are never
+//! without data, whether it does not exist, belongs to someone else or is a
+//! granted source (those only allow `…/profile/{index}`). For an own source
+//! the per-profile form keeps one access per profile ("Profil N", granted to
+//! the account itself) in the source's pool. Secrets are never
 //! sent back: secret fields are not prefilled, connection tests and errors
 //! only name a coarse outcome. Every change writes its audit entry in the
 //! same transaction.
@@ -236,13 +238,16 @@ struct Toggle {
     assigned: bool,
 }
 
-struct OfferCard {
+/// A source granted to the account: name and type only (never address,
+/// owner or access content).
+struct GrantedCard {
     id: uuid::Uuid,
     name: String,
     kind: &'static str,
-    owner: String,
     profiles: String,
     toggles: Vec<Toggle>,
+    /// The account's accesses of this source, to choose one per profile.
+    accesses: Vec<db::GrantedAccess>,
 }
 
 #[derive(Template)]
@@ -251,7 +256,7 @@ struct ListTemplate<'a> {
     t: &'static Texts,
     csrf: &'a str,
     own: Vec<OwnCard>,
-    offers: Vec<OfferCard>,
+    granted: Vec<GrantedCard>,
 }
 
 pub async fn list(State(state): State<AppState>, lang: Lang, account: Account) -> Response {
@@ -259,15 +264,20 @@ pub async fn list(State(state): State<AppState>, lang: Lang, account: Account) -
     let actor = &account.actor;
     let me = actor.user_id;
     let loaded = async {
+        let sources = db::sources_for_account(&state.db, actor, me).await?;
+        let mut accesses = Vec::with_capacity(sources.granted.len());
+        for s in &sources.granted {
+            accesses.push(db::account_accesses(&state.db, actor, me, s.id).await?);
+        }
         Ok::<_, db::Error>((
-            db::owned_sources(&state.db, actor, me).await?,
-            db::accepted_sources(&state.db, actor, me).await?,
+            sources,
+            accesses,
             db::list_profiles(&state.db, actor, me).await?,
             db::profile_source_names(&state.db, actor, me).await?,
         ))
     }
     .await;
-    let (owned, accepted, profiles, assigned) = match loaded {
+    let (sources, accesses, profiles, assigned) = match loaded {
         Ok(loaded) => loaded,
         Err(e) => return internal(lang, e),
     };
@@ -288,7 +298,8 @@ pub async fn list(State(state): State<AppState>, lang: Lang, account: Account) -
             names.join(", ")
         }
     };
-    let own = owned
+    let own = sources
+        .own
         .iter()
         .map(|s| OwnCard {
             id: s.id,
@@ -298,14 +309,16 @@ pub async fn list(State(state): State<AppState>, lang: Lang, account: Account) -
             profiles: names_of(s.id),
         })
         .collect();
-    let offers = accepted
+    let granted = sources
+        .granted
         .iter()
-        .map(|s| OfferCard {
+        .zip(accesses)
+        .map(|(s, accesses)| GrantedCard {
             id: s.id,
             name: s.name.clone(),
             kind: kind_label(s.kind),
-            owner: s.owner_name.clone(),
             profiles: names_of(s.id),
+            accesses,
             toggles: profiles
                 .iter()
                 .map(|p| Toggle {
@@ -324,7 +337,7 @@ pub async fn list(State(state): State<AppState>, lang: Lang, account: Account) -
         t,
         csrf: &account.csrf,
         own,
-        offers,
+        granted,
     });
     layout::page(
         lang,
@@ -594,10 +607,7 @@ struct AccessRow {
     initial: String,
     color: String,
     assigned: bool,
-    has_credential: bool,
     status: &'static str,
-    /// The profile is assigned but gets no streams (no access stored).
-    missing: bool,
 }
 
 struct PlexConfirm {
@@ -630,7 +640,6 @@ struct EditTemplate<'a> {
     plex_confirm: Option<PlexConfirm>,
     /// Only admins get the internal-address field.
     admin: bool,
-    offers: super::offers::OwnerOffers,
 }
 
 /// The Jellyfin server's users, listed with the stored admin key; the error
@@ -671,8 +680,6 @@ pub(super) struct EditView<'a> {
     /// Profile whose Plex token needs the acknowledgement, and whether the
     /// owner check was inconclusive.
     plex_confirm: Option<(i16, bool)>,
-    /// Offer whose Plex token needs the acknowledgement.
-    pub(super) offer_confirm: Option<super::offers::OfferConfirm>,
 }
 
 impl EditView<'_> {
@@ -682,7 +689,6 @@ impl EditView<'_> {
             values: Values::from_source(source),
             error: None,
             plex_confirm: None,
-            offer_confirm: None,
         }
     }
 }
@@ -700,7 +706,6 @@ pub(super) async fn edit_page(
         values,
         error,
         plex_confirm,
-        offer_confirm,
     } = view;
     let t = lang.texts();
     let actor = &account.actor;
@@ -716,30 +721,21 @@ pub(super) async fn edit_page(
         Ok(loaded) => loaded,
         Err(e) => return internal(lang, e),
     };
-    let offers = match super::offers::owner_offers(state, t, actor, source, offer_confirm).await {
-        Ok(offers) => offers,
-        Err(e) => return internal(lang, e),
-    };
     let rows: Vec<AccessRow> = chips(t, profiles)
         .into_iter()
         .map(|p| {
-            let assignment = assigned.iter().find(|a| a.profile_index == p.index);
-            let has_credential = assignment.is_some_and(|a| a.has_credential);
-            let (status, missing) = match assignment {
-                None => (t.access_none, false),
-                Some(_) if has_credential => (t.access_own, false),
-                Some(_) if source.kind == SourceType::Xtream => (t.access_source_wide, false),
-                Some(_) => (t.access_missing, true),
-            };
+            let assigned = assigned.iter().any(|a| a.profile_index == p.index);
             AccessRow {
                 index: p.index,
                 name: p.name,
                 initial: p.initial,
                 color: p.color,
-                assigned: assignment.is_some(),
-                has_credential,
-                status,
-                missing,
+                assigned,
+                status: if assigned {
+                    t.access_own
+                } else {
+                    t.access_none
+                },
             }
         })
         .collect();
@@ -778,7 +774,6 @@ pub(super) async fn edit_page(
         jellyfin_error,
         plex_confirm,
         admin: actor.is_admin,
-        offers,
     });
     (
         status,
@@ -862,7 +857,6 @@ pub async fn update(
                 values,
                 error: Some(message),
                 plex_confirm: None,
-                offer_confirm: None,
             };
             return edit_page(&state, lang, &account, &source, view).await;
         }
@@ -1000,13 +994,16 @@ pub async fn test(
 // Assignment to a profile
 // ---------------------------------------------------------------------------
 
-/// Assign (default) or remove (`action=remove`) a source for one profile,
-/// with the profile's own access for own sources. Passwords are only used
-/// for the Jellyfin login and never stored or shown.
+/// Assign (default) or remove (`action=remove`) a source for one profile:
+/// for own sources with the profile's access, for granted sources with one
+/// of the account's accesses (`access`). Passwords are only used for the
+/// Jellyfin login and never stored or shown.
 #[derive(Deserialize, Default)]
 pub struct AccessForm {
     #[serde(default)]
     action: String,
+    #[serde(default)]
+    access: String,
     #[serde(default)]
     jellyfin_user: String,
     #[serde(default)]
@@ -1082,8 +1079,8 @@ pub(super) async fn owner_check(
 
 /// What to do with an assignment request of an own source.
 enum Access {
-    /// Assign with this access (`None`: the source-wide Xtream login).
-    Save(Option<AccessCredential>),
+    /// Assign with this access.
+    Save(AccessCredential),
     /// Nothing entered for an existing assignment: keep it as it is.
     Keep,
     /// Show the edit page again with this message.
@@ -1099,21 +1096,20 @@ async fn own_access(
     actor: &Actor,
     source: &Source,
     form: &AccessForm,
-    current: Option<db::SourceProfile>,
+    assigned: bool,
 ) -> Access {
-    let has_credential = current.is_some_and(|c| c.has_credential);
     match source.kind {
         SourceType::Jellyfin => {
             match jellyfin_login(state, t, actor, source, &form.jellyfin_user, &form.password).await
             {
-                Ok(access) => Access::Save(Some(access)),
+                Ok(access) => Access::Save(access),
                 Err(message) => Access::Invalid(message),
             }
         }
         SourceType::Plex => {
             let token = form.token.trim();
             if token.is_empty() {
-                return if has_credential {
+                return if assigned {
                     Access::Keep
                 } else {
                     Access::Invalid(t.error_plex_token)
@@ -1129,9 +1125,9 @@ async fn own_access(
                     plex::OwnerCheck::Unknown => return Access::ConfirmOwner(true),
                 }
             }
-            Access::Save(Some(AccessCredential::Plex {
+            Access::Save(AccessCredential::Plex {
                 token: token.to_owned(),
-            }))
+            })
         }
         SourceType::Xtream => {
             let username = form.xtream_username.trim();
@@ -1140,17 +1136,57 @@ async fn own_access(
                 return Access::Invalid(t.error_xtream_login);
             }
             match (username.is_empty(), password.is_empty()) {
-                (true, true) if current.is_some() => Access::Keep,
-                (true, true) => Access::Save(None),
-                (false, false) => Access::Save(Some(AccessCredential::Xtream {
+                (true, true) if assigned => Access::Keep,
+                // No login of its own: the profile's access copies the
+                // source-wide one.
+                (true, true) => match stored_secret(state, actor, source).await {
+                    Some(SourceSecret::Xtream { username, password }) => {
+                        Access::Save(AccessCredential::Xtream { username, password })
+                    }
+                    _ => Access::Invalid(t.error_xtream_login),
+                },
+                (false, false) => Access::Save(AccessCredential::Xtream {
                     username: username.to_owned(),
                     password: password.to_owned(),
-                })),
+                }),
                 _ => Access::Invalid(t.error_xtream_login),
             }
         }
         SourceType::M3u => Access::Invalid(t.error_source_kind),
     }
+}
+
+/// Label of the access the per-profile form keeps for profile `index`.
+fn profile_access_label(index: i16) -> String {
+    format!("Profil {index}")
+}
+
+/// Stores `credential` as the access of profile `index` of an own source
+/// (created and granted to the account when missing), inside the caller's
+/// transaction; returns its id.
+async fn save_profile_access(
+    tx: &mut sqlx::PgConnection,
+    state: &AppState,
+    actor: &Actor,
+    source: &Source,
+    index: i16,
+    credential: &AccessCredential,
+) -> Result<uuid::Uuid, db::Error> {
+    let key = &state.config.secret_key;
+    let label = profile_access_label(index);
+    let existing = db::list_accesses(&state.db, actor, source.id)
+        .await?
+        .into_iter()
+        .find(|a| a.label == label);
+    let id = match existing {
+        Some(access) => {
+            db::update_access_credential_in(&mut *tx, key, actor, access.id, credential).await?;
+            access.id
+        }
+        None => db::create_access_in(&mut *tx, key, actor, source.id, &label, credential).await?,
+    };
+    db::grant_access_in(&mut *tx, actor, id, actor.user_id).await?;
+    Ok(id)
 }
 
 pub async fn assign(
@@ -1173,13 +1209,15 @@ pub async fn assign(
         Ok(own) => own,
         Err(e) => return internal(lang, e),
     };
-    if own.is_none() {
-        match db::accepted_sources(&state.db, actor, me).await {
-            Ok(accepted) if accepted.iter().any(|s| s.id == id) => {}
+    // Granted sources: the account's accesses of it (none: not visible).
+    let granted = match &own {
+        Some(_) => Vec::new(),
+        None => match db::account_accesses(&state.db, actor, me, id).await {
+            Ok(accesses) if !accesses.is_empty() => accesses,
             Ok(_) => return not_found(),
             Err(e) => return internal(lang, e),
-        }
-    }
+        },
+    };
     let back = match own {
         Some(_) => edit_path(id),
         None => LIST_PATH.to_owned(),
@@ -1192,7 +1230,7 @@ pub async fn assign(
     if form.action == "remove" {
         let removed = async {
             let mut tx = state.db.begin().await?;
-            db::unassign_in(&mut tx, &state.config.public_url, actor, id, target).await?;
+            db::unassign_profile_in(&mut tx, &state.config.public_url, actor, target, id).await?;
             db::audit(
                 &mut *tx,
                 actor,
@@ -1212,16 +1250,15 @@ pub async fn assign(
         };
     }
 
-    // Accepted offers take no access of their own: the offer's applies.
     let credential = match &own {
         None => None,
         Some(source) => {
-            let current = match db::source_profiles(&state.db, actor, me, id).await {
-                Ok(rows) => rows.into_iter().find(|r| r.profile_index == index),
+            let assigned = match db::source_profiles(&state.db, actor, me, id).await {
+                Ok(rows) => rows.iter().any(|r| r.profile_index == index),
                 Err(e) => return internal(lang, e),
             };
-            match own_access(&state, t, actor, source, &form, current).await {
-                Access::Save(credential) => credential,
+            match own_access(&state, t, actor, source, &form, assigned).await {
+                Access::Save(credential) => Some(credential),
                 Access::Keep => return see_other(&back),
                 Access::Invalid(message) => {
                     let view = EditView {
@@ -1242,15 +1279,32 @@ pub async fn assign(
             }
         }
     };
-    let own_credential = credential.is_some();
-    let plain = credential.map(|c| c.to_json());
-    let instance = db::Instance {
-        key: &state.config.secret_key,
-        public_url: &state.config.public_url,
+    // A granted source takes one of the account's accesses, chosen in the form.
+    let chosen = match &own {
+        Some(_) => None,
+        None => {
+            let chosen = uuid::Uuid::parse_str(form.access.trim())
+                .ok()
+                .filter(|a| granted.iter().any(|g| g.id == *a));
+            match chosen {
+                Some(access) => Some(access),
+                None => {
+                    return (StatusCode::UNPROCESSABLE_ENTITY, t.error_access_required)
+                        .into_response();
+                }
+            }
+        }
     };
     let saved = async {
         let mut tx = state.db.begin().await?;
-        db::assign_in(&mut tx, instance, actor, id, target, plain.as_deref(), 0).await?;
+        let access = match (&own, &credential, chosen) {
+            (Some(source), Some(credential), _) => {
+                save_profile_access(&mut tx, &state, actor, source, index, credential).await?
+            }
+            (_, _, Some(access)) => access,
+            _ => return Err(db::Error::NotFound),
+        };
+        db::assign_profile_in(&mut tx, &state.config.public_url, actor, target, access).await?;
         db::audit(
             &mut *tx,
             actor,
@@ -1258,7 +1312,7 @@ pub async fn assign(
             &audit_target(id),
             json!({
                 "profile": db::profile_audit_target(me, index),
-                "own_access": own_credential,
+                "access": access,
             }),
         )
         .await?;
@@ -1276,7 +1330,6 @@ pub async fn assign(
 #[cfg(test)]
 mod tests {
     use super::valid_url;
-
     #[test]
     fn urls_are_http_without_credentials() {
         for good in [

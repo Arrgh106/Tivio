@@ -7,10 +7,6 @@ use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, SourceType
 
 const KEY: [u8; 32] = common::SECRET_KEY;
 const PUBLIC_URL: &str = "https://tivio.example";
-const INSTANCE: db::Instance = db::Instance {
-    key: &KEY,
-    public_url: PUBLIC_URL,
-};
 
 fn actor(user_id: UserId) -> Actor {
     Actor {
@@ -35,6 +31,46 @@ fn jellyfin() -> NewSource {
         config: json!({}),
         secret: None,
     }
+}
+
+fn admin(user_id: UserId) -> Actor {
+    Actor {
+        user_id,
+        is_admin: true,
+    }
+}
+
+fn jf_access(token: &str) -> AccessCredential {
+    AccessCredential::Jellyfin {
+        user_id: "jf-user".to_owned(),
+        token: token.to_owned(),
+    }
+}
+
+/// The owner's own access "ich" of `source` (created and granted on first use).
+async fn own_access(pool: &PgPool, owner: UserId, source: uuid::Uuid) -> uuid::Uuid {
+    let o = actor(owner);
+    let existing = db::list_accesses(pool, &o, source)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.label == "ich");
+    if let Some(access) = existing {
+        return access.id;
+    }
+    let access = db::create_access(pool, &KEY, &o, source, "ich", &jf_access("tok"))
+        .await
+        .unwrap();
+    db::grant_access(pool, &o, access, owner).await.unwrap();
+    access
+}
+
+/// Assigns an own source to one of the owner's profiles.
+async fn assign(pool: &PgPool, owner: UserId, source: uuid::Uuid, p: ProfileRef) {
+    let access = own_access(pool, owner, source).await;
+    db::assign_profile(pool, PUBLIC_URL, &actor(owner), p, access)
+        .await
+        .unwrap();
 }
 
 async fn setup(test: &str) -> Option<(String, PgPool)> {
@@ -119,9 +155,7 @@ async fn first_assignment_creates_row_and_key() {
     assert!(managed_rows(&pool, p).await.is_empty());
     assert!(key_hash(&pool, p).await.is_none());
 
-    db::assign(&pool, INSTANCE, &actor(a), source.id, p, None, 0)
-        .await
-        .unwrap();
+    assign(&pool, a, source.id, p).await;
 
     let rows = managed_rows(&pool, p).await;
     assert_eq!(rows.len(), 1);
@@ -148,9 +182,7 @@ async fn first_assignment_creates_row_and_key() {
     let second = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
         .await
         .unwrap();
-    db::assign(&pool, INSTANCE, &actor(a), second.id, p, None, 1)
-        .await
-        .unwrap();
+    assign(&pool, a, second.id, p).await;
     assert_eq!(managed_rows(&pool, p).await, rows);
 }
 
@@ -172,12 +204,15 @@ async fn sync_returns_key_only_on_creation() {
     let source = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
         .await
         .unwrap();
+    let access = own_access(&pool, a, source.id).await;
     sqlx::query(
-        "INSERT INTO tivio.profile_sources (source_id, user_id, profile_index) VALUES ($1, $2, $3)",
+        "INSERT INTO tivio.profile_sources (source_id, user_id, profile_index, access_id)
+         VALUES ($1, $2, $3, $4)",
     )
     .bind(source.id)
     .bind(a)
     .bind(3i16)
+    .bind(access)
     .execute(&pool)
     .await
     .unwrap();
@@ -208,21 +243,17 @@ async fn last_unassign_removes_row_and_key() {
     let second = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
         .await
         .unwrap();
-    db::assign(&pool, INSTANCE, &actor(a), first.id, p, None, 0)
-        .await
-        .unwrap();
-    db::assign(&pool, INSTANCE, &actor(a), second.id, p, None, 1)
-        .await
-        .unwrap();
+    assign(&pool, a, first.id, p).await;
+    assign(&pool, a, second.id, p).await;
     let unmanaged_before = all_rows(&pool, p).await.len() - 1;
 
-    db::unassign(&pool, PUBLIC_URL, &actor(a), first.id, p)
+    db::unassign_profile(&pool, PUBLIC_URL, &actor(a), p, first.id)
         .await
         .unwrap();
     assert_eq!(managed_rows(&pool, p).await.len(), 1);
     assert!(key_hash(&pool, p).await.is_some());
 
-    db::unassign(&pool, PUBLIC_URL, &actor(a), second.id, p)
+    db::unassign_profile(&pool, PUBLIC_URL, &actor(a), p, second.id)
         .await
         .unwrap();
     assert!(managed_rows(&pool, p).await.is_empty());
@@ -267,14 +298,10 @@ async fn uses_primary_addons_is_resolved() {
     let source = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
         .await
         .unwrap();
-    db::assign(&pool, INSTANCE, &actor(a), source.id, p1, None, 0)
-        .await
-        .unwrap();
+    assign(&pool, a, source.id, p1).await;
     assert!(all_rows(&pool, p3).await.is_empty());
 
-    db::assign(&pool, INSTANCE, &actor(a), source.id, p3, None, 0)
-        .await
-        .unwrap();
+    assign(&pool, a, source.id, p3).await;
 
     let rows = all_rows(&pool, p3).await;
     let summary: Vec<(Option<String>, i32, Option<String>)> = rows
@@ -313,7 +340,8 @@ async fn revoke_removes_managed_row() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (oa, ob) = (actor(a), actor(b));
+    let (adm, _) = common::create_user(&url).await;
+    let (oa, ob, x) = (actor(a), actor(b), admin(adm));
     let (pb2, pb3, pb4) = (profile(b, 2), profile(b, 3), profile(b, 4));
     for p in [pb2, pb3, pb4] {
         create_profile(&pool, p, false).await;
@@ -321,64 +349,57 @@ async fn revoke_removes_managed_row() {
     let shared = db::create_source(&pool, &KEY, &oa, a, jellyfin())
         .await
         .unwrap();
-    let credential = AccessCredential::Jellyfin {
-        user_id: "jf-user".to_owned(),
-        token: "tok-b".to_owned(),
-    }
-    .to_json();
-    db::offer_source(&pool, &KEY, &oa, shared.id, b, &credential)
+    let access = db::create_access(&pool, &KEY, &oa, shared.id, "gast", &jf_access("tok-b"))
         .await
         .unwrap();
-    db::decide_offer(&pool, PUBLIC_URL, &ob, shared.id, b, true)
+    db::submit_source(&pool, PUBLIC_URL, &oa, shared.id)
         .await
         .unwrap();
-    db::assign(&pool, INSTANCE, &ob, shared.id, pb2, None, 0)
+    db::accept_source(&pool, PUBLIC_URL, &x, shared.id)
         .await
         .unwrap();
-    db::assign(&pool, INSTANCE, &ob, shared.id, pb3, None, 0)
+    db::grant_access(&pool, &x, access, b).await.unwrap();
+    db::assign_profile(&pool, PUBLIC_URL, &ob, pb2, access)
+        .await
+        .unwrap();
+    db::assign_profile(&pool, PUBLIC_URL, &ob, pb3, access)
         .await
         .unwrap();
     // Profile 3 also has an own source and keeps its row.
     let own = db::create_source(&pool, &KEY, &ob, b, jellyfin())
         .await
         .unwrap();
-    db::assign(&pool, INSTANCE, &ob, own.id, pb3, None, 1)
-        .await
-        .unwrap();
+    assign(&pool, b, own.id, pb3).await;
     let pb3_row = managed_rows(&pool, pb3).await;
     assert_eq!(pb3_row.len(), 1);
 
-    db::revoke_offer(&pool, PUBLIC_URL, &oa, shared.id, b)
+    db::revoke_grant(&pool, PUBLIC_URL, &x, access)
         .await
         .unwrap();
     assert!(managed_rows(&pool, pb2).await.is_empty());
     assert!(key_hash(&pool, pb2).await.is_none());
     assert_eq!(managed_rows(&pool, pb3).await, pb3_row);
 
-    // Declining an accepted offer does the same.
-    db::offer_source(&pool, &KEY, &oa, shared.id, b, &credential)
-        .await
-        .unwrap();
-    db::decide_offer(&pool, PUBLIC_URL, &ob, shared.id, b, true)
-        .await
-        .unwrap();
-    db::assign(&pool, INSTANCE, &ob, shared.id, pb4, None, 0)
+    // Rejecting the source does the same.
+    db::grant_access(&pool, &x, access, b).await.unwrap();
+    db::assign_profile(&pool, PUBLIC_URL, &ob, pb4, access)
         .await
         .unwrap();
     assert_eq!(managed_rows(&pool, pb4).await.len(), 1);
-    db::decide_offer(&pool, PUBLIC_URL, &ob, shared.id, b, false)
+    db::reject_source(&pool, PUBLIC_URL, &x, shared.id)
         .await
         .unwrap();
     assert!(managed_rows(&pool, pb4).await.is_empty());
 
     // Deleting a source too.
-    db::offer_source(&pool, &KEY, &oa, shared.id, b, &credential)
+    db::submit_source(&pool, PUBLIC_URL, &oa, shared.id)
         .await
         .unwrap();
-    db::decide_offer(&pool, PUBLIC_URL, &ob, shared.id, b, true)
+    db::accept_source(&pool, PUBLIC_URL, &x, shared.id)
         .await
         .unwrap();
-    db::assign(&pool, INSTANCE, &ob, shared.id, pb2, None, 0)
+    db::grant_access(&pool, &x, access, b).await.unwrap();
+    db::assign_profile(&pool, PUBLIC_URL, &ob, pb2, access)
         .await
         .unwrap();
     assert_eq!(managed_rows(&pool, pb2).await.len(), 1);
@@ -401,9 +422,7 @@ async fn key_is_stored_hashed() {
     let source = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
         .await
         .unwrap();
-    db::assign(&pool, INSTANCE, &actor(a), source.id, p, None, 0)
-        .await
-        .unwrap();
+    assign(&pool, a, source.id, p).await;
     let rows = managed_rows(&pool, p).await;
     let key = key_of(&rows[0].0);
     let stored = key_hash(&pool, p).await.unwrap();
@@ -438,9 +457,7 @@ async fn rotate_replaces_key_and_url() {
     let source = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
         .await
         .unwrap();
-    db::assign(&pool, INSTANCE, &actor(a), source.id, p, None, 0)
-        .await
-        .unwrap();
+    assign(&pool, a, source.id, p).await;
     let old = managed_rows(&pool, p).await[0].0.clone();
     let old_hash = key_hash(&pool, p).await.unwrap();
 
@@ -489,9 +506,7 @@ async fn profile_without_profiles_row_gets_managed_row() {
         .await
         .unwrap();
 
-    db::assign(&pool, INSTANCE, &actor(a), source.id, p1, None, 0)
-        .await
-        .unwrap();
+    assign(&pool, a, source.id, p1).await;
     let rows = managed_rows(&pool, p1).await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].1.as_deref(), Some("Tivio"));
@@ -500,7 +515,7 @@ async fn profile_without_profiles_row_gets_managed_row() {
         Some(tivio::crypto::hash_addon_key(key_of(&rows[0].0)))
     );
 
-    db::unassign(&pool, PUBLIC_URL, &actor(a), source.id, p1)
+    db::unassign_profile(&pool, PUBLIC_URL, &actor(a), p1, source.id)
         .await
         .unwrap();
     assert!(managed_rows(&pool, p1).await.is_empty());

@@ -7,7 +7,7 @@ use axum::response::Response;
 use http_body_util::BodyExt;
 use serde_json::json;
 use sqlx::PgPool;
-use tivio::db::{self, Actor, Instance, NewSource, ProfileRef, SourceType};
+use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, SourceType};
 use tivio::session::{self, SessionData, Tokens};
 use tivio::{UserId, web};
 use tower::ServiceExt;
@@ -104,6 +104,30 @@ async fn audit_actions(pool: &PgPool, actor: UserId) -> Vec<(String, String)> {
 
 fn location(response: &Response) -> &str {
     response.headers()[header::LOCATION].to_str().unwrap()
+}
+
+/// Gives an own Plex source to one of the owner's profiles, with its own access.
+async fn assign_plex(pool: &sqlx::PgPool, actor: &Actor, source: uuid::Uuid, target: ProfileRef) {
+    let credential = AccessCredential::Plex {
+        token: "plex-geheim".to_owned(),
+    };
+    let label = format!("Profil {}", target.profile_index);
+    let access = db::create_access(
+        pool,
+        &common::SECRET_KEY,
+        actor,
+        source,
+        &label,
+        &credential,
+    )
+    .await
+    .unwrap();
+    db::grant_access(pool, actor, access, actor.user_id)
+        .await
+        .unwrap();
+    db::assign_profile(pool, "https://tivio.example", actor, target, access)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -311,20 +335,7 @@ async fn delete_profile_removes_tivio_assignments() {
         user_id: user,
         profile_index: 2,
     };
-    db::assign(
-        &state.db,
-        Instance {
-            key: &common::SECRET_KEY,
-            public_url: "https://tivio.example",
-        },
-        &actor,
-        source.id,
-        target,
-        Some(br#"{"token":"plex-geheim"}"#),
-        0,
-    )
-    .await
-    .unwrap();
+    assign_plex(&state.db, &actor, source.id, target).await;
     let count = |sql: &'static str| {
         let pool = state.db.clone();
         async move {
@@ -430,55 +441,67 @@ async fn pin_reset_clears_pin() {
 }
 
 #[tokio::test]
-async fn overview_shows_profiles_and_open_offers() {
-    let Some((db_url, state)) = setup("overview_shows_profiles_and_open_offers").await else {
+async fn overview_shows_profiles() {
+    let Some((db_url, state)) = setup("overview_shows_profiles").await else {
         return;
     };
     let (user, _) = common::create_user(&db_url).await;
     let (owner, _) = common::create_user(&db_url).await;
+    let (adm, _) = common::create_user(&db_url).await;
     insert_profile(&state.db, user, 2, "Lea").await;
     let owner_actor = Actor {
         user_id: owner,
         is_admin: false,
     };
-    for name in ["Fremd-A", "Fremd-B"] {
-        let source = db::create_source(
-            &state.db,
-            &common::SECRET_KEY,
-            &owner_actor,
-            owner,
-            NewSource {
-                kind: SourceType::Plex,
-                name: name.to_owned(),
-                internal_url: None,
-                public_url: "https://plex.example".to_owned(),
-                config: json!({}),
-                secret: None,
-            },
-        )
+    let admin = Actor {
+        user_id: adm,
+        is_admin: true,
+    };
+    let source = db::create_source(
+        &state.db,
+        &common::SECRET_KEY,
+        &owner_actor,
+        owner,
+        NewSource {
+            kind: SourceType::Plex,
+            name: "Fremd-A".to_owned(),
+            internal_url: None,
+            public_url: "https://plex.example".to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap();
+    let access = db::create_access(
+        &state.db,
+        &common::SECRET_KEY,
+        &owner_actor,
+        source.id,
+        "gast",
+        &AccessCredential::Plex {
+            token: "vergabe-geheim".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    db::submit_source(&state.db, "https://tivio.example", &owner_actor, source.id)
         .await
         .unwrap();
-        db::offer_source(
-            &state.db,
-            &common::SECRET_KEY,
-            &owner_actor,
-            source.id,
-            user,
-            br#"{"token":"angebots-geheim"}"#,
-        )
+    db::accept_source(&state.db, "https://tivio.example", &admin, source.id)
         .await
         .unwrap();
-    }
+    db::grant_access(&state.db, &admin, access, user)
+        .await
+        .unwrap();
     let app = app(state.clone());
     let html = body_text(app.oneshot(browser(user).get("/manage")).await.unwrap()).await;
     // Profile 1 placeholder plus profile 2.
     assert!(html.contains("Profil 1"), "{html}");
     assert!(html.contains("Lea"), "{html}");
-    assert!(html.contains("Offene Angebote"), "{html}");
-    assert!(html.contains(r#"data-open-offers="2""#), "{html}");
-    // Offered but not accepted: no source name, no credential.
+    // Granted but in no profile: no source name, no credential.
     assert!(!html.contains("Fremd-A"), "{html}");
-    assert!(!html.contains("angebots-geheim"), "{html}");
+    assert!(!html.contains("vergabe-geheim"), "{html}");
     assert!(!html.to_lowercase().contains("nuvio"), "{html}");
     assert!(!html.contains(" style="), "inline styles would be blocked");
 }
@@ -516,23 +539,16 @@ async fn warns_when_profile_with_sources_uses_primary_addons() {
     .await
     .unwrap();
     for index in [1, 2] {
-        db::assign(
+        assign_plex(
             &state.db,
-            Instance {
-                key: &common::SECRET_KEY,
-                public_url: "https://tivio.example",
-            },
             &actor,
             source.id,
             ProfileRef {
                 user_id: user,
                 profile_index: index,
             },
-            Some(br#"{"token":"plex-geheim"}"#),
-            0,
         )
-        .await
-        .unwrap();
+        .await;
     }
     let app = app(state.clone());
     let warning_de = "nutzt in der App die Add-ons von Profil 1";

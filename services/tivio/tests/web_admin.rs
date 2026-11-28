@@ -484,22 +484,29 @@ async fn addon_with_source(state: &tivio::AppState, owner: UserId, plex: &MockSe
     .unwrap();
     let credential = AccessCredential::Plex {
         token: "TOK-BAN".to_owned(),
-    }
-    .to_json();
-    db::assign(
+    };
+    let access = db::create_access(
         &state.db,
-        db::Instance {
-            key: &common::SECRET_KEY,
-            public_url: PUBLIC_URL,
-        },
+        &common::SECRET_KEY,
         &actor,
         source.id,
+        "Profil 1",
+        &credential,
+    )
+    .await
+    .unwrap();
+    db::grant_access(&state.db, &actor, access, owner)
+        .await
+        .unwrap();
+    db::assign_profile(
+        &state.db,
+        PUBLIC_URL,
+        &actor,
         ProfileRef {
             user_id: owner,
             profile_index: 1,
         },
-        Some(&credential),
-        0,
+        access,
     )
     .await
     .unwrap();
@@ -895,7 +902,7 @@ async fn audit_log_is_paged_and_escaped() {
 }
 
 // ---------------------------------------------------------------------------
-// Deleting an owner of offered sources
+// Deleting an owner of granted sources
 // ---------------------------------------------------------------------------
 
 /// Answers GoTrue's account deletion like the real one: the `auth.users` row
@@ -977,43 +984,40 @@ async fn delete_owner_removes_recipients_addon_rows() {
     .unwrap();
     let credential = AccessCredential::Plex {
         token: "TOK-OFFER".to_owned(),
-    }
-    .to_json();
-    db::offer_source(
+    };
+    let access = db::create_access(
         &state.db,
         &common::SECRET_KEY,
         &owner_actor,
         source.id,
-        recipient,
+        "gast",
         &credential,
     )
     .await
     .unwrap();
-    db::decide_offer(
-        &state.db,
-        PUBLIC_URL,
-        &recipient_actor,
-        source.id,
-        recipient,
-        true,
-    )
-    .await
-    .unwrap();
+    let admin_actor = Actor {
+        user_id: admin,
+        is_admin: true,
+    };
+    db::submit_source(&state.db, PUBLIC_URL, &owner_actor, source.id)
+        .await
+        .unwrap();
+    db::accept_source(&state.db, PUBLIC_URL, &admin_actor, source.id)
+        .await
+        .unwrap();
+    db::grant_access(&state.db, &admin_actor, access, recipient)
+        .await
+        .unwrap();
     for index in [1, 2] {
-        db::assign(
+        db::assign_profile(
             &state.db,
-            db::Instance {
-                key: &common::SECRET_KEY,
-                public_url: PUBLIC_URL,
-            },
+            PUBLIC_URL,
             &recipient_actor,
-            source.id,
             ProfileRef {
                 user_id: recipient,
                 profile_index: index,
             },
-            None,
-            0,
+            access,
         )
         .await
         .unwrap();

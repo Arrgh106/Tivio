@@ -51,7 +51,7 @@ pub enum AddonBadge {
     Known(u64),
 }
 
-/// The badge HTML for `count` (nothing for 0), styled like the offers badge.
+/// The badge HTML for `count` (nothing for 0), styled like the sidebar badges.
 fn badge(t: &Texts, count: u64) -> String {
     if count == 0 {
         return String::new();

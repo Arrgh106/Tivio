@@ -174,8 +174,8 @@ async fn delete_account(
         }
         Err(e) => return internal(lang, e),
     }
-    // Other accounts' profiles that use this account's sources (accepted
-    // offers) lose them by cascade; their managed add-on rows must follow.
+    // Other accounts' profiles that use this account's sources (through
+    // grants) lose them by cascade; their managed add-on rows must follow.
     let foreign = match db::foreign_profiles_of_owner(&mut tx, user).await {
         Ok(foreign) => foreign,
         Err(e) => return internal(lang, e),

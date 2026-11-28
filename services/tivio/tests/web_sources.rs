@@ -449,35 +449,49 @@ async fn accepted_source_edit_404_assign_ok() {
     .execute(&state.db)
     .await
     .unwrap();
-    // A second owner without a display name: the e-mail address is shown.
+    // A second owner without a display name.
     let c_source = xtream_source(&app, &browser(c), "http://c.example", "c-user", "c-pass").await;
+    // The admin accepts both sources and grants an access of each to B.
+    let (adm, _) = common::create_user(&db_url).await;
+    let admin = Actor {
+        user_id: adm,
+        is_admin: true,
+    };
+    let mut granted = Vec::new();
     for (owner_id, source) in [(a, plex), (c, c_source)] {
         let credential = if source == plex {
-            json!({"token": "angebot-token-geheim"})
+            db::AccessCredential::Plex {
+                token: "vergabe-token-geheim".to_owned(),
+            }
         } else {
-            json!({"username": "c-angebot", "password": "c-angebot-pass"})
+            db::AccessCredential::Xtream {
+                username: "c-vergabe".to_owned(),
+                password: "c-vergabe-pass".to_owned(),
+            }
         };
-        db::offer_source(
+        let owner = actor(owner_id);
+        let access = db::create_access(
             &state.db,
             &common::SECRET_KEY,
-            &actor(owner_id),
+            &owner,
             source,
-            b_user,
-            credential.to_string().as_bytes(),
+            "gast-b",
+            &credential,
         )
         .await
         .unwrap();
-        db::decide_offer(
-            &state.db,
-            "https://tivio.example",
-            &actor(b_user),
-            source,
-            b_user,
-            true,
-        )
-        .await
-        .unwrap();
+        db::submit_source(&state.db, "https://tivio.example", &owner, source)
+            .await
+            .unwrap();
+        db::accept_source(&state.db, "https://tivio.example", &admin, source)
+            .await
+            .unwrap();
+        db::grant_access(&state.db, &admin, access, b_user)
+            .await
+            .unwrap();
+        granted.push(access);
     }
+    let plex_access = granted[0].to_string();
 
     let response = app
         .clone()
@@ -487,17 +501,20 @@ async fn accepted_source_edit_404_assign_ok() {
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_text(response).await;
     assert!(html.contains("Plex Familie"), "{html}");
-    assert!(html.contains("Familie A"), "{html}");
+    // The owner stays invisible: no name, no address, not even masked.
+    assert!(!html.contains("Familie A"), "{html}");
     assert!(!html.contains(&a_email), "{html}");
-    // Without a display name only a masked address is shown (R35).
     assert!(!html.contains(&c_email), "{html}");
-    assert!(html.contains("t***@t***.test"), "{html}");
+    assert!(!html.contains("t***@t***.test"), "{html}");
+    // The access is chosen by its label, nothing is preselected.
+    assert!(html.contains("gast-b"), "{html}");
+    assert!(!html.contains("selected"), "{html}");
     for leak in [
         "plex-geheim",
         "192.168.3.99",
-        "angebot-token-geheim",
+        "vergabe-token-geheim",
         "c.example",
-        "c-angebot",
+        "c-vergabe",
     ] {
         assert!(!html.contains(leak), "{leak} in {html}");
     }
@@ -520,10 +537,31 @@ async fn accepted_source_edit_404_assign_ok() {
         assert!(!html.contains("plex-geheim"), "{uri}");
     }
 
-    // Assigning works; a credential sent along is ignored (the offer's applies).
+    // Assigning needs one of the account's accesses.
     let response = app
         .clone()
         .oneshot(recipient.post(&format!("{base}/profile/1"), &[("token", "eigener-token")]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let foreign_access = granted[1].to_string();
+    let response = app
+        .clone()
+        .oneshot(recipient.post(
+            &format!("{base}/profile/1"),
+            &[("access", foreign_access.as_str())],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(assignment(&state.db, plex, b_user, 1).await.is_none());
+    // A credential sent along is ignored (the granted access applies).
+    let response = app
+        .clone()
+        .oneshot(recipient.post(
+            &format!("{base}/profile/1"),
+            &[("access", plex_access.as_str()), ("token", "eigener-token")],
+        ))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -531,9 +569,7 @@ async fn accepted_source_edit_404_assign_ok() {
     let credential = assignment(&state.db, plex, b_user, 1).await;
     assert_eq!(
         credential,
-        Some(Credential::Offer(
-            br#"{"token":"angebot-token-geheim"}"#.to_vec()
-        ))
+        Some(Credential(br#"{"token":"vergabe-token-geheim"}"#.to_vec()))
     );
     let html = body_text(
         app.clone()
@@ -542,7 +578,7 @@ async fn accepted_source_edit_404_assign_ok() {
             .unwrap(),
     )
     .await;
-    assert!(!html.contains("angebot-token-geheim"));
+    assert!(!html.contains("vergabe-token-geheim"));
 
     let response = app
         .clone()
@@ -637,9 +673,7 @@ async fn plex_owner_token_warning_shown() {
     assert_eq!(location(&response), format!("/manage/quellen/{id}"));
     assert_eq!(
         assignment(&state.db, id, user, 1).await,
-        Some(Credential::Profile(
-            br#"{"token":"owner-token-geheim"}"#.to_vec()
-        ))
+        Some(Credential(br#"{"token":"owner-token-geheim"}"#.to_vec()))
     );
 
     // A restricted token needs no acknowledgement.
@@ -654,7 +688,7 @@ async fn plex_owner_token_warning_shown() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         assignment(&state.db, id, user, 2).await,
-        Some(Credential::Profile(br#"{"token":"freund-token"}"#.to_vec()))
+        Some(Credential(br#"{"token":"freund-token"}"#.to_vec()))
     );
 
     // A new Plex assignment without a token is refused (no fallback).
@@ -785,7 +819,7 @@ async fn jellyfin_assignment_logs_in_once() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         assignment(&state.db, id, user, 1).await,
-        Some(Credential::Profile(
+        Some(Credential(
             br#"{"user_id":"user-lea","token":"lea-token"}"#.to_vec()
         ))
     );
@@ -991,11 +1025,11 @@ async fn create_validates_and_delete_removes() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    // Xtream without a profile login uses the source-wide one.
-    assert!(matches!(
+    // Xtream without a profile login: the profile's access copies the source-wide one.
+    assert_eq!(
         assignment(&state.db, id, user, 1).await,
-        Some(Credential::SourceWide(_))
-    ));
+        Some(Credential(br#"{"username":"u","password":"p"}"#.to_vec()))
+    );
     let html = body_text(app.clone().oneshot(b.get("/manage/quellen")).await.unwrap()).await;
     assert!(html.contains("IPTV Anbieter"), "{html}");
 

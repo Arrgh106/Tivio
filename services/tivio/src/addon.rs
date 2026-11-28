@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::AppState;
-use crate::db::{AccessCredential, Assignment, Credential, ProfileRef, Source};
+use crate::db::{AccessCredential, Assignment, ProfileRef, Source};
 use crate::net::{self, NetPolicy};
 use crate::providers::jellyfin::Jellyfin;
 use crate::providers::plex::Plex;
@@ -220,18 +220,14 @@ async fn lookup(state: &AppState, a: &Assignment, media: &MediaRef) -> Vec<Strea
     }
 }
 
-/// The provider for an assignment: `Ok(None)` when the profile has no access
-/// (Jellyfin/Plex never fall back to the source-wide secret) or the type has
-/// no provider; `Err(class)` for unusable stored data.
+/// The provider for an assignment (with the access it points to): `Ok(None)`
+/// when the type has no provider; `Err(class)` for unusable stored data.
 fn provider_for(
     state: &AppState,
     a: &Assignment,
 ) -> Result<Option<Box<dyn StreamProvider>>, &'static str> {
-    let plain = match &a.credential {
-        Credential::Profile(b) | Credential::Offer(b) | Credential::SourceWide(b) => b,
-        Credential::None => return Ok(None),
-    };
-    let credential = AccessCredential::parse(a.source.kind, plain).map_err(|_| "credential")?;
+    let credential =
+        AccessCredential::parse(a.source.kind, &a.credential.0).map_err(|_| "credential")?;
     let public: Url = a.source.public_url.parse().map_err(|_| "url")?;
     let internal: Url = match &a.source.internal_url {
         Some(u) if !u.is_empty() => u.parse().map_err(|_| "url")?,
