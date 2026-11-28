@@ -90,3 +90,23 @@ Damit entfällt die Kompatibilitätsschicht aus „Ziele 3“ und den Anti-Ziele
 - **Unverändert bleibt** alles, was die Nuvio-Apps ansprechen: Datenbankfunktionen und -schemata, Edge-Function-Pfade, `/.well-known/nuvio`, `"service":"nuvio"`, App-Werte wie `NUVIO_SYNC`. Sonst finden die Apps den Server nicht mehr. Das Anti-Ziel bleibt: Die Apps müssen weiter funktionieren.
 - **Herkunftsangabe und Nicht-Verbunden-Hinweis** (NOTICE, README) bleiben, weil die Apache-Lizenz sie verlangt.
 - **Eigene Installation:** Der Umzug ist jetzt eine einmalige Handarbeit in Task 9. Die Daten der Volumes werden von `nuvio_*` nach `tivio_*` kopiert, das Netz `tivio-proxy` angelegt, NPM umgehängt (Ziel `tivio-gateway`) und die `.env` umgeschrieben. Die DB liegt als Bind-Mount vor und bleibt, wo sie ist.
+
+## Änderung 2026-11-28 (2): so viel Tivio wie möglich (Nutzerentscheidung)
+
+> „nuvio als bucket-name kann doch auch, hier ist ja erst kaum was passiert, kann man ja neu machen. so viel auf tivio umstellen wie geht“; auf Nachfrage auch die internen Datenbank-Schemata („Ja, wirklich alles“), mit frischer Datenbank auf dem eigenen Server.
+
+**Umbenannt wird alles, was die Nuvio-Apps nicht selbst ansprechen:**
+- Storage `GLOBAL_S3_BUCKET` und `STORAGE_TENANT_ID`;
+- die Caddy-Antwort auf `/health`;
+- der Kong-Dienstname `nuvio-discovery`;
+- die Schemata `nuvio_private` und `nuvio_migrations` sowie interne Funktionen und Einstellungen mit `nuvio`-Namen. Die Grund-Migration wird dafür umgeschrieben.
+- Anzeigetexte.
+
+**Bleibt, weil die Apps es abfragen:**
+- `/.well-known/nuvio` mit `"service":"nuvio"`;
+- alle Funktionen in `public`, die über PostgREST/RPC erreichbar sind, mit ihren Namen;
+- die Pfade und Namen der Edge Functions;
+- App-Werte wie `NUVIO_SYNC` und die Client-Namen „Nuvio TV“ usw.;
+- die Standard-Katalog-URL von nuvio.tv (ein echter Fremddienst).
+
+**Der eigene Server** startet mit frischer Datenbank. Das alte DB-Verzeichnis bleibt als Rückfall liegen. Konto, Profile und Quellen werden neu angelegt, die Apps melden sich neu an.
