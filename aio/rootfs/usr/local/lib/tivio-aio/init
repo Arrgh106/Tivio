@@ -369,7 +369,12 @@ chmod 0711 "$TIVIO_RUN"
 # Compose stack (gateway Caddyfile, service URLs) applies unchanged.
 hosts_line="127.0.0.1 db auth rest storage imgproxy functions gateway tivio"
 if ! grep -qxF "$hosts_line" /etc/hosts; then
-    printf '%s\n' "$hosts_line" >> /etc/hosts || die "cannot add the service names to /etc/hosts"
+    # A hosts file without a final newline (Docker's copy of the host's for
+    # --network host) would join the line to its last entry.
+    {
+        [ -z "$(tail -c 1 /etc/hosts)" ] || printf '\n'
+        printf '%s\n' "$hosts_line"
+    } >> /etc/hosts || die "cannot add the service names to /etc/hosts"
 fi
 
 proxy_hops=$(grep '^TIVIO_PROXY_HOPS=' "$work/all" | tail -n 1 | cut -d= -f2-)
