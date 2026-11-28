@@ -19,7 +19,7 @@ Each backup is a folder under `backups/`, named
 | --- | --- |
 | `database.dump` | PostgreSQL data (accounts, app sync data, Storage metadata and the `tivio` schema with sources, accesses, grants, assignments, add-on keys, admins and audit log) |
 | `storage.tar.gz` | The uploaded files (avatars, covers) |
-| `manifest.env` | Format version, creation time, Git commit and migration count |
+| `manifest.env` | Format version, creation time, Git commit, migration count and a key fingerprint |
 | `SHA256SUMS` | Checksums of the three files |
 
 The folder and its files are readable only by the owner.
@@ -41,11 +41,20 @@ Backups contain account records and Storage files. Store them securely.
 
 The restore:
 
+Every check comes before the first change; if one fails, nothing is changed.
+
 1. checks that all four files exist and that the checksums match;
-2. refuses a backup from a newer database schema (update the checkout first);
-3. creates a **safety backup** of the current state, under `backups/` as well;
-4. replaces the data and the Storage files;
-5. starts the stack again, applies any newer migrations and runs
+2. refuses a backup with another number of migrations: restore into the
+   same version;
+3. refuses a backup made with other secrets. The key fingerprint covers
+   `JWT_SECRET`, `ANON_KEY` and `TIVIO_SECRET_KEY`; it is a salted hash,
+   not the keys. Restore into an installation set up with the `.env` of the
+   backed-up one. Backups made before the fingerprint existed are refused
+   too; if this installation has the same secrets, add
+   `--allow-missing-fingerprint`;
+4. creates a **safety backup** of the current state, under `backups/` as well;
+5. replaces the data and the Storage files;
+6. starts the stack again, applies the instance settings and runs
    `./tivio doctor`.
 
 Keep the safety backup until you have verified the restore.

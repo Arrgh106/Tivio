@@ -10,6 +10,9 @@ variable "IMGPROXY_IMAGE" {}
 variable "FUNCTIONS_IMAGE" {}
 variable "CADDY_IMAGE" {}
 variable "S6_OVERLAY_VERSION" {}
+variable "TIVIO_GIT_COMMIT" {
+  default = "unknown"
+}
 
 # Comma-separated image tags and platforms (empty: the builder's platform).
 variable "AIO_TAGS" {
@@ -45,6 +48,7 @@ target "aio" {
     FUNCTIONS_IMAGE    = FUNCTIONS_IMAGE
     CADDY_IMAGE        = CADDY_IMAGE
     S6_OVERLAY_VERSION = S6_OVERLAY_VERSION
+    TIVIO_GIT_COMMIT   = TIVIO_GIT_COMMIT
   }
   tags      = split(",", AIO_TAGS)
   platforms = AIO_PLATFORMS == "" ? [] : split(",", AIO_PLATFORMS)

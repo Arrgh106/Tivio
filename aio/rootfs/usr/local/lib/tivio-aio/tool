@@ -1,0 +1,353 @@
+#!/bin/sh
+# tivio inside the All-in-One container (/usr/local/bin/tivio starts this as
+# root with an empty environment). The commands of the Compose launcher that
+# make sense in one container, with the same shared code (scripts/lib):
+#
+#   doctor [--public]        service checks (scripts/lib/instance.sh)
+#   backup                   backup in the Compose format (scripts/lib/backup.sh)
+#   restore BACKUP --yes [--allow-missing-fingerprint]
+#   credentials              web UI, backend URL, discovery, publishable key
+#   import-account [...]     import from the official Nuvio cloud
+#
+# Nothing under /config is sourced or run: the settings come from
+# /run/tivio/runtime.env (written by init, root only), and every file under
+# /config/backups is read and written as the owner of /config (PUID:PGID),
+# the Storage files as tivio-storage. Secret values are never printed.
+set -eu
+. /usr/local/lib/tivio-aio/common.sh
+. "$TIVIO_SHARE/scripts/lib/backup.sh"
+. "$TIVIO_SHARE/scripts/lib/import-account.sh"
+umask 077
+
+die() {
+    echo "Error: $*" >&2
+    exit 1
+}
+
+BACKUPS=$TIVIO_CONFIG/backups
+STORAGE_DIR=$TIVIO_CONFIG/storage
+# Every service but the database, for backup and restore (s6-rc also stops
+# what depends on them).
+WRITERS="caddy seed-avatars tivio migrate functions storage gateway imgproxy rest auth"
+
+[ "$(id -u)" -eq 0 ] || die "run as root (docker exec without --user)"
+
+# --- Helpers for the shared library -----------------------------------------
+
+# tivio_pg_tool PROGRAM ARG...: pg_dump/pg_restore on the local socket, the
+# password in the environment of that program only.
+tivio_pg_tool() {
+    pg_program=$1
+    shift
+    PGPASSWORD=$POSTGRES_PASSWORD "$pg_program" -h /var/run/postgresql -p 5432 "$@"
+}
+
+is_secret_name() {
+    for secret_name in $TIVIO_SECRET_NAMES; do
+        [ "$1" = "$secret_name" ] && return 0
+    done
+    return 1
+}
+
+# tivio_secret_value KEY: a secret of runtime.env (KEY is one of the fixed
+# secret names, so the eval only reads that variable).
+tivio_secret_value() {
+    is_secret_name "$1" || die "not a secret: $1"
+    eval "printf '%s\n' \"\${$1-}\""
+}
+
+# tivio_setting KEY: the settings import-account reads.
+tivio_setting() {
+    case "$1" in
+        TIVIO_CLOUD_URL|TIVIO_CLOUD_PUBLISHABLE_KEY|SUPABASE_PUBLIC_URL|POSTGRES_DB|ANON_KEY|SERVICE_ROLE_KEY) ;;
+        *) die "unknown setting: $1" ;;
+    esac
+    eval "printf '%s\n' \"\${$1-}\""
+}
+
+tivio_import_prepare() {
+    require_ready
+    TIVIO_LOCAL_API_URL=http://gateway:8000
+}
+
+# The owner of /config (init sets it to PUID:PGID on every start).
+OWNER_UID=$(stat -c '%u' "$TIVIO_CONFIG")
+OWNER_GID=$(stat -c '%g' "$TIVIO_CONFIG")
+
+as_owner() {
+    s6-applyuidgid -u "$OWNER_UID" -g "$OWNER_GID" -G "" "$@"
+}
+
+as_storage() {
+    s6-setuidgid tivio-storage "$@"
+}
+
+tivio_backup_read() {
+    as_owner cat "$1"
+}
+
+tivio_backup_sums() {
+    as_owner sh -c 'cd "$1" && sha256sum -c SHA256SUMS' sh "$1"
+}
+
+# write_as_owner FILE COMMAND...: COMMAND's output into FILE, created by the
+# owner of /config. Fails when COMMAND or the writing fails.
+write_as_owner() {
+    write_file=$1
+    shift
+    write_status=$(mktemp "$TIVIO_RUN/status.XXXXXX")
+    if ! { "$@" || echo failed > "$write_status"; } | as_owner sh -c 'cat > "$1"' sh "$write_file"; then
+        rm -f "$write_status"
+        return 1
+    fi
+    if [ -s "$write_status" ]; then
+        rm -f "$write_status"
+        return 1
+    fi
+    rm -f "$write_status"
+}
+
+# read_as_owner FILE COMMAND...: FILE, read by the owner of /config, as the
+# input of COMMAND. Fails when either side fails.
+read_as_owner() {
+    read_file=$1
+    shift
+    read_status=$(mktemp "$TIVIO_RUN/status.XXXXXX")
+    if ! { as_owner cat "$read_file" || echo failed > "$read_status"; } | "$@"; then
+        rm -f "$read_status"
+        return 1
+    fi
+    if [ -s "$read_status" ]; then
+        rm -f "$read_status"
+        return 1
+    fi
+    rm -f "$read_status"
+}
+
+# --- Services -----------------------------------------------------------------
+
+service_ready() {
+    [ "$(s6-svstat -o up,ready "/run/service/$1" 2>/dev/null)" = "true true" ]
+}
+
+# require_ready: every service runs (the container has finished starting).
+require_ready() {
+    for ready_service in db auth rest imgproxy storage gateway functions tivio caddy; do
+        service_ready "$ready_service" ||
+            die "service $ready_service is not running; wait until the container is healthy (docker ps), or see docker logs"
+    done
+}
+
+stop_writers() {
+    echo "Stopping the services (the database keeps running)..."
+    # shellcheck disable=SC2086
+    s6-rc -d change $WRITERS
+}
+
+# start_services: everything again; migrate (migrations, instance settings)
+# and seed-avatars run once more, as after ./tivio restore.
+start_services() {
+    echo "Starting the services..."
+    # Their output (psql notices of migrate) is in docker logs as on a start.
+    s6-rc -u change user >/dev/null
+}
+
+# One backup or restore at a time.
+take_lock() {
+    exec 9> "$TIVIO_RUN/tool.lock"
+    flock -n 9 || die "another backup or restore is running"
+}
+
+# --- Commands -----------------------------------------------------------------
+
+doctor() {
+    check_public=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --public) check_public=1 ;;
+            *) die "unknown doctor option: $1" ;;
+        esac
+        shift
+    done
+    load_runtime_env
+    if ! health_output=$(/usr/local/lib/tivio-aio/healthcheck); then
+        die "container health check failed: $health_output"
+    fi
+    echo "OK  Services running (s6)"
+
+    if [ "$TIVIO_PROXY_MODE" = "bundled" ]; then
+        # Port 80 only redirects to HTTPS here: the services through the
+        # internal listeners, then Caddy's HTTPS listener for the domain.
+        tivio_check_services http://tivio:8080 http://gateway:8000 \
+            "$ANON_KEY" "$SUPABASE_PUBLIC_URL" "$ANON_KEY"
+        https_url="https://$TIVIO_DOMAIN/manage/healthz"
+        if curl -fsS -o /dev/null --max-time 10 --resolve "$TIVIO_DOMAIN:443:127.0.0.1" "$https_url" 2>/dev/null; then
+            echo "OK  HTTPS listener ($TIVIO_DOMAIN)"
+        elif curl -fsS -o /dev/null -k --max-time 10 --resolve "$TIVIO_DOMAIN:443:127.0.0.1" "$https_url" 2>/dev/null; then
+            echo "WARN HTTPS listener answers, but its certificate for $TIVIO_DOMAIN is not trusted (yet); see the Caddy lines in docker logs" >&2
+        else
+            die "HTTPS listener for $TIVIO_DOMAIN does not answer on port 443"
+        fi
+    else
+        # The proxy upstream: what the reverse proxy reaches on port 80.
+        tivio_check_services http://127.0.0.1:80 http://127.0.0.1:80 \
+            "$ANON_KEY" "$SUPABASE_PUBLIC_URL" "$ANON_KEY"
+        echo "OK  Proxy upstream (container port 80)"
+    fi
+
+    if [ "$check_public" -eq 1 ]; then
+        tivio_check_services "$SUPABASE_PUBLIC_URL" "$SUPABASE_PUBLIC_URL" \
+            "$ANON_KEY" "$SUPABASE_PUBLIC_URL" "$ANON_KEY"
+        echo "OK  Public URL ($SUPABASE_PUBLIC_URL)"
+    else
+        echo "Public URL not checked from inside the container: run tivio doctor --public, or open $SUPABASE_PUBLIC_URL/.well-known/nuvio from another device."
+    fi
+    tivio_check_signup "${DISABLE_SIGNUP:-}" \
+        "Set DISABLE_SIGNUP=true as a container variable or in /config/overrides.env and restart the container"
+}
+
+credentials() {
+    [ $# -eq 0 ] || die "credentials takes no options"
+    load_runtime_env
+    echo "Tivio web UI:      ${SUPABASE_PUBLIC_URL%/}/manage"
+    echo "Backend URL:       $SUPABASE_PUBLIC_URL"
+    echo "Discovery endpoint: ${SUPABASE_PUBLIC_URL%/}/.well-known/nuvio"
+    echo "Publishable key:   $ANON_KEY"
+}
+
+source_commit() {
+    source_commit_value=$(cat "$TIVIO_SHARE/git-commit" 2>/dev/null || true)
+    case "$source_commit_value" in
+        ""|*[!0-9a-f]*) printf 'unknown\n' ;;
+        *) printf '%s\n' "$source_commit_value" ;;
+    esac
+}
+
+# create_backup: a backup in the Compose format under /config/backups,
+# written by the owner of /config; the writers must be stopped. Sets
+# LAST_BACKUP_PATH.
+create_backup() {
+    target="$BACKUPS/$(tivio_backup_id)"
+    as_owner mkdir -m 0700 "$target"
+    write_as_owner "$target/database.dump" tivio_dump_database "$POSTGRES_DB" ||
+        die "could not write the database dump"
+    write_as_owner "$target/storage.tar.gz" as_storage tar -czf - -C "$STORAGE_DIR" . ||
+        die "could not write the Storage archive"
+    migration_count=$(tivio_migration_count "$POSTGRES_DB")
+    write_as_owner "$target/manifest.env" tivio_write_manifest "$migration_count" "$(source_commit)" aio ||
+        die "could not write the manifest"
+    as_owner sh -c 'cd "$1" && sha256sum database.dump storage.tar.gz manifest.env > SHA256SUMS' sh "$target" ||
+        die "could not write the checksums"
+    LAST_BACKUP_PATH=$target
+}
+
+backup() {
+    [ $# -eq 0 ] || die "backup takes no options"
+    load_runtime_env
+    require_ready
+    take_lock
+    stop_writers
+    trap 'start_services >/dev/null 2>&1 || true' 0 1 2 15
+    create_backup
+    start_services || die "some services did not start again; see docker logs"
+    trap - 0 1 2 15
+    doctor
+    echo "Backup written to $LAST_BACKUP_PATH"
+    echo "(on the host: the backups folder of the /config mount)"
+}
+
+restore() {
+    case "${1:-}" in
+        -h|--help) usage; return ;;
+    esac
+    [ $# -ge 1 ] || die "restore needs a backup (a name in /config/backups or a path)"
+    backup_arg=$1
+    shift
+    restore_confirmed=0
+    allow_missing_fingerprint=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --yes) restore_confirmed=1 ;;
+            --allow-missing-fingerprint) allow_missing_fingerprint=1 ;;
+            *) die "unknown restore option: $1" ;;
+        esac
+        shift
+    done
+    [ "$restore_confirmed" -eq 1 ] || die "restore is destructive; rerun with: tivio restore $backup_arg --yes"
+    case "$backup_arg" in
+        /*) backup_dir=$backup_arg ;;
+        */*) backup_dir="$TIVIO_CONFIG/$backup_arg" ;;
+        *) backup_dir="$BACKUPS/$backup_arg" ;;
+    esac
+
+    load_runtime_env
+    require_ready
+    take_lock
+
+    # Every check before the first change: files, checksums, format,
+    # migration count and key fingerprint.
+    current_migration_count=$(tivio_migration_count "$POSTGRES_DB")
+    tivio_verify_backup "$backup_dir" "$current_migration_count" "$allow_missing_fingerprint"
+
+    stop_writers
+    trap 'start_services >/dev/null 2>&1 || true' 0 1 2 15
+    echo "Creating a safety backup before restore..."
+    create_backup
+    echo "Safety backup written to $LAST_BACKUP_PATH"
+    # From here on the data is being replaced: on a failure the services stay
+    # stopped and the message names the safety backup.
+    trap 'echo "Error: restore failed while replacing the data; the services stay stopped. Restore the safety backup with: tivio restore $(basename "$LAST_BACKUP_PATH") --yes" >&2' 0
+    trap 'exit 1' 1 2 15
+
+    tivio_truncate_backup_tables "$POSTGRES_DB"
+    read_as_owner "$backup_dir/database.dump" tivio_restore_database "$POSTGRES_DB" ||
+        die "could not restore the database"
+
+    as_storage find "$STORAGE_DIR" -mindepth 1 -delete
+    read_as_owner "$backup_dir/storage.tar.gz" as_storage tar -xzf - -C "$STORAGE_DIR" ||
+        die "could not restore the Storage files"
+    trap - 0 1 2 15
+
+    start_services || die "some services did not start again; see docker logs"
+    doctor
+    echo "Restore complete. Safety backup: $LAST_BACKUP_PATH"
+}
+
+import_account() {
+    TIVIO_IMPORT_COMMAND="docker exec -it CONTAINER tivio import-account"
+    case "${1:-}" in
+        -h|--help) tivio_import_usage; return ;;
+    esac
+    load_runtime_env
+    # In a subshell: the import ends its shell (exit, EXIT trap).
+    ( tivio_import_account "$@" )
+}
+
+usage() {
+    cat <<'EOF'
+Usage: docker exec [-it] CONTAINER tivio <command>
+
+Commands:
+  doctor [--public]                       Check Tivio, Discovery, Auth, REST, Storage, Functions
+                                          (--public: also through the public URL)
+  credentials                             Show Tivio and client details
+  backup                                  Back up database and Storage to /config/backups
+  restore BACKUP --yes [--allow-missing-fingerprint]
+                                          Restore a backup (name in /config/backups or path);
+                                          also one made by ./tivio backup (Compose)
+  import-account [--email EMAIL] [--yes]  Import an official Nuvio account (needs -it)
+EOF
+}
+
+command=${1:-help}
+[ $# -eq 0 ] || shift
+
+case "$command" in
+    doctor) doctor "$@" ;;
+    credentials) credentials "$@" ;;
+    backup) backup "$@" ;;
+    restore) restore "$@" ;;
+    import-account) import_account "$@" ;;
+    help|-h|--help) usage ;;
+    *) usage >&2; exit 1 ;;
+esac

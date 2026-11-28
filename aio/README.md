@@ -188,6 +188,52 @@ differs). Use a path on a disk or cache pool, not `/mnt/user` (FUSE).
   `IMGPROXY_MALLOC=jemalloc|tcmalloc`, which the image refuses).
 - No Studio, Realtime, Supavisor or Kong (as in Compose).
 
+## Operator tool (`docker exec CONTAINER tivio ...`)
+
+`/usr/local/bin/tivio` runs `usr/local/lib/tivio-aio/tool` as root with an
+empty environment (it refuses other users). The settings come from
+`/run/tivio/runtime.env`; nothing under `/config` is sourced or run.
+
+| Command | What it does |
+|---|---|
+| `doctor [--public]` | s6 state, then `tivio_check_services` through Caddy's port 80 (proxy mode) or the internal listeners plus the HTTPS listener (HTTPS mode); `--public` also through the public URL; sign-up warning |
+| `credentials` | web UI, backend URL, discovery URL, publishable key (as `./tivio credentials`) |
+| `backup` | stops every service but `db` (`s6-rc -d change`), writes a backup to `/config/backups/tivio-…`, starts them again (`s6-rc -u change user`: `migrate` and `seed-avatars` run again), runs `doctor` |
+| `restore BACKUP --yes [--allow-missing-fingerprint]` | `BACKUP` is a name in `/config/backups`, a path relative to `/config`, or an absolute path; checks first, then safety backup, data, start, `doctor` |
+| `import-account [...]` | `scripts/lib/import-account.sh` against `http://gateway:8000` (needs `docker exec -it`) |
+
+Backup and restore share `scripts/lib/backup.sh` with `./tivio`, so the
+format is the same in both directions (Compose → AIO for the move, AIO →
+Compose back). One backup or restore runs at a time (`flock`).
+
+- **Checks before any change** (`tivio_verify_backup`): regular files only,
+  `SHA256SUMS` lists exactly the three files and matches, format 1, the same
+  number of applied migrations, and the key fingerprint. A failed check
+  leaves the services running and writes nothing.
+- **Key fingerprint** (`KEY_FINGERPRINT=v1:SALT:HMAC` in `manifest.env`):
+  HMAC-SHA256, keyed with a random 16-byte salt, over `JWT_SECRET`,
+  `ANON_KEY` and `TIVIO_SECRET_KEY`, the secrets without which restored
+  sessions, the apps' publishable key and stored source credentials would be
+  unusable. A restore into an installation with other secrets stops. The
+  pgsodium root key is not covered: no backed-up schema holds data encrypted
+  with it (each installation keeps its own; `tests/unit-backup.sh` fails if a
+  migration starts using pgsodium or Vault).
+- **Backups without a fingerprint** (made by `./tivio backup` before it
+  existed) are refused unless `--allow-missing-fingerprint` is given; a
+  different fingerprint is always refused.
+- **Identities:** the backup files are read and written as the owner of
+  `/config` (`s6-applyuidgid`, i.e. `PUID:PGID`), the Storage files are
+  archived, deleted and extracted as `tivio-storage`; the database is dumped
+  and restored through the local socket. Root never reads or writes a file
+  under `/config/backups` itself (it only checks file types there).
+- Postgres keeps running during backup and restore (a logical
+  `pg_dump`/`pg_restore`, as in Compose); only `docker stop` shuts it down.
+
+Moving a Compose installation: `./tivio backup`, copy its `.env` to
+`/config/import.env` and the backup directory to `/config/backups/` of a new
+container, start it, then `docker exec CONTAINER tivio restore NAME --yes`
+(`tests/smoke-aio-migrate.sh`).
+
 ## Health check
 
 `usr/local/lib/tivio-aio/healthcheck`: every longrun up and ready in s6,

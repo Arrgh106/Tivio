@@ -20,7 +20,7 @@ Jede Sicherung ist ein Ordner unter `backups/` mit dem Namen
 | --- | --- |
 | `database.dump` | PostgreSQL-Daten (Konten, Sync-Daten der Apps, Storage-Metadaten und das Schema `tivio` mit Quellen, Zugängen, Vergaben, Zuweisungen, Add-on-Schlüsseln, Admins und Protokoll) |
 | `storage.tar.gz` | Die hochgeladenen Dateien (Avatare, Cover) |
-| `manifest.env` | Formatversion, Erstellungszeit, Git-Commit und Anzahl der Migrationen |
+| `manifest.env` | Formatversion, Erstellungszeit, Git-Commit, Anzahl der Migrationen und ein Schlüssel-Fingerabdruck |
 | `SHA256SUMS` | Prüfsummen der drei Dateien |
 
 Ordner und Dateien sind nur für den Eigentümer lesbar.
@@ -43,13 +43,23 @@ Sicherungen enthalten Kontodaten und Storage-Dateien. Bewahr sie sicher auf.
 
 Die Wiederherstellung:
 
+Alle Prüfungen kommen vor der ersten Änderung; schlägt eine fehl, bleibt alles
+unverändert.
+
 1. prüft, ob alle vier Dateien vorhanden sind und die Prüfsummen stimmen;
-2. lehnt eine Sicherung aus einem neueren Datenbankschema ab (dann zuerst den
-   Checkout aktualisieren);
-3. erstellt eine **Sicherheitskopie** des aktuellen Stands, ebenfalls unter
+2. lehnt eine Sicherung mit einer anderen Anzahl von Migrationen ab: in
+   dieselbe Version wiederherstellen;
+3. lehnt eine Sicherung ab, die mit anderen Schlüsseln erstellt wurde. Der
+   Schlüssel-Fingerabdruck deckt `JWT_SECRET`, `ANON_KEY` und
+   `TIVIO_SECRET_KEY` ab; er ist ein gesalzener Hash, nicht die Schlüssel.
+   Stell in eine Installation wieder her, die mit der `.env` der gesicherten
+   eingerichtet wurde. Sicherungen von vor dem Fingerabdruck werden ebenfalls
+   abgelehnt; hat diese Installation dieselben Schlüssel, ergänze
+   `--allow-missing-fingerprint`;
+4. erstellt eine **Sicherheitskopie** des aktuellen Stands, ebenfalls unter
    `backups/`;
-4. ersetzt die Daten und die Storage-Dateien;
-5. startet den Stack wieder, spielt neuere Migrationen ein und führt
+5. ersetzt die Daten und die Storage-Dateien;
+6. startet den Stack wieder, wendet die Instanz-Einstellungen an und führt
    `./tivio doctor` aus.
 
 Behalte die Sicherheitskopie, bis du die Wiederherstellung geprüft hast.

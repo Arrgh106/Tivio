@@ -108,8 +108,9 @@ RUN mkdir -p /usr/local/lib/tivio-aio/image-env && \
 
 COPY --from=s6 /s6/ /
 
-# openssl generates the secrets on the first start (scripts/lib/secrets.sh).
-RUN apk add --no-cache openssl
+# openssl generates the secrets on the first start (scripts/lib/secrets.sh)
+# and the backup key fingerprints; jq is for tivio import-account.
+RUN apk add --no-cache openssl jq
 
 # One system user per service; imgproxy reads the Storage files.
 RUN set -eu; \
@@ -180,6 +181,7 @@ RUN set -eu; \
     chmod 0755 /usr/local/lib/tivio-aio/init /usr/local/lib/tivio-aio/service \
         /usr/local/lib/tivio-aio/check /usr/local/lib/tivio-aio/migrate \
         /usr/local/lib/tivio-aio/seed-avatars /usr/local/lib/tivio-aio/healthcheck \
+        /usr/local/lib/tivio-aio/tool /usr/local/bin/tivio \
         /etc/s6-overlay/s6-rc.d/*/run; \
     mkdir -p /etc/s6-overlay/user-bundles.d/user2/contents.d; \
     echo bundle > /etc/s6-overlay/user-bundles.d/user2/type; \
@@ -214,6 +216,11 @@ RUN set -eu; \
     /opt/edge-runtime/glibc/ld.so --library-path /opt/edge-runtime/glibc /opt/edge-runtime/bin/edge-runtime --version; \
     /usr/bin/caddy version; \
     /opt/tivio/glibc/ld.so --library-path /opt/tivio/glibc /opt/tivio/bin/tivio --version
+
+# The source commit, for the manifest of backups (GIT_COMMIT, as ./tivio
+# backup writes it); aio/build.sh passes it.
+ARG TIVIO_GIT_COMMIT=unknown
+RUN printf '%s\n' "$TIVIO_GIT_COMMIT" > /usr/local/share/tivio/git-commit
 
 ENV PATH=/command:/nix/var/nix/profiles/default/bin:/usr/lib/postgresql/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     # A failing service start stops the container; no time limit for the \

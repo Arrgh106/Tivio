@@ -1,6 +1,6 @@
 # shellcheck shell=sh
 # Shared shell functions: proxy settings, migrations, instance settings,
-# avatar assets and the service checks.
+# avatar assets, the service checks and the sign-up warning.
 #
 # Sourced by ./tivio and the All-in-One image (aio/). Callers define:
 #   die MESSAGE        print and exit
@@ -188,4 +188,16 @@ tivio_check_services() {
     echo "OK  Storage"
     curl -fsS -o /dev/null -H "apikey: $anon_key" -H "Authorization: Bearer $anon_key" "$checked_backend_url/functions/v1/health-check"
     echo "OK  Edge Functions"
+}
+
+# tivio_check_signup DISABLE_SIGNUP HOW_TO_FIX: a deployment with a domain is
+# reachable from the internet, so anyone could create an account through
+# GoTrue's public sign-up unless it is disabled.
+tivio_check_signup() {
+    if [ "$1" = "true" ]; then
+        echo "OK  Public sign-up disabled"
+    else
+        echo "WARN DISABLE_SIGNUP is not true: anyone who can reach this domain can create an account." >&2
+        echo "     $2 (see https://arrgh106.github.io/Tivio/guides/accounts-and-profiles/)." >&2
+    fi
 }

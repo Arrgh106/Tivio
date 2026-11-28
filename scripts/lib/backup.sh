@@ -1,0 +1,229 @@
+# shellcheck shell=sh
+# Shared shell functions: backup and restore.
+#
+# Sourced by ./tivio and the All-in-One tool (aio/: `tivio backup|restore`
+# inside the container), so that both write and check the same backup
+# format and a backup moves between the two variants. Needs env.sh,
+# secrets.sh, sha256sum and openssl. Callers define:
+#   die MESSAGE                print and exit
+#   tivio_psql ARG...          psql against the database (see instance.sh)
+#   tivio_pg_tool PROGRAM ARG...
+#                              run pg_dump or pg_restore against the
+#                              database, stdin/stdout passed through
+#   tivio_secret_value KEY     the current value of a deployment secret
+#   tivio_backup_read FILE     print a file of a backup to be restored (the
+#                              All-in-One tool reads it as the owner of
+#                              /config, not as root)
+#   tivio_backup_sums DIR      run `sha256sum -c SHA256SUMS` in DIR (same
+#                              identity as tivio_backup_read)
+#
+# Backup format 1, one directory tivio-<UTC time>-<6 hex>:
+#   database.dump    pg_dump --format=custom --data-only of TIVIO_BACKUP_SCHEMAS
+#   storage.tar.gz   the files of the Storage API (file backend)
+#   manifest.env     KEY=value lines, see tivio_write_manifest
+#   SHA256SUMS       sha256sum of the three files above
+#
+# The key fingerprint (KEY_FINGERPRINT) ties a backup to the secrets that
+# decide whether its data stays usable: JWT_SECRET (sessions of signed-in
+# devices), ANON_KEY (the publishable key the apps keep and the gateway
+# compares literally) and TIVIO_SECRET_KEY (stored source credentials and
+# Tivio's session cookies). It is an HMAC-SHA256 keyed with a random salt
+# that is stored next to it: it shows whether two installations have the
+# same secrets without revealing them, and it differs between backups of
+# the same installation. Backups made before it existed have none.
+#
+# The pgsodium root key is not part of it: the backup holds no data
+# encrypted with it (no Tivio migration uses pgsodium or Vault, and the
+# vault schema is not in TIVIO_BACKUP_SCHEMAS), so each installation keeps
+# its own (tests/unit-backup.sh checks the migrations for it).
+
+TIVIO_BACKUP_FORMAT=1
+TIVIO_BACKUP_SCHEMAS="public auth storage tivio_private tivio_migrations tivio"
+TIVIO_FINGERPRINT_KEYS="JWT_SECRET ANON_KEY TIVIO_SECRET_KEY"
+TIVIO_FINGERPRINT_VERSION=v1
+
+# tivio_backup_id: the name of a new backup directory.
+tivio_backup_id() {
+    printf 'tivio-%s-%s\n' "$(date -u +%Y%m%dT%H%M%SZ)" "$(openssl rand -hex 3)"
+}
+
+# tivio_migration_count DB_NAME: applied Tivio migrations.
+tivio_migration_count() {
+    tivio_psql -U supabase_admin -d "$1" -Atc "select count(*) from tivio_migrations.schema_migrations"
+}
+
+# tivio_dump_database DB_NAME: the database part of a backup, to stdout.
+tivio_dump_database() {
+    # shellcheck disable=SC2046
+    tivio_pg_tool pg_dump \
+        -U supabase_admin \
+        -d "$1" \
+        --format=custom \
+        --data-only \
+        --no-owner \
+        --no-privileges \
+        $(for dump_schema in $TIVIO_BACKUP_SCHEMAS; do printf -- '--schema=%s\n' "$dump_schema"; done)
+}
+
+# tivio_truncate_backup_tables DB_NAME: empty every table of the backed-up
+# schemas (before tivio_restore_database).
+tivio_truncate_backup_tables() {
+    tivio_psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$1" <<'SQL'
+DO $$
+DECLARE
+    table_list text;
+BEGIN
+    SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')
+    INTO table_list
+    FROM pg_tables
+    WHERE schemaname IN ('public', 'auth', 'storage', 'tivio_private', 'tivio_migrations', 'tivio');
+
+    IF table_list IS NOT NULL THEN
+        EXECUTE 'TRUNCATE TABLE ' || table_list || ' RESTART IDENTITY CASCADE';
+    END IF;
+END
+$$;
+SQL
+}
+
+# tivio_restore_database DB_NAME: load database.dump from stdin.
+tivio_restore_database() {
+    tivio_pg_tool pg_restore \
+        -U supabase_admin \
+        -d "$1" \
+        --data-only \
+        --disable-triggers \
+        --no-owner \
+        --no-privileges \
+        --exit-on-error
+}
+
+# tivio_key_fingerprint SALT: the fingerprint of the current secrets with
+# this salt (32 hex characters), as v1:SALT:HMAC. The secrets reach openssl
+# through stdin only (printf is a builtin); the salt is not secret.
+tivio_key_fingerprint() {
+    fingerprint_salt=$1
+    case "$fingerprint_salt" in
+        ""|*[!0-9a-f]*) die "invalid key fingerprint salt" ;;
+    esac
+    [ "${#fingerprint_salt}" -eq 32 ] || die "invalid key fingerprint salt"
+    for fingerprint_key in $TIVIO_FINGERPRINT_KEYS; do
+        if tivio_secret_missing "$(tivio_secret_value "$fingerprint_key")"; then
+            die "$fingerprint_key is not configured"
+        fi
+    done
+    fingerprint_hmac=$(
+        for fingerprint_key in $TIVIO_FINGERPRINT_KEYS; do
+            printf '%s=%s\n' "$fingerprint_key" "$(tivio_secret_value "$fingerprint_key")"
+        done | openssl dgst -sha256 -hmac "$fingerprint_salt" | awk '{ print $NF }'
+    )
+    case "$fingerprint_hmac" in
+        *[!0-9a-f]*|"") die "could not compute the key fingerprint" ;;
+    esac
+    [ "${#fingerprint_hmac}" -eq 64 ] || die "could not compute the key fingerprint"
+    printf '%s:%s:%s\n' "$TIVIO_FINGERPRINT_VERSION" "$fingerprint_salt" "$fingerprint_hmac"
+}
+
+# tivio_write_manifest MIGRATION_COUNT SOURCE_COMMIT CREATED_BY: manifest.env
+# of a new backup, to stdout. FORMAT_VERSION stays 1: the fingerprint lines
+# are additional, older launchers ignore them.
+tivio_write_manifest() {
+    # Computed first: a failure inside a printf argument would go unnoticed.
+    manifest_fingerprint=$(tivio_key_fingerprint "$(openssl rand -hex 16)") || exit 1
+    printf 'FORMAT_VERSION=%s\n' "$TIVIO_BACKUP_FORMAT"
+    printf 'CREATED_AT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf 'GIT_COMMIT=%s\n' "$2"
+    printf 'MIGRATION_COUNT=%s\n' "$1"
+    printf 'CREATED_BY=%s\n' "$3"
+    printf 'KEY_FINGERPRINT_KEYS=%s\n' "$(printf '%s' "$TIVIO_FINGERPRINT_KEYS" | tr ' ' ',')"
+    printf 'KEY_FINGERPRINT=%s\n' "$manifest_fingerprint"
+}
+
+# tivio_manifest_value MANIFEST_TEXT KEY: the value of KEY, empty when it is
+# missing. A key that appears twice makes the manifest invalid.
+tivio_manifest_value() {
+    manifest_matches=$(printf '%s\n' "$1" | grep -c "^$2=" || true)
+    case "$manifest_matches" in
+        0) return 0 ;;
+        1) printf '%s\n' "$1" | grep "^$2=" | cut -d= -f2- ;;
+        *) die "backup manifest lists $2 more than once" ;;
+    esac
+}
+
+# tivio_verify_backup DIR CURRENT_MIGRATION_COUNT ALLOW_MISSING_FINGERPRINT:
+# every check of a restore, before anything is changed. Dies with the reason
+# when DIR cannot be restored into this installation:
+#  - files missing, not regular files, or other files in SHA256SUMS;
+#  - a checksum that does not match;
+#  - another backup format;
+#  - another number of applied migrations (restore only into the same
+#    version);
+#  - another key fingerprint (the backup's sessions and stored credentials
+#    would be unusable here), or none, unless ALLOW_MISSING_FINGERPRINT is 1.
+tivio_verify_backup() {
+    verify_dir=$1
+    verify_current_count=$2
+    verify_allow_missing=$3
+
+    [ -d "$verify_dir" ] || die "backup directory not found: $verify_dir"
+    for verify_file in database.dump storage.tar.gz manifest.env SHA256SUMS; do
+        if [ -L "$verify_dir/$verify_file" ] || [ ! -f "$verify_dir/$verify_file" ]; then
+            die "backup is missing $verify_file (or it is not a regular file)"
+        fi
+    done
+
+    verify_sums=$(tivio_backup_read "$verify_dir/SHA256SUMS" | head -c 65536) ||
+        die "cannot read $verify_dir/SHA256SUMS"
+    verify_listed=$(printf '%s\n' "$verify_sums" | awk '
+        NF == 0 { next }
+        NF != 2 || $1 !~ /^[0-9a-f]+$/ || length($1) != 64 { print "invalid"; next }
+        { name = $2; sub(/^\*/, "", name); print name }
+    ' | sort | tr '\n' ' ')
+    [ "$verify_listed" = "database.dump manifest.env storage.tar.gz " ] ||
+        die "backup SHA256SUMS must list exactly database.dump, storage.tar.gz and manifest.env"
+    tivio_backup_sums "$verify_dir" || die "backup checksums do not match; the backup is damaged or incomplete"
+
+    verify_manifest=$(tivio_backup_read "$verify_dir/manifest.env" | head -c 65536) ||
+        die "cannot read $verify_dir/manifest.env"
+    verify_format=$(tivio_manifest_value "$verify_manifest" FORMAT_VERSION) || exit 1
+    [ "$verify_format" = "$TIVIO_BACKUP_FORMAT" ] || die "unsupported backup format: ${verify_format:-unknown}"
+
+    verify_count=$(tivio_manifest_value "$verify_manifest" MIGRATION_COUNT) || exit 1
+    case "$verify_count" in
+        ""|*[!0-9]*) die "backup manifest has an invalid migration count" ;;
+    esac
+    case "$verify_current_count" in
+        ""|*[!0-9]*) die "cannot read the migration count of this database" ;;
+    esac
+    if [ "$verify_count" -ne "$verify_current_count" ]; then
+        die "backup has $verify_count migrations, this database has $verify_current_count. A backup can only be restored into the same version: use the version that matches the backup, set up a fresh installation, start it, then restore."
+    fi
+
+    verify_fingerprint=$(tivio_manifest_value "$verify_manifest" KEY_FINGERPRINT) || exit 1
+    verify_keys=$(tivio_manifest_value "$verify_manifest" KEY_FINGERPRINT_KEYS) || exit 1
+    verify_key_names=$(printf '%s' "$TIVIO_FINGERPRINT_KEYS" | tr ' ' ',')
+    if [ -z "$verify_fingerprint" ] && [ -z "$verify_keys" ]; then
+        if [ "$verify_allow_missing" != 1 ]; then
+            die "backup has no key fingerprint (it was made before backups recorded one), so it cannot be checked against this installation's secrets ($verify_key_names). With other secrets, restored devices are signed out and stored source credentials cannot be read. If this installation has the secrets of the backed-up one, rerun with --allow-missing-fingerprint."
+        fi
+        echo "WARN backup has no key fingerprint; restoring without checking the secrets (--allow-missing-fingerprint)" >&2
+        return 0
+    fi
+    [ "$verify_keys" = "$verify_key_names" ] ||
+        die "backup key fingerprint covers ${verify_keys:-nothing}, expected $verify_key_names; it was made by another version"
+    case "$verify_fingerprint" in
+        "$TIVIO_FINGERPRINT_VERSION":*:*) ;;
+        *) die "backup has an invalid key fingerprint" ;;
+    esac
+    verify_salt=${verify_fingerprint#*:}
+    verify_salt=${verify_salt%%:*}
+    case "$verify_salt" in
+        ""|*[!0-9a-f]*) die "backup has an invalid key fingerprint" ;;
+    esac
+    [ "${#verify_salt}" -eq 32 ] || die "backup has an invalid key fingerprint"
+    verify_expected=$(tivio_key_fingerprint "$verify_salt") || exit 1
+    if [ "$verify_expected" != "$verify_fingerprint" ]; then
+        die "backup was made with other secrets ($verify_key_names) than this installation has. Restored devices would be signed out and stored source credentials unreadable. Set up this installation with the secrets of the backed-up one first (Compose: its .env; All-in-One: /config/import.env before the first start), then restore."
+    fi
+    echo "OK  Backup checksums, format, migrations ($verify_count) and key fingerprint"
+}

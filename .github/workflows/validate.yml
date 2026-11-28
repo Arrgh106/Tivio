@@ -48,10 +48,15 @@ jobs:
           sh -n tests/smoke-tivio.sh
           sh -n tests/unit-compose-names.sh
           sh -n tests/aio-config-hardening.sh
+          sh -n tests/unit-backup.sh
+          sh -n tests/smoke-aio-migrate.sh
           sh -n volumes/api/gateway-entrypoint.sh
-          for script in scripts/lib/*.sh aio/build.sh aio/build/collect-glibc.sh aio/rootfs/usr/local/lib/tivio-aio/* aio/rootfs/etc/s6-overlay/s6-rc.d/*/run; do
+          for script in scripts/lib/*.sh aio/build.sh aio/build/collect-glibc.sh aio/rootfs/usr/local/bin/tivio aio/rootfs/usr/local/lib/tivio-aio/* aio/rootfs/etc/s6-overlay/s6-rc.d/*/run; do
             sh -n "$script"
           done
+      - name: Unit tests (backup format and restore checks)
+        run: |
+          ./tests/unit-backup.sh
       - name: Unit tests (Compose names)
         run: |
           ./tests/unit-compose-names.sh

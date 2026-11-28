@@ -8,10 +8,11 @@
 # Settings files are written like .env: one KEY=value per line, the value
 # unquoted up to the end of the line.
 
-# envfile_get FILE KEY: the value of the first KEY= line, empty when there
-# is none.
+# envfile_get FILE KEY: the value of the last KEY= line (a later duplicate
+# wins, as in Docker Compose and the All-in-One runtime settings), empty
+# when there is none.
 envfile_get() {
-    grep "^$2=" "$1" | head -n 1 | cut -d= -f2-
+    grep "^$2=" "$1" | tail -n 1 | cut -d= -f2-
 }
 
 # envfile_set FILE KEY VALUE: replace the KEY= line or append one. The file

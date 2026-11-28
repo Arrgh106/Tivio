@@ -18,13 +18,31 @@ die() {
 }
 
 # Shared with the All-in-One image (aio/): settings files, value checks,
-# secrets, migrations, instance settings, avatar assets and service checks.
+# secrets, migrations, instance settings, avatar assets, service checks and
+# the backup format.
 . "$ROOT/scripts/lib/env.sh"
 . "$ROOT/scripts/lib/secrets.sh"
 . "$ROOT/scripts/lib/instance.sh"
+. "$ROOT/scripts/lib/backup.sh"
 
 tivio_psql() {
     docker compose exec -T db psql "$@"
+}
+
+tivio_pg_tool() {
+    docker compose exec -T db "$@"
+}
+
+tivio_secret_value() {
+    env_value "$1"
+}
+
+tivio_backup_read() {
+    cat "$1"
+}
+
+tivio_backup_sums() {
+    (cd "$1" && sha256sum -c SHA256SUMS)
 }
 
 require_env() {
@@ -536,17 +554,11 @@ check_services() {
         "$(env_value SUPABASE_PUBLIC_URL)" "$expected_discovery_key"
 }
 
-# A domain deployment is reachable from the internet: anyone could create an
-# account through GoTrue's public sign-up unless it is disabled.
+# A domain deployment is reachable from the internet (scripts/lib/instance.sh).
 check_signup_settings() {
     [ "$(deployment_proxy_mode)" != "local" ] || return 0
-    disable_signup=$(env_value DISABLE_SIGNUP 2>/dev/null || true)
-    if [ "$disable_signup" = "true" ]; then
-        echo "OK  Public sign-up disabled"
-    else
-        echo "WARN DISABLE_SIGNUP is not true: anyone who can reach this domain can create an account." >&2
-        echo "     Set DISABLE_SIGNUP=true in .env and run ./tivio up (see https://arrgh106.github.io/Tivio/guides/accounts-and-profiles/)." >&2
-    fi
+    tivio_check_signup "$(env_value DISABLE_SIGNUP 2>/dev/null || true)" \
+        "Set DISABLE_SIGNUP=true in .env and run ./tivio up"
 }
 
 doctor() {
@@ -592,30 +604,18 @@ import_account() {
     set_env IMPORT_ACCOUNT_AFTER_UP false
 }
 
+# create_backup: a backup in the format of scripts/lib/backup.sh under
+# backups/; the writers must be stopped. Sets LAST_BACKUP_PATH.
 create_backup() {
     require_env
     require_docker
     command -v openssl >/dev/null 2>&1 || die "openssl is required"
     mkdir -p backups
     db_name=$(env_value POSTGRES_DB)
-    backup_id="tivio-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 3)"
-    target="$ROOT/backups/$backup_id"
+    target="$ROOT/backups/$(tivio_backup_id)"
     mkdir -m 700 "$target"
 
-    docker compose exec -T db pg_dump \
-        -U supabase_admin \
-        -d "$db_name" \
-        --format=custom \
-        --data-only \
-        --no-owner \
-        --no-privileges \
-        --schema=public \
-        --schema=auth \
-        --schema=storage \
-        --schema=tivio_private \
-        --schema=tivio_migrations \
-        --schema=tivio \
-        > "$target/database.dump"
+    tivio_dump_database "$db_name" > "$target/database.dump"
 
     host_uid=$(id -u)
     host_gid=$(id -g)
@@ -628,13 +628,8 @@ create_backup() {
         -c 'tar -czf /backup/storage.tar.gz -C /var/lib/storage . && chown "$HOST_UID:$HOST_GID" /backup/storage.tar.gz'
 
     git_commit=$(git rev-parse HEAD 2>/dev/null || printf 'unknown')
-    migration_count=$(docker compose exec -T db psql -U supabase_admin -d "$db_name" -Atc "select count(*) from tivio_migrations.schema_migrations")
-    {
-        printf 'FORMAT_VERSION=1\n'
-        printf 'CREATED_AT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        printf 'GIT_COMMIT=%s\n' "$git_commit"
-        printf 'MIGRATION_COUNT=%s\n' "$migration_count"
-    } > "$target/manifest.env"
+    migration_count=$(tivio_migration_count "$db_name")
+    tivio_write_manifest "$migration_count" "$git_commit" compose > "$target/manifest.env"
 
     (
         cd "$target"
@@ -670,45 +665,43 @@ stop_writers() {
 }
 
 restore() {
-    require_env
-    require_docker
-    ensure_external_proxy_network
-    command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required"
-
+    case "${1:-}" in
+        -h|--help) usage; return ;;
+    esac
     [ $# -ge 1 ] || die "restore needs a backup directory"
     backup_dir=$1
     shift
-    [ "${1:-}" = "--yes" ] || die "restore is destructive; rerun with: ./tivio restore $backup_dir --yes"
-    ensure_tivio_secrets
-    ensure_tivio_proxy_hops
+    restore_confirmed=0
+    allow_missing_fingerprint=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --yes) restore_confirmed=1 ;;
+            --allow-missing-fingerprint) allow_missing_fingerprint=1 ;;
+            *) die "unknown restore option: $1" ;;
+        esac
+        shift
+    done
+    [ "$restore_confirmed" -eq 1 ] || die "restore is destructive; rerun with: ./tivio restore $backup_dir --yes"
+
+    require_env
+    require_docker
+    command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required"
+    command -v openssl >/dev/null 2>&1 || die "openssl is required"
 
     case "$backup_dir" in
         /*) ;;
         *) backup_dir="$ROOT/$backup_dir" ;;
     esac
 
-    [ -d "$backup_dir" ] || die "backup directory not found: $backup_dir"
-    for file in database.dump storage.tar.gz manifest.env SHA256SUMS; do
-        [ -f "$backup_dir/$file" ] || die "backup is missing $file"
-    done
-
-    format_version=$(grep '^FORMAT_VERSION=' "$backup_dir/manifest.env" | cut -d= -f2-)
-    [ "$format_version" = "1" ] || die "unsupported backup format: ${format_version:-unknown}"
-    (
-        cd "$backup_dir"
-        sha256sum -c SHA256SUMS
-    )
-
-    backup_migration_count=$(grep '^MIGRATION_COUNT=' "$backup_dir/manifest.env" | cut -d= -f2-)
-    case "$backup_migration_count" in
-        ""|*[!0-9]*) die "backup manifest has an invalid migration count" ;;
-    esac
+    # Every check before the first change (also to .env): files, checksums,
+    # format, migration count and key fingerprint.
     db_name=$(env_value POSTGRES_DB)
-    current_migration_count=$(docker compose exec -T db psql -U supabase_admin -d "$db_name" -Atc "select count(*) from tivio_migrations.schema_migrations")
-    if [ "$backup_migration_count" -ne "$current_migration_count" ]; then
-        die "backup has $backup_migration_count migrations, this database has $current_migration_count. A backup can only be restored into the same version: check out the version that matches the backup, set up a fresh database, run ./tivio up, then restore."
-    fi
+    current_migration_count=$(tivio_migration_count "$db_name")
+    tivio_verify_backup "$backup_dir" "$current_migration_count" "$allow_missing_fingerprint"
 
+    ensure_tivio_secrets
+    ensure_tivio_proxy_hops
+    ensure_external_proxy_network
     stop_writers
     trap 'docker compose up -d >/dev/null 2>&1 || true' 0 1 2 15
     echo "Creating a safety backup before restore..."
@@ -716,32 +709,8 @@ restore() {
     trap - 0 1 2 15
     echo "Safety backup written to $LAST_BACKUP_PATH"
 
-    docker compose exec -T db psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$db_name" <<'SQL'
-DO $$
-DECLARE
-    table_list text;
-BEGIN
-    SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')
-    INTO table_list
-    FROM pg_tables
-    WHERE schemaname IN ('public', 'auth', 'storage', 'tivio_private', 'tivio_migrations', 'tivio');
-
-    IF table_list IS NOT NULL THEN
-        EXECUTE 'TRUNCATE TABLE ' || table_list || ' RESTART IDENTITY CASCADE';
-    END IF;
-END
-$$;
-SQL
-
-    docker compose exec -T db pg_restore \
-        -U supabase_admin \
-        -d "$db_name" \
-        --data-only \
-        --disable-triggers \
-        --no-owner \
-        --no-privileges \
-        --exit-on-error \
-        < "$backup_dir/database.dump"
+    tivio_truncate_backup_tables "$db_name"
+    tivio_restore_database "$db_name" < "$backup_dir/database.dump"
 
     docker compose run --rm --no-deps \
         --entrypoint sh \
@@ -779,7 +748,8 @@ Commands:
   credentials                             Show Tivio and client details
   import-account [--email EMAIL] [--yes]  Import an official Nuvio account
   backup                                  Back up database (with Tivio) and local Storage
-  restore BACKUP_DIR --yes                Restore database and local Storage
+  restore BACKUP_DIR --yes [--allow-missing-fingerprint]
+                                          Restore database and local Storage
   pull                                    Pull pinned container images
 EOF
 }

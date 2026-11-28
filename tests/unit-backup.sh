@@ -1,0 +1,308 @@
+#!/bin/sh
+# Unit tests for the backup format (scripts/lib/backup.sh): the key
+# fingerprint, every reason for a restore to stop, and that ./tivio restore
+# stops before its first change. No containers: ./tivio runs against a fake
+# docker command that answers the read-only calls and records all others.
+# Needs openssl and sha256sum.
+set -eu
+
+REPO=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/tivio-unit-backup.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+
+failures=0
+pass() { echo "PASS $*"; }
+fail() { echo "FAIL $*" >&2; failures=$((failures + 1)); }
+
+# --- The library with stub hooks ---------------------------------------------
+
+die() {
+    echo "Error: $*" >&2
+    exit 1
+}
+. "$REPO/scripts/lib/env.sh"
+. "$REPO/scripts/lib/secrets.sh"
+. "$REPO/scripts/lib/backup.sh"
+
+SECRETS="$WORK/secrets.env"
+tivio_secret_value() { envfile_get "$SECRETS" "$1"; }
+tivio_backup_read() { cat "$1"; }
+tivio_backup_sums() { (cd "$1" && sha256sum -c SHA256SUMS >/dev/null 2>&1); }
+tivio_psql() { die "tivio_psql is not used in these tests"; }
+tivio_pg_tool() { die "tivio_pg_tool is not used in these tests"; }
+
+new_secrets() {
+    cp "$REPO/.env.example" "$SECRETS"
+    tivio_fill_secrets "$SECRETS"
+}
+
+# expect_die NAME PATTERN COMMAND...: COMMAND exits non-zero and its error
+# output contains PATTERN.
+expect_die() {
+    expect_name=$1
+    expect_pattern=$2
+    shift 2
+    if ( "$@" ) > "$WORK/out" 2> "$WORK/err"; then
+        fail "$expect_name: succeeded"
+    elif grep -Fq -- "$expect_pattern" "$WORK/err"; then
+        pass "$expect_name"
+    else
+        fail "$expect_name: unexpected message: $(cat "$WORK/err")"
+    fi
+}
+
+expect_ok() {
+    expect_name=$1
+    shift
+    if ( "$@" ) > "$WORK/out" 2> "$WORK/err"; then
+        pass "$expect_name"
+    else
+        fail "$expect_name: $(cat "$WORK/err")"
+    fi
+}
+
+# make_backup DIR COUNT: a backup of format 1 for the current secrets (fake
+# dump and archive: the checks never look inside them).
+make_backup() {
+    mkdir -p "$1"
+    printf 'PGDMP fake dump\n' > "$1/database.dump"
+    printf 'fake archive\n' | gzip > "$1/storage.tar.gz"
+    tivio_write_manifest "$2" 0123456789abcdef unit > "$1/manifest.env"
+    resum "$1"
+}
+
+resum() {
+    (cd "$1" && sha256sum database.dump storage.tar.gz manifest.env > SHA256SUMS)
+}
+
+# --- Fingerprint -------------------------------------------------------------
+
+SALT=00112233445566778899aabbccddeeff
+cat > "$SECRETS" <<'EOF'
+JWT_SECRET=jwt-secret-value
+ANON_KEY=anon.key.value
+TIVIO_SECRET_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+POSTGRES_PASSWORD=first-password
+EOF
+# Known answer: HMAC-SHA256 keyed with the salt over "KEY=value\n" for
+# JWT_SECRET, ANON_KEY, TIVIO_SECRET_KEY (checked with Python's hmac too).
+expected="v1:$SALT:871881ceaf5d98a3fc019281970a3d8e07b38ddb7925300bb0a08e247fb32aa2"
+fingerprint=$(tivio_key_fingerprint "$SALT")
+[ "$fingerprint" = "$expected" ] && pass "fingerprint known answer" || fail "fingerprint known answer: $fingerprint"
+
+case "$fingerprint" in
+    *jwt-secret-value*|*anon.key.value*|*0123456789abcdef0123456789abcdef0123*) fail "fingerprint contains a secret" ;;
+    *) pass "fingerprint does not contain the secrets" ;;
+esac
+
+other_salt=$(tivio_key_fingerprint ffeeddccbbaa99887766554433221100)
+[ "${other_salt##*:}" != "${fingerprint##*:}" ] && pass "another salt gives another fingerprint" || fail "salt has no effect"
+
+for changed_key in JWT_SECRET ANON_KEY TIVIO_SECRET_KEY; do
+    cp "$SECRETS" "$WORK/secrets.saved"
+    envfile_set "$SECRETS" "$changed_key" "changed-value"
+    if [ "$(tivio_key_fingerprint "$SALT")" != "$expected" ]; then
+        pass "fingerprint covers $changed_key"
+    else
+        fail "fingerprint ignores $changed_key"
+    fi
+    cp "$WORK/secrets.saved" "$SECRETS"
+done
+envfile_set "$SECRETS" POSTGRES_PASSWORD other-password
+[ "$(tivio_key_fingerprint "$SALT")" = "$expected" ] && pass "fingerprint ignores POSTGRES_PASSWORD (not in the data)" || fail "fingerprint covers POSTGRES_PASSWORD"
+
+envfile_set "$SECRETS" TIVIO_SECRET_KEY generate-me
+expect_die "fingerprint refuses a missing secret" "TIVIO_SECRET_KEY is not configured" tivio_key_fingerprint "$SALT"
+expect_die "fingerprint refuses a bad salt" "invalid key fingerprint salt" tivio_key_fingerprint "not-hex"
+
+# The pgsodium root key is deliberately not covered: no backed-up data may
+# depend on it.
+if grep -Eil 'pgsodium|vault\.' "$REPO"/database/migrations/*.sql >/dev/null 2>&1; then
+    fail "a migration uses pgsodium or Vault: the key fingerprint (scripts/lib/backup.sh) must cover the pgsodium root key"
+else
+    pass "no migration uses pgsodium or Vault"
+fi
+case " $TIVIO_BACKUP_SCHEMAS " in
+    *" vault "*|*" pgsodium "*) fail "the backup holds pgsodium-encrypted schemas" ;;
+    *) pass "the backup schemas hold no pgsodium/Vault data" ;;
+esac
+
+# --- tivio_verify_backup -----------------------------------------------------
+
+new_secrets
+B="$WORK/backups/good"
+make_backup "$B" 17
+grep -q '^KEY_FINGERPRINT=v1:[0-9a-f]\{32\}:[0-9a-f]\{64\}$' "$B/manifest.env" && pass "manifest has a fingerprint" || fail "manifest fingerprint line"
+grep -qx 'KEY_FINGERPRINT_KEYS=JWT_SECRET,ANON_KEY,TIVIO_SECRET_KEY' "$B/manifest.env" && pass "manifest names the fingerprint keys" || fail "manifest key list"
+grep -qx 'FORMAT_VERSION=1' "$B/manifest.env" && pass "format stays 1" || fail "format version"
+for secret_name in $TIVIO_SECRET_NAMES; do
+    secret_value=$(envfile_get "$SECRETS" "$secret_name")
+    if grep -Fq -- "$secret_value" "$B/manifest.env"; then
+        fail "manifest contains $secret_name"
+    fi
+done
+pass "manifest contains no secret value"
+
+expect_ok "matching backup is accepted" tivio_verify_backup "$B" 17 0
+expect_die "other migration count" "backup has 17 migrations, this database has 18" tivio_verify_backup "$B" 18 0
+expect_die "unreadable current count" "cannot read the migration count" tivio_verify_backup "$B" "" 0
+
+cp "$SECRETS" "$WORK/secrets.saved"
+envfile_set "$SECRETS" JWT_SECRET "$(openssl rand -hex 32)"
+expect_die "other JWT_SECRET" "backup was made with other secrets" tivio_verify_backup "$B" 17 0
+expect_die "other secrets even with --allow-missing-fingerprint" "backup was made with other secrets" tivio_verify_backup "$B" 17 1
+cp "$WORK/secrets.saved" "$SECRETS"
+envfile_set "$SECRETS" TIVIO_SECRET_KEY "$(openssl rand -hex 32)"
+expect_die "other TIVIO_SECRET_KEY" "backup was made with other secrets" tivio_verify_backup "$B" 17 0
+cp "$WORK/secrets.saved" "$SECRETS"
+
+# A backup of the launcher before the fingerprint existed.
+O="$WORK/backups/old"
+mkdir -p "$O"
+cp "$B/database.dump" "$B/storage.tar.gz" "$O/"
+printf 'FORMAT_VERSION=1\nCREATED_AT=2026-11-01T00:00:00Z\nGIT_COMMIT=unknown\nMIGRATION_COUNT=17\n' > "$O/manifest.env"
+resum "$O"
+expect_die "backup without fingerprint is refused" "backup has no key fingerprint" tivio_verify_backup "$O" 17 0
+expect_ok "backup without fingerprint with --allow-missing-fingerprint" tivio_verify_backup "$O" 17 1
+grep -q "WARN backup has no key fingerprint" "$WORK/err" && pass "missing fingerprint warns" || fail "missing fingerprint warning"
+expect_die "old backup still needs the same migrations" "backup has 17 migrations, this database has 16" tivio_verify_backup "$O" 16 1
+
+# Damaged and crafted backups.
+T="$WORK/backups/tampered"
+cp -R "$B" "$T"
+printf 'x' >> "$T/database.dump"
+expect_die "changed dump fails the checksum" "backup checksums do not match" tivio_verify_backup "$T" 17 0
+
+rm -rf "$T"; cp -R "$B" "$T"
+sed -i 's/^MIGRATION_COUNT=17$/MIGRATION_COUNT=18/' "$T/manifest.env"
+expect_die "edited manifest fails the checksum" "backup checksums do not match" tivio_verify_backup "$T" 18 0
+
+rm -rf "$T"; cp -R "$B" "$T"
+sed -i '/^KEY_FINGERPRINT=/d; /^KEY_FINGERPRINT_KEYS=/d' "$T/manifest.env"
+resum "$T"
+expect_die "removed fingerprint is refused" "backup has no key fingerprint" tivio_verify_backup "$T" 17 0
+
+rm -rf "$T"; cp -R "$B" "$T"
+sed -i 's/^KEY_FINGERPRINT_KEYS=.*/KEY_FINGERPRINT_KEYS=POSTGRES_PASSWORD/' "$T/manifest.env"
+resum "$T"
+expect_die "fingerprint over other keys is refused" "backup key fingerprint covers POSTGRES_PASSWORD" tivio_verify_backup "$T" 17 0
+
+rm -rf "$T"; cp -R "$B" "$T"
+sed -i '/^KEY_FINGERPRINT_KEYS=/d' "$T/manifest.env"
+resum "$T"
+expect_die "fingerprint without its key list is refused" "backup key fingerprint covers nothing" tivio_verify_backup "$T" 17 0
+
+rm -rf "$T"; cp -R "$B" "$T"
+sed -i 's/^KEY_FINGERPRINT=v1:/KEY_FINGERPRINT=v9:/' "$T/manifest.env"
+resum "$T"
+expect_die "unknown fingerprint version is refused" "invalid key fingerprint" tivio_verify_backup "$T" 17 0
+
+rm -rf "$T"; cp -R "$B" "$T"
+printf 'MIGRATION_COUNT=17\n' >> "$T/manifest.env"
+resum "$T"
+expect_die "duplicate manifest key is refused" "lists MIGRATION_COUNT more than once" tivio_verify_backup "$T" 17 0
+
+rm -rf "$T"; cp -R "$B" "$T"
+sed -i 's/^FORMAT_VERSION=1$/FORMAT_VERSION=2/' "$T/manifest.env"
+resum "$T"
+expect_die "other format is refused" "unsupported backup format: 2" tivio_verify_backup "$T" 17 0
+
+rm -rf "$T"; cp -R "$B" "$T"
+printf 'secret\n' > "$WORK/outside"
+(cd "$T" && sha256sum database.dump storage.tar.gz manifest.env ../../outside > SHA256SUMS)
+expect_die "SHA256SUMS with other files is refused" "must list exactly" tivio_verify_backup "$T" 17 0
+
+rm -rf "$T"; cp -R "$B" "$T"
+rm "$T/storage.tar.gz"
+ln -s "$B/storage.tar.gz" "$T/storage.tar.gz"
+expect_die "symlinked backup file is refused" "backup is missing storage.tar.gz" tivio_verify_backup "$T" 17 0
+
+rm -rf "$T"; cp -R "$B" "$T"
+rm "$T/database.dump"
+expect_die "missing dump is refused" "backup is missing database.dump" tivio_verify_backup "$T" 17 0
+expect_die "missing directory is refused" "backup directory not found" tivio_verify_backup "$WORK/backups/none" 17 0
+
+# --- ./tivio restore stops before its first change ---------------------------
+
+P="$WORK/project"
+mkdir -p "$P/scripts/lib" "$P/bin" "$P/backups"
+cp "$REPO/tivio" "$REPO/.env.example" "$REPO/versions.env" "$P/"
+cp "$REPO"/scripts/lib/*.sh "$P/scripts/lib/"
+cp "$REPO/.env.example" "$P/.env"
+(cd "$P" && tivio_fill_secrets .env)
+# The fake docker: version answers, the migration count from $FAKE_COUNT,
+# every call recorded in $FAKE_LOG.
+cat > "$P/bin/docker" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_LOG"
+case "$*" in
+    "compose version") echo "Docker Compose version v2.30.0" ;;
+    "compose version --short") echo "2.30.0" ;;
+    "compose config --services") printf 'db\nauth\nrest\nstorage\ntivio\n' ;;
+    *"psql -U supabase_admin -d postgres -Atc select count(*) from tivio_migrations.schema_migrations") echo "$FAKE_COUNT" ;;
+    *) exit 0 ;;
+esac
+EOF
+chmod +x "$P/bin/docker"
+
+# A backup of this project (its .env secrets).
+SECRETS="$P/.env"
+make_backup "$P/backups/tivio-unit" 17
+
+# run_restore NAME PATTERN COUNT ARG...: ./tivio restore fails with PATTERN
+# and nothing but read-only docker calls happened; .env is unchanged.
+run_restore() {
+    run_name=$1
+    run_pattern=$2
+    FAKE_COUNT=$3
+    shift 3
+    FAKE_LOG="$WORK/docker.log"
+    : > "$FAKE_LOG"
+    export FAKE_COUNT FAKE_LOG
+    env_before=$(sha256sum < "$P/.env")
+    backups_before=$(ls "$P/backups")
+    if (cd "$P" && PATH="$P/bin:$PATH" COMPOSE_FILE=compose.yml ./tivio restore "$@") > "$WORK/out" 2> "$WORK/err"; then
+        fail "$run_name: restore succeeded"
+        return
+    fi
+    grep -Fq -- "$run_pattern" "$WORK/err" || { fail "$run_name: unexpected message: $(cat "$WORK/err")"; return; }
+    unexpected=$(grep -Ev '^compose version( --short)?$|select count\(\*\) from tivio_migrations\.schema_migrations$' "$FAKE_LOG" || true)
+    [ -z "$unexpected" ] || { fail "$run_name: changing docker calls: $unexpected"; return; }
+    [ "$(sha256sum < "$P/.env")" = "$env_before" ] || { fail "$run_name: .env changed"; return; }
+    [ "$(ls "$P/backups")" = "$backups_before" ] || { fail "$run_name: a backup was written"; return; }
+    pass "$run_name"
+}
+
+run_restore "launcher: no --yes" "restore is destructive" 17 backups/tivio-unit
+run_restore "launcher: migration count" "backup has 17 migrations, this database has 18" 18 backups/tivio-unit --yes
+cp "$P/.env" "$WORK/env.saved"
+envfile_set "$P/.env" ANON_KEY "$(tivio_sign_token "$(envfile_get "$P/.env" JWT_SECRET)" anon 1 2)"
+run_restore "launcher: other ANON_KEY" "backup was made with other secrets" 17 backups/tivio-unit --yes
+cp "$WORK/env.saved" "$P/.env"
+# Without TIVIO_SECRET_KEY the launcher would generate one; the check comes
+# first and stops (an old installation needs --allow-missing-fingerprint).
+envfile_set "$P/.env" TIVIO_SECRET_KEY generate-me
+run_restore "launcher: missing TIVIO_SECRET_KEY stops before generating it" "TIVIO_SECRET_KEY is not configured" 17 backups/tivio-unit --yes
+cp "$WORK/env.saved" "$P/.env"
+mkdir -p "$P/backups/old"
+cp "$O"/* "$P/backups/old/"
+run_restore "launcher: backup without fingerprint" "--allow-missing-fingerprint" 17 backups/old --yes
+run_restore "launcher: unknown option" "unknown restore option: --force" 17 backups/tivio-unit --yes --force
+
+# The accepted case gets past every check to the first change (stopping
+# the services); the fake docker cannot do the rest.
+FAKE_LOG="$WORK/docker.log"; FAKE_COUNT=17; export FAKE_LOG FAKE_COUNT
+: > "$FAKE_LOG"
+(cd "$P" && PATH="$P/bin:$PATH" COMPOSE_FILE=compose.yml ./tivio restore backups/tivio-unit --yes) > "$WORK/out" 2> "$WORK/err" || true
+if grep -q "OK  Backup checksums, format, migrations (17) and key fingerprint" "$WORK/out" &&
+    grep -q '^compose stop' "$FAKE_LOG"; then
+    pass "launcher: matching backup passes the checks"
+else
+    fail "launcher: matching backup: $(cat "$WORK/err")"
+fi
+
+if [ "$failures" -ne 0 ]; then
+    echo "unit-backup: $failures FAILED" >&2
+    exit 1
+fi
+echo "unit-backup: OK"

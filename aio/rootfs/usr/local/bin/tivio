@@ -1,0 +1,12 @@
+#!/bin/sh
+# The operator tool of the All-in-One container:
+#   docker exec CONTAINER tivio doctor|backup|restore|credentials|import-account
+# It runs as root with an empty environment (only TERM is kept for the
+# prompts of import-account); /usr/local/lib/tivio-aio/tool does the work.
+PATH=/command:/usr/local/bin:/usr/bin:/bin
+export PATH
+if [ "$(id -u)" -ne 0 ]; then
+    echo "tivio: error: run as root (docker exec without --user)" >&2
+    exit 1
+fi
+exec env -i HOME=/root TERM="${TERM:-dumb}" /usr/local/lib/tivio-aio/tool "$@"

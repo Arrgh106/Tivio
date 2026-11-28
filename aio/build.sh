@@ -27,4 +27,10 @@ while IFS= read -r line || [ -n "$line" ]; do
     export "$key=${line#*=}"
 done < versions.env
 
+# The source commit for backup manifests (empty outside a git checkout).
+if [ -z "${TIVIO_GIT_COMMIT:-}" ]; then
+    TIVIO_GIT_COMMIT=$(git rev-parse HEAD 2>/dev/null || printf 'unknown')
+fi
+export TIVIO_GIT_COMMIT
+
 exec docker buildx bake -f aio/docker-bake.hcl "$@" aio
