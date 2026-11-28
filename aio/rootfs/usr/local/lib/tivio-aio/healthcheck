@@ -1,0 +1,28 @@
+#!/bin/sh
+# Docker HEALTHCHECK: every service is up and has reported readiness to s6,
+# and Tivio, the gateway and the public Caddy listener answer.
+PATH=/command:/usr/local/bin:/usr/bin:/bin
+export PATH
+
+for service in db auth rest imgproxy storage gateway functions tivio caddy; do
+    state=$(s6-svstat -o up,ready "/run/service/$service" 2>/dev/null) || {
+        echo "$service: not supervised"
+        exit 1
+    }
+    [ "$state" = "true true" ] || {
+        echo "$service: not ready ($state)"
+        exit 1
+    }
+done
+
+curl -fsS -o /dev/null --max-time 5 http://127.0.0.1:8080/manage/healthz || { echo "tivio: /manage/healthz failed"; exit 1; }
+wget -q -T 5 -O /dev/null http://127.0.0.1:8000/.well-known/nuvio || { echo "gateway: discovery failed"; exit 1; }
+
+mode=$(sed -n 's/^mode=//p' /run/tivio/mode 2>/dev/null)
+if [ "$mode" = bundled ]; then
+    domain=$(sed -n 's/^domain=//p' /run/tivio/mode)
+    curl -s -o /dev/null --max-time 5 -H "Host: $domain" http://127.0.0.1:80/health || { echo "caddy: port 80 does not answer"; exit 1; }
+else
+    curl -fsS -o /dev/null --max-time 5 http://127.0.0.1:80/health || { echo "caddy: /health failed"; exit 1; }
+fi
+echo ok

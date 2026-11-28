@@ -14,6 +14,9 @@
 {
 	admin off
 	persist_config off
+	# Empty in Compose. The All-in-One image sets "default_bind 127.0.0.1":
+	# there the gateway is the internal listener of the container only.
+	{$TIVIO_GATEWAY_BIND_OPTION}
 }
 
 # kong_error STATUS MESSAGE: Kong's own JSON error body.

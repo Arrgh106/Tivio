@@ -1,0 +1,324 @@
+#!/bin/sh
+# s6-rc oneshot "init" (runs as root with the container environment, before
+# every other service):
+#  1. the /config layout and its owners,
+#  2. the secrets: /config/secrets.env, created on the first start from
+#     /config/import.env and the container variables, missing ones generated,
+#  3. the settings: .env.example defaults, the public URL and proxy mode,
+#     /config/overrides.env, container variables,
+#  4. /run/tivio/runtime.env for the services and the host names of the
+#     Compose services on loopback.
+# Secret values are never printed.
+set -eu
+. /usr/local/lib/tivio-aio/common.sh
+umask 077
+
+CONFIG=$TIVIO_CONFIG
+SECRETS=$CONFIG/secrets.env
+IMPORT=$CONFIG/import.env
+IMPORTED=$CONFIG/imported.env
+OVERRIDES=$CONFIG/overrides.env
+DEFAULTS=$TIVIO_SHARE/.env.example
+
+# Settings of the Compose launcher that have no meaning in this container:
+# Compose files, host ports, the proxy network and the image pins. The
+# database address is fixed (all services run here).
+is_compose_only_key() {
+    case "$1" in
+        COMPOSE_FILE|COMPOSE_PROJECT_NAME|TIVIO_PROXY_PORT|TIVIO_PROXY_NETWORK|TIVIO_PORT|ACCOUNT_DASHBOARD_PORT|KONG_HTTP_PORT|IMPORT_ACCOUNT_AFTER_UP|POSTGRES_HOST|POSTGRES_PORT|*_IMAGE) return 0 ;;
+    esac
+    return 1
+}
+
+# Settings that follow from TIVIO_DOMAIN / TIVIO_PUBLIC_URL / the proxy mode
+# on every start. An import.env does not carry them over (the old domain
+# would otherwise stick); overrides.env and container variables still win.
+is_derived_key() {
+    case "$1" in
+        TIVIO_PROXY_MODE|TIVIO_PROXY_HOPS|SUPABASE_PUBLIC_URL|API_EXTERNAL_URL|SITE_URL|ADDITIONAL_REDIRECT_URLS|MAILER_EXTERNAL_HOSTS|WEBAUTHN_RP_ID|WEBAUTHN_RP_ORIGINS) return 0 ;;
+    esac
+    return 1
+}
+
+is_secret_key() {
+    for secret_name in $TIVIO_SECRET_NAMES; do
+        [ "$1" = "$secret_name" ] && return 0
+    done
+    return 1
+}
+
+# read_settings FILE: the KEY=value lines of a .env-style file. Values in
+# matching single or double quotes lose them; nothing is evaluated.
+read_settings() {
+    sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}\([A-Za-z_][A-Za-z0-9_]*\)=\(.*\)$/\2=\3/p' "$1" |
+        sed -e "s/^\([^=]*\)=\"\(.*\)\"$/\1=\2/" -e "s/^\([^=]*\)='\(.*\)'$/\1=\2/" -e 's/\r$//'
+}
+
+# container_value KEY: the container variable KEY, empty when unset.
+container_value() {
+    eval "printf '%s' \"\${$1-}\""
+}
+
+# Keys that may be set as container variables: every .env key plus the
+# settings of this image.
+settings_keys() {
+    { read_settings "$DEFAULTS" | cut -d= -f1; printf '%s\n' TIVIO_PUBLIC_URL; } | sort -u
+}
+
+# --- 1. Layout and owners ----------------------------------------------------
+
+PUID=${PUID:-99}
+PGID=${PGID:-100}
+case "$PUID$PGID" in
+    *[!0-9]*) die "PUID and PGID must be numbers" ;;
+esac
+
+[ -d "$CONFIG" ] || die "$CONFIG is missing; mount a host directory there"
+mkdir -p "$CONFIG/postgres/data" "$CONFIG/storage" "$CONFIG/caddy/data" "$CONFIG/caddy/config" \
+    "$CONFIG/cache/functions" "$CONFIG/backups" "$CONFIG/exports" \
+    "$TIVIO_RUN" "$TIVIO_RUN/gateway"
+chmod 0700 "$TIVIO_RUN"
+
+# owned_by USER:GROUP DIR: recursive chown only when something differs, so a
+# start does not rewrite every file.
+owned_by() {
+    owner_uid=$(id -u "${1%%:*}" 2>/dev/null || printf '%s' "${1%%:*}")
+    owner_gid=$(getent group "${1#*:}" 2>/dev/null | cut -d: -f3)
+    [ -n "$owner_gid" ] || owner_gid=${1#*:}
+    if [ -n "$(find "$2" \( ! -user "$owner_uid" -o ! -group "$owner_gid" \) -print | head -n 1)" ]; then
+        chown -R "$owner_uid:$owner_gid" "$2"
+    fi
+}
+
+chown "$PUID:$PGID" "$CONFIG"
+chmod 0755 "$CONFIG"
+# Postgres: its own user, data directory 0700; the pgsodium root key lives
+# next to it (/etc/postgresql-custom/pgsodium_root.key points there).
+owned_by postgres:postgres "$CONFIG/postgres"
+chmod 0700 "$CONFIG/postgres" "$CONFIG/postgres/data"
+[ ! -f "$CONFIG/postgres/pgsodium_root.key" ] || chmod 0600 "$CONFIG/postgres/pgsodium_root.key"
+owned_by tivio-storage:tivio-storage "$CONFIG/storage"
+chmod 0750 "$CONFIG/storage"
+owned_by tivio-caddy:tivio-caddy "$CONFIG/caddy"
+chmod 0700 "$CONFIG/caddy"
+owned_by tivio-functions:tivio-functions "$CONFIG/cache"
+chmod 0700 "$CONFIG/cache"
+chown tivio-caddy:tivio-caddy "$TIVIO_RUN/gateway"
+# Backups, exports and the readable configuration: PUID/PGID.
+owned_by "$PUID:$PGID" "$CONFIG/backups"
+owned_by "$PUID:$PGID" "$CONFIG/exports"
+chmod 0700 "$CONFIG/backups" "$CONFIG/exports"
+
+# --- 2. Secrets --------------------------------------------------------------
+
+if [ ! -f "$SECRETS" ]; then
+    secrets_temp=$(mktemp "$CONFIG/secrets.env.tmp.XXXXXX")
+    trap 'rm -f "$secrets_temp"' EXIT
+    {
+        echo "# Deployment secrets of this Tivio installation (like the Compose .env)."
+        echo "# Created on the first start; keep a copy with your backups. Changing"
+        echo "# JWT_SECRET signs out every device, changing TIVIO_SECRET_KEY makes"
+        echo "# stored source credentials unreadable."
+    } > "$secrets_temp"
+    for key in $TIVIO_SECRET_NAMES; do
+        from_env=$(container_value "$key")
+        from_import=""
+        if [ -f "$IMPORT" ]; then
+            from_import=$(read_settings "$IMPORT" | grep "^$key=" | tail -n 1 | cut -d= -f2-)
+            tivio_secret_missing "$from_import" && from_import=""
+        fi
+        if [ -n "$from_env" ] && [ -n "$from_import" ] && [ "$from_env" != "$from_import" ]; then
+            die "$key differs between the container variable and $IMPORT; keep only one"
+        fi
+        value=${from_env:-$from_import}
+        printf '%s=%s\n' "$key" "$value" >> "$secrets_temp"
+    done
+    tivio_fill_secrets "$secrets_temp"
+    chown "$PUID:$PGID" "$secrets_temp"
+    chmod 0600 "$secrets_temp"
+    mv "$secrets_temp" "$SECRETS"
+    trap - EXIT
+    if [ -n "$tivio_generated_secrets" ]; then
+        info "generated secrets in $SECRETS: $tivio_generated_secrets"
+    else
+        info "took over all secrets into $SECRETS"
+    fi
+
+    # The other settings of the imported .env, without the secrets (now in
+    # secrets.env), the Compose-only keys and the derived ones.
+    if [ -f "$IMPORT" ]; then
+        imported_temp=$(mktemp "$CONFIG/imported.env.tmp.XXXXXX")
+        echo "# Settings taken over from import.env on the first start." > "$imported_temp"
+        read_settings "$IMPORT" | while IFS= read -r line; do
+            key=${line%%=*}
+            is_secret_key "$key" && continue
+            is_compose_only_key "$key" && continue
+            is_derived_key "$key" && continue
+            printf '%s\n' "$line"
+        done >> "$imported_temp"
+        chown "$PUID:$PGID" "$imported_temp"
+        chmod 0600 "$imported_temp"
+        mv "$imported_temp" "$IMPORTED"
+        mv "$IMPORT" "$IMPORT.done"
+        chmod 0600 "$IMPORT.done"
+        info "imported $IMPORT (now $IMPORT.done); its other settings are in $IMPORTED"
+    fi
+else
+    [ ! -f "$IMPORT" ] || info "warning: ignoring $IMPORT: this installation already has $SECRETS"
+    # A container variable must not silently replace a stored secret.
+    for key in $TIVIO_SECRET_NAMES; do
+        from_env=$(container_value "$key")
+        [ -n "$from_env" ] || continue
+        if [ "$from_env" != "$(envfile_get "$SECRETS" "$key")" ]; then
+            die "the container variable $key differs from $SECRETS; remove the variable or change the file"
+        fi
+    done
+    # Secrets added by a newer version; existing keys are checked.
+    tivio_fill_secrets "$SECRETS"
+    [ -z "$tivio_generated_secrets" ] || info "generated secrets in $SECRETS: $tivio_generated_secrets"
+    chown "$PUID:$PGID" "$SECRETS"
+    chmod 0600 "$SECRETS"
+fi
+
+# --- 3. Settings -------------------------------------------------------------
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# Layers, later ones win: .env.example < import.env < overrides.env <
+# container variables. Secrets come from secrets.env only.
+read_settings "$DEFAULTS" | while IFS= read -r line; do
+    key=${line%%=*}
+    is_secret_key "$key" && continue
+    is_compose_only_key "$key" && continue
+    # The proxy mode and the public URL have no usable default.
+    case "$key" in TIVIO_DOMAIN|TIVIO_PROXY_MODE|TIVIO_PROXY_HOPS) continue ;; esac
+    printf '%s\n' "$line"
+done > "$work/defaults"
+: > "$work/user"
+for layer in "$IMPORTED" "$OVERRIDES"; do
+    [ -f "$layer" ] || continue
+    read_settings "$layer" | while IFS= read -r line; do
+        key=${line%%=*}
+        if is_secret_key "$key"; then
+            info "warning: ignoring $key in $layer (secrets live in $SECRETS)"
+            continue
+        fi
+        is_compose_only_key "$key" && continue
+        printf '%s\n' "$line"
+    done >> "$work/user"
+done
+for key in $(settings_keys); do
+    is_secret_key "$key" && continue
+    is_compose_only_key "$key" && continue
+    value=$(container_value "$key")
+    [ -n "$value" ] || continue
+    case "$value" in
+        *"
+"*) die "the container variable $key contains a line break" ;;
+    esac
+    printf '%s=%s\n' "$key" "$value" >> "$work/user"
+done
+# TZ (set by Unraid and most templates) is the zone of the web UI unless
+# TIVIO_TIMEZONE is set.
+if ! grep -q '^TIVIO_TIMEZONE=' "$work/user" && [ -n "${TZ:-}" ]; then
+    printf 'TIVIO_TIMEZONE=%s\n' "$TZ" >> "$work/user"
+fi
+
+user_value() {
+    grep "^$1=" "$work/user" | tail -n 1 | cut -d= -f2-
+}
+
+# Public URL and proxy mode (like ./tivio setup --domain ... --proxy ...):
+#   external (default): behind a reverse proxy (NPM, SWAG, Traefik), one HTTP
+#     port (container port 80); the public URL is https://TIVIO_DOMAIN or
+#     TIVIO_PUBLIC_URL.
+#   bundled: HTTPS through Caddy on ports 80/443 with a certificate for
+#     TIVIO_DOMAIN (ACME).
+proxy_mode=$(user_value TIVIO_PROXY_MODE)
+[ -n "$proxy_mode" ] || proxy_mode=external
+validate_proxy_mode "$proxy_mode"
+domain=$(user_value TIVIO_DOMAIN)
+public_url=$(user_value TIVIO_PUBLIC_URL)
+[ -z "$domain" ] || domain=$(normalize_domain "$domain")
+if [ -n "$public_url" ]; then
+    validate_http_url "$public_url" "TIVIO_PUBLIC_URL"
+    public_url=${public_url%/}
+    case "${public_url#*://}" in
+        */*|*[!A-Za-z0-9.:-]*|"") die "TIVIO_PUBLIC_URL must be scheme://host[:port] without a path" ;;
+    esac
+fi
+if [ "$proxy_mode" = "bundled" ]; then
+    [ -n "$domain" ] || die "TIVIO_PROXY_MODE=bundled needs TIVIO_DOMAIN (the host name of the certificate)"
+    if [ -n "$public_url" ] && [ "$public_url" != "https://$domain" ]; then
+        die "with TIVIO_PROXY_MODE=bundled the public URL is https://$domain; remove TIVIO_PUBLIC_URL"
+    fi
+    public_url="https://$domain"
+    caddy_address=$domain
+else
+    if [ -z "$public_url" ]; then
+        [ -n "$domain" ] || die "set TIVIO_DOMAIN (host name of the reverse proxy) or TIVIO_PUBLIC_URL"
+        public_url="https://$domain"
+    fi
+    caddy_address=:80
+fi
+[ -n "$domain" ] || {
+    domain=${public_url#*://}
+    domain=${domain%:*}
+}
+
+{
+    printf 'TIVIO_PROXY_MODE=%s\n' "$proxy_mode"
+    printf 'TIVIO_PROXY_HOPS=%s\n' "$(tivio_proxy_hops "$proxy_mode")"
+    printf 'TIVIO_DOMAIN=%s\n' "$domain"
+    tivio_public_url_settings "$public_url"
+} > "$work/derived"
+
+# --- 4. Runtime settings -----------------------------------------------------
+
+# Last value per key wins; the file is written as sh assignments (single
+# quotes), read by the services with load_runtime_env.
+cat "$work/defaults" "$work/derived" "$work/user" > "$work/all"
+read_settings "$SECRETS" >> "$work/all"
+{
+    printf 'TIVIO_CADDY_ADDRESS=%s\n' "$caddy_address"
+    printf 'POSTGRES_HOST=db\n'
+    printf 'POSTGRES_PORT=5432\n'
+} >> "$work/all"
+runtime_temp=$(mktemp "$TIVIO_RUN/runtime.env.XXXXXX")
+awk '
+    {
+        eq = index($0, "=")
+        key = substr($0, 1, eq - 1)
+        value = substr($0, eq + 1)
+        if (!(key in values)) order[++count] = key
+        values[key] = value
+    }
+    END {
+        for (i = 1; i <= count; i++) {
+            value = values[order[i]]
+            gsub(/\047/, "\047\\\047\047", value)
+            printf "%s=\047%s\047\n", order[i], value
+        }
+    }
+' "$work/all" > "$runtime_temp"
+chmod 0600 "$runtime_temp"
+mv "$runtime_temp" "$TIVIO_RUNTIME_ENV"
+
+# Non-secret facts for the health check.
+{
+    printf 'mode=%s\n' "$proxy_mode"
+    printf 'domain=%s\n' "$domain"
+} > "$TIVIO_RUN/mode"
+chmod 0644 "$TIVIO_RUN/mode"
+chmod 0711 "$TIVIO_RUN"
+
+# The Compose service names resolve to loopback, so the configuration of the
+# Compose stack (gateway Caddyfile, service URLs) applies unchanged.
+hosts_line="127.0.0.1 db auth rest storage imgproxy functions gateway tivio"
+if ! grep -qxF "$hosts_line" /etc/hosts; then
+    printf '%s\n' "$hosts_line" >> /etc/hosts || die "cannot add the service names to /etc/hosts"
+fi
+
+proxy_hops=$(grep '^TIVIO_PROXY_HOPS=' "$work/all" | tail -n 1 | cut -d= -f2-)
+info "public URL $public_url, proxy mode $proxy_mode, proxy hops $proxy_hops"

@@ -1,0 +1,168 @@
+# All-in-One image (developer notes)
+
+`ghcr.io/arrgh106/tivio-aio` runs the whole Tivio backend of the Compose
+stack in one container, for platforms that want exactly one container
+(Unraid Community Apps). Compose stays the variant for development and CI;
+both use the same pins (`versions.env`), migrations, Edge Functions, gateway
+rules and Tivio build.
+
+User documentation lives in the docs site; this file is about how the image
+is built and how it works.
+
+## Build
+
+```sh
+aio/build.sh --load                               # this machine's platform
+AIO_PLATFORMS=linux/arm64 aio/build.sh --load     # arm64 (QEMU or arm64 builder)
+AIO_TAGS=ghcr.io/arrgh106/tivio-aio:test AIO_PLATFORMS=linux/amd64,linux/arm64 aio/build.sh --push
+```
+
+`aio/build.sh` exports every line of `versions.env` and runs
+`docker buildx bake -f aio/docker-bake.hcl`. The bake file has two targets:
+
+- `tivio`: `services/tivio` with its own Dockerfile, the image Compose runs
+  (cross-compiled, no QEMU for Rust);
+- `aio`: `aio/Dockerfile`, which gets `tivio` as the named context
+  `tivio-server`. A plain `docker build -f aio/Dockerfile .` does not work.
+
+The build context is the repository root, narrowed by
+`aio/Dockerfile.dockerignore`.
+
+### Stages
+
+| Stage | Source | What the image takes |
+|---|---|---|
+| final | `DB_IMAGE` (supabase/postgres, Alpine/musl, Postgres from Nix) | base, `docker-entrypoint.sh`, initdb |
+| `auth` | `AUTH_IMAGE` | `/usr/local/bin/auth` (static), its migrations |
+| `rest` / `rest-files` | `REST_IMAGE` | `/bin/postgrest`: amd64 static (musl) with its `/nix/store` OpenSSL config; arm64 an Ubuntu build, so glibc loader + libraries (listed via chroot) and a wrapper `/usr/local/bin/postgrest` |
+| `storage` | `STORAGE_IMAGE` (Alpine) | `/app`, the image's own `node` and its `libstdc++`/`libgcc_s` |
+| `imgproxy` | `IMGPROXY_IMAGE` (Ubuntu) | `/opt/imgproxy`, fonts, glibc loader + system libraries |
+| `functions` | `FUNCTIONS_IMAGE` (Debian) | `edge-runtime` (not the 260 MB debug file), glibc loader + libraries |
+| `caddy` | `CADDY_IMAGE` | `/usr/bin/caddy` (static) |
+| `tivio` | bake target `tivio` (distroless) | `/tivio`, glibc loader + libraries (listed via chroot) |
+| `s6` | `DB_IMAGE` | s6-overlay `S6_OVERLAY_VERSION`, SHA-256 checked |
+
+The glibc programs (imgproxy, Edge Runtime, Tivio, PostgREST on arm64) run unchanged through the
+loader of their own image: `/opt/X/glibc/ld.so --library-path /opt/X/glibc
+PROGRAM` (`aio/build/collect-glibc.sh`). The last build step runs every
+program once (`version`) on the final base.
+
+The upstream images' `ENV` is captured per stage (`image-env/*.env`) and given
+to the matching service, as in its own container.
+
+## Runtime
+
+### s6 services (`aio/rootfs/etc/s6-overlay/s6-rc.d`)
+
+```
+init (oneshot) -> db -> auth, rest, imgproxy, gateway
+                        rest + imgproxy -> storage
+                        gateway -> functions
+               all of them -> migrate (oneshot) -> tivio -> seed-avatars (oneshot) -> caddy
+```
+
+- `init`: `/config` layout and owners, secrets, settings, `/etc/hosts`.
+- Longruns start through `service NAME` (`usr/local/lib/tivio-aio/service`)
+  with `env -i` and only the variables their Compose service gets, as their
+  own user (`tivio-auth`, `tivio-rest`, `tivio-storage`, `tivio-imgproxy`,
+  `tivio-functions`, `tivio-caddy`, `tivio-tivio`; Postgres as `postgres`).
+  Readiness: `s6-notifyoncheck` with `check NAME`, the healthcheck of the
+  Compose service. Dependents start after readiness, like
+  `condition: service_healthy`.
+- `migrate`: `tivio_migrate` and `tivio_configure_instance` from
+  `scripts/lib/instance.sh`, after GoTrue and Storage have created their
+  schemas (as `./tivio up` does: base services first, then migrations).
+- `seed-avatars`: `tivio_seed_avatars` through the internal gateway.
+- `gateway`: `volumes/api/Caddyfile` with `gateway-entrypoint.sh`, unchanged,
+  bound to `127.0.0.1:8000` (`TIVIO_GATEWAY_BIND_OPTION`). Tivio (`KONG_URL`)
+  and the functions (`SUPABASE_URL`) use `http://gateway:8000`.
+- `caddy`: `volumes/proxy/caddy/Caddyfile` as the public listener
+  (`/manage`, `/addon` -> Tivio, the API paths -> gateway).
+
+The Compose service names (`db`, `auth`, `rest`, `storage`, `imgproxy`,
+`functions`, `gateway`, `tivio`) resolve to `127.0.0.1` through `/etc/hosts`,
+so URLs and the gateway configuration stay as in Compose. All internal
+services listen on loopback only; only Caddy's 80/443 are reachable from
+outside the container.
+
+Shutdown (`docker stop`): s6 stops the services in reverse dependency order.
+Postgres depends on nothing but `init` and everything depends on it, so it
+stops last, with `SIGINT` (fast shutdown, checkpoint, no recovery on the
+next start). The other services are killed after 2 s at the latest
+(`timeout-kill`) so that the database is down within Docker's default 10 s.
+The template should still set `--stop-timeout 60`.
+
+### Modes
+
+| Variable | Proxy mode (default) | HTTPS mode |
+|---|---|---|
+| `TIVIO_PROXY_MODE` | `external` | `bundled` |
+| Ports | container 80 (host e.g. 8080) | 80 and 443 |
+| Public URL | `https://TIVIO_DOMAIN` or `TIVIO_PUBLIC_URL` | `https://TIVIO_DOMAIN`, ACME certificate in `/config/caddy` |
+| `TIVIO_PROXY_HOPS` | 2 (proxy + Caddy) | 1 (Caddy) |
+
+`TIVIO_PUBLIC_URL` (`scheme://host[:port]`, no path) is for installations
+without a domain, e.g. `http://192.168.1.10:8080`; without a proxy in front,
+set `TIVIO_PROXY_HOPS=1`. The domain or URL is evaluated on every start
+(issuer, discovery, redirect URLs); devices have to sign in again after a
+change.
+
+### Settings
+
+Later layers win:
+
+1. `.env.example` (defaults of the Compose stack),
+2. derived from mode and public URL (as `./tivio set-domain`),
+3. `/config/imported.env` (non-secret settings of an `import.env`),
+4. `/config/overrides.env`,
+5. container variables with the name of any `.env` key (and `TZ` as
+   `TIVIO_TIMEZONE` unless that is set).
+
+Compose-only keys (`COMPOSE_FILE`, host ports, `TIVIO_PROXY_NETWORK`,
+`*_IMAGE`, `POSTGRES_HOST`/`POSTGRES_PORT`) are ignored. The result is
+`/run/tivio/runtime.env` (root, 0600).
+
+### Secrets
+
+`/config/secrets.env` holds the keys that `scripts/generate-secrets.sh` writes
+into the Compose `.env` (`POSTGRES_PASSWORD`, `JWT_SECRET`, `ANON_KEY`,
+`SERVICE_ROLE_KEY`, `S3_PROTOCOL_ACCESS_KEY_*`, `TIVIO_SECRET_KEY`,
+`TIVIO_DB_PASSWORD`). On the first start they come from container variables
+or `/config/import.env` (a Compose `.env`); only missing ones are generated
+with the same code (`tivio_fill_secrets`). Present API keys must be signed
+with `JWT_SECRET`. After that the file is authoritative: a container variable
+with a different value stops the start. `import.env` is renamed to
+`import.env.done`.
+
+### /config
+
+| Path | Owner | Mode |
+|---|---|---|
+| `/config` | `PUID:PGID` (default 99:100) | 0755 |
+| `secrets.env`, `imported.env`, `import.env.done` | `PUID:PGID` | 0600 |
+| `overrides.env` | user | - |
+| `postgres/data` | `postgres` | 0700 |
+| `postgres/pgsodium_root.key` | `postgres` | 0600 |
+| `storage/` | `tivio-storage` | 0750 |
+| `caddy/` (ACME data) | `tivio-caddy` | 0700 |
+| `cache/functions` (Deno cache) | `tivio-functions` | 0700 |
+| `backups/`, `exports/` | `PUID:PGID` | 0700 |
+
+Owners are corrected on every start (recursively only where something
+differs). Use a path on a disk or cache pool, not `/mnt/user` (FUSE).
+
+### Differences to Compose (not visible to clients)
+
+- One network namespace: services bind to loopback, names via `/etc/hosts`.
+- `pg_hba.conf`: loopback TCP needs the password (`scram-sha-256`) instead of
+  `trust`, because every service connects from loopback here.
+- Postgres listens on `localhost` only; data in `/config/postgres/data`.
+- Storage: `/var/lib/storage` is a link to `/config/storage`.
+- imgproxy runs without its `entrypoint.sh` (only relevant for
+  `IMGPROXY_MALLOC=jemalloc|tcmalloc`, which the image refuses).
+- No Studio, Realtime, Supavisor or Kong (as in Compose).
+
+## Health check
+
+`usr/local/lib/tivio-aio/healthcheck`: every longrun up and ready in s6,
+`/manage/healthz`, the gateway's discovery answer and Caddy on port 80.

@@ -1,0 +1,14 @@
+# Build context of aio/Dockerfile (repository root): only what the image
+# copies. Tivio itself is built from services/tivio (bake target "tivio").
+*
+!aio/build/
+!aio/rootfs/
+!volumes/functions/
+!volumes/db/*.sql
+!volumes/api/Caddyfile
+!volumes/api/gateway-entrypoint.sh
+!volumes/proxy/caddy/Caddyfile
+!.env.example
+!scripts/lib/
+!database/migrations/
+!assets/avatars/

@@ -1,0 +1,43 @@
+#!/bin/sh
+# Readiness check of one service (run by s6-notifyoncheck with the service's
+# environment): the healthcheck of the matching service in compose.yml.
+# Usage: check NAME
+PATH=/command:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin
+export PATH
+
+case "$1" in
+    db)
+        # TCP only: the temporary server of the first initialisation listens
+        # on the socket alone. Ready once the initdb scripts (Tivio baseline
+        # included) have run, like the db healthcheck in compose.yml.
+        pg_isready -q -h localhost -p 5432 -U postgres &&
+            psql -h localhost -p 5432 -U supabase_admin -d "$POSTGRES_DB" -Atqc \
+                "select exists(select 1 from tivio_migrations.schema_migrations where version = '00000000000000')" 2>/dev/null |
+            grep -qx t
+        ;;
+    auth) curl -fsS -o /dev/null http://127.0.0.1:9999/health ;;
+    rest) /usr/local/bin/postgrest --ready >/dev/null 2>&1 ;;
+    imgproxy)
+        /opt/imgproxy/glibc/ld.so --library-path /opt/imgproxy/glibc:/opt/imgproxy/lib \
+            /opt/imgproxy/bin/imgproxy health >/dev/null 2>&1
+        ;;
+    storage) curl -fsS -o /dev/null http://127.0.0.1:5000/status ;;
+    # wget (User-Agent Wget) like the gateway healthcheck, which the gateway
+    # does not log.
+    gateway) wget -q -O /dev/null http://127.0.0.1:8000/.well-known/nuvio ;;
+    # Any HTTP answer: compose.yml only checks that port 9000 accepts.
+    functions) curl -s -o /dev/null http://127.0.0.1:9000/ ;;
+    tivio)
+        /opt/tivio/glibc/ld.so --library-path /opt/tivio/glibc \
+            /opt/tivio/bin/tivio healthcheck >/dev/null 2>&1
+        ;;
+    caddy)
+        if [ "$TIVIO_CADDY_ADDRESS" = ":80" ]; then
+            curl -fsS -o /dev/null http://127.0.0.1:80/health
+        else
+            # HTTPS mode: port 80 answers with a redirect to HTTPS.
+            curl -s -o /dev/null -H "Host: $TIVIO_CADDY_ADDRESS" http://127.0.0.1:80/health
+        fi
+        ;;
+    *) echo "check: unknown service $1" >&2; exit 2 ;;
+esac

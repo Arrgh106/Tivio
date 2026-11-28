@@ -1,0 +1,16 @@
+#!/bin/sh
+# s6-rc oneshot "migrate": the Tivio migrations and the instance settings,
+# with the same functions as ./tivio migrate and ./tivio configure
+# (scripts/lib/instance.sh). Runs after the database, GoTrue and Storage
+# have created their own schemas, like start_stack in ./tivio.
+set -eu
+. /usr/local/lib/tivio-aio/common.sh
+load_runtime_env
+
+tivio_migrate "$TIVIO_SHARE/database/migrations" "$POSTGRES_DB"
+
+catalog_url=${DEFAULT_CATALOG_URL:-https://catalog.nuvio.tv/manifest.json}
+validate_http_url "$catalog_url" "DEFAULT_CATALOG_URL"
+tivio_secret_missing "${TIVIO_DB_PASSWORD:-}" && die "TIVIO_DB_PASSWORD is not configured"
+tivio_configure_instance "$POSTGRES_DB" "$catalog_url" "$TIVIO_DB_PASSWORD"
+info "migrations and instance settings applied"

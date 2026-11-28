@@ -1,0 +1,251 @@
+#!/bin/sh
+# Starts one s6 longrun with the environment of its Compose service.
+#
+# Usage (from /etc/s6-overlay/s6-rc.d/NAME/run, under env -i):
+#   service NAME
+#
+# Each service gets the variables that compose.yml gives its container, from
+# the same .env keys, plus the environment of its upstream image (captured at
+# build time in image-env/). The internal addresses are the Compose service
+# names (db, auth, rest, storage, imgproxy, functions, gateway, tivio), which
+# the init service maps to 127.0.0.1. Differences to Compose are only about
+# running in one container: every service listens on loopback only, and the
+# paths of the copied programs.
+#
+# Readiness: s6-notifyoncheck runs "check NAME" until it succeeds and then
+# tells s6 (notification-fd 3) that the service is ready; services that
+# depend on it start only after that (like depends_on: condition:
+# service_healthy in compose.yml).
+set -eu
+. /usr/local/lib/tivio-aio/common.sh
+load_runtime_env
+
+name=$1
+image_env=/usr/local/lib/tivio-aio/image-env
+
+# image_environment NAME: the ENV of the upstream image NAME.
+image_environment() {
+    # shellcheck disable=SC1090
+    . "$image_env/$1.env"
+}
+
+notify() {
+    exec /command/s6-notifyoncheck -d -3 3 -n 0 -w 1000 \
+        -c "/usr/local/lib/tivio-aio/check $name" "$@"
+}
+
+case "$name" in
+    db)
+        image_environment db
+        export PGDATA=/config/postgres/data
+        export POSTGRES_HOST=/var/run/postgresql
+        export PGPORT="$POSTGRES_PORT"
+        export POSTGRES_PORT
+        export PGPASSWORD="$POSTGRES_PASSWORD"
+        export POSTGRES_PASSWORD
+        export PGDATABASE="$POSTGRES_DB"
+        export POSTGRES_DB
+        export JWT_SECRET
+        export JWT_EXP="$JWT_EXPIRY"
+        # Same command as compose.yml, plus the data directory under /config
+        # and loopback only (Compose: the db container's network).
+        notify /usr/local/bin/docker-entrypoint.sh postgres \
+            -c config_file=/etc/postgresql/postgresql.conf \
+            -c log_min_messages=fatal \
+            -c data_directory=/config/postgres/data \
+            -c listen_addresses=localhost
+        ;;
+
+    auth)
+        image_environment auth
+        export HOME=/nonexistent
+        export GOTRUE_API_HOST=127.0.0.1
+        export GOTRUE_API_PORT=9999
+        export API_EXTERNAL_URL="${API_EXTERNAL_URL-}"
+        export GOTRUE_DB_DRIVER=postgres
+        export GOTRUE_DB_DATABASE_URL="postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
+        export GOTRUE_DB_MAX_POOL_SIZE=60
+        export GOTRUE_DB_MAX_IDLE_POOL_SIZE=30
+        export GOTRUE_DB_CONN_MAX_LIFETIME=10m
+        export GOTRUE_DB_CONN_MAX_IDLE_TIME=2m
+        export GOTRUE_SITE_URL="${SITE_URL-}"
+        export GOTRUE_URI_ALLOW_LIST="${ADDITIONAL_REDIRECT_URLS-}"
+        export GOTRUE_DISABLE_SIGNUP="${DISABLE_SIGNUP-}"
+        export GOTRUE_JWT_ADMIN_ROLES=service_role
+        export GOTRUE_JWT_AUD=authenticated
+        export GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated
+        export GOTRUE_JWT_EXP="${JWT_EXPIRY-}"
+        export GOTRUE_JWT_SECRET="$JWT_SECRET"
+        export GOTRUE_JWT_KEYS="${JWT_KEYS:-[]}"
+        export GOTRUE_JWT_ISSUER="${API_EXTERNAL_URL-}/auth/v1"
+        export GOTRUE_EXTERNAL_EMAIL_ENABLED="${ENABLE_EMAIL_SIGNUP-}"
+        export GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED="${ENABLE_ANONYMOUS_USERS-}"
+        export GOTRUE_MAILER_AUTOCONFIRM="${ENABLE_EMAIL_AUTOCONFIRM-}"
+        export GOTRUE_MAILER_SECURE_EMAIL_CHANGE_ENABLED="${MAILER_SECURE_EMAIL_CHANGE_ENABLED-}"
+        export GOTRUE_MAILER_EXTERNAL_HOSTS="${MAILER_EXTERNAL_HOSTS-}"
+        export GOTRUE_PASSWORD_MIN_LENGTH="${PASSWORD_MIN_LENGTH-}"
+        export GOTRUE_SECURITY_REFRESH_TOKEN_ROTATION_ENABLED="${AUTH_REFRESH_TOKEN_ROTATION_ENABLED-}"
+        export GOTRUE_SECURITY_REFRESH_TOKEN_REUSE_INTERVAL="${AUTH_REFRESH_TOKEN_REUSE_INTERVAL-}"
+        export GOTRUE_RATE_LIMIT_TOKEN_REFRESH="${RATE_LIMIT_TOKEN_REFRESH-}"
+        export GOTRUE_RATE_LIMIT_ANONYMOUS_USERS="${RATE_LIMIT_ANONYMOUS_USERS-}"
+        export GOTRUE_RATE_LIMIT_VERIFY="${RATE_LIMIT_VERIFY-}"
+        export GOTRUE_RATE_LIMIT_HEADER="${RATE_LIMIT_HEADER-}"
+        export GOTRUE_PASSKEY_ENABLED="${PASSKEY_ENABLED-}"
+        export GOTRUE_WEBAUTHN_RP_ID="${WEBAUTHN_RP_ID-}"
+        export GOTRUE_WEBAUTHN_RP_DISPLAY_NAME="${WEBAUTHN_RP_DISPLAY_NAME-}"
+        export GOTRUE_WEBAUTHN_RP_ORIGINS="${WEBAUTHN_RP_ORIGINS-}"
+        export GOTRUE_SMTP_ADMIN_EMAIL="${SMTP_ADMIN_EMAIL-}"
+        export GOTRUE_SMTP_HOST="${SMTP_HOST-}"
+        export GOTRUE_SMTP_PORT="${SMTP_PORT-}"
+        export GOTRUE_SMTP_USER="${SMTP_USER-}"
+        export GOTRUE_SMTP_PASS="${SMTP_PASS-}"
+        export GOTRUE_SMTP_SENDER_NAME="${SMTP_SENDER_NAME-}"
+        export GOTRUE_MAILER_URLPATHS_INVITE="${MAILER_URLPATHS_INVITE-}"
+        export GOTRUE_MAILER_URLPATHS_CONFIRMATION="${MAILER_URLPATHS_CONFIRMATION-}"
+        export GOTRUE_MAILER_URLPATHS_RECOVERY="${MAILER_URLPATHS_RECOVERY-}"
+        export GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE="${MAILER_URLPATHS_EMAIL_CHANGE-}"
+        export GOTRUE_EXTERNAL_PHONE_ENABLED="${ENABLE_PHONE_SIGNUP-}"
+        export GOTRUE_SMS_AUTOCONFIRM="${ENABLE_PHONE_AUTOCONFIRM-}"
+        export GOTRUE_MFA_TOTP_ENROLL_ENABLED="${MFA_TOTP_ENROLL_ENABLED-}"
+        export GOTRUE_MFA_TOTP_VERIFY_ENABLED="${MFA_TOTP_VERIFY_ENABLED-}"
+        export GOTRUE_MFA_MAX_ENROLLED_FACTORS="${MFA_MAX_ENROLLED_FACTORS-}"
+        notify /command/s6-setuidgid tivio-auth /usr/local/bin/auth
+        ;;
+
+    rest)
+        export HOME=/nonexistent
+        export PGRST_SERVER_HOST=127.0.0.1
+        export PGRST_DB_URI="postgres://authenticator:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
+        export PGRST_DB_SCHEMAS="${PGRST_DB_SCHEMAS-}"
+        export PGRST_DB_MAX_ROWS="${PGRST_DB_MAX_ROWS:-1000}"
+        export PGRST_DB_EXTRA_SEARCH_PATH="${PGRST_DB_EXTRA_SEARCH_PATH:-public}"
+        export PGRST_DB_ANON_ROLE=anon
+        export PGRST_ADMIN_SERVER_PORT=3001
+        export PGRST_ADMIN_SERVER_HOST=localhost
+        export PGRST_JWT_SECRET="${JWT_JWKS:-$JWT_SECRET}"
+        export PGRST_DB_USE_LEGACY_GUCS=false
+        export PGRST_APP_SETTINGS_JWT_SECRET="$JWT_SECRET"
+        export PGRST_APP_SETTINGS_JWT_EXP="${JWT_EXPIRY-}"
+        notify /command/s6-setuidgid tivio-rest /usr/local/bin/postgrest
+        ;;
+
+    imgproxy)
+        image_environment imgproxy
+        export HOME=/nonexistent
+        export IMGPROXY_BIND=127.0.0.1:5001
+        export IMGPROXY_LOCAL_FILESYSTEM_ROOT=/
+        export IMGPROXY_USE_ETAG=true
+        export IMGPROXY_AUTO_WEBP="${IMGPROXY_AUTO_WEBP-}"
+        export IMGPROXY_MAX_SRC_RESOLUTION=16.8
+        # The image's entrypoint.sh only preloads jemalloc/tcmalloc for
+        # IMGPROXY_MALLOC=jemalloc|tcmalloc; the image default is malloc.
+        [ "${IMGPROXY_MALLOC:-malloc}" = malloc ] || die "IMGPROXY_MALLOC=$IMGPROXY_MALLOC is not supported here"
+        notify /command/s6-setuidgid tivio-imgproxy \
+            /opt/imgproxy/glibc/ld.so --library-path /opt/imgproxy/glibc:/opt/imgproxy/lib \
+            /opt/imgproxy/bin/imgproxy
+        ;;
+
+    storage)
+        image_environment storage
+        export HOME=/nonexistent
+        export SERVER_HOST=127.0.0.1
+        export ANON_KEY
+        export SERVICE_KEY="$SERVICE_ROLE_KEY"
+        export POSTGREST_URL=http://rest:3000
+        export AUTH_JWT_SECRET="$JWT_SECRET"
+        if [ -n "${JWT_JWKS-}" ]; then
+            export JWT_JWKS
+        else
+            export JWT_JWKS='{"keys":[]}'
+        fi
+        export DATABASE_URL="postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
+        export STORAGE_PUBLIC_URL="${SUPABASE_PUBLIC_URL-}"
+        export REQUEST_ALLOW_X_FORWARDED_PATH=true
+        export FILE_SIZE_LIMIT=52428800
+        export STORAGE_BACKEND=file
+        export GLOBAL_S3_BUCKET="${GLOBAL_S3_BUCKET-}"
+        # /var/lib/storage points to /config/storage.
+        export FILE_STORAGE_BACKEND_PATH=/var/lib/storage
+        export TENANT_ID="${STORAGE_TENANT_ID-}"
+        export REGION="${REGION-}"
+        export ENABLE_IMAGE_TRANSFORMATION=true
+        export IMGPROXY_URL=http://imgproxy:5001
+        export S3_PROTOCOL_ACCESS_KEY_ID S3_PROTOCOL_ACCESS_KEY_SECRET
+        # Node and its C++ runtime come from the Storage image itself.
+        export LD_LIBRARY_PATH=/opt/storage/lib
+        # Working directory /app as in the image (execline cd: the run
+        # script itself must stay in the service directory for s6).
+        notify /command/s6-setuidgid tivio-storage \
+            /command/cd /opt/storage/app /opt/storage/bin/node dist/start/server.js
+        ;;
+
+    gateway)
+        image_environment caddy
+        export HOME=/nonexistent
+        export XDG_DATA_HOME="$TIVIO_RUN/gateway/data"
+        export XDG_CONFIG_HOME="$TIVIO_RUN/gateway/config"
+        export TIVIO_GATEWAY_CONFIG_VERSION=caddy-v1
+        export SUPABASE_PUBLIC_URL ANON_KEY SERVICE_ROLE_KEY
+        export SUPABASE_PUBLISHABLE_KEY="${SUPABASE_PUBLISHABLE_KEY-}"
+        export SUPABASE_SECRET_KEY="${SUPABASE_SECRET_KEY-}"
+        # volumes/api/Caddyfile unchanged; only bound to loopback, so the
+        # internal listener is reachable from this container alone.
+        export TIVIO_GATEWAY_BIND_OPTION="default_bind 127.0.0.1"
+        notify /command/s6-setuidgid tivio-caddy /bin/sh /usr/local/lib/tivio-aio/gateway-entrypoint.sh
+        ;;
+
+    functions)
+        image_environment functions
+        export HOME=/config/cache/functions
+        export JWT_SECRET
+        export SUPABASE_URL=http://gateway:8000
+        export SUPABASE_PUBLIC_URL
+        export SUPABASE_ANON_KEY="$ANON_KEY"
+        export SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY"
+        export SUPABASE_PUBLISHABLE_KEYS="{\"default\":\"${SUPABASE_PUBLISHABLE_KEY:-}\"}"
+        export SUPABASE_SECRET_KEYS="{\"default\":\"${SUPABASE_SECRET_KEY:-}\"}"
+        export SUPABASE_DB_URL="postgresql://postgres:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
+        export VERIFY_JWT="${FUNCTIONS_VERIFY_JWT-}"
+        notify /command/s6-setuidgid tivio-functions \
+            /opt/edge-runtime/glibc/ld.so --library-path /opt/edge-runtime/glibc \
+            /opt/edge-runtime/bin/edge-runtime start \
+            --main-service /home/deno/functions/main \
+            --ip 127.0.0.1
+        ;;
+
+    tivio)
+        export HOME=/nonexistent
+        export TIVIO_LISTEN=127.0.0.1:8080
+        export DATABASE_URL="postgres://tivio_app:${TIVIO_DB_PASSWORD:-}@db:5432/${POSTGRES_DB}"
+        export JWT_SECRET
+        export JWT_KEYS="${JWT_KEYS-}"
+        export GOTRUE_URL=http://auth:9999
+        export KONG_URL=http://gateway:8000
+        export ANON_KEY SERVICE_ROLE_KEY
+        export TIVIO_SECRET_KEY="${TIVIO_SECRET_KEY:-}"
+        export TIVIO_PUBLIC_URL="$SUPABASE_PUBLIC_URL"
+        export TIVIO_PROXY_HOPS="${TIVIO_PROXY_HOPS:-1}"
+        export TIVIO_TIMEZONE="${TIVIO_TIMEZONE:-Europe/Berlin}"
+        export TMDB_API_KEY="${TMDB_API_KEY:-}"
+        export TIVIO_BOOTSTRAP_ADMIN_EMAIL="${TIVIO_BOOTSTRAP_ADMIN_EMAIL:-}"
+        notify /command/s6-setuidgid tivio-tivio \
+            /opt/tivio/glibc/ld.so --library-path /opt/tivio/glibc /opt/tivio/bin/tivio
+        ;;
+
+    caddy)
+        image_environment caddy
+        export HOME=/nonexistent
+        export XDG_DATA_HOME=/config/caddy/data
+        export XDG_CONFIG_HOME=/config/caddy/config
+        # compose.external-proxy.yml / compose.production.yml.
+        export TIVIO_CADDY_CONFIG_VERSION=tivio-v2
+        export TIVIO_CADDY_ADDRESS ANON_KEY
+        if [ "$TIVIO_PROXY_MODE" = bundled ]; then
+            export TIVIO_DOMAIN
+        fi
+        notify /command/s6-setuidgid tivio-caddy \
+            /usr/bin/caddy run --config /etc/tivio/edge.Caddyfile --adapter caddyfile
+        ;;
+
+    *) die "unknown service: $name" ;;
+esac

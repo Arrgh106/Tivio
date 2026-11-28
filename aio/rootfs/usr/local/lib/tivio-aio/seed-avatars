@@ -1,0 +1,11 @@
+#!/bin/sh
+# s6-rc oneshot "seed-avatars": the catalog avatars in the public avatars
+# bucket, like ./tivio up (scripts/lib/instance.sh), through the internal
+# gateway listener.
+set -eu
+. /usr/local/lib/tivio-aio/common.sh
+load_runtime_env
+
+tivio_seed_avatars "$TIVIO_SHARE/assets/avatars" \
+    http://gateway:8000/storage/v1/object \
+    "$SERVICE_ROLE_KEY"

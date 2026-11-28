@@ -25,3 +25,6 @@ tivio eol=lf
 *.toml eol=lf
 *.json eol=lf
 *.mdx eol=lf
+
+# All-in-One image: scripts and s6 service files without extensions.
+aio/** eol=lf
