@@ -35,10 +35,17 @@ automatically on the first run of `./tivio`. See
 | `TIVIO_BOOTSTRAP_ADMIN_EMAIL` | empty | Existing account that becomes an instance admin at startup. It must be confirmed and not banned. Empty it once an admin exists. |
 | `TIVIO_TIMEZONE` | `Europe/Berlin` | IANA zone in which the web UI shows and accepts all times. Stored and sent as UTC. An unknown name stops the start. |
 | `TMDB_API_KEY` | empty | TMDB v3 API key. Maps the IMDb ids the apps send to TMDB ids when looking up titles. Optional. |
-| `TIVIO_ALLOW_PRIVATE_SOURCES` | `false` | `true` lets sources of every account reach private addresses. For tests and local development only. Not in `.env.example`. See [Sources](/Tivio/guides/sources/#which-addresses-tivio-may-reach). |
 
 `./tivio up` generates `TIVIO_SECRET_KEY` and `TIVIO_DB_PASSWORD` when they are
 missing and never changes existing values.
+
+`TIVIO_ALLOW_PRIVATE_SOURCES=true` (default `false`) lets the sources of every
+account reach private addresses, so any account could make your server send
+requests into your local network. It is not an `.env` setting: `compose.yml`
+does not pass it to the container on purpose, and a line in `.env` has no
+effect. It can only be set with a Compose override file. See
+[Lifting the restriction for all accounts](/Tivio/guides/sources/#lifting-the-restriction-for-all-accounts).
+Admin-owned sources may use LAN addresses without it.
 
 ### `TIVIO_PROXY_HOPS`
 
