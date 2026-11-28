@@ -453,7 +453,7 @@ print_external_proxy_instructions() {
     echo "3. Obtain and install a TLS certificate for ${external_domain}."
     echo "4. Run ./tivio doctor."
     echo ""
-    echo "Guide: docs/external-proxy.md"
+    echo "Guide: https://arrgh106.github.io/Tivio/install/external-proxy/"
 }
 
 setup() {
@@ -806,7 +806,7 @@ check_signup_settings() {
         echo "OK  Public sign-up disabled"
     else
         echo "WARN DISABLE_SIGNUP is not true: anyone who can reach this domain can create an account." >&2
-        echo "     Set DISABLE_SIGNUP=true in .env and run ./tivio up (see docs/tivio.md)." >&2
+        echo "     Set DISABLE_SIGNUP=true in .env and run ./tivio up (see https://arrgh106.github.io/Tivio/guides/accounts-and-profiles/)." >&2
     fi
 }
 
