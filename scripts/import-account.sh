@@ -4,6 +4,9 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
+# Image pins from versions.env, settings from .env (as in ./tivio).
+COMPOSE_ENV_FILES=versions.env,.env
+export COMPOSE_ENV_FILES
 
 DEFAULT_TIVIO_CLOUD_URL="https://api.nuvio.tv"
 DEFAULT_TIVIO_CLOUD_PUBLISHABLE_KEY="sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN"

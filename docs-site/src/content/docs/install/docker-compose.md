@@ -10,7 +10,7 @@ devices, or local mode for testing and access over SSH.
 ## Requirements
 
 - A 64-bit Linux server (`amd64` or `arm64`)
-- Docker Engine with Docker Compose v2
+- Docker Engine with Docker Compose 2.23 or newer
 - Git, OpenSSL and curl
 - `jq` if you want to import a Nuvio Cloud account
 

@@ -10,7 +10,7 @@ Caddy. If another reverse proxy already uses ports 80 and 443, read
 ## Requirements
 
 - A 64-bit Linux server (`amd64` or `arm64`)
-- Docker Engine with Docker Compose v2
+- Docker Engine with Docker Compose 2.23 or newer
 - Git, OpenSSL and curl
 - A domain or subdomain that points at the server (an `A` or `AAAA` record)
 - Ports `80` and `443` reachable from the internet, for Caddy and its

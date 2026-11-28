@@ -11,7 +11,7 @@ für den Zugriff per SSH.
 ## Voraussetzungen
 
 - Ein 64-Bit-Linux-Server (`amd64` oder `arm64`)
-- Docker Engine mit Docker Compose v2
+- Docker Engine mit Docker Compose 2.23 oder neuer
 - Git, OpenSSL und curl
 - `jq`, wenn du ein Nuvio-Cloud-Konto übernehmen willst
 

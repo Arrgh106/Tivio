@@ -6,7 +6,7 @@ x-logging: &default-logging
 
 services:
   caddy:
-    image: caddy:2.10.0-alpine
+    image: ${CADDY_IMAGE:?is not set, see versions.env}
     restart: unless-stopped
     logging: *default-logging
     depends_on:

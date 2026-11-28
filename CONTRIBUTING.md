@@ -78,6 +78,11 @@ A shell unit test checks the names in the Compose files. It needs
 The smoke tests in `tests/smoke-*.sh` need a running stack and are run by CI
 (`.github/workflows/validate.yml`).
 
+All image versions are pinned in `versions.env`, for Compose and the
+All-in-One image alike. `./tivio`, CI and the tests set
+`COMPOSE_ENV_FILES=versions.env,.env`; a plain `docker compose` call needs the
+same variable (Docker Compose 2.23 or newer).
+
 ## Documentation site
 
 The site lives in `docs-site/` and needs Node 22:

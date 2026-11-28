@@ -11,7 +11,7 @@ Ports 80 und 443, lies zuerst
 ## Voraussetzungen
 
 - Ein 64-Bit-Linux-Server (`amd64` oder `arm64`)
-- Docker Engine mit Docker Compose v2
+- Docker Engine mit Docker Compose 2.23 oder neuer
 - Git, OpenSSL und curl
 - Eine Domain oder Subdomain, die auf den Server zeigt (ein `A`- oder
   `AAAA`-Eintrag)

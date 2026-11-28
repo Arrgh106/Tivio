@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
 
+# Every docker compose call reads the image pins from versions.env and the
+# settings from .env (./tivio sets the same).
+env:
+  COMPOSE_ENV_FILES: versions.env,.env
+
 permissions:
   contents: read
 
@@ -62,17 +67,19 @@ jobs:
           test "$(TIVIO_PROXY_PORT=18080 docker compose -f compose.yml -f compose.external-proxy.yml config --services | grep -Ec '^caddy$')" -eq 1
       - name: Validate Caddy routing
         run: |
+          # Same Caddy image as the gateway and edge services.
+          . ./versions.env
           docker run --rm \
             -e TIVIO_CADDY_ADDRESS=backend.example.com \
             -e ANON_KEY=test_publishable_key \
             -v "$GITHUB_WORKSPACE/volumes/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
-            caddy:2.10.0-alpine \
+            "$CADDY_IMAGE" \
             caddy validate --config /etc/caddy/Caddyfile
           docker run --rm \
             -e TIVIO_CADDY_ADDRESS=:80 \
             -e ANON_KEY=test_publishable_key \
             -v "$GITHUB_WORKSPACE/volumes/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
-            caddy:2.10.0-alpine \
+            "$CADDY_IMAGE" \
             caddy validate --config /etc/caddy/Caddyfile
           # API gateway (replaces Kong): the configuration must load.
           docker run --rm \
@@ -80,14 +87,14 @@ jobs:
             -e SERVICE_ROLE_KEY=test.service.key \
             -e SUPABASE_PUBLIC_URL=http://localhost:8000 \
             -v "$GITHUB_WORKSPACE/volumes/api/Caddyfile:/etc/caddy/Caddyfile:ro" \
-            caddy:2.10.0-alpine \
+            "$CADDY_IMAGE" \
             caddy validate --config /etc/caddy/Caddyfile
           # The domain root must redirect to Tivio (no upstream needed for it).
           docker run -d --name caddy-route-test -p 127.0.0.1:18090:80 \
             -e TIVIO_CADDY_ADDRESS=:80 \
             -e ANON_KEY=test_publishable_key \
             -v "$GITHUB_WORKSPACE/volumes/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
-            caddy:2.10.0-alpine
+            "$CADDY_IMAGE"
           trap 'docker rm -f caddy-route-test >/dev/null' EXIT
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
             curl -fsS -o /dev/null http://127.0.0.1:18090/health && break

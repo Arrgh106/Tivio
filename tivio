@@ -5,6 +5,12 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 cd "$ROOT"
 
+# Every docker compose call (also in the scripts started from here) reads the
+# image pins from versions.env and the deployment settings from .env; values
+# in .env win. Relative paths: the launcher always runs in $ROOT.
+COMPOSE_ENV_FILES=versions.env,.env
+export COMPOSE_ENV_FILES
+
 
 die() {
     echo "Error: $*" >&2
@@ -27,6 +33,18 @@ require_env() {
 require_docker() {
     command -v docker >/dev/null 2>&1 || die "Docker is required"
     docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is required"
+    # COMPOSE_ENV_FILES (versions.env) needs Compose 2.23 or newer.
+    compose_version=$(docker compose version --short 2>/dev/null || true)
+    compose_version=${compose_version#v}
+    compose_major=${compose_version%%.*}
+    compose_minor=${compose_version#*.}
+    compose_minor=${compose_minor%%.*}
+    case "$compose_major.$compose_minor" in
+        *[!0-9.]*|.*|*.) die "cannot read the Docker Compose version (${compose_version:-none})" ;;
+    esac
+    if [ "$compose_major" -lt 2 ] || { [ "$compose_major" -eq 2 ] && [ "$compose_minor" -lt 23 ]; }; then
+        die "Docker Compose 2.23 or newer is required (found $compose_version)"
+    fi
 }
 
 env_value() {

@@ -12,8 +12,10 @@ set -euo pipefail
 NAME=${TIVIO_TESTDB_NAME:-tivio-testdb}
 PORT=${TIVIO_TESTDB_PORT:-55432}
 UNTIL=${TIVIO_TESTDB_UNTIL:-}
-IMAGE=supabase/postgres:17.6.1.084
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+# Same Postgres image as the db service: the pin in versions.env.
+IMAGE=$(sed -n 's/^DB_IMAGE=//p' "$ROOT/versions.env")
+[ -n "$IMAGE" ] || { echo "DB_IMAGE is missing in versions.env" >&2; exit 1; }
 # Docker Desktop on Windows needs native paths for bind mounts.
 if ! WROOT=$(cd "$ROOT" && pwd -W 2>/dev/null); then WROOT=$ROOT; fi
 export MSYS_NO_PATHCONV=1

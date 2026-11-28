@@ -1,6 +1,9 @@
 #!/bin/sh
 
 set -eu
+# Run from the repository root: image pins from versions.env, settings from .env.
+: "${COMPOSE_ENV_FILES:=versions.env,.env}"
+export COMPOSE_ENV_FILES
 
 query() {
     docker compose exec -T db psql -U supabase_admin -d postgres -Atc "$1"

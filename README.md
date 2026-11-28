@@ -67,8 +67,8 @@ the TV or the phone.
 
 ## Quick start
 
-You need a 64-bit Linux server with Docker Compose v2, Git, OpenSSL and curl,
-and a domain that points at the server.
+You need a 64-bit Linux server with Docker Compose 2.23 or newer, Git, OpenSSL
+and curl, and a domain that points at the server.
 
 ```sh
 git clone https://github.com/Arrgh106/Tivio

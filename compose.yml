@@ -17,7 +17,7 @@ services:
   # port for the local mode. It connects as the tivio_app role, whose password
   # ./tivio configure sets from TIVIO_DB_PASSWORD after the migrations.
   tivio:
-    image: ${TIVIO_IMAGE:-ghcr.io/arrgh106/tivio:latest}
+    image: ${TIVIO_IMAGE:?is not set, see versions.env}
     restart: unless-stopped
     logging: *default-logging
     depends_on:
@@ -54,7 +54,7 @@ services:
   # Edge Functions call it at http://gateway:8000, local mode publishes it on
   # a loopback port, and the edge Caddy of the domain modes forwards to it.
   gateway:
-    image: caddy:2.10.0-alpine
+    image: ${CADDY_IMAGE:?is not set, see versions.env}
     restart: unless-stopped
     logging: *default-logging
     ulimits:
@@ -83,7 +83,7 @@ services:
     entrypoint: ["/bin/sh", "/usr/local/bin/gateway-entrypoint.sh"]
 
   auth:
-    image: supabase/gotrue:v2.189.0
+    image: ${AUTH_IMAGE:?is not set, see versions.env}
     restart: unless-stopped
     logging: *default-logging
     ulimits:
@@ -241,7 +241,7 @@ services:
       - ./volumes/auth/templates:/etc/gotrue/templates:ro,z
 
   rest:
-    image: postgrest/postgrest:v14.12
+    image: ${REST_IMAGE:?is not set, see versions.env}
     restart: unless-stopped
     logging: *default-logging
     ulimits:
@@ -278,7 +278,7 @@ services:
       ]
 
   storage:
-    image: supabase/storage-api:v1.60.4
+    image: ${STORAGE_IMAGE:?is not set, see versions.env}
     restart: unless-stopped
     logging: *default-logging
     depends_on:
@@ -339,7 +339,7 @@ services:
       - storage-data:/var/lib/storage
 
   imgproxy:
-    image: darthsim/imgproxy:v3.30.1
+    image: ${IMGPROXY_IMAGE:?is not set, see versions.env}
     restart: unless-stopped
     logging: *default-logging
     volumes:
@@ -362,7 +362,7 @@ services:
       IMGPROXY_MAX_SRC_RESOLUTION: 16.8
 
   functions:
-    image: supabase/edge-runtime:v1.74.0
+    image: ${FUNCTIONS_IMAGE:?is not set, see versions.env}
     restart: unless-stopped
     logging: *default-logging
     volumes:
@@ -398,7 +398,7 @@ services:
       ]
 
   db:
-    image: supabase/postgres:17.6.1.084
+    image: ${DB_IMAGE:?is not set, see versions.env}
     restart: unless-stopped
     logging: *default-logging
     volumes:

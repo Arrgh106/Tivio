@@ -46,7 +46,7 @@ fi
 new_env() {
     dir="$WORK/$1"
     mkdir -p "$dir/scripts" "$dir/volumes"
-    cp "$REPO"/compose*.yml "$REPO/.env.example" "$dir/"
+    cp "$REPO"/compose*.yml "$REPO/.env.example" "$REPO/versions.env" "$dir/"
     cp "$REPO/scripts/generate-secrets.sh" "$dir/scripts/"
     cp -R "$REPO/volumes/." "$dir/volumes/"
     cp "$dir/.env.example" "$dir/.env"
@@ -61,6 +61,7 @@ resolve() {
     for f in "$@"; do args="$args -f $f"; done
     # shellcheck disable=SC2086
     (cd "$dir" && env -u COMPOSE_FILE -u COMPOSE_PROJECT_NAME -u TIVIO_PROXY_NETWORK \
+        COMPOSE_ENV_FILES=versions.env,.env \
         docker compose $args config --format json)
 }
 
@@ -109,6 +110,32 @@ for combo in "compose.yml compose.local.yml" "compose.yml compose.production.yml
     expect "project name [$combo]" tivio "$(printf '%s' "$resolved" | query '.name')"
     all_volumes_prefixed "[$combo]" tivio "$resolved"
     no_nuvio_vars "[$combo]" "$resolved"
+done
+
+# Image pins: every image in the Compose files is a *_IMAGE variable that
+# versions.env sets, and every pin there is used. No other file names a tag.
+pins=$(sed -n 's/^\([A-Z][A-Z0-9_]*_IMAGE\)=[^[:space:]]\{1,\}$/\1/p' "$REPO/versions.env" | sort -u)
+[ -n "$pins" ] || fail "versions.env pins no images"
+bad_lines=$(grep -v '^#' "$REPO/versions.env" | grep -v '^$' | grep -Ev '^[A-Z][A-Z0-9_]*=[^[:space:]"'"'"'$#]+$' || true)
+[ -z "$bad_lines" ] || fail "versions.env lines must be plain KEY=value: $bad_lines"
+image_lines=$(cd "$REPO" && grep -h '^[[:space:]]*image:' compose*.yml)
+literal=$(printf '%s\n' "$image_lines" | grep -Ev '^[[:space:]]*image: \$\{[A-Z][A-Z0-9_]*_IMAGE:\?[^}]*\}$' || true)
+[ -z "$literal" ] || fail "compose files name an image without a versions.env variable: $literal"
+used=$(printf '%s\n' "$image_lines" | sed 's/.*\${\([A-Z0-9_]*\):?.*/\1/' | sort -u)
+expect "image variables in compose files vs versions.env" "$pins" "$used"
+# Without versions.env Compose stops instead of pulling some default.
+if (cd "$WORK/fresh" && env -u COMPOSE_FILE COMPOSE_ENV_FILES=.env \
+        docker compose -f compose.yml config --quiet) >/dev/null 2>&1; then
+    fail "compose.yml resolves without versions.env"
+fi
+# Kong, Supavisor, Studio (with meta) and Realtime are gone.
+for combo in "compose.yml compose.local.yml" "compose.yml compose.production.yml" "compose.yml compose.external-proxy.yml"; do
+    # shellcheck disable=SC2086
+    services=$(cd "$WORK/fresh" && args="" && for f in $combo; do args="$args -f $f"; done && \
+        env -u COMPOSE_FILE -u COMPOSE_PROFILES COMPOSE_ENV_FILES=versions.env,.env \
+        docker compose $args --profile '*' config --services)
+    removed=$(printf '%s\n' "$services" | grep -Ex 'kong|supavisor|studio|meta|realtime' || true)
+    [ -z "$removed" ] || fail "[$combo] still defines: $removed"
 done
 
 # .env.example itself must default to the Tivio network name.

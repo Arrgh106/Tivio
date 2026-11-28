@@ -69,8 +69,8 @@ dem Fernseher oder Handy musst du nichts einrichten.
 
 ## Schnellstart
 
-Du brauchst einen 64-Bit-Linux-Server mit Docker Compose v2, Git, OpenSSL und
-curl sowie eine Domain, die auf den Server zeigt.
+Du brauchst einen 64-Bit-Linux-Server mit Docker Compose 2.23 oder neuer, Git,
+OpenSSL und curl sowie eine Domain, die auf den Server zeigt.
 
 ```sh
 git clone https://github.com/Arrgh106/Tivio

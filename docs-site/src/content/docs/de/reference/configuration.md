@@ -17,7 +17,7 @@ du `./tivio up`. Committe die `.env` nie.
 | `TIVIO_PROXY_NETWORK` | `tivio-proxy` | Modus mit externem Proxy: Docker-Netz, das mit einem Proxy in Docker geteilt wird. Nur Buchstaben, Ziffern, `_`, `.` und `-`. |
 | `TIVIO_PROXY_HOPS` | `1` | Reverse Proxys vor Tivio, siehe [unten](#tivio_proxy_hops). |
 | `TIVIO_PORT` | `3000` | Nur im lokalen Modus: Loopback-Port der Weboberfläche. |
-| `TIVIO_IMAGE` | `ghcr.io/arrgh106/tivio:latest` | Image des Tivio-Dienstes, zum Beispiel `tivio:local` für einen lokalen Build. |
+| `TIVIO_IMAGE` | aus `versions.env` | Image des Tivio-Dienstes, zum Beispiel `tivio:local` für einen lokalen Build. Alle Image-Versionen stehen in `versions.env`; eine `*_IMAGE`-Zeile in der `.env` überschreibt eine davon. |
 | `COMPOSE_FILE` | `compose.yml:compose.local.yml` | Compose-Dateien des Installationsmodus. Wird von `setup` und `set-domain` geschrieben. |
 
 ## Tivio-Dienst

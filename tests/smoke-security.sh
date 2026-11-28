@@ -1,6 +1,9 @@
 #!/bin/sh
 
 set -eu
+# Run from the repository root: image pins from versions.env, settings from .env.
+: "${COMPOSE_ENV_FILES:=versions.env,.env}"
+export COMPOSE_ENV_FILES
 
 command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 1; }
 
