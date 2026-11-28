@@ -7,7 +7,7 @@ ALTER TABLE public.addons ADD COLUMN IF NOT EXISTS managed_by text;
 
 CREATE OR REPLACE FUNCTION public.sync_push_addons(p_addons jsonb, p_profile_id integer DEFAULT 1) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public'
+    SET search_path = pg_catalog, public, auth, extensions, pg_temp
     AS $$
 declare
     v_user_id uuid := get_sync_owner();

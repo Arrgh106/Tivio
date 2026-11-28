@@ -38,7 +38,8 @@ if [ "${1:-full}" = "database" ]; then
 else
     assert_count "storage policies" 1 "$(query "select count(*) from pg_policies where schemaname='storage' and tablename='objects' and policyname='Public avatar read access'")"
     assert_count "storage buckets" 2 "$(query "select count(*) from storage.buckets where id in ('avatars', 'covers')")"
-    assert_count "Tivio migrations" 12 "$(query "select count(*) from tivio_migrations.schema_migrations")"
+    expected_migrations=$(find "$(dirname "$0")/../database/migrations" -maxdepth 1 -name '*.sql' | wc -l | tr -d ' ')
+    assert_count "Tivio migrations" "$expected_migrations" "$(query "select count(*) from tivio_migrations.schema_migrations")"
     assert_count "private settings" 1 "$(query "select count(*) from tivio_private.instance_settings where key='default_catalog_url'")"
     assert_count "avatar catalog entries" 41 "$(query "select count(*) from public.avatar_catalog where is_active")"
     assert_count "avatar catalog objects" 41 "$(query "select count(*) from public.avatar_catalog a join storage.objects o on o.bucket_id='avatars' and o.name=a.storage_path where a.is_active")"
