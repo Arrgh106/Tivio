@@ -1,14 +1,16 @@
 # Screenshots
 
 The pictures in `.github/assets/screenshots/` come from a local Tivio with
-made-up data only: the account `anna@example.com`, the profiles Anna, Ben and
-Kinder, and the sources Jellyfin, Plex and IPTV at `*.example.com`. Never take
-them from a real installation.
+made-up data only: the super-admin `anna@example.com` with the profiles Anna,
+Ben and Kinder, the accounts `ben@example.com`, `grosseltern@example.com` and
+`nachbarn@example.com`, and the sources Jellyfin, Plex and IPTV at
+`*.example.com`. Never take them from a real installation. The pictures are
+taken as Anna.
 
 | File | Purpose |
 | --- | --- |
-| `seed-demo.sql` | Demo accounts, profiles, sources, one accepted offer (run on an empty database) |
-| `mock-gotrue.js` | GoTrue stand-in on `127.0.0.1:8091`: any password, HS256 tokens |
+| `seed-demo.sql` | Demo accounts and profiles; Anna's accepted Jellyfin and IPTV with accesses granted to Anna, the grandparents and the neighbours; Ben's Plex, submitted with a pool of accesses (run on an empty database) |
+| `mock-gotrue.js` | GoTrue stand-in on `127.0.0.1:8091`: any password, HS256 tokens, user id by e-mail |
 | `mock-kong.js` | Kong stand-in on `127.0.0.1:8092` (sync data: profiles, add-ons, plugins, counters, progress, library) and a Jellyfin stand-in on `localhost:8096` (user list) |
 | `capture.mjs` | Logs in with Playwright and writes the PNGs |
 

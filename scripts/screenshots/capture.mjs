@@ -37,14 +37,28 @@ const SHOTS = [
   { name: 'overview', path: '/manage', variants: ['desktop-light', 'desktop-dark', 'mobile-light', 'mobile-dark'] },
   { name: 'sources', path: '/manage/quellen', variants: ['desktop-light', 'desktop-dark', 'mobile-light'] },
   {
+    // Status, accesses (mine / distributed / free) and profiles of the owner.
     name: 'source-detail',
     path: '/manage/quellen/00000000-0000-4000-b000-00000000b001',
     variants: ['desktop-light', 'desktop-dark'],
-    // Profiles and offers sit below the settings form.
     fullPage: true,
   },
-  { name: 'addons', path: '/manage/addons', variants: ['desktop-light', 'mobile-dark'] },
-  { name: 'admin', path: '/manage/verwaltung', variants: ['desktop-light'] },
+  // Ben's Plex, waiting for the admin.
+  { name: 'admin-submissions', path: '/manage/verwaltung/einreichungen', variants: ['desktop-light'] },
+  {
+    // The admin grants accesses of an accepted source to accounts.
+    name: 'admin-source',
+    path: '/manage/verwaltung/quellen/00000000-0000-4000-b000-00000000b001',
+    variants: ['desktop-light'],
+    fullPage: true,
+  },
+  {
+    // The grandparents' account: granted sources and its profiles.
+    name: 'admin-account-sources',
+    path: '/manage/verwaltung/konten/00000000-0000-4000-a000-00000000a002/quellen',
+    variants: ['desktop-light'],
+    fullPage: true,
+  },
 ];
 
 async function login(page) {

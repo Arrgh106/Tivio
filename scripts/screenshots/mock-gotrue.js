@@ -14,6 +14,7 @@ const USERS = {
   'anna@example.com': ANNA,
   'grosseltern@example.com': '00000000-0000-4000-a000-00000000a002',
   'nachbarn@example.com': '00000000-0000-4000-a000-00000000a003',
+  'ben@example.com': '00000000-0000-4000-a000-00000000a004',
 };
 
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');

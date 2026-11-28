@@ -5,58 +5,100 @@
 --
 -- The bytea values are AES-256-GCM sealed credentials (12-byte nonce,
 -- ciphertext, tag) as src/crypto.rs writes them, bound to their rows by AAD
+-- ('source:{id}' for the Jellyfin admin key, 'access:{id}' for accesses)
 -- and encrypted with the demo key
 --   TIVIO_SECRET_KEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
--- Their plaintexts are demo values only (e.g. {"token":"demo-plex-token-anna"}).
+-- Their plaintexts are demo values only (e.g. {"token":"demo-plex-token-ben"}).
 
 BEGIN;
 
--- Accounts: Anna (instance admin) and two household accounts she shares with.
+-- Accounts: Anna (super-admin), Ben (a friend with his own Plex), and two
+-- accounts Anna grants accesses to. None of them sees the others.
 INSERT INTO auth.users (id, email, aud, role, email_confirmed_at, created_at) VALUES
     ('00000000-0000-4000-a000-00000000a001', 'anna@example.com', 'authenticated', 'authenticated', now(), now() - interval '120 days'),
     ('00000000-0000-4000-a000-00000000a002', 'grosseltern@example.com', 'authenticated', 'authenticated', now(), now() - interval '64 days'),
-    ('00000000-0000-4000-a000-00000000a003', 'nachbarn@example.com', 'authenticated', 'authenticated', now(), now() - interval '9 days');
+    ('00000000-0000-4000-a000-00000000a003', 'nachbarn@example.com', 'authenticated', 'authenticated', now(), now() - interval '9 days'),
+    ('00000000-0000-4000-a000-00000000a004', 'ben@example.com', 'authenticated', 'authenticated', now(), now() - interval '30 days');
 
 INSERT INTO tivio.accounts_meta (user_id, display_name, created_by) VALUES
     ('00000000-0000-4000-a000-00000000a001', 'Anna', NULL),
     ('00000000-0000-4000-a000-00000000a002', 'Großeltern', '00000000-0000-4000-a000-00000000a001'),
-    ('00000000-0000-4000-a000-00000000a003', 'Nachbarn', '00000000-0000-4000-a000-00000000a001');
+    ('00000000-0000-4000-a000-00000000a003', 'Nachbarn', '00000000-0000-4000-a000-00000000a001'),
+    ('00000000-0000-4000-a000-00000000a004', 'Ben', '00000000-0000-4000-a000-00000000a001');
 
 INSERT INTO tivio.instance_admins (user_id) VALUES ('00000000-0000-4000-a000-00000000a001');
 
--- Profiles: Anna, Ben and Kinder in Anna's account; one each for the others.
+-- Profiles: Anna, Ben and Kinder in Anna's account; Opa and Oma at the
+-- grandparents; one each for the neighbours and for Ben's account.
 INSERT INTO public.profiles (user_id, profile_index, profile_id, name, avatar_color_hex) VALUES
     ('00000000-0000-4000-a000-00000000a001', 1, 1, 'Anna', '#8B7CFF'),
     ('00000000-0000-4000-a000-00000000a001', 2, 2, 'Ben', '#1E88E5'),
     ('00000000-0000-4000-a000-00000000a001', 3, 3, 'Kinder', '#F4511E'),
-    ('00000000-0000-4000-a000-00000000a002', 1, 1, 'Großeltern', '#43A047'),
-    ('00000000-0000-4000-a000-00000000a003', 1, 1, 'Nachbarn', '#00897B');
+    ('00000000-0000-4000-a000-00000000a002', 1, 1, 'Opa', '#43A047'),
+    ('00000000-0000-4000-a000-00000000a002', 2, 2, 'Oma', '#8E24AA'),
+    ('00000000-0000-4000-a000-00000000a003', 1, 1, 'Nachbarn', '#00897B'),
+    ('00000000-0000-4000-a000-00000000a004', 1, 1, 'Ben', '#FB8C00');
 
--- Anna's sources. The Jellyfin one has an internal address so the edit page
--- can list its users (mock-kong.js answers there as a Jellyfin server).
-INSERT INTO tivio.sources (id, owner_user_id, type, name, internal_url, public_url, secret_enc, created_at) VALUES
+-- Sources:
+-- - Anna's Jellyfin, accepted (admin-owned). Its internal address lets the
+--   source page list the Jellyfin users (mock-kong.js answers there).
+-- - Ben's Plex, submitted to the admin with a pool of three accesses.
+-- - Anna's IPTV (Xtream), accepted; the logins live in the accesses only.
+INSERT INTO tivio.sources (id, owner_user_id, type, name, internal_url, public_url, secret_enc, status, created_at) VALUES
     ('00000000-0000-4000-b000-00000000b001', '00000000-0000-4000-a000-00000000a001', 'jellyfin', 'Jellyfin',
-     'http://localhost:8096', 'https://jellyfin.example.com', '\xc8d868b59f5879eec20f2b6fd4c3264986bc85adaa2a179d49a992b2bb6f9739043c816cecb020fabff04698906e84a77618a0201158ee161258c308a21faa4f38a799', now() - interval '100 days'),
-    ('00000000-0000-4000-b000-00000000b002', '00000000-0000-4000-a000-00000000a001', 'plex', 'Plex',
-     NULL, 'https://plex.example.com', NULL, now() - interval '90 days'),
+     'http://localhost:8096', 'https://jellyfin.example.com',
+     '\x022ba06e2703bda4156fa79b06c8f8adf545657dfed30ac110a7387426e2b8912b37caa5b1cdc9772edb05a6967d9da5b874e293f977bff494340d5de2bc8cbdd9f209',
+     'accepted', now() - interval '100 days'),
+    ('00000000-0000-4000-b000-00000000b002', '00000000-0000-4000-a000-00000000a004', 'plex', 'Plex',
+     NULL, 'https://plex.example.com', NULL, 'submitted', now() - interval '14 days'),
     ('00000000-0000-4000-b000-00000000b003', '00000000-0000-4000-a000-00000000a001', 'xtream', 'IPTV',
-     NULL, 'https://iptv.example.com', '\x706486eb1731acb6b06e8aef6ccdfd30250a7c9b85c54d4204fb048988c00193720ed79c98442b1a17bba9ee6d718c98ac415c5beccf07a6a7f452a597b91fbddc', now() - interval '80 days');
+     NULL, 'https://iptv.example.com', NULL, 'accepted', now() - interval '80 days');
 
-INSERT INTO tivio.profile_sources (source_id, user_id, profile_index, sort_order, credential_enc) VALUES
-    ('00000000-0000-4000-b000-00000000b001', '00000000-0000-4000-a000-00000000a001', 1, 0, '\xbbd95848d882ef1cced4517dfa864b8b1c7d11bceef243c12512408a2c588566a2e98e1557134594ed9078651a29f7e732baffbc9d38232f47f88afa5edb706018c156d2fb2b9647fa5a2f9c652baac0'),
-    ('00000000-0000-4000-b000-00000000b001', '00000000-0000-4000-a000-00000000a001', 2, 0, '\x18aac23bfd3bf7ecf15a42fbc773ebc03e25048ddf97d6cb5e5bc68cd236d4a599444bb051b455a3a7197ea443ca60c178356f4c35b989f225a93593088f55bba8d7ec5ee0b84e5bd6be00619f70'),
-    ('00000000-0000-4000-b000-00000000b001', '00000000-0000-4000-a000-00000000a001', 3, 0, '\xf14ea34c7eb0cb1e898b51338a97738c64a30e35e75540eaa1c2ec821abde2e08670050cad5ac6d5dcd3f05e1cd6057443b7def96dd595c14a07f51c9e1a0e31048e34ed7da11b9b56becdfe2c797476600721af'),
-    ('00000000-0000-4000-b000-00000000b002', '00000000-0000-4000-a000-00000000a001', 1, 1, '\x56d0d5599e3c7c9e702b780b85ad2e5be4d6449ce21fb71f6ea35e934677802c9a10376e111a98af4dd57bc19de556a9d6da77a276c467e0dd66f321'),
-    ('00000000-0000-4000-b000-00000000b002', '00000000-0000-4000-a000-00000000a001', 2, 1, '\x816546d8d358912afa8149be52379f0cd4c5f06445cb00d8163b9cdc83672e0c0d2b60df2c949b88feaa12d18e1a702337477a389129af4a677486'),
-    ('00000000-0000-4000-b000-00000000b003', '00000000-0000-4000-a000-00000000a001', 1, 2, NULL),
-    ('00000000-0000-4000-b000-00000000b003', '00000000-0000-4000-a000-00000000a001', 2, 2, NULL);
+-- Accesses and their grants (granted_to: at most one account each).
+INSERT INTO tivio.source_accesses (id, source_id, label, credential_enc, granted_to, granted_at, created_at) VALUES
+    ('00000000-0000-4000-e000-00000000e001', '00000000-0000-4000-b000-00000000b001', 'Anna',
+     '\x56c5d735eb5296859e53c647af814e677477db645aa16b685c406444c3320e69c807567e21e0f4956e13ee5873f3b64eadb62c487c23064f241cf4fd5365c308351335dedf4aa8006a96e09201b08f72e979b281b3ce56a637',
+     '00000000-0000-4000-a000-00000000a001', now() - interval '99 days', now() - interval '100 days'),
+    ('00000000-0000-4000-e000-00000000e002', '00000000-0000-4000-b000-00000000b001', 'Kinder',
+     '\x71b19639ce85e7d6d40f0aa398b1e1845534077a127a26e5267907ba8162dff97d47e653dd9217e47f4066af6af6bbf981c0e6dd600fc1dbd3bebccdc97ff53f4df7a3081b2d97218d2bc7e09e07081adb1cee7dfa8e81e2b8cd900303',
+     '00000000-0000-4000-a000-00000000a001', now() - interval '99 days', now() - interval '100 days'),
+    ('00000000-0000-4000-e000-00000000e003', '00000000-0000-4000-b000-00000000b001', 'Großeltern',
+     '\x5dae2b59d351e3e215f8762f69b04ca9285516974b47f78900f63ba70a55842f3d2bbc70828b9f0b05717d072ae48c937a66a40c545b05d8bf13d4649f1736c9aee2fdac7d182a3382858806154cdc8cf753048b27fdd5f9fce60c009a6c7512557eb9e7f8c223',
+     '00000000-0000-4000-a000-00000000a002', now() - interval '60 days', now() - interval '61 days'),
+    ('00000000-0000-4000-e000-00000000e004', '00000000-0000-4000-b000-00000000b001', 'gast1',
+     '\xfd26e0159a82f974f499d408eef7dbf08354baae630d91edf2d93e702fef057bf459ad3d51837a2a049caa2bee53c4d5559872e6c2172ebea3c36a0c2fa43d4971b2ab9cebc74c716d19052673acc5eccf0b513c1818a9c7',
+     NULL, NULL, now() - interval '21 days'),
+    ('00000000-0000-4000-e000-00000000e011', '00000000-0000-4000-b000-00000000b002', 'Ben',
+     '\x98bffd2a47ffff601889b4be72e10a4c53f34b5a2af6a6e01a44b7f286cedf88c7522c753b96576381f17c4e56c54438b337589bf33291801f0eb1',
+     '00000000-0000-4000-a000-00000000a004', now() - interval '12 days', now() - interval '13 days'),
+    ('00000000-0000-4000-e000-00000000e012', '00000000-0000-4000-b000-00000000b002', 'gast1',
+     '\x82e76b3b3cfd03e4f1b37b5dab3a45e2efbefa8f51445110588b9a49107929dc42f59bff5ba0f1d86d2fd3ba4be4debd88af26aa2a81a748798215d80b',
+     NULL, NULL, now() - interval '13 days'),
+    ('00000000-0000-4000-e000-00000000e013', '00000000-0000-4000-b000-00000000b002', 'gast2',
+     '\xa524385ff2e5f0f297e72f9d5dd591473840a02b4c783bbeaff014d4d8a7a5d887201797ad694cbb53a339d78545763e3efa1d5e8c424dc20eb988bedf',
+     NULL, NULL, now() - interval '13 days'),
+    ('00000000-0000-4000-e000-00000000e021', '00000000-0000-4000-b000-00000000b003', 'Wohnzimmer',
+     '\x6b06ace92c73a85d1d1d4eb4b4d9ec67b6d27f04076ad3aa326f0e3aba13e50a99c191bd98088729f09982339355333b8a21320fd387e2c7318d94866e4d64e380188ee2d8a95dfdb2302ed4270d96e63998a73d04ed41',
+     '00000000-0000-4000-a000-00000000a001', now() - interval '79 days', now() - interval '80 days'),
+    ('00000000-0000-4000-e000-00000000e022', '00000000-0000-4000-b000-00000000b003', 'Nachbarn',
+     '\x07b443faef8e42f384feb5b54985f1249b7d8ed76c49b345d9534091cad13e6d051d031d47e277c6f19c58be460f0820ed6987c8b13811cb31d464ee971d74e9afe91c785331b517c08724ea7be57d9d932a564b4e',
+     '00000000-0000-4000-a000-00000000a003', now() - interval '8 days', now() - interval '9 days'),
+    ('00000000-0000-4000-e000-00000000e023', '00000000-0000-4000-b000-00000000b003', 'Großeltern',
+     '\x2bcc7d4709bf12561725bff8c979a80d1fee876bcdea699d5feb366ae1482937a0ade05c667809f4d70292452f470b89608157980eb7d28b6cb323d20063c8e50858b4d3ad7772cd127f51ee71c282a28c330f2523e07ae1',
+     '00000000-0000-4000-a000-00000000a002', now() - interval '2 days', now() - interval '3 days');
 
--- One offer: Anna's Jellyfin to the grandparents, accepted and assigned.
-INSERT INTO tivio.source_offers (source_id, to_user_id, state, credential_enc, offered_at, decided_at) VALUES
-    ('00000000-0000-4000-b000-00000000b001', '00000000-0000-4000-a000-00000000a002', 'accepted',
-     '\xeb64fdf24fc2f92a1dc0323387cf58e055f05c646dc7f50c71cb1b2ada90b3f7724f75867144f205186e381bd674a915a8842b866323534f02083a7e84bad74d2dd31d7f672a72ee6ee56d29cc1e7dbe44609bba3f1d09749130f517d42e', now() - interval '60 days', now() - interval '59 days');
-
-INSERT INTO tivio.profile_sources (source_id, user_id, profile_index, sort_order, credential_enc) VALUES
-    ('00000000-0000-4000-b000-00000000b001', '00000000-0000-4000-a000-00000000a002', 1, 0, NULL);
+-- Profile assignments, each with an access granted to the profile's account.
+-- The grandparents' IPTV access is granted but not yet ticked for a profile:
+-- nothing is preselected.
+INSERT INTO tivio.profile_sources (source_id, user_id, profile_index, sort_order, access_id) VALUES
+    ('00000000-0000-4000-b000-00000000b001', '00000000-0000-4000-a000-00000000a001', 1, 0, '00000000-0000-4000-e000-00000000e001'),
+    ('00000000-0000-4000-b000-00000000b001', '00000000-0000-4000-a000-00000000a001', 2, 0, '00000000-0000-4000-e000-00000000e001'),
+    ('00000000-0000-4000-b000-00000000b001', '00000000-0000-4000-a000-00000000a001', 3, 0, '00000000-0000-4000-e000-00000000e002'),
+    ('00000000-0000-4000-b000-00000000b003', '00000000-0000-4000-a000-00000000a001', 1, 1, '00000000-0000-4000-e000-00000000e021'),
+    ('00000000-0000-4000-b000-00000000b003', '00000000-0000-4000-a000-00000000a001', 2, 1, '00000000-0000-4000-e000-00000000e021'),
+    ('00000000-0000-4000-b000-00000000b001', '00000000-0000-4000-a000-00000000a002', 1, 0, '00000000-0000-4000-e000-00000000e003'),
+    ('00000000-0000-4000-b000-00000000b001', '00000000-0000-4000-a000-00000000a002', 2, 0, '00000000-0000-4000-e000-00000000e003'),
+    ('00000000-0000-4000-b000-00000000b003', '00000000-0000-4000-a000-00000000a003', 1, 0, '00000000-0000-4000-e000-00000000e022'),
+    ('00000000-0000-4000-b000-00000000b002', '00000000-0000-4000-a000-00000000a004', 1, 0, '00000000-0000-4000-e000-00000000e011');
 
 COMMIT;
