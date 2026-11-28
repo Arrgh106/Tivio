@@ -28,12 +28,12 @@ use super::{Account, layout};
 use crate::AppState;
 use crate::gotrue::GoTrueError;
 use crate::i18n::{Lang, Texts};
-use crate::nuvio::NuvioError;
 use crate::session;
+use crate::sync_api::SyncError;
 
 const PATH: &str = "/manage/geraete";
 /// The clients the dashboard shows (`eE` in its bundle).
-const NUVIO_CLIENTS: &[&str] = &["Nuvio Web", "Nuvio Mobile", "Nuvio TV", "Nuvio Desktop"];
+const APP_CLIENTS: &[&str] = &["Nuvio Web", "Nuvio Mobile", "Nuvio TV", "Nuvio Desktop"];
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -216,7 +216,7 @@ fn own_session(state: &AppState, api: &UserApi<'_>) -> Option<uuid::Uuid> {
 /// The page cannot be shown: login when the session is over (a refused
 /// refresh), otherwise the framed message. A Kong `401` after a successful
 /// renewal is not a reason to log out (R38).
-fn failure(lang: Lang, account: &Account, api: &UserApi<'_>, error: NuvioError) -> Response {
+fn failure(lang: Lang, account: &Account, api: &UserApi<'_>, error: SyncError) -> Response {
     sync::failure(
         lang,
         account,
@@ -248,7 +248,7 @@ async fn render(req: &SyncRequest, api: &UserApi<'_>, query: &HashMap<String, St
     let now = now_ms();
     let mut devices: Vec<DeviceView> = rows
         .iter()
-        .filter(|row| NUVIO_CLIENTS.contains(&text(&row.client_name)))
+        .filter(|row| APP_CLIENTS.contains(&text(&row.client_name)))
         .filter_map(|row| {
             let id = uuid::Uuid::parse_str(text(&row.session_id)).ok()?;
             let current = row.is_current == Some(true) || own == Some(id);
@@ -338,7 +338,7 @@ async fn revoke(req: &SyncRequest, api: &UserApi<'_>, raw: &str) -> Response {
     {
         Ok(Some(true)) => Redirect::to("/manage/geraete?abgemeldet=1").into_response(),
         Ok(_) => Redirect::to("/manage/geraete?schon-abgemeldet=1").into_response(),
-        Err(NuvioError::Unauthorized) if api.session_ended() => sync::session_rejected(),
+        Err(SyncError::Unauthorized) if api.session_ended() => sync::session_rejected(),
         Err(e) => {
             let (status, message) = sync::failure_parts(t, e);
             error_page(req, status, message)

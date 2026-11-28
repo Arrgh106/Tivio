@@ -49,11 +49,11 @@ use super::sync::{self, SyncPage, SyncRequest, UserApi};
 use super::sync_list;
 use crate::AppState;
 use crate::i18n::{Lang, Texts};
-use crate::nuvio::NuvioError;
 use crate::settings_schema::{
     self as schema, Choice, Credential, Field, InputError, Kind, Platform, RuntimeOptions, Schema,
     Widget, number_text,
 };
+use crate::sync_api::SyncError;
 use crate::time;
 
 const TV_BASE: &str = "/manage/tv-einstellungen";
@@ -395,10 +395,10 @@ impl<'a> Ctx<'a> {
         }
         match self.write(&changes, &keys).await {
             Ok(()) => Redirect::to(&self.view_url(view, true)).into_response(),
-            Err(NuvioError::Unauthorized) if self.page.api.session_ended() => {
+            Err(SyncError::Unauthorized) if self.page.api.session_ended() => {
                 sync::session_rejected()
             }
-            Err(NuvioError::Rejected(409)) => {
+            Err(SyncError::Rejected(409)) => {
                 let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
                 self.render(
                     view,
@@ -426,7 +426,7 @@ impl<'a> Ctx<'a> {
         &self,
         changes: &[(&Field, Value)],
         keys: &[(&Credential, KeyChange)],
-    ) -> Result<(), NuvioError> {
+    ) -> Result<(), SyncError> {
         let api = self.page.api;
         let profil = self.page.profil;
         let mirrored = schema::has_credentials(self.schema, &self.blob);
@@ -545,7 +545,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// The profile's credential rows (keys never leave this value).
-    async fn credential_rows(&self) -> Result<CredentialRows, NuvioError> {
+    async fn credential_rows(&self) -> Result<CredentialRows, SyncError> {
         let rows: Value = self
             .page
             .api
@@ -612,7 +612,7 @@ impl<'a> Ctx<'a> {
             sync_list::enabled_names(api, account, profile, false),
             sync_list::enabled_names(api, account, profile, true),
         );
-        let ok = |r: Result<Vec<String>, NuvioError>, what: &str| {
+        let ok = |r: Result<Vec<String>, SyncError>, what: &str| {
             r.unwrap_or_else(|e| {
                 tracing::warn!(error = %e, list = what, "Liste für die Einstellungen nicht lesbar");
                 Vec::new()

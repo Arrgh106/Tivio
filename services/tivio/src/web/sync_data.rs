@@ -45,7 +45,7 @@ use super::layout;
 use super::sync::{self, ProfileTab, SyncPage, SyncRequest, UserApi};
 use crate::AppState;
 use crate::i18n::{Lang, Texts};
-use crate::nuvio::NuvioError;
+use crate::sync_api::SyncError;
 use crate::time::{self, LocalTimeError};
 
 /// The dashboard lists the latest 50 progress entries.
@@ -344,7 +344,7 @@ struct Ctx<'a> {
 
 /// Why "delete all" did not finish.
 enum ClearError {
-    Kong(NuvioError),
+    Kong(SyncError),
     /// Rows remain that the RPC does not remove.
     Incomplete,
 }
@@ -392,8 +392,8 @@ impl<'a> Ctx<'a> {
     /// A write failed: back to the list with a friendly message.
     /// Only a refused refresh ends the session; a Kong `401` after a
     /// successful renewal is a sync error like any other (R38).
-    async fn write_failed(&self, error: NuvioError, view: &View, form: &FormState) -> Response {
-        if error == NuvioError::Unauthorized && self.api().session_ended() {
+    async fn write_failed(&self, error: SyncError, view: &View, form: &FormState) -> Response {
+        if error == SyncError::Unauthorized && self.api().session_ended() {
             return sync::session_rejected();
         }
         let (status, message) = sync::failure_parts(self.t(), error);
@@ -503,7 +503,7 @@ impl<'a> Ctx<'a> {
     async fn check_progress_applied(&self, form: &ItemForm, item: &Value, view: &View) -> Response {
         let rows = match self.pull_progress(Some(PROGRESS_LIMIT)).await {
             Ok(rows) => rows,
-            Err(NuvioError::Unauthorized) if self.api().session_ended() => {
+            Err(SyncError::Unauthorized) if self.api().session_ended() => {
                 return sync::session_rejected();
             }
             // The push went through; the check is only a courtesy.
@@ -572,7 +572,7 @@ impl<'a> Ctx<'a> {
 
     // --- Kong calls --------------------------------------------------------
 
-    async fn pull_progress(&self, limit: Option<usize>) -> Result<Vec<ProgressRow>, NuvioError> {
+    async fn pull_progress(&self, limit: Option<usize>) -> Result<Vec<ProgressRow>, SyncError> {
         let mut args = json!({"p_profile_id": self.profil()});
         if let Some(limit) = limit {
             args["p_limit"] = json!(limit);
@@ -581,7 +581,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// The whole library, newest first.
-    async fn pull_library(&self) -> Result<Vec<LibraryRow>, NuvioError> {
+    async fn pull_library(&self) -> Result<Vec<LibraryRow>, SyncError> {
         let mut rows: Vec<LibraryRow> = Vec::new();
         for round in 0..MAX_ROUNDS {
             let batch = self.pull_library_batch(round * LIBRARY_BATCH).await?;
@@ -595,18 +595,18 @@ impl<'a> Ctx<'a> {
         Ok(rows)
     }
 
-    async fn pull_library_batch(&self, offset: usize) -> Result<Vec<LibraryRow>, NuvioError> {
+    async fn pull_library_batch(&self, offset: usize) -> Result<Vec<LibraryRow>, SyncError> {
         let args =
             json!({"p_limit": LIBRARY_BATCH, "p_offset": offset, "p_profile_id": self.profil()});
         self.api().rpc("sync_pull_library", args).await
     }
 
-    async fn pull_watched(&self, page: usize, size: usize) -> Result<Vec<WatchedRow>, NuvioError> {
+    async fn pull_watched(&self, page: usize, size: usize) -> Result<Vec<WatchedRow>, SyncError> {
         let args = json!({"p_page": page, "p_page_size": size, "p_profile_id": self.profil()});
         self.api().rpc("sync_pull_watched_items", args).await
     }
 
-    async fn delete_keys(&self, rpc: &str, keys: &[Value]) -> Result<(), NuvioError> {
+    async fn delete_keys(&self, rpc: &str, keys: &[Value]) -> Result<(), SyncError> {
         let args = json!({"p_keys": keys, "p_profile_id": self.profil()});
         self.api().rpc::<Value>(rpc, args).await.map(drop)
     }
@@ -636,7 +636,7 @@ impl<'a> Ctx<'a> {
 
     /// The rows left and their keys, read as the dashboard does: progress
     /// without a limit, the library's first 500, the history's first 1000.
-    async fn clear_pull(&self) -> Result<(usize, Vec<Value>), NuvioError> {
+    async fn clear_pull(&self) -> Result<(usize, Vec<Value>), SyncError> {
         Ok(match self.section {
             Section::Progress => {
                 let rows = self.pull_progress(None).await?;
@@ -680,7 +680,7 @@ impl<'a> Ctx<'a> {
 
     /// Progress and history in one call each (as the dashboard), the
     /// library in batches of at most 500.
-    async fn clear_delete(&self, keys: &[Value]) -> Result<(), NuvioError> {
+    async fn clear_delete(&self, keys: &[Value]) -> Result<(), SyncError> {
         match self.section {
             Section::Progress => self.delete_keys("sync_delete_watch_progress", keys).await,
             Section::Watched => self.delete_keys("sync_delete_watched_items", keys).await,
@@ -814,7 +814,7 @@ impl<'a> Ctx<'a> {
         );
         let total = match self.api().count("watched_items", &query).await {
             Ok(total) => total,
-            Err(NuvioError::Unauthorized) if self.api().session_ended() => {
+            Err(SyncError::Unauthorized) if self.api().session_ended() => {
                 return sync::session_rejected();
             }
             Err(_) => None,
@@ -1391,7 +1391,7 @@ pub async fn overview_summary(
     lang: Lang,
     tz: &TimeZone,
     requested: i16,
-) -> Result<SyncSummary, NuvioError> {
+) -> Result<SyncSummary, SyncError> {
     let t = lang.texts();
     let profiles = sync::load_profiles(api, t).await?;
     let profile = profiles
@@ -1417,7 +1417,7 @@ pub async fn overview_summary(
                 || t.overview_never.to_owned(),
                 |ms| time::format_minutes(tz, lang, ms),
             ),
-        Err(NuvioError::Unauthorized) => return Err(NuvioError::Unauthorized),
+        Err(SyncError::Unauthorized) => return Err(SyncError::Unauthorized),
         Err(_) => "–".to_owned(),
     };
     let count = |key: &str, profile: i16| counts[key][profile.to_string()].as_i64().unwrap_or(0);

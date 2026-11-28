@@ -4,14 +4,14 @@
 //! security, the sync events and the validation of the RPCs apply exactly as
 //! for the apps; Tivio never touches these tables as `tivio_app`.
 //!
-//! - [`NuvioClient::rpc`]: PostgREST RPC, `POST {kong}/rest/v1/rpc/{name}`
-//! - [`NuvioClient::select`]: PostgREST table read under RLS,
+//! - [`SyncClient::rpc`]: PostgREST RPC, `POST {kong}/rest/v1/rpc/{name}`
+//! - [`SyncClient::select`]: PostgREST table read under RLS,
 //!   `GET {kong}/rest/v1/{table}?{query}` (the dashboard lists add-ons and
 //!   plugins this way)
-//! - [`NuvioClient::count`]: exact row count under RLS, the same read with
+//! - [`SyncClient::count`]: exact row count under RLS, the same read with
 //!   `Prefer: count=exact` and `Range: 0-0` (the dashboard counts the
 //!   watched history this way)
-//! - [`NuvioClient::function`]: edge function, `POST {kong}/functions/v1/{name}`
+//! - [`SyncClient::function`]: edge function, `POST {kong}/functions/v1/{name}`
 //!
 //! Access tokens, request bodies and upstream responses never appear in
 //! errors or logs.
@@ -28,7 +28,7 @@ const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// What went wrong talking to Kong; never carries tokens or upstream text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum NuvioError {
+pub enum SyncError {
     /// 401: the access token is not accepted (the session is useless).
     #[error("Zugriffstoken abgelehnt (401)")]
     Unauthorized,
@@ -48,15 +48,15 @@ pub enum NuvioError {
 
 /// Kong client; cheap to clone.
 #[derive(Clone)]
-pub struct NuvioClient {
+pub struct SyncClient {
     kong_url: String,
     anon_key: String,
     http: Client,
 }
 
-impl fmt::Debug for NuvioClient {
+impl fmt::Debug for SyncClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NuvioClient")
+        f.debug_struct("SyncClient")
             .field("kong_url", &self.kong_url)
             .finish_non_exhaustive()
     }
@@ -71,14 +71,14 @@ fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
-impl NuvioClient {
-    pub fn new(kong_url: &str, anon_key: &str) -> NuvioClient {
+impl SyncClient {
+    pub fn new(kong_url: &str, anon_key: &str) -> SyncClient {
         let http = Client::builder()
             .timeout(TIMEOUT)
             .redirect(redirect::Policy::none())
             .build()
             .expect("reqwest client");
-        NuvioClient {
+        SyncClient {
             kong_url: kong_url.trim_end_matches('/').to_owned(),
             anon_key: anon_key.to_owned(),
             http,
@@ -99,9 +99,9 @@ impl NuvioClient {
         access_token: &str,
         name: &str,
         args: serde_json::Value,
-    ) -> Result<T, NuvioError> {
+    ) -> Result<T, SyncError> {
         if !valid_name(name) {
-            return Err(NuvioError::Rejected(400));
+            return Err(SyncError::Rejected(400));
         }
         let request = self
             .request(Method::POST, &format!("/rest/v1/rpc/{name}"), access_token)
@@ -116,9 +116,9 @@ impl NuvioClient {
         access_token: &str,
         table: &str,
         query: &str,
-    ) -> Result<Vec<T>, NuvioError> {
+    ) -> Result<Vec<T>, SyncError> {
         if !valid_name(table) {
-            return Err(NuvioError::Rejected(400));
+            return Err(SyncError::Rejected(400));
         }
         let request = self.request(
             Method::GET,
@@ -135,9 +135,9 @@ impl NuvioClient {
         access_token: &str,
         table: &str,
         query: &str,
-    ) -> Result<Option<u64>, NuvioError> {
+    ) -> Result<Option<u64>, SyncError> {
         if !valid_name(table) {
-            return Err(NuvioError::Rejected(400));
+            return Err(SyncError::Rejected(400));
         }
         let request = self
             .request(
@@ -161,9 +161,9 @@ impl NuvioClient {
         access_token: &str,
         name: &str,
         body: serde_json::Value,
-    ) -> Result<T, NuvioError> {
+    ) -> Result<T, SyncError> {
         if !valid_name(name) {
-            return Err(NuvioError::Rejected(400));
+            return Err(SyncError::Rejected(400));
         }
         let request = self
             .request(Method::POST, &format!("/functions/v1/{name}"), access_token)
@@ -171,12 +171,12 @@ impl NuvioClient {
         self.send(request, name).await
     }
 
-    /// Sends `request`; anything but a 2xx becomes a [`NuvioError`].
+    /// Sends `request`; anything but a 2xx becomes a [`SyncError`].
     async fn execute(
         &self,
         request: RequestBuilder,
         what: &str,
-    ) -> Result<reqwest::Response, NuvioError> {
+    ) -> Result<reqwest::Response, SyncError> {
         let response = request.send().await.map_err(|e| {
             // reqwest errors carry the URL, which holds no secret here
             // (the token travels in a header), but keep the log short.
@@ -185,16 +185,16 @@ impl NuvioClient {
                 timeout = e.is_timeout(),
                 "Kong nicht erreichbar"
             );
-            NuvioError::Unavailable
+            SyncError::Unavailable
         })?;
         let status = response.status();
         if !status.is_success() {
             tracing::info!(call = what, status = status.as_u16(), "Kong lehnte ab");
             return Err(match status {
-                StatusCode::UNAUTHORIZED => NuvioError::Unauthorized,
-                StatusCode::FORBIDDEN => NuvioError::Forbidden,
-                s if s.is_server_error() => NuvioError::Unavailable,
-                s => NuvioError::Rejected(s.as_u16()),
+                StatusCode::UNAUTHORIZED => SyncError::Unauthorized,
+                StatusCode::FORBIDDEN => SyncError::Forbidden,
+                s if s.is_server_error() => SyncError::Unavailable,
+                s => SyncError::Rejected(s.as_u16()),
             });
         }
         Ok(response)
@@ -204,16 +204,12 @@ impl NuvioClient {
         &self,
         request: RequestBuilder,
         what: &str,
-    ) -> Result<T, NuvioError> {
+    ) -> Result<T, SyncError> {
         let mut response = self.execute(request, what).await?;
         let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| NuvioError::Unavailable)?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|_| SyncError::Unavailable)? {
             if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                return Err(NuvioError::Decode);
+                return Err(SyncError::Decode);
             }
             body.extend_from_slice(&chunk);
         }
@@ -225,7 +221,7 @@ impl NuvioClient {
         };
         serde_json::from_slice(body).map_err(|_| {
             tracing::warn!(call = what, "Kong-Antwort nicht lesbar");
-            NuvioError::Decode
+            SyncError::Decode
         })
     }
 }
@@ -259,7 +255,7 @@ mod tests {
 
     #[test]
     fn debug_hides_the_anon_key() {
-        let client = NuvioClient::new("http://kong:8000/", "geheimer-anon-key");
+        let client = SyncClient::new("http://kong:8000/", "geheimer-anon-key");
         let debug = format!("{client:?}");
         assert!(debug.contains("http://kong:8000"));
         assert!(!debug.contains("geheimer-anon-key"));

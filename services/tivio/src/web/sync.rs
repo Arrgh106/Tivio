@@ -22,8 +22,8 @@ use super::{Account, layout};
 use crate::AppState;
 use crate::db::MAX_PROFILES;
 use crate::i18n::{Lang, Texts};
-use crate::nuvio::NuvioError;
 use crate::session::{self, RefreshError, SessionData};
+use crate::sync_api::SyncError;
 
 /// The `profil` query parameter: 1 when absent, `None` unless it is 1..=6
 /// (the page answers `400` with its frame, see [`error_page`]).
@@ -53,7 +53,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ProfileParam {
 /// request by renewing the session through GoTrue and repeating the call;
 /// [`UserApi::finish`] then hands the renewed session to the browser. Only
 /// when GoTrue refuses the refresh does the call fail with
-/// [`NuvioError::Unauthorized`] (→ [`session_rejected`]).
+/// [`SyncError::Unauthorized`] (→ [`session_rejected`]).
 pub struct UserApi<'a> {
     state: &'a AppState,
     session: Mutex<SessionData>,
@@ -73,7 +73,7 @@ impl<'a> UserApi<'a> {
     }
 
     /// Whether GoTrue refused to renew the session during this request. Only
-    /// then is a [`NuvioError::Unauthorized`] a reason to log out; a Kong
+    /// then is a [`SyncError::Unauthorized`] a reason to log out; a Kong
     /// `401` after a successful renewal is Kong's problem, not the session's.
     pub fn session_ended(&self) -> bool {
         self.ended.load(Ordering::SeqCst)
@@ -94,13 +94,13 @@ impl<'a> UserApi<'a> {
             .clone()
     }
 
-    async fn call<T, F, Fut>(&self, f: F) -> Result<T, NuvioError>
+    async fn call<T, F, Fut>(&self, f: F) -> Result<T, SyncError>
     where
         F: Fn(String) -> Fut,
-        Fut: Future<Output = Result<T, NuvioError>>,
+        Fut: Future<Output = Result<T, SyncError>>,
     {
         match f(self.token()).await {
-            Err(NuvioError::Unauthorized) if !self.refreshed.load(Ordering::SeqCst) => {}
+            Err(SyncError::Unauthorized) if !self.refreshed.load(Ordering::SeqCst) => {}
             other => return other,
         }
         let current = self.session.lock().expect("session lock").clone();
@@ -113,51 +113,51 @@ impl<'a> UserApi<'a> {
             }
             Err(RefreshError::Rejected) => {
                 self.ended.store(true, Ordering::SeqCst);
-                Err(NuvioError::Unauthorized)
+                Err(SyncError::Unauthorized)
             }
-            Err(RefreshError::Unavailable) => Err(NuvioError::Unavailable),
+            Err(RefreshError::Unavailable) => Err(SyncError::Unavailable),
         }
     }
 
-    /// See [`crate::nuvio::NuvioClient::rpc`].
+    /// See [`crate::sync_api::SyncClient::rpc`].
     pub async fn rpc<T: DeserializeOwned>(
         &self,
         name: &str,
         args: serde_json::Value,
-    ) -> Result<T, NuvioError> {
+    ) -> Result<T, SyncError> {
         self.call(|token| {
             let args = args.clone();
-            async move { self.state.nuvio.rpc(&token, name, args).await }
+            async move { self.state.sync_api.rpc(&token, name, args).await }
         })
         .await
     }
 
-    /// See [`crate::nuvio::NuvioClient::select`].
+    /// See [`crate::sync_api::SyncClient::select`].
     pub async fn select<T: DeserializeOwned>(
         &self,
         table: &str,
         query: &str,
-    ) -> Result<Vec<T>, NuvioError> {
-        self.call(|token| async move { self.state.nuvio.select(&token, table, query).await })
+    ) -> Result<Vec<T>, SyncError> {
+        self.call(|token| async move { self.state.sync_api.select(&token, table, query).await })
             .await
     }
 
-    /// See [`crate::nuvio::NuvioClient::function`].
+    /// See [`crate::sync_api::SyncClient::function`].
     pub async fn function<T: DeserializeOwned>(
         &self,
         name: &str,
         body: serde_json::Value,
-    ) -> Result<T, NuvioError> {
+    ) -> Result<T, SyncError> {
         self.call(|token| {
             let body = body.clone();
-            async move { self.state.nuvio.function(&token, name, body).await }
+            async move { self.state.sync_api.function(&token, name, body).await }
         })
         .await
     }
 
-    /// See [`crate::nuvio::NuvioClient::count`].
-    pub async fn count(&self, table: &str, query: &str) -> Result<Option<u64>, NuvioError> {
-        self.call(|token| async move { self.state.nuvio.count(&token, table, query).await })
+    /// See [`crate::sync_api::SyncClient::count`].
+    pub async fn count(&self, table: &str, query: &str) -> Result<Option<u64>, SyncError> {
+        self.call(|token| async move { self.state.sync_api.count(&token, table, query).await })
             .await
     }
 
@@ -211,7 +211,7 @@ pub struct SyncProfile {
 /// The account's profiles through `sync_pull_profiles` (as the Nuvio
 /// dashboard loads them), ordered; profile 1 is always there, even without
 /// a stored row.
-pub async fn load_profiles(api: &UserApi<'_>, t: &Texts) -> Result<Vec<SyncProfile>, NuvioError> {
+pub async fn load_profiles(api: &UserApi<'_>, t: &Texts) -> Result<Vec<SyncProfile>, SyncError> {
     let pulled: Vec<PulledProfile> = api.rpc("sync_pull_profiles", serde_json::json!({})).await?;
     let mut profiles: Vec<SyncProfile> = pulled
         .into_iter()
@@ -288,11 +288,11 @@ pub fn session_rejected() -> Response {
 }
 
 /// Status and message for a failed Kong call (never the upstream text).
-pub fn failure_parts(t: &'static Texts, error: NuvioError) -> (StatusCode, &'static str) {
+pub fn failure_parts(t: &'static Texts, error: SyncError) -> (StatusCode, &'static str) {
     match error {
-        NuvioError::Forbidden => (StatusCode::FORBIDDEN, t.error_sync_forbidden),
-        NuvioError::Rejected(_) => (StatusCode::UNPROCESSABLE_ENTITY, t.error_sync_rejected),
-        NuvioError::Unauthorized | NuvioError::Unavailable | NuvioError::Decode => {
+        SyncError::Forbidden => (StatusCode::FORBIDDEN, t.error_sync_forbidden),
+        SyncError::Rejected(_) => (StatusCode::UNPROCESSABLE_ENTITY, t.error_sync_rejected),
+        SyncError::Unauthorized | SyncError::Unavailable | SyncError::Decode => {
             (StatusCode::BAD_GATEWAY, t.error_sync_unavailable)
         }
     }
@@ -329,9 +329,9 @@ pub fn failure(
     nav: layout::Nav,
     title: &str,
     api: &UserApi<'_>,
-    error: NuvioError,
+    error: SyncError,
 ) -> Response {
-    if error == NuvioError::Unauthorized && api.session_ended() {
+    if error == SyncError::Unauthorized && api.session_ended() {
         return session_rejected();
     }
     let (status, message) = failure_parts(lang.texts(), error);
@@ -492,7 +492,7 @@ impl<'a> SyncPage<'a> {
     }
 
     /// The page cannot be shown at all (see [`failure`]).
-    pub fn fail(&self, error: NuvioError) -> Response {
+    pub fn fail(&self, error: SyncError) -> Response {
         self.with_addon_badge(failure(
             self.lang,
             self.account,

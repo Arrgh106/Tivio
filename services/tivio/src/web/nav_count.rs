@@ -111,7 +111,7 @@ pub async fn middleware(State(state): State<AppState>, request: Request, next: N
 async fn fetch(state: &AppState, session: Option<(UserId, String)>, profile: i16) -> Option<u64> {
     let (user, token) = session?;
     let query = super::sync_list::visible_addons_query(user, profile);
-    match tokio::time::timeout(TIMEOUT, state.nuvio.count(&token, "addons", &query)).await {
+    match tokio::time::timeout(TIMEOUT, state.sync_api.count(&token, "addons", &query)).await {
         Ok(Ok(count)) => count,
         Ok(Err(e)) => {
             tracing::debug!(error = %e, "Add-on-Zahl der Seitenleiste nicht ladbar");

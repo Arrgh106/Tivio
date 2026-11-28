@@ -42,7 +42,7 @@ use crate::collections_model::{
 };
 use crate::i18n::Texts;
 use crate::net::NetPolicy;
-use crate::nuvio::NuvioError;
+use crate::sync_api::SyncError;
 use crate::time;
 
 const BASE: &str = "/manage/sammlungen";
@@ -478,7 +478,7 @@ impl<'a> Ctx<'a> {
             .await
         {
             Ok(_) => Redirect::to(&back).into_response(),
-            Err(NuvioError::Unauthorized) if self.page.api.session_ended() => {
+            Err(SyncError::Unauthorized) if self.page.api.session_ended() => {
                 sync::session_rejected()
             }
             Err(e) => {

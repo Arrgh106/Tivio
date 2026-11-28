@@ -32,8 +32,8 @@ use crate::AppState;
 use crate::db;
 use crate::gotrue::GoTrueError;
 use crate::i18n::{Lang, Texts};
-use crate::nuvio::NuvioError;
 use crate::session::{self, ClientIp};
+use crate::sync_api::SyncError;
 
 const ADVANCED_PATH: &str = "/manage/erweitert";
 const PASSWORD_PATH: &str = "/manage/konto/passwort";
@@ -212,7 +212,7 @@ async fn delete_account(
             return internal(lang, e);
         }
         return match result {
-            Err(NuvioError::Unauthorized) if api.session_ended() => sync::session_rejected(),
+            Err(SyncError::Unauthorized) if api.session_ended() => sync::session_rejected(),
             _ => refuse(StatusCode::BAD_GATEWAY, t.error_delete_failed),
         };
     }

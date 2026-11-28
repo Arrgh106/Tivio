@@ -34,7 +34,7 @@ use super::{Account, layout};
 use crate::AppState;
 use crate::i18n::Texts;
 use crate::net::{self, NetPolicy};
-use crate::nuvio::NuvioError;
+use crate::sync_api::SyncError;
 
 const URL_MAX_LEN: usize = 2048;
 const NAME_MAX_CHARS: usize = 100;
@@ -515,7 +515,7 @@ impl<'a> Ctx<'a> {
         }
         // Only a refused refresh ends the session (R38).
         let fail = |e| match e {
-            NuvioError::Unauthorized if self.page.api.session_ended() => sync::session_rejected(),
+            SyncError::Unauthorized if self.page.api.session_ended() => sync::session_rejected(),
             e => {
                 let (status, message) = sync::failure_parts(t, e);
                 self.refuse(status, message)
@@ -574,7 +574,7 @@ async fn read_rows(
     api: &UserApi<'_>,
     account: &Account,
     source: i16,
-) -> Result<Vec<Row>, NuvioError> {
+) -> Result<Vec<Row>, SyncError> {
     let query = format!(
         "select=*&user_id=eq.{}&profile_id=eq.{source}&order=sort_order.asc,created_at.asc",
         account.actor.user_id
@@ -602,7 +602,7 @@ pub(super) async fn installed_addons(
     api: &UserApi<'_>,
     account: &Account,
     profile: &SyncProfile,
-) -> Result<Vec<InstalledAddon>, NuvioError> {
+) -> Result<Vec<InstalledAddon>, SyncError> {
     let source = if profile.uses_primary_addons {
         1
     } else {
@@ -628,7 +628,7 @@ pub(super) async fn enabled_names(
     account: &Account,
     profile: &SyncProfile,
     plugins: bool,
-) -> Result<Vec<String>, NuvioError> {
+) -> Result<Vec<String>, SyncError> {
     let kind = if plugins {
         &super::plugins::PLUGINS
     } else {

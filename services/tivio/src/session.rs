@@ -634,7 +634,7 @@ pub fn session_of(extensions: &axum::http::Extensions) -> Option<(UserId, &Sessi
 
 /// The session of the request (GoTrue tokens, session id, login time), for
 /// calls to the Supabase interfaces on the user's behalf (see
-/// [`crate::nuvio`]). The middleware has already renewed a token that was
+/// [`crate::sync_api`]). The middleware has already renewed a token that was
 /// expired or about to expire. Rejects like [`CurrentAccount`] without a
 /// usable session. Never log the tokens.
 pub struct UserSession(pub SessionData);

@@ -11,11 +11,11 @@ pub mod gotrue;
 pub mod healthcheck;
 pub mod i18n;
 pub mod net;
-pub mod nuvio;
 pub mod providers;
 pub mod redact;
 pub mod session;
 pub mod settings_schema;
+pub mod sync_api;
 pub mod time;
 pub mod tmdb;
 pub mod web;
@@ -32,11 +32,11 @@ use sqlx::PgPool;
 use crate::config::Config;
 pub use crate::db::UserId;
 use crate::gotrue::GoTrue;
-use crate::nuvio::NuvioClient;
 use crate::providers::jellyfin::JellyfinIndexCache;
 use crate::providers::plex::PlexIndexCache;
 use crate::providers::xtream::XtreamIndexCache;
 use crate::session::LoginLimiter;
+use crate::sync_api::SyncClient;
 use crate::tmdb::Tmdb;
 
 #[derive(Clone)]
@@ -45,7 +45,7 @@ pub struct AppState {
     pub db: PgPool,
     pub gotrue: GoTrue,
     /// Nuvio sync data through Kong, with the user's own token.
-    pub nuvio: NuvioClient,
+    pub sync_api: SyncClient,
     pub login_limiter: Arc<LoginLimiter>,
     /// Library indexes and the TMDB client, shared by all add-on requests.
     pub jellyfin_index: Arc<JellyfinIndexCache>,
@@ -62,12 +62,12 @@ impl AppState {
             &config.service_role_key,
         );
         let tmdb = Arc::new(Tmdb::new(config.tmdb_api_key.clone()));
-        let nuvio = NuvioClient::new(&config.kong_url, &config.anon_key);
+        let sync_api = SyncClient::new(&config.kong_url, &config.anon_key);
         AppState {
             config: Arc::new(config),
             db,
             gotrue,
-            nuvio,
+            sync_api,
             login_limiter: Arc::new(LoginLimiter::new()),
             jellyfin_index: Arc::default(),
             plex_index: Arc::default(),

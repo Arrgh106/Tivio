@@ -25,8 +25,8 @@ use super::{Account, OVERVIEW_PATH, layout};
 use crate::AppState;
 use crate::db::{self, MAX_PROFILES, Profile, ProfileSourceName, SourceType, UserId};
 use crate::i18n::{Lang, Texts};
-use crate::nuvio::NuvioError;
 use crate::session::UserSession;
+use crate::sync_api::SyncError;
 
 /// Base of the admin variant's route patterns and URLs.
 const ADMIN_BASE_PATTERN: &str = "/manage/konten/{user_id}";
@@ -299,7 +299,7 @@ pub async fn overview(
             Ok(summary) => sync = Some(summary),
             // Only GoTrue ends the session; a Kong 401 after a successful
             // renewal must not log out (that would loop), it is a notice.
-            Err(NuvioError::Unauthorized) if api.session_ended() => {
+            Err(SyncError::Unauthorized) if api.session_ended() => {
                 return sync::session_rejected();
             }
             Err(e) => sync_error = Some(sync::failure_parts(t, e).1),
