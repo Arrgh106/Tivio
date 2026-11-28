@@ -71,7 +71,7 @@ Vorgabe des Nutzers: „am besten so einen All-in-One-Container … ohne Qualit�
 
 ## Meine Festlegungen (korrigierbar)
 
-- **Image-Basis:** supabase/postgres (Ubuntu, enthält die nötigen Postgres-Erweiterungen). Die anderen Programme kommen aus ihren offiziellen Images. Node für Storage kommt aus dem offiziellen Node-Image mit gleicher Hauptversion wie im Storage-Image.
+- **Image-Basis:** supabase/postgres (Alpine, Postgres aus Nix, enthält die nötigen Postgres-Erweiterungen; die letzte Stufe des AIO-Images ist genau dieses Image). Die anderen Programme kommen aus ihren offiziellen Images. Node für Storage kommt aus dem offiziellen Node-Image mit gleicher Hauptversion wie im Storage-Image.
 - **Ports:** standardmäßig ein HTTP-Port (Vorschlag 8080 → im Container 80). Im HTTPS-Modus 80 und 443.
 - **Image-Name:** `ghcr.io/arrgh106/tivio-aio`. Das bisherige `ghcr.io/arrgh106/tivio` bleibt das reine Tivio-Dienst-Image für Compose. Beide werden öffentlich gemacht; das schaltet der Nutzer in GitHub frei oder ich per `gh`, nach Rückfrage.
 

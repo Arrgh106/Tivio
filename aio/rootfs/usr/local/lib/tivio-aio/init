@@ -65,6 +65,22 @@ settings_keys() {
     { read_settings "$DEFAULTS" | cut -d= -f1; printf '%s\n' TIVIO_PUBLIC_URL; } | sort -u
 }
 
+# is_settings_key KEY: KEY is one of settings_keys. The same allowlist
+# applies to import.env and overrides.env: anything else (PATH, LD_*, ...)
+# would reach the root scripts through runtime.env.
+is_settings_key() {
+    case "$1" in
+        *[!A-Za-z0-9_]*|"") return 1 ;;
+    esac
+    settings_keys | grep -qx "$1"
+}
+
+# base_image_value KEY: KEY in the ENV of the base image (empty when unset).
+# Such a value is part of the image, not a container variable of the user.
+base_image_value() {
+    env -i sh -c '. /usr/local/lib/tivio-aio/image-env/db.env; eval "printf %s \"\${$1-}\""' sh "$1"
+}
+
 # --- 1. Layout and owners ----------------------------------------------------
 
 PUID=${PUID:-99}
@@ -161,6 +177,10 @@ if [ ! -f "$SECRETS" ]; then
             is_secret_key "$key" && continue
             is_compose_only_key "$key" && continue
             is_derived_key "$key" && continue
+            if ! is_settings_key "$key"; then
+                info "warning: ignoring unknown setting $key in $IMPORT" >&2
+                continue
+            fi
             printf '%s\n' "$line"
         done >> "$imported_temp"
         chown "$PUID:$PGID" "$imported_temp"
@@ -208,10 +228,14 @@ for layer in "$IMPORTED" "$OVERRIDES"; do
     read_settings "$layer" | while IFS= read -r line; do
         key=${line%%=*}
         if is_secret_key "$key"; then
-            info "warning: ignoring $key in $layer (secrets live in $SECRETS)"
+            info "warning: ignoring $key in $layer (secrets live in $SECRETS)" >&2
             continue
         fi
         is_compose_only_key "$key" && continue
+        if ! is_settings_key "$key"; then
+            info "warning: ignoring unknown setting $key in $layer" >&2
+            continue
+        fi
         printf '%s\n' "$line"
     done >> "$work/user"
 done
@@ -220,6 +244,9 @@ for key in $(settings_keys); do
     is_compose_only_key "$key" && continue
     value=$(container_value "$key")
     [ -n "$value" ] || continue
+    # The base image sets e.g. POSTGRES_DB=postgres; unchanged, that is not
+    # a user setting and must not beat overrides.env or imported.env.
+    [ "$value" != "$(base_image_value "$key")" ] || continue
     case "$value" in
         *"
 "*) die "the container variable $key contains a line break" ;;
@@ -293,7 +320,9 @@ read_settings "$SECRETS" >> "$work/all"
     printf 'POSTGRES_PORT=5432\n'
 } >> "$work/all"
 runtime_temp=$(mktemp "$TIVIO_RUN/runtime.env.XXXXXX")
+# Only KEY=value lines become assignments (no stray output can slip in).
 awk '
+    !/^[A-Za-z_][A-Za-z0-9_]*=/ { next }
     {
         eq = index($0, "=")
         key = substr($0, 1, eq - 1)

@@ -122,7 +122,12 @@ Later layers win:
    `TIVIO_TIMEZONE` unless that is set).
 
 Compose-only keys (`COMPOSE_FILE`, host ports, `TIVIO_PROXY_NETWORK`,
-`*_IMAGE`, `POSTGRES_HOST`/`POSTGRES_PORT`) are ignored. The result is
+`*_IMAGE`, `POSTGRES_HOST`/`POSTGRES_PORT`) are ignored. All three user
+sources share one allowlist: the keys of `.env.example` plus
+`TIVIO_PUBLIC_URL`; any other name in `import.env` or `overrides.env` (e.g.
+`PATH`) is skipped with a warning naming the key. A container variable whose
+value equals the base image's own ENV (`POSTGRES_DB=postgres`) counts as
+unset. The result is
 `/run/tivio/runtime.env` (root, 0600).
 
 ### Secrets
@@ -143,7 +148,7 @@ with a different value stops the start. `import.env` is renamed to
 |---|---|---|
 | `/config` | `PUID:PGID` (default 99:100) | 0755 |
 | `secrets.env`, `imported.env`, `import.env.done` | `PUID:PGID` | 0600 |
-| `overrides.env` | user | - |
+| `overrides.env` (optional, written by the user) | `PUID:PGID` | 0600 (enforced on every start) |
 | `postgres/data` | `postgres` | 0700 |
 | `postgres/pgsodium_root.key` | `postgres` | 0600 |
 | `storage/` | `tivio-storage` | 0750 |

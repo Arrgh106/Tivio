@@ -7,6 +7,11 @@ set -eu
 . /usr/local/lib/tivio-aio/common.sh
 load_runtime_env
 
+# The base image's initdb runs with --allow-group-access (as in Compose) and
+# leaves a new data directory at 0750; init sets 0700 only from the next
+# start on. Postgres accepts both and is running here, so set it now.
+chmod 0700 /config/postgres/data
+
 tivio_migrate "$TIVIO_SHARE/database/migrations" "$POSTGRES_DB"
 
 catalog_url=${DEFAULT_CATALOG_URL:-https://catalog.nuvio.tv/manifest.json}

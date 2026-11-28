@@ -2,7 +2,8 @@
 # Shared by the All-in-One scripts: paths, the shared library of the launcher
 # (scripts/lib, copied to $TIVIO_SHARE) and the resolved settings.
 
-PATH=/command:/nix/var/nix/profiles/default/bin:/usr/lib/postgresql/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+TIVIO_PATH=/command:/nix/var/nix/profiles/default/bin:/usr/lib/postgresql/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+PATH=$TIVIO_PATH
 export PATH
 
 # The one data directory of the container.
@@ -33,6 +34,10 @@ load_runtime_env() {
     [ -r "$TIVIO_RUNTIME_ENV" ] || die "$TIVIO_RUNTIME_ENV is missing (the init service did not run)"
     # shellcheck disable=SC1090
     . "$TIVIO_RUNTIME_ENV"
+    # init only writes allowlisted keys; the program search path of the
+    # root scripts stays fixed regardless.
+    PATH=$TIVIO_PATH
+    export PATH
 }
 
 # tivio_psql: psql as in ./tivio, here on the local socket of the database.

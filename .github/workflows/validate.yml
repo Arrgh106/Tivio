@@ -47,6 +47,7 @@ jobs:
           sh -n tests/smoke-workflows.sh
           sh -n tests/smoke-tivio.sh
           sh -n tests/unit-compose-names.sh
+          sh -n tests/aio-config-hardening.sh
           sh -n volumes/api/gateway-entrypoint.sh
           for script in scripts/lib/*.sh aio/build.sh aio/build/collect-glibc.sh aio/rootfs/usr/local/lib/tivio-aio/* aio/rootfs/etc/s6-overlay/s6-rc.d/*/run; do
             sh -n "$script"
