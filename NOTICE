@@ -8,6 +8,9 @@ and is not affiliated with or endorsed by Nuvio.
 Nuvio Self-Hosted
 Copyright 2026 Nuvio Media
 
+The bundled avatar images (assets/avatars) are the neutral "Linear" set from
+the upstream Nuvio project; its character avatars were removed from Tivio.
+
 This distribution includes modified configuration derived from the Supabase
 self-hosted Docker distribution.
 Copyright 2024 Supabase
