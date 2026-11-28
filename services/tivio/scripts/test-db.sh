@@ -20,8 +20,11 @@ admin_psql() {
     docker exec -i "$NAME" psql -v ON_ERROR_STOP=1 -U supabase_admin -d postgres "$@"
 }
 
+# Readiness goes over TCP: the temporary server of the entrypoint's init phase
+# listens on the unix socket only, so a unix-socket query can succeed just
+# before that server is shut down and replaced by the real one.
 baseline_applied() {
-    [ "$(admin_psql -Atqc "select exists(select 1 from tivio_migrations.schema_migrations where version = '00000000000000')" 2>/dev/null || true)" = "t" ]
+    [ "$(admin_psql -h 127.0.0.1 -Atqc "select exists(select 1 from tivio_migrations.schema_migrations where version = '00000000000000')" 2>/dev/null || true)" = "t" ]
 }
 
 up() {
