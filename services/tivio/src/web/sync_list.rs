@@ -496,8 +496,9 @@ impl<'a> Ctx<'a> {
         if self.read_only {
             return self.refuse(StatusCode::CONFLICT, t.error_sync_primary);
         }
+        // Only a refused refresh ends the session (R38).
         let fail = |e| match e {
-            NuvioError::Unauthorized => sync::session_rejected(),
+            NuvioError::Unauthorized if self.page.api.session_ended() => sync::session_rejected(),
             e => {
                 let (status, message) = sync::failure_parts(t, e);
                 self.refuse(status, message)

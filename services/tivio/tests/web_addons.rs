@@ -914,10 +914,12 @@ async fn kong_401_refreshes_and_retries() {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
-/// A second 401 after the refresh ends the session (no refresh loop).
+/// A second 401 after a successful refresh is Kong's problem, not the
+/// session's (R38): one refresh only (no loop), the friendly sync error and
+/// the renewed session, no logout.
 #[tokio::test]
-async fn kong_401_after_refresh_ends_the_session() {
-    let Some(s) = setup("kong_401_after_refresh_ends_the_session").await else {
+async fn kong_401_after_refresh_keeps_the_session() {
+    let Some(s) = setup("kong_401_after_refresh_keeps_the_session").await else {
         return;
     };
     let fresh = common::access_token(s.user, 3700);
@@ -929,6 +931,71 @@ async fn kong_401_after_refresh_ends_the_session() {
         .mount(&s.kong)
         .await;
     let response = s.send(s.b.get("/manage/addons")).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let cookie = set_cookie(&response).expect("renewed session cookie");
+    assert_ne!(cookie, "tivio_session=", "not a logout");
+    let html = body_text(response).await;
+    assert!(
+        html.contains("Die Synchronisationsdaten sind gerade nicht erreichbar"),
+        "{html}"
+    );
+}
+
+/// The same for a write: the push meets a Kong 401 after a successful
+/// refresh. The list shows the friendly error, the session stays.
+#[tokio::test]
+async fn push_kong_401_after_refresh_keeps_the_session() {
+    let Some(s) = setup("push_kong_401_after_refresh_keeps_the_session").await else {
+        return;
+    };
+    let fresh = common::access_token(s.user, 3700);
+    mount_refresh(&s.gotrue, s.user, &fresh, 1).await;
+    s.profiles().await;
+    s.profiles_for(&fresh).await;
+    s.rows("addons", 2, addon_rows()).await;
+    s.rows_for("addons", 2, addon_rows(), &fresh).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_push_addons"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(2)
+        .mount(&s.kong)
+        .await;
+    let response = s
+        .send(s.b.post("/manage/addons/alle-loeschen?profil=2", &[]))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let cookie = set_cookie(&response).expect("renewed session cookie");
+    assert_ne!(cookie, "tivio_session=", "not a logout");
+    let html = body_text(response).await;
+    assert!(
+        html.contains("Die Synchronisationsdaten sind gerade nicht erreichbar"),
+        "{html}"
+    );
+    assert!(html.contains("Cinemeta"), "{html}");
+}
+
+/// A refused refresh after a Kong 401 on a write ends the session.
+#[tokio::test]
+async fn push_refused_refresh_ends_the_session() {
+    let Some(s) = setup("push_refused_refresh_ends_the_session").await else {
+        return;
+    };
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": "invalid_grant"})))
+        .expect(1)
+        .mount(&s.gotrue)
+        .await;
+    s.profiles().await;
+    s.rows("addons", 2, addon_rows()).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_push_addons"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&s.kong)
+        .await;
+    let response = s
+        .send(s.b.post("/manage/addons/alle-loeschen?profil=2", &[]))
+        .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/manage/anmelden");
     assert_eq!(set_cookie(&response).as_deref(), Some("tivio_session="));

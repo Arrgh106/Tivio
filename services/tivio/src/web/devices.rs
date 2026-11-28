@@ -217,16 +217,12 @@ fn own_session(state: &AppState, api: &UserApi<'_>) -> Option<uuid::Uuid> {
 /// refresh), otherwise the framed message. A Kong `401` after a successful
 /// renewal is not a reason to log out (R38).
 fn failure(lang: Lang, account: &Account, api: &UserApi<'_>, error: NuvioError) -> Response {
-    let error = if error == NuvioError::Unauthorized && !api.session_ended() {
-        NuvioError::Unavailable
-    } else {
-        error
-    };
     sync::failure(
         lang,
         account,
         layout::Nav::Devices,
         lang.texts().nav_devices,
+        api,
         error,
     )
 }

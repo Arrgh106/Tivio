@@ -319,15 +319,18 @@ pub fn error_page(
 }
 
 /// The answer when a sync page cannot be shown at all: login when the
-/// session is over, otherwise the framed page with a friendly message.
+/// session is over (GoTrue refused the refresh, see
+/// [`UserApi::session_ended`]), otherwise the framed page with a friendly
+/// message. A Kong `401` after a successful renewal keeps the session (R38).
 pub fn failure(
     lang: Lang,
     account: &Account,
     nav: layout::Nav,
     title: &str,
+    api: &UserApi<'_>,
     error: NuvioError,
 ) -> Response {
-    if error == NuvioError::Unauthorized {
+    if error == NuvioError::Unauthorized && api.session_ended() {
         return session_rejected();
     }
     let (status, message) = failure_parts(lang.texts(), error);
@@ -405,7 +408,7 @@ impl<'a> SyncPage<'a> {
         };
         let profiles = load_profiles(api, t)
             .await
-            .map_err(|e| Box::new(failure(lang, account, nav, title, e)))?;
+            .map_err(|e| Box::new(failure(lang, account, nav, title, api, e)))?;
         if !profiles.iter().any(|p| p.index == profil) {
             return Err(Box::new(error_page(
                 lang,
@@ -470,19 +473,9 @@ impl<'a> SyncPage<'a> {
         )
     }
 
-    /// The page cannot be shown at all.
+    /// The page cannot be shown at all (see [`failure`]).
     pub fn fail(&self, error: NuvioError) -> Response {
-        failure(self.lang, self.account, self.nav, self.title, error)
-    }
-
-    /// The page's data cannot be read. A Kong `401` after a successful
-    /// renewal is not a reason to log out (only a refused refresh is).
-    pub fn load_failure(&self, error: NuvioError) -> Response {
-        if error == NuvioError::Unauthorized && !self.api.session_ended() {
-            let (status, message) = failure_parts(self.t(), NuvioError::Unavailable);
-            return self.error_page(status, message);
-        }
-        self.fail(error)
+        failure(self.lang, self.account, self.nav, self.title, self.api, error)
     }
 }
 

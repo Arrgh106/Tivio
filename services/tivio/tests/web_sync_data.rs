@@ -1203,6 +1203,114 @@ async fn overview_kong_401_after_refresh_keeps_the_session() {
     );
 }
 
+/// `sync_pull_profiles` for any token (before and after a renewal).
+async fn mount_profiles_any_token(s: &Setup) {
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_profiles"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"profile_index": 2, "name": "Kinder", "uses_primary_addons": false,
+             "uses_primary_plugins": false, "avatar_color_hex": "#FF8800"}
+        ])))
+        .mount(&s.kong)
+        .await;
+}
+
+/// R38 on a list page: the profile read meets a Kong 401 after a successful
+/// renewal. Friendly error, renewed session, no logout.
+#[tokio::test]
+async fn list_page_kong_401_after_refresh_keeps_the_session() {
+    let Some(s) = setup("list_page_kong_401_after_refresh_keeps_the_session").await else {
+        return;
+    };
+    let fresh = common::access_token(s.user, 3700);
+    mount_refresh(&s, &fresh, 1).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_profiles"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(2)
+        .mount(&s.kong)
+        .await;
+    let response = s.send(s.b.get("/manage/fortschritt?profil=1")).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let cookie = session_cookie(&response).expect("renewed session cookie");
+    assert_ne!(cookie, "tivio_session=", "not a logout");
+    let html = body_text(response).await;
+    assert!(
+        html.contains("Die Synchronisationsdaten sind gerade nicht erreichbar"),
+        "{html}"
+    );
+}
+
+/// R38 on a write: the push meets a Kong 401 after a successful renewal.
+/// The list is shown again with the friendly error; the session stays.
+#[tokio::test]
+async fn write_kong_401_after_refresh_keeps_the_session() {
+    let Some(s) = setup("write_kong_401_after_refresh_keeps_the_session").await else {
+        return;
+    };
+    let fresh = common::access_token(s.user, 3700);
+    mount_refresh(&s, &fresh, 1).await;
+    mount_profiles_any_token(&s).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_watch_progress"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(progress_rows()))
+        .mount(&s.kong)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_push_watch_progress"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(2)
+        .mount(&s.kong)
+        .await;
+    let response = s
+        .send(s.b.post(
+            "/manage/fortschritt/hinzufuegen?profil=1",
+            &[
+                ("content_id", "tt1"),
+                ("content_type", "movie"),
+                ("position", "1"),
+                ("duration", "2"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let cookie = session_cookie(&response).expect("renewed session cookie");
+    assert_ne!(cookie, "tivio_session=", "not a logout");
+    let html = body_text(response).await;
+    assert!(
+        html.contains("Die Synchronisationsdaten sind gerade nicht erreichbar"),
+        "{html}"
+    );
+}
+
+/// R38 on the watched count: a Kong 401 after a successful renewal only
+/// costs the exact count, not the session.
+#[tokio::test]
+async fn watched_count_kong_401_after_refresh_keeps_the_session() {
+    let Some(s) = setup("watched_count_kong_401_after_refresh_keeps_the_session").await else {
+        return;
+    };
+    let fresh = common::access_token(s.user, 3700);
+    mount_refresh(&s, &fresh, 1).await;
+    mount_profiles_any_token(&s).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_watched_items"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(watched_rows()))
+        .mount(&s.kong)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/rest/v1/watched_items"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(2)
+        .mount(&s.kong)
+        .await;
+    let response = s.send(s.b.get("/manage/gesehen")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = session_cookie(&response).expect("renewed session cookie");
+    assert_ne!(cookie, "tivio_session=", "not a logout");
+    assert!(body_text(response).await.contains("Breaking Bad"));
+}
+
 /// When GoTrue refuses the renewal, the session is over.
 #[tokio::test]
 async fn overview_refused_refresh_logs_out() {

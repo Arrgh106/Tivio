@@ -390,8 +390,10 @@ impl<'a> Ctx<'a> {
     }
 
     /// A write failed: back to the list with a friendly message.
+    /// Only a refused refresh ends the session; a Kong `401` after a
+    /// successful renewal is a sync error like any other (R38).
     async fn write_failed(&self, error: NuvioError, view: &View, form: &FormState) -> Response {
-        if error == NuvioError::Unauthorized {
+        if error == NuvioError::Unauthorized && self.api().session_ended() {
             return sync::session_rejected();
         }
         let (status, message) = sync::failure_parts(self.t(), error);
@@ -812,7 +814,9 @@ impl<'a> Ctx<'a> {
         );
         let total = match self.api().count("watched_items", &query).await {
             Ok(total) => total,
-            Err(NuvioError::Unauthorized) => return sync::session_rejected(),
+            Err(NuvioError::Unauthorized) if self.api().session_ended() => {
+                return sync::session_rejected();
+            }
             Err(_) => None,
         };
         let has_next = match total {
