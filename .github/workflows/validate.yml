@@ -167,6 +167,13 @@ jobs:
       - uses: actions/checkout@v7
       - name: Configure backend
         run: ./nuvio setup --catalog-url https://catalog.selfhost.test/manifest.json
+      # New installations have public sign-up off; the smoke tests create
+      # their accounts through it, so CI turns it back on.
+      - name: Verify sign-up defaults and enable sign-up for the smoke tests
+        run: |
+          grep -qx 'DISABLE_SIGNUP=true' .env
+          grep -qx 'ENABLE_ANONYMOUS_USERS=false' .env
+          sed -i 's/^DISABLE_SIGNUP=.*/DISABLE_SIGNUP=false/' .env
       - name: Build Tivio image from this checkout
         run: |
           docker build -t tivio:ci services/tivio

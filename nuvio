@@ -606,6 +606,8 @@ SQL
     # builtin, so it never appears in a process list), is quoted by psql, and
     # the session keeps the statement out of the server log, pgaudit and
     # pg_stat_statements (which would otherwise store it in plain text).
+    # log_min_error_statement = panic also keeps a failing ALTER ROLE from
+    # being logged with its statement (supabase_admin is a superuser).
     tivio_db_password=$(env_value TIVIO_DB_PASSWORD 2>/dev/null || true)
     case "$tivio_db_password" in
         ""|generate-me) die "TIVIO_DB_PASSWORD is not configured; run ./nuvio up" ;;
@@ -614,7 +616,8 @@ SQL
     {
         printf '%s\n' "SET log_statement = 'none';" \
             "SET pgaudit.log = 'none';" \
-            "SET pg_stat_statements.track_utility = off;"
+            "SET pg_stat_statements.track_utility = off;" \
+            "SET log_min_error_statement = panic;"
         printf '\\set tivio_password %s\n' "$tivio_db_password"
         printf '%s\n' "ALTER ROLE tivio_app WITH PASSWORD :'tivio_password';"
     } | docker compose exec -T db psql \
@@ -714,10 +717,24 @@ check_services() {
     echo "OK  Edge Functions"
 }
 
+# A domain deployment is reachable from the internet: anyone could create an
+# account through GoTrue's public sign-up unless it is disabled.
+check_signup_settings() {
+    [ "$(deployment_proxy_mode)" != "local" ] || return 0
+    disable_signup=$(env_value DISABLE_SIGNUP 2>/dev/null || true)
+    if [ "$disable_signup" = "true" ]; then
+        echo "OK  Public sign-up disabled"
+    else
+        echo "WARN DISABLE_SIGNUP is not true: anyone who can reach this domain can create an account." >&2
+        echo "     Set DISABLE_SIGNUP=true in .env and run ./nuvio up (see docs/tivio.md)." >&2
+    fi
+}
+
 doctor() {
     require_env
     command -v curl >/dev/null 2>&1 || die "curl is required for health checks"
     check_services "$(tivio_url)" "$(env_value SUPABASE_PUBLIC_URL)"
+    check_signup_settings
 }
 
 startup_doctor() {
@@ -729,6 +746,7 @@ startup_doctor() {
         proxy_url="http://127.0.0.1:${proxy_port}"
         check_services "$proxy_url" "$proxy_url"
         echo "OK  External proxy upstream ($proxy_url)"
+        check_signup_settings
         echo "Run ./nuvio doctor to verify the public HTTPS route."
     else
         doctor
