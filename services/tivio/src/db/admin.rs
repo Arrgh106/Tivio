@@ -8,7 +8,7 @@
 use sqlx::{PgConnection, PgPool};
 
 use super::{
-    Actor, Error, ProfileRef, SourceType, UserId, account_label, audit, profile_refs,
+    Actor, Error, ProfileRef, SourceStatus, SourceType, UserId, account_label, audit, profile_refs,
     sync_addon_rows,
 };
 
@@ -271,12 +271,13 @@ pub struct SourceOverview {
     pub id: uuid::Uuid,
     pub name: String,
     pub kind: SourceType,
+    pub status: SourceStatus,
     /// The owner as [`account_label`] names it to an admin.
     pub owner: String,
     /// Profiles (of any account) the source is assigned to.
     pub profiles: i64,
-    /// Offers to other accounts that are not declined.
-    pub offers: i64,
+    /// Accesses granted to accounts other than the owner.
+    pub grants: i64,
 }
 
 /// All sources of all accounts, by owner and name.
@@ -288,17 +289,18 @@ pub async fn all_sources(db: &PgPool, actor: &Actor) -> Result<Vec<SourceOvervie
         uuid::Uuid,
         String,
         SourceType,
+        SourceStatus,
         Option<String>,
         Option<String>,
         i64,
         i64,
     );
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT s.id, s.name, s.type AS kind,
+        "SELECT s.id, s.name, s.type AS kind, s.status,
                 nullif(btrim(m.display_name), ''), u.email::text,
                 (SELECT count(*) FROM tivio.profile_sources ps WHERE ps.source_id = s.id),
-                (SELECT count(*) FROM tivio.source_offers o
-                  WHERE o.source_id = s.id AND o.state <> 'declined')
+                (SELECT count(*) FROM tivio.source_accesses a
+                  WHERE a.source_id = s.id AND a.granted_to <> s.owner_user_id)
            FROM tivio.sources s
            LEFT JOIN auth.users u ON u.id = s.owner_user_id
            LEFT JOIN tivio.accounts_meta m ON m.user_id = s.owner_user_id",
@@ -308,13 +310,14 @@ pub async fn all_sources(db: &PgPool, actor: &Actor) -> Result<Vec<SourceOvervie
     let mut sources: Vec<SourceOverview> = rows
         .into_iter()
         .map(
-            |(id, name, kind, display_name, email, profiles, offers)| SourceOverview {
+            |(id, name, kind, status, display_name, email, profiles, grants)| SourceOverview {
                 id,
                 name,
                 kind,
+                status,
                 owner: account_label(display_name.as_deref(), email.as_deref(), actor),
                 profiles,
-                offers,
+                grants,
             },
         )
         .collect();
@@ -380,7 +383,7 @@ pub async fn lock_admin_changes(conn: &mut PgConnection) -> Result<(), Error> {
 }
 
 /// Profiles of other accounts that have a source of `owner` assigned (through
-/// accepted offers). Deleting `owner` removes those assignments by cascade;
+/// grants). Deleting `owner` removes those assignments by cascade;
 /// their managed add-on rows must then be synced with [`resync_profiles`].
 pub async fn foreign_profiles_of_owner(
     conn: &mut PgConnection,

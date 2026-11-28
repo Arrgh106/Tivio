@@ -6,10 +6,12 @@
 #   test-db.sh admin-url  print the superuser URL (tests create auth.users rows with it)
 # TIVIO_TESTDB_NAME and TIVIO_TESTDB_PORT override the container name and port
 # (e.g. a second, empty database for the screenshots in scripts/screenshots/).
+# TIVIO_TESTDB_UNTIL=<version> stops after that migration (migration tests).
 set -euo pipefail
 
 NAME=${TIVIO_TESTDB_NAME:-tivio-testdb}
 PORT=${TIVIO_TESTDB_PORT:-55432}
+UNTIL=${TIVIO_TESTDB_UNTIL:-}
 IMAGE=supabase/postgres:17.6.1.084
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 # Docker Desktop on Windows needs native paths for bind mounts.
@@ -85,6 +87,9 @@ SQL
     for migration in "$ROOT"/database/migrations/*.sql; do
         version=$(basename "$migration")
         version=${version%%_*}
+        if [ -n "$UNTIL" ] && [[ "$version" > "$UNTIL" ]]; then
+            break
+        fi
         applied=$(admin_psql -Atqc "select exists(select 1 from tivio_migrations.schema_migrations where version = '$version')")
         [ "$applied" = "t" ] && continue
         echo "Applying $(basename "$migration")"

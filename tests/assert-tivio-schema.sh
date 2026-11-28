@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migration 12) against the throwaway test database.
+# Checks the tivio schema (migrations 12-14) against the throwaway test database.
 # Uses psql with $TEST_DATABASE_ADMIN_URL when both exist, else psql inside the
 # tivio-testdb container (services/tivio/scripts/test-db.sh up).
 set -euo pipefail
@@ -17,10 +17,14 @@ psql_admin() {
 fail() { echo "FAIL $*" >&2; exit 1; }
 ok() { echo "OK   $*"; }
 
-# 1. All seven tables exist.
-count=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio' and table_name in ('instance_admins','accounts_meta','sources','source_offers','profile_sources','profile_addon_keys','audit_log')")
+# 1. All seven tables exist; the offers of migration 12 are gone (migration 14).
+count=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio' and table_name in ('instance_admins','accounts_meta','sources','source_accesses','profile_sources','profile_addon_keys','audit_log')")
 [ "$count" = "7" ] || fail "expected 7 tables in schema tivio, got $count"
-ok "7 tables in schema tivio"
+offers=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio' and table_name = 'source_offers'")
+[ "$offers" = "0" ] || fail "tivio.source_offers still exists"
+credential=$(psql_admin -Atc "select count(*) from information_schema.columns where table_schema = 'tivio' and table_name = 'profile_sources' and column_name = 'credential_enc'")
+[ "$credential" = "0" ] || fail "tivio.profile_sources.credential_enc still exists"
+ok "7 tables in schema tivio, no offers, no per-profile credential"
 
 # 2. tivio is not exposed through PostgREST.
 if grep -E '^PGRST_DB_SCHEMAS=' "$ROOT/.env.example" | grep -qw tivio; then
@@ -36,27 +40,58 @@ INSERT INTO auth.users (id, email) VALUES
   ('00000000-0000-0000-0000-0000000000a2', 'tivio-b@example.test');
 INSERT INTO tivio.sources (id, owner_user_id, type, name, public_url)
   VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1', 'jellyfin', 'S', 'https://x.test');
+-- One access granted to the owner, one granted to account a2.
+INSERT INTO tivio.source_accesses (id, source_id, label, credential_enc, granted_to) VALUES
+  ('00000000-0000-0000-0000-0000000000d1', '00000000-0000-0000-0000-0000000000b1', 'eigen', '\x00',
+   '00000000-0000-0000-0000-0000000000a1'),
+  ('00000000-0000-0000-0000-0000000000d2', '00000000-0000-0000-0000-0000000000b1', 'gast', '\x00',
+   '00000000-0000-0000-0000-0000000000a2');
+
+-- An assignment needs an access granted to the profile's account.
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO tivio.profile_sources (source_id, user_id, profile_index, access_id)
+      VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1', 2,
+              '00000000-0000-0000-0000-0000000000d2');
+    RAISE EXCEPTION 'FAIL an access granted to another account was accepted';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.profile_sources (source_id, user_id, profile_index)
+      VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1', 2);
+    RAISE EXCEPTION 'FAIL an assignment without access was accepted';
+  EXCEPTION WHEN not_null_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.source_accesses (source_id, label, credential_enc)
+      VALUES ('00000000-0000-0000-0000-0000000000b1', 'gast', '\x00');
+    RAISE EXCEPTION 'FAIL a duplicate access label was accepted';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+END $$;
 
 -- profile_index 7 must fail the CHECK.
 DO $$
 BEGIN
   BEGIN
-    INSERT INTO tivio.profile_sources (source_id, user_id, profile_index)
-      VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1', 7);
+    INSERT INTO tivio.profile_sources (source_id, user_id, profile_index, access_id)
+      VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1', 7,
+              '00000000-0000-0000-0000-0000000000d1');
     RAISE EXCEPTION 'FAIL profile_index 7 was accepted';
   EXCEPTION WHEN check_violation THEN NULL;
   END;
 END $$;
 
--- Rows for profiles 3 and 4, an offer, and keys.
-INSERT INTO tivio.profile_sources (source_id, user_id, profile_index) VALUES
-  ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1', 3),
-  ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1', 4);
+-- Rows for profiles 3 and 4, and keys.
+INSERT INTO tivio.profile_sources (source_id, user_id, profile_index, access_id) VALUES
+  ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1', 3,
+   '00000000-0000-0000-0000-0000000000d1'),
+  ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1', 4,
+   '00000000-0000-0000-0000-0000000000d1');
 INSERT INTO tivio.profile_addon_keys (user_id, profile_index, key_hash) VALUES
   ('00000000-0000-0000-0000-0000000000a1', 3, 'h3'),
   ('00000000-0000-0000-0000-0000000000a1', 4, 'h4');
-INSERT INTO tivio.source_offers (source_id, to_user_id, credential_enc)
-  VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a2', '\x00');
 
 -- tivio_app can read and write public.profiles and public.addons despite RLS.
 SET LOCAL ROLE tivio_app;
@@ -119,15 +154,16 @@ END $$;
 RESET ROLE;
 
 -- Deleting a user cascades to all of their tivio rows.
-INSERT INTO tivio.profile_sources (source_id, user_id, profile_index)
-  VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1', 1);
+INSERT INTO tivio.profile_sources (source_id, user_id, profile_index, access_id)
+  VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1', 1,
+          '00000000-0000-0000-0000-0000000000d1');
 INSERT INTO tivio.profile_addon_keys (user_id, profile_index, key_hash)
   VALUES ('00000000-0000-0000-0000-0000000000a1', 1, 'h1');
 DELETE FROM auth.users WHERE id = '00000000-0000-0000-0000-0000000000a1';
 DO $$
 BEGIN
   IF (SELECT count(*) FROM tivio.sources) <> 0
-     OR (SELECT count(*) FROM tivio.source_offers) <> 0
+     OR (SELECT count(*) FROM tivio.source_accesses) <> 0
      OR (SELECT count(*) FROM tivio.profile_sources) <> 0
      OR (SELECT count(*) FROM tivio.profile_addon_keys) <> 0 THEN
     RAISE EXCEPTION 'FAIL deleting auth.users did not cascade';

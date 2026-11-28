@@ -39,15 +39,22 @@ pub struct Source {
     pub internal_url: Option<String>,
     pub public_url: String,
     pub config: serde_json::Value,
+    pub status: SourceStatus,
 }
 
+/// Where a source stands (spec, clarification 1). Sources of instance admins
+/// are always `Accepted`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, sqlx::Type)]
-#[sqlx(type_name = "tivio.offer_state", rename_all = "lowercase")]
+#[sqlx(type_name = "tivio.source_status", rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
-pub enum OfferState {
-    Offered,
+pub enum SourceStatus {
+    /// Only the owner uses it.
+    Private,
+    /// Waits for the admin's decision.
+    Submitted,
+    /// The admin may grant its accesses to any account.
     Accepted,
-    Declined,
+    Rejected,
 }
 
 /// The signed-in account a request acts for.
@@ -138,10 +145,17 @@ pub async fn ping(db: &PgPool) -> sqlx::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Sources, offers, assignments
+// Sources, accesses, grants, assignments
+//
+// Quelle → Zugänge → Vergabe → Profile: a source has a pool of accesses; an
+// access is granted to at most one account (`source_accesses.granted_to`); a
+// profile assignment points to one access granted to the profile's account
+// (enforced by foreign keys, see migration 14). Every function takes the
+// acting account and checks its rights itself (R16); writes that change
+// assignments sync the managed add-on rows in the same transaction (R18).
 // ---------------------------------------------------------------------------
 
-/// Errors of the source, offer and assignment functions.
+/// Errors of the source, access, grant and assignment functions.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("keine Berechtigung")]
@@ -150,6 +164,9 @@ pub enum Error {
     NotFound,
     #[error("ungültige Angabe: {0}")]
     Invalid(&'static str),
+    /// The access is already granted to another account.
+    #[error("Zugang ist schon vergeben")]
+    AlreadyGranted,
     /// The change would leave the instance without a usable admin.
     #[error("letzter Administrator")]
     LastAdmin,
@@ -171,9 +188,13 @@ impl From<sqlx::Error> for Error {
     }
 }
 
+fn is_unique_violation(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(db) if db.code().as_deref() == Some("23505"))
+}
+
 /// Source-wide secret (`sources.secret_enc`), plaintext JSON:
 /// Jellyfin `{"admin_key":"…"}`, Xtream `{"username":"…","password":"…"}`,
-/// Plex and M3U none (`null` or empty).
+/// Plex and M3U none (`null` or empty). It never reaches a profile.
 #[derive(Clone, PartialEq, Eq)]
 pub enum SourceSecret {
     JellyfinAdmin { admin_key: String },
@@ -266,10 +287,9 @@ impl std::fmt::Debug for SourceSecret {
     }
 }
 
-/// Access of an offer or a profile (`source_offers.credential_enc`,
-/// `profile_sources.credential_enc`), plaintext JSON: Jellyfin
-/// `{"user_id":"…","token":"…"}`, Plex `{"token":"…"}`, Xtream
-/// `{"username":"…","password":"…"}`.
+/// The content of an access (`source_accesses.credential_enc`), plaintext
+/// JSON: Jellyfin `{"user_id":"…","token":"…"}` (the password is never
+/// stored), Plex `{"token":"…"}`, Xtream `{"username":"…","password":"…"}`.
 #[derive(Clone, PartialEq, Eq)]
 pub enum AccessCredential {
     Jellyfin { user_id: String, token: String },
@@ -291,6 +311,15 @@ impl AccessCredential {
                 username: username.clone(),
                 password: password.clone(),
             }),
+        }
+    }
+
+    /// The source type this credential is for.
+    pub fn kind(&self) -> SourceType {
+        match self {
+            AccessCredential::Jellyfin { .. } => SourceType::Jellyfin,
+            AccessCredential::Plex { .. } => SourceType::Plex,
+            AccessCredential::Xtream { .. } => SourceType::Xtream,
         }
     }
 
@@ -331,34 +360,22 @@ impl std::fmt::Debug for AccessCredential {
     }
 }
 
-/// The decrypted credential that applies to an assignment, by precedence
-/// profile > offer > source-wide. `SourceWide` exists only for Xtream sources
-/// assigned to the owner's own profiles, so every variant holds plaintext JSON
-/// in the [`AccessCredential`] format (the Xtream source secret has the same
-/// format). Jellyfin and Plex without profile or offer access give `None`.
+/// The decrypted access of an assignment: plaintext JSON in the
+/// [`AccessCredential`] format of the source's type.
 #[derive(Clone, PartialEq, Eq)]
-pub enum Credential {
-    Profile(Vec<u8>),
-    Offer(Vec<u8>),
-    SourceWide(Vec<u8>),
-    None,
-}
+pub struct Credential(pub Vec<u8>);
 
 impl std::fmt::Debug for Credential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Credential::Profile(_) => "Credential::Profile(<redacted>)",
-            Credential::Offer(_) => "Credential::Offer(<redacted>)",
-            Credential::SourceWide(_) => "Credential::SourceWide(<redacted>)",
-            Credential::None => "Credential::None",
-        })
+        f.write_str("Credential(<redacted>)")
     }
 }
 
-/// A source assigned to a profile, with the credential the profile uses.
+/// A source assigned to a profile, with the access the profile uses.
 #[derive(Debug, Clone)]
 pub struct Assignment {
     pub source: Source,
+    pub access_id: uuid::Uuid,
     pub credential: Credential,
     /// The source's owner is an instance admin: only then may the source
     /// reach private addresses (see [`crate::net::NetPolicy::for_owner`]).
@@ -417,21 +434,17 @@ pub struct UpdateSource {
 }
 
 const SOURCE_COLUMNS: &str =
-    "id, owner_user_id, type AS kind, name, internal_url, public_url, config";
+    "id, owner_user_id, type AS kind, name, internal_url, public_url, config, status";
+
+/// Longest label of an access.
+pub const ACCESS_LABEL_MAX_CHARS: usize = 60;
 
 fn source_aad(id: uuid::Uuid) -> String {
     format!("source:{id}")
 }
 
-fn offer_aad(source_id: uuid::Uuid, to_user: UserId) -> String {
-    format!("offer:{source_id}:{to_user}")
-}
-
-fn profile_source_aad(source_id: uuid::Uuid, target: ProfileRef) -> String {
-    format!(
-        "profile_source:{source_id}:{}:{}",
-        target.user_id, target.profile_index
-    )
+fn access_aad(id: uuid::Uuid) -> String {
+    format!("access:{id}")
 }
 
 /// Encrypts a source secret after checking its format; `None` for no secret.
@@ -453,22 +466,34 @@ fn profile_refs(rows: Vec<(UserId, i16)>) -> Vec<ProfileRef> {
         .collect()
 }
 
-/// Profiles of `user` (or of every account when `None`) that have `source_id` assigned.
+/// Profiles of every account that have `source_id` assigned.
 async fn assigned_profiles(
     conn: &mut sqlx::PgConnection,
     source_id: uuid::Uuid,
-    user: Option<UserId>,
 ) -> sqlx::Result<Vec<ProfileRef>> {
     let rows: Vec<(UserId, i16)> = sqlx::query_as(
         "SELECT user_id, profile_index FROM tivio.profile_sources
-          WHERE source_id = $1 AND ($2::uuid IS NULL OR user_id = $2)
-          ORDER BY user_id, profile_index",
+          WHERE source_id = $1 ORDER BY user_id, profile_index",
     )
     .bind(source_id)
-    .bind(user)
     .fetch_all(conn)
     .await?;
     Ok(profile_refs(rows))
+}
+
+/// Loads a source, locked with `lock` (e.g. `FOR SHARE`) until the caller's
+/// transaction ends.
+async fn load_source(
+    conn: &mut sqlx::PgConnection,
+    id: uuid::Uuid,
+    lock: &str,
+) -> sqlx::Result<Option<Source>> {
+    sqlx::query_as::<_, Source>(&format!(
+        "SELECT {SOURCE_COLUMNS} FROM tivio.sources WHERE id = $1 {lock}"
+    ))
+    .bind(id)
+    .fetch_optional(conn)
+    .await
 }
 
 /// Loads and locks a source the actor may manage; `NotFound` otherwise, so
@@ -479,14 +504,25 @@ async fn managed_source(
     id: uuid::Uuid,
     lock: &str,
 ) -> Result<Source, Error> {
-    sqlx::query_as::<_, Source>(&format!(
-        "SELECT {SOURCE_COLUMNS} FROM tivio.sources WHERE id = $1 {lock}"
-    ))
-    .bind(id)
-    .fetch_optional(conn)
-    .await?
-    .filter(|source| crate::authz::can_manage_source(actor, source))
-    .ok_or(Error::NotFound)
+    load_source(conn, id, lock)
+        .await?
+        .filter(|source| crate::authz::can_manage_source(actor, source))
+        .ok_or(Error::NotFound)
+}
+
+/// Whether `owner` is an instance admin (its sources are always accepted).
+async fn is_instance_admin(
+    conn: &mut sqlx::PgConnection,
+    actor: &Actor,
+    owner: UserId,
+) -> sqlx::Result<bool> {
+    if actor.is_admin && actor.user_id == owner {
+        return Ok(true);
+    }
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tivio.instance_admins WHERE user_id = $1)")
+        .bind(owner)
+        .fetch_one(conn)
+        .await
 }
 
 /// [`create_source_in`] on its own.
@@ -503,6 +539,7 @@ pub async fn create_source(
 
 /// Creates a source for `owner` (the owner itself or an admin), inside the
 /// caller's transaction, so the web layer can write its audit entry with it.
+/// It starts private, or accepted when the owner is an instance admin.
 pub async fn create_source_in(
     conn: &mut sqlx::PgConnection,
     key: &[u8; 32],
@@ -518,10 +555,15 @@ pub async fn create_source_in(
         Some(plain) => seal_source_secret(key, id, new.kind, plain)?,
         None => None,
     };
+    let status = if is_instance_admin(&mut *conn, actor, owner).await? {
+        SourceStatus::Accepted
+    } else {
+        SourceStatus::Private
+    };
     let source = sqlx::query_as::<_, Source>(&format!(
         "INSERT INTO tivio.sources
-             (id, owner_user_id, type, name, internal_url, public_url, config, secret_enc)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             (id, owner_user_id, type, name, internal_url, public_url, config, secret_enc, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          RETURNING {SOURCE_COLUMNS}"
     ))
     .bind(id)
@@ -532,6 +574,7 @@ pub async fn create_source_in(
     .bind(&new.public_url)
     .bind(&new.config)
     .bind(secret_enc)
+    .bind(status)
     .fetch_one(conn)
     .await?;
     Ok(source)
@@ -551,8 +594,9 @@ pub async fn update_source(
     Ok(result)
 }
 
-/// Updates a source the actor manages, inside the caller's transaction;
-/// returns it and every profile (of any account) that has it assigned.
+/// Updates a source the actor manages (its owner or any admin), inside the
+/// caller's transaction; returns it and every profile (of any account) that
+/// has it assigned.
 pub async fn update_source_in(
     conn: &mut sqlx::PgConnection,
     key: &[u8; 32],
@@ -585,7 +629,7 @@ pub async fn update_source_in(
     .bind(secret_enc)
     .fetch_one(&mut *conn)
     .await?;
-    let affected = assigned_profiles(conn, id, None).await?;
+    let affected = assigned_profiles(conn, id).await?;
     Ok((source, affected))
 }
 
@@ -602,17 +646,17 @@ pub async fn delete_source(
     Ok(affected)
 }
 
-/// Deletes a source the actor manages, with its offers and assignments,
-/// inside the caller's transaction; returns the profiles (of any account)
-/// that had it assigned.
+/// Deletes a source the actor manages, with its accesses, grants and
+/// assignments, inside the caller's transaction; returns the profiles (of
+/// any account) that had it assigned.
 pub async fn delete_source_in(
     conn: &mut sqlx::PgConnection,
     public_url: &str,
     actor: &Actor,
     id: uuid::Uuid,
 ) -> Result<Vec<ProfileRef>, Error> {
-    // Lock first: a concurrent assign either finishes before (and is returned
-    // here) or fails on the missing source afterwards.
+    // Lock first: a concurrent assign (holding the source FOR SHARE) either
+    // finishes before (and is returned here) or fails on the missing source.
     managed_source(&mut *conn, actor, id, "FOR UPDATE").await?;
     let rows: Vec<(UserId, i16)> = sqlx::query_as(
         "DELETE FROM tivio.profile_sources WHERE source_id = $1
@@ -673,151 +717,6 @@ pub async fn source_secret(
     })
 }
 
-/// [`offer_source_in`] in its own transaction.
-pub async fn offer_source(
-    db: &PgPool,
-    key: &[u8; 32],
-    actor: &Actor,
-    source_id: uuid::Uuid,
-    to_user: UserId,
-    credential: &[u8],
-) -> Result<Vec<ProfileRef>, Error> {
-    let mut tx = db.begin().await?;
-    let affected = offer_source_in(&mut tx, key, actor, source_id, to_user, credential).await?;
-    tx.commit().await?;
-    Ok(affected)
-}
-
-/// Offers a source the actor manages to another account, with the access its
-/// profiles will use (plaintext JSON of an [`AccessCredential`]), inside the
-/// caller's transaction. Offering again replaces the access; an accepted
-/// offer stays accepted, any other becomes pending again. Returns the
-/// recipient's profiles that have the source assigned (their access changed).
-pub async fn offer_source_in(
-    conn: &mut sqlx::PgConnection,
-    key: &[u8; 32],
-    actor: &Actor,
-    source_id: uuid::Uuid,
-    to_user: UserId,
-    credential: &[u8],
-) -> Result<Vec<ProfileRef>, Error> {
-    let source = managed_source(&mut *conn, actor, source_id, "FOR SHARE").await?;
-    if credential.trim_ascii().is_empty() {
-        return Err(Error::Invalid("ein Angebot braucht einen Zugang"));
-    }
-    if source.owner_user_id == to_user {
-        return Err(Error::Invalid(
-            "eine Quelle kann nicht dem eigenen Konto angeboten werden",
-        ));
-    }
-    AccessCredential::parse(source.kind, credential)?;
-    let sealed = crate::crypto::seal(key, &offer_aad(source_id, to_user), credential);
-    sqlx::query(
-        "INSERT INTO tivio.source_offers (source_id, to_user_id, state, credential_enc)
-         VALUES ($1, $2, 'offered', $3)
-         ON CONFLICT (source_id, to_user_id) DO UPDATE
-            SET credential_enc = EXCLUDED.credential_enc,
-                state = CASE WHEN source_offers.state = 'accepted'
-                             THEN 'accepted'::tivio.offer_state
-                             ELSE 'offered'::tivio.offer_state END,
-                offered_at = CASE WHEN source_offers.state = 'accepted'
-                                  THEN source_offers.offered_at ELSE now() END,
-                decided_at = CASE WHEN source_offers.state = 'accepted'
-                                  THEN source_offers.decided_at END",
-    )
-    .bind(source_id)
-    .bind(to_user)
-    .bind(sealed)
-    .execute(&mut *conn)
-    .await?;
-    Ok(assigned_profiles(conn, source_id, Some(to_user)).await?)
-}
-
-/// State of the offer of `source_id` to `to_user`, locked `FOR UPDATE` until
-/// the caller's transaction ends; `None` without an offer. Only for admins,
-/// the source's owner and the recipient (`NotFound` for anyone else).
-pub async fn offer_state_in(
-    conn: &mut sqlx::PgConnection,
-    actor: &Actor,
-    source_id: uuid::Uuid,
-    to_user: UserId,
-) -> Result<Option<OfferState>, Error> {
-    let owner: Option<UserId> =
-        sqlx::query_scalar("SELECT owner_user_id FROM tivio.sources WHERE id = $1")
-            .bind(source_id)
-            .fetch_optional(&mut *conn)
-            .await?;
-    let allowed = owner
-        .is_some_and(|owner| actor.is_admin || actor.user_id == owner || actor.user_id == to_user);
-    if !allowed {
-        return Err(Error::NotFound);
-    }
-    Ok(sqlx::query_scalar(
-        "SELECT state FROM tivio.source_offers
-          WHERE source_id = $1 AND to_user_id = $2 FOR UPDATE",
-    )
-    .bind(source_id)
-    .bind(to_user)
-    .fetch_optional(conn)
-    .await?)
-}
-
-/// [`decide_offer_in`] in its own transaction.
-pub async fn decide_offer(
-    db: &PgPool,
-    public_url: &str,
-    actor: &Actor,
-    source_id: uuid::Uuid,
-    to_user: UserId,
-    accept: bool,
-) -> Result<Vec<ProfileRef>, Error> {
-    let mut tx = db.begin().await?;
-    let affected = decide_offer_in(&mut tx, public_url, actor, source_id, to_user, accept).await?;
-    tx.commit().await?;
-    Ok(affected)
-}
-
-/// Accepts or declines an offer made to `to_user` (the recipient or an
-/// admin), inside the caller's transaction. Declining (also after accepting)
-/// removes the source from all of the recipient's profiles and syncs their
-/// add-on rows; returns those profiles.
-pub async fn decide_offer_in(
-    conn: &mut sqlx::PgConnection,
-    public_url: &str,
-    actor: &Actor,
-    source_id: uuid::Uuid,
-    to_user: UserId,
-    accept: bool,
-) -> Result<Vec<ProfileRef>, Error> {
-    if !crate::authz::can_decide_offer(actor, to_user) {
-        return Err(Error::Forbidden);
-    }
-    let state = if accept {
-        OfferState::Accepted
-    } else {
-        OfferState::Declined
-    };
-    let updated = sqlx::query(
-        "UPDATE tivio.source_offers SET state = $3, decided_at = now()
-          WHERE source_id = $1 AND to_user_id = $2",
-    )
-    .bind(source_id)
-    .bind(to_user)
-    .bind(state)
-    .execute(&mut *conn)
-    .await?;
-    if updated.rows_affected() == 0 {
-        return Err(Error::NotFound);
-    }
-    let affected = if accept {
-        Vec::new()
-    } else {
-        remove_assignments(&mut *conn, source_id, to_user).await?
-    };
-    sync_addon_rows(conn, public_url, &affected).await?;
-    Ok(affected)
-}
-
 /// Brings the managed add-on rows of `profiles` in line with their
 /// assignments (see [`crate::addon_rows::sync_profile_addon_in`]), in a fixed
 /// order so that concurrent transactions take the profile locks alike.
@@ -835,205 +734,656 @@ async fn sync_addon_rows(
     Ok(())
 }
 
-async fn remove_assignments(
+// --- Status ----------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Transition {
+    Submit,
+    Withdraw,
+    Accept,
+    Reject,
+}
+
+/// Changes the status of a source (spec, clarification 1):
+/// - private | rejected → submitted (owner),
+/// - submitted → accepted | rejected (admin),
+/// - submitted | accepted → private (owner),
+/// - accepted → rejected (admin).
+///
+/// Sources of instance admins stay accepted. Going private or rejected
+/// removes every grant to another account with its assignments (the owner's
+/// own grants stay) and syncs the affected add-on rows; returns those profiles.
+async fn change_status_in(
     conn: &mut sqlx::PgConnection,
-    source_id: uuid::Uuid,
-    user: UserId,
-) -> sqlx::Result<Vec<ProfileRef>> {
+    public_url: &str,
+    actor: &Actor,
+    id: uuid::Uuid,
+    transition: Transition,
+) -> Result<Vec<ProfileRef>, Error> {
+    use SourceStatus::{Accepted, Private, Rejected, Submitted};
+    // FOR UPDATE: grants and assignments hold the source FOR SHARE, so they
+    // finish before (and are removed below) or see the new status.
+    let source = managed_source(&mut *conn, actor, id, "FOR UPDATE").await?;
+    let allowed = match transition {
+        Transition::Submit | Transition::Withdraw => actor.user_id == source.owner_user_id,
+        Transition::Accept | Transition::Reject => actor.is_admin,
+    };
+    if !allowed {
+        return Err(Error::Forbidden);
+    }
+    if is_instance_admin(&mut *conn, actor, source.owner_user_id).await? {
+        return Err(Error::Invalid(
+            "Quellen eines Super-Admins sind immer angenommen",
+        ));
+    }
+    let next = match (transition, source.status) {
+        (Transition::Submit, Private | Rejected) => Submitted,
+        (Transition::Withdraw, Submitted | Accepted) => Private,
+        (Transition::Accept, Submitted) => Accepted,
+        (Transition::Reject, Submitted | Accepted) => Rejected,
+        _ => return Err(Error::Invalid("dieser Statuswechsel ist nicht möglich")),
+    };
+    sqlx::query("UPDATE tivio.sources SET status = $2, updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(next)
+        .execute(&mut *conn)
+        .await?;
+    if !matches!(next, Private | Rejected) {
+        return Ok(Vec::new());
+    }
     let rows: Vec<(UserId, i16)> = sqlx::query_as(
-        "DELETE FROM tivio.profile_sources WHERE source_id = $1 AND user_id = $2
+        "DELETE FROM tivio.profile_sources WHERE source_id = $1 AND user_id <> $2
           RETURNING user_id, profile_index",
     )
-    .bind(source_id)
-    .bind(user)
-    .fetch_all(conn)
+    .bind(id)
+    .bind(source.owner_user_id)
+    .fetch_all(&mut *conn)
     .await?;
-    Ok(profile_refs(rows))
-}
-
-/// [`revoke_offer_in`] in its own transaction.
-pub async fn revoke_offer(
-    db: &PgPool,
-    public_url: &str,
-    actor: &Actor,
-    source_id: uuid::Uuid,
-    to_user: UserId,
-) -> Result<Vec<ProfileRef>, Error> {
-    let mut tx = db.begin().await?;
-    let affected = revoke_offer_in(&mut tx, public_url, actor, source_id, to_user).await?;
-    tx.commit().await?;
-    Ok(affected)
-}
-
-/// Withdraws an offer of a source the actor manages, inside the caller's
-/// transaction: deletes it and the source's assignments in the recipient's
-/// profiles (syncing their add-on rows); returns those profiles.
-pub async fn revoke_offer_in(
-    conn: &mut sqlx::PgConnection,
-    public_url: &str,
-    actor: &Actor,
-    source_id: uuid::Uuid,
-    to_user: UserId,
-) -> Result<Vec<ProfileRef>, Error> {
-    managed_source(&mut *conn, actor, source_id, "FOR SHARE").await?;
-    // Waits for an assign holding the offer row (FOR SHARE) to commit; the
-    // DELETE below then sees and removes that assignment too.
-    let deleted =
-        sqlx::query("DELETE FROM tivio.source_offers WHERE source_id = $1 AND to_user_id = $2")
-            .bind(source_id)
-            .bind(to_user)
-            .execute(&mut *conn)
-            .await?;
-    if deleted.rows_affected() == 0 {
-        return Err(Error::NotFound);
-    }
-    let affected = remove_assignments(&mut *conn, source_id, to_user).await?;
+    sqlx::query(
+        "UPDATE tivio.source_accesses SET granted_to = NULL, granted_at = NULL, updated_at = now()
+          WHERE source_id = $1 AND granted_to <> $2",
+    )
+    .bind(id)
+    .bind(source.owner_user_id)
+    .execute(&mut *conn)
+    .await?;
+    let mut affected = profile_refs(rows);
+    affected.sort_by_key(|p| (p.user_id, p.profile_index));
     sync_addon_rows(conn, public_url, &affected).await?;
     Ok(affected)
 }
 
-/// Instance-wide settings a write needs besides the database: the key that
-/// seals stored credentials and the public base URL of the managed add-on.
-#[derive(Clone, Copy)]
-pub struct Instance<'a> {
-    pub key: &'a [u8; 32],
-    pub public_url: &'a str,
+async fn change_status(
+    db: &PgPool,
+    public_url: &str,
+    actor: &Actor,
+    id: uuid::Uuid,
+    transition: Transition,
+) -> Result<Vec<ProfileRef>, Error> {
+    let mut tx = db.begin().await?;
+    let affected = change_status_in(&mut tx, public_url, actor, id, transition).await?;
+    tx.commit().await?;
+    Ok(affected)
 }
 
-impl std::fmt::Debug for Instance<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Instance")
-            .field("key", &"<redacted>")
-            .field("public_url", &self.public_url)
-            .finish()
+/// The owner submits a private or rejected source to the admin.
+pub async fn submit_source(
+    db: &PgPool,
+    public_url: &str,
+    actor: &Actor,
+    id: uuid::Uuid,
+) -> Result<Vec<ProfileRef>, Error> {
+    change_status(db, public_url, actor, id, Transition::Submit).await
+}
+
+/// [`submit_source`] inside the caller's transaction.
+pub async fn submit_source_in(
+    conn: &mut sqlx::PgConnection,
+    public_url: &str,
+    actor: &Actor,
+    id: uuid::Uuid,
+) -> Result<Vec<ProfileRef>, Error> {
+    change_status_in(conn, public_url, actor, id, Transition::Submit).await
+}
+
+/// The owner takes a submitted or accepted source back (private again);
+/// grants to other accounts and their assignments go.
+pub async fn withdraw_source(
+    db: &PgPool,
+    public_url: &str,
+    actor: &Actor,
+    id: uuid::Uuid,
+) -> Result<Vec<ProfileRef>, Error> {
+    change_status(db, public_url, actor, id, Transition::Withdraw).await
+}
+
+/// [`withdraw_source`] inside the caller's transaction.
+pub async fn withdraw_source_in(
+    conn: &mut sqlx::PgConnection,
+    public_url: &str,
+    actor: &Actor,
+    id: uuid::Uuid,
+) -> Result<Vec<ProfileRef>, Error> {
+    change_status_in(conn, public_url, actor, id, Transition::Withdraw).await
+}
+
+/// The admin accepts a submitted source; its accesses may then be granted
+/// to any account.
+pub async fn accept_source(
+    db: &PgPool,
+    public_url: &str,
+    actor: &Actor,
+    id: uuid::Uuid,
+) -> Result<Vec<ProfileRef>, Error> {
+    change_status(db, public_url, actor, id, Transition::Accept).await
+}
+
+/// [`accept_source`] inside the caller's transaction.
+pub async fn accept_source_in(
+    conn: &mut sqlx::PgConnection,
+    public_url: &str,
+    actor: &Actor,
+    id: uuid::Uuid,
+) -> Result<Vec<ProfileRef>, Error> {
+    change_status_in(conn, public_url, actor, id, Transition::Accept).await
+}
+
+/// The admin rejects a submitted or accepted source; grants to other
+/// accounts and their assignments go.
+pub async fn reject_source(
+    db: &PgPool,
+    public_url: &str,
+    actor: &Actor,
+    id: uuid::Uuid,
+) -> Result<Vec<ProfileRef>, Error> {
+    change_status(db, public_url, actor, id, Transition::Reject).await
+}
+
+/// [`reject_source`] inside the caller's transaction.
+pub async fn reject_source_in(
+    conn: &mut sqlx::PgConnection,
+    public_url: &str,
+    actor: &Actor,
+    id: uuid::Uuid,
+) -> Result<Vec<ProfileRef>, Error> {
+    change_status_in(conn, public_url, actor, id, Transition::Reject).await
+}
+
+// --- Accesses --------------------------------------------------------------
+
+/// Who holds an access, as the viewer sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessState {
+    /// Granted to nobody.
+    Free,
+    /// Granted to the viewer, who owns the source (own use).
+    Mine,
+    /// Granted to the viewer, who does not own the source.
+    GrantedToYou,
+    /// Granted to another account (only admins learn which).
+    Distributed,
+}
+
+/// An access as the source's owner or an admin sees it: never its content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessView {
+    pub id: uuid::Uuid,
+    pub label: String,
+    pub state: AccessState,
+    /// The account holding it; only filled in for admins.
+    pub granted_to: Option<UserId>,
+}
+
+/// An access granted to an account (for choosing it in a profile).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct GrantedAccess {
+    pub id: uuid::Uuid,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Copy, sqlx::FromRow)]
+struct AccessRow {
+    id: uuid::Uuid,
+    granted_to: Option<UserId>,
+}
+
+/// Loads an access with its source: the source `FOR SHARE` (status and
+/// existence stay fixed), then the access with `lock`. No rights check.
+async fn load_access(
+    conn: &mut sqlx::PgConnection,
+    access_id: uuid::Uuid,
+    lock: &str,
+) -> Result<(Source, AccessRow), Error> {
+    let source_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT source_id FROM tivio.source_accesses WHERE id = $1")
+            .bind(access_id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(Error::NotFound)?;
+    let source = load_source(&mut *conn, source_id, "FOR SHARE")
+        .await?
+        .ok_or(Error::NotFound)?;
+    let access = sqlx::query_as::<_, AccessRow>(&format!(
+        "SELECT id, granted_to FROM tivio.source_accesses WHERE id = $1 {lock}"
+    ))
+    .bind(access_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(Error::NotFound)?;
+    Ok((source, access))
+}
+
+/// Setting up accesses (create, overwrite): the owner always, an admin at
+/// accepted sources (its own are always accepted).
+fn may_edit_accesses(actor: &Actor, source: &Source) -> Result<(), Error> {
+    if actor.user_id == source.owner_user_id
+        || (actor.is_admin && source.status == SourceStatus::Accepted)
+    {
+        Ok(())
+    } else if actor.is_admin {
+        Err(Error::Forbidden)
+    } else {
+        Err(Error::NotFound)
     }
 }
 
-/// [`assign_in`] in its own transaction.
-pub async fn assign(
+fn check_credential(source: &Source, credential: &AccessCredential) -> Result<(), Error> {
+    if credential.kind() == source.kind {
+        Ok(())
+    } else {
+        Err(Error::Invalid("Zugang passt nicht zum Quellentyp"))
+    }
+}
+
+/// A trimmed, non-empty label without control characters.
+fn check_label(label: &str) -> Result<&str, Error> {
+    let label = label.trim();
+    if label.is_empty()
+        || label.chars().count() > ACCESS_LABEL_MAX_CHARS
+        || label.chars().any(char::is_control)
+    {
+        return Err(Error::Invalid("ungültige Bezeichnung des Zugangs"));
+    }
+    Ok(label)
+}
+
+/// [`create_access_in`] on its own.
+pub async fn create_access(
     db: &PgPool,
-    instance: Instance<'_>,
+    key: &[u8; 32],
     actor: &Actor,
     source_id: uuid::Uuid,
-    target: ProfileRef,
-    credential: Option<&[u8]>,
-    sort_order: i32,
+    label: &str,
+    credential: &AccessCredential,
+) -> Result<uuid::Uuid, Error> {
+    let mut tx = db.begin().await?;
+    let id = create_access_in(&mut tx, key, actor, source_id, label, credential).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// Adds an access (granted to nobody) to a source's pool, inside the
+/// caller's transaction; returns its id. The label is unique per source.
+pub async fn create_access_in(
+    conn: &mut sqlx::PgConnection,
+    key: &[u8; 32],
+    actor: &Actor,
+    source_id: uuid::Uuid,
+    label: &str,
+    credential: &AccessCredential,
+) -> Result<uuid::Uuid, Error> {
+    let source = managed_source(&mut *conn, actor, source_id, "FOR SHARE").await?;
+    may_edit_accesses(actor, &source)?;
+    let label = check_label(label)?;
+    check_credential(&source, credential)?;
+    let id = uuid::Uuid::new_v4();
+    let sealed = crate::crypto::seal(key, &access_aad(id), &credential.to_json());
+    let inserted = sqlx::query(
+        "INSERT INTO tivio.source_accesses (id, source_id, label, credential_enc)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(id)
+    .bind(source_id)
+    .bind(label)
+    .bind(sealed)
+    .execute(&mut *conn)
+    .await;
+    match inserted {
+        Ok(_) => Ok(id),
+        Err(e) if is_unique_violation(&e) => {
+            Err(Error::Invalid("diese Bezeichnung hat die Quelle schon"))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// [`update_access_credential_in`] in its own transaction.
+pub async fn update_access_credential(
+    db: &PgPool,
+    key: &[u8; 32],
+    actor: &Actor,
+    access_id: uuid::Uuid,
+    credential: &AccessCredential,
 ) -> Result<(), Error> {
     let mut tx = db.begin().await?;
-    assign_in(
-        &mut tx, instance, actor, source_id, target, credential, sort_order,
-    )
-    .await?;
+    update_access_credential_in(&mut tx, key, actor, access_id, credential).await?;
     tx.commit().await?;
     Ok(())
 }
 
-/// Assigns a source to a profile (or updates credential and order of an
-/// existing assignment), inside the caller's transaction. Allowed per
-/// [`crate::authz::can_assign`]; in addition a foreign account's profile always
-/// needs an accepted offer and takes no own credential (the offer's access
-/// applies), else `Forbidden`. `credential` is the plaintext JSON of an
-/// [`AccessCredential`]. Holds the source and offer rows `FOR SHARE` until the
-/// transaction ends, so a concurrent revoke, decline or delete waits and then
-/// removes this assignment as well.
-pub async fn assign_in(
+/// Overwrites the content of an access (it is never shown), inside the
+/// caller's transaction. Assignments keep using it.
+pub async fn update_access_credential_in(
     conn: &mut sqlx::PgConnection,
-    instance: Instance<'_>,
+    key: &[u8; 32],
     actor: &Actor,
-    source_id: uuid::Uuid,
-    target: ProfileRef,
-    credential: Option<&[u8]>,
-    sort_order: i32,
+    access_id: uuid::Uuid,
+    credential: &AccessCredential,
 ) -> Result<(), Error> {
-    let Instance { key, public_url } = instance;
-    if !(1..=6).contains(&target.profile_index) {
-        return Err(Error::Invalid("Profilnummer muss zwischen 1 und 6 liegen"));
+    let (source, access) = load_access(&mut *conn, access_id, "FOR UPDATE").await?;
+    if !crate::authz::can_manage_source(actor, &source) {
+        return Err(Error::NotFound);
     }
-    let source = sqlx::query_as::<_, Source>(&format!(
-        "SELECT {SOURCE_COLUMNS} FROM tivio.sources WHERE id = $1 FOR SHARE"
-    ))
-    .bind(source_id)
-    .fetch_optional(&mut *conn)
-    .await?
-    .ok_or(Error::NotFound)?;
-    let foreign = source.owner_user_id != target.user_id;
-    let accepted = foreign && {
-        let state: Option<OfferState> = sqlx::query_scalar(
-            "SELECT state FROM tivio.source_offers
-              WHERE source_id = $1 AND to_user_id = $2 FOR SHARE",
-        )
-        .bind(source_id)
-        .bind(target.user_id)
-        .fetch_optional(&mut *conn)
-        .await?;
-        state == Some(OfferState::Accepted)
-    };
-    if !crate::authz::can_assign(actor, &source, &target, accepted)
-        || (foreign && (!accepted || credential.is_some()))
-    {
-        return Err(Error::Forbidden);
-    }
-    let sealed = match credential {
-        Some(plain) => {
-            AccessCredential::parse(source.kind, plain)?;
-            Some(crate::crypto::seal(
-                key,
-                &profile_source_aad(source_id, target),
-                plain,
-            ))
-        }
-        None => None,
-    };
+    may_edit_accesses(actor, &source)?;
+    check_credential(&source, credential)?;
+    let sealed = crate::crypto::seal(key, &access_aad(access.id), &credential.to_json());
     sqlx::query(
-        "INSERT INTO tivio.profile_sources
-             (source_id, user_id, profile_index, sort_order, credential_enc)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (source_id, user_id, profile_index) DO UPDATE
-            SET sort_order = EXCLUDED.sort_order,
-                credential_enc = EXCLUDED.credential_enc",
+        "UPDATE tivio.source_accesses
+            SET credential_enc = $2, legacy_aad = NULL, updated_at = now()
+          WHERE id = $1",
     )
-    .bind(source_id)
-    .bind(target.user_id)
-    .bind(target.profile_index)
-    .bind(sort_order)
+    .bind(access.id)
     .bind(sealed)
     .execute(&mut *conn)
     .await?;
-    crate::addon_rows::sync_profile_addon_in(conn, public_url, target).await?;
     Ok(())
 }
 
-/// [`unassign_in`] in its own transaction.
-pub async fn unassign(
+/// [`delete_access_in`] in its own transaction.
+pub async fn delete_access(
     db: &PgPool,
     public_url: &str,
     actor: &Actor,
+    access_id: uuid::Uuid,
+) -> Result<Vec<ProfileRef>, Error> {
+    let mut tx = db.begin().await?;
+    let affected = delete_access_in(&mut tx, public_url, actor, access_id).await?;
+    tx.commit().await?;
+    Ok(affected)
+}
+
+/// Deletes an access with its grant and assignments, inside the caller's
+/// transaction, and syncs the affected add-on rows; returns those profiles.
+/// Only the source's owner may (not an admin acting for it).
+pub async fn delete_access_in(
+    conn: &mut sqlx::PgConnection,
+    public_url: &str,
+    actor: &Actor,
+    access_id: uuid::Uuid,
+) -> Result<Vec<ProfileRef>, Error> {
+    let (source, access) = load_access(&mut *conn, access_id, "FOR UPDATE").await?;
+    if !crate::authz::can_manage_source(actor, &source) {
+        return Err(Error::NotFound);
+    }
+    if actor.user_id != source.owner_user_id {
+        return Err(Error::Forbidden);
+    }
+    let rows: Vec<(UserId, i16)> = sqlx::query_as(
+        "DELETE FROM tivio.profile_sources WHERE access_id = $1
+          RETURNING user_id, profile_index",
+    )
+    .bind(access.id)
+    .fetch_all(&mut *conn)
+    .await?;
+    sqlx::query("DELETE FROM tivio.source_accesses WHERE id = $1")
+        .bind(access.id)
+        .execute(&mut *conn)
+        .await?;
+    let mut affected = profile_refs(rows);
+    affected.sort_by_key(|p| (p.user_id, p.profile_index));
+    sync_addon_rows(conn, public_url, &affected).await?;
+    Ok(affected)
+}
+
+/// The access pool of a source (owner and admins), by label, with each
+/// access's state from the viewer's side. Non-admins never learn who holds
+/// a distributed access.
+pub async fn list_accesses(
+    db: &PgPool,
+    actor: &Actor,
     source_id: uuid::Uuid,
-    target: ProfileRef,
+) -> Result<Vec<AccessView>, Error> {
+    let source = get_source_for(db, actor, source_id)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let rows: Vec<(uuid::Uuid, String, Option<UserId>)> = sqlx::query_as(
+        "SELECT id, label, granted_to FROM tivio.source_accesses
+          WHERE source_id = $1 ORDER BY label, id",
+    )
+    .bind(source_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, label, granted_to)| {
+            let state = match granted_to {
+                None => AccessState::Free,
+                Some(user) if user == actor.user_id && user == source.owner_user_id => {
+                    AccessState::Mine
+                }
+                Some(user) if user == actor.user_id => AccessState::GrantedToYou,
+                Some(_) => AccessState::Distributed,
+            };
+            AccessView {
+                id,
+                label,
+                state,
+                granted_to: granted_to.filter(|_| actor.is_admin),
+            }
+        })
+        .collect())
+}
+
+// --- Grants ----------------------------------------------------------------
+
+/// [`grant_access_in`] in its own transaction.
+pub async fn grant_access(
+    db: &PgPool,
+    actor: &Actor,
+    access_id: uuid::Uuid,
+    to_user: UserId,
 ) -> Result<(), Error> {
     let mut tx = db.begin().await?;
-    unassign_in(&mut tx, public_url, actor, source_id, target).await?;
+    grant_access_in(&mut tx, actor, access_id, to_user).await?;
     tx.commit().await?;
     Ok(())
 }
 
-/// Removes a source from a profile, inside the caller's transaction: admins,
-/// the source's owner, or the account the profile belongs to.
-pub async fn unassign_in(
+/// Grants an access to an account, inside the caller's transaction:
+/// - to the source's owner: the owner or an admin, in any status;
+/// - to any other account: only an admin, only at accepted sources.
+///
+/// An access held by another account is never moved (`AlreadyGranted`);
+/// granting to the holder again changes nothing. Assignments are a separate
+/// step, so no add-on row changes here.
+pub async fn grant_access_in(
+    conn: &mut sqlx::PgConnection,
+    actor: &Actor,
+    access_id: uuid::Uuid,
+    to_user: UserId,
+) -> Result<(), Error> {
+    let (source, access) = load_access(&mut *conn, access_id, "FOR UPDATE").await?;
+    if !crate::authz::can_manage_source(actor, &source) {
+        return Err(Error::NotFound);
+    }
+    if to_user != source.owner_user_id
+        && (!actor.is_admin || source.status != SourceStatus::Accepted)
+    {
+        return Err(Error::Forbidden);
+    }
+    match access.granted_to {
+        Some(holder) if holder == to_user => Ok(()),
+        Some(_) => Err(Error::AlreadyGranted),
+        None => {
+            sqlx::query(
+                "UPDATE tivio.source_accesses
+                    SET granted_to = $2, granted_at = now(), updated_at = now()
+                  WHERE id = $1",
+            )
+            .bind(access.id)
+            .bind(to_user)
+            .execute(&mut *conn)
+            .await?;
+            Ok(())
+        }
+    }
+}
+
+/// [`revoke_grant_in`] in its own transaction.
+pub async fn revoke_grant(
+    db: &PgPool,
+    public_url: &str,
+    actor: &Actor,
+    access_id: uuid::Uuid,
+) -> Result<Vec<ProfileRef>, Error> {
+    let mut tx = db.begin().await?;
+    let affected = revoke_grant_in(&mut tx, public_url, actor, access_id).await?;
+    tx.commit().await?;
+    Ok(affected)
+}
+
+/// Takes a grant back, inside the caller's transaction: the access is free
+/// again, its assignments go and the affected add-on rows are synced;
+/// returns those profiles. Admins for every grant, the owner only for its
+/// own (it never learns who else holds an access).
+pub async fn revoke_grant_in(
     conn: &mut sqlx::PgConnection,
     public_url: &str,
     actor: &Actor,
-    source_id: uuid::Uuid,
-    target: ProfileRef,
+    access_id: uuid::Uuid,
+) -> Result<Vec<ProfileRef>, Error> {
+    // FOR UPDATE waits for an assign holding the access FOR SHARE; the
+    // DELETE below then sees and removes that assignment too.
+    let (source, access) = load_access(&mut *conn, access_id, "FOR UPDATE").await?;
+    if !crate::authz::can_manage_source(actor, &source) {
+        return Err(Error::NotFound);
+    }
+    let Some(holder) = access.granted_to else {
+        return Err(Error::NotFound);
+    };
+    if !actor.is_admin && holder != source.owner_user_id {
+        return Err(Error::Forbidden);
+    }
+    let rows: Vec<(UserId, i16)> = sqlx::query_as(
+        "DELETE FROM tivio.profile_sources WHERE access_id = $1
+          RETURNING user_id, profile_index",
+    )
+    .bind(access.id)
+    .fetch_all(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE tivio.source_accesses SET granted_to = NULL, granted_at = NULL, updated_at = now()
+          WHERE id = $1",
+    )
+    .bind(access.id)
+    .execute(&mut *conn)
+    .await?;
+    let mut affected = profile_refs(rows);
+    affected.sort_by_key(|p| (p.user_id, p.profile_index));
+    sync_addon_rows(conn, public_url, &affected).await?;
+    Ok(affected)
+}
+
+// --- Profile assignments ---------------------------------------------------
+
+/// [`assign_profile_in`] in its own transaction.
+pub async fn assign_profile(
+    db: &PgPool,
+    public_url: &str,
+    actor: &Actor,
+    profile: ProfileRef,
+    access_id: uuid::Uuid,
 ) -> Result<(), Error> {
-    let source = sqlx::query_as::<_, Source>(&format!(
-        "SELECT {SOURCE_COLUMNS} FROM tivio.sources WHERE id = $1"
-    ))
-    .bind(source_id)
-    .fetch_optional(&mut *conn)
-    .await?
-    .ok_or(Error::NotFound)?;
-    if !crate::authz::can_manage_source(actor, &source) && actor.user_id != target.user_id {
+    let mut tx = db.begin().await?;
+    assign_profile_in(&mut tx, public_url, actor, profile, access_id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Connects a profile with an access of a source (replacing another access
+/// of the same source), inside the caller's transaction, and syncs its
+/// add-on row. Allowed for the profile's account and admins, and only with
+/// an access granted to the profile's account; anything else is `NotFound`
+/// (access out of the actor's sight) or `Forbidden`. Holds the source and
+/// the access `FOR SHARE` until the transaction ends, so a concurrent
+/// revoke, status change or delete waits and then removes this assignment.
+pub async fn assign_profile_in(
+    conn: &mut sqlx::PgConnection,
+    public_url: &str,
+    actor: &Actor,
+    profile: ProfileRef,
+    access_id: uuid::Uuid,
+) -> Result<(), Error> {
+    if !(1..=MAX_PROFILES).contains(&profile.profile_index) {
+        return Err(Error::Invalid("Profilnummer muss zwischen 1 und 6 liegen"));
+    }
+    if !actor.is_admin && actor.user_id != profile.user_id {
+        return Err(Error::NotFound);
+    }
+    let (source, access) = load_access(&mut *conn, access_id, "FOR SHARE").await?;
+    let visible =
+        crate::authz::can_manage_source(actor, &source) || access.granted_to == Some(actor.user_id);
+    if !visible {
+        return Err(Error::NotFound);
+    }
+    if access.granted_to != Some(profile.user_id) {
+        return Err(Error::Forbidden);
+    }
+    // Grants to other accounts only exist at accepted sources; checked again.
+    if profile.user_id != source.owner_user_id && source.status != SourceStatus::Accepted {
+        return Err(Error::Forbidden);
+    }
+    sqlx::query(
+        "INSERT INTO tivio.profile_sources (source_id, user_id, profile_index, access_id)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (source_id, user_id, profile_index) DO UPDATE
+            SET access_id = EXCLUDED.access_id",
+    )
+    .bind(source.id)
+    .bind(profile.user_id)
+    .bind(profile.profile_index)
+    .bind(access.id)
+    .execute(&mut *conn)
+    .await?;
+    crate::addon_rows::sync_profile_addon_in(conn, public_url, profile).await?;
+    Ok(())
+}
+
+/// [`unassign_profile_in`] in its own transaction.
+pub async fn unassign_profile(
+    db: &PgPool,
+    public_url: &str,
+    actor: &Actor,
+    profile: ProfileRef,
+    source_id: uuid::Uuid,
+) -> Result<(), Error> {
+    let mut tx = db.begin().await?;
+    unassign_profile_in(&mut tx, public_url, actor, profile, source_id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Removes a source from a profile, inside the caller's transaction, and
+/// syncs its add-on row: the profile's account or an admin.
+pub async fn unassign_profile_in(
+    conn: &mut sqlx::PgConnection,
+    public_url: &str,
+    actor: &Actor,
+    profile: ProfileRef,
+    source_id: uuid::Uuid,
+) -> Result<(), Error> {
+    if !actor.is_admin && actor.user_id != profile.user_id {
         return Err(Error::NotFound);
     }
     let deleted = sqlx::query(
@@ -1041,14 +1391,14 @@ pub async fn unassign_in(
           WHERE source_id = $1 AND user_id = $2 AND profile_index = $3",
     )
     .bind(source_id)
-    .bind(target.user_id)
-    .bind(target.profile_index)
+    .bind(profile.user_id)
+    .bind(profile.profile_index)
     .execute(&mut *conn)
     .await?;
     if deleted.rows_affected() == 0 {
         return Err(Error::NotFound);
     }
-    crate::addon_rows::sync_profile_addon_in(conn, public_url, target).await?;
+    crate::addon_rows::sync_profile_addon_in(conn, public_url, profile).await?;
     Ok(())
 }
 
@@ -1056,15 +1406,15 @@ pub async fn unassign_in(
 struct AssignmentRow {
     #[sqlx(flatten)]
     source: Source,
-    secret_enc: Option<Vec<u8>>,
-    profile_enc: Option<Vec<u8>>,
-    offer_enc: Option<Vec<u8>>,
+    access_id: uuid::Uuid,
+    credential_enc: Vec<u8>,
+    legacy_aad: Option<String>,
     owner_is_admin: bool,
 }
 
-/// Enabled sources of a profile in display order, with the decrypted
-/// credential each one uses. Foreign sources appear only while their offer is
-/// accepted and never fall back to the owner's source-wide secret.
+/// Enabled sources of a profile in display order, with the decrypted access
+/// each one uses: the only way to plaintext accesses (R17). Sources of other
+/// accounts appear only while they are accepted.
 ///
 /// No actor: this serves the add-on, which is authenticated by the profile's
 /// add-on key and only ever gets the profile's own assignments.
@@ -1075,17 +1425,16 @@ pub async fn assignments_for_profile(
 ) -> Result<Vec<Assignment>, Error> {
     let rows: Vec<AssignmentRow> = sqlx::query_as(
         "SELECT s.id, s.owner_user_id, s.type AS kind, s.name, s.internal_url,
-                s.public_url, s.config, s.secret_enc,
-                ps.credential_enc AS profile_enc, o.credential_enc AS offer_enc,
-                EXISTS (SELECT 1 FROM tivio.instance_admins a
-                         WHERE a.user_id = s.owner_user_id) AS owner_is_admin
+                s.public_url, s.config, s.status,
+                a.id AS access_id, a.credential_enc, a.legacy_aad,
+                EXISTS (SELECT 1 FROM tivio.instance_admins ia
+                         WHERE ia.user_id = s.owner_user_id) AS owner_is_admin
            FROM tivio.profile_sources ps
            JOIN tivio.sources s ON s.id = ps.source_id
-           LEFT JOIN tivio.source_offers o
-                  ON o.source_id = ps.source_id AND o.to_user_id = ps.user_id
-                 AND o.state = 'accepted'
+           JOIN tivio.source_accesses a ON a.id = ps.access_id
           WHERE ps.user_id = $1 AND ps.profile_index = $2 AND ps.enabled
-            AND (s.owner_user_id = ps.user_id OR o.source_id IS NOT NULL)
+            AND a.granted_to = ps.user_id
+            AND (s.owner_user_id = ps.user_id OR s.status = 'accepted')
           ORDER BY ps.sort_order, s.name, s.id",
     )
     .bind(profile.user_id)
@@ -1094,31 +1443,124 @@ pub async fn assignments_for_profile(
     .await?;
     rows.into_iter()
         .map(|row| {
-            let id = row.source.id;
-            let own = row.source.owner_user_id == profile.user_id;
-            let open = |aad: String, sealed: Vec<u8>| crate::crypto::open(key, &aad, &sealed);
-            let credential = match (row.profile_enc, row.offer_enc, row.secret_enc) {
-                (Some(sealed), _, _) => {
-                    Credential::Profile(open(profile_source_aad(id, profile), sealed)?)
-                }
-                (None, Some(sealed), _) if !own => {
-                    Credential::Offer(open(offer_aad(id, profile.user_id), sealed)?)
-                }
-                // Only Xtream falls back to the source-wide login, and never
-                // for a foreign account. The Jellyfin admin key never reaches
-                // a profile.
-                (None, _, Some(sealed)) if own && row.source.kind == SourceType::Xtream => {
-                    Credential::SourceWide(open(source_aad(id), sealed)?)
-                }
-                _ => Credential::None,
-            };
+            let aad = row.legacy_aad.unwrap_or_else(|| access_aad(row.access_id));
+            let plain = crate::crypto::open(key, &aad, &row.credential_enc)?;
             Ok(Assignment {
                 source: row.source,
-                credential,
+                access_id: row.access_id,
+                credential: Credential(plain),
                 owner_is_admin: row.owner_is_admin,
             })
         })
         .collect()
+}
+
+// --- What an account sees --------------------------------------------------
+
+/// A source granted to the account by an admin: what the recipient may see
+/// (never addresses, owner or accesses).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct GrantedSource {
+    pub id: uuid::Uuid,
+    pub name: String,
+    pub kind: SourceType,
+}
+
+/// The sources of an account: its own and those granted to it.
+#[derive(Debug, Clone)]
+pub struct AccountSources {
+    pub own: Vec<Source>,
+    /// Sources of other accounts with at least one access granted to this one.
+    pub granted: Vec<GrantedSource>,
+}
+
+/// Own and granted sources of `user`, by name (the account itself or an admin).
+pub async fn sources_for_account(
+    db: &PgPool,
+    actor: &Actor,
+    user: UserId,
+) -> Result<AccountSources, Error> {
+    let own = owned_sources(db, actor, user).await?;
+    let granted = sqlx::query_as(
+        "SELECT DISTINCT s.id, s.name, s.type AS kind
+           FROM tivio.source_accesses a
+           JOIN tivio.sources s ON s.id = a.source_id
+          WHERE a.granted_to = $1 AND s.owner_user_id <> $1 AND s.status = 'accepted'
+          ORDER BY s.name, s.id",
+    )
+    .bind(user)
+    .fetch_all(db)
+    .await?;
+    Ok(AccountSources { own, granted })
+}
+
+/// Accesses of `source_id` granted to `user`, by label (the account itself
+/// or an admin): the choice when assigning a profile.
+pub async fn account_accesses(
+    db: &PgPool,
+    actor: &Actor,
+    user: UserId,
+    source_id: uuid::Uuid,
+) -> Result<Vec<GrantedAccess>, Error> {
+    ensure_account(actor, user)?;
+    Ok(sqlx::query_as(
+        "SELECT a.id, a.label
+           FROM tivio.source_accesses a
+           JOIN tivio.sources s ON s.id = a.source_id
+          WHERE a.granted_to = $1 AND a.source_id = $2
+            AND (s.owner_user_id = $1 OR s.status = 'accepted')
+          ORDER BY a.label, a.id",
+    )
+    .bind(user)
+    .bind(source_id)
+    .fetch_all(db)
+    .await?)
+}
+
+/// A source waiting for the admin's decision.
+#[derive(Debug, Clone)]
+pub struct SubmittedSource {
+    pub source: Source,
+    /// The owner as [`account_label`] names it to an admin.
+    pub owner: String,
+    /// Size of the access pool.
+    pub accesses: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct SubmittedRow {
+    #[sqlx(flatten)]
+    source: Source,
+    display_name: Option<String>,
+    email: Option<String>,
+    accesses: i64,
+}
+
+/// Submitted sources of all accounts, oldest change first (admins only).
+pub async fn submitted_sources(db: &PgPool, actor: &Actor) -> Result<Vec<SubmittedSource>, Error> {
+    if !actor.is_admin {
+        return Err(Error::Forbidden);
+    }
+    let rows: Vec<SubmittedRow> = sqlx::query_as(&format!(
+        "SELECT x.*, {ACCOUNT_NAME_PARTS},
+                (SELECT count(*) FROM tivio.source_accesses a WHERE a.source_id = x.id)
+                    AS accesses
+           FROM (SELECT {SOURCE_COLUMNS}, updated_at FROM tivio.sources
+                  WHERE status = 'submitted') x
+           LEFT JOIN tivio.accounts_meta m ON m.user_id = x.owner_user_id
+           LEFT JOIN auth.users u ON u.id = x.owner_user_id
+          ORDER BY x.updated_at, x.id"
+    ))
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| SubmittedSource {
+            owner: account_label(row.display_name.as_deref(), row.email.as_deref(), actor),
+            source: row.source,
+            accesses: row.accesses,
+        })
+        .collect())
 }
 
 /// Appends an audit entry; `details` must not contain secrets.
@@ -1177,7 +1619,7 @@ pub struct ProfileSourceName {
     pub source_id: uuid::Uuid,
     pub name: String,
     pub kind: SourceType,
-    /// The account owns the source (otherwise it came through an offer).
+    /// The account owns the source (otherwise an admin granted it an access).
     pub is_own: bool,
 }
 
@@ -1444,11 +1886,10 @@ pub async fn profile_source_names(
                 s.owner_user_id = ps.user_id AS is_own
            FROM tivio.profile_sources ps
            JOIN tivio.sources s ON s.id = ps.source_id
-           LEFT JOIN tivio.source_offers o
-                  ON o.source_id = ps.source_id AND o.to_user_id = ps.user_id
-                 AND o.state = 'accepted'
+           JOIN tivio.source_accesses a ON a.id = ps.access_id
           WHERE ps.user_id = $1 AND ps.enabled
-            AND (s.owner_user_id = ps.user_id OR o.source_id IS NOT NULL)
+            AND a.granted_to = ps.user_id
+            AND (s.owner_user_id = ps.user_id OR s.status = 'accepted')
           ORDER BY ps.profile_index, ps.sort_order, s.name, s.id",
     )
     .bind(user)
@@ -1456,38 +1897,17 @@ pub async fn profile_source_names(
     .await?)
 }
 
-/// Number of offers to the account that wait for a decision.
-pub async fn open_offer_count(db: &PgPool, actor: &Actor, user: UserId) -> Result<i64, Error> {
-    ensure_account(actor, user)?;
-    Ok(sqlx::query_scalar(
-        "SELECT count(*) FROM tivio.source_offers WHERE to_user_id = $1 AND state = 'offered'",
-    )
-    .bind(user)
-    .fetch_one(db)
-    .await?)
-}
-
 // ---------------------------------------------------------------------------
 // Source pages
 // ---------------------------------------------------------------------------
 
-/// A source offered to the account and accepted: what the recipient may see
-/// (never addresses or credentials).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AcceptedSource {
-    pub id: uuid::Uuid,
-    pub name: String,
-    pub kind: SourceType,
-    /// The owner as [`account_label`] names it to the viewer.
-    pub owner_name: String,
-}
-
 /// An assignment of one source in one of the account's profiles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct SourceProfile {
     pub profile_index: i16,
-    /// A profile-level credential is stored (it is never decrypted here).
-    pub has_credential: bool,
+    /// The access the profile uses (its content is never loaded here).
+    pub access_id: uuid::Uuid,
+    pub access_label: String,
 }
 
 /// Sources the account owns, by name.
@@ -1501,44 +1921,7 @@ pub async fn owned_sources(db: &PgPool, actor: &Actor, user: UserId) -> Result<V
     .await?)
 }
 
-/// Offers the account has accepted, by name.
-pub async fn accepted_sources(
-    db: &PgPool,
-    actor: &Actor,
-    user: UserId,
-) -> Result<Vec<AcceptedSource>, Error> {
-    ensure_account(actor, user)?;
-    type Row = (
-        uuid::Uuid,
-        String,
-        SourceType,
-        Option<String>,
-        Option<String>,
-    );
-    let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT s.id, s.name, s.type AS kind, {ACCOUNT_NAME_PARTS}
-               FROM tivio.source_offers o
-               JOIN tivio.sources s ON s.id = o.source_id
-               LEFT JOIN tivio.accounts_meta m ON m.user_id = s.owner_user_id
-               LEFT JOIN auth.users u ON u.id = s.owner_user_id
-              WHERE o.to_user_id = $1 AND o.state = 'accepted'
-              ORDER BY s.name, s.id"
-    ))
-    .bind(user)
-    .fetch_all(db)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, name, kind, display_name, email)| AcceptedSource {
-            id,
-            name,
-            kind,
-            owner_name: account_label(display_name.as_deref(), email.as_deref(), actor),
-        })
-        .collect())
-}
-
-/// The account's profiles that have `source_id` assigned.
+/// The account's profiles that have `source_id` assigned, with their access.
 pub async fn source_profiles(
     db: &PgPool,
     actor: &Actor,
@@ -1547,10 +1930,11 @@ pub async fn source_profiles(
 ) -> Result<Vec<SourceProfile>, Error> {
     ensure_account(actor, user)?;
     Ok(sqlx::query_as(
-        "SELECT profile_index, credential_enc IS NOT NULL AS has_credential
-           FROM tivio.profile_sources
-          WHERE source_id = $1 AND user_id = $2
-          ORDER BY profile_index",
+        "SELECT ps.profile_index, ps.access_id, a.label AS access_label
+           FROM tivio.profile_sources ps
+           JOIN tivio.source_accesses a ON a.id = ps.access_id
+          WHERE ps.source_id = $1 AND ps.user_id = $2
+          ORDER BY ps.profile_index",
     )
     .bind(source_id)
     .bind(user)
@@ -1559,7 +1943,7 @@ pub async fn source_profiles(
 }
 
 // ---------------------------------------------------------------------------
-// Offer pages
+// Account names (admin pages)
 // ---------------------------------------------------------------------------
 
 /// The parts of another account's name (aliases `m` = accounts_meta,
@@ -1599,140 +1983,6 @@ pub fn mask_email(email: &str) -> String {
         }
         _ => format!("{}@{}", first(local), first(domain)),
     }
-}
-
-/// An account a source can be offered to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AccountName {
-    pub user_id: UserId,
-    pub name: String,
-}
-
-fn by_name<T>(items: &mut [T], name: impl Fn(&T) -> (String, UserId)) {
-    items.sort_by_cached_key(|item| {
-        let (name, id) = name(item);
-        (name.to_lowercase(), id)
-    });
-}
-
-/// Accounts the actor can offer its sources to: every account with a
-/// confirmed e-mail address except its own and except deleted, banned or
-/// disabled ones, by name.
-pub async fn offer_targets(db: &PgPool, actor: &Actor) -> Result<Vec<AccountName>, Error> {
-    let rows: Vec<(UserId, Option<String>, Option<String>)> = sqlx::query_as(&format!(
-        "SELECT u.id, {ACCOUNT_NAME_PARTS}
-           FROM auth.users u
-           LEFT JOIN tivio.accounts_meta m ON m.user_id = u.id
-          WHERE u.id <> $1
-            AND u.email_confirmed_at IS NOT NULL
-            AND u.deleted_at IS NULL
-            AND (u.banned_until IS NULL OR u.banned_until <= now())
-            AND m.disabled_at IS NULL"
-    ))
-    .bind(actor.user_id)
-    .fetch_all(db)
-    .await?;
-    let mut targets: Vec<AccountName> = rows
-        .into_iter()
-        .map(|(user_id, display_name, email)| AccountName {
-            user_id,
-            name: account_label(display_name.as_deref(), email.as_deref(), actor),
-        })
-        .collect();
-    by_name(&mut targets, |t| (t.name.clone(), t.user_id));
-    Ok(targets)
-}
-
-/// An offer of a source as its owner sees it (never its access).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SentOffer {
-    pub to_user_id: UserId,
-    pub name: String,
-    pub state: OfferState,
-}
-
-/// Offers of a source the actor manages, by recipient name.
-pub async fn sent_offers(
-    db: &PgPool,
-    actor: &Actor,
-    source_id: uuid::Uuid,
-) -> Result<Vec<SentOffer>, Error> {
-    if get_source_for(db, actor, source_id).await?.is_none() {
-        return Err(Error::NotFound);
-    }
-    let rows: Vec<(UserId, Option<String>, Option<String>, OfferState)> = sqlx::query_as(&format!(
-        "SELECT o.to_user_id, {ACCOUNT_NAME_PARTS}, o.state
-               FROM tivio.source_offers o
-               LEFT JOIN auth.users u ON u.id = o.to_user_id
-               LEFT JOIN tivio.accounts_meta m ON m.user_id = o.to_user_id
-              WHERE o.source_id = $1"
-    ))
-    .bind(source_id)
-    .fetch_all(db)
-    .await?;
-    let mut sent: Vec<SentOffer> = rows
-        .into_iter()
-        .map(|(to_user_id, display_name, email, state)| SentOffer {
-            to_user_id,
-            name: account_label(display_name.as_deref(), email.as_deref(), actor),
-            state,
-        })
-        .collect();
-    by_name(&mut sent, |o| (o.name.clone(), o.to_user_id));
-    Ok(sent)
-}
-
-/// An offer to the account, open or accepted: what the recipient may see
-/// (never addresses or credentials).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReceivedOffer {
-    pub id: uuid::Uuid,
-    pub name: String,
-    pub kind: SourceType,
-    /// The owner as [`account_label`] names it to the viewer.
-    pub owner_name: String,
-    pub state: OfferState,
-}
-
-/// Open and accepted offers to the account: open ones first, then by name.
-pub async fn received_offers(
-    db: &PgPool,
-    actor: &Actor,
-    user: UserId,
-) -> Result<Vec<ReceivedOffer>, Error> {
-    ensure_account(actor, user)?;
-    type Row = (
-        uuid::Uuid,
-        String,
-        SourceType,
-        Option<String>,
-        Option<String>,
-        OfferState,
-    );
-    let rows: Vec<Row> = sqlx::query_as(&format!(
-        "SELECT s.id, s.name, s.type AS kind, {ACCOUNT_NAME_PARTS}, o.state
-           FROM tivio.source_offers o
-           JOIN tivio.sources s ON s.id = o.source_id
-           LEFT JOIN tivio.accounts_meta m ON m.user_id = s.owner_user_id
-           LEFT JOIN auth.users u ON u.id = s.owner_user_id
-          WHERE o.to_user_id = $1 AND o.state IN ('offered', 'accepted')
-          ORDER BY o.state = 'accepted', s.name, s.id"
-    ))
-    .bind(user)
-    .fetch_all(db)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(id, name, kind, display_name, email, state)| ReceivedOffer {
-                id,
-                name,
-                kind,
-                owner_name: account_label(display_name.as_deref(), email.as_deref(), actor),
-                state,
-            },
-        )
-        .collect())
 }
 
 #[cfg(test)]

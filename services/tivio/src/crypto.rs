@@ -1,8 +1,10 @@
 //! Sealing of stored credentials (AES-256-GCM) and add-on keys.
 //!
 //! AAD conventions bind a ciphertext to the row it belongs to:
-//! `source:{id}`, `offer:{source_id}:{to_user_id}`,
-//! `profile_source:{source_id}:{user_id}:{profile_index}`, `session`.
+//! `source:{id}`, `access:{id}`, `session`. Accesses taken over by migration
+//! 14 keep the AAD they were sealed with (`source_accesses.legacy_aad`:
+//! `source:{id}` or `profile_source:{source_id}:{user_id}:{profile_index}`)
+//! until they are overwritten.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
