@@ -1,0 +1,72 @@
+// @ts-check
+import { defineConfig } from 'astro/config';
+import starlight from '@astrojs/starlight';
+import starlightLinksValidator from 'starlight-links-validator';
+
+export default defineConfig({
+	site: 'https://arrgh106.github.io',
+	base: '/Tivio',
+	integrations: [
+		starlight({
+			title: 'Tivio',
+			description:
+				'Self-hosted household backend for the Nuvio apps – your own Jellyfin, Plex and IPTV, managed in one place.',
+			logo: {
+				light: './src/assets/tivio-logo-light.svg',
+				dark: './src/assets/tivio-logo-dark.svg',
+				replacesTitle: true,
+				alt: 'Tivio',
+			},
+			favicon: '/favicon.svg',
+			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/Arrgh106/Tivio' }],
+			editLink: {
+				baseUrl: 'https://github.com/Arrgh106/Tivio/edit/main/docs-site/',
+			},
+			defaultLocale: 'root',
+			locales: {
+				root: { label: 'English', lang: 'en' },
+				de: { label: 'Deutsch', lang: 'de' },
+			},
+			customCss: ['./src/styles/tivio.css'],
+			plugins: [starlightLinksValidator()],
+			sidebar: [
+				{
+					label: 'Getting started',
+					translations: { de: 'Erste Schritte' },
+					items: ['getting-started/what-is-tivio', 'getting-started/quick-start'],
+				},
+				{
+					label: 'Install',
+					translations: { de: 'Installation' },
+					items: ['install/docker-compose', 'install/external-proxy', 'install/unraid'],
+				},
+				{
+					label: 'Guides',
+					translations: { de: 'Anleitungen' },
+					items: [
+						'guides/accounts-and-profiles',
+						'guides/sources',
+						'guides/offers',
+						'guides/administration',
+						'guides/connect-apps',
+					],
+				},
+				{
+					label: 'Operations',
+					translations: { de: 'Betrieb' },
+					items: [
+						'operations/backup-restore',
+						'operations/updating',
+						'operations/troubleshooting',
+					],
+				},
+				{
+					label: 'Reference',
+					translations: { de: 'Referenz' },
+					items: ['reference/configuration', 'reference/architecture', 'reference/security'],
+				},
+				'upgrade-from-nuvio',
+			],
+		}),
+	],
+});

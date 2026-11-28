@@ -21,3 +21,8 @@ services/tivio/target/
 # the settings schema generator is source and is committed.
 services/tivio/tools/*
 !services/tivio/tools/settings_schema/
+
+# Documentation site build output
+docs-site/node_modules/
+docs-site/dist/
+docs-site/.astro/

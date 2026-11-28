@@ -1,0 +1,75 @@
+---
+title: Tivio
+description: Self-hosted household backend for the Nuvio apps – your own Jellyfin, Plex and IPTV, managed in one place.
+template: splash
+hero:
+  title: Your household's media, one backend.
+  tagline: Tivio runs the backend for the Nuvio apps on your own server. You manage accounts and profiles, and decide which of your Jellyfin, Plex and IPTV servers each profile sees.
+  actions:
+    - text: Quick start
+      link: /Tivio/getting-started/quick-start/
+      icon: right-arrow
+    - text: What is Tivio?
+      link: /Tivio/getting-started/what-is-tivio/
+      variant: minimal
+    - text: View on GitHub
+      link: https://github.com/Arrgh106/Tivio
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+import { Image } from 'astro:assets';
+import overviewLight from '../../assets/screenshots/overview-desktop-light.png';
+import overviewDark from '../../assets/screenshots/overview-desktop-dark.png';
+import mobileLight from '../../assets/screenshots/overview-mobile-light.png';
+import mobileDark from '../../assets/screenshots/overview-mobile-dark.png';
+
+<div class="tivio-shots">
+	<Image class="tivio-light-only" src={overviewLight} alt="Tivio overview on a desktop: profiles Anna, Ben and Kinder with their sources" />
+	<Image class="tivio-dark-only" src={overviewDark} alt="Tivio overview on a desktop in dark mode" />
+	<Image class="tivio-light-only tivio-shot-mobile" src={mobileLight} alt="The Tivio overview on a phone" />
+	<Image class="tivio-dark-only tivio-shot-mobile" src={mobileDark} alt="The Tivio overview on a phone in dark mode" />
+</div>
+
+## What you get
+
+<CardGrid>
+	<Card title="Accounts and profiles" icon="padlock">
+		Each account has up to 6 profiles. A super-admin creates accounts with
+		invitation links, so public sign-up stays off.
+	</Card>
+	<Card title="Your own sources" icon="server">
+		Add Jellyfin, Plex and Xtream IPTV servers and assign them per profile,
+		with a separate Jellyfin user or Plex token for each profile.
+	</Card>
+	<Card title="Offers to other accounts" icon="random">
+		Offer a source to another household. Each offer has its own restricted
+		access, and the recipient never sees the address or the credentials.
+	</Card>
+	<Card title="Nothing to set up on the TV" icon="puzzle">
+		Tivio installs a managed add-on into each profile. The apps show your
+		streams by themselves, for example “Jellyfin · 1080p · DE”.
+	</Card>
+	<Card title="App sync data stays home" icon="setting">
+		Add-ons, plugins, watch progress, library, collections and settings of
+		the apps are stored on your server, and you can edit them in the web UI.
+	</Card>
+	<Card title="Direct streams" icon="rocket">
+		Video goes straight from your media server to the app. No debrid, no
+		torrents, no usenet, and no transcoding through Tivio.
+	</Card>
+</CardGrid>
+
+## Start here
+
+<CardGrid>
+	<LinkCard title="Quick start" description="Install Tivio with Docker Compose in five commands." href="/Tivio/getting-started/quick-start/" />
+	<LinkCard title="Behind an existing reverse proxy" description="Nginx Proxy Manager, Caddy, Traefik or Nginx already on ports 80 and 443." href="/Tivio/install/external-proxy/" />
+	<LinkCard title="Connect the apps" description="Point the Nuvio apps at your own server and sign in." href="/Tivio/guides/connect-apps/" />
+	<LinkCard title="Upgrade from Nuvio self-host" description="What changes, what stays, and how your data carries over." href="/Tivio/upgrade-from-nuvio/" />
+</CardGrid>
+
+Tivio is based on [NuvioMedia/self-host](https://github.com/NuvioMedia/self-host)
+and works with the Nuvio apps. It is an independent project and is not
+affiliated with or endorsed by Nuvio.

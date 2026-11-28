@@ -1,0 +1,115 @@
+---
+title: Architecture
+description: How requests move through the Tivio deployment, where data is stored and which ports are used.
+---
+
+import Mermaid from '../../../components/Mermaid.astro';
+
+Tivio runs as one Docker Compose deployment (project `tivio`). The backend that
+the Nuvio apps talk to is a Supabase stack. Tivio is one Rust service next to
+it.
+
+<Mermaid
+	label="Request flow of a Tivio deployment"
+	code={`flowchart TB
+    apps["Nuvio apps"] --> caddy["Caddy (HTTPS)"]
+    browser["Browser"] --> caddy
+    caddy -->|"API routes"| kong["Kong"]
+    kong --> gotrue["GoTrue"]
+    kong --> rest["PostgREST"]
+    kong --> fn["Edge Functions"]
+    kong --> storage["Storage"]
+    gotrue --> db[("Postgres 17")]
+    rest --> db
+    storage --> db
+    caddy -->|"/manage, /addon"| tivio["Tivio"]
+    tivio --> db
+    tivio -->|"sync data"| kong
+    tivio -.->|"resolve titles"| media["Jellyfin / Plex / IPTV"]
+    apps ==>|"direct streams"| media`}
+/>
+
+## Services
+
+| Service | Role |
+| --- | --- |
+| `caddy` | The gateway. Terminates HTTPS with bundled Caddy, or serves plain HTTP to your own proxy in external mode. Routes API paths to Kong and everything else to Tivio. |
+| `tivio` | Web UI (`/manage`) and add-on (`/addon`). Distroless image, non-root, no shell. |
+| `kong` | API gateway in front of the Supabase services. |
+| `auth` | GoTrue: sign-in, accounts, tokens. |
+| `rest` | PostgREST: the database API the apps use. |
+| `storage`, `imgproxy` | File storage for avatars and covers. |
+| `functions` | Edge Functions: health check, account deletion, TV sign-in, tracker sign-in. |
+| `db`, `supavisor` | Postgres 17 and its connection pooler. |
+| `meta`, `studio` | Optional Supabase Studio (`--with-studio`). |
+| `realtime` | Optional Realtime service (`--with-realtime`). |
+
+Containers are named `tivio-<service>-1`.
+
+## Request flow
+
+The apps use one Backend URL for sign-in, sync, file storage and supporting
+functions. They fetch their public connection settings from
+`/.well-known/nuvio` without signing in.
+
+- **Bundled mode:** Tivio's Caddy terminates HTTPS on ports `80` and `443`.
+- **External-proxy mode:** your proxy terminates HTTPS and sends all traffic
+  to Tivio's gateway on `127.0.0.1:8080` or, from a container on the shared
+  network, to `tivio-gateway:80`.
+- **Local mode:** the web UI is at `http://localhost:3000` and the backend at
+  `http://localhost:8000`, both on `127.0.0.1`.
+
+A browser that opens the domain root is redirected to `/manage`. Supabase API
+paths go to Kong. `/manage`, `/addon` and every other path go to Tivio.
+
+## How Tivio fits in
+
+Tivio connects to Postgres as its own role `tivio_app` and keeps its data in
+the schema `tivio`, which is not published through PostgREST. It uses GoTrue
+for sign-in and account administration. It reads and writes the app sync data
+through Kong with the signed-in user's token, so the same database rules apply
+as for the apps.
+
+When an app asks for a stream, the profile's add-on (`/addon/<key>/…`) looks
+the title up on the assigned sources and returns direct URLs. The key in the
+add-on URL is its only authentication. The video goes straight from the media
+server to the app.
+
+| Path | Purpose |
+| --- | --- |
+| `/manage` | Web UI |
+| `/manage/healthz` | Health check of Tivio and its database |
+| `/addon/<key>/manifest.json`, `/addon/<key>/stream/…` | Add-on for the apps, one key per profile |
+| `/health` | Health check of the gateway (Caddy) |
+| `/.well-known/nuvio` | Discovery for the apps |
+
+## Data
+
+| Data | Where |
+| --- | --- |
+| Accounts, profiles, add-ons, plugins, library, progress, settings, devices | Postgres (schemas `public`, `auth`) |
+| Sources, offers, assignments, add-on keys, admins, audit log | Postgres (schema `tivio`), credentials encrypted with `TIVIO_SECRET_KEY` |
+| File metadata | Postgres (schema `storage`) |
+| Files (avatars, covers) | Docker volume `<prefix>_storage-data` |
+| Database files | `volumes/db/data/` in the checkout |
+| Settings and secrets | `.env` |
+
+`<prefix>` is `TIVIO_VOLUME_PREFIX`: `tivio` on new installations, `nuvio` on
+upgraded ones.
+
+`./tivio up` and `./tivio migrate` apply pending database migrations and keep
+the built-in avatar catalog complete without replacing uploaded files. Each
+migration is recorded so that it runs only once.
+
+## Network ports
+
+| Port | Use |
+| --- | --- |
+| `80`, `443` | Bundled Caddy: HTTP validation and HTTPS |
+| `8080` | External-proxy gateway on `127.0.0.1` |
+| `3000` | Local mode: Tivio web UI |
+| `8000` | Local mode: Kong API and optional Studio |
+| `5432` | Local Postgres session pooling |
+| `6543` | Local Postgres transaction pooling |
+
+The local Tivio, Kong and database ports bind to `127.0.0.1`.

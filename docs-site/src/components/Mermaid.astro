@@ -1,0 +1,40 @@
+---
+/** Renders a Mermaid diagram in the browser, following the light/dark theme. */
+interface Props {
+	code: string;
+	label: string;
+}
+const { code, label } = Astro.props;
+---
+
+<figure class="tivio-mermaid not-content" aria-label={label}>
+	<pre class="mermaid" data-source={code}>{code}</pre>
+</figure>
+
+<script>
+	import mermaid from 'mermaid';
+
+	let counter = 0;
+
+	async function render() {
+		const dark = document.documentElement.dataset.theme !== 'light';
+		mermaid.initialize({
+			startOnLoad: false,
+			theme: dark ? 'dark' : 'default',
+			themeVariables: { fontSize: '16px' },
+			securityLevel: 'strict',
+		});
+		for (const el of document.querySelectorAll<HTMLElement>('pre.mermaid[data-source]')) {
+			const source = el.dataset.source ?? '';
+			const { svg } = await mermaid.render(`tivio-mermaid-${counter++}`, source);
+			el.innerHTML = svg;
+			el.setAttribute('data-processed', 'true');
+		}
+	}
+
+	render();
+	new MutationObserver(render).observe(document.documentElement, {
+		attributes: true,
+		attributeFilter: ['data-theme'],
+	});
+</script>

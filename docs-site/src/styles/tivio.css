@@ -1,0 +1,83 @@
+/* Tivio accent: the violet dot of the wordmark (#8B7CFF). */
+:root {
+	--sl-color-accent-low: #221c45;
+	--sl-color-accent: #8b7cff;
+	--sl-color-accent-high: #d8d2ff;
+	--sl-color-black: #0d0e13;
+}
+
+:root[data-theme='light'] {
+	--sl-color-accent-low: #e6e2ff;
+	--sl-color-accent: #5a48e6;
+	--sl-color-accent-high: #2d2280;
+	--sl-color-black: #ffffff;
+}
+
+/* Splash page: screenshots in a light/dark pair. */
+.tivio-shots {
+	display: grid;
+	grid-template-columns: minmax(0, 3.2fr) minmax(0, 1fr);
+	gap: 1rem;
+	align-items: start;
+	margin-block: 1rem 2rem;
+}
+
+.tivio-shots img {
+	width: 100%;
+	height: auto;
+	border-radius: 0.75rem;
+	border: 1px solid var(--sl-color-hairline);
+	box-shadow: var(--sl-shadow-md);
+}
+
+@media (max-width: 40rem) {
+	.tivio-shots {
+		grid-template-columns: 1fr;
+	}
+	.tivio-shots .tivio-shot-mobile {
+		max-width: 16rem;
+		margin-inline: auto;
+	}
+}
+
+/* Show the screenshot that matches the active theme. */
+:root[data-theme='light'] .tivio-dark-only,
+:root:not([data-theme='light']) .tivio-light-only {
+	display: none;
+}
+
+/* Mermaid diagrams. */
+.tivio-mermaid {
+	display: flex;
+	justify-content: safe center;
+	padding: 1rem;
+	border: 1px solid var(--sl-color-hairline);
+	border-radius: 0.5rem;
+	background: var(--sl-color-black);
+	overflow-x: auto;
+}
+
+.tivio-mermaid pre.mermaid {
+	margin: 0;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	font-family: var(--sl-font);
+}
+
+.tivio-mermaid pre.mermaid:not([data-processed]) {
+	white-space: pre;
+	color: var(--sl-color-gray-3);
+}
+
+.tivio-mermaid pre.mermaid {
+	width: 100%;
+	text-align: center;
+}
+
+.tivio-mermaid svg {
+	width: 100%;
+	max-width: 56rem !important;
+	min-width: 36rem;
+	height: auto;
+}
