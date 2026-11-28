@@ -44,6 +44,7 @@ jobs:
           sh -n tests/smoke-discovery.sh
           sh -n tests/smoke-security.sh
           sh -n tests/smoke-upgrade.sh
+          sh -n tests/smoke-compose-upgrade.sh
           sh -n tests/smoke-workflows.sh
           sh -n tests/smoke-tivio.sh
           sh -n tests/unit-compose-names.sh
@@ -250,6 +251,29 @@ jobs:
       - name: Stop services
         if: always()
         run: docker compose down --volumes
+
+  # An existing install from before the API gateway switch (Kong, Supavisor)
+  # updated in place: the new ./tivio down, backup and up must cope with the
+  # old containers still running. The old stack comes from a worktree of
+  # 733a870, so this job needs the full history.
+  compose-upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Update a running Kong-era Compose install
+        run: ./tests/smoke-compose-upgrade.sh 733a870
 
   # The All-in-One image (amd64; arm64 is built in publish-aio.yml), built
   # from this checkout with the pins of versions.env, and tested with the

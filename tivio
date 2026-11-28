@@ -294,7 +294,7 @@ ensure_tivio_proxy_hops() {
 check_legacy_database() {
     [ -f volumes/db/data/PG_VERSION ] || return 0
     db_name=$(env_value POSTGRES_DB)
-    docker compose up -d db
+    docker compose up -d --remove-orphans db
     tries=0
     until docker compose exec -T db psql -U supabase_admin -d "$db_name" -Atqc "select 1" >/dev/null 2>&1; do
         tries=$((tries + 1))
@@ -314,14 +314,15 @@ check_legacy_database() {
 start_stack() {
     base_services=$(docker compose config --services | awk '$0 != "tivio" && $0 != "caddy" { print }')
     check_legacy_database
-    # shellcheck disable=SC2086
-    docker compose up -d --wait $base_services
-    migrate
-    configure_instance
     # --remove-orphans drops containers of services no longer in the compose
     # files: the former account-dashboard (it would keep the old routes alive
-    # and, in local mode, hold port 3000), Kong, Supavisor, Studio, its meta
-    # service and Realtime.
+    # and, in local mode, hold port 3000), Kong (it holds the gateway port, so
+    # the base services could not start), Supavisor, Studio, its meta service
+    # and Realtime. It has to be on this first `up`, not only on the last one.
+    # shellcheck disable=SC2086
+    docker compose up -d --wait --remove-orphans $base_services
+    migrate
+    configure_instance
     docker compose up -d --wait --remove-orphans
 }
 
@@ -654,10 +655,10 @@ backup() {
     ensure_tivio_proxy_hops
     ensure_external_proxy_network
     stop_writers
-    trap 'docker compose up -d >/dev/null 2>&1 || true' 0
+    trap 'docker compose up -d --remove-orphans >/dev/null 2>&1 || true' 0
     trap 'exit 1' 1 2 15
     create_backup
-    docker compose up -d --wait
+    docker compose up -d --wait --remove-orphans
     trap - 0 1 2 15
     doctor
     echo "Backup written to $LAST_BACKUP_PATH"
@@ -708,7 +709,7 @@ restore() {
     ensure_tivio_proxy_hops
     ensure_external_proxy_network
     stop_writers
-    trap 'docker compose up -d >/dev/null 2>&1 || true' 0
+    trap 'docker compose up -d --remove-orphans >/dev/null 2>&1 || true' 0
     trap 'exit 1' 1 2 15
     echo "Creating a safety backup before restore..."
     create_backup
@@ -716,7 +717,7 @@ restore() {
     echo "Safety backup written to $LAST_BACKUP_PATH"
 
     tivio_replace_database "$db_name" < "$backup_dir/database.dump" ||
-        die "could not restore the database; it is unchanged, the services stay stopped (start them with: docker compose up -d)"
+        die "could not restore the database; it is unchanged, the services stay stopped (start them with: ./tivio up)"
 
     docker compose run --rm --no-deps \
         --entrypoint sh \
@@ -724,7 +725,7 @@ restore() {
         storage \
         -c 'find /var/lib/storage -mindepth 1 -delete && tar -xzf /backup/storage.tar.gz -C /var/lib/storage'
 
-    docker compose up -d --wait
+    docker compose up -d --wait --remove-orphans
     migrate
     configure_instance
     seed_avatar_assets
@@ -780,7 +781,7 @@ case "$command" in
             import_account
         fi
         ;;
-    down) require_env; require_docker; docker compose down "$@" ;;
+    down) require_env; require_docker; docker compose down --remove-orphans "$@" ;;
     restart) require_env; require_docker; docker compose restart "$@" ;;
     status) require_env; require_docker; docker compose ps "$@" ;;
     logs) require_env; require_docker; docker compose logs -f "$@" ;;
