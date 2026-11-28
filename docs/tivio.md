@@ -35,6 +35,9 @@ decrypted.
 create the `tivio` schema and the `tivio_app` role), sets the role's password
 from `.env` and only then starts Tivio. After updating the checkout, run
 `./nuvio up` before other commands such as `./nuvio backup`.
+Take the backup *before* updating the checkout: `./nuvio backup` restarts
+the stack from the current compose files, and on a checkout that is newer than
+the running stack it would start Tivio before its migrations have run.
 
 Upgrading an installation that still has the Nuvio account dashboard: update
 the checkout and run `./nuvio up`. It removes the old `account-dashboard`
