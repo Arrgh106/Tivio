@@ -102,7 +102,7 @@ jobs:
             type=raw,value=sha-${{ github.sha }}
           labels: |
             org.opencontainers.image.title=Tivio
-            org.opencontainers.image.description=Household media sources and account management for Nuvio Self-Hosted
+            org.opencontainers.image.description=Household media sources and account management for the Nuvio apps
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=Apache-2.0

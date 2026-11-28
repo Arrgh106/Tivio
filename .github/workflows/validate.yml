@@ -26,10 +26,12 @@ jobs:
           mkdir -p volumes/db/data volumes/storage
       - name: Validate shell syntax
         run: |
+          sh -n tivio
           sh -n nuvio
           sh -n scripts/generate-secrets.sh
           sh -n scripts/import-account.sh
           sh -n tests/assert-schema.sh
+          sh -n tests/assert-tivio-schema.sh
           sh -n tests/smoke-account-import.sh
           sh -n tests/smoke-signup.sh
           sh -n tests/smoke-backup-restore.sh
@@ -39,6 +41,12 @@ jobs:
           sh -n tests/smoke-workflows.sh
           sh -n tests/smoke-tivio.sh
           sh -n tests/smoke-tivio-upgrade.sh
+          sh -n tests/unit-env-migration.sh
+          sh -n tests/unit-compose-names.sh
+      - name: Unit tests (launcher and Compose names)
+        run: |
+          ./tests/unit-env-migration.sh
+          ./tests/unit-compose-names.sh
       - name: Validate Compose
         run: |
           docker compose config --quiet
@@ -50,26 +58,26 @@ jobs:
           docker compose -f compose.yml -f compose.production.yml config --quiet
           test "$(docker compose -f compose.yml -f compose.production.yml config --services | grep -Ec '^tivio$')" -eq 1
           test "$(docker compose -f compose.yml -f compose.production.yml config --services | grep -Ec '^caddy$')" -eq 1
-          NUVIO_PROXY_PORT=18080 docker compose -f compose.yml -f compose.external-proxy.yml config --quiet
-          test "$(NUVIO_PROXY_PORT=18080 docker compose -f compose.yml -f compose.external-proxy.yml config --services | grep -Ec '^tivio$')" -eq 1
-          test "$(NUVIO_PROXY_PORT=18080 docker compose -f compose.yml -f compose.external-proxy.yml config --services | grep -Ec '^caddy$')" -eq 1
+          TIVIO_PROXY_PORT=18080 docker compose -f compose.yml -f compose.external-proxy.yml config --quiet
+          test "$(TIVIO_PROXY_PORT=18080 docker compose -f compose.yml -f compose.external-proxy.yml config --services | grep -Ec '^tivio$')" -eq 1
+          test "$(TIVIO_PROXY_PORT=18080 docker compose -f compose.yml -f compose.external-proxy.yml config --services | grep -Ec '^caddy$')" -eq 1
       - name: Validate Caddy routing
         run: |
           docker run --rm \
-            -e NUVIO_CADDY_ADDRESS=backend.example.com \
+            -e TIVIO_CADDY_ADDRESS=backend.example.com \
             -e ANON_KEY=test_publishable_key \
             -v "$GITHUB_WORKSPACE/volumes/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
             caddy:2.10.0-alpine \
             caddy validate --config /etc/caddy/Caddyfile
           docker run --rm \
-            -e NUVIO_CADDY_ADDRESS=:80 \
+            -e TIVIO_CADDY_ADDRESS=:80 \
             -e ANON_KEY=test_publishable_key \
             -v "$GITHUB_WORKSPACE/volumes/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
             caddy:2.10.0-alpine \
             caddy validate --config /etc/caddy/Caddyfile
           # The domain root must redirect to Tivio (no upstream needed for it).
           docker run -d --name caddy-route-test -p 127.0.0.1:18090:80 \
-            -e NUVIO_CADDY_ADDRESS=:80 \
+            -e TIVIO_CADDY_ADDRESS=:80 \
             -e ANON_KEY=test_publishable_key \
             -v "$GITHUB_WORKSPACE/volumes/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
             caddy:2.10.0-alpine
@@ -81,30 +89,30 @@ jobs:
           test "$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:18090/)" = "303 http://127.0.0.1:18090/manage"
       - name: Verify domain conversion preserves existing configuration
         run: |
-          changed_keys='^(COMPOSE_FILE|NUVIO_PROXY_MODE|NUVIO_PROXY_PORT|NUVIO_DOMAIN|SUPABASE_PUBLIC_URL|API_EXTERNAL_URL|SITE_URL|ADDITIONAL_REDIRECT_URLS|MAILER_EXTERNAL_HOSTS|WEBAUTHN_RP_ID|WEBAUTHN_RP_ORIGINS|TIVIO_PROXY_HOPS)='
+          changed_keys='^(COMPOSE_FILE|TIVIO_PROXY_MODE|TIVIO_PROXY_PORT|TIVIO_DOMAIN|SUPABASE_PUBLIC_URL|API_EXTERNAL_URL|SITE_URL|ADDITIONAL_REDIRECT_URLS|MAILER_EXTERNAL_HOSTS|WEBAUTHN_RP_ID|WEBAUTHN_RP_ORIGINS|TIVIO_PROXY_HOPS)='
           config_before=$(grep -Ev "$changed_keys" .env | sha256sum | cut -d' ' -f1)
-          ./nuvio set-domain backend.example.com
+          ./tivio set-domain backend.example.com
           config_after=$(grep -Ev "$changed_keys" .env | sha256sum | cut -d' ' -f1)
           test "$config_before" = "$config_after"
           grep -qx 'COMPOSE_FILE=compose.yml:compose.production.yml' .env
-          grep -qx 'NUVIO_PROXY_MODE=bundled' .env
+          grep -qx 'TIVIO_PROXY_MODE=bundled' .env
           grep -qx 'TIVIO_PROXY_HOPS=1' .env
           grep -qx 'SUPABASE_PUBLIC_URL=https://backend.example.com' .env
           grep -qx 'SITE_URL=https://backend.example.com' .env
           grep -qx 'ADDITIONAL_REDIRECT_URLS=https://backend.example.com' .env
-          external_output=$(./nuvio set-domain proxy.example.com --proxy external --proxy-port 18080)
+          external_output=$(./tivio set-domain proxy.example.com --proxy external --proxy-port 18080)
           printf '%s\n' "$external_output" | grep -q 'External proxy mode configured.'
-          printf '%s\n' "$external_output" | grep -q 'After ./nuvio up, Nuvio is available internally at http://127.0.0.1:18080.'
+          printf '%s\n' "$external_output" | grep -q 'After ./tivio up, Tivio is available internally at http://127.0.0.1:18080.'
           printf '%s\n' "$external_output" | grep -q 'HTTPS is not configured automatically.'
           printf '%s\n' "$external_output" | grep -q 'Configure proxy.example.com in your existing reverse proxy.'
           printf '%s\n' "$external_output" | grep -q 'Obtain and install a TLS certificate for proxy.example.com.'
-          printf '%s\n' "$external_output" | grep -q 'Run ./nuvio doctor.'
+          printf '%s\n' "$external_output" | grep -q 'Run ./tivio doctor.'
           config_after=$(grep -Ev "$changed_keys" .env | sha256sum | cut -d' ' -f1)
           test "$config_before" = "$config_after"
           grep -qx 'COMPOSE_FILE=compose.yml:compose.external-proxy.yml' .env
-          grep -qx 'NUVIO_PROXY_MODE=external' .env
+          grep -qx 'TIVIO_PROXY_MODE=external' .env
           grep -qx 'TIVIO_PROXY_HOPS=2' .env
-          grep -qx 'NUVIO_PROXY_PORT=18080' .env
+          grep -qx 'TIVIO_PROXY_PORT=18080' .env
           grep -qx 'SUPABASE_PUBLIC_URL=https://proxy.example.com' .env
           grep -qx 'SITE_URL=https://proxy.example.com' .env
           test "$(stat -c '%a' .env)" = 600
@@ -122,20 +130,20 @@ jobs:
             fi
             sleep 0.2
           done
-          if (cd "$test_root" && ./nuvio setup --domain proxy.example.com --proxy external --proxy-port 18081 --no-import-account) >"$test_root/setup.log" 2>&1; then
+          if (cd "$test_root" && ./tivio setup --domain proxy.example.com --proxy external --proxy-port 18081 --no-import-account) >"$test_root/setup.log" 2>&1; then
             echo "setup accepted an occupied external proxy port" >&2
             exit 1
           fi
           grep -q 'Port 18081 is already in use by' "$test_root/setup.log"
           grep -q 'Choose another loopback gateway port with --proxy-port PORT.' "$test_root/setup.log"
           test ! -e "$test_root/.env"
-          setup_output=$(cd "$test_root" && ./nuvio setup --domain proxy.example.com --proxy external --proxy-port 18082 --no-import-account)
+          setup_output=$(cd "$test_root" && ./tivio setup --domain proxy.example.com --proxy external --proxy-port 18082 --no-import-account)
           printf '%s\n' "$setup_output" | grep -q 'External proxy mode configured.'
-          printf '%s\n' "$setup_output" | grep -q 'Nuvio is available internally at http://127.0.0.1:18082.'
+          printf '%s\n' "$setup_output" | grep -q 'Tivio is available internally at http://127.0.0.1:18082.'
           printf '%s\n' "$setup_output" | grep -q 'HTTPS is not configured automatically.'
           printf '%s\n' "$setup_output" | grep -q 'Configure proxy.example.com in your existing reverse proxy.'
           printf '%s\n' "$setup_output" | grep -q 'Obtain and install a TLS certificate for proxy.example.com.'
-          printf '%s\n' "$setup_output" | grep -q 'Run ./nuvio doctor.'
+          printf '%s\n' "$setup_output" | grep -q 'Run ./tivio doctor.'
 
   database-bootstrap:
     runs-on: ubuntu-latest
@@ -166,7 +174,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Configure backend
-        run: ./nuvio setup --catalog-url https://catalog.selfhost.test/manifest.json
+        run: ./tivio setup --catalog-url https://catalog.selfhost.test/manifest.json
       # New installations have public sign-up off; the smoke tests create
       # their accounts through it, so CI turns it back on.
       - name: Verify sign-up defaults and enable sign-up for the smoke tests
@@ -184,13 +192,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Tivio needs the migrations (tivio_app role) first; ./nuvio up starts it.
+      # Tivio needs the migrations (tivio_app role) first; ./tivio up starts it.
       - name: Start service dependencies
         run: docker compose up -d --wait $(docker compose config --services | grep -vx tivio)
       - name: Verify migration upgrade
         run: ./tests/smoke-upgrade.sh
       - name: Verify backend launcher
-        run: ./nuvio up
+        run: ./tivio up
       - name: Verify application schema
         run: ./tests/assert-schema.sh
       - name: Verify signup defaults

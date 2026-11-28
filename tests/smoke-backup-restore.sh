@@ -42,9 +42,13 @@ user_id=$(query "select id from auth.users where email = '$email'")
 docker compose run --rm --no-deps --entrypoint sh storage \
     -c "printf 'restore fixture' > /var/lib/storage/$sentinel"
 
-backup_output=$(./nuvio backup)
+backup_output=$(./tivio backup)
 backup_dir=$(printf '%s\n' "$backup_output" | sed -n 's/^Backup written to //p' | tail -n 1)
 [ -d "$backup_dir" ] || { echo "Backup directory was not created" >&2; exit 1; }
+case "$(basename "$backup_dir")" in
+    tivio-*) ;;
+    *) echo "Backup directory is not named tivio-*: $backup_dir" >&2; exit 1 ;;
+esac
 
 query "delete from auth.users where id = '$user_id'" >/dev/null
 docker compose run --rm --no-deps --entrypoint rm storage \
@@ -55,7 +59,7 @@ docker compose run --rm --no-deps --entrypoint rm storage \
     exit 1
 }
 
-./nuvio restore "$backup_dir" --yes
+./tivio restore "$backup_dir" --yes
 
 [ "$(query "select count(*) from auth.users where id = '$user_id'")" = "1" ] || {
     echo "Fixture user was not restored" >&2
@@ -78,4 +82,18 @@ query "delete from auth.users where id = '$user_id'" >/dev/null
 docker compose run --rm --no-deps --entrypoint rm storage \
     -f "/var/lib/storage/$sentinel"
 
-echo "OK  database and Storage backup/restore"
+# A backup made before the rename is called nuvio-*; restore must accept it.
+legacy_dir="$(dirname "$backup_dir")/nuvio-legacy-copy"
+rm -rf "$legacy_dir"
+cp -R "$backup_dir" "$legacy_dir"
+./tivio restore "$legacy_dir" --yes
+[ "$(query "select count(*) from auth.users where id = '$user_id'")" = "1" ] || {
+    echo "Fixture user was not restored from a nuvio-* backup" >&2
+    exit 1
+}
+rm -rf "$legacy_dir"
+query "delete from auth.users where id = '$user_id'" >/dev/null
+docker compose run --rm --no-deps --entrypoint rm storage \
+    -f "/var/lib/storage/$sentinel"
+
+echo "OK  database and Storage backup/restore (tivio-* and nuvio-* backups)"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Smoke test for the tivio service in a running stack (after ./nuvio up):
+# Smoke test for the tivio service in a running stack (after ./tivio up):
 # login page, add-on manifest, root redirect, doctor line and backup contents.
 
 set -eu
@@ -16,9 +16,9 @@ fail() {
     exit 1
 }
 
-# Same address ./nuvio doctor uses: the gateway with a domain, else the
+# Same address ./tivio doctor uses: the gateway with a domain, else the
 # loopback port of compose.local.yml.
-case "$(env_value NUVIO_PROXY_MODE 2>/dev/null || true)" in
+case "$(env_value TIVIO_PROXY_MODE 2>/dev/null || true)" in
     bundled|external) tivio_url=$(env_value SUPABASE_PUBLIC_URL) ;;
     *)
         tivio_port=$(env_value TIVIO_PORT 2>/dev/null || true)
@@ -54,12 +54,12 @@ status=$(curl -sS -o /dev/null -w '%{http_code}' "$tivio_url/manage/healthz")
 [ "$status" = "200" ] || fail "/manage/healthz answered HTTP $status"
 echo "OK  Tivio health endpoint"
 
-doctor_output=$(./nuvio doctor)
-printf '%s\n' "$doctor_output" | grep -qx 'OK  Tivio' || fail "./nuvio doctor does not report Tivio: $doctor_output"
-printf '%s\n' "$doctor_output" | grep -qi 'dashboard' && fail "./nuvio doctor still checks the account dashboard"
+doctor_output=$(./tivio doctor)
+printf '%s\n' "$doctor_output" | grep -qx 'OK  Tivio' || fail "./tivio doctor does not report Tivio: $doctor_output"
+printf '%s\n' "$doctor_output" | grep -qi 'dashboard' && fail "./tivio doctor still checks the account dashboard"
 echo "OK  Doctor reports Tivio"
 
-backup_output=$(./nuvio backup)
+backup_output=$(./tivio backup)
 backup_dir=$(printf '%s\n' "$backup_output" | sed -n 's/^Backup written to //p' | tail -n 1)
 [ -f "$backup_dir/database.dump" ] || fail "backup wrote no database dump"
 toc=$(docker compose exec -T db pg_restore -l < "$backup_dir/database.dump")

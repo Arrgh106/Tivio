@@ -1062,6 +1062,7 @@ command=${1:-help}
 
 case "$command" in
     __migrate-env) migrate_env ;; # hidden: used by tests/unit-env-migration.sh
+    __retire-legacy) retire_legacy_project ;; # hidden: used by tests/unit-env-migration.sh
     setup) setup "$@" ;;
     set-domain) set_domain "$@" ;;
     up)

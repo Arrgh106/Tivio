@@ -86,7 +86,7 @@ rpc "$access_token" sync_push_library '{"p_items":[{"content_id":"tt-import-smok
 query "update public.addons set name = 'Imported ' || name, enabled = false, sort_order = sort_order + 10 where user_id = '$user_id'" >/dev/null
 source_addons=$(query "select coalesce(jsonb_agg(jsonb_build_array(profile_id, url, name, enabled, sort_order) order by profile_id, sort_order, url), '[]'::jsonb)::text from public.addons where user_id = '$user_id'")
 
-printf '%s\n' "$password" | ./nuvio import-account \
+printf '%s\n' "$password" | ./tivio import-account \
     --source-url "$public_url" \
     --source-key "$anon_key" \
     --email "$email" \

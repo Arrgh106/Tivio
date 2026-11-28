@@ -44,7 +44,7 @@ trap cleanup EXIT
 
 query "insert into public.avatar_catalog (id, display_name, storage_path, category) values ('$fixture_id', 'Upgrade Smoke', 'upgrade-smoke.png', 'test')" >/dev/null
 
-./nuvio migrate
+./tivio migrate
 
 [ "$(query "select count(*) from nuvio_migrations.schema_migrations")" = "$expected_migrations" ] || {
     echo "Upgrade did not apply every migration" >&2
@@ -56,7 +56,7 @@ query "insert into public.avatar_catalog (id, display_name, storage_path, catego
 }
 
 before=$(query "select count(*) from nuvio_migrations.schema_migrations")
-./nuvio migrate >/dev/null
+./tivio migrate >/dev/null
 after=$(query "select count(*) from nuvio_migrations.schema_migrations")
 [ "$after" = "$before" ] || {
     echo "Migration rerun was not idempotent" >&2
