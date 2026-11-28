@@ -80,6 +80,9 @@ und kann nicht gelöscht werden. Jedes Profil hat einen Namen, eine
 Avatarfarbe, eine optionale PIN-Sperre und eigene Quellen, Add-ons und
 App-Daten.
 
+Als Avatar bietet der Katalog einige neutrale Bilder an. Ein Profil kann auch
+seine Initialen zeigen oder ein Bild von einer eigenen https://-Adresse.
+
 Löschst du ein Profil, verschwinden seine Quellen-Zuweisungen, sein
 Add-on-Schlüssel und alle seine App-Daten.
 

@@ -76,6 +76,9 @@ The **Profiles** page lists up to 6 profiles. Profile 1 is the primary profile
 and cannot be deleted. Each profile has a name, an avatar colour and an
 optional PIN lock, and its own sources, add-ons and app data.
 
+For the avatar, the catalog offers a few neutral images. A profile can also
+show its initials or an image from its own https:// address.
+
 Deleting a profile removes its source assignments, its add-on key and all of
 its app data.
 
