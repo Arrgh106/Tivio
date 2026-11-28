@@ -602,21 +602,48 @@ async fn plex_access(pool: &PgPool, source: &Source, label: &str, token: &str) -
 
 const MATRIX: &str = "tt0133093";
 
-/// An accepted source of `owner` with one access granted to `other` and
-/// assigned to `other`'s profile 1; returns (source, other's add-on key).
+/// Asserts that `list` is exactly the two versions of The Matrix served by
+/// source `name` (title and public address) with `token` (stream URL), and
+/// no other token.
+fn assert_served(list: &[Value], name: &str, token: &str, forbidden: &[&str]) {
+    assert_eq!(list.len(), 2, "streams: {list:?}");
+    for s in list {
+        let title = s["title"].as_str().unwrap();
+        let url = s["url"].as_str().unwrap();
+        assert!(title.starts_with(&format!("{name} · ")), "title {title}");
+        assert!(
+            url.starts_with(&format!("https://{name}.example/")),
+            "{url}"
+        );
+        assert!(url.contains(&format!("X-Plex-Token={token}")), "{url}");
+        for f in forbidden {
+            assert!(!url.contains(f), "{url} leaks {f}");
+        }
+    }
+}
+
+/// An accepted source `name` of `owner` with one access (`token`) granted to
+/// `other` and assigned to `other`'s profile 1.
+struct Shared {
+    source: Source,
+    access: uuid::Uuid,
+    key: String,
+}
+
 async fn granted_to_other(
     pool: &PgPool,
-    owner: UserId,
-    other: UserId,
-    root: UserId,
+    people: (UserId, UserId, UserId),
+    name: &str,
+    token: &str,
     server: &MockServer,
-) -> (Source, String) {
-    let s = plex_source(pool, owner, "verteilt", server).await;
-    let access = plex_access(pool, &s, "zugang", "TOK").await;
-    db::submit_source(pool, PUBLIC_URL, &actor(owner), s.id)
+) -> Shared {
+    let (owner, other, root) = people;
+    let source = plex_source(pool, owner, name, server).await;
+    let access = plex_access(pool, &source, "zugang-fremd", token).await;
+    db::submit_source(pool, PUBLIC_URL, &actor(owner), source.id)
         .await
         .unwrap();
-    db::accept_source(pool, PUBLIC_URL, &admin(root), s.id)
+    db::accept_source(pool, PUBLIC_URL, &admin(root), source.id)
         .await
         .unwrap();
     db::grant_access(pool, &admin(root), access, other)
@@ -627,7 +654,28 @@ async fn granted_to_other(
         .await
         .unwrap();
     let key = addon_key(pool, px).await;
-    (s, key)
+    Shared {
+        source,
+        access,
+        key,
+    }
+}
+
+async fn three_users(url: &str, pool: &PgPool) -> (UserId, UserId, UserId) {
+    let (owner, _) = common::create_user(url).await;
+    let (other, _) = common::create_user(url).await;
+    let (root, _) = common::create_user(url).await;
+    make_admin(pool, root).await;
+    (owner, other, root)
+}
+
+/// A Plex server that serves The Matrix for each of `tokens`.
+async fn plex_for(tokens: &[&str]) -> MockServer {
+    let server = MockServer::start().await;
+    for t in tokens {
+        mount_plex(&server, t, fixture("movie_detail.json"), Duration::ZERO).await;
+    }
+    server
 }
 
 #[tokio::test]
@@ -636,15 +684,8 @@ async fn streams_only_via_assignment_with_access() {
         return;
     };
     let (a, _) = common::create_user(&url).await;
-    let (used, unused) = (MockServer::start().await, MockServer::start().await);
-    mount_plex(&used, "TOK-U", fixture("movie_detail.json"), Duration::ZERO).await;
-    mount_plex(
-        &unused,
-        "TOK-N",
-        fixture("movie_detail.json"),
-        Duration::ZERO,
-    )
-    .await;
+    let used = plex_for(&["TOK-U"]).await;
+    let unused = plex_for(&["TOK-N"]).await;
     let s_used = plex_source(&pool, a, "benutzt", &used).await;
     let s_unused = plex_source(&pool, a, "frei", &unused).await;
     let p = profile(a, 1);
@@ -654,26 +695,29 @@ async fn streams_only_via_assignment_with_access() {
     db::grant_access(&pool, &actor(a), access, a).await.unwrap();
     let key = addon_key(&pool, p).await;
 
-    assert_eq!(streams(&app, &key, "movie", MATRIX).await.len(), 2);
+    let list = streams(&app, &key, "movie", MATRIX).await;
+    assert_served(&list, "benutzt", "TOK-U", &["TOK-N"]);
     assert!(
         unused.received_requests().await.unwrap().is_empty(),
         "a source without assignment was queried"
     );
 }
 
+/// The state "foreign assignment on a source that is only submitted" cannot
+/// be reached through the db layer (every status change drops it in the same
+/// transaction); it is forced here with a raw UPDATE. This is defence in
+/// depth for the status clause of `assignments_for_profile`: the add-on must
+/// refuse it even then, while the owner keeps being served.
 #[tokio::test]
 async fn submitted_source_serves_owner_only() {
     let Some((url, pool, app)) = setup("submitted_source_serves_owner_only").await else {
         return;
     };
-    let (owner, _) = common::create_user(&url).await;
-    let (other, _) = common::create_user(&url).await;
-    let (root, _) = common::create_user(&url).await;
-    make_admin(&pool, root).await;
-    let server = MockServer::start().await;
-    mount_plex(&server, "TOK", fixture("movie_detail.json"), Duration::ZERO).await;
-    let (s, kx) = granted_to_other(&pool, owner, other, root, &server).await;
-    let own = plex_access(&pool, &s, "eigener", "TOK").await;
+    let people = three_users(&url, &pool).await;
+    let (owner, other, _) = people;
+    let server = plex_for(&["TOK-OWN", "TOK-OTHER"]).await;
+    let sh = granted_to_other(&pool, people, "eingereicht", "TOK-OTHER", &server).await;
+    let own = plex_access(&pool, &sh.source, "eigener", "TOK-OWN").await;
     db::grant_access(&pool, &actor(owner), own, owner)
         .await
         .unwrap();
@@ -682,39 +726,52 @@ async fn submitted_source_serves_owner_only() {
         .await
         .unwrap();
     let ko = addon_key(&pool, po).await;
-    assert_eq!(streams(&app, &ko, "movie", MATRIX).await.len(), 2);
-    assert_eq!(streams(&app, &kx, "movie", MATRIX).await.len(), 2);
+    let list = streams(&app, &ko, "movie", MATRIX).await;
+    assert_served(&list, "eingereicht", "TOK-OWN", &["TOK-OTHER"]);
+    let list = streams(&app, &sh.key, "movie", MATRIX).await;
+    assert_served(&list, "eingereicht", "TOK-OTHER", &["TOK-OWN"]);
+    let _ = other;
 
-    // Force the foreign assignment to outlive the status change (bypassing
-    // the db functions, which would drop it): the add-on itself must still
-    // refuse it, while the owner keeps being served.
     sqlx::query("UPDATE tivio.sources SET status = 'submitted' WHERE id = $1")
-        .bind(s.id)
+        .bind(sh.source.id)
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(streams(&app, &ko, "movie", MATRIX).await.len(), 2);
-    assert!(streams(&app, &kx, "movie", MATRIX).await.is_empty());
+    let list = streams(&app, &ko, "movie", MATRIX).await;
+    assert_served(&list, "eingereicht", "TOK-OWN", &["TOK-OTHER"]);
+    assert!(streams(&app, &sh.key, "movie", MATRIX).await.is_empty());
 }
 
+/// End to end through the db layer: granted while accepted, then the owner
+/// withdraws the source to private. The other account gets nothing, the owner
+/// keeps streaming with the own access.
 #[tokio::test]
 async fn withdrawn_source_gives_other_account_nothing() {
     let Some((url, pool, app)) = setup("withdrawn_source_gives_other_account_nothing").await else {
         return;
     };
-    let (owner, _) = common::create_user(&url).await;
-    let (other, _) = common::create_user(&url).await;
-    let (root, _) = common::create_user(&url).await;
-    make_admin(&pool, root).await;
-    let server = MockServer::start().await;
-    mount_plex(&server, "TOK", fixture("movie_detail.json"), Duration::ZERO).await;
-    let (s, kx) = granted_to_other(&pool, owner, other, root, &server).await;
-    assert_eq!(streams(&app, &kx, "movie", MATRIX).await.len(), 2);
-
-    db::withdraw_source(&pool, PUBLIC_URL, &actor(owner), s.id)
+    let people = three_users(&url, &pool).await;
+    let owner = people.0;
+    let server = plex_for(&["TOK-OWN", "TOK-OTHER"]).await;
+    let sh = granted_to_other(&pool, people, "zurueck", "TOK-OTHER", &server).await;
+    let own = plex_access(&pool, &sh.source, "eigener", "TOK-OWN").await;
+    db::grant_access(&pool, &actor(owner), own, owner)
         .await
         .unwrap();
-    assert!(streams(&app, &kx, "movie", MATRIX).await.is_empty());
+    let po = profile(owner, 1);
+    db::assign_profile(&pool, PUBLIC_URL, &actor(owner), po, own)
+        .await
+        .unwrap();
+    let ko = addon_key(&pool, po).await;
+    let list = streams(&app, &sh.key, "movie", MATRIX).await;
+    assert_served(&list, "zurueck", "TOK-OTHER", &["TOK-OWN"]);
+
+    db::withdraw_source(&pool, PUBLIC_URL, &actor(owner), sh.source.id)
+        .await
+        .unwrap();
+    assert!(streams(&app, &sh.key, "movie", MATRIX).await.is_empty());
+    let list = streams(&app, &ko, "movie", MATRIX).await;
+    assert_served(&list, "zurueck", "TOK-OWN", &["TOK-OTHER"]);
 }
 
 #[tokio::test]
@@ -722,19 +779,100 @@ async fn rejected_source_gives_other_accounts_nothing() {
     let Some((url, pool, app)) = setup("rejected_source_gives_other_accounts_nothing").await else {
         return;
     };
-    let (owner, _) = common::create_user(&url).await;
-    let (other, _) = common::create_user(&url).await;
-    let (root, _) = common::create_user(&url).await;
-    make_admin(&pool, root).await;
-    let server = MockServer::start().await;
-    mount_plex(&server, "TOK", fixture("movie_detail.json"), Duration::ZERO).await;
-    let (s, kx) = granted_to_other(&pool, owner, other, root, &server).await;
-    assert_eq!(streams(&app, &kx, "movie", MATRIX).await.len(), 2);
-
-    db::reject_source(&pool, PUBLIC_URL, &admin(root), s.id)
+    let people = three_users(&url, &pool).await;
+    let owner = people.0;
+    let server = plex_for(&["TOK-OWN", "TOK-OTHER"]).await;
+    let sh = granted_to_other(&pool, people, "abgelehnt", "TOK-OTHER", &server).await;
+    let own = plex_access(&pool, &sh.source, "eigener", "TOK-OWN").await;
+    db::grant_access(&pool, &actor(owner), own, owner)
         .await
         .unwrap();
-    assert!(streams(&app, &kx, "movie", MATRIX).await.is_empty());
+    let po = profile(owner, 1);
+    db::assign_profile(&pool, PUBLIC_URL, &actor(owner), po, own)
+        .await
+        .unwrap();
+    let ko = addon_key(&pool, po).await;
+    let list = streams(&app, &sh.key, "movie", MATRIX).await;
+    assert_served(&list, "abgelehnt", "TOK-OTHER", &["TOK-OWN"]);
+
+    db::reject_source(&pool, PUBLIC_URL, &admin(people.2), sh.source.id)
+        .await
+        .unwrap();
+    assert!(streams(&app, &sh.key, "movie", MATRIX).await.is_empty());
+    // The owner's own grant stays and keeps streaming.
+    let list = streams(&app, &ko, "movie", MATRIX).await;
+    assert_served(&list, "abgelehnt", "TOK-OWN", &["TOK-OTHER"]);
+}
+
+/// An assignment whose access is granted to another account cannot exist
+/// (composite FK); the reachable cases are revoking the grant and deleting
+/// the access: the other account's profile must stop streaming, the owner's
+/// own access (other token) keeps working.
+#[tokio::test]
+async fn revoked_or_deleted_access_stops_streams() {
+    let Some((url, pool, app)) = setup("revoked_or_deleted_access_stops_streams").await else {
+        return;
+    };
+    let people = three_users(&url, &pool).await;
+    let (owner, other, root) = people;
+    let server = plex_for(&["TOK-OWN", "TOK-R", "TOK-D"]).await;
+    let revoked = granted_to_other(&pool, people, "widerrufen", "TOK-R", &server).await;
+    let own = plex_access(&pool, &revoked.source, "eigener", "TOK-OWN").await;
+    db::grant_access(&pool, &actor(owner), own, owner)
+        .await
+        .unwrap();
+    let po = profile(owner, 1);
+    db::assign_profile(&pool, PUBLIC_URL, &actor(owner), po, own)
+        .await
+        .unwrap();
+    let ko = addon_key(&pool, po).await;
+
+    // The composite FK forbids granting an assigned access to someone else.
+    let moved = sqlx::query("UPDATE tivio.source_accesses SET granted_to = $2 WHERE id = $1")
+        .bind(revoked.access)
+        .bind(owner)
+        .execute(&pool)
+        .await;
+    assert!(moved.is_err(), "assignment with foreign access allowed");
+
+    let list = streams(&app, &revoked.key, "movie", MATRIX).await;
+    assert_served(&list, "widerrufen", "TOK-R", &["TOK-OWN", "TOK-D"]);
+    db::revoke_grant(&pool, PUBLIC_URL, &admin(root), revoked.access)
+        .await
+        .unwrap();
+    assert!(
+        streams(&app, &revoked.key, "movie", MATRIX)
+            .await
+            .is_empty()
+    );
+    let list = streams(&app, &ko, "movie", MATRIX).await;
+    assert_served(&list, "widerrufen", "TOK-OWN", &["TOK-R"]);
+
+    // Second account, deletion of the access by the owner.
+    let (third, _) = common::create_user(&url).await;
+    let s2 = plex_source(&pool, owner, "geloescht", &server).await;
+    let acc = plex_access(&pool, &s2, "zugang-d", "TOK-D").await;
+    db::submit_source(&pool, PUBLIC_URL, &actor(owner), s2.id)
+        .await
+        .unwrap();
+    db::accept_source(&pool, PUBLIC_URL, &admin(root), s2.id)
+        .await
+        .unwrap();
+    db::grant_access(&pool, &admin(root), acc, third)
+        .await
+        .unwrap();
+    let p3 = profile(third, 1);
+    db::assign_profile(&pool, PUBLIC_URL, &admin(root), p3, acc)
+        .await
+        .unwrap();
+    let k3 = addon_key(&pool, p3).await;
+    let list = streams(&app, &k3, "movie", MATRIX).await;
+    assert_served(&list, "geloescht", "TOK-D", &["TOK-R", "TOK-OWN"]);
+    db::delete_access(&pool, PUBLIC_URL, &actor(owner), acc)
+        .await
+        .unwrap();
+    assert!(streams(&app, &k3, "movie", MATRIX).await.is_empty());
+    let _ = other;
 }
 
 #[tokio::test]
@@ -743,11 +881,14 @@ async fn two_profiles_share_one_access() {
         return;
     };
     let (a, _) = common::create_user(&url).await;
-    let server = MockServer::start().await;
-    mount_plex(&server, "TOK", fixture("movie_detail.json"), Duration::ZERO).await;
+    let server = plex_for(&["TOK", "TOK-ANDERS"]).await;
     let s = plex_source(&pool, a, "geteilt", &server).await;
     let access = plex_access(&pool, &s, "gemeinsam", "TOK").await;
+    let other_access = plex_access(&pool, &s, "anders", "TOK-ANDERS").await;
     db::grant_access(&pool, &actor(a), access, a).await.unwrap();
+    db::grant_access(&pool, &actor(a), other_access, a)
+        .await
+        .unwrap();
     let (p1, p2) = (profile(a, 1), profile(a, 2));
     for p in [p1, p2] {
         db::assign_profile(&pool, PUBLIC_URL, &actor(a), p, access)
@@ -756,7 +897,8 @@ async fn two_profiles_share_one_access() {
     }
     for p in [p1, p2] {
         let key = addon_key(&pool, p).await;
-        assert_eq!(streams(&app, &key, "movie", MATRIX).await.len(), 2);
+        let list = streams(&app, &key, "movie", MATRIX).await;
+        assert_served(&list, "geteilt", "TOK", &["TOK-ANDERS"]);
     }
 }
 
