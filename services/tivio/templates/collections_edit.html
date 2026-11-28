@@ -44,7 +44,7 @@
 </div>
 
 {% if folders.is_empty() %}
-<div class="card mt-4 py-10 text-center">
+<div class="empty-state mt-4 py-10">
   <p class="text-sm text-muted">{{ t.collections_no_folders }}</p>
   <button type="button" class="btn mt-4" popovertarget="folder-new">{{ t.folder_add }}</button>
 </div>
@@ -99,7 +99,7 @@
   <button type="button" class="btn btn-sm mt-3" popovertarget="source-new-{{ f.index }}">{{ t.source_add }}</button>
 
   <div id="folder-edit-{{ f.index }}" popover class="dialog">
-    <h3 class="text-lg font-semibold">{{ t.folder_edit_heading }}</h3>
+    <h3 class="dialog-title">{{ t.folder_edit_heading }}</h3>
     <form method="post" action="{{ base }}/ordner/{{ f.index }}/bearbeiten?profil={{ profil }}" class="mt-5 space-y-4">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="stand" value="{{ stand }}">
@@ -126,7 +126,7 @@
   </div>
 
   <div id="folder-delete-{{ f.index }}" popover class="dialog">
-    <h3 class="text-lg font-semibold">{{ t.folder_delete_heading }}</h3>
+    <h3 class="dialog-title">{{ t.folder_delete_heading }}</h3>
     <p class="mt-2 break-words text-sm text-muted"><strong class="text-fg">{{ f.title }}</strong> · {{ t.folder_delete_text }}</p>
     <form method="post" action="{{ base }}/ordner/{{ f.index }}/loeschen?profil={{ profil }}" class="mt-5 flex justify-end gap-2">
       <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -137,7 +137,7 @@
   </div>
 
   <div id="source-new-{{ f.index }}" popover class="dialog">
-    <h3 class="text-lg font-semibold">{{ t.source_add }}</h3>
+    <h3 class="dialog-title">{{ t.source_add }}</h3>
     <p class="mt-1 text-[0.8125rem] text-muted">{{ f.title }}</p>
     <form method="post" action="{{ base }}/ordner/{{ f.index }}/quelle-neu?profil={{ profil }}" class="source-kind-form mt-5 space-y-4">
       <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -202,7 +202,7 @@
 {% endfor %}
 
 <div id="folder-new" popover class="dialog">
-  <h3 class="text-lg font-semibold">{{ t.folder_add }}</h3>
+  <h3 class="dialog-title">{{ t.folder_add }}</h3>
   <form method="post" action="{{ base }}/ordner-neu?profil={{ profil }}" class="mt-5 space-y-4">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="stand" value="{{ stand }}">
@@ -224,7 +224,7 @@
 </div>
 
 <div id="collection-delete" popover class="dialog">
-  <h3 class="text-lg font-semibold">{{ t.collections_delete_heading }}</h3>
+  <h3 class="dialog-title">{{ t.collections_delete_heading }}</h3>
   <p class="mt-2 break-words text-sm text-muted"><strong class="text-fg">{{ title }}</strong> · {{ t.collections_delete_text }}</p>
   <form method="post" action="{{ base }}/loeschen?profil={{ profil }}" class="mt-5 flex justify-end gap-2">
     <input type="hidden" name="csrf" value="{{ csrf }}">

@@ -168,7 +168,7 @@
     </div>
 
     <div id="access-{{ p.index }}" popover class="dialog">
-      <h3 class="text-lg font-semibold">{{ t.access_heading }} {{ p.name }}</h3>
+      <h3 class="dialog-title">{{ t.access_heading }} {{ p.name }}</h3>
       <form method="post" action="/manage/quellen/{{ id }}/profile/{{ p.index }}" class="mt-5 space-y-4" autocomplete="off">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         {% if kind == "jellyfin" %}
@@ -229,7 +229,7 @@
   {% endif %}
 </div>
 {% if offers.sent.is_empty() %}
-<p class="card mt-3 text-sm text-muted">{{ t.offers_none_sent }}{% if offers.targets.is_empty() %} {{ t.offers_no_targets }}{% endif %}</p>
+<p class="note-field mt-3 text-sm">{{ t.offers_none_sent }}{% if offers.targets.is_empty() %} {{ t.offers_no_targets }}{% endif %}</p>
 {% else %}
 <ul class="mt-3 space-y-3">
   {% for o in offers.sent %}
@@ -246,7 +246,7 @@
     </div>
 
     <div id="offer-{{ o.to_user }}" popover class="dialog">
-      <h3 class="text-lg font-semibold">{% if o.state_value == "declined" %}{{ t.offer_again }}{% else %}{{ t.access_heading }} {{ o.name }}{% endif %}</h3>
+      <h3 class="dialog-title">{% if o.state_value == "declined" %}{{ t.offer_again }}{% else %}{{ t.access_heading }} {{ o.name }}{% endif %}</h3>
       {% if o.state_value == "declined" %}<p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ title }}</strong> · {{ o.name }}</p>{% endif %}
       {% if let Some(message) = jellyfin_error %}
       <p class="alert-warning mt-5">{{ message }}</p>
@@ -267,7 +267,7 @@
     </div>
 
     <div id="offer-revoke-{{ o.to_user }}" popover class="dialog">
-      <h3 class="text-lg font-semibold">{{ t.offer_revoke_heading }}</h3>
+      <h3 class="dialog-title">{{ t.offer_revoke_heading }}</h3>
       <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ o.name }}</strong> · {{ t.offer_revoke_text }}</p>
       <form method="post" action="/manage/quellen/{{ id }}/angebote/{{ o.to_user }}/zurueckziehen" class="mt-5 flex justify-end gap-2">
         <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -282,7 +282,7 @@
 
 {% if !offers.targets.is_empty() %}
 <div id="offer-new" popover class="dialog">
-  <h3 class="text-lg font-semibold">{{ t.offer_new_heading }}</h3>
+  <h3 class="dialog-title">{{ t.offer_new_heading }}</h3>
   <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ title }}</strong> · {{ kind_label }}</p>
   {% if let Some(message) = jellyfin_error %}
   <p class="alert-warning mt-5">{{ message }}</p>
@@ -317,7 +317,7 @@
   <button type="button" class="btn btn-danger" popovertarget="source-delete">{{ t.source_delete }}</button>
 </div>
 <div id="source-delete" popover class="dialog">
-  <h3 class="text-lg font-semibold">{{ t.source_delete_heading }}</h3>
+  <h3 class="dialog-title">{{ t.source_delete_heading }}</h3>
   <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ title }}</strong> · {{ t.source_delete_text }}</p>
   <form method="post" action="/manage/quellen/{{ id }}/loeschen" class="mt-5 flex justify-end gap-2">
     <input type="hidden" name="csrf" value="{{ csrf }}">

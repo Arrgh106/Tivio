@@ -1,12 +1,13 @@
 {% include "sync_profiles.html" %}
 
-<div class="mt-8 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+<div class="mt-6 space-y-7">
+<div class="page-head">
   <div class="min-w-0">
     <h1 class="page-title">{{ title }}</h1>
     <p class="page-subtitle max-w-2xl">{{ subtitle }}</p>
-    <p class="mt-2 text-[0.75rem] text-muted">{{ t.settings_updated }} {{ updated }}</p>
+    <p class="page-meta">{{ t.settings_updated }} {{ updated }}</p>
   </div>
-  <div class="flex flex-wrap items-center gap-2">
+  <div class="page-actions justify-end">
     <a href="{{ reload }}" class="btn">{{ t.sync_refresh }}</a>
     {% if edited %}
     <a href="{{ reload }}" class="btn">{{ t.settings_discard }}</a>
@@ -20,7 +21,7 @@
 </div>
 
 {% if let Some(error) = error %}
-<div role="alert" class="alert-danger mt-6">
+<div role="alert" class="alert-danger">
   <p>{{ error }}</p>
   {% if conflict && !sections.is_empty() %}
   <button type="submit" form="settings-form" name="aktion" value="uebernehmen" class="btn mt-3">{{ t.settings_reapply }}</button>
@@ -28,47 +29,48 @@
 </div>
 {% endif %}
 {% if let Some(notice) = notice %}
-<p role="status" class="alert-ok mt-6">{{ notice }}</p>
+<p role="status" class="alert-ok">{{ notice }}</p>
 {% endif %}
 
-<form method="get" action="{{ base }}" role="search" class="settings-search mt-6">
-  <input type="hidden" name="profil" value="{{ profil }}">
-  <label for="settings-q" class="sr-only">{{ search_label }}</label>
-  <input id="settings-q" name="q" type="search" value="{{ query }}" placeholder="{{ search_label }}" maxlength="100" class="field-input settings-search-input">
-  <button type="submit" class="btn">{{ t.settings_search_submit }}</button>
-</form>
-
-<nav aria-label="{{ t.settings_categories }}" class="settings-tabs mt-4">
-  {% for c in categories %}
-  <a href="{{ c.href }}" class="settings-tab{% if c.active %} settings-tab-active{% endif %}"{% if c.active %} aria-current="page"{% endif %}>{{ c.label }}</a>
-  {% endfor %}
-</nav>
+<div class="flex flex-col gap-3 pb-2 xl:flex-row xl:items-center xl:justify-between">
+  <nav aria-label="{{ t.settings_categories }}" class="settings-tabs">
+    {% for c in categories %}
+    <a href="{{ c.href }}" class="settings-tab{% if c.active %} settings-tab-active{% endif %}"{% if c.active %} aria-current="page"{% endif %}>{{ c.label }}</a>
+    {% endfor %}
+  </nav>
+  <form method="get" action="{{ base }}" role="search" class="settings-search">
+    <input type="hidden" name="profil" value="{{ profil }}">
+    <label for="settings-q" class="sr-only">{{ search_label }}</label>
+    <input id="settings-q" name="q" type="search" value="{{ query }}" placeholder="{{ search_label }}" maxlength="100" class="field-input settings-search-input">
+    <button type="submit" class="btn">{{ t.settings_search_submit }}</button>
+  </form>
+</div>
 
 {% if let Some(summary) = search_summary %}
-<p class="mt-5 flex flex-wrap items-center gap-3 text-[0.8125rem] text-muted"><span>{{ summary }}</span><a href="{{ base }}?profil={{ profil }}" class="text-link underline">{{ t.settings_search_clear }}</a></p>
+<p class="flex flex-wrap items-center gap-3 text-[0.8125rem] text-muted"><span>{{ summary }}</span><a href="{{ base }}?profil={{ profil }}" class="text-link underline">{{ t.settings_search_clear }}</a></p>
 {% endif %}
 
 {% if sections.is_empty() %}
-<div class="card mt-6 py-12 text-center">
-  <p class="text-sm font-semibold">{{ t.settings_search_empty }}</p>
+<div class="empty-state">
+  <p class="text-sm text-quiet">{{ t.settings_search_empty }}</p>
 </div>
 {% else %}
-<form id="settings-form" method="post" action="{{ action }}" class="mt-6 space-y-8">
+<form id="settings-form" method="post" action="{{ action }}" class="space-y-8">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="stand" value="{{ stand }}">
   {% for section in sections %}
-  <section class="space-y-4">
-    <div>
-      <h2 class="text-lg font-semibold tracking-[-0.01em]">{{ section.label }}</h2>
-      {% if let Some(help) = section.help %}<p class="mt-0.5 text-[0.8125rem] text-muted">{{ help }}</p>{% endif %}
-    </div>
+  <section class="space-y-8">
+    <header>
+      <h2 class="text-xl font-semibold">{{ section.label }}</h2>
+      {% if let Some(help) = section.help %}<p class="mt-1 text-sm text-muted">{{ help }}</p>{% endif %}
+    </header>
     {% for group in section.groups %}
     <div class="settings-group">
-      <div class="px-5 pt-5 sm:px-6">
+      <div class="pb-2">
         <h3 class="section-label">{{ group.label }}</h3>
-        {% if let Some(help) = group.help %}<p class="mt-1 text-[0.8125rem] text-muted">{{ help }}</p>{% endif %}
+        {% if let Some(help) = group.help %}<p class="mt-1 text-sm text-muted">{{ help }}</p>{% endif %}
       </div>
-      <div class="divide-y divide-line">
+      <div>
         {% for f in group.fields %}
         <div class="setting-row{% if f.error.is_some() %} setting-row-error{% endif %}">
           <input type="hidden" name="feld" value="{{ f.path }}">
@@ -84,7 +86,7 @@
           </div>
           <div class="min-w-0">
             {% if f.widget == "toggle" %}
-            <label class="switch-row"><input type="checkbox" class="switch" id="{{ f.id }}" aria-labelledby="{{ f.id }}-label" name="f:{{ f.path }}" value="1"{% if f.checked %} checked{% endif %}></label>
+            <label class="switch-row flex justify-end"><input type="checkbox" class="switch" id="{{ f.id }}" aria-labelledby="{{ f.id }}-label" name="f:{{ f.path }}" value="1"{% if f.checked %} checked{% endif %}></label>
             {% else if f.widget == "tiles" || f.widget == "swatches" %}
             <div role="radiogroup" aria-labelledby="{{ f.id }}-label" class="tile-grid">
               {% for o in f.options %}
@@ -140,3 +142,4 @@
   </div>
 </form>
 {% endif %}
+</div>

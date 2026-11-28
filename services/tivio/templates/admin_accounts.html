@@ -11,7 +11,7 @@
 {% endif %}
 
 <div id="account-new" popover class="dialog">
-  <h3 class="text-lg font-semibold">{{ t.admin_account_new_heading }}</h3>
+  <h3 class="dialog-title">{{ t.admin_account_new_heading }}</h3>
   <p class="mt-2 text-sm text-muted">{{ t.admin_account_new_hint }}</p>
   <form method="post" action="/manage/verwaltung/konten" class="mt-5 space-y-4">
     <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -35,7 +35,7 @@
   <li class="card" data-account="{{ a.id }}">
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div class="flex min-w-0 flex-wrap items-center gap-2">
-        <h2 class="min-w-0 truncate text-lg font-semibold">{{ a.name }}</h2>
+        <h2 class="min-w-0 truncate text-base font-semibold">{{ a.name }}</h2>
         {% if a.is_me %}<span class="tag">{{ t.tag_you }}</span>{% endif %}
         {% if a.is_admin %}<span class="tag">{{ t.tag_admin }}</span>{% endif %}
         {% if a.banned %}<span class="tag tag-danger">{{ t.tag_banned }}</span>{% endif %}
@@ -63,29 +63,29 @@
         {% endif %}
       </div>
     </div>
-    <dl class="mt-4 grid grid-cols-3 gap-x-6 gap-y-3 text-[0.8125rem] sm:flex sm:flex-wrap sm:gap-x-8">
+    <dl class="mt-4 grid grid-cols-3 gap-x-6 gap-y-1 text-xs sm:flex sm:flex-wrap sm:gap-x-8">
       <div class="col-span-3 min-w-0">
-        <dt class="text-muted">{{ t.field_email }}</dt>
-        <dd class="truncate" title="{{ a.email }}">{{ a.email }}</dd>
+        <dt class="info-label">{{ t.field_email }}</dt>
+        <dd class="info-value truncate" title="{{ a.email }}">{{ a.email }}</dd>
       </div>
       <div>
-        <dt class="text-muted">{{ t.stat_profiles }}</dt>
-        <dd class="tabular-nums">{{ a.profiles }}</dd>
+        <dt class="info-label">{{ t.stat_profiles }}</dt>
+        <dd class="info-value tabular-nums">{{ a.profiles }}</dd>
       </div>
       <div>
-        <dt class="text-muted">{{ t.admin_col_own_sources }}</dt>
-        <dd class="tabular-nums">{{ a.sources }}</dd>
+        <dt class="info-label">{{ t.admin_col_own_sources }}</dt>
+        <dd class="info-value tabular-nums">{{ a.sources }}</dd>
       </div>
       <div>
-        <dt class="text-muted">{{ t.admin_col_created }}</dt>
-        <dd class="tabular-nums">{% if a.created.is_empty() %}–{% else %}{{ a.created }}{% endif %}</dd>
+        <dt class="info-label">{{ t.admin_col_created }}</dt>
+        <dd class="info-value tabular-nums">{% if a.created.is_empty() %}–{% else %}{{ a.created }}{% endif %}</dd>
       </div>
     </dl>
 
     {% if !a.is_me %}
     {% if !a.banned %}
     <div id="account-ban-{{ a.id }}" popover class="dialog">
-      <h3 class="text-lg font-semibold">{{ t.admin_ban_heading }}</h3>
+      <h3 class="dialog-title">{{ t.admin_ban_heading }}</h3>
       <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ a.name }}</strong> · {{ t.admin_ban_text }}</p>
       <form method="post" action="/manage/verwaltung/konten/{{ a.id }}/sperren" class="mt-5 flex justify-end gap-2">
         <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -95,7 +95,7 @@
     </div>
     {% endif %}
     <div id="account-delete-{{ a.id }}" popover class="dialog">
-      <h3 class="text-lg font-semibold">{{ t.admin_delete_heading }}</h3>
+      <h3 class="dialog-title">{{ t.admin_delete_heading }}</h3>
       <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ a.name }}</strong> · {{ t.admin_delete_text }}</p>
       <form method="post" action="/manage/verwaltung/konten/{{ a.id }}/loeschen" class="mt-5 flex justify-end gap-2">
         <input type="hidden" name="csrf" value="{{ csrf }}">

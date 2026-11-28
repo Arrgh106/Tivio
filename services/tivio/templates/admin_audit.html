@@ -2,7 +2,7 @@
 <p class="page-subtitle">{{ t.admin_audit_subtitle }}</p>
 
 {% if entries.is_empty() %}
-<p class="card mt-8 text-sm text-muted">{{ t.audit_empty }}</p>
+<p class="empty-state mt-6 text-sm text-quiet">{{ t.audit_empty }}</p>
 {% else %}
 <div class="table-wrap mt-8">
   <table class="data-table">

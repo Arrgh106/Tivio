@@ -15,7 +15,7 @@
 </section>
 
 <div id="konto-loeschen" popover class="dialog">
-  <h3 class="text-lg font-semibold">{{ t.delete_account_heading }}</h3>
+  <h3 class="dialog-title">{{ t.delete_account_heading }}</h3>
   <p class="mt-2 text-sm text-muted">{{ t.delete_account_text }}</p>
   <form method="post" action="/manage/erweitert/konto-loeschen" class="mt-5 space-y-4">
     <input type="hidden" name="csrf" value="{{ csrf }}">

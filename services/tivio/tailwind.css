@@ -352,6 +352,16 @@
   .overview-profile {
     @apply min-w-0 rounded-tile bg-card p-4;
   }
+  /* .ui-field: small counters and notes. */
+  .mini-stat {
+    @apply flex min-w-0 flex-col rounded-tile bg-card px-4 py-3;
+  }
+  .mini-stat .stat-label {
+    @apply mt-0;
+  }
+  .note-field {
+    @apply rounded-tile bg-card px-4 py-3 text-xs text-muted;
+  }
   .status-note {
     @apply rounded-field bg-raised px-4 py-3.5 text-sm leading-[1.55] text-soft;
   }
@@ -639,7 +649,14 @@
     @apply bg-fg text-bg hover:bg-fg hover:text-bg;
   }
   .settings-group {
-    @apply divide-y divide-line-soft;
+    @apply space-y-1;
+  }
+  /* Inputs of a setting row: the dashboard's compact field. */
+  .setting-row .field-input {
+    @apply min-h-9 rounded-lg border-fg/10 bg-panel/80 px-3 py-2 text-sm hover:border-fg/24 dark:bg-black/25;
+  }
+  .setting-row .settings-textarea {
+    @apply font-mono text-[0.8125rem];
   }
   .setting-row {
     @apply grid min-w-0 gap-4 py-5 lg:grid-cols-[minmax(0,1fr)_minmax(280px,430px)] lg:items-start;
@@ -674,6 +691,10 @@
   }
   .tile-grid {
     @apply flex flex-wrap gap-2;
+  }
+  /* Options with a description sit in two columns. */
+  .tile-grid:has(.tile-help) {
+    @apply grid grid-cols-1 sm:grid-cols-2;
   }
   .tile {
     @apply relative flex min-w-28 cursor-pointer flex-col gap-0.5 rounded-lg border border-fg/10 bg-panel/70 px-3 py-2 text-left text-sm font-semibold text-fg/70 transition-colors hover:border-fg/30 hover:text-fg dark:bg-black/20;

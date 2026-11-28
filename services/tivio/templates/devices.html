@@ -4,11 +4,11 @@
     <h1 class="page-title mt-2">{{ t.nav_devices }}</h1>
     <p class="page-subtitle max-w-2xl">{{ t.devices_subtitle }}</p>
   </div>
-  <button type="button" class="btn btn-danger self-start md:self-auto" popovertarget="geraete-andere">{{ t.devices_sign_out_others }}</button>
+  <button type="button" class="btn-revoke btn-revoke-lg md:self-auto" popovertarget="geraete-andere">{{ t.devices_sign_out_others }}</button>
 </div>
 
 <div id="geraete-andere" popover class="dialog">
-  <h3 class="text-lg font-semibold">{{ t.devices_others_heading }}</h3>
+  <h3 class="dialog-title">{{ t.devices_others_heading }}</h3>
   <p class="mt-2 text-sm text-muted">{{ t.devices_others_text }}</p>
   <form method="post" action="/manage/geraete/andere-abmelden" class="mt-5 flex justify-end gap-2">
     <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -35,7 +35,7 @@
     <p class="mt-1 text-xs text-muted">{{ t.devices_empty_hint }}</p>
   </div>
   {% else %}
-  <ul class="divide-y divide-line">
+  <ul class="divide-y divide-line-soft">
     {% for d in devices %}
     <li class="device-row{% if d.current %} device-row-current{% endif %}">
       <div class="device-icon" aria-hidden="true">
@@ -61,10 +61,10 @@
       </div>
       <div class="flex shrink-0 items-center gap-3 self-start sm:self-center">
         {% if d.current %}<span class="text-xs font-medium text-muted">{{ t.devices_in_use }}</span>{% endif %}
-        <button type="button" class="btn btn-sm btn-danger" popovertarget="geraet-{{ d.id }}" aria-label="{{ d.sign_out_label }}">{{ t.devices_sign_out }}</button>
+        <button type="button" class="btn-revoke" popovertarget="geraet-{{ d.id }}" aria-label="{{ d.sign_out_label }}">{{ t.devices_sign_out }}</button>
       </div>
       <div id="geraet-{{ d.id }}" popover class="dialog">
-        <h3 class="text-lg font-semibold">{{ d.sign_out_heading }}</h3>
+        <h3 class="dialog-title">{{ d.sign_out_heading }}</h3>
         <p class="mt-2 text-sm text-muted">{% if d.current %}{{ t.devices_sign_out_current_text }}{% else %}{{ t.devices_sign_out_text }}{% endif %}</p>
         <form method="post" action="/manage/geraete/abmelden" class="mt-5 flex justify-end gap-2">
           <input type="hidden" name="csrf" value="{{ csrf }}">

@@ -1,6 +1,6 @@
 {% include "sync_profiles.html" %}
 
-<div class="mt-8 flex flex-wrap items-start justify-between gap-4">
+<div class="page-head mt-6">
   <div>
     <h1 class="page-title">{{ lt.title }}</h1>
     <p class="page-subtitle">{{ count_label }}</p>
@@ -28,7 +28,7 @@
 {% endif %}
 
 {% if rows.is_empty() %}
-<div class="card mt-6 py-12 text-center">
+<div class="empty-state mt-6">
   <p class="text-sm text-muted">{{ lt.empty }}</p>
   {% if !read_only %}
   <button type="button" class="btn mt-4" popovertarget="{{ id_prefix }}-new">{{ lt.add_first }}</button>
@@ -42,15 +42,15 @@
       <div class="flex min-w-0 items-center gap-2">
         <span class="status-dot{% if r.enabled %} status-dot-on{% endif %}" title="{% if r.enabled %}{{ t.sync_state_on }}{% else %}{{ t.sync_state_off }}{% endif %}"></span>
         <span class="sr-only">{% if r.enabled %}{{ t.sync_state_on }}{% else %}{{ t.sync_state_off }}{% endif %}:</span>
-        <p class="min-w-0 truncate text-sm font-semibold">{{ r.name }}</p>
+        <p class="min-w-0 flex-1 break-words text-sm font-medium sm:truncate">{{ r.name }}</p>
         {% if r.managed %}<span class="tag shrink-0">{{ t.tag_managed }}</span>{% endif %}
       </div>
-      <p class="mt-0.5 truncate pl-3.5 text-[0.75rem] text-muted" title="{{ r.url }}">{{ r.url }}</p>
+      <p class="mt-0.5 truncate pl-3.5 text-xs text-quiet" title="{{ r.url }}">{{ r.url }}</p>
     </div>
     {% if !read_only && !r.managed %}
-    <div class="flex flex-wrap items-center gap-2 pl-3.5 sm:pl-0">
+    <div class="flex w-full min-w-0 flex-wrap items-center gap-2 pl-3.5 sm:w-auto sm:shrink-0 sm:justify-end sm:pl-0">
       <button type="button" class="btn btn-sm" popovertarget="{{ id_prefix }}-edit-{{ r.id }}">{{ t.sync_edit }}</button>
-      <button type="button" class="btn btn-sm btn-danger" popovertarget="{{ id_prefix }}-delete-{{ r.id }}">{{ t.sync_delete }}</button>
+      <button type="button" class="btn btn-sm" popovertarget="{{ id_prefix }}-delete-{{ r.id }}">{{ t.sync_delete }}</button>
       <form method="post" action="{{ base }}/{{ r.id }}/hoch?profil={{ profil }}" class="contents">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <button type="submit" class="btn btn-sm" aria-label="{{ t.sync_move_up_label }}"{% if r.first %} disabled{% endif %}>{{ t.sync_move_up }}</button>
@@ -62,7 +62,7 @@
     </div>
 
     <div id="{{ id_prefix }}-edit-{{ r.id }}" popover class="dialog">
-      <h3 class="text-lg font-semibold">{{ lt.edit_heading }}</h3>
+      <h3 class="dialog-title">{{ lt.edit_heading }}</h3>
       <form method="post" action="{{ base }}/{{ r.id }}/bearbeiten?profil={{ profil }}" class="mt-5 space-y-4">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <div>
@@ -83,7 +83,7 @@
     </div>
 
     <div id="{{ id_prefix }}-delete-{{ r.id }}" popover class="dialog">
-      <h3 class="text-lg font-semibold">{{ lt.delete_heading }}</h3>
+      <h3 class="dialog-title">{{ lt.delete_heading }}</h3>
       <p class="mt-2 break-words text-sm text-muted"><strong class="text-fg">{{ r.name }}</strong> · {{ lt.delete_text }}</p>
       <form method="post" action="{{ base }}/{{ r.id }}/loeschen?profil={{ profil }}" class="mt-5 flex justify-end gap-2">
         <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -99,7 +99,7 @@
 
 {% if !read_only %}
 <div id="{{ id_prefix }}-new" popover class="dialog">
-  <h3 class="text-lg font-semibold">{{ lt.add }}</h3>
+  <h3 class="dialog-title">{{ lt.add }}</h3>
   <p class="mt-2 text-[0.8125rem] text-muted">{{ t.sync_trust_hint }}</p>
   <form method="post" action="{{ base }}/hinzufuegen?profil={{ profil }}" class="mt-5 space-y-4">
     <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -124,7 +124,7 @@
 
 {% if can_delete_all %}
 <div id="{{ id_prefix }}-delete-all" popover class="dialog">
-  <h3 class="text-lg font-semibold">{{ lt.delete_all_heading }}</h3>
+  <h3 class="dialog-title">{{ lt.delete_all_heading }}</h3>
   <p class="mt-2 text-sm text-muted">{{ lt.delete_all_text }}</p>
   <form method="post" action="{{ base }}/alle-loeschen?profil={{ profil }}" class="mt-5 flex justify-end gap-2">
     <input type="hidden" name="csrf" value="{{ csrf }}">
