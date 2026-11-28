@@ -169,7 +169,12 @@ struct Base<'a> {
     /// `Some` for signed-in pages.
     email: Option<&'a str>,
     csrf: Option<&'a str>,
+    /// First letter of the e-mail for the account chip in the pill.
+    email_initial: String,
     groups: Vec<NavGroup>,
+    /// Label of the current section, shown next to the menu button on
+    /// narrow screens (falls back to the page title).
+    current_label: &'a str,
     body: String,
 }
 
@@ -180,6 +185,20 @@ const WORDMARK: &str = include_str!("../../assets/tivio-wordmark.svg");
 /// Without a viewer: the anonymous frame of the login page.
 pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -> Html<String> {
     let t = lang.texts();
+    let groups = viewer
+        .as_ref()
+        .map(|v| groups(t, v.actor.is_admin, v.active, v.open_offers))
+        .unwrap_or_default();
+    let current_label = groups
+        .iter()
+        .flat_map(|g| &g.links)
+        .find(|l| l.active)
+        .map_or(title, |l| l.label);
+    let email_initial = viewer
+        .as_ref()
+        .and_then(|v| v.email.chars().next())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default();
     let base = Base {
         t,
         title,
@@ -190,10 +209,9 @@ pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -
         account_current: viewer.as_ref().is_some_and(|v| v.active == Nav::Overview),
         email: viewer.as_ref().map(|v| v.email),
         csrf: viewer.as_ref().map(|v| v.csrf),
-        groups: viewer
-            .as_ref()
-            .map(|v| groups(t, v.actor.is_admin, v.active, v.open_offers))
-            .unwrap_or_default(),
+        email_initial,
+        groups,
+        current_label,
         body,
     };
     Html(render(&base))
