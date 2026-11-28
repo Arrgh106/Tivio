@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tivio::net::NetPolicy;
-use tivio::providers::jellyfin::{Jellyfin, JellyfinIndexCache, list_users, user_token};
+use tivio::providers::jellyfin::{Jellyfin, JellyfinIndexCache, list_users, login, user_token};
 use tivio::providers::{MediaRef, StreamCandidate, StreamProvider, label};
 use wiremock::matchers::{body_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -434,6 +434,29 @@ async fn user_token_authenticates_by_name() {
     .await
     .unwrap_err();
     assert!(!format!("{e:#}").contains("geheim"));
+}
+
+#[tokio::test]
+async fn login_returns_user_id_and_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/Users/AuthenticateByName"))
+        .and(body_json(
+            serde_json::json!({"Username": "Anna", "Pw": "geheim"}),
+        ))
+        .respond_with(json("auth.json"))
+        .mount(&server)
+        .await;
+    let (user_id, token) = login(
+        &server.uri().parse().unwrap(),
+        "Anna",
+        "geheim",
+        NetPolicy::AllowPrivate,
+    )
+    .await
+    .unwrap();
+    assert_eq!(user_id, "11111111111111111111111111111111");
+    assert_eq!(token, "USERTOKEN");
 }
 
 #[test]

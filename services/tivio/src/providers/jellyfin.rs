@@ -388,10 +388,27 @@ pub async fn user_token(
     password: &str,
     policy: NetPolicy,
 ) -> anyhow::Result<String> {
+    Ok(login(internal, username, password, policy).await?.1)
+}
+
+/// Logs in by name and returns `(user id, access token)`. The password is
+/// not kept.
+pub async fn login(
+    internal: &Url,
+    username: &str,
+    password: &str,
+    policy: NetPolicy,
+) -> anyhow::Result<(String, String)> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Auth {
+        user: AuthUser,
         access_token: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct AuthUser {
+        id: String,
     }
     net::check_url(internal, policy)?;
     let resp = client(policy)
@@ -414,5 +431,5 @@ pub async fn user_token(
         .await
         .map_err(|e| e.without_url())
         .context("Jellyfin-Antwort nicht lesbar")?;
-    Ok(a.access_token)
+    Ok((a.user.id, a.access_token))
 }
