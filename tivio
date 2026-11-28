@@ -41,6 +41,10 @@ tivio_backup_read() {
     cat "$1"
 }
 
+tivio_backup_write() {
+    cat > "$1"
+}
+
 tivio_backup_sums() {
     (cd "$1" && sha256sum -c SHA256SUMS)
 }
@@ -629,7 +633,8 @@ create_backup() {
 
     git_commit=$(git rev-parse HEAD 2>/dev/null || printf 'unknown')
     migration_count=$(tivio_migration_count "$db_name")
-    tivio_write_manifest "$migration_count" "$git_commit" compose > "$target/manifest.env"
+    tivio_write_output "$target/manifest.env" tivio_write_manifest "$migration_count" "$git_commit" compose ||
+        die "could not write the backup manifest"
 
     (
         cd "$target"
@@ -637,6 +642,7 @@ create_backup() {
     )
     chmod 600 "$target"/*
 
+    tivio_check_written "$target"
     LAST_BACKUP_PATH="$target"
 }
 
@@ -648,7 +654,8 @@ backup() {
     ensure_tivio_proxy_hops
     ensure_external_proxy_network
     stop_writers
-    trap 'docker compose up -d >/dev/null 2>&1 || true' 0 1 2 15
+    trap 'docker compose up -d >/dev/null 2>&1 || true' 0
+    trap 'exit 1' 1 2 15
     create_backup
     docker compose up -d --wait
     trap - 0 1 2 15
@@ -672,11 +679,9 @@ restore() {
     backup_dir=$1
     shift
     restore_confirmed=0
-    allow_missing_fingerprint=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --yes) restore_confirmed=1 ;;
-            --allow-missing-fingerprint) allow_missing_fingerprint=1 ;;
             *) die "unknown restore option: $1" ;;
         esac
         shift
@@ -697,20 +702,21 @@ restore() {
     # format, migration count and key fingerprint.
     db_name=$(env_value POSTGRES_DB)
     current_migration_count=$(tivio_migration_count "$db_name")
-    tivio_verify_backup "$backup_dir" "$current_migration_count" "$allow_missing_fingerprint"
+    tivio_verify_backup "$backup_dir" "$current_migration_count"
 
     ensure_tivio_secrets
     ensure_tivio_proxy_hops
     ensure_external_proxy_network
     stop_writers
-    trap 'docker compose up -d >/dev/null 2>&1 || true' 0 1 2 15
+    trap 'docker compose up -d >/dev/null 2>&1 || true' 0
+    trap 'exit 1' 1 2 15
     echo "Creating a safety backup before restore..."
     create_backup
     trap - 0 1 2 15
     echo "Safety backup written to $LAST_BACKUP_PATH"
 
-    tivio_truncate_backup_tables "$db_name"
-    tivio_restore_database "$db_name" < "$backup_dir/database.dump"
+    tivio_replace_database "$db_name" < "$backup_dir/database.dump" ||
+        die "could not restore the database; it is unchanged, the services stay stopped (start them with: docker compose up -d)"
 
     docker compose run --rm --no-deps \
         --entrypoint sh \
@@ -748,8 +754,7 @@ Commands:
   credentials                             Show Tivio and client details
   import-account [--email EMAIL] [--yes]  Import an official Nuvio account
   backup                                  Back up database (with Tivio) and local Storage
-  restore BACKUP_DIR --yes [--allow-missing-fingerprint]
-                                          Restore database and local Storage
+  restore BACKUP_DIR --yes                Restore database and local Storage
   pull                                    Pull pinned container images
 EOF
 }

@@ -143,17 +143,16 @@ for secret_name in $TIVIO_SECRET_NAMES; do
 done
 pass "manifest contains no secret value"
 
-expect_ok "matching backup is accepted" tivio_verify_backup "$B" 17 0
-expect_die "other migration count" "backup has 17 migrations, this database has 18" tivio_verify_backup "$B" 18 0
-expect_die "unreadable current count" "cannot read the migration count" tivio_verify_backup "$B" "" 0
+expect_ok "matching backup is accepted" tivio_verify_backup "$B" 17
+expect_die "other migration count" "backup has 17 migrations, this database has 18" tivio_verify_backup "$B" 18
+expect_die "unreadable current count" "cannot read the migration count" tivio_verify_backup "$B" ""
 
 cp "$SECRETS" "$WORK/secrets.saved"
 envfile_set "$SECRETS" JWT_SECRET "$(openssl rand -hex 32)"
-expect_die "other JWT_SECRET" "backup was made with other secrets" tivio_verify_backup "$B" 17 0
-expect_die "other secrets even with --allow-missing-fingerprint" "backup was made with other secrets" tivio_verify_backup "$B" 17 1
+expect_die "other JWT_SECRET" "backup was made with other secrets" tivio_verify_backup "$B" 17
 cp "$WORK/secrets.saved" "$SECRETS"
 envfile_set "$SECRETS" TIVIO_SECRET_KEY "$(openssl rand -hex 32)"
-expect_die "other TIVIO_SECRET_KEY" "backup was made with other secrets" tivio_verify_backup "$B" 17 0
+expect_die "other TIVIO_SECRET_KEY" "backup was made with other secrets" tivio_verify_backup "$B" 17
 cp "$WORK/secrets.saved" "$SECRETS"
 
 # A backup of the launcher before the fingerprint existed.
@@ -162,65 +161,130 @@ mkdir -p "$O"
 cp "$B/database.dump" "$B/storage.tar.gz" "$O/"
 printf 'FORMAT_VERSION=1\nCREATED_AT=2026-11-01T00:00:00Z\nGIT_COMMIT=unknown\nMIGRATION_COUNT=17\n' > "$O/manifest.env"
 resum "$O"
-expect_die "backup without fingerprint is refused" "backup has no key fingerprint" tivio_verify_backup "$O" 17 0
-expect_ok "backup without fingerprint with --allow-missing-fingerprint" tivio_verify_backup "$O" 17 1
-grep -q "WARN backup has no key fingerprint" "$WORK/err" && pass "missing fingerprint warns" || fail "missing fingerprint warning"
-expect_die "old backup still needs the same migrations" "backup has 17 migrations, this database has 16" tivio_verify_backup "$O" 16 1
+expect_die "backup without fingerprint is refused" "backup has no key fingerprint" tivio_verify_backup "$O" 17
 
 # Damaged and crafted backups.
 T="$WORK/backups/tampered"
 cp -R "$B" "$T"
 printf 'x' >> "$T/database.dump"
-expect_die "changed dump fails the checksum" "backup checksums do not match" tivio_verify_backup "$T" 17 0
+expect_die "changed dump fails the checksum" "backup checksums do not match" tivio_verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 sed -i 's/^MIGRATION_COUNT=17$/MIGRATION_COUNT=18/' "$T/manifest.env"
-expect_die "edited manifest fails the checksum" "backup checksums do not match" tivio_verify_backup "$T" 18 0
+expect_die "edited manifest fails the checksum" "backup checksums do not match" tivio_verify_backup "$T" 18
 
 rm -rf "$T"; cp -R "$B" "$T"
 sed -i '/^KEY_FINGERPRINT=/d; /^KEY_FINGERPRINT_KEYS=/d' "$T/manifest.env"
 resum "$T"
-expect_die "removed fingerprint is refused" "backup has no key fingerprint" tivio_verify_backup "$T" 17 0
+expect_die "removed fingerprint is refused" "backup has no key fingerprint" tivio_verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 sed -i 's/^KEY_FINGERPRINT_KEYS=.*/KEY_FINGERPRINT_KEYS=POSTGRES_PASSWORD/' "$T/manifest.env"
 resum "$T"
-expect_die "fingerprint over other keys is refused" "backup key fingerprint covers POSTGRES_PASSWORD" tivio_verify_backup "$T" 17 0
+expect_die "fingerprint over other keys is refused" "backup key fingerprint covers POSTGRES_PASSWORD" tivio_verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 sed -i '/^KEY_FINGERPRINT_KEYS=/d' "$T/manifest.env"
 resum "$T"
-expect_die "fingerprint without its key list is refused" "backup key fingerprint covers nothing" tivio_verify_backup "$T" 17 0
+expect_die "fingerprint without its key list is refused" "backup key fingerprint covers nothing" tivio_verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 sed -i 's/^KEY_FINGERPRINT=v1:/KEY_FINGERPRINT=v9:/' "$T/manifest.env"
 resum "$T"
-expect_die "unknown fingerprint version is refused" "invalid key fingerprint" tivio_verify_backup "$T" 17 0
+expect_die "unknown fingerprint version is refused" "invalid key fingerprint" tivio_verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 printf 'MIGRATION_COUNT=17\n' >> "$T/manifest.env"
 resum "$T"
-expect_die "duplicate manifest key is refused" "lists MIGRATION_COUNT more than once" tivio_verify_backup "$T" 17 0
+expect_die "duplicate manifest key is refused" "lists MIGRATION_COUNT more than once" tivio_verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 sed -i 's/^FORMAT_VERSION=1$/FORMAT_VERSION=2/' "$T/manifest.env"
 resum "$T"
-expect_die "other format is refused" "unsupported backup format: 2" tivio_verify_backup "$T" 17 0
+expect_die "other format is refused" "unsupported backup format: 2" tivio_verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 printf 'secret\n' > "$WORK/outside"
 (cd "$T" && sha256sum database.dump storage.tar.gz manifest.env ../../outside > SHA256SUMS)
-expect_die "SHA256SUMS with other files is refused" "must list exactly" tivio_verify_backup "$T" 17 0
+expect_die "SHA256SUMS with other files is refused" "must list exactly" tivio_verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 rm "$T/storage.tar.gz"
 ln -s "$B/storage.tar.gz" "$T/storage.tar.gz"
-expect_die "symlinked backup file is refused" "backup is missing storage.tar.gz" tivio_verify_backup "$T" 17 0
+expect_die "symlinked backup file is refused" "backup is missing storage.tar.gz" tivio_verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 rm "$T/database.dump"
-expect_die "missing dump is refused" "backup is missing database.dump" tivio_verify_backup "$T" 17 0
-expect_die "missing directory is refused" "backup directory not found" tivio_verify_backup "$WORK/backups/none" 17 0
+expect_die "missing dump is refused" "backup is missing database.dump" tivio_verify_backup "$T" 17
+expect_die "missing directory is refused" "backup directory not found" tivio_verify_backup "$WORK/backups/none" 17
+
+# --- Writing a backup and replacing the database -----------------------------
+
+tivio_backup_write() { cat > "$1"; }
+REAL_OPENSSL=$(command -v openssl)
+export REAL_OPENSSL
+FAKEBIN="$WORK/fakebin"
+mkdir -p "$FAKEBIN"
+# openssl that fails for the fingerprint salt only (rand -hex 16).
+cat > "$FAKEBIN/openssl" <<'FAKE'
+#!/bin/sh
+case "$*" in
+    "rand -hex 16") exit 1 ;;
+esac
+exec "$REAL_OPENSSL" "$@"
+FAKE
+chmod +x "$FAKEBIN/openssl"
+
+if ( PATH="$FAKEBIN:$PATH"; tivio_write_output "$WORK/failed-manifest.env" tivio_write_manifest 17 abc unit ) 2>/dev/null; then
+    fail "write_output: a manifest step that exits reports success"
+else
+    pass "write_output: a manifest step that exits fails the write"
+fi
+if ( tivio_write_output "$WORK/false.out" false ); then fail "write_output: failing command reports success"; else pass "write_output: failing command fails the write"; fi
+tivio_write_output "$WORK/good-manifest.env" tivio_write_manifest 17 abc unit &&
+    grep -q '^KEY_FINGERPRINT=v1:' "$WORK/good-manifest.env" && pass "write_output: manifest written" || fail "write_output: manifest"
+if ( tivio_read_input "$WORK/missing-file" cat ) >/dev/null 2>&1; then fail "read_input: unreadable file reports success"; else pass "read_input: unreadable file fails"; fi
+
+W="$WORK/backups/written"
+make_backup "$W" 17
+expect_ok "check_written: complete backup" tivio_check_written "$W"
+: > "$W/manifest.env"
+expect_die "check_written: empty manifest" "manifest.env is empty" tivio_check_written "$W"
+printf 'FORMAT_VERSION=1\n' > "$W/manifest.env"
+expect_die "check_written: manifest without fingerprint" "has no key fingerprint" tivio_check_written "$W"
+
+# tivio_replace_database: COMMIT only after the whole dump was read.
+replace_with() {
+    FAKE_RESTORE=$1
+    FAKE_PSQL=$2
+    (
+        tivio_pg_tool() {
+            [ "$1 $2" = "pg_restore --data-only" ] || exit 9
+            cat > /dev/null
+            printf 'COPY public.addons FROM stdin;\n'
+            [ "$FAKE_RESTORE" = ok ]
+        }
+        tivio_psql() {
+            cat > "$WORK/psql-input"
+            [ "$FAKE_PSQL" = ok ]
+        }
+        printf 'dump' | tivio_replace_database postgres
+    )
+}
+if replace_with ok ok && [ "$(head -n 1 "$WORK/psql-input")" = "BEGIN;" ] && [ "$(tail -n 1 "$WORK/psql-input")" = "COMMIT;" ] &&
+    grep -q 'TRUNCATE TABLE' "$WORK/psql-input"; then
+    pass "replace_database: BEGIN, TRUNCATE, data, COMMIT in one session"
+else
+    fail "replace_database: success path: $(cat "$WORK/psql-input")"
+fi
+if replace_with fail ok; then
+    fail "replace_database: failing pg_restore reports success"
+elif grep -q COMMIT "$WORK/psql-input"; then
+    fail "replace_database: COMMIT sent after a failing pg_restore"
+else
+    pass "replace_database: failing pg_restore sends no COMMIT (rollback) and fails"
+fi
+if replace_with ok fail; then fail "replace_database: failing psql reports success"; else pass "replace_database: failing psql fails"; fi
 
 # --- ./tivio restore stops before its first change ---------------------------
 
@@ -240,6 +304,19 @@ case "$*" in
     "compose version --short") echo "2.30.0" ;;
     "compose config --services") printf 'db\nauth\nrest\nstorage\ntivio\n' ;;
     *"psql -U supabase_admin -d postgres -Atc select count(*) from tivio_migrations.schema_migrations") echo "$FAKE_COUNT" ;;
+    *" pg_dump "*) echo "PGDMP fake dump" ;;
+    "compose run "*)
+        # The Storage archive of create_backup: -v TARGET:/backup:z.
+        previous=""
+        for argument in "$@"; do
+            if [ "$previous" = "-v" ]; then
+                case "$argument" in
+                    *:/backup:z) echo "fake archive" | gzip > "${argument%:/backup:z}/storage.tar.gz" ;;
+                esac
+            fi
+            previous=$argument
+        done
+        ;;
     *) exit 0 ;;
 esac
 EOF
@@ -280,13 +357,13 @@ envfile_set "$P/.env" ANON_KEY "$(tivio_sign_token "$(envfile_get "$P/.env" JWT_
 run_restore "launcher: other ANON_KEY" "backup was made with other secrets" 17 backups/tivio-unit --yes
 cp "$WORK/env.saved" "$P/.env"
 # Without TIVIO_SECRET_KEY the launcher would generate one; the check comes
-# first and stops (an old installation needs --allow-missing-fingerprint).
+# first and stops.
 envfile_set "$P/.env" TIVIO_SECRET_KEY generate-me
 run_restore "launcher: missing TIVIO_SECRET_KEY stops before generating it" "TIVIO_SECRET_KEY is not configured" 17 backups/tivio-unit --yes
 cp "$WORK/env.saved" "$P/.env"
 mkdir -p "$P/backups/old"
 cp "$O"/* "$P/backups/old/"
-run_restore "launcher: backup without fingerprint" "--allow-missing-fingerprint" 17 backups/old --yes
+run_restore "launcher: backup without fingerprint" "backup has no key fingerprint" 17 backups/old --yes
 run_restore "launcher: unknown option" "unknown restore option: --force" 17 backups/tivio-unit --yes --force
 
 # The accepted case gets past every check to the first change (stopping
@@ -299,6 +376,28 @@ if grep -q "OK  Backup checksums, format, migrations (17) and key fingerprint" "
     pass "launcher: matching backup passes the checks"
 else
     fail "launcher: matching backup: $(cat "$WORK/err")"
+fi
+
+
+# ./tivio backup with a manifest step that fails: no backup is reported.
+: > "$FAKE_LOG"
+if (cd "$P" && PATH="$FAKEBIN:$P/bin:$PATH" COMPOSE_FILE=compose.yml ./tivio backup) > "$WORK/out" 2> "$WORK/err"; then
+    fail "launcher: backup with a failing manifest step succeeded"
+elif grep -q "Backup written" "$WORK/out"; then
+    fail "launcher: backup with a failing manifest step reports a backup"
+elif grep -q "could not write the backup manifest" "$WORK/err"; then
+    pass "launcher: backup with a failing manifest step exits non-zero"
+else
+    fail "launcher: failing manifest step: unexpected message: $(cat "$WORK/err")"
+fi
+# The same backup without the failure gets past tivio_check_written (the
+# doctor afterwards fails without a stack).
+: > "$FAKE_LOG"
+(cd "$P" && PATH="$P/bin:$PATH" COMPOSE_FILE=compose.yml ./tivio backup) > "$WORK/out" 2> "$WORK/err" || true
+if grep -q '^compose up -d --wait$' "$FAKE_LOG" && ! grep -q "incomplete\|could not write" "$WORK/err"; then
+    pass "launcher: complete backup passes the written check"
+else
+    fail "launcher: backup: $(cat "$WORK/err")"
 fi
 
 if [ "$failures" -ne 0 ]; then

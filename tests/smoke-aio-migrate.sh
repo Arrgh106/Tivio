@@ -182,7 +182,16 @@ refused() {
 refused "restore without --yes" "restore is destructive" "$backup_name"
 refused "restore with other secrets" "backup was made with other secrets" other-keys --yes
 refused "restore of another version" "backup has 999 migrations" other-version --yes
-refused "restore without fingerprint" "--allow-missing-fingerprint" no-fingerprint --yes
+refused "restore without fingerprint" "backup has no key fingerprint" no-fingerprint --yes
+# A Storage archive with a link in it (to a secret of /config).
+variant link-archive 's/^$//'
+mkdir -p "$CFG/link-tree/d"
+echo "file" > "$CFG/link-tree/d/f"
+ln -s /config/secrets.env "$CFG/link-tree/secrets"
+tar -czf "$CFG/config/backups/link-archive/storage.tar.gz" -C "$CFG/link-tree" .
+(cd "$CFG/config/backups/link-archive" && sha256sum database.dump storage.tar.gz manifest.env > SHA256SUMS)
+refused "restore of a Storage archive with a link" "holds something other than plain files and directories" link-archive --yes
+rm -rf "$CFG/config/backups/link-archive" "$CFG/link-tree"
 rm -rf "$CFG/config/backups/other-keys" "$CFG/config/backups/other-version" "$CFG/config/backups/no-fingerprint"
 
 # --- 3. AIO: restore of the Compose backup ------------------------------------
@@ -216,6 +225,45 @@ pass "safety backup written by the AIO ($safety)"
 
 aio doctor > /dev/null || fail "tivio doctor after the restore"
 pass "tivio doctor after the restore"
+
+# A restore that fails while replacing the data (a dump cut in half that
+# still matches its checksums): the database stays as it was, the services
+# stay stopped, and the recovery command the tool prints works from there.
+aio_sql() {
+    docker exec -e PGPASSWORD="$(env_value POSTGRES_PASSWORD)" "$AIO_NAME" \
+        psql -h /var/run/postgresql -U supabase_admin -d "$(env_value POSTGRES_DB)" -Atc "$1"
+}
+variant broken-dump 's/^$//'
+dump="$CFG/config/backups/broken-dump/database.dump"
+dump_size=$(wc -c < "$dump")
+head -c $((dump_size / 2)) "$dump" > "$dump.half"
+mv "$dump.half" "$dump"
+(cd "$CFG/config/backups/broken-dump" && sha256sum database.dump storage.tar.gz manifest.env > SHA256SUMS)
+if failed_output=$(aio restore broken-dump --yes 2>&1); then
+    fail "restore of a damaged dump succeeded"
+fi
+printf '%s' "$failed_output" | grep -q "could not restore the database (it was left unchanged)" ||
+    fail "damaged dump: unexpected output: $failed_output"
+recovery=$(printf '%s\n' "$failed_output" | sed -n 's/.*Restore the safety backup with: //p' | tail -n 1)
+[ -n "$recovery" ] || fail "damaged dump: no recovery command in: $failed_output"
+[ "$(aio_sql "select count(*) from auth.users where id = '$user_id'")" = "1" ] ||
+    fail "damaged dump: the database was changed"
+pass "failed restore leaves the database unchanged (one transaction)"
+if docker exec "$AIO_NAME" /usr/local/lib/tivio-aio/healthcheck >/dev/null 2>&1; then
+    fail "damaged dump: the services were started again"
+fi
+pass "failed restore leaves the services stopped and prints: $recovery"
+case "$recovery" in
+    "tivio restore "*" --yes") ;;
+    *) fail "unexpected recovery command: $recovery" ;;
+esac
+# shellcheck disable=SC2086
+docker exec "$AIO_NAME" $recovery > /dev/null || fail "the printed recovery command failed"
+docker exec "$AIO_NAME" /usr/local/lib/tivio-aio/healthcheck >/dev/null || fail "services not back after the recovery"
+session=$(auth_post "$AIO_URL/auth/v1/token?grant_type=password" "{\"email\":\"$email\",\"password\":\"$password\"}")
+printf '%s' "$session" | jq -e '.access_token | length > 20' >/dev/null || fail "sign-in after the recovery: $session"
+pass "printed recovery command restores the safety backup from the stopped state"
+rm -rf "$CFG/config/backups/broken-dump"
 
 # --- 4. Clean shutdown --------------------------------------------------------
 

@@ -53,16 +53,20 @@ unverändert.
    Schlüssel-Fingerabdruck deckt `JWT_SECRET`, `ANON_KEY` und
    `TIVIO_SECRET_KEY` ab; er ist ein gesalzener Hash, nicht die Schlüssel.
    Stell in eine Installation wieder her, die mit der `.env` der gesicherten
-   eingerichtet wurde. Sicherungen von vor dem Fingerabdruck werden ebenfalls
-   abgelehnt; hat diese Installation dieselben Schlüssel, ergänze
-   `--allow-missing-fingerprint`;
+   eingerichtet wurde. Eine Sicherung ohne Fingerabdruck wird ebenfalls
+   abgelehnt;
 4. erstellt eine **Sicherheitskopie** des aktuellen Stands, ebenfalls unter
    `backups/`;
-5. ersetzt die Daten und die Storage-Dateien;
+5. ersetzt die Daten (in einer Transaktion: schlägt sie fehl, bleibt die
+   Datenbank unverändert) und die Storage-Dateien;
 6. startet den Stack wieder, wendet die Instanz-Einstellungen an und führt
    `./tivio doctor` aus.
 
 Behalte die Sicherheitskopie, bis du die Wiederherstellung geprüft hast.
+
+Stell nur Sicherungen wieder her, denen du vertraust: Die Wiederherstellung
+läuft als Datenbank-Superuser, und der Fingerabdruck ist eine
+Verträglichkeitsprüfung, kein Herkunftsnachweis.
 
 ## Vor einem Update
 

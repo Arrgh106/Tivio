@@ -199,7 +199,7 @@ empty environment (it refuses other users). The settings come from
 | `doctor [--public]` | s6 state, then `tivio_check_services` through Caddy's port 80 (proxy mode) or the internal listeners plus the HTTPS listener (HTTPS mode); `--public` also through the public URL; sign-up warning |
 | `credentials` | web UI, backend URL, discovery URL, publishable key (as `./tivio credentials`) |
 | `backup` | stops every service but `db` (`s6-rc -d change`), writes a backup to `/config/backups/tivio-…`, starts them again (`s6-rc -u change user`: `migrate` and `seed-avatars` run again), runs `doctor` |
-| `restore BACKUP --yes [--allow-missing-fingerprint]` | `BACKUP` is a name in `/config/backups`, a path relative to `/config`, or an absolute path; checks first, then safety backup, data, start, `doctor` |
+| `restore BACKUP --yes` | `BACKUP` is a name in `/config/backups`, a path relative to `/config`, or an absolute path; needs only `db` running (so it also works after a failed restore); checks first, then safety backup, data, start, `doctor` |
 | `import-account [...]` | `scripts/lib/import-account.sh` against `http://gateway:8000` (needs `docker exec -it`) |
 
 Backup and restore share `scripts/lib/backup.sh` with `./tivio`, so the
@@ -208,7 +208,9 @@ Compose back). One backup or restore runs at a time (`flock`).
 
 - **Checks before any change** (`tivio_verify_backup`): regular files only,
   `SHA256SUMS` lists exactly the three files and matches, format 1, the same
-  number of applied migrations, and the key fingerprint. A failed check
+  number of applied migrations, the key fingerprint, and the Storage
+  archive (only plain files and directories, no absolute or `..` paths).
+  A failed check
   leaves the services running and writes nothing.
 - **Key fingerprint** (`KEY_FINGERPRINT=v1:SALT:HMAC` in `manifest.env`):
   HMAC-SHA256, keyed with a random 16-byte salt, over `JWT_SECRET`,
@@ -218,14 +220,21 @@ Compose back). One backup or restore runs at a time (`flock`).
   pgsodium root key is not covered: no backed-up schema holds data encrypted
   with it (each installation keeps its own; `tests/unit-backup.sh` fails if a
   migration starts using pgsodium or Vault).
-- **Backups without a fingerprint** (made by `./tivio backup` before it
-  existed) are refused unless `--allow-missing-fingerprint` is given; a
-  different fingerprint is always refused.
+- **A backup without a fingerprint** is refused. The fingerprint is a
+  compatibility check, not authentication: only restore backups you trust
+  (`pg_restore` runs as the database superuser).
 - **Identities:** the backup files are read and written as the owner of
   `/config` (`s6-applyuidgid`, i.e. `PUID:PGID`), the Storage files are
   archived, deleted and extracted as `tivio-storage`; the database is dumped
   and restored through the local socket. Root never reads or writes a file
   under `/config/backups` itself (it only checks file types there).
+- **Atomic database step:** the TRUNCATE and the whole dump run in one
+  transaction (`pg_restore -f -` into one psql session, COMMIT only after
+  the whole dump was read). A failure leaves the database unchanged; the
+  services stay stopped and the message names the safety backup, which
+  `tivio restore NAME --yes` can restore right away.
+- **Storage files:** after extraction `/config/storage` is reset to 0750,
+  set-id bits are removed, and any link or special file stops the restore.
 - Postgres keeps running during backup and restore (a logical
   `pg_dump`/`pg_restore`, as in Compose); only `docker stop` shuts it down.
 

@@ -14,6 +14,8 @@
 #   tivio_backup_read FILE     print a file of a backup to be restored (the
 #                              All-in-One tool reads it as the owner of
 #                              /config, not as root)
+#   tivio_backup_write FILE    write stdin into FILE of a new backup (the
+#                              All-in-One tool writes as the owner of /config)
 #   tivio_backup_sums DIR      run `sha256sum -c SHA256SUMS` in DIR (same
 #                              identity as tivio_backup_read)
 #
@@ -30,7 +32,10 @@
 # Tivio's session cookies). It is an HMAC-SHA256 keyed with a random salt
 # that is stored next to it: it shows whether two installations have the
 # same secrets without revealing them, and it differs between backups of
-# the same installation. Backups made before it existed have none.
+# the same installation. A backup without one is refused. It is a
+# compatibility check, not an authentication: anyone with a backup can copy
+# its manifest next to other data, so only restore backups you trust (a
+# restore runs as the database superuser).
 #
 # The pgsodium root key is not part of it: the backup holds no data
 # encrypted with it (no Tivio migration uses pgsodium or Vault, and the
@@ -65,10 +70,9 @@ tivio_dump_database() {
         $(for dump_schema in $TIVIO_BACKUP_SCHEMAS; do printf -- '--schema=%s\n' "$dump_schema"; done)
 }
 
-# tivio_truncate_backup_tables DB_NAME: empty every table of the backed-up
-# schemas (before tivio_restore_database).
-tivio_truncate_backup_tables() {
-    tivio_psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$1" <<'SQL'
+# tivio_truncate_sql: SQL that empties every table of the backed-up schemas.
+tivio_truncate_sql() {
+    cat <<'SQL'
 DO $$
 DECLARE
     table_list text;
@@ -86,16 +90,87 @@ $$;
 SQL
 }
 
-# tivio_restore_database DB_NAME: load database.dump from stdin.
-tivio_restore_database() {
-    tivio_pg_tool pg_restore \
-        -U supabase_admin \
-        -d "$1" \
-        --data-only \
-        --disable-triggers \
-        --no-owner \
-        --no-privileges \
-        --exit-on-error
+# tivio_replace_database DB_NAME: replace the data of the backed-up schemas
+# with database.dump from stdin, in one transaction. pg_restore turns the
+# dump into SQL (no connection of its own); psql runs it after the TRUNCATE.
+# COMMIT is sent only when pg_restore read the whole dump, so a damaged
+# dump or any SQL error leaves the database as it was.
+tivio_replace_database() {
+    replace_status=$(mktemp "${TMPDIR:-/tmp}/tivio-restore.XXXXXX")
+    if ! {
+        printf 'BEGIN;\n'
+        tivio_truncate_sql
+        if ( tivio_pg_tool pg_restore \
+            --data-only \
+            --disable-triggers \
+            --no-owner \
+            --no-privileges \
+            --exit-on-error \
+            -f - ); then
+            printf 'COMMIT;\n'
+        else
+            echo failed > "$replace_status"
+        fi
+    } | tivio_psql -q -v ON_ERROR_STOP=1 -U supabase_admin -d "$1" >/dev/null; then
+        rm -f "$replace_status"
+        return 1
+    fi
+    if [ -s "$replace_status" ]; then
+        rm -f "$replace_status"
+        return 1
+    fi
+    rm -f "$replace_status"
+}
+
+# tivio_write_output FILE COMMAND...: COMMAND's output into FILE through the
+# caller's tivio_backup_write FILE (stdin to FILE). Fails when COMMAND fails,
+# also through exit (it runs in its own subshell), or the writing fails.
+tivio_write_output() {
+    output_file=$1
+    shift
+    output_status=$(mktemp "${TMPDIR:-/tmp}/tivio-write.XXXXXX")
+    if ! { ( "$@" ) || echo failed > "$output_status"; } | tivio_backup_write "$output_file"; then
+        rm -f "$output_status"
+        return 1
+    fi
+    if [ -s "$output_status" ]; then
+        rm -f "$output_status"
+        return 1
+    fi
+    rm -f "$output_status"
+}
+
+# tivio_read_input FILE COMMAND...: FILE (through tivio_backup_read) as the
+# input of COMMAND. Fails when either side fails.
+tivio_read_input() {
+    input_file=$1
+    shift
+    input_status=$(mktemp "${TMPDIR:-/tmp}/tivio-read.XXXXXX")
+    if ! { ( tivio_backup_read "$input_file" ) || echo failed > "$input_status"; } | ( "$@" ); then
+        rm -f "$input_status"
+        return 1
+    fi
+    if [ -s "$input_status" ]; then
+        rm -f "$input_status"
+        return 1
+    fi
+    rm -f "$input_status"
+}
+
+# tivio_check_written DIR: a backup just written is complete: non-empty
+# files and a manifest with format and key fingerprint. Dies otherwise.
+tivio_check_written() {
+    for written_file in database.dump storage.tar.gz manifest.env SHA256SUMS; do
+        written_size=$(tivio_backup_read "$1/$written_file" | wc -c | tr -d ' ')
+        [ "${written_size:-0}" -gt 0 ] || die "backup $1 is incomplete: $written_file is empty"
+    done
+    written_manifest=$(tivio_backup_read "$1/manifest.env" | head -c 65536)
+    [ "$(tivio_manifest_value "$written_manifest" FORMAT_VERSION)" = "$TIVIO_BACKUP_FORMAT" ] ||
+        die "backup $1 is incomplete: its manifest has no format version"
+    case "$(tivio_manifest_value "$written_manifest" KEY_FINGERPRINT)" in
+        "$TIVIO_FINGERPRINT_VERSION":*:*) ;;
+        *) die "backup $1 is incomplete: its manifest has no key fingerprint" ;;
+    esac
 }
 
 # tivio_key_fingerprint SALT: the fingerprint of the current secrets with
@@ -150,20 +225,19 @@ tivio_manifest_value() {
     esac
 }
 
-# tivio_verify_backup DIR CURRENT_MIGRATION_COUNT ALLOW_MISSING_FINGERPRINT:
-# every check of a restore, before anything is changed. Dies with the reason
-# when DIR cannot be restored into this installation:
+# tivio_verify_backup DIR CURRENT_MIGRATION_COUNT: every check of a restore,
+# before anything is changed. Dies with the reason when DIR cannot be
+# restored into this installation:
 #  - files missing, not regular files, or other files in SHA256SUMS;
 #  - a checksum that does not match;
 #  - another backup format;
 #  - another number of applied migrations (restore only into the same
 #    version);
-#  - another key fingerprint (the backup's sessions and stored credentials
-#    would be unusable here), or none, unless ALLOW_MISSING_FINGERPRINT is 1.
+#  - another or no key fingerprint (the backup's sessions and stored
+#    credentials would be unusable here).
 tivio_verify_backup() {
     verify_dir=$1
     verify_current_count=$2
-    verify_allow_missing=$3
 
     [ -d "$verify_dir" ] || die "backup directory not found: $verify_dir"
     for verify_file in database.dump storage.tar.gz manifest.env SHA256SUMS; do
@@ -203,11 +277,7 @@ tivio_verify_backup() {
     verify_keys=$(tivio_manifest_value "$verify_manifest" KEY_FINGERPRINT_KEYS) || exit 1
     verify_key_names=$(printf '%s' "$TIVIO_FINGERPRINT_KEYS" | tr ' ' ',')
     if [ -z "$verify_fingerprint" ] && [ -z "$verify_keys" ]; then
-        if [ "$verify_allow_missing" != 1 ]; then
-            die "backup has no key fingerprint (it was made before backups recorded one), so it cannot be checked against this installation's secrets ($verify_key_names). With other secrets, restored devices are signed out and stored source credentials cannot be read. If this installation has the secrets of the backed-up one, rerun with --allow-missing-fingerprint."
-        fi
-        echo "WARN backup has no key fingerprint; restoring without checking the secrets (--allow-missing-fingerprint)" >&2
-        return 0
+        die "backup has no key fingerprint, so it cannot be checked against this installation's secrets ($verify_key_names); make a new backup with this version"
     fi
     [ "$verify_keys" = "$verify_key_names" ] ||
         die "backup key fingerprint covers ${verify_keys:-nothing}, expected $verify_key_names; it was made by another version"

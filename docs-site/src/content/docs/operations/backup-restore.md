@@ -49,15 +49,17 @@ Every check comes before the first change; if one fails, nothing is changed.
 3. refuses a backup made with other secrets. The key fingerprint covers
    `JWT_SECRET`, `ANON_KEY` and `TIVIO_SECRET_KEY`; it is a salted hash,
    not the keys. Restore into an installation set up with the `.env` of the
-   backed-up one. Backups made before the fingerprint existed are refused
-   too; if this installation has the same secrets, add
-   `--allow-missing-fingerprint`;
+   backed-up one. A backup without a fingerprint is refused too;
 4. creates a **safety backup** of the current state, under `backups/` as well;
-5. replaces the data and the Storage files;
+5. replaces the data (in one transaction: if that fails, the database stays
+   as it was) and the Storage files;
 6. starts the stack again, applies the instance settings and runs
    `./tivio doctor`.
 
 Keep the safety backup until you have verified the restore.
+
+Only restore backups you trust: a restore runs as the database superuser,
+and the fingerprint is a compatibility check, not a proof of origin.
 
 ## Before updating
 

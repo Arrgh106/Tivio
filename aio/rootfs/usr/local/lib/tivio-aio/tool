@@ -5,7 +5,7 @@
 #
 #   doctor [--public]        service checks (scripts/lib/instance.sh)
 #   backup                   backup in the Compose format (scripts/lib/backup.sh)
-#   restore BACKUP --yes [--allow-missing-fingerprint]
+#   restore BACKUP --yes
 #   credentials              web UI, backend URL, discovery, publishable key
 #   import-account [...]     import from the official Nuvio cloud
 #
@@ -90,38 +90,34 @@ tivio_backup_sums() {
     as_owner sh -c 'cd "$1" && sha256sum -c SHA256SUMS' sh "$1"
 }
 
-# write_as_owner FILE COMMAND...: COMMAND's output into FILE, created by the
-# owner of /config. Fails when COMMAND or the writing fails.
-write_as_owner() {
-    write_file=$1
-    shift
-    write_status=$(mktemp "$TIVIO_RUN/status.XXXXXX")
-    if ! { "$@" || echo failed > "$write_status"; } | as_owner sh -c 'cat > "$1"' sh "$write_file"; then
-        rm -f "$write_status"
-        return 1
-    fi
-    if [ -s "$write_status" ]; then
-        rm -f "$write_status"
-        return 1
-    fi
-    rm -f "$write_status"
+# tivio_backup_write FILE: stdin into FILE, created by the owner of /config.
+tivio_backup_write() {
+    as_owner sh -c 'cat > "$1"' sh "$1"
 }
 
-# read_as_owner FILE COMMAND...: FILE, read by the owner of /config, as the
-# input of COMMAND. Fails when either side fails.
-read_as_owner() {
-    read_file=$1
-    shift
-    read_status=$(mktemp "$TIVIO_RUN/status.XXXXXX")
-    if ! { as_owner cat "$read_file" || echo failed > "$read_status"; } | "$@"; then
-        rm -f "$read_status"
-        return 1
+# check_storage_archive FILE: the Storage archive of a backup holds only
+# regular files and directories below its root (no links, devices, absolute
+# paths or ..), before anything is extracted. busybox tar shows a hard link
+# as "NAME -> TARGET".
+check_storage_archive() {
+    archive_listing=$(mktemp "$TIVIO_RUN/listing.XXXXXX")
+    if ! tivio_read_input "$1" as_storage tar -tvzf - > "$archive_listing"; then
+        rm -f "$archive_listing"
+        die "the Storage archive of the backup cannot be read"
     fi
-    if [ -s "$read_status" ]; then
-        rm -f "$read_status"
-        return 1
+    archive_bad=$(awk '
+        { type = substr($1, 1, 1) }
+        type != "-" && type != "d" { print "type"; exit }
+        / -> / { print "link"; exit }
+    ' "$archive_listing")
+    if [ -z "$archive_bad" ]; then
+        archive_bad=$(tivio_read_input "$1" as_storage tar -tzf - | awk '
+            /^\// || $0 == ".." || /^\.\.\// || /\/\.\.\// || /\/\.\.$/ { print "path"; exit }
+        ') || archive_bad=read
     fi
-    rm -f "$read_status"
+    rm -f "$archive_listing"
+    [ -z "$archive_bad" ] ||
+        die "the Storage archive of the backup holds something other than plain files and directories ($archive_bad); refusing to restore it"
 }
 
 # --- Services -----------------------------------------------------------------
@@ -224,20 +220,21 @@ source_commit() {
 }
 
 # create_backup: a backup in the Compose format under /config/backups,
-# written by the owner of /config; the writers must be stopped. Sets
-# LAST_BACKUP_PATH.
+# written by the owner of /config; the writers must be stopped. Dies unless
+# every file was written completely. Sets LAST_BACKUP_PATH.
 create_backup() {
     target="$BACKUPS/$(tivio_backup_id)"
     as_owner mkdir -m 0700 "$target"
-    write_as_owner "$target/database.dump" tivio_dump_database "$POSTGRES_DB" ||
+    tivio_write_output "$target/database.dump" tivio_dump_database "$POSTGRES_DB" ||
         die "could not write the database dump"
-    write_as_owner "$target/storage.tar.gz" as_storage tar -czf - -C "$STORAGE_DIR" . ||
+    tivio_write_output "$target/storage.tar.gz" as_storage tar -czf - -C "$STORAGE_DIR" . ||
         die "could not write the Storage archive"
     migration_count=$(tivio_migration_count "$POSTGRES_DB")
-    write_as_owner "$target/manifest.env" tivio_write_manifest "$migration_count" "$(source_commit)" aio ||
+    tivio_write_output "$target/manifest.env" tivio_write_manifest "$migration_count" "$(source_commit)" aio ||
         die "could not write the manifest"
     as_owner sh -c 'cd "$1" && sha256sum database.dump storage.tar.gz manifest.env > SHA256SUMS' sh "$target" ||
         die "could not write the checksums"
+    tivio_check_written "$target"
     LAST_BACKUP_PATH=$target
 }
 
@@ -247,7 +244,8 @@ backup() {
     require_ready
     take_lock
     stop_writers
-    trap 'start_services >/dev/null 2>&1 || true' 0 1 2 15
+    trap 'start_services >/dev/null 2>&1 || true' 0
+    trap 'exit 1' 1 2 15
     create_backup
     start_services || die "some services did not start again; see docker logs"
     trap - 0 1 2 15
@@ -264,11 +262,9 @@ restore() {
     backup_arg=$1
     shift
     restore_confirmed=0
-    allow_missing_fingerprint=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --yes) restore_confirmed=1 ;;
-            --allow-missing-fingerprint) allow_missing_fingerprint=1 ;;
             *) die "unknown restore option: $1" ;;
         esac
         shift
@@ -281,31 +277,40 @@ restore() {
     esac
 
     load_runtime_env
-    require_ready
+    # Only the database has to run: a restore also works with the other
+    # services stopped (e.g. after a failed restore).
+    service_ready db || die "the database is not running; wait until the container has started (docker logs)"
     take_lock
 
     # Every check before the first change: files, checksums, format,
-    # migration count and key fingerprint.
+    # migration count, key fingerprint and the Storage archive's entries.
     current_migration_count=$(tivio_migration_count "$POSTGRES_DB")
-    tivio_verify_backup "$backup_dir" "$current_migration_count" "$allow_missing_fingerprint"
+    tivio_verify_backup "$backup_dir" "$current_migration_count"
+    check_storage_archive "$backup_dir/storage.tar.gz"
 
     stop_writers
-    trap 'start_services >/dev/null 2>&1 || true' 0 1 2 15
+    trap 'start_services >/dev/null 2>&1 || true' 0
+    trap 'exit 1' 1 2 15
     echo "Creating a safety backup before restore..."
     create_backup
     echo "Safety backup written to $LAST_BACKUP_PATH"
     # From here on the data is being replaced: on a failure the services stay
     # stopped and the message names the safety backup.
-    trap 'echo "Error: restore failed while replacing the data; the services stay stopped. Restore the safety backup with: tivio restore $(basename "$LAST_BACKUP_PATH") --yes" >&2' 0
-    trap 'exit 1' 1 2 15
+    trap 'echo "Error: restore failed; the services stay stopped. Restore the safety backup with: tivio restore $(basename "$LAST_BACKUP_PATH") --yes" >&2' 0
 
-    tivio_truncate_backup_tables "$POSTGRES_DB"
-    read_as_owner "$backup_dir/database.dump" tivio_restore_database "$POSTGRES_DB" ||
-        die "could not restore the database"
+    # One transaction: a failure leaves the database as it was.
+    tivio_read_input "$backup_dir/database.dump" tivio_replace_database "$POSTGRES_DB" ||
+        die "could not restore the database (it was left unchanged)"
 
     as_storage find "$STORAGE_DIR" -mindepth 1 -delete
-    read_as_owner "$backup_dir/storage.tar.gz" as_storage tar -xzf - -C "$STORAGE_DIR" ||
+    tivio_read_input "$backup_dir/storage.tar.gz" as_storage tar -xzf - -C "$STORAGE_DIR" ||
         die "could not restore the Storage files"
+    # The archive's root entry may carry another mode; no set-id bits, and
+    # nothing but files and directories (checked before, verified here).
+    as_storage chmod 0750 "$STORAGE_DIR"
+    as_storage chmod -R ug-s "$STORAGE_DIR"
+    [ -z "$(find "$STORAGE_DIR" ! -type f ! -type d -print | head -n 1)" ] ||
+        die "the restored Storage files contain links or special files"
     trap - 0 1 2 15
 
     start_services || die "some services did not start again; see docker logs"
@@ -332,7 +337,7 @@ Commands:
                                           (--public: also through the public URL)
   credentials                             Show Tivio and client details
   backup                                  Back up database and Storage to /config/backups
-  restore BACKUP --yes [--allow-missing-fingerprint]
+  restore BACKUP --yes
                                           Restore a backup (name in /config/backups or path);
                                           also one made by ./tivio backup (Compose)
   import-account [--email EMAIL] [--yes]  Import an official Nuvio account (needs -it)
