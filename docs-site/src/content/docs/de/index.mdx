@@ -1,10 +1,10 @@
 ---
 title: Tivio
-description: Selbst gehostetes Haushalts-Backend für die Nuvio-Apps – dein eigenes Jellyfin, Plex und IPTV, an einem Ort verwaltet.
+description: Selbst gehostetes Backend für die Nuvio-Apps – für deine Familie, deine Freunde oder alle, mit denen du deine Medien teilst.
 template: splash
 hero:
-  title: Die Medien deines Haushalts, ein Backend.
-  tagline: Tivio betreibt das Backend für die Nuvio-Apps auf deinem eigenen Server. Du verwaltest Konten und Profile und legst fest, welche deiner Jellyfin-, Plex- und IPTV-Server jedes Profil sieht.
+  title: Deine Medien, so geteilt, wie du willst.
+  tagline: Selbst gehostetes Backend für die Nuvio-Apps – für deine Familie, deine Freunde oder alle, mit denen du deine Medien teilst. Du lädst Leute ein, und jedes Profil sieht genau die Jellyfin-, Plex- und IPTV-Quellen, die für es ausgewählt sind.
   actions:
     - text: Schnellstart
       link: /Tivio/de/getting-started/quick-start/
@@ -36,17 +36,18 @@ import mobileDark from '../../../assets/screenshots/overview-mobile-dark.png';
 
 <CardGrid>
 	<Card title="Konten und Profile" icon="padlock">
-		Jedes Konto hat bis zu 6 Profile. Ein Admin legt Konten mit
-		Einladungslinks an, die öffentliche Registrierung bleibt aus.
+		Jedes Konto hat bis zu 6 Profile. Der Super-Admin lädt Leute mit
+		Einladungslinks ein, die öffentliche Registrierung bleibt aus.
 	</Card>
-	<Card title="Deine eigenen Quellen" icon="server">
-		Füge Jellyfin-, Plex- und Xtream-IPTV-Server hinzu und weise sie einzelnen
-		Profilen zu, mit eigenem Jellyfin-Benutzer oder Plex-Token pro Profil.
+	<Card title="Quellen mit Zugängen" icon="server">
+		Füge Jellyfin-, Plex- und Xtream-IPTV-Server hinzu, jeden mit einem
+		Vorrat an Zugängen, und hake die Profile an, die sie nutzen.
+		Vorausgewählt ist nichts, Kinderprofile bekommen nur, was du auswählst.
 	</Card>
-	<Card title="Angebote an andere Konten" icon="random">
-		Biete eine Quelle einem anderen Haushalt an. Jedes Angebot hat einen
-		eigenen, eingeschränkten Zugang, Adresse und Zugangsdaten sieht der
-		Empfänger nie.
+	<Card title="Einreichen und Vergeben" icon="random">
+		Kontoinhaber reichen eine Quelle beim Super-Admin ein, der einzelne
+		Zugänge an andere Konten vergibt. Konten sehen sich gegenseitig nie, und
+		Empfänger sehen weder Adresse noch Zugangsdaten.
 	</Card>
 	<Card title="Am Fernseher nichts einrichten" icon="puzzle">
 		Tivio installiert in jedes Profil ein verwaltetes Add-on. Die Apps zeigen

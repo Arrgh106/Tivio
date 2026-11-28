@@ -6,7 +6,7 @@ body:
     id: problem
     attributes:
       label: What problem would this solve?
-      description: Describe the situation in your household or setup.
+      description: Describe your situation or setup.
     validations:
       required: true
   - type: textarea

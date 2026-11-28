@@ -11,7 +11,7 @@ x-logging: &default-logging
 
 services:
 
-  # Web UI (/manage) and household add-on (/addon), see
+  # Web UI (/manage) and managed add-on (/addon), see
   # https://arrgh106.github.io/Tivio/reference/architecture/.
   # Internal only: Caddy routes to it; compose.local.yml publishes a loopback
   # port for the local mode. It connects as the tivio_app role, whose password

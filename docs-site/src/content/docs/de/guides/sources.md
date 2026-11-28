@@ -1,12 +1,17 @@
 ---
 title: Quellen
-description: Jellyfin-, Plex- und Xtream-Server hinzufügen, jedem Profil einen eigenen Zugang geben und interne Adressen verstehen.
+description: Jellyfin-, Plex- und Xtream-Server hinzufügen, ihre Zugänge verwalten, sie Profilen zuweisen und interne Adressen verstehen.
 ---
 
 Eine **Quelle** ist einer deiner Medienserver. Tivio unterstützt **Jellyfin**,
 **Plex** und **Xtream** (IPTV-VOD mit Filmen und Serien). Quellen fügst du
-unter **Quellen → Quelle hinzufügen** hinzu und weist sie Profilen zu.
-Zuweisungen gelten in den Apps sofort.
+unter **Quellen → Quelle hinzufügen** hinzu, legst für jede einen oder mehrere
+Zugänge an und weist sie deinen Profilen zu.
+
+Die Seite **Quellen** listet deine eigenen Quellen mit Status, Adresse,
+Zugängen und Profilen, darunter die **Dir vergebenen Quellen** vom
+Super-Admin. Von diesen siehst du Name, Typ und deine Zugänge, aber weder
+Adresse noch Zugangsdaten.
 
 ## Adressen
 
@@ -31,8 +36,11 @@ Konto dein Netz ausspähen kann, gilt:
 - Nur **Admins** können eine interne Adresse festlegen, und nur Quellen, die
   einem Admin gehören, dürfen private Adressen (LAN) erreichen.
 
-Quellen von Admins dürfen LAN-Adressen immer nutzen. Ein Admin, der die
-Server des Haushalts einträgt, braucht also nichts weiter.
+Quellen von Admins dürfen LAN-Adressen immer nutzen. Ein Admin, der seine
+eigenen Server einträgt, braucht also nichts weiter. Das gilt auch für
+Quellen, die der Super-Admin für ein anderes Konto anlegt. Eine Quelle eines
+Kontos ohne Admin-Recht bleibt auch nach der Annahme auf öffentliche Adressen
+beschränkt.
 
 #### Private Adressen allen Konten erlauben
 
@@ -68,53 +76,94 @@ häng `compose.override.yml` ans Ende. Starte dann `./tivio up`.
 die Datei danach also erneut an. Zum Rückgängigmachen nimm die Datei wieder
 aus `COMPOSE_FILE` heraus und starte `./tivio up`.
 
-## Zugang pro Profil
+## Zugänge
 
-Jedes Profil bekommt einen eigenen, eingeschränkten Zugang zu einer Quelle.
-Die Admin-Zugangsdaten des Eigentümers verlassen den Server nie.
+Eine Quelle hat einen Vorrat an **Zugängen**. Jeder Zugang ist ein eigener
+Login am Server, mit einer Bezeichnung wie „Niklas“ oder „gast2“, die pro
+Quelle eindeutig ist. Sein Inhalt wird verschlüsselt gespeichert und nie
+wieder angezeigt; du kannst ihn nur überschreiben.
 
-| Typ | Zugang |
+| Typ | Ein Zugang ist |
 | --- | --- |
-| Jellyfin | Ein Jellyfin-Benutzer pro Profil |
-| Plex | Ein Plex-Token pro Profil |
-| Xtream | Ein Zugang für alle Profile, optional einer pro Profil |
+| Jellyfin | Ein Jellyfin-Benutzer (Tivio behält das Zugangstoken, nicht das Passwort) |
+| Plex | Ein Plex-Token, am besten eines eingeschränkten Benutzers |
+| Xtream | Benutzername und Passwort beim Anbieter |
 
-Auf der Seite der Quelle zeigt jedes Profil seinen Zustand, zum Beispiel
-„Zugewiesen · eigener Zugang“ oder „Zugewiesen · ohne Zugang, keine Streams“.
-Mit **Zugang ändern** legst du ihn fest.
+Klicke auf der Seite der Quelle unter **Zugänge** auf **Zugang anlegen**.
+Jeder Zugang zeigt seinen Zustand:
+
+| Zustand | Bedeutung |
+| --- | --- |
+| Frei | Noch nutzt ihn niemand |
+| An dich vergeben | Du kannst ihn für deine eigenen Profile wählen |
+| Verteilt | Der Super-Admin hat ihn an ein anderes Konto vergeben. An welches, siehst du nie |
+
+**An mich vergeben** nimmt einen freien Zugang für dein eigenes Konto,
+**Zurücknehmen** gibt ihn wieder frei (Profile, die ihn nutzen, verlieren die
+Quelle). **Überschreiben** ersetzt den gespeicherten Login, Zuweisungen
+bleiben. **Löschen** entfernt den Zugang samt Vergabe und allen Zuweisungen,
+auch bei anderen Konten: Es ist dein Server.
 
 ### Jellyfin
 
-Eine Jellyfin-Quelle braucht einen **Admin-API-Schlüssel**. Tivio nutzt ihn
-nur, um die Jellyfin-Benutzer aufzulisten, damit du einen pro Profil
-auswählen kannst. Der Schlüssel verlässt den Server nie.
+Wähl einen Jellyfin-Benutzer und gib einmal dessen Passwort ein. Tivio meldet
+sich damit an, behält nur das Zugangstoken und speichert das Passwort nicht.
+Gib jedem Zugang einen Jellyfin-Benutzer, der nur die Bibliotheken sieht, die
+er sehen soll.
 
-Wähl für jedes Profil einen Jellyfin-Benutzer und gib einmal dessen Passwort
-ein. Tivio meldet sich damit an, behält nur das Zugangstoken und speichert
-das Passwort nicht. Gib jedem Profil einen Jellyfin-Benutzer, der nur die
-Bibliotheken sieht, die er sehen soll.
+Der **Admin-API-Schlüssel** einer Jellyfin-Quelle ist optional. Tivio nutzt
+ihn nur, um beim Anlegen eines Zugangs die Jellyfin-Benutzer aufzulisten, und
+er verlässt den Server nie. Ohne ihn tippst du den Benutzernamen selbst ein.
 
 ### Plex
 
-Plex-Tokens werden pro Profil hinterlegt, sobald die Quelle angelegt ist.
 Nimm den Token eines **eingeschränkten** Plex-Benutzers: eines
 Home-Mitglieds oder eines Freundes mit freigegebenen Bibliotheken.
 
-Gibst du den Token des Server-Eigentümers ein, warnt Tivio dich: Ein Profil
-mit diesem Token hat Vollzugriff auf alle Bibliotheken und Einstellungen des
+Gibst du den Token des Server-Eigentümers ein, warnt Tivio dich: Wer diesen
+Zugang nutzt, hat Vollzugriff auf alle Bibliotheken und Einstellungen des
 Plex-Servers. Um ihn trotzdem zu speichern, musst du den Token erneut
 eingeben und bestätigen.
 
 ### Xtream
 
-Eine Xtream-Quelle hat einen Zugang des Anbieters. Er gilt für alle Profile,
-die keinen eigenen haben. Unter **Zugang ändern** kannst du einem Profil einen
-eigenen Zugang geben.
+Jeder Zugang ist ein Login beim Anbieter. Tivio prüft ihn vor dem Speichern.
+Erlaubt der Anbieter mehrere Verbindungen, kannst du einen Zugang pro Profil
+anlegen oder einen Zugang für mehrere Profile deines Kontos nutzen.
+
+## Profile zuweisen
+
+Wähle auf der Seite der Quelle unter **Profile** für jedes Profil einen der
+Zugänge, die dir vergeben sind, und klicke auf **Zuweisen**. **Vorausgewählt
+ist nichts**: Eine Quelle erreicht nur Profile, die du selbst anhakst, ein
+Kinderprofil bekommt also nie aus Versehen eine Quelle. Ein Zugang darf
+mehrere Profile deines Kontos versorgen; ein Profil nutzt pro Quelle höchstens
+einen Zugang. **Wechseln** ändert den Zugang, **Entfernen** nimmt dem Profil
+die Quelle.
+
+Zuweisungen gelten in den Apps sofort.
+
+## Status
+
+Jede Quelle hat einen Status, der auf ihrer Seite steht:
+
+| Status | Bedeutung |
+| --- | --- |
+| Privat | Nur du nutzt sie |
+| Eingereicht | Wartet auf die Entscheidung des Super-Admins |
+| Angenommen | Der Super-Admin darf ihre Zugänge an andere Konten vergeben |
+| Abgelehnt | Der Super-Admin hat abgelehnt. Du nutzt sie weiter und kannst sie erneut einreichen |
+
+Deine eigenen Vergaben und Zuweisungen gelten in jedem Status. Quellen eines
+Super-Admins sind immer angenommen. Wie du eine Quelle mit anderen Konten
+teilst, steht unter
+[Quellen teilen: Einreichen und Vergeben](/Tivio/de/guides/sharing/).
 
 ## Verbindung testen
 
-**Verbindung testen** auf der Seite der Quelle prüft die Adresse und die
-gespeicherten Zugangsdaten. Typische Antworten:
+**Verbindung testen** auf der Seite der Quelle prüft die Adresse und bei
+Jellyfin den Admin-API-Schlüssel. Logins werden beim Anlegen eines Zugangs
+geprüft. Typische Antworten:
 
 | Meldung | Bedeutung |
 | --- | --- |
@@ -158,9 +207,11 @@ beantworten:
 ## Bearbeiten und löschen
 
 Änderungen an einer Quelle gelten sofort für alle Profile, denen sie
-zugewiesen ist. Löschst du eine Quelle, verschwindet sie mit allen
-Zuweisungen und Angeboten, auch aus den Profilen der Konten, denen du sie
-angeboten hast.
+zugewiesen ist. Umbenennen lässt den Status, wie er ist. Änderst du Adresse
+oder Admin-API-Schlüssel einer **angenommenen** Quelle, geht sie zurück auf
+**Eingereicht**: Der Super-Admin muss sie erneut ansehen, und Vergaben an
+andere Konten fallen samt ihrer Zuweisungen weg.
 
-Wie du eine Quelle mit einem anderen Konto teilst, steht unter
-[Angebote](/Tivio/de/guides/offers/).
+Löschst du eine Quelle, verschwindet sie mit allen Zugängen, Vergaben und
+Zuweisungen, auch aus den Profilen anderer Konten, denen ein Zugang vergeben
+war.

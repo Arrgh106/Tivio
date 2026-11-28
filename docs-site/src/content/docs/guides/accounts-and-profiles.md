@@ -3,9 +3,12 @@ title: Accounts and profiles
 description: The first admin, invitation and reset links, passwords and the up to six profiles of an account.
 ---
 
-An **account** belongs to a person or a household and signs in with e-mail and
-password. Each account has up to **6 profiles**, the same profiles the Nuvio
-apps show. Sources are assigned per profile.
+An **account** belongs to one person and signs in with e-mail and password.
+The admin invites people; each account owner then manages their own account.
+Each account has up to **6 profiles**, the same profiles the Nuvio apps show.
+Sources are assigned per profile, and only to the profiles you tick.
+
+Accounts never see each other. Only the admin sees the list of accounts.
 
 ## Public sign-up stays off
 
@@ -32,7 +35,7 @@ password sign-in on.
    Nuvio app against this server, then set `DISABLE_SIGNUP=true` again and run
    `./tivio up`.
 2. Set `TIVIO_BOOTSTRAP_ADMIN_EMAIL=<that address>` in `.env` and run
-   `./tivio up`. At every start Tivio makes this account an instance admin if
+   `./tivio up`. At every start Tivio makes this account an admin if
    exactly one confirmed, not banned account has that address. The log says
    why if it does not.
 3. Once you are admin, you can empty the variable again. All further admins

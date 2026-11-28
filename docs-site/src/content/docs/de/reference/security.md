@@ -63,13 +63,23 @@ Gateway.
   zur Zahl der Proxys passen.
 - **Einladungs- und Reset-Links** funktionieren einmal und laufen ab. Proxys
   schreiben sie unter Umständen ins Log; halte Zugriffslogs privat.
-- **Zugangsdaten der Quellen** sind mit AES-256-GCM verschlüsselt.
-  Admin-Zugangsdaten einer Quelle (Jellyfin-Admin-API-Schlüssel, Token des
-  Plex-Eigentümers) verlassen den Server nie.
+- **Zugangsdaten der Quellen** sind mit AES-256-GCM verschlüsselt und an
+  ihre Zeile gebunden. In der Weboberfläche kann sie niemand zurücklesen,
+  auch der Super-Admin nicht; sie lassen sich nur überschreiben. Der
+  Jellyfin-Admin-API-Schlüssel einer Quelle verlässt den Server nie, und
+  Jellyfin-Passwörter werden gar nicht gespeichert.
+- **Konten bleiben getrennt.** Kein Konto sieht Name, E-Mail oder Existenz
+  eines anderen Kontos. Der Inhaber einer Quelle sieht pro Zugang nur, ob er
+  frei, an ihn vergeben oder verteilt ist; ein Empfänger sieht Name und Typ
+  der Quelle, nie Adresse, Inhaber oder Zugangsdaten.
+- **Profile werden ausdrücklich angehakt.** Keine Quelle erreicht ein Profil,
+  ohne dass der Inhaber oder der Super-Admin sie für dieses Profil gewählt
+  hat.
 - **Netzwerkzugriff.** Quellen von Konten ohne Admin-Recht dürfen nur
   öffentliche Adressen erreichen, geprüft nach der DNS-Auflösung und ohne
-  Weiterleitungen zu folgen. Nur Quellen von Admins dürfen private Adressen
-  erreichen. Siehe
+  Weiterleitungen zu folgen, auch nach der Annahme durch den Super-Admin. Nur
+  Quellen von Admins (auch solche, die der Super-Admin für ein Konto anlegt)
+  dürfen private Adressen erreichen. Siehe
   [Quellen](/Tivio/de/guides/sources/#welche-adressen-tivio-erreichen-darf).
 
 ## Das Add-on und die direkte Wiedergabe
@@ -78,11 +88,12 @@ Der Schlüssel in einer Add-on-Adresse (`/addon/<key>/manifest.json`) ist die
 einzige Authentifizierung des Add-ons. Behandle ihn wie ein Passwort.
 
 Streams laufen direkt vom Medienserver zum Gerät. Die Geräte eines Profils
-bekommen deshalb die öffentliche Adresse des Servers und den eingeschränkten
-Token des Profils. Tivio sorgt dafür, dass ein Gerät nur den Zugang seines
-eigenen Profils oder Angebots bekommt, nie die Zugangsdaten des Eigentümers.
-Gib jedem Profil einen eingeschränkten Benutzer und biete Quellen nur Konten
-an, denen du vertraust.
+bekommen deshalb die öffentliche Adresse des Servers und den Token oder
+Login des Zugangs, der ihm zugewiesen ist. Tivio sorgt dafür, dass ein Gerät
+nur den Zugang bekommt, der seinem eigenen Profil zugewiesen ist, nie den
+Admin-Schlüssel des Inhabers oder den Zugang eines anderen Kontos. Nutze für
+jeden Zugang einen eingeschränkten Benutzer und vergib Zugänge nur an Konten,
+denen du sie anvertraust.
 
 ## Anmeldung per E-Mail
 

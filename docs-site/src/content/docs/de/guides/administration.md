@@ -1,24 +1,29 @@
 ---
 title: Verwaltung
-description: Instanz-Admins verwalten Konten, Einladungs- und Reset-Links, Admin-Rechte, alle Quellen und das Protokoll.
+description: Der Super-Admin verwaltet Konten, Einladungs- und Reset-Links, Admin-Rechte, Einreichungen, Quellen und Vergaben jedes Kontos und das Protokoll.
 ---
 
-Instanz-Admins sehen in der Navigation der Weboberfläche zusätzlich den
-Bereich **Verwaltung**. In der englischen Oberfläche heißt er
+Der Betreiber eines Tivio-Servers ist sein **Super-Admin**. Super-Admins sehen
+in der Navigation der Weboberfläche zusätzlich den Bereich **Verwaltung**. In der englischen Oberfläche heißt er
 **Administration**. Auf dem Handy erreichst du ihn über das Menü ☰.
 
 ## Rollen
 
 | Rolle | Darf |
 | --- | --- |
-| Instanz-Admin | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen, andere Konten zu Admins machen und das wieder entziehen, die Profile jedes Kontos verwalten, alle Quellen auflisten und das Protokoll lesen. Dazu alles, was ein Kontoinhaber mit dem eigenen Konto darf. |
-| Kontoinhaber | Die eigenen Profile und Quellen verwalten, eigene Quellen anderen Konten anbieten, Angebote annehmen oder ablehnen, eigene und angenommene Quellen den eigenen Profilen zuweisen. |
-| Profil (in der App) | Bekommt über das Add-on nur Streams aus den Quellen, die ihm zugewiesen sind. |
+| Super-Admin | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen, andere Konten zu Admins machen und das wieder entziehen. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge an beliebige Konten vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Dazu alles, was ein Kontoinhaber mit dem eigenen Konto darf. |
+| Kontoinhaber | Die eigenen Profile und Quellen verwalten, Zugänge anlegen, an sich selbst vergeben und den eigenen Profilen zuweisen, eine Quelle beim Super-Admin einreichen oder zurückziehen und ihm vergebene Quellen den eigenen Profilen zuweisen. |
+| Profil (in der App) | Bekommt über das Add-on nur Streams aus den Zugängen, die ihm zugewiesen sind. |
 
-Admins können die Quellen anderer Konten nicht bearbeiten oder zuweisen und
-keine Angebote für ein anderes Konto annehmen oder ablehnen. Die Sync-Daten
-der Apps (Bibliothek, Fortschritt, Add-ons, Einstellungen) anderer Konten
-sehen und ändern sie nicht.
+Super-Admins können jede Quelle umbenennen und ihre Adressen ändern,
+gespeicherte Zugangsdaten aber nie lesen, nur überschreiben. Zugänge einer
+eingereichten Quelle löschen kann nur der Inhaber. Die Sync-Daten der Apps
+(Bibliothek, Fortschritt, Add-ons, Einstellungen) anderer Konten sehen und
+ändern Super-Admins nicht.
+
+Konten sehen sich gegenseitig nie: Außerhalb der Verwaltung gibt es keine
+Kontenliste, und ein Inhaber erfährt nie, wer einen Zugang seiner Quelle
+hat.
 
 ## Konten
 
@@ -29,19 +34,33 @@ sehen und ändern sie nicht.
   [Einladungslinks und Reset-Links](/Tivio/de/guides/accounts-and-profiles/#einladungslinks-und-reset-links).
 - **Reset-Link.** Erstellt einen neuen Link für ein vergessenes Passwort.
 - **Profile verwalten.** Öffnet die Profile dieses Kontos.
+- **Quellen verwalten.** Öffnet die eigenen Quellen des Kontos und die
+  Quellen, deren Zugänge ihm vergeben sind. Dort hakst du seine Profile an;
+  vorausgewählt ist nichts. **Quelle hinzufügen** legt eine Quelle an, die dem
+  Konto gehört und sofort angenommen ist.
 - **Sperren.** Beendet die Anmeldung sofort. Keines seiner Profile bekommt
   dann noch Streams. Alle Daten bleiben erhalten, **Entsperren** gibt den
   Zugang zurück.
 - **Löschen.** Löscht das Konto endgültig, mit allen Profilen, Quellen,
-  Angeboten und App-Daten.
+  Vergaben und App-Daten.
 - **Zum Admin machen** und **Admin-Recht entziehen.** Der letzte Admin kann
   nicht entfernt werden, und das eigene Konto kannst du weder sperren noch
   löschen.
 
+## Einreichungen
+
+**Verwaltung → Einreichungen** listet die Quellen, die Konten eingereicht
+haben, mit einer Zahl in der Navigation, solange welche offen sind. Dort
+nimmst du sie an oder lehnst sie ab. Siehe
+[Quellen teilen: Einreichen und Vergeben](/Tivio/de/guides/sharing/#annehmen-und-vergeben-super-admin).
+
 ## Alle Quellen
 
 **Verwaltung → Alle Quellen** listet die Quellen aller Konten mit Name, Typ,
-Eigentümer und Zahlen. Adressen und Zugangsdaten werden hier nicht angezeigt.
+Status, Inhaber, Profilen und Vergaben. Adressen und Zugangsdaten werden hier
+nicht angezeigt. **Öffnen** führt zur Verwaltungsseite der Quelle. Dort
+änderst du Name und Adressen, nimmst sie an oder lehnst sie ab und legst
+Zugänge an und vergibst sie.
 
 ## Protokoll
 

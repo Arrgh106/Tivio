@@ -1,10 +1,10 @@
 ---
 title: Tivio
-description: Self-hosted household backend for the Nuvio apps – your own Jellyfin, Plex and IPTV, managed in one place.
+description: Self-hosted backend for the Nuvio apps – for your family, your friends, or anyone you share your media with.
 template: splash
 hero:
-  title: Your household's media, one backend.
-  tagline: Tivio runs the backend for the Nuvio apps on your own server. You manage accounts and profiles, and decide which of your Jellyfin, Plex and IPTV servers each profile sees.
+  title: Your media, shared your way.
+  tagline: Self-hosted backend for the Nuvio apps – for your family, your friends, or anyone you share your media with. You invite people, and every profile sees exactly the Jellyfin, Plex and IPTV sources chosen for it.
   actions:
     - text: Quick start
       link: /Tivio/getting-started/quick-start/
@@ -36,16 +36,18 @@ import mobileDark from '../../assets/screenshots/overview-mobile-dark.png';
 
 <CardGrid>
 	<Card title="Accounts and profiles" icon="padlock">
-		Each account has up to 6 profiles. A super-admin creates accounts with
+		Each account has up to 6 profiles. The admin invites people with
 		invitation links, so public sign-up stays off.
 	</Card>
-	<Card title="Your own sources" icon="server">
-		Add Jellyfin, Plex and Xtream IPTV servers and assign them per profile,
-		with a separate Jellyfin user or Plex token for each profile.
+	<Card title="Sources with accesses" icon="server">
+		Add Jellyfin, Plex and Xtream IPTV servers, each with a pool of
+		accesses, and tick the profiles that use them. Nothing is preselected,
+		so kids' profiles only get what you choose.
 	</Card>
-	<Card title="Offers to other accounts" icon="random">
-		Offer a source to another household. Each offer has its own restricted
-		access, and the recipient never sees the address or the credentials.
+	<Card title="Submit and grant" icon="random">
+		Account owners submit a source to the admin, who grants single accesses
+		to other accounts. Accounts never see each other, and recipients never
+		see the address or the credentials.
 	</Card>
 	<Card title="Nothing to set up on the TV" icon="puzzle">
 		Tivio installs a managed add-on into each profile. The apps show your

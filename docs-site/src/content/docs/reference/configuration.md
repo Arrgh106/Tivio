@@ -27,7 +27,7 @@ Never commit `.env`.
 | --- | --- | --- |
 | `TIVIO_SECRET_KEY` | generated | 64 hex characters, AES-256-GCM key for stored source credentials and the session cookie. **Never change it.** With a different key the encrypted data in the database and in backups can no longer be read. |
 | `TIVIO_DB_PASSWORD` | generated | Password of the `tivio_app` database role. Set by `./tivio configure` (and `./tivio up`). |
-| `TIVIO_BOOTSTRAP_ADMIN_EMAIL` | empty | Existing account that becomes an instance admin at startup. It must be confirmed and not banned. Empty it once an admin exists. |
+| `TIVIO_BOOTSTRAP_ADMIN_EMAIL` | empty | Existing account that becomes an admin at startup. It must be confirmed and not banned. Empty it once an admin exists. |
 | `TIVIO_TIMEZONE` | `Europe/Berlin` | IANA zone in which the web UI shows and accepts all times. Stored and sent as UTC. An unknown name stops the start. |
 | `TMDB_API_KEY` | empty | TMDB v3 API key. Maps the IMDb ids the apps send to TMDB ids when looking up titles. Optional. |
 

@@ -10,7 +10,7 @@ export default defineConfig({
 		starlight({
 			title: 'Tivio',
 			description:
-				'Self-hosted household backend for the Nuvio apps – your own Jellyfin, Plex and IPTV, managed in one place.',
+				'Self-hosted backend for the Nuvio apps – for your family, your friends, or anyone you share your media with.',
 			logo: {
 				light: './src/assets/tivio-logo-light.svg',
 				dark: './src/assets/tivio-logo-dark.svg',
@@ -46,7 +46,7 @@ export default defineConfig({
 					items: [
 						'guides/accounts-and-profiles',
 						'guides/sources',
-						'guides/offers',
+						'guides/sharing',
 						'guides/administration',
 						'guides/connect-apps',
 					],

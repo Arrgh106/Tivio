@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Selbst gehostetes Haushalts-Backend für die Nuvio-Apps – dein eigenes Jellyfin, Plex und IPTV, an einem Ort verwaltet.</strong>
+  <strong>Selbst gehostetes Backend für die Nuvio-Apps – für deine Familie, deine Freunde oder alle, mit denen du deine Medien teilst.</strong>
 </p>
 
 <p align="center">
@@ -35,24 +35,29 @@
   </picture>
 </p>
 
-Tivio betreibt das Backend für die Nuvio-Apps auf deinem eigenen Server. Dein
-Haushalt bekommt Konten und Profile, und du legst fest, welche deiner
-Medienserver jedes Profil sieht. Die Apps übernehmen diese Quellen von selbst.
-Auf dem Fernseher oder Handy musst du nichts einrichten.
+Tivio betreibt das Backend für die Nuvio-Apps auf deinem eigenen Server. Du
+lädst die Leute ein, mit denen du teilst. Jede Person bekommt ein Konto mit
+Profilen, und jedes Profil sieht genau die Jellyfin-, Plex- und IPTV-Quellen,
+die für es ausgewählt sind. Die Apps übernehmen diese Quellen von selbst. Auf
+dem Fernseher oder Handy musst du nichts einrichten.
 
 ## Funktionen
 
 - **Konten und Profile.** Jedes Konto hat bis zu 6 Profile. Du verwaltest sie
   in der Weboberfläche unter `/manage`.
-- **Eigene Quellen.** Du fügst Jellyfin-, Plex- und Xtream-IPTV-Server hinzu
-  und weist sie einzelnen Profilen zu, auf Wunsch mit eigenem Jellyfin-Benutzer
-  oder Plex-Token pro Profil.
-- **Angebote an andere Konten.** Du bietest eine Quelle einem anderen Konto
-  an, jedes Angebot mit eigenen, eingeschränkten Zugangsdaten. Das Empfänger-Konto
-  weist sie seinen Profilen zu.
-- **Verwaltung.** Ein Super-Admin verwaltet die Konten mit Einladungs- und
-  Reset-Links, sperrt Konten, vergibt Admin-Rechte, sieht alle Quellen und
-  hat ein Protokoll der Änderungen.
+- **Quellen mit Zugängen.** Du fügst Jellyfin-, Plex- und Xtream-IPTV-Server
+  hinzu. Jede Quelle hat einen Vorrat an Zugängen (je ein Jellyfin-Benutzer,
+  Plex-Token oder Xtream-Login), und du hakst die Profile an, die sie nutzen.
+  Vorausgewählt ist nichts, Kinderprofile bekommen also nur, was du für sie
+  auswählst.
+- **Einreichen und Vergeben.** Kontoinhaber können eine Quelle beim
+  Super-Admin einreichen. Er nimmt sie an oder lehnt sie ab und vergibt
+  einzelne Zugänge an andere Konten. Konten sehen sich gegenseitig nie: Der
+  Inhaber sieht nur, ob ein Zugang frei, an ihn vergeben oder verteilt ist.
+- **Verwaltung.** Der Super-Admin verwaltet alle Konten mit Einladungs- und
+  Reset-Links, sperrt Konten, vergibt Admin-Rechte, verwaltet Profile,
+  Quellen und Vergaben jedes Kontos und hat ein Protokoll der Änderungen. Die
+  privaten Sync-Daten der Apps bleiben ihm verschlossen.
 - **Sync-Daten der Apps.** Add-ons, Plugins, Wiedergabefortschritt,
   Bibliothek, Sammlungen, Gesehenes, TV- und Handy-Einstellungen und Geräte
   bleiben auf deinem Server.
@@ -117,8 +122,8 @@ zurück. Das Video selbst läuft nie über Tivio.
 Die vollständige Dokumentation findest du unter
 **[arrgh106.github.io/Tivio/de](https://arrgh106.github.io/Tivio/de/)**. Sie
 behandelt die Installation (Docker Compose, vorhandener Reverse Proxy,
-Unraid), Konten, Quellen, Angebote, die Verbindung der Apps, Sicherungen,
-Updates, Einstellungen und Sicherheit.
+Unraid), Konten, Quellen, Einreichen und Vergeben, die Verbindung der Apps,
+Sicherungen, Updates, Einstellungen und Sicherheit.
 
 Siehe auch [SECURITY.md](SECURITY.md) und [CONTRIBUTING.md](CONTRIBUTING.md)
 (beide auf Englisch).

@@ -90,7 +90,7 @@ Authentifizierung. Das Video läuft direkt vom Medienserver zur App.
 | Daten | Wo |
 | --- | --- |
 | Konten, Profile, Add-ons, Plugins, Bibliothek, Fortschritt, Einstellungen, Geräte | Postgres (Schemas `public`, `auth`) |
-| Quellen, Angebote, Zuweisungen, Add-on-Schlüssel, Admins, Protokoll | Postgres (Schema `tivio`), Zugangsdaten verschlüsselt mit `TIVIO_SECRET_KEY` |
+| Quellen, Zugänge und Vergaben, Profilzuweisungen, Add-on-Schlüssel, Admins, Protokoll | Postgres (Schema `tivio`), Zugangsdaten verschlüsselt mit `TIVIO_SECRET_KEY` |
 | Datei-Metadaten | Postgres (Schema `storage`) |
 | Dateien (Avatare, Cover) | Docker-Volume `tivio_storage-data` |
 | Datenbankdateien | `volumes/db/data/` im Checkout |

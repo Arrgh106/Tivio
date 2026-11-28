@@ -17,7 +17,7 @@ Each backup is a folder under `backups/`, named
 
 | File | Content |
 | --- | --- |
-| `database.dump` | PostgreSQL data (accounts, app sync data, Storage metadata and the `tivio` schema with sources, offers, assignments, add-on keys, admins and audit log) |
+| `database.dump` | PostgreSQL data (accounts, app sync data, Storage metadata and the `tivio` schema with sources, accesses, grants, assignments, add-on keys, admins and audit log) |
 | `storage.tar.gz` | The uploaded files (avatars, covers) |
 | `manifest.env` | Format version, creation time, Git commit and migration count |
 | `SHA256SUMS` | Checksums of the three files |

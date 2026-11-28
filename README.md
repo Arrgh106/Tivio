@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Self-hosted household backend for the Nuvio apps – your own Jellyfin, Plex and IPTV, managed in one place.</strong>
+  <strong>Self-hosted backend for the Nuvio apps – for your family, your friends, or anyone you share your media with.</strong>
 </p>
 
 <p align="center">
@@ -35,23 +35,28 @@
   </picture>
 </p>
 
-Tivio runs the backend for the Nuvio apps on your own server. Your household
-gets accounts and profiles, and you decide which of your media servers each
-profile sees. The apps pick up those sources by themselves, so there is
-nothing to set up on the TV or the phone.
+Tivio runs the backend for the Nuvio apps on your own server. You invite the
+people you share with, each of them gets an account with profiles, and every
+profile sees exactly the Jellyfin, Plex and IPTV sources chosen for it. The
+apps pick up those sources by themselves, so there is nothing to set up on
+the TV or the phone.
 
 ## Features
 
 - **Accounts and profiles.** Each account has up to 6 profiles, managed in the
   web UI at `/manage`.
-- **Your own sources.** Add Jellyfin, Plex and Xtream IPTV servers and assign
-  them per profile, with a separate Jellyfin user or Plex token per profile.
-- **Offers to other accounts.** Offer a source to another account, each offer
-  with its own restricted credential. The recipient assigns it to its
-  profiles.
-- **Administration.** A super-admin manages accounts with invite and reset
-  links, bans accounts, grants admin rights, sees all sources and has an
-  audit log.
+- **Sources with accesses.** Add Jellyfin, Plex and Xtream IPTV servers. Each
+  source has a pool of accesses (a Jellyfin user, a Plex token or an Xtream
+  login each), and you tick the profiles that use them. Nothing is
+  preselected, so kids' profiles only get what you choose for them.
+- **Submit and grant.** Account owners can submit a source to the admin. The
+  admin accepts or rejects it and grants single accesses to other accounts.
+  Accounts never see each other: an owner only sees whether an access is
+  free, theirs or granted to someone else.
+- **Administration.** The admin manages all accounts with invite and reset
+  links, bans accounts, grants admin rights, manages every account's
+  profiles, sources and grants, and has an audit log. The apps' private
+  sync data stays out of reach.
 - **App sync data.** Add-ons, plugins, watch progress, library, collections,
   watched items, TV and mobile settings and devices stay on your server.
 - **A managed add-on per profile.** Tivio installs a Stremio-protocol add-on
@@ -113,8 +118,8 @@ and returns a direct URL. The video never passes through Tivio.
 The full documentation is at
 **[arrgh106.github.io/Tivio](https://arrgh106.github.io/Tivio/)**. It covers
 installation (Docker Compose, existing reverse proxy, Unraid), accounts,
-sources, offers, connecting the apps, backups, updates, configuration and
-security.
+sources, submitting and granting, connecting the apps, backups, updates,
+configuration and security.
 
 See also [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 

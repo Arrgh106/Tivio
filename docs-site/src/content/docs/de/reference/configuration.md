@@ -27,7 +27,7 @@ du `./tivio up`. Committe die `.env` nie.
 | --- | --- | --- |
 | `TIVIO_SECRET_KEY` | erzeugt | 64 Hex-Zeichen, AES-256-GCM-Schlüssel für gespeicherte Zugangsdaten der Quellen und das Sitzungs-Cookie. **Niemals ändern.** Mit einem anderen Schlüssel lassen sich die verschlüsselten Daten in der Datenbank und in Sicherungen nicht mehr lesen. |
 | `TIVIO_DB_PASSWORD` | erzeugt | Passwort der Datenbankrolle `tivio_app`. Wird von `./tivio configure` (und `./tivio up`) gesetzt. |
-| `TIVIO_BOOTSTRAP_ADMIN_EMAIL` | leer | Vorhandenes Konto, das beim Start Instanz-Admin wird. Es muss bestätigt und darf nicht gesperrt sein. Leere die Variable, sobald es einen Admin gibt. |
+| `TIVIO_BOOTSTRAP_ADMIN_EMAIL` | leer | Vorhandenes Konto, das beim Start Super-Admin wird. Es muss bestätigt und darf nicht gesperrt sein. Leere die Variable, sobald es einen Admin gibt. |
 | `TIVIO_TIMEZONE` | `Europe/Berlin` | IANA-Zone, in der die Weboberfläche alle Zeiten anzeigt und annimmt. Gespeichert und übertragen wird UTC. Ein unbekannter Name verhindert den Start. |
 | `TMDB_API_KEY` | leer | API-Schlüssel für TMDB v3. Rechnet die IMDb-IDs, die die Apps schicken, bei der Titelsuche in TMDB-IDs um. Optional. |
 

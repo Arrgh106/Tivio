@@ -18,7 +18,7 @@ Jede Sicherung ist ein Ordner unter `backups/` mit dem Namen
 
 | Datei | Inhalt |
 | --- | --- |
-| `database.dump` | PostgreSQL-Daten (Konten, Sync-Daten der Apps, Storage-Metadaten und das Schema `tivio` mit Quellen, Angeboten, Zuweisungen, Add-on-Schlüsseln, Admins und Protokoll) |
+| `database.dump` | PostgreSQL-Daten (Konten, Sync-Daten der Apps, Storage-Metadaten und das Schema `tivio` mit Quellen, Zugängen, Vergaben, Zuweisungen, Add-on-Schlüsseln, Admins und Protokoll) |
 | `storage.tar.gz` | Die hochgeladenen Dateien (Avatare, Cover) |
 | `manifest.env` | Formatversion, Erstellungszeit, Git-Commit und Anzahl der Migrationen |
 | `SHA256SUMS` | Prüfsummen der drei Dateien |

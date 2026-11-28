@@ -88,7 +88,7 @@ server to the app.
 | Data | Where |
 | --- | --- |
 | Accounts, profiles, add-ons, plugins, library, progress, settings, devices | Postgres (schemas `public`, `auth`) |
-| Sources, offers, assignments, add-on keys, admins, audit log | Postgres (schema `tivio`), credentials encrypted with `TIVIO_SECRET_KEY` |
+| Sources, accesses and grants, profile assignments, add-on keys, admins, audit log | Postgres (schema `tivio`), credentials encrypted with `TIVIO_SECRET_KEY` |
 | File metadata | Postgres (schema `storage`) |
 | Files (avatars, covers) | Docker volume `tivio_storage-data` |
 | Database files | `volumes/db/data/` in the checkout |

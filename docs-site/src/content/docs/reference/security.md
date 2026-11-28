@@ -52,11 +52,20 @@ a domain, requests reach it only through the gateway.
   must match the number of proxies.
 - **Invitation and reset links** work once and expire. Proxies may log them;
   keep access logs private.
-- **Source credentials** are encrypted with AES-256-GCM. Admin credentials of
-  a source (Jellyfin admin API key, Plex owner token) never leave the server.
+- **Source credentials** are encrypted with AES-256-GCM, bound to their row.
+  Nobody can read them back in the web UI, not even the admin; they can only
+  be replaced. The Jellyfin admin API key of a source never leaves the
+  server, and Jellyfin passwords are not stored at all.
+- **Accounts stay apart.** No account sees another account's name, e-mail or
+  existence. The owner of a source sees per access only whether it is free,
+  theirs or granted to someone else; a recipient sees the source's name and
+  type, never its address, owner or credentials.
+- **Profiles are ticked explicitly.** No source reaches a profile unless its
+  owner or the admin chose it for that profile.
 - **Network access.** Sources of non-admin accounts may only reach public
-  addresses, checked after DNS resolution, without following redirects. Only
-  admin-owned sources may reach private addresses. See
+  addresses, checked after DNS resolution, without following redirects, also
+  after the admin accepted them. Only admin-owned sources (including those
+  the admin creates for an account) may reach private addresses. See
   [Sources](/Tivio/guides/sources/#which-addresses-tivio-may-reach).
 
 ## The add-on and direct play
@@ -65,10 +74,11 @@ The key in an add-on URL (`/addon/<key>/manifest.json`) is the only
 authentication of the add-on. Treat it like a password.
 
 Streams go directly from the media server to the device, so the devices of a
-profile receive the server's public address and the profile's restricted
-token. Tivio makes sure that a device only gets the access of its own profile
-or offer, never the owner's credentials. Give each profile a restricted user
-and only offer sources to accounts you trust.
+profile receive the server's public address and the token or login of the
+access assigned to it. Tivio makes sure that a device only gets the access
+assigned to its own profile, never the owner's admin key or another account's
+access. Use restricted users for every access, and only grant accesses to
+accounts you trust with them.
 
 ## E-mail authentication
 

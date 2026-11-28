@@ -1,28 +1,38 @@
 ---
 title: What is Tivio?
-description: Tivio is a self-hosted household backend for the Nuvio apps, with your own Jellyfin, Plex and IPTV servers.
+description: Self-hosted backend for the Nuvio apps – for your family, your friends, or anyone you share your media with.
 ---
 
-Tivio runs the backend for the Nuvio apps on your own server. Your household
-gets accounts and profiles, and you decide which of your media servers each
-profile sees. The apps pick up those sources by themselves, so there is
-nothing to set up on the TV or the phone.
+Self-hosted backend for the Nuvio apps – for your family, your friends, or anyone you share your media with.
+
+Tivio runs the backend for the Nuvio apps on your own server. It suits a
+family, a circle of friends or a small private provider alike. You invite
+the people you share with, each of them gets an account with profiles, and
+every profile sees exactly the Jellyfin, Plex and IPTV sources chosen for it.
+The apps pick up those sources by themselves, so there is nothing to set up
+on the TV or the phone.
 
 ## What it does
 
-- **Accounts and profiles.** Each account has up to 6 profiles. Profile 1 is
-  the primary profile. Accounts are created by an administrator with an
-  invitation link, so public sign-up stays off.
-- **Sources.** An account owner adds Jellyfin, Plex and Xtream (IPTV VOD
-  movies and series) servers and assigns them to profiles. Each profile gets
-  its own restricted access: a Jellyfin user, a Plex token of a restricted
-  user, or an Xtream login.
-- **Offers.** An owner can offer a source to another account. The recipient
-  decides which of its profiles get it, but never sees the address or the
+- **Accounts and profiles.** You, the operator, are the admin. You invite
+  people with an invitation link, so public sign-up stays off. Each account
+  has up to 6 profiles, and its owner manages them.
+- **Sources and accesses.** An account owner adds Jellyfin, Plex and Xtream
+  (IPTV VOD movies and series) servers. Each source has a pool of
+  **accesses**: one Jellyfin user, one Plex token of a restricted user or one
+  Xtream login each. The owner grants accesses to themselves and ticks the
+  profiles that use them. Nothing is preselected, so a kids' profile never
+  gets a source by accident.
+- **Submit and grant.** An owner can submit a source, with its pool of
+  accesses, to the admin. The admin accepts or rejects it and grants single
+  accesses to other accounts. Accounts never see each other: the owner only
+  sees whether an access is free, theirs or granted to someone else, and the
+  recipient sees the source's name and type, never its address or
   credentials.
-- **Administration.** An instance admin creates, bans and deletes accounts,
-  hands out invitation and reset links, makes other accounts admins, sees a
-  list of all sources and reads the audit log.
+- **Administration.** The admin creates, bans and deletes accounts, hands out
+  invitation and reset links, makes other accounts admins, manages the
+  profiles, sources, grants and profile assignments of every account and
+  reads the audit log. Only the apps' private sync data stays out of reach.
 - **App sync data.** Add-ons, plugins, watch progress, library, collections,
   watched items, TV and mobile settings and devices of the Nuvio apps stay on
   your server. You can view and edit them in the web UI.

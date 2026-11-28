@@ -3,10 +3,14 @@ title: Konten und Profile
 description: Der erste Admin, Einladungs- und Reset-Links, Passwörter und die bis zu sechs Profile eines Kontos.
 ---
 
-Ein **Konto** gehört einer Person oder einem Haushalt und meldet sich mit
-E-Mail und Passwort an. Jedes Konto hat bis zu **6 Profile**, dieselben
-Profile, die auch die Nuvio-Apps zeigen. Quellen werden pro Profil
-zugewiesen.
+Ein **Konto** gehört einer Person und meldet sich mit E-Mail und Passwort
+an. Der Super-Admin lädt die Leute ein; danach verwaltet jeder Kontoinhaber
+sein Konto selbst. Jedes Konto hat bis zu **6 Profile**, dieselben Profile,
+die auch die Nuvio-Apps zeigen. Quellen werden pro Profil zugewiesen, und
+zwar nur den Profilen, die du anhakst.
+
+Konten sehen sich gegenseitig nie. Die Liste der Konten sieht nur der
+Super-Admin.
 
 ## Die öffentliche Registrierung bleibt aus
 
@@ -34,7 +38,7 @@ es schaltet auch die Anmeldung mit E-Mail und Passwort ein.
    `./tivio up`, registrierst dich in einer Nuvio-App bei diesem Server,
    setzt danach wieder `DISABLE_SIGNUP=true` und startest `./tivio up`.
 2. Setz `TIVIO_BOOTSTRAP_ADMIN_EMAIL=<diese Adresse>` in der `.env` und starte
-   `./tivio up`. Bei jedem Start macht Tivio dieses Konto zum Instanz-Admin,
+   `./tivio up`. Bei jedem Start macht Tivio dieses Konto zum Super-Admin,
    wenn genau ein bestätigtes, nicht gesperrtes Konto diese Adresse hat. Klappt
    das nicht, steht der Grund im Log.
 3. Sobald du Admin bist, kannst du die Variable wieder leeren. Alle weiteren

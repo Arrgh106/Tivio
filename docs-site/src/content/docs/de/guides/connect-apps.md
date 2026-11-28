@@ -71,8 +71,8 @@ Streams als „Tivio“ mit dem Namen der Quelle, zum Beispiel
 
 Zeigt ein Profil keine Tivio-Streams:
 
-- Prüf, ob dem Profil eine Quelle zugewiesen ist und sein Zugang hinterlegt
-  ist („Zugewiesen · eigener Zugang“ oder „Zugewiesen · Zugang der Quelle“).
+- Prüf auf der Seite der Quelle, ob das Profil angehakt ist und einen Zugang
+  nutzt („Nutzt: …“). Automatisch wird nichts zugewiesen.
 - Prüf, ob das Profil in der App eigene Add-ons nutzt und nicht die von
   Profil 1. Sonst zeigt die Übersicht in der Weboberfläche eine Warnung.
 - Neue Titel erscheinen bei Jellyfin und Plex nach spätestens 15 Minuten.

@@ -1,29 +1,42 @@
 ---
 title: Was ist Tivio?
-description: Tivio ist ein selbst gehostetes Haushalts-Backend für die Nuvio-Apps, mit deinen eigenen Jellyfin-, Plex- und IPTV-Servern.
+description: Selbst gehostetes Backend für die Nuvio-Apps – für deine Familie, deine Freunde oder alle, mit denen du deine Medien teilst.
 ---
 
-Tivio betreibt das Backend für die Nuvio-Apps auf deinem eigenen Server. Dein
-Haushalt bekommt Konten und Profile, und du legst fest, welche deiner
-Medienserver jedes Profil sieht. Die Apps übernehmen diese Quellen von selbst.
-Auf dem Fernseher oder Handy musst du nichts einrichten.
+Selbst gehostetes Backend für die Nuvio-Apps – für deine Familie, deine Freunde oder alle, mit denen du deine Medien teilst.
+
+Tivio betreibt das Backend für die Nuvio-Apps auf deinem eigenen Server. Es
+passt für eine Familie, einen Freundeskreis oder einen kleinen privaten
+Anbieter gleichermaßen. Du lädst die Leute ein, mit denen du teilst. Jede
+Person bekommt ein Konto mit Profilen, und jedes Profil sieht genau die
+Jellyfin-, Plex- und IPTV-Quellen, die für es ausgewählt sind. Die Apps
+übernehmen diese Quellen von selbst. Auf dem Fernseher oder Handy musst du
+nichts einrichten.
 
 ## Was Tivio kann
 
-- **Konten und Profile.** Jedes Konto hat bis zu 6 Profile. Profil 1 ist das
-  Hauptprofil. Konten legt ein Admin mit einem Einladungslink an, die
-  öffentliche Registrierung bleibt aus.
-- **Quellen.** Wer ein Konto besitzt, fügt Jellyfin-, Plex- und Xtream-Server
-  (IPTV-VOD mit Filmen und Serien) hinzu und weist sie Profilen zu. Jedes
-  Profil bekommt einen eigenen, eingeschränkten Zugang: einen
-  Jellyfin-Benutzer, den Plex-Token eines eingeschränkten Benutzers oder einen
-  Xtream-Zugang.
-- **Angebote.** Du kannst eine Quelle einem anderen Konto anbieten. Das
-  Empfänger-Konto entscheidet, welche seiner Profile sie bekommen, sieht aber
-  nie die Adresse oder die Zugangsdaten.
-- **Verwaltung.** Ein Instanz-Admin legt Konten an, sperrt und löscht sie,
-  gibt Einladungs- und Reset-Links heraus, macht andere Konten zu Admins,
-  sieht eine Liste aller Quellen und liest das Protokoll.
+- **Konten und Profile.** Du als Betreiber bist der Super-Admin. Du lädst
+  Leute mit einem Einladungslink ein, die öffentliche Registrierung bleibt
+  aus. Jedes Konto hat bis zu 6 Profile, und sein Inhaber verwaltet sie
+  selbst.
+- **Quellen und Zugänge.** Ein Kontoinhaber fügt Jellyfin-, Plex- und
+  Xtream-Server (IPTV-VOD mit Filmen und Serien) hinzu. Jede Quelle hat einen
+  Vorrat an **Zugängen**: je einen Jellyfin-Benutzer, den Plex-Token eines
+  eingeschränkten Benutzers oder einen Xtream-Login. Der Inhaber vergibt
+  Zugänge an sich selbst und hakt die Profile an, die sie nutzen.
+  Vorausgewählt ist nichts, ein Kinderprofil bekommt also nie aus Versehen
+  eine Quelle.
+- **Einreichen und Vergeben.** Ein Inhaber kann eine Quelle samt ihrem
+  Zugangsvorrat beim Super-Admin einreichen. Der nimmt sie an oder lehnt sie
+  ab und vergibt einzelne Zugänge an andere Konten. Konten sehen sich
+  gegenseitig nie: Der Inhaber sieht nur, ob ein Zugang frei, an ihn vergeben
+  oder verteilt ist, und der Empfänger sieht Name und Typ der Quelle, nie
+  Adresse oder Zugangsdaten.
+- **Verwaltung.** Der Super-Admin legt Konten an, sperrt und löscht sie, gibt
+  Einladungs- und Reset-Links heraus, macht andere Konten zu Admins,
+  verwaltet Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos und
+  liest das Protokoll. Nur die privaten Sync-Daten der Apps bleiben ihm
+  verschlossen.
 - **Sync-Daten der Apps.** Add-ons, Plugins, Fortschritt, Bibliothek,
   Sammlungen, Gesehenes, TV- und Mobile-Einstellungen und Geräte der
   Nuvio-Apps bleiben auf deinem Server. Du kannst sie in der Weboberfläche

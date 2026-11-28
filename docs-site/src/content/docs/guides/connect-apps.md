@@ -67,8 +67,8 @@ source name, for example `Jellyfin · 1080p · DE`.
 
 If a profile shows no Tivio streams:
 
-- Check that the profile has a source assigned and that its access is set
-  (“Assigned · own access” or “Assigned · source login”).
+- Check on the source page that the profile is ticked and uses an access
+  (“Uses: …”). Nothing is assigned automatically.
 - Check that the profile uses its own add-ons in the app, not those of
   profile 1. The overview in the web UI shows a warning otherwise.
 - New titles appear after at most 15 minutes on Jellyfin and Plex. See
