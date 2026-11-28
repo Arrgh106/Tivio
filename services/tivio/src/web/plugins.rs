@@ -8,7 +8,7 @@ use super::sync_list::{self, ListKind, ListTexts};
 use crate::AppState;
 use crate::i18n::Texts;
 
-static PLUGINS: ListKind = ListKind {
+pub(super) static PLUGINS: ListKind = ListKind {
     table: "plugins",
     base: "/manage/plugins",
     id_prefix: "plugin",

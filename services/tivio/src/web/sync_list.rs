@@ -595,6 +595,34 @@ pub(super) async fn installed_addons(
         .collect())
 }
 
+/// Names of the enabled entries of the add-on (`plugins = false`) or plugin
+/// list `profile` uses, as the dashboard offers them for the auto-play
+/// filters.
+pub(super) async fn enabled_names(
+    api: &UserApi<'_>,
+    account: &Account,
+    profile: &SyncProfile,
+    plugins: bool,
+) -> Result<Vec<String>, NuvioError> {
+    let kind = if plugins {
+        &super::plugins::PLUGINS
+    } else {
+        &super::addons::ADDONS
+    };
+    let source = if (kind.uses_primary)(profile) {
+        1
+    } else {
+        profile.index
+    };
+    Ok(read_rows(kind, api, account, source)
+        .await?
+        .into_iter()
+        .filter(|row| row.enabled)
+        .filter_map(|row| row.name.map(|n| n.trim().to_owned()))
+        .filter(|n| !n.is_empty())
+        .collect())
+}
+
 /// Indices of the rows that can be moved (all but the managed ones), in order.
 fn movable_positions(rows: &[Row]) -> Vec<usize> {
     rows.iter()

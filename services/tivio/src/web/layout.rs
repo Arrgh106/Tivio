@@ -104,7 +104,7 @@ fn groups(t: &'static Texts, is_admin: bool, active: Nav, open_offers: i64) -> V
                 ),
                 link(
                     Nav::MobileSettings,
-                    "/manage/mobile-einstellungen",
+                    "/manage/mobil-einstellungen",
                     t.nav_mobile_settings,
                 ),
             ],

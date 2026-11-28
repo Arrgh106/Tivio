@@ -473,4 +473,94 @@
   .test-error {
     @apply text-danger;
   }
+
+  /* TV and mobile settings (Nuvio "TV Settings" / "Mobile Settings"):
+     option tiles are radio buttons or checkboxes, switches are checkboxes
+     (no script). */
+  .alert-ok {
+    @apply rounded-field border border-line bg-card px-4 py-3 text-sm font-medium text-ok;
+  }
+  .settings-search {
+    @apply flex max-w-xl items-center gap-2;
+  }
+  .settings-search-input {
+    @apply h-10 text-sm;
+  }
+  .settings-tabs {
+    @apply flex flex-wrap gap-1.5 border-b border-line pb-3;
+  }
+  .settings-tab {
+    @apply inline-flex h-9 items-center rounded-pill px-3.5 text-[0.8125rem] font-medium text-muted transition-colors hover:bg-hover hover:text-fg;
+  }
+  .settings-tab-active {
+    @apply bg-fg text-bg hover:bg-fg hover:text-bg;
+  }
+  .settings-group {
+    @apply overflow-hidden rounded-card border border-line;
+  }
+  .setting-row {
+    @apply grid min-w-0 gap-3 px-5 py-5 sm:px-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] lg:gap-8;
+  }
+  .setting-row-error {
+    @apply bg-danger-bg;
+  }
+  .setting-label {
+    @apply block text-sm font-semibold text-fg;
+  }
+  .setting-help {
+    @apply mt-1 max-w-2xl text-[0.75rem] leading-relaxed text-muted;
+  }
+  .setting-error {
+    @apply mt-2 text-[0.8125rem] font-medium text-danger;
+  }
+  .switch-row {
+    @apply inline-flex cursor-pointer items-center;
+  }
+  .switch {
+    @apply relative h-7 w-12 shrink-0 cursor-pointer appearance-none rounded-pill border border-field-border bg-field transition-colors;
+  }
+  .switch::after {
+    content: "";
+    @apply absolute top-0.5 left-0.5 size-[1.375rem] rounded-full bg-fg/45 transition-all;
+  }
+  .switch:checked {
+    @apply border-fg bg-fg;
+  }
+  .switch:checked::after {
+    @apply left-[1.375rem] bg-bg;
+  }
+  .tile-grid {
+    @apply grid grid-cols-2 gap-2 sm:grid-cols-3;
+  }
+  .tile {
+    @apply relative flex min-w-0 cursor-pointer flex-col gap-0.5 rounded-field border border-field-border bg-field px-3 py-2.5 text-sm font-semibold text-fg/75 transition-colors hover:border-fg/30 hover:text-fg;
+  }
+  .tile:has(.tile-input:checked) {
+    @apply border-fg bg-fg text-bg;
+  }
+  .tile:has(.tile-input:focus-visible) {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+  .tile-input {
+    @apply absolute size-px overflow-hidden opacity-0;
+  }
+  .tile-title {
+    @apply inline-flex min-w-0 items-center gap-2 break-words;
+  }
+  .tile-swatch {
+    @apply size-4 shrink-0;
+  }
+  .tile-help {
+    @apply text-[0.75rem] font-normal leading-snug opacity-70;
+  }
+  .settings-number {
+    @apply h-10 max-w-40 text-sm;
+  }
+  .settings-color {
+    @apply h-10 max-w-48 text-sm;
+  }
+  .settings-textarea {
+    @apply h-auto min-h-32 py-3 font-mono text-[0.8125rem] leading-relaxed;
+  }
 }

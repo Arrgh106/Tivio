@@ -335,16 +335,6 @@ struct Ctx<'a> {
     stand: String,
 }
 
-/// The page cannot be loaded. A Kong `401` after a successful renewal is
-/// not a reason to log out (only a refused refresh is).
-fn load_failure(page: &SyncPage<'_>, error: NuvioError) -> Response {
-    if error == NuvioError::Unauthorized && !page.api.session_ended() {
-        let (status, message) = sync::failure_parts(page.t(), NuvioError::Unavailable);
-        return page.error_page(status, message);
-    }
-    page.fail(error)
-}
-
 impl<'a> Ctx<'a> {
     async fn load(req: &'a SyncRequest, api: &'a UserApi<'a>) -> Result<Ctx<'a>, Box<Response>> {
         let t = req.lang.texts();
@@ -355,7 +345,7 @@ impl<'a> Ctx<'a> {
                 json!({"p_profile_id": page.profil}),
             )
             .await
-            .map_err(|e| Box::new(load_failure(&page, e)))?;
+            .map_err(|e| Box::new(page.load_failure(e)))?;
         let row = match pulled {
             Value::Array(mut rows) if !rows.is_empty() => rows.swap_remove(0),
             Value::Object(row) => Value::Object(row),

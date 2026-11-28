@@ -1,0 +1,3167 @@
+{
+  "platform": "mobile",
+  "default_version": 3,
+  "categories": [
+    {
+      "id": "layout",
+      "label_en": "Layout",
+      "label_de": "Layout",
+      "help_en": "Theme, display, poster cards, and Continue Watching",
+      "help_de": "Design, Anzeige, Posterkarten und „Weiterschauen“",
+      "groups": [
+        {
+          "label_en": "THEME",
+          "label_de": "Design",
+          "help_en": "Choose the color theme used across the app",
+          "help_de": "Farbschema der gesamten App wählen",
+          "fields": [
+            {
+              "path": "theme_settings.selected_theme",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "swatches",
+              "label_en": "Theme",
+              "label_de": "Design",
+              "default": "WHITE",
+              "options": [
+                {
+                  "value": "CRIMSON",
+                  "label_en": "Crimson",
+                  "label_de": "Karmesin",
+                  "color": "#E53935"
+                },
+                {
+                  "value": "OCEAN",
+                  "label_en": "Ocean",
+                  "label_de": "Ozean",
+                  "color": "#1E88E5"
+                },
+                {
+                  "value": "VIOLET",
+                  "label_en": "Violet",
+                  "label_de": "Violett",
+                  "color": "#7E57C2"
+                },
+                {
+                  "value": "EMERALD",
+                  "label_en": "Emerald",
+                  "label_de": "Smaragd",
+                  "color": "#43A047"
+                },
+                {
+                  "value": "AMBER",
+                  "label_en": "Amber",
+                  "label_de": "Bernstein",
+                  "color": "#FFB300"
+                },
+                {
+                  "value": "ROSE",
+                  "label_en": "Rose",
+                  "label_de": "Rosé",
+                  "color": "#EC407A"
+                },
+                {
+                  "value": "WHITE",
+                  "label_en": "White",
+                  "label_de": "Weiß",
+                  "color": "#F7F7F4"
+                },
+                {
+                  "value": "GOLD",
+                  "label_en": "Gold",
+                  "label_de": "Gold",
+                  "color": "#FFD45C",
+                  "supporter_only": true
+                },
+                {
+                  "value": "JADE",
+                  "label_en": "Jade",
+                  "label_de": "Jade",
+                  "color": "#7BF08D",
+                  "supporter_only": true
+                },
+                {
+                  "value": "ROSE_GOLD",
+                  "label_en": "Rose Gold",
+                  "label_de": "Roségold",
+                  "color": "#FFB37A",
+                  "supporter_only": true
+                },
+                {
+                  "value": "ARCTIC_BLUE",
+                  "label_en": "Arctic Blue",
+                  "label_de": "Arktisblau",
+                  "color": "#4DE3FF",
+                  "supporter_only": true
+                },
+                {
+                  "value": "GRAPHITE",
+                  "label_en": "Graphite",
+                  "label_de": "Graphit",
+                  "color": "#AAB2BE",
+                  "supporter_only": true
+                }
+              ]
+            },
+            {
+              "path": "theme_settings.amoled_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "AMOLED Black",
+              "label_de": "AMOLED-Schwarz",
+              "help_en": "Use pure black app backgrounds.",
+              "help_de": "Reinschwarze Hintergründe in der App.",
+              "default": false
+            },
+            {
+              "path": "theme_settings.liquid_glass_native_tab_bar_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Liquid Glass",
+              "label_de": "Liquid Glass",
+              "help_en": "Use the native translucent tab bar where available.",
+              "help_de": "Native durchscheinende Tab-Leiste, wo verfügbar.",
+              "default": false
+            }
+          ]
+        },
+        {
+          "label_en": "Poster Card Style",
+          "label_de": "Posterkarten",
+          "help_en": "Tune the poster card dimensions and labels",
+          "help_de": "Maße und Beschriftungen der Posterkarten anpassen",
+          "fields": [
+            {
+              "path": "poster_card_style_settings_payload.widthDp",
+              "storage": "payload",
+              "blob_type": "int",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Width",
+              "label_de": "Breite",
+              "default": 126,
+              "options": [
+                {
+                  "value": 104,
+                  "label_en": "Compact",
+                  "label_de": "Kompakt"
+                },
+                {
+                  "value": 112,
+                  "label_en": "Dense",
+                  "label_de": "Dicht"
+                },
+                {
+                  "value": 120,
+                  "label_en": "Standard",
+                  "label_de": "Standard"
+                },
+                {
+                  "value": 126,
+                  "label_en": "Balanced",
+                  "label_de": "Ausgewogen"
+                },
+                {
+                  "value": 134,
+                  "label_en": "Comfort",
+                  "label_de": "Bequem"
+                },
+                {
+                  "value": 140,
+                  "label_en": "Large",
+                  "label_de": "Groß"
+                }
+              ],
+              "also_scaled": {
+                "path": "poster_card_style_settings_payload.heightDp",
+                "blob_type": "int",
+                "factor": 1.5
+              }
+            },
+            {
+              "path": "poster_card_style_settings_payload.cornerRadiusDp",
+              "storage": "payload",
+              "blob_type": "int",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Corner Radius",
+              "label_de": "Eckenradius",
+              "default": 12,
+              "options": [
+                {
+                  "value": 0,
+                  "label_en": "Sharp",
+                  "label_de": "Eckig"
+                },
+                {
+                  "value": 4,
+                  "label_en": "Subtle",
+                  "label_de": "Dezent"
+                },
+                {
+                  "value": 8,
+                  "label_en": "Classic",
+                  "label_de": "Klassisch"
+                },
+                {
+                  "value": 12,
+                  "label_en": "Rounded",
+                  "label_de": "Abgerundet"
+                },
+                {
+                  "value": 16,
+                  "label_en": "Pill",
+                  "label_de": "Pille"
+                }
+              ]
+            },
+            {
+              "path": "poster_card_style_settings_payload.catalogLandscapeModeEnabled",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Landscape Posters",
+              "label_de": "Poster im Querformat",
+              "default": false
+            },
+            {
+              "path": "poster_card_style_settings_payload.hideLabelsEnabled",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Hide labels",
+              "label_de": "Beschriftungen ausblenden",
+              "default": false
+            }
+          ]
+        },
+        {
+          "label_en": "Card Depth",
+          "label_de": "Kartentiefe",
+          "help_en": "Add edge light and a soft sheen to cards across the app",
+          "help_de": "Kantenlicht und sanfter Glanz für Karten in der ganzen App",
+          "fields": [
+            {
+              "path": "card_depth_style_settings_payload.enabled",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Enable Card Depth",
+              "label_de": "Kartentiefe aktivieren",
+              "help_en": "Add dimensional edge lighting to supported cards.",
+              "help_de": "Räumliche Kantenbeleuchtung für unterstützte Karten.",
+              "default": false
+            },
+            {
+              "path": "card_depth_style_settings_payload.edgeStrength",
+              "storage": "payload",
+              "blob_type": "int",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Edge Glow",
+              "label_de": "Kantenleuchten",
+              "default": 28,
+              "options": [
+                {
+                  "value": 28,
+                  "label_en": "Subtle",
+                  "label_de": "Dezent"
+                },
+                {
+                  "value": 42,
+                  "label_en": "Balanced",
+                  "label_de": "Ausgewogen"
+                },
+                {
+                  "value": 56,
+                  "label_en": "Bold",
+                  "label_de": "Fett"
+                }
+              ],
+              "visible_when": [
+                {
+                  "path": "card_depth_style_settings_payload.enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            },
+            {
+              "path": "card_depth_style_settings_payload.sheenStrength",
+              "storage": "payload",
+              "blob_type": "int",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Top Sheen",
+              "label_de": "Glanz oben",
+              "default": 10,
+              "options": [
+                {
+                  "value": 0,
+                  "label_en": "Off",
+                  "label_de": "Aus"
+                },
+                {
+                  "value": 10,
+                  "label_en": "Soft",
+                  "label_de": "Sanft"
+                },
+                {
+                  "value": 16,
+                  "label_en": "Bright",
+                  "label_de": "Hell"
+                }
+              ],
+              "visible_when": [
+                {
+                  "path": "card_depth_style_settings_payload.enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            },
+            {
+              "path": "card_depth_style_settings_payload.edgeCoverage",
+              "storage": "payload",
+              "blob_type": "int",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Edge Coverage",
+              "label_de": "Kantenabdeckung",
+              "default": 0,
+              "options": [
+                {
+                  "value": 0,
+                  "label_en": "Top only",
+                  "label_de": "Nur oben"
+                },
+                {
+                  "value": 50,
+                  "label_en": "Half",
+                  "label_de": "Halb"
+                },
+                {
+                  "value": 100,
+                  "label_en": "Full outline",
+                  "label_de": "Volle Kante"
+                }
+              ],
+              "visible_when": [
+                {
+                  "path": "card_depth_style_settings_payload.enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            },
+            {
+              "path": "card_depth_style_settings_payload.postersEnabled",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Posters",
+              "label_de": "Poster",
+              "help_en": "Apply card depth to posters.",
+              "help_de": "Kartentiefe für Poster.",
+              "default": true,
+              "visible_when": [
+                {
+                  "path": "card_depth_style_settings_payload.enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            },
+            {
+              "path": "card_depth_style_settings_payload.continueWatchingEnabled",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Continue Watching",
+              "label_de": "Weiterschauen",
+              "help_en": "Apply card depth to continue watching.",
+              "help_de": "Kartentiefe für „Weiterschauen“.",
+              "default": true,
+              "visible_when": [
+                {
+                  "path": "card_depth_style_settings_payload.enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            },
+            {
+              "path": "card_depth_style_settings_payload.episodeCardsEnabled",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Episode Cards",
+              "label_de": "Episodenkarten",
+              "help_en": "Apply card depth to episode cards.",
+              "help_de": "Kartentiefe für Episodenkarten.",
+              "default": true,
+              "visible_when": [
+                {
+                  "path": "card_depth_style_settings_payload.enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            },
+            {
+              "path": "card_depth_style_settings_payload.castEnabled",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Cast",
+              "label_de": "Besetzung",
+              "help_en": "Apply card depth to cast.",
+              "help_de": "Kartentiefe für die Besetzung.",
+              "default": true,
+              "visible_when": [
+                {
+                  "path": "card_depth_style_settings_payload.enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            },
+            {
+              "path": "card_depth_style_settings_payload.trailersEnabled",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Trailers",
+              "label_de": "Trailer",
+              "help_en": "Apply card depth to trailers.",
+              "help_de": "Kartentiefe für Trailer.",
+              "default": true,
+              "visible_when": [
+                {
+                  "path": "card_depth_style_settings_payload.enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "label_en": "Continue Watching",
+          "label_de": "Weiterschauen",
+          "help_en": "Control visibility, card style, and Up Next behavior",
+          "help_de": "Sichtbarkeit, Kartenstil und „Als Nächstes“",
+          "fields": [
+            {
+              "path": "continue_watching_settings_payload.isVisible",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Show Continue Watching",
+              "label_de": "„Weiterschauen“ anzeigen",
+              "default": true
+            },
+            {
+              "path": "continue_watching_settings_payload.style",
+              "storage": "payload",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Card Style",
+              "label_de": "Kartenstil",
+              "default": "Card",
+              "options": [
+                {
+                  "value": "Card",
+                  "label_en": "Card",
+                  "label_de": "Karte"
+                },
+                {
+                  "value": "Wide",
+                  "label_en": "Wide",
+                  "label_de": "Breit"
+                },
+                {
+                  "value": "Poster",
+                  "label_en": "Poster",
+                  "label_de": "Poster"
+                }
+              ]
+            },
+            {
+              "path": "continue_watching_settings_payload.use_episode_thumbnails_in_cw",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Prefer Episode Thumbnails in Continue Watching",
+              "label_de": "Episodenbilder in „Weiterschauen“ bevorzugen",
+              "default": true
+            },
+            {
+              "path": "continue_watching_settings_payload.upNextFromFurthestEpisode",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Up Next From Furthest Episode",
+              "label_de": "„Als Nächstes“ ab der weitesten Episode",
+              "default": true
+            },
+            {
+              "path": "continue_watching_settings_payload.show_unaired_next_up",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Show Unaired Next Up Episodes",
+              "label_de": "Unausgestrahlte nächste Episoden anzeigen",
+              "default": true
+            },
+            {
+              "path": "continue_watching_settings_payload.blur_continue_watching_next_up",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Blur Unwatched in Continue Watching",
+              "label_de": "Ungesehenes in „Weiterschauen“ verwischen",
+              "default": false,
+              "visible_when": [
+                {
+                  "path": "continue_watching_settings_payload.use_episode_thumbnails_in_cw",
+                  "op": "truthy",
+                  "default": true
+                }
+              ]
+            },
+            {
+              "path": "continue_watching_settings_payload.showResumePromptOnLaunch",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Resume prompt on launch",
+              "label_de": "Beim Start Fortsetzen anbieten",
+              "default": true
+            },
+            {
+              "path": "continue_watching_settings_payload.sort_mode",
+              "storage": "payload",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Sort Order",
+              "label_de": "Sortierung",
+              "default": "DEFAULT",
+              "options": [
+                {
+                  "value": "DEFAULT",
+                  "label_en": "Default",
+                  "label_de": "Standard"
+                },
+                {
+                  "value": "STREAMING_STYLE",
+                  "label_en": "Streaming Style",
+                  "label_de": "Wie Streamingdienste"
+                },
+                {
+                  "value": "SPLIT_UPCOMING",
+                  "label_en": "Split Upcoming",
+                  "label_de": "Kommendes getrennt"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wiedergabe",
+      "label_en": "Playback",
+      "label_de": "Wiedergabe",
+      "help_en": "Player, subtitles, stream selection, and next episode behavior",
+      "help_de": "Player, Untertitel, Stream-Auswahl und nächste Episode",
+      "groups": [
+        {
+          "label_en": "PLAYER",
+          "label_de": "Player",
+          "help_en": "Core player behavior",
+          "help_de": "Grundlegendes Player-Verhalten",
+          "fields": [
+            {
+              "path": "player_settings.show_loading_overlay",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Loading Overlay",
+              "label_de": "Ladebildschirm",
+              "help_en": "Show artwork and details while the player prepares.",
+              "help_de": "Bilder und Details zeigen, während der Player lädt.",
+              "default": true
+            },
+            {
+              "path": "player_settings.show_parental_guide",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Content Warnings",
+              "label_de": "Inhaltswarnungen",
+              "help_en": "Show parental guidance when playback starts.",
+              "help_de": "Hinweise zum Jugendschutz beim Start der Wiedergabe zeigen.",
+              "default": true
+            },
+            {
+              "path": "player_settings.resize_mode",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Resize Mode",
+              "label_de": "Bildanpassung",
+              "default": "Fit",
+              "options": [
+                {
+                  "value": "Fit",
+                  "label_en": "Fit",
+                  "label_de": "Einpassen"
+                },
+                {
+                  "value": "Fill",
+                  "label_en": "Fill",
+                  "label_de": "Ausfüllen"
+                },
+                {
+                  "value": "Zoom",
+                  "label_en": "Zoom",
+                  "label_de": "Zoomen"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.hold_to_speed_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Hold to speed",
+              "label_de": "Halten zum Beschleunigen",
+              "default": true
+            },
+            {
+              "path": "player_settings.touch_gestures_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Touch Gestures",
+              "label_de": "Touch-Gesten",
+              "help_en": "Allow swipes and double-taps on the player surface to seek, adjust brightness, or adjust volume.",
+              "help_de": "Wischen und Doppeltippen auf dem Player zum Spulen und zum Ändern von Helligkeit oder Lautstärke.",
+              "default": true
+            },
+            {
+              "path": "player_settings.hold_to_speed_value",
+              "storage": "typed",
+              "blob_type": "float",
+              "type": "float",
+              "widget": "slider",
+              "label_en": "Speed value",
+              "label_de": "Geschwindigkeit",
+              "default": 2,
+              "min": 1.25,
+              "max": 3,
+              "step": 0.25,
+              "unit": "x",
+              "visible_when": [
+                {
+                  "path": "player_settings.hold_to_speed_enabled",
+                  "op": "truthy",
+                  "default": true
+                }
+              ]
+            },
+            {
+              "path": "player_settings.external_player_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "External player",
+              "label_de": "Externer Player",
+              "default": false
+            },
+            {
+              "path": "player_settings.external_player_forward_subtitles",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Forward subtitles",
+              "label_de": "Untertitel weitergeben",
+              "default": false,
+              "visible_when": [
+                {
+                  "path": "player_settings.external_player_enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            },
+            {
+              "path": "player_settings.external_player_send_skip_segments",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Send Intro and Outro Timestamps",
+              "label_de": "Zeitstempel für Intro und Outro senden",
+              "help_en": "Forward known skip-segment timestamps to supported external players.",
+              "help_de": "Bekannte Zeitstempel zum Überspringen an unterstützte externe Player weitergeben.",
+              "default": false,
+              "visible_when": [
+                {
+                  "path": "player_settings.external_player_enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            },
+            {
+              "path": "player_settings.external_player_id",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "text",
+              "widget": "text",
+              "label_en": "External player app",
+              "label_de": "App des externen Players",
+              "default": "",
+              "maxlen": 500,
+              "visible_when": [
+                {
+                  "path": "player_settings.external_player_enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "label_en": "ANDROID DECODER",
+          "label_de": "Android-Decoder",
+          "help_en": "Playback engine and decoder behavior used by Android clients",
+          "help_de": "Wiedergabe-Engine und Decoder der Android-Apps",
+          "fields": [
+            {
+              "path": "player_settings.android_playback_engine",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Playback Engine",
+              "label_de": "Wiedergabe-Engine",
+              "default": "Auto",
+              "options": [
+                {
+                  "value": "Auto",
+                  "label_en": "Auto",
+                  "label_de": "Automatisch"
+                },
+                {
+                  "value": "ExoPlayer",
+                  "label_en": "ExoPlayer",
+                  "label_de": "ExoPlayer"
+                },
+                {
+                  "value": "Libmpv",
+                  "label_en": "libmpv",
+                  "label_de": "libmpv"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.android_libmpv_video_output",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "libmpv Video Output",
+              "label_de": "libmpv-Videoausgabe",
+              "default": "GpuNext",
+              "options": [
+                {
+                  "value": "GpuNext",
+                  "label_en": "GPU next",
+                  "label_de": "GPU next",
+                  "help_en": "Modern renderer with higher-quality processing.",
+                  "help_de": "Moderner Renderer mit hochwertigerer Verarbeitung."
+                },
+                {
+                  "value": "Gpu",
+                  "label_en": "GPU",
+                  "label_de": "GPU",
+                  "help_en": "Compatibility renderer for devices with GPU next issues.",
+                  "help_de": "Kompatibler Renderer für Geräte mit Problemen bei „GPU next“."
+                }
+              ],
+              "visible_when": [
+                {
+                  "path": "player_settings.android_playback_engine",
+                  "op": "ne",
+                  "value": "ExoPlayer",
+                  "default": "Auto"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.android_libmpv_hardware_decoding_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "libmpv Hardware Decoding",
+              "label_de": "libmpv-Hardwaredekodierung",
+              "default": true,
+              "visible_when": [
+                {
+                  "path": "player_settings.android_playback_engine",
+                  "op": "ne",
+                  "value": "ExoPlayer",
+                  "default": "Auto"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.android_libmpv_yuv420p_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Force YUV420p Output",
+              "label_de": "YUV420p-Ausgabe erzwingen",
+              "help_en": "Use a broadly compatible pixel format for libmpv output.",
+              "help_de": "Weithin kompatibles Pixelformat für die libmpv-Ausgabe verwenden.",
+              "default": false,
+              "visible_when": [
+                {
+                  "path": "player_settings.android_playback_engine",
+                  "op": "ne",
+                  "value": "ExoPlayer",
+                  "default": "Auto"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.decoder_priority",
+              "storage": "typed",
+              "blob_type": "int",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Decoder Priority",
+              "label_de": "Decoder-Priorität",
+              "default": 1,
+              "options": [
+                {
+                  "value": 0,
+                  "label_en": "Device only",
+                  "label_de": "Nur Gerät"
+                },
+                {
+                  "value": 1,
+                  "label_en": "Prefer device",
+                  "label_de": "Gerät bevorzugen"
+                },
+                {
+                  "value": 2,
+                  "label_en": "Prefer app",
+                  "label_de": "App bevorzugen"
+                }
+              ],
+              "visible_when": [
+                {
+                  "path": "player_settings.android_playback_engine",
+                  "op": "ne",
+                  "value": "Libmpv",
+                  "default": "Auto"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.map_dv7_to_hevc",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Map Dolby Vision Profile 7 to HEVC",
+              "label_de": "Dolby Vision Profil 7 auf HEVC abbilden",
+              "help_en": "Improve compatibility for Dolby Vision Profile 7 streams.",
+              "help_de": "Bessere Kompatibilität für Streams mit Dolby Vision Profil 7.",
+              "default": false,
+              "visible_when": [
+                {
+                  "path": "player_settings.android_playback_engine",
+                  "op": "ne",
+                  "value": "Libmpv",
+                  "default": "Auto"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.tunneling_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Tunneled Playback",
+              "label_de": "Getunnelte Wiedergabe",
+              "help_en": "Let compatible Android devices use tunneled audio/video playback.",
+              "help_de": "Kompatible Android-Geräte geben Audio und Video getunnelt wieder.",
+              "default": false,
+              "visible_when": [
+                {
+                  "path": "player_settings.android_playback_engine",
+                  "op": "ne",
+                  "value": "Libmpv",
+                  "default": "Auto"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.use_libass",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Use libass",
+              "label_de": "libass verwenden",
+              "help_en": "Render styled subtitles with libass on supported Android playback engines.",
+              "help_de": "Formatierte Untertitel mit libass darstellen (unterstützte Android-Engines).",
+              "default": false,
+              "visible_when": [
+                {
+                  "path": "player_settings.android_playback_engine",
+                  "op": "ne",
+                  "value": "Libmpv",
+                  "default": "Auto"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.libass_render_type",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "libass Render Type",
+              "label_de": "libass-Darstellung",
+              "default": "CUES",
+              "options": [
+                {
+                  "value": "OVERLAY_OPEN_GL",
+                  "label_en": "Overlay (OpenGL)",
+                  "label_de": "Overlay (OpenGL)"
+                },
+                {
+                  "value": "OVERLAY_CANVAS",
+                  "label_en": "Overlay (Canvas)",
+                  "label_de": "Overlay (Canvas)"
+                },
+                {
+                  "value": "EFFECTS_OPEN_GL",
+                  "label_en": "Effects (OpenGL)",
+                  "label_de": "Effekte (OpenGL)"
+                },
+                {
+                  "value": "EFFECTS_CANVAS",
+                  "label_en": "Effects (Canvas)",
+                  "label_de": "Effekte (Canvas)"
+                },
+                {
+                  "value": "CUES",
+                  "label_en": "Cues",
+                  "label_de": "Cues"
+                }
+              ],
+              "visible_when": [
+                {
+                  "path": "player_settings.use_libass",
+                  "op": "truthy",
+                  "default": false
+                },
+                {
+                  "path": "player_settings.android_playback_engine",
+                  "op": "ne",
+                  "value": "Libmpv",
+                  "default": "Auto"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "label_en": "IOS VIDEO OUTPUT",
+          "label_de": "iOS-Videoausgabe",
+          "help_en": "HDR, tone mapping, decoder, and picture controls used by iOS clients",
+          "help_de": "HDR, Tone-Mapping, Decoder und Bildeinstellungen der iOS-Apps",
+          "fields": [
+            {
+              "path": "player_settings.ios_video_output_preset",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Video Output Preset",
+              "label_de": "Voreinstellung der Videoausgabe",
+              "default": "NativeEdr",
+              "options": [
+                {
+                  "value": "NativeEdr",
+                  "label_en": "Native EDR",
+                  "label_de": "Natives EDR",
+                  "help_en": "Best for HDR-capable iPhones and iPads.",
+                  "help_de": "Am besten für HDR-fähige iPhones und iPads."
+                },
+                {
+                  "value": "SdrToneMapped",
+                  "label_en": "SDR tone mapped",
+                  "label_de": "SDR mit Tone-Mapping",
+                  "help_en": "Predictable whites and blacks on SDR-style output.",
+                  "help_de": "Verlässliches Weiß und Schwarz bei SDR-Ausgabe."
+                },
+                {
+                  "value": "Compatibility",
+                  "label_en": "Compatibility",
+                  "label_de": "Kompatibilität",
+                  "help_en": "Closest to the older iOS MPV behavior.",
+                  "help_de": "Kommt dem früheren MPV-Verhalten unter iOS am nächsten."
+                },
+                {
+                  "value": "Custom",
+                  "label_en": "Custom",
+                  "label_de": "Eigene",
+                  "help_en": "Use the advanced values below.",
+                  "help_de": "Die erweiterten Werte unten verwenden."
+                }
+              ],
+              "also_by_value": {
+                "NativeEdr": [
+                  {
+                    "path": "player_settings.ios_extended_dynamic_range_enabled",
+                    "blob_type": "boolean",
+                    "value": true
+                  },
+                  {
+                    "path": "player_settings.ios_target_colorspace_hint_enabled",
+                    "blob_type": "boolean",
+                    "value": true
+                  },
+                  {
+                    "path": "player_settings.ios_hdr_compute_peak_enabled",
+                    "blob_type": "boolean",
+                    "value": true
+                  },
+                  {
+                    "path": "player_settings.ios_tone_mapping_mode",
+                    "blob_type": "string",
+                    "value": "Auto"
+                  },
+                  {
+                    "path": "player_settings.ios_target_primaries",
+                    "blob_type": "string",
+                    "value": "Auto"
+                  },
+                  {
+                    "path": "player_settings.ios_target_transfer",
+                    "blob_type": "string",
+                    "value": "Auto"
+                  }
+                ],
+                "SdrToneMapped": [
+                  {
+                    "path": "player_settings.ios_extended_dynamic_range_enabled",
+                    "blob_type": "boolean",
+                    "value": false
+                  },
+                  {
+                    "path": "player_settings.ios_target_colorspace_hint_enabled",
+                    "blob_type": "boolean",
+                    "value": false
+                  },
+                  {
+                    "path": "player_settings.ios_hdr_compute_peak_enabled",
+                    "blob_type": "boolean",
+                    "value": true
+                  },
+                  {
+                    "path": "player_settings.ios_tone_mapping_mode",
+                    "blob_type": "string",
+                    "value": "Bt2390"
+                  },
+                  {
+                    "path": "player_settings.ios_target_primaries",
+                    "blob_type": "string",
+                    "value": "Bt709"
+                  },
+                  {
+                    "path": "player_settings.ios_target_transfer",
+                    "blob_type": "string",
+                    "value": "Srgb"
+                  }
+                ],
+                "Compatibility": [
+                  {
+                    "path": "player_settings.ios_extended_dynamic_range_enabled",
+                    "blob_type": "boolean",
+                    "value": false
+                  },
+                  {
+                    "path": "player_settings.ios_target_colorspace_hint_enabled",
+                    "blob_type": "boolean",
+                    "value": true
+                  },
+                  {
+                    "path": "player_settings.ios_hdr_compute_peak_enabled",
+                    "blob_type": "boolean",
+                    "value": false
+                  },
+                  {
+                    "path": "player_settings.ios_tone_mapping_mode",
+                    "blob_type": "string",
+                    "value": "Auto"
+                  },
+                  {
+                    "path": "player_settings.ios_target_primaries",
+                    "blob_type": "string",
+                    "value": "Auto"
+                  },
+                  {
+                    "path": "player_settings.ios_target_transfer",
+                    "blob_type": "string",
+                    "value": "Auto"
+                  }
+                ]
+              }
+            },
+            {
+              "path": "player_settings.ios_tone_mapping_mode",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Tone Mapping",
+              "label_de": "Tone-Mapping",
+              "default": "Auto",
+              "options": [
+                {
+                  "value": "Auto",
+                  "label_en": "Auto",
+                  "label_de": "Automatisch"
+                },
+                {
+                  "value": "Bt2390",
+                  "label_en": "BT.2390",
+                  "label_de": "BT.2390"
+                },
+                {
+                  "value": "Mobius",
+                  "label_en": "Mobius",
+                  "label_de": "Mobius"
+                },
+                {
+                  "value": "Reinhard",
+                  "label_en": "Reinhard",
+                  "label_de": "Reinhard"
+                },
+                {
+                  "value": "Hable",
+                  "label_en": "Hable",
+                  "label_de": "Hable"
+                },
+                {
+                  "value": "Gamma",
+                  "label_en": "Gamma",
+                  "label_de": "Gamma"
+                },
+                {
+                  "value": "Clip",
+                  "label_en": "Clip",
+                  "label_de": "Clip"
+                }
+              ],
+              "also": [
+                {
+                  "path": "player_settings.ios_video_output_preset",
+                  "blob_type": "string",
+                  "value": "Custom"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.ios_target_primaries",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Target Primaries",
+              "label_de": "Ziel-Primärfarben",
+              "default": "Auto",
+              "options": [
+                {
+                  "value": "Auto",
+                  "label_en": "Auto",
+                  "label_de": "Automatisch"
+                },
+                {
+                  "value": "Bt709",
+                  "label_en": "BT.709",
+                  "label_de": "BT.709"
+                },
+                {
+                  "value": "DisplayP3",
+                  "label_en": "Display P3",
+                  "label_de": "Display P3"
+                },
+                {
+                  "value": "Bt2020",
+                  "label_en": "BT.2020",
+                  "label_de": "BT.2020"
+                }
+              ],
+              "also": [
+                {
+                  "path": "player_settings.ios_video_output_preset",
+                  "blob_type": "string",
+                  "value": "Custom"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.ios_target_transfer",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Target Transfer",
+              "label_de": "Ziel-Transferfunktion",
+              "default": "Auto",
+              "options": [
+                {
+                  "value": "Auto",
+                  "label_en": "Auto",
+                  "label_de": "Automatisch"
+                },
+                {
+                  "value": "Srgb",
+                  "label_en": "sRGB",
+                  "label_de": "sRGB"
+                },
+                {
+                  "value": "Bt1886",
+                  "label_en": "BT.1886",
+                  "label_de": "BT.1886"
+                },
+                {
+                  "value": "Gamma22",
+                  "label_en": "Gamma 2.2",
+                  "label_de": "Gamma 2.2"
+                },
+                {
+                  "value": "Gamma24",
+                  "label_en": "Gamma 2.4",
+                  "label_de": "Gamma 2.4"
+                },
+                {
+                  "value": "Pq",
+                  "label_en": "PQ",
+                  "label_de": "PQ"
+                },
+                {
+                  "value": "Hlg",
+                  "label_en": "HLG",
+                  "label_de": "HLG"
+                }
+              ],
+              "also": [
+                {
+                  "path": "player_settings.ios_video_output_preset",
+                  "blob_type": "string",
+                  "value": "Custom"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.ios_hardware_decoder_mode",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Hardware Decoder",
+              "label_de": "Hardware-Decoder",
+              "default": "VideoToolbox",
+              "options": [
+                {
+                  "value": "Auto",
+                  "label_en": "Auto",
+                  "label_de": "Automatisch"
+                },
+                {
+                  "value": "VideoToolbox",
+                  "label_en": "VideoToolbox",
+                  "label_de": "VideoToolbox"
+                },
+                {
+                  "value": "Off",
+                  "label_en": "Off",
+                  "label_de": "Aus"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.ios_audio_output_mode",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Audio Output",
+              "label_de": "Audioausgabe",
+              "default": "Auto",
+              "options": [
+                {
+                  "value": "Auto",
+                  "label_en": "Auto",
+                  "label_de": "Automatisch"
+                },
+                {
+                  "value": "AudioUnit",
+                  "label_en": "AudioUnit",
+                  "label_de": "AudioUnit"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.ios_extended_dynamic_range_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Extended Dynamic Range",
+              "label_de": "Erweiterter Dynamikumfang (EDR)",
+              "default": true,
+              "also": [
+                {
+                  "path": "player_settings.ios_video_output_preset",
+                  "blob_type": "string",
+                  "value": "Custom"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.ios_target_colorspace_hint_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Target Colorspace Hint",
+              "label_de": "Hinweis auf den Zielfarbraum",
+              "default": true,
+              "also": [
+                {
+                  "path": "player_settings.ios_video_output_preset",
+                  "blob_type": "string",
+                  "value": "Custom"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.ios_hdr_compute_peak_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Compute HDR Peak",
+              "label_de": "HDR-Spitzenhelligkeit berechnen",
+              "default": true,
+              "also": [
+                {
+                  "path": "player_settings.ios_video_output_preset",
+                  "blob_type": "string",
+                  "value": "Custom"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.ios_deband_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Debanding",
+              "label_de": "Debanding",
+              "default": false
+            },
+            {
+              "path": "player_settings.ios_interpolation_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Frame Interpolation",
+              "label_de": "Zwischenbildberechnung",
+              "default": false
+            },
+            {
+              "path": "player_settings.ios_brightness",
+              "storage": "typed",
+              "blob_type": "int",
+              "type": "int",
+              "widget": "slider",
+              "label_en": "Brightness",
+              "label_de": "Helligkeit",
+              "default": 0,
+              "min": -50,
+              "max": 50,
+              "step": 1
+            },
+            {
+              "path": "player_settings.ios_contrast",
+              "storage": "typed",
+              "blob_type": "int",
+              "type": "int",
+              "widget": "slider",
+              "label_en": "Contrast",
+              "label_de": "Kontrast",
+              "default": 0,
+              "min": -50,
+              "max": 50,
+              "step": 1
+            },
+            {
+              "path": "player_settings.ios_saturation",
+              "storage": "typed",
+              "blob_type": "int",
+              "type": "int",
+              "widget": "slider",
+              "label_en": "Saturation",
+              "label_de": "Sättigung",
+              "default": 0,
+              "min": -50,
+              "max": 50,
+              "step": 1
+            },
+            {
+              "path": "player_settings.ios_gamma",
+              "storage": "typed",
+              "blob_type": "int",
+              "type": "int",
+              "widget": "slider",
+              "label_en": "Gamma",
+              "label_de": "Gamma",
+              "default": 0,
+              "min": -50,
+              "max": 50,
+              "step": 1
+            }
+          ]
+        },
+        {
+          "label_en": "SUBTITLE AND AUDIO",
+          "label_de": "Untertitel und Audio",
+          "help_en": "Preferred audio and subtitle language behavior",
+          "help_de": "Bevorzugte Audio- und Untertitelsprachen",
+          "fields": [
+            {
+              "path": "player_settings.preferred_audio_language",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Preferred Audio Language",
+              "label_de": "Bevorzugte Audiosprache",
+              "default": "device",
+              "options_ref": "languages",
+              "options_extra": "audio_specials"
+            },
+            {
+              "path": "player_settings.secondary_preferred_audio_language",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Secondary Audio Language",
+              "label_de": "Zweite Audiosprache",
+              "default": "",
+              "options_ref": "languages",
+              "options_empty": true
+            },
+            {
+              "path": "player_settings.preferred_subtitle_language",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Preferred subtitle language",
+              "label_de": "Bevorzugte Untertitelsprache",
+              "default": "none",
+              "options_ref": "languages"
+            },
+            {
+              "path": "player_settings.secondary_preferred_subtitle_language",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Secondary Preferred Language",
+              "label_de": "Zweite bevorzugte Sprache",
+              "default": "",
+              "options_ref": "languages",
+              "options_empty": true
+            },
+            {
+              "path": "player_settings.subtitle_use_forced_subtitles",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Use Forced Subtitles",
+              "label_de": "Erzwungene Untertitel verwenden",
+              "default": false
+            },
+            {
+              "path": "player_settings.subtitle_show_only_preferred_languages",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Show Only Preferred Languages",
+              "label_de": "Nur bevorzugte Sprachen anzeigen",
+              "default": false
+            },
+            {
+              "path": "player_settings.subtitle_strip_sdh",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Strip SDH Subtitles",
+              "label_de": "SDH-Angaben entfernen",
+              "help_en": "Hide sound descriptions and speaker labels from supported subtitle tracks.",
+              "help_de": "Geräuschbeschreibungen und Sprecherangaben in unterstützten Untertiteln ausblenden.",
+              "default": false
+            }
+          ]
+        },
+        {
+          "label_en": "SUBTITLE RENDERING",
+          "label_de": "Untertitel-Darstellung",
+          "help_en": "Style subtitles while keeping app defaults intact",
+          "help_de": "Untertitel gestalten, die App-Standards bleiben erhalten",
+          "fields": [
+            {
+              "path": "player_settings.subtitle_font_size_sp",
+              "storage": "typed",
+              "blob_type": "int",
+              "type": "int",
+              "widget": "slider",
+              "label_en": "Subtitle Size",
+              "label_de": "Untertitelgröße",
+              "default": 18,
+              "min": 10,
+              "max": 32,
+              "step": 1,
+              "unit": "sp"
+            },
+            {
+              "path": "player_settings.subtitle_bottom_offset",
+              "storage": "typed",
+              "blob_type": "int",
+              "type": "int",
+              "widget": "slider",
+              "label_en": "Vertical Offset",
+              "label_de": "Abstand von unten",
+              "default": 20,
+              "min": 0,
+              "max": 120,
+              "step": 2
+            },
+            {
+              "path": "player_settings.subtitle_bold",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Bold",
+              "label_de": "Fett",
+              "default": false
+            },
+            {
+              "path": "player_settings.subtitle_text_color",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "text",
+              "widget": "text",
+              "label_en": "Text Color",
+              "label_de": "Textfarbe",
+              "help_en": "Use app color strings such as #FFFFFFFF.",
+              "help_de": "Farbangaben wie in der App, etwa #FFFFFFFF.",
+              "default": "",
+              "maxlen": 500
+            },
+            {
+              "path": "player_settings.subtitle_background_color",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "text",
+              "widget": "text",
+              "label_en": "Background Color",
+              "label_de": "Hintergrundfarbe",
+              "default": "",
+              "maxlen": 500
+            },
+            {
+              "path": "player_settings.subtitle_outline_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Outline",
+              "label_de": "Umrandung",
+              "default": true
+            },
+            {
+              "path": "player_settings.subtitle_outline_color",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "text",
+              "widget": "text",
+              "label_en": "Outline Color",
+              "label_de": "Farbe der Umrandung",
+              "default": "",
+              "maxlen": 500,
+              "visible_when": [
+                {
+                  "path": "player_settings.subtitle_outline_enabled",
+                  "op": "truthy",
+                  "default": true
+                }
+              ]
+            },
+            {
+              "path": "player_settings.subtitle_outline_width",
+              "storage": "typed",
+              "blob_type": "int",
+              "type": "int",
+              "widget": "slider",
+              "label_en": "Outline Width",
+              "label_de": "Stärke der Umrandung",
+              "default": 2,
+              "min": 1,
+              "max": 8,
+              "step": 1,
+              "visible_when": [
+                {
+                  "path": "player_settings.subtitle_outline_enabled",
+                  "op": "truthy",
+                  "default": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "label_en": "STREAM SELECTION",
+          "label_de": "Stream-Auswahl",
+          "help_en": "Reuse links and tune automatic source selection",
+          "help_de": "Links wiederverwenden und automatische Quellenauswahl",
+          "fields": [
+            {
+              "path": "player_settings.stream_reuse_last_link_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Reuse Last Link",
+              "label_de": "Letzten Link wiederverwenden",
+              "default": false
+            },
+            {
+              "path": "player_settings.stream_reuse_last_link_cache_hours",
+              "storage": "typed",
+              "blob_type": "int",
+              "type": "int",
+              "widget": "number",
+              "label_en": "Reuse cache hours",
+              "label_de": "Gültigkeit in Stunden",
+              "default": 24,
+              "min": 1,
+              "max": 168,
+              "step": 1,
+              "visible_when": [
+                {
+                  "path": "player_settings.stream_reuse_last_link_enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            },
+            {
+              "path": "player_settings.stream_auto_play_mode",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Auto Stream Selection",
+              "label_de": "Automatische Stream-Auswahl",
+              "default": "MANUAL",
+              "options": [
+                {
+                  "value": "MANUAL",
+                  "label_en": "Manual",
+                  "label_de": "Manuell"
+                },
+                {
+                  "value": "FIRST_STREAM",
+                  "label_en": "First stream",
+                  "label_de": "Erster Stream"
+                },
+                {
+                  "value": "REGEX_MATCH",
+                  "label_en": "Regex match",
+                  "label_de": "Regulärer Ausdruck"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.stream_auto_play_source",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Auto-play Source Scope",
+              "label_de": "Quellen für die automatische Wiedergabe",
+              "default": "ALL_SOURCES",
+              "options": [
+                {
+                  "value": "ALL_SOURCES",
+                  "label_en": "All sources",
+                  "label_de": "Alle Quellen"
+                },
+                {
+                  "value": "INSTALLED_ADDONS_ONLY",
+                  "label_en": "Installed addons only",
+                  "label_de": "Nur installierte Add-ons"
+                },
+                {
+                  "value": "ENABLED_PLUGINS_ONLY",
+                  "label_en": "Enabled plugins only",
+                  "label_de": "Nur aktivierte Plugins"
+                }
+              ],
+              "visible_when": [
+                {
+                  "path": "player_settings.stream_auto_play_mode",
+                  "op": "ne",
+                  "value": "MANUAL",
+                  "default": "MANUAL"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.stream_auto_play_selected_addons",
+              "storage": "typed",
+              "blob_type": "string_set",
+              "type": "multi",
+              "widget": "checkboxes",
+              "label_en": "Allowed Addons",
+              "label_de": "Erlaubte Add-ons",
+              "help_en": "Leave every option clear to allow all installed addons.",
+              "help_de": "Nichts auswählen, um alle installierten Add-ons zu erlauben.",
+              "default": [],
+              "runtime_options": "addons",
+              "visible_when": [
+                {
+                  "path": "player_settings.stream_auto_play_mode",
+                  "op": "ne",
+                  "value": "MANUAL",
+                  "default": "MANUAL"
+                },
+                {
+                  "path": "player_settings.stream_auto_play_source",
+                  "op": "ne",
+                  "value": "ENABLED_PLUGINS_ONLY",
+                  "default": "ALL_SOURCES"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.stream_auto_play_selected_plugins",
+              "storage": "typed",
+              "blob_type": "string_set",
+              "type": "multi",
+              "widget": "checkboxes",
+              "label_en": "Allowed Plugins",
+              "label_de": "Erlaubte Plugins",
+              "help_en": "Leave every option clear to allow all enabled plugins.",
+              "help_de": "Nichts auswählen, um alle aktivierten Plugins zu erlauben.",
+              "default": [],
+              "runtime_options": "plugins",
+              "visible_when": [
+                {
+                  "path": "player_settings.stream_auto_play_mode",
+                  "op": "ne",
+                  "value": "MANUAL",
+                  "default": "MANUAL"
+                },
+                {
+                  "path": "player_settings.stream_auto_play_source",
+                  "op": "ne",
+                  "value": "INSTALLED_ADDONS_ONLY",
+                  "default": "ALL_SOURCES"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.stream_auto_play_regex",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "text",
+              "widget": "text",
+              "label_en": "Regex pattern",
+              "label_de": "Regulärer Ausdruck",
+              "default": "",
+              "maxlen": 500,
+              "visible_when": [
+                {
+                  "path": "player_settings.stream_auto_play_mode",
+                  "op": "eq",
+                  "value": "REGEX_MATCH",
+                  "default": "MANUAL"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.stream_auto_play_timeout_seconds",
+              "storage": "typed",
+              "blob_type": "int",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Stream Selection Timeout",
+              "label_de": "Wartezeit für die Stream-Auswahl",
+              "default": 3,
+              "options": [
+                {
+                  "value": 0,
+                  "label_en": "Instant",
+                  "label_de": "Sofort"
+                },
+                {
+                  "value": 1,
+                  "label_en": "1s",
+                  "label_de": "1 s"
+                },
+                {
+                  "value": 2,
+                  "label_en": "2s",
+                  "label_de": "2 s"
+                },
+                {
+                  "value": 3,
+                  "label_en": "3s",
+                  "label_de": "3 s"
+                },
+                {
+                  "value": 4,
+                  "label_en": "4s",
+                  "label_de": "4 s"
+                },
+                {
+                  "value": 5,
+                  "label_en": "5s",
+                  "label_de": "5 s"
+                },
+                {
+                  "value": 6,
+                  "label_en": "6s",
+                  "label_de": "6 s"
+                },
+                {
+                  "value": 7,
+                  "label_en": "7s",
+                  "label_de": "7 s"
+                },
+                {
+                  "value": 8,
+                  "label_en": "8s",
+                  "label_de": "8 s"
+                },
+                {
+                  "value": 9,
+                  "label_en": "9s",
+                  "label_de": "9 s"
+                },
+                {
+                  "value": 10,
+                  "label_en": "10s",
+                  "label_de": "10 s"
+                },
+                {
+                  "value": 15,
+                  "label_en": "15s",
+                  "label_de": "15 s"
+                },
+                {
+                  "value": 20,
+                  "label_en": "20s",
+                  "label_de": "20 s"
+                },
+                {
+                  "value": 25,
+                  "label_en": "25s",
+                  "label_de": "25 s"
+                },
+                {
+                  "value": 30,
+                  "label_en": "30s",
+                  "label_de": "30 s"
+                },
+                {
+                  "value": 2147483647,
+                  "label_en": "Unlimited",
+                  "label_de": "Unbegrenzt"
+                }
+              ],
+              "visible_when": [
+                {
+                  "path": "player_settings.stream_auto_play_mode",
+                  "op": "ne",
+                  "value": "MANUAL",
+                  "default": "MANUAL"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "label_en": "NEXT EPISODE",
+          "label_de": "Nächste Episode",
+          "help_en": "Control automatic next episode playback",
+          "help_de": "Automatische Wiedergabe der nächsten Episode steuern",
+          "fields": [
+            {
+              "path": "player_settings.stream_auto_play_next_episode_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Next episode auto-play",
+              "label_de": "Nächste Episode automatisch abspielen",
+              "default": false
+            },
+            {
+              "path": "player_settings.stream_auto_play_next_episode_fallback_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Fallback to First Stream",
+              "label_de": "Ersatzweise ersten Stream nehmen",
+              "help_en": "When stream selection is manual, automatically try the first source for the next episode.",
+              "help_de": "Bei manueller Stream-Auswahl für die nächste Episode automatisch die erste Quelle versuchen.",
+              "default": true,
+              "visible_when": [
+                {
+                  "path": "player_settings.stream_auto_play_next_episode_enabled",
+                  "op": "truthy",
+                  "default": false
+                },
+                {
+                  "path": "player_settings.stream_auto_play_mode",
+                  "op": "eq",
+                  "value": "MANUAL",
+                  "default": "MANUAL"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.stream_auto_play_prefer_binge_group",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Prefer binge group",
+              "label_de": "Binge-Gruppe bevorzugen",
+              "default": true,
+              "visible_when": [
+                {
+                  "path": "player_settings.stream_auto_play_next_episode_enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            },
+            {
+              "path": "player_settings.stream_auto_play_reuse_binge_group",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Reuse binge group",
+              "label_de": "Binge-Gruppe wiederverwenden",
+              "default": true,
+              "visible_when": [
+                {
+                  "path": "player_settings.stream_auto_play_next_episode_enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            },
+            {
+              "path": "player_settings.next_episode_threshold_mode",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Next Episode Threshold Mode",
+              "label_de": "Schwelle für die nächste Episode",
+              "default": "PERCENTAGE",
+              "options": [
+                {
+                  "value": "PERCENTAGE",
+                  "label_en": "Percentage",
+                  "label_de": "Prozent"
+                },
+                {
+                  "value": "MINUTES_BEFORE_END",
+                  "label_en": "Minutes before end",
+                  "label_de": "Minuten vor Ende"
+                }
+              ],
+              "visible_when": [
+                {
+                  "path": "player_settings.stream_auto_play_next_episode_enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            },
+            {
+              "path": "player_settings.next_episode_threshold_percent_v2",
+              "storage": "typed",
+              "blob_type": "float",
+              "type": "float",
+              "widget": "slider",
+              "label_en": "Threshold Percentage",
+              "label_de": "Schwelle in Prozent",
+              "default": 99,
+              "min": 50,
+              "max": 100,
+              "step": 1,
+              "unit": "%",
+              "visible_when": [
+                {
+                  "path": "player_settings.stream_auto_play_next_episode_enabled",
+                  "op": "truthy",
+                  "default": false
+                },
+                {
+                  "path": "player_settings.next_episode_threshold_mode",
+                  "op": "eq",
+                  "value": "PERCENTAGE",
+                  "default": "PERCENTAGE"
+                }
+              ]
+            },
+            {
+              "path": "player_settings.next_episode_threshold_minutes_before_end_v2",
+              "storage": "typed",
+              "blob_type": "float",
+              "type": "float",
+              "widget": "slider",
+              "label_en": "Threshold Minutes",
+              "label_de": "Schwelle in Minuten",
+              "default": 2,
+              "min": 0,
+              "max": 20,
+              "step": 0.5,
+              "visible_when": [
+                {
+                  "path": "player_settings.stream_auto_play_next_episode_enabled",
+                  "op": "truthy",
+                  "default": false
+                },
+                {
+                  "path": "player_settings.next_episode_threshold_mode",
+                  "op": "eq",
+                  "value": "MINUTES_BEFORE_END",
+                  "default": "PERCENTAGE"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "label_en": "SKIP SEGMENTS",
+          "label_de": "Abschnitte überspringen",
+          "help_en": "Use app-supported segment skipping providers",
+          "help_de": "Von der App unterstützte Dienste zum Überspringen",
+          "fields": [
+            {
+              "path": "player_settings.skip_intro_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Skip Intro",
+              "label_de": "Intro überspringen",
+              "default": true
+            },
+            {
+              "path": "player_settings.animeskip_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Anime Skip",
+              "label_de": "Anime Skip",
+              "default": false
+            },
+            {
+              "path": "player_settings.animeskip_client_id",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "secret",
+              "widget": "secret",
+              "label_en": "AnimeSkip Client ID",
+              "label_de": "Anime-Skip-Client-ID",
+              "default": "",
+              "visible_when": [
+                {
+                  "path": "player_settings.animeskip_enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ],
+              "readonly": true
+            },
+            {
+              "path": "player_settings.introdb_api_key",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "secret",
+              "widget": "secret",
+              "label_en": "IntroDB API Key",
+              "label_de": "IntroDB-API-Schlüssel",
+              "help_en": "Used when submitting intro and outro timestamps to IntroDB.",
+              "help_de": "Wird beim Einreichen von Intro- und Outro-Zeitstempeln an IntroDB verwendet.",
+              "default": "",
+              "readonly": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "streams",
+      "label_en": "Streams",
+      "label_de": "Streams",
+      "help_en": "Stream badges and display rules",
+      "help_de": "Stream-Badges und Anzeigeregeln",
+      "groups": [
+        {
+          "label_en": "STREAM BADGES",
+          "label_de": "Stream-Badges",
+          "help_en": "Control file size badges and custom badge URLs",
+          "help_de": "Größen-Badges und eigene Badge-Adressen",
+          "fields": [
+            {
+              "path": "stream_badge_settings.stream_badge_placement",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Badge position",
+              "label_de": "Position der Badges",
+              "default": "BOTTOM",
+              "options": [
+                {
+                  "value": "TOP",
+                  "label_en": "Top",
+                  "label_de": "Oben"
+                },
+                {
+                  "value": "BOTTOM",
+                  "label_en": "Bottom",
+                  "label_de": "Unten"
+                }
+              ]
+            },
+            {
+              "path": "stream_badge_settings.show_file_size_badges",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "File size badges",
+              "label_de": "Größen-Badges",
+              "default": true
+            },
+            {
+              "path": "stream_badge_settings.stream_badge_rules",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "json",
+              "widget": "textarea",
+              "label_en": "Badge URLs",
+              "label_de": "Badge-Adressen",
+              "help_en": "Import Fusion-style stream badge JSON from a URL.",
+              "help_de": "Stream-Badges im Fusion-Format als JSON (im Nuvio-Dashboard über eine Adresse importiert).",
+              "default": "",
+              "maxlen": 65536,
+              "json_store": "string",
+              "note_en": "The dashboard imports these rules from a URL; Tivio shows the stored JSON for editing.",
+              "note_de": "Das Nuvio-Dashboard lädt diese Regeln über eine Adresse; Tivio zeigt das gespeicherte JSON zum Bearbeiten."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inhalte",
+      "label_en": "Content & Discovery",
+      "label_de": "Inhalte & Entdecken",
+      "help_en": "Detail page presentation",
+      "help_de": "Darstellung der Detailseite",
+      "groups": [
+        {
+          "label_en": "Detail Page",
+          "label_de": "Detailseite",
+          "help_en": "Tune metadata screen layout and episode cards",
+          "help_de": "Layout der Detailseite und Episodenkarten anpassen",
+          "fields": [
+            {
+              "path": "meta_screen_settings_payload.cinematicBackground",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Cinematic Background",
+              "label_de": "Kino-Hintergrund",
+              "default": false
+            },
+            {
+              "path": "meta_screen_settings_payload.hero_trailer_playback",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Hero Trailer Playback",
+              "label_de": "Trailer im Hero-Bereich",
+              "default": false
+            },
+            {
+              "path": "meta_screen_settings_payload.tvStyleLayout",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Tab Layout",
+              "label_de": "Reiter-Layout",
+              "default": false
+            },
+            {
+              "path": "meta_screen_settings_payload.episodeCardStyle",
+              "storage": "payload",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Episode Cards",
+              "label_de": "Episodenkarten",
+              "default": "horizontal",
+              "options": [
+                {
+                  "value": "horizontal",
+                  "label_en": "Horizontal",
+                  "label_de": "Waagerecht"
+                },
+                {
+                  "value": "list",
+                  "label_en": "List",
+                  "label_de": "Liste"
+                }
+              ]
+            },
+            {
+              "path": "meta_screen_settings_payload.blur_unwatched_episodes",
+              "storage": "payload",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Blur Unwatched Episodes",
+              "label_de": "Ungesehene Episoden verwischen",
+              "default": false
+            },
+            {
+              "path": "meta_screen_settings_payload.items",
+              "storage": "payload",
+              "blob_type": "string",
+              "type": "json",
+              "widget": "textarea",
+              "label_en": "SECTIONS",
+              "label_de": "Abschnitte",
+              "help_en": "Advanced section order JSON. Preserve section keys, enabled state, order, and tab groups.",
+              "help_de": "Abschnittsreihenfolge als JSON (für Fortgeschrittene). Schlüssel, Aktivierung, Reihenfolge und Reitergruppen der Abschnitte beibehalten.",
+              "default": "[]",
+              "maxlen": 65536,
+              "json_store": "value"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "integrationen",
+      "label_en": "Integrations",
+      "label_de": "Integrationen",
+      "help_en": "Connected services and metadata providers",
+      "help_de": "Verbundene Dienste und Metadatenquellen",
+      "groups": [
+        {
+          "label_en": "Connected Services",
+          "label_de": "Verbundene Dienste",
+          "help_en": "Connect accounts for links and library access",
+          "help_de": "Konten für Links und Bibliothekszugriff verbinden",
+          "fields": [
+            {
+              "path": "debrid_settings.debrid_cloud_library_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Cloud library",
+              "label_de": "Cloud-Bibliothek",
+              "help_en": "Browse and play files already in your connected accounts.",
+              "help_de": "Dateien aus deinen verbundenen Konten durchsuchen und abspielen.",
+              "default": true
+            },
+            {
+              "path": "debrid_settings.debrid_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Resolve playable links",
+              "label_de": "Abspielbare Links auflösen",
+              "help_en": "Ask a connected service for playable links when a result needs it.",
+              "help_de": "Bei Bedarf einen verbundenen Dienst nach abspielbaren Links fragen.",
+              "default": false
+            },
+            {
+              "path": "debrid_settings.debrid_preferred_resolver_provider_id",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Resolve with",
+              "label_de": "Auflösen mit",
+              "default": "",
+              "options": [
+                {
+                  "value": "",
+                  "label_en": "Connect an account first.",
+                  "label_de": "Zuerst ein Konto verbinden."
+                },
+                {
+                  "value": "torbox",
+                  "label_en": "Torbox",
+                  "label_de": "Torbox"
+                },
+                {
+                  "value": "premiumize",
+                  "label_en": "Premiumize",
+                  "label_de": "Premiumize"
+                }
+              ],
+              "visible_when": [
+                {
+                  "path": "debrid_settings.debrid_enabled",
+                  "op": "truthy",
+                  "default": false
+                }
+              ]
+            },
+            {
+              "path": "debrid_settings.debrid_torbox_api_key",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "secret",
+              "widget": "secret",
+              "label_en": "Torbox",
+              "label_de": "Torbox",
+              "help_en": "Connect your Torbox account.",
+              "help_de": "Dein Torbox-Konto verbinden.",
+              "default": "",
+              "readonly": true
+            },
+            {
+              "path": "debrid_settings.debrid_premiumize_api_key",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "secret",
+              "widget": "secret",
+              "label_en": "Premiumize",
+              "label_de": "Premiumize",
+              "help_en": "Connect your Premiumize account.",
+              "help_de": "Dein Premiumize-Konto verbinden.",
+              "default": "",
+              "readonly": true
+            },
+            {
+              "path": "debrid_settings.debrid_instant_playback_preparation_limit",
+              "storage": "typed",
+              "blob_type": "int",
+              "type": "int",
+              "widget": "number",
+              "label_en": "Links to prepare",
+              "label_de": "Vorzubereitende Links",
+              "default": 0,
+              "min": 0,
+              "max": 20,
+              "step": 1
+            },
+            {
+              "path": "debrid_settings.debrid_stream_max_results",
+              "storage": "typed",
+              "blob_type": "int",
+              "type": "int",
+              "widget": "number",
+              "label_en": "Max results",
+              "label_de": "Höchstens Ergebnisse",
+              "default": 0,
+              "min": 0,
+              "max": 500,
+              "step": 1
+            },
+            {
+              "path": "debrid_settings.debrid_stream_sort_mode",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Sort results",
+              "label_de": "Ergebnisse sortieren",
+              "default": "DEFAULT",
+              "options": [
+                {
+                  "value": "DEFAULT",
+                  "label_en": "Original order",
+                  "label_de": "Ursprüngliche Reihenfolge"
+                },
+                {
+                  "value": "QUALITY_DESC",
+                  "label_en": "Best quality first",
+                  "label_de": "Beste Qualität zuerst"
+                },
+                {
+                  "value": "SIZE_DESC",
+                  "label_en": "Largest first",
+                  "label_de": "Größte zuerst"
+                },
+                {
+                  "value": "SIZE_ASC",
+                  "label_en": "Smallest first",
+                  "label_de": "Kleinste zuerst"
+                }
+              ]
+            },
+            {
+              "path": "debrid_settings.debrid_stream_minimum_quality",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Minimum quality",
+              "label_de": "Mindestqualität",
+              "default": "ANY",
+              "options": [
+                {
+                  "value": "ANY",
+                  "label_en": "Any quality",
+                  "label_de": "Jede Qualität"
+                },
+                {
+                  "value": "P720",
+                  "label_en": "720p and above",
+                  "label_de": "Ab 720p"
+                },
+                {
+                  "value": "P1080",
+                  "label_en": "1080p and above",
+                  "label_de": "Ab 1080p"
+                },
+                {
+                  "value": "P2160",
+                  "label_en": "4K only",
+                  "label_de": "Nur 4K"
+                }
+              ]
+            },
+            {
+              "path": "debrid_settings.debrid_stream_dolby_vision_filter",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Dolby Vision",
+              "label_de": "Dolby Vision",
+              "default": "ANY",
+              "options": [
+                {
+                  "value": "ANY",
+                  "label_en": "Any",
+                  "label_de": "Alle"
+                },
+                {
+                  "value": "EXCLUDE",
+                  "label_en": "Hide",
+                  "label_de": "Ausblenden"
+                },
+                {
+                  "value": "ONLY",
+                  "label_en": "Only",
+                  "label_de": "Nur"
+                }
+              ]
+            },
+            {
+              "path": "debrid_settings.debrid_stream_hdr_filter",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "HDR",
+              "label_de": "HDR",
+              "default": "ANY",
+              "options": [
+                {
+                  "value": "ANY",
+                  "label_en": "Any",
+                  "label_de": "Alle"
+                },
+                {
+                  "value": "EXCLUDE",
+                  "label_en": "Hide",
+                  "label_de": "Ausblenden"
+                },
+                {
+                  "value": "ONLY",
+                  "label_en": "Only",
+                  "label_de": "Nur"
+                }
+              ]
+            },
+            {
+              "path": "debrid_settings.debrid_stream_codec_filter",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Codec",
+              "label_de": "Codec",
+              "default": "ANY",
+              "options": [
+                {
+                  "value": "ANY",
+                  "label_en": "Any codec",
+                  "label_de": "Jeder Codec"
+                },
+                {
+                  "value": "H264",
+                  "label_en": "H.264 / AVC",
+                  "label_de": "H.264 / AVC"
+                },
+                {
+                  "value": "HEVC",
+                  "label_en": "HEVC / H.265",
+                  "label_de": "HEVC / H.265"
+                },
+                {
+                  "value": "AV1",
+                  "label_en": "AV1",
+                  "label_de": "AV1"
+                }
+              ]
+            },
+            {
+              "path": "debrid_settings.debrid_stream_name_template",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "text",
+              "widget": "text",
+              "label_en": "Name template",
+              "label_de": "Vorlage für den Namen",
+              "default": "",
+              "maxlen": 500
+            },
+            {
+              "path": "debrid_settings.debrid_stream_description_template",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "text",
+              "widget": "textarea",
+              "label_en": "Description template",
+              "label_de": "Vorlage für die Beschreibung",
+              "default": "",
+              "maxlen": 4000
+            },
+            {
+              "path": "debrid_settings.debrid_stream_preferences",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "json",
+              "widget": "textarea",
+              "label_en": "Stream rules",
+              "label_de": "Stream-Regeln",
+              "default": "",
+              "maxlen": 65536,
+              "json_store": "string"
+            }
+          ]
+        },
+        {
+          "label_en": "TMDB Enrichment",
+          "label_de": "TMDB-Anreicherung",
+          "help_en": "Choose which metadata fields should come from TMDB",
+          "help_de": "Metadaten wählen, die von TMDB kommen sollen",
+          "fields": [
+            {
+              "path": "tmdb_settings.tmdb_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Enable TMDB Enrichment",
+              "label_de": "TMDB-Anreicherung aktivieren",
+              "default": false
+            },
+            {
+              "path": "tmdb_settings.tmdb_api_key",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "secret",
+              "widget": "secret",
+              "label_en": "API Key",
+              "label_de": "API-Schlüssel",
+              "default": "",
+              "readonly": true
+            },
+            {
+              "path": "tmdb_settings.tmdb_language",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Language",
+              "label_de": "Sprache",
+              "default": "en",
+              "options_ref": "languages"
+            },
+            {
+              "path": "tmdb_settings.tmdb_use_trailers",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Trailers",
+              "label_de": "Trailer",
+              "default": true
+            },
+            {
+              "path": "tmdb_settings.tmdb_use_artwork",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Artwork",
+              "label_de": "Bilder",
+              "default": true
+            },
+            {
+              "path": "tmdb_settings.tmdb_use_basic_info",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Basic Info",
+              "label_de": "Grunddaten",
+              "default": true
+            },
+            {
+              "path": "tmdb_settings.tmdb_use_details",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Details",
+              "label_de": "Details",
+              "default": true
+            },
+            {
+              "path": "tmdb_settings.tmdb_use_credits",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Credits",
+              "label_de": "Mitwirkende",
+              "default": true
+            },
+            {
+              "path": "tmdb_settings.tmdb_use_productions",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Productions",
+              "label_de": "Produktionen",
+              "default": true
+            },
+            {
+              "path": "tmdb_settings.tmdb_use_networks",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Networks",
+              "label_de": "Sender",
+              "default": true
+            },
+            {
+              "path": "tmdb_settings.tmdb_use_episodes",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Episodes",
+              "label_de": "Episoden",
+              "default": true
+            },
+            {
+              "path": "tmdb_settings.tmdb_use_season_posters",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Season posters",
+              "label_de": "Staffelposter",
+              "default": true
+            },
+            {
+              "path": "tmdb_settings.tmdb_use_more_like_this",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "More Like This",
+              "label_de": "Ähnliche Titel",
+              "default": true
+            },
+            {
+              "path": "tmdb_settings.tmdb_use_collections",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Collections",
+              "label_de": "Sammlungen",
+              "default": true
+            },
+            {
+              "path": "tmdb_settings.tmdb_use_release_dates",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Release Dates",
+              "label_de": "Erscheinungsdaten",
+              "default": true
+            }
+          ]
+        },
+        {
+          "label_en": "MDBList Ratings",
+          "label_de": "MDBList-Bewertungen",
+          "help_en": "Configure external ratings shown in the detail hero",
+          "help_de": "Externe Bewertungen im Kopf der Detailseite einstellen",
+          "fields": [
+            {
+              "path": "mdblist_settings.mdblist_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "MDBList Ratings",
+              "label_de": "MDBList-Bewertungen",
+              "default": false
+            },
+            {
+              "path": "mdblist_settings.mdblist_api_key",
+              "storage": "typed",
+              "blob_type": "string",
+              "type": "secret",
+              "widget": "secret",
+              "label_en": "API key",
+              "label_de": "API-Schlüssel",
+              "default": "",
+              "readonly": true
+            },
+            {
+              "path": "mdblist_settings.mdblist_use_imdb",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "IMDb",
+              "label_de": "IMDb",
+              "default": true
+            },
+            {
+              "path": "mdblist_settings.mdblist_use_tmdb",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "TMDB",
+              "label_de": "TMDB",
+              "default": true
+            },
+            {
+              "path": "mdblist_settings.mdblist_use_tomatoes",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Rotten Tomatoes",
+              "label_de": "Rotten Tomatoes",
+              "default": true
+            },
+            {
+              "path": "mdblist_settings.mdblist_use_metacritic",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Metacritic",
+              "label_de": "Metacritic",
+              "default": true
+            },
+            {
+              "path": "mdblist_settings.mdblist_use_trakt",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Trakt",
+              "label_de": "Trakt",
+              "default": true
+            },
+            {
+              "path": "mdblist_settings.mdblist_use_letterboxd",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Letterboxd",
+              "label_de": "Letterboxd",
+              "default": true
+            },
+            {
+              "path": "mdblist_settings.mdblist_use_audience",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Audience",
+              "label_de": "Publikum",
+              "default": true
+            },
+            {
+              "path": "mdblist_settings.mdblist_use_mal",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "MyAnimeList",
+              "label_de": "MyAnimeList",
+              "default": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "trakt",
+      "label_en": "Trakt",
+      "label_de": "Trakt",
+      "help_en": "Watch progress, library, related content, and comments",
+      "help_de": "Fortschritt, Bibliothek, ähnliche Inhalte und Kommentare",
+      "groups": [
+        {
+          "label_en": "Trakt Settings",
+          "label_de": "Trakt-Einstellungen",
+          "help_en": "Choose how Trakt data participates in the app",
+          "help_de": "Festlegen, wie die App Trakt-Daten nutzt",
+          "fields": [
+            {
+              "path": "trakt_settings_payload.watchProgressSource",
+              "storage": "payload",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Watch progress source",
+              "label_de": "Quelle des Fortschritts",
+              "default": "TRAKT",
+              "options": [
+                {
+                  "value": "TRAKT",
+                  "label_en": "Trakt",
+                  "label_de": "Trakt"
+                },
+                {
+                  "value": "NUVIO_SYNC",
+                  "label_en": "Nuvio Sync",
+                  "label_de": "Nuvio-Sync"
+                }
+              ]
+            },
+            {
+              "path": "trakt_settings_payload.continueWatchingDaysCap",
+              "storage": "payload",
+              "blob_type": "int",
+              "type": "choice",
+              "widget": "select",
+              "label_en": "Continue watching history window",
+              "label_de": "Verlaufszeitraum für „Weiterschauen“",
+              "default": 60,
+              "options": [
+                {
+                  "value": 14,
+                  "label_en": "14 days",
+                  "label_de": "14 Tage"
+                },
+                {
+                  "value": 30,
+                  "label_en": "30 days",
+                  "label_de": "30 Tage"
+                },
+                {
+                  "value": 60,
+                  "label_en": "60 days",
+                  "label_de": "60 Tage"
+                },
+                {
+                  "value": 90,
+                  "label_en": "90 days",
+                  "label_de": "90 Tage"
+                },
+                {
+                  "value": 180,
+                  "label_en": "180 days",
+                  "label_de": "180 Tage"
+                },
+                {
+                  "value": 365,
+                  "label_en": "365 days",
+                  "label_de": "365 Tage"
+                },
+                {
+                  "value": 0,
+                  "label_en": "All history",
+                  "label_de": "Gesamter Verlauf"
+                }
+              ]
+            },
+            {
+              "path": "trakt_settings_payload.librarySourceMode",
+              "storage": "payload",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Library source",
+              "label_de": "Quelle der Bibliothek",
+              "default": "TRAKT",
+              "options": [
+                {
+                  "value": "TRAKT",
+                  "label_en": "Trakt",
+                  "label_de": "Trakt"
+                },
+                {
+                  "value": "LOCAL",
+                  "label_en": "Local",
+                  "label_de": "Lokal"
+                }
+              ]
+            },
+            {
+              "path": "trakt_settings_payload.moreLikeThisSource",
+              "storage": "payload",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "More Like This source",
+              "label_de": "Quelle für „Ähnliche Titel“",
+              "default": "TRAKT",
+              "options": [
+                {
+                  "value": "TRAKT",
+                  "label_en": "Trakt",
+                  "label_de": "Trakt"
+                },
+                {
+                  "value": "TMDB",
+                  "label_en": "TMDB",
+                  "label_de": "TMDB"
+                }
+              ]
+            },
+            {
+              "path": "trakt_settings_payload.simklAnimeIdPreference",
+              "storage": "payload",
+              "blob_type": "string",
+              "type": "choice",
+              "widget": "tiles",
+              "label_en": "Anime ID Preference",
+              "label_de": "Bevorzugte Anime-ID",
+              "help_en": "Choosing MAL or Kitsu gives each anime season its own entry instead of grouping under one IMDb ID.",
+              "help_de": "Mit MAL oder Kitsu bekommt jede Anime-Staffel einen eigenen Eintrag, statt unter einer IMDb-ID gebündelt zu werden.",
+              "default": "IMDB",
+              "options": [
+                {
+                  "value": "IMDB",
+                  "label_en": "Prefer IMDb",
+                  "label_de": "IMDb bevorzugen"
+                },
+                {
+                  "value": "MAL",
+                  "label_en": "Prefer MyAnimeList",
+                  "label_de": "MyAnimeList bevorzugen"
+                },
+                {
+                  "value": "KITSU",
+                  "label_en": "Prefer Kitsu",
+                  "label_de": "Kitsu bevorzugen"
+                }
+              ]
+            },
+            {
+              "path": "trakt_comments_settings.comments_enabled",
+              "storage": "typed",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Comments",
+              "label_de": "Kommentare",
+              "default": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "benachrichtigungen",
+      "label_en": "Notifications",
+      "label_de": "Benachrichtigungen",
+      "help_en": "Mobile notification preferences",
+      "help_de": "Mitteilungen der Mobil-App",
+      "groups": [
+        {
+          "label_en": "Notifications",
+          "label_de": "Benachrichtigungen",
+          "help_en": "Choose which mobile alerts are enabled",
+          "help_de": "Mitteilungen der Mobil-App wählen",
+          "fields": [
+            {
+              "path": "notifications_settings.episode_release_alerts_enabled",
+              "storage": "raw",
+              "blob_type": "boolean",
+              "type": "bool",
+              "widget": "toggle",
+              "label_en": "Episode release alerts",
+              "label_de": "Mitteilungen zu neuen Episoden",
+              "default": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "payload_defaults": {
+    "poster_card_style_settings_payload": {
+      "widthDp": 126,
+      "heightDp": 189,
+      "cornerRadiusDp": 12,
+      "catalogLandscapeModeEnabled": false,
+      "hideLabelsEnabled": false
+    },
+    "card_depth_style_settings_payload": {
+      "enabled": false,
+      "edgeStrength": 28,
+      "sheenStrength": 10,
+      "edgeCoverage": 0,
+      "postersEnabled": true,
+      "continueWatchingEnabled": true,
+      "episodeCardsEnabled": true,
+      "castEnabled": true,
+      "trailersEnabled": true
+    },
+    "meta_screen_settings_payload": {
+      "items": [],
+      "cinematicBackground": false,
+      "hero_trailer_playback": false,
+      "tvStyleLayout": false,
+      "episodeCardStyle": "horizontal",
+      "blur_unwatched_episodes": false
+    },
+    "collection_mobile_settings_payload": {
+      "folder_gif_overrides": []
+    },
+    "continue_watching_settings_payload": {
+      "isVisible": true,
+      "style": "Card",
+      "upNextFromFurthestEpisode": true,
+      "use_episode_thumbnails_in_cw": true,
+      "show_unaired_next_up": true,
+      "blur_continue_watching_next_up": false,
+      "dismissedNextUpKeys": [],
+      "showResumePromptOnLaunch": true,
+      "sort_mode": "DEFAULT"
+    },
+    "trakt_settings_payload": {
+      "watchProgressSource": "TRAKT",
+      "continueWatchingDaysCap": 60,
+      "librarySourceMode": "TRAKT",
+      "moreLikeThisSource": "TRAKT",
+      "simklAnimeIdPreference": "IMDB"
+    }
+  },
+  "raw_features": [
+    "notifications_settings"
+  ]
+}

@@ -1,0 +1,818 @@
+{
+  "languages": [
+    {
+      "value": "none",
+      "label_en": "None",
+      "label_de": "Keine"
+    },
+    {
+      "value": "af",
+      "label_en": "Afrikaans",
+      "label_de": "Afrikaans"
+    },
+    {
+      "value": "sq",
+      "label_en": "Albanian",
+      "label_de": "Albanisch"
+    },
+    {
+      "value": "am",
+      "label_en": "Amharic",
+      "label_de": "Amharisch"
+    },
+    {
+      "value": "ar",
+      "label_en": "Arabic",
+      "label_de": "Arabisch"
+    },
+    {
+      "value": "hy",
+      "label_en": "Armenian",
+      "label_de": "Armenisch"
+    },
+    {
+      "value": "az",
+      "label_en": "Azerbaijani",
+      "label_de": "Aserbaidschanisch"
+    },
+    {
+      "value": "eu",
+      "label_en": "Basque",
+      "label_de": "Baskisch"
+    },
+    {
+      "value": "be",
+      "label_en": "Belarusian",
+      "label_de": "Belarussisch"
+    },
+    {
+      "value": "bn",
+      "label_en": "Bengali",
+      "label_de": "Bengalisch"
+    },
+    {
+      "value": "bs",
+      "label_en": "Bosnian",
+      "label_de": "Bosnisch"
+    },
+    {
+      "value": "bg",
+      "label_en": "Bulgarian",
+      "label_de": "Bulgarisch"
+    },
+    {
+      "value": "my",
+      "label_en": "Burmese",
+      "label_de": "Birmanisch"
+    },
+    {
+      "value": "ca",
+      "label_en": "Catalan",
+      "label_de": "Katalanisch"
+    },
+    {
+      "value": "zh",
+      "label_en": "Chinese",
+      "label_de": "Chinesisch"
+    },
+    {
+      "value": "zh-CN",
+      "label_en": "Chinese (Simplified)",
+      "label_de": "Chinesisch (vereinfacht)"
+    },
+    {
+      "value": "zh-TW",
+      "label_en": "Chinese (Traditional)",
+      "label_de": "Chinesisch (traditionell)"
+    },
+    {
+      "value": "hr",
+      "label_en": "Croatian",
+      "label_de": "Kroatisch"
+    },
+    {
+      "value": "cs",
+      "label_en": "Czech",
+      "label_de": "Tschechisch"
+    },
+    {
+      "value": "da",
+      "label_en": "Danish",
+      "label_de": "Dänisch"
+    },
+    {
+      "value": "nl",
+      "label_en": "Dutch",
+      "label_de": "Niederländisch"
+    },
+    {
+      "value": "en",
+      "label_en": "English",
+      "label_de": "Englisch"
+    },
+    {
+      "value": "et",
+      "label_en": "Estonian",
+      "label_de": "Estnisch"
+    },
+    {
+      "value": "tl",
+      "label_en": "Filipino",
+      "label_de": "Filipino"
+    },
+    {
+      "value": "fi",
+      "label_en": "Finnish",
+      "label_de": "Finnisch"
+    },
+    {
+      "value": "fr",
+      "label_en": "French",
+      "label_de": "Französisch"
+    },
+    {
+      "value": "gl",
+      "label_en": "Galician",
+      "label_de": "Galicisch"
+    },
+    {
+      "value": "ka",
+      "label_en": "Georgian",
+      "label_de": "Georgisch"
+    },
+    {
+      "value": "de",
+      "label_en": "German",
+      "label_de": "Deutsch"
+    },
+    {
+      "value": "el",
+      "label_en": "Greek",
+      "label_de": "Griechisch"
+    },
+    {
+      "value": "gu",
+      "label_en": "Gujarati",
+      "label_de": "Gujarati"
+    },
+    {
+      "value": "he",
+      "label_en": "Hebrew",
+      "label_de": "Hebräisch"
+    },
+    {
+      "value": "hi",
+      "label_en": "Hindi",
+      "label_de": "Hindi"
+    },
+    {
+      "value": "hu",
+      "label_en": "Hungarian",
+      "label_de": "Ungarisch"
+    },
+    {
+      "value": "is",
+      "label_en": "Icelandic",
+      "label_de": "Isländisch"
+    },
+    {
+      "value": "id",
+      "label_en": "Indonesian",
+      "label_de": "Indonesisch"
+    },
+    {
+      "value": "ga",
+      "label_en": "Irish",
+      "label_de": "Irisch"
+    },
+    {
+      "value": "it",
+      "label_en": "Italian",
+      "label_de": "Italienisch"
+    },
+    {
+      "value": "ja",
+      "label_en": "Japanese",
+      "label_de": "Japanisch"
+    },
+    {
+      "value": "kn",
+      "label_en": "Kannada",
+      "label_de": "Kannada"
+    },
+    {
+      "value": "kk",
+      "label_en": "Kazakh",
+      "label_de": "Kasachisch"
+    },
+    {
+      "value": "km",
+      "label_en": "Khmer",
+      "label_de": "Khmer"
+    },
+    {
+      "value": "ko",
+      "label_en": "Korean",
+      "label_de": "Koreanisch"
+    },
+    {
+      "value": "lo",
+      "label_en": "Lao",
+      "label_de": "Laotisch"
+    },
+    {
+      "value": "lv",
+      "label_en": "Latvian",
+      "label_de": "Lettisch"
+    },
+    {
+      "value": "lt",
+      "label_en": "Lithuanian",
+      "label_de": "Litauisch"
+    },
+    {
+      "value": "mk",
+      "label_en": "Macedonian",
+      "label_de": "Mazedonisch"
+    },
+    {
+      "value": "ms",
+      "label_en": "Malay",
+      "label_de": "Malaiisch"
+    },
+    {
+      "value": "ml",
+      "label_en": "Malayalam",
+      "label_de": "Malayalam"
+    },
+    {
+      "value": "mt",
+      "label_en": "Maltese",
+      "label_de": "Maltesisch"
+    },
+    {
+      "value": "mr",
+      "label_en": "Marathi",
+      "label_de": "Marathi"
+    },
+    {
+      "value": "mn",
+      "label_en": "Mongolian",
+      "label_de": "Mongolisch"
+    },
+    {
+      "value": "ne",
+      "label_en": "Nepali",
+      "label_de": "Nepali"
+    },
+    {
+      "value": "no",
+      "label_en": "Norwegian",
+      "label_de": "Norwegisch"
+    },
+    {
+      "value": "pa",
+      "label_en": "Punjabi",
+      "label_de": "Panjabi"
+    },
+    {
+      "value": "fa",
+      "label_en": "Persian",
+      "label_de": "Persisch"
+    },
+    {
+      "value": "pl",
+      "label_en": "Polish",
+      "label_de": "Polnisch"
+    },
+    {
+      "value": "pt",
+      "label_en": "Portuguese (Portugal)",
+      "label_de": "Portugiesisch (Portugal)"
+    },
+    {
+      "value": "pt-br",
+      "label_en": "Portuguese (Brazil)",
+      "label_de": "Portugiesisch (Brasilien)"
+    },
+    {
+      "value": "ro",
+      "label_en": "Romanian",
+      "label_de": "Rumänisch"
+    },
+    {
+      "value": "ru",
+      "label_en": "Russian",
+      "label_de": "Russisch"
+    },
+    {
+      "value": "sr",
+      "label_en": "Serbian",
+      "label_de": "Serbisch"
+    },
+    {
+      "value": "si",
+      "label_en": "Sinhala",
+      "label_de": "Singhalesisch"
+    },
+    {
+      "value": "sk",
+      "label_en": "Slovak",
+      "label_de": "Slowakisch"
+    },
+    {
+      "value": "sl",
+      "label_en": "Slovenian",
+      "label_de": "Slowenisch"
+    },
+    {
+      "value": "es",
+      "label_en": "Spanish",
+      "label_de": "Spanisch"
+    },
+    {
+      "value": "es-419",
+      "label_en": "Spanish (Latin America)",
+      "label_de": "Spanisch (Lateinamerika)"
+    },
+    {
+      "value": "sw",
+      "label_en": "Swahili",
+      "label_de": "Swahili"
+    },
+    {
+      "value": "sv",
+      "label_en": "Swedish",
+      "label_de": "Schwedisch"
+    },
+    {
+      "value": "ta",
+      "label_en": "Tamil",
+      "label_de": "Tamil"
+    },
+    {
+      "value": "te",
+      "label_en": "Telugu",
+      "label_de": "Telugu"
+    },
+    {
+      "value": "th",
+      "label_en": "Thai",
+      "label_de": "Thailändisch"
+    },
+    {
+      "value": "tr",
+      "label_en": "Turkish",
+      "label_de": "Türkisch"
+    },
+    {
+      "value": "uk",
+      "label_en": "Ukrainian",
+      "label_de": "Ukrainisch"
+    },
+    {
+      "value": "ur",
+      "label_en": "Urdu",
+      "label_de": "Urdu"
+    },
+    {
+      "value": "uz",
+      "label_en": "Uzbek",
+      "label_de": "Usbekisch"
+    },
+    {
+      "value": "vi",
+      "label_en": "Vietnamese",
+      "label_de": "Vietnamesisch"
+    },
+    {
+      "value": "cy",
+      "label_en": "Welsh",
+      "label_de": "Walisisch"
+    },
+    {
+      "value": "zu",
+      "label_en": "Zulu",
+      "label_de": "Zulu"
+    }
+  ],
+  "languages_tmdb": [
+    {
+      "value": "af",
+      "label_en": "Afrikaans",
+      "label_de": "Afrikaans"
+    },
+    {
+      "value": "sq",
+      "label_en": "Albanian",
+      "label_de": "Albanisch"
+    },
+    {
+      "value": "am",
+      "label_en": "Amharic",
+      "label_de": "Amharisch"
+    },
+    {
+      "value": "ar",
+      "label_en": "Arabic",
+      "label_de": "Arabisch"
+    },
+    {
+      "value": "hy",
+      "label_en": "Armenian",
+      "label_de": "Armenisch"
+    },
+    {
+      "value": "az",
+      "label_en": "Azerbaijani",
+      "label_de": "Aserbaidschanisch"
+    },
+    {
+      "value": "eu",
+      "label_en": "Basque",
+      "label_de": "Baskisch"
+    },
+    {
+      "value": "be",
+      "label_en": "Belarusian",
+      "label_de": "Belarussisch"
+    },
+    {
+      "value": "bn",
+      "label_en": "Bengali",
+      "label_de": "Bengalisch"
+    },
+    {
+      "value": "bs",
+      "label_en": "Bosnian",
+      "label_de": "Bosnisch"
+    },
+    {
+      "value": "bg",
+      "label_en": "Bulgarian",
+      "label_de": "Bulgarisch"
+    },
+    {
+      "value": "my",
+      "label_en": "Burmese",
+      "label_de": "Birmanisch"
+    },
+    {
+      "value": "ca",
+      "label_en": "Catalan",
+      "label_de": "Katalanisch"
+    },
+    {
+      "value": "zh",
+      "label_en": "Chinese",
+      "label_de": "Chinesisch"
+    },
+    {
+      "value": "zh-CN",
+      "label_en": "Chinese (Simplified)",
+      "label_de": "Chinesisch (vereinfacht)"
+    },
+    {
+      "value": "zh-TW",
+      "label_en": "Chinese (Traditional)",
+      "label_de": "Chinesisch (traditionell)"
+    },
+    {
+      "value": "hr",
+      "label_en": "Croatian",
+      "label_de": "Kroatisch"
+    },
+    {
+      "value": "cs",
+      "label_en": "Czech",
+      "label_de": "Tschechisch"
+    },
+    {
+      "value": "da",
+      "label_en": "Danish",
+      "label_de": "Dänisch"
+    },
+    {
+      "value": "nl",
+      "label_en": "Dutch",
+      "label_de": "Niederländisch"
+    },
+    {
+      "value": "en",
+      "label_en": "English",
+      "label_de": "Englisch"
+    },
+    {
+      "value": "et",
+      "label_en": "Estonian",
+      "label_de": "Estnisch"
+    },
+    {
+      "value": "tl",
+      "label_en": "Filipino",
+      "label_de": "Filipino"
+    },
+    {
+      "value": "fi",
+      "label_en": "Finnish",
+      "label_de": "Finnisch"
+    },
+    {
+      "value": "fr",
+      "label_en": "French",
+      "label_de": "Französisch"
+    },
+    {
+      "value": "gl",
+      "label_en": "Galician",
+      "label_de": "Galicisch"
+    },
+    {
+      "value": "ka",
+      "label_en": "Georgian",
+      "label_de": "Georgisch"
+    },
+    {
+      "value": "de",
+      "label_en": "German",
+      "label_de": "Deutsch"
+    },
+    {
+      "value": "el",
+      "label_en": "Greek",
+      "label_de": "Griechisch"
+    },
+    {
+      "value": "gu",
+      "label_en": "Gujarati",
+      "label_de": "Gujarati"
+    },
+    {
+      "value": "he",
+      "label_en": "Hebrew",
+      "label_de": "Hebräisch"
+    },
+    {
+      "value": "hi",
+      "label_en": "Hindi",
+      "label_de": "Hindi"
+    },
+    {
+      "value": "hu",
+      "label_en": "Hungarian",
+      "label_de": "Ungarisch"
+    },
+    {
+      "value": "is",
+      "label_en": "Icelandic",
+      "label_de": "Isländisch"
+    },
+    {
+      "value": "id",
+      "label_en": "Indonesian",
+      "label_de": "Indonesisch"
+    },
+    {
+      "value": "ga",
+      "label_en": "Irish",
+      "label_de": "Irisch"
+    },
+    {
+      "value": "it",
+      "label_en": "Italian",
+      "label_de": "Italienisch"
+    },
+    {
+      "value": "ja",
+      "label_en": "Japanese",
+      "label_de": "Japanisch"
+    },
+    {
+      "value": "kn",
+      "label_en": "Kannada",
+      "label_de": "Kannada"
+    },
+    {
+      "value": "kk",
+      "label_en": "Kazakh",
+      "label_de": "Kasachisch"
+    },
+    {
+      "value": "km",
+      "label_en": "Khmer",
+      "label_de": "Khmer"
+    },
+    {
+      "value": "ko",
+      "label_en": "Korean",
+      "label_de": "Koreanisch"
+    },
+    {
+      "value": "lo",
+      "label_en": "Lao",
+      "label_de": "Laotisch"
+    },
+    {
+      "value": "lv",
+      "label_en": "Latvian",
+      "label_de": "Lettisch"
+    },
+    {
+      "value": "lt",
+      "label_en": "Lithuanian",
+      "label_de": "Litauisch"
+    },
+    {
+      "value": "mk",
+      "label_en": "Macedonian",
+      "label_de": "Mazedonisch"
+    },
+    {
+      "value": "ms",
+      "label_en": "Malay",
+      "label_de": "Malaiisch"
+    },
+    {
+      "value": "ml",
+      "label_en": "Malayalam",
+      "label_de": "Malayalam"
+    },
+    {
+      "value": "mt",
+      "label_en": "Maltese",
+      "label_de": "Maltesisch"
+    },
+    {
+      "value": "mr",
+      "label_en": "Marathi",
+      "label_de": "Marathi"
+    },
+    {
+      "value": "mn",
+      "label_en": "Mongolian",
+      "label_de": "Mongolisch"
+    },
+    {
+      "value": "ne",
+      "label_en": "Nepali",
+      "label_de": "Nepali"
+    },
+    {
+      "value": "no",
+      "label_en": "Norwegian",
+      "label_de": "Norwegisch"
+    },
+    {
+      "value": "pa",
+      "label_en": "Punjabi",
+      "label_de": "Panjabi"
+    },
+    {
+      "value": "fa",
+      "label_en": "Persian",
+      "label_de": "Persisch"
+    },
+    {
+      "value": "pl",
+      "label_en": "Polish",
+      "label_de": "Polnisch"
+    },
+    {
+      "value": "pt",
+      "label_en": "Portuguese (Portugal)",
+      "label_de": "Portugiesisch (Portugal)"
+    },
+    {
+      "value": "pt-br",
+      "label_en": "Portuguese (Brazil)",
+      "label_de": "Portugiesisch (Brasilien)"
+    },
+    {
+      "value": "ro",
+      "label_en": "Romanian",
+      "label_de": "Rumänisch"
+    },
+    {
+      "value": "ru",
+      "label_en": "Russian",
+      "label_de": "Russisch"
+    },
+    {
+      "value": "sr",
+      "label_en": "Serbian",
+      "label_de": "Serbisch"
+    },
+    {
+      "value": "si",
+      "label_en": "Sinhala",
+      "label_de": "Singhalesisch"
+    },
+    {
+      "value": "sk",
+      "label_en": "Slovak",
+      "label_de": "Slowakisch"
+    },
+    {
+      "value": "sl",
+      "label_en": "Slovenian",
+      "label_de": "Slowenisch"
+    },
+    {
+      "value": "es",
+      "label_en": "Spanish",
+      "label_de": "Spanisch"
+    },
+    {
+      "value": "es-419",
+      "label_en": "Spanish (Latin America)",
+      "label_de": "Spanisch (Lateinamerika)"
+    },
+    {
+      "value": "sw",
+      "label_en": "Swahili",
+      "label_de": "Swahili"
+    },
+    {
+      "value": "sv",
+      "label_en": "Swedish",
+      "label_de": "Schwedisch"
+    },
+    {
+      "value": "ta",
+      "label_en": "Tamil",
+      "label_de": "Tamil"
+    },
+    {
+      "value": "te",
+      "label_en": "Telugu",
+      "label_de": "Telugu"
+    },
+    {
+      "value": "th",
+      "label_en": "Thai",
+      "label_de": "Thailändisch"
+    },
+    {
+      "value": "tr",
+      "label_en": "Turkish",
+      "label_de": "Türkisch"
+    },
+    {
+      "value": "uk",
+      "label_en": "Ukrainian",
+      "label_de": "Ukrainisch"
+    },
+    {
+      "value": "ur",
+      "label_en": "Urdu",
+      "label_de": "Urdu"
+    },
+    {
+      "value": "uz",
+      "label_en": "Uzbek",
+      "label_de": "Usbekisch"
+    },
+    {
+      "value": "vi",
+      "label_en": "Vietnamese",
+      "label_de": "Vietnamesisch"
+    },
+    {
+      "value": "cy",
+      "label_en": "Welsh",
+      "label_de": "Walisisch"
+    },
+    {
+      "value": "zu",
+      "label_en": "Zulu",
+      "label_de": "Zulu"
+    },
+    {
+      "value": "en-AU",
+      "label_en": "English (Australia)",
+      "label_de": "Englisch (Australien)"
+    },
+    {
+      "value": "en-CA",
+      "label_en": "English (Canada)",
+      "label_de": "Englisch (Kanada)"
+    },
+    {
+      "value": "en-GB",
+      "label_en": "English (United Kingdom)",
+      "label_de": "Englisch (Vereinigtes Königreich)"
+    }
+  ],
+  "audio_specials": [
+    {
+      "value": "device",
+      "label_en": "Device default",
+      "label_de": "Gerätestandard"
+    },
+    {
+      "value": "original",
+      "label_en": "Original audio",
+      "label_de": "Originalton"
+    }
+  ]
+}

@@ -455,6 +455,16 @@ impl<'a> SyncPage<'a> {
     pub fn fail(&self, error: NuvioError) -> Response {
         failure(self.lang, self.account, self.nav, self.title, error)
     }
+
+    /// The page's data cannot be read. A Kong `401` after a successful
+    /// renewal is not a reason to log out (only a refused refresh is).
+    pub fn load_failure(&self, error: NuvioError) -> Response {
+        if error == NuvioError::Unauthorized && !self.api.session_ended() {
+            let (status, message) = failure_parts(self.t(), NuvioError::Unavailable);
+            return self.error_page(status, message);
+        }
+        self.fail(error)
+    }
 }
 
 /// HTML escaping for the texts of [`error_page`].

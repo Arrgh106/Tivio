@@ -10,6 +10,7 @@ pub mod offers;
 pub mod origin;
 pub mod plugins;
 pub mod profiles;
+pub mod settings;
 pub mod sources;
 pub mod sync;
 pub mod sync_data;
@@ -42,6 +43,7 @@ pub fn routes() -> Router<AppState> {
         .merge(plugins::routes())
         .merge(sync_data::routes())
         .merge(collections::routes())
+        .merge(settings::routes())
         .route(
             crate::session::INVITE_PATH,
             get(invite::form).post(invite::submit),
