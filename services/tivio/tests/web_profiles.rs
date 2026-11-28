@@ -563,9 +563,18 @@ async fn warns_when_profile_with_sources_uses_primary_addons() {
     for uri in ["/manage", "/manage/profile"] {
         let html = get(uri, "de").await;
         assert_eq!(html.matches(warning_de).count(), 1, "{uri}: {html}");
-        assert!(html.contains(r#"data-primary-addons-warning="2""#), "{uri}: {html}");
-        assert!(!html.contains(r#"data-primary-addons-warning="3""#), "{uri}: {html}");
-        assert!(!html.contains(r#"data-primary-addons-warning="1""#), "{uri}: {html}");
+        assert!(
+            html.contains(r#"data-primary-addons-warning="2""#),
+            "{uri}: {html}"
+        );
+        assert!(
+            !html.contains(r#"data-primary-addons-warning="3""#),
+            "{uri}: {html}"
+        );
+        assert!(
+            !html.contains(r#"data-primary-addons-warning="1""#),
+            "{uri}: {html}"
+        );
         let html = get(uri, "en").await;
         assert!(
             html.contains("uses the add-ons of profile 1 in the app"),

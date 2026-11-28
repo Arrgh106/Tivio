@@ -475,7 +475,14 @@ impl<'a> SyncPage<'a> {
 
     /// The page cannot be shown at all (see [`failure`]).
     pub fn fail(&self, error: NuvioError) -> Response {
-        failure(self.lang, self.account, self.nav, self.title, self.api, error)
+        failure(
+            self.lang,
+            self.account,
+            self.nav,
+            self.title,
+            self.api,
+            error,
+        )
     }
 }
 

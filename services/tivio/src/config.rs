@@ -65,12 +65,9 @@ impl Config {
 
         // Tivio checks access tokens with JWT_SECRET (HS256) only. With
         // asymmetric GoTrue keys (JWT_KEYS) every token would be refused.
-        if optional("JWT_KEYS").is_some_and(|keys| {
-            !keys
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .eq("[]".chars())
-        }) {
+        if optional("JWT_KEYS")
+            .is_some_and(|keys| !keys.chars().filter(|c| !c.is_whitespace()).eq("[]".chars()))
+        {
             bail!("Tivio unterstützt nur HS256 (JWT_SECRET); JWT_KEYS muss leer sein");
         }
 
