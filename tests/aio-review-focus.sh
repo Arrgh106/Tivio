@@ -101,10 +101,19 @@ signs_in() {
         jq -e '.access_token | length > 20' >/dev/null
 }
 
-# clean_stop NAME DIR: docker stop, then exit code 0 and a cleanly shut
-# down cluster in DIR (the host directory mounted as /config).
+# clean_stop NAME DIR [default]: docker stop, then exit code 0 and a cleanly
+# shut down cluster in DIR (the host directory mounted as /config). With
+# "default": a plain docker stop, i.e. the container's stop timeout (Docker's
+# default of 10 s, set explicitly on container A because Docker Desktop
+# gives containers 1 s); otherwise docker stop -t 60.
 clean_stop() {
-    docker stop -t 60 "$1" >/dev/null
+    stop_start=$(date +%s)
+    if [ "${3-}" = default ]; then
+        docker stop "$1" >/dev/null
+    else
+        docker stop -t 60 "$1" >/dev/null
+    fi
+    stop_seconds=$(($(date +%s) - stop_start))
     exit_code=$(docker inspect -f '{{.State.ExitCode}}' "$1")
     [ "$exit_code" = 0 ] || fail "$1: exit code $exit_code after docker stop"
     cluster_state=$(docker run --rm --user 100:101 --entrypoint /nix/var/nix/profiles/default/bin/pg_controldata \
@@ -116,7 +125,7 @@ clean_stop() {
 
 # An Unraid appdata directory: owned by nobody:users before the first start.
 docker run --rm --entrypoint chown -v "$CFG/a:/a" "$AIO_IMAGE" 99:100 /a/config
-docker run -d --name "$A" \
+docker run -d --name "$A" --stop-timeout 10 \
     -p "127.0.0.1:$AIO_PORT:80" \
     -v "$CFG/a/config:/config" \
     -e PUID=99 -e PGID=100 \
@@ -152,8 +161,8 @@ pass "5: tivio backup with PUID 99 ($backup_name, files 99:100)"
 
 # --- 2. docker stop and the next start ----------------------------------------
 
-clean_stop "$A" "$CFG/a/config"
-pass "2: docker stop: exit code 0, Postgres cluster state \"shut down\""
+clean_stop "$A" "$CFG/a/config" default
+pass "2: plain docker stop (stop timeout 10 s) took ${stop_seconds} s: exit code 0, Postgres cluster state \"shut down\""
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 docker start "$A" >/dev/null
 wait_healthy "$A"

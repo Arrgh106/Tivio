@@ -3,6 +3,8 @@
 # from /config (its /run/tivio/runtime.env, root only) as KEY=value lines,
 # the form of .env that the smoke tests read (TIVIO_ENV_FILE).
 #   aio-env CONTAINER > FILE
+# Limit: like .env, one line per key; a value containing a newline would be
+# split (no generated or default value has one).
 set -eu
 container=${1:?usage: aio-env CONTAINER}
 # runtime.env holds only KEY='value' lines written by init; sourcing it in
