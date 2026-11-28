@@ -10,7 +10,7 @@ services:
     restart: unless-stopped
     logging: *default-logging
     depends_on:
-      kong:
+      gateway:
         condition: service_healthy
       tivio:
         condition: service_healthy
@@ -18,7 +18,7 @@ services:
       - "80:80"
       - "443:443"
     environment:
-      TIVIO_CADDY_CONFIG_VERSION: "tivio-v1"
+      TIVIO_CADDY_CONFIG_VERSION: "tivio-v2"
       TIVIO_CADDY_ADDRESS: ${TIVIO_DOMAIN}
       TIVIO_DOMAIN: ${TIVIO_DOMAIN}
       ANON_KEY: ${ANON_KEY}

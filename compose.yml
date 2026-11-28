@@ -25,7 +25,7 @@ services:
         condition: service_healthy
       auth:
         condition: service_healthy
-      kong:
+      gateway:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "/tivio", "healthcheck"]
@@ -39,7 +39,7 @@ services:
       # Tivio supports HS256 only and refuses to start when JWT_KEYS is set.
       JWT_KEYS: ${JWT_KEYS:-}
       GOTRUE_URL: http://auth:9999
-      KONG_URL: http://kong:8000
+      KONG_URL: http://gateway:8000
       ANON_KEY: ${ANON_KEY}
       SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       TIVIO_SECRET_KEY: ${TIVIO_SECRET_KEY:-}
@@ -89,7 +89,7 @@ services:
       DEFAULT_PROJECT_NAME: ${STUDIO_DEFAULT_PROJECT}
       OPENAI_API_KEY: ${OPENAI_API_KEY}
 
-      SUPABASE_URL: http://kong:8000
+      SUPABASE_URL: http://gateway:8000
       SUPABASE_PUBLIC_URL: ${SUPABASE_PUBLIC_URL}
       SUPABASE_ANON_KEY: ${ANON_KEY}
       SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}
@@ -100,54 +100,38 @@ services:
       # Logs UI is outside the initial self-hosted release.
       ENABLED_FEATURES_LOGS_ALL: "false"
 
-  kong:
-    image: kong/kong:3.9.1
+  # API gateway (Caddy, volumes/api/Caddyfile) in front of auth, rest,
+  # storage and functions; it replaced Kong with the same rules. Tivio and the
+  # Edge Functions call it at http://gateway:8000, local mode publishes it on
+  # a loopback port, and the edge Caddy of the domain modes forwards to it.
+  gateway:
+    image: caddy:2.10.0-alpine
     restart: unless-stopped
     logging: *default-logging
     ulimits:
       nofile:
         soft: 65535
         hard: 65535
-    networks:
-      default:
-        aliases:
-          - api-gw
     healthcheck:
-      test: ["CMD", "kong", "health"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/.well-known/nuvio"]
       interval: 5s
       timeout: 5s
       retries: 5
     ports:
       - 127.0.0.1:${KONG_HTTP_PORT}:8000/tcp
     volumes:
-      - ./volumes/api/kong.yml:/home/kong/temp.yml:ro,z
-      - ./volumes/api/kong-entrypoint.sh:/home/kong/kong-entrypoint.sh:ro,z
-      #- ./volumes/api/server.crt:/home/kong/server.crt:ro
-      #- ./volumes/api/server.key:/home/kong/server.key:ro
+      - ./volumes/api/Caddyfile:/etc/caddy/Caddyfile:ro,z
+      - ./volumes/api/gateway-entrypoint.sh:/usr/local/bin/gateway-entrypoint.sh:ro,z
     environment:
-      KONG_DATABASE: "off"
-      KONG_DECLARATIVE_CONFIG: /usr/local/kong/kong.yml
-      # https://github.com/supabase/cli/issues/14
-      KONG_DNS_ORDER: LAST,A,CNAME
-      KONG_DNS_NOT_FOUND_TTL: 1
-      KONG_PLUGINS: request-transformer,cors,key-auth,acl,basic-auth,request-termination,post-function
-      KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
-      KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
-      KONG_PROXY_ACCESS_LOG: /dev/stdout combined
       # Bump when bind-mounted gateway configuration requires recreation.
-      TIVIO_GATEWAY_CONFIG_VERSION: "discovery-v1"
-      #KONG_SSL_CERT: /home/kong/server.crt
-      #KONG_SSL_CERT_KEY: /home/kong/server.key
+      TIVIO_GATEWAY_CONFIG_VERSION: "caddy-v1"
       SUPABASE_PUBLIC_URL: ${SUPABASE_PUBLIC_URL}
-      SUPABASE_ANON_KEY: ${ANON_KEY}
-      SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}
+      ANON_KEY: ${ANON_KEY}
+      SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      # Not supported by the gateway; it refuses to start when one is set.
       SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
       SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
-      ANON_KEY_ASYMMETRIC: ${ANON_KEY_ASYMMETRIC:-}
-      SERVICE_ROLE_KEY_ASYMMETRIC: ${SERVICE_ROLE_KEY_ASYMMETRIC:-}
-      DASHBOARD_USERNAME: ${DASHBOARD_USERNAME}
-      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD}
-    entrypoint: ["/bin/sh", "/home/kong/kong-entrypoint.sh"]
+    entrypoint: ["/bin/sh", "/usr/local/bin/gateway-entrypoint.sh"]
 
   auth:
     image: supabase/gotrue:v2.189.0
@@ -498,7 +482,7 @@ services:
       - ./volumes/functions:/home/deno/functions:z
       - deno-cache:/root/.cache/deno
     depends_on:
-      kong:
+      gateway:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "timeout 1 bash -c '</dev/tcp/127.0.0.1/9000'"]
@@ -508,7 +492,7 @@ services:
     environment:
       # Legacy symmetric HS256 key
       JWT_SECRET: ${JWT_SECRET}
-      SUPABASE_URL: http://kong:8000
+      SUPABASE_URL: http://gateway:8000
       SUPABASE_PUBLIC_URL: ${SUPABASE_PUBLIC_URL}
       # Legacy API keys (HS256-signed JWTs)
       SUPABASE_ANON_KEY: ${ANON_KEY}

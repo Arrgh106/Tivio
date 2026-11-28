@@ -1,0 +1,281 @@
+# API gateway in front of GoTrue, PostgREST, Storage and the Edge Functions.
+# It replaces Kong and shows clients what Kong showed them with the former
+# volumes/api/kong.yml (Supabase self-hosting configuration, adapted for
+# Nuvio): the same routes, apikey check, Authorization rewrite, CORS, status
+# codes and error bodies. Kong's own headers (Via, X-Kong-*, X-Consumer-*)
+# are not reproduced. Only the HS256 anon and service_role keys are accepted;
+# opaque sb_ keys are not supported (gateway-entrypoint.sh refuses them).
+#
+# Tivio and the Edge Functions call this listener directly
+# (http://gateway:8000). In local mode it is also published on
+# 127.0.0.1:KONG_HTTP_PORT; with a domain, the edge Caddy
+# (volumes/proxy/caddy/Caddyfile) forwards the API paths to it.
+
+{
+	admin off
+	persist_config off
+}
+
+# kong_error STATUS MESSAGE: Kong's own JSON error body.
+(kong_error) {
+	header Content-Type "application/json; charset=utf-8"
+	respond `{
+  "message":"{args[1]}",
+  "request_id":"{gw_request_id}"
+}` {args[0]}
+}
+
+# key_auth: Kong's key-auth plugin. The ACL plugin behind it admitted both
+# keys (groups anon and admin), so a known key is enough.
+(key_auth) {
+	vars gw_key "{http.request.uri.query.apikey}"
+	vars @apikey_header gw_key "{http.request.header.apikey}"
+	handle @apikey_duplicate_header {
+		header WWW-Authenticate Key
+		import kong_error 401 "Duplicate API key found"
+	}
+	handle @apikey_duplicate_query {
+		header WWW-Authenticate Key
+		import kong_error 401 "Duplicate API key found"
+	}
+	handle @apikey_missing {
+		header WWW-Authenticate Key
+		import kong_error 401 "No API key found in request"
+	}
+	handle @apikey_unknown {
+		header WWW-Authenticate Key
+		import kong_error 401 "Unauthorized"
+	}
+}
+
+# authorization_rewrite: Kong's request-transformer with LUA_AUTH_EXPR. A
+# client Authorization header stays unless it carries an opaque "Bearer sb_"
+# key; otherwise the apikey header value takes its place (empty without one).
+(authorization_rewrite) {
+	request_header @authorization_replace Authorization "{http.request.header.apikey}"
+}
+
+# upstream HOSTPORT ROUTE_PATH READ_TIMEOUT: proxy with the upstream headers
+# and timeouts Kong used (preserve_host off, X-Forwarded-* from the gateway's
+# own view, connect/write 60 s).
+(upstream) {
+	reverse_proxy {args[0]} {
+		header_up Host {upstream_hostport}
+		header_up X-Forwarded-For "{gw_forwarded_for}"
+		header_up X-Real-IP {http.request.remote.host}
+		header_up X-Forwarded-Proto {http.request.scheme}
+		header_up X-Forwarded-Host {http.request.host}
+		header_up X-Forwarded-Port {http.request.local.port}
+		header_up X-Forwarded-Path "{gw_orig_path}"
+		header_up X-Forwarded-Prefix "{args[1]}"
+		lb_retries 5
+		transport http {
+			compression off
+			dial_timeout 60s
+			write_timeout 60s
+			read_timeout {args[2]}
+		}
+	}
+}
+
+{$TIVIO_GATEWAY_ADDRESS::8000} {
+	log {
+		output stdout
+		format filter {
+			request>headers delete
+			resp_headers delete
+			request>uri query {
+				delete apikey
+			}
+		}
+	}
+	# The container health check (wget on loopback) is not logged.
+	@healthcheck {
+		remote_ip 127.0.0.1
+		header User-Agent Wget
+		path /.well-known/nuvio
+	}
+	log_skip @healthcheck
+
+
+	# Kong's error bodies carry a request id of 32 hex digits.
+	map {http.request.uuid} {gw_request_id} {
+		~^([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})$ "${1}${2}${3}${4}${5}"
+	}
+	# X-Forwarded-For: Kong appends the peer address to the client's value.
+	map {http.request.header.X-Forwarded-For} {gw_forwarded_for} {
+		"" "{http.request.remote.host}"
+		default "{http.request.header.X-Forwarded-For}, {http.request.remote.host}"
+	}
+	# X-Forwarded-Path: the path as sent (still escaped, without the query).
+	map {http.request.orig_uri} {gw_orig_path} {
+		~^([^?]*) "${1}"
+	}
+
+	# A CORS preflight is an OPTIONS request with Origin and
+	# Access-Control-Request-Method (Kong cors plugin, default settings).
+	@preflight {
+		method OPTIONS
+		header Origin *
+		header Access-Control-Request-Method *
+	}
+	@preflight_acrh header Access-Control-Request-Headers *
+
+	# key-auth: the apikey header counts first, even when empty, then the
+	# apikey query parameter. A repeated header or parameter is a duplicate.
+	@apikey_header header apikey *
+	@apikey_duplicate_header {
+		header apikey *
+		not header apikey {http.request.header.apikey}
+	}
+	@apikey_duplicate_query {
+		not header apikey *
+		expression `{http.request.uri.query}.matches("(^|&)(a|%61)(p|%70)(i|%69)(k|%6[bB])(e|%65)(y|%79)(=[^&]*)?&(.*&)?(a|%61)(p|%70)(i|%69)(k|%6[bB])(e|%65)(y|%79)(=|&|$)")`
+	}
+	@apikey_missing vars gw_key ""
+	@apikey_unknown not vars gw_key {$ANON_KEY} {$SERVICE_ROLE_KEY}
+
+	@authorization_replace {
+		not {
+			header Authorization *
+			not header Authorization "Bearer sb_*"
+		}
+	}
+	@authorization_empty header Authorization ""
+	@content_profile_missing header !Content-Profile
+
+	# Routes: case-sensitive path prefixes, like Kong's router.
+	@realtime_blocked path_regexp ^/realtime/v1/api/(openapi|tenants)
+	@discovery {
+		path_regexp ^/\.well-known/nuvio
+		method GET OPTIONS
+	}
+	@oauth_metadata path_regexp ^/\.well-known/oauth-authorization-server
+	@auth_open path_regexp auth_open ^/auth/v1/(verify|callback|authorize|\.well-known/jwks\.json)
+	@sso_open path_regexp sso_open ^/sso/saml/(acs|metadata)
+	@auth path_regexp ^/auth/v1/
+	@rest path_regexp ^/rest/v1/
+	@graphql path_regexp ^/graphql/v1
+	@realtime path_regexp ^/realtime/v1/
+	@storage path_regexp ^/storage/v1/
+	@functions path_regexp ^/functions/v1/
+
+	route {
+		# The blocked Realtime routes have no cors plugin, so not even a
+		# preflight is answered there.
+		handle @realtime_blocked {
+			header Content-Type "application/json; charset=utf-8"
+			respond `{"message":"Access is forbidden."}` 403
+		}
+
+		# Every other route has the cors plugin, which answers a preflight
+		# before any other check.
+		handle @preflight {
+			header Access-Control-Allow-Origin *
+			header Access-Control-Allow-Methods GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS,TRACE,CONNECT
+			header @preflight_acrh Access-Control-Allow-Headers "{http.request.header.Access-Control-Request-Headers}"
+			respond 200
+		}
+
+		handle @discovery {
+			header >Access-Control-Allow-Origin *
+			header Content-Type "application/json; charset=utf-8"
+			respond `{"version":1,"service":"nuvio","self_hosted":true,"backend_url":"{$SUPABASE_PUBLIC_URL}","publishable_key":"{$ANON_KEY}","capabilities":{"email_password_auth":true,"tv_login":true}}` 200
+		}
+
+		# Open routes: CORS only. Kong's path handling v0 puts a slash
+		# before a remainder that does not start with one
+		# (/auth/v1/verifyx -> /verify/x).
+		handle @oauth_metadata {
+			header >Access-Control-Allow-Origin *
+			uri path_regexp ^/\.well-known/oauth-authorization-server([^/].*)$ /.well-known/oauth-authorization-server/$1
+			import upstream auth:9999 /.well-known/oauth-authorization-server 60s
+		}
+		handle @auth_open {
+			header >Access-Control-Allow-Origin *
+			uri strip_prefix /auth/v1
+			uri path_regexp ^/(verify|callback|authorize|\.well-known/jwks\.json)([^/].*)$ /$1/$2
+			import upstream auth:9999 /auth/v1/{re.auth_open.1} 60s
+		}
+		handle @sso_open {
+			header >Access-Control-Allow-Origin *
+			uri path_regexp ^/sso/saml/(acs|metadata)([^/].*)$ /sso/saml/$1/$2
+			import upstream auth:9999 /sso/saml/{re.sso_open.1} 60s
+		}
+
+		# apikey-protected routes.
+		handle @auth {
+			header >Access-Control-Allow-Origin *
+			import key_auth
+			import authorization_rewrite
+			uri strip_prefix /auth/v1
+			import upstream auth:9999 /auth/v1/ 60s
+		}
+		handle @rest {
+			header >Access-Control-Allow-Origin *
+			import key_auth
+			import authorization_rewrite
+			uri strip_prefix /rest/v1
+			import upstream rest:3000 /rest/v1/ 60s
+		}
+		handle @graphql {
+			header >Access-Control-Allow-Origin *
+			import key_auth
+			request_header @content_profile_missing Content-Profile graphql_public
+			import authorization_rewrite
+			# /graphql/v1 -> /rpc/graphql; /graphql/v1/x and /graphql/v1x -> /rpc/graphql/x
+			uri strip_prefix /graphql
+			uri path_regexp ^/v1$ /rpc/graphql
+			uri path_regexp ^/v1/?(.*)$ /rpc/graphql/$1
+			import upstream rest:3000 /graphql/v1 60s
+		}
+		# Realtime is not part of the stack: Kong's Realtime upstream never
+		# resolved, so after the apikey check the answer was always this 503.
+		handle @realtime {
+			header >Access-Control-Allow-Origin *
+			import key_auth
+			import kong_error 503 "name resolution failed"
+		}
+
+		# Storage: no apikey check (S3 requests carry none). After the
+		# Authorization rewrite an empty Authorization header is removed, so
+		# Storage falls back to S3 query-parameter signatures.
+		handle @storage {
+			header >Access-Control-Allow-Origin *
+			import authorization_rewrite
+			request_header @authorization_empty -Authorization
+			uri strip_prefix /storage/v1
+			import upstream storage:5000 /storage/v1/ 60s
+		}
+
+		handle @functions {
+			header >Access-Control-Allow-Origin *
+			uri strip_prefix /functions/v1
+			import upstream functions:9000 /functions/v1/ 150s
+		}
+
+		# Everything else was Kong's Studio route behind basic-auth. Studio is
+		# no longer routed; callers without Studio credentials get the same
+		# answer as before.
+		handle {
+			header >Access-Control-Allow-Origin *
+			header WWW-Authenticate `Basic realm="service"`
+			import kong_error 401 "Unauthorized"
+		}
+	}
+
+	# Upstream failures with Kong's status codes and bodies: 504 after the
+	# read timeout, 502 otherwise (also for a stopped container, like Kong
+	# with the address still cached).
+	handle_errors {
+		@cors not path_regexp ^/realtime/v1/api/(openapi|tenants)
+		header @cors >Access-Control-Allow-Origin *
+		@timeout expression `{http.error.status_code} == 504`
+		handle @timeout {
+			import kong_error 504 "The upstream server is timing out"
+		}
+		handle {
+			import kong_error 502 "An invalid response was received from the upstream server"
+		}
+	}
+}

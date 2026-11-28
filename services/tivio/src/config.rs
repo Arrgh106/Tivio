@@ -8,8 +8,9 @@ use anyhow::{Context, anyhow, bail};
 pub const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
 /// Caddy is the one reverse proxy in front of the service by default.
 const DEFAULT_PROXY_HOPS: u8 = 1;
-/// Kong inside the compose stack.
-const DEFAULT_KONG_URL: &str = "http://kong:8000";
+/// The API gateway inside the compose stack (formerly Kong; the variable
+/// keeps its name).
+const DEFAULT_KONG_URL: &str = "http://gateway:8000";
 
 pub struct Config {
     pub database_url: String,
@@ -18,7 +19,7 @@ pub struct Config {
     pub gotrue_url: String,
     pub anon_key: String,
     pub service_role_key: String,
-    /// Kong base URL without trailing slash (`KONG_URL`): the Supabase
+    /// API gateway base URL without trailing slash (`KONG_URL`): the Supabase
     /// interfaces (PostgREST, edge functions) the Nuvio sync data is read and
     /// written through, with the signed-in user's access token.
     pub kong_url: String,
@@ -180,7 +181,7 @@ mod tests {
         .unwrap();
         assert_eq!(config.secret_key, [0xab; 32]);
         assert_eq!(config.gotrue_url, "http://auth:9999");
-        assert_eq!(config.kong_url, "http://kong:8000");
+        assert_eq!(config.kong_url, "http://gateway:8000");
         assert_eq!(config.public_url, "https://tivio.example");
         assert_eq!(config.listen, "0.0.0.0:8080".parse().unwrap());
         assert_eq!(config.tmdb_api_key, None);
