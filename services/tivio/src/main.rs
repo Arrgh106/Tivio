@@ -4,8 +4,33 @@ use tivio::db::BootstrapOutcome;
 use tivio::{AppState, db};
 use tracing_subscriber::EnvFilter;
 
+fn main() -> anyhow::Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        None => serve(),
+        Some("healthcheck") => healthcheck(),
+        Some("--version" | "version") => {
+            println!("tivio {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Some(other) => anyhow::bail!(
+            "unbekannter Befehl {other:?} (ohne Argument: Dienst starten; healthcheck; --version)"
+        ),
+    }
+}
+
+/// Container health probe (the runtime image has no shell); exit code 1 on
+/// any failure.
+fn healthcheck() -> anyhow::Result<()> {
+    let addr = tivio::healthcheck::probe_addr(tivio::healthcheck::listen_from_env()?);
+    if let Err(e) = tivio::healthcheck::check(addr, std::time::Duration::from_secs(3)) {
+        eprintln!("unhealthy: {e:#}");
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn serve() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),

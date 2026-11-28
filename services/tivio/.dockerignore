@@ -1,0 +1,8 @@
+# Build context of the tivio image: sources, templates and committed assets.
+target/
+tools/
+tests/
+scripts/
+*.md
+.dockerignore
+Dockerfile

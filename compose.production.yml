@@ -12,7 +12,7 @@ services:
     depends_on:
       kong:
         condition: service_healthy
-      account-dashboard:
+      tivio:
         condition: service_healthy
     ports:
       - "80:80"

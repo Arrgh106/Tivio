@@ -116,6 +116,27 @@ async fn login_page_has_no_signup_link() {
 }
 
 #[tokio::test]
+async fn root_redirects_to_manage() {
+    let app = app(common::lazy_state("http://127.0.0.1:9"));
+    let response = app
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/manage");
+}
+
+#[tokio::test]
+async fn unknown_paths_are_not_found() {
+    let app = app(common::lazy_state("http://127.0.0.1:9"));
+    let response = app
+        .oneshot(Request::get("/account/login").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn login_page_follows_accept_language() {
     let app = app(common::lazy_state("http://127.0.0.1:9"));
     let request = |lang: &str| {

@@ -7,14 +7,14 @@ server uses.
 ```text
 HTTPS browser/client --> Bundled Caddy or existing reverse proxy
                           +-- Nuvio gateway
-                                +-- Web routes --> Account Dashboard
+                                +-- /, /manage, /addon --> Tivio (web UI + add-on)
                                 +-- API routes --> Kong API gateway
                                                      +-- Auth
                                                      +-- PostgREST --> PostgreSQL
                                                      +-- Storage ---> PostgreSQL + local files
                                                      +-- Edge Runtime --> Nuvio Edge Functions
 
-Local browser --+--> Account Dashboard (localhost:3000)
+Local browser --+--> Tivio (localhost:3000)
                 +--> Kong API gateway (localhost:8000)
 
 SSH tunnel ------------> Kong localhost route --> Studio (optional)
@@ -22,24 +22,30 @@ SSH tunnel ------------> Kong localhost route --> Studio (optional)
 
 ./nuvio commands
     +-- migrations ------------> PostgreSQL
+    +-- tivio_app password ----> PostgreSQL
     +-- backup and restore ----> PostgreSQL + local files
 ```
 
 ## Request flow
 
 Nuvio apps use one backend URL for sign-in, synchronization, file storage, and
-supporting functions. A local deployment serves the account dashboard at
+supporting functions. A local deployment serves the Tivio web interface at
 `http://localhost:3000` and the backend at `http://localhost:8000`.
 
 Supported clients fetch public connection settings from
 `/.well-known/nuvio`. The request does not require authentication.
 
-With HTTPS, a browser that opens the public backend URL receives the account
-dashboard. Supabase API paths go to Kong instead. In bundled mode, Nuvio's
+With HTTPS, a browser that opens the public backend URL is redirected to the
+Tivio web interface under `/manage`; `/addon` serves Tivio's add-on to the
+apps. Supabase API paths go to Kong instead. In bundled mode, Nuvio's
 Caddy container terminates HTTPS. In external-proxy mode, the server's existing
 proxy terminates HTTPS and sends all traffic through Nuvio's loopback gateway.
-The dashboard image contains the compiled account UI and receives the
-deployment URL and publishable key when it starts.
+Tivio replaces the former Nuvio account dashboard. It is one Rust service
+that connects to PostgreSQL as its own `tivio_app` role (schema `tivio`, not
+published through PostgREST), uses GoTrue for sign-in and account
+administration, and reads and writes Nuvio sync data through Kong with the
+signed-in user's token, so the same database rules apply as for the apps. See
+[Tivio](tivio.md).
 
 If you enable Studio, it runs in the same deployment. You can reach it through
 an SSH tunnel to the localhost Kong port.
@@ -73,12 +79,12 @@ signed-in account or a one-time sign-in code.
 | --- | --- |
 | `80` and `443` | Caddy HTTP validation and HTTPS traffic |
 | `8080` | External-proxy gateway on localhost |
-| `3000` | Local account dashboard |
+| `3000` | Local Tivio web interface |
 | `8000` | Local Kong API and optional Studio |
 | `5432` | Local PostgreSQL session pooling |
 | `6543` | Local PostgreSQL transaction pooling |
 
-The local dashboard, Kong, and database ports bind to the server's `127.0.0.1`
+The local Tivio, Kong, and database ports bind to the server's `127.0.0.1`
 interface. Bundled Caddy publishes ports `80` and `443`. In external-proxy
 mode, Nuvio stays on localhost port `8080`, and the existing proxy publishes
 HTTPS.

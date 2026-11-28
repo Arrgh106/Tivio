@@ -30,8 +30,19 @@
 		}
 	}
 
+	# Tivio: web UI, add-on and the domain root (spec 7.9). Everything not
+	# matched above goes to Tivio too, which answers unknown paths with 404.
+	@tivio path /manage /manage/* /addon/*
+	handle @tivio {
+		reverse_proxy tivio:8080
+	}
+
+	handle / {
+		redir /manage 303
+	}
+
 	handle {
-		reverse_proxy account-dashboard:8080
+		reverse_proxy tivio:8080
 	}
 
 	header -Server

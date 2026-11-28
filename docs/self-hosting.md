@@ -58,15 +58,15 @@ certificate.
 ./nuvio credentials
 ```
 
-With a domain, the account dashboard and Backend URL use the same address:
+With a domain, the Tivio web interface and Backend URL use the same address:
 
 ```text
-Account dashboard: https://backend.example.com
+Tivio web UI:      https://backend.example.com/manage
 Backend URL:       https://backend.example.com
 Publishable key:   <generated public key>
 ```
 
-Open the dashboard URL in a browser. Enter the Backend URL and publishable key
+Open the Tivio URL in a browser ([first admin](tivio.md#first-admin)). Enter the Backend URL and publishable key
 in Nuvio clients. Keep administrative and service-role keys on the server.
 Supported clients can fetch these settings from the discovery endpoint:
 
@@ -117,7 +117,7 @@ cd self-host
 Local mode uses:
 
 ```text
-Account dashboard: http://localhost:3000
+Tivio web UI:      http://localhost:3000/manage
 Backend URL:       http://localhost:8000
 ```
 
@@ -189,9 +189,9 @@ Move an existing Nuvio Cloud account:
 | `./nuvio restart` | Restart the services |
 | `./nuvio status` | Show service status |
 | `./nuvio logs [SERVICE]` | Follow logs |
-| `./nuvio doctor` | Check dashboard and backend health |
+| `./nuvio doctor` | Check Tivio and backend health |
 | `./nuvio credentials` | Show connection details |
-| `./nuvio backup` | Back up PostgreSQL and Storage |
+| `./nuvio backup` | Back up PostgreSQL (including Tivio) and Storage |
 | `./nuvio restore BACKUP --yes` | Restore a backup |
 
 ## Backups and updates

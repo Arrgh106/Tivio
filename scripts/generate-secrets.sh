@@ -60,6 +60,10 @@ set_env PG_META_CRYPTO_KEY "$(openssl rand -hex 32)"
 set_env S3_PROTOCOL_ACCESS_KEY_ID "$(openssl rand -hex 16)"
 set_env S3_PROTOCOL_ACCESS_KEY_SECRET "$(openssl rand -hex 32)"
 set_env POOLER_TENANT_ID "$(openssl rand -hex 8)"
+# Tivio: key for stored source credentials and session cookies (64 hex),
+# password of the tivio_app database role (48 hex).
+set_env TIVIO_SECRET_KEY "$(openssl rand -hex 32)"
+set_env TIVIO_DB_PASSWORD "$(openssl rand -hex 24)"
 
 chmod 600 .env
 echo "Generated deployment secrets in .env"

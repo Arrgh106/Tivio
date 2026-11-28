@@ -11,17 +11,40 @@ x-logging: &default-logging
 
 services:
 
-  account-dashboard:
-    image: ${NUVIO_ACCOUNT_DASHBOARD_IMAGE:-ghcr.io/nuviomedia/nuvio-account-dashboard:latest}
+  # Web UI (/manage) and household add-on (/addon), see docs/tivio.md.
+  # Internal only: Caddy routes to it; compose.local.yml publishes a loopback
+  # port for the local mode. It connects as the tivio_app role, whose password
+  # ./nuvio configure sets from TIVIO_DB_PASSWORD after the migrations.
+  tivio:
+    image: ${TIVIO_IMAGE:-ghcr.io/arrgh106/tivio:latest}
     restart: unless-stopped
     logging: *default-logging
     depends_on:
+      db:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
       kong:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/tivio", "healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     environment:
-      NUVIO_SUPABASE_URL: ${SUPABASE_PUBLIC_URL}
-      NUVIO_SUPABASE_ANON_KEY: ${ANON_KEY}
-      NUVIO_PUBLIC_SITE_URL: ${NUVIO_PUBLIC_SITE_URL:-https://nuvio.tv}
+      DATABASE_URL: postgres://tivio_app:${TIVIO_DB_PASSWORD:-}@db:5432/${POSTGRES_DB}
+      JWT_SECRET: ${JWT_SECRET}
+      GOTRUE_URL: http://auth:9999
+      KONG_URL: http://kong:8000
+      ANON_KEY: ${ANON_KEY}
+      SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      TIVIO_SECRET_KEY: ${TIVIO_SECRET_KEY:-}
+      TIVIO_PUBLIC_URL: ${SUPABASE_PUBLIC_URL}
+      TIVIO_PROXY_HOPS: ${TIVIO_PROXY_HOPS:-1}
+      TIVIO_TIMEZONE: ${TIVIO_TIMEZONE:-Europe/Berlin}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      TIVIO_BOOTSTRAP_ADMIN_EMAIL: ${TIVIO_BOOTSTRAP_ADMIN_EMAIL:-}
 
   studio:
     profiles: ["studio"]

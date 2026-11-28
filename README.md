@@ -1,7 +1,8 @@
 # Self-hosting Nuvio
 
 Run Nuvio on your own server with Docker Compose. The deployment includes the
-backend, account dashboard, authentication, sync, and storage services.
+backend, the Tivio web interface (accounts and household media sources, see
+[Tivio](docs/tivio.md)), authentication, sync, and storage services.
 
 This project is for users who prefer to keep their Nuvio account, library, and
 synced data on infrastructure they control. The official Nuvio-hosted backend
@@ -33,9 +34,11 @@ cd self-host
 ./nuvio credentials
 ```
 
-Once Nuvio starts, open `https://backend.example.com` for the account
-dashboard. Enter that same address as the Backend URL in Nuvio clients. Caddy
-handles HTTPS and sends dashboard and API requests to the correct services.
+Once Nuvio starts, open `https://backend.example.com` for the Tivio web
+interface (it redirects to `/manage`). Enter that same address as the Backend
+URL in Nuvio clients. Caddy handles HTTPS and sends web interface, add-on and
+API requests to the correct services. See [Tivio](docs/tivio.md) for the first
+admin account.
 
 Supported clients can use the discovery endpoint at
 `https://backend.example.com/.well-known/nuvio`. See
@@ -68,12 +71,13 @@ cd self-host
 ./nuvio credentials
 ```
 
-The dashboard is available at `http://localhost:3000`, and the backend is at
+The Tivio web interface is available at `http://localhost:3000`, and the backend is at
 `http://localhost:8000`. Both listen only on the server's localhost interface.
 
 ## Guides
 
 - [Self-hosting guide](docs/self-hosting.md)
+- [Tivio: accounts and household media sources](docs/tivio.md)
 - [Use an existing reverse proxy](docs/external-proxy.md)
 - [Connect Nuvio apps](docs/client-configuration.md)
 - [Architecture](docs/architecture.md)

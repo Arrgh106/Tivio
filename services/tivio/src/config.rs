@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 
 use anyhow::{Context, anyhow, bail};
 
-const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
+pub const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
 /// Caddy is the one reverse proxy in front of the service by default.
 const DEFAULT_PROXY_HOPS: u8 = 1;
 /// Kong inside the compose stack.

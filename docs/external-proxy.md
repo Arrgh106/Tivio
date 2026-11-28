@@ -12,10 +12,16 @@ Point the domain to the server, then configure and start Nuvio:
 ./nuvio up
 ```
 
-Nuvio serves the dashboard and API through one HTTP gateway at
+Nuvio serves the Tivio web interface, its add-on and the API through one HTTP gateway at
 `127.0.0.1:8080`. The public proxy terminates HTTPS and forwards all requests
 for that hostname to this gateway. Configure HTTPS, certificate issuance, and
 certificate renewal in the existing proxy.
+
+Your proxy must append the client address to `X-Forwarded-For` (the
+examples below do). Tivio uses it for its sign-in rate limits and expects two
+proxies in front of it in this mode, yours and Nuvio's Caddy
+(`TIVIO_PROXY_HOPS=2`, written by setup). If requests pass through further
+proxies, see [`TIVIO_PROXY_HOPS`](tivio.md#tivio_proxy_hops).
 
 To use another loopback port, pass `--proxy-port PORT` and use that port in the
 proxy configuration.

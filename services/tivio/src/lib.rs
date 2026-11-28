@@ -8,6 +8,7 @@ pub mod config;
 pub mod crypto;
 pub mod db;
 pub mod gotrue;
+pub mod healthcheck;
 pub mod i18n;
 pub mod net;
 pub mod nuvio;
@@ -23,6 +24,7 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::response::Redirect;
 use axum::routing::get;
 use axum::{Router, middleware};
 use sqlx::PgPool;
@@ -89,6 +91,9 @@ pub fn app(state: AppState, manage: Router<AppState>) -> Router {
         ))
         .merge(web::static_routes())
         .merge(addon::routes())
+        // The domain root belongs to Tivio (spec 7.9); Caddy redirects it
+        // too, this covers the local mode without Caddy.
+        .route("/", get(|| async { Redirect::to(web::OVERVIEW_PATH) }))
         .with_state(state)
 }
 

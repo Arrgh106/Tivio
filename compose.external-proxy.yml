@@ -12,7 +12,7 @@ services:
     depends_on:
       kong:
         condition: service_healthy
-      account-dashboard:
+      tivio:
         condition: service_healthy
     ports:
       - "127.0.0.1:${NUVIO_PROXY_PORT:-8080}:80"

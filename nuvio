@@ -203,13 +203,18 @@ configure_domain_settings() {
     configured_proxy_port=$3
     redirect_url="https://${configured_domain}"
 
+    # Reverse proxies in front of Tivio (its rate limits need the client IP
+    # from X-Forwarded-For): Caddy alone, or the external proxy plus Caddy.
     if [ "$configured_proxy_mode" = "external" ]; then
         configured_compose_files="compose.yml:compose.external-proxy.yml"
+        configured_proxy_hops=2
     else
         configured_compose_files="compose.yml:compose.production.yml"
+        configured_proxy_hops=1
     fi
 
     set_env COMPOSE_FILE "$configured_compose_files"
+    set_env TIVIO_PROXY_HOPS "$configured_proxy_hops"
     set_env NUVIO_PROXY_MODE "$configured_proxy_mode"
     set_env NUVIO_PROXY_PORT "$configured_proxy_port"
     set_env NUVIO_DOMAIN "$configured_domain"
@@ -230,11 +235,14 @@ validate_domain_configuration() {
 
     if [ "$validation_proxy_mode" = "external" ]; then
         validation_compose_files="compose.yml:compose.external-proxy.yml"
+        validation_proxy_hops=2
     else
         validation_compose_files="compose.yml:compose.production.yml"
+        validation_proxy_hops=1
     fi
 
     COMPOSE_FILE="$validation_compose_files" \
+    TIVIO_PROXY_HOPS="$validation_proxy_hops" \
     NUVIO_PROXY_MODE="$validation_proxy_mode" \
     NUVIO_PROXY_PORT="$validation_proxy_port" \
     NUVIO_DOMAIN="$validation_domain" \
@@ -287,7 +295,10 @@ ensure_external_proxy_network() {
     fi
 }
 
-account_dashboard_url() {
+# Address of the Tivio web UI: the domain behind Caddy, or in local mode the
+# loopback port of compose.local.yml (TIVIO_PORT; installations from before
+# Tivio keep their ACCOUNT_DASHBOARD_PORT).
+tivio_url() {
     case "$(deployment_proxy_mode)" in
         bundled|external)
             env_value SUPABASE_PUBLIC_URL
@@ -295,12 +306,51 @@ account_dashboard_url() {
             ;;
     esac
 
-    dashboard_port=$(env_value ACCOUNT_DASHBOARD_PORT)
-    [ -n "$dashboard_port" ] || dashboard_port=3000
-    case "$dashboard_port" in
-        *[!0-9]*) die "ACCOUNT_DASHBOARD_PORT must be a port number" ;;
+    tivio_port=$(env_value TIVIO_PORT 2>/dev/null || true)
+    [ -n "$tivio_port" ] || tivio_port=$(env_value ACCOUNT_DASHBOARD_PORT 2>/dev/null || true)
+    [ -n "$tivio_port" ] || tivio_port=3000
+    case "$tivio_port" in
+        *[!0-9]*) die "TIVIO_PORT must be a port number" ;;
     esac
-    printf 'http://localhost:%s\n' "$dashboard_port"
+    printf 'http://localhost:%s\n' "$tivio_port"
+}
+
+# Tivio's secrets, for new and existing installations: only missing values
+# are generated, existing ones are never changed.
+ensure_tivio_secrets() {
+    for tivio_secret in TIVIO_SECRET_KEY:32 TIVIO_DB_PASSWORD:24; do
+        tivio_key=${tivio_secret%%:*}
+        tivio_bytes=${tivio_secret#*:}
+        case "$(env_value "$tivio_key" 2>/dev/null || true)" in
+            ""|generate-me) ;;
+            *) continue ;;
+        esac
+        command -v openssl >/dev/null 2>&1 || die "openssl is required to generate $tivio_key"
+        set_env "$tivio_key" "$(openssl rand -hex "$tivio_bytes")"
+        echo "Generated $tivio_key in .env"
+    done
+}
+
+# Installations from before Tivio have no TIVIO_PROXY_HOPS; derive it from the
+# proxy mode like configure_domain_settings does. Existing values are kept.
+ensure_tivio_proxy_hops() {
+    [ -z "$(env_value TIVIO_PROXY_HOPS 2>/dev/null || true)" ] || return 0
+    case "$(deployment_proxy_mode)" in
+        external) set_env TIVIO_PROXY_HOPS 2 ;;
+        *) set_env TIVIO_PROXY_HOPS 1 ;;
+    esac
+}
+
+# Starts the stack. Tivio (and Caddy, which waits for it) can only become
+# healthy once the migrations have created the tivio_app role and
+# configure_instance has set its password, so everything else comes first.
+start_stack() {
+    base_services=$(docker compose config --services | awk '$0 != "tivio" && $0 != "caddy" { print }')
+    # shellcheck disable=SC2086
+    docker compose up -d --wait $base_services
+    migrate
+    configure_instance
+    docker compose up -d --wait
 }
 
 print_external_proxy_instructions() {
@@ -545,6 +595,22 @@ ON CONFLICT (key) DO UPDATE
 SET value = excluded.value,
     updated_at = excluded.updated_at;
 SQL
+
+    # Migration 12 creates the role without a password; Tivio logs in with
+    # TIVIO_DB_PASSWORD. Passed as a psql variable and quoted by psql itself.
+    tivio_db_password=$(env_value TIVIO_DB_PASSWORD 2>/dev/null || true)
+    case "$tivio_db_password" in
+        "") die "TIVIO_DB_PASSWORD is not configured; run ./nuvio up" ;;
+        *[!0-9A-Za-z]*) die "TIVIO_DB_PASSWORD may only contain letters and digits" ;;
+    esac
+    docker compose exec -T db psql \
+        -q \
+        -v ON_ERROR_STOP=1 \
+        -v "tivio_password=$tivio_db_password" \
+        -U supabase_admin \
+        -d "$db_name" <<'SQL'
+ALTER ROLE tivio_app WITH PASSWORD :'tivio_password';
+SQL
 }
 
 seed_avatar_assets() {
@@ -603,7 +669,7 @@ seed_avatar_assets() {
 }
 
 check_services() {
-    checked_dashboard_url=$1
+    checked_tivio_url=$1
     checked_backend_url=$2
     anon_key=$(env_value ANON_KEY)
     expected_discovery_url=$(env_value SUPABASE_PUBLIC_URL)
@@ -615,8 +681,8 @@ check_services() {
         expected_discovery_key=$configured_publishable_key
     fi
 
-    curl -fsS -o /dev/null "$checked_dashboard_url/account/login"
-    echo "OK  Account Dashboard"
+    curl -fsS -o /dev/null "${checked_tivio_url%/}/manage/healthz"
+    echo "OK  Tivio"
 
     if ! discovery_response=$(curl -fsS "${checked_backend_url%/}/.well-known/nuvio"); then
         die "Backend discovery endpoint is unavailable"
@@ -640,7 +706,7 @@ check_services() {
 doctor() {
     require_env
     command -v curl >/dev/null 2>&1 || die "curl is required for health checks"
-    check_services "$(account_dashboard_url)" "$(env_value SUPABASE_PUBLIC_URL)"
+    check_services "$(tivio_url)" "$(env_value SUPABASE_PUBLIC_URL)"
 }
 
 startup_doctor() {
@@ -661,7 +727,7 @@ startup_doctor() {
 credentials() {
     require_env
     backend_url=$(env_value SUPABASE_PUBLIC_URL)
-    echo "Account dashboard:  $(account_dashboard_url)"
+    echo "Tivio web UI:      $(tivio_url)/manage"
     echo "Backend URL:       $backend_url"
     echo "Discovery endpoint: ${backend_url%/}/.well-known/nuvio"
     echo "Publishable key:   $(env_value ANON_KEY)"
@@ -706,6 +772,7 @@ create_backup() {
         --schema=storage \
         --schema=nuvio_private \
         --schema=nuvio_migrations \
+        --schema=tivio \
         > "$target/database.dump"
 
     host_uid=$(id -u)
@@ -811,7 +878,7 @@ BEGIN
     SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')
     INTO table_list
     FROM pg_tables
-    WHERE schemaname IN ('public', 'auth', 'storage', 'nuvio_private', 'nuvio_migrations');
+    WHERE schemaname IN ('public', 'auth', 'storage', 'nuvio_private', 'nuvio_migrations', 'tivio');
 
     IF table_list IS NOT NULL THEN
         EXECUTE 'TRUNCATE TABLE ' || table_list || ' RESTART IDENTITY CASCADE';
@@ -863,8 +930,8 @@ Commands:
   logs [SERVICE]                          Follow logs
   migrate                                 Apply migrations and seed assets
   configure                               Apply instance settings from .env
-  doctor                                  Check Discovery, Dashboard, Auth, REST, Storage, and Functions
-  credentials                             Show dashboard, client, and Studio details
+  doctor                                  Check Tivio, Discovery, Auth, REST, Storage, and Functions
+  credentials                             Show Tivio, client, and Studio details
   import-account [--email EMAIL] [--yes]  Import an official Nuvio account
   backup                                  Back up database and local Storage
   restore BACKUP_DIR --yes                Restore database and local Storage
@@ -881,10 +948,10 @@ case "$command" in
     up)
         require_env
         require_docker
+        ensure_tivio_secrets
+        ensure_tivio_proxy_hops
         ensure_external_proxy_network
-        docker compose up -d --wait
-        migrate
-        configure_instance
+        start_stack
         seed_avatar_assets
         startup_doctor
         if [ "$(env_value IMPORT_ACCOUNT_AFTER_UP 2>/dev/null || true)" = "true" ]; then
