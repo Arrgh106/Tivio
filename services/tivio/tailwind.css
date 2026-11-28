@@ -157,15 +157,19 @@
     box-shadow: var(--shadow-nav);
     backdrop-filter: blur(18px);
   }
+  /* Below `sm` the pill spans the width: the wordmark stays left and pushes
+     everything after it into one group at the right end. From `sm` on the
+     pill is shrink-wrapped and centred, so the auto margin has no effect. */
   .nav-wordmark {
-    @apply flex shrink-0 items-center rounded-pill px-2 py-1 transition-colors hover:bg-white/5;
+    @apply mr-auto flex shrink-0 items-center rounded-pill px-2 py-1 transition-colors hover:bg-white/5 sm:mr-0;
   }
   /* Height of the Nuvio wordmark's letters, not of its icon. */
   .nav-wordmark svg {
     @apply h-7 w-auto py-0.5;
   }
+  /* Only in the shrink-wrapped pill; in the full-width one the gap separates. */
   .nav-divider {
-    @apply mx-1 h-4 w-px shrink-0 bg-white/10;
+    @apply mx-1 hidden h-4 w-px shrink-0 bg-white/10 sm:block;
   }
   .nav-current {
     @apply shrink-0 whitespace-nowrap rounded-pill bg-white px-5 py-2 text-sm font-medium text-[#121212] transition-colors hover:bg-white/90;
@@ -181,7 +185,7 @@
     @apply shrink-0 cursor-pointer whitespace-nowrap rounded-pill px-3 py-2 text-sm font-medium text-white/65 transition-colors hover:bg-white/5 hover:text-white;
   }
   .nav-icon {
-    @apply ml-auto grid size-9 shrink-0 cursor-pointer place-items-center rounded-pill text-white transition-colors hover:bg-white/8 sm:ml-0;
+    @apply grid size-9 shrink-0 cursor-pointer place-items-center rounded-pill text-white transition-colors hover:bg-white/8;
   }
 
   /* ---- Signed-in frame (.nu-workspace) ---- */
