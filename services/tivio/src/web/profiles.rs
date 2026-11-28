@@ -203,12 +203,15 @@ struct ProfileView {
     /// Always a valid `#RRGGBB`.
     color: String,
     avatar: Avatar,
-    /// `initials`, `catalog` or `url`: the avatar choice in the dialog.
+    /// `initials`, `catalog` or `url`: the avatar choice in the dialog;
+    /// empty when the stored avatar cannot be shown (nothing pre-checked).
     avatar_mode: &'static str,
     /// The chosen catalog id (empty unless `avatar_mode` is `catalog`).
     avatar_id: String,
-    /// The stored own image URL (empty if none), for the URL field.
+    /// The stored own image URL if Tivio accepts it, for the URL field.
     avatar_url: String,
+    /// The apps saved an avatar Tivio cannot show (`http` URL, unknown figure).
+    avatar_unusable: bool,
     pin_enabled: bool,
     sources: Vec<SourceTag>,
     uses_primary_addons: bool,
@@ -293,14 +296,25 @@ fn views(
                 p.avatar_url.as_deref(),
                 catalog,
             );
-            // The same precedence as the apps: an own URL wins.
-            let avatar_url = p.avatar_url.clone().unwrap_or_default();
-            let (avatar_mode, avatar_id) = if !avatar_url.is_empty() {
-                ("url", String::new())
-            } else if let Some(id) = p.avatar_id.clone() {
-                ("catalog", id)
+            // The same precedence as the apps: an own URL wins. A choice is
+            // only pre-selected when Tivio can show it; otherwise (an `http`
+            // URL or an unknown figure saved by the apps) no radio is
+            // checked, so a save leaves the stored avatar untouched.
+            let stored_url = p.avatar_url.as_deref().unwrap_or_default();
+            let (avatar_mode, avatar_id, avatar_url, avatar_unusable) = if !stored_url.is_empty() {
+                match avatars::parse_custom_url(stored_url) {
+                    Ok(url) => ("url", String::new(), url, false),
+                    Err(_) => ("", String::new(), String::new(), true),
+                }
+            } else if let Some(id) = p.avatar_id.as_deref() {
+                if catalog.get(id).is_some() {
+                    ("catalog", id.to_owned(), String::new(), false)
+                } else {
+                    // Without a catalog (Kong down) nothing can be judged.
+                    ("", String::new(), String::new(), !catalog.is_empty())
+                }
             } else {
-                ("initials", String::new())
+                ("initials", String::new(), String::new(), false)
             };
             ProfileView {
                 index: p.profile_index,
@@ -309,6 +323,7 @@ fn views(
                 avatar_mode,
                 avatar_id,
                 avatar_url,
+                avatar_unusable,
                 pin_enabled: p.pin_enabled,
                 uses_primary_addons: p.uses_primary_addons,
                 uses_primary_plugins: p.uses_primary_plugins,

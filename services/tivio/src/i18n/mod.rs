@@ -179,6 +179,7 @@ pub struct Texts {
     pub shared_addons: &'static str,
     pub shared_addons_hint: &'static str,
     pub shared_addons_sources_hint: &'static str,
+    pub avatar_unusable_hint: &'static str,
     pub shared_plugins: &'static str,
     pub shared_plugins_hint: &'static str,
     pub pin_set: &'static str,

@@ -84,6 +84,7 @@
 
         <fieldset class="dialog-section">
           <legend class="dialog-section-title">{{ t.profile_section_avatar }}</legend>
+          {% if p.avatar_unusable %}<p class="status-note mb-3" data-avatar-unusable="{{ p.index }}">{{ t.avatar_unusable_hint }}</p>{% endif %}
           <label class="choice-row"><input type="radio" name="avatar" value="initials" class="choice-input"{% if p.avatar_mode == "initials" %} checked{% endif %}><span class="choice-dot" aria-hidden="true"></span>{{ t.avatar_initials }}</label>
           {% for g in groups %}
           <p class="avatar-group-label" id="avatar-group-{{ p.index }}-{{ loop.index }}">{{ g.label }}</p>

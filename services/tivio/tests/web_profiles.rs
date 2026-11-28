@@ -1957,3 +1957,121 @@ async fn csp_allows_https_images_only() {
     assert_eq!(img, "img-src 'self' data: https:", "{csp}");
     assert!(csp.contains("default-src 'self'"), "{csp}");
 }
+
+/// The avatar radios of profile `index`'s edit dialog that are pre-checked.
+fn checked_avatar_radios(html: &str, index: i16) -> Vec<String> {
+    let start = html
+        .find(&format!(r#"id="profile-edit-{index}""#))
+        .expect("edit dialog");
+    let dialog = &html[start..];
+    let dialog = &dialog[..dialog.find("</form>").unwrap()];
+    dialog
+        .split("<input ")
+        .skip(1)
+        .map(|tag| tag.split('>').next().unwrap())
+        .filter(|tag| tag.contains(r#"name="avatar""#) && tag.contains("checked"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// An `http` URL saved by the apps (the RPC allows it) is not shown and not
+/// pre-selected: a rename saves without touching the stored avatar.
+#[tokio::test]
+async fn app_http_avatar_does_not_block_saving() {
+    let Some(s) = setup_kong("app_http_avatar_does_not_block_saving").await else {
+        return;
+    };
+    mount_catalog(&s.kong).await;
+    let http_url = "http://bilder.example/aus-der-app.png";
+    let store = |user: UserId| {
+        let pool = s.state.db.clone();
+        async move {
+            sqlx::query(
+                "UPDATE public.profiles SET avatar_url = $2, avatar_id = 'avatar_aang'
+                  WHERE user_id = $1 AND profile_index = 2",
+            )
+            .bind(user)
+            .bind(http_url)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+
+    // Owner: hint, nothing checked, the rename goes out without the avatar.
+    insert_profile(&s.state.db, s.user, 2, "Lea").await;
+    store(s.user).await;
+    let html = s.html("/manage/profile").await;
+    assert!(checked_avatar_radios(&html, 2).is_empty(), "{html}");
+    assert!(html.contains(r#"data-avatar-unusable="2""#), "{html}");
+    assert!(!html.contains(http_url), "{html}");
+    s.expect_rpc(
+        "sync_patch_profile",
+        patch_body(
+            2,
+            "Lea neu",
+            "#123456",
+            Value::Null,
+            Value::Null,
+            None,
+            false,
+            None,
+            false,
+        ),
+        patched(2, false),
+    )
+    .await;
+    // What the browser sends: no `avatar` field, the empty URL field.
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/2",
+            &[
+                ("name", "Lea neu"),
+                ("avatar_color", "#123456"),
+                ("avatar_url", ""),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    // Admin on another account: the stored URL stays as it is.
+    let (other, _) = common::create_user(&s.db_url).await;
+    insert_profile(&s.state.db, other, 2, "Kind").await;
+    store(other).await;
+    let (admin, admin_email) = common::create_user(&s.db_url).await;
+    db::bootstrap_admin(&s.state.db, &admin_email)
+        .await
+        .unwrap();
+    let a = browser(admin);
+    let base = format!("/manage/konten/{other}/profile");
+    let html = body_text(s.send(a.get(&base)).await).await;
+    assert!(checked_avatar_radios(&html, 2).is_empty(), "{html}");
+    let response = s
+        .send(a.post(
+            &format!("{base}/2"),
+            &[
+                ("name", "Kind neu"),
+                ("avatar_color", "#123456"),
+                ("avatar_url", ""),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(profile_rows(&s.state.db, other).await[0].1, "Kind neu");
+    assert_eq!(
+        avatar_columns(&s.state.db, other, 2).await,
+        (Some("avatar_aang".to_owned()), Some(http_url.to_owned()))
+    );
+
+    // A shown avatar is still pre-selected.
+    sqlx::query("UPDATE public.profiles SET avatar_url = NULL WHERE user_id = $1")
+        .bind(other)
+        .execute(&s.state.db)
+        .await
+        .unwrap();
+    let html = body_text(s.send(a.get(&base)).await).await;
+    let checked = checked_avatar_radios(&html, 2);
+    assert_eq!(checked.len(), 1, "{html}");
+    assert!(checked[0].contains("id:avatar_aang"), "{checked:?}");
+    assert!(!html.contains("data-avatar-unusable"), "{html}");
+}
