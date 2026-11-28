@@ -19,6 +19,8 @@ Include the affected version, reproduction steps, and the possible impact.
 - Keep `SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY`, database credentials, and
   Studio credentials on the server.
 - Use the publishable key shown by `./nuvio credentials` in Nuvio clients.
+- Keep public sign-up off on a public domain (`DISABLE_SIGNUP=true`, the
+  default for new installations); `./nuvio doctor` warns otherwise.
 - Run `./nuvio doctor` after installation and after configuration changes or
   updates.
 - Create and verify a backup before updating the deployment.
@@ -26,13 +28,18 @@ Include the affected version, reproduction steps, and the possible impact.
 - Keep the automatic safety backup until a restore has been verified.
 - Keep the host operating system and Docker Engine updated.
 
-## Account dashboard image
+## Tivio web interface
 
-The deployment pulls a prebuilt account-dashboard image. An unprivileged static
-web server serves the compiled account interface. Configure the image with the
-public backend URL and publishable key. Local deployments bind its port to
-`127.0.0.1`; HTTPS deployments send requests through the Nuvio gateway. Keep
-service-role keys and database credentials on the server.
+Tivio (`services/tivio`, image `ghcr.io/arrgh106/tivio`) replaces the account
+dashboard. It is a distroless image that runs as a non-root user and contains
+no shell. Local deployments bind its port to `127.0.0.1`; HTTPS deployments
+send requests through the Nuvio gateway. Its secrets (`TIVIO_SECRET_KEY`,
+`TIVIO_DB_PASSWORD`, the service-role key) live only in `.env` on the server.
+
+`TIVIO_SECRET_KEY` encrypts the stored source credentials (and the session
+cookie). Back it up together with `.env`, and never change it: with a
+different key the encrypted data in the database and in backups can no longer
+be read.
 
 ## Email authentication
 

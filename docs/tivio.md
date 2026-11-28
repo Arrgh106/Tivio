@@ -46,26 +46,61 @@ Open the web UI:
 - with a domain: `https://backend.example.com` (redirects to `/manage`)
 - local mode: `http://localhost:3000` (`TIVIO_PORT`)
 
+### Public sign-up
+
+GoTrue's public sign-up API lets anyone who reaches the backend create an
+account. Tivio has no sign-up page; on a deployment with a public domain,
+**turning public sign-up off is a required step**:
+
+```sh
+DISABLE_SIGNUP=true
+ENABLE_ANONYMOUS_USERS=false
+```
+
+New installations (`./nuvio setup`) write both values. Existing installations
+keep their `.env` (nothing is changed automatically); set the values yourself
+and run `./nuvio up`. `./nuvio doctor` warns on a domain deployment when
+`DISABLE_SIGNUP` is not `true`. `ENABLE_EMAIL_SIGNUP` stays `true`: it also
+switches e-mail/password sign-in on.
+
+Anonymous sign-ins: the Nuvio Smart TV web app (webOS/Tizen) starts its QR
+sign-in with an anonymous GoTrue session. With the values above that QR
+sign-in fails there; sign in with e-mail and password on those TVs instead
+(the Android TV app starts its QR sign-in with the publishable key only). GoTrue
+refuses anonymous sign-ins whenever `DISABLE_SIGNUP=true`, so enabling them
+needs `DISABLE_SIGNUP=false` plus `ENABLE_ANONYMOUS_USERS=true`, which opens
+public sign-up again. Do that only on a deployment that is not reachable from
+the internet.
+
 ### First admin
 
-Tivio has no sign-up page. Accounts come from GoTrue as before:
+Accounts come from GoTrue as before:
 
-1. Create your own account once, for example by signing up in a Nuvio app
-   against this backend or with `./nuvio import-account`.
+1. Create your own account once. With public sign-up off, either import it
+   with `./nuvio import-account` (it creates the local account through the
+   admin API), or set `DISABLE_SIGNUP=false`, run `./nuvio up`, sign up in a
+   Nuvio app against this backend, then set `DISABLE_SIGNUP=true` again and
+   run `./nuvio up`.
 2. Set `TIVIO_BOOTSTRAP_ADMIN_EMAIL=<that address>` in `.env` and run
    `./nuvio up`. At every start Tivio makes this account an instance admin if
    exactly one confirmed, not banned account has that address (the log says
    why otherwise).
 3. Once you are admin, you may empty the variable again. Further admins and
-   accounts are managed in the web UI. To stop public sign-ups through the
-   API, set `DISABLE_SIGNUP=true` and run `./nuvio up`.
+   accounts are managed in the web UI (invitations work with public sign-up
+   off).
 
 New accounts are created by the admin with an **invitation link**; a
 forgotten password gets a **reset link** the same way. There is no e-mail:
 the link is shown once, copy it and pass it on yourself.
 
 - A link can be used once. Its first opening moves the token out of the
-  address into a short-lived cookie.
+  address into a short-lived cookie (15 minutes).
+- A link is valid for GoTrue's `MAILER_OTP_EXP`, by default 86400 seconds
+  (24 hours), counted from its creation. `compose.yml` does not pass this
+  variable to GoTrue, so the default applies; to change it, add
+  `GOTRUE_MAILER_OTP_EXP: <seconds>` to the `auth` service's `environment` in
+  a Compose override file and run `./nuvio up`. An expired link shows "link
+  invalid or expired"; create a new one.
 - Reverse proxies (Caddy, an external proxy) may write the address of that
   first request, token included, to their access logs. Keep such logs
   private, or hand out links only shortly before they are used.
@@ -87,12 +122,27 @@ to `/manage/einladung`.
 
 | Role | Can |
 | --- | --- |
-| Instance admin | Create, lock and delete accounts, create invitation and reset links, manage the profiles and sources of every account, see all sources, offers and the audit log |
+| Instance admin | Create, lock and delete accounts, create invitation and reset links, make other accounts admins and revoke that, manage the profiles of every account, list all sources (name, type, owner and counts, no addresses or credentials) and read the audit log; plus everything an account owner can do with their own account |
 | Account owner | Manage their own profiles and sources, offer their own sources to other accounts, accept or decline offers, assign their own and accepted sources to their profiles |
 | Profile (in the app) | Gets streams only from the sources assigned to it, through the add-on |
 
-Admins do not see or change the Nuvio sync data (library, progress, add-ons,
-settings) of other accounts.
+Admins cannot edit the sources of other accounts, assign other accounts'
+sources, or accept or decline offers on another account's behalf (not part of
+v1). They do not see or change the Nuvio sync data (library, progress,
+add-ons, settings) of other accounts.
+
+### Changes made outside Tivio
+
+- `./nuvio import-account` into an account that already has Tivio
+  assignments removes them: Nuvio's restore deletes and recreates the
+  account's profiles and add-ons, and deleting a profile also deletes its
+  Tivio assignments and add-on key. Assign the sources again afterwards.
+- Deleting an account from inside a Nuvio app bypasses Tivio: it does not
+  check that at least one admin remains, and the recipients of that
+  account's offers are not resynchronised. The leftover rows are stale but
+  harmless (they no longer lead to a stream). If the last admin deleted their
+  own account that way, make another account admin with
+  `TIVIO_BOOTSTRAP_ADMIN_EMAIL` (see "First admin").
 
 ## Sources
 
@@ -148,6 +198,11 @@ Every profile with at least one assigned source gets a managed add-on entry
 (`https://<domain>/addon/<key>/manifest.json`) in its Nuvio add-on list. The
 apps may reorder or disable it, but sync does not delete it. The key in the
 URL is the only authentication, so treat the add-on URL like a password.
+
+Assigning a source switches profiles 2 to 6 to their own add-on list. If the
+app later switches such a profile back to "use the add-ons of profile 1", it
+no longer sees its Tivio add-on; the overview and the profile page then show
+a warning for that profile.
 Without `TMDB_API_KEY`, titles the apps request by IMDb id can only be found
 in sources that know that IMDb id themselves; with it, Tivio maps IMDb ids to
 TMDB ids.
@@ -166,6 +221,11 @@ All variables are in `.env`; `compose.yml` passes them to the service.
 | `TIVIO_TIMEZONE` | `Europe/Berlin` | IANA zone for all times shown and entered in the UI |
 | `TIVIO_PORT` | `3000` | Local mode only: loopback port of the web UI |
 | `TIVIO_IMAGE` | `ghcr.io/arrgh106/tivio:latest` | Image to run, for example a local build |
+
+Tivio verifies access tokens with `JWT_SECRET` (HS256) only. It refuses to
+start ("Tivio unterstützt nur HS256 (JWT_SECRET); JWT_KEYS muss leer sein")
+when `JWT_KEYS` is set to anything other than empty or `[]`; keep GoTrue on
+the shared secret.
 
 ### `TIVIO_PROXY_HOPS`
 
