@@ -12,6 +12,7 @@ regexes = ['''^sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN$''']
 paths = [
   '''^\.env\.example$''',
   '''^scripts/import-account\.sh$''',
+  '''^scripts/lib/import-account\.sh$''',
 ]
 
 [[allowlists]]
@@ -23,4 +24,14 @@ regexes = ['''^00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff$
 paths = [
   '''^scripts/screenshots/README\.md$''',
   '''^scripts/screenshots/seed-demo\.sql$''',
+]
+
+[[allowlists]]
+description = "Fixture key of the backup unit test (known-answer HMAC vector, not a secret)"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef$''']
+paths = [
+  '''^tests/unit-backup\.sh$''',
 ]
