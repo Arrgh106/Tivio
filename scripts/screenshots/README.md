@@ -1,0 +1,67 @@
+# Screenshots
+
+The pictures in `.github/assets/screenshots/` come from a local Tivio with
+made-up data only: the account `anna@example.com`, the profiles Anna, Ben and
+Kinder, and the sources Jellyfin, Plex and IPTV at `*.example.com`. Never take
+them from a real installation.
+
+| File | Purpose |
+| --- | --- |
+| `seed-demo.sql` | Demo accounts, profiles, sources, one accepted offer (run on an empty database) |
+| `mock-gotrue.js` | GoTrue stand-in on `127.0.0.1:8091`: any password, HS256 tokens |
+| `mock-kong.js` | Kong stand-in on `127.0.0.1:8092` (sync data: profiles, add-ons, plugins, counters, progress, library) and a Jellyfin stand-in on `localhost:8096` (user list) |
+| `capture.mjs` | Logs in with Playwright and writes the PNGs |
+
+## Run
+
+From the repository root, in Git Bash. Docker, Node.js and Rust are needed.
+
+```bash
+# 1. A second, empty test database (leaves tivio-testdb alone)
+export TIVIO_TESTDB_NAME=tivio-demodb TIVIO_TESTDB_PORT=55433
+services/tivio/scripts/test-db.sh up
+MSYS_NO_PATHCONV=1 docker exec -i tivio-demodb \
+  psql -v ON_ERROR_STOP=1 -U supabase_admin -d postgres < scripts/screenshots/seed-demo.sql
+
+# 2. The mocks (each in its own terminal, or with &)
+node scripts/screenshots/mock-gotrue.js &
+node scripts/screenshots/mock-kong.js &
+
+# 3. Tivio against the demo database and the mocks
+(cd services/tivio && \
+  DATABASE_URL=postgres://tivio_app:test@127.0.0.1:55433/postgres \
+  JWT_SECRET=local-dev-jwt-secret-with-32-characters \
+  GOTRUE_URL=http://127.0.0.1:8091 KONG_URL=http://127.0.0.1:8092 \
+  ANON_KEY=demo-anon SERVICE_ROLE_KEY=demo-service \
+  TIVIO_SECRET_KEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff \
+  TIVIO_PUBLIC_URL=http://localhost:8080 TIVIO_LISTEN=127.0.0.1:8080 \
+  TIVIO_PROXY_HOPS=0 TIVIO_ALLOW_PRIVATE_SOURCES=true \
+  cargo run) &
+
+# 4. Capture (desktop 1440×900 at 1x, phone 390×844 at 2x; light and dark)
+npx -y -p playwright@1.59.0 node scripts/screenshots/capture.mjs
+#   first run on a machine: npx -y playwright@1.59.0 install chromium
+#   one page only:          ONLY=overview npx -y -p playwright@1.59.0 node scripts/screenshots/capture.mjs
+```
+
+`capture.mjs` stops with an error when a page does not answer `200` or shows
+an error or warning banner, so a broken setup cannot slip into the pictures.
+Look at every picture before committing it anyway.
+
+Notes:
+
+- `TIVIO_SECRET_KEY` must be the demo key above: the sealed credentials in
+  `seed-demo.sql` are encrypted with it.
+- `TIVIO_PUBLIC_URL` is `http://localhost:8080` because Tivio checks the
+  `Origin` of form posts against it, and the browser accepts the `Secure`
+  session cookie on `localhost`.
+- The Jellyfin source's internal address `http://localhost:8096` points at
+  the Jellyfin stand-in in `mock-kong.js`; it lists the server's users on the
+  source page.
+
+## Clean up
+
+```bash
+kill %1 %2 %3        # or stop the mocks and Tivio (tivio.exe) by hand
+TIVIO_TESTDB_NAME=tivio-demodb services/tivio/scripts/test-db.sh down
+```

@@ -4,10 +4,12 @@
 #   test-db.sh down  remove the container
 #   test-db.sh url   print the connection URL of the tivio_app role
 #   test-db.sh admin-url  print the superuser URL (tests create auth.users rows with it)
+# TIVIO_TESTDB_NAME and TIVIO_TESTDB_PORT override the container name and port
+# (e.g. a second, empty database for the screenshots in scripts/screenshots/).
 set -euo pipefail
 
-NAME=tivio-testdb
-PORT=55432
+NAME=${TIVIO_TESTDB_NAME:-tivio-testdb}
+PORT=${TIVIO_TESTDB_PORT:-55432}
 IMAGE=supabase/postgres:17.6.1.084
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 # Docker Desktop on Windows needs native paths for bind mounts.
