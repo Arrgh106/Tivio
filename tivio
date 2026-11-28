@@ -17,6 +17,15 @@ die() {
     exit 1
 }
 
+# Shared with the All-in-One image (aio/): settings files, value checks,
+# secrets, migrations, instance settings, avatar assets and service checks.
+. "$ROOT/scripts/lib/env.sh"
+. "$ROOT/scripts/lib/secrets.sh"
+. "$ROOT/scripts/lib/instance.sh"
+
+tivio_psql() {
+    docker compose exec -T db psql "$@"
+}
 
 require_env() {
     [ -f .env ] || die "not configured; run ./tivio setup first"
@@ -48,48 +57,7 @@ require_docker() {
 }
 
 env_value() {
-    grep "^$1=" .env | head -n 1 | cut -d= -f2-
-}
-
-validate_http_url() {
-    value=$1
-    label=$2
-    case "$value" in
-        ""|*[[:space:]]*) die "$label must be an http:// or https:// URL without spaces" ;;
-        http://*|https://*) ;;
-        *) die "$label must be an http:// or https:// URL" ;;
-    esac
-}
-
-normalize_domain() {
-    domain_to_normalize=$1
-    domain_to_normalize=${domain_to_normalize#http://}
-    domain_to_normalize=${domain_to_normalize#https://}
-    domain_to_normalize=${domain_to_normalize%/}
-    case "$domain_to_normalize" in
-        ""|*/*|*:*|*[!A-Za-z0-9.-]*|.*|*.|-*|*-)
-            die "domain must be a valid hostname without scheme, path, or port"
-            ;;
-    esac
-    printf '%s\n' "$domain_to_normalize"
-}
-
-validate_proxy_mode() {
-    case "$1" in
-        bundled|external) ;;
-        *) die "proxy mode must be bundled or external" ;;
-    esac
-}
-
-validate_port() {
-    port_to_validate=$1
-    label=$2
-    case "$port_to_validate" in
-        ""|*[!0-9]*) die "$label must be a port number" ;;
-    esac
-    if [ "$port_to_validate" -lt 1 ] || [ "$port_to_validate" -gt 65535 ]; then
-        die "$label must be between 1 and 65535"
-    fi
+    envfile_get .env "$1"
 }
 
 listening_port_owner() {
@@ -173,85 +141,50 @@ check_proxy_ports() {
 }
 
 set_env() {
-    key=$1
-    value=$2
-    temp_env=$(mktemp ./.env.tmp.XXXXXX)
-    found=0
+    envfile_set .env "$1" "$2"
+}
 
-    while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in
-            "$key="*)
-                printf '%s=%s\n' "$key" "$value"
-                found=1
-                ;;
-            *) printf '%s\n' "$line" ;;
-        esac
-    done < .env > "$temp_env"
-
-    if [ "$found" -eq 0 ]; then
-        printf '%s=%s\n' "$key" "$value" >> "$temp_env"
+domain_compose_files() {
+    if [ "$1" = "external" ]; then
+        printf 'compose.yml:compose.external-proxy.yml\n'
+    else
+        printf 'compose.yml:compose.production.yml\n'
     fi
-
-    chmod 600 "$temp_env"
-    mv "$temp_env" .env
 }
 
 configure_domain_settings() {
     configured_domain=$1
     configured_proxy_mode=$2
     configured_proxy_port=$3
-    redirect_url="https://${configured_domain}"
 
-    # Reverse proxies in front of Tivio (its rate limits need the client IP
-    # from X-Forwarded-For): Caddy alone, or the external proxy plus Caddy.
-    if [ "$configured_proxy_mode" = "external" ]; then
-        configured_compose_files="compose.yml:compose.external-proxy.yml"
-        configured_proxy_hops=2
-    else
-        configured_compose_files="compose.yml:compose.production.yml"
-        configured_proxy_hops=1
-    fi
-
-    set_env COMPOSE_FILE "$configured_compose_files"
-    set_env TIVIO_PROXY_HOPS "$configured_proxy_hops"
+    set_env COMPOSE_FILE "$(domain_compose_files "$configured_proxy_mode")"
+    set_env TIVIO_PROXY_HOPS "$(tivio_proxy_hops "$configured_proxy_mode")"
     set_env TIVIO_PROXY_MODE "$configured_proxy_mode"
     set_env TIVIO_PROXY_PORT "$configured_proxy_port"
     set_env TIVIO_DOMAIN "$configured_domain"
-    set_env SUPABASE_PUBLIC_URL "https://${configured_domain}"
-    set_env API_EXTERNAL_URL "https://${configured_domain}"
-    set_env SITE_URL "https://${configured_domain}"
-    set_env ADDITIONAL_REDIRECT_URLS "$redirect_url"
-    set_env MAILER_EXTERNAL_HOSTS "$configured_domain"
-    set_env WEBAUTHN_RP_ID "$configured_domain"
-    set_env WEBAUTHN_RP_ORIGINS "$redirect_url"
+    url_settings=$(tivio_public_url_settings "https://${configured_domain}")
+    while IFS= read -r url_setting; do
+        set_env "${url_setting%%=*}" "${url_setting#*=}"
+    done <<EOF
+$url_settings
+EOF
 }
 
 validate_domain_configuration() {
     validation_domain=$1
     validation_proxy_mode=$2
     validation_proxy_port=$3
-    validation_redirect_url="https://${validation_domain}"
+    # KEY=value words without spaces (the domain is a validated hostname).
+    validation_url_settings=$(tivio_public_url_settings "https://${validation_domain}")
 
-    if [ "$validation_proxy_mode" = "external" ]; then
-        validation_compose_files="compose.yml:compose.external-proxy.yml"
-        validation_proxy_hops=2
-    else
-        validation_compose_files="compose.yml:compose.production.yml"
-        validation_proxy_hops=1
-    fi
-
-    COMPOSE_FILE="$validation_compose_files" \
-    TIVIO_PROXY_HOPS="$validation_proxy_hops" \
-    TIVIO_PROXY_MODE="$validation_proxy_mode" \
-    TIVIO_PROXY_PORT="$validation_proxy_port" \
-    TIVIO_DOMAIN="$validation_domain" \
-    SUPABASE_PUBLIC_URL="https://${validation_domain}" \
-    API_EXTERNAL_URL="https://${validation_domain}" \
-    SITE_URL="https://${validation_domain}" \
-    ADDITIONAL_REDIRECT_URLS="$validation_redirect_url" \
-    MAILER_EXTERNAL_HOSTS="$validation_domain" \
-    WEBAUTHN_RP_ID="$validation_domain" \
-    WEBAUTHN_RP_ORIGINS="$validation_redirect_url" \
+    # shellcheck disable=SC2086
+    env \
+        COMPOSE_FILE="$(domain_compose_files "$validation_proxy_mode")" \
+        TIVIO_PROXY_HOPS="$(tivio_proxy_hops "$validation_proxy_mode")" \
+        TIVIO_PROXY_MODE="$validation_proxy_mode" \
+        TIVIO_PROXY_PORT="$validation_proxy_port" \
+        TIVIO_DOMAIN="$validation_domain" \
+        $validation_url_settings \
         docker compose config --quiet
 }
 
@@ -319,14 +252,10 @@ tivio_url() {
 ensure_tivio_secrets() {
     for tivio_secret in TIVIO_SECRET_KEY:32 TIVIO_DB_PASSWORD:24; do
         tivio_key=${tivio_secret%%:*}
-        tivio_bytes=${tivio_secret#*:}
-        case "$(env_value "$tivio_key" 2>/dev/null || true)" in
-            ""|generate-me) ;;
-            *) continue ;;
-        esac
-        command -v openssl >/dev/null 2>&1 || die "openssl is required to generate $tivio_key"
-        set_env "$tivio_key" "$(openssl rand -hex "$tivio_bytes")"
-        echo "Generated $tivio_key in .env"
+        tivio_fill_secret .env "$tivio_key" "${tivio_secret#*:}"
+        if [ "$tivio_secret_generated" -eq 1 ]; then
+            echo "Generated $tivio_key in .env"
+        fi
     done
 }
 
@@ -334,10 +263,7 @@ ensure_tivio_secrets() {
 # proxy mode like configure_domain_settings does. Existing values are kept.
 ensure_tivio_proxy_hops() {
     [ -z "$(env_value TIVIO_PROXY_HOPS 2>/dev/null || true)" ] || return 0
-    case "$(deployment_proxy_mode)" in
-        external) set_env TIVIO_PROXY_HOPS 2 ;;
-        *) set_env TIVIO_PROXY_HOPS 1 ;;
-    esac
+    set_env TIVIO_PROXY_HOPS "$(tivio_proxy_hops "$(deployment_proxy_mode)")"
 }
 
 # Guard against a data directory from the earlier Nuvio-named stack. Its
@@ -561,24 +487,7 @@ set_domain() {
 migrate() {
     require_env
     require_docker
-    db_name=$(env_value POSTGRES_DB)
-
-    for migration in database/migrations/*.sql; do
-        name=$(basename "$migration")
-        version=${name%%_*}
-        table_exists=$(docker compose exec -T db psql -U supabase_admin -d "$db_name" -Atc "select to_regclass('tivio_migrations.schema_migrations') is not null" 2>/dev/null || true)
-        applied="f"
-        if [ "$table_exists" = "t" ]; then
-            applied=$(docker compose exec -T db psql -U supabase_admin -d "$db_name" -Atc "select exists(select 1 from tivio_migrations.schema_migrations where version = '$version')" 2>/dev/null || true)
-        fi
-
-        if [ "$applied" = "t" ]; then
-            continue
-        fi
-
-        echo "Applying $name"
-        docker compose exec -T db psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$db_name" < "$migration"
-    done
+    tivio_migrate database/migrations "$(env_value POSTGRES_DB)"
 }
 
 configure_instance() {
@@ -594,105 +503,28 @@ configure_instance() {
 
     validate_http_url "$catalog_url" "DEFAULT_CATALOG_URL"
 
-    docker compose exec -T db psql \
-        -v ON_ERROR_STOP=1 \
-        -v "catalog_url=$catalog_url" \
-        -U supabase_admin \
-        -d "$db_name" <<'SQL'
-INSERT INTO tivio_private.instance_settings (key, value, updated_at)
-VALUES ('default_catalog_url', :'catalog_url', now())
-ON CONFLICT (key) DO UPDATE
-SET value = excluded.value,
-    updated_at = excluded.updated_at;
-SQL
-
-    # Migration 12 creates the role without a password; Tivio logs in with
-    # TIVIO_DB_PASSWORD. The password goes through stdin (printf is a shell
-    # builtin, so it never appears in a process list), is quoted by psql, and
-    # the session keeps the statement out of the server log, pgaudit and
-    # pg_stat_statements (which would otherwise store it in plain text).
-    # log_min_error_statement = panic also keeps a failing ALTER ROLE from
-    # being logged with its statement (supabase_admin is a superuser).
     tivio_db_password=$(env_value TIVIO_DB_PASSWORD 2>/dev/null || true)
     case "$tivio_db_password" in
         ""|generate-me) die "TIVIO_DB_PASSWORD is not configured; run ./tivio up" ;;
-        *[!0-9A-Za-z]*) die "TIVIO_DB_PASSWORD may only contain letters and digits" ;;
     esac
-    {
-        printf '%s\n' "SET log_statement = 'none';" \
-            "SET pgaudit.log = 'none';" \
-            "SET pg_stat_statements.track_utility = off;" \
-            "SET log_min_error_statement = panic;"
-        printf '\\set tivio_password %s\n' "$tivio_db_password"
-        printf '%s\n' "ALTER ROLE tivio_app WITH PASSWORD :'tivio_password';"
-    } | docker compose exec -T db psql \
-        -q \
-        -v ON_ERROR_STOP=1 \
-        -U supabase_admin \
-        -d "$db_name"
+    tivio_configure_instance "$db_name" "$catalog_url" "$tivio_db_password"
 }
 
 seed_avatar_assets() {
     require_env
-    command -v curl >/dev/null 2>&1 || die "curl is required to seed avatar assets"
-
-    avatar_dir="$ROOT/assets/avatars"
-    [ -d "$avatar_dir" ] || die "avatar seed directory is missing: $avatar_dir"
 
     kong_port=$(env_value KONG_HTTP_PORT)
-    service_role_key=$(env_value SERVICE_ROLE_KEY)
     case "$kong_port" in
         ""|*[!0-9]*) die "KONG_HTTP_PORT must be a port number" ;;
     esac
-    [ -n "$service_role_key" ] || die "SERVICE_ROLE_KEY is not configured"
 
-    storage_url="http://127.0.0.1:$kong_port/storage/v1/object"
-    asset_count=0
-    uploaded_count=0
-
-    for asset in "$avatar_dir"/*.png; do
-        [ -f "$asset" ] || continue
-        object_name=$(basename "$asset")
-        asset_count=$((asset_count + 1))
-        object_url="$storage_url/public/avatars/$object_name"
-
-        if curl -fsSI -o /dev/null "$object_url" 2>/dev/null; then
-            continue
-        fi
-
-        avatar_response=$(mktemp)
-        if ! curl --fail-with-body -sS -o "$avatar_response" \
-            -X POST \
-            -H "apikey: $service_role_key" \
-            -H "Authorization: Bearer $service_role_key" \
-            -H "Content-Type: image/png" \
-            -H "Cache-Control: public, max-age=31536000, immutable" \
-            -H "x-upsert: true" \
-            --data-binary "@$asset" \
-            "$storage_url/avatars/$object_name"; then
-            echo "ERROR: failed to upload avatar asset: $object_name" >&2
-            if [ -s "$avatar_response" ]; then
-                echo "Storage API response:" >&2
-                cat "$avatar_response" >&2
-                echo >&2
-            fi
-            rm -f "$avatar_response"
-            return 1
-        fi
-        rm -f "$avatar_response"
-        uploaded_count=$((uploaded_count + 1))
-    done
-
-    [ "$asset_count" -gt 0 ] || die "avatar seed directory contains no PNG assets"
-    echo "OK  Avatar catalog assets ($asset_count present, $uploaded_count uploaded)"
+    tivio_seed_avatars "$ROOT/assets/avatars" \
+        "http://127.0.0.1:$kong_port/storage/v1/object" \
+        "$(env_value SERVICE_ROLE_KEY)"
 }
 
 check_services() {
-    checked_tivio_url=$1
-    checked_backend_url=$2
-    anon_key=$(env_value ANON_KEY)
-    expected_discovery_url=$(env_value SUPABASE_PUBLIC_URL)
-    expected_discovery_key=$anon_key
+    expected_discovery_key=$(env_value ANON_KEY)
     configured_publishable_key=$(env_value SUPABASE_PUBLISHABLE_KEY 2>/dev/null || true)
     configured_secret_key=$(env_value SUPABASE_SECRET_KEY 2>/dev/null || true)
 
@@ -700,26 +532,8 @@ check_services() {
         expected_discovery_key=$configured_publishable_key
     fi
 
-    curl -fsS -o /dev/null "${checked_tivio_url%/}/manage/healthz"
-    echo "OK  Tivio"
-
-    if ! discovery_response=$(curl -fsS "${checked_backend_url%/}/.well-known/nuvio"); then
-        die "Backend discovery endpoint is unavailable"
-    fi
-    printf '%s' "$discovery_response" | grep -Fq '"version":1' || die "Backend discovery version is invalid"
-    printf '%s' "$discovery_response" | grep -Fq '"service":"nuvio"' || die "Backend discovery service is invalid"
-    printf '%s' "$discovery_response" | grep -Fq "\"backend_url\":\"$expected_discovery_url\"" || die "Backend discovery URL does not match SUPABASE_PUBLIC_URL"
-    printf '%s' "$discovery_response" | grep -Fq "\"publishable_key\":\"$expected_discovery_key\"" || die "Backend discovery publishable key is invalid"
-    echo "OK  Backend Discovery"
-
-    curl -fsS -o /dev/null -H "apikey: $anon_key" "$checked_backend_url/auth/v1/health"
-    echo "OK  Auth"
-    curl -fsS -o /dev/null -X POST -H "apikey: $anon_key" -H "Authorization: Bearer $anon_key" "$checked_backend_url/rest/v1/rpc/health_ping"
-    echo "OK  Database and REST API"
-    curl -fsS -o /dev/null -H "apikey: $anon_key" "$checked_backend_url/storage/v1/status"
-    echo "OK  Storage"
-    curl -fsS -o /dev/null -H "apikey: $anon_key" -H "Authorization: Bearer $anon_key" "$checked_backend_url/functions/v1/health-check"
-    echo "OK  Edge Functions"
+    tivio_check_services "$1" "$2" "$(env_value ANON_KEY)" \
+        "$(env_value SUPABASE_PUBLIC_URL)" "$expected_discovery_key"
 }
 
 # A domain deployment is reachable from the internet: anyone could create an

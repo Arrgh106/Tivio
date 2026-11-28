@@ -45,9 +45,10 @@ fi
 # new_env DIR: a project copy with a generated .env.
 new_env() {
     dir="$WORK/$1"
-    mkdir -p "$dir/scripts" "$dir/volumes"
+    mkdir -p "$dir/scripts/lib" "$dir/volumes"
     cp "$REPO"/compose*.yml "$REPO/.env.example" "$REPO/versions.env" "$dir/"
     cp "$REPO/scripts/generate-secrets.sh" "$dir/scripts/"
+    cp "$REPO"/scripts/lib/*.sh "$dir/scripts/lib/"
     cp -R "$REPO/volumes/." "$dir/volumes/"
     cp "$dir/.env.example" "$dir/.env"
     (cd "$dir" && sh scripts/generate-secrets.sh >/dev/null)

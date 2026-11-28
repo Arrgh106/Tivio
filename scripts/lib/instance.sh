@@ -1,0 +1,191 @@
+# shellcheck shell=sh
+# Shared shell functions: proxy settings, migrations, instance settings,
+# avatar assets and the service checks.
+#
+# Sourced by ./tivio and the All-in-One image (aio/). Callers define:
+#   die MESSAGE        print and exit
+#   tivio_psql ARG...  run psql against the Tivio database with these
+#                      arguments, stdin passed through (./tivio: docker
+#                      compose exec -T db psql; All-in-One: the local socket)
+
+# tivio_proxy_hops MODE: reverse proxies in front of Tivio (its rate limits
+# take the client IP from X-Forwarded-For): Caddy alone (bundled), or an
+# external proxy plus Caddy (external).
+tivio_proxy_hops() {
+    if [ "$1" = "external" ]; then
+        printf '2\n'
+    else
+        printf '1\n'
+    fi
+}
+
+# tivio_public_url_settings URL: the settings that follow from the public
+# URL, as KEY=value lines (URL without a trailing slash, no spaces).
+tivio_public_url_settings() {
+    public_settings_url=${1%/}
+    public_settings_hostport=${public_settings_url#*://}
+    public_settings_hostport=${public_settings_hostport%%/*}
+    public_settings_host=${public_settings_hostport%:*}
+    printf '%s\n' \
+        "SUPABASE_PUBLIC_URL=$public_settings_url" \
+        "API_EXTERNAL_URL=$public_settings_url" \
+        "SITE_URL=$public_settings_url" \
+        "ADDITIONAL_REDIRECT_URLS=$public_settings_url" \
+        "MAILER_EXTERNAL_HOSTS=$public_settings_hostport" \
+        "WEBAUTHN_RP_ID=$public_settings_host" \
+        "WEBAUTHN_RP_ORIGINS=$public_settings_url"
+}
+
+# tivio_migrate MIGRATIONS_DIR DB_NAME: apply the migrations that are not
+# recorded in tivio_migrations.schema_migrations yet.
+tivio_migrate() {
+    migrations_dir=$1
+    db_name=$2
+
+    for migration in "$migrations_dir"/*.sql; do
+        name=$(basename "$migration")
+        version=${name%%_*}
+        table_exists=$(tivio_psql -U supabase_admin -d "$db_name" -Atc "select to_regclass('tivio_migrations.schema_migrations') is not null" 2>/dev/null || true)
+        applied="f"
+        if [ "$table_exists" = "t" ]; then
+            applied=$(tivio_psql -U supabase_admin -d "$db_name" -Atc "select exists(select 1 from tivio_migrations.schema_migrations where version = '$version')" 2>/dev/null || true)
+        fi
+
+        if [ "$applied" = "t" ]; then
+            continue
+        fi
+
+        echo "Applying $name"
+        tivio_psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$db_name" < "$migration"
+    done
+}
+
+# tivio_configure_instance DB_NAME CATALOG_URL TIVIO_DB_PASSWORD: store the
+# default catalog URL and set the tivio_app role's password.
+tivio_configure_instance() {
+    db_name=$1
+    catalog_url=$2
+    tivio_db_password=$3
+
+    tivio_psql \
+        -v ON_ERROR_STOP=1 \
+        -v "catalog_url=$catalog_url" \
+        -U supabase_admin \
+        -d "$db_name" <<'SQL'
+INSERT INTO tivio_private.instance_settings (key, value, updated_at)
+VALUES ('default_catalog_url', :'catalog_url', now())
+ON CONFLICT (key) DO UPDATE
+SET value = excluded.value,
+    updated_at = excluded.updated_at;
+SQL
+
+    # Migration 12 creates the role without a password; Tivio logs in with
+    # TIVIO_DB_PASSWORD. The password goes through stdin (printf is a shell
+    # builtin, so it never appears in a process list), is quoted by psql, and
+    # the session keeps the statement out of the server log, pgaudit and
+    # pg_stat_statements (which would otherwise store it in plain text).
+    # log_min_error_statement = panic also keeps a failing ALTER ROLE from
+    # being logged with its statement (supabase_admin is a superuser).
+    case "$tivio_db_password" in
+        *[!0-9A-Za-z]*) die "TIVIO_DB_PASSWORD may only contain letters and digits" ;;
+    esac
+    {
+        printf '%s\n' "SET log_statement = 'none';" \
+            "SET pgaudit.log = 'none';" \
+            "SET pg_stat_statements.track_utility = off;" \
+            "SET log_min_error_statement = panic;"
+        printf '\\set tivio_password %s\n' "$tivio_db_password"
+        printf '%s\n' "ALTER ROLE tivio_app WITH PASSWORD :'tivio_password';"
+    } | tivio_psql \
+        -q \
+        -v ON_ERROR_STOP=1 \
+        -U supabase_admin \
+        -d "$db_name"
+}
+
+# tivio_seed_avatars AVATAR_DIR STORAGE_OBJECT_URL SERVICE_ROLE_KEY: upload
+# the catalog avatars (PNG files) that are not in the public avatars bucket
+# yet. STORAGE_OBJECT_URL is the gateway's .../storage/v1/object.
+tivio_seed_avatars() {
+    avatar_dir=$1
+    storage_url=$2
+    service_role_key=$3
+    command -v curl >/dev/null 2>&1 || die "curl is required to seed avatar assets"
+    [ -d "$avatar_dir" ] || die "avatar seed directory is missing: $avatar_dir"
+    [ -n "$service_role_key" ] || die "SERVICE_ROLE_KEY is not configured"
+
+    asset_count=0
+    uploaded_count=0
+    # The service role key goes to curl in a header file (mktemp: mode 600),
+    # not as an argument that the process list would show.
+    avatar_headers=$(mktemp)
+    printf 'apikey: %s\nAuthorization: Bearer %s\n' "$service_role_key" "$service_role_key" > "$avatar_headers"
+
+    for asset in "$avatar_dir"/*.png; do
+        [ -f "$asset" ] || continue
+        object_name=$(basename "$asset")
+        asset_count=$((asset_count + 1))
+        object_url="$storage_url/public/avatars/$object_name"
+
+        if curl -fsSI -o /dev/null "$object_url" 2>/dev/null; then
+            continue
+        fi
+
+        avatar_response=$(mktemp)
+        if ! curl --fail-with-body -sS -o "$avatar_response" \
+            -X POST \
+            -H "@$avatar_headers" \
+            -H "Content-Type: image/png" \
+            -H "Cache-Control: public, max-age=31536000, immutable" \
+            -H "x-upsert: true" \
+            --data-binary "@$asset" \
+            "$storage_url/avatars/$object_name"; then
+            echo "ERROR: failed to upload avatar asset: $object_name" >&2
+            if [ -s "$avatar_response" ]; then
+                echo "Storage API response:" >&2
+                cat "$avatar_response" >&2
+                echo >&2
+            fi
+            rm -f "$avatar_response" "$avatar_headers"
+            return 1
+        fi
+        rm -f "$avatar_response"
+        uploaded_count=$((uploaded_count + 1))
+    done
+    rm -f "$avatar_headers"
+
+    [ "$asset_count" -gt 0 ] || die "avatar seed directory contains no PNG assets"
+    echo "OK  Avatar catalog assets ($asset_count present, $uploaded_count uploaded)"
+}
+
+# tivio_check_services TIVIO_URL BACKEND_URL ANON_KEY DISCOVERY_URL
+# DISCOVERY_KEY: Tivio, the discovery answer (it must name DISCOVERY_URL and
+# DISCOVERY_KEY), Auth, REST, Storage and the Edge Functions.
+tivio_check_services() {
+    checked_tivio_url=$1
+    checked_backend_url=$2
+    anon_key=$3
+    expected_discovery_url=$4
+    expected_discovery_key=$5
+
+    curl -fsS -o /dev/null "${checked_tivio_url%/}/manage/healthz"
+    echo "OK  Tivio"
+
+    if ! discovery_response=$(curl -fsS "${checked_backend_url%/}/.well-known/nuvio"); then
+        die "Backend discovery endpoint is unavailable"
+    fi
+    printf '%s' "$discovery_response" | grep -Fq '"version":1' || die "Backend discovery version is invalid"
+    printf '%s' "$discovery_response" | grep -Fq '"service":"nuvio"' || die "Backend discovery service is invalid"
+    printf '%s' "$discovery_response" | grep -Fq "\"backend_url\":\"$expected_discovery_url\"" || die "Backend discovery URL does not match SUPABASE_PUBLIC_URL"
+    printf '%s' "$discovery_response" | grep -Fq "\"publishable_key\":\"$expected_discovery_key\"" || die "Backend discovery publishable key is invalid"
+    echo "OK  Backend Discovery"
+
+    curl -fsS -o /dev/null -H "apikey: $anon_key" "$checked_backend_url/auth/v1/health"
+    echo "OK  Auth"
+    curl -fsS -o /dev/null -X POST -H "apikey: $anon_key" -H "Authorization: Bearer $anon_key" "$checked_backend_url/rest/v1/rpc/health_ping"
+    echo "OK  Database and REST API"
+    curl -fsS -o /dev/null -H "apikey: $anon_key" "$checked_backend_url/storage/v1/status"
+    echo "OK  Storage"
+    curl -fsS -o /dev/null -H "apikey: $anon_key" -H "Authorization: Bearer $anon_key" "$checked_backend_url/functions/v1/health-check"
+    echo "OK  Edge Functions"
+}

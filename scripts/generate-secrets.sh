@@ -5,60 +5,20 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-[ -f .env ] || { echo "Error: .env does not exist" >&2; exit 1; }
-command -v openssl >/dev/null 2>&1 || { echo "Error: openssl is required" >&2; exit 1; }
-
-base64_url_encode() {
-    openssl enc -base64 -A | tr '+/' '-_' | tr -d '='
+die() {
+    echo "Error: $*" >&2
+    exit 1
 }
 
-set_env() {
-    key=$1
-    value=$2
-    temp_env=$(mktemp ./.env.tmp.XXXXXX)
-    found=0
+[ -f .env ] || die ".env does not exist"
+command -v openssl >/dev/null 2>&1 || die "openssl is required"
 
-    while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in
-            "$key="*)
-                printf '%s=%s\n' "$key" "$value"
-                found=1
-                ;;
-            *) printf '%s\n' "$line" ;;
-        esac
-    done < .env > "$temp_env"
+# Shared with ./tivio and the All-in-One image: only missing secrets (empty or
+# generate-me, as in a fresh copy of .env.example) are generated.
+. "$ROOT/scripts/lib/env.sh"
+. "$ROOT/scripts/lib/secrets.sh"
 
-    if [ "$found" -eq 0 ]; then
-        printf '%s=%s\n' "$key" "$value" >> "$temp_env"
-    fi
-
-    chmod 600 "$temp_env"
-    mv "$temp_env" .env
-}
-
-jwt_secret=$(openssl rand -hex 32)
-header=$(printf '%s' '{"alg":"HS256","typ":"JWT"}' | base64_url_encode)
-issued_at=$(date +%s)
-expires_at=$((issued_at + 5 * 365 * 24 * 60 * 60))
-
-sign_token() {
-    role=$1
-    payload=$(printf '{"role":"%s","iss":"supabase","iat":%s,"exp":%s}' "$role" "$issued_at" "$expires_at" | base64_url_encode)
-    content="${header}.${payload}"
-    signature=$(printf '%s' "$content" | openssl dgst -binary -sha256 -hmac "$jwt_secret" | base64_url_encode)
-    printf '%s.%s' "$content" "$signature"
-}
-
-set_env POSTGRES_PASSWORD "$(openssl rand -hex 24)"
-set_env JWT_SECRET "$jwt_secret"
-set_env ANON_KEY "$(sign_token anon)"
-set_env SERVICE_ROLE_KEY "$(sign_token service_role)"
-set_env S3_PROTOCOL_ACCESS_KEY_ID "$(openssl rand -hex 16)"
-set_env S3_PROTOCOL_ACCESS_KEY_SECRET "$(openssl rand -hex 32)"
-# Tivio: key for stored source credentials and session cookies (64 hex),
-# password of the tivio_app database role (48 hex).
-set_env TIVIO_SECRET_KEY "$(openssl rand -hex 32)"
-set_env TIVIO_DB_PASSWORD "$(openssl rand -hex 24)"
+tivio_fill_secrets .env
 
 chmod 600 .env
 echo "Generated deployment secrets in .env"
