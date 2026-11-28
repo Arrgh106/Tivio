@@ -39,5 +39,6 @@ The maintainer does these steps (they need an account and cannot be scripted):
 
 Check before submitting: the XML parses
 (`python -c "import xml.dom.minidom,sys;xml.dom.minidom.parse(sys.argv[1])" unraid/tivio-aio.xml`),
-the icon URL opens, and an install from the raw template URL on a clean
+the icon URL (`.github/assets/tivio-icon.png`) opens, the forum links above
+still match the pinned Community Applications thread (they may have moved), and an install from the raw template URL on a clean
 Unraid works.

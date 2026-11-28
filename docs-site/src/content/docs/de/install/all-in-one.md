@@ -57,7 +57,9 @@ schreibt Postgres einen Checkpoint und fährt sauber herunter. Die 10 Sekunden
 von Docker reichen auf schneller Hardware, auf einer langsamen Platte oder
 einem Raspberry Pi kann die Datenbank aber mitten im Herunterfahren beendet
 werden. Der nächste Start spielt dann das Write-ahead-Log ab, was funktioniert,
-aber länger dauert. Lass den Parameter drin.
+aber länger dauert. Lass den Parameter drin. Auch das eigene Limit von Unraid
+gilt, wenn das Array stoppt: Lass unter **Settings → Disk Settings** das
+**Shutdown time-out** auf 60 Sekunden oder mehr.
 
 ### Warum `/mnt/cache/appdata/tivio-aio`
 
@@ -88,6 +90,12 @@ aufrufen, seine Adresse fälschen und die Begrenzung umgehen. Am saubersten ist
 ein eigenes Docker-Netz, in dem nur Nginx Proxy Manager und Tivio liegen, ohne
 veröffentlichten Port: Dann erreicht ihn sonst niemand. Veröffentlichst du den
 Port, sperre ihn per Firewall so, dass nur der Proxy-Rechner zugreifen darf.
+
+### Ohne Domain
+
+Setze statt `TIVIO_DOMAIN` die Variable `TIVIO_PUBLIC_URL` (zum Beispiel
+`http://192.168.1.10:8080`). Steht kein Reverse Proxy davor, setze zusätzlich
+`TIVIO_PROXY_HOPS=1`.
 
 ## Erster Admin
 
@@ -137,10 +145,6 @@ Programm auf dem Host kann sie erreichen. Nimm lieber eine eigene IP-Adresse;
 nutze Host-Netzwerk nur, wenn du das in Kauf nimmst und keiner dieser Ports
 schon belegt ist.
 :::
-
-Ohne Domain setzt du statt `TIVIO_DOMAIN` die Variable `TIVIO_PUBLIC_URL` (zum
-Beispiel `http://192.168.1.10:8080`). Steht kein Reverse Proxy davor, setze
-zusätzlich `TIVIO_PROXY_HOPS=1`.
 
 ## Von Compose umziehen
 

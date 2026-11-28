@@ -10,10 +10,10 @@
   <Support>https://github.com/Arrgh106/Tivio/issues</Support>
   <Project>https://github.com/Arrgh106/Tivio</Project>
   <Overview>Tivio is a self-hosted backend for the Nuvio apps (accounts, profiles, sync, sources and add-on). This all-in-one container runs the whole backend (database, authentication, API gateway, storage, edge functions and the Tivio web UI) in a single container. It expects a reverse proxy such as Nginx Proxy Manager in front that provides HTTPS for your domain. Open the WebUI to manage accounts, profiles and sources. Documentation: https://arrgh106.github.io/Tivio/install/all-in-one/</Overview>
-  <Category>MediaServer:Video Tools:</Category>
-  <WebUI>http://[IP]:[PORT:8080]/manage</WebUI>
+  <Category>MediaServer:Video Tools:Utilities</Category>
+  <WebUI>http://[IP]:[PORT:80]/manage</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/Arrgh106/Tivio/main/unraid/tivio-aio.xml</TemplateURL>
-  <Icon>https://raw.githubusercontent.com/Arrgh106/Tivio/main/.github/assets/tivio-icon.svg</Icon>
+  <Icon>https://raw.githubusercontent.com/Arrgh106/Tivio/main/.github/assets/tivio-icon.png</Icon>
   <ExtraParams>--stop-timeout 60</ExtraParams>
   <PostArgs/>
   <CPUset/>

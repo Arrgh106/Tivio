@@ -54,7 +54,9 @@ The template sets the extra parameter `--stop-timeout 60`. When the container
 stops, Postgres writes a checkpoint and shuts down cleanly. Docker's default
 of 10 seconds is enough on fast hardware, but on a slow disk or a Raspberry
 Pi it can kill the database mid-shutdown. The next start then replays the
-write-ahead log, which works but takes longer. Keep the parameter.
+write-ahead log, which works but takes longer. Keep the parameter. Unraid's
+own limit also applies when the array stops: under **Settings → Disk Settings**,
+keep **Shutdown time-out** at 60 seconds or more.
 
 ### Why `/mnt/cache/appdata/tivio-aio`
 
@@ -85,6 +87,12 @@ limit. The clean way is a custom Docker network that contains only Nginx
 Proxy Manager and Tivio, with the port not published: then no one else can
 reach it. If you publish the port, firewall it so that only the proxy host
 may connect.
+
+### Without a domain
+
+Set `TIVIO_PUBLIC_URL` (for example `http://192.168.1.10:8080`) instead of
+`TIVIO_DOMAIN`. When no reverse proxy is in front, also set
+`TIVIO_PROXY_HOPS=1`.
 
 ## First admin
 
@@ -132,10 +140,6 @@ program on the host can reach them. Prefer an own IP address; use host
 networking only if you accept this, and make sure none of these ports is in
 use already.
 :::
-
-Without a domain, set `TIVIO_PUBLIC_URL` (for example
-`http://192.168.1.10:8080`) instead of `TIVIO_DOMAIN`. When no reverse proxy
-is in front, also set `TIVIO_PROXY_HOPS=1`.
 
 ## Move from Compose
 
