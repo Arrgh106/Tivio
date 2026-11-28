@@ -15,3 +15,13 @@
 *.tpl eol=lf
 Caddyfile eol=lf
 Dockerfile* eol=lf
+
+tivio eol=lf
+*.html eol=lf
+*.rs eol=lf
+*.css eol=lf
+*.mjs eol=lf
+*.js eol=lf
+*.toml eol=lf
+*.json eol=lf
+*.mdx eol=lf
