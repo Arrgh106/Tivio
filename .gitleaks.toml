@@ -13,3 +13,14 @@ paths = [
   '''^\.env\.example$''',
   '''^scripts/import-account\.sh$''',
 ]
+
+[[allowlists]]
+description = "Public demo key for the screenshot demo data (not a secret)"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff$''']
+paths = [
+  '''^scripts/screenshots/README\.md$''',
+  '''^scripts/screenshots/seed-demo\.sql$''',
+]
