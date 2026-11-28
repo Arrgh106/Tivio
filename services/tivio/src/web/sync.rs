@@ -78,6 +78,12 @@ impl<'a> UserApi<'a> {
         self.ended.load(Ordering::SeqCst)
     }
 
+    /// The current access token (after a renewal here, the new one): for
+    /// GoTrue calls on the user's behalf. Never log it.
+    pub fn access_token(&self) -> String {
+        self.token()
+    }
+
     fn token(&self) -> String {
         self.session
             .lock()
@@ -133,6 +139,19 @@ impl<'a> UserApi<'a> {
     ) -> Result<Vec<T>, NuvioError> {
         self.call(|token| async move { self.state.nuvio.select(&token, table, query).await })
             .await
+    }
+
+    /// See [`crate::nuvio::NuvioClient::function`].
+    pub async fn function<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        body: serde_json::Value,
+    ) -> Result<T, NuvioError> {
+        self.call(|token| {
+            let body = body.clone();
+            async move { self.state.nuvio.function(&token, name, body).await }
+        })
+        .await
     }
 
     /// See [`crate::nuvio::NuvioClient::count`].

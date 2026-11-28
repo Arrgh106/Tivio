@@ -1,0 +1,31 @@
+<div>
+  <p class="eyebrow">{{ t.advanced_eyebrow }}</p>
+  <h1 class="page-title mt-2">{{ t.nav_advanced }}</h1>
+  <p class="page-subtitle max-w-2xl">{{ t.advanced_subtitle }}</p>
+</div>
+
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger mt-6">{{ error }}</p>
+{% endif %}
+
+<section class="danger-zone mt-6">
+  <h2 class="text-lg font-bold text-danger">{{ t.danger_zone }}</h2>
+  <p class="mt-1 text-sm text-muted">{{ t.danger_zone_text }}</p>
+  <button type="button" class="btn btn-danger-solid mt-4" popovertarget="konto-loeschen">{{ t.delete_account }}</button>
+</section>
+
+<div id="konto-loeschen" popover class="dialog">
+  <h3 class="text-lg font-semibold">{{ t.delete_account_heading }}</h3>
+  <p class="mt-2 text-sm text-muted">{{ t.delete_account_text }}</p>
+  <form method="post" action="/manage/erweitert/konto-loeschen" class="mt-5 space-y-4">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div>
+      <label for="konto-email" class="field-label">{{ t.delete_account_prompt }} <strong class="mt-1 block break-all text-fg">{{ email }}</strong></label>
+      <input id="konto-email" name="email" type="email" required maxlength="254" autocomplete="off" spellcheck="false" class="field-input">
+    </div>
+    <div class="flex justify-end gap-2 pt-2">
+      <button type="button" class="btn" popovertarget="konto-loeschen" popovertargetaction="hide">{{ t.cancel }}</button>
+      <button type="submit" class="btn btn-danger-solid">{{ t.delete_account_confirm }}</button>
+    </div>
+  </form>
+</div>

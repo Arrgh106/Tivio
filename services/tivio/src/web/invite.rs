@@ -182,7 +182,11 @@ pub struct InviteForm {
     password_confirm: String,
 }
 
-fn check_password(t: &'static Texts, password: &str, confirm: &str) -> Result<(), &'static str> {
+pub(super) fn check_password(
+    t: &'static Texts,
+    password: &str,
+    confirm: &str,
+) -> Result<(), &'static str> {
     if password.chars().count() < PASSWORD_MIN_CHARS || password.len() > PASSWORD_MAX_BYTES {
         return Err(t.error_password_length);
     }

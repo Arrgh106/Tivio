@@ -256,6 +256,29 @@ fn decode_access(secret: &str, token: &str) -> Result<(UserId, i64), ErrorKind> 
     .map_err(|e| e.into_kind())
 }
 
+#[derive(Deserialize)]
+struct SessionClaim {
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+/// The GoTrue session (`session_id` claim) of a valid access token: the row
+/// in `auth.sessions` that `list_my_sessions` marks as `is_current`. `None`
+/// for invalid tokens or tokens without the claim.
+pub fn access_session_id(secret: &str, token: &str) -> Option<uuid::Uuid> {
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.set_audience(&["authenticated"]);
+    validation.set_required_spec_claims(&["exp", "sub", "aud"]);
+    validation.leeway = 5;
+    let data = jsonwebtoken::decode::<SessionClaim>(
+        token,
+        &DecodingKey::from_secret(secret.as_bytes()),
+        &validation,
+    )
+    .ok()?;
+    uuid::Uuid::parse_str(data.claims.session_id?.trim()).ok()
+}
+
 /// Why a session could not be renewed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshError {

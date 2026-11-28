@@ -1,8 +1,10 @@
 //! Web UI under `/manage`: pages, login and the static assets they use.
 
+pub mod account;
 pub mod addons;
 pub mod admin;
 pub mod collections;
+pub mod devices;
 pub mod invite;
 pub mod layout;
 pub mod login;
@@ -44,6 +46,8 @@ pub fn routes() -> Router<AppState> {
         .merge(sync_data::routes())
         .merge(collections::routes())
         .merge(settings::routes())
+        .merge(devices::routes())
+        .merge(account::routes())
         .route(
             crate::session::INVITE_PATH,
             get(invite::form).post(invite::submit),

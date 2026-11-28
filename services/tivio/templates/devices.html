@@ -1,0 +1,89 @@
+<div class="flex flex-col gap-5 md:flex-row md:items-end md:justify-between">
+  <div>
+    <p class="eyebrow">{{ t.devices_eyebrow }}</p>
+    <h1 class="page-title mt-2">{{ t.nav_devices }}</h1>
+    <p class="page-subtitle max-w-2xl">{{ t.devices_subtitle }}</p>
+  </div>
+  <button type="button" class="btn btn-danger self-start md:self-auto" popovertarget="geraete-andere">{{ t.devices_sign_out_others }}</button>
+</div>
+
+<div id="geraete-andere" popover class="dialog">
+  <h3 class="text-lg font-semibold">{{ t.devices_others_heading }}</h3>
+  <p class="mt-2 text-sm text-muted">{{ t.devices_others_text }}</p>
+  <form method="post" action="/manage/geraete/andere-abmelden" class="mt-5 flex justify-end gap-2">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="button" class="btn" popovertarget="geraete-andere" popovertargetaction="hide">{{ t.cancel }}</button>
+    <button type="submit" class="btn btn-danger">{{ t.devices_others_confirm }}</button>
+  </form>
+</div>
+
+{% if let Some(notice) = notice %}
+<p role="status" class="alert-ok mt-6">{{ notice }}</p>
+{% endif %}
+
+<section class="device-panel mt-7">
+  <div class="device-head">
+    <div>
+      <h2 class="text-sm font-semibold">{{ t.devices_registered }}</h2>
+      <p class="mt-0.5 text-xs text-muted">{{ count }}</p>
+    </div>
+    <a href="/manage/geraete" class="btn btn-sm">{{ t.sync_refresh }}</a>
+  </div>
+  {% if devices.is_empty() %}
+  <div class="px-5 py-12 text-center">
+    <p class="text-sm font-semibold">{{ t.devices_empty }}</p>
+    <p class="mt-1 text-xs text-muted">{{ t.devices_empty_hint }}</p>
+  </div>
+  {% else %}
+  <ul class="divide-y divide-line">
+    {% for d in devices %}
+    <li class="device-row{% if d.current %} device-row-current{% endif %}">
+      <div class="device-icon" aria-hidden="true">
+        {% if d.kind == "tv" %}
+        <svg viewBox="0 0 24 24" class="size-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="12" rx="2.25"/><path d="m9 21 3-4 3 4M8.5 2.75 12 5l3.5-2.25"/></svg>
+        {% else if d.kind == "mobile" %}
+        <svg viewBox="0 0 24 24" class="size-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="7" y="2.75" width="10" height="18.5" rx="2.5"/><path d="M10.25 5h3.5M11 18.4h2"/></svg>
+        {% else %}
+        <svg viewBox="0 0 24 24" class="size-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="2.75" y="4" width="18.5" height="12.5" rx="2.25"/><path d="M9 20h6M12 16.5V20"/></svg>
+        {% endif %}
+      </div>
+      <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="min-w-0 truncate text-sm font-semibold">{{ d.title }}</h3>
+          {% if d.current %}<span class="device-badge"><span class="device-badge-dot"></span>{{ t.devices_this_device }}</span>{% endif %}
+        </div>
+        {% if !d.detail.is_empty() %}<p class="mt-1 truncate text-xs text-muted">{{ d.detail }}</p>{% endif %}
+        <div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+          <span>{{ d.last_active }}</span>
+          <span aria-hidden="true">·</span>
+          <time{% if !d.signed_in_iso.is_empty() %} datetime="{{ d.signed_in_iso }}"{% endif %}>{{ d.signed_in }}</time>
+        </div>
+      </div>
+      <div class="flex shrink-0 items-center gap-3 self-start sm:self-center">
+        {% if d.current %}<span class="text-xs font-medium text-muted">{{ t.devices_in_use }}</span>{% endif %}
+        <button type="button" class="btn btn-sm btn-danger" popovertarget="geraet-{{ d.id }}" aria-label="{{ d.sign_out_label }}">{{ t.devices_sign_out }}</button>
+      </div>
+      <div id="geraet-{{ d.id }}" popover class="dialog">
+        <h3 class="text-lg font-semibold">{{ d.sign_out_heading }}</h3>
+        <p class="mt-2 text-sm text-muted">{% if d.current %}{{ t.devices_sign_out_current_text }}{% else %}{{ t.devices_sign_out_text }}{% endif %}</p>
+        <form method="post" action="/manage/geraete/abmelden" class="mt-5 flex justify-end gap-2">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="session_id" value="{{ d.id }}">
+          <button type="button" class="btn" popovertarget="geraet-{{ d.id }}" popovertargetaction="hide">{{ t.cancel }}</button>
+          <button type="submit" class="btn btn-danger">{{ t.devices_sign_out_confirm }}</button>
+        </form>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+{% if !has_current %}
+<p class="mt-4 max-w-2xl text-xs leading-relaxed text-muted">{{ t.devices_tivio_note }}</p>
+{% endif %}
+
+<div class="device-hint mt-4">
+  <svg viewBox="0 0 24 24" aria-hidden="true" class="mt-0.5 size-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.25 19 6v5.1c0 4.35-2.65 7.55-7 9.65-4.35-2.1-7-5.3-7-9.65V6l7-2.75Z"/><path d="m9.2 12 1.8 1.8 3.8-4"/></svg>
+  <p>{{ t.devices_hint }}</p>
+</div>

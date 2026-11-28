@@ -34,6 +34,7 @@ pub enum Nav {
     AdminAudit,
     Devices,
     Advanced,
+    Password,
 }
 
 /// The signed-in account a page is rendered for.
@@ -147,6 +148,7 @@ fn groups(t: &'static Texts, is_admin: bool, active: Nav, open_offers: i64) -> V
         links: vec![
             link(Nav::Devices, "/manage/geraete", t.nav_devices),
             link(Nav::Advanced, "/manage/erweitert", t.nav_advanced),
+            link(Nav::Password, "/manage/konto/passwort", t.nav_password),
         ],
     });
     groups

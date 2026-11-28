@@ -125,6 +125,16 @@ impl GoTrue {
         send(request).await.map(drop)
     }
 
+    /// Ends every other session of the user of `access_token` (their refresh
+    /// tokens), keeping this one: the Nuvio dashboard's "Sign out all other
+    /// devices" (`signOut({ scope: "others" })`).
+    pub async fn logout_others(&self, access_token: &str) -> Result<()> {
+        let request = self
+            .public(Method::POST, "/logout?scope=others")
+            .bearer_auth(access_token);
+        send(request).await.map(drop)
+    }
+
     /// Creates a confirmed account with a random password nobody knows;
     /// the user sets their own through a recovery link.
     pub async fn admin_create_user(&self, email: &str) -> Result<UserId> {
@@ -330,6 +340,21 @@ mod tests {
             .mount(&server)
             .await;
         client(&server).logout("user-at").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn logout_others_uses_user_token_and_others_scope() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/logout"))
+            .and(query_param("scope", "others"))
+            .and(header("authorization", "Bearer user-at"))
+            .and(header("apikey", "anon"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        client(&server).logout_others("user-at").await.unwrap();
     }
 
     #[tokio::test]

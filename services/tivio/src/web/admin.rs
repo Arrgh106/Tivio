@@ -41,7 +41,7 @@ const AUDIT_MAX_PAGE: i64 = 1_000_000;
 /// delete, grant, revoke): the last-admin check and the change must not
 /// interleave with another admin's. Within the process this mutex; across
 /// processes their transactions also take [`db::lock_admin_changes`].
-static ADMIN_CHANGES: Mutex<()> = Mutex::const_new(());
+pub(super) static ADMIN_CHANGES: Mutex<()> = Mutex::const_new(());
 
 pub fn routes() -> Router<AppState> {
     Router::new()

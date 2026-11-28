@@ -17,6 +17,40 @@ pub fn account_audit_target(user: UserId) -> String {
     format!("account:{user}")
 }
 
+/// Appends an audit entry like [`audit`] and returns its id, so the caller
+/// can mark it with [`mark_audit_failed`] when the change it announces does
+/// not happen (an account deletion in GoTrue that fails after the entry).
+pub async fn audit_returning_id(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    action: &str,
+    target: &str,
+    details: serde_json::Value,
+) -> Result<i64, Error> {
+    Ok(sqlx::query_scalar(
+        "INSERT INTO tivio.audit_log (actor_user_id, action, target, details)
+         VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(actor.user_id)
+    .bind(action)
+    .bind(target)
+    .bind(details)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// Adds `"failed": true` to the details of audit entry `id`.
+pub async fn mark_audit_failed(conn: &mut PgConnection, id: i64) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE tivio.audit_log SET details = details || '{\"failed\": true}'::jsonb
+          WHERE id = $1",
+    )
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// An account in the admin list.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct AccountRow {
