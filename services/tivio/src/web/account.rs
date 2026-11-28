@@ -37,6 +37,8 @@ use crate::session::{self, ClientIp};
 
 const ADVANCED_PATH: &str = "/manage/erweitert";
 const PASSWORD_PATH: &str = "/manage/konto/passwort";
+/// Longest current password sent to GoTrue for the check.
+const CURRENT_PASSWORD_MAX_BYTES: usize = 1024;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -149,8 +151,8 @@ async fn delete_account(
         tracing::info!("Konto löschen von fremder Seite abgewiesen");
         return refuse(StatusCode::FORBIDDEN, t.request_rejected);
     }
-    // The exact address of the account (surrounding blanks aside).
-    if account.email.is_empty() || form.email.trim() != account.email {
+    // The account's address; surrounding blanks and ASCII case aside.
+    if account.email.is_empty() || !form.email.trim().eq_ignore_ascii_case(&account.email) {
         return refuse(StatusCode::UNPROCESSABLE_ENTITY, t.error_delete_email);
     }
     let user = account.actor.user_id;
@@ -314,7 +316,9 @@ pub async fn change_password(
         tracing::info!(%ip, "Passwortänderung von fremder Seite abgewiesen");
         return fail(StatusCode::FORBIDDEN, t.request_rejected);
     }
-    if form.current_password.is_empty() {
+    // Empty or absurdly long: no GoTrue call, no limiter slot.
+    if form.current_password.is_empty() || form.current_password.len() > CURRENT_PASSWORD_MAX_BYTES
+    {
         return fail(StatusCode::UNPROCESSABLE_ENTITY, t.error_password_current);
     }
     if let Err(message) = invite::check_password(t, &form.password, &form.password_confirm) {

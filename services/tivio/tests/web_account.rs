@@ -130,6 +130,7 @@ impl Browser {
 struct Setup {
     app: Router,
     db: PgPool,
+    db_url: String,
     kong: MockServer,
     gotrue: MockServer,
     user: UserId,
@@ -149,6 +150,7 @@ async fn setup(test: &str) -> Option<Setup> {
     Some(Setup {
         app: tivio::app(state, web::routes()),
         db,
+        db_url: db_url.clone(),
         kong,
         gotrue,
         user,
@@ -477,6 +479,59 @@ async fn devices_need_csrf() {
 // Advanced: delete the account
 // ---------------------------------------------------------------------------
 
+/// Serialises the tests of this binary that read or change
+/// `tivio.instance_admins` (account deletion checks the last admin).
+static ADMIN_TABLE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Puts the admin rows taken away by
+/// [`the_last_admin_cannot_delete_the_account`] back when dropped, also when
+/// the test panics (on a thread of its own: `Drop` cannot await).
+struct AdminRestore {
+    db_url: String,
+    me: UserId,
+    /// `(user_id, granted_at as text, granted_by)`.
+    rows: Vec<(UserId, String, Option<UserId>)>,
+}
+
+impl Drop for AdminRestore {
+    fn drop(&mut self) {
+        let (db_url, me, rows) = (self.db_url.clone(), self.me, std::mem::take(&mut self.rows));
+        let restored = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let pool = common::pool(&db_url).await;
+                let mut tx = pool.begin().await.unwrap();
+                sqlx::query("DELETE FROM tivio.instance_admins WHERE user_id = $1")
+                    .bind(me)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                for (user, granted_at, granted_by) in rows {
+                    sqlx::query(
+                        "INSERT INTO tivio.instance_admins (user_id, granted_at, granted_by)
+                         VALUES ($1, $2::timestamptz, $3) ON CONFLICT (user_id) DO NOTHING",
+                    )
+                    .bind(user)
+                    .bind(granted_at)
+                    .bind(granted_by)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                }
+                tx.commit().await.unwrap();
+                pool.close().await;
+            });
+        })
+        .join();
+        if restored.is_err() && !std::thread::panicking() {
+            panic!("Administratoren nicht wiederhergestellt");
+        }
+    }
+}
+
 async fn expect_delete_function(s: &Setup, times: u64) {
     Mock::given(method("POST"))
         .and(path("/functions/v1/delete-account"))
@@ -500,7 +555,10 @@ async fn advanced_shows_the_danger_zone() {
     assert!(html.contains("Konto endgültig löschen"), "{html}");
     assert!(html.contains("popovertarget=\"konto-loeschen\""), "{html}");
     assert!(html.contains(&s.email), "{html}");
-    assert!(html.contains("name=\"email\""), "{html}");
+    assert!(
+        html.contains("name=\"email\" type=\"text\" inputmode=\"email\""),
+        "{html}"
+    );
 }
 
 #[tokio::test]
@@ -508,8 +566,9 @@ async fn deleting_needs_the_exact_email() {
     let Some(s) = setup("deleting_needs_the_exact_email").await else {
         return;
     };
+    let _admins = ADMIN_TABLE.lock().await;
     expect_delete_function(&s, 0).await;
-    for wrong in ["", "falsch@tivio.test", &s.email.to_uppercase(), "DELETE"] {
+    for wrong in ["", "falsch@tivio.test", &format!("x{}", s.email), "DELETE"] {
         let response = s
             .send(s.b.post("/manage/erweitert/konto-loeschen", &[("email", wrong)]))
             .await;
@@ -530,11 +589,13 @@ async fn deleting_calls_the_edge_function_and_says_goodbye() {
     let Some(s) = setup("deleting_calls_the_edge_function_and_says_goodbye").await else {
         return;
     };
+    let _admins = ADMIN_TABLE.lock().await;
     expect_delete_function(&s, 1).await;
     let response = s
         .send(s.b.post(
             "/manage/erweitert/konto-loeschen",
-            &[("email", &format!("  {}  ", s.email))],
+            // Blanks around it and the case do not matter.
+            &[("email", &format!("  {}  ", s.email.to_uppercase()))],
         ))
         .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -557,6 +618,7 @@ async fn a_failed_deletion_keeps_the_account_and_audits_it() {
     let Some(s) = setup("a_failed_deletion_keeps_the_account_and_audits_it").await else {
         return;
     };
+    let _admins = ADMIN_TABLE.lock().await;
     Mock::given(method("POST"))
         .and(path("/functions/v1/delete-account"))
         .respond_with(ResponseTemplate::new(500).set_body_json(json!({"error": "geheim"})))
@@ -582,20 +644,29 @@ async fn the_last_admin_cannot_delete_the_account() {
     let Some(s) = setup("the_last_admin_cannot_delete_the_account").await else {
         return;
     };
+    let _admins = ADMIN_TABLE.lock().await;
     expect_delete_function(&s, 0).await;
     // The test database is shared: the other admins are taken away for the
-    // request and put back afterwards (test binaries run one at a time; no
-    // other test here touches admins).
+    // request and put back by the guard, even if the test panics. Test
+    // binaries run one at a time; within this one, `ADMIN_TABLE` keeps the
+    // other tests that read admins out.
     let mut tx = s.db.begin().await.unwrap();
     sqlx::query("LOCK TABLE tivio.instance_admins IN EXCLUSIVE MODE")
         .execute(&mut *tx)
         .await
         .unwrap();
-    let others: Vec<(UserId, Option<UserId>)> =
-        sqlx::query_as("DELETE FROM tivio.instance_admins RETURNING user_id, granted_by")
-            .fetch_all(&mut *tx)
-            .await
-            .unwrap();
+    let rows: Vec<(UserId, String, Option<UserId>)> = sqlx::query_as(
+        "DELETE FROM tivio.instance_admins
+         RETURNING user_id, granted_at::text, granted_by",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    let _restore = AdminRestore {
+        db_url: s.db_url.clone(),
+        me: s.user,
+        rows,
+    };
     sqlx::query("INSERT INTO tivio.instance_admins (user_id) VALUES ($1)")
         .bind(s.user)
         .execute(&mut *tx)
@@ -610,18 +681,6 @@ async fn the_last_admin_cannot_delete_the_account() {
     let cleared = clears_session(&response);
     let html = body_text(response).await;
     let audit = s.audit().await;
-
-    for (user, granted_by) in others {
-        sqlx::query(
-            "INSERT INTO tivio.instance_admins (user_id, granted_by) VALUES ($1, $2)
-             ON CONFLICT (user_id) DO NOTHING",
-        )
-        .bind(user)
-        .bind(granted_by)
-        .execute(&s.db)
-        .await
-        .unwrap();
-    }
 
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(!cleared);
@@ -660,6 +719,12 @@ async fn password_page_has_the_form() {
     }
     assert!(html.contains("autocomplete=\"current-password\""), "{html}");
     assert!(html.contains("autocomplete=\"new-password\""), "{html}");
+    // Changing it signs out the apps; the page says so before submitting.
+    assert!(
+        html.contains("alle anderen Geräte abgemeldet, auch die Nuvio-Apps"),
+        "{html}"
+    );
+    assert!(html.contains("Diese Sitzung bleibt angemeldet."), "{html}");
     // The sidebar links it under "Konto".
     assert!(html.contains("href=\"/manage/konto/passwort\""), "{html}");
 }
@@ -819,6 +884,39 @@ async fn changing_the_password_keeps_the_session() {
 
     let html = body_text(s.send(s.b.get("/manage/konto/passwort?geaendert=1")).await).await;
     assert!(html.contains("Passwort geändert."), "{html}");
+}
+
+#[tokio::test]
+async fn overlong_current_passwords_are_refused_early() {
+    let Some(s) = setup("overlong_current_passwords_are_refused_early").await else {
+        return;
+    };
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(400))
+        .expect(0)
+        .mount(&s.gotrue)
+        .await;
+    let long = "x".repeat(1025);
+    // More than the limiter allows: none of them takes a slot.
+    for _ in 0..7 {
+        let response = s
+            .send(s.b.post(
+                PASSWORD,
+                &[
+                    ("current_password", long.as_str()),
+                    ("password", "ganz-neues-passwort"),
+                    ("password_confirm", "ganz-neues-passwort"),
+                ],
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let html = body_text(response).await;
+        assert!(
+            html.contains("Das aktuelle Passwort stimmt nicht."),
+            "{html}"
+        );
+    }
 }
 
 #[tokio::test]

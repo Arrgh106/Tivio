@@ -642,6 +642,7 @@ pub struct Texts {
     pub deleted_text: &'static str,
     pub deleted_login: &'static str,
     pub password_subtitle: &'static str,
+    pub password_warning: &'static str,
     pub field_current_password: &'static str,
     pub password_submit: &'static str,
     pub password_changed: &'static str,
