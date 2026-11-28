@@ -66,4 +66,34 @@ post_status=$(curl -sS -o /dev/null -w '%{http_code}' \
     exit 1
 }
 
+# Only GET and OPTIONS reach the discovery route; HEAD does not.
+head_status=$(curl -sS -o /dev/null -w '%{http_code}' --head "$request_url")
+[ "$head_status" = 401 ] || {
+    echo "Discovery endpoint answered HEAD with HTTP $head_status, expected 401" >&2
+    exit 1
+}
+
+# A plain OPTIONS request (no preflight) gets the document as well.
+curl --fail-with-body -sS -X OPTIONS "$request_url" > "$response"
+jq -e '.service == "nuvio" and .version == 1' "$response" >/dev/null
+
+# CORS preflight: answered by the gateway with an empty body.
+preflight_status=$(curl -sS -o "$response" -D "$headers" -w '%{http_code}' \
+    -X OPTIONS \
+    -H "Origin: https://app.example.invalid" \
+    -H "Access-Control-Request-Method: GET" \
+    -H "Access-Control-Request-Headers: x-client-info" \
+    "$request_url")
+[ "$preflight_status" = 200 ] || {
+    echo "Discovery preflight returned HTTP $preflight_status" >&2
+    exit 1
+}
+[ ! -s "$response" ] || {
+    echo "Discovery preflight returned a body" >&2
+    exit 1
+}
+tr -d '\r' < "$headers" | grep -Fqi 'access-control-allow-origin: *'
+tr -d '\r' < "$headers" | grep -Fqi 'access-control-allow-methods: GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS,TRACE,CONNECT'
+tr -d '\r' < "$headers" | grep -Fqi 'access-control-allow-headers: x-client-info'
+
 echo "OK  unauthenticated backend discovery contract"
