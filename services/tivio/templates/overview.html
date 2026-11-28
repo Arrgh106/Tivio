@@ -1,75 +1,84 @@
-<h1 class="page-title">{{ t.overview_title }}</h1>
-<p class="page-subtitle">{% if admin %}{{ t.overview_admin_label }}: {{ email }}{% else %}{{ t.overview_subtitle }}{% endif %}</p>
+<div class="space-y-8">
+<div>
+  <h1 class="page-title">{{ t.overview_title }}</h1>
+  <p class="page-subtitle">{% if admin %}{{ t.overview_admin_label }}: {{ email }}{% else %}{{ t.overview_subtitle }}{% endif %}</p>
+</div>
 
-<div class="mt-8 grid gap-3 sm:grid-cols-3">
+<div class="overview-facts">
   <div class="stat-card">
-    <p class="section-label">{% if admin %}{{ t.overview_admin_label }}{% else %}{{ t.stat_account }}{% endif %}</p>
-    <p class="mt-2 truncate font-semibold" title="{{ email }}">{{ email }}</p>
+    <p class="fact-label">{% if admin %}{{ t.overview_admin_label }}{% else %}{{ t.stat_account }}{% endif %}</p>
+    <p class="fact-value break-all" title="{{ email }}">{{ email }}</p>
+  </div>
+  {% if let Some(sync) = sync %}
+  <div class="stat-card">
+    <p class="fact-label">{{ t.overview_active_profile }}</p>
+    <div class="flex min-w-0 items-center gap-2"><svg class="avatar-xs" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ sync.profile_color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="18" font-weight="600">{{ sync.profile_initial }}</text></svg><p class="fact-value truncate">{{ sync.profile_name }}</p></div>
   </div>
   <div class="stat-card">
-    <p class="section-label">{{ t.stat_profiles }}</p>
-    <p class="mt-2"><span class="stat-number">{{ profile_count }}</span> <span class="text-muted">{{ t.stat_profiles_of }}</span></p>
+    <p class="fact-label">{{ t.overview_last_sync }}</p>
+    <p class="fact-value tabular-nums" title="{{ t.overview_last_sync_hint }}">{{ sync.last_sync }}</p>
+  </div>
+  {% else %}
+  <div class="stat-card">
+    <p class="fact-label">{{ t.stat_profiles }}</p>
+    <p class="fact-value">{{ profile_count }} <span class="font-normal text-muted">{{ t.stat_profiles_of }}</span></p>
   </div>
   <div class="stat-card" data-open-offers="{{ open_offers }}">
-    <p class="section-label">{{ t.stat_open_offers }}</p>
-    <p class="mt-2 flex items-baseline justify-between gap-3">
-      <span class="stat-number">{{ open_offers }}</span>
-      {% if !admin %}<a href="/manage/angebote" class="text-link">{{ t.open_offers_link }}</a>{% endif %}
-    </p>
+    <p class="fact-label">{{ t.stat_open_offers }}</p>
+    <p class="flex items-baseline justify-between gap-3"><span class="fact-value">{{ open_offers }}</span>{% if !admin %}<a href="/manage/angebote" class="text-link">{{ t.open_offers_link }}</a>{% endif %}</p>
   </div>
+  {% endif %}
 </div>
 
 {% if let Some(sync) = sync %}
-<section class="mt-10" aria-labelledby="sync-heading">
-  <div class="flex flex-wrap items-center justify-between gap-3">
+{% if open_offers > 0 %}
+<p class="status-note flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1" data-open-offers="{{ open_offers }}">
+  <span><span class="font-semibold text-fg">{{ open_offers }}</span> {{ t.stat_open_offers }}</span>
+  {% if !admin %}<a href="/manage/angebote" class="text-link">{{ t.open_offers_link }}</a>{% endif %}
+</p>
+{% endif %}
+<section aria-labelledby="sync-heading">
+  <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
     <h2 id="sync-heading" class="section-label">{{ t.overview_sync_heading }}</h2>
     {% include "sync_profiles.html" %}
   </div>
-  <div class="mt-3 grid gap-3 sm:grid-cols-2">
-    <div class="stat-card">
-      <p class="section-label">{{ t.overview_active_profile }}</p>
-      <p class="mt-2 flex min-w-0 items-center gap-2 font-semibold"><svg class="avatar-xs" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ sync.profile_color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="18" font-weight="600">{{ sync.profile_initial }}</text></svg><span class="truncate">{{ sync.profile_name }}</span></p>
-    </div>
-    <div class="stat-card">
-      <p class="section-label">{{ t.overview_last_sync }}</p>
-      <p class="mt-2 font-semibold tabular-nums">{{ sync.last_sync }}</p>
-      <p class="mt-0.5 text-[0.75rem] text-muted">{{ t.overview_last_sync_hint }}</p>
-    </div>
-  </div>
-  <ul class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+  <ul class="overview-stats">
     {% for c in sync.counters %}
     <li><a href="{{ c.href }}" class="stat-link"><span class="stat-number">{{ c.value }}</span><span class="stat-label">{{ c.label }}</span></a></li>
     {% endfor %}
   </ul>
 </section>
 {% else if let Some(message) = sync_error %}
-<p role="status" class="alert-warning mt-10">{{ message }}</p>
+<p role="status" class="alert-warning">{{ message }}</p>
 {% endif %}
 
-<div class="mt-10 flex items-baseline justify-between">
-  <h2 class="section-label">{{ t.section_profiles }}</h2>
-  <a href="{{ profiles_url }}" class="text-link">{{ t.manage_link }}</a>
+<section aria-labelledby="profiles-heading">
+  <div class="mb-3 flex items-center justify-between gap-3">
+    <h2 id="profiles-heading" class="section-label">{{ t.section_profiles }} <span class="font-medium normal-case tracking-normal">· {{ profile_count }} {{ t.stat_profiles_of }}</span></h2>
+    <a href="{{ profiles_url }}" class="text-link">{{ t.manage_link }}</a>
+  </div>
+  <ul class="overview-profiles">
+    {% for p in profiles %}
+    <li class="overview-profile" data-profile="{{ p.index }}">
+      <div class="mb-2 flex min-w-0 items-center gap-3">
+        <svg class="avatar-sm" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ p.color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="15" font-weight="600">{{ p.initial }}</text></svg>
+        <p class="min-w-0 truncate text-sm font-semibold">{{ p.name }}</p>
+        {% if p.index == 1 %}<span class="tag shrink-0">{{ t.tag_primary }}</span>{% endif %}
+      </div>
+      {% if p.sources.is_empty() %}
+      <p class="text-xs text-quiet">{{ t.no_sources }}</p>
+      {% else %}
+      <ul class="flex flex-wrap gap-x-1.5 text-xs text-quiet" aria-label="{{ t.info_sources }}">
+        {% for s in p.sources %}
+        <li title="{{ s.kind }}{% if !s.is_own %} · {{ t.tag_via_offer }}{% endif %}">{{ s.name }}{% if !loop.last %} ·{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% if p.primary_addons_warning %}
+      <p role="status" class="alert-warning mt-3 px-3 py-2.5 text-xs" data-primary-addons-warning="{{ p.index }}">{{ t.warning_primary_addons }}</p>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
 </div>
-<ul class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-  {% for p in profiles %}
-  <li class="card" data-profile="{{ p.index }}">
-    <div class="flex items-center gap-3">
-      <svg class="avatar" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ p.color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="16" font-weight="600">{{ p.initial }}</text></svg>
-      <p class="min-w-0 truncate font-semibold">{{ p.name }}</p>
-      {% if p.index == 1 %}<span class="tag">{{ t.tag_primary }}</span>{% endif %}
-    </div>
-    {% if p.sources.is_empty() %}
-    <p class="mt-3 text-sm text-muted">{{ t.no_sources }}</p>
-    {% else %}
-    <ul class="mt-3 flex flex-wrap gap-1.5" aria-label="{{ t.info_sources }}">
-      {% for s in p.sources %}
-      <li class="tag" title="{{ s.kind }}{% if !s.is_own %} · {{ t.tag_via_offer }}{% endif %}">{{ s.name }}</li>
-      {% endfor %}
-    </ul>
-    {% endif %}
-    {% if p.primary_addons_warning %}
-    <p role="status" class="alert-warning mt-3 text-sm" data-primary-addons-warning="{{ p.index }}">{{ t.warning_primary_addons }}</p>
-    {% endif %}
-  </li>
-  {% endfor %}
-</ul>
