@@ -1,0 +1,44 @@
+name: Feature request
+description: Suggest an idea or an improvement.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the situation in your household or setup.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Your idea
+      description: How should it work? Screenshots or sketches are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `git rev-parse --short HEAD` in your checkout, if you run Tivio already.
+    validations:
+      required: false
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation type
+      options:
+        - HTTPS with bundled Caddy
+        - Existing reverse proxy (--proxy external)
+        - Local mode
+        - Unraid
+        - Other
+        - Not installed yet
+    validations:
+      required: false

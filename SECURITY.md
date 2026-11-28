@@ -2,26 +2,28 @@
 
 ## Report a vulnerability
 
-[Report a vulnerability privately through GitHub Security Advisories](https://github.com/NuvioMedia/self-host/security/advisories/new).
+[Report a vulnerability privately through GitHub Security Advisories](https://github.com/Arrgh106/Tivio/security/advisories/new).
 Include the affected version, reproduction steps, and the possible impact.
+Please do not open a public issue for security problems.
 
 ## Deployment checklist
 
-- Run `./nuvio setup` to generate unique deployment secrets.
+- Run `./tivio setup` to generate unique deployment secrets.
 - Store `.env`, backups, database files, and Storage files outside Git.
 - Publish ports `80` and `443` through the bundled Caddy service or an existing
   HTTPS reverse proxy.
 - If you use external-proxy mode, let that proxy or hosting panel obtain and
   renew the TLS certificate.
 - Keep the external-proxy gateway bound to localhost or the dedicated
-  `nuvio-proxy` Docker network.
+  proxy Docker network (`TIVIO_PROXY_NETWORK`, `tivio-proxy` on new
+  installations; upgraded installations keep `nuvio-proxy`).
 - Keep PostgreSQL and pooler ports bound to localhost or a trusted network.
 - Keep `SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY`, database credentials, and
   Studio credentials on the server.
-- Use the publishable key shown by `./nuvio credentials` in Nuvio clients.
+- Use the publishable key shown by `./tivio credentials` in the Nuvio apps.
 - Keep public sign-up off on a public domain (`DISABLE_SIGNUP=true`, the
-  default for new installations); `./nuvio doctor` warns otherwise.
-- Run `./nuvio doctor` after installation and after configuration changes or
+  default for new installations); `./tivio doctor` warns otherwise.
+- Run `./tivio doctor` after installation and after configuration changes or
   updates.
 - Create and verify a backup before updating the deployment.
 - Store backups securely; they contain account records and Storage files.
@@ -33,7 +35,7 @@ Include the affected version, reproduction steps, and the possible impact.
 Tivio (`services/tivio`, image `ghcr.io/arrgh106/tivio`) replaces the account
 dashboard. It is a distroless image that runs as a non-root user and contains
 no shell. Local deployments bind its port to `127.0.0.1`; HTTPS deployments
-send requests through the Nuvio gateway. Its secrets (`TIVIO_SECRET_KEY`,
+send requests through the Tivio gateway. Its secrets (`TIVIO_SECRET_KEY`,
 `TIVIO_DB_PASSWORD`, the service-role key) live only in `.env` on the server.
 
 `TIVIO_SECRET_KEY` encrypts the stored source credentials (and the session
@@ -43,14 +45,14 @@ be read.
 
 ## Email authentication
 
-By default, Nuvio confirms new email addresses automatically. To send
+By default, the backend confirms new email addresses automatically. To send
 verification, password recovery, and email-change messages, configure the
 `SMTP_*` settings in `.env`, set `ENABLE_EMAIL_AUTOCONFIRM=false`, and run
-`./nuvio up`.
+`./tivio up`.
 
 ## Secrets
 
-`./nuvio setup` generates fresh secrets for each deployment and writes them to
+`./tivio setup` generates fresh secrets for each deployment and writes them to
 `.env` with file mode `0600`. The service-role key and database credentials
 grant administrative access to account data.
 

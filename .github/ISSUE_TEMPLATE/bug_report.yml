@@ -1,0 +1,60 @@
+name: Bug report
+description: Something does not work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please remove passwords, tokens, keys and private addresses from everything you paste.
+        Security problems go through a [private advisory](https://github.com/Arrgh106/Tivio/security/advisories/new), not an issue.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open /manage
+        2. ...
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `git rev-parse --short HEAD` in your checkout, or the image tag you run.
+      placeholder: a57cdf9
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation type
+      options:
+        - HTTPS with bundled Caddy
+        - Existing reverse proxy (--proxy external)
+        - Local mode
+        - Unraid
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: App and device (if relevant)
+      placeholder: e.g. Nuvio on Android TV, Safari on iPhone
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Output of `./tivio doctor` and the relevant part of `./tivio logs tivio` (or another service).
+      render: text
+    validations:
+      required: false

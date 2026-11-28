@@ -1,89 +1,137 @@
-# Self-hosting Nuvio
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/tivio-logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/tivio-logo-light.svg">
+    <img alt="Tivio" src=".github/assets/tivio-logo-light.svg" width="260">
+  </picture>
+</p>
 
-Run Nuvio on your own server with Docker Compose. The deployment includes the
-backend, the Tivio web interface (accounts and household media sources, see
-[Tivio](docs/tivio.md)), authentication, sync, and storage services.
+<p align="center">
+  <strong>Self-hosted household backend for the Nuvio apps – your own Jellyfin, Plex and IPTV, managed in one place.</strong>
+</p>
 
-This project is for users who prefer to keep their Nuvio account, library, and
-synced data on infrastructure they control. The official Nuvio-hosted backend
-is `https://api.nuvio.tv`. Self-hosted deployments are intended for personal
-use. We do not recommend connecting to unofficial public backends operated by
-third parties, as Nuvio cannot verify or support those services.
+<p align="center">
+  <a href="https://github.com/Arrgh106/Tivio/actions/workflows/validate.yml"><img alt="CI" src="https://github.com/Arrgh106/Tivio/actions/workflows/validate.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="https://github.com/Arrgh106/Tivio/pkgs/container/tivio"><img alt="Image: ghcr.io/arrgh106/tivio" src="https://img.shields.io/badge/image-ghcr.io%2Farrgh106%2Ftivio-2496ED?logo=docker&amp;logoColor=white"></a>
+  <a href="https://arrgh106.github.io/Tivio/"><img alt="Docs" src="https://img.shields.io/badge/docs-arrgh106.github.io%2FTivio-0A7EA4"></a>
+</p>
 
-## Deployment
+<p align="center">
+  <strong>English</strong> · <a href="README.de.md">Deutsch</a>
+</p>
 
-The recommended deployment uses HTTPS with a domain. Each client then has one
-stable Backend URL, with a certificate trusted by browsers, phones, and TVs.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/screenshots/overview-desktop-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/overview-desktop-light.png">
+    <img alt="Tivio overview on desktop" src=".github/assets/screenshots/overview-desktop-light.png" width="640">
+  </picture>
+  &nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/screenshots/overview-mobile-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/screenshots/overview-mobile-light.png">
+    <img alt="Tivio overview on a phone" src=".github/assets/screenshots/overview-mobile-light.png" width="180">
+  </picture>
+</p>
 
-### Requirements
+Tivio runs the backend for the Nuvio apps on your own server. Your household
+gets accounts and profiles, and you decide which of your media servers each
+profile sees. The apps pick up those sources by themselves, so there is
+nothing to set up on the TV or the phone.
 
-- A 64-bit Linux server (`amd64` or `arm64`)
-- Docker Engine with Docker Compose v2
-- Git, OpenSSL, and curl
-- A domain or subdomain pointed at the server
-- TCP ports `80` and `443` available for bundled Caddy, or an existing HTTPS
-  reverse proxy
+## Features
 
-Create an `A` or `AAAA` record such as `backend.example.com`, then run:
+- **Accounts and profiles.** Each account has up to 6 profiles, managed in the
+  web UI at `/manage`.
+- **Your own sources.** Add Jellyfin, Plex and Xtream IPTV servers and assign
+  them per profile, with a separate Jellyfin user or Plex token per profile.
+- **Offers to other accounts.** Offer a source to another account, each offer
+  with its own restricted credential. The recipient assigns it to its
+  profiles.
+- **Administration.** A super-admin manages accounts with invite and reset
+  links, bans accounts, grants admin rights, sees all sources and has an
+  audit log.
+- **App sync data.** Add-ons, plugins, watch progress, library, collections,
+  watched items, TV and mobile settings and devices stay on your server.
+- **A managed add-on per profile.** Tivio installs a Stremio-protocol add-on
+  into each profile. It resolves titles by IMDb or TMDB id to direct stream
+  URLs on your own servers.
+- **No debrid, torrents or usenet.** Streams go straight from your media
+  server to the app, not through Tivio.
+
+## Quick start
+
+You need a 64-bit Linux server with Docker Compose v2, Git, OpenSSL and curl,
+and a domain that points at the server.
 
 ```sh
-git clone https://github.com/NuvioMedia/self-host
-cd self-host
-./nuvio setup --domain backend.example.com
-./nuvio up
-./nuvio credentials
+git clone https://github.com/Arrgh106/Tivio
+cd Tivio
+./tivio setup --domain tivio.example.com
+./tivio up
+./tivio credentials
+# then open https://tivio.example.com/manage
 ```
 
-Once Nuvio starts, open `https://backend.example.com` for the Tivio web
-interface (it redirects to `/manage`). Enter that same address as the Backend
-URL in Nuvio clients. Caddy handles HTTPS and sends web interface, add-on and
-API requests to the correct services. See [Tivio](docs/tivio.md) for the first
-admin account.
+Without `--domain`, Tivio runs in local mode at `http://localhost:3000`.
+If Nginx Proxy Manager, Traefik or another HTTPS proxy already uses ports 80
+and 443, run `./tivio setup --domain tivio.example.com --proxy external` and
+point the proxy at `http://127.0.0.1:8080`. `./tivio doctor` checks the
+deployment.
 
-Supported clients can use the discovery endpoint at
-`https://backend.example.com/.well-known/nuvio`. See
-[Connect Nuvio apps](docs/client-configuration.md) for details.
+## How it works
 
-## Existing reverse proxy
-
-If Nginx, Caddy, Traefik, or a hosting panel already uses ports `80` and `443`,
-run Nuvio behind that proxy:
-
-```sh
-./nuvio setup --domain backend.example.com --proxy external
-./nuvio up
+```mermaid
+flowchart LR
+    apps["Nuvio apps"] --> caddy["Caddy (HTTPS)"]
+    browser["Browser"] --> caddy
+    caddy -->|"API routes"| kong["Kong"]
+    kong --> gotrue["GoTrue"]
+    kong --> rest["PostgREST"]
+    kong --> fn["Edge Functions"]
+    kong --> storage["Storage"]
+    gotrue --> db[("Postgres 17")]
+    rest --> db
+    storage --> db
+    caddy -->|"/manage, /addon"| tivio["Tivio"]
+    tivio --> db
+    tivio -->|"sync data"| kong
+    tivio -.->|"resolve titles"| media["Jellyfin / Plex / IPTV"]
+    apps ==>|"direct streams"| media
 ```
 
-Point the proxy at `http://127.0.0.1:8080`, then run `./nuvio doctor`. In this
-mode, the existing proxy manages the HTTPS certificates. See
-[Use an existing reverse proxy](docs/external-proxy.md) for example
-configurations and instructions for running Traefik in Docker.
+The backend is a Supabase stack: Kong, GoTrue, PostgREST, Storage, Edge
+Functions and Postgres 17 behind Caddy. Tivio is one Rust service
+([`services/tivio`](services/tivio), image `ghcr.io/arrgh106/tivio`) next to
+them. It serves the web UI and the add-on and keeps its own data in Postgres.
+When an app asks for a stream, the add-on looks the title up on your servers
+and returns a direct URL. The video never passes through Tivio.
 
-## Local setup
+## Upgrading from Nuvio self-host
 
-Use local mode for testing on the server itself or through an SSH tunnel:
+Take a backup with `./nuvio backup`, then update the checkout and run
+`./tivio up` (`./nuvio` keeps working as a forwarder). The `NUVIO_*` settings
+are migrated automatically, and a backup of `.env` is kept. Volumes and the
+proxy network keep their old names, so your data and the connection to your
+reverse proxy stay as they are. Details:
+[Upgrade from Nuvio self-host](https://arrgh106.github.io/Tivio/upgrade-from-nuvio/).
 
-```sh
-git clone https://github.com/NuvioMedia/self-host
-cd self-host
-./nuvio setup
-./nuvio up
-./nuvio credentials
-```
+## Documentation
 
-The Tivio web interface is available at `http://localhost:3000`, and the backend is at
-`http://localhost:8000`. Both listen only on the server's localhost interface.
+The full documentation is at
+**[arrgh106.github.io/Tivio](https://arrgh106.github.io/Tivio/)**. It covers
+installation (Docker Compose, existing reverse proxy, Unraid), accounts,
+sources, offers, connecting the apps, backups, updates, configuration and
+security.
 
-## Guides
+See also [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
-- [Self-hosting guide](docs/self-hosting.md)
-- [Tivio: accounts and household media sources](docs/tivio.md)
-- [Use an existing reverse proxy](docs/external-proxy.md)
-- [Connect Nuvio apps](docs/client-configuration.md)
-- [Architecture](docs/architecture.md)
-- [Security](SECURITY.md)
+## Credits & license
 
-## License
+Tivio is based on [NuvioMedia/self-host](https://github.com/NuvioMedia/self-host)
+and works with the Nuvio apps. It is licensed under the Apache License 2.0.
+See [LICENSE](LICENSE), and [NOTICE](NOTICE) for the upstream copyright and
+attributions.
 
-Licensed under the Apache License 2.0. See [LICENSE](LICENSE) and
-[NOTICE](NOTICE).
+Tivio is an independent project and is not affiliated with or endorsed by Nuvio.

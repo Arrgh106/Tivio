@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://arrgh106.github.io/Tivio/
+    about: Installation, configuration, troubleshooting and upgrading from Nuvio self-host.
+  - name: Report a security vulnerability
+    url: https://github.com/Arrgh106/Tivio/security/advisories/new
+    about: Please report security problems privately, not as a public issue.
