@@ -18,7 +18,7 @@ const now = () => Date.now();
 const PROFILES = [
   { profile_index: 1, name: 'Anna', avatar_color_hex: '#8B7CFF', avatar_id: 'avatar_linear_woman_teal', uses_primary_addons: false, uses_primary_plugins: false },
   { profile_index: 2, name: 'Ben', avatar_color_hex: '#1E88E5', avatar_id: 'avatar_linear_man_navy', uses_primary_addons: false, uses_primary_plugins: false },
-  { profile_index: 3, name: 'Kinder', avatar_color_hex: '#F4511E', avatar_id: 'avatar_aang', uses_primary_addons: false, uses_primary_plugins: false },
+  { profile_index: 3, name: 'Kinder', avatar_color_hex: '#F4511E', avatar_id: 'avatar_linear_woman_yellow', uses_primary_addons: false, uses_primary_plugins: false },
 ];
 
 // The avatar catalog of migration 5 and its images from assets/avatars
