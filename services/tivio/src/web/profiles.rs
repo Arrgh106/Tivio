@@ -5,6 +5,15 @@
 //! it manages. The own routes always target the signed-in account; the admin
 //! prefix is only open to admins (everyone else gets `404`) and only for
 //! existing accounts.
+//!
+//! The edit dialog follows the Nuvio dashboard: name and colour, avatar
+//! (initials, catalog figure or own image URL) and, for profiles 2–6, the
+//! shared setup. The owner writes through the dashboard's RPCs as the
+//! signed-in user (R28): `sync_patch_profile`, and `set_profile_pin`,
+//! `clear_profile_pin`, `clear_profile_pin_with_account_password` for the
+//! PIN. The super-admin edits another account's profiles in the database
+//! with the same semantics and can only reset a PIN, never set one (those
+//! RPCs act on `auth.uid()`).
 
 use std::collections::HashMap;
 
@@ -17,15 +26,21 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
+use serde_json::json;
 
+use super::avatar::Avatar;
 use super::nav_count::AddonBadge;
 use super::sync::{self, ProfileParam, ProfileTab, UserApi};
 use super::sync_data::{self, SyncSummary};
-use super::{Account, OVERVIEW_PATH, layout};
+use super::{Account, OVERVIEW_PATH, STATIC_PREFIX, layout};
 use crate::AppState;
-use crate::db::{self, MAX_PROFILES, Profile, ProfileSourceName, SourceType, UserId};
+use crate::avatars::{self, Catalog, Figure};
+use crate::db::{
+    self, AvatarChoice, MAX_PROFILES, Profile, ProfileChange, ProfileRef, ProfileSourceName,
+    SharedSetup, SourceType, UserId,
+};
 use crate::i18n::{Lang, Texts};
-use crate::session::UserSession;
+use crate::session::{SessionData, UserSession};
 use crate::sync_api::SyncError;
 
 /// Base of the admin variant's route patterns and URLs.
@@ -34,21 +49,32 @@ const ADMIN_PREFIX: &str = "/manage/konten/";
 const NAME_MAX_CHARS: usize = 40;
 
 /// The routes, once for the own account and once with the admin prefix.
+/// Setting and removing a PIN is only for the own account; resetting one
+/// without knowing it only for the super-admin on other accounts.
 pub fn routes() -> Router<AppState> {
     let mut router = Router::new();
-    for (overview_path, base) in [
-        (OVERVIEW_PATH, "/manage"),
-        (ADMIN_BASE_PATTERN, ADMIN_BASE_PATTERN),
+    for (overview_path, base, admin) in [
+        (OVERVIEW_PATH, "/manage", false),
+        (ADMIN_BASE_PATTERN, ADMIN_BASE_PATTERN, true),
     ] {
         router = router
             .route(overview_path, get(overview))
             .route(&format!("{base}/profile"), get(list).post(create))
             .route(&format!("{base}/profile/{{index}}"), post(update))
-            .route(
+            .route(&format!("{base}/profile/{{index}}/loeschen"), post(delete));
+        router = if admin {
+            router.route(
                 &format!("{base}/profile/{{index}}/pin-zuruecksetzen"),
                 post(reset_pin),
             )
-            .route(&format!("{base}/profile/{{index}}/loeschen"), post(delete));
+        } else {
+            router
+                .route(&format!("{base}/profile/{{index}}/pin"), post(set_pin))
+                .route(
+                    &format!("{base}/profile/{{index}}/pin-entfernen"),
+                    post(clear_pin),
+                )
+        };
     }
     router
 }
@@ -174,14 +200,28 @@ struct ProfileView {
     name: String,
     /// Stored name for the edit form (empty for a profile without a name).
     raw_name: String,
-    initial: String,
     /// Always a valid `#RRGGBB`.
     color: String,
+    avatar: Avatar,
+    /// `initials`, `catalog` or `url`: the avatar choice in the dialog.
+    avatar_mode: &'static str,
+    /// The chosen catalog id (empty unless `avatar_mode` is `catalog`).
+    avatar_id: String,
+    /// The stored own image URL (empty if none), for the URL field.
+    avatar_url: String,
     pin_enabled: bool,
     sources: Vec<SourceTag>,
+    uses_primary_addons: bool,
+    uses_primary_plugins: bool,
     /// Has Tivio sources but uses profile 1's add-ons in the app: its
     /// managed add-on, and so its streams, do not reach the app.
     primary_addons_warning: bool,
+}
+
+/// Catalog figures of one category, for the avatar grid.
+struct AvatarGroup {
+    label: String,
+    figures: Vec<Figure>,
 }
 
 pub(super) fn kind_label(kind: SourceType) -> &'static str {
@@ -193,7 +233,41 @@ pub(super) fn kind_label(kind: SourceType) -> &'static str {
     }
 }
 
-fn views(t: &Texts, profiles: Vec<Profile>, sources: Vec<ProfileSourceName>) -> Vec<ProfileView> {
+fn category_label(t: &Texts, key: &str) -> String {
+    match key {
+        "animation" => t.avatar_category_animation.to_owned(),
+        "anime" => t.avatar_category_anime.to_owned(),
+        "gaming" => t.avatar_category_gaming.to_owned(),
+        "linear" => t.avatar_category_linear.to_owned(),
+        "movie" => t.avatar_category_movie.to_owned(),
+        "tv" => t.avatar_category_tv.to_owned(),
+        other => {
+            let mut chars = other.chars();
+            chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect())
+                .unwrap_or_default()
+        }
+    }
+}
+
+fn avatar_groups(t: &Texts, catalog: &Catalog) -> Vec<AvatarGroup> {
+    catalog
+        .groups()
+        .into_iter()
+        .map(|(key, figures)| AvatarGroup {
+            label: category_label(t, key),
+            figures: figures.into_iter().cloned().collect(),
+        })
+        .collect()
+}
+
+fn views(
+    t: &Texts,
+    profiles: Vec<Profile>,
+    sources: Vec<ProfileSourceName>,
+    catalog: &Catalog,
+) -> Vec<ProfileView> {
     profiles
         .into_iter()
         .map(|p| {
@@ -203,11 +277,6 @@ fn views(t: &Texts, profiles: Vec<Profile>, sources: Vec<ProfileSourceName>) -> 
             } else {
                 raw_name.clone()
             };
-            let initial = name
-                .chars()
-                .next()
-                .map(|c| c.to_uppercase().collect())
-                .unwrap_or_default();
             let sources: Vec<SourceTag> = sources
                 .iter()
                 .filter(|s| s.profile_index == p.profile_index)
@@ -217,12 +286,32 @@ fn views(t: &Texts, profiles: Vec<Profile>, sources: Vec<ProfileSourceName>) -> 
                     is_own: s.is_own,
                 })
                 .collect();
+            let avatar = Avatar::new(
+                &name,
+                &p.avatar_color_hex,
+                p.avatar_id.as_deref(),
+                p.avatar_url.as_deref(),
+                catalog,
+            );
+            // The same precedence as the apps: an own URL wins.
+            let avatar_url = p.avatar_url.clone().unwrap_or_default();
+            let (avatar_mode, avatar_id) = if !avatar_url.is_empty() {
+                ("url", String::new())
+            } else if let Some(id) = p.avatar_id.clone() {
+                ("catalog", id)
+            } else {
+                ("initials", String::new())
+            };
             ProfileView {
                 index: p.profile_index,
-                initial,
-                color: parse_color(&p.avatar_color_hex)
-                    .unwrap_or_else(|| db::DEFAULT_AVATAR_COLOR.to_owned()),
+                color: avatar.color.clone(),
+                avatar,
+                avatar_mode,
+                avatar_id,
+                avatar_url,
                 pin_enabled: p.pin_enabled,
+                uses_primary_addons: p.uses_primary_addons,
+                uses_primary_plugins: p.uses_primary_plugins,
                 primary_addons_warning: p.uses_primary_addons && !sources.is_empty(),
                 sources,
                 name,
@@ -232,22 +321,28 @@ fn views(t: &Texts, profiles: Vec<Profile>, sources: Vec<ProfileSourceName>) -> 
         .collect()
 }
 
+/// The profiles with their sources; `full_catalog` loads the catalog even
+/// when no profile uses a figure (the edit dialog offers all of them).
 async fn load_views(
     state: &AppState,
     scope: &Scope,
     t: &Texts,
-) -> Result<Vec<ProfileView>, db::Error> {
+    full_catalog: bool,
+) -> Result<(Vec<ProfileView>, std::sync::Arc<Catalog>), db::Error> {
     let actor = &scope.account.actor;
     let profiles = db::list_profiles(&state.db, actor, scope.target).await?;
     let sources = db::profile_source_names(&state.db, actor, scope.target).await?;
-    Ok(views(t, profiles, sources))
+    let catalog = if full_catalog {
+        avatars::catalog(state).await
+    } else {
+        avatars::catalog_for(state, &profiles).await
+    };
+    Ok((views(t, profiles, sources, &catalog), catalog))
 }
 
 /// `#RRGGBB` (any case) normalised to upper case, like the apps store it.
 pub(super) fn parse_color(value: &str) -> Option<String> {
-    let hex = value.trim().strip_prefix('#')?;
-    (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| format!("#{}", hex.to_ascii_uppercase()))
+    avatars::parse_hex_color(value)
 }
 
 // ---------------------------------------------------------------------------
@@ -279,8 +374,8 @@ pub async fn overview(
     ProfileParam(profil): ProfileParam,
 ) -> Response {
     let t = lang.texts();
-    let profiles = match load_views(&state, &scope, t).await {
-        Ok(profiles) => profiles,
+    let profiles = match load_views(&state, &scope, t, false).await {
+        Ok((profiles, _)) => profiles,
         Err(e) => return internal(lang, e),
     };
     // The sync counters (Nuvio's overview); the admin does not see another
@@ -348,6 +443,10 @@ struct ProfilesTemplate<'a> {
     can_add: bool,
     error: Option<&'a str>,
     profiles: Vec<ProfileView>,
+    /// The avatar catalog by category (empty without Kong).
+    groups: Vec<AvatarGroup>,
+    static_prefix: &'static str,
+    asset_version: &'static str,
 }
 
 async fn profiles_page(
@@ -358,8 +457,8 @@ async fn profiles_page(
     error: Option<&str>,
 ) -> Response {
     let t = lang.texts();
-    let profiles = match load_views(state, scope, t).await {
-        Ok(profiles) => profiles,
+    let (profiles, catalog) = match load_views(state, scope, t, true).await {
+        Ok(loaded) => loaded,
         Err(e) => return internal(lang, e),
     };
     let body = layout::render(&ProfilesTemplate {
@@ -371,6 +470,9 @@ async fn profiles_page(
         can_add: profiles.len() < usize::from(MAX_PROFILES.unsigned_abs()),
         error,
         profiles,
+        groups: avatar_groups(t, &catalog),
+        static_prefix: STATIC_PREFIX,
+        asset_version: super::asset_version(),
     });
     (
         status,
@@ -394,6 +496,19 @@ pub struct ProfileForm {
     name: String,
     #[serde(default)]
     avatar_color: String,
+    /// `initials`, `url` or `id:<catalog id>`; missing: avatar unchanged.
+    #[serde(default)]
+    avatar: Option<String>,
+    #[serde(default)]
+    avatar_url: String,
+    /// Present when the form shows the shared-setup switches; only then do
+    /// missing switches mean "off".
+    #[serde(default)]
+    shared: Option<String>,
+    #[serde(default)]
+    uses_primary_addons: Option<String>,
+    #[serde(default)]
+    uses_primary_plugins: Option<String>,
 }
 
 impl ProfileForm {
@@ -408,6 +523,40 @@ impl ProfileForm {
         }
         let color = parse_color(&self.avatar_color).ok_or(t.error_avatar_color)?;
         Ok((name.to_owned(), color))
+    }
+
+    /// The whole edit of profile `index`; a catalog id must be in the
+    /// current catalog, an own URL plain `https://`.
+    async fn change(
+        &self,
+        state: &AppState,
+        t: &'static Texts,
+        index: i16,
+    ) -> Result<ProfileChange, &'static str> {
+        let (name, color) = self.validate(t)?;
+        let avatar = match self.avatar.as_deref().map(str::trim) {
+            None => None,
+            Some("initials") => Some(AvatarChoice::Initials),
+            Some("url") => Some(AvatarChoice::Url(
+                avatars::parse_custom_url(&self.avatar_url).map_err(|_| t.error_avatar_url)?,
+            )),
+            Some(choice) => {
+                let id = choice.strip_prefix("id:").ok_or(t.error_avatar_unknown)?;
+                let catalog = avatars::catalog(state).await;
+                let figure = catalog.get(id).ok_or(t.error_avatar_unknown)?;
+                Some(AvatarChoice::Catalog(figure.id.clone()))
+            }
+        };
+        let shared = (index > 1 && self.shared.is_some()).then(|| SharedSetup {
+            uses_primary_addons: self.uses_primary_addons.is_some(),
+            uses_primary_plugins: self.uses_primary_plugins.is_some(),
+        });
+        Ok(ProfileChange {
+            name,
+            color,
+            avatar,
+            shared,
+        })
     }
 }
 
@@ -456,11 +605,12 @@ pub async fn update(
     lang: Lang,
     scope: Scope,
     ProfileIndex(index): ProfileIndex,
+    UserSession(session): UserSession,
     Form(form): Form<ProfileForm>,
 ) -> Response {
     let t = lang.texts();
-    let (name, color) = match form.validate(t) {
-        Ok(valid) => valid,
+    let change = match form.change(&state, t, index).await {
+        Ok(change) => change,
         Err(message) => {
             return profiles_page(
                 &state,
@@ -472,28 +622,320 @@ pub async fn update(
             .await;
         }
     };
-    match db::update_profile(
-        &state.db,
+    if scope.admin {
+        return match db::update_profile(
+            &state.db,
+            &state.config.public_url,
+            &scope.account.actor,
+            scope.target,
+            index,
+            &change,
+        )
+        .await
+        {
+            Ok(()) => back(&scope),
+            Err(db::Error::NotFound) => not_found(),
+            Err(e) => internal(lang, e),
+        };
+    }
+    let api = UserApi::new(&state, session);
+    let response = update_own(&state, lang, &scope, &api, index, &change).await;
+    api.finish(response)
+}
+
+/// Makes sure the own profile `index` exists for the RPCs: `404` for a
+/// missing profile 2–6, profile 1 gets its row like the apps create it.
+async fn prepare_own(state: &AppState, lang: Lang, scope: &Scope, index: i16) -> Option<Response> {
+    let actor = &scope.account.actor;
+    match db::profile_exists(&state.db, actor, scope.target, index).await {
+        Ok(true) => {}
+        Ok(false) | Err(db::Error::NotFound) => return Some(not_found()),
+        Err(e) => return Some(internal(lang, e)),
+    }
+    if index == 1
+        && let Err(e) = db::ensure_primary_profile(&state.db, actor, scope.target).await
+    {
+        return Some(internal(lang, e));
+    }
+    None
+}
+
+/// The answer to a failed RPC of the profile page; `rejected` replaces the
+/// generic message for a refusal (never the upstream text).
+async fn rpc_failure(
+    state: &AppState,
+    lang: Lang,
+    scope: &Scope,
+    api: &UserApi<'_>,
+    error: SyncError,
+    rejected: Option<&'static str>,
+) -> Response {
+    let t = lang.texts();
+    match error {
+        SyncError::Unauthorized if api.session_ended() => sync::session_rejected(),
+        SyncError::Rejected(404) => not_found(),
+        SyncError::Rejected(_) if rejected.is_some() => {
+            profiles_page(
+                state,
+                lang,
+                scope,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                rejected,
+            )
+            .await
+        }
+        e => {
+            let (status, message) = sync::failure_parts(t, e);
+            profiles_page(state, lang, scope, status, Some(message)).await
+        }
+    }
+}
+
+/// The owner's edit through `sync_patch_profile`, sent like the Nuvio
+/// dashboard sends it. The audit entry is committed only when the RPC
+/// succeeded. When the answer says the profile uses its own add-ons, the
+/// managed add-on row is brought in line (R19); while it uses profile 1's
+/// add-ons the row stays untouched (a sync would undo the switch).
+async fn update_own(
+    state: &AppState,
+    lang: Lang,
+    scope: &Scope,
+    api: &UserApi<'_>,
+    index: i16,
+    change: &ProfileChange,
+) -> Response {
+    if let Some(response) = prepare_own(state, lang, scope, index).await {
+        return response;
+    }
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => return internal(lang, e),
+    };
+    if let Err(e) = db::audit(
+        &mut *tx,
         &scope.account.actor,
-        scope.target,
-        index,
-        &name,
-        &color,
+        "profile.update",
+        &db::profile_audit_target(scope.target, index),
+        change.audit_details(),
     )
     .await
     {
-        Ok(()) => back(&scope),
-        Err(db::Error::NotFound) => not_found(),
+        return internal(lang, e);
+    }
+    let (avatar_id, avatar_url) = change
+        .avatar
+        .as_ref()
+        .map_or((None, None), AvatarChoice::columns);
+    let provided = change.avatar.is_some();
+    let args = json!({
+        "p_profile_id": index,
+        "p_name": change.name,
+        "p_avatar_color_hex": change.color,
+        "p_uses_primary_addons": change.shared.map(|s| s.uses_primary_addons),
+        "p_uses_primary_plugins": change.shared.map(|s| s.uses_primary_plugins),
+        "p_avatar_url": avatar_url,
+        "p_avatar_url_provided": provided,
+        // A URL alone already clears the id in the RPC.
+        "p_avatar_id": avatar_id,
+        "p_avatar_id_provided": provided && !matches!(change.avatar, Some(AvatarChoice::Url(_))),
+        "p_profile_background_id": null,
+        "p_profile_background_id_provided": false,
+        "p_profile_background_url": null,
+        "p_profile_background_url_provided": false,
+    });
+    let answer = match api
+        .rpc::<serde_json::Value>("sync_patch_profile", args)
+        .await
+    {
+        Ok(answer) => answer,
+        Err(e) => return rpc_failure(state, lang, scope, api, e, None).await,
+    };
+    let own_addons = answer
+        .as_array()
+        .and_then(|rows| rows.first())
+        .and_then(|row| row.get("uses_primary_addons"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(false);
+    if own_addons {
+        let profile = ProfileRef {
+            user_id: scope.target,
+            profile_index: index,
+        };
+        if let Err(e) =
+            crate::addon_rows::sync_profile_addon_in(&mut tx, &state.config.public_url, profile)
+                .await
+        {
+            return internal(lang, e);
+        }
+    }
+    match tx.commit().await {
+        Ok(()) => back(scope),
         Err(e) => internal(lang, e),
     }
 }
 
+#[derive(Deserialize)]
+pub struct PinForm {
+    #[serde(default)]
+    pin: String,
+    #[serde(default)]
+    pin_confirm: String,
+    #[serde(default)]
+    current_pin: String,
+    #[serde(default)]
+    account_password: String,
+}
+
+/// A profile PIN as the apps take it: exactly four ASCII digits.
+fn four_digits(value: &str) -> bool {
+    value.len() == 4 && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// One PIN RPC for an own profile: its name, arguments and audit entry.
+struct PinCall {
+    action: &'static str,
+    /// Never the PIN or the password.
+    details: serde_json::Value,
+    rpc: &'static str,
+    args: serde_json::Value,
+}
+
+/// Runs a PIN RPC for the own profile `index`, with its audit entry
+/// (committed only on success).
+async fn pin_rpc(
+    state: &AppState,
+    lang: Lang,
+    scope: &Scope,
+    session: SessionData,
+    index: i16,
+    call: PinCall,
+) -> Response {
+    if let Some(response) = prepare_own(state, lang, scope, index).await {
+        return response;
+    }
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => return internal(lang, e),
+    };
+    if let Err(e) = db::audit(
+        &mut *tx,
+        &scope.account.actor,
+        call.action,
+        &db::profile_audit_target(scope.target, index),
+        call.details,
+    )
+    .await
+    {
+        return internal(lang, e);
+    }
+    let api = UserApi::new(state, session);
+    let response = match api.rpc::<serde_json::Value>(call.rpc, call.args).await {
+        Ok(_) => match tx.commit().await {
+            Ok(()) => back(scope),
+            Err(e) => internal(lang, e),
+        },
+        Err(e) => {
+            let rejected = Some(lang.texts().error_pin_rejected);
+            rpc_failure(state, lang, scope, &api, e, rejected).await
+        }
+    };
+    api.finish(response)
+}
+
+/// Sets or changes the PIN of an own profile (`set_profile_pin`); a PIN
+/// already set needs the current one (the RPC checks it).
+pub async fn set_pin(
+    State(state): State<AppState>,
+    lang: Lang,
+    scope: Scope,
+    ProfileIndex(index): ProfileIndex,
+    UserSession(session): UserSession,
+    Form(form): Form<PinForm>,
+) -> Response {
+    if scope.admin {
+        return not_found();
+    }
+    let t = lang.texts();
+    let current = form.current_pin.trim();
+    if !four_digits(&form.pin)
+        || form.pin != form.pin_confirm
+        || !(current.is_empty() || four_digits(current))
+    {
+        return profiles_page(
+            &state,
+            lang,
+            &scope,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some(t.error_pin_format),
+        )
+        .await;
+    }
+    let call = PinCall {
+        action: "profile.pin_set",
+        details: json!({}),
+        rpc: "set_profile_pin",
+        args: json!({
+            "p_profile_id": index,
+            "p_pin": form.pin,
+            "p_current_pin": (!current.is_empty()).then_some(current),
+        }),
+    };
+    pin_rpc(&state, lang, &scope, session, index, call).await
+}
+
+/// Removes the PIN of an own profile with the current PIN
+/// (`clear_profile_pin`) or, PIN forgotten, the account password
+/// (`clear_profile_pin_with_account_password`).
+pub async fn clear_pin(
+    State(state): State<AppState>,
+    lang: Lang,
+    scope: Scope,
+    ProfileIndex(index): ProfileIndex,
+    UserSession(session): UserSession,
+    Form(form): Form<PinForm>,
+) -> Response {
+    if scope.admin {
+        return not_found();
+    }
+    let current = form.current_pin.trim();
+    let call = if !form.account_password.is_empty() {
+        PinCall {
+            action: "profile.pin_clear",
+            details: json!({ "method": "password" }),
+            rpc: "clear_profile_pin_with_account_password",
+            args: json!({ "p_account_password": form.account_password, "p_profile_id": index }),
+        }
+    } else if four_digits(current) {
+        PinCall {
+            action: "profile.pin_clear",
+            details: json!({ "method": "pin" }),
+            rpc: "clear_profile_pin",
+            args: json!({ "p_profile_id": index, "p_current_pin": current }),
+        }
+    } else {
+        let message = lang.texts().error_pin_remove_missing;
+        return profiles_page(
+            &state,
+            lang,
+            &scope,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some(message),
+        )
+        .await;
+    };
+    pin_rpc(&state, lang, &scope, session, index, call).await
+}
+
+/// The super-admin removes another account's PIN without knowing it.
 pub async fn reset_pin(
     State(state): State<AppState>,
     lang: Lang,
     scope: Scope,
     ProfileIndex(index): ProfileIndex,
 ) -> Response {
+    if !scope.admin {
+        return not_found();
+    }
     match db::reset_profile_pin(&state.db, &scope.account.actor, scope.target, index).await {
         Ok(()) => back(&scope),
         Err(db::Error::NotFound) => not_found(),
@@ -520,7 +962,7 @@ pub async fn delete(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_color;
+    use super::{four_digits, parse_color};
 
     #[test]
     fn colors_are_validated_and_normalised() {
@@ -537,6 +979,22 @@ mod tests {
             "red",
         ] {
             assert_eq!(parse_color(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn pins_are_four_digits() {
+        assert!(four_digits("0000"));
+        assert!(four_digits("1234"));
+        for bad in [
+            "",
+            "123",
+            "12345",
+            "12a4",
+            "\u{661}\u{662}\u{663}\u{664}",
+            " 123",
+        ] {
+            assert!(!four_digits(bad), "{bad}");
         }
     }
 }

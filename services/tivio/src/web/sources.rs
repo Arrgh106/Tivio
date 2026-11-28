@@ -27,9 +27,11 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::profiles::{ProfileIndex, kind_label, not_found, parse_color};
+use super::avatar::Avatar;
+use super::profiles::{ProfileIndex, kind_label, not_found};
 use super::{Account, layout};
 use crate::AppState;
+use crate::avatars::Catalog;
 use crate::db::{
     self, AccessCredential, AccessState, AccessView, Actor, GrantedAccess, Profile, ProfileRef,
     SecretChange, Source, SourceSecret, SourceStatus, SourceType,
@@ -220,11 +222,10 @@ pub(super) async fn stored_secret(
 pub(super) struct ProfileChip {
     pub(super) index: i16,
     pub(super) name: String,
-    pub(super) initial: String,
-    pub(super) color: String,
+    pub(super) avatar: Avatar,
 }
 
-pub(super) fn chips(t: &Texts, profiles: Vec<Profile>) -> Vec<ProfileChip> {
+pub(super) fn chips(t: &Texts, profiles: Vec<Profile>, catalog: &Catalog) -> Vec<ProfileChip> {
     profiles
         .into_iter()
         .map(|p| {
@@ -234,13 +235,13 @@ pub(super) fn chips(t: &Texts, profiles: Vec<Profile>) -> Vec<ProfileChip> {
             };
             ProfileChip {
                 index: p.profile_index,
-                initial: name
-                    .chars()
-                    .next()
-                    .map(|c| c.to_uppercase().collect())
-                    .unwrap_or_default(),
-                color: parse_color(&p.avatar_color_hex)
-                    .unwrap_or_else(|| db::DEFAULT_AVATAR_COLOR.to_owned()),
+                avatar: Avatar::new(
+                    &name,
+                    &p.avatar_color_hex,
+                    p.avatar_id.as_deref(),
+                    p.avatar_url.as_deref(),
+                    catalog,
+                ),
                 name,
             }
         })
@@ -302,8 +303,7 @@ struct OwnCard {
 struct Toggle {
     index: i16,
     name: String,
-    initial: String,
-    color: String,
+    avatar: Avatar,
     assigned: bool,
 }
 
@@ -367,7 +367,8 @@ pub async fn list(State(state): State<AppState>, lang: Lang, account: Account) -
         Ok(loaded) => loaded,
         Err(e) => return internal(lang, e),
     };
-    let profiles = chips(t, profiles);
+    let catalog = crate::avatars::catalog_for(&state, &profiles).await;
+    let profiles = chips(t, profiles, &catalog);
     let names_of = |source: uuid::Uuid| {
         let names: Vec<&str> = profiles
             .iter()
@@ -414,8 +415,7 @@ pub async fn list(State(state): State<AppState>, lang: Lang, account: Account) -
                 .map(|p| Toggle {
                     index: p.index,
                     name: p.name.clone(),
-                    initial: p.initial.clone(),
-                    color: p.color.clone(),
+                    avatar: p.avatar.clone(),
                     assigned: assigned
                         .iter()
                         .any(|a| a.source_id == s.id && a.profile_index == p.index),
@@ -782,8 +782,7 @@ impl AccessItem {
 struct ProfileRow {
     index: i16,
     name: String,
-    initial: String,
-    color: String,
+    avatar: Avatar,
     current: Option<String>,
 }
 
@@ -911,7 +910,8 @@ pub(super) async fn edit_page(
         Ok(loaded) => loaded,
         Err(e) => return internal(lang, e),
     };
-    let profiles = chips(t, profiles)
+    let catalog = crate::avatars::catalog_for(state, &profiles).await;
+    let profiles = chips(t, profiles, &catalog)
         .into_iter()
         .map(|p| ProfileRow {
             current: assigned
@@ -920,8 +920,7 @@ pub(super) async fn edit_page(
                 .map(|a| a.access_label.clone()),
             index: p.index,
             name: p.name,
-            initial: p.initial,
-            color: p.color,
+            avatar: p.avatar,
         })
         .collect();
     let (jellyfin_users, jellyfin_error) = if source.kind == SourceType::Jellyfin {

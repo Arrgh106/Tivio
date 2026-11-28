@@ -395,6 +395,20 @@
   .avatar-xs {
     @apply size-6 shrink-0 select-none;
   }
+  .avatar-lg {
+    @apply size-16 shrink-0 select-none;
+  }
+  /* Initial on the profile colour; the chosen image (catalog figure or own
+     URL) lies on top. If it does not load, the initial stays visible. */
+  .avatar-frame {
+    @apply relative inline-block overflow-hidden rounded-full;
+  }
+  .avatar-frame > svg {
+    @apply block size-full;
+  }
+  .avatar-frame > img {
+    @apply absolute inset-0 size-full rounded-full object-cover;
+  }
   .tag {
     @apply inline-flex items-center rounded bg-fg/[0.04] px-2 py-0.5 text-xs font-medium text-muted dark:bg-white/[0.05];
   }
@@ -432,6 +446,63 @@
   .dialog {
     @apply m-auto max-h-[min(90vh,60rem)] w-[min(28rem,calc(100vw-2rem))] overflow-y-auto rounded-[1.25rem] border border-line bg-panel p-5 text-fg sm:p-6;
     box-shadow: var(--shadow-stage);
+  }
+  .dialog-wide {
+    @apply w-[min(40rem,calc(100vw-2rem))];
+  }
+  /* Profile dialog (Nuvio's "Edit profile"): preview, details, avatar,
+     shared setup. */
+  .profile-preview {
+    @apply flex items-center gap-4 rounded-field bg-raised p-4;
+  }
+  .dialog-section {
+    @apply mt-6 min-w-0 border-t border-line-soft pt-1;
+  }
+  .dialog-section-title {
+    @apply mb-3 text-sm font-semibold text-fg;
+  }
+  .choice-row {
+    @apply inline-flex cursor-pointer items-center gap-2.5 rounded-lg border border-fg/10 bg-panel/70 px-3 py-2 text-sm font-semibold text-fg/80 transition-colors hover:border-fg/30 dark:bg-black/20;
+  }
+  .choice-row:has(.choice-input:checked) {
+    @apply border-fg text-fg;
+    box-shadow: inset 0 0 0 1px var(--color-fg);
+  }
+  .choice-row:has(.choice-input:focus-visible),
+  .avatar-option:has(.choice-input:focus-visible) {
+    outline: 2px solid var(--color-fg);
+    outline-offset: 3px;
+  }
+  .choice-input {
+    @apply absolute size-px overflow-hidden opacity-0;
+  }
+  .choice-dot {
+    @apply inline-grid size-4 shrink-0 place-items-center rounded-full border border-fg/35;
+  }
+  .choice-row:has(.choice-input:checked) .choice-dot {
+    @apply border-fg;
+  }
+  .choice-row:has(.choice-input:checked) .choice-dot::after {
+    content: "";
+    @apply size-2 rounded-full bg-fg;
+  }
+  .avatar-group-label {
+    @apply mb-2 mt-5 text-xs font-semibold uppercase tracking-wide text-quiet;
+  }
+  .avatar-grid {
+    @apply grid grid-cols-5 gap-2 sm:grid-cols-8;
+  }
+  .avatar-option {
+    @apply relative block aspect-square cursor-pointer rounded-full bg-raised p-0.5 ring-1 ring-fg/10 transition hover:ring-fg/40;
+  }
+  .avatar-option > img {
+    @apply block size-full rounded-full object-cover;
+  }
+  .avatar-option:has(.choice-input:checked) {
+    @apply ring-2 ring-fg;
+  }
+  .switch-field {
+    @apply flex cursor-pointer items-center justify-between gap-4 py-2.5;
   }
   .dialog::backdrop {
     background: rgb(4 5 7 / 0.72);

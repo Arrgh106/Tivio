@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use super::avatar::Avatar;
 use super::nav_count::AddonBadge;
 use super::{Account, layout};
 use crate::AppState;
@@ -195,6 +196,10 @@ struct PulledProfile {
     uses_primary_addons: Option<bool>,
     #[serde(default)]
     uses_primary_plugins: Option<bool>,
+    #[serde(default)]
+    avatar_id: Option<String>,
+    #[serde(default)]
+    avatar_url: Option<String>,
 }
 
 /// A profile of the signed-in account.
@@ -206,41 +211,65 @@ pub struct SyncProfile {
     pub color: String,
     pub uses_primary_addons: bool,
     pub uses_primary_plugins: bool,
+    pub avatar: super::avatar::Avatar,
 }
 
 /// The account's profiles through `sync_pull_profiles` (as the Nuvio
 /// dashboard loads them), ordered; profile 1 is always there, even without
-/// a stored row.
+/// a stored row. The avatar catalog is only asked for when a profile uses
+/// a catalog figure.
 pub async fn load_profiles(api: &UserApi<'_>, t: &Texts) -> Result<Vec<SyncProfile>, SyncError> {
     let pulled: Vec<PulledProfile> = api.rpc("sync_pull_profiles", serde_json::json!({})).await?;
+    let catalog = if pulled.iter().any(|p| {
+        p.avatar_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+    }) {
+        crate::avatars::catalog(api.state).await
+    } else {
+        std::sync::Arc::default()
+    };
     let mut profiles: Vec<SyncProfile> = pulled
         .into_iter()
         .filter(|p| (1..=MAX_PROFILES).contains(&p.profile_index))
-        .map(|p| SyncProfile {
-            index: p.profile_index,
-            name: p
+        .map(|p| {
+            let name = p
                 .name
                 .map(|n| n.trim().to_owned())
                 .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| format!("{} {}", t.profile_fallback, p.profile_index)),
-            color: p
+                .unwrap_or_else(|| format!("{} {}", t.profile_fallback, p.profile_index));
+            let color = p
                 .avatar_color_hex
                 .as_deref()
                 .and_then(super::profiles::parse_color)
-                .unwrap_or_else(|| crate::db::DEFAULT_AVATAR_COLOR.to_owned()),
-            // Profile 1 is the primary one; the switch means nothing there.
-            uses_primary_addons: p.profile_index > 1 && p.uses_primary_addons == Some(true),
-            uses_primary_plugins: p.profile_index > 1 && p.uses_primary_plugins == Some(true),
+                .unwrap_or_else(|| crate::db::DEFAULT_AVATAR_COLOR.to_owned());
+            SyncProfile {
+                index: p.profile_index,
+                avatar: Avatar::new(
+                    &name,
+                    &color,
+                    p.avatar_id.as_deref(),
+                    p.avatar_url.as_deref(),
+                    &catalog,
+                ),
+                name,
+                color,
+                // Profile 1 is the primary one; the switch means nothing there.
+                uses_primary_addons: p.profile_index > 1 && p.uses_primary_addons == Some(true),
+                uses_primary_plugins: p.profile_index > 1 && p.uses_primary_plugins == Some(true),
+            }
         })
         .collect();
     profiles.sort_by_key(|p| p.index);
     profiles.dedup_by_key(|p| p.index);
     if profiles.first().is_none_or(|p| p.index != 1) {
+        let name = format!("{} 1", t.profile_fallback);
         profiles.insert(
             0,
             SyncProfile {
                 index: 1,
-                name: format!("{} 1", t.profile_fallback),
+                avatar: Avatar::new(&name, "", None, None, &catalog),
+                name,
                 color: crate::db::DEFAULT_AVATAR_COLOR.to_owned(),
                 uses_primary_addons: false,
                 uses_primary_plugins: false,
@@ -254,8 +283,7 @@ pub async fn load_profiles(api: &UserApi<'_>, t: &Texts) -> Result<Vec<SyncProfi
 pub struct ProfileTab {
     pub href: String,
     pub name: String,
-    pub initial: String,
-    pub color: String,
+    pub avatar: Avatar,
     pub active: bool,
 }
 
@@ -265,14 +293,8 @@ pub fn tabs(base: &str, profiles: &[SyncProfile], active: i16) -> Vec<ProfileTab
         .iter()
         .map(|p| ProfileTab {
             href: format!("{base}?profil={}", p.index),
-            initial: p
-                .name
-                .chars()
-                .next()
-                .map(|c| c.to_uppercase().collect())
-                .unwrap_or_default(),
             name: p.name.clone(),
-            color: p.color.clone(),
+            avatar: p.avatar.clone(),
             active: p.index == active,
         })
         .collect()

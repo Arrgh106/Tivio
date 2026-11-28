@@ -18,17 +18,24 @@
   <li class="card{% if p.index == 1 %} card-active{% endif %}" data-profile="{{ p.index }}">
     <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
       <div class="flex min-w-0 items-center gap-3">
-        <svg class="avatar" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ p.color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="16" font-weight="600">{{ p.initial }}</text></svg>
+        {{ p.avatar.html("avatar")|safe }}
         <h2 class="min-w-0 truncate text-base font-semibold">{{ p.name }}</h2>
         {% if p.index == 1 %}<span class="tag">{{ t.tag_primary }}</span>{% endif %}
       </div>
       <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0">
         <button type="button" class="btn" popovertarget="profile-edit-{{ p.index }}">{{ t.profile_edit }}</button>
+        {% if admin %}
         {% if p.pin_enabled %}
         <form method="post" action="{{ profiles_url }}/{{ p.index }}/pin-zuruecksetzen" class="contents">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <button type="submit" class="btn">{{ t.profile_pin_reset }}</button>
         </form>
+        {% endif %}
+        {% else %}
+        <button type="button" class="btn" popovertarget="profile-pin-{{ p.index }}">{% if p.pin_enabled %}{{ t.pin_change }}{% else %}{{ t.pin_set }}{% endif %}</button>
+        {% if p.pin_enabled %}
+        <button type="button" class="btn" popovertarget="profile-pin-remove-{{ p.index }}">{{ t.pin_remove }}</button>
+        {% endif %}
         {% endif %}
         {% if p.index != 1 %}
         <button type="button" class="btn btn-danger" popovertarget="profile-delete-{{ p.index }}">{{ t.profile_delete }}</button>
@@ -49,24 +56,131 @@
     <p role="status" class="alert-warning mt-4 text-sm" data-primary-addons-warning="{{ p.index }}">{{ t.warning_primary_addons }}</p>
     {% endif %}
 
-    <div id="profile-edit-{{ p.index }}" popover class="dialog">
+    <div id="profile-edit-{{ p.index }}" popover class="dialog dialog-wide">
       <h3 class="dialog-title">{{ t.profile_edit_heading }}</h3>
-      <form method="post" action="{{ profiles_url }}/{{ p.index }}" class="mt-5 space-y-4">
+      <form method="post" action="{{ profiles_url }}/{{ p.index }}" class="mt-5" data-profile-form>
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        <div>
-          <label for="name-{{ p.index }}" class="field-label">{{ t.field_name }}</label>
-          <input id="name-{{ p.index }}" name="name" type="text" required maxlength="40" value="{{ p.raw_name }}" placeholder="{{ p.name }}" class="field-input">
+        <div class="profile-preview">
+          <span class="contents" data-preview>{{ p.avatar.html("avatar-lg")|safe }}</span>
+          <div class="min-w-0">
+            <p class="truncate text-base font-semibold" data-preview-name>{{ p.name }}</p>
+            <p class="text-xs text-muted">{{ t.profile_preview_hint }}</p>
+          </div>
         </div>
-        <div>
-          <label for="color-{{ p.index }}" class="field-label">{{ t.field_avatar_color }}</label>
-          <input id="color-{{ p.index }}" name="avatar_color" type="color" value="{{ p.color|lower }}" class="field-color">
-        </div>
-        <div class="flex justify-end gap-2 pt-2">
+
+        <fieldset class="dialog-section">
+          <legend class="dialog-section-title">{{ t.profile_section_details }}</legend>
+          <div class="flex flex-col gap-4 sm:flex-row sm:items-end">
+            <div class="min-w-0 flex-1">
+              <label for="name-{{ p.index }}" class="field-label">{{ t.field_name }}</label>
+              <input id="name-{{ p.index }}" name="name" type="text" required maxlength="40" value="{{ p.raw_name }}" placeholder="{{ p.name }}" class="field-input">
+            </div>
+            <div>
+              <label for="color-{{ p.index }}" class="field-label">{{ t.field_avatar_color }}</label>
+              <input id="color-{{ p.index }}" name="avatar_color" type="color" value="{{ p.color|lower }}" class="field-color">
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="dialog-section">
+          <legend class="dialog-section-title">{{ t.profile_section_avatar }}</legend>
+          <label class="choice-row"><input type="radio" name="avatar" value="initials" class="choice-input"{% if p.avatar_mode == "initials" %} checked{% endif %}><span class="choice-dot" aria-hidden="true"></span>{{ t.avatar_initials }}</label>
+          {% for g in groups %}
+          <p class="avatar-group-label" id="avatar-group-{{ p.index }}-{{ loop.index }}">{{ g.label }}</p>
+          <div class="avatar-grid" role="radiogroup" aria-labelledby="avatar-group-{{ p.index }}-{{ loop.index }}">
+            {% for f in g.figures %}
+            <label class="avatar-option" title="{{ f.name }}"><input type="radio" name="avatar" value="id:{{ f.id }}" class="choice-input" data-image="{{ f.image }}"{% if p.avatar_mode == "catalog" && p.avatar_id == f.id %} checked{% endif %}><img src="{{ f.image }}" alt="{{ f.name }}" loading="lazy" decoding="async"></label>
+            {% endfor %}
+          </div>
+          {% endfor %}
+          {% if groups.is_empty() %}
+          <p class="field-hint">{{ t.avatar_catalog_unavailable }}</p>
+          {% endif %}
+          <label class="choice-row mt-5"><input type="radio" name="avatar" value="url" class="choice-input"{% if p.avatar_mode == "url" %} checked{% endif %}><span class="choice-dot" aria-hidden="true"></span>{{ t.avatar_custom_url }}</label>
+          <input id="avatar-url-{{ p.index }}" name="avatar_url" type="url" inputmode="url" maxlength="2048" value="{{ p.avatar_url }}" placeholder="https://" aria-label="{{ t.avatar_custom_url }}" class="field-input mt-2">
+          <p class="field-hint">{{ t.avatar_custom_url_hint }}</p>
+        </fieldset>
+
+        {% if p.index != 1 %}
+        <fieldset class="dialog-section">
+          <legend class="dialog-section-title">{{ t.profile_section_shared }}</legend>
+          <input type="hidden" name="shared" value="1">
+          <label class="switch-field">
+            <span class="min-w-0">
+              <span class="block text-sm font-semibold">{{ t.shared_addons }}</span>
+              <span class="field-hint block">{{ t.shared_addons_hint }}{% if !p.sources.is_empty() %} {{ t.shared_addons_sources_hint }}{% endif %}</span>
+            </span>
+            <input type="checkbox" class="switch" name="uses_primary_addons" value="1"{% if p.uses_primary_addons %} checked{% endif %}>
+          </label>
+          <label class="switch-field">
+            <span class="min-w-0">
+              <span class="block text-sm font-semibold">{{ t.shared_plugins }}</span>
+              <span class="field-hint block">{{ t.shared_plugins_hint }}</span>
+            </span>
+            <input type="checkbox" class="switch" name="uses_primary_plugins" value="1"{% if p.uses_primary_plugins %} checked{% endif %}>
+          </label>
+        </fieldset>
+        {% endif %}
+
+        <div class="flex justify-end gap-2 pt-6">
           <button type="button" class="btn" popovertarget="profile-edit-{{ p.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
           <button type="submit" class="btn-primary">{{ t.save }}</button>
         </div>
       </form>
     </div>
+
+    {% if !admin %}
+    <div id="profile-pin-{{ p.index }}" popover class="dialog">
+      <h3 class="dialog-title">{% if p.pin_enabled %}{{ t.pin_change }}{% else %}{{ t.pin_set }}{% endif %}</h3>
+      <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ p.name }}</strong> · {{ t.pin_set_text }}</p>
+      <form method="post" action="{{ profiles_url }}/{{ p.index }}/pin" class="mt-5 space-y-4">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        {% if p.pin_enabled %}
+        <div>
+          <label for="pin-current-{{ p.index }}" class="field-label">{{ t.field_pin_current }}</label>
+          <input id="pin-current-{{ p.index }}" name="current_pin" type="password" required inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" autocomplete="off" class="field-input">
+          <p class="field-hint">{{ t.field_pin_current_hint }}</p>
+        </div>
+        {% endif %}
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label for="pin-new-{{ p.index }}" class="field-label">{{ t.field_pin_new }}</label>
+            <input id="pin-new-{{ p.index }}" name="pin" type="password" required inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" autocomplete="off" class="field-input">
+          </div>
+          <div>
+            <label for="pin-confirm-{{ p.index }}" class="field-label">{{ t.field_pin_confirm }}</label>
+            <input id="pin-confirm-{{ p.index }}" name="pin_confirm" type="password" required inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" autocomplete="off" class="field-input">
+          </div>
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="btn" popovertarget="profile-pin-{{ p.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
+          <button type="submit" class="btn-primary">{% if p.pin_enabled %}{{ t.pin_change }}{% else %}{{ t.pin_set }}{% endif %}</button>
+        </div>
+      </form>
+    </div>
+    {% if p.pin_enabled %}
+    <div id="profile-pin-remove-{{ p.index }}" popover class="dialog">
+      <h3 class="dialog-title">{{ t.pin_remove }}</h3>
+      <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ p.name }}</strong> · {{ t.pin_remove_text }}</p>
+      <form method="post" action="{{ profiles_url }}/{{ p.index }}/pin-entfernen" class="mt-5 space-y-4">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div>
+          <label for="pin-remove-current-{{ p.index }}" class="field-label">{{ t.field_pin_current }}</label>
+          <input id="pin-remove-current-{{ p.index }}" name="current_pin" type="password" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" autocomplete="off" class="field-input">
+        </div>
+        <p class="text-center text-xs font-semibold uppercase tracking-wide text-quiet">{{ t.pin_remove_or }}</p>
+        <div>
+          <label for="pin-remove-password-{{ p.index }}" class="field-label">{{ t.field_account_password }}</label>
+          <input id="pin-remove-password-{{ p.index }}" name="account_password" type="password" autocomplete="current-password" class="field-input">
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="btn" popovertarget="profile-pin-remove-{{ p.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
+          <button type="submit" class="btn btn-danger">{{ t.pin_remove }}</button>
+        </div>
+      </form>
+    </div>
+    {% endif %}
+    {% endif %}
 
     {% if p.index != 1 %}
     <div id="profile-delete-{{ p.index }}" popover class="dialog">
@@ -105,3 +219,4 @@
 {% else %}
 <p class="mt-6 text-xs text-quiet">{{ t.profiles_max_reached }}</p>
 {% endif %}
+<script src="{{ static_prefix }}/profile-dialog.js?v={{ asset_version }}" defer></script>

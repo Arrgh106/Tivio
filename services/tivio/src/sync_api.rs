@@ -171,6 +171,48 @@ impl SyncClient {
         self.send(request, name).await
     }
 
+    /// Reads `file` of the public storage bucket `avatars` (no token: the
+    /// bucket is public). Only PNG, JPEG and WebP of at most 2 MiB are
+    /// returned, with their content type; other names are refused
+    /// ([`crate::avatars::valid_file`]).
+    pub async fn public_avatar(&self, file: &str) -> Result<(&'static str, Vec<u8>), SyncError> {
+        const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+        if !crate::avatars::valid_file(file) {
+            return Err(SyncError::Rejected(400));
+        }
+        let request = self.http.get(format!(
+            "{}{}{file}",
+            self.kong_url,
+            crate::avatars::STORAGE_PREFIX
+        ));
+        let mut response = self.execute(request, "avatars").await?;
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| {
+                v.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+            });
+        let content_type = match content_type.as_deref() {
+            Some("image/png") => "image/png",
+            Some("image/jpeg") => "image/jpeg",
+            Some("image/webp") => "image/webp",
+            _ => return Err(SyncError::Decode),
+        };
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| SyncError::Unavailable)? {
+            if body.len() + chunk.len() > MAX_IMAGE_BYTES {
+                return Err(SyncError::Decode);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok((content_type, body))
+    }
+
     /// Sends `request`; anything but a 2xx becomes a [`SyncError`].
     async fn execute(
         &self,

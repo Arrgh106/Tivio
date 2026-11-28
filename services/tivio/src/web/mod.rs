@@ -4,6 +4,7 @@ pub mod account;
 pub mod addons;
 pub mod admin;
 pub mod admin_sources;
+pub mod avatar;
 pub mod collections;
 pub mod devices;
 pub mod invite;
@@ -79,6 +80,11 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../assets/copy.js"),
     ),
     (
+        "profile-dialog.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../assets/profile-dialog.js"),
+    ),
+    (
         "htmx.min.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../../assets/htmx.min.js"),
@@ -132,6 +138,40 @@ async fn asset(Path((version, file)): Path<(String, String)>) -> Response {
         bytes,
     )
         .into_response()
+}
+
+/// The public catalog images under [`crate::avatars::STORAGE_PREFIX`].
+/// Behind the proxy that path belongs to Kong and never reaches Tivio; in
+/// local mode (no proxy) Tivio passes the file through, so the pages can
+/// link the same same-origin path everywhere. Only this one public bucket,
+/// only plain image files: nothing else of Kong is reachable this way.
+pub fn storage_routes() -> Router<AppState> {
+    Router::new().route(
+        "/storage/v1/object/public/avatars/{file}",
+        get(storage_avatar),
+    )
+}
+
+async fn storage_avatar(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Path(file): Path<String>,
+) -> Response {
+    if !crate::avatars::valid_file(&file) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match state.sync_api.public_avatar(&file).await {
+        Ok((content_type, bytes)) => (
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CONTENT_SECURITY_POLICY, "default-src 'none'"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// Everything a signed-in page needs; redirects to the login page otherwise.

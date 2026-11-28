@@ -185,12 +185,10 @@ async fn seventh_profile_rejected() {
 
 #[tokio::test]
 async fn create_and_edit_validate_input() {
-    let Some((db_url, state)) = setup("create_and_edit_validate_input").await else {
+    let Some(s) = setup_kong("create_and_edit_validate_input").await else {
         return;
     };
-    let (user, _) = common::create_user(&db_url).await;
-    let app = app(state.clone());
-    let b = browser(user);
+    let (state, user, app, b) = (s.state.clone(), s.user, s.app.clone(), &s.b);
 
     for (name, color) in [
         ("Anna", "rot"),
@@ -214,7 +212,25 @@ async fn create_and_edit_validate_input() {
     }
     assert!(profile_rows(&state.db, user).await.is_empty());
 
-    // Editing profile 1 without a row creates it.
+    // Editing profile 1 without a row creates it (as the apps would), then
+    // the change goes through the dashboard's RPC; a form without avatar
+    // and switches leaves those alone.
+    s.expect_rpc(
+        "sync_patch_profile",
+        patch_body(
+            1,
+            "Papa",
+            "#AABBCC",
+            Value::Null,
+            Value::Null,
+            None,
+            false,
+            None,
+            false,
+        ),
+        patched(1, false),
+    )
+    .await;
     let response = app
         .clone()
         .oneshot(b.post(
@@ -225,11 +241,26 @@ async fn create_and_edit_validate_input() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let rows = profile_rows(&state.db, user).await;
-    assert_eq!(
-        rows,
-        vec![(1, "Papa".to_owned(), "#AABBCC".to_owned(), false)]
-    );
-    // And again (update path).
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, 1);
+    // A refusal of the RPC is a friendly message, not the upstream text.
+    s.expect_rpc(
+        "sync_patch_profile",
+        patch_body(
+            1,
+            "Papa 2",
+            "#000000",
+            Value::Null,
+            Value::Null,
+            None,
+            false,
+            None,
+            false,
+        ),
+        ResponseTemplate::new(400)
+            .set_body_json(json!({"message": "Profile name cannot be empty"})),
+    )
+    .await;
     let response = app
         .clone()
         .oneshot(b.post(
@@ -238,8 +269,9 @@ async fn create_and_edit_validate_input() {
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(profile_rows(&state.db, user).await[0].1, "Papa 2");
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(response).await;
+    assert!(!html.contains("Profile name cannot be empty"), "{html}");
 
     // Profiles 2..6 are not created by editing; out-of-range indices are 404.
     for uri in [
@@ -255,8 +287,9 @@ async fn create_and_edit_validate_input() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
     }
+    // Only the successful change has its entry.
     let actions = audit_actions(&state.db, user).await;
-    assert_eq!(actions.len(), 2);
+    assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].0, "profile.update");
 }
 
@@ -405,17 +438,28 @@ async fn pin_reset_clears_pin() {
     .await
     .unwrap();
     let app = app(state.clone());
-    let b = browser(user);
+    // The super-admin resets another account's PIN without knowing it; the
+    // owner has no such shortcut (they use the PIN or their password).
+    let (admin, admin_email) = common::create_user(&db_url).await;
+    db::bootstrap_admin(&state.db, &admin_email).await.unwrap();
+    let a = browser(admin);
+    let base = format!("/manage/konten/{user}/profile");
+    let response = app
+        .clone()
+        .oneshot(browser(user).post("/manage/profile/3/pin-zuruecksetzen", &[]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
-    let html = body_text(app.clone().oneshot(b.get("/manage/profile")).await.unwrap()).await;
+    let html = body_text(app.clone().oneshot(a.get(&base)).await.unwrap()).await;
     assert!(
-        html.contains(r#"action="/manage/profile/3/pin-zuruecksetzen""#),
+        html.contains(&format!(r#"action="{base}/3/pin-zuruecksetzen""#)),
         "{html}"
     );
 
     let response = app
         .clone()
-        .oneshot(b.post("/manage/profile/3/pin-zuruecksetzen", &[]))
+        .oneshot(a.post(&format!("{base}/3/pin-zuruecksetzen"), &[]))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -429,12 +473,12 @@ async fn pin_reset_clears_pin() {
     .unwrap();
     assert_eq!(row, (false, None, 0, true));
     assert_eq!(
-        audit_actions(&state.db, user).await,
+        audit_actions(&state.db, admin).await,
         vec![("profile.pin_reset".to_owned(), format!("profile:{user}:3"))]
     );
 
     let response = app
-        .oneshot(b.post("/manage/profile/4/pin-zuruecksetzen", &[]))
+        .oneshot(a.post(&format!("{base}/4/pin-zuruecksetzen"), &[]))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -775,4 +819,1141 @@ async fn asset_links_carry_content_hash() {
             "{file}: {html}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Profile dialog like the Nuvio dashboard: avatar, shared setup, PIN.
+// wiremock plays Kong; the owner writes through the dashboard's RPCs, the
+// admin writes another account's profiles in the database.
+// ---------------------------------------------------------------------------
+
+use serde_json::Value;
+use wiremock::matchers::{body_json, header as has_header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const AANG: &str = "/storage/v1/object/public/avatars/avatar_aang_1772809370453.png";
+const LIN: &str = "/storage/v1/object/public/avatars/avatar_linear_teal_v3.png";
+
+struct KongSetup {
+    db_url: String,
+    app: Router,
+    kong: MockServer,
+    state: tivio::AppState,
+    user: UserId,
+    b: Browser,
+    token: String,
+}
+
+async fn setup_kong(test: &str) -> Option<KongSetup> {
+    let db_url = common::db_url(test)?;
+    let kong = MockServer::start().await;
+    let mut config = common::config(&db_url, "http://127.0.0.1:9");
+    config.kong_url = kong.uri();
+    let state = tivio::AppState::new(config, common::pool(&db_url).await);
+    let (user, _) = common::create_user(&db_url).await;
+    let token = common::access_token(user, 3600);
+    let session = SessionData::new(Tokens {
+        access_token: token.clone(),
+        refresh_token: "rt".to_owned(),
+        expires_at: 0,
+    });
+    let set_cookie = session::session_cookie(&common::SECRET_KEY, &session);
+    let b = Browser {
+        cookie: set_cookie.split(';').next().unwrap().to_owned(),
+        csrf: session::csrf_token(&common::SECRET_KEY, &session.session_id),
+    };
+    Some(KongSetup {
+        db_url,
+        app: app(state.clone()),
+        kong,
+        state,
+        user,
+        b,
+        token,
+    })
+}
+
+/// `get_avatar_catalog` as the baseline returns it (two of its entries and a
+/// broken one); the catalog is public, so Tivio asks with the anon key.
+async fn mount_catalog(kong: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/get_avatar_catalog"))
+        .and(has_header("apikey", "anon-key"))
+        .and(has_header("authorization", "Bearer anon-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": "avatar_aang", "display_name": "Aang",
+             "storage_path": "avatar_aang_1772809370453.png", "category": "animation",
+             "sort_order": 1, "is_active": true, "created_at": "2026-03-06T17:21:42Z",
+             "bg_color": "#0060F8"},
+            {"id": "avatar_linear_woman_teal", "display_name": "Lin",
+             "storage_path": "avatar_linear_teal_v3.png", "category": "linear",
+             "sort_order": 35, "is_active": true, "created_at": "2026-03-24T05:39:36Z",
+             "bg_color": "#008080"},
+            {"id": "avatar_kaputt", "display_name": "Kaputt",
+             "storage_path": "../../auth/v1/admin", "category": "linear",
+             "sort_order": 99, "is_active": true, "created_at": "2026-03-24T05:39:36Z",
+             "bg_color": "red"}
+        ])))
+        .mount(kong)
+        .await;
+}
+
+/// The body the Nuvio dashboard sends to `sync_patch_profile`.
+#[allow(clippy::too_many_arguments)]
+fn patch_body(
+    index: i32,
+    name: &str,
+    color: &str,
+    addons: Value,
+    plugins: Value,
+    url: Option<&str>,
+    url_provided: bool,
+    id: Option<&str>,
+    id_provided: bool,
+) -> Value {
+    json!({
+        "p_profile_id": index,
+        "p_name": name,
+        "p_avatar_color_hex": color,
+        "p_uses_primary_addons": addons,
+        "p_uses_primary_plugins": plugins,
+        "p_avatar_url": url,
+        "p_avatar_url_provided": url_provided,
+        "p_avatar_id": id,
+        "p_avatar_id_provided": id_provided,
+        "p_profile_background_id": null,
+        "p_profile_background_id_provided": false,
+        "p_profile_background_url": null,
+        "p_profile_background_url_provided": false
+    })
+}
+
+impl KongSetup {
+    async fn send(&self, request: Request<Body>) -> Response {
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+
+    /// Expects exactly one `name` call with `body`, as the signed-in user.
+    async fn expect_rpc(&self, name: &str, body: Value, answer: ResponseTemplate) {
+        Mock::given(method("POST"))
+            .and(path(format!("/rest/v1/rpc/{name}")))
+            .and(has_header("apikey", "anon-key"))
+            .and(has_header(
+                "authorization",
+                format!("Bearer {}", self.token).as_str(),
+            ))
+            .and(body_json(body))
+            .respond_with(answer)
+            .expect(1)
+            .named(name)
+            .mount(&self.kong)
+            .await;
+    }
+
+    /// Any call of `name` fails the test.
+    async fn forbid_rpc(&self, name: &str) {
+        Mock::given(method("POST"))
+            .and(path(format!("/rest/v1/rpc/{name}")))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(0)
+            .named(format!("kein {name}"))
+            .mount(&self.kong)
+            .await;
+    }
+
+    async fn html(&self, uri: &str) -> String {
+        body_text(self.send(self.b.get(uri)).await).await
+    }
+}
+
+/// The row `sync_patch_profile` answers with.
+fn patched(index: i32, addons: bool) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!([{
+        "profile_index": index, "name": "x", "avatar_color_hex": "#123456",
+        "uses_primary_addons": addons, "uses_primary_plugins": false,
+        "avatar_id": null, "avatar_url": null
+    }]))
+}
+
+async fn avatar_columns(
+    pool: &PgPool,
+    user: UserId,
+    index: i32,
+) -> (Option<String>, Option<String>) {
+    sqlx::query_as(
+        "SELECT avatar_id, avatar_url FROM public.profiles WHERE user_id = $1 AND profile_index = $2",
+    )
+    .bind(user)
+    .bind(index)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn catalog_avatar_is_saved_through_the_rpc_and_shown() {
+    let Some(s) = setup_kong("catalog_avatar_is_saved_through_the_rpc_and_shown").await else {
+        return;
+    };
+    mount_catalog(&s.kong).await;
+    insert_profile(&s.state.db, s.user, 2, "Lea").await;
+
+    // The dialog offers the catalog grouped by category, as images.
+    let html = s.html("/manage/profile").await;
+    assert!(html.contains(AANG), "{html}");
+    assert!(html.contains(LIN), "{html}");
+    assert!(html.contains(r#"value="id:avatar_aang""#), "{html}");
+    assert!(html.contains("Animation"), "{html}");
+    assert!(html.contains("Linear"), "{html}");
+    // A catalog entry with an unusable path is left out.
+    assert!(!html.contains("auth/v1/admin"), "{html}");
+    assert!(!html.contains("avatar_kaputt"), "{html}");
+
+    s.expect_rpc(
+        "sync_patch_profile",
+        patch_body(
+            2,
+            "Lea",
+            "#FF8800",
+            json!(false),
+            json!(true),
+            None,
+            true,
+            Some("avatar_aang"),
+            true,
+        ),
+        patched(2, false),
+    )
+    .await;
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/2",
+            &[
+                ("name", " Lea "),
+                ("avatar_color", "#ff8800"),
+                ("avatar", "id:avatar_aang"),
+                ("avatar_url", "https://ignoriert.example/x.png"),
+                ("shared", "1"),
+                ("uses_primary_plugins", "1"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage/profile");
+    assert_eq!(
+        audit_actions(&s.state.db, s.user).await,
+        vec![("profile.update".to_owned(), format!("profile:{}:2", s.user))]
+    );
+
+    // An unknown catalog id never reaches the RPC.
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/2",
+            &[
+                ("name", "Lea"),
+                ("avatar_color", "#ff8800"),
+                ("avatar", "id:avatar_gibtsnicht"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // What the apps saved is shown on the cards and the overview.
+    sqlx::query("UPDATE public.profiles SET avatar_id = 'avatar_aang' WHERE user_id = $1")
+        .bind(s.user)
+        .execute(&s.state.db)
+        .await
+        .unwrap();
+    for uri in ["/manage/profile", "/manage"] {
+        let html = s.html(uri).await;
+        assert!(
+            html.contains(&format!(r#"<img src="{AANG}""#)),
+            "{uri}: {html}"
+        );
+        assert!(
+            !html.contains(" style="),
+            "{uri}: inline styles would be blocked"
+        );
+    }
+}
+
+#[tokio::test]
+async fn custom_avatar_url_must_be_https() {
+    let Some(s) = setup_kong("custom_avatar_url_must_be_https").await else {
+        return;
+    };
+    mount_catalog(&s.kong).await;
+    insert_profile(&s.state.db, s.user, 2, "Lea").await;
+    s.expect_rpc(
+        "sync_patch_profile",
+        patch_body(
+            2,
+            "Lea",
+            "#123456",
+            Value::Null,
+            Value::Null,
+            Some("https://bilder.example/lea.png"),
+            true,
+            None,
+            false,
+        ),
+        patched(2, false),
+    )
+    .await;
+    let long = format!("https://bilder.example/{}", "a".repeat(2048));
+    for bad in [
+        "http://bilder.example/lea.png",
+        "javascript:alert(1)",
+        "data:image/png;base64,AAAA",
+        "//bilder.example/lea.png",
+        "https://",
+        "https://bilder.example/mit leerzeichen.png",
+        "https://nutzer:pass@bilder.example/lea.png",
+        "",
+        long.as_str(),
+    ] {
+        let response = s
+            .send(s.b.post(
+                "/manage/profile/2",
+                &[
+                    ("name", "Lea"),
+                    ("avatar_color", "#123456"),
+                    ("avatar", "url"),
+                    ("avatar_url", bad),
+                ],
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        let html = body_text(response).await;
+        assert!(html.contains("https://"), "{bad}: {html}");
+    }
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/2",
+            &[
+                ("name", "Lea"),
+                ("avatar_color", "#123456"),
+                ("avatar", "url"),
+                ("avatar_url", " https://bilder.example/lea.png "),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    // The page shows a stored custom URL as an image, escaped; Tivio itself
+    // never fetches it (wiremock would see the request).
+    sqlx::query(
+        "UPDATE public.profiles SET avatar_url = $2 WHERE user_id = $1 AND profile_index = 2",
+    )
+    .bind(s.user)
+    .bind(format!(
+        "{}/eigen.png?a=1&b=\"2\"",
+        s.kong.uri().replace("http://", "https://")
+    ))
+    .execute(&s.state.db)
+    .await
+    .unwrap();
+    let html = s.html("/manage/profile").await;
+    assert!(html.contains("/eigen.png?a=1&#38;b=&#34;2&#34;"), "{html}");
+    assert!(!html.contains("b=\"2\""), "{html}");
+    assert!(html.contains(r#"referrerpolicy="no-referrer""#), "{html}");
+    let requests = s.kong.received_requests().await.unwrap();
+    assert!(
+        requests.iter().all(|r| !r.url.path().contains("eigen.png")),
+        "Tivio fetched the custom avatar"
+    );
+}
+
+#[tokio::test]
+async fn initials_clear_avatar_id_and_url() {
+    let Some(s) = setup_kong("initials_clear_avatar_id_and_url").await else {
+        return;
+    };
+    mount_catalog(&s.kong).await;
+    // Owner: profile 1 has no row yet; Tivio creates it (like the apps do)
+    // before the RPC, which needs the row.
+    s.expect_rpc(
+        "sync_patch_profile",
+        patch_body(
+            1,
+            "Papa",
+            "#AABBCC",
+            Value::Null,
+            Value::Null,
+            None,
+            true,
+            None,
+            true,
+        ),
+        patched(1, false),
+    )
+    .await;
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/1",
+            &[
+                ("name", "Papa"),
+                ("avatar_color", "#aabbcc"),
+                ("avatar", "initials"),
+                // Profile 1 has no shared setup; the switches are ignored.
+                ("shared", "1"),
+                ("uses_primary_addons", "1"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(profile_rows(&s.state.db, s.user).await.len(), 1);
+
+    // Admin on another account: the same semantics in the database.
+    let (other, _) = common::create_user(&s.db_url).await;
+    insert_profile(&s.state.db, other, 2, "Kind").await;
+    sqlx::query(
+        "UPDATE public.profiles SET avatar_id = 'avatar_aang' WHERE user_id = $1 AND profile_index = 2",
+    )
+    .bind(other)
+    .execute(&s.state.db)
+    .await
+    .unwrap();
+    let (admin, admin_email) = common::create_user(&s.db_url).await;
+    db::bootstrap_admin(&s.state.db, &admin_email)
+        .await
+        .unwrap();
+    let a = browser(admin);
+    let base = format!("/manage/konten/{other}/profile");
+    let post = |avatar: &'static str, url: &'static str| {
+        a.post(
+            &format!("{base}/2"),
+            &[
+                ("name", "Kind"),
+                ("avatar_color", "#123456"),
+                ("avatar", avatar),
+                ("avatar_url", url),
+            ],
+        )
+    };
+    let response = s.send(post("url", "https://bilder.example/kind.png")).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    // A URL wins and clears the catalog id.
+    assert_eq!(
+        avatar_columns(&s.state.db, other, 2).await,
+        (None, Some("https://bilder.example/kind.png".to_owned()))
+    );
+    let response = s.send(post("id:avatar_linear_woman_teal", "")).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        avatar_columns(&s.state.db, other, 2).await,
+        (Some("avatar_linear_woman_teal".to_owned()), None)
+    );
+    let html = body_text(s.send(a.get(&base)).await).await;
+    assert!(html.contains(LIN), "{html}");
+    let response = s.send(post("initials", "")).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(avatar_columns(&s.state.db, other, 2).await, (None, None));
+    // Admins are held to the catalog and to https as well.
+    for (avatar, url) in [
+        ("id:avatar_gibtsnicht", ""),
+        ("url", "http://bilder.example/x.png"),
+    ] {
+        let response = s.send(post(avatar, url)).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{avatar}"
+        );
+    }
+    // A form without the avatar field leaves the avatar alone.
+    sqlx::query(
+        "UPDATE public.profiles SET avatar_id = 'avatar_aang' WHERE user_id = $1 AND profile_index = 2",
+    )
+    .bind(other)
+    .execute(&s.state.db)
+    .await
+    .unwrap();
+    let response = s
+        .send(a.post(
+            &format!("{base}/2"),
+            &[("name", "Kind 2"), ("avatar_color", "#123456")],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        avatar_columns(&s.state.db, other, 2).await,
+        (Some("avatar_aang".to_owned()), None)
+    );
+}
+
+async fn shared_flags(pool: &PgPool, user: UserId, index: i32) -> (bool, bool) {
+    sqlx::query_as(
+        "SELECT uses_primary_addons, uses_primary_plugins FROM public.profiles
+          WHERE user_id = $1 AND profile_index = $2",
+    )
+    .bind(user)
+    .bind(index)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn managed_rows(pool: &PgPool, user: UserId, index: i32) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT url FROM public.addons
+          WHERE user_id = $1 AND profile_id = $2 AND managed_by = 'tivio'",
+    )
+    .bind(user)
+    .bind(index)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn plex_source(pool: &PgPool, actor: &Actor, owner: UserId) -> uuid::Uuid {
+    db::create_source(
+        pool,
+        &common::SECRET_KEY,
+        actor,
+        owner,
+        NewSource {
+            kind: SourceType::Plex,
+            name: "Wohnzimmer-Plex".to_owned(),
+            internal_url: None,
+            public_url: "https://plex.example".to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+/// R19: switching "use the primary profile's add-ons" must leave the
+/// managed add-on row of profiles 2–6 right: it stays while the switch is on
+/// (the profile page warns), and is there again once the switch is off.
+#[tokio::test]
+async fn shared_setup_switches_keep_the_managed_addon_row() {
+    let Some(s) = setup_kong("shared_setup_switches_keep_the_managed_addon_row").await else {
+        return;
+    };
+    mount_catalog(&s.kong).await;
+    let (other, _) = common::create_user(&s.db_url).await;
+    insert_profile(&s.state.db, other, 2, "Lea").await;
+    insert_profile(&s.state.db, other, 3, "Gast").await;
+    let owner = Actor {
+        user_id: other,
+        is_admin: false,
+    };
+    let source = plex_source(&s.state.db, &owner, other).await;
+    assign_plex(
+        &s.state.db,
+        &owner,
+        source,
+        ProfileRef {
+            user_id: other,
+            profile_index: 2,
+        },
+    )
+    .await;
+    let row = managed_rows(&s.state.db, other, 2).await;
+    assert_eq!(row.len(), 1);
+
+    let (admin, admin_email) = common::create_user(&s.db_url).await;
+    db::bootstrap_admin(&s.state.db, &admin_email)
+        .await
+        .unwrap();
+    let a = browser(admin);
+    let base = format!("/manage/konten/{other}/profile");
+    let save = |index: i32, addons: bool, plugins: bool| {
+        let mut fields = vec![
+            ("name", "Name"),
+            ("avatar_color", "#123456"),
+            ("shared", "1"),
+        ];
+        if addons {
+            fields.push(("uses_primary_addons", "1"));
+        }
+        if plugins {
+            fields.push(("uses_primary_plugins", "1"));
+        }
+        a.post(&format!("{base}/{index}"), &fields)
+    };
+
+    // On: the switch is stored, the managed row and its key stay as they
+    // are (the app just does not read them now), the page warns.
+    let response = s.send(save(2, true, true)).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(shared_flags(&s.state.db, other, 2).await, (true, true));
+    assert_eq!(managed_rows(&s.state.db, other, 2).await, row);
+    let html = body_text(s.send(a.get(&base)).await).await;
+    assert!(
+        html.contains(r#"data-primary-addons-warning="2""#),
+        "{html}"
+    );
+
+    // Off again: the same row is in place.
+    let response = s.send(save(2, false, true)).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(shared_flags(&s.state.db, other, 2).await, (false, true));
+    assert_eq!(managed_rows(&s.state.db, other, 2).await, row);
+
+    // Off while the row went missing: Tivio puts it back.
+    sqlx::query("DELETE FROM public.addons WHERE user_id = $1 AND managed_by = 'tivio'")
+        .bind(other)
+        .execute(&s.state.db)
+        .await
+        .unwrap();
+    let response = s.send(save(2, false, false)).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(managed_rows(&s.state.db, other, 2).await.len(), 1);
+
+    // A profile without sources gets no managed row either way.
+    for on in [true, false] {
+        let response = s.send(save(3, on, on)).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(shared_flags(&s.state.db, other, 3).await, (on, on));
+        assert!(managed_rows(&s.state.db, other, 3).await.is_empty());
+    }
+
+    // The owner's switches go through the RPC; when the answer says the
+    // profile uses its own add-ons, Tivio checks its managed row.
+    let me = Actor {
+        user_id: s.user,
+        is_admin: false,
+    };
+    insert_profile(&s.state.db, s.user, 2, "Lea").await;
+    let source = plex_source(&s.state.db, &me, s.user).await;
+    assign_plex(
+        &s.state.db,
+        &me,
+        source,
+        ProfileRef {
+            user_id: s.user,
+            profile_index: 2,
+        },
+    )
+    .await;
+    sqlx::query("DELETE FROM public.addons WHERE user_id = $1 AND managed_by = 'tivio'")
+        .bind(s.user)
+        .execute(&s.state.db)
+        .await
+        .unwrap();
+    s.expect_rpc(
+        "sync_patch_profile",
+        patch_body(
+            2,
+            "Lea",
+            "#123456",
+            json!(true),
+            json!(false),
+            None,
+            false,
+            None,
+            false,
+        ),
+        patched(2, true),
+    )
+    .await;
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/2",
+            &[
+                ("name", "Lea"),
+                ("avatar_color", "#123456"),
+                ("shared", "1"),
+                ("uses_primary_addons", "1"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    // Switched on: nothing is copied or rebuilt (that would undo the switch).
+    assert!(managed_rows(&s.state.db, s.user, 2).await.is_empty());
+    s.kong.verify().await;
+    s.kong.reset().await;
+    mount_catalog(&s.kong).await;
+    s.expect_rpc(
+        "sync_patch_profile",
+        patch_body(
+            2,
+            "Lea",
+            "#123456",
+            json!(false),
+            json!(false),
+            None,
+            false,
+            None,
+            false,
+        ),
+        patched(2, false),
+    )
+    .await;
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/2",
+            &[
+                ("name", "Lea"),
+                ("avatar_color", "#123456"),
+                ("shared", "1"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(managed_rows(&s.state.db, s.user, 2).await.len(), 1);
+}
+
+#[tokio::test]
+async fn owner_sets_changes_and_removes_pin_through_rpcs() {
+    let Some(s) = setup_kong("owner_sets_changes_and_removes_pin_through_rpcs").await else {
+        return;
+    };
+    mount_catalog(&s.kong).await;
+    insert_profile(&s.state.db, s.user, 2, "Lea").await;
+
+    let html = s.html("/manage/profile").await;
+    assert!(html.contains(r#"action="/manage/profile/2/pin""#), "{html}");
+    // The owner removes a PIN with the PIN or the account password, not
+    // with the admin's reset.
+    assert!(!html.contains("pin-zuruecksetzen"), "{html}");
+
+    // Malformed input never reaches Kong.
+    s.forbid_rpc("set_profile_pin").await;
+    for (pin, confirm) in [
+        ("12a4", "12a4"),
+        ("123", "123"),
+        ("12345", "12345"),
+        ("1234", "4321"),
+    ] {
+        let response = s
+            .send(s.b.post(
+                "/manage/profile/2/pin",
+                &[("pin", pin), ("pin_confirm", confirm)],
+            ))
+            .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{pin}/{confirm}"
+        );
+    }
+    s.kong.verify().await;
+    s.kong.reset().await;
+    mount_catalog(&s.kong).await;
+
+    // Set (no PIN yet: no current PIN).
+    s.expect_rpc(
+        "set_profile_pin",
+        json!({"p_profile_id": 2, "p_pin": "1234", "p_current_pin": null}),
+        ResponseTemplate::new(204),
+    )
+    .await;
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/2/pin",
+            &[
+                ("pin", "1234"),
+                ("pin_confirm", "1234"),
+                ("current_pin", ""),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage/profile");
+
+    // Change with the current PIN; a wrong one is refused by the RPC.
+    s.expect_rpc(
+        "set_profile_pin",
+        json!({"p_profile_id": 2, "p_pin": "5678", "p_current_pin": "0000"}),
+        ResponseTemplate::new(400).set_body_json(json!({
+            "code": "P0001", "message": "Current PIN is required to change PIN"
+        })),
+    )
+    .await;
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/2/pin",
+            &[
+                ("pin", "5678"),
+                ("pin_confirm", "5678"),
+                ("current_pin", "0000"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(response).await;
+    assert!(html.contains("PIN wurde nicht"), "{html}");
+    assert!(!html.contains("Current PIN is required"), "{html}");
+
+    s.expect_rpc(
+        "set_profile_pin",
+        json!({"p_profile_id": 2, "p_pin": "5678", "p_current_pin": "1234"}),
+        ResponseTemplate::new(204),
+    )
+    .await;
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/2/pin",
+            &[
+                ("pin", "5678"),
+                ("pin_confirm", "5678"),
+                ("current_pin", "1234"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    // Remove with the PIN …
+    s.expect_rpc(
+        "clear_profile_pin",
+        json!({"p_profile_id": 2, "p_current_pin": "5678"}),
+        ResponseTemplate::new(204),
+    )
+    .await;
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/2/pin-entfernen",
+            &[("current_pin", "5678"), ("account_password", "")],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    // … or, PIN forgotten, with the account password.
+    s.expect_rpc(
+        "clear_profile_pin_with_account_password",
+        json!({"p_account_password": "geheim pw", "p_profile_id": 2}),
+        ResponseTemplate::new(204),
+    )
+    .await;
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/2/pin-entfernen",
+            &[("current_pin", ""), ("account_password", "geheim pw")],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    // Neither given: nothing to send.
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/2/pin-entfernen",
+            &[("current_pin", ""), ("account_password", "")],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Profile 1 without a row: Tivio creates it first, as for editing.
+    s.expect_rpc(
+        "set_profile_pin",
+        json!({"p_profile_id": 1, "p_pin": "4321", "p_current_pin": null}),
+        ResponseTemplate::new(204),
+    )
+    .await;
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/1/pin",
+            &[("pin", "4321"), ("pin_confirm", "4321")],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(
+        profile_rows(&s.state.db, s.user)
+            .await
+            .iter()
+            .any(|r| r.0 == 1)
+    );
+
+    // Missing profiles: 404 without a call.
+    let response = s
+        .send(s.b.post(
+            "/manage/profile/5/pin",
+            &[("pin", "1111"), ("pin_confirm", "1111")],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let actions: Vec<String> = audit_actions(&s.state.db, s.user)
+        .await
+        .into_iter()
+        .map(|(action, _)| action)
+        .collect();
+    assert_eq!(
+        actions,
+        vec![
+            "profile.pin_set",
+            "profile.pin_set",
+            "profile.pin_clear",
+            "profile.pin_clear",
+            "profile.pin_set"
+        ]
+    );
+    // No PIN or password ends up in the audit log.
+    let details: Vec<String> =
+        sqlx::query_scalar("SELECT details::text FROM tivio.audit_log WHERE actor_user_id = $1")
+            .bind(s.user)
+            .fetch_all(&s.state.db)
+            .await
+            .unwrap();
+    for d in details {
+        assert!(
+            !d.contains("1234") && !d.contains("5678") && !d.contains("geheim"),
+            "{d}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn admin_edits_avatar_and_switches_but_cannot_set_pin() {
+    let Some(s) = setup_kong("admin_edits_avatar_and_switches_but_cannot_set_pin").await else {
+        return;
+    };
+    mount_catalog(&s.kong).await;
+    // The admin never calls a sync RPC for another account.
+    for name in [
+        "sync_patch_profile",
+        "set_profile_pin",
+        "clear_profile_pin",
+        "clear_profile_pin_with_account_password",
+    ] {
+        s.forbid_rpc(name).await;
+    }
+    let (other, _) = common::create_user(&s.db_url).await;
+    insert_profile(&s.state.db, other, 2, "Kind").await;
+    sqlx::query("UPDATE public.profiles SET pin_enabled = true, pin_hash = 'x' WHERE user_id = $1")
+        .bind(other)
+        .execute(&s.state.db)
+        .await
+        .unwrap();
+    let (admin, admin_email) = common::create_user(&s.db_url).await;
+    db::bootstrap_admin(&s.state.db, &admin_email)
+        .await
+        .unwrap();
+    let a = browser(admin);
+    let base = format!("/manage/konten/{other}/profile");
+
+    let html = body_text(s.send(a.get(&base)).await).await;
+    assert!(html.contains(r#"value="id:avatar_aang""#), "{html}");
+    assert!(html.contains(r#"name="uses_primary_addons""#), "{html}");
+    assert!(
+        html.contains(&format!(r#"action="{base}/2/pin-zuruecksetzen""#)),
+        "{html}"
+    );
+    assert!(
+        !html.contains(&format!(r#"action="{base}/2/pin""#)),
+        "{html}"
+    );
+    assert!(!html.contains("pin-entfernen"), "{html}");
+
+    for uri in [format!("{base}/2/pin"), format!("{base}/2/pin-entfernen")] {
+        let response = s
+            .send(a.post(
+                &uri,
+                &[
+                    ("pin", "1234"),
+                    ("pin_confirm", "1234"),
+                    ("account_password", "x"),
+                ],
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    let response = s
+        .send(a.post(
+            &format!("{base}/2"),
+            &[
+                ("name", "Kind"),
+                ("avatar_color", "#123456"),
+                ("avatar", "id:avatar_aang"),
+                ("shared", "1"),
+                ("uses_primary_addons", "1"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        avatar_columns(&s.state.db, other, 2).await,
+        (Some("avatar_aang".to_owned()), None)
+    );
+    assert_eq!(shared_flags(&s.state.db, other, 2).await, (true, false));
+    let response = s
+        .send(a.post(&format!("{base}/2/pin-zuruecksetzen"), &[]))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(!profile_rows(&s.state.db, other).await[0].3);
+    let actions: Vec<String> = audit_actions(&s.state.db, admin)
+        .await
+        .into_iter()
+        .map(|(action, _)| action)
+        .collect();
+    assert_eq!(actions, vec!["profile.update", "profile.pin_reset"]);
+
+    // A non-admin reaches none of this for the other account.
+    let response = s.send(s.b.get(&base)).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = s
+        .send(s.b.post(
+            &format!("{base}/2"),
+            &[
+                ("name", "Weg"),
+                ("avatar_color", "#000000"),
+                ("avatar", "initials"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        avatar_columns(&s.state.db, other, 2).await,
+        (Some("avatar_aang".to_owned()), None)
+    );
+}
+
+#[tokio::test]
+async fn profile_dialog_posts_need_csrf() {
+    let Some(s) = setup_kong("profile_dialog_posts_need_csrf").await else {
+        return;
+    };
+    for name in [
+        "sync_patch_profile",
+        "set_profile_pin",
+        "clear_profile_pin",
+        "clear_profile_pin_with_account_password",
+    ] {
+        s.forbid_rpc(name).await;
+    }
+    insert_profile(&s.state.db, s.user, 2, "Lea").await;
+    let wrong = Browser {
+        cookie: s.b.cookie.clone(),
+        csrf: "falsch".to_owned(),
+    };
+    for (uri, fields) in [
+        (
+            "/manage/profile/2",
+            vec![
+                ("name", "X"),
+                ("avatar_color", "#000000"),
+                ("avatar", "initials"),
+            ],
+        ),
+        (
+            "/manage/profile/2/pin",
+            vec![("pin", "1234"), ("pin_confirm", "1234")],
+        ),
+        (
+            "/manage/profile/2/pin-entfernen",
+            vec![("account_password", "pw")],
+        ),
+    ] {
+        let response = s.send(wrong.post(uri, &fields)).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
+    }
+    assert_eq!(
+        profile_rows(&s.state.db, s.user).await,
+        vec![(2, "Lea".to_owned(), "#1E88E5".to_owned(), false)]
+    );
+}
+
+/// Profile chips of the sync pages show the avatar the apps saved.
+#[tokio::test]
+async fn profile_chips_show_avatar_images() {
+    let Some(s) = setup_kong("profile_chips_show_avatar_images").await else {
+        return;
+    };
+    mount_catalog(&s.kong).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_profiles"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"profile_index": 1, "name": "Anna", "avatar_id": "avatar_aang",
+             "avatar_color_hex": "#FF8800"},
+            {"profile_index": 2, "name": "Ben", "avatar_id": "avatar_aang",
+             "avatar_url": "https://bilder.example/ben.png", "avatar_color_hex": "#1E88E5"},
+            {"profile_index": 3, "name": "Gast", "avatar_color_hex": "#1E88E5"}
+        ])))
+        .mount(&s.kong)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/rest/v1/plugins"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&s.kong)
+        .await;
+    let html = s.html("/manage/plugins").await;
+    assert!(html.contains(&format!(r#"<img src="{AANG}""#)), "{html}");
+    // The custom URL wins over the catalog id, like in the apps.
+    assert!(
+        html.contains(r#"<img src="https://bilder.example/ben.png""#),
+        "{html}"
+    );
+    assert_eq!(html.matches("<img src=").count(), 2, "{html}");
+}
+
+/// Without a proxy in front (local mode) Tivio passes the public catalog
+/// images through from Kong, so they stay same-origin; nothing else.
+#[tokio::test]
+async fn catalog_images_are_served_locally() {
+    let Some(s) = setup_kong("catalog_images_are_served_locally").await else {
+        return;
+    };
+    Mock::given(method("GET"))
+        .and(path(AANG))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "image/png")
+                .set_body_bytes(b"\x89PNG-bild".to_vec()),
+        )
+        .mount(&s.kong)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/storage/v1/object/public/avatars/boese.png"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "image/svg+xml")
+                .set_body_string("<svg onload=alert(1)>"),
+        )
+        .mount(&s.kong)
+        .await;
+    let get = |uri: &str| Request::get(uri).body(Body::empty()).unwrap();
+    let response = s.send(get(AANG)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(
+        response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff"
+    );
+    assert!(
+        response.headers()[header::CACHE_CONTROL]
+            .to_str()
+            .unwrap()
+            .starts_with("public")
+    );
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&bytes[..], b"\x89PNG-bild");
+    for uri in [
+        "/storage/v1/object/public/avatars/boese.png",
+        "/storage/v1/object/public/avatars/fehlt.png",
+        "/storage/v1/object/public/avatars/..%2F..%2Frest%2Fv1%2Fprofiles",
+        "/storage/v1/object/public/anderer/avatar_aang_1772809370453.png",
+        "/storage/v1/object/sign/avatars/avatar_aang_1772809370453.png",
+    ] {
+        let response = s.send(get(uri)).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
+/// Catalog images are same-origin; custom avatars are https images of any
+/// host. Nothing else (no http:, no wildcard) may load images.
+#[tokio::test]
+async fn csp_allows_https_images_only() {
+    let app = app(common::lazy_state("http://127.0.0.1:9"));
+    let response = app
+        .oneshot(
+            Request::get("/manage/anmelden")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let img = csp
+        .split(';')
+        .map(str::trim)
+        .find(|d| d.starts_with("img-src"))
+        .unwrap();
+    assert_eq!(img, "img-src 'self' data: https:", "{csp}");
+    assert!(csp.contains("default-src 'self'"), "{csp}");
 }

@@ -1800,6 +1800,77 @@ pub struct Profile {
     /// Profile 2..=6 uses profile 1's add-ons in the apps, so its own
     /// managed add-on (and with it its Tivio sources) does not reach them.
     pub uses_primary_addons: bool,
+    /// Profile 2..=6 uses profile 1's plugins in the apps.
+    pub uses_primary_plugins: bool,
+    /// Catalog figure (`public.avatar_catalog.id`), if chosen.
+    pub avatar_id: Option<String>,
+    /// Own image URL; wins over `avatar_id` in the apps.
+    pub avatar_url: Option<String>,
+}
+
+/// The avatar a profile edit sets, with the semantics of the apps'
+/// `sync_patch_profile`: an own URL clears the catalog id and the other way
+/// round; initials clear both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AvatarChoice {
+    Initials,
+    /// A catalog id the caller checked against the catalog.
+    Catalog(String),
+    /// A URL the caller checked ([`crate::avatars::parse_custom_url`]).
+    Url(String),
+}
+
+impl AvatarChoice {
+    /// `(avatar_id, avatar_url)` to store.
+    pub fn columns(&self) -> (Option<&str>, Option<&str>) {
+        match self {
+            AvatarChoice::Initials => (None, None),
+            AvatarChoice::Catalog(id) => (Some(id), None),
+            AvatarChoice::Url(url) => (None, Some(url)),
+        }
+    }
+
+    /// For the audit log (never the URL itself).
+    pub fn audit_label(&self) -> String {
+        match self {
+            AvatarChoice::Initials => "initials".to_owned(),
+            AvatarChoice::Catalog(id) => format!("catalog:{id}"),
+            AvatarChoice::Url(_) => "url".to_owned(),
+        }
+    }
+}
+
+/// The "shared setup" switches of profiles 2..=6.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SharedSetup {
+    pub uses_primary_addons: bool,
+    pub uses_primary_plugins: bool,
+}
+
+/// One edit of a profile; `None` leaves the part as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileChange {
+    pub name: String,
+    /// Valid `#RRGGBB`.
+    pub color: String,
+    pub avatar: Option<AvatarChoice>,
+    /// Ignored for profile 1, which never uses another profile's setup.
+    pub shared: Option<SharedSetup>,
+}
+
+impl ProfileChange {
+    /// Audit details of the change.
+    pub fn audit_details(&self) -> serde_json::Value {
+        let mut details = serde_json::json!({ "name": self.name, "avatar_color": self.color });
+        if let Some(avatar) = &self.avatar {
+            details["avatar"] = avatar.audit_label().into();
+        }
+        if let Some(shared) = self.shared {
+            details["uses_primary_addons"] = shared.uses_primary_addons.into();
+            details["uses_primary_plugins"] = shared.uses_primary_plugins.into();
+        }
+        details
+    }
 }
 
 /// A source assigned to a profile, without any credential (for overviews).
@@ -1855,7 +1926,11 @@ pub async fn list_profiles(
         "SELECT profile_index::int2 AS profile_index, name, avatar_color_hex, pin_enabled,
                 true AS stored,
                 (profile_index > 1 AND coalesce(uses_primary_addons, false))
-                    AS uses_primary_addons
+                    AS uses_primary_addons,
+                (profile_index > 1 AND coalesce(uses_primary_plugins, false))
+                    AS uses_primary_plugins,
+                nullif(btrim(avatar_id), '') AS avatar_id,
+                nullif(btrim(avatar_url), '') AS avatar_url
            FROM public.profiles
           WHERE user_id = $1 AND profile_index BETWEEN 1 AND $2
           ORDER BY profile_index",
@@ -1874,10 +1949,49 @@ pub async fn list_profiles(
                 pin_enabled: false,
                 stored: false,
                 uses_primary_addons: false,
+                uses_primary_plugins: false,
+                avatar_id: None,
+                avatar_url: None,
             },
         );
     }
     Ok(profiles)
+}
+
+/// Whether the account has profile `index` (profile 1 always counts).
+pub async fn profile_exists(
+    db: &PgPool,
+    actor: &Actor,
+    user: UserId,
+    index: i16,
+) -> Result<bool, Error> {
+    ensure_account(actor, user)?;
+    ensure_index(index)?;
+    if index == 1 {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM public.profiles WHERE user_id = $1 AND profile_index = $2)",
+    )
+    .bind(user)
+    .bind(i32::from(index))
+    .fetch_one(db)
+    .await?)
+}
+
+/// Creates profile 1's row when it has none yet, as the apps do lazily (the
+/// apps' RPCs for a profile need its row). Nothing else changes.
+pub async fn ensure_primary_profile(db: &PgPool, actor: &Actor, user: UserId) -> Result<(), Error> {
+    ensure_account(actor, user)?;
+    sqlx::query(
+        "INSERT INTO public.profiles (user_id, profile_index, profile_id)
+         VALUES ($1, 1, 1)
+         ON CONFLICT (user_id, profile_index) DO NOTHING",
+    )
+    .bind(user)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// Creates a profile at the lowest free index 2..=6 (profile 1 always counts
@@ -1938,53 +2052,80 @@ pub async fn create_profile(
     Ok(None)
 }
 
-/// Renames and recolours a profile. Profile 1 is created when it has no row
+/// Edits a profile directly in the database: the super-admin's way for
+/// other accounts (the owner goes through `sync_patch_profile`, R28), with
+/// the same semantics as that RPC. Profile 1 is created when it has no row
 /// yet; any other missing profile is `NotFound`.
+///
+/// Afterwards the managed add-on row is brought in line (R19), unless the
+/// profile now uses profile 1's add-ons: then its row and key stay as they
+/// are, so switching back needs no new key; a sync here would copy profile
+/// 1's add-ons and turn the switch off again.
 pub async fn update_profile(
     db: &PgPool,
+    public_url: &str,
     actor: &Actor,
     user: UserId,
     index: i16,
-    name: &str,
-    avatar_color_hex: &str,
+    change: &ProfileChange,
 ) -> Result<(), Error> {
     ensure_account(actor, user)?;
     ensure_index(index)?;
     let mut tx = db.begin().await?;
-    let updated = if index == 1 {
+    if index == 1 {
         sqlx::query(
-            "INSERT INTO public.profiles (user_id, profile_index, profile_id, name, avatar_color_hex)
-             VALUES ($1, 1, 1, $2, $3)
-             ON CONFLICT (user_id, profile_index) DO UPDATE
-                SET name = EXCLUDED.name, avatar_color_hex = EXCLUDED.avatar_color_hex,
-                    updated_at = now()",
+            "INSERT INTO public.profiles (user_id, profile_index, profile_id)
+             VALUES ($1, 1, 1)
+             ON CONFLICT (user_id, profile_index) DO NOTHING",
         )
         .bind(user)
-        .bind(name)
-        .bind(avatar_color_hex)
         .execute(&mut *tx)
-        .await?
-    } else {
-        sqlx::query(
-            "UPDATE public.profiles SET name = $3, avatar_color_hex = $4, updated_at = now()
-              WHERE user_id = $1 AND profile_index = $2",
-        )
-        .bind(user)
-        .bind(i32::from(index))
-        .bind(name)
-        .bind(avatar_color_hex)
-        .execute(&mut *tx)
-        .await?
-    };
-    if updated.rows_affected() == 0 {
+        .await?;
+    }
+    let (avatar_id, avatar_url) = change
+        .avatar
+        .as_ref()
+        .map_or((None, None), AvatarChoice::columns);
+    let uses_primary_addons: Option<bool> = sqlx::query_scalar(
+        "UPDATE public.profiles
+            SET name = $3, avatar_color_hex = $4,
+                avatar_id = CASE WHEN $5 THEN $6 ELSE avatar_id END,
+                avatar_url = CASE WHEN $5 THEN $7 ELSE avatar_url END,
+                uses_primary_addons = CASE WHEN profile_index = 1 THEN false
+                                           ELSE coalesce($8, uses_primary_addons) END,
+                uses_primary_plugins = CASE WHEN profile_index = 1 THEN false
+                                            ELSE coalesce($9, uses_primary_plugins) END,
+                updated_at = now()
+          WHERE user_id = $1 AND profile_index = $2
+         RETURNING uses_primary_addons",
+    )
+    .bind(user)
+    .bind(i32::from(index))
+    .bind(&change.name)
+    .bind(&change.color)
+    .bind(change.avatar.is_some())
+    .bind(avatar_id)
+    .bind(avatar_url)
+    .bind(change.shared.map(|s| s.uses_primary_addons))
+    .bind(change.shared.map(|s| s.uses_primary_plugins))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(uses_primary_addons) = uses_primary_addons else {
         return Err(Error::NotFound);
+    };
+    if !uses_primary_addons {
+        let profile = ProfileRef {
+            user_id: user,
+            profile_index: index,
+        };
+        crate::addon_rows::sync_profile_addon_in(&mut tx, public_url, profile).await?;
     }
     audit(
         &mut *tx,
         actor,
         "profile.update",
         &profile_audit_target(user, index),
-        serde_json::json!({ "name": name, "avatar_color": avatar_color_hex }),
+        change.audit_details(),
     )
     .await?;
     tx.commit().await?;

@@ -6,7 +6,9 @@
 //   node scripts/screenshots/mock-kong.js
 //     Kong      http://127.0.0.1:8092  (KONG_URL)
 //     Jellyfin  http://localhost:8096  (internal address of the demo source)
+const fs = require('fs');
 const http = require('http');
+const path = require('path');
 
 const KONG_PORT = Number(process.env.MOCK_KONG_PORT || 8092);
 const JELLYFIN_PORT = Number(process.env.MOCK_JELLYFIN_PORT || 8096);
@@ -14,10 +16,26 @@ const MINUTE = 60 * 1000;
 const now = () => Date.now();
 
 const PROFILES = [
-  { profile_index: 1, name: 'Anna', avatar_color_hex: '#8B7CFF', uses_primary_addons: false, uses_primary_plugins: false },
-  { profile_index: 2, name: 'Ben', avatar_color_hex: '#1E88E5', uses_primary_addons: false, uses_primary_plugins: false },
-  { profile_index: 3, name: 'Kinder', avatar_color_hex: '#F4511E', uses_primary_addons: false, uses_primary_plugins: false },
+  { profile_index: 1, name: 'Anna', avatar_color_hex: '#8B7CFF', avatar_id: 'avatar_linear_woman_teal', uses_primary_addons: false, uses_primary_plugins: false },
+  { profile_index: 2, name: 'Ben', avatar_color_hex: '#1E88E5', avatar_id: 'avatar_linear_man_navy', uses_primary_addons: false, uses_primary_plugins: false },
+  { profile_index: 3, name: 'Kinder', avatar_color_hex: '#F4511E', avatar_id: 'avatar_aang', uses_primary_addons: false, uses_primary_plugins: false },
 ];
+
+// The avatar catalog of migration 5 and its images from assets/avatars
+// (what `tivio up` uploads to the public bucket).
+const ROOT = path.join(__dirname, '..', '..');
+const AVATAR_DIR = path.join(ROOT, 'assets', 'avatars');
+const CATALOG = (() => {
+  const sql = fs.readFileSync(path.join(ROOT, 'database', 'migrations', '00000000000005_avatar_catalog.sql'), 'utf8');
+  const row = /\('([^']+)', '([^']+)', '([^']+)', '([^']+)', (\d+), (true|false), '[^']*', '([^']*)'\)/g;
+  const entries = [];
+  for (let m; (m = row.exec(sql)); ) {
+    entries.push({ id: m[1], display_name: m[2], storage_path: m[3], category: m[4], sort_order: Number(m[5]), is_active: m[6] === 'true', bg_color: m[7] });
+  }
+  return entries
+    .filter((e) => e.is_active)
+    .sort((a, b) => a.category.localeCompare(b.category) || a.sort_order - b.sort_order);
+})();
 
 const addon = (profile, n, name, host, enabled = true) => ({
   id: `0000000${profile}-0000-4000-c000-00000000000${n}`,
@@ -130,6 +148,9 @@ function sessions() {
 
 const RPC = {
   sync_pull_profiles: () => PROFILES,
+  get_avatar_catalog: () => CATALOG,
+  // The profile dialog's write: answers like the RPC, nothing is stored.
+  sync_patch_profile: (a) => [{ ...(PROFILES.find((p) => p.profile_index === a.p_profile_id) || {}), uses_primary_addons: !!a.p_uses_primary_addons }],
   get_sync_overview: () => OVERVIEW,
   list_my_sessions: sessions,
   sync_pull_collections: (a) => [{ profile_id: a.p_profile_id, collections_json: collections(a.p_profile_id || 1), updated_at: null }],
@@ -180,6 +201,11 @@ http
         return json(res, 200, rows);
       }
       if (url.pathname.startsWith('/functions/v1/')) return json(res, 200, {});
+      const avatar = url.pathname.match(/^\/storage\/v1\/object\/public\/avatars\/([A-Za-z0-9_.-]+\.png)$/);
+      if (avatar && fs.existsSync(path.join(AVATAR_DIR, avatar[1]))) {
+        res.writeHead(200, { 'content-type': 'image/png' });
+        return res.end(fs.readFileSync(path.join(AVATAR_DIR, avatar[1])));
+      }
       return json(res, 404, { message: 'not mocked' });
     });
   })

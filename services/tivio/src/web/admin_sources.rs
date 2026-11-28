@@ -839,8 +839,7 @@ pub async fn delete_access(
 struct ProfileRow {
     index: i16,
     name: String,
-    initial: String,
-    color: String,
+    avatar: super::avatar::Avatar,
     current: Option<String>,
 }
 
@@ -882,6 +881,7 @@ async fn account_page(
     let loaded = async {
         let sources = db::sources_for_account(&state.db, actor, user).await?;
         let profiles = db::list_profiles(&state.db, actor, user).await?;
+        let catalog = crate::avatars::catalog_for(state, &profiles).await;
         let ids: Vec<(uuid::Uuid, String, SourceType, Option<SourceStatus>)> = sources
             .own
             .iter()
@@ -897,7 +897,7 @@ async fn account_page(
         for (id, name, kind, status) in ids {
             let accesses = db::account_accesses(&state.db, actor, user, id).await?;
             let assigned = db::source_profiles(&state.db, actor, user, id).await?;
-            let profiles = sources::chips(t, profiles.clone())
+            let profiles = sources::chips(t, profiles.clone(), &catalog)
                 .into_iter()
                 .map(|p| ProfileRow {
                     current: assigned
@@ -906,8 +906,7 @@ async fn account_page(
                         .map(|a| a.access_label.clone()),
                     index: p.index,
                     name: p.name,
-                    initial: p.initial,
-                    color: p.color,
+                    avatar: p.avatar,
                 })
                 .collect();
             let card = AccountSourceCard {

@@ -3,6 +3,7 @@
 pub mod addon;
 pub mod addon_rows;
 pub mod authz;
+pub mod avatars;
 pub mod collections_model;
 pub mod config;
 pub mod crypto;
@@ -52,6 +53,8 @@ pub struct AppState {
     pub plex_index: Arc<PlexIndexCache>,
     pub xtream_index: Arc<XtreamIndexCache>,
     pub tmdb: Arc<Tmdb>,
+    /// The avatar catalog (`get_avatar_catalog`), cached.
+    pub avatar_catalog: Arc<avatars::CatalogCache>,
 }
 
 impl AppState {
@@ -73,6 +76,7 @@ impl AppState {
             plex_index: Arc::default(),
             xtream_index: Arc::default(),
             tmdb,
+            avatar_catalog: Arc::default(),
         }
     }
 }
@@ -95,6 +99,7 @@ pub fn app(state: AppState, manage: Router<AppState>) -> Router {
             session::middleware,
         ))
         .merge(web::static_routes())
+        .merge(web::storage_routes())
         .merge(addon::routes())
         // The domain root belongs to Tivio (spec 7.9); Caddy redirects it
         // too, this covers the local mode without Caddy.

@@ -12,7 +12,7 @@
   {% if let Some(sync) = sync %}
   <div class="stat-card">
     <p class="fact-label">{{ t.overview_active_profile }}</p>
-    <div class="flex min-w-0 items-center gap-2"><svg class="avatar-xs" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ sync.profile_color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="18" font-weight="600">{{ sync.profile_initial }}</text></svg><p class="fact-value truncate">{{ sync.profile_name }}</p></div>
+    <div class="flex min-w-0 items-center gap-2">{{ sync.profile_avatar.html("avatar-xs")|safe }}<p class="fact-value truncate">{{ sync.profile_name }}</p></div>
   </div>
   <div class="stat-card">
     <p class="fact-label">{{ t.overview_last_sync }}</p>
@@ -51,7 +51,7 @@
     {% for p in profiles %}
     <li class="overview-profile" data-profile="{{ p.index }}">
       <div class="mb-2 flex min-w-0 items-center gap-3">
-        <svg class="avatar-sm" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ p.color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="15" font-weight="600">{{ p.initial }}</text></svg>
+        {{ p.avatar.html("avatar-sm")|safe }}
         <p class="min-w-0 truncate text-sm font-semibold">{{ p.name }}</p>
         {% if p.index == 1 %}<span class="tag shrink-0">{{ t.tag_primary }}</span>{% endif %}
       </div>

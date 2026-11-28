@@ -251,10 +251,16 @@ pub const THEME_SCRIPT: &str = r#"(function () {
 /// Content-Security-Policy of all pages. htmx runs with `allowEval` and
 /// `includeIndicatorStyles` off (see `base.html`), so it needs no
 /// `unsafe-eval` and no inline styles.
+///
+/// Images: catalog avatars are same-origin (`'self'`); an own avatar URL is
+/// an `https:` image on any host, which the apps show too. Images cannot run
+/// script, Tivio never fetches those URLs itself, `Referrer-Policy:
+/// same-origin` (and `referrerpolicy="no-referrer"` on the tag) keeps the
+/// page address from those hosts; plain `http:` stays blocked.
 pub static CONTENT_SECURITY_POLICY: LazyLock<String> = LazyLock::new(|| {
     let hash = STANDARD.encode(Sha256::digest(THEME_SCRIPT.as_bytes()));
     format!(
-        "default-src 'self'; script-src 'self' 'sha256-{hash}'; style-src 'self';          img-src 'self' data:; font-src 'self'; frame-ancestors 'none';          base-uri 'none'; form-action 'self'"
+        "default-src 'self'; script-src 'self' 'sha256-{hash}'; style-src 'self';          img-src 'self' data: https:; font-src 'self'; frame-ancestors 'none';          base-uri 'none'; form-action 'self'"
     )
 });
 

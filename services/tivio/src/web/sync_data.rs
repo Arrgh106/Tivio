@@ -1360,8 +1360,7 @@ pub struct Counter {
 pub struct SyncSummary {
     pub tabs: Vec<ProfileTab>,
     pub profile_name: String,
-    pub profile_initial: String,
-    pub profile_color: String,
+    pub profile_avatar: super::avatar::Avatar,
     pub last_sync: String,
     pub counters: Vec<Counter>,
     /// The profile whose add-on list applies and its add-on count (the
@@ -1482,14 +1481,8 @@ pub async fn overview_summary(
     ];
     Ok(SyncSummary {
         tabs: sync::tabs(super::OVERVIEW_PATH, &profiles, index),
-        profile_initial: profile
-            .name
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().collect())
-            .unwrap_or_default(),
+        profile_avatar: profile.avatar,
         profile_name: profile.name,
-        profile_color: profile.color,
         last_sync,
         counters,
         addon_source: addons_of,

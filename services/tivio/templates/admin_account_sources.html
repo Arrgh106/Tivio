@@ -17,7 +17,7 @@
     {% for p in s.profiles %}
     <li class="flex flex-wrap items-center justify-between gap-3 py-3" data-profile="{{ p.index }}">
       <div class="flex min-w-0 items-center gap-3">
-        <svg class="avatar" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ p.color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="16" font-weight="600">{{ p.initial }}</text></svg>
+        {{ p.avatar.html("avatar")|safe }}
         <div class="min-w-0">
           <p class="truncate text-sm font-semibold">{{ p.name }}</p>
           <p class="truncate text-[0.8125rem] text-muted">{% if let Some(label) = p.current %}{{ t.source_profile_uses }}: {{ label }}{% else %}{{ t.source_profile_none }}{% endif %}</p>

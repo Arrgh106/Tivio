@@ -1,5 +1,5 @@
 <nav aria-label="{{ t.sync_profile_label }}" class="profile-chips">
   {% for tab in tabs %}
-  <a href="{{ tab.href }}" class="profile-chip{% if tab.active %} profile-chip-active{% endif %}"{% if tab.active %} aria-current="page"{% endif %}><svg class="avatar-xs" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ tab.color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="18" font-weight="600">{{ tab.initial }}</text></svg><span class="truncate">{{ tab.name }}</span></a>
+  <a href="{{ tab.href }}" class="profile-chip{% if tab.active %} profile-chip-active{% endif %}"{% if tab.active %} aria-current="page"{% endif %}>{{ tab.avatar.html("avatar-xs")|safe }}<span class="truncate">{{ tab.name }}</span></a>
   {% endfor %}
 </nav>
