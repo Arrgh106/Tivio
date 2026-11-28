@@ -4,15 +4,17 @@ set -eu
 # Run from the repository root: image pins from versions.env, settings from .env.
 : "${COMPOSE_ENV_FILES:=versions.env,.env}"
 export COMPOSE_ENV_FILES
+# Compose or All-in-One: tests/lib/target.sh.
+. "$(dirname "$0")/lib/target.sh"
 
 command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 1; }
 
 env_value() {
-    grep "^$1=" .env | head -n 1 | cut -d= -f2-
+    grep "^$1=" "$TIVIO_ENV_FILE" | head -n 1 | cut -d= -f2-
 }
 
 query() {
-    docker compose exec -T db psql -U supabase_admin -d postgres -Atc "$1"
+    tivio_exec db psql -U supabase_admin -d postgres -Atc "$1"
 }
 
 rpc() {
@@ -89,7 +91,7 @@ rpc "$access_token" sync_push_library '{"p_items":[{"content_id":"tt-import-smok
 query "update public.addons set name = 'Imported ' || name, enabled = false, sort_order = sort_order + 10 where user_id = '$user_id'" >/dev/null
 source_addons=$(query "select coalesce(jsonb_agg(jsonb_build_array(profile_id, url, name, enabled, sort_order) order by profile_id, sort_order, url), '[]'::jsonb)::text from public.addons where user_id = '$user_id'")
 
-printf '%s\n' "$password" | ./tivio import-account \
+printf '%s\n' "$password" | tivio_cli import-account \
     --source-url "$public_url" \
     --source-key "$anon_key" \
     --email "$email" \

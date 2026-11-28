@@ -50,8 +50,11 @@ jobs:
           sh -n tests/aio-config-hardening.sh
           sh -n tests/unit-backup.sh
           sh -n tests/smoke-aio-migrate.sh
+          sh -n tests/smoke-aio.sh
+          sh -n tests/aio-review-focus.sh
+          sh -n tests/unit-aio-env.sh
           sh -n volumes/api/gateway-entrypoint.sh
-          for script in scripts/lib/*.sh aio/build.sh aio/build/collect-glibc.sh aio/rootfs/usr/local/bin/tivio aio/rootfs/usr/local/lib/tivio-aio/* aio/rootfs/etc/s6-overlay/s6-rc.d/*/run; do
+          for script in tests/lib/* scripts/lib/*.sh aio/build.sh aio/build/collect-glibc.sh aio/rootfs/usr/local/bin/tivio aio/rootfs/usr/local/lib/tivio-aio/* aio/rootfs/etc/s6-overlay/s6-rc.d/*/run; do
             sh -n "$script"
           done
       - name: Unit tests (backup format and restore checks)
@@ -60,6 +63,9 @@ jobs:
       - name: Unit tests (Compose names)
         run: |
           ./tests/unit-compose-names.sh
+      - name: Unit tests (All-in-One service environment matches compose.yml)
+        run: |
+          ./tests/unit-aio-env.sh
       - name: Validate Compose
         run: |
           docker compose config --quiet
@@ -239,6 +245,56 @@ jobs:
       - name: Verify backup and restore
         run: ./tests/smoke-backup-restore.sh
       - name: Show service logs on failure
+        if: failure()
+        run: docker compose logs
+      - name: Stop services
+        if: always()
+        run: docker compose down --volumes
+
+  # The All-in-One image (amd64; arm64 is built in publish-aio.yml), built
+  # from this checkout with the pins of versions.env, and tested with the
+  # Compose smoke suite, the review focus cases and the move from Compose.
+  aio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      # Lets aio/build.sh (docker buildx bake) use the GitHub Actions cache.
+      - name: Expose the GitHub Actions runtime for the build cache
+        uses: crazy-max/ghaction-github-runtime@v3
+      - name: Build the All-in-One image and Tivio from this checkout
+        env:
+          AIO_TAGS: tivio-aio:ci
+        run: >-
+          aio/build.sh --load
+          --set tivio.tags=tivio:ci
+          --set tivio.cache-from=type=gha,scope=aio-tivio
+          --set tivio.cache-to=type=gha,mode=max,scope=aio-tivio
+          --set aio.cache-from=type=gha,scope=aio
+          --set aio.cache-to=type=gha,mode=min,scope=aio
+          tivio
+      - name: Compose smoke suite against the All-in-One container
+        run: AIO_IMAGE=tivio-aio:ci ./tests/smoke-aio.sh
+      - name: Configuration hardening of the All-in-One container
+        run: AIO_IMAGE=tivio-aio:ci ./tests/aio-config-hardening.sh
+      - name: Review focus cases (stop, other keys, PUID 99 / PGID 100)
+        run: AIO_IMAGE=tivio-aio:ci ./tests/aio-review-focus.sh
+      # Compose -> All-in-One -> Compose with the Tivio image of the same
+      # build (review focus case 3: import.env, tokens, stored credentials).
+      - name: Configure the Compose backend
+        run: |
+          ./tivio setup --catalog-url https://catalog.selfhost.test/manifest.json
+          sed -i 's/^DISABLE_SIGNUP=.*/DISABLE_SIGNUP=false/' .env
+          echo "TIVIO_IMAGE=tivio:ci" >> .env
+      - name: Start the Compose backend
+        run: |
+          docker compose up -d --wait $(docker compose config --services | grep -vx tivio)
+          ./tivio up
+      - name: Move Compose -> All-in-One -> Compose
+        run: AIO_IMAGE=tivio-aio:ci ./tests/smoke-aio-migrate.sh
+      - name: Show Compose logs on failure
         if: failure()
         run: docker compose logs
       - name: Stop services

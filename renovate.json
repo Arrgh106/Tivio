@@ -1,0 +1,56 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Updates of the pinned versions: the image pins and s6-overlay in versions.env (Compose and the All-in-One image) and the GitHub Actions. No automerge: every update goes through Validate and a review.",
+  "extends": ["config:recommended"],
+  "enabledManagers": ["custom.regex", "github-actions"],
+  "automerge": false,
+  "dependencyDashboard": true,
+  "labels": ["dependencies"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Image pins in versions.env (KEY_IMAGE=image:tag)",
+      "managerFilePatterns": ["/^versions\\.env$/"],
+      "matchStrings": [
+        "(?m)^[A-Z][A-Z0-9_]*_IMAGE=(?<depName>[^\\s:@]+):(?<currentValue>[^\\s@]+)$"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "s6-overlay release in versions.env (the Dockerfile checks its published SHA-256 sums)",
+      "managerFilePatterns": ["/^versions\\.env$/"],
+      "matchStrings": ["(?m)^S6_OVERLAY_VERSION=(?<currentValue>\\S+)$"],
+      "depNameTemplate": "just-containers/s6-overlay",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$",
+      "versioningTemplate": "loose"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Tivio is built from this repository; TIVIO_IMAGE follows main (:latest)",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["ghcr.io/arrgh106/tivio"],
+      "enabled": false
+    },
+    {
+      "description": "A new Postgres major needs a data upgrade (pg_upgrade), not a pin change",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["supabase/postgres"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "supabase/postgres tags have four parts (17.6.1.084)",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["supabase/postgres"],
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\.(?<build>\\d+)$"
+    },
+    {
+      "description": "GitHub Actions: grouped, stay pinned by version",
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions"
+    }
+  ]
+}

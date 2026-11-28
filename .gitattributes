@@ -28,3 +28,4 @@ tivio eol=lf
 
 # All-in-One image: scripts and s6 service files without extensions.
 aio/** eol=lf
+tests/lib/* eol=lf

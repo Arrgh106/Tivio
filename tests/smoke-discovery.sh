@@ -1,11 +1,13 @@
 #!/bin/sh
 
 set -eu
+# Compose or All-in-One: tests/lib/target.sh.
+. "$(dirname "$0")/lib/target.sh"
 
 command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 1; }
 
 env_value() {
-    grep "^$1=" .env | head -n 1 | cut -d= -f2-
+    grep "^$1=" "$TIVIO_ENV_FILE" | head -n 1 | cut -d= -f2-
 }
 
 public_url=$(env_value SUPABASE_PUBLIC_URL)

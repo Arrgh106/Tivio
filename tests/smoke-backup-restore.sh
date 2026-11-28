@@ -4,6 +4,8 @@ set -eu
 # Run from the repository root: image pins from versions.env, settings from .env.
 : "${COMPOSE_ENV_FILES:=versions.env,.env}"
 export COMPOSE_ENV_FILES
+# Compose or All-in-One: tests/lib/target.sh.
+. "$(dirname "$0")/lib/target.sh"
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -11,11 +13,11 @@ cd "$ROOT"
 HELPER_IMAGE="alpine:3.22.1"
 
 env_value() {
-    grep "^$1=" .env | head -n 1 | cut -d= -f2-
+    grep "^$1=" "$TIVIO_ENV_FILE" | head -n 1 | cut -d= -f2-
 }
 
 query() {
-    docker compose exec -T db psql -U supabase_admin -d postgres -Atc "$1"
+    tivio_exec db psql -U supabase_admin -d postgres -Atc "$1"
 }
 
 email="restore-smoke-$(date -u +%s)@example.invalid"
@@ -42,19 +44,19 @@ esac
 user_id=$(query "select id from auth.users where email = '$email'")
 [ -n "$user_id" ] || { echo "Fixture user was not created" >&2; exit 1; }
 
-docker compose run --rm --no-deps --entrypoint sh storage \
+tivio_exec storage sh \
     -c "printf 'restore fixture' > /var/lib/storage/$sentinel"
 
-backup_output=$(./tivio backup)
+backup_output=$(tivio_cli backup)
 backup_dir=$(printf '%s\n' "$backup_output" | sed -n 's/^Backup written to //p' | tail -n 1)
-[ -d "$backup_dir" ] || { echo "Backup directory was not created" >&2; exit 1; }
+[ -d "$(tivio_host_path "$backup_dir")" ] || { echo "Backup directory was not created" >&2; exit 1; }
 case "$(basename "$backup_dir")" in
     tivio-*) ;;
     *) echo "Backup directory is not named tivio-*: $backup_dir" >&2; exit 1 ;;
 esac
 
 query "delete from auth.users where id = '$user_id'" >/dev/null
-docker compose run --rm --no-deps --entrypoint rm storage \
+tivio_exec storage rm \
     -f "/var/lib/storage/$sentinel"
 
 [ "$(query "select count(*) from auth.users where id = '$user_id'")" = "0" ] || {
@@ -62,7 +64,7 @@ docker compose run --rm --no-deps --entrypoint rm storage \
     exit 1
 }
 
-./tivio restore "$backup_dir" --yes
+tivio_cli restore "$backup_dir" --yes
 
 [ "$(query "select count(*) from auth.users where id = '$user_id'")" = "1" ] || {
     echo "Fixture user was not restored" >&2
@@ -74,7 +76,7 @@ docker compose run --rm --no-deps --entrypoint rm storage \
     exit 1
 }
 
-sentinel_value=$(docker compose run --rm --no-deps --entrypoint cat storage \
+sentinel_value=$(tivio_exec storage cat \
     "/var/lib/storage/$sentinel")
 [ "$sentinel_value" = "restore fixture" ] || {
     echo "Storage sentinel was not restored" >&2
@@ -82,7 +84,7 @@ sentinel_value=$(docker compose run --rm --no-deps --entrypoint cat storage \
 }
 
 query "delete from auth.users where id = '$user_id'" >/dev/null
-docker compose run --rm --no-deps --entrypoint rm storage \
+tivio_exec storage rm \
     -f "/var/lib/storage/$sentinel"
 
 echo "OK  database and Storage backup/restore"

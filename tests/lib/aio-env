@@ -1,0 +1,19 @@
+#!/bin/sh
+# Prints the settings and keys the All-in-One container CONTAINER resolved
+# from /config (its /run/tivio/runtime.env, root only) as KEY=value lines,
+# the form of .env that the smoke tests read (TIVIO_ENV_FILE).
+#   aio-env CONTAINER > FILE
+set -eu
+container=${1:?usage: aio-env CONTAINER}
+# runtime.env holds only KEY='value' lines written by init; sourcing it in
+# the container and printing each key gives the plain values.
+# shellcheck disable=SC2016
+docker exec "$container" sh -c '
+    set -eu
+    . /run/tivio/runtime.env
+    sed -n "s/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p" /run/tivio/runtime.env |
+        while IFS= read -r key; do
+            eval "value=\${$key}"
+            printf "%s=%s\n" "$key" "$value"
+        done
+'

@@ -4,15 +4,17 @@ set -eu
 # Run from the repository root: image pins from versions.env, settings from .env.
 : "${COMPOSE_ENV_FILES:=versions.env,.env}"
 export COMPOSE_ENV_FILES
+# Compose or All-in-One: tests/lib/target.sh.
+. "$(dirname "$0")/lib/target.sh"
 
 command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 1; }
 
 env_value() {
-    grep "^$1=" .env | head -n 1 | cut -d= -f2-
+    grep "^$1=" "$TIVIO_ENV_FILE" | head -n 1 | cut -d= -f2-
 }
 
 query() {
-    docker compose exec -T db psql -U supabase_admin -d postgres -Atc "$1"
+    tivio_exec db psql -U supabase_admin -d postgres -Atc "$1"
 }
 
 request_rpc() {

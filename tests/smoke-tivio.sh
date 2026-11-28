@@ -6,12 +6,14 @@ set -eu
 # Run from the repository root: image pins from versions.env, settings from .env.
 : "${COMPOSE_ENV_FILES:=versions.env,.env}"
 export COMPOSE_ENV_FILES
+# Compose or All-in-One: tests/lib/target.sh.
+. "$(dirname "$0")/lib/target.sh"
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
 env_value() {
-    grep "^$1=" .env | head -n 1 | cut -d= -f2-
+    grep "^$1=" "$TIVIO_ENV_FILE" | head -n 1 | cut -d= -f2-
 }
 
 fail() {
@@ -57,15 +59,16 @@ status=$(curl -sS -o /dev/null -w '%{http_code}' "$tivio_url/manage/healthz")
 [ "$status" = "200" ] || fail "/manage/healthz answered HTTP $status"
 echo "OK  Tivio health endpoint"
 
-doctor_output=$(./tivio doctor)
+doctor_output=$(tivio_cli doctor)
 printf '%s\n' "$doctor_output" | grep -qx 'OK  Tivio' || fail "./tivio doctor does not report Tivio: $doctor_output"
 printf '%s\n' "$doctor_output" | grep -qi 'dashboard' && fail "./tivio doctor still checks the account dashboard"
 echo "OK  Doctor reports Tivio"
 
-backup_output=$(./tivio backup)
+backup_output=$(tivio_cli backup)
 backup_dir=$(printf '%s\n' "$backup_output" | sed -n 's/^Backup written to //p' | tail -n 1)
-[ -f "$backup_dir/database.dump" ] || fail "backup wrote no database dump"
-toc=$(docker compose exec -T db pg_restore -l < "$backup_dir/database.dump")
+backup_host_dir=$(tivio_host_path "$backup_dir")
+[ -f "$backup_host_dir/database.dump" ] || fail "backup wrote no database dump"
+toc=$(tivio_exec db pg_restore -l < "$backup_host_dir/database.dump")
 for table in sources source_accesses profile_sources profile_addon_keys instance_admins accounts_meta audit_log; do
     printf '%s\n' "$toc" | grep -Eq "TABLE DATA tivio $table " || fail "backup lacks tivio.$table"
 done

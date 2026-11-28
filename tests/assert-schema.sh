@@ -4,9 +4,11 @@ set -eu
 # Run from the repository root: image pins from versions.env, settings from .env.
 : "${COMPOSE_ENV_FILES:=versions.env,.env}"
 export COMPOSE_ENV_FILES
+# Compose or All-in-One: tests/lib/target.sh.
+. "$(dirname "$0")/lib/target.sh"
 
 query() {
-    docker compose exec -T db psql -U supabase_admin -d postgres -Atc "$1"
+    tivio_exec db psql -U supabase_admin -d postgres -Atc "$1"
 }
 
 assert_count() {

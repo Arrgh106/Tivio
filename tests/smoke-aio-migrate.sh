@@ -97,6 +97,28 @@ refresh_token=$(printf '%s' "$session" | jq -er .refresh_token) || fail "refresh
 user_id=$(compose_query "select id from auth.users where email = '$email'")
 [ -n "$user_id" ] || fail "fixture user was not created"
 
+# A Tivio web session. Its cookie is sealed with TIVIO_SECRET_KEY (AES-GCM,
+# the same seal as the stored source credentials), so the AIO accepting it
+# shows that what Tivio encrypted on Compose decrypts there.
+case "$(env_value TIVIO_PROXY_MODE)" in
+    bundled|external) compose_tivio=$public_url ;;
+    *) compose_tivio="http://localhost:$(env_value TIVIO_PORT)" ;;
+esac
+tivio_headers=$(mktemp)
+status=$(curl -sS -o /dev/null -D "$tivio_headers" -w '%{http_code}' -X POST \
+    --data-urlencode "email=$email" --data-urlencode "password=$password" \
+    "$compose_tivio/manage/anmelden")
+tivio_cookie=$(tr -d '\r' < "$tivio_headers" | sed -n 's/^[Ss]et-[Cc]ookie: \(tivio_session=[^;]*\).*/\1/p' | tail -n 1)
+rm -f "$tivio_headers"
+[ "$status" = 303 ] && [ -n "$tivio_cookie" ] || fail "Tivio sign-in on Compose: HTTP $status, no session cookie"
+
+# tivio_signed_in URL COOKIE: the login page sends signed-in sessions on to
+# the overview (303), everyone else gets the form (200).
+tivio_signed_in() {
+    [ "$(curl -sS -o /dev/null -w '%{http_code}' -H "Cookie: $2" "$1/manage/anmelden")" = 303 ]
+}
+tivio_signed_in "$compose_tivio" "$tivio_cookie" || fail "the Tivio session does not work on Compose"
+
 docker compose run --rm --no-deps --entrypoint sh storage \
     -c "printf 'migrate fixture' > /var/lib/storage/$sentinel"
 
@@ -211,6 +233,10 @@ pass "Compose access token still valid (same JWT_SECRET)"
 refreshed=$(auth_post "$AIO_URL/auth/v1/token?grant_type=refresh_token" "{\"refresh_token\":\"$refresh_token\"}")
 printf '%s' "$refreshed" | jq -e '.access_token | length > 20' >/dev/null || fail "the Compose refresh token does not work on the AIO: $refreshed"
 pass "Compose session continues on the AIO (refresh token)"
+
+tivio_signed_in "$AIO_URL" "tivio_session=not-a-session" && fail "the AIO accepts any Tivio session cookie"
+tivio_signed_in "$AIO_URL" "$tivio_cookie" || fail "the Compose Tivio session (sealed with TIVIO_SECRET_KEY) is not accepted by the AIO"
+pass "Compose Tivio session decrypts on the AIO (same TIVIO_SECRET_KEY)"
 
 addons=$(curl -fsS -H "apikey: $anon_key" -H "Authorization: Bearer $access_token" "$AIO_URL/rest/v1/addons?select=id" | jq length)
 [ "$addons" = "2" ] || fail "fixture add-ons on the AIO: $addons"

@@ -1,0 +1,113 @@
+name: Publish All-in-One image
+
+# Publishes ghcr.io/arrgh106/tivio-aio for linux/amd64 and linux/arm64, only
+# for a commit on main whose Validate run (which builds and tests the amd64
+# image in its aio job) succeeded. Tags: latest and sha-<commit>, like the
+# Tivio image.
+on:
+  workflow_run:
+    workflows:
+      - Validate
+    types:
+      - completed
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-aio
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: arrgh106/tivio-aio
+
+jobs:
+  publish:
+    # workflow_run: a green Validate of a push to main (not a pull request
+    # from a branch named main). workflow_dispatch: only from main; Validate
+    # of that commit is checked below.
+    if: >-
+      (github.event_name == 'workflow_run'
+        && github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.event == 'push'
+        && github.event.workflow_run.head_branch == 'main')
+      || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    env:
+      COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+
+      - name: Require a green Validate run for this commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow Validate \
+            --commit "$COMMIT" --event push --json conclusion --jq 'map(.conclusion) | first // ""')
+          if [ "$conclusion" != success ]; then
+            echo "Validate has not succeeded for $COMMIT (${conclusion:-no run})" >&2
+            exit 1
+          fi
+
+      # Tivio is cross-compiled; every other arm64 stage runs under QEMU.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Lets aio/build.sh (docker buildx bake) use the GitHub Actions cache.
+      - name: Expose the GitHub Actions runtime for the build cache
+        uses: crazy-max/ghaction-github-runtime@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # aio/build.sh takes every pin from versions.env (the one version
+      # source) and the commit for the backup manifests.
+      - name: Build and publish image
+        env:
+          AIO_PLATFORMS: linux/amd64,linux/arm64
+          AIO_TAGS: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ env.COMMIT }}
+          TIVIO_GIT_COMMIT: ${{ env.COMMIT }}
+          SOURCE_URL: https://github.com/${{ github.repository }}
+        run: >-
+          aio/build.sh --push --progress=plain
+          --set "aio.labels.org.opencontainers.image.title=Tivio All-in-One"
+          --set "aio.labels.org.opencontainers.image.description=Tivio backend for the Nuvio apps in one container: database, auth, API, storage, functions, Tivio and proxy"
+          --set "aio.labels.org.opencontainers.image.source=$SOURCE_URL"
+          --set "aio.labels.org.opencontainers.image.revision=$COMMIT"
+          --set "aio.labels.org.opencontainers.image.licenses=Apache-2.0"
+          --set tivio.cache-from=type=gha,scope=aio-tivio-multiarch
+          --set tivio.cache-to=type=gha,mode=max,scope=aio-tivio-multiarch
+          --set aio.cache-from=type=gha,scope=aio-multiarch
+          --set aio.cache-to=type=gha,mode=min,scope=aio-multiarch
+
+      - name: Check the published image
+        run: |
+          image="$REGISTRY/$IMAGE_NAME:sha-$COMMIT"
+          docker buildx imagetools inspect "$image"
+          platforms=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' |
+            jq -r '[.manifests[] | select(.platform.os == "linux") | "\(.platform.os)/\(.platform.architecture)"] | sort | join(",")')
+          [ "$platforms" = "linux/amd64,linux/arm64" ] || { echo "unexpected platforms: $platforms" >&2; exit 1; }
+          source=$(docker buildx imagetools inspect "$image" --format '{{json .Image}}' |
+            jq -r '."linux/amd64".config.Labels."org.opencontainers.image.source"')
+          [ "$source" = "https://github.com/$GITHUB_REPOSITORY" ] || { echo "unexpected source label: $source" >&2; exit 1; }

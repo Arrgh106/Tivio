@@ -4,12 +4,14 @@ set -eu
 # Run from the repository root: image pins from versions.env, settings from .env.
 : "${COMPOSE_ENV_FILES:=versions.env,.env}"
 export COMPOSE_ENV_FILES
+# Compose or All-in-One: tests/lib/target.sh.
+. "$(dirname "$0")/lib/target.sh"
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
 query() {
-    docker compose exec -T db psql -U supabase_admin -d postgres -Atc "$1"
+    tivio_exec db psql -U supabase_admin -d postgres -Atc "$1"
 }
 
 latest_migration=""
@@ -35,7 +37,7 @@ for migration in database/migrations/*.sql; do
     applied=$(query "select exists(select 1 from tivio_migrations.schema_migrations where version='$version')")
     if [ "$applied" = "f" ]; then
         echo "Applying pre-upgrade migration $name"
-        docker compose exec -T db psql -v ON_ERROR_STOP=1 -U supabase_admin -d postgres < "$migration"
+        tivio_exec db psql -v ON_ERROR_STOP=1 -U supabase_admin -d postgres < "$migration"
     fi
 done
 
@@ -47,7 +49,7 @@ trap cleanup EXIT
 
 query "insert into public.avatar_catalog (id, display_name, storage_path, category) values ('$fixture_id', 'Upgrade Smoke', 'upgrade-smoke.png', 'test')" >/dev/null
 
-./tivio migrate
+tivio_cli migrate
 
 [ "$(query "select count(*) from tivio_migrations.schema_migrations")" = "$expected_migrations" ] || {
     echo "Upgrade did not apply every migration" >&2
@@ -59,7 +61,7 @@ query "insert into public.avatar_catalog (id, display_name, storage_path, catego
 }
 
 before=$(query "select count(*) from tivio_migrations.schema_migrations")
-./tivio migrate >/dev/null
+tivio_cli migrate >/dev/null
 after=$(query "select count(*) from tivio_migrations.schema_migrations")
 [ "$after" = "$before" ] || {
     echo "Migration rerun was not idempotent" >&2

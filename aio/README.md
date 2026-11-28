@@ -247,3 +247,30 @@ container, start it, then `docker exec CONTAINER tivio restore NAME --yes`
 
 `usr/local/lib/tivio-aio/healthcheck`: every longrun up and ready in s6,
 `/manage/healthz`, the gateway's discovery answer and Caddy on port 80.
+
+## Tests and publishing
+
+The `aio` job of `.github/workflows/validate.yml` builds the amd64 image
+(and the Tivio image of the same checkout, `tivio:ci`) with `aio/build.sh`
+and runs, against `AIO_IMAGE=tivio-aio:ci`:
+
+- `tests/smoke-aio.sh`: the Compose smoke suite with unchanged asserts,
+  through `tests/lib/target.sh` (settings and keys the container resolved
+  from `/config`, exec wrapper `tests/lib/aio-exec`, the tool in the
+  container for `./tivio`). The container uses the host network (ports 80,
+  3000, 3001, 5000, 5001, 5432, 8000, 8080, 9000, 9999 must be free); the
+  upgrade case starts with every migration but the latest.
+- `tests/aio-config-hardening.sh`: the settings-file hardening.
+- `tests/aio-review-focus.sh`: clean `docker stop` and restart without
+  recovery, refused restore of another installation's backup, `/config`
+  owned by PUID 99 / PGID 100.
+- `tests/smoke-aio-migrate.sh`: Compose → All-in-One → Compose.
+
+`tests/unit-aio-env.sh` (static job, no image) checks that every service of
+the `service` script gets the environment of its Compose service.
+
+`.github/workflows/publish-aio.yml` builds linux/amd64 and linux/arm64 and
+pushes `ghcr.io/arrgh106/tivio-aio:latest` and `:sha-<commit>` after a green
+Validate run of a push to `main`. Renovate (`renovate.json`) proposes updates
+of the pins in `versions.env` and of the GitHub Actions; nothing is merged
+automatically.

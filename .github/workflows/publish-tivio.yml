@@ -1,5 +1,7 @@
 name: Publish Tivio image
 
+# versions.env: the test job runs its database (scripts/test-db.sh) with
+# DB_IMAGE from there; the image itself does not read it.
 on:
   push:
     branches:
@@ -7,11 +9,15 @@ on:
     paths:
       - "services/tivio/**"
       - "database/migrations/**"
+      - "versions.env"
+      - "tests/assert-tivio-schema.sh"
       - ".github/workflows/publish-tivio.yml"
   pull_request:
     paths:
       - "services/tivio/**"
       - "database/migrations/**"
+      - "versions.env"
+      - "tests/assert-tivio-schema.sh"
       - ".github/workflows/publish-tivio.yml"
   workflow_dispatch:
 

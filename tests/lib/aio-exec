@@ -1,0 +1,26 @@
+#!/bin/sh
+# Exec wrapper of the smoke tests for the All-in-One container
+# (tests/lib/target.sh), TIVIO_AIO_CONTAINER names it:
+#   aio-exec db PROGRAM ARG...       as root, Postgres on the local socket
+#                                    (password from TIVIO_ENV_FILE, passed in
+#                                    the environment, never in argv)
+#   aio-exec storage PROGRAM ARG...  as the Storage user (/var/lib/storage is
+#                                    /config/storage)
+set -eu
+container=${TIVIO_AIO_CONTAINER:?set TIVIO_AIO_CONTAINER}
+service=${1:?usage: aio-exec SERVICE PROGRAM ARG...}
+shift
+case "$service" in
+    db)
+        PGPASSWORD=$(grep '^POSTGRES_PASSWORD=' "${TIVIO_ENV_FILE:?}" | tail -n 1 | cut -d= -f2-)
+        export PGPASSWORD
+        exec docker exec -i -e PGPASSWORD -e PGHOST=/var/run/postgresql -e PGPORT=5432 "$container" "$@"
+        ;;
+    storage)
+        exec docker exec -i -u tivio-storage "$container" "$@"
+        ;;
+    *)
+        echo "aio-exec: unknown service: $service" >&2
+        exit 2
+        ;;
+esac
