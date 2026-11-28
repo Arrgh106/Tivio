@@ -38,6 +38,7 @@ jobs:
           sh -n tests/smoke-upgrade.sh
           sh -n tests/smoke-workflows.sh
           sh -n tests/smoke-tivio.sh
+          sh -n tests/smoke-tivio-upgrade.sh
       - name: Validate Compose
         run: |
           docker compose config --quiet

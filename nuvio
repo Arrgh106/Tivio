@@ -350,7 +350,11 @@ start_stack() {
     docker compose up -d --wait $base_services
     migrate
     configure_instance
-    docker compose up -d --wait
+    # --remove-orphans drops containers of services no longer in the compose
+    # files, notably the former account-dashboard (it would keep the old
+    # routes alive and, in local mode, hold port 3000). Services of disabled
+    # profiles are still defined and therefore kept.
+    docker compose up -d --wait --remove-orphans
 }
 
 print_external_proxy_instructions() {
@@ -575,6 +579,7 @@ migrate() {
 configure_instance() {
     require_env
     require_docker
+    ensure_tivio_secrets
     db_name=$(env_value POSTGRES_DB)
     catalog_url=$(env_value DEFAULT_CATALOG_URL 2>/dev/null || true)
     if [ -z "$catalog_url" ]; then
@@ -597,20 +602,26 @@ SET value = excluded.value,
 SQL
 
     # Migration 12 creates the role without a password; Tivio logs in with
-    # TIVIO_DB_PASSWORD. Passed as a psql variable and quoted by psql itself.
+    # TIVIO_DB_PASSWORD. The password goes through stdin (printf is a shell
+    # builtin, so it never appears in a process list), is quoted by psql, and
+    # the session keeps the statement out of the server log, pgaudit and
+    # pg_stat_statements (which would otherwise store it in plain text).
     tivio_db_password=$(env_value TIVIO_DB_PASSWORD 2>/dev/null || true)
     case "$tivio_db_password" in
-        "") die "TIVIO_DB_PASSWORD is not configured; run ./nuvio up" ;;
+        ""|generate-me) die "TIVIO_DB_PASSWORD is not configured; run ./nuvio up" ;;
         *[!0-9A-Za-z]*) die "TIVIO_DB_PASSWORD may only contain letters and digits" ;;
     esac
-    docker compose exec -T db psql \
+    {
+        printf '%s\n' "SET log_statement = 'none';" \
+            "SET pgaudit.log = 'none';" \
+            "SET pg_stat_statements.track_utility = off;"
+        printf '\\set tivio_password %s\n' "$tivio_db_password"
+        printf '%s\n' "ALTER ROLE tivio_app WITH PASSWORD :'tivio_password';"
+    } | docker compose exec -T db psql \
         -q \
         -v ON_ERROR_STOP=1 \
-        -v "tivio_password=$tivio_db_password" \
         -U supabase_admin \
-        -d "$db_name" <<'SQL'
-ALTER ROLE tivio_app WITH PASSWORD :'tivio_password';
-SQL
+        -d "$db_name"
 }
 
 seed_avatar_assets() {
@@ -727,7 +738,8 @@ startup_doctor() {
 credentials() {
     require_env
     backend_url=$(env_value SUPABASE_PUBLIC_URL)
-    echo "Tivio web UI:      $(tivio_url)/manage"
+    tivio_base_url=$(tivio_url)
+    echo "Tivio web UI:      ${tivio_base_url%/}/manage"
     echo "Backend URL:       $backend_url"
     echo "Discovery endpoint: ${backend_url%/}/.well-known/nuvio"
     echo "Publishable key:   $(env_value ANON_KEY)"
@@ -807,6 +819,8 @@ backup() {
     require_env
     require_docker
     command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required"
+    ensure_tivio_secrets
+    ensure_tivio_proxy_hops
     ensure_external_proxy_network
     stop_writers
     trap 'docker compose up -d >/dev/null 2>&1 || true' 0 1 2 15
@@ -835,6 +849,8 @@ restore() {
     backup_dir=$1
     shift
     [ "${1:-}" = "--yes" ] || die "restore is destructive; rerun with: ./nuvio restore $backup_dir --yes"
+    ensure_tivio_secrets
+    ensure_tivio_proxy_hops
 
     case "$backup_dir" in
         /*) ;;
@@ -933,7 +949,7 @@ Commands:
   doctor                                  Check Tivio, Discovery, Auth, REST, Storage, and Functions
   credentials                             Show Tivio, client, and Studio details
   import-account [--email EMAIL] [--yes]  Import an official Nuvio account
-  backup                                  Back up database and local Storage
+  backup                                  Back up database (with Tivio) and local Storage
   restore BACKUP_DIR --yes                Restore database and local Storage
   pull                                    Pull pinned container images
 EOF
