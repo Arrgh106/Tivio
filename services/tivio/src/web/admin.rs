@@ -1,6 +1,7 @@
 //! Super-admin pages under `/manage/verwaltung`: accounts (create with an
 //! invitation link, reset link, ban, delete, admin rights), all sources and
-//! the audit log.
+//! the audit log. Submissions and the management of single sources and of
+//! an account's sources are in [`super::admin_sources`].
 //!
 //! Everything here is for admins only; everyone else gets `404`, like an
 //! unknown page. Invitation and reset links are shown once on the response
@@ -60,7 +61,7 @@ pub fn routes() -> Router<AppState> {
         .route("/manage/verwaltung/protokoll", get(audit_log))
 }
 
-fn internal(lang: Lang, e: impl std::fmt::Display) -> Response {
+pub(super) fn internal(lang: Lang, e: impl std::fmt::Display) -> Response {
     tracing::error!(error = %e, "Verwaltung: Fehler");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -74,7 +75,7 @@ fn back() -> Response {
 }
 
 /// The signed-in account, if it is an admin; `404` otherwise.
-pub struct Admin(Account);
+pub struct Admin(pub Account);
 
 impl FromRequestParts<AppState> for Admin {
     type Rejection = Response;
@@ -90,7 +91,7 @@ impl FromRequestParts<AppState> for Admin {
 
 /// The account in the `{id}` of the route; `404` unless it exists and is
 /// not deleted. Extract it after [`Admin`].
-pub struct Target(AccountRow);
+pub struct Target(pub AccountRow);
 
 impl FromRequestParts<AppState> for Target {
     type Rejection = Response;
@@ -127,7 +128,7 @@ async fn lost_admin(state: &AppState, actor: &Actor) -> Option<Response> {
 }
 
 /// How an account is named in the admin pages: display name, else e-mail.
-fn label(display_name: Option<&str>, email: &str, viewer: &Actor) -> String {
+pub(super) fn label(display_name: Option<&str>, email: &str, viewer: &Actor) -> String {
     db::account_label(display_name, Some(email), viewer)
 }
 
@@ -690,6 +691,8 @@ struct SourceView {
     name: String,
     kind: &'static str,
     owner: String,
+    status: &'static str,
+    status_label: &'static str,
     profiles: i64,
     grants: i64,
 }
@@ -714,6 +717,8 @@ pub async fn sources(State(state): State<AppState>, lang: Lang, Admin(account): 
             name: s.name,
             kind: kind_label(s.kind),
             owner: s.owner,
+            status: super::sources::status_value(s.status),
+            status_label: super::sources::status_label(t, s.status),
             profiles: s.profiles,
             grants: s.grants,
         })

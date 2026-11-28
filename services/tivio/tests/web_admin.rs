@@ -1424,3 +1424,1094 @@ async fn admin_times_are_shown_in_the_configured_zone() {
     assert!(row.contains("01.07.2025, 12:15:30"), "{row}");
     assert!(!html.contains("UTC"), "{html}");
 }
+
+// ---------------------------------------------------------------------------
+// Submissions and the central management of sources (Task 4)
+// ---------------------------------------------------------------------------
+
+/// Tests in this file that change how many sources are submitted hold this
+/// lock, so the navigation count can be compared with the database.
+static SUBMISSIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn user_actor(user_id: UserId) -> Actor {
+    Actor {
+        user_id,
+        is_admin: false,
+    }
+}
+
+fn admin_actor(user_id: UserId) -> Actor {
+    Actor {
+        user_id,
+        is_admin: true,
+    }
+}
+
+async fn set_display_name(pool: &PgPool, user: UserId, name: &str) {
+    sqlx::query(
+        "INSERT INTO tivio.accounts_meta (user_id, display_name) VALUES ($1, $2)
+         ON CONFLICT (user_id) DO UPDATE SET display_name = excluded.display_name",
+    )
+    .bind(user)
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A source of `owner`, created in the database (private, or accepted for
+/// an admin).
+async fn owned_source(
+    state: &tivio::AppState,
+    owner: UserId,
+    kind: SourceType,
+    name: &str,
+    url: &str,
+) -> uuid::Uuid {
+    let actor = db::load_actor(&state.db, owner).await.unwrap().unwrap();
+    db::create_source(
+        &state.db,
+        &common::SECRET_KEY,
+        &actor,
+        owner,
+        NewSource {
+            kind,
+            name: name.to_owned(),
+            internal_url: None,
+            public_url: url.to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+async fn xtream_access(
+    state: &tivio::AppState,
+    owner: UserId,
+    source: uuid::Uuid,
+    label: &str,
+) -> uuid::Uuid {
+    let actor = db::load_actor(&state.db, owner).await.unwrap().unwrap();
+    db::create_access(
+        &state.db,
+        &common::SECRET_KEY,
+        &actor,
+        source,
+        label,
+        &AccessCredential::Xtream {
+            username: "xt-user".to_owned(),
+            password: "xt-pass".to_owned(),
+        },
+    )
+    .await
+    .unwrap()
+}
+
+async fn submit(state: &tivio::AppState, owner: UserId, source: uuid::Uuid) {
+    db::submit_source(&state.db, PUBLIC_URL, &user_actor(owner), source)
+        .await
+        .unwrap();
+}
+
+async fn accept(state: &tivio::AppState, admin: UserId, source: uuid::Uuid) {
+    db::accept_source(&state.db, PUBLIC_URL, &admin_actor(admin), source)
+        .await
+        .unwrap();
+}
+
+async fn source_status(pool: &PgPool, source: uuid::Uuid) -> Option<db::SourceStatus> {
+    sqlx::query_scalar("SELECT status FROM tivio.sources WHERE id = $1")
+        .bind(source)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
+async fn holder(pool: &PgPool, access: uuid::Uuid) -> Option<Option<UserId>> {
+    sqlx::query_scalar("SELECT granted_to FROM tivio.source_accesses WHERE id = $1")
+        .bind(access)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
+async fn submitted_count(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM tivio.sources WHERE status = 'submitted'")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Labels of a source's accesses.
+async fn access_labels(pool: &PgPool, source: uuid::Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT label FROM tivio.source_accesses WHERE source_id = $1 ORDER BY label",
+    )
+    .bind(source)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// An Xtream panel that accepts `xt-user`/`xt-pass` only.
+async fn xtream_server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/player_api.php"))
+        .and(query_param("username", "xt-user"))
+        .and(query_param("password", "xt-pass"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"user_info": {"auth": 1, "username": "xt-user"}})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/player_api.php"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"user_info": {"auth": 0}})))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The sidebar badge of "Einreichungen" in a page, if any.
+fn submissions_badge(html: &str) -> Option<i64> {
+    let link = html.find(r#"href="/manage/verwaltung/einreichungen""#)?;
+    let rest = &html[link..];
+    let rest = &rest[..rest.find("</a>").unwrap()];
+    let start = rest.find("data-badge=\"")? + "data-badge=\"".len();
+    let end = rest[start..].find('"').unwrap();
+    Some(rest[start..start + end].parse().unwrap())
+}
+
+/// The `<li>` that starts with `marker`.
+fn item<'a>(html: &'a str, marker: &str) -> &'a str {
+    let start = html
+        .find(marker)
+        .unwrap_or_else(|| panic!("{marker}: {html}"));
+    let rest = &html[start..];
+    &rest[..rest.find("</li>").unwrap()]
+}
+
+#[tokio::test]
+async fn non_admin_gets_404_on_admin_source_routes() {
+    let Some((db_url, _gotrue, state)) = setup("non_admin_gets_404_on_admin_source_routes").await
+    else {
+        return;
+    };
+    let _lock = SUBMISSIONS.lock().await;
+    let (user, _) = common::create_user(&db_url).await;
+    let (owner, _) = common::create_user(&db_url).await;
+    let source = owned_source(
+        &state,
+        owner,
+        SourceType::Xtream,
+        "IPTV",
+        "https://iptv.example",
+    )
+    .await;
+    let access = xtream_access(&state, owner, source, "gast1").await;
+    submit(&state, owner, source).await;
+    let app = app(state.clone());
+
+    let gets = [
+        "/manage/verwaltung/einreichungen".to_owned(),
+        format!("/manage/verwaltung/quellen/{source}"),
+        format!("/manage/verwaltung/konten/{owner}/quellen"),
+        format!("/manage/verwaltung/konten/{owner}/quellen/neu"),
+        format!("/manage/verwaltung/konten/{user}/quellen"),
+    ];
+    let posts = [
+        format!("/manage/verwaltung/quellen/{source}/annehmen"),
+        format!("/manage/verwaltung/quellen/{source}/ablehnen"),
+        format!("/manage/verwaltung/quellen/{source}"),
+        format!("/manage/verwaltung/quellen/{source}/test"),
+        format!("/manage/verwaltung/quellen/{source}/zugaenge"),
+        format!("/manage/verwaltung/quellen/{source}/zugaenge/{access}"),
+        format!("/manage/verwaltung/quellen/{source}/zugaenge/{access}/vergeben"),
+        format!("/manage/verwaltung/quellen/{source}/zugaenge/{access}/zuruecknehmen"),
+        format!("/manage/verwaltung/quellen/{source}/zugaenge/{access}/loeschen"),
+        format!("/manage/verwaltung/quellen/{source}/loeschen"),
+        format!("/manage/verwaltung/konten/{owner}/quellen/neu"),
+        format!("/manage/verwaltung/konten/{owner}/quellen/{source}/profile/1"),
+    ];
+    let user_str = user.to_string();
+    let access_str = access.to_string();
+    let fields = [
+        ("kind", "xtream"),
+        ("name", "Gekapert"),
+        ("public_url", "https://evil.example"),
+        ("label", "x"),
+        ("username", "xt-user"),
+        ("password", "xt-pass"),
+        ("account", user_str.as_str()),
+        ("access", access_str.as_str()),
+    ];
+    // Neither another account nor the owner itself gets in.
+    for who in [user, owner] {
+        let b = browser(who);
+        for uri in &gets {
+            let (status, _) = send(&app, b.get(uri)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "GET {uri}");
+        }
+        for uri in &posts {
+            let (status, _) = send(&app, b.post(uri, &fields)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "POST {uri}");
+        }
+        // No link to the submissions either.
+        let (_, html) = send(&app, b.get("/manage/quellen")).await;
+        assert!(!html.contains("/manage/verwaltung/einreichungen"), "{html}");
+        assert!(audit_rows(&state.db, who).await.is_empty());
+    }
+    assert_eq!(
+        source_status(&state.db, source).await,
+        Some(db::SourceStatus::Submitted)
+    );
+    assert_eq!(holder(&state.db, access).await, Some(None));
+    assert_eq!(access_labels(&state.db, source).await, ["gast1"]);
+    let name: String = sqlx::query_scalar("SELECT name FROM tivio.sources WHERE id = $1")
+        .bind(source)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(name, "IPTV");
+    let owned: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tivio.sources WHERE owner_user_id = $1")
+            .bind(owner)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(owned, 1);
+}
+
+#[tokio::test]
+async fn submissions_are_accepted_and_rejected_with_the_nav_count() {
+    let Some((db_url, _gotrue, state)) =
+        setup("submissions_are_accepted_and_rejected_with_the_nav_count").await
+    else {
+        return;
+    };
+    let _lock = SUBMISSIONS.lock().await;
+    let admin = admin_user(&db_url, &state.db).await;
+    let (owner, _) = common::create_user(&db_url).await;
+    let (recipient, _) = common::create_user(&db_url).await;
+    set_display_name(&state.db, owner, "Ben Besitzer").await;
+    let iptv = owned_source(
+        &state,
+        owner,
+        SourceType::Xtream,
+        "Ben IPTV",
+        "https://iptv.example",
+    )
+    .await;
+    let gast1 = xtream_access(&state, owner, iptv, "gast1").await;
+    xtream_access(&state, owner, iptv, "gast2").await;
+    let plex = owned_source(
+        &state,
+        owner,
+        SourceType::Plex,
+        "Ben Plex",
+        "https://plex.example",
+    )
+    .await;
+    let before = submitted_count(&state.db).await;
+    submit(&state, owner, iptv).await;
+    submit(&state, owner, plex).await;
+    let app = app(state.clone());
+    let a = browser(admin);
+
+    let (status, html) = send(&app, a.get("/manage/verwaltung/einreichungen")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(submissions_badge(&html), Some(before + 2), "nav count");
+    let card = item(&html, &format!(r#"data-submission="{iptv}""#));
+    assert!(card.contains("Ben IPTV"), "{card}");
+    assert!(card.contains("Ben Besitzer"), "{card}");
+    assert!(card.contains("Xtream"), "{card}");
+    assert!(card.contains(r#"data-accesses="2""#), "{card}");
+    assert!(
+        card.contains(&format!("/manage/verwaltung/quellen/{iptv}/annehmen")),
+        "{card}"
+    );
+    assert!(
+        card.contains(&format!("/manage/verwaltung/quellen/{iptv}/ablehnen")),
+        "{card}"
+    );
+    assert!(!card.contains("xt-pass"), "{card}");
+    assert!(
+        html.contains(&format!(r#"data-submission="{plex}""#)),
+        "{html}"
+    );
+    // The count is on every page of an admin, also outside the admin area.
+    let (_, html) = send(&app, a.get("/manage/quellen")).await;
+    assert_eq!(submissions_badge(&html), Some(before + 2), "{html}");
+
+    // Accept: back to the list, one fewer.
+    let response = app
+        .clone()
+        .oneshot(a.post(&format!("/manage/verwaltung/quellen/{iptv}/annehmen"), &[]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage/verwaltung/einreichungen");
+    assert_eq!(
+        source_status(&state.db, iptv).await,
+        Some(db::SourceStatus::Accepted)
+    );
+    let (_, html) = send(&app, a.get("/manage/verwaltung/einreichungen")).await;
+    assert!(
+        !html.contains(&format!(r#"data-submission="{iptv}""#)),
+        "{html}"
+    );
+    assert_eq!(submissions_badge(&html), Some(before + 1));
+
+    // Reject the other one; accepting it afterwards is not possible.
+    let (status, _) = send(
+        &app,
+        a.post(&format!("/manage/verwaltung/quellen/{plex}/ablehnen"), &[]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        source_status(&state.db, plex).await,
+        Some(db::SourceStatus::Rejected)
+    );
+    let (status, html) = send(
+        &app,
+        a.post(&format!("/manage/verwaltung/quellen/{plex}/annehmen"), &[]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        html.contains("Dieser Statuswechsel ist gerade nicht möglich"),
+        "{html}"
+    );
+    assert_eq!(
+        source_status(&state.db, plex).await,
+        Some(db::SourceStatus::Rejected)
+    );
+    let (_, html) = send(&app, a.get("/manage/verwaltung/einreichungen")).await;
+    let expected = if before == 0 { None } else { Some(before) };
+    assert_eq!(submissions_badge(&html), expected);
+
+    // Rejecting an accepted source again (from its page) drops the grants
+    // to other accounts.
+    let recipient_str = recipient.to_string();
+    let (status, _) = send(
+        &app,
+        a.post(
+            &format!("/manage/verwaltung/quellen/{iptv}/zugaenge/{gast1}/vergeben"),
+            &[("account", &recipient_str)],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(holder(&state.db, gast1).await, Some(Some(recipient)));
+    let response = app
+        .clone()
+        .oneshot(a.post(
+            &format!("/manage/verwaltung/quellen/{iptv}/ablehnen"),
+            &[("from", "source")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        format!("/manage/verwaltung/quellen/{iptv}")
+    );
+    assert_eq!(
+        source_status(&state.db, iptv).await,
+        Some(db::SourceStatus::Rejected)
+    );
+    assert_eq!(holder(&state.db, gast1).await, Some(None));
+
+    let rows = audit_rows(&state.db, admin).await;
+    let actions: Vec<(&str, &str)> = rows.iter().map(|r| (r.0.as_str(), r.1.as_str())).collect();
+    let iptv_target = format!("source:{iptv}");
+    let plex_target = format!("source:{plex}");
+    let gast1_target = format!("access:{gast1}");
+    assert_eq!(
+        actions,
+        [
+            ("source.accept", iptv_target.as_str()),
+            ("source.reject", plex_target.as_str()),
+            ("access.grant", gast1_target.as_str()),
+            ("access.grant_dropped", gast1_target.as_str()),
+            ("source.reject", iptv_target.as_str()),
+        ]
+    );
+    assert_eq!(rows[0].2["from"], "submitted");
+    assert_eq!(rows[2].2["to"], recipient_str.as_str());
+    assert_eq!(rows[4].2["from"], "accepted");
+}
+
+#[tokio::test]
+async fn admin_cannot_delete_accesses_of_other_owners() {
+    let Some((db_url, _gotrue, state)) =
+        setup("admin_cannot_delete_accesses_of_other_owners").await
+    else {
+        return;
+    };
+    let _lock = SUBMISSIONS.lock().await;
+    let admin = admin_user(&db_url, &state.db).await;
+    let (owner, _) = common::create_user(&db_url).await;
+    let source = owned_source(
+        &state,
+        owner,
+        SourceType::Xtream,
+        "IPTV",
+        "https://iptv.example",
+    )
+    .await;
+    let access = xtream_access(&state, owner, source, "gast1").await;
+    submit(&state, owner, source).await;
+    let app = app(state.clone());
+    let a = browser(admin);
+    let delete = format!("/manage/verwaltung/quellen/{source}/zugaenge/{access}/loeschen");
+
+    // Submitted, then accepted: never the admin's to delete.
+    for accepted in [false, true] {
+        if accepted {
+            accept(&state, admin, source).await;
+        }
+        let (status, html) =
+            send(&app, a.get(&format!("/manage/verwaltung/quellen/{source}"))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            html.contains(&format!(r#"data-access="{access}""#)),
+            "{html}"
+        );
+        assert!(!html.contains(&delete), "{html}");
+        let (status, _) = send(&app, a.post(&delete, &[])).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "accepted: {accepted}");
+        assert_eq!(access_labels(&state.db, source).await, ["gast1"]);
+    }
+    let actions: Vec<String> = audit_rows(&state.db, admin)
+        .await
+        .into_iter()
+        .map(|r| r.0)
+        .collect();
+    assert!(!actions.iter().any(|a| a == "access.delete"), "{actions:?}");
+
+    // At its own source the admin is the owner and may.
+    let own = owned_source(
+        &state,
+        admin,
+        SourceType::Xtream,
+        "Admin IPTV",
+        "https://iptv.example",
+    )
+    .await;
+    let own_access = xtream_access(&state, admin, own, "eigen").await;
+    let own_delete = format!("/manage/verwaltung/quellen/{own}/zugaenge/{own_access}/loeschen");
+    let (_, html) = send(&app, a.get(&format!("/manage/verwaltung/quellen/{own}"))).await;
+    assert!(html.contains(&own_delete), "{html}");
+    let (status, _) = send(&app, a.post(&own_delete, &[])).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(access_labels(&state.db, own).await.is_empty());
+    let rows = audit_rows(&state.db, admin).await;
+    let last = rows.last().unwrap();
+    assert_eq!(
+        (last.0.as_str(), last.1.clone()),
+        ("access.delete", format!("access:{own_access}"))
+    );
+}
+
+/// State with the production default: sources of non-admins may only reach
+/// public addresses.
+async fn guarded_setup(test: &str) -> Option<(String, tivio::AppState)> {
+    let db_url = common::db_url(test)?;
+    let mut config = common::config(&db_url, "http://127.0.0.1:9");
+    config.allow_private_sources = false;
+    let state = tivio::AppState::new(config, common::pool(&db_url).await);
+    Some((db_url, state))
+}
+
+#[tokio::test]
+async fn admin_access_checks_use_the_owners_address_policy() {
+    let Some((db_url, state)) =
+        guarded_setup("admin_access_checks_use_the_owners_address_policy").await
+    else {
+        return;
+    };
+    let _lock = SUBMISSIONS.lock().await;
+    let server = xtream_server().await;
+    let admin = admin_user(&db_url, &state.db).await;
+    let (owner, _) = common::create_user(&db_url).await;
+    // A non-admin's source pointing into the private network (loopback).
+    let source = owned_source(&state, owner, SourceType::Xtream, "Lokal", &server.uri()).await;
+    let existing = xtream_access(&state, owner, source, "gast1").await;
+    submit(&state, owner, source).await;
+    accept(&state, admin, source).await;
+    let app = app(state.clone());
+    let a = browser(admin);
+    let login = [
+        ("label", "neu"),
+        ("username", "xt-user"),
+        ("password", "xt-pass"),
+    ];
+
+    let (status, html) = send(
+        &app,
+        a.post(
+            &format!("/manage/verwaltung/quellen/{source}/zugaenge"),
+            &login,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("Adresse nicht erlaubt"), "{html}");
+    assert_eq!(access_labels(&state.db, source).await, ["gast1"]);
+    let (status, html) = send(
+        &app,
+        a.post(
+            &format!("/manage/verwaltung/quellen/{source}/zugaenge/{existing}"),
+            &login,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("Adresse nicht erlaubt"), "{html}");
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/manage/verwaltung/quellen/{source}/test"))
+                .header(header::COOKIE, &a.cookie)
+                .header("x-csrf-token", &a.csrf)
+                .header("hx-request", "true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("Adresse nicht erlaubt"), "{html}");
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "a blocked source reached the server"
+    );
+    assert!(audit_rows(&state.db, admin).await.is_empty());
+
+    // The same address works for the admin's own source.
+    let own = owned_source(
+        &state,
+        admin,
+        SourceType::Xtream,
+        "Admin lokal",
+        &server.uri(),
+    )
+    .await;
+    let response = app
+        .clone()
+        .oneshot(a.post(
+            &format!("/manage/verwaltung/quellen/{own}/zugaenge"),
+            &login,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        format!("/manage/verwaltung/quellen/{own}")
+    );
+    assert_eq!(access_labels(&state.db, own).await, ["neu"]);
+    assert!(!server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn admin_grants_accesses_of_accepted_sources() {
+    let Some((db_url, _gotrue, state)) = setup("admin_grants_accesses_of_accepted_sources").await
+    else {
+        return;
+    };
+    let _lock = SUBMISSIONS.lock().await;
+    let server = xtream_server().await;
+    let admin = admin_user(&db_url, &state.db).await;
+    let (owner, _) = common::create_user(&db_url).await;
+    let (bea, _) = common::create_user(&db_url).await;
+    let (carl, carl_email) = common::create_user(&db_url).await;
+    set_display_name(&state.db, bea, "Bea Empfängerin").await;
+    let source = owned_source(&state, owner, SourceType::Xtream, "IPTV", &server.uri()).await;
+    let gast1 = xtream_access(&state, owner, source, "gast1").await;
+    let gast2 = xtream_access(&state, owner, source, "gast2").await;
+    let app = app(state.clone());
+    let a = browser(admin);
+    let page = format!("/manage/verwaltung/quellen/{source}");
+    let grant1 = format!("{page}/zugaenge/{gast1}/vergeben");
+    let (bea_s, carl_s) = (bea.to_string(), carl.to_string());
+
+    // Not accepted yet: no grant UI, and the db refuses.
+    submit(&state, owner, source).await;
+    let (_, html) = send(&app, a.get(&page)).await;
+    assert!(!html.contains(&grant1), "{html}");
+    let (status, _) = send(&app, a.post(&grant1, &[("account", &bea_s)])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(holder(&state.db, gast1).await, Some(None));
+
+    accept(&state, admin, source).await;
+    let (status, html) = send(&app, a.get(&page)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(&grant1), "{html}");
+    assert!(html.contains(r#"name="account""#), "{html}");
+    assert!(html.contains("Bea Empfängerin"), "{html}");
+    assert!(html.contains(&carl_email), "{html}");
+    assert!(!html.contains(" selected"), "nothing preselected: {html}");
+    assert!(!html.contains("xt-pass"), "{html}");
+
+    let response = app
+        .clone()
+        .oneshot(a.post(&grant1, &[("account", &bea_s)]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), page);
+    assert_eq!(holder(&state.db, gast1).await, Some(Some(bea)));
+    // Shown as granted to Bea, without a second grant form.
+    let (_, html) = send(&app, a.get(&page)).await;
+    let row = item(&html, &format!(r#"data-access="{gast1}""#));
+    assert!(row.contains("Bea Empfängerin"), "{row}");
+    assert!(!row.contains("/vergeben"), "{row}");
+    assert!(
+        row.contains(&format!("{page}/zugaenge/{gast1}/zuruecknehmen")),
+        "{row}"
+    );
+
+    // A second grant of the same access to someone else: refused, not moved.
+    let (status, html) = send(&app, a.post(&grant1, &[("account", &carl_s)])).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        html.contains("schon an ein anderes Konto vergeben"),
+        "{html}"
+    );
+    assert_eq!(holder(&state.db, gast1).await, Some(Some(bea)));
+    // Unknown or missing target accounts.
+    for bad in [
+        uuid::Uuid::new_v4().to_string(),
+        "kaputt".to_owned(),
+        String::new(),
+    ] {
+        let (status, _) = send(
+            &app,
+            a.post(
+                &format!("{page}/zugaenge/{gast2}/vergeben"),
+                &[("account", &bad)],
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+    assert_eq!(holder(&state.db, gast2).await, Some(None));
+
+    // Revoke.
+    let (status, _) = send(
+        &app,
+        a.post(&format!("{page}/zugaenge/{gast1}/zuruecknehmen"), &[]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(holder(&state.db, gast1).await, Some(None));
+
+    // A new access and an overwrite, checked against the server; the
+    // content is never shown.
+    let response = app
+        .clone()
+        .oneshot(a.post(
+            &format!("{page}/zugaenge"),
+            &[
+                ("label", "gast3"),
+                ("username", "xt-user"),
+                ("password", "xt-pass"),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        access_labels(&state.db, source).await,
+        ["gast1", "gast2", "gast3"]
+    );
+    let (status, html) = send(
+        &app,
+        a.post(
+            &format!("{page}/zugaenge"),
+            &[
+                ("label", "gast4"),
+                ("username", "xt-user"),
+                ("password", "falsch-geheim"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!html.contains("falsch-geheim"), "{html}");
+    let (status, _) = send(
+        &app,
+        a.post(
+            &format!("{page}/zugaenge/{gast2}"),
+            &[("username", "xt-user"), ("password", "xt-pass")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (_, html) = send(&app, a.get(&page)).await;
+    assert!(
+        !html.contains("xt-pass") && !html.contains("xt-user"),
+        "{html}"
+    );
+
+    let rows = audit_rows(&state.db, admin).await;
+    let actions: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(
+        actions,
+        [
+            "access.grant",
+            "access.grant_dropped",
+            "access.create",
+            "access.update"
+        ]
+    );
+    assert_eq!(rows[0].2["to"], bea_s.as_str());
+    assert_eq!(rows[1].2["reason"], "revoked");
+    assert_eq!(rows[2].2["label"], "gast3");
+    assert!(!rows.iter().any(|r| r.2.to_string().contains("xt-pass")));
+}
+
+async fn insert_profile(pool: &PgPool, user: UserId, index: i32, name: &str) {
+    sqlx::query(
+        "INSERT INTO public.profiles (user_id, profile_index, profile_id, name)
+         VALUES ($1, $2, $2, $3)",
+    )
+    .bind(user)
+    .bind(index)
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn assigned_access(
+    pool: &PgPool,
+    source: uuid::Uuid,
+    user: UserId,
+    index: i16,
+) -> Option<uuid::Uuid> {
+    sqlx::query_scalar(
+        "SELECT access_id FROM tivio.profile_sources
+          WHERE source_id = $1 AND user_id = $2 AND profile_index = $3",
+    )
+    .bind(source)
+    .bind(user)
+    .bind(index)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn admin_manages_the_sources_and_profiles_of_an_account() {
+    let Some((db_url, _gotrue, state)) =
+        setup("admin_manages_the_sources_and_profiles_of_an_account").await
+    else {
+        return;
+    };
+    let _lock = SUBMISSIONS.lock().await;
+    let admin = admin_user(&db_url, &state.db).await;
+    let (owner, _) = common::create_user(&db_url).await;
+    let (bea, _) = common::create_user(&db_url).await;
+    insert_profile(&state.db, bea, 2, "Kinder").await;
+    // The owner's accepted source with one access granted to Bea, one free.
+    let shared = owned_source(
+        &state,
+        owner,
+        SourceType::Xtream,
+        "Geteiltes IPTV",
+        "https://iptv.example",
+    )
+    .await;
+    let for_bea = xtream_access(&state, owner, shared, "bea").await;
+    let free = xtream_access(&state, owner, shared, "frei").await;
+    submit(&state, owner, shared).await;
+    accept(&state, admin, shared).await;
+    db::grant_access(&state.db, &admin_actor(admin), for_bea, bea)
+        .await
+        .unwrap();
+    // Bea's own private source.
+    let own = owned_source(
+        &state,
+        bea,
+        SourceType::Plex,
+        "Beas Plex",
+        "https://plex.example",
+    )
+    .await;
+    let app = app(state.clone());
+    let a = browser(admin);
+    let page = format!("/manage/verwaltung/konten/{bea}/quellen");
+
+    let (_, accounts) = send(&app, a.get("/manage/verwaltung")).await;
+    assert!(
+        accounts.contains(&format!(r#"href="{page}""#)),
+        "{accounts}"
+    );
+    let (status, html) = send(&app, a.get(&page)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(&format!(r#"data-source="{own}""#)), "{html}");
+    assert!(
+        html.contains(&format!(r#"data-source="{shared}""#)),
+        "{html}"
+    );
+    assert!(html.contains("Kinder"), "{html}");
+    assert!(
+        html.contains(&format!("{page}/{shared}/profile/2")),
+        "{html}"
+    );
+    assert!(html.contains(&format!(r#"value="{for_bea}""#)), "{html}");
+    assert!(
+        !html.contains(&format!(r#"value="{free}""#)),
+        "only Bea's accesses: {html}"
+    );
+    assert!(!html.contains(" selected"), "nothing preselected: {html}");
+
+    // Assign and remove a profile.
+    let assign = format!("{page}/{shared}/profile/2");
+    let for_bea_s = for_bea.to_string();
+    let response = app
+        .clone()
+        .oneshot(a.post(&assign, &[("access", &for_bea_s)]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), page);
+    assert_eq!(
+        assigned_access(&state.db, shared, bea, 2).await,
+        Some(for_bea)
+    );
+    let managed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.addons
+          WHERE user_id = $1 AND profile_id = 2 AND managed_by = 'tivio'",
+    )
+    .bind(bea)
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    assert_eq!(managed, 1);
+    let (_, html) = send(&app, a.get(&page)).await;
+    assert!(html.contains("Nutzt: bea"), "{html}");
+    // An access not granted to Bea is refused.
+    let free_s = free.to_string();
+    let (status, _) = send(
+        &app,
+        a.post(
+            &format!("{page}/{shared}/profile/1"),
+            &[("access", &free_s)],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(assigned_access(&state.db, shared, bea, 1).await, None);
+    let (status, _) = send(&app, a.post(&assign, &[("action", "remove")])).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(assigned_access(&state.db, shared, bea, 2).await, None);
+
+    // A new source for Bea: hers, private, no internal address (she is no admin).
+    let new_page = format!("{page}/neu");
+    let (status, html) = send(&app, a.get(&new_page)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(&format!(r#"action="{new_page}""#)), "{html}");
+    assert!(!html.contains(r#"name="internal_url""#), "{html}");
+    let (status, _) = send(
+        &app,
+        a.post(
+            &new_page,
+            &[
+                ("kind", "xtream"),
+                ("name", "Neu"),
+                ("public_url", "https://neu.example"),
+                ("internal_url", "http://10.0.0.5"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let response = app
+        .clone()
+        .oneshot(a.post(
+            &new_page,
+            &[
+                ("kind", "xtream"),
+                ("name", "Neu"),
+                ("public_url", "https://neu.example"),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let created = uuid::Uuid::parse_str(
+        location(&response)
+            .strip_prefix("/manage/verwaltung/quellen/")
+            .unwrap(),
+    )
+    .unwrap();
+    let (created_owner, status): (UserId, db::SourceStatus) =
+        sqlx::query_as("SELECT owner_user_id, status FROM tivio.sources WHERE id = $1")
+            .bind(created)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!((created_owner, status), (bea, db::SourceStatus::Private));
+
+    // Editing a foreign accepted source keeps its status and grants.
+    let response = app
+        .clone()
+        .oneshot(a.post(
+            &format!("/manage/verwaltung/quellen/{shared}"),
+            &[
+                ("name", "Umbenannt"),
+                ("public_url", "https://anders.example"),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let (name, url, status): (String, String, db::SourceStatus) =
+        sqlx::query_as("SELECT name, public_url, status FROM tivio.sources WHERE id = $1")
+            .bind(shared)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        (name.as_str(), url.as_str(), status),
+        (
+            "Umbenannt",
+            "https://anders.example",
+            db::SourceStatus::Accepted
+        )
+    );
+    assert_eq!(holder(&state.db, for_bea).await, Some(Some(bea)));
+
+    // Deleting Bea's own source.
+    let response = app
+        .clone()
+        .oneshot(a.post(&format!("/manage/verwaltung/quellen/{own}/loeschen"), &[]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), page);
+    assert_eq!(source_status(&state.db, own).await, None);
+
+    let rows = audit_rows(&state.db, admin).await;
+    let actions: Vec<(&str, String)> = rows.iter().map(|r| (r.0.as_str(), r.1.clone())).collect();
+    assert_eq!(
+        actions,
+        [
+            ("source.assign", format!("source:{shared}")),
+            ("source.unassign", format!("source:{shared}")),
+            ("source.create", format!("source:{created}")),
+            ("source.update", format!("source:{shared}")),
+            ("source.delete", format!("source:{own}")),
+        ]
+    );
+    assert_eq!(rows[0].2["profile"], format!("profile:{bea}:2"));
+    assert_eq!(rows[2].2["owner"], bea.to_string());
+}
+
+#[tokio::test]
+async fn granting_admin_accepts_the_accounts_sources() {
+    let Some((db_url, gotrue, state)) = setup("granting_admin_accepts_the_accounts_sources").await
+    else {
+        return;
+    };
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&gotrue)
+        .await;
+    let _lock = SUBMISSIONS.lock().await;
+    let admin = admin_user(&db_url, &state.db).await;
+    let (user, _) = common::create_user(&db_url).await;
+    let private = owned_source(&state, user, SourceType::Xtream, "A", "https://a.example").await;
+    let submitted = owned_source(&state, user, SourceType::Xtream, "B", "https://b.example").await;
+    let rejected = owned_source(&state, user, SourceType::Xtream, "C", "https://c.example").await;
+    submit(&state, user, submitted).await;
+    submit(&state, user, rejected).await;
+    db::reject_source(&state.db, PUBLIC_URL, &admin_actor(admin), rejected)
+        .await
+        .unwrap();
+    let app = app(state.clone());
+    let (status, _) = send(
+        &app,
+        browser(admin).post(&format!("/manage/verwaltung/admins/{user}"), &[]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    for id in [private, submitted, rejected] {
+        assert_eq!(
+            source_status(&state.db, id).await,
+            Some(db::SourceStatus::Accepted)
+        );
+    }
+    let rows = audit_rows(&state.db, admin).await;
+    let mut accepted: Vec<(String, String, String)> = rows
+        .iter()
+        .filter(|r| r.0 == "source.accept")
+        .map(|r| {
+            (
+                r.1.clone(),
+                r.2["from"].as_str().unwrap().to_owned(),
+                r.2["reason"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    accepted.sort();
+    let mut expected = vec![
+        (format!("source:{private}"), "private", "owner_admin"),
+        (format!("source:{submitted}"), "submitted", "owner_admin"),
+        (format!("source:{rejected}"), "rejected", "owner_admin"),
+    ]
+    .into_iter()
+    .map(|(a, b, c)| (a, b.to_owned(), c.to_owned()))
+    .collect::<Vec<_>>();
+    expected.sort();
+    assert_eq!(accepted, expected);
+    assert!(rows.iter().any(|r| r.0 == "admin.grant"));
+}
+
+#[tokio::test]
+async fn all_sources_show_status_grants_and_link() {
+    let Some((db_url, _gotrue, state)) = setup("all_sources_show_status_grants_and_link").await
+    else {
+        return;
+    };
+    let _lock = SUBMISSIONS.lock().await;
+    let admin = admin_user(&db_url, &state.db).await;
+    let (owner, _) = common::create_user(&db_url).await;
+    let (bea, _) = common::create_user(&db_url).await;
+    let source = owned_source(
+        &state,
+        owner,
+        SourceType::Xtream,
+        "IPTV",
+        "https://iptv.example",
+    )
+    .await;
+    let access = xtream_access(&state, owner, source, "gast1").await;
+    submit(&state, owner, source).await;
+    accept(&state, admin, source).await;
+    db::grant_access(&state.db, &admin_actor(admin), access, bea)
+        .await
+        .unwrap();
+    let app = app(state.clone());
+    let (_, html) = send(&app, browser(admin).get("/manage/verwaltung/quellen")).await;
+    let card = item(&html, &format!(r#"data-source="{source}""#));
+    assert!(card.contains(r#"data-status="accepted""#), "{card}");
+    assert!(card.contains("Angenommen"), "{card}");
+    assert!(card.contains(r#"data-grants="1""#), "{card}");
+    assert!(
+        card.contains(&format!(r#"href="/manage/verwaltung/quellen/{source}""#)),
+        "{card}"
+    );
+}

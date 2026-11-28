@@ -1,0 +1,86 @@
+{%- macro source_card(t, csrf, base, s, own) -%}
+<li class="card" data-source="{{ s.id }}">
+  <div class="flex flex-wrap items-start justify-between gap-4">
+    <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+      <h3 class="min-w-0 truncate text-base font-semibold">{{ s.name }}</h3>
+      <span class="tag">{{ s.kind }}</span>
+      {% if own %}
+      <span class="status-pill status-{{ s.status }}" data-status="{{ s.status }}">{{ s.status_label }}</span>
+      {% endif %}
+    </div>
+    <a href="/manage/verwaltung/quellen/{{ s.id }}" class="btn">{{ t.admin_open_source }}</a>
+  </div>
+  {% if s.accesses.is_empty() %}
+  <p class="mt-3 text-[0.8125rem] text-muted">{{ t.admin_profiles_no_access }}</p>
+  {% endif %}
+  <ul class="mt-4 divide-y divide-line-soft border-t border-line-soft">
+    {% for p in s.profiles %}
+    <li class="flex flex-wrap items-center justify-between gap-3 py-3" data-profile="{{ p.index }}">
+      <div class="flex min-w-0 items-center gap-3">
+        <svg class="avatar" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ p.color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="16" font-weight="600">{{ p.initial }}</text></svg>
+        <div class="min-w-0">
+          <p class="truncate text-sm font-semibold">{{ p.name }}</p>
+          <p class="truncate text-[0.8125rem] text-muted">{% if let Some(label) = p.current %}{{ t.source_profile_uses }}: {{ label }}{% else %}{{ t.source_profile_none }}{% endif %}</p>
+        </div>
+      </div>
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
+        {% if !s.accesses.is_empty() %}
+        <form method="post" action="{{ base }}/{{ s.id }}/profile/{{ p.index }}" class="flex min-w-0 flex-wrap items-center gap-2">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <select name="access" required aria-label="{{ t.source_access_choose }}" class="field-input field-select min-h-9 w-auto min-w-0 max-w-full py-1 text-sm">
+            <option value="">{{ t.source_access_choose }}</option>
+            {% for a in s.accesses %}
+            <option value="{{ a.id }}">{{ a.label }}</option>
+            {% endfor %}
+          </select>
+          <button type="submit" class="btn">{% if p.current.is_some() %}{{ t.source_profile_change }}{% else %}{{ t.source_assign }}{% endif %}</button>
+        </form>
+        {% endif %}
+        {% if p.current.is_some() %}
+        <form method="post" action="{{ base }}/{{ s.id }}/profile/{{ p.index }}" class="contents">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="action" value="remove">
+          <button type="submit" class="btn btn-danger">{{ t.source_unassign }}</button>
+        </form>
+        {% endif %}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</li>
+{%- endmacro -%}
+
+<div class="flex flex-wrap items-start justify-between gap-4">
+  <div class="min-w-0">
+    <a href="/manage/verwaltung" class="text-link">← {{ t.back_to_accounts }}</a>
+    <h1 class="page-title mt-3 min-w-0 truncate">{{ name }}</h1>
+    <p class="page-subtitle max-w-2xl">{{ t.admin_account_sources_subtitle }}</p>
+  </div>
+  <a href="{{ base }}/neu" class="btn-primary">{{ t.sources_add }}</a>
+</div>
+
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger mt-6">{{ error }}</p>
+{% endif %}
+
+<h2 class="section-label mt-10">{{ t.sources_own }}</h2>
+{% if own.is_empty() %}
+<p class="empty-state mt-3 text-sm text-quiet">{{ t.admin_account_own_empty }}</p>
+{% else %}
+<ul class="mt-3 space-y-3">
+  {% for s in own %}
+  {% call source_card(t, csrf, base, s, true) %}
+  {% endfor %}
+</ul>
+{% endif %}
+
+<h2 class="section-label mt-10">{{ t.admin_account_granted }}</h2>
+{% if granted.is_empty() %}
+<p class="empty-state mt-3 text-sm text-quiet">{{ t.admin_account_granted_empty }}</p>
+{% else %}
+<ul class="mt-3 space-y-3">
+  {% for s in granted %}
+  {% call source_card(t, csrf, base, s, false) %}
+  {% endfor %}
+</ul>
+{% endif %}

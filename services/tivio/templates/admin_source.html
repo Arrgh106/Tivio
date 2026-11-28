@@ -1,0 +1,211 @@
+{%- import "access_fields.html" as access -%}
+
+<div class="flex flex-wrap items-start justify-between gap-4">
+  <div class="min-w-0">
+    <a href="/manage/verwaltung/quellen" class="text-link">← {{ t.nav_admin_sources }}</a>
+    <div class="mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+      <h1 class="page-title min-w-0 truncate">{{ title }}</h1>
+      <span class="tag">{{ kind_label }}</span>
+      <span class="status-pill status-{{ status.value }}" data-status="{{ status.value }}">{{ status.label }}</span>
+    </div>
+    <p class="page-subtitle">{{ t.source_owner }}: <a href="{{ owner_href }}" class="text-link">{{ owner }}</a></p>
+  </div>
+  <div class="flex flex-col items-start gap-2 sm:items-end">
+    <button type="button" class="btn h-10 px-4" hx-post="/manage/verwaltung/quellen/{{ id }}/test" hx-target="#test-result" hx-swap="innerHTML" hx-disabled-elt="this">{{ t.test_connection }}</button>
+    <p id="test-result" class="min-h-5 sm:text-right" aria-live="polite"></p>
+  </div>
+</div>
+
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger mt-6">{{ error }}</p>
+{% endif %}
+
+{% if let Some(confirm) = confirm %}
+{% call access::plex_confirm(t, csrf, confirm) %}
+{% endif %}
+
+<h2 class="section-label mt-10">{{ t.section_status }}</h2>
+<div class="panel mt-3 flex flex-wrap items-center justify-between gap-4">
+  <div class="min-w-0 max-w-2xl">
+    <p class="text-sm font-semibold">{{ status.label }}</p>
+    <p class="mt-1 text-sm text-muted">{{ status.text }}</p>
+  </div>
+  {% if status.accept || status.reject %}
+  <div class="flex flex-wrap gap-2">
+    {% if status.reject %}
+    <button type="button" class="btn btn-danger h-10 px-4" popovertarget="source-reject">{{ t.admin_reject }}</button>
+    {% endif %}
+    {% if status.accept %}
+    <form method="post" action="/manage/verwaltung/quellen/{{ id }}/annehmen" class="contents">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="from" value="source">
+      <button type="submit" class="btn-primary h-10 px-4">{{ t.admin_accept }}</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% if status.reject %}
+<div id="source-reject" popover class="dialog">
+  <h3 class="dialog-title">{{ t.admin_reject_heading }}</h3>
+  <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ title }}</strong> · {{ t.admin_reject_text }}</p>
+  <form method="post" action="/manage/verwaltung/quellen/{{ id }}/ablehnen" class="mt-5 flex justify-end gap-2">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="from" value="source">
+    <button type="button" class="btn" popovertarget="source-reject" popovertargetaction="hide">{{ t.cancel }}</button>
+    <button type="submit" class="btn btn-danger">{{ t.admin_reject }}</button>
+  </form>
+</div>
+{% endif %}
+
+<div class="mt-10 flex flex-wrap items-end justify-between gap-3">
+  <div class="min-w-0 max-w-2xl">
+    <h2 class="section-label">{{ t.section_accesses }}</h2>
+    <p class="mt-1 text-xs text-muted">{% if rights.distribute %}{{ t.admin_accesses_hint }}{% else %}{{ t.admin_accesses_locked }}{% endif %}</p>
+  </div>
+  {% if rights.distribute %}
+  <button type="button" class="btn-primary h-10 px-4" popovertarget="access-new">{{ t.access_new }}</button>
+  {% endif %}
+</div>
+{% if let Some(message) = jellyfin_error %}
+<p class="alert-warning mt-3">{{ message }}</p>
+{% endif %}
+{% if accesses.is_empty() %}
+<p class="empty-state mt-3 text-sm text-quiet">{{ t.accesses_empty }}</p>
+{% else %}
+<ul class="mt-3 divide-y divide-line-soft overflow-hidden rounded-card bg-surface">
+  {% for a in accesses %}
+  <li class="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5" data-access="{{ a.item.id }}" data-state="{{ a.item.state }}">
+    <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+      <span class="min-w-0 truncate text-sm font-semibold">{{ a.item.label }}</span>
+      {% if let Some(holder) = a.holder %}
+      <span class="tag tag-accent max-w-full truncate" data-holder>{{ t.access_granted_to }} {{ holder }}</span>
+      {% else %}
+      <span class="tag">{{ a.item.state_label }}</span>
+      {% endif %}
+    </div>
+    <div class="flex min-w-0 flex-wrap items-center gap-2">
+      {% if rights.distribute %}
+      {% if a.holder.is_some() %}
+      <button type="button" class="btn" popovertarget="access-revoke-{{ a.item.id }}">{{ t.access_revoke_me }}</button>
+      {% else %}
+      <form method="post" action="/manage/verwaltung/quellen/{{ id }}/zugaenge/{{ a.item.id }}/vergeben" class="flex min-w-0 flex-wrap items-center gap-2">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <select name="account" required aria-label="{{ t.access_grant_choose }}" class="field-input field-select min-h-9 w-auto min-w-0 max-w-full py-1 text-sm">
+          <option value="">{{ t.access_grant_choose }}</option>
+          {% for acc in accounts %}
+          <option value="{{ acc.id }}">{{ acc.text }}</option>
+          {% endfor %}
+        </select>
+        <button type="submit" class="btn">{{ t.access_grant }}</button>
+      </form>
+      {% endif %}
+      <button type="button" class="btn" popovertarget="access-edit-{{ a.item.id }}">{{ t.access_overwrite }}</button>
+      {% endif %}
+      {% if rights.owner %}
+      <button type="button" class="btn btn-danger" popovertarget="access-delete-{{ a.item.id }}">{{ t.access_delete }}</button>
+      {% endif %}
+    </div>
+
+    {% if rights.distribute %}
+    {% if let Some(holder) = a.holder %}
+    <div id="access-revoke-{{ a.item.id }}" popover class="dialog">
+      <h3 class="dialog-title">{{ t.access_revoke_heading }}</h3>
+      <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ a.item.label }}</strong> · {{ holder }} · {{ t.access_revoke_text_admin }}</p>
+      <form method="post" action="/manage/verwaltung/quellen/{{ id }}/zugaenge/{{ a.item.id }}/zuruecknehmen" class="mt-5 flex justify-end gap-2">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="button" class="btn" popovertarget="access-revoke-{{ a.item.id }}" popovertargetaction="hide">{{ t.cancel }}</button>
+        <button type="submit" class="btn-primary">{{ t.access_revoke_me }}</button>
+      </form>
+    </div>
+    {% endif %}
+    <div id="access-edit-{{ a.item.id }}" popover class="dialog">
+      <h3 class="dialog-title">{{ t.access_overwrite_heading }}</h3>
+      <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ a.item.label }}</strong> · {{ t.access_overwrite_hint }}</p>
+      <form method="post" action="/manage/verwaltung/quellen/{{ id }}/zugaenge/{{ a.item.id }}" class="mt-5 space-y-4" autocomplete="off">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        {% call access::credential_fields(t, a.item.id, kind, jellyfin_users) %}
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="btn" popovertarget="access-edit-{{ a.item.id }}" popovertargetaction="hide">{{ t.cancel }}</button>
+          <button type="submit" class="btn-primary">{{ t.save }}</button>
+        </div>
+      </form>
+    </div>
+    {% endif %}
+
+    {% if rights.owner %}
+    <div id="access-delete-{{ a.item.id }}" popover class="dialog">
+      <h3 class="dialog-title">{{ t.access_delete_heading }}</h3>
+      <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ a.item.label }}</strong> · {{ t.access_delete_text }}</p>
+      <form method="post" action="/manage/verwaltung/quellen/{{ id }}/zugaenge/{{ a.item.id }}/loeschen" class="mt-5 flex justify-end gap-2">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="button" class="btn" popovertarget="access-delete-{{ a.item.id }}" popovertargetaction="hide">{{ t.cancel }}</button>
+        <button type="submit" class="btn btn-danger">{{ t.access_delete }}</button>
+      </form>
+    </div>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+{% if rights.distribute %}
+<div id="access-new" popover class="dialog">
+  <h3 class="dialog-title">{{ t.access_new_heading }}</h3>
+  <form method="post" action="/manage/verwaltung/quellen/{{ id }}/zugaenge" class="mt-5 space-y-4" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div>
+      <label for="new-label" class="field-label">{{ t.field_access_label }}</label>
+      <input id="new-label" name="label" type="text" required maxlength="{{ label_max }}" autocomplete="off" class="field-input">
+      <p class="field-hint">{{ t.access_label_hint }}</p>
+    </div>
+    {% call access::credential_fields(t, "new", kind, jellyfin_users) %}
+    <div class="flex justify-end gap-2 pt-2">
+      <button type="button" class="btn" popovertarget="access-new" popovertargetaction="hide">{{ t.cancel }}</button>
+      <button type="submit" class="btn-primary">{{ t.create }}</button>
+    </div>
+  </form>
+</div>
+{% endif %}
+
+<h2 class="section-label mt-10">{{ t.section_settings }}</h2>
+<p class="mt-1 text-xs text-muted">{{ t.admin_source_subtitle }}</p>
+<form method="post" action="/manage/verwaltung/quellen/{{ id }}" class="panel mt-3 space-y-5" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="grid gap-5 md:grid-cols-2">
+    <div class="md:col-span-2">
+      <label for="source-name" class="field-label">{{ t.field_name }}</label>
+      <input id="source-name" name="name" type="text" required maxlength="60" value="{{ values.name }}" class="field-input">
+    </div>
+    <div{% if !internal_allowed %} class="md:col-span-2"{% endif %}>
+      <label for="source-public" class="field-label">{{ t.field_public_url }}</label>
+      <input id="source-public" name="public_url" type="url" required maxlength="500" value="{{ values.public_url }}" class="field-input">
+      <p class="field-hint">{{ t.field_public_url_hint }}</p>
+    </div>
+    {% if internal_allowed %}
+    <div>
+      <label for="source-internal" class="field-label">{{ t.field_internal_url }}</label>
+      <input id="source-internal" name="internal_url" type="url" maxlength="500" value="{{ values.internal_url }}" placeholder="http://" class="field-input">
+      <p class="field-hint">{{ t.field_internal_url_hint }}</p>
+    </div>
+    {% endif %}
+  </div>
+  <div class="flex justify-end border-t border-line pt-5">
+    <button type="submit" class="btn-primary">{{ t.save }}</button>
+  </div>
+</form>
+
+<h2 class="section-label mt-10">{{ t.source_delete_heading }}</h2>
+<div class="panel mt-3 flex flex-wrap items-center justify-between gap-4">
+  <p class="text-sm text-muted">{{ t.source_delete_card }}</p>
+  <button type="button" class="btn btn-danger" popovertarget="source-delete">{{ t.source_delete }}</button>
+</div>
+<div id="source-delete" popover class="dialog">
+  <h3 class="dialog-title">{{ t.source_delete_heading }}</h3>
+  <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ title }}</strong> · {{ t.source_delete_text }}</p>
+  <form method="post" action="/manage/verwaltung/quellen/{{ id }}/loeschen" class="mt-5 flex justify-end gap-2">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="button" class="btn" popovertarget="source-delete" popovertargetaction="hide">{{ t.cancel }}</button>
+    <button type="submit" class="btn btn-danger">{{ t.source_delete_confirm }}</button>
+  </form>
+</div>

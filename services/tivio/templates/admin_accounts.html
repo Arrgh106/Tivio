@@ -42,6 +42,7 @@
       </div>
       <div class="flex flex-wrap gap-2">
         <a href="/manage/konten/{{ a.id }}/profile" class="btn">{{ t.admin_manage_profiles }}</a>
+        <a href="/manage/verwaltung/konten/{{ a.id }}/quellen" class="btn">{{ t.admin_manage_sources }}</a>
         <form method="post" action="/manage/verwaltung/konten/{{ a.id }}/reset-link" class="contents">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <button type="submit" class="btn">{{ t.admin_reset_link }}</button>

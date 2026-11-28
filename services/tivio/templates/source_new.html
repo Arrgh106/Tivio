@@ -1,14 +1,14 @@
 <div>
-  <a href="/manage/quellen" class="text-link">← {{ t.back_to_sources }}</a>
+  <a href="{{ target.back }}" class="text-link">← {{ target.back_label }}</a>
   <h1 class="page-title mt-3">{{ t.source_new_title }}</h1>
-  <p class="page-subtitle">{{ t.source_new_subtitle }}</p>
+  <p class="page-subtitle">{% if let Some(owner) = target.owner %}{{ t.admin_source_new_for }} <strong class="text-fg">{{ owner }}</strong>. {{ t.admin_source_new_hint }}{% else %}{{ t.source_new_subtitle }}{% endif %}</p>
 </div>
 
 {% if let Some(error) = error %}
 <p role="alert" class="alert-danger mt-6">{{ error }}</p>
 {% endif %}
 
-<form method="post" action="/manage/quellen/neu" class="source-form panel mt-6 max-w-3xl space-y-6" autocomplete="off">
+<form method="post" action="{{ target.action }}" class="source-form panel mt-6 max-w-3xl space-y-6" autocomplete="off">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <fieldset>
     <legend class="field-label">{{ t.field_kind }}</legend>
@@ -56,7 +56,7 @@
   <p class="kind-fields kind-xtream text-[0.8125rem] text-muted">{{ t.access_new_hint }}</p>
 
   <div class="flex justify-end gap-2 border-t border-line pt-5">
-    <a href="/manage/quellen" class="btn h-10">{{ t.cancel }}</a>
+    <a href="{{ target.back }}" class="btn h-10">{{ t.cancel }}</a>
     <button type="submit" class="btn-primary">{{ t.create }}</button>
   </div>
 </form>

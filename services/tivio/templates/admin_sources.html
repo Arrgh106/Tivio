@@ -7,9 +7,13 @@
 <ul class="mt-8 space-y-3">
   {% for s in sources %}
   <li class="card" data-source="{{ s.id }}">
-    <div class="flex min-w-0 items-center gap-3">
-      <h2 class="min-w-0 truncate text-base font-semibold">{{ s.name }}</h2>
-      <span class="tag">{{ s.kind }}</span>
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+        <h2 class="min-w-0 truncate text-base font-semibold">{{ s.name }}</h2>
+        <span class="tag">{{ s.kind }}</span>
+        <span class="status-pill status-{{ s.status }}" data-status="{{ s.status }}">{{ s.status_label }}</span>
+      </div>
+      <a href="/manage/verwaltung/quellen/{{ s.id }}" class="btn">{{ t.admin_open_source }}</a>
     </div>
     <dl class="mt-4 grid grid-cols-2 gap-x-6 gap-y-1 text-xs sm:flex sm:flex-wrap sm:gap-x-8">
       <div class="col-span-2 min-w-0">
@@ -21,8 +25,8 @@
         <dd class="info-value tabular-nums">{{ s.profiles }}</dd>
       </div>
       <div>
-        <dt class="info-label">{{ t.admin_col_offers }}</dt>
-        <dd class="info-value tabular-nums">{{ s.grants }}</dd>
+        <dt class="info-label">{{ t.admin_col_grants }}</dt>
+        <dd class="info-value tabular-nums" data-grants="{{ s.grants }}">{{ s.grants }}</dd>
       </div>
     </dl>
   </li>

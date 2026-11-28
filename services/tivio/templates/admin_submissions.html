@@ -1,0 +1,56 @@
+<h1 class="page-title">{{ t.nav_admin_submissions }}</h1>
+<p class="page-subtitle max-w-2xl">{{ t.admin_submissions_subtitle }}</p>
+
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger mt-6">{{ error }}</p>
+{% endif %}
+
+{% if submissions.is_empty() %}
+<p class="empty-state mt-6 text-sm text-quiet">{{ t.admin_submissions_empty }}</p>
+{% else %}
+<ul class="mt-8 space-y-3">
+  {% for s in submissions %}
+  <li class="card" data-submission="{{ s.id }}" data-accesses="{{ s.accesses }}">
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+        <h2 class="min-w-0 truncate text-base font-semibold"><a href="/manage/verwaltung/quellen/{{ s.id }}" class="hover:underline">{{ s.name }}</a></h2>
+        <span class="tag">{{ s.kind }}</span>
+        <span class="status-pill status-submitted" data-status="submitted">{{ t.status_submitted }}</span>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <a href="/manage/verwaltung/quellen/{{ s.id }}" class="btn">{{ t.admin_open_source }}</a>
+        <button type="button" class="btn btn-danger" popovertarget="reject-{{ s.id }}">{{ t.admin_reject }}</button>
+        <form method="post" action="/manage/verwaltung/quellen/{{ s.id }}/annehmen" class="contents">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button type="submit" class="btn-primary">{{ t.admin_accept }}</button>
+        </form>
+      </div>
+    </div>
+    <dl class="mt-4 grid grid-cols-2 gap-x-6 gap-y-1 text-xs sm:flex sm:flex-wrap sm:gap-x-8">
+      <div class="col-span-2 min-w-0">
+        <dt class="info-label">{{ t.source_owner }}</dt>
+        <dd class="info-value truncate">{{ s.owner }}</dd>
+      </div>
+      <div class="col-span-2 min-w-0">
+        <dt class="info-label">{{ t.source_address }}</dt>
+        <dd class="info-value truncate" title="{{ s.address }}">{{ s.address }}</dd>
+      </div>
+      <div>
+        <dt class="info-label">{{ t.source_accesses }}</dt>
+        <dd class="info-value tabular-nums">{{ s.accesses }}</dd>
+      </div>
+    </dl>
+
+    <div id="reject-{{ s.id }}" popover class="dialog">
+      <h3 class="dialog-title">{{ t.admin_reject_heading }}</h3>
+      <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ s.name }}</strong> · {{ t.admin_reject_text }}</p>
+      <form method="post" action="/manage/verwaltung/quellen/{{ s.id }}/ablehnen" class="mt-5 flex justify-end gap-2">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="button" class="btn" popovertarget="reject-{{ s.id }}" popovertargetaction="hide">{{ t.cancel }}</button>
+        <button type="submit" class="btn btn-danger">{{ t.admin_reject }}</button>
+      </form>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}

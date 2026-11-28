@@ -96,7 +96,7 @@ pub(super) fn audit_target(id: uuid::Uuid) -> String {
     format!("source:{id}")
 }
 
-fn kind_value(kind: SourceType) -> &'static str {
+pub(super) fn kind_value(kind: SourceType) -> &'static str {
     match kind {
         SourceType::Jellyfin => "jellyfin",
         SourceType::Plex => "plex",
@@ -130,7 +130,7 @@ async fn within<T>(future: impl Future<Output = T>) -> Option<T> {
 }
 
 /// A UUID path parameter; `None` when it is missing or not a UUID.
-fn uuid_param(params: &HashMap<String, String>, name: &str) -> Option<uuid::Uuid> {
+pub(super) fn uuid_param(params: &HashMap<String, String>, name: &str) -> Option<uuid::Uuid> {
     params
         .get(name)
         .and_then(|id| uuid::Uuid::parse_str(id).ok())
@@ -188,7 +188,13 @@ fn query_url(source: &Source) -> Option<Url> {
 /// Address policy for the signed-in account's own sources: private
 /// addresses only for admins (SSRF guard, see [`crate::net`]).
 fn policy(state: &AppState, actor: &Actor) -> NetPolicy {
-    NetPolicy::for_owner(actor.is_admin, state.config.allow_private_sources)
+    owner_policy(state, actor.is_admin)
+}
+
+/// Address policy of a source: always its owner's, also when an admin acts
+/// on another account's source (it must not lift the SSRF guard).
+pub(super) fn owner_policy(state: &AppState, owner_is_admin: bool) -> NetPolicy {
+    NetPolicy::for_owner(owner_is_admin, state.config.allow_private_sources)
 }
 
 pub(super) async fn stored_secret(
@@ -244,11 +250,11 @@ pub(super) fn chips(t: &Texts, profiles: Vec<Profile>) -> Vec<ProfileChip> {
 /// Form values that may be shown again: never a secret, and an address only
 /// when it is valid.
 #[derive(Default)]
-struct Values {
-    kind: String,
-    name: String,
-    public_url: String,
-    internal_url: String,
+pub(super) struct Values {
+    pub(super) kind: String,
+    pub(super) name: String,
+    pub(super) public_url: String,
+    pub(super) internal_url: String,
 }
 
 /// An entered address is shown again only when it is valid (and so carries
@@ -258,7 +264,7 @@ fn echo_url(value: &str) -> String {
 }
 
 impl Values {
-    fn from_form(form: &SourceForm) -> Values {
+    pub(super) fn from_form(form: &SourceForm) -> Values {
         Values {
             kind: form.kind.clone(),
             name: form.name.trim().to_owned(),
@@ -267,7 +273,7 @@ impl Values {
         }
     }
 
-    fn from_source(source: &Source) -> Values {
+    pub(super) fn from_source(source: &Source) -> Values {
         Values {
             kind: kind_value(source.kind).to_owned(),
             name: source.name.clone(),
@@ -448,16 +454,55 @@ struct KindOption {
 struct NewTemplate<'a> {
     t: &'static Texts,
     csrf: &'a str,
-    /// Only admins get the internal-address field.
+    /// Only sources of admins get the internal-address field.
     admin: bool,
     values: Values,
     kinds: Vec<KindOption>,
     error: Option<&'a str>,
+    target: &'a NewTarget<'a>,
+}
+
+/// Where the create form is sent and who will own the source.
+pub(super) struct NewTarget<'a> {
+    pub(super) action: &'a str,
+    pub(super) back: &'a str,
+    pub(super) back_label: &'a str,
+    /// The future owner is an admin (internal address allowed).
+    pub(super) owner_is_admin: bool,
+    /// The future owner's name, when an admin creates it for another account.
+    pub(super) owner: Option<&'a str>,
+    pub(super) nav: layout::Nav,
+}
+
+impl NewTarget<'static> {
+    fn own(t: &'static Texts, actor: &Actor) -> NewTarget<'static> {
+        NewTarget {
+            action: "/manage/quellen/neu",
+            back: LIST_PATH,
+            back_label: t.back_to_sources,
+            owner_is_admin: actor.is_admin,
+            owner: None,
+            nav: layout::Nav::Sources,
+        }
+    }
 }
 
 fn new_page(
     lang: Lang,
     account: &Account,
+    status: StatusCode,
+    values: Values,
+    error: Option<&str>,
+) -> Response {
+    let target = NewTarget::own(lang.texts(), &account.actor);
+    new_source_page(lang, account, &target, status, values, error)
+}
+
+/// The create form, for an own source or (admins) for another account.
+pub(super) fn new_source_page(
+    lang: Lang,
+    account: &Account,
+    target: &NewTarget<'_>,
     status: StatusCode,
     values: Values,
     error: Option<&str>,
@@ -483,17 +528,18 @@ fn new_page(
     let body = layout::render(&NewTemplate {
         t,
         csrf: &account.csrf,
-        admin: account.actor.is_admin,
+        admin: target.owner_is_admin,
         values,
         kinds,
         error,
+        target,
     });
     (
         status,
         layout::page(
             lang,
             t.source_new_title,
-            Some(account.viewer(layout::Nav::Sources)),
+            Some(account.viewer(target.nav)),
             body,
         ),
     )
@@ -541,16 +587,16 @@ pub(super) fn valid_secret(value: &str) -> bool {
 }
 
 /// Name and addresses of a source.
-struct Common {
-    name: String,
-    public_url: String,
-    internal_url: Option<String>,
+pub(super) struct Common {
+    pub(super) name: String,
+    pub(super) public_url: String,
+    pub(super) internal_url: Option<String>,
 }
 
 impl SourceForm {
-    /// Name and addresses; only admins may set an internal address (it
-    /// usually points into the private network).
-    fn common(&self, t: &'static Texts, admin: bool) -> Result<Common, &'static str> {
+    /// Name and addresses; only sources of admins may have an internal
+    /// address (it usually points into the private network).
+    pub(super) fn common(&self, t: &'static Texts, admin: bool) -> Result<Common, &'static str> {
         let name = self.name.trim();
         if name.is_empty()
             || name.chars().count() > NAME_MAX_CHARS
@@ -581,6 +627,68 @@ impl SourceForm {
     }
 }
 
+impl SourceForm {
+    /// The new source the form describes, or the status and message to show.
+    /// `owner_is_admin`: whether an internal address is allowed.
+    pub(super) fn new_source(
+        &self,
+        t: &'static Texts,
+        owner_is_admin: bool,
+    ) -> Result<db::NewSource, (StatusCode, &'static str)> {
+        let kind = match self.kind.as_str() {
+            "jellyfin" => SourceType::Jellyfin,
+            "plex" => SourceType::Plex,
+            "xtream" => SourceType::Xtream,
+            // M3U follows in phase 2.
+            _ => return Err((StatusCode::BAD_REQUEST, t.error_source_kind)),
+        };
+        let invalid = |message| (StatusCode::UNPROCESSABLE_ENTITY, message);
+        let common = self.common(t, owner_is_admin).map_err(invalid)?;
+        // Only Jellyfin keeps a source-wide secret: the optional admin key.
+        let secret = match kind {
+            SourceType::Jellyfin => self
+                .admin_key(t)
+                .map_err(invalid)?
+                .map(|admin_key| SourceSecret::JellyfinAdmin { admin_key }),
+            SourceType::Plex | SourceType::Xtream | SourceType::M3u => None,
+        };
+        Ok(db::NewSource {
+            kind,
+            name: common.name,
+            internal_url: common.internal_url,
+            public_url: common.public_url,
+            config: json!({}),
+            secret: secret.map(|s| s.to_json()),
+        })
+    }
+}
+
+/// Creates a source for `owner`, with its audit entry (`source.create`).
+pub(super) async fn store_new_source(
+    state: &AppState,
+    actor: &Actor,
+    owner: db::UserId,
+    new: db::NewSource,
+) -> Result<uuid::Uuid, db::Error> {
+    let kind = new.kind;
+    let mut tx = state.db.begin().await?;
+    let source = db::create_source_in(&mut tx, &state.config.secret_key, actor, owner, new).await?;
+    let mut details = json!({ "name": source.name, "type": kind_value(kind) });
+    if owner != actor.user_id {
+        details["owner"] = json!(owner);
+    }
+    db::audit(
+        &mut *tx,
+        actor,
+        "source.create",
+        &audit_target(source.id),
+        details,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(source.id)
+}
+
 pub async fn create(
     State(state): State<AppState>,
     lang: Lang,
@@ -588,70 +696,15 @@ pub async fn create(
     Form(form): Form<SourceForm>,
 ) -> Response {
     let t = lang.texts();
-    let values = Values::from_form(&form);
-    let kind = match form.kind.as_str() {
-        "jellyfin" => SourceType::Jellyfin,
-        "plex" => SourceType::Plex,
-        "xtream" => SourceType::Xtream,
-        // M3U follows in phase 2.
-        _ => {
-            return new_page(
-                lang,
-                &account,
-                StatusCode::BAD_REQUEST,
-                values,
-                Some(t.error_source_kind),
-            );
+    let actor = &account.actor;
+    let new = match form.new_source(t, actor.is_admin) {
+        Ok(new) => new,
+        Err((status, message)) => {
+            let values = Values::from_form(&form);
+            return new_page(lang, &account, status, values, Some(message));
         }
     };
-    let invalid = |message| {
-        new_page(
-            lang,
-            &account,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Values::from_form(&form),
-            Some(message),
-        )
-    };
-    let common = match form.common(t, account.actor.is_admin) {
-        Ok(common) => common,
-        Err(message) => return invalid(message),
-    };
-    // Only Jellyfin keeps a source-wide secret: the optional admin key.
-    let secret = match kind {
-        SourceType::Jellyfin => match form.admin_key(t) {
-            Ok(key) => key.map(|admin_key| SourceSecret::JellyfinAdmin { admin_key }),
-            Err(message) => return invalid(message),
-        },
-        SourceType::Plex | SourceType::Xtream | SourceType::M3u => None,
-    };
-    let new = db::NewSource {
-        kind,
-        name: common.name,
-        internal_url: common.internal_url,
-        public_url: common.public_url,
-        config: json!({}),
-        secret: secret.map(|s| s.to_json()),
-    };
-    let actor = &account.actor;
-    let created = async {
-        let mut tx = state.db.begin().await?;
-        let source =
-            db::create_source_in(&mut tx, &state.config.secret_key, actor, actor.user_id, new)
-                .await?;
-        db::audit(
-            &mut *tx,
-            actor,
-            "source.create",
-            &audit_target(source.id),
-            json!({ "name": source.name, "type": kind_value(kind) }),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok::<_, db::Error>(source.id)
-    }
-    .await;
-    match created {
+    match store_new_source(&state, actor, actor.user_id, new).await {
         Ok(id) => see_other(&edit_path(id)),
         Err(e) => internal(lang, e),
     }
@@ -693,17 +746,17 @@ impl StatusPanel {
 
 /// An access of the pool as its owner sees it: never its content, never
 /// who else holds it.
-struct AccessItem {
-    id: uuid::Uuid,
-    label: String,
+pub(super) struct AccessItem {
+    pub(super) id: uuid::Uuid,
+    pub(super) label: String,
     /// `data-state`: `free`, `mine` or `distributed`.
-    state: &'static str,
-    state_label: &'static str,
-    state_class: &'static str,
+    pub(super) state: &'static str,
+    pub(super) state_label: &'static str,
+    pub(super) state_class: &'static str,
 }
 
 impl AccessItem {
-    fn of(t: &Texts, access: AccessView) -> AccessItem {
+    pub(super) fn of(t: &Texts, access: AccessView) -> AccessItem {
         let (state, state_label, state_class) = match access.state {
             AccessState::Free => ("free", t.access_state_free, ""),
             AccessState::Mine | AccessState::GrantedToYou => {
@@ -731,12 +784,14 @@ struct ProfileRow {
 }
 
 /// The Plex owner-token acknowledgement: the form to send again.
-struct PlexConfirm {
-    action: String,
+pub(super) struct PlexConfirm {
+    pub(super) action: String,
     /// Label of a new access, carried over (an overwrite keeps its label).
-    label: Option<String>,
+    pub(super) label: Option<String>,
     /// The owner check could not be made (as opposed to: it is the owner token).
-    unknown: bool,
+    pub(super) unknown: bool,
+    /// Where "cancel" leads.
+    pub(super) cancel: String,
 }
 
 #[derive(Template)]
@@ -767,7 +822,7 @@ struct EditTemplate<'a> {
 
 /// The Jellyfin server's user names, listed with the stored admin key:
 /// `Ok(None)` without a key, the error is the message to show.
-async fn jellyfin_users(
+pub(super) async fn jellyfin_users(
     state: &AppState,
     t: &'static Texts,
     actor: &Actor,
@@ -958,7 +1013,6 @@ pub async fn update(
             return edit_page(&state, lang, &account, &source, view).await;
         }
     };
-    let secret_changed = matches!(secret, SecretChange::Set(_));
     let change = db::UpdateSource {
         name: common.name,
         // Non-admins never see or change the internal address.
@@ -971,30 +1025,59 @@ pub async fn update(
         config: source.config.clone(),
         secret,
     };
-    let instance = db::Instance {
-        key: &state.config.secret_key,
-        public_url: &state.config.public_url,
-    };
-    let updated = async {
-        let mut tx = state.db.begin().await?;
-        let (source, _) = db::update_source_in(&mut tx, instance, actor, id, change).await?;
-        db::audit(
-            &mut *tx,
-            actor,
-            "source.update",
-            &audit_target(id),
-            json!({ "name": source.name, "secret_changed": secret_changed }),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok::<_, db::Error>(())
-    }
-    .await;
-    match updated {
+    match store_source_update(&state, actor, id, change).await {
         Ok(()) => see_other(&edit_path(id)),
         Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
         Err(e) => internal(lang, e),
     }
+}
+
+/// Saves a changed source with its audit entry (`source.update`).
+pub(super) async fn store_source_update(
+    state: &AppState,
+    actor: &Actor,
+    id: uuid::Uuid,
+    change: db::UpdateSource,
+) -> Result<(), db::Error> {
+    let secret_changed = matches!(change.secret, SecretChange::Set(_));
+    let instance = db::Instance {
+        key: &state.config.secret_key,
+        public_url: &state.config.public_url,
+    };
+    let mut tx = state.db.begin().await?;
+    let (source, _) = db::update_source_in(&mut tx, instance, actor, id, change).await?;
+    db::audit(
+        &mut *tx,
+        actor,
+        "source.update",
+        &audit_target(id),
+        json!({ "name": source.name, "secret_changed": secret_changed }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Deletes a source with its audit entry (`source.delete`); the dropped
+/// grants are audited in [`db::delete_source_in`].
+pub(super) async fn store_source_delete(
+    state: &AppState,
+    actor: &Actor,
+    source: &Source,
+) -> Result<(), db::Error> {
+    let mut tx = state.db.begin().await?;
+    let affected =
+        db::delete_source_in(&mut tx, &state.config.public_url, actor, source.id).await?;
+    db::audit(
+        &mut *tx,
+        actor,
+        "source.delete",
+        &audit_target(source.id),
+        json!({ "name": source.name, "profiles": affected.len() }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 pub async fn delete(
@@ -1009,22 +1092,7 @@ pub async fn delete(
         Ok(None) => return not_found(),
         Err(e) => return internal(lang, e),
     };
-    let deleted = async {
-        let mut tx = state.db.begin().await?;
-        let affected = db::delete_source_in(&mut tx, &state.config.public_url, actor, id).await?;
-        db::audit(
-            &mut *tx,
-            actor,
-            "source.delete",
-            &audit_target(id),
-            json!({ "name": source.name, "profiles": affected.len() }),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok::<_, db::Error>(())
-    }
-    .await;
-    match deleted {
+    match store_source_delete(&state, actor, &source).await {
         Ok(()) => see_other(LIST_PATH),
         Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
         Err(e) => internal(lang, e),
@@ -1034,6 +1102,65 @@ pub async fn delete(
 // ---------------------------------------------------------------------------
 // Status: submit to the admin, withdraw
 // ---------------------------------------------------------------------------
+
+/// A status change of a source (see [`db::SourceStatus`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StatusChange {
+    /// The owner submits it to the admin.
+    Submit,
+    /// The owner takes it back.
+    Withdraw,
+    /// The admin accepts it.
+    Accept,
+    /// The admin rejects it.
+    Reject,
+}
+
+/// Changes the status of a source with its audit entry (`source.submit`,
+/// `.withdraw`, `.accept`, `.reject`); dropped grants are audited in the db
+/// layer.
+pub(super) async fn store_status(
+    state: &AppState,
+    actor: &Actor,
+    source: &Source,
+    change: StatusChange,
+) -> Result<(), db::Error> {
+    let public_url = &state.config.public_url;
+    let id = source.id;
+    let mut tx = state.db.begin().await?;
+    let (affected, action) = match change {
+        StatusChange::Submit => (
+            db::submit_source_in(&mut tx, public_url, actor, id).await?,
+            "source.submit",
+        ),
+        StatusChange::Withdraw => (
+            db::withdraw_source_in(&mut tx, public_url, actor, id).await?,
+            "source.withdraw",
+        ),
+        StatusChange::Accept => (
+            db::accept_source_in(&mut tx, public_url, actor, id).await?,
+            "source.accept",
+        ),
+        StatusChange::Reject => (
+            db::reject_source_in(&mut tx, public_url, actor, id).await?,
+            "source.reject",
+        ),
+    };
+    db::audit(
+        &mut *tx,
+        actor,
+        action,
+        &audit_target(id),
+        json!({
+            "name": source.name,
+            "from": status_value(source.status),
+            "profiles": affected.len(),
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
 
 async fn change_status(
     state: &AppState,
@@ -1048,35 +1175,12 @@ async fn change_status(
         Ok(None) => return not_found(),
         Err(e) => return internal(lang, e),
     };
-    let public_url = &state.config.public_url;
-    let changed = async {
-        let mut tx = state.db.begin().await?;
-        let affected = if submit {
-            db::submit_source_in(&mut tx, public_url, actor, id).await?
-        } else {
-            db::withdraw_source_in(&mut tx, public_url, actor, id).await?
-        };
-        db::audit(
-            &mut *tx,
-            actor,
-            if submit {
-                "source.submit"
-            } else {
-                "source.withdraw"
-            },
-            &audit_target(id),
-            json!({
-                "name": source.name,
-                "from": status_value(source.status),
-                "profiles": affected.len(),
-            }),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok::<_, db::Error>(())
-    }
-    .await;
-    match changed {
+    let change = if submit {
+        StatusChange::Submit
+    } else {
+        StatusChange::Withdraw
+    };
+    match store_status(state, actor, &source, change).await {
         Ok(()) => see_other(&edit_path(id)),
         // Not possible from this status (or an admin's source).
         Err(db::Error::Invalid(_)) => {
@@ -1121,19 +1225,20 @@ struct TestTemplate {
     text: &'static str,
 }
 
-/// Tests the connection over the internal address: Jellyfin with the stored
-/// admin key, Plex and Xtream for reachability (their logins are in the
-/// accesses and checked when one is added).
+/// Tests the connection over the internal address (with `policy`, the
+/// address rules of the source's owner): Jellyfin with the stored admin key,
+/// Plex and Xtream for reachability (their logins are in the accesses and
+/// checked when one is added).
 async fn probe(
     state: &AppState,
     t: &'static Texts,
     actor: &Actor,
     source: &Source,
+    policy: NetPolicy,
 ) -> (bool, &'static str) {
     let Some(url) = query_url(source) else {
         return (false, t.test_unreachable);
     };
-    let policy = policy(state, actor);
     let outcome = match source.kind {
         SourceType::Jellyfin => match stored_secret(state, actor, source).await {
             Some(SourceSecret::JellyfinAdmin { admin_key }) => {
@@ -1177,7 +1282,19 @@ pub async fn test(
         Ok(None) => return not_found(),
         Err(e) => return internal(lang, e),
     };
-    let (ok, text) = probe(&state, t, &account.actor, &source).await;
+    let policy = policy(&state, &account.actor);
+    test_response(&state, t, &account.actor, &source, policy).await
+}
+
+/// The htmx answer of a connection test (see [`probe`]).
+pub(super) async fn test_response(
+    state: &AppState,
+    t: &'static Texts,
+    actor: &Actor,
+    source: &Source,
+    policy: NetPolicy,
+) -> Response {
+    let (ok, text) = probe(state, t, actor, source, policy).await;
     Html(layout::render(&TestTemplate { ok, text })).into_response()
 }
 
@@ -1201,6 +1318,13 @@ pub struct AccessForm {
     owner_ack: String,
 }
 
+impl AccessForm {
+    /// The label as entered (checked with [`access_label`]).
+    pub(super) fn label(&self) -> &str {
+        &self.label
+    }
+}
+
 /// The result of checking an access form against the server.
 pub(super) enum CheckedAccess {
     Valid(AccessCredential),
@@ -1214,7 +1338,7 @@ pub(super) enum CheckedAccess {
 }
 
 /// A trimmed access label, at most [`db::ACCESS_LABEL_MAX_CHARS`] long.
-fn access_label(t: &'static Texts, label: &str) -> Result<String, &'static str> {
+pub(super) fn access_label(t: &'static Texts, label: &str) -> Result<String, &'static str> {
     let label = label.trim();
     if label.is_empty()
         || label.chars().count() > db::ACCESS_LABEL_MAX_CHARS
@@ -1344,6 +1468,7 @@ async fn access_refused(
                 action,
                 label,
                 unknown,
+                cancel: edit_path(source.id),
             }),
             ..EditView::of(source)
         },
@@ -1396,30 +1521,7 @@ pub async fn create_access(
             .await;
         }
     };
-    let created = async {
-        let mut tx = state.db.begin().await?;
-        let access = db::create_access_in(
-            &mut tx,
-            &state.config.secret_key,
-            actor,
-            id,
-            &label,
-            &credential,
-        )
-        .await?;
-        db::audit(
-            &mut *tx,
-            actor,
-            "access.create",
-            &db::access_audit_target(access),
-            json!({ "source": id, "label": label }),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok::<_, db::Error>(())
-    }
-    .await;
-    match created {
+    match store_access(&state, actor, id, &label, &credential).await {
         Ok(()) => see_other(&edit_path(id)),
         // Taken meanwhile (the label was checked above).
         Err(db::Error::Invalid(_)) => {
@@ -1453,29 +1555,7 @@ pub async fn overwrite_access(
             return access_refused(&state, lang, &account, &source, checked, action, None).await;
         }
     };
-    let updated = async {
-        let mut tx = state.db.begin().await?;
-        db::update_access_credential_in(
-            &mut tx,
-            &state.config.secret_key,
-            actor,
-            access,
-            &credential,
-        )
-        .await?;
-        db::audit(
-            &mut *tx,
-            actor,
-            "access.update",
-            &db::access_audit_target(access),
-            json!({ "source": id, "label": view.label }),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok::<_, db::Error>(())
-    }
-    .await;
-    match updated {
+    match store_credential(&state, actor, id, &view, &credential).await {
         Ok(()) => see_other(&edit_path(id)),
         Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
         Err(e) => internal(lang, e),
@@ -1498,22 +1578,7 @@ pub async fn grant_to_me(
     if view.state == AccessState::Mine {
         return see_other(&edit_path(id));
     }
-    let granted = async {
-        let mut tx = state.db.begin().await?;
-        db::grant_access_in(&mut tx, actor, access, actor.user_id).await?;
-        db::audit(
-            &mut *tx,
-            actor,
-            "access.grant",
-            &db::access_audit_target(access),
-            json!({ "source": id, "label": view.label }),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok::<_, db::Error>(())
-    }
-    .await;
-    match granted {
+    match store_grant(&state, actor, id, &view, actor.user_id).await {
         Ok(()) => see_other(&edit_path(id)),
         // Never moved away from the account the admin gave it to.
         Err(db::Error::AlreadyGranted) => {
@@ -1574,27 +1639,104 @@ pub async fn delete_access(
         Ok(None) => return not_found(),
         Err(e) => return internal(lang, e),
     };
-    let deleted = async {
-        let mut tx = state.db.begin().await?;
-        let affected =
-            db::delete_access_in(&mut tx, &state.config.public_url, actor, access).await?;
-        db::audit(
-            &mut *tx,
-            actor,
-            "access.delete",
-            &db::access_audit_target(access),
-            json!({ "source": id, "label": view.label, "profiles": affected.len() }),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok::<_, db::Error>(())
-    }
-    .await;
-    match deleted {
+    match store_access_delete(&state, actor, id, &view).await {
         Ok(()) => see_other(&edit_path(id)),
         Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
         Err(e) => internal(lang, e),
     }
+}
+
+/// Adds an access to the pool of `source`, with its audit entry
+/// (`access.create`).
+pub(super) async fn store_access(
+    state: &AppState,
+    actor: &Actor,
+    source: uuid::Uuid,
+    label: &str,
+    credential: &AccessCredential,
+) -> Result<(), db::Error> {
+    let mut tx = state.db.begin().await?;
+    let key = &state.config.secret_key;
+    let access = db::create_access_in(&mut tx, key, actor, source, label, credential).await?;
+    db::audit(
+        &mut *tx,
+        actor,
+        "access.create",
+        &db::access_audit_target(access),
+        json!({ "source": source, "label": label }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Overwrites the content of an access, with its audit entry
+/// (`access.update`, never the content).
+pub(super) async fn store_credential(
+    state: &AppState,
+    actor: &Actor,
+    source: uuid::Uuid,
+    access: &AccessView,
+    credential: &AccessCredential,
+) -> Result<(), db::Error> {
+    let mut tx = state.db.begin().await?;
+    let key = &state.config.secret_key;
+    db::update_access_credential_in(&mut tx, key, actor, access.id, credential).await?;
+    db::audit(
+        &mut *tx,
+        actor,
+        "access.update",
+        &db::access_audit_target(access.id),
+        json!({ "source": source, "label": access.label }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Grants an access to `to`, with its audit entry (`access.grant`).
+pub(super) async fn store_grant(
+    state: &AppState,
+    actor: &Actor,
+    source: uuid::Uuid,
+    access: &AccessView,
+    to: db::UserId,
+) -> Result<(), db::Error> {
+    let mut tx = state.db.begin().await?;
+    db::grant_access_in(&mut tx, actor, access.id, to).await?;
+    db::audit(
+        &mut *tx,
+        actor,
+        "access.grant",
+        &db::access_audit_target(access.id),
+        json!({ "source": source, "label": access.label, "to": to }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Deletes an access with its audit entry (`access.delete`); a dropped
+/// grant is audited in [`db::delete_access_in`].
+pub(super) async fn store_access_delete(
+    state: &AppState,
+    actor: &Actor,
+    source: uuid::Uuid,
+    access: &AccessView,
+) -> Result<(), db::Error> {
+    let mut tx = state.db.begin().await?;
+    let affected =
+        db::delete_access_in(&mut tx, &state.config.public_url, actor, access.id).await?;
+    db::audit(
+        &mut *tx,
+        actor,
+        "access.delete",
+        &db::access_audit_target(access.id),
+        json!({ "source": source, "label": access.label, "profiles": affected.len() }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1648,33 +1790,15 @@ pub async fn assign(
         profile_index: index,
     };
 
-    if form.action == "remove" {
-        let removed = async {
-            let mut tx = state.db.begin().await?;
-            db::unassign_profile_in(&mut tx, &state.config.public_url, actor, target, id).await?;
-            db::audit(
-                &mut *tx,
-                actor,
-                "source.unassign",
-                &audit_target(id),
-                json!({ "profile": db::profile_audit_target(me, index) }),
-            )
-            .await?;
-            tx.commit().await?;
-            Ok::<_, db::Error>(())
-        }
-        .await;
-        return match removed {
+    if form.removes() {
+        return match store_unassignment(&state, actor, target, id).await {
             Ok(()) => see_other(&back),
             Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
             Err(e) => internal(lang, e),
         };
     }
 
-    let chosen = uuid::Uuid::parse_str(form.access.trim())
-        .ok()
-        .filter(|a| choices.iter().any(|c| c.id == *a));
-    let Some(access) = chosen else {
+    let Some(access) = form.chosen(&choices) else {
         return match &own {
             Some(source) => {
                 let view = EditView::failed(
@@ -1687,29 +1811,73 @@ pub async fn assign(
             None => (StatusCode::UNPROCESSABLE_ENTITY, t.error_access_required).into_response(),
         };
     };
-    let saved = async {
-        let mut tx = state.db.begin().await?;
-        db::assign_profile_in(&mut tx, &state.config.public_url, actor, target, access).await?;
-        db::audit(
-            &mut *tx,
-            actor,
-            "source.assign",
-            &audit_target(id),
-            json!({
-                "profile": db::profile_audit_target(me, index),
-                "access": access,
-            }),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok::<_, db::Error>(())
-    }
-    .await;
-    match saved {
+    match store_assignment(&state, actor, target, id, access).await {
         Ok(()) => see_other(&back),
         Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
         Err(e) => internal(lang, e),
     }
+}
+
+impl AssignForm {
+    /// Removing (`action=remove`) instead of assigning.
+    pub(super) fn removes(&self) -> bool {
+        self.action == "remove"
+    }
+
+    /// The chosen access, if it is one of `choices` (the accesses granted to
+    /// the profile's account).
+    pub(super) fn chosen(&self, choices: &[GrantedAccess]) -> Option<uuid::Uuid> {
+        uuid::Uuid::parse_str(self.access.trim())
+            .ok()
+            .filter(|a| choices.iter().any(|c| c.id == *a))
+    }
+}
+
+/// Connects a profile with an access of `source`, with its audit entry
+/// (`source.assign`).
+pub(super) async fn store_assignment(
+    state: &AppState,
+    actor: &Actor,
+    profile: ProfileRef,
+    source: uuid::Uuid,
+    access: uuid::Uuid,
+) -> Result<(), db::Error> {
+    let mut tx = state.db.begin().await?;
+    db::assign_profile_in(&mut tx, &state.config.public_url, actor, profile, access).await?;
+    db::audit(
+        &mut *tx,
+        actor,
+        "source.assign",
+        &audit_target(source),
+        json!({
+            "profile": db::profile_audit_target(profile.user_id, profile.profile_index),
+            "access": access,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Removes `source` from a profile, with its audit entry (`source.unassign`).
+pub(super) async fn store_unassignment(
+    state: &AppState,
+    actor: &Actor,
+    profile: ProfileRef,
+    source: uuid::Uuid,
+) -> Result<(), db::Error> {
+    let mut tx = state.db.begin().await?;
+    db::unassign_profile_in(&mut tx, &state.config.public_url, actor, profile, source).await?;
+    db::audit(
+        &mut *tx,
+        actor,
+        "source.unassign",
+        &audit_target(source),
+        json!({ "profile": db::profile_audit_target(profile.user_id, profile.profile_index) }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 #[cfg(test)]

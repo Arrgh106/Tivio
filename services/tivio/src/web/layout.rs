@@ -29,6 +29,7 @@ pub enum Nav {
     MobileSettings,
     Sources,
     AdminAccounts,
+    AdminSubmissions,
     AdminSources,
     AdminAudit,
     Devices,
@@ -70,10 +71,10 @@ fn groups(t: &'static Texts, is_admin: bool, active: Nav) -> Vec<NavGroup> {
         label,
         active: nav == active,
         badge: 0,
-        slot: if nav == Nav::Addons {
-            super::nav_count::SLOT
-        } else {
-            ""
+        slot: match nav {
+            Nav::Addons => super::nav_count::SLOT,
+            Nav::AdminSubmissions => super::nav_count::SUBMISSIONS_SLOT,
+            _ => "",
         },
     };
     let mut groups = vec![
@@ -130,6 +131,11 @@ fn groups(t: &'static Texts, is_admin: bool, active: Nav) -> Vec<NavGroup> {
                     Nav::AdminAccounts,
                     "/manage/verwaltung",
                     t.nav_admin_accounts,
+                ),
+                link(
+                    Nav::AdminSubmissions,
+                    "/manage/verwaltung/einreichungen",
+                    t.nav_admin_submissions,
                 ),
                 link(
                     Nav::AdminSources,

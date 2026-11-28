@@ -1,0 +1,66 @@
+{#- Parts of the access forms, shared by the owner's source page and the
+    admin's. Nothing entered here is ever shown again. -#}
+
+{%- macro credential_fields(t, prefix, kind, jellyfin_users) -%}
+{% if kind == "jellyfin" %}
+<div>
+  <label for="{{ prefix }}-user" class="field-label">{{ t.field_jellyfin_user }}</label>
+  {% if jellyfin_users.is_empty() %}
+  <input id="{{ prefix }}-user" name="username" type="text" required autocomplete="off" maxlength="1000" class="field-input">
+  {% else %}
+  <select id="{{ prefix }}-user" name="username" required class="field-input field-select">
+    <option value="">{{ t.jellyfin_user_choose }}</option>
+    {% for u in jellyfin_users %}
+    <option value="{{ u }}">{{ u }}</option>
+    {% endfor %}
+  </select>
+  {% endif %}
+</div>
+<div>
+  <label for="{{ prefix }}-pass" class="field-label">{{ t.field_password }}</label>
+  <input id="{{ prefix }}-pass" name="password" type="password" autocomplete="off" maxlength="1000" class="field-input">
+  <p class="field-hint">{{ t.jellyfin_password_hint }}</p>
+</div>
+{% else if kind == "plex" %}
+<div>
+  <label for="{{ prefix }}-token" class="field-label">{{ t.field_plex_token }}</label>
+  <input id="{{ prefix }}-token" name="token" type="password" required autocomplete="off" maxlength="1000" class="field-input">
+  <p class="field-hint">{{ t.plex_token_hint }}</p>
+</div>
+{% else %}
+<div>
+  <label for="{{ prefix }}-user" class="field-label">{{ t.field_username }}</label>
+  <input id="{{ prefix }}-user" name="username" type="text" required autocomplete="off" maxlength="1000" class="field-input">
+</div>
+<div>
+  <label for="{{ prefix }}-pass" class="field-label">{{ t.field_password }}</label>
+  <input id="{{ prefix }}-pass" name="password" type="password" required autocomplete="off" maxlength="1000" class="field-input">
+  <p class="field-hint">{{ t.xtream_access_hint }}</p>
+</div>
+{% endif %}
+{%- endmacro -%}
+
+{%- macro plex_confirm(t, csrf, confirm) -%}
+<div role="alert" class="alert-warning mt-6">
+  <p class="font-semibold">{% if confirm.unknown %}{{ t.plex_unknown_title }}{% else %}{{ t.plex_owner_title }}{% endif %}</p>
+  <p class="mt-1">{% if confirm.unknown %}{{ t.plex_unknown_text }}{% else %}{{ t.plex_owner_text }}{% endif %}</p>
+  <form method="post" action="{{ confirm.action }}" class="mt-4 space-y-4" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if let Some(label) = confirm.label %}
+    <input type="hidden" name="label" value="{{ label }}">
+    {% endif %}
+    <div class="max-w-md">
+      <label for="plex-confirm-token" class="field-label">{{ t.field_plex_token }}</label>
+      <input id="plex-confirm-token" name="token" type="password" required autocomplete="off" maxlength="1000" class="field-input">
+    </div>
+    <label class="checkbox-row">
+      <input type="checkbox" name="owner_ack" value="on" required class="checkbox">
+      <span>{{ t.plex_owner_ack }}</span>
+    </label>
+    <div class="flex gap-2">
+      <button type="submit" class="btn-primary">{{ t.plex_owner_save }}</button>
+      <a href="{{ confirm.cancel }}" class="btn h-10">{{ t.cancel }}</a>
+    </div>
+  </form>
+</div>
+{%- endmacro -%}
