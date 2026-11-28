@@ -13,14 +13,15 @@ Security problems go through a private advisory, not a public issue. See
 | --- | --- |
 | `tivio` | The launcher (`./tivio setup`, `up`, `doctor`, `backup`, …), POSIX shell |
 | `compose*.yml`, `volumes/` | The Docker Compose stack and its configuration |
-| `database/` | Migrations of the backend schema the Nuvio apps use |
+| `database/` | Migrations of the backend database (the schema the Nuvio apps use, plus Tivio's own) |
 | `services/tivio/` | The Tivio service (Rust): web UI `/manage` and add-on `/addon` |
 | `tests/` | Shell unit tests and smoke tests used by CI |
 | `docs/` | Developer documentation |
 | `docs-site/` | The documentation site (Astro Starlight) |
 
-The schema in `database/` and the Edge Function paths are the API of the
-Nuvio apps. Do not rename tables, functions or migration files there.
+The tables, views and functions in the `public` schema and the Edge Function
+paths are the API of the Nuvio apps. Do not rename them. Internal schemas
+(`tivio`, `tivio_private`, `tivio_migrations`) are Tivio's own.
 
 ## Develop Tivio locally
 

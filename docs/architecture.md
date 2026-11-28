@@ -42,10 +42,15 @@ SSH tunnel ------------> Kong localhost route --> Studio (optional)
 | External-proxy network | `tivio-proxy` (`TIVIO_PROXY_NETWORK`) |
 | Gateway alias on that network | `tivio-gateway` |
 | Backup folders | `backups/tivio-<time>-<id>` |
+| Internal database schemas | `tivio`, `tivio_private` (instance settings), `tivio_migrations` (applied migrations) |
+| Health check `/health` | `{"service":"tivio-backend","status":"ok"}` |
+| Storage bucket and tenant | `tivio` (`GLOBAL_S3_BUCKET`, `STORAGE_TENANT_ID`) |
 
-Names the Nuvio apps rely on keep their Nuvio spelling: the Supabase functions, tables and
-migrations in `database/`, the Edge Function paths, the discovery endpoint
-`/.well-known/nuvio`, and app values such as `NUVIO_SYNC` and `NUVIO_CLIENTS`.
+Names the Nuvio apps rely on keep their Nuvio spelling: the tables, views and
+functions in the `public` schema that the apps reach through PostgREST, the Edge
+Function paths and storage buckets, the discovery endpoint `/.well-known/nuvio`
+with its `"service":"nuvio"` answer, and app values such as `NUVIO_SYNC` and the
+client names (`Nuvio TV`, `Nuvio Mobile`, …).
 
 ## Request flow
 
