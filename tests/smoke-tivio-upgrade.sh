@@ -21,6 +21,9 @@ domain=upgrade.example.invalid
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
+# External-proxy mode creates this network; remove it again only if we did.
+proxy_network_existed=0
+docker network inspect nuvio-proxy >/dev/null 2>&1 && proxy_network_existed=1
 clone="$work/repo"
 
 fail() {
@@ -32,6 +35,9 @@ cleanup() {
     status=$?
     if [ -f "$clone/.env" ]; then
         (cd "$clone" && docker compose down -v --remove-orphans >/dev/null 2>&1) || true
+    fi
+    if [ "$proxy_network_existed" -eq 0 ]; then
+        docker network rm nuvio-proxy >/dev/null 2>&1 || true
     fi
     rm -rf "$work"
     exit "$status"
