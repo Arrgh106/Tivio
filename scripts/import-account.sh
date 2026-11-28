@@ -5,8 +5,8 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-DEFAULT_NUVIO_CLOUD_URL="https://api.nuvio.tv"
-DEFAULT_NUVIO_CLOUD_PUBLISHABLE_KEY="sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN"
+DEFAULT_TIVIO_CLOUD_URL="https://api.nuvio.tv"
+DEFAULT_TIVIO_CLOUD_PUBLISHABLE_KEY="sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN"
 
 die() {
     echo "Error: $*" >&2
@@ -215,7 +215,7 @@ read_account_password() {
 
 usage() {
     cat <<'EOF'
-Usage: ./nuvio import-account [options]
+Usage: ./tivio import-account [options]
 
 Options:
   --email EMAIL       Official Nuvio account email (password is always prompted)
@@ -227,8 +227,8 @@ Options:
 EOF
 }
 
-source_url=${NUVIO_CLOUD_URL:-}
-source_key=${NUVIO_CLOUD_PUBLISHABLE_KEY:-}
+source_url=${TIVIO_CLOUD_URL:-}
+source_key=${TIVIO_CLOUD_PUBLISHABLE_KEY:-}
 account_email=""
 assume_yes=0
 skip_storage=0
@@ -245,20 +245,20 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ -f .env ] || die "not configured; run ./nuvio setup first"
+[ -f .env ] || die "not configured; run ./tivio setup first"
 command -v curl >/dev/null 2>&1 || die "curl is required"
 command -v jq >/dev/null 2>&1 || die "jq is required for account imports"
 command -v docker >/dev/null 2>&1 || die "Docker is required"
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is required"
 
 if [ -z "$source_url" ]; then
-    source_url=$(env_value NUVIO_CLOUD_URL)
+    source_url=$(env_value TIVIO_CLOUD_URL)
 fi
 if [ -z "$source_key" ]; then
-    source_key=$(env_value NUVIO_CLOUD_PUBLISHABLE_KEY)
+    source_key=$(env_value TIVIO_CLOUD_PUBLISHABLE_KEY)
 fi
-[ -n "$source_url" ] || source_url=$DEFAULT_NUVIO_CLOUD_URL
-[ -n "$source_key" ] || source_key=$DEFAULT_NUVIO_CLOUD_PUBLISHABLE_KEY
+[ -n "$source_url" ] || source_url=$DEFAULT_TIVIO_CLOUD_URL
+[ -n "$source_key" ] || source_key=$DEFAULT_TIVIO_CLOUD_PUBLISHABLE_KEY
 
 while [ "${source_url%/}" != "$source_url" ]; do
     source_url=${source_url%/}
