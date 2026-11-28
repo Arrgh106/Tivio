@@ -31,7 +31,11 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
 OLD_REF=${1:-733a870}
+# Its own Compose project (compose.yml names it "tivio"), so the test never
+# touches another Tivio stack on the same Docker host.
 PROJECT=tivio-upgrade
+COMPOSE_PROJECT_NAME=$PROJECT
+export COMPOSE_PROJECT_NAME
 
 fail() {
     echo "FAIL $*" >&2
@@ -46,10 +50,12 @@ old_commit=$(git rev-parse --verify -q "$OLD_REF^{commit}") ||
 new_commit=$(git rev-parse --verify HEAD)
 git cat-file -e "$old_commit:volumes/api/kong.yml" 2>/dev/null ||
     fail "$OLD_REF has no Kong configuration; it is not a Kong-era commit"
+# The cleanup removes every container of the project: start only from none.
+[ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ] ||
+    fail "the Compose project $PROJECT already has containers; remove them first"
 
 BASE=$(mktemp -d "${TMPDIR:-/tmp}/tivio-upgrade.XXXXXX")
-# The directory name is the Compose project name.
-WORK=$BASE/$PROJECT
+WORK=$BASE/tivio
 
 cleanup() {
     status=$?
