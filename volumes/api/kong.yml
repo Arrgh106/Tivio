@@ -37,13 +37,13 @@ basicauth_credentials:
 ### API Routes
 ###
 services:
-  ## Public Nuvio backend discovery
-  - name: nuvio-discovery
-    _comment: 'Nuvio: /.well-known/nuvio -> public runtime client configuration'
+  ## Public backend discovery for the Nuvio apps
+  - name: tivio-discovery
+    _comment: 'Tivio: /.well-known/nuvio -> public runtime client configuration'
     # request-termination answers before Kong attempts to contact this target.
     url: http://127.0.0.1:8001
     routes:
-      - name: nuvio-discovery
+      - name: tivio-discovery
         strip_path: false
         methods:
           - GET
