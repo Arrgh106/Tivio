@@ -934,8 +934,8 @@ async fn empty_credential_inputs_change_nothing() {
 }
 
 #[tokio::test]
-async fn removing_a_credential_deletes_it() {
-    let Some(s) = setup("removing_a_credential_deletes_it").await else {
+async fn removing_a_credential_pushes_an_empty_key() {
+    let Some(s) = setup("removing_a_credential_pushes_an_empty_key").await else {
         return;
     };
     s.profiles().await;
@@ -944,13 +944,19 @@ async fn removing_a_credential_deletes_it() {
         {"provider": "mdblist", "credential_json": {"api_key": "md-geheim-9"}}
     ]))
     .await;
+    // R43: exactly as the dashboard clears a key (an empty value), never the
+    // delete RPC.
     s.expect_rpc(
-        DELETE_CREDENTIALS,
-        json!({"p_profile_id": 1, "p_provider": "mdblist", "p_origin_client_id": "tivio"}),
+        PUSH_CREDENTIALS,
+        json!({
+            "p_profile_id": 1,
+            "p_credentials": [{"provider": "mdblist", "credential_json": {"api_key": ""}}],
+            "p_origin_client_id": "tivio"
+        }),
         1,
     )
     .await;
-    s.forbid_rpc(PUSH_CREDENTIALS).await;
+    s.forbid_rpc(DELETE_CREDENTIALS).await;
     s.forbid_rpc(PUSH_BLOB).await;
 
     let response = s

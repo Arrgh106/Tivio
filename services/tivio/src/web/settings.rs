@@ -20,10 +20,10 @@
 //! Access keys (ruling R42) live in the profile's provider credentials, as
 //! on the dashboard: `sync_pull_provider_credentials {p_profile_id}`,
 //! `sync_push_provider_credentials {p_profile_id, p_credentials:
-//! [{provider, credential_json: {api_key|client_id}}], p_origin_client_id}`,
-//! `sync_delete_provider_credentials {p_profile_id, p_provider,
-//! p_origin_client_id}`. They are write-only here: the page shows only
-//! whether one is stored, an empty input keeps it, "Entfernen" deletes it.
+//! [{provider, credential_json: {api_key|client_id}}], p_origin_client_id}`.
+//! They are write-only here: the page shows only whether one is stored, an
+//! empty input keeps it, "Entfernen" pushes an empty value like the
+//! dashboard (ruling R43; `sync_delete_provider_credentials` is not used).
 //! Like the dashboard, a save moves keys that older apps still mirror in the
 //! snapshot into credential rows (`sync_seed_provider_credentials`, which
 //! only adds missing rows) and writes the snapshot without them.
@@ -420,7 +420,7 @@ impl<'a> Ctx<'a> {
     /// Writes like the dashboard: access keys still mirrored in the snapshot
     /// first become credential rows (seeding adds missing rows only), then
     /// the snapshot is pushed (guarded) without them, then the changed keys
-    /// are pushed or deleted. A conflict on the snapshot therefore leaves
+    /// are pushed (an empty value removes one). A conflict on the snapshot therefore leaves
     /// the keys untouched.
     async fn write(
         &self,
@@ -479,13 +479,16 @@ impl<'a> Ctx<'a> {
             )
             .await?;
         }
+        // Removing pushes an empty value, exactly as the dashboard clears a
+        // key (ruling R43); the delete RPC is not used.
         let set: Vec<Value> = keys
             .iter()
-            .filter_map(|(c, change)| match change {
-                KeyChange::Set(v) => {
-                    Some(json!({"provider": c.provider, "credential_json": {&c.field: v}}))
-                }
-                KeyChange::Remove => None,
+            .map(|(c, change)| {
+                let value = match change {
+                    KeyChange::Set(v) => v.as_str(),
+                    KeyChange::Remove => "",
+                };
+                json!({"provider": c.provider, "credential_json": {&c.field: value}})
             })
             .collect();
         if !set.is_empty() {
@@ -498,19 +501,6 @@ impl<'a> Ctx<'a> {
                 }),
             )
             .await?;
-        }
-        for (credential, change) in keys {
-            if matches!(change, KeyChange::Remove) {
-                api.rpc::<Value>(
-                    "sync_delete_provider_credentials",
-                    json!({
-                        "p_profile_id": profil,
-                        "p_provider": credential.provider,
-                        "p_origin_client_id": ORIGIN_CLIENT_ID,
-                    }),
-                )
-                .await?;
-            }
         }
         Ok(())
     }
