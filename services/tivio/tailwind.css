@@ -160,8 +160,9 @@
   .nav-wordmark {
     @apply flex shrink-0 items-center rounded-pill px-2 py-1 transition-colors hover:bg-white/5;
   }
+  /* Height of the Nuvio wordmark's letters, not of its icon. */
   .nav-wordmark svg {
-    @apply h-7 w-auto;
+    @apply h-7 w-auto py-0.5;
   }
   .nav-divider {
     @apply mx-1 h-4 w-px shrink-0 bg-white/10;
@@ -197,6 +198,11 @@
   }
   [data-theme="dark"] .sidebar::backdrop {
     background: rgb(0 0 0 / 0.5);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .sidebar::backdrop {
+      background: rgb(0 0 0 / 0.5);
+    }
   }
   .sidebar:popover-open {
     animation: drawer-in 0.2s ease-out;

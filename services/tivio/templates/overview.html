@@ -31,12 +31,10 @@
 </div>
 
 {% if let Some(sync) = sync %}
-{% if open_offers > 0 %}
 <p class="status-note flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1" data-open-offers="{{ open_offers }}">
-  <span><span class="font-semibold text-fg">{{ open_offers }}</span> {{ t.stat_open_offers }}</span>
+  <span>{{ t.stat_open_offers }}: <span class="font-semibold text-fg tabular-nums">{{ open_offers }}</span></span>
   {% if !admin %}<a href="/manage/angebote" class="text-link">{{ t.open_offers_link }}</a>{% endif %}
 </p>
-{% endif %}
 <section aria-labelledby="sync-heading">
   <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
     <h2 id="sync-heading" class="section-label">{{ t.overview_sync_heading }}</h2>
