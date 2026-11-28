@@ -79,7 +79,7 @@ async fn manifest() -> Json<Value> {
         "id": "org.tivio.sources",
         "version": env!("CARGO_PKG_VERSION"),
         "name": "Tivio",
-        "description": "Filme und Serien aus den Medienquellen deines Haushalts",
+        "description": "Filme und Serien aus deinen Medienquellen",
         "resources": ["stream"],
         "types": ["movie", "series"],
         "idPrefixes": ["tt", "tmdb:"],

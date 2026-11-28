@@ -117,7 +117,7 @@ impl GoTrue {
 
     /// Ends the session of `access_token` (its refresh tokens) in GoTrue.
     /// `scope=local` leaves the user's other sessions alone, e.g. the
-    /// household's apps on the same GoTrue.
+    /// account's other apps on the same GoTrue.
     pub async fn logout(&self, access_token: &str) -> Result<()> {
         let request = self
             .public(Method::POST, "/logout?scope=local")

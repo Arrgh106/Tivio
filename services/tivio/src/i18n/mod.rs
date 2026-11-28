@@ -333,7 +333,6 @@ pub struct Texts {
     pub nav_admin_submissions: &'static str,
     pub admin_submissions_subtitle: &'static str,
     pub admin_submissions_empty: &'static str,
-    pub admin_submitted_at: &'static str,
     pub admin_accept: &'static str,
     pub admin_reject: &'static str,
     pub admin_reject_heading: &'static str,

@@ -51,8 +51,6 @@ struct NavLink {
     href: &'static str,
     label: &'static str,
     active: bool,
-    /// Count shown next to the label (none when 0).
-    badge: i64,
     /// Trusted HTML after the label: the add-on count's placeholder, filled
     /// in by [`super::nav_count::middleware`].
     slot: &'static str,
@@ -70,7 +68,6 @@ fn groups(t: &'static Texts, is_admin: bool, active: Nav) -> Vec<NavGroup> {
         href,
         label,
         active: nav == active,
-        badge: 0,
         slot: match nav {
             Nav::Addons => super::nav_count::SLOT,
             Nav::AdminSubmissions => super::nav_count::SUBMISSIONS_SLOT,
