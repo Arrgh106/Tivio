@@ -2168,8 +2168,7 @@
               "label_de": "Torbox",
               "help_en": "Connect your Torbox account.",
               "help_de": "Dein Torbox-Konto verbinden.",
-              "default": "",
-              "readonly": true
+              "default": ""
             },
             {
               "path": "debrid_settings.premiumize_api_key",
@@ -2181,8 +2180,7 @@
               "label_de": "Premiumize",
               "help_en": "Connect your Premiumize account.",
               "help_de": "Dein Premiumize-Konto verbinden.",
-              "default": "",
-              "readonly": true
+              "default": ""
             },
             {
               "path": "debrid_settings.instant_playback_preparation_limit",
@@ -2630,8 +2628,7 @@
               "label_de": "API-Schlüssel",
               "help_en": "Required to fetch ratings from MDBList",
               "help_de": "Nötig, um Bewertungen von MDBList zu laden",
-              "default": "",
-              "readonly": true
+              "default": ""
             },
             {
               "path": "mdblist_settings.mdblist_show_trakt",
@@ -2920,8 +2917,7 @@
               "label_de": "Client-ID",
               "help_en": "Required to fetch skip timestamps from anime-skip.com",
               "help_de": "Nötig, um Zeitstempel von anime-skip.com zu laden",
-              "default": "",
-              "readonly": true
+              "default": ""
             }
           ]
         }
@@ -3018,5 +3014,44 @@
     }
   ],
   "payload_defaults": {},
-  "raw_features": []
+  "raw_features": [],
+  "credentials": [
+    {
+      "provider": "debrid:torbox",
+      "field": "api_key",
+      "path": "debrid_settings.torbox_api_key",
+      "aliases": [],
+      "editable": true
+    },
+    {
+      "provider": "debrid:premiumize",
+      "field": "api_key",
+      "path": "debrid_settings.premiumize_api_key",
+      "aliases": [],
+      "editable": true
+    },
+    {
+      "provider": "debrid:realdebrid",
+      "field": "api_key",
+      "path": "debrid_settings.real_debrid_api_key",
+      "aliases": [
+        "debrid_settings.realdebrid_api_key"
+      ],
+      "editable": false
+    },
+    {
+      "provider": "mdblist",
+      "field": "api_key",
+      "path": "mdblist_settings.mdblist_api_key",
+      "aliases": [],
+      "editable": true
+    },
+    {
+      "provider": "animeskip",
+      "field": "client_id",
+      "path": "animeskip_settings.animeskip_client_id",
+      "aliases": [],
+      "editable": true
+    }
+  ]
 }

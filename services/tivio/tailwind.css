@@ -557,6 +557,9 @@
   .settings-number {
     @apply h-10 max-w-40 text-sm;
   }
+  .settings-secret {
+    @apply h-10 max-w-md text-sm;
+  }
   .settings-color {
     @apply h-10 max-w-48 text-sm;
   }

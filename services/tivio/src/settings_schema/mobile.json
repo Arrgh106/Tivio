@@ -2157,8 +2157,7 @@
                   "op": "truthy",
                   "default": false
                 }
-              ],
-              "readonly": true
+              ]
             },
             {
               "path": "player_settings.introdb_api_key",
@@ -2170,8 +2169,7 @@
               "label_de": "IntroDB-API-Schlüssel",
               "help_en": "Used when submitting intro and outro timestamps to IntroDB.",
               "help_de": "Wird beim Einreichen von Intro- und Outro-Zeitstempeln an IntroDB verwendet.",
-              "default": "",
-              "readonly": true
+              "default": ""
             }
           ]
         }
@@ -2416,8 +2414,7 @@
               "label_de": "Torbox",
               "help_en": "Connect your Torbox account.",
               "help_de": "Dein Torbox-Konto verbinden.",
-              "default": "",
-              "readonly": true
+              "default": ""
             },
             {
               "path": "debrid_settings.debrid_premiumize_api_key",
@@ -2429,8 +2426,7 @@
               "label_de": "Premiumize",
               "help_en": "Connect your Premiumize account.",
               "help_de": "Dein Premiumize-Konto verbinden.",
-              "default": "",
-              "readonly": true
+              "default": ""
             },
             {
               "path": "debrid_settings.debrid_instant_playback_preparation_limit",
@@ -2668,8 +2664,7 @@
               "widget": "secret",
               "label_en": "API Key",
               "label_de": "API-Schlüssel",
-              "default": "",
-              "readonly": true
+              "default": ""
             },
             {
               "path": "tmdb_settings.tmdb_language",
@@ -2828,8 +2823,7 @@
               "widget": "secret",
               "label_en": "API key",
               "label_de": "API-Schlüssel",
-              "default": "",
-              "readonly": true
+              "default": ""
             },
             {
               "path": "mdblist_settings.mdblist_use_imdb",
@@ -3163,5 +3157,59 @@
   },
   "raw_features": [
     "notifications_settings"
+  ],
+  "credentials": [
+    {
+      "provider": "debrid:torbox",
+      "field": "api_key",
+      "path": "debrid_settings.debrid_torbox_api_key",
+      "aliases": [],
+      "editable": true
+    },
+    {
+      "provider": "debrid:premiumize",
+      "field": "api_key",
+      "path": "debrid_settings.debrid_premiumize_api_key",
+      "aliases": [],
+      "editable": true
+    },
+    {
+      "provider": "debrid:realdebrid",
+      "field": "api_key",
+      "path": "debrid_settings.debrid_real_debrid_api_key",
+      "aliases": [
+        "debrid_settings.real_debrid_api_key",
+        "debrid_settings.realdebrid_api_key"
+      ],
+      "editable": false
+    },
+    {
+      "provider": "tmdb",
+      "field": "api_key",
+      "path": "tmdb_settings.tmdb_api_key",
+      "aliases": [],
+      "editable": true
+    },
+    {
+      "provider": "mdblist",
+      "field": "api_key",
+      "path": "mdblist_settings.mdblist_api_key",
+      "aliases": [],
+      "editable": true
+    },
+    {
+      "provider": "animeskip",
+      "field": "client_id",
+      "path": "player_settings.animeskip_client_id",
+      "aliases": [],
+      "editable": true
+    },
+    {
+      "provider": "introdb",
+      "field": "api_key",
+      "path": "player_settings.introdb_api_key",
+      "aliases": [],
+      "editable": true
+    }
   ]
 }

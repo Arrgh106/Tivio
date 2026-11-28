@@ -124,6 +124,79 @@ pub struct Schema {
     pub payload_defaults: Map<String, Value>,
     /// Features stored as [`Storage::Raw`].
     pub raw_features: Vec<String>,
+    /// Access keys kept in the profile's provider credentials
+    /// (`sync_*_provider_credentials`), not in the snapshot.
+    pub credentials: Vec<Credential>,
+}
+
+/// An access key as the dashboard maps it (`tC`): the credential row
+/// `provider` with the single key `field`, mirrored by older apps at `path`
+/// (and `aliases`) in the snapshot.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Credential {
+    pub provider: String,
+    pub field: String,
+    pub path: String,
+    pub aliases: Vec<String>,
+    /// The dashboard offers no input for it (Real-Debrid).
+    pub editable: bool,
+}
+
+impl Credential {
+    /// The snapshot paths that may hold this key.
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.path.as_str()).chain(self.aliases.iter().map(String::as_str))
+    }
+}
+
+/// Longest access key the database accepts.
+pub const CREDENTIAL_MAX_CHARS: usize = 8192;
+
+/// An access key as entered: trimmed; `None` when empty (= unchanged).
+pub fn parse_credential(input: &str) -> Result<Option<String>, InputError> {
+    let value = input.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    check_text(value, CREDENTIAL_MAX_CHARS, false)?;
+    Ok(Some(value.to_owned()))
+}
+
+/// The non-empty key mirrored for `credential` in the snapshot (as the
+/// dashboard reads it: only typed entries with a `value`).
+pub fn mirrored_credential(credential: &Credential, blob: &Value) -> Option<String> {
+    credential.paths().find_map(|path| {
+        let (feature, key) = split(path);
+        let entry = features(blob)?.get(feature)?.as_object()?.get(key)?;
+        let value = entry.as_object()?.get("value")?;
+        let text = scalar_text(value).trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    })
+}
+
+/// Removes every mirrored access key from the snapshot, like the dashboard
+/// does on each save; whether there was one.
+pub fn strip_credentials(schema: &Schema, blob: &mut Value) -> bool {
+    let mut removed = false;
+    let Some(features) = blob.get_mut("features").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    for credential in &schema.credentials {
+        for path in credential.paths() {
+            let (feature, key) = split(path);
+            if let Some(object) = features.get_mut(feature).and_then(Value::as_object_mut) {
+                removed |= object.remove(key).is_some();
+            }
+        }
+    }
+    removed
+}
+
+/// Whether the snapshot mirrors any access key (even an empty one).
+pub fn has_credentials(schema: &Schema, blob: &Value) -> bool {
+    let mut copy = blob.clone();
+    strip_credentials(schema, &mut copy)
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,7 +251,8 @@ pub enum Kind {
     /// ARGB colour as a signed 32-bit integer (TV subtitles), entered as
     /// `#RRGGBB` or `#AARRGGBB`.
     Color,
-    /// An access key: only whether one is stored is shown, never changed.
+    /// An access key ([`Credential`]): write-only, only whether one is
+    /// stored is shown.
     Secret,
 }
 
@@ -431,6 +505,11 @@ impl Schema {
         self.fields().find(|f| f.path == path)
     }
 
+    /// The access key shown at `path`.
+    pub fn credential(&self, path: &str) -> Option<&Credential> {
+        self.credentials.iter().find(|c| c.path == path)
+    }
+
     pub fn category(&self, id: &str) -> Option<&Category> {
         self.categories.iter().find(|c| c.id == id)
     }
@@ -612,9 +691,27 @@ pub fn color_text(value: &Value) -> String {
     format!("#{argb:08X}")
 }
 
-/// The text a form field shows for `value` (already coerced).
-pub fn form_text(field: &Field, value: &Value) -> String {
+/// A number for people: German decimal comma, English dot.
+pub fn number_text(lang: Lang, v: f64) -> String {
+    let text = if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{v:.0}")
+    } else {
+        format!("{v}")
+    };
+    match lang {
+        Lang::De => text.replace('.', ","),
+        Lang::En => text,
+    }
+}
+
+/// The text a form field shows for `value` (already coerced); decimals in
+/// the notation of `lang` (the parser accepts both).
+pub fn form_text(field: &Field, value: &Value, lang: Lang) -> String {
     match field.kind {
+        Kind::Float => value
+            .as_f64()
+            .map(|v| number_text(lang, v))
+            .unwrap_or_else(|| scalar_text(value)),
         Kind::Color => color_text(value),
         Kind::Json if field.json_store == Some(JsonStore::Value) => {
             serde_json::to_string_pretty(value).unwrap_or_default()
@@ -622,6 +719,21 @@ pub fn form_text(field: &Field, value: &Value) -> String {
         Kind::Bool => if truthy(value) { "1" } else { "" }.to_owned(),
         _ => scalar_text(value),
     }
+}
+
+/// Whether two form texts of `field` mean the same once the browser's
+/// normalisation is taken into account: a textarea sends `\r\n` line
+/// breaks, a single-line input drops line breaks altogether.
+pub fn same_text(field: &Field, a: &str, b: &str) -> bool {
+    let multiline = field.widget == Widget::Textarea;
+    let norm = |s: &str| {
+        if multiline {
+            s.replace("\r\n", "\n")
+        } else {
+            s.replace(['\r', '\n'], "")
+        }
+    };
+    norm(a) == norm(b)
 }
 
 /// Whether `field` is shown, given the values of the other settings.
@@ -823,6 +935,17 @@ pub fn same(field: &Field, a: &Value, b: &Value) -> bool {
     }
 }
 
+/// `type` tags of typed entries (the apps' preference types).
+const KNOWN_TYPES: &[&str] = &[
+    "boolean",
+    "int",
+    "long",
+    "float",
+    "double",
+    "string",
+    "string_set",
+];
+
 /// `value` in the JSON type of a typed entry.
 fn typed_value(blob_type: &str, value: Value) -> Value {
     match blob_type {
@@ -867,8 +990,23 @@ pub fn write(schema: &Schema, blob: &mut Value, path: &str, blob_type: &str, val
             object_at(features, feature).insert(key.to_owned(), value);
         }
         Storage::Typed => {
-            let entry = json!({"type": blob_type, "value": typed_value(blob_type, value)});
-            object_at(features, feature).insert(key.to_owned(), entry);
+            let object = object_at(features, feature);
+            // A stored entry keeps its type tag (an app may write `long`
+            // where the dashboard says `int`); the value follows that type
+            // when it is one Tivio knows.
+            let stored_type = object
+                .get(key)
+                .filter(|v| is_entry(v))
+                .and_then(|v| v["type"].as_str())
+                .map(str::to_owned);
+            let entry = match stored_type {
+                Some(t) if KNOWN_TYPES.contains(&t.as_str()) => {
+                    json!({"type": t, "value": typed_value(&t, value)})
+                }
+                Some(t) => json!({"type": t, "value": typed_value(blob_type, value)}),
+                None => json!({"type": blob_type, "value": typed_value(blob_type, value)}),
+            };
+            object.insert(key.to_owned(), entry);
         }
     }
 }
@@ -1120,6 +1258,102 @@ mod tests {
         assert_eq!(parse(field, &[], &["#FF000000"]), Ok(json!(-16_777_216)));
         assert_eq!(parse(field, &[], &["#ffffff"]), Ok(json!(-1)));
         assert_eq!(parse(field, &[], &["weiß"]), Err(InputError::Color));
+    }
+
+    #[test]
+    fn every_access_key_field_has_an_editable_credential() {
+        for schema in [tv(), mobile()] {
+            for field in schema.fields().filter(|f| f.kind == Kind::Secret) {
+                let c = schema.credential(&field.path).expect("credential");
+                assert!(c.editable, "{}", field.path);
+            }
+        }
+        assert_eq!(tv().credentials.len(), 5);
+        assert_eq!(mobile().credentials.len(), 7);
+    }
+
+    #[test]
+    fn mirrored_keys_are_found_and_stripped_with_aliases() {
+        let mut blob = json!({"features": {"debrid_settings": {
+            "realdebrid_api_key": {"type": "string", "value": " rd "},
+            "torbox_api_key": {"type": "string", "value": ""},
+            "stream_max_results": {"type": "int", "value": 5}
+        }}});
+        let rd = &tv().credentials[2];
+        assert_eq!(mirrored_credential(rd, &blob).as_deref(), Some("rd"));
+        assert_eq!(mirrored_credential(&tv().credentials[0], &blob), None);
+        assert!(has_credentials(tv(), &blob));
+        assert!(strip_credentials(tv(), &mut blob));
+        assert_eq!(
+            blob["features"]["debrid_settings"],
+            json!({"stream_max_results": {"type": "int", "value": 5}})
+        );
+        assert!(!has_credentials(tv(), &blob));
+        assert_eq!(parse_credential("  k  "), Ok(Some("k".to_owned())));
+        assert_eq!(parse_credential(" "), Ok(None));
+        assert_eq!(parse_credential("a\u{1}b"), Err(InputError::Control));
+    }
+
+    #[test]
+    fn typed_writes_keep_a_stored_type() {
+        let mut blob = json!({"features": {"player_settings": {
+            "subtitle_size": {"type": "long", "value": 120},
+            "subtitle_bold": {"type": "custom", "value": 0}
+        }}});
+        write(
+            tv(),
+            &mut blob,
+            "player_settings.subtitle_size",
+            "int",
+            json!(130),
+        );
+        write(
+            tv(),
+            &mut blob,
+            "player_settings.subtitle_bold",
+            "boolean",
+            json!(true),
+        );
+        write(
+            tv(),
+            &mut blob,
+            "player_settings.skip_silence",
+            "boolean",
+            json!(true),
+        );
+        let player = &blob["features"]["player_settings"];
+        assert_eq!(
+            player["subtitle_size"],
+            json!({"type": "long", "value": 130})
+        );
+        assert_eq!(
+            player["subtitle_bold"],
+            json!({"type": "custom", "value": true})
+        );
+        assert_eq!(
+            player["skip_silence"],
+            json!({"type": "boolean", "value": true})
+        );
+    }
+
+    #[test]
+    fn form_texts_follow_language_and_browser_normalisation() {
+        let percent = tv()
+            .field("player_settings.next_episode_threshold_percent_v2")
+            .unwrap();
+        assert_eq!(form_text(percent, &json!(97.5), Lang::De), "97,5");
+        assert_eq!(form_text(percent, &json!(97.5), Lang::En), "97.5");
+        assert_eq!(form_text(percent, &json!(99.0), Lang::De), "99");
+        let regex = tv()
+            .field("player_settings.stream_auto_play_regex")
+            .unwrap();
+        assert!(same_text(regex, "4K", "4K\n"));
+        assert!(!same_text(regex, "4K ", "4K"));
+        let rules = tv()
+            .field("stream_badge_settings.stream_badge_rules")
+            .unwrap();
+        assert!(same_text(rules, "\r\n[]", "\n[]"));
+        assert!(!same_text(rules, "[]", "\n[]"));
     }
 
     #[test]

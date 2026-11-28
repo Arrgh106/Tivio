@@ -17,5 +17,7 @@ dashboard/
 
 # Rust build output
 services/tivio/target/
-# Tailwind standalone CLI and other local build tools (not committed)
-services/tivio/tools/
+# Tailwind standalone CLI and other local build tools (not committed);
+# the settings schema generator is source and is committed.
+services/tivio/tools/*
+!services/tivio/tools/settings_schema/

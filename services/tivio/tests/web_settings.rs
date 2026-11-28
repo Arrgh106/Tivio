@@ -102,8 +102,7 @@ async fn setup(test: &str) -> Option<Setup> {
 }
 
 /// A TV snapshot as the Android TV app stores it, with settings Tivio does
-/// not know (an unknown key in a known feature, an unknown feature) and an
-/// access key that must never be shown.
+/// not know (an unknown key in a known feature, an unknown feature).
 fn tv_blob() -> Value {
     json!({
         "version": 1,
@@ -118,11 +117,20 @@ fn tv_blob() -> Value {
                 "stream_auto_play_mode": {"type": "string", "value": "FIRST_STREAM"}
             },
             "debrid_settings": {
-                "torbox_api_key": {"type": "string", "value": "tb-geheim-123"}
+                "stream_max_results": {"type": "int", "value": 50}
             },
             "unknown_feature": {"x": {"type": "int", "value": 5}}
         }
     })
+}
+
+/// [`tv_blob`] with a Torbox key mirrored in the snapshot (older apps keep
+/// access keys there; the dashboard moves them to the provider credentials).
+fn tv_blob_with_key() -> Value {
+    let mut blob = tv_blob();
+    blob["features"]["debrid_settings"]["torbox_api_key"] =
+        json!({"type": "string", "value": "tb-geheim-123"});
+    blob
 }
 
 /// A mobile snapshot as the iOS/Android apps store it (payload features are
@@ -194,6 +202,52 @@ impl Setup {
             .expect(0)
             .mount(&self.kong)
             .await;
+    }
+
+    /// `sync_pull_provider_credentials` of profile 1 answers `rows`.
+    async fn credentials(&self, rows: Value) {
+        Mock::given(method("POST"))
+            .and(path("/rest/v1/rpc/sync_pull_provider_credentials"))
+            .and(has_header("apikey", "anon-key"))
+            .and(has_header("authorization", self.b.bearer().as_str()))
+            .and(body_json(json!({"p_profile_id": 1})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(rows))
+            .mount(&self.kong)
+            .await;
+    }
+
+    /// Exactly `times` calls of the RPC `name` with `args`.
+    async fn expect_rpc(&self, name: &str, args: Value, times: u64) {
+        Mock::given(method("POST"))
+            .and(path(format!("/rest/v1/rpc/{name}")))
+            .and(has_header("apikey", "anon-key"))
+            .and(has_header("authorization", self.b.bearer().as_str()))
+            .and(body_json(args))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(times)
+            .mount(&self.kong)
+            .await;
+    }
+
+    /// No call of the RPC `name` at all.
+    async fn forbid_rpc(&self, name: &str) {
+        Mock::given(method("POST"))
+            .and(path(format!("/rest/v1/rpc/{name}")))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(0)
+            .mount(&self.kong)
+            .await;
+    }
+
+    /// Empty add-on and plugin lists (the Wiedergabe tab reads them).
+    async fn no_lists(&self) {
+        for table in ["addons", "plugins"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/rest/v1/{table}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+                .mount(&self.kong)
+                .await;
+        }
     }
 
     async fn send(&self, request: Request<Body>) -> Response {
@@ -355,7 +409,12 @@ async fn access_keys_are_never_shown() {
         return;
     };
     s.profiles().await;
-    s.blob("tv", 1, Some(tv_blob())).await;
+    s.blob("tv", 1, Some(tv_blob_with_key())).await;
+    s.credentials(json!([
+        {"provider": "mdblist", "credential_json": {"api_key": "md-geheim-9"},
+         "updated_at": UPDATED}
+    ]))
+    .await;
 
     let html = body_text(
         s.send(s.b.get(&format!("{TV}?kategorie=integrationen")))
@@ -363,10 +422,35 @@ async fn access_keys_are_never_shown() {
     )
     .await;
     assert!(html.contains("Torbox"), "{html}");
-    assert!(html.contains("Gespeichert"), "{html}");
     assert!(!html.contains("tb-geheim-123"), "{html}");
+    assert!(!html.contains("md-geheim-9"), "{html}");
+    // Torbox (only in the snapshot) and MDBList (credential row) are stored,
+    // Premiumize is not.
     assert!(
-        !html.contains(r#"name="f:debrid_settings.torbox_api_key""#),
+        html.contains(r#"id="s-debrid-settings-torbox-api-key-status">Gespeichert<"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"id="s-mdblist-settings-mdblist-api-key-status">Gespeichert<"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"id="s-debrid-settings-premiumize-api-key-status">Nicht gesetzt<"#),
+        "{html}"
+    );
+    // Write-only inputs, never pre-filled.
+    assert!(
+        html.contains(
+            r#"type="password" id="s-debrid-settings-premiumize-api-key" name="k:debrid_settings.premiumize_api_key" value="" autocomplete="off""#
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"name="entfernen" value="mdblist_settings.mdblist_api_key""#),
+        "{html}"
+    );
+    assert!(
+        !html.contains(r#"name="entfernen" value="debrid_settings.premiumize_api_key""#),
         "{html}"
     );
 }
@@ -774,4 +858,357 @@ async fn kong_failures_are_not_echoed() {
     let html = body_text(response).await;
     assert!(!html.contains("interner Fehler xyz"), "{html}");
     assert!(html.contains("nicht erreichbar"), "{html}");
+}
+
+// ---------------------------------------------------------------------------
+// Zugangsschlüssel (R42)
+// ---------------------------------------------------------------------------
+
+const PUSH_CREDENTIALS: &str = "sync_push_provider_credentials";
+const DELETE_CREDENTIALS: &str = "sync_delete_provider_credentials";
+const SEED_CREDENTIALS: &str = "sync_seed_provider_credentials";
+const PUSH_BLOB: &str = "sync_push_profile_settings_blob_guarded";
+
+#[tokio::test]
+async fn setting_a_credential_pushes_only_it() {
+    let Some(s) = setup("setting_a_credential_pushes_only_it").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob())).await;
+    s.credentials(json!([])).await;
+    s.expect_rpc(
+        PUSH_CREDENTIALS,
+        json!({
+            "p_profile_id": 1,
+            "p_credentials": [
+                {"provider": "debrid:premiumize", "credential_json": {"api_key": "pm-neu-1"}}
+            ],
+            "p_origin_client_id": "tivio"
+        }),
+        1,
+    )
+    .await;
+    s.forbid_rpc(PUSH_BLOB).await;
+    s.forbid_rpc(DELETE_CREDENTIALS).await;
+
+    let response = s
+        .send(s.b.post(
+            &format!("{TV}?kategorie=integrationen"),
+            &[
+                ("stand", UPDATED),
+                ("feld", "debrid_settings.premiumize_api_key"),
+                ("k:debrid_settings.premiumize_api_key", "  pm-neu-1 "),
+                ("feld", "mdblist_settings.mdblist_api_key"),
+                ("k:mdblist_settings.mdblist_api_key", ""),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn empty_credential_inputs_change_nothing() {
+    let Some(s) = setup("empty_credential_inputs_change_nothing").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob_with_key())).await;
+    s.credentials(json!([])).await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
+    s.forbid_rpc(DELETE_CREDENTIALS).await;
+    s.forbid_rpc(SEED_CREDENTIALS).await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    let response = s
+        .send(s.b.post(
+            TV,
+            &[
+                ("stand", UPDATED),
+                ("feld", "debrid_settings.torbox_api_key"),
+                ("k:debrid_settings.torbox_api_key", ""),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn removing_a_credential_deletes_it() {
+    let Some(s) = setup("removing_a_credential_deletes_it").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob())).await;
+    s.credentials(json!([
+        {"provider": "mdblist", "credential_json": {"api_key": "md-geheim-9"}}
+    ]))
+    .await;
+    s.expect_rpc(
+        DELETE_CREDENTIALS,
+        json!({"p_profile_id": 1, "p_provider": "mdblist", "p_origin_client_id": "tivio"}),
+        1,
+    )
+    .await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    let response = s
+        .send(s.b.post(
+            TV,
+            &[
+                ("stand", UPDATED),
+                ("feld", "mdblist_settings.mdblist_api_key"),
+                ("k:mdblist_settings.mdblist_api_key", ""),
+                ("entfernen", "mdblist_settings.mdblist_api_key"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn saving_moves_mirrored_keys_out_of_the_snapshot() {
+    let Some(s) = setup("saving_moves_mirrored_keys_out_of_the_snapshot").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob_with_key())).await;
+    s.credentials(json!([])).await;
+    // Like the dashboard: first the key becomes a credential row (seeding
+    // only adds missing rows), then the snapshot is written without it.
+    s.expect_rpc(
+        SEED_CREDENTIALS,
+        json!({
+            "p_profile_id": 1,
+            "p_credentials": [
+                {"provider": "debrid:torbox", "credential_json": {"api_key": "tb-geheim-123"}}
+            ],
+            "p_origin_client_id": "tivio"
+        }),
+        1,
+    )
+    .await;
+    let mut expected = tv_blob();
+    expected["features"]["theme_settings"]["amoled_mode"]["value"] = json!(true);
+    s.expect_push(json!({
+        "p_profile_id": 1,
+        "p_settings_json": expected,
+        "p_platform": "tv",
+        "p_expected_updated_at": UPDATED
+    }))
+    .await;
+
+    let form = appearance_form(UPDATED, true);
+    let response = s.send(s.b.post(TV, &pairs(&form))).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn refused_credentials_are_not_echoed() {
+    let Some(s) = setup("refused_credentials_are_not_echoed").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob())).await;
+    s.credentials(json!([])).await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    let response = s
+        .send(s.b.post(
+            &format!("{TV}?kategorie=integrationen"),
+            &[
+                ("stand", UPDATED),
+                ("feld", "debrid_settings.premiumize_api_key"),
+                ("k:debrid_settings.premiumize_api_key", "geheim\u{7}wert"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(response).await;
+    assert!(html.contains("Steuerzeichen sind nicht erlaubt."), "{html}");
+    assert!(!html.contains("geheim\u{7}wert"), "{html}");
+    assert!(!html.contains("wert\""), "{html}");
+}
+
+// ---------------------------------------------------------------------------
+// Fix-Runde 1: Konflikt übernehmen, Typen, Leerraum, Dezimalkomma
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn conflict_offers_to_reapply_and_carries_the_originals() {
+    let Some(s) = setup("conflict_offers_to_reapply_and_carries_the_originals").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob())).await;
+    s.forbid_push().await;
+
+    let html = body_text(s.send(s.b.get(TV)).await).await;
+    assert!(
+        html.contains(r#"name="o:theme_settings.selected_theme" value="OCEAN""#),
+        "{html}"
+    );
+
+    let mut form = appearance_form("2026-11-20T10:00:00+00:00", true);
+    form.push(("o:theme_settings.selected_theme", "OCEAN".to_owned()));
+    form.push(("o:theme_settings.amoled_mode", String::new()));
+    let html = body_text(s.send(s.b.post(TV, &pairs(&form))).await).await;
+    assert!(
+        html.contains(r#"name="aktion" value="uebernehmen""#),
+        "{html}"
+    );
+    assert!(
+        html.contains("Meine Änderungen auf den neuen Stand anwenden"),
+        "{html}"
+    );
+    // The originals of the first form stay (not the new state).
+    assert!(
+        html.contains(r#"name="o:theme_settings.amoled_mode" value="""#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn reapply_puts_only_the_users_changes_on_the_new_state() {
+    let Some(s) = setup("reapply_puts_only_the_users_changes_on_the_new_state").await else {
+        return;
+    };
+    s.profiles().await;
+    // An app changed the theme to ROSE in the meantime.
+    let mut fresh = tv_blob();
+    fresh["features"]["theme_settings"]["selected_theme"]["value"] = json!("ROSE");
+    s.blob("tv", 1, Some(fresh)).await;
+    s.forbid_push().await;
+
+    // The user saw OCEAN and only switched AMOLED on.
+    let mut form = appearance_form("2026-11-20T10:00:00+00:00", true);
+    form.push(("o:theme_settings.selected_theme", "OCEAN".to_owned()));
+    form.push(("o:theme_settings.amoled_mode", String::new()));
+    form.push(("o:theme_settings.selected_font", "INTER".to_owned()));
+    form.push(("o:theme_settings.settings_ui_style", "CLASSIC".to_owned()));
+    form.push(("aktion", "uebernehmen".to_owned()));
+    let response = s.send(s.b.post(TV, &pairs(&form))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("Bitte prüfen und speichern."), "{html}");
+    assert!(
+        html.contains(r#"name="stand" value="2026-11-27T19:17:38.512345+00:00""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"name="f:theme_settings.selected_theme" value="ROSE" checked"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"name="f:theme_settings.amoled_mode" value="1" checked"#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn typed_writes_keep_the_stored_type() {
+    let Some(s) = setup("typed_writes_keep_the_stored_type").await else {
+        return;
+    };
+    s.profiles().await;
+    let mut blob = tv_blob();
+    blob["features"]["player_settings"]["subtitle_size"] = json!({"type": "long", "value": 120});
+    s.blob("tv", 1, Some(blob.clone())).await;
+    s.no_lists().await;
+    let mut expected = blob;
+    expected["features"]["player_settings"]["subtitle_size"] =
+        json!({"type": "long", "value": 130});
+    s.expect_push(json!({
+        "p_profile_id": 1,
+        "p_settings_json": expected,
+        "p_platform": "tv",
+        "p_expected_updated_at": UPDATED
+    }))
+    .await;
+
+    let response = s
+        .send(s.b.post(
+            TV,
+            &[
+                ("stand", UPDATED),
+                ("feld", "player_settings.subtitle_size"),
+                ("f:player_settings.subtitle_size", "130"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn floats_use_the_decimal_comma_and_round_trip() {
+    let Some(s) = setup("floats_use_the_decimal_comma_and_round_trip").await else {
+        return;
+    };
+    s.profiles().await;
+    let mut blob = tv_blob();
+    blob["features"]["player_settings"]["next_episode_threshold_percent_v2"] =
+        json!({"type": "float", "value": 97.5});
+    s.blob("tv", 1, Some(blob)).await;
+    s.no_lists().await;
+    s.forbid_push().await;
+
+    let html = body_text(s.send(s.b.get(&format!("{TV}?kategorie=wiedergabe"))).await).await;
+    assert!(
+        html.contains(r#"name="f:player_settings.next_episode_threshold_percent_v2" value="97,5""#),
+        "{html}"
+    );
+    assert!(html.contains("Von 97 bis 100"), "{html}");
+
+    let response = s
+        .send(s.b.post(
+            TV,
+            &[
+                ("stand", UPDATED),
+                ("feld", "player_settings.next_episode_threshold_percent_v2"),
+                (
+                    "f:player_settings.next_episode_threshold_percent_v2",
+                    "97,5",
+                ),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn whitespace_normalised_by_browsers_is_no_change() {
+    let Some(s) = setup("whitespace_normalised_by_browsers_is_no_change").await else {
+        return;
+    };
+    s.profiles().await;
+    let mut blob = tv_blob();
+    blob["features"]["player_settings"]["stream_auto_play_mode"]["value"] = json!("REGEX_MATCH");
+    blob["features"]["player_settings"]["stream_auto_play_regex"] =
+        json!({"type": "string", "value": "4K\n"});
+    blob["features"]["stream_badge_settings"] =
+        json!({"stream_badge_rules": {"type": "string", "value": "\n[]"}});
+    s.blob("tv", 1, Some(blob)).await;
+    s.no_lists().await;
+    s.forbid_push().await;
+
+    // The textarea keeps a leading line break (a newline right after the tag).
+    let html = body_text(s.send(s.b.get(&format!("{TV}?kategorie=layout"))).await).await;
+    assert!(html.contains(">\n\n[]</textarea>"), "{html}");
+
+    // A single-line input drops line breaks; that is no change.
+    let response = s
+        .send(s.b.post(
+            TV,
+            &[
+                ("stand", UPDATED),
+                ("feld", "player_settings.stream_auto_play_regex"),
+                ("f:player_settings.stream_auto_play_regex", "4K"),
+                ("feld", "stream_badge_settings.stream_badge_rules"),
+                ("f:stream_badge_settings.stream_badge_rules", "\r\n[]"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
 }

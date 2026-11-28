@@ -16,6 +16,22 @@
 //! The settings and their definitions are in [`crate::settings_schema`].
 //! Everything works without JavaScript: option tiles are radio buttons,
 //! switches are checkboxes, one form per page.
+//!
+//! Access keys (ruling R42) live in the profile's provider credentials, as
+//! on the dashboard: `sync_pull_provider_credentials {p_profile_id}`,
+//! `sync_push_provider_credentials {p_profile_id, p_credentials:
+//! [{provider, credential_json: {api_key|client_id}}], p_origin_client_id}`,
+//! `sync_delete_provider_credentials {p_profile_id, p_provider,
+//! p_origin_client_id}`. They are write-only here: the page shows only
+//! whether one is stored, an empty input keeps it, "Entfernen" deletes it.
+//! Like the dashboard, a save moves keys that older apps still mirror in the
+//! snapshot into credential rows (`sync_seed_provider_credentials`, which
+//! only adds missing rows) and writes the snapshot without them.
+//!
+//! After a conflict the form keeps the user's input and the values it was
+//! first rendered with (`o:<path>`); "Meine Änderungen auf den neuen Stand
+//! anwenden" puts only the settings that differ from those onto the current
+//! snapshot and shows the result for review.
 
 use std::collections::HashMap;
 
@@ -35,7 +51,8 @@ use crate::AppState;
 use crate::i18n::{Lang, Texts};
 use crate::nuvio::NuvioError;
 use crate::settings_schema::{
-    self as schema, Choice, Field, InputError, Kind, Platform, RuntimeOptions, Schema, Widget,
+    self as schema, Choice, Credential, Field, InputError, Kind, Platform, RuntimeOptions, Schema,
+    Widget, number_text,
 };
 use crate::time;
 
@@ -93,11 +110,29 @@ impl View {
 
 /// A submitted form: `stand`, the rendered settings (`feld`, repeated) and
 /// their values (`f:<path>`, repeated for lists).
+/// The values shown when the form was rendered travel along as `o:<path>`,
+/// so a conflict can tell the user's changes from the rest. Access keys come
+/// as `k:<path>` (write-only) and `entfernen` (remove).
 #[derive(Default)]
 struct Submitted {
     stand: String,
     fields: Vec<String>,
     values: HashMap<String, Vec<String>>,
+    originals: HashMap<String, Vec<String>>,
+    keys: HashMap<String, String>,
+    remove: Vec<String>,
+    /// `uebernehmen`: apply the changes onto the current state for review.
+    action: String,
+}
+
+impl std::fmt::Debug for Submitted {
+    // Never print entered access keys.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Submitted")
+            .field("stand", &self.stand)
+            .field("fields", &self.fields)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Submitted {
@@ -106,15 +141,32 @@ impl Submitted {
         for (name, value) in form {
             if name == "stand" {
                 out.stand = value;
+            } else if name == "aktion" {
+                out.action = value;
             } else if name == "feld" {
                 if !out.fields.contains(&value) {
                     out.fields.push(value);
                 }
+            } else if name == "entfernen" {
+                out.remove.push(value);
             } else if let Some(path) = name.strip_prefix("f:") {
                 out.values.entry(path.to_owned()).or_default().push(value);
+            } else if let Some(path) = name.strip_prefix("o:") {
+                out.originals
+                    .entry(path.to_owned())
+                    .or_default()
+                    .push(value);
+            } else if let Some(path) = name.strip_prefix("k:") {
+                out.keys.insert(path.to_owned(), value);
             }
         }
         out
+    }
+
+    fn originals(&self, path: &str) -> Option<Vec<&str>> {
+        self.originals
+            .get(path)
+            .map(|v| v.iter().map(String::as_str).collect())
     }
 
     fn has(&self, path: &str) -> bool {
@@ -161,7 +213,7 @@ enum Shown {
     /// The stored ones.
     Stored,
     /// The submitted ones (refused save), with messages per setting.
-    Submitted(Submitted, HashMap<String, String>),
+    Submitted(Box<Submitted>, HashMap<String, String>),
 }
 
 /// The page frame and the snapshot as read right now.
@@ -249,8 +301,11 @@ impl<'a> Ctx<'a> {
 
     async fn save(self, view: &View, submitted: Submitted) -> Response {
         let t = self.t();
+        if submitted.action == "uebernehmen" {
+            return self.reapply(view, submitted).await;
+        }
         if submitted.stand.trim() != self.stand {
-            let shown = Shown::Submitted(submitted, HashMap::new());
+            let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
             return self
                 .render(
                     view,
@@ -272,19 +327,42 @@ impl<'a> Ctx<'a> {
             Runtime::default()
         };
         let mut changes: Vec<(&Field, Value)> = Vec::new();
+        let mut keys: Vec<(&Credential, KeyChange)> = Vec::new();
         let mut errors = HashMap::new();
         for path in &submitted.fields {
             let Some(field) = self.schema.field(path) else {
                 continue;
             };
-            if field.readonly || field.kind == Kind::Secret {
+            if field.kind == Kind::Secret {
+                let Some(credential) = self.schema.credential(path).filter(|c| c.editable) else {
+                    continue;
+                };
+                if submitted.remove.contains(path) {
+                    keys.push((credential, KeyChange::Remove));
+                    continue;
+                }
+                let input = submitted.keys.get(path).map_or("", String::as_str);
+                match schema::parse_credential(input) {
+                    Ok(Some(value)) => keys.push((credential, KeyChange::Set(value))),
+                    Ok(None) => {}
+                    Err(e) => {
+                        errors.insert(path.clone(), self.message(&e));
+                    }
+                }
+                continue;
+            }
+            if field.readonly {
                 continue;
             }
             let current = schema::current(self.schema, field, &self.blob);
             let inputs = submitted.inputs(path);
             // An untouched value stays as stored, even one outside the schema.
             if !matches!(field.kind, Kind::Bool | Kind::Multi)
-                && inputs.last().copied() == Some(schema::form_text(field, &current).as_str())
+                && schema::same_text(
+                    field,
+                    inputs.last().copied().unwrap_or(""),
+                    &schema::form_text(field, &current, self.lang()),
+                )
             {
                 continue;
             }
@@ -301,7 +379,7 @@ impl<'a> Ctx<'a> {
             }
         }
         if !errors.is_empty() {
-            let shown = Shown::Submitted(submitted, errors);
+            let shown = Shown::Submitted(Box::new(submitted), errors);
             return self
                 .render(
                     view,
@@ -312,34 +390,16 @@ impl<'a> Ctx<'a> {
                 )
                 .await;
         }
-        if changes.is_empty() {
+        if changes.is_empty() && keys.is_empty() {
             return Redirect::to(&self.view_url(view, false)).into_response();
         }
-        let mut blob = self.blob.clone();
-        schema::apply(self.schema, &mut blob, &changes);
-        let expected = if self.stand.is_empty() {
-            Value::Null
-        } else {
-            json!(self.stand)
-        };
-        let args = json!({
-            "p_profile_id": self.page.profil,
-            "p_settings_json": blob,
-            "p_platform": self.platform.rpc_name(),
-            "p_expected_updated_at": expected,
-        });
-        match self
-            .page
-            .api
-            .rpc::<Value>("sync_push_profile_settings_blob_guarded", args)
-            .await
-        {
-            Ok(_) => Redirect::to(&self.view_url(view, true)).into_response(),
+        match self.write(&changes, &keys).await {
+            Ok(()) => Redirect::to(&self.view_url(view, true)).into_response(),
             Err(NuvioError::Unauthorized) if self.page.api.session_ended() => {
                 sync::session_rejected()
             }
             Err(NuvioError::Rejected(409)) => {
-                let shown = Shown::Submitted(submitted, HashMap::new());
+                let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
                 self.render(
                     view,
                     StatusCode::CONFLICT,
@@ -351,10 +411,179 @@ impl<'a> Ctx<'a> {
             }
             Err(e) => {
                 let (status, message) = sync::failure_parts(t, e);
-                let shown = Shown::Submitted(submitted, HashMap::new());
+                let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
                 self.render(view, status, &shown, None, Some(message)).await
             }
         }
+    }
+
+    /// Writes like the dashboard: access keys still mirrored in the snapshot
+    /// first become credential rows (seeding adds missing rows only), then
+    /// the snapshot is pushed (guarded) without them, then the changed keys
+    /// are pushed or deleted. A conflict on the snapshot therefore leaves
+    /// the keys untouched.
+    async fn write(
+        &self,
+        changes: &[(&Field, Value)],
+        keys: &[(&Credential, KeyChange)],
+    ) -> Result<(), NuvioError> {
+        let api = self.page.api;
+        let profil = self.page.profil;
+        let mirrored = schema::has_credentials(self.schema, &self.blob);
+        // Without setting changes the snapshot is only rewritten to move
+        // mirrored keys out of it (the dashboard does that on every save).
+        if !changes.is_empty() || mirrored {
+            if mirrored {
+                let rows = self.credential_rows().await?;
+                let touched: Vec<&str> = keys.iter().map(|(c, _)| c.provider.as_str()).collect();
+                let seed: Vec<Value> = self
+                    .schema
+                    .credentials
+                    .iter()
+                    .filter(|c| !touched.contains(&c.provider.as_str()))
+                    .filter(|c| !rows.has(c))
+                    .filter_map(|c| {
+                        schema::mirrored_credential(c, &self.blob).map(
+                            |v| json!({"provider": c.provider, "credential_json": {&c.field: v}}),
+                        )
+                    })
+                    .collect();
+                if !seed.is_empty() {
+                    api.rpc::<Value>(
+                        "sync_seed_provider_credentials",
+                        json!({
+                            "p_profile_id": profil,
+                            "p_credentials": seed,
+                            "p_origin_client_id": ORIGIN_CLIENT_ID,
+                        }),
+                    )
+                    .await?;
+                }
+            }
+            let mut blob = self.blob.clone();
+            schema::apply(self.schema, &mut blob, changes);
+            schema::strip_credentials(self.schema, &mut blob);
+            let expected = if self.stand.is_empty() {
+                Value::Null
+            } else {
+                json!(self.stand)
+            };
+            api.rpc::<Value>(
+                "sync_push_profile_settings_blob_guarded",
+                json!({
+                    "p_profile_id": profil,
+                    "p_settings_json": blob,
+                    "p_platform": self.platform.rpc_name(),
+                    "p_expected_updated_at": expected,
+                }),
+            )
+            .await?;
+        }
+        let set: Vec<Value> = keys
+            .iter()
+            .filter_map(|(c, change)| match change {
+                KeyChange::Set(v) => {
+                    Some(json!({"provider": c.provider, "credential_json": {&c.field: v}}))
+                }
+                KeyChange::Remove => None,
+            })
+            .collect();
+        if !set.is_empty() {
+            api.rpc::<Value>(
+                "sync_push_provider_credentials",
+                json!({
+                    "p_profile_id": profil,
+                    "p_credentials": set,
+                    "p_origin_client_id": ORIGIN_CLIENT_ID,
+                }),
+            )
+            .await?;
+        }
+        for (credential, change) in keys {
+            if matches!(change, KeyChange::Remove) {
+                api.rpc::<Value>(
+                    "sync_delete_provider_credentials",
+                    json!({
+                        "p_profile_id": profil,
+                        "p_provider": credential.provider,
+                        "p_origin_client_id": ORIGIN_CLIENT_ID,
+                    }),
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// After a conflict: the settings the user changed in the old form
+    /// (submitted value ≠ value shown then) are put onto the snapshot as it
+    /// is now and shown for review, with the current `stand`. Nothing is
+    /// saved; access keys must be entered again.
+    async fn reapply(self, view: &View, submitted: Submitted) -> Response {
+        let mut fresh = Submitted {
+            stand: self.stand.clone(),
+            ..Submitted::default()
+        };
+        for path in &submitted.fields {
+            let Some(field) = self.schema.field(path) else {
+                continue;
+            };
+            if field.readonly || field.kind == Kind::Secret {
+                continue;
+            }
+            let Some(originals) = submitted.originals(path) else {
+                continue;
+            };
+            let inputs = submitted.inputs(path);
+            if user_changed(field, &inputs, &originals) {
+                fresh.fields.push(path.clone());
+                fresh.values.insert(
+                    path.clone(),
+                    inputs.iter().map(|s| (*s).to_owned()).collect(),
+                );
+            }
+        }
+        let shown = Shown::Submitted(Box::new(fresh), HashMap::new());
+        self.render(
+            view,
+            StatusCode::OK,
+            &shown,
+            Some(self.t().settings_reapplied),
+            None,
+        )
+        .await
+    }
+
+    /// The profile's credential rows (keys never leave this value).
+    async fn credential_rows(&self) -> Result<CredentialRows, NuvioError> {
+        let rows: Value = self
+            .page
+            .api
+            .rpc(
+                "sync_pull_provider_credentials",
+                json!({"p_profile_id": self.page.profil}),
+            )
+            .await?;
+        let mut stored = HashMap::new();
+        for row in rows.as_array().into_iter().flatten() {
+            let provider = row
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            if let Some(Value::Object(json)) = row.get("credential_json")
+                && !provider.is_empty()
+            {
+                let filled: Vec<String> = json
+                    .iter()
+                    .filter(|(_, v)| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                stored.insert(provider, filled);
+            }
+        }
+        Ok(CredentialRows(stored))
     }
 
     /// The message for a refused input.
@@ -460,6 +689,21 @@ impl<'a> Ctx<'a> {
         } else {
             Runtime::default()
         };
+        let needs_keys = categories
+            .iter()
+            .flat_map(|c| c.groups.iter())
+            .flat_map(|g| g.fields.iter())
+            .any(|f| f.kind == Kind::Secret && visible(f));
+        let keys = if needs_keys {
+            // Only for "Gespeichert"/"Nicht gesetzt": a failure shows what
+            // the snapshot mirrors.
+            self.credential_rows().await.unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "Zugangsschlüssel nicht lesbar");
+                CredentialRows::default()
+            })
+        } else {
+            CredentialRows::default()
+        };
         let mut sections = Vec::new();
         let mut hits = 0;
         for category in categories {
@@ -469,7 +713,7 @@ impl<'a> Ctx<'a> {
                     .fields
                     .iter()
                     .filter(|f| visible(f))
-                    .map(|f| self.field_view(f, shown, &runtime))
+                    .map(|f| self.field_view(f, shown, &runtime, &keys))
                     .collect();
                 if fields.is_empty() {
                     continue;
@@ -544,6 +788,7 @@ impl<'a> Ctx<'a> {
             action: self.view_url(&action_view, false),
             reload: self.view_url(&action_view, false),
             edited: matches!(shown, Shown::Submitted(..)),
+            conflict: status == StatusCode::CONFLICT,
             // Submitted values keep the state they were edited on: saving them
             // again after a conflict must conflict again, not overwrite.
             stand: match shown {
@@ -556,7 +801,13 @@ impl<'a> Ctx<'a> {
         self.page.frame(status, body)
     }
 
-    fn field_view(&self, field: &'static Field, shown: &Shown, runtime: &Runtime) -> FieldView {
+    fn field_view(
+        &self,
+        field: &'static Field,
+        shown: &Shown,
+        runtime: &Runtime,
+        keys: &CredentialRows,
+    ) -> FieldView {
         let t = self.t();
         let lang = self.lang();
         let current = schema::current(self.schema, field, &self.blob);
@@ -567,9 +818,33 @@ impl<'a> Ctx<'a> {
             ),
             _ => (None, None),
         };
+        let stored_text = schema::form_text(field, &current, lang);
         let text = match &submitted {
             Some(inputs) => inputs.last().copied().unwrap_or("").to_owned(),
-            None => schema::form_text(field, &current),
+            None => stored_text.clone(),
+        };
+        // What the form showed when it was first rendered: carried on from
+        // a submitted form, otherwise the stored value.
+        let originals: Vec<String> = match shown {
+            Shown::Submitted(s, _) if s.originals.contains_key(&field.path) => s
+                .originals(&field.path)
+                .unwrap_or_default()
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            _ => match field.kind {
+                Kind::Secret => Vec::new(),
+                Kind::Multi => std::iter::once(String::new())
+                    .chain(
+                        current
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(schema::scalar_text),
+                    )
+                    .collect(),
+                _ => vec![stored_text.clone()],
+            },
         };
         let checked = match &submitted {
             Some(inputs) => inputs.contains(&"1"),
@@ -617,9 +892,13 @@ impl<'a> Ctx<'a> {
                 },
             );
         }
+        // Like the dashboard: a credential row or a key still mirrored in
+        // the snapshot. The key itself never reaches the page.
+        let credential = self.schema.credential(&field.path);
         let secret_stored = field.kind == Kind::Secret
-            && schema::stored(self.schema, &field.path, &self.blob)
-                .is_some_and(|v| !schema::scalar_text(&v).trim().is_empty());
+            && credential.is_some_and(|c| {
+                keys.has(c) || schema::mirrored_credential(c, &self.blob).is_some()
+            });
         let range = match (field.min, field.max) {
             (Some(min), Some(max)) if matches!(field.kind, Kind::Int | Kind::Float) => Some(
                 t.settings_range
@@ -651,22 +930,51 @@ impl<'a> Ctx<'a> {
             secret_stored,
             advanced: field.advanced,
             empty_hint,
+            originals,
         }
     }
 }
 
-/// A number as shown to people (German decimal comma) or in HTML
-/// attributes (`Lang::En`).
-fn number_text(lang: Lang, v: f64) -> String {
-    let text = if v.fract() == 0.0 {
-        format!("{v:.0}")
-    } else {
-        let s = format!("{v}");
-        s.trim_end_matches('0').to_owned()
-    };
-    match lang {
-        Lang::De => text.replace('.', ","),
-        Lang::En => text,
+/// `p_origin_client_id` of Tivio's credential writes (the dashboard sends
+/// its browser installation id; the apps use it to skip their own events).
+const ORIGIN_CLIENT_ID: &str = "tivio";
+
+/// What happens to an access key.
+enum KeyChange {
+    Set(String),
+    Remove,
+}
+
+/// Which credential rows hold which non-empty keys (provider → fields).
+#[derive(Default)]
+struct CredentialRows(HashMap<String, Vec<String>>);
+
+impl CredentialRows {
+    fn has(&self, credential: &Credential) -> bool {
+        self.0
+            .get(&credential.provider)
+            .is_some_and(|fields| fields.contains(&credential.field))
+    }
+}
+
+/// Whether the user changed `field` in a form that showed `originals`.
+fn user_changed(field: &Field, inputs: &[&str], originals: &[&str]) -> bool {
+    match field.kind {
+        Kind::Bool => inputs.contains(&"1") != originals.contains(&"1"),
+        Kind::Multi => {
+            let set = |v: &[&str]| {
+                v.iter()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| (*s).to_owned())
+                    .collect::<std::collections::HashSet<_>>()
+            };
+            set(inputs) != set(originals)
+        }
+        _ => !schema::same_text(
+            field,
+            inputs.last().copied().unwrap_or(""),
+            originals.last().copied().unwrap_or(""),
+        ),
     }
 }
 
@@ -807,6 +1115,8 @@ struct FieldView {
     secret_stored: bool,
     advanced: bool,
     empty_hint: Option<&'static str>,
+    /// The value(s) shown when the form was first rendered (`o:<path>`).
+    originals: Vec<String>,
 }
 
 #[derive(Template)]
@@ -830,6 +1140,8 @@ struct SettingsTemplate<'a> {
     reload: String,
     /// The form shows submitted values (refused save).
     edited: bool,
+    /// A conflict: offer to apply the changes onto the new state.
+    conflict: bool,
     stand: &'a str,
     notice: Option<&'a str>,
     error: Option<&'a str>,
