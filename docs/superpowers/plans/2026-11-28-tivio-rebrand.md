@@ -215,6 +215,24 @@ Seiten (englisch, `src/content/docs/`). Die Inhalte kommen fachlich aus `docs/se
 - [ ] **Step 3:** `docs.yml` mit `actionlint` prüfen, falls verfügbar, sonst Syntax per YAML-Parser. `validate.yml` muss weiter grün sein; seine Pfade schließen `docs-site/` nicht aus, das ist okay.
 - [ ] **Step 4:** Commit `docs: deutsche Doku, Pages-Veröffentlichung, alte Doku verweist auf die Website`.
 
+### Task 7b: Klarer Schnitt – Übergangslogik entfernen (Nutzerentscheidung, siehe Spec „Änderung 2026-11-28“)
+
+**Files:** `tivio`, `nuvio` (löschen), `compose*.yml`, `.env.example`, `tests/unit-env-migration.sh` (löschen oder auf das reduzieren, was ohne Übernahme noch sinnvoll ist), `tests/unit-compose-names.sh`, `tests/smoke-tivio-upgrade.sh` (löschen), `tests/smoke-backup-restore.sh`, `.github/workflows/*.yml`, `README.md`, `README.de.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/architecture.md`, `docs/*.md`-Verweise, `docs-site/**` (Seiten `upgrade-from-nuvio` EN/DE löschen, Sidebar, Querverweise, Startseiten-Karte).
+
+- [ ] **Step 1:** Entfernen:
+  - `migrate_env`, die Docker-Erkennung, `__migrate-env`;
+  - `retire_legacy_project` mit Aufrufen und `__retire-legacy`;
+  - die Datei `nuvio`;
+  - `TIVIO_VOLUME_PREFIX` (Volumes ohne `name:`-Pin, also Compose-Standard `tivio_<vol>`, oder fest `tivio_<vol>`);
+  - den Alias `nuvio-gateway`;
+  - jede Erwähnung von `NUVIO_*`-Übernahme, `nuvio-proxy`, `nuvio_*`-Volumes und `nuvio-*`-Backups in Code, Tests, CI und Doku.
+- [ ] **Step 2:** Nicht anfassen: App-Schnittstellen (siehe Global Constraints) und die Herkunftsangabe.
+- [ ] **Step 3:** Prüfen:
+  - `sh tests/unit-compose-names.sh` (angepasst: fest `tivio_`, Netz `tivio-proxy`, Alias nur `tivio-gateway`, kein `NUVIO_`);
+  - `sh -n` aller Skripte, `docker compose config -q` in einer Temp-Kopie, `cd docs-site && npm run build` (Links-Validator);
+  - `git grep -n -i nuvio`. Erlaubt sind nur noch App-Schnittstellen, Herkunftsangabe und Nicht-Verbunden-Hinweis, „works with the Nuvio apps“, und `docs/superpowers/**`. Zu jeder verbleibenden Gruppe einen Satz Begründung in den Bericht.
+- [ ] **Step 4:** Commit `refactor: klarer Schnitt, keine Nuvio-Übergangslogik mehr`.
+
 ### Task 8: Veröffentlichen (Controller)
 
 - [ ] **Step 1:** Ganzer Zweig grün:
@@ -231,20 +249,20 @@ Seiten (englisch, `src/content/docs/`). Die Inhalte kommen fachlich aus `docs/se
 
 ### Task 9: Umzug der eigenen Installation (Controller, Wartungsfenster nach Ankündigung)
 
-- [ ] **Step 1:** Unmittelbar vorher ankündigen und auf das Go warten.
-- [ ] **Step 2: Backup mit dem alten Stand:** `./nuvio backup`, solange der Checkout noch alt ist.
-- [ ] **Step 3: Umstellen.**
-  - `git pull`, dann `docker build -t tivio:local services/tivio`.
-  - Laufende alte Container stoppen: `docker compose -p nuvio down`, ohne Volumes zu löschen.
-  - `./tivio up`. Die Migration schreibt `.env` um, setzt `TIVIO_VOLUME_PREFIX=nuvio` und `TIVIO_PROXY_NETWORK=nuvio-proxy`, und die Container heißen dann `tivio-*`.
-- [ ] **Step 4: NPM und Skripte.**
-  - Proxy-Host 21: Ziel `http://tivio-gateway:80`.
-  - `/boot/config/custom/tivio-backup.sh` auf `./tivio backup` und den neuen Backup-Ordnernamen umstellen, vorher sichern.
-  - `npm-bridge-connect.sh` prüfen; das Netz ist unverändert.
-- [ ] **Step 5: Prüfen.**
-  - `./tivio doctor`
-  - Login `/manage`, Übersicht mit Daten
-  - App-Sync und ein Stream (der Nutzer)
-  - `healthz`
-  - Das Backup-Skript einmal trocken laufen lassen oder bis zum nächsten Nachtlauf beobachten.
-- [ ] **Step 6:** Memory aktualisieren: Containernamen, Befehl, Skripte.
+Einmalige Handarbeit, weil es keine automatische Übernahme mehr gibt (Spec „Änderung 2026-11-28“):
+
+- [ ] **Step 1:** Unmittelbar vorher ankündigen und das Go abwarten.
+- [ ] **Step 2: Sichern.** `./nuvio backup` auf dem alten Checkout, dazu eine Kopie der `.env`.
+- [ ] **Step 3: Alten Stack stoppen.** `docker compose -p nuvio down` (ohne `-v`).
+- [ ] **Step 4: Volumes kopieren.** Volumes `tivio_storage-data` und `tivio_db-config` anlegen und die Daten aus `nuvio_*` per Hilfscontainer (`alpine`, `cp -a`) kopieren. Die alten Volumes bleiben als Rückfall stehen.
+- [ ] **Step 5: Umstellen.**
+  - `git pull`;
+  - `.env`: `NUVIO_` → `TIVIO_`, Netz `tivio-proxy`;
+  - `docker network create tivio-proxy`, NPM verbinden;
+  - Image bauen, `./tivio up`.
+- [ ] **Step 6: NPM und Skripte.**
+  - Proxy-Host 21 → `http://tivio-gateway:80`;
+  - `npm-bridge-connect.sh` auf `tivio-proxy` umstellen;
+  - `tivio-backup.sh` auf `./tivio backup` und den Ordner `tivio-*` umstellen.
+- [ ] **Step 7: Prüfen.** Doctor, Login, Übersicht mit Daten, App-Sync und Stream (Nutzer), `healthz`, Backup.
+- [ ] **Step 8: Aufräumen.** Nach einigen Tagen Betrieb die alten `nuvio_*`-Volumes und das Netz `nuvio-proxy` nach Rückfrage löschen. Memory aktualisieren.

@@ -78,3 +78,15 @@ Der Fork heißt Tivio und ist inzwischen ein eigenes Produkt: ein Haushalts-Back
 - Genaue Gliederung und Formulierung der Doku-Seiten (Inhalt fachlich aus den bestehenden `docs/`).
 - Wie die Übernahme alter Variablen im Shell-Skript gelöst ist (eine Funktion, getestet über `tests/`).
 - Die Badges (Lizenz, CI-Status, Image, Docs).
+
+## Änderung 2026-11-28: klarer Schnitt (Nutzerentscheidung)
+
+> „Diese alten Nuvio-Sachen können ruhig weg. Wir machen jetzt einfach einen klaren Cut und starten damit komplett neu. Da muss jetzt also auch nicht irgendwie Rücksicht drauf genommen werden.“
+
+Damit entfällt die Kompatibilitätsschicht aus „Ziele 3“ und den Anti-Zielen zur Übernahme:
+- **Entfällt im Code:** die Weiterleitung `./nuvio`, die automatische Übernahme von `NUVIO_*` aus `.env`, `TIVIO_VOLUME_PREFIX`, der Alias `nuvio-gateway`, das Wegräumen alter `nuvio`-Container und der Hinweis, dass Restore `nuvio-*`-Backups akzeptiert.
+- **Feste Namen:** Volumes heißen fest `tivio_*`, das Netz `tivio-proxy`, der Alias nur `tivio-gateway`.
+- **Doku und Tests:** Die Doku-Seiten „Upgrade from Nuvio self-host“ und alle Upgrade-Abschnitte im README fallen weg. Die Tests zur Übernahme (`unit-env-migration.sh`, `smoke-tivio-upgrade.sh`, Restore eines `nuvio-*`-Backups) werden entfernt.
+- **Unverändert bleibt** alles, was die Nuvio-Apps ansprechen: Datenbankfunktionen und -schemata, Edge-Function-Pfade, `/.well-known/nuvio`, `"service":"nuvio"`, App-Werte wie `NUVIO_SYNC`. Sonst finden die Apps den Server nicht mehr. Das Anti-Ziel bleibt: Die Apps müssen weiter funktionieren.
+- **Herkunftsangabe und Nicht-Verbunden-Hinweis** (NOTICE, README) bleiben, weil die Apache-Lizenz sie verlangt.
+- **Eigene Installation:** Der Umzug ist jetzt eine einmalige Handarbeit in Task 9. Die Daten der Volumes werden von `nuvio_*` nach `tivio_*` kopiert, das Netz `tivio-proxy` angelegt, NPM umgehängt (Ziel `tivio-gateway`) und die `.env` umgeschrieben. Die DB liegt als Bind-Mount vor und bleibt, wo sie ist.
