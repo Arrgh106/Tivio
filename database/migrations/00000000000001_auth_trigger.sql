@@ -6,7 +6,7 @@ AFTER INSERT ON auth.users
 FOR EACH ROW
 EXECUTE FUNCTION public.handle_new_user_default_addons();
 
-INSERT INTO nuvio_migrations.schema_migrations (version)
+INSERT INTO tivio_migrations.schema_migrations (version)
 VALUES ('00000000000001')
 ON CONFLICT (version) DO NOTHING;
 

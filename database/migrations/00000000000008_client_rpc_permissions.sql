@@ -23,7 +23,7 @@ GRANT EXECUTE ON FUNCTION public.sync_pull_library_delta(integer, bigint, intege
 GRANT EXECUTE ON FUNCTION public.sync_push_library_items(jsonb, integer, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.sync_seed_provider_credentials(integer, jsonb, text) TO authenticated;
 
-INSERT INTO nuvio_migrations.schema_migrations (version)
+INSERT INTO tivio_migrations.schema_migrations (version)
 VALUES ('00000000000008')
 ON CONFLICT (version) DO NOTHING;
 

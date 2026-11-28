@@ -10,9 +10,9 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public, auth, extensions, pg_temp
 AS $$
 DECLARE
-    catalog_url text := public.nuvio_default_catalog_url();
+    catalog_url text := public.tivio_default_catalog_url();
 BEGIN
-    IF current_setting('nuvio.skip_profile_defaults', true) = 'on' THEN
+    IF current_setting('tivio.skip_profile_defaults', true) = 'on' THEN
         RETURN new;
     END IF;
 
@@ -45,9 +45,9 @@ $$;
 -- Function-level settings are scoped to each invocation and restored on exit,
 -- so concurrent profile creation retains the normal default-seeding behavior.
 ALTER FUNCTION public.sync_restore_account_backup(jsonb, text)
-    SET nuvio.skip_profile_defaults = 'on';
+    SET tivio.skip_profile_defaults = 'on';
 
-INSERT INTO nuvio_migrations.schema_migrations (version)
+INSERT INTO tivio_migrations.schema_migrations (version)
 VALUES ('00000000000007')
 ON CONFLICT (version) DO NOTHING;
 

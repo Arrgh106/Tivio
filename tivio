@@ -563,10 +563,10 @@ migrate() {
     for migration in database/migrations/*.sql; do
         name=$(basename "$migration")
         version=${name%%_*}
-        table_exists=$(docker compose exec -T db psql -U supabase_admin -d "$db_name" -Atc "select to_regclass('nuvio_migrations.schema_migrations') is not null" 2>/dev/null || true)
+        table_exists=$(docker compose exec -T db psql -U supabase_admin -d "$db_name" -Atc "select to_regclass('tivio_migrations.schema_migrations') is not null" 2>/dev/null || true)
         applied="f"
         if [ "$table_exists" = "t" ]; then
-            applied=$(docker compose exec -T db psql -U supabase_admin -d "$db_name" -Atc "select exists(select 1 from nuvio_migrations.schema_migrations where version = '$version')" 2>/dev/null || true)
+            applied=$(docker compose exec -T db psql -U supabase_admin -d "$db_name" -Atc "select exists(select 1 from tivio_migrations.schema_migrations where version = '$version')" 2>/dev/null || true)
         fi
 
         if [ "$applied" = "t" ]; then
@@ -596,7 +596,7 @@ configure_instance() {
         -v "catalog_url=$catalog_url" \
         -U supabase_admin \
         -d "$db_name" <<'SQL'
-INSERT INTO nuvio_private.instance_settings (key, value, updated_at)
+INSERT INTO tivio_private.instance_settings (key, value, updated_at)
 VALUES ('default_catalog_url', :'catalog_url', now())
 ON CONFLICT (key) DO UPDATE
 SET value = excluded.value,
@@ -802,8 +802,8 @@ create_backup() {
         --schema=public \
         --schema=auth \
         --schema=storage \
-        --schema=nuvio_private \
-        --schema=nuvio_migrations \
+        --schema=tivio_private \
+        --schema=tivio_migrations \
         --schema=tivio \
         > "$target/database.dump"
 
@@ -818,7 +818,7 @@ create_backup() {
         -c 'tar -czf /backup/storage.tar.gz -C /var/lib/storage . && chown "$HOST_UID:$HOST_GID" /backup/storage.tar.gz'
 
     git_commit=$(git rev-parse HEAD 2>/dev/null || printf 'unknown')
-    migration_count=$(docker compose exec -T db psql -U supabase_admin -d "$db_name" -Atc "select count(*) from nuvio_migrations.schema_migrations")
+    migration_count=$(docker compose exec -T db psql -U supabase_admin -d "$db_name" -Atc "select count(*) from tivio_migrations.schema_migrations")
     {
         printf 'FORMAT_VERSION=1\n'
         printf 'CREATED_AT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -894,7 +894,7 @@ restore() {
         ""|*[!0-9]*) die "backup manifest has an invalid migration count" ;;
     esac
     db_name=$(env_value POSTGRES_DB)
-    current_migration_count=$(docker compose exec -T db psql -U supabase_admin -d "$db_name" -Atc "select count(*) from nuvio_migrations.schema_migrations")
+    current_migration_count=$(docker compose exec -T db psql -U supabase_admin -d "$db_name" -Atc "select count(*) from tivio_migrations.schema_migrations")
     if [ "$backup_migration_count" -gt "$current_migration_count" ]; then
         die "backup uses a newer database schema; update this checkout before restoring"
     fi
@@ -914,7 +914,7 @@ BEGIN
     SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')
     INTO table_list
     FROM pg_tables
-    WHERE schemaname IN ('public', 'auth', 'storage', 'nuvio_private', 'nuvio_migrations', 'tivio');
+    WHERE schemaname IN ('public', 'auth', 'storage', 'tivio_private', 'tivio_migrations', 'tivio');
 
     IF table_list IS NOT NULL THEN
         EXECUTE 'TRUNCATE TABLE ' || table_list || ' RESTART IDENTITY CASCADE';

@@ -85,7 +85,7 @@ COMMENT ON FUNCTION public.sync_push_profile_settings_blob_guarded(
 -- an upgrade, without requiring operators to restart the stack.
 NOTIFY pgrst, 'reload schema';
 
-INSERT INTO nuvio_migrations.schema_migrations (version)
+INSERT INTO tivio_migrations.schema_migrations (version)
 VALUES ('00000000000009')
 ON CONFLICT (version) DO NOTHING;
 

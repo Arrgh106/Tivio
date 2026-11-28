@@ -4,15 +4,15 @@
 
 BEGIN;
 
-CREATE SCHEMA IF NOT EXISTS nuvio_migrations;
-REVOKE ALL ON SCHEMA nuvio_migrations FROM PUBLIC;
+CREATE SCHEMA IF NOT EXISTS tivio_migrations;
+REVOKE ALL ON SCHEMA tivio_migrations FROM PUBLIC;
 
-CREATE TABLE IF NOT EXISTS nuvio_migrations.schema_migrations (
+CREATE TABLE IF NOT EXISTS tivio_migrations.schema_migrations (
     version text PRIMARY KEY,
     applied_at timestamp with time zone NOT NULL DEFAULT now()
 );
 
-REVOKE ALL ON TABLE nuvio_migrations.schema_migrations FROM PUBLIC;
+REVOKE ALL ON TABLE tivio_migrations.schema_migrations FROM PUBLIC;
 
 DO $$
 BEGIN
@@ -7326,7 +7326,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT SELECT O
 
 
 
-INSERT INTO nuvio_migrations.schema_migrations (version)
+INSERT INTO tivio_migrations.schema_migrations (version)
 VALUES ('00000000000000')
 ON CONFLICT (version) DO NOTHING;
 

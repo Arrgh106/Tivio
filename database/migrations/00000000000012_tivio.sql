@@ -205,7 +205,7 @@ begin
 end;
 $function$;
 
-INSERT INTO nuvio_migrations.schema_migrations (version)
+INSERT INTO tivio_migrations.schema_migrations (version)
 VALUES ('00000000000012')
 ON CONFLICT (version) DO NOTHING;
 

@@ -20,7 +20,7 @@ done
 latest_name=$(basename "$latest_migration")
 latest_version=${latest_name%%_*}
 
-[ "$(query "select exists(select 1 from nuvio_migrations.schema_migrations where version='$latest_version')")" = "f" ] || {
+[ "$(query "select exists(select 1 from tivio_migrations.schema_migrations where version='$latest_version')")" = "f" ] || {
     echo "Latest migration is already applied; start from the database-bootstrap state" >&2
     exit 1
 }
@@ -29,7 +29,7 @@ for migration in database/migrations/*.sql; do
     [ "$migration" = "$latest_migration" ] && continue
     name=$(basename "$migration")
     version=${name%%_*}
-    applied=$(query "select exists(select 1 from nuvio_migrations.schema_migrations where version='$version')")
+    applied=$(query "select exists(select 1 from tivio_migrations.schema_migrations where version='$version')")
     if [ "$applied" = "f" ]; then
         echo "Applying pre-upgrade migration $name"
         docker compose exec -T db psql -v ON_ERROR_STOP=1 -U supabase_admin -d postgres < "$migration"
@@ -46,7 +46,7 @@ query "insert into public.avatar_catalog (id, display_name, storage_path, catego
 
 ./tivio migrate
 
-[ "$(query "select count(*) from nuvio_migrations.schema_migrations")" = "$expected_migrations" ] || {
+[ "$(query "select count(*) from tivio_migrations.schema_migrations")" = "$expected_migrations" ] || {
     echo "Upgrade did not apply every migration" >&2
     exit 1
 }
@@ -55,9 +55,9 @@ query "insert into public.avatar_catalog (id, display_name, storage_path, catego
     exit 1
 }
 
-before=$(query "select count(*) from nuvio_migrations.schema_migrations")
+before=$(query "select count(*) from tivio_migrations.schema_migrations")
 ./tivio migrate >/dev/null
-after=$(query "select count(*) from nuvio_migrations.schema_migrations")
+after=$(query "select count(*) from tivio_migrations.schema_migrations")
 [ "$after" = "$before" ] || {
     echo "Migration rerun was not idempotent" >&2
     exit 1

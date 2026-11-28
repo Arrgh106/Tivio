@@ -2,7 +2,7 @@ BEGIN;
 
 -- Client sync changes that shipped on the hosted backend after
 -- 00000000000010. Hosted-only features (memberships, profile backgrounds,
--- supporter tooling) stay out of self-hosted Nuvio.
+-- supporter tooling) stay out of self-hosted Tivio.
 
 -------------------------------------------------------------------------------
 -- Profile pushes must never delete profiles.
@@ -1544,7 +1544,7 @@ GRANT EXECUTE ON FUNCTION public.approve_device_login_session(text) TO authentic
 -- an upgrade, without requiring operators to restart the stack.
 NOTIFY pgrst, 'reload schema';
 
-INSERT INTO nuvio_migrations.schema_migrations (version)
+INSERT INTO tivio_migrations.schema_migrations (version)
 VALUES ('00000000000011')
 ON CONFLICT (version) DO NOTHING;
 

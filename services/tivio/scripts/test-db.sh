@@ -21,7 +21,7 @@ admin_psql() {
 }
 
 baseline_applied() {
-    [ "$(admin_psql -Atqc "select exists(select 1 from nuvio_migrations.schema_migrations where version = '00000000000000')" 2>/dev/null || true)" = "t" ]
+    [ "$(admin_psql -Atqc "select exists(select 1 from tivio_migrations.schema_migrations where version = '00000000000000')" 2>/dev/null || true)" = "t" ]
 }
 
 up() {
@@ -46,8 +46,8 @@ up() {
         -v "$WROOT/volumes/db/_supabase.sql:/docker-entrypoint-initdb.d/migrations/97-_supabase.sql:ro" \
         -v "$WROOT/volumes/db/logs.sql:/docker-entrypoint-initdb.d/migrations/99-logs.sql:ro" \
         -v "$WROOT/volumes/db/pooler.sql:/docker-entrypoint-initdb.d/migrations/99-pooler.sql:ro" \
-        -v "$WROOT/database/migrations/00000000000000_baseline.sql:/docker-entrypoint-initdb.d/migrations/99999999990000-nuvio-baseline.sql:ro" \
-        -v "$WROOT/database/migrations/00000000000001_auth_trigger.sql:/docker-entrypoint-initdb.d/migrations/99999999990001-nuvio-auth-trigger.sql:ro" \
+        -v "$WROOT/database/migrations/00000000000000_baseline.sql:/docker-entrypoint-initdb.d/migrations/99999999990000-tivio-baseline.sql:ro" \
+        -v "$WROOT/database/migrations/00000000000001_auth_trigger.sql:/docker-entrypoint-initdb.d/migrations/99999999990001-tivio-auth-trigger.sql:ro" \
         "$IMAGE" \
         postgres -c config_file=/etc/postgresql/postgresql.conf -c log_min_messages=fatal >/dev/null
 
@@ -82,7 +82,7 @@ SQL
     for migration in "$ROOT"/database/migrations/*.sql; do
         version=$(basename "$migration")
         version=${version%%_*}
-        applied=$(admin_psql -Atqc "select exists(select 1 from nuvio_migrations.schema_migrations where version = '$version')")
+        applied=$(admin_psql -Atqc "select exists(select 1 from tivio_migrations.schema_migrations where version = '$version')")
         [ "$applied" = "t" ] && continue
         echo "Applying $(basename "$migration")"
         admin_psql -q < "$migration" >/dev/null

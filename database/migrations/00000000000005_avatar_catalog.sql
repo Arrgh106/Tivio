@@ -60,7 +60,7 @@ SET display_name = excluded.display_name,
     is_active = excluded.is_active,
     bg_color = excluded.bg_color;
 
-INSERT INTO nuvio_migrations.schema_migrations (version)
+INSERT INTO tivio_migrations.schema_migrations (version)
 VALUES ('00000000000005')
 ON CONFLICT (version) DO NOTHING;
 

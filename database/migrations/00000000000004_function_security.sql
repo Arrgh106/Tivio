@@ -113,7 +113,7 @@ GRANT EXECUTE ON FUNCTION public.health_ping() TO anon;
 GRANT EXECUTE ON FUNCTION public.poll_tv_login_session(text, text) TO anon;
 GRANT EXECUTE ON FUNCTION public.start_tv_login_session(text, text, text) TO anon;
 
-INSERT INTO nuvio_migrations.schema_migrations (version)
+INSERT INTO tivio_migrations.schema_migrations (version)
 VALUES ('00000000000004')
 ON CONFLICT (version) DO NOTHING;
 

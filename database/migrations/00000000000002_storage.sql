@@ -21,7 +21,7 @@ VALUES
     ('covers', 'covers', true, 5242880, NULL)
 ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO nuvio_migrations.schema_migrations (version)
+INSERT INTO tivio_migrations.schema_migrations (version)
 VALUES ('00000000000002')
 ON CONFLICT (version) DO NOTHING;
 
