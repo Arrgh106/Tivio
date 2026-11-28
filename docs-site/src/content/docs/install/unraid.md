@@ -41,6 +41,8 @@ Then follow [Docker Compose](/Tivio/install/docker-compose/) from step 3 on.
 The database is stored in `volumes/db/data/` inside this folder and the
 backups in `backups/`, so both stay on the share.
 
+To use a locally built image (`TIVIO_IMAGE=tivio:local` in `.env`), run `docker build -t tivio:local services/tivio` before `./tivio up`; otherwise Compose tries to pull it.
+
 ## With Nginx Proxy Manager on Unraid
 
 Most Unraid servers already run a reverse proxy such as Nginx Proxy Manager on

@@ -131,6 +131,8 @@ may need to sign in again after the URL changes.
 | `--with-realtime` | Enable the Realtime service (`COMPOSE_PROFILES`) |
 | `--import-account`, `--no-import-account` | Import a Nuvio Cloud account after the first `./tivio up`, or skip the question |
 
+To use a locally built image (`TIVIO_IMAGE=tivio:local` in `.env`), run `docker build -t tivio:local services/tivio` before `./tivio up`; otherwise Compose tries to pull it.
+
 ## Launcher commands
 
 | Command | Purpose |

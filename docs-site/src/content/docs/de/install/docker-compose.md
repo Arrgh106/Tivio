@@ -136,6 +136,8 @@ Nach der Änderung der URL müssen sich die Apps unter Umständen neu anmelden.
 | `--with-realtime` | Den Realtime-Dienst einschalten (`COMPOSE_PROFILES`) |
 | `--import-account`, `--no-import-account` | Nach dem ersten `./tivio up` ein Nuvio-Cloud-Konto übernehmen oder die Frage überspringen |
 
+Für ein lokal gebautes Image (`TIVIO_IMAGE=tivio:local` in der `.env`) führst du vor `./tivio up` zuerst `docker build -t tivio:local services/tivio` aus, sonst versucht Compose, es herunterzuladen.
+
 ## Befehle des Startskripts
 
 | Befehl | Zweck |
