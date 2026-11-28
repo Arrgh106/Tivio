@@ -13,14 +13,14 @@ which ports the server uses.
 HTTPS browser/client --> Bundled Caddy or existing reverse proxy
                           +-- Tivio gateway (Caddy)
                                 +-- /, /manage, /addon --> Tivio (web UI + add-on)
-                                +-- API routes --> Kong API gateway
+                                +-- API routes --> API gateway (Caddy, service gateway)
                                                      +-- Auth
                                                      +-- PostgREST --> PostgreSQL
                                                      +-- Storage ---> PostgreSQL + local files
                                                      +-- Edge Runtime --> Edge Functions
 
 Local browser --+--> Tivio (localhost:3000)
-                +--> Kong API gateway (localhost:8000)
+                +--> API gateway (localhost:8000)
 
 ./tivio commands
     +-- migrations ------------> PostgreSQL
@@ -60,7 +60,8 @@ Supported clients fetch public connection settings from
 
 With HTTPS, a browser that opens the public backend URL is redirected to the
 Tivio web interface under `/manage`; `/addon` serves Tivio's add-on to the
-apps. Supabase API paths go to Kong instead. In bundled mode, Tivio's Caddy
+apps. Supabase API paths go to the API gateway (Caddy, service `gateway`,
+`volumes/api/Caddyfile`) instead. In bundled mode, Tivio's Caddy
 container terminates HTTPS. In external-proxy mode, the server's existing
 proxy terminates HTTPS and sends all traffic through Tivio's gateway, on
 `127.0.0.1:${TIVIO_PROXY_PORT}` (default `8080`) or as `tivio-gateway:80` on
@@ -69,7 +70,7 @@ the shared proxy network.
 Tivio is one Rust service (`services/tivio`, image `ghcr.io/arrgh106/tivio`)
 that connects to PostgreSQL as its own `tivio_app` role (schema `tivio`, not
 published through PostgREST), uses GoTrue for sign-in and account
-administration, and reads and writes the app sync data through Kong with the
+administration, and reads and writes the app sync data through the API gateway with the
 signed-in user's token, so the same database rules apply as for the apps.
 See the user documentation for
 [accounts](https://arrgh106.github.io/Tivio/guides/accounts-and-profiles/),

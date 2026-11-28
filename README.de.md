@@ -94,23 +94,24 @@ Installation.
 flowchart LR
     apps["Nuvio-Apps"] --> caddy["Caddy (HTTPS)"]
     browser["Browser"] --> caddy
-    caddy -->|"API-Routen"| kong["Kong"]
-    kong --> gotrue["GoTrue"]
-    kong --> rest["PostgREST"]
-    kong --> fn["Edge Functions"]
-    kong --> storage["Storage"]
+    caddy -->|"API-Routen"| gateway["API gateway (Caddy)"]
+    gateway --> gotrue["GoTrue"]
+    gateway --> rest["PostgREST"]
+    gateway --> fn["Edge Functions"]
+    gateway --> storage["Storage"]
     gotrue --> db[("Postgres 17")]
     rest --> db
     storage --> db
     caddy -->|"/manage, /addon"| tivio["Tivio"]
     tivio --> db
-    tivio -->|"Sync-Daten"| kong
+    tivio -->|"Sync-Daten"| gateway
     tivio -.->|"Titel suchen"| media["Jellyfin / Plex / IPTV"]
     apps ==>|"Streams direkt"| media
 ```
 
-Das Backend ist ein Supabase-Stack: Kong, GoTrue, PostgREST, Storage, Edge
-Functions und Postgres 17 hinter Caddy. Daneben läuft Tivio als ein einzelner
+Das Backend ist ein Supabase-Stack: GoTrue, PostgREST, Storage, Edge Functions
+und Postgres 17 hinter einem API-Gateway (Caddy, Dienst `gateway`) und dem
+vorderen Caddy. Daneben läuft Tivio als ein einzelner
 Rust-Dienst ([`services/tivio`](services/tivio), Image
 `ghcr.io/arrgh106/tivio`). Er liefert die Weboberfläche und das Add-on aus und
 speichert seine eigenen Daten in Postgres. Fragt eine App nach einem Stream,

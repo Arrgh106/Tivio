@@ -64,9 +64,11 @@ der Quelle und der Qualität, zum Beispiel `Jellyfin · 1080p · DE`.
 
 ## Die Bausteine
 
-Tivio ist eine einzige Docker-Compose-Installation. Das Backend, mit dem die
-Apps sprechen, ist ein Supabase-Stack (Kong, GoTrue, PostgREST, Storage, Edge
-Functions und Postgres 17) hinter Caddy. Tivio selbst ist ein einzelner
+Tivio läuft als eine Docker-Compose-Installation oder als ein einzelner
+[All-in-One-Container](/Tivio/de/install/all-in-one/). Das Backend, mit dem
+die Apps sprechen, ist ein Supabase-Stack (GoTrue, PostgREST, Storage, Edge
+Functions und Postgres 17) hinter einem API-Gateway (Caddy, Dienst `gateway`)
+und dem vorderen Caddy. Tivio selbst ist ein einzelner
 Rust-Dienst daneben (Image `ghcr.io/arrgh106/tivio`). Er liefert die
 Weboberfläche unter `/manage` und das Add-on unter `/addon` aus. Das
 Startskript `./tivio` richtet die ganze Installation ein, startet und prüft

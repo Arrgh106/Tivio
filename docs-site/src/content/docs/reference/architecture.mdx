@@ -7,24 +7,25 @@ import Mermaid from '../../../components/Mermaid.astro';
 
 Tivio runs as one Docker Compose deployment (project `tivio`). The backend that
 the Nuvio apps talk to is a Supabase stack. Tivio is one Rust service next to
-it.
+it. The [All-in-One container](/Tivio/install/all-in-one/) runs the same
+services, with the same configuration, as processes in one container.
 
 <Mermaid
 	label="Request flow of a Tivio deployment"
 	code={`flowchart TB
     apps["Nuvio apps"] --> caddy["Caddy (HTTPS)"]
     browser["Browser"] --> caddy
-    caddy -->|"API routes"| kong["Kong"]
-    kong --> gotrue["GoTrue"]
-    kong --> rest["PostgREST"]
-    kong --> fn["Edge Functions"]
-    kong --> storage["Storage"]
+    caddy -->|"API routes"| gateway["API gateway (Caddy)"]
+    gateway --> gotrue["GoTrue"]
+    gateway --> rest["PostgREST"]
+    gateway --> fn["Edge Functions"]
+    gateway --> storage["Storage"]
     gotrue --> db[("Postgres 17")]
     rest --> db
     storage --> db
     caddy -->|"/manage, /addon"| tivio["Tivio"]
     tivio --> db
-    tivio -->|"sync data"| kong
+    tivio -->|"sync data"| gateway
     tivio -.->|"resolve titles"| media["Jellyfin / Plex / IPTV"]
     apps ==>|"direct streams"| media`}
 />
@@ -33,9 +34,9 @@ it.
 
 | Service | Role |
 | --- | --- |
-| `caddy` | The gateway. Terminates HTTPS with bundled Caddy, or serves plain HTTP to your own proxy in external mode. Routes API paths to Kong and everything else to Tivio. |
+| `caddy` | The edge proxy (bundled and external mode). Terminates HTTPS with bundled Caddy, or serves plain HTTP to your own proxy in external mode. Routes API paths to the API gateway and everything else to Tivio. |
 | `tivio` | Web UI (`/manage`) and add-on (`/addon`). Distroless image, non-root, no shell. |
-| `kong` | API gateway in front of the Supabase services. |
+| `gateway` | API gateway (Caddy, `volumes/api/Caddyfile`) in front of the Supabase services: checks the API key, routes `/auth/v1`, `/rest/v1`, `/storage/v1`, `/functions/v1` and answers `/.well-known/nuvio`. Its logs: `./tivio logs gateway`. |
 | `auth` | GoTrue: sign-in, accounts, tokens. |
 | `rest` | PostgREST: the database API the apps use. |
 | `storage`, `imgproxy` | File storage for avatars and covers. |
@@ -58,14 +59,15 @@ functions. They fetch their public connection settings from
   `http://localhost:8000`, both on `127.0.0.1`.
 
 A browser that opens the domain root is redirected to `/manage`. Supabase API
-paths go to Kong. `/manage`, `/addon` and every other path go to Tivio.
+paths go to the API gateway. `/manage`, `/addon` and every other path go to
+Tivio.
 
 ## How Tivio fits in
 
 Tivio connects to Postgres as its own role `tivio_app` and keeps its data in
 the schema `tivio`, which is not published through PostgREST. It uses GoTrue
 for sign-in and account administration. It reads and writes the app sync data
-through Kong with the signed-in user's token, so the same database rules apply
+through the API gateway with the signed-in user's token, so the same database rules apply
 as for the apps.
 
 When an app asks for a stream, the profile's add-on (`/addon/<key>/…`) looks
@@ -78,7 +80,7 @@ server to the app.
 | `/manage` | Web UI |
 | `/manage/healthz` | Health check of Tivio and its database |
 | `/addon/<key>/manifest.json`, `/addon/<key>/stream/…` | Add-on for the apps, one key per profile |
-| `/health` | Health check of the gateway (Caddy) |
+| `/health` | Health check of the edge Caddy (`caddy`) |
 | `/.well-known/nuvio` | Discovery for the apps |
 
 ## Data
@@ -103,6 +105,6 @@ migration is recorded so that it runs only once.
 | `80`, `443` | Bundled Caddy: HTTP validation and HTTPS |
 | `8080` | External-proxy gateway on `127.0.0.1` |
 | `3000` | Local mode: Tivio web UI |
-| `8000` | Local mode: API gateway |
+| `8000` | API gateway on `127.0.0.1` (every mode; the backend URL in local mode) |
 
 The local Tivio and API gateway ports bind to `127.0.0.1`.

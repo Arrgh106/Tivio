@@ -7,24 +7,26 @@ import Mermaid from '../../../../components/Mermaid.astro';
 
 Tivio läuft als eine einzige Docker-Compose-Installation (Projekt `tivio`).
 Das Backend, mit dem die Nuvio-Apps sprechen, ist ein Supabase-Stack. Tivio
-ist ein einzelner Rust-Dienst daneben.
+ist ein einzelner Rust-Dienst daneben. Der
+[All-in-One-Container](/Tivio/de/install/all-in-one/) führt dieselben Dienste
+mit derselben Konfiguration als Prozesse in einem Container aus.
 
 <Mermaid
 	label="Anfragefluss einer Tivio-Installation"
 	code={`flowchart TB
     apps["Nuvio-Apps"] --> caddy["Caddy (HTTPS)"]
     browser["Browser"] --> caddy
-    caddy -->|"API-Routen"| kong["Kong"]
-    kong --> gotrue["GoTrue"]
-    kong --> rest["PostgREST"]
-    kong --> fn["Edge Functions"]
-    kong --> storage["Storage"]
+    caddy -->|"API-Routen"| gateway["API-Gateway (Caddy)"]
+    gateway --> gotrue["GoTrue"]
+    gateway --> rest["PostgREST"]
+    gateway --> fn["Edge Functions"]
+    gateway --> storage["Storage"]
     gotrue --> db[("Postgres 17")]
     rest --> db
     storage --> db
     caddy -->|"/manage, /addon"| tivio["Tivio"]
     tivio --> db
-    tivio -->|"Sync-Daten"| kong
+    tivio -->|"Sync-Daten"| gateway
     tivio -.->|"Titel suchen"| media["Jellyfin / Plex / IPTV"]
     apps ==>|"Streams direkt"| media`}
 />
@@ -33,9 +35,9 @@ ist ein einzelner Rust-Dienst daneben.
 
 | Dienst | Aufgabe |
 | --- | --- |
-| `caddy` | Das Gateway. Beendet HTTPS mit dem mitgelieferten Caddy oder liefert im externen Modus unverschlüsseltes HTTP an deinen eigenen Proxy. Leitet API-Pfade an Kong und alles andere an Tivio. |
+| `caddy` | Der vordere Proxy (mitgeliefertes Caddy und externer Modus). Beendet HTTPS mit dem mitgelieferten Caddy oder liefert im externen Modus unverschlüsseltes HTTP an deinen eigenen Proxy. Leitet API-Pfade an das API-Gateway und alles andere an Tivio. |
 | `tivio` | Weboberfläche (`/manage`) und Add-on (`/addon`). Distroless-Image, kein Root, keine Shell. |
-| `kong` | API-Gateway vor den Supabase-Diensten. |
+| `gateway` | API-Gateway (Caddy, `volumes/api/Caddyfile`) vor den Supabase-Diensten: prüft den API-Schlüssel, leitet `/auth/v1`, `/rest/v1`, `/storage/v1`, `/functions/v1` weiter und beantwortet `/.well-known/nuvio`. Seine Logs: `./tivio logs gateway`. |
 | `auth` | GoTrue: Anmeldung, Konten, Tokens. |
 | `rest` | PostgREST: die Datenbank-API, die die Apps nutzen. |
 | `storage`, `imgproxy` | Dateispeicher für Avatare und Cover. |
@@ -59,15 +61,15 @@ holen sie ohne Anmeldung von `/.well-known/nuvio`.
   und das Backend unter `http://localhost:8000`, beide auf `127.0.0.1`.
 
 Ein Browser, der die Domain-Wurzel öffnet, wird auf `/manage` weitergeleitet.
-Supabase-API-Pfade gehen an Kong. `/manage`, `/addon` und alle anderen Pfade
-gehen an Tivio.
+Supabase-API-Pfade gehen an das API-Gateway. `/manage`, `/addon` und alle
+anderen Pfade gehen an Tivio.
 
 ## Wie Tivio sich einfügt
 
 Tivio verbindet sich mit Postgres über seine eigene Rolle `tivio_app` und
 legt seine Daten im Schema `tivio` ab, das PostgREST nicht veröffentlicht.
 Für Anmeldung und Kontoverwaltung nutzt es GoTrue. Die Sync-Daten der Apps
-liest und schreibt es über Kong mit dem Token des angemeldeten Benutzers, es
+liest und schreibt es über das API-Gateway mit dem Token des angemeldeten Benutzers, es
 gelten also dieselben Datenbankregeln wie für die Apps.
 
 Fragt eine App nach einem Stream, sucht das Add-on des Profils
@@ -80,7 +82,7 @@ Authentifizierung. Das Video läuft direkt vom Medienserver zur App.
 | `/manage` | Weboberfläche |
 | `/manage/healthz` | Gesundheitsprüfung von Tivio und seiner Datenbank |
 | `/addon/<key>/manifest.json`, `/addon/<key>/stream/…` | Add-on für die Apps, ein Schlüssel pro Profil |
-| `/health` | Gesundheitsprüfung des Gateways (Caddy) |
+| `/health` | Gesundheitsprüfung des vorderen Caddy (`caddy`) |
 | `/.well-known/nuvio` | Discovery für die Apps |
 
 ## Daten
@@ -106,6 +108,6 @@ einmal läuft.
 | `80`, `443` | Mitgeliefertes Caddy: HTTP-Validierung und HTTPS |
 | `8080` | Gateway für den externen Proxy auf `127.0.0.1` |
 | `3000` | Lokaler Modus: Tivio-Weboberfläche |
-| `8000` | Lokaler Modus: API-Gateway |
+| `8000` | API-Gateway auf `127.0.0.1` (in jedem Modus; im lokalen Modus die Backend-URL) |
 
 Die lokalen Ports von Tivio und dem API-Gateway lauschen auf `127.0.0.1`.

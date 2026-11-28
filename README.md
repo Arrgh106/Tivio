@@ -91,23 +91,24 @@ deployment.
 flowchart LR
     apps["Nuvio apps"] --> caddy["Caddy (HTTPS)"]
     browser["Browser"] --> caddy
-    caddy -->|"API routes"| kong["Kong"]
-    kong --> gotrue["GoTrue"]
-    kong --> rest["PostgREST"]
-    kong --> fn["Edge Functions"]
-    kong --> storage["Storage"]
+    caddy -->|"API routes"| gateway["API gateway (Caddy)"]
+    gateway --> gotrue["GoTrue"]
+    gateway --> rest["PostgREST"]
+    gateway --> fn["Edge Functions"]
+    gateway --> storage["Storage"]
     gotrue --> db[("Postgres 17")]
     rest --> db
     storage --> db
     caddy -->|"/manage, /addon"| tivio["Tivio"]
     tivio --> db
-    tivio -->|"sync data"| kong
+    tivio -->|"sync data"| gateway
     tivio -.->|"resolve titles"| media["Jellyfin / Plex / IPTV"]
     apps ==>|"direct streams"| media
 ```
 
-The backend is a Supabase stack: Kong, GoTrue, PostgREST, Storage, Edge
-Functions and Postgres 17 behind Caddy. Tivio is one Rust service
+The backend is a Supabase stack: GoTrue, PostgREST, Storage, Edge Functions
+and Postgres 17 behind an API gateway (Caddy, service `gateway`) and the edge
+Caddy. Tivio is one Rust service
 ([`services/tivio`](services/tivio), image `ghcr.io/arrgh106/tivio`) next to
 them. It serves the web UI and the add-on and keeps its own data in Postgres.
 When an app asks for a stream, the add-on looks the title up on your servers
