@@ -141,6 +141,9 @@ done
 
 # .env.example itself must default to the Tivio network name.
 grep -qx 'TIVIO_PROXY_NETWORK=tivio-proxy' "$REPO/.env.example" || fail ".env.example proxy network is not tivio-proxy"
-grep -q 'backup_id="tivio-' "$REPO/tivio" || fail "new backups are not named tivio-*"
+# The backup name comes from the shared library (tivio_backup_id), which
+# ./tivio and the All-in-One tool both use.
+grep -q 'tivio_backup_id' "$REPO/tivio" || fail "./tivio does not name its backups with tivio_backup_id"
+grep -Fq "printf 'tivio-%s-%s" "$REPO/scripts/lib/backup.sh" || fail "new backups are not named tivio-*"
 
 echo "unit-compose-names: OK"
