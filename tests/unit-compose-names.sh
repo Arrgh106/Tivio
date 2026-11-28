@@ -32,6 +32,8 @@ elif command -v node >/dev/null 2>&1; then
             else if (expr === ".volumes[\"db-config\"].name") v = j.volumes["db-config"].name;
             else if (expr === ".volumes[\"deno-cache\"].name") v = j.volumes["deno-cache"].name;
             else if (expr === ".networks.proxy.name") v = j.networks.proxy.name;
+            else if (expr === "[.volumes[].name] | join(\",\")")
+                v = Object.values(j.volumes || {}).map(x => x.name).join(",");
             else if (expr === ".services.caddy.networks.proxy.aliases | sort | join(\",\")")
                 v = j.services.caddy.networks.proxy.aliases.slice().sort().join(",");
             else { console.error("unsupported expression " + expr); process.exit(2); }
@@ -81,6 +83,22 @@ no_legacy_vars() {
     [ -z "$hits" ] || fail "$label: resolved config still names $hits"
 }
 
+# all_volumes_prefixed LABEL PREFIX JSON: every named volume of the resolved
+# configuration must start with PREFIX_ (no fixed list, so a newly added,
+# unpinned volume fails here).
+all_volumes_prefixed() {
+    label=$1
+    prefix=$2
+    names=$(printf '%s' "$3" | query '[.volumes[].name] | join(",")')
+    [ -n "$names" ] || fail "$label: no named volumes found"
+    for n in $(printf '%s' "$names" | tr ',' ' '); do
+        case "$n" in
+            "${prefix}_"*) ;;
+            *) fail "$label: volume '$n' does not carry the prefix '${prefix}_'" ;;
+        esac
+    done
+}
+
 # --- new install ------------------------------------------------------------
 new_env fresh
 fresh=$(resolve "$WORK/fresh" compose.yml compose.external-proxy.yml)
@@ -94,6 +112,10 @@ expect "fresh gateway aliases" nuvio-gateway,tivio-gateway \
 no_legacy_vars "fresh external" "$fresh"
 no_legacy_vars "fresh local" "$(resolve "$WORK/fresh" compose.yml compose.local.yml)"
 no_legacy_vars "fresh bundled" "$(resolve "$WORK/fresh" compose.yml compose.production.yml)"
+for combo in "compose.yml compose.local.yml" "compose.yml compose.production.yml" "compose.yml compose.external-proxy.yml"; do
+    # shellcheck disable=SC2086
+    all_volumes_prefixed "fresh [$combo]" tivio "$(resolve "$WORK/fresh" $combo)"
+done
 
 # .env.example itself must default to the new names.
 grep -qx 'TIVIO_VOLUME_PREFIX=tivio' "$REPO/.env.example" || fail ".env.example volume prefix is not tivio"
@@ -113,6 +135,11 @@ expect "legacy deno-cache volume" nuvio_deno-cache "$(printf '%s' "$legacy" | qu
 expect "legacy proxy network" nuvio-proxy "$(printf '%s' "$legacy" | query '.networks.proxy.name')"
 expect "legacy gateway aliases" nuvio-gateway,tivio-gateway \
     "$(printf '%s' "$legacy" | query '.services.caddy.networks.proxy.aliases | sort | join(",")')"
+for combo in "compose.yml compose.local.yml" "compose.yml compose.production.yml" "compose.yml compose.external-proxy.yml"; do
+    # shellcheck disable=SC2086
+    all_volumes_prefixed "legacy [$combo]" nuvio "$(resolve "$WORK/legacy" $combo)"
+done
+
 
 # --- launcher: legacy project removal and backup ids ------------------------
 grep -q 'com.docker.compose.project=nuvio' "$REPO/tivio" || fail "launcher does not look for the legacy project"
