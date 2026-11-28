@@ -56,7 +56,7 @@
         <p class="nav-group-label">{{ group.label }}</p>
         <ul>
           {% for link in group.links %}
-          <li><a href="{{ link.href }}" class="side-link{% if link.active %} side-link-active{% endif %}"{% if link.active %} aria-current="page"{% endif %}>{{ link.label }}{{ link.slot|safe }}{% if link.badge > 0 %} <span class="side-badge" data-offer-badge="{{ link.badge }}"><span class="sr-only">(</span>{{ link.badge }}<span class="sr-only"> {{ t.offers_open_sr }})</span></span>{% endif %}</a></li>
+          <li><a href="{{ link.href }}" class="side-link{% if link.active %} side-link-active{% endif %}"{% if link.active %} aria-current="page"{% endif %}>{{ link.label }}{{ link.slot|safe }}{% if link.badge > 0 %} <span class="side-badge" data-badge="{{ link.badge }}"><span class="sr-only">(</span>{{ link.badge }}<span class="sr-only"> {{ t.badge_open_sr }})</span></span>{% endif %}</a></li>
           {% endfor %}
         </ul>
       </div>

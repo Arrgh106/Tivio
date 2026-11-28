@@ -1,16 +1,16 @@
 //! Source pages under `/manage/quellen`: the account's own sources (create,
-//! edit, connection test, delete, per-profile access) and the sources an
-//! admin granted to it (assign one of its accesses to its profiles only).
+//! edit, connection test, delete, submit to the admin, the access pool and
+//! the profile assignments) and the sources an admin granted to it (assign
+//! one of its accesses to its profiles only).
 //!
 //! Only the signed-in account's own sources open here, admins included (the
 //! admin view of all sources is a separate page): any other id is `404`
 //! without data, whether it does not exist, belongs to someone else or is a
-//! granted source (those only allow `…/profile/{index}`). For an own source
-//! the per-profile form keeps one access per profile ("Profil N", granted to
-//! the account itself) in the source's pool. Secrets are never
-//! sent back: secret fields are not prefilled, connection tests and errors
-//! only name a coarse outcome. Every change writes its audit entry in the
-//! same transaction.
+//! granted source (those only allow `…/profile/{index}`). The owner sees per
+//! access whether it is free, granted to itself or granted to someone else,
+//! never to whom. Secrets are never sent back: secret fields are not
+//! prefilled, connection tests and errors only name a coarse outcome. Every
+//! change writes its audit entry in the same transaction.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -31,8 +31,8 @@ use super::profiles::{ProfileIndex, kind_label, not_found, parse_color};
 use super::{Account, layout};
 use crate::AppState;
 use crate::db::{
-    self, AccessCredential, Actor, Profile, ProfileRef, SecretChange, Source, SourceSecret,
-    SourceType,
+    self, AccessCredential, AccessState, AccessView, Actor, GrantedAccess, Profile, ProfileRef,
+    SecretChange, Source, SourceSecret, SourceStatus, SourceType,
 };
 use crate::i18n::{Lang, Texts};
 use crate::net::{self, NetPolicy};
@@ -51,6 +51,25 @@ pub fn routes() -> Router<AppState> {
         .route("/manage/quellen/neu", get(new_form).post(create))
         .route("/manage/quellen/{id}", get(edit).post(update))
         .route("/manage/quellen/{id}/test", post(test))
+        .route("/manage/quellen/{id}/einreichen", post(submit))
+        .route("/manage/quellen/{id}/zurueckziehen", post(withdraw))
+        .route("/manage/quellen/{id}/zugaenge", post(create_access))
+        .route(
+            "/manage/quellen/{id}/zugaenge/{access}",
+            post(overwrite_access),
+        )
+        .route(
+            "/manage/quellen/{id}/zugaenge/{access}/vergeben",
+            post(grant_to_me),
+        )
+        .route(
+            "/manage/quellen/{id}/zugaenge/{access}/zuruecknehmen",
+            post(revoke_from_me),
+        )
+        .route(
+            "/manage/quellen/{id}/zugaenge/{access}/loeschen",
+            post(delete_access),
+        )
         .route("/manage/quellen/{id}/profile/{index}", post(assign))
         .route("/manage/quellen/{id}/loeschen", post(delete))
 }
@@ -86,9 +105,35 @@ fn kind_value(kind: SourceType) -> &'static str {
     }
 }
 
+/// `data-status` value of a source status.
+pub(super) fn status_value(status: SourceStatus) -> &'static str {
+    match status {
+        SourceStatus::Private => "private",
+        SourceStatus::Submitted => "submitted",
+        SourceStatus::Accepted => "accepted",
+        SourceStatus::Rejected => "rejected",
+    }
+}
+
+pub(super) fn status_label(t: &Texts, status: SourceStatus) -> &'static str {
+    match status {
+        SourceStatus::Private => t.status_private,
+        SourceStatus::Submitted => t.status_submitted,
+        SourceStatus::Accepted => t.status_accepted,
+        SourceStatus::Rejected => t.status_rejected,
+    }
+}
+
 /// `None` when `future` takes longer than [`REMOTE_TIMEOUT`].
 async fn within<T>(future: impl Future<Output = T>) -> Option<T> {
     tokio::time::timeout(REMOTE_TIMEOUT, future).await.ok()
+}
+
+/// A UUID path parameter; `None` when it is missing or not a UUID.
+fn uuid_param(params: &HashMap<String, String>, name: &str) -> Option<uuid::Uuid> {
+    params
+        .get(name)
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
 }
 
 /// The `{id}` of a source route; `404` unless it is a UUID.
@@ -101,10 +146,24 @@ impl<S: Send + Sync> FromRequestParts<S> for SourceId {
         let Path(params) = Path::<HashMap<String, String>>::from_request_parts(parts, state)
             .await
             .map_err(|_| not_found())?;
-        params
-            .get("id")
-            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        uuid_param(&params, "id")
             .map(SourceId)
+            .ok_or_else(not_found)
+    }
+}
+
+/// The `{access}` of an access route; `404` unless it is a UUID.
+pub struct AccessId(pub uuid::Uuid);
+
+impl<S: Send + Sync> FromRequestParts<S> for AccessId {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
+        let Path(params) = Path::<HashMap<String, String>>::from_request_parts(parts, state)
+            .await
+            .map_err(|_| not_found())?;
+        uuid_param(&params, "access")
+            .map(AccessId)
             .ok_or_else(not_found)
     }
 }
@@ -141,7 +200,7 @@ pub(super) async fn stored_secret(
         Ok(Some(plain)) => SourceSecret::parse(source.kind, &plain).ok().flatten(),
         Ok(None) => None,
         Err(e) => {
-            tracing::warn!(source = %source.id, error = %e, "Quellen-Zugang nicht lesbar");
+            tracing::warn!(source = %source.id, error = %e, "Admin-Schlüssel der Quelle nicht lesbar");
             None
         }
     }
@@ -226,7 +285,11 @@ struct OwnCard {
     id: uuid::Uuid,
     name: String,
     kind: &'static str,
+    status: &'static str,
+    status_label: &'static str,
     address: String,
+    /// Size of the access pool, with how many are granted to someone else.
+    accesses: String,
     profiles: String,
 }
 
@@ -247,7 +310,7 @@ struct GrantedCard {
     profiles: String,
     toggles: Vec<Toggle>,
     /// The account's accesses of this source, to choose one per profile.
-    accesses: Vec<db::GrantedAccess>,
+    accesses: Vec<GrantedAccess>,
 }
 
 #[derive(Template)]
@@ -259,25 +322,42 @@ struct ListTemplate<'a> {
     granted: Vec<GrantedCard>,
 }
 
+fn accesses_summary(t: &Texts, accesses: &[AccessView]) -> String {
+    let distributed = accesses
+        .iter()
+        .filter(|a| a.state == AccessState::Distributed)
+        .count();
+    match (accesses.len(), distributed) {
+        (0, _) => t.source_accesses_none.to_owned(),
+        (n, 0) => n.to_string(),
+        (n, d) => format!("{n} · {d} {}", t.source_accesses_distributed),
+    }
+}
+
 pub async fn list(State(state): State<AppState>, lang: Lang, account: Account) -> Response {
     let t = lang.texts();
     let actor = &account.actor;
     let me = actor.user_id;
     let loaded = async {
         let sources = db::sources_for_account(&state.db, actor, me).await?;
+        let mut pools = Vec::with_capacity(sources.own.len());
+        for s in &sources.own {
+            pools.push(db::list_accesses(&state.db, actor, s.id).await?);
+        }
         let mut accesses = Vec::with_capacity(sources.granted.len());
         for s in &sources.granted {
             accesses.push(db::account_accesses(&state.db, actor, me, s.id).await?);
         }
         Ok::<_, db::Error>((
             sources,
+            pools,
             accesses,
             db::list_profiles(&state.db, actor, me).await?,
             db::profile_source_names(&state.db, actor, me).await?,
         ))
     }
     .await;
-    let (sources, accesses, profiles, assigned) = match loaded {
+    let (sources, pools, accesses, profiles, assigned) = match loaded {
         Ok(loaded) => loaded,
         Err(e) => return internal(lang, e),
     };
@@ -301,11 +381,15 @@ pub async fn list(State(state): State<AppState>, lang: Lang, account: Account) -
     let own = sources
         .own
         .iter()
-        .map(|s| OwnCard {
+        .zip(pools)
+        .map(|(s, pool)| OwnCard {
             id: s.id,
             name: s.name.clone(),
             kind: kind_label(s.kind),
+            status: status_value(s.status),
+            status_label: status_label(t, s.status),
             address: s.public_url.clone(),
+            accesses: accesses_summary(t, &pool),
             profiles: names_of(s.id),
         })
         .collect();
@@ -420,7 +504,8 @@ pub async fn new_form(lang: Lang, account: Account) -> Response {
     new_page(lang, &account, StatusCode::OK, Values::default(), None)
 }
 
-/// The create and edit form. Secrets are only read, never shown again.
+/// The create and edit form. The admin key is only read, never shown again;
+/// logins belong to the accesses, not to the source.
 #[derive(Deserialize, Default)]
 pub struct SourceForm {
     #[serde(default)]
@@ -433,10 +518,6 @@ pub struct SourceForm {
     internal_url: String,
     #[serde(default)]
     admin_key: String,
-    #[serde(default)]
-    xtream_username: String,
-    #[serde(default)]
-    xtream_password: String,
 }
 
 /// An http(s) address with a host and without credentials, query or fragment.
@@ -490,26 +571,13 @@ impl SourceForm {
         })
     }
 
-    /// Admin key and Xtream login as entered (`None` when left empty).
+    /// The optional Jellyfin admin key as entered (`None` when left empty).
     fn admin_key(&self, t: &'static Texts) -> Result<Option<String>, &'static str> {
         match self.admin_key.trim() {
             "" => Ok(None),
             key if valid_secret(key) => Ok(Some(key.to_owned())),
             _ => Err(t.error_admin_key),
         }
-    }
-
-    fn xtream_login(
-        &self,
-        t: &'static Texts,
-    ) -> Result<(Option<String>, Option<String>), &'static str> {
-        let username = self.xtream_username.trim();
-        let password = self.xtream_password.as_str();
-        if !valid_secret(username) || !valid_secret(password) {
-            return Err(t.error_xtream_login);
-        }
-        let some = |v: &str| (!v.is_empty()).then(|| v.to_owned());
-        Ok((some(username), some(password)))
     }
 }
 
@@ -549,20 +617,13 @@ pub async fn create(
         Ok(common) => common,
         Err(message) => return invalid(message),
     };
+    // Only Jellyfin keeps a source-wide secret: the optional admin key.
     let secret = match kind {
         SourceType::Jellyfin => match form.admin_key(t) {
-            Ok(Some(admin_key)) => Some(SourceSecret::JellyfinAdmin { admin_key }),
-            Ok(None) => return invalid(t.error_admin_key),
+            Ok(key) => key.map(|admin_key| SourceSecret::JellyfinAdmin { admin_key }),
             Err(message) => return invalid(message),
         },
-        SourceType::Xtream => match form.xtream_login(t) {
-            Ok((Some(username), Some(password))) => {
-                Some(SourceSecret::Xtream { username, password })
-            }
-            Ok(_) => return invalid(t.error_xtream_login),
-            Err(message) => return invalid(message),
-        },
-        SourceType::Plex | SourceType::M3u => None,
+        SourceType::Plex | SourceType::Xtream | SourceType::M3u => None,
     };
     let new = db::NewSource {
         kind,
@@ -600,26 +661,82 @@ pub async fn create(
 // Edit page
 // ---------------------------------------------------------------------------
 
-/// One profile on the edit page with the state of its access.
-struct AccessRow {
+/// The status card: where the source stands and what the owner may do.
+struct StatusPanel {
+    value: &'static str,
+    label: &'static str,
+    text: &'static str,
+    /// Label of the submit button, when submitting is possible.
+    submit: Option<&'static str>,
+    withdraw: bool,
+}
+
+impl StatusPanel {
+    fn of(t: &'static Texts, source: &Source, owner_is_admin: bool) -> StatusPanel {
+        let status = source.status;
+        let (text, submit, withdraw) = match status {
+            _ if owner_is_admin => (t.status_admin_text, None, false),
+            SourceStatus::Private => (t.status_private_text, Some(t.source_submit), false),
+            SourceStatus::Submitted => (t.status_submitted_text, None, true),
+            SourceStatus::Accepted => (t.status_accepted_text, None, true),
+            SourceStatus::Rejected => (t.status_rejected_text, Some(t.source_resubmit), false),
+        };
+        StatusPanel {
+            value: status_value(status),
+            label: status_label(t, status),
+            text,
+            submit,
+            withdraw,
+        }
+    }
+}
+
+/// An access of the pool as its owner sees it: never its content, never
+/// who else holds it.
+struct AccessItem {
+    id: uuid::Uuid,
+    label: String,
+    /// `data-state`: `free`, `mine` or `distributed`.
+    state: &'static str,
+    state_label: &'static str,
+    state_class: &'static str,
+}
+
+impl AccessItem {
+    fn of(t: &Texts, access: AccessView) -> AccessItem {
+        let (state, state_label, state_class) = match access.state {
+            AccessState::Free => ("free", t.access_state_free, ""),
+            AccessState::Mine | AccessState::GrantedToYou => {
+                ("mine", t.access_state_mine, " tag-ok")
+            }
+            AccessState::Distributed => ("distributed", t.access_state_distributed, " tag-accent"),
+        };
+        AccessItem {
+            id: access.id,
+            label: access.label,
+            state,
+            state_label,
+            state_class,
+        }
+    }
+}
+
+/// One profile with the access it uses for this source, if any.
+struct ProfileRow {
     index: i16,
     name: String,
     initial: String,
     color: String,
-    assigned: bool,
-    status: &'static str,
+    current: Option<String>,
 }
 
+/// The Plex owner-token acknowledgement: the form to send again.
 struct PlexConfirm {
-    index: i16,
-    name: String,
+    action: String,
+    /// Label of a new access, carried over (an overwrite keeps its label).
+    label: Option<String>,
     /// The owner check could not be made (as opposed to: it is the owner token).
     unknown: bool,
-}
-
-struct JellyfinUser {
-    id: String,
-    name: String,
 }
 
 #[derive(Template)]
@@ -631,32 +748,38 @@ struct EditTemplate<'a> {
     title: String,
     kind: &'static str,
     kind_label: &'static str,
+    status: StatusPanel,
     values: Values,
     error: Option<&'a str>,
-    rows: Vec<AccessRow>,
-    jellyfin_users: Vec<JellyfinUser>,
+    accesses: Vec<AccessItem>,
+    /// Accesses granted to the account, the choice for its profiles.
+    mine: Vec<GrantedAccess>,
+    profiles: Vec<ProfileRow>,
+    /// Users of the Jellyfin server (with an admin key), to choose from.
+    jellyfin_users: Vec<String>,
     /// Why the Jellyfin users could not be listed.
     jellyfin_error: Option<&'static str>,
-    plex_confirm: Option<PlexConfirm>,
+    confirm: Option<PlexConfirm>,
     /// Only admins get the internal-address field.
     admin: bool,
+    label_max: usize,
 }
 
-/// The Jellyfin server's users, listed with the stored admin key; the error
-/// is the message to show.
+/// The Jellyfin server's user names, listed with the stored admin key:
+/// `Ok(None)` without a key, the error is the message to show.
 async fn jellyfin_users(
     state: &AppState,
     t: &'static Texts,
     actor: &Actor,
     source: &Source,
-) -> Result<Vec<(String, String)>, &'static str> {
+) -> Result<Option<Vec<String>>, &'static str> {
     let Some(SourceSecret::JellyfinAdmin { admin_key }) = stored_secret(state, actor, source).await
     else {
-        return Err(t.jellyfin_users_failed);
+        return Ok(None);
     };
     let url = query_url(source).ok_or(t.jellyfin_users_failed)?;
     match within(jellyfin::list_users(&url, &admin_key, policy(state, actor))).await {
-        Some(Ok(users)) => Ok(users),
+        Some(Ok(users)) => Ok(Some(users.into_iter().map(|(_, name)| name).collect())),
         Some(Err(e)) if net::is_blocked_anyhow(&e) => {
             tracing::info!(source = %source.id, error = "blocked", "Jellyfin-Benutzer nicht ladbar");
             Err(t.test_blocked)
@@ -677,9 +800,7 @@ pub(super) struct EditView<'a> {
     pub(super) status: StatusCode,
     values: Values,
     pub(super) error: Option<&'a str>,
-    /// Profile whose Plex token needs the acknowledgement, and whether the
-    /// owner check was inconclusive.
-    plex_confirm: Option<(i16, bool)>,
+    confirm: Option<PlexConfirm>,
 }
 
 impl EditView<'_> {
@@ -688,7 +809,15 @@ impl EditView<'_> {
             status: StatusCode::OK,
             values: Values::from_source(source),
             error: None,
-            plex_confirm: None,
+            confirm: None,
+        }
+    }
+
+    fn failed<'a>(source: &Source, status: StatusCode, error: &'a str) -> EditView<'a> {
+        EditView {
+            status,
+            error: Some(error),
+            ..EditView::of(source)
         }
     }
 }
@@ -705,61 +834,45 @@ pub(super) async fn edit_page(
         status,
         values,
         error,
-        plex_confirm,
+        confirm,
     } = view;
     let t = lang.texts();
     let actor = &account.actor;
     let me = actor.user_id;
     let loaded = async {
         Ok::<_, db::Error>((
+            db::list_accesses(&state.db, actor, source.id).await?,
+            db::account_accesses(&state.db, actor, me, source.id).await?,
             db::list_profiles(&state.db, actor, me).await?,
             db::source_profiles(&state.db, actor, me, source.id).await?,
         ))
     }
     .await;
-    let (profiles, assigned) = match loaded {
+    let (pool, mine, profiles, assigned) = match loaded {
         Ok(loaded) => loaded,
         Err(e) => return internal(lang, e),
     };
-    let rows: Vec<AccessRow> = chips(t, profiles)
+    let profiles = chips(t, profiles)
         .into_iter()
-        .map(|p| {
-            let assigned = assigned.iter().any(|a| a.profile_index == p.index);
-            AccessRow {
-                index: p.index,
-                name: p.name,
-                initial: p.initial,
-                color: p.color,
-                assigned,
-                status: if assigned {
-                    t.access_own
-                } else {
-                    t.access_none
-                },
-            }
+        .map(|p| ProfileRow {
+            current: assigned
+                .iter()
+                .find(|a| a.profile_index == p.index)
+                .map(|a| a.access_label.clone()),
+            index: p.index,
+            name: p.name,
+            initial: p.initial,
+            color: p.color,
         })
         .collect();
     let (jellyfin_users, jellyfin_error) = if source.kind == SourceType::Jellyfin {
         match jellyfin_users(state, t, actor, source).await {
-            Ok(users) => (
-                users
-                    .into_iter()
-                    .map(|(id, name)| JellyfinUser { id, name })
-                    .collect(),
-                None,
-            ),
+            Ok(users) => (users.unwrap_or_default(), None),
             Err(message) => (Vec::new(), Some(message)),
         }
     } else {
         (Vec::new(), None)
     };
-    let plex_confirm = plex_confirm.and_then(|(index, unknown)| {
-        rows.iter().find(|r| r.index == index).map(|r| PlexConfirm {
-            index,
-            name: r.name.clone(),
-            unknown,
-        })
-    });
     let body = layout::render(&EditTemplate {
         t,
         csrf: &account.csrf,
@@ -767,13 +880,18 @@ pub(super) async fn edit_page(
         title: source.name.clone(),
         kind: kind_value(source.kind),
         kind_label: kind_label(source.kind),
+        // An own source of an admin: the admin owns it.
+        status: StatusPanel::of(t, source, actor.is_admin),
         values,
         error,
-        rows,
+        accesses: pool.into_iter().map(|a| AccessItem::of(t, a)).collect(),
+        mine,
+        profiles,
         jellyfin_users,
         jellyfin_error,
-        plex_confirm,
+        confirm,
         admin: actor.is_admin,
+        label_max: db::ACCESS_LABEL_MAX_CHARS,
     });
     (
         status,
@@ -815,7 +933,7 @@ pub async fn update(
         Ok(None) => return not_found(),
         Err(e) => return internal(lang, e),
     };
-    let checked = async {
+    let checked = (|| {
         let common = form.common(t, actor.is_admin)?;
         let secret = match source.kind {
             SourceType::Jellyfin => match form.admin_key(t)? {
@@ -824,39 +942,18 @@ pub async fn update(
                 }
                 None => SecretChange::Keep,
             },
-            SourceType::Xtream => match form.xtream_login(t)? {
-                (None, None) => SecretChange::Keep,
-                // Each field left empty keeps its stored value.
-                (username, password) => {
-                    let (old_user, old_pass) = match stored_secret(&state, actor, &source).await {
-                        Some(SourceSecret::Xtream { username, password }) => {
-                            (Some(username), Some(password))
-                        }
-                        _ => (None, None),
-                    };
-                    match (username.or(old_user), password.or(old_pass)) {
-                        (Some(username), Some(password)) => {
-                            SecretChange::Set(SourceSecret::Xtream { username, password }.to_json())
-                        }
-                        _ => return Err(t.error_xtream_login),
-                    }
-                }
-            },
-            SourceType::Plex | SourceType::M3u => SecretChange::Keep,
+            SourceType::Plex | SourceType::Xtream | SourceType::M3u => SecretChange::Keep,
         };
         Ok((common, secret))
-    }
-    .await;
+    })();
     let (common, secret) = match checked {
         Ok(checked) => checked,
         Err(message) => {
             let mut values = Values::from_form(&form);
             values.kind = kind_value(source.kind).to_owned();
             let view = EditView {
-                status: StatusCode::UNPROCESSABLE_ENTITY,
                 values,
-                error: Some(message),
-                plex_confirm: None,
+                ..EditView::failed(&source, StatusCode::UNPROCESSABLE_ENTITY, message)
             };
             return edit_page(&state, lang, &account, &source, view).await;
         }
@@ -935,6 +1032,85 @@ pub async fn delete(
 }
 
 // ---------------------------------------------------------------------------
+// Status: submit to the admin, withdraw
+// ---------------------------------------------------------------------------
+
+async fn change_status(
+    state: &AppState,
+    lang: Lang,
+    account: &Account,
+    id: uuid::Uuid,
+    submit: bool,
+) -> Response {
+    let actor = &account.actor;
+    let source = match own_source(state, actor, id).await {
+        Ok(Some(source)) => source,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(lang, e),
+    };
+    let public_url = &state.config.public_url;
+    let changed = async {
+        let mut tx = state.db.begin().await?;
+        let affected = if submit {
+            db::submit_source_in(&mut tx, public_url, actor, id).await?
+        } else {
+            db::withdraw_source_in(&mut tx, public_url, actor, id).await?
+        };
+        db::audit(
+            &mut *tx,
+            actor,
+            if submit {
+                "source.submit"
+            } else {
+                "source.withdraw"
+            },
+            &audit_target(id),
+            json!({
+                "name": source.name,
+                "from": status_value(source.status),
+                "profiles": affected.len(),
+            }),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok::<_, db::Error>(())
+    }
+    .await;
+    match changed {
+        Ok(()) => see_other(&edit_path(id)),
+        // Not possible from this status (or an admin's source).
+        Err(db::Error::Invalid(_)) => {
+            let view = EditView::failed(
+                &source,
+                StatusCode::CONFLICT,
+                lang.texts().error_status_change,
+            );
+            edit_page(state, lang, account, &source, view).await
+        }
+        Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
+        Err(e) => internal(lang, e),
+    }
+}
+
+pub async fn submit(
+    State(state): State<AppState>,
+    lang: Lang,
+    account: Account,
+    SourceId(id): SourceId,
+) -> Response {
+    change_status(&state, lang, &account, id, true).await
+}
+
+pub async fn withdraw(
+    State(state): State<AppState>,
+    lang: Lang,
+    account: Account,
+    SourceId(id): SourceId,
+) -> Response {
+    change_status(&state, lang, &account, id, false).await
+}
+
+// ---------------------------------------------------------------------------
 // Connection test (htmx)
 // ---------------------------------------------------------------------------
 
@@ -945,27 +1121,48 @@ struct TestTemplate {
     text: &'static str,
 }
 
-/// Tests the connection over the internal address with the stored secret.
-async fn probe(state: &AppState, actor: &Actor, source: &Source) -> Probe {
+/// Tests the connection over the internal address: Jellyfin with the stored
+/// admin key, Plex and Xtream for reachability (their logins are in the
+/// accesses and checked when one is added).
+async fn probe(
+    state: &AppState,
+    t: &'static Texts,
+    actor: &Actor,
+    source: &Source,
+) -> (bool, &'static str) {
     let Some(url) = query_url(source) else {
-        return Probe::Unreachable;
+        return (false, t.test_unreachable);
     };
-    let secret = stored_secret(state, actor, source).await;
     let policy = policy(state, actor);
-    let check = async {
-        match (source.kind, secret) {
-            (SourceType::Jellyfin, Some(SourceSecret::JellyfinAdmin { admin_key })) => {
-                jellyfin::probe(&url, &admin_key, policy).await
+    let outcome = match source.kind {
+        SourceType::Jellyfin => match stored_secret(state, actor, source).await {
+            Some(SourceSecret::JellyfinAdmin { admin_key }) => {
+                within(jellyfin::probe(&url, &admin_key, policy)).await
             }
-            (SourceType::Plex, _) => plex::probe(&url, policy).await,
-            (SourceType::Xtream, Some(SourceSecret::Xtream { username, password })) => {
-                xtream::probe(&url, &username, &password, policy).await
-            }
-            // No stored (or no readable) credential to test with.
-            _ => Probe::NoCredential,
-        }
+            _ => return (false, t.test_no_admin_key),
+        },
+        SourceType::Plex => within(plex::probe(&url, policy)).await,
+        // A panel answering a login without credentials is reachable.
+        SourceType::Xtream => match within(xtream::probe(&url, "", "", policy)).await {
+            Some(Probe::Connected | Probe::AuthFailed) => return (true, t.test_reachable),
+            other => other,
+        },
+        SourceType::M3u => Some(Probe::NoCredential),
     };
-    within(check).await.unwrap_or(Probe::Unreachable)
+    let outcome = outcome.unwrap_or(Probe::Unreachable);
+    tracing::info!(source = %source.id, ?outcome, "Verbindungstest");
+    probe_text(t, outcome)
+}
+
+fn probe_text(t: &'static Texts, outcome: Probe) -> (bool, &'static str) {
+    match outcome {
+        Probe::Connected => (true, t.test_connected),
+        Probe::Unreachable => (false, t.test_unreachable),
+        Probe::AuthFailed => (false, t.test_auth_failed),
+        Probe::Unexpected => (false, t.test_unexpected),
+        Probe::Blocked => (false, t.test_blocked),
+        Probe::NoCredential => (false, t.test_no_credential),
+    }
 }
 
 pub async fn test(
@@ -980,220 +1177,439 @@ pub async fn test(
         Ok(None) => return not_found(),
         Err(e) => return internal(lang, e),
     };
-    let outcome = probe(&state, &account.actor, &source).await;
-    tracing::info!(source = %id, ?outcome, "Verbindungstest");
-    let (ok, text) = match outcome {
-        Probe::Connected => (true, t.test_connected),
-        Probe::Unreachable => (false, t.test_unreachable),
-        Probe::AuthFailed => (false, t.test_auth_failed),
-        Probe::Unexpected => (false, t.test_unexpected),
-        Probe::Blocked => (false, t.test_blocked),
-        Probe::NoCredential => (false, t.test_no_credential),
-    };
+    let (ok, text) = probe(&state, t, &account.actor, &source).await;
     Html(layout::render(&TestTemplate { ok, text })).into_response()
 }
 
 // ---------------------------------------------------------------------------
-// Assignment to a profile
+// Accesses: create, overwrite, grant to me, take back, delete
 // ---------------------------------------------------------------------------
 
-/// Assign (default) or remove (`action=remove`) a source for one profile:
-/// for own sources with the profile's access, for granted sources with one
-/// of the account's accesses (`access`). Passwords are only used for the
-/// Jellyfin login and never stored or shown.
+/// The access form. Passwords are only used for the Jellyfin login or the
+/// Xtream check; nothing entered is shown again except the label.
 #[derive(Deserialize, Default)]
 pub struct AccessForm {
     #[serde(default)]
-    action: String,
+    label: String,
     #[serde(default)]
-    access: String,
-    #[serde(default)]
-    jellyfin_user: String,
+    username: String,
     #[serde(default)]
     password: String,
     #[serde(default)]
     token: String,
     #[serde(default)]
     owner_ack: String,
-    #[serde(default)]
-    xtream_username: String,
-    #[serde(default)]
-    xtream_password: String,
 }
 
-/// Logs the chosen Jellyfin user in once with `password` (used for this
-/// login only, never stored or logged) and returns its access.
-pub(super) async fn jellyfin_login(
-    state: &AppState,
-    t: &'static Texts,
-    actor: &Actor,
-    source: &Source,
-    user_id: &str,
-    password: &str,
-) -> Result<AccessCredential, &'static str> {
-    let user_id = user_id.trim();
-    if user_id.is_empty() {
-        return Err(t.error_jellyfin_user);
-    }
-    if !valid_secret(password) {
-        return Err(t.error_jellyfin_login);
-    }
-    let url = query_url(source).ok_or(t.jellyfin_users_failed)?;
-    let users = jellyfin_users(state, t, actor, source).await?;
-    let (_, name) = users
-        .into_iter()
-        .find(|(id, _)| id == user_id)
-        .ok_or(t.error_jellyfin_user)?;
-    match within(jellyfin::user_token(
-        &url,
-        &name,
-        password,
-        policy(state, actor),
-    ))
-    .await
+/// The result of checking an access form against the server.
+pub(super) enum CheckedAccess {
+    Valid(AccessCredential),
+    /// Show the page again with this message.
+    Invalid(&'static str),
+    /// A Plex owner token (or one that could not be checked, `unknown`)
+    /// without acknowledgement.
+    ConfirmOwner {
+        unknown: bool,
+    },
+}
+
+/// A trimmed access label, at most [`db::ACCESS_LABEL_MAX_CHARS`] long.
+fn access_label(t: &'static Texts, label: &str) -> Result<String, &'static str> {
+    let label = label.trim();
+    if label.is_empty()
+        || label.chars().count() > db::ACCESS_LABEL_MAX_CHARS
+        || label.chars().any(char::is_control)
     {
-        Some(Ok(token)) => Ok(AccessCredential::Jellyfin {
-            user_id: user_id.to_owned(),
-            token,
-        }),
-        Some(Err(e)) if net::is_blocked_anyhow(&e) => Err(t.test_blocked),
-        Some(Err(e)) => {
-            tracing::info!(source = %source.id, error = %e, "Jellyfin-Profilzugang: Anmeldung fehlgeschlagen");
-            Err(t.error_jellyfin_login)
-        }
-        None => Err(t.error_jellyfin_login),
+        return Err(t.error_access_label);
     }
+    Ok(label.to_owned())
 }
 
 /// The Plex owner check; a timeout or failure is [`plex::OwnerCheck::Unknown`].
-pub(super) async fn owner_check(
-    state: &AppState,
-    actor: &Actor,
-    source: &Source,
-    token: &str,
-) -> plex::OwnerCheck {
-    match query_url(source) {
-        Some(url) => within(plex::owner_check(&url, token, policy(state, actor)))
-            .await
-            .unwrap_or(plex::OwnerCheck::Unknown),
-        None => plex::OwnerCheck::Unknown,
-    }
+async fn owner_check(url: &Url, token: &str, policy: NetPolicy) -> plex::OwnerCheck {
+    within(plex::owner_check(url, token, policy))
+        .await
+        .unwrap_or(plex::OwnerCheck::Unknown)
 }
 
-/// What to do with an assignment request of an own source.
-enum Access {
-    /// Assign with this access.
-    Save(AccessCredential),
-    /// Nothing entered for an existing assignment: keep it as it is.
-    Keep,
-    /// Show the edit page again with this message.
-    Invalid(&'static str),
-    /// Plex owner token (or one that could not be checked, `true`) without
-    /// acknowledgement.
-    ConfirmOwner(bool),
-}
-
-async fn own_access(
-    state: &AppState,
+/// Turns the entered login into the content of an access, asking the server
+/// (with `policy`, the address rules of the source's owner):
+/// - Jellyfin: signs in once with username and password and keeps the
+///   user id and token (the password is never stored or logged);
+/// - Plex: the token, after the owner check (or its acknowledgement);
+/// - Xtream: username and password, after a login test.
+pub(super) async fn check_access(
     t: &'static Texts,
-    actor: &Actor,
     source: &Source,
+    policy: NetPolicy,
     form: &AccessForm,
-    assigned: bool,
-) -> Access {
+) -> CheckedAccess {
+    use CheckedAccess::{ConfirmOwner, Invalid, Valid};
+    let Some(url) = query_url(source) else {
+        return Invalid(t.test_unreachable);
+    };
     match source.kind {
         SourceType::Jellyfin => {
-            match jellyfin_login(state, t, actor, source, &form.jellyfin_user, &form.password).await
-            {
-                Ok(access) => Access::Save(access),
-                Err(message) => Access::Invalid(message),
+            let username = form.username.trim();
+            if username.is_empty() || !valid_secret(username) || !valid_secret(&form.password) {
+                return Invalid(t.error_jellyfin_username);
+            }
+            match within(jellyfin::login(&url, username, &form.password, policy)).await {
+                Some(Ok((user_id, token))) => Valid(AccessCredential::Jellyfin { user_id, token }),
+                Some(Err(e)) if net::is_blocked_anyhow(&e) => Invalid(t.test_blocked),
+                Some(Err(e)) => {
+                    tracing::info!(source = %source.id, error = %e, "Jellyfin-Zugang: Anmeldung fehlgeschlagen");
+                    Invalid(t.error_jellyfin_login)
+                }
+                None => Invalid(t.test_unreachable),
             }
         }
         SourceType::Plex => {
             let token = form.token.trim();
-            if token.is_empty() {
-                return if assigned {
-                    Access::Keep
-                } else {
-                    Access::Invalid(t.error_plex_token)
-                };
+            if token.is_empty() || !valid_secret(token) {
+                return Invalid(t.error_plex_token);
             }
-            if !valid_secret(token) {
-                return Access::Invalid(t.error_plex_token);
+            if net::check_url(&url, policy).is_err() {
+                return Invalid(t.test_blocked);
             }
             if form.owner_ack.is_empty() {
-                match owner_check(state, actor, source, token).await {
+                match owner_check(&url, token, policy).await {
                     plex::OwnerCheck::NotOwner => {}
-                    plex::OwnerCheck::Owner => return Access::ConfirmOwner(false),
-                    plex::OwnerCheck::Unknown => return Access::ConfirmOwner(true),
+                    plex::OwnerCheck::Owner => return ConfirmOwner { unknown: false },
+                    plex::OwnerCheck::Unknown => return ConfirmOwner { unknown: true },
                 }
             }
-            Access::Save(AccessCredential::Plex {
+            Valid(AccessCredential::Plex {
                 token: token.to_owned(),
             })
         }
         SourceType::Xtream => {
-            let username = form.xtream_username.trim();
-            let password = form.xtream_password.as_str();
-            if !valid_secret(username) || !valid_secret(password) {
-                return Access::Invalid(t.error_xtream_login);
+            let username = form.username.trim();
+            let password = form.password.as_str();
+            if username.is_empty()
+                || password.is_empty()
+                || !valid_secret(username)
+                || !valid_secret(password)
+            {
+                return Invalid(t.error_login_required);
             }
-            match (username.is_empty(), password.is_empty()) {
-                (true, true) if assigned => Access::Keep,
-                // No login of its own: the profile's access copies the
-                // source-wide one.
-                (true, true) => match stored_secret(state, actor, source).await {
-                    Some(SourceSecret::Xtream { username, password }) => {
-                        Access::Save(AccessCredential::Xtream { username, password })
-                    }
-                    _ => Access::Invalid(t.error_xtream_login),
-                },
-                (false, false) => Access::Save(AccessCredential::Xtream {
+            match within(xtream::probe(&url, username, password, policy)).await {
+                Some(Probe::Connected) => Valid(AccessCredential::Xtream {
                     username: username.to_owned(),
                     password: password.to_owned(),
                 }),
-                _ => Access::Invalid(t.error_xtream_login),
+                Some(outcome) => Invalid(probe_text(t, outcome).1),
+                None => Invalid(t.test_unreachable),
             }
         }
-        SourceType::M3u => Access::Invalid(t.error_source_kind),
+        SourceType::M3u => Invalid(t.error_source_kind),
     }
 }
 
-/// Label of the access the per-profile form keeps for profile `index`.
-fn profile_access_label(index: i16) -> String {
-    format!("Profil {index}")
-}
-
-/// Stores `credential` as the access of profile `index` of an own source
-/// (created and granted to the account when missing), inside the caller's
-/// transaction; returns its id. `AlreadyGranted` when an admin gave that
-/// access to another account.
-async fn save_profile_access(
-    tx: &mut sqlx::PgConnection,
+/// An own source and one access of its pool; `None` for anything else (the
+/// handlers answer `404`).
+async fn own_access(
     state: &AppState,
     actor: &Actor,
-    source: &Source,
-    index: i16,
-    credential: &AccessCredential,
-) -> Result<uuid::Uuid, db::Error> {
-    let key = &state.config.secret_key;
-    let label = profile_access_label(index);
-    let existing = db::list_accesses_in(&mut *tx, actor, source.id)
+    id: uuid::Uuid,
+    access: uuid::Uuid,
+) -> Result<Option<(Source, AccessView)>, db::Error> {
+    let Some(source) = own_source(state, actor, id).await? else {
+        return Ok(None);
+    };
+    Ok(db::list_accesses(&state.db, actor, id)
         .await?
         .into_iter()
-        .find(|a| a.label == label);
-    let id = match existing {
-        Some(access) if access.state == db::AccessState::Distributed => {
-            return Err(db::Error::AlreadyGranted);
+        .find(|a| a.id == access)
+        .map(|view| (source, view)))
+}
+
+/// The page again after a failed check of the access form.
+async fn access_refused(
+    state: &AppState,
+    lang: Lang,
+    account: &Account,
+    source: &Source,
+    checked: CheckedAccess,
+    action: String,
+    label: Option<String>,
+) -> Response {
+    let view = match checked {
+        CheckedAccess::Invalid(message) => {
+            EditView::failed(source, StatusCode::UNPROCESSABLE_ENTITY, message)
         }
-        Some(access) => {
-            db::update_access_credential_in(&mut *tx, key, actor, access.id, credential).await?;
-            access.id
-        }
-        None => db::create_access_in(&mut *tx, key, actor, source.id, &label, credential).await?,
+        CheckedAccess::ConfirmOwner { unknown } => EditView {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            confirm: Some(PlexConfirm {
+                action,
+                label,
+                unknown,
+            }),
+            ..EditView::of(source)
+        },
+        CheckedAccess::Valid(_) => unreachable!("only refusals are shown"),
     };
-    db::grant_access_in(&mut *tx, actor, id, actor.user_id).await?;
-    Ok(id)
+    edit_page(state, lang, account, source, view).await
+}
+
+pub async fn create_access(
+    State(state): State<AppState>,
+    lang: Lang,
+    account: Account,
+    SourceId(id): SourceId,
+    Form(form): Form<AccessForm>,
+) -> Response {
+    let t = lang.texts();
+    let actor = &account.actor;
+    let source = match own_source(&state, actor, id).await {
+        Ok(Some(source)) => source,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(lang, e),
+    };
+    let refused = |message| EditView::failed(&source, StatusCode::UNPROCESSABLE_ENTITY, message);
+    let label = match access_label(t, &form.label) {
+        Ok(label) => label,
+        Err(message) => return edit_page(&state, lang, &account, &source, refused(message)).await,
+    };
+    // A taken label is refused before the server is asked.
+    match db::list_accesses(&state.db, actor, id).await {
+        Ok(pool) if pool.iter().any(|a| a.label == label) => {
+            let view = refused(t.error_access_label_taken);
+            return edit_page(&state, lang, &account, &source, view).await;
+        }
+        Ok(_) => {}
+        Err(e) => return internal(lang, e),
+    }
+    let credential = match check_access(t, &source, policy(&state, actor), &form).await {
+        CheckedAccess::Valid(credential) => credential,
+        checked => {
+            let action = format!("{}/zugaenge", edit_path(id));
+            return access_refused(
+                &state,
+                lang,
+                &account,
+                &source,
+                checked,
+                action,
+                Some(label),
+            )
+            .await;
+        }
+    };
+    let created = async {
+        let mut tx = state.db.begin().await?;
+        let access = db::create_access_in(
+            &mut tx,
+            &state.config.secret_key,
+            actor,
+            id,
+            &label,
+            &credential,
+        )
+        .await?;
+        db::audit(
+            &mut *tx,
+            actor,
+            "access.create",
+            &db::access_audit_target(access),
+            json!({ "source": id, "label": label }),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok::<_, db::Error>(())
+    }
+    .await;
+    match created {
+        Ok(()) => see_other(&edit_path(id)),
+        // Taken meanwhile (the label was checked above).
+        Err(db::Error::Invalid(_)) => {
+            let view = refused(t.error_access_label_taken);
+            edit_page(&state, lang, &account, &source, view).await
+        }
+        Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
+        Err(e) => internal(lang, e),
+    }
+}
+
+pub async fn overwrite_access(
+    State(state): State<AppState>,
+    lang: Lang,
+    account: Account,
+    SourceId(id): SourceId,
+    AccessId(access): AccessId,
+    Form(form): Form<AccessForm>,
+) -> Response {
+    let t = lang.texts();
+    let actor = &account.actor;
+    let (source, view) = match own_access(&state, actor, id, access).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(lang, e),
+    };
+    let credential = match check_access(t, &source, policy(&state, actor), &form).await {
+        CheckedAccess::Valid(credential) => credential,
+        checked => {
+            let action = format!("{}/zugaenge/{access}", edit_path(id));
+            return access_refused(&state, lang, &account, &source, checked, action, None).await;
+        }
+    };
+    let updated = async {
+        let mut tx = state.db.begin().await?;
+        db::update_access_credential_in(
+            &mut tx,
+            &state.config.secret_key,
+            actor,
+            access,
+            &credential,
+        )
+        .await?;
+        db::audit(
+            &mut *tx,
+            actor,
+            "access.update",
+            &db::access_audit_target(access),
+            json!({ "source": id, "label": view.label }),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok::<_, db::Error>(())
+    }
+    .await;
+    match updated {
+        Ok(()) => see_other(&edit_path(id)),
+        Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
+        Err(e) => internal(lang, e),
+    }
+}
+
+pub async fn grant_to_me(
+    State(state): State<AppState>,
+    lang: Lang,
+    account: Account,
+    SourceId(id): SourceId,
+    AccessId(access): AccessId,
+) -> Response {
+    let actor = &account.actor;
+    let (source, view) = match own_access(&state, actor, id, access).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(lang, e),
+    };
+    if view.state == AccessState::Mine {
+        return see_other(&edit_path(id));
+    }
+    let granted = async {
+        let mut tx = state.db.begin().await?;
+        db::grant_access_in(&mut tx, actor, access, actor.user_id).await?;
+        db::audit(
+            &mut *tx,
+            actor,
+            "access.grant",
+            &db::access_audit_target(access),
+            json!({ "source": id, "label": view.label }),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok::<_, db::Error>(())
+    }
+    .await;
+    match granted {
+        Ok(()) => see_other(&edit_path(id)),
+        // Never moved away from the account the admin gave it to.
+        Err(db::Error::AlreadyGranted) => {
+            let view = EditView::failed(
+                &source,
+                StatusCode::CONFLICT,
+                lang.texts().error_access_taken,
+            );
+            edit_page(&state, lang, &account, &source, view).await
+        }
+        Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
+        Err(e) => internal(lang, e),
+    }
+}
+
+/// Takes the owner's own grant back (the dropped grant is audited in
+/// [`db::revoke_grant_in`]); a grant to someone else is not the owner's to
+/// take (`404`).
+pub async fn revoke_from_me(
+    State(state): State<AppState>,
+    lang: Lang,
+    account: Account,
+    SourceId(id): SourceId,
+    AccessId(access): AccessId,
+) -> Response {
+    let actor = &account.actor;
+    match own_access(&state, actor, id, access).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return not_found(),
+        Err(e) => return internal(lang, e),
+    }
+    let revoked = async {
+        let mut tx = state.db.begin().await?;
+        db::revoke_grant_in(&mut tx, &state.config.public_url, actor, access).await?;
+        tx.commit().await?;
+        Ok::<_, db::Error>(())
+    }
+    .await;
+    match revoked {
+        Ok(()) => see_other(&edit_path(id)),
+        Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
+        Err(e) => internal(lang, e),
+    }
+}
+
+/// Deletes an access, also a distributed one: its grant and assignments go
+/// (audited in [`db::delete_access_in`]).
+pub async fn delete_access(
+    State(state): State<AppState>,
+    lang: Lang,
+    account: Account,
+    SourceId(id): SourceId,
+    AccessId(access): AccessId,
+) -> Response {
+    let actor = &account.actor;
+    let view = match own_access(&state, actor, id, access).await {
+        Ok(Some((_, view))) => view,
+        Ok(None) => return not_found(),
+        Err(e) => return internal(lang, e),
+    };
+    let deleted = async {
+        let mut tx = state.db.begin().await?;
+        let affected =
+            db::delete_access_in(&mut tx, &state.config.public_url, actor, access).await?;
+        db::audit(
+            &mut *tx,
+            actor,
+            "access.delete",
+            &db::access_audit_target(access),
+            json!({ "source": id, "label": view.label, "profiles": affected.len() }),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok::<_, db::Error>(())
+    }
+    .await;
+    match deleted {
+        Ok(()) => see_other(&edit_path(id)),
+        Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
+        Err(e) => internal(lang, e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Assignment to a profile
+// ---------------------------------------------------------------------------
+
+/// Assign (default) or remove (`action=remove`) a source for one profile,
+/// always with one of the accesses granted to the account (`access`),
+/// chosen explicitly.
+#[derive(Deserialize, Default)]
+pub struct AssignForm {
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    access: String,
 }
 
 pub async fn assign(
@@ -1202,7 +1618,7 @@ pub async fn assign(
     account: Account,
     SourceId(id): SourceId,
     ProfileIndex(index): ProfileIndex,
-    Form(form): Form<AccessForm>,
+    Form(form): Form<AssignForm>,
 ) -> Response {
     let t = lang.texts();
     let actor = &account.actor;
@@ -1216,14 +1632,12 @@ pub async fn assign(
         Ok(own) => own,
         Err(e) => return internal(lang, e),
     };
-    // Granted sources: the account's accesses of it (none: not visible).
-    let granted = match &own {
-        Some(_) => Vec::new(),
-        None => match db::account_accesses(&state.db, actor, me, id).await {
-            Ok(accesses) if !accesses.is_empty() => accesses,
-            Ok(_) => return not_found(),
-            Err(e) => return internal(lang, e),
-        },
+    // The account's accesses of this source; without any, a foreign source
+    // is not visible.
+    let choices = match db::account_accesses(&state.db, actor, me, id).await {
+        Ok(choices) if own.is_none() && choices.is_empty() => return not_found(),
+        Ok(choices) => choices,
+        Err(e) => return internal(lang, e),
     };
     let back = match own {
         Some(_) => edit_path(id),
@@ -1257,60 +1671,24 @@ pub async fn assign(
         };
     }
 
-    let credential = match &own {
-        None => None,
-        Some(source) => {
-            let assigned = match db::source_profiles(&state.db, actor, me, id).await {
-                Ok(rows) => rows.iter().any(|r| r.profile_index == index),
-                Err(e) => return internal(lang, e),
-            };
-            match own_access(&state, t, actor, source, &form, assigned).await {
-                Access::Save(credential) => Some(credential),
-                Access::Keep => return see_other(&back),
-                Access::Invalid(message) => {
-                    let view = EditView {
-                        status: StatusCode::UNPROCESSABLE_ENTITY,
-                        error: Some(message),
-                        ..EditView::of(source)
-                    };
-                    return edit_page(&state, lang, &account, source, view).await;
-                }
-                Access::ConfirmOwner(unknown) => {
-                    let view = EditView {
-                        status: StatusCode::UNPROCESSABLE_ENTITY,
-                        plex_confirm: Some((index, unknown)),
-                        ..EditView::of(source)
-                    };
-                    return edit_page(&state, lang, &account, source, view).await;
-                }
+    let chosen = uuid::Uuid::parse_str(form.access.trim())
+        .ok()
+        .filter(|a| choices.iter().any(|c| c.id == *a));
+    let Some(access) = chosen else {
+        return match &own {
+            Some(source) => {
+                let view = EditView::failed(
+                    source,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    t.error_access_required,
+                );
+                edit_page(&state, lang, &account, source, view).await
             }
-        }
-    };
-    // A granted source takes one of the account's accesses, chosen in the form.
-    let chosen = match &own {
-        Some(_) => None,
-        None => {
-            let chosen = uuid::Uuid::parse_str(form.access.trim())
-                .ok()
-                .filter(|a| granted.iter().any(|g| g.id == *a));
-            match chosen {
-                Some(access) => Some(access),
-                None => {
-                    return (StatusCode::UNPROCESSABLE_ENTITY, t.error_access_required)
-                        .into_response();
-                }
-            }
-        }
+            None => (StatusCode::UNPROCESSABLE_ENTITY, t.error_access_required).into_response(),
+        };
     };
     let saved = async {
         let mut tx = state.db.begin().await?;
-        let access = match (&own, &credential, chosen) {
-            (Some(source), Some(credential), _) => {
-                save_profile_access(&mut tx, &state, actor, source, index, credential).await?
-            }
-            (_, _, Some(access)) => access,
-            _ => return Err(db::Error::NotFound),
-        };
         db::assign_profile_in(&mut tx, &state.config.public_url, actor, target, access).await?;
         db::audit(
             &mut *tx,
@@ -1327,18 +1705,10 @@ pub async fn assign(
         Ok::<_, db::Error>(())
     }
     .await;
-    match (saved, &own) {
-        (Ok(()), _) => see_other(&back),
-        (Err(db::Error::NotFound | db::Error::Forbidden), _) => not_found(),
-        (Err(db::Error::AlreadyGranted), Some(source)) => {
-            let view = EditView {
-                status: StatusCode::CONFLICT,
-                error: Some(t.error_access_taken),
-                ..EditView::of(source)
-            };
-            edit_page(&state, lang, &account, source, view).await
-        }
-        (Err(e), _) => internal(lang, e),
+    match saved {
+        Ok(()) => see_other(&back),
+        Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
+        Err(e) => internal(lang, e),
     }
 }
 

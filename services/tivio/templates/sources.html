@@ -17,6 +17,7 @@
       <div class="flex min-w-0 items-center gap-3">
         <h3 class="min-w-0 truncate text-base font-semibold">{{ s.name }}</h3>
         <span class="tag">{{ s.kind }}</span>
+        <span class="status-pill status-{{ s.status }}" data-status="{{ s.status }}">{{ s.status_label }}</span>
       </div>
       <div class="flex flex-wrap gap-2">
         <a href="/manage/quellen/{{ s.id }}" class="btn">{{ t.source_edit }}</a>
@@ -27,6 +28,10 @@
       <div class="min-w-0">
         <dt class="info-label">{{ t.source_address }}</dt>
         <dd class="info-value truncate">{{ s.address }}</dd>
+      </div>
+      <div class="min-w-0">
+        <dt class="info-label">{{ t.source_accesses }}</dt>
+        <dd class="info-value">{{ s.accesses }}</dd>
       </div>
       <div class="min-w-0">
         <dt class="info-label">{{ t.source_profiles }}</dt>
@@ -49,7 +54,8 @@
 {% endif %}
 
 {% if !granted.is_empty() %}
-<h2 class="section-label mt-10">{{ t.sources_accepted }}</h2>
+<h2 class="section-label mt-10">{{ t.sources_granted }}</h2>
+<p class="mt-1 text-xs text-muted">{{ t.sources_granted_hint }}</p>
 <ul class="mt-3 space-y-3">
   {% for s in granted %}
   <li class="card" data-source="{{ s.id }}">

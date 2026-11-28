@@ -60,7 +60,7 @@
       {% else %}
       <ul class="flex flex-wrap gap-x-1.5 text-xs text-quiet" aria-label="{{ t.info_sources }}">
         {% for s in p.sources %}
-        <li title="{{ s.kind }}{% if !s.is_own %} · {{ t.tag_via_offer }}{% endif %}">{{ s.name }}{% if !loop.last %} ·{% endif %}</li>
+        <li title="{{ s.kind }}{% if !s.is_own %} · {{ t.tag_granted }}{% endif %}">{{ s.name }}{% if !loop.last %} ·{% endif %}</li>
         {% endfor %}
       </ul>
       {% endif %}

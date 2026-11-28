@@ -1,15 +1,55 @@
+{%- macro credential_fields(prefix) -%}
+{% if kind == "jellyfin" %}
+<div>
+  <label for="{{ prefix }}-user" class="field-label">{{ t.field_jellyfin_user }}</label>
+  {% if jellyfin_users.is_empty() %}
+  <input id="{{ prefix }}-user" name="username" type="text" required autocomplete="off" maxlength="1000" class="field-input">
+  {% else %}
+  <select id="{{ prefix }}-user" name="username" required class="field-input field-select">
+    <option value="">{{ t.jellyfin_user_choose }}</option>
+    {% for u in jellyfin_users %}
+    <option value="{{ u }}">{{ u }}</option>
+    {% endfor %}
+  </select>
+  {% endif %}
+</div>
+<div>
+  <label for="{{ prefix }}-pass" class="field-label">{{ t.field_password }}</label>
+  <input id="{{ prefix }}-pass" name="password" type="password" autocomplete="off" maxlength="1000" class="field-input">
+  <p class="field-hint">{{ t.jellyfin_password_hint }}</p>
+</div>
+{% else if kind == "plex" %}
+<div>
+  <label for="{{ prefix }}-token" class="field-label">{{ t.field_plex_token }}</label>
+  <input id="{{ prefix }}-token" name="token" type="password" required autocomplete="off" maxlength="1000" class="field-input">
+  <p class="field-hint">{{ t.plex_token_hint }}</p>
+</div>
+{% else %}
+<div>
+  <label for="{{ prefix }}-user" class="field-label">{{ t.field_username }}</label>
+  <input id="{{ prefix }}-user" name="username" type="text" required autocomplete="off" maxlength="1000" class="field-input">
+</div>
+<div>
+  <label for="{{ prefix }}-pass" class="field-label">{{ t.field_password }}</label>
+  <input id="{{ prefix }}-pass" name="password" type="password" required autocomplete="off" maxlength="1000" class="field-input">
+  <p class="field-hint">{{ t.xtream_access_hint }}</p>
+</div>
+{% endif %}
+{%- endmacro -%}
+
 <div class="flex flex-wrap items-start justify-between gap-4">
   <div class="min-w-0">
     <a href="/manage/quellen" class="text-link">← {{ t.back_to_sources }}</a>
-    <div class="mt-3 flex min-w-0 items-center gap-3">
+    <div class="mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
       <h1 class="page-title min-w-0 truncate">{{ title }}</h1>
       <span class="tag">{{ kind_label }}</span>
+      <span class="status-pill status-{{ status.value }}" data-status="{{ status.value }}">{{ status.label }}</span>
     </div>
     <p class="page-subtitle">{{ t.source_edit_subtitle }}</p>
   </div>
-  <div class="flex flex-col items-end gap-2">
+  <div class="flex flex-col items-start gap-2 sm:items-end">
     <button type="button" class="btn h-10 px-4" hx-post="/manage/quellen/{{ id }}/test" hx-target="#test-result" hx-swap="innerHTML" hx-disabled-elt="this">{{ t.test_connection }}</button>
-    <p id="test-result" class="min-h-5 text-right" aria-live="polite"></p>
+    <p id="test-result" class="min-h-5 sm:text-right" aria-live="polite"></p>
   </div>
 </div>
 
@@ -17,12 +57,15 @@
 <p role="alert" class="alert-danger mt-6">{{ error }}</p>
 {% endif %}
 
-{% if let Some(confirm) = plex_confirm %}
+{% if let Some(confirm) = confirm %}
 <div role="alert" class="alert-warning mt-6">
   <p class="font-semibold">{% if confirm.unknown %}{{ t.plex_unknown_title }}{% else %}{{ t.plex_owner_title }}{% endif %}</p>
-  <p class="mt-1">{{ confirm.name }} · {% if confirm.unknown %}{{ t.plex_unknown_text }}{% else %}{{ t.plex_owner_text }}{% endif %}</p>
-  <form method="post" action="/manage/quellen/{{ id }}/profile/{{ confirm.index }}" class="mt-4 space-y-4" autocomplete="off">
+  <p class="mt-1">{% if confirm.unknown %}{{ t.plex_unknown_text }}{% else %}{{ t.plex_owner_text }}{% endif %}</p>
+  <form method="post" action="{{ confirm.action }}" class="mt-4 space-y-4" autocomplete="off">
     <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if let Some(label) = confirm.label %}
+    <input type="hidden" name="label" value="{{ label }}">
+    {% endif %}
     <div class="max-w-md">
       <label for="plex-confirm-token" class="field-label">{{ t.field_plex_token }}</label>
       <input id="plex-confirm-token" name="token" type="password" required autocomplete="off" maxlength="1000" class="field-input">
@@ -38,6 +81,159 @@
   </form>
 </div>
 {% endif %}
+
+<h2 class="section-label mt-10">{{ t.section_status }}</h2>
+<div class="panel mt-3 flex flex-wrap items-center justify-between gap-4">
+  <div class="min-w-0 max-w-2xl">
+    <p class="text-sm font-semibold">{{ status.label }}</p>
+    <p class="mt-1 text-sm text-muted">{{ status.text }}</p>
+  </div>
+  {% if let Some(submit) = status.submit %}
+  <form method="post" action="/manage/quellen/{{ id }}/einreichen" class="contents">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit" class="btn-primary h-10 px-4">{{ submit }}</button>
+  </form>
+  {% else if status.withdraw %}
+  <button type="button" class="btn h-10 px-4" popovertarget="source-withdraw">{{ t.source_withdraw }}</button>
+  <div id="source-withdraw" popover class="dialog">
+    <h3 class="dialog-title">{{ t.source_withdraw_heading }}</h3>
+    <p class="mt-2 text-sm text-muted">{{ t.source_withdraw_text }}</p>
+    <form method="post" action="/manage/quellen/{{ id }}/zurueckziehen" class="mt-5 flex justify-end gap-2">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="button" class="btn" popovertarget="source-withdraw" popovertargetaction="hide">{{ t.cancel }}</button>
+      <button type="submit" class="btn-primary">{{ t.source_withdraw }}</button>
+    </form>
+  </div>
+  {% endif %}
+</div>
+
+<div class="mt-10 flex flex-wrap items-end justify-between gap-3">
+  <div class="min-w-0 max-w-2xl">
+    <h2 class="section-label">{{ t.section_accesses }}</h2>
+    <p class="mt-1 text-xs text-muted">{{ t.accesses_hint }}</p>
+  </div>
+  <button type="button" class="btn-primary h-10 px-4" popovertarget="access-new">{{ t.access_new }}</button>
+</div>
+{% if let Some(message) = jellyfin_error %}
+<p class="alert-warning mt-3">{{ message }}</p>
+{% endif %}
+{% if accesses.is_empty() %}
+<p class="empty-state mt-3 text-sm text-quiet">{{ t.accesses_empty }}</p>
+{% else %}
+<ul class="mt-3 divide-y divide-line-soft overflow-hidden rounded-card bg-surface">
+  {% for a in accesses %}
+  <li class="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5" data-access="{{ a.id }}" data-state="{{ a.state }}">
+    <div class="flex min-w-0 items-center gap-3">
+      <span class="min-w-0 truncate text-sm font-semibold">{{ a.label }}</span>
+      <span class="tag{{ a.state_class }}">{{ a.state_label }}</span>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      {% if a.state == "free" %}
+      <form method="post" action="/manage/quellen/{{ id }}/zugaenge/{{ a.id }}/vergeben" class="contents">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="submit" class="btn">{{ t.access_grant_me }}</button>
+      </form>
+      {% else if a.state == "mine" %}
+      <button type="button" class="btn" popovertarget="access-revoke-{{ a.id }}">{{ t.access_revoke_me }}</button>
+      {% endif %}
+      <button type="button" class="btn" popovertarget="access-edit-{{ a.id }}">{{ t.access_overwrite }}</button>
+      <button type="button" class="btn btn-danger" popovertarget="access-delete-{{ a.id }}">{{ t.access_delete }}</button>
+    </div>
+
+    {% if a.state == "mine" %}
+    <div id="access-revoke-{{ a.id }}" popover class="dialog">
+      <h3 class="dialog-title">{{ t.access_revoke_me }}</h3>
+      <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ a.label }}</strong> · {{ t.access_revoke_text }}</p>
+      <form method="post" action="/manage/quellen/{{ id }}/zugaenge/{{ a.id }}/zuruecknehmen" class="mt-5 flex justify-end gap-2">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="button" class="btn" popovertarget="access-revoke-{{ a.id }}" popovertargetaction="hide">{{ t.cancel }}</button>
+        <button type="submit" class="btn-primary">{{ t.access_revoke_me }}</button>
+      </form>
+    </div>
+    {% endif %}
+
+    <div id="access-edit-{{ a.id }}" popover class="dialog">
+      <h3 class="dialog-title">{{ t.access_overwrite_heading }}</h3>
+      <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ a.label }}</strong> · {{ t.access_overwrite_hint }}</p>
+      <form method="post" action="/manage/quellen/{{ id }}/zugaenge/{{ a.id }}" class="mt-5 space-y-4" autocomplete="off">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        {% call credential_fields(a.id) %}
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="btn" popovertarget="access-edit-{{ a.id }}" popovertargetaction="hide">{{ t.cancel }}</button>
+          <button type="submit" class="btn-primary">{{ t.save }}</button>
+        </div>
+      </form>
+    </div>
+
+    <div id="access-delete-{{ a.id }}" popover class="dialog">
+      <h3 class="dialog-title">{{ t.access_delete_heading }}</h3>
+      <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ a.label }}</strong> · {{ t.access_delete_text }}</p>
+      <form method="post" action="/manage/quellen/{{ id }}/zugaenge/{{ a.id }}/loeschen" class="mt-5 flex justify-end gap-2">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="button" class="btn" popovertarget="access-delete-{{ a.id }}" popovertargetaction="hide">{{ t.cancel }}</button>
+        <button type="submit" class="btn btn-danger">{{ t.access_delete }}</button>
+      </form>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+<div id="access-new" popover class="dialog">
+  <h3 class="dialog-title">{{ t.access_new_heading }}</h3>
+  <form method="post" action="/manage/quellen/{{ id }}/zugaenge" class="mt-5 space-y-4" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div>
+      <label for="new-label" class="field-label">{{ t.field_access_label }}</label>
+      <input id="new-label" name="label" type="text" required maxlength="{{ label_max }}" autocomplete="off" class="field-input">
+      <p class="field-hint">{{ t.access_label_hint }}</p>
+    </div>
+    {% call credential_fields("new") %}
+    <div class="flex justify-end gap-2 pt-2">
+      <button type="button" class="btn" popovertarget="access-new" popovertargetaction="hide">{{ t.cancel }}</button>
+      <button type="submit" class="btn-primary">{{ t.create }}</button>
+    </div>
+  </form>
+</div>
+
+<h2 class="section-label mt-10">{{ t.section_source_profiles }}</h2>
+<p class="mt-1 text-xs text-muted">{% if mine.is_empty() %}{{ t.source_profiles_no_access }}{% else %}{{ t.source_profiles_hint }}{% endif %}</p>
+<ul class="mt-3 space-y-3">
+  {% for p in profiles %}
+  <li class="card py-4" data-profile="{{ p.index }}">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex min-w-0 items-center gap-3">
+        <svg class="avatar" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ p.color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="16" font-weight="600">{{ p.initial }}</text></svg>
+        <div class="min-w-0">
+          <p class="truncate font-semibold">{{ p.name }}</p>
+          <p class="truncate text-[0.8125rem] text-muted">{% if let Some(label) = p.current %}{{ t.source_profile_uses }}: {{ label }}{% else %}{{ t.source_profile_none }}{% endif %}</p>
+        </div>
+      </div>
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
+        {% if !mine.is_empty() %}
+        <form method="post" action="/manage/quellen/{{ id }}/profile/{{ p.index }}" class="flex min-w-0 flex-wrap items-center gap-2">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <select name="access" required aria-label="{{ t.source_access_choose }}" class="field-input field-select min-h-9 w-auto py-1 text-sm">
+            <option value="">{{ t.source_access_choose }}</option>
+            {% for a in mine %}
+            <option value="{{ a.id }}">{{ a.label }}</option>
+            {% endfor %}
+          </select>
+          <button type="submit" class="btn">{% if p.current.is_some() %}{{ t.source_profile_change }}{% else %}{{ t.source_assign }}{% endif %}</button>
+        </form>
+        {% endif %}
+        {% if p.current.is_some() %}
+        <form method="post" action="/manage/quellen/{{ id }}/profile/{{ p.index }}" class="contents">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="action" value="remove">
+          <button type="submit" class="btn btn-danger">{{ t.source_unassign }}</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
 
 <h2 class="section-label mt-10">{{ t.section_settings }}</h2>
 <form method="post" action="/manage/quellen/{{ id }}" class="panel mt-3 space-y-5" autocomplete="off">
@@ -65,101 +261,12 @@
       <input id="source-admin-key" name="admin_key" type="password" autocomplete="off" maxlength="1000" placeholder="{{ t.secret_unchanged }}" class="field-input">
       <p class="field-hint">{{ t.field_admin_key_hint }} {{ t.secret_unchanged_hint }}</p>
     </div>
-    {% else if kind == "xtream" %}
-    <div>
-      <label for="source-xt-user" class="field-label">{{ t.field_username }}</label>
-      <input id="source-xt-user" name="xtream_username" type="text" autocomplete="off" maxlength="1000" placeholder="{{ t.secret_unchanged }}" class="field-input">
-    </div>
-    <div>
-      <label for="source-xt-pass" class="field-label">{{ t.field_password }}</label>
-      <input id="source-xt-pass" name="xtream_password" type="password" autocomplete="off" maxlength="1000" placeholder="{{ t.secret_unchanged }}" class="field-input">
-    </div>
-    <p class="field-hint -mt-3 md:col-span-2">{{ t.xtream_login_hint }} {{ t.secret_unchanged_hint }}</p>
     {% endif %}
   </div>
   <div class="flex justify-end border-t border-line pt-5">
     <button type="submit" class="btn-primary">{{ t.save }}</button>
   </div>
 </form>
-
-<h2 class="section-label mt-10">{{ t.source_profiles }}</h2>
-{% if let Some(message) = jellyfin_error %}
-<p class="alert-warning mt-3">{{ message }}</p>
-{% endif %}
-<ul class="mt-3 space-y-3">
-  {% for p in rows %}
-  <li class="card py-4" data-profile="{{ p.index }}">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex min-w-0 items-center gap-3">
-        <svg class="avatar" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="{{ p.color }}"/><text x="20" y="20" dy="0.35em" text-anchor="middle" fill="#fff" font-size="16" font-weight="600">{{ p.initial }}</text></svg>
-        <div class="min-w-0">
-          <p class="truncate font-semibold">{{ p.name }}</p>
-          <p class="text-[0.8125rem] text-muted">{{ p.status }}</p>
-        </div>
-      </div>
-      <div class="flex flex-wrap gap-2">
-        <button type="button" class="btn" popovertarget="access-{{ p.index }}">{% if p.assigned %}{{ t.access_change }}{% else %}{{ t.source_assign }}{% endif %}</button>
-        {% if p.assigned %}
-        <form method="post" action="/manage/quellen/{{ id }}/profile/{{ p.index }}" class="contents">
-          <input type="hidden" name="csrf" value="{{ csrf }}">
-          <input type="hidden" name="action" value="remove">
-          <button type="submit" class="btn btn-danger">{{ t.source_unassign }}</button>
-        </form>
-        {% endif %}
-      </div>
-    </div>
-
-    <div id="access-{{ p.index }}" popover class="dialog">
-      <h3 class="dialog-title">{{ t.access_heading }} {{ p.name }}</h3>
-      <form method="post" action="/manage/quellen/{{ id }}/profile/{{ p.index }}" class="mt-5 space-y-4" autocomplete="off">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        {% if kind == "jellyfin" %}
-        {% if let Some(message) = jellyfin_error %}
-        <p class="alert-warning">{{ message }}</p>
-        {% else %}
-        <div>
-          <label for="jf-user-{{ p.index }}" class="field-label">{{ t.field_jellyfin_user }}</label>
-          <select id="jf-user-{{ p.index }}" name="jellyfin_user" required class="field-input field-select">
-            <option value="">{{ t.jellyfin_user_choose }}</option>
-            {% for u in jellyfin_users %}
-            <option value="{{ u.id }}">{{ u.name }}</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div>
-          <label for="jf-pass-{{ p.index }}" class="field-label">{{ t.field_jellyfin_password }}</label>
-          <input id="jf-pass-{{ p.index }}" name="password" type="password" autocomplete="off" maxlength="1000" class="field-input">
-          <p class="field-hint">{{ t.jellyfin_password_hint }}</p>
-        </div>
-        {% endif %}
-        {% else if kind == "plex" %}
-        <div>
-          <label for="plex-token-{{ p.index }}" class="field-label">{{ t.field_plex_token }}</label>
-          <input id="plex-token-{{ p.index }}" name="token" type="password" autocomplete="off" maxlength="1000"{% if p.assigned %} placeholder="{{ t.secret_unchanged }}"{% else %} required{% endif %} class="field-input">
-          <p class="field-hint">{{ t.plex_token_hint }}</p>
-        </div>
-        {% else %}
-        <div>
-          <label for="xt-user-{{ p.index }}" class="field-label">{{ t.field_username }}</label>
-          <input id="xt-user-{{ p.index }}" name="xtream_username" type="text" autocomplete="off" maxlength="1000"{% if p.assigned %} placeholder="{{ t.secret_unchanged }}"{% endif %} class="field-input">
-        </div>
-        <div>
-          <label for="xt-pass-{{ p.index }}" class="field-label">{{ t.field_password }}</label>
-          <input id="xt-pass-{{ p.index }}" name="xtream_password" type="password" autocomplete="off" maxlength="1000"{% if p.assigned %} placeholder="{{ t.secret_unchanged }}"{% endif %} class="field-input">
-          <p class="field-hint">{{ t.xtream_profile_hint }}</p>
-        </div>
-        {% endif %}
-        <div class="flex justify-end gap-2 pt-2">
-          <button type="button" class="btn" popovertarget="access-{{ p.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
-          {% if jellyfin_error.is_none() %}
-          <button type="submit" class="btn-primary">{% if p.assigned %}{{ t.save }}{% else %}{{ t.source_assign }}{% endif %}</button>
-          {% endif %}
-        </div>
-      </form>
-    </div>
-  </li>
-  {% endfor %}
-</ul>
 
 <h2 class="section-label mt-10">{{ t.source_delete_heading }}</h2>
 <div class="panel mt-3 flex flex-wrap items-center justify-between gap-4">

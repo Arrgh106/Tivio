@@ -519,9 +519,29 @@
   .panel {
     @apply rounded-2xl border border-line bg-panel p-5 sm:p-6;
   }
-  /* Marks an offer that waits for a decision. */
-  .offer-dot {
-    @apply size-2 shrink-0 rounded-full bg-accent;
+  /* Status of a source (privat, eingereicht, angenommen, abgelehnt). */
+  .status-pill {
+    @apply inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill bg-fg/[0.05] px-2.5 py-0.5 text-xs font-medium text-muted dark:bg-white/[0.06];
+  }
+  .status-pill::before {
+    @apply size-1.5 shrink-0 rounded-full bg-current;
+    content: "";
+  }
+  .status-submitted {
+    @apply bg-warning-bg text-warning dark:bg-warning-bg;
+  }
+  .status-accepted {
+    @apply bg-ok-bg text-ok-fg dark:bg-ok-bg;
+  }
+  .status-rejected {
+    @apply bg-danger-bg text-danger dark:bg-danger-bg;
+  }
+  /* State of an access: free, granted to the viewer, granted elsewhere. */
+  .tag-ok {
+    @apply bg-ok-bg text-ok-fg dark:bg-ok-bg;
+  }
+  .tag-accent {
+    @apply bg-accent/10 text-accent dark:bg-accent/15;
   }
 
   /* Source type choice: radio buttons as cards, the matching fields shown
