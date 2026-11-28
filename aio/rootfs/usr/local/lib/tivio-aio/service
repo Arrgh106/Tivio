@@ -133,7 +133,12 @@ case "$name" in
         image_environment imgproxy
         export HOME=/nonexistent
         export IMGPROXY_BIND=127.0.0.1:5001
-        export IMGPROXY_LOCAL_FILESYSTEM_ROOT=/
+        # Compose: "/" of the imgproxy container, which holds only the
+        # Storage volume. Here "/" would include /config, so the root is a
+        # directory that contains nothing but var/lib/storage (a link to
+        # /config/storage): the local:///var/lib/storage/... URLs that
+        # Storage sends resolve as before, nothing else is reachable.
+        export IMGPROXY_LOCAL_FILESYSTEM_ROOT=/var/lib/tivio-imgproxy
         export IMGPROXY_USE_ETAG=true
         export IMGPROXY_AUTO_WEBP="${IMGPROXY_AUTO_WEBP-}"
         export IMGPROXY_MAX_SRC_RESOLUTION=16.8

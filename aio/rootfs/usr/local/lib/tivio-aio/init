@@ -104,6 +104,13 @@ chmod 0700 "$CONFIG/caddy"
 owned_by tivio-functions:tivio-functions "$CONFIG/cache"
 chmod 0700 "$CONFIG/cache"
 chown tivio-caddy:tivio-caddy "$TIVIO_RUN/gateway"
+# Files a user may put into /config can hold secrets (SMTP_PASS, a Compose
+# .env): readable by PUID/PGID only, never by the service users.
+for user_file in "$OVERRIDES" "$IMPORT" "$IMPORT.done" "$IMPORTED"; do
+    [ -f "$user_file" ] || continue
+    chown "$PUID:$PGID" "$user_file"
+    chmod 0600 "$user_file"
+done
 # Backups, exports and the readable configuration: PUID/PGID.
 owned_by "$PUID:$PGID" "$CONFIG/backups"
 owned_by "$PUID:$PGID" "$CONFIG/exports"

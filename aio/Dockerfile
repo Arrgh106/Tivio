@@ -192,6 +192,9 @@ RUN set -eu; \
     # pgsodium root key and Storage files under /config. \
     ln -sfn /config/postgres/pgsodium_root.key /etc/postgresql-custom/pgsodium_root.key; \
     rm -rf /var/lib/storage; ln -s /config/storage /var/lib/storage; \
+    # imgproxy's file system root: only the Storage files (service script). \
+    mkdir -p /var/lib/tivio-imgproxy/var/lib; \
+    ln -s /config/storage /var/lib/tivio-imgproxy/var/lib/storage; \
     # Caddy binds 80/443 as an unprivileged user (also with host networking). \
     apk add --no-cache --virtual .setcap libcap-setcap; \
     setcap cap_net_bind_service=+ep /usr/bin/caddy; \

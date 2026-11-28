@@ -158,6 +158,14 @@ differs). Use a path on a disk or cache pool, not `/mnt/user` (FUSE).
   `trust`, because every service connects from loopback here.
 - Postgres listens on `localhost` only; data in `/config/postgres/data`.
 - Storage: `/var/lib/storage` is a link to `/config/storage`.
+- imgproxy: `IMGPROXY_LOCAL_FILESYSTEM_ROOT=/var/lib/tivio-imgproxy` instead
+  of `/`. That directory holds only `var/lib/storage` (a link to
+  `/config/storage`), so the `local:///var/lib/storage/...` URLs Storage
+  sends resolve as in Compose, while `/config` (secrets, database) is out of
+  reach. The pinned Storage image has no imgproxy signing key setting, so
+  imgproxy stays unsigned as in Compose; it listens on loopback only.
+- Files a user puts into `/config` (`overrides.env`, `import.env`) are set
+  to `PUID:PGID` 0600 on every start; no service user can read them.
 - imgproxy runs without its `entrypoint.sh` (only relevant for
   `IMGPROXY_MALLOC=jemalloc|tcmalloc`, which the image refuses).
 - No Studio, Realtime, Supavisor or Kong (as in Compose).
