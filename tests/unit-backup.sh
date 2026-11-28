@@ -394,7 +394,8 @@ fi
 # doctor afterwards fails without a stack).
 : > "$FAKE_LOG"
 (cd "$P" && PATH="$P/bin:$PATH" COMPOSE_FILE=compose.yml ./tivio backup) > "$WORK/out" 2> "$WORK/err" || true
-if grep -q '^compose up -d --wait$' "$FAKE_LOG" && ! grep -q "incomplete\|could not write" "$WORK/err"; then
+# The restart also removes orphans (Kong/Supavisor of an updated install).
+if grep -q '^compose up -d --wait --remove-orphans$' "$FAKE_LOG" && ! grep -q "incomplete\|could not write" "$WORK/err"; then
     pass "launcher: complete backup passes the written check"
 else
     fail "launcher: backup: $(cat "$WORK/err")"
