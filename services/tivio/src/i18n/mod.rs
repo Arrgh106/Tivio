@@ -137,6 +137,7 @@ pub struct Texts {
     pub profile_fallback: &'static str,
     pub tag_primary: &'static str,
     pub tag_via_offer: &'static str,
+    pub warning_primary_addons: &'static str,
     pub profiles_title: &'static str,
     pub profiles_count_of: &'static str,
     pub profiles_hint: &'static str,

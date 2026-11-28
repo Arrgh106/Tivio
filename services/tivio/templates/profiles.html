@@ -45,6 +45,9 @@
         <dd>{% if p.pin_enabled %}{{ t.pin_on }}{% else %}{{ t.pin_off }}{% endif %}</dd>
       </div>
     </dl>
+    {% if p.primary_addons_warning %}
+    <p role="status" class="alert-warning mt-4 text-sm" data-primary-addons-warning="{{ p.index }}">{{ t.warning_primary_addons }}</p>
+    {% endif %}
 
     <div id="profile-edit-{{ p.index }}" popover class="dialog">
       <h3 class="text-lg font-semibold">{{ t.profile_edit_heading }}</h3>

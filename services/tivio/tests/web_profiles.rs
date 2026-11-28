@@ -483,6 +483,97 @@ async fn overview_shows_profiles_and_open_offers() {
     assert!(!html.contains(" style="), "inline styles would be blocked");
 }
 
+/// A profile that (again) uses profile 1's add-ons in the app does not see
+/// its own managed add-on: overview and profile page warn about it, but only
+/// when it has Tivio sources.
+#[tokio::test]
+async fn warns_when_profile_with_sources_uses_primary_addons() {
+    let Some((db_url, state)) = setup("warns_when_profile_with_sources_uses_primary_addons").await
+    else {
+        return;
+    };
+    let (user, _) = common::create_user(&db_url).await;
+    insert_profile(&state.db, user, 2, "Lea").await;
+    insert_profile(&state.db, user, 3, "Gast").await;
+    let actor = Actor {
+        user_id: user,
+        is_admin: false,
+    };
+    let source = db::create_source(
+        &state.db,
+        &common::SECRET_KEY,
+        &actor,
+        user,
+        NewSource {
+            kind: SourceType::Plex,
+            name: "Wohnzimmer-Plex".to_owned(),
+            internal_url: None,
+            public_url: "https://plex.example".to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap();
+    for index in [1, 2] {
+        db::assign(
+            &state.db,
+            Instance {
+                key: &common::SECRET_KEY,
+                public_url: "https://tivio.example",
+            },
+            &actor,
+            source.id,
+            ProfileRef {
+                user_id: user,
+                profile_index: index,
+            },
+            Some(br#"{"token":"plex-geheim"}"#),
+            0,
+        )
+        .await
+        .unwrap();
+    }
+    let app = app(state.clone());
+    let warning_de = "nutzt in der App die Add-ons von Profil 1";
+    let get = |uri: &'static str, lang: &'static str| {
+        let app = app.clone();
+        let mut request = browser(user).get(uri);
+        request
+            .headers_mut()
+            .insert(header::ACCEPT_LANGUAGE, lang.parse().unwrap());
+        async move { body_text(app.oneshot(request).await.unwrap()).await }
+    };
+
+    // The assignment switched the profile to its own add-ons: no warning.
+    for uri in ["/manage", "/manage/profile"] {
+        let html = get(uri, "de").await;
+        assert!(!html.contains(warning_de), "{uri}: {html}");
+    }
+
+    // The app switches profiles 2 (with sources) and 3 (without) back.
+    sqlx::query(
+        "UPDATE public.profiles SET uses_primary_addons = true
+          WHERE user_id = $1 AND profile_index IN (2, 3)",
+    )
+    .bind(user)
+    .execute(&state.db)
+    .await
+    .unwrap();
+    for uri in ["/manage", "/manage/profile"] {
+        let html = get(uri, "de").await;
+        assert_eq!(html.matches(warning_de).count(), 1, "{uri}: {html}");
+        assert!(html.contains(r#"data-primary-addons-warning="2""#), "{uri}: {html}");
+        assert!(!html.contains(r#"data-primary-addons-warning="3""#), "{uri}: {html}");
+        assert!(!html.contains(r#"data-primary-addons-warning="1""#), "{uri}: {html}");
+        let html = get(uri, "en").await;
+        assert!(
+            html.contains("uses the add-ons of profile 1 in the app"),
+            "{uri}: {html}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn foreign_account_profile_route_404_for_non_admin() {
     let Some((db_url, state)) = setup("foreign_account_profile_route_404_for_non_admin").await

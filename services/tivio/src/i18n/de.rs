@@ -123,6 +123,7 @@ pub const TEXTS: Texts = Texts {
     profile_fallback: "Profil",
     tag_primary: "Hauptprofil",
     tag_via_offer: "über Angebot",
+    warning_primary_addons: "Dieses Profil nutzt in der App die Add-ons von Profil 1. Die Streams seiner Tivio-Quellen erscheinen deshalb dort nicht. In der App für dieses Profil eigene Add-ons einschalten.",
     profiles_title: "Profile",
     profiles_count_of: "von 6 Profilen angelegt. Profil 1 ist das Hauptprofil.",
     profiles_hint: "Jedes Profil hat eigene Quellen, Add-ons und Daten in den Apps.",

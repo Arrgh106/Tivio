@@ -178,6 +178,9 @@ struct ProfileView {
     color: String,
     pin_enabled: bool,
     sources: Vec<SourceTag>,
+    /// Has Tivio sources but uses profile 1's add-ons in the app: its
+    /// managed add-on, and so its streams, do not reach the app.
+    primary_addons_warning: bool,
 }
 
 pub(super) fn kind_label(kind: SourceType) -> &'static str {
@@ -204,21 +207,23 @@ fn views(t: &Texts, profiles: Vec<Profile>, sources: Vec<ProfileSourceName>) -> 
                 .next()
                 .map(|c| c.to_uppercase().collect())
                 .unwrap_or_default();
+            let sources: Vec<SourceTag> = sources
+                .iter()
+                .filter(|s| s.profile_index == p.profile_index)
+                .map(|s| SourceTag {
+                    name: s.name.clone(),
+                    kind: kind_label(s.kind),
+                    is_own: s.is_own,
+                })
+                .collect();
             ProfileView {
                 index: p.profile_index,
                 initial,
                 color: parse_color(&p.avatar_color_hex)
                     .unwrap_or_else(|| db::DEFAULT_AVATAR_COLOR.to_owned()),
                 pin_enabled: p.pin_enabled,
-                sources: sources
-                    .iter()
-                    .filter(|s| s.profile_index == p.profile_index)
-                    .map(|s| SourceTag {
-                        name: s.name.clone(),
-                        kind: kind_label(s.kind),
-                        is_own: s.is_own,
-                    })
-                    .collect(),
+                primary_addons_warning: p.uses_primary_addons && !sources.is_empty(),
+                sources,
                 name,
                 raw_name,
             }

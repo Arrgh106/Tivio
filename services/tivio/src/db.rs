@@ -1165,6 +1165,9 @@ pub struct Profile {
     pub avatar_color_hex: String,
     pub pin_enabled: bool,
     pub stored: bool,
+    /// Profile 2..=6 uses profile 1's add-ons in the apps, so its own
+    /// managed add-on (and with it its Tivio sources) does not reach them.
+    pub uses_primary_addons: bool,
 }
 
 /// A source assigned to a profile, without any credential (for overviews).
@@ -1218,7 +1221,9 @@ pub async fn list_profiles(
     ensure_account(actor, user)?;
     let mut profiles: Vec<Profile> = sqlx::query_as(
         "SELECT profile_index::int2 AS profile_index, name, avatar_color_hex, pin_enabled,
-                true AS stored
+                true AS stored,
+                (profile_index > 1 AND coalesce(uses_primary_addons, false))
+                    AS uses_primary_addons
            FROM public.profiles
           WHERE user_id = $1 AND profile_index BETWEEN 1 AND $2
           ORDER BY profile_index",
@@ -1236,6 +1241,7 @@ pub async fn list_profiles(
                 avatar_color_hex: DEFAULT_AVATAR_COLOR.to_owned(),
                 pin_enabled: false,
                 stored: false,
+                uses_primary_addons: false,
             },
         );
     }
