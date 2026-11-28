@@ -111,4 +111,15 @@ check "offers, offer state and per-profile credential are gone" "0|0|0" \
 check "migration 14 recorded" "t" \
     "select exists(select 1 from tivio_migrations.schema_migrations where version = '00000000000014')"
 
+psql_admin -q >/dev/null < "$ROOT/database/migrations/00000000000015_xtream_login_in_accesses.sql"
+ok "migration 15 applied"
+
+check "Xtream login only in the access, Jellyfin admin key stays" "JF|\xaa01 XT|-" \
+    "select string_agg(name || '|' || coalesce(secret_enc::text, '-'), ' ' order by name)
+       from tivio.sources where type in ('jellyfin', 'xtream')"
+
+check "the access Standard keeps its ciphertext" "\xbb02" \
+    "select a.credential_enc from tivio.source_accesses a join tivio.sources s on s.id = a.source_id
+      where s.name = 'XT' and a.label = 'Standard'"
+
 echo "source access migration checks passed"

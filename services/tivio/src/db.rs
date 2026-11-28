@@ -448,13 +448,21 @@ fn access_aad(id: uuid::Uuid) -> String {
 }
 
 /// Encrypts a source secret after checking its format; `None` for no secret.
+/// Xtream sources keep none: their logins live only in the accesses
+/// (migration 15).
 fn seal_source_secret(
     key: &[u8; 32],
     id: uuid::Uuid,
     kind: SourceType,
     plain: &[u8],
 ) -> Result<Option<Vec<u8>>, Error> {
-    Ok(SourceSecret::parse(kind, plain)?.map(|_| crate::crypto::seal(key, &source_aad(id), plain)))
+    match SourceSecret::parse(kind, plain)? {
+        Some(SourceSecret::Xtream { .. }) => Err(Error::Invalid(
+            "Xtream-Logins gehören in die Zugänge, nicht an die Quelle",
+        )),
+        Some(_) => Ok(Some(crate::crypto::seal(key, &source_aad(id), plain))),
+        None => Ok(None),
+    }
 }
 
 fn profile_refs(rows: Vec<(UserId, i16)>) -> Vec<ProfileRef> {

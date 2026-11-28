@@ -816,10 +816,6 @@ async fn all_sources_without_addresses_or_secrets() {
         user_id: owner,
         is_admin: false,
     };
-    let secret = db::SourceSecret::Xtream {
-        username: "xt-nutzer-geheim".to_owned(),
-        password: "xt-passwort-geheim".to_owned(),
-    };
     let source = db::create_source(
         &state.db,
         &common::SECRET_KEY,
@@ -831,7 +827,21 @@ async fn all_sources_without_addresses_or_secrets() {
             internal_url: Some("http://10.1.2.3:8080".to_owned()),
             public_url: "https://xtream.geheim.example".to_owned(),
             config: json!({}),
-            secret: Some(secret.to_json()),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap();
+    // Xtream logins live in the accesses (never shown here either).
+    db::create_access(
+        &state.db,
+        &common::SECRET_KEY,
+        &actor,
+        source.id,
+        "Wohnzimmer",
+        &AccessCredential::Xtream {
+            username: "xt-nutzer-geheim".to_owned(),
+            password: "xt-passwort-geheim".to_owned(),
         },
     )
     .await

@@ -1600,6 +1600,54 @@ async fn create_source_rejects_wrong_secret_format() {
     assert!(matches!(err, Error::Invalid(_)), "{err:?}");
 }
 
+/// Xtream logins live only in the accesses: a source keeps none (not on
+/// create, not on update, and the database refuses one written directly).
+#[tokio::test]
+async fn xtream_source_keeps_no_login() {
+    let Some((url, pool)) = setup("xtream_source_keeps_no_login").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let o = actor(a);
+    let login = SourceSecret::Xtream {
+        username: "u".to_owned(),
+        password: "p".to_owned(),
+    }
+    .to_json();
+    let mut new = plex();
+    new.kind = SourceType::Xtream;
+    new.secret = Some(login.clone());
+    let err = db::create_source(&pool, &KEY, &o, a, new)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+
+    let mut new = plex();
+    new.kind = SourceType::Xtream;
+    let source = db::create_source(&pool, &KEY, &o, a, new).await.unwrap();
+    let change = UpdateSource {
+        name: source.name.clone(),
+        internal_url: None,
+        public_url: source.public_url.clone(),
+        config: json!({}),
+        secret: SecretChange::Set(login),
+    };
+    let err = db::update_source(&pool, INSTANCE, &o, source.id, change)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+
+    let written = sqlx::query("UPDATE tivio.sources SET secret_enc = '\\x01' WHERE id = $1")
+        .bind(source.id)
+        .execute(&pool)
+        .await;
+    assert!(written.is_err(), "the database stored an Xtream login");
+    assert_eq!(
+        db::source_secret(&pool, &KEY, &o, source.id).await.unwrap(),
+        None
+    );
+}
+
 #[tokio::test]
 async fn audit_writes_row() {
     let Some((url, pool)) = setup("audit_writes_row").await else {
