@@ -221,10 +221,9 @@ ENV PATH=/command:/nix/var/nix/profiles/default/bin:/usr/lib/postgresql/bin:/usr
     S6_BEHAVIOUR_IF_STAGE2_FAILS=2 \
     S6_CMD_WAIT_FOR_SERVICES_MAXTIME=0 \
     # docker stop: s6-rc first stops every service in dependency order and \
-    # waits for each (Postgres last, fast shutdown). Only stray processes are \
-    # left after that; with a grace time for them the container ends with \
-    # exit code 137 instead of 0. \
-    S6_KILL_GRACETIME=0
+    # waits for each (Postgres last, fast shutdown); this grace time only \
+    # applies to stray processes left after that. \
+    S6_KILL_GRACETIME=3000
 
 # The base image stops with SIGINT, which s6 would treat as a reboot request.
 STOPSIGNAL SIGTERM

@@ -89,8 +89,11 @@ Shutdown (`docker stop`): s6 stops the services in reverse dependency order.
 Postgres depends on nothing but `init` and everything depends on it, so it
 stops last, with `SIGINT` (fast shutdown, checkpoint, no recovery on the
 next start). The other services are killed after 2 s at the latest
-(`timeout-kill`) so that the database is down within Docker's default 10 s.
-The template should still set `--stop-timeout 60`.
+(`timeout-kill`) so that the database is down within Docker's default 10 s
+(about 1 s on amd64, 2 s on arm64 under QEMU). A shorter stop timeout kills
+Postgres mid-shutdown (it then recovers from its WAL on the next start); the
+template should set `--stop-timeout 60`. The base image's `STOPSIGNAL SIGINT`
+is reset to `SIGTERM` (s6 reads SIGINT as a reboot request).
 
 ### Modes
 
