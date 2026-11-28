@@ -1352,3 +1352,64 @@ async fn test_without_credential_and_invalid_urls_not_echoed() {
     assert!(!html.contains("kaputt-adresse"), "{html}");
     assert!(html.contains(r#"value="Plex""#), "{html}");
 }
+
+/// The profile form keeps an access "Profil N"; when an admin gave that
+/// access to another account, saving answers 409 with a message (no 500)
+/// and changes nothing.
+#[tokio::test]
+async fn profile_access_granted_elsewhere_is_a_conflict() {
+    let Some((db_url, state)) = setup("profile_access_granted_elsewhere_is_a_conflict").await
+    else {
+        return;
+    };
+    let (a, _) = common::create_user(&db_url).await;
+    let (b_user, _) = common::create_user(&db_url).await;
+    let (adm, _) = common::create_user(&db_url).await;
+    let admin = Actor {
+        user_id: adm,
+        is_admin: true,
+    };
+    let app = app(state.clone());
+    let owner = browser(a);
+    let id = xtream_source(&app, &owner, "https://x.example", "u", "p").await;
+    let access = db::create_access(
+        &state.db,
+        &common::SECRET_KEY,
+        &actor(a),
+        id,
+        "Profil 1",
+        &db::AccessCredential::Xtream {
+            username: "gast".to_owned(),
+            password: "gast-pass".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    db::submit_source(&state.db, "https://tivio.example", &actor(a), id)
+        .await
+        .unwrap();
+    db::accept_source(&state.db, "https://tivio.example", &admin, id)
+        .await
+        .unwrap();
+    db::grant_access(&state.db, &admin, access, b_user)
+        .await
+        .unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(owner.post(
+            &format!("/manage/quellen/{id}/profile/1"),
+            &[("xtream_username", "neu"), ("xtream_password", "neu-pass")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let html = body_text(response).await;
+    assert!(
+        html.contains("schon an ein anderes Konto vergeben"),
+        "{html}"
+    );
+    assert!(assignment(&state.db, id, a, 1).await.is_none());
+    let views = db::list_accesses(&state.db, &admin, id).await.unwrap();
+    assert_eq!(views[0].granted_to, Some(b_user));
+}

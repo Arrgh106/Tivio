@@ -874,10 +874,13 @@ pub async fn update(
         config: source.config.clone(),
         secret,
     };
+    let instance = db::Instance {
+        key: &state.config.secret_key,
+        public_url: &state.config.public_url,
+    };
     let updated = async {
         let mut tx = state.db.begin().await?;
-        let (source, _) =
-            db::update_source_in(&mut tx, &state.config.secret_key, actor, id, change).await?;
+        let (source, _) = db::update_source_in(&mut tx, instance, actor, id, change).await?;
         db::audit(
             &mut *tx,
             actor,
@@ -1163,7 +1166,8 @@ fn profile_access_label(index: i16) -> String {
 
 /// Stores `credential` as the access of profile `index` of an own source
 /// (created and granted to the account when missing), inside the caller's
-/// transaction; returns its id.
+/// transaction; returns its id. `AlreadyGranted` when an admin gave that
+/// access to another account.
 async fn save_profile_access(
     tx: &mut sqlx::PgConnection,
     state: &AppState,
@@ -1174,11 +1178,14 @@ async fn save_profile_access(
 ) -> Result<uuid::Uuid, db::Error> {
     let key = &state.config.secret_key;
     let label = profile_access_label(index);
-    let existing = db::list_accesses(&state.db, actor, source.id)
+    let existing = db::list_accesses_in(&mut *tx, actor, source.id)
         .await?
         .into_iter()
         .find(|a| a.label == label);
     let id = match existing {
+        Some(access) if access.state == db::AccessState::Distributed => {
+            return Err(db::Error::AlreadyGranted);
+        }
         Some(access) => {
             db::update_access_credential_in(&mut *tx, key, actor, access.id, credential).await?;
             access.id
@@ -1320,10 +1327,18 @@ pub async fn assign(
         Ok::<_, db::Error>(())
     }
     .await;
-    match saved {
-        Ok(()) => see_other(&back),
-        Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
-        Err(e) => internal(lang, e),
+    match (saved, &own) {
+        (Ok(()), _) => see_other(&back),
+        (Err(db::Error::NotFound | db::Error::Forbidden), _) => not_found(),
+        (Err(db::Error::AlreadyGranted), Some(source)) => {
+            let view = EditView {
+                status: StatusCode::CONFLICT,
+                error: Some(t.error_access_taken),
+                ..EditView::of(source)
+            };
+            edit_page(&state, lang, &account, source, view).await
+        }
+        (Err(e), _) => internal(lang, e),
     }
 }
 

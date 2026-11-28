@@ -11,6 +11,10 @@ use tivio::db::{
 
 const KEY: [u8; 32] = common::SECRET_KEY;
 const PUBLIC_URL: &str = "https://tivio.example";
+const INSTANCE: db::Instance = db::Instance {
+    key: &KEY,
+    public_url: PUBLIC_URL,
+};
 
 fn actor(user_id: UserId) -> Actor {
     Actor {
@@ -1519,7 +1523,7 @@ async fn update_source_keeps_or_replaces_secret() {
     };
 
     let (updated, affected) =
-        db::update_source(&pool, &KEY, &oa, source.id, change(SecretChange::Keep))
+        db::update_source(&pool, INSTANCE, &oa, source.id, change(SecretChange::Keep))
             .await
             .unwrap();
     assert_eq!(updated.name, "Neu");
@@ -1537,7 +1541,7 @@ async fn update_source_keeps_or_replaces_secret() {
     .to_json();
     db::update_source(
         &pool,
-        &KEY,
+        INSTANCE,
         &oa,
         source.id,
         change(SecretChange::Set(new.clone())),
@@ -1551,7 +1555,7 @@ async fn update_source_keeps_or_replaces_secret() {
         Some(new)
     );
 
-    db::update_source(&pool, &KEY, &oa, source.id, change(SecretChange::Clear))
+    db::update_source(&pool, INSTANCE, &oa, source.id, change(SecretChange::Clear))
         .await
         .unwrap();
     assert_eq!(
@@ -1563,7 +1567,7 @@ async fn update_source_keeps_or_replaces_secret() {
 
     let err = db::update_source(
         &pool,
-        &KEY,
+        INSTANCE,
         &oa,
         uuid::Uuid::new_v4(),
         change(SecretChange::Keep),
@@ -1664,4 +1668,281 @@ fn credential_formats_follow_source_type() {
     );
     assert_eq!(SourceSecret::parse(SourceType::Plex, b"").unwrap(), None);
     assert!(SourceSecret::parse(SourceType::Plex, br#"{"admin_key":"k"}"#).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Fix round 1: audit of dropped grants, no bait-and-switch, admin limits
+// ---------------------------------------------------------------------------
+
+/// `access.grant_dropped` entries of an access: (former holder, reason).
+async fn dropped_grants(pool: &PgPool, access: uuid::Uuid) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT details->>'former_holder', details->>'reason' FROM tivio.audit_log
+          WHERE action = 'access.grant_dropped' AND target = $1 ORDER BY id",
+    )
+    .bind(format!("access:{access}"))
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn dropped_grants_without_assignments_are_audited() {
+    let Some((url, pool)) = setup("dropped_grants_without_assignments_are_audited").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let (b, _) = common::create_user(&url).await;
+    let (adm, _) = common::create_user(&url).await;
+    let (o, x) = (actor(a), admin(adm));
+    let (source, access) = accepted_source(&pool, a, adm, "gast").await;
+    let holder = b.to_string();
+    // No profile uses any of these grants.
+    db::grant_access(&pool, &x, access, b).await.unwrap();
+    db::reject_source(&pool, PUBLIC_URL, &x, source.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        dropped_grants(&pool, access).await,
+        [(holder.clone(), "source_rejected".to_owned())]
+    );
+
+    db::submit_source(&pool, PUBLIC_URL, &o, source.id)
+        .await
+        .unwrap();
+    db::accept_source(&pool, PUBLIC_URL, &x, source.id)
+        .await
+        .unwrap();
+    db::grant_access(&pool, &x, access, b).await.unwrap();
+    db::withdraw_source(&pool, PUBLIC_URL, &o, source.id)
+        .await
+        .unwrap();
+    db::submit_source(&pool, PUBLIC_URL, &o, source.id)
+        .await
+        .unwrap();
+    db::accept_source(&pool, PUBLIC_URL, &x, source.id)
+        .await
+        .unwrap();
+    db::grant_access(&pool, &x, access, b).await.unwrap();
+    db::revoke_grant(&pool, PUBLIC_URL, &x, access)
+        .await
+        .unwrap();
+    db::grant_access(&pool, &x, access, b).await.unwrap();
+    db::delete_access(&pool, PUBLIC_URL, &o, access)
+        .await
+        .unwrap();
+    let reasons: Vec<String> = dropped_grants(&pool, access)
+        .await
+        .into_iter()
+        .map(|(h, reason)| {
+            assert_eq!(h, holder);
+            reason
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "source_rejected",
+            "source_withdrawn",
+            "revoked",
+            "access_deleted"
+        ]
+    );
+    // The entries name the source and never the access content.
+    let details: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT details FROM tivio.audit_log WHERE action = 'access.grant_dropped' AND target = $1",
+    )
+    .bind(format!("access:{access}"))
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    for d in details {
+        assert_eq!(d["source"], json!(source.id));
+        assert!(!d.to_string().contains("tok"), "{d}");
+    }
+}
+
+fn source_change(public_url: &str, name: &str) -> UpdateSource {
+    UpdateSource {
+        name: name.to_owned(),
+        internal_url: Some("http://192.168.3.28:8096".to_owned()),
+        public_url: public_url.to_owned(),
+        config: json!({}),
+        secret: SecretChange::Keep,
+    }
+}
+
+#[tokio::test]
+async fn owner_change_of_accepted_source_resubmits() {
+    let Some((url, pool)) = setup("owner_change_of_accepted_source_resubmits").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let (b, _) = common::create_user(&url).await;
+    let (adm, _) = common::create_user(&url).await;
+    let (o, x) = (actor(a), admin(adm));
+    let (source, access) = accepted_source(&pool, a, adm, "gast").await;
+    let own = db::create_access(&pool, &KEY, &o, source.id, "selbst", &jf_access("s"))
+        .await
+        .unwrap();
+    db::grant_access(&pool, &x, access, b).await.unwrap();
+    db::grant_access(&pool, &o, own, a).await.unwrap();
+    db::assign_profile(&pool, PUBLIC_URL, &actor(b), profile(b, 1), access)
+        .await
+        .unwrap();
+    db::assign_profile(&pool, PUBLIC_URL, &o, profile(a, 1), own)
+        .await
+        .unwrap();
+
+    // Renaming keeps the review.
+    let (renamed, _) = db::update_source(
+        &pool,
+        INSTANCE,
+        &o,
+        source.id,
+        source_change("https://jelly.example", "Neuer Name"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(renamed.status, SourceStatus::Accepted);
+    assert_eq!(granted_to(&pool, access).await, Some(b));
+
+    // An admin may change the address without a new review.
+    let (by_admin, _) = db::update_source(
+        &pool,
+        INSTANCE,
+        &x,
+        source.id,
+        source_change("https://jelly2.example", "Neuer Name"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(by_admin.status, SourceStatus::Accepted);
+    assert_eq!(
+        assigned_sources(&pool, profile(b, 1)).await,
+        vec![source.id]
+    );
+
+    // The owner pointing it at another server: back to submitted, the
+    // other account loses grant and assignment, the owner keeps its own.
+    let (moved, affected) = db::update_source(
+        &pool,
+        INSTANCE,
+        &o,
+        source.id,
+        source_change("https://anderer-server.example", "Neuer Name"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved.status, SourceStatus::Submitted);
+    assert_eq!(status(&pool, source.id).await, SourceStatus::Submitted);
+    assert_eq!(affected, vec![profile(a, 1)]);
+    assert_eq!(granted_to(&pool, access).await, None);
+    assert!(assigned_sources(&pool, profile(b, 1)).await.is_empty());
+    assert_eq!(managed_rows(&pool, profile(b, 1)).await, 0);
+    assert_eq!(granted_to(&pool, own).await, Some(a));
+    assert_eq!(
+        assigned_sources(&pool, profile(a, 1)).await,
+        vec![source.id]
+    );
+    assert_eq!(
+        dropped_grants(&pool, access).await,
+        [(b.to_string(), "source_changed".to_owned())]
+    );
+
+    // A new source-wide secret counts as a change too.
+    db::accept_source(&pool, PUBLIC_URL, &x, source.id)
+        .await
+        .unwrap();
+    let mut change = source_change("https://anderer-server.example", "Neuer Name");
+    change.secret = SecretChange::Set(
+        SourceSecret::JellyfinAdmin {
+            admin_key: "neu".to_owned(),
+        }
+        .to_json(),
+    );
+    let (rekeyed, _) = db::update_source(&pool, INSTANCE, &o, source.id, change)
+        .await
+        .unwrap();
+    assert_eq!(rekeyed.status, SourceStatus::Submitted);
+}
+
+#[tokio::test]
+async fn admin_distributes_only_at_accepted_sources() {
+    let Some((url, pool)) = setup("admin_distributes_only_at_accepted_sources").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let (adm, _) = common::create_user(&url).await;
+    let (o, x) = (actor(a), admin(adm));
+    let source = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+        .await
+        .unwrap();
+    let mine = db::create_access(&pool, &KEY, &o, source.id, "selbst", &jf_access("s"))
+        .await
+        .unwrap();
+    let free = db::create_access(&pool, &KEY, &o, source.id, "frei", &jf_access("f"))
+        .await
+        .unwrap();
+    db::grant_access(&pool, &o, mine, a).await.unwrap();
+
+    // Private, submitted, rejected: the admin neither grants (not even to
+    // the owner) nor revokes.
+    for step in ["private", "submitted", "rejected"] {
+        match step {
+            "submitted" => {
+                db::submit_source(&pool, PUBLIC_URL, &o, source.id)
+                    .await
+                    .unwrap();
+            }
+            "rejected" => {
+                db::reject_source(&pool, PUBLIC_URL, &x, source.id)
+                    .await
+                    .unwrap();
+            }
+            _ => {}
+        }
+        assert_err!(db::grant_access(&pool, &x, free, a).await, Error::Forbidden);
+        assert_err!(
+            db::revoke_grant(&pool, PUBLIC_URL, &x, mine).await,
+            Error::Forbidden
+        );
+    }
+    assert_eq!(granted_to(&pool, mine).await, Some(a));
+    assert_eq!(granted_to(&pool, free).await, None);
+
+    // The owner manages its own grants in any status.
+    db::revoke_grant(&pool, PUBLIC_URL, &o, mine).await.unwrap();
+    db::grant_access(&pool, &o, mine, a).await.unwrap();
+
+    // Accepted: the admin may.
+    db::submit_source(&pool, PUBLIC_URL, &o, source.id)
+        .await
+        .unwrap();
+    db::accept_source(&pool, PUBLIC_URL, &x, source.id)
+        .await
+        .unwrap();
+    db::grant_access(&pool, &x, free, a).await.unwrap();
+    db::revoke_grant(&pool, PUBLIC_URL, &x, mine).await.unwrap();
+    assert_eq!(granted_to(&pool, mine).await, None);
+
+    // An admin's own source is always accepted: it distributes freely.
+    make_instance_admin(&pool, adm).await;
+    let own = db::create_source(&pool, &KEY, &x, adm, plex())
+        .await
+        .unwrap();
+    let px = db::create_access(
+        &pool,
+        &KEY,
+        &x,
+        own.id,
+        "a",
+        &AccessCredential::Plex {
+            token: "p".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    db::grant_access(&pool, &x, px, a).await.unwrap();
+    db::revoke_grant(&pool, PUBLIC_URL, &x, px).await.unwrap();
 }

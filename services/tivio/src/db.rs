@@ -583,30 +583,59 @@ pub async fn create_source_in(
 /// [`update_source_in`] in its own transaction.
 pub async fn update_source(
     db: &PgPool,
-    key: &[u8; 32],
+    instance: Instance<'_>,
     actor: &Actor,
     id: uuid::Uuid,
     change: UpdateSource,
 ) -> Result<(Source, Vec<ProfileRef>), Error> {
     let mut tx = db.begin().await?;
-    let result = update_source_in(&mut tx, key, actor, id, change).await?;
+    let result = update_source_in(&mut tx, instance, actor, id, change).await?;
     tx.commit().await?;
     Ok(result)
 }
 
+/// Instance-wide settings a write needs besides the database: the key that
+/// seals stored credentials and the public base URL of the managed add-on.
+#[derive(Clone, Copy)]
+pub struct Instance<'a> {
+    pub key: &'a [u8; 32],
+    pub public_url: &'a str,
+}
+
+impl std::fmt::Debug for Instance<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Instance")
+            .field("key", &"<redacted>")
+            .field("public_url", &self.public_url)
+            .finish()
+    }
+}
+
 /// Updates a source the actor manages (its owner or any admin), inside the
 /// caller's transaction; returns it and every profile (of any account) that
-/// has it assigned.
+/// still has it assigned.
+///
+/// No bait-and-switch (R2): when a non-admin owner changes the addresses,
+/// the config or the source-wide secret of an accepted source, it goes back
+/// to submitted, and grants to other accounts go with their assignments
+/// (audited, add-on rows synced). Renaming keeps the status; admin edits
+/// never change it.
 pub async fn update_source_in(
     conn: &mut sqlx::PgConnection,
-    key: &[u8; 32],
+    instance: Instance<'_>,
     actor: &Actor,
     id: uuid::Uuid,
     change: UpdateSource,
 ) -> Result<(Source, Vec<ProfileRef>), Error> {
-    let kind = managed_source(&mut *conn, actor, id, "FOR UPDATE")
-        .await?
-        .kind;
+    let Instance { key, public_url } = instance;
+    let before = managed_source(&mut *conn, actor, id, "FOR UPDATE").await?;
+    let kind = before.kind;
+    let reviewed_parts_changed = before.public_url != change.public_url
+        || before.internal_url != change.internal_url
+        || before.config != change.config
+        || !matches!(change.secret, SecretChange::Keep);
+    let resubmit =
+        !actor.is_admin && before.status == SourceStatus::Accepted && reviewed_parts_changed;
     let (replace_secret, secret_enc) = match &change.secret {
         SecretChange::Keep => (false, None),
         SecretChange::Clear => (true, None),
@@ -629,6 +658,27 @@ pub async fn update_source_in(
     .bind(secret_enc)
     .fetch_one(&mut *conn)
     .await?;
+    let source = if resubmit {
+        let source = sqlx::query_as::<_, Source>(&format!(
+            "UPDATE tivio.sources SET status = 'submitted' WHERE id = $1
+              RETURNING {SOURCE_COLUMNS}"
+        ))
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+        audit(
+            &mut *conn,
+            actor,
+            "source.resubmitted",
+            &format!("source:{id}"),
+            serde_json::json!({ "reason": "source_changed" }),
+        )
+        .await?;
+        drop_foreign_grants(&mut *conn, public_url, actor, &source, "source_changed").await?;
+        source
+    } else {
+        source
+    };
     let affected = assigned_profiles(conn, id).await?;
     Ok((source, affected))
 }
@@ -791,22 +841,81 @@ async fn change_status_in(
     if !matches!(next, Private | Rejected) {
         return Ok(Vec::new());
     }
+    let reason = match transition {
+        Transition::Withdraw => "source_withdrawn",
+        _ => "source_rejected",
+    };
+    drop_foreign_grants(conn, public_url, actor, &source, reason).await
+}
+
+/// Audit target of an access: `access:{id}`.
+pub fn access_audit_target(id: uuid::Uuid) -> String {
+    format!("access:{id}")
+}
+
+/// Records that the grant of `access` to `holder` went away (`reason`), in
+/// the caller's transaction: every dropped grant leaves an audit entry, also
+/// one no profile used.
+async fn audit_dropped_grant(
+    conn: &mut sqlx::PgConnection,
+    actor: &Actor,
+    source_id: uuid::Uuid,
+    access: uuid::Uuid,
+    holder: UserId,
+    reason: &str,
+) -> Result<(), Error> {
+    audit(
+        &mut *conn,
+        actor,
+        "access.grant_dropped",
+        &access_audit_target(access),
+        serde_json::json!({
+            "source": source_id,
+            "access": access,
+            "former_holder": holder,
+            "reason": reason,
+        }),
+    )
+    .await
+}
+
+/// Removes every grant of `source` to an account other than its owner, with
+/// the assignments using them, inside the caller's transaction: audits each
+/// dropped grant and syncs the affected add-on rows; returns those profiles.
+/// The owner's own grants and assignments stay.
+async fn drop_foreign_grants(
+    conn: &mut sqlx::PgConnection,
+    public_url: &str,
+    actor: &Actor,
+    source: &Source,
+    reason: &str,
+) -> Result<Vec<ProfileRef>, Error> {
     let rows: Vec<(UserId, i16)> = sqlx::query_as(
         "DELETE FROM tivio.profile_sources WHERE source_id = $1 AND user_id <> $2
           RETURNING user_id, profile_index",
     )
-    .bind(id)
+    .bind(source.id)
     .bind(source.owner_user_id)
     .fetch_all(&mut *conn)
     .await?;
-    sqlx::query(
-        "UPDATE tivio.source_accesses SET granted_to = NULL, granted_at = NULL, updated_at = now()
-          WHERE source_id = $1 AND granted_to <> $2",
+    let dropped: Vec<(uuid::Uuid, UserId)> = sqlx::query_as(
+        "WITH old AS (
+             SELECT id, granted_to FROM tivio.source_accesses
+              WHERE source_id = $1 AND granted_to <> $2
+              FOR UPDATE
+         )
+         UPDATE tivio.source_accesses a
+            SET granted_to = NULL, granted_at = NULL, updated_at = now()
+           FROM old WHERE a.id = old.id
+         RETURNING a.id, old.granted_to",
     )
-    .bind(id)
+    .bind(source.id)
     .bind(source.owner_user_id)
-    .execute(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
+    for (access, holder) in dropped {
+        audit_dropped_grant(&mut *conn, actor, source.id, access, holder, reason).await?;
+    }
     let mut affected = profile_refs(rows);
     affected.sort_by_key(|p| (p.user_id, p.profile_index));
     sync_addon_rows(conn, public_url, &affected).await?;
@@ -1140,6 +1249,17 @@ pub async fn delete_access_in(
         .bind(access.id)
         .execute(&mut *conn)
         .await?;
+    if let Some(holder) = access.granted_to {
+        audit_dropped_grant(
+            &mut *conn,
+            actor,
+            source.id,
+            access.id,
+            holder,
+            "access_deleted",
+        )
+        .await?;
+    }
     let mut affected = profile_refs(rows);
     affected.sort_by_key(|p| (p.user_id, p.profile_index));
     sync_addon_rows(conn, public_url, &affected).await?;
@@ -1154,15 +1274,23 @@ pub async fn list_accesses(
     actor: &Actor,
     source_id: uuid::Uuid,
 ) -> Result<Vec<AccessView>, Error> {
-    let source = get_source_for(db, actor, source_id)
-        .await?
-        .ok_or(Error::NotFound)?;
+    let mut conn = db.acquire().await?;
+    list_accesses_in(&mut conn, actor, source_id).await
+}
+
+/// [`list_accesses`] inside the caller's transaction.
+pub async fn list_accesses_in(
+    conn: &mut sqlx::PgConnection,
+    actor: &Actor,
+    source_id: uuid::Uuid,
+) -> Result<Vec<AccessView>, Error> {
+    let source = managed_source(&mut *conn, actor, source_id, "").await?;
     let rows: Vec<(uuid::Uuid, String, Option<UserId>)> = sqlx::query_as(
         "SELECT id, label, granted_to FROM tivio.source_accesses
           WHERE source_id = $1 ORDER BY label, id",
     )
     .bind(source_id)
-    .fetch_all(db)
+    .fetch_all(&mut *conn)
     .await?;
     Ok(rows
         .into_iter()
@@ -1201,8 +1329,9 @@ pub async fn grant_access(
 }
 
 /// Grants an access to an account, inside the caller's transaction:
-/// - to the source's owner: the owner or an admin, in any status;
-/// - to any other account: only an admin, only at accepted sources.
+/// - the owner grants to itself, in any status;
+/// - an admin grants to any account (the owner included), but only at
+///   accepted sources (its own are always accepted).
 ///
 /// An access held by another account is never moved (`AlreadyGranted`);
 /// granting to the holder again changes nothing. Assignments are a separate
@@ -1217,9 +1346,10 @@ pub async fn grant_access_in(
     if !crate::authz::can_manage_source(actor, &source) {
         return Err(Error::NotFound);
     }
-    if to_user != source.owner_user_id
-        && (!actor.is_admin || source.status != SourceStatus::Accepted)
-    {
+    let owner = source.owner_user_id;
+    let allowed =
+        (actor.user_id == owner && to_user == owner) || admin_may_distribute(actor, &source);
+    if !allowed {
         return Err(Error::Forbidden);
     }
     match access.granted_to {
@@ -1254,9 +1384,10 @@ pub async fn revoke_grant(
 }
 
 /// Takes a grant back, inside the caller's transaction: the access is free
-/// again, its assignments go and the affected add-on rows are synced;
-/// returns those profiles. Admins for every grant, the owner only for its
-/// own (it never learns who else holds an access).
+/// again, its assignments go, the former holder is audited and the affected
+/// add-on rows are synced; returns those profiles. The owner only for its
+/// own grant (it never learns who else holds an access), an admin only at
+/// accepted sources (or its own).
 pub async fn revoke_grant_in(
     conn: &mut sqlx::PgConnection,
     public_url: &str,
@@ -1272,7 +1403,10 @@ pub async fn revoke_grant_in(
     let Some(holder) = access.granted_to else {
         return Err(Error::NotFound);
     };
-    if !actor.is_admin && holder != source.owner_user_id {
+    let owner = source.owner_user_id;
+    let allowed =
+        (actor.user_id == owner && holder == owner) || admin_may_distribute(actor, &source);
+    if !allowed {
         return Err(Error::Forbidden);
     }
     let rows: Vec<(UserId, i16)> = sqlx::query_as(
@@ -1289,10 +1423,18 @@ pub async fn revoke_grant_in(
     .bind(access.id)
     .execute(&mut *conn)
     .await?;
+    audit_dropped_grant(&mut *conn, actor, source.id, access.id, holder, "revoked").await?;
     let mut affected = profile_refs(rows);
     affected.sort_by_key(|p| (p.user_id, p.profile_index));
     sync_addon_rows(conn, public_url, &affected).await?;
     Ok(affected)
+}
+
+/// An admin distributes (grants, revokes) only at accepted sources, or at
+/// its own.
+fn admin_may_distribute(actor: &Actor, source: &Source) -> bool {
+    actor.is_admin
+        && (source.status == SourceStatus::Accepted || actor.user_id == source.owner_user_id)
 }
 
 // --- Profile assignments ---------------------------------------------------

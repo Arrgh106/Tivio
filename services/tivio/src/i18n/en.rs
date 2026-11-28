@@ -225,6 +225,7 @@ pub const TEXTS: Texts = Texts {
     error_admin_key: "Please enter the admin API key.",
     error_xtream_login: "Please enter username and password.",
     error_access_required: "Please choose an access.",
+    error_access_taken: "This access is already granted to another account.",
     source_access_choose: "Choose an access",
     error_plex_token: "Please enter a Plex token.",
     error_jellyfin_user: "Please choose a Jellyfin user.",
