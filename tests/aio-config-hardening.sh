@@ -25,6 +25,8 @@
 #   L1: a symbolic link (or a directory) in place of secrets.env,
 #       overrides.env, import.env, import.env.done or imported.env stops
 #       init before root chowns, chmods or reads the link target.
+#   U1: a user file of root or of a service user (moved there by PUID) is
+#       not handed to PUID: the start stops, the file stays as it was.
 #   A1: config-dirs.js removes the ACLs of a service directory after its
 #       owner and before its mode (traced), and none is left.
 # Usage: AIO_IMAGE=tivio-aio:local tests/aio-config-hardening.sh
@@ -94,7 +96,7 @@ docker rm -f "$NAME" >/dev/null
 # container variable still does. (init alone, as root.)
 init_db() { docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test "$@" --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null && grep "^POSTGRES_DB=" /run/tivio/runtime.env'; }
 printf 'POSTGRES_DB=otherdb\n' > $BASE/ov.env
-docker run --rm -v "$CFG:/config" -v $BASE/ov.env:/ov.env:ro alpine:3.20 sh -c 'cp /ov.env /config/overrides.env'
+docker run --rm -v "$CFG:/config" -v $BASE/ov.env:/ov.env:ro alpine:3.20 sh -c 'cp /ov.env /config/overrides.env && chown 99:100 /config/overrides.env'
 ok "M2 overrides.env POSTGRES_DB beats the base image ENV" "POSTGRES_DB='otherdb'" "$(init_db)"
 ok "M2 explicit container variable still wins" "POSTGRES_DB='thirddb'" "$(init_db -e POSTGRES_DB=thirddb)"
 docker run --rm -v "$CFG:/config" alpine:3.20 rm -f /config/overrides.env
@@ -323,8 +325,35 @@ ok "L3 a file opened through a link is refused, target untouched" "rc=1|$shadow_
 ok "L4 a write replaces a link instead of following it" "99:100 600 regular file|new|root:root 644|old" "$(docker run --rm -v "$CFG:/config" --entrypoint sh "$IMG" -c \
     '. /usr/local/lib/tivio-aio/common.sh; echo old > /etc/victim; chmod 644 /etc/victim; ln -s /etc/victim /config/written.env; echo new | tivio_user_file_write /config/written.env 99 100; printf "%s|%s|%s|%s" "$(stat -c "%u:%g %a %F" /config/written.env)" "$(cat /config/written.env)" "$(stat -c "%U:%G %a" /etc/victim)" "$(cat /etc/victim)"; rm -f /config/written.env')"
 # Secrets added by a newer version are written back through PUID.
-docker run --rm -v "$CFG:/config" alpine:3.20 sed -i '/^TIVIO_DB_PASSWORD=/d' /config/secrets.env
+docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "sed -i '/^TIVIO_DB_PASSWORD=/d' /config/secrets.env && chown 99:100 /config/secrets.env"
 ok "L4 a missing secret is generated into secrets.env (PUID's, 0600)" "1|99:100 600" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null 2>&1; printf "%s|%s" "$(grep -c "^TIVIO_DB_PASSWORD=." /config/secrets.env)" "$(stat -c "%u:%g %a" /config/secrets.env)"')"
+
+# U1: /config/backups keeps files of root and of the services as they are,
+# and PUID can rename such a file into the place of a user file (a rename
+# needs no right on the file). init reads the owner from the opened
+# descriptor and refuses one of root or of a service user instead of
+# handing the file to PUID; a file of another user (a host user) is taken
+# over.
+# owner_case OWNER PATTERN: secrets.env becomes OWNER's for one init run.
+# Prints "rc=N|unchanged or CHANGED|errors matching PATTERN".
+file_state() { docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'stat -c "%u:%g %a %i" /config/secrets.env; md5sum < /config/secrets.env' | tr '\n' ' '; }
+owner_case() {
+    docker run --rm -v "$CFG:/config" alpine:3.20 chown "$1" /config/secrets.env
+    local before after state result
+    before=$(file_state)
+    result=$(init_case "$2")
+    after=$(file_state)
+    [ "$before" = "$after" ] && state=unchanged || state="CHANGED $before -> $after"
+    docker run --rm -v "$CFG:/config" alpine:3.20 chown 99:100 /config/secrets.env
+    printf '%s|%s|%s' "${result%%|*}" "$state" "${result#*|}"
+}
+ok "U1 secrets.env of root refused, unchanged" "rc=1|unchanged|1" "$(owner_case 0:0 '/config/secrets.env belongs to root, not to PUID (uid 99); it is not handed to PUID. If it really is your file, run on the host: chown 99:100 <host folder of /config>/secrets.env')"
+ok "U1 secrets.env of postgres refused, unchanged" "rc=1|unchanged|1" "$(owner_case 100:101 '/config/secrets.env belongs to a service user of the image (uid 100), not to PUID (uid 99)')"
+ok "U1 secrets.env of tivio-storage refused, unchanged" "rc=1|unchanged|1" "$(owner_case 9103:9103 'belongs to a service user of the image (uid 9103)')"
+docker run --rm -v "$CFG:/config" alpine:3.20 chown 1234:1234 /config/secrets.env
+ok "U1 secrets.env of another host user is taken over" "rc=0|0|99:100 600" "$(init_case 'error')|$(docker run --rm -v "$CFG:/config" alpine:3.20 stat -c '%u:%g %a' /config/secrets.env)"
+ok "U1 the open without the service users refuses" "rc=1|1|99:100 600" "$(docker run --rm -v "$CFG:/config" --entrypoint sh "$IMG" -c \
+    '. /usr/local/lib/tivio-aio/common.sh; timeout 5 sh -c "$TIVIO_USER_FILE_OPEN" sh /config/secrets.env "" 99 100 /config "" 2>/tmp/err; printf "rc=%s|%s|%s" "$?" "$(grep -c "service users could not be read" /tmp/err)" "$(stat -c "%u:%g %a" /config/secrets.env)"')"
 
 # A1: an inherited ACL entry takes effect through the mask that a chmod
 # sets (a directory created 0700 under a default ACL has an empty mask), so
