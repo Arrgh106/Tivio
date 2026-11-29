@@ -444,8 +444,14 @@
 
   /* ---- Dialogs (.nu-modal-panel; HTML popover, no script) ---- */
   .dialog {
-    @apply m-auto max-h-[min(90vh,60rem)] w-[min(28rem,calc(100vw-2rem))] overflow-y-auto rounded-[1.25rem] border border-line bg-panel p-5 text-fg sm:p-6;
+    /* dvh, not vh: on phones vh is the viewport with the browser bars hidden,
+       so a 90vh dialog reaches under the bottom toolbar. */
+    @apply m-auto max-h-[min(90dvh,60rem)] w-[min(28rem,calc(100vw-2rem))] overflow-y-auto rounded-[1.25rem] border border-line bg-panel p-5 text-fg sm:p-6;
     box-shadow: var(--shadow-stage);
+  }
+  /* Buttons of a long dialog stay visible at the bottom while it scrolls. */
+  .dialog-actions {
+    @apply sticky -bottom-5 -mx-5 -mb-5 mt-6 flex justify-end gap-2 border-t border-line bg-panel px-5 py-4 sm:-bottom-6 sm:-mx-6 sm:-mb-6 sm:px-6;
   }
   .dialog-wide {
     @apply w-[min(40rem,calc(100vw-2rem))];
