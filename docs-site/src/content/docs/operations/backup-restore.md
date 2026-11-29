@@ -55,17 +55,26 @@ The restore:
 
 Every check comes before the first change; if one fails, nothing is changed.
 
-1. checks that all files exist and that the checksums match;
+1. copies the backup's files once into a private directory next to the
+   backups (`backups/.restore.*`, removed afterwards; it needs free space
+   for one more copy of the backup) and checks there that all files exist
+   and that the checksums match. Every later step reads only this copy, so a
+   file changed during the restore cannot get past the checks;
 2. refuses a backup with another number of migrations: restore into the
    same version;
 3. refuses a backup made with other secrets. The key fingerprint covers
    `JWT_SECRET`, `ANON_KEY` and `TIVIO_SECRET_KEY`; it is a salted hash,
    not the keys. Restore into an installation set up with the `.env` of the
    backed-up one. A backup without a fingerprint is refused too;
-   it also checks `storage-xattrs.jsonl` line by line against the archive;
+   it also checks that the Storage archive holds only plain files and
+   directories below its root (no symbolic or hard links, devices, FIFOs,
+   absolute paths or `..`), and `storage-xattrs.jsonl` line by line against
+   the archive. Object names with a line break are restored like any other;
 4. creates a **safety backup** of the current state, under `backups/` as well;
 5. replaces the data (in one transaction: if that fails, the database stays
-   as it was) and the Storage files with their metadata;
+   as it was) and the Storage files with their metadata (owners are not
+   taken from the archive, set-user/group-ID bits are removed, and anything
+   but files and directories after the extraction stops the restore);
 6. sets the Content-Type and Cache-Control of every Storage file that still
    lacks them from the restored database (the output line
    `OK  Storage metadata checked for N objects, M files repaired`);

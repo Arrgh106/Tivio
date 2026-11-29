@@ -16,8 +16,21 @@
 #                              /config, not as root)
 #   tivio_backup_write FILE    write stdin into FILE of a new backup (the
 #                              All-in-One tool writes as the owner of /config)
-#   tivio_backup_sums DIR      run `sha256sum -c SHA256SUMS` in DIR (same
-#                              identity as tivio_backup_read)
+#   tivio_storage_run PROGRAM ARG...
+#                              run PROGRAM as the owner of the Storage files,
+#                              which it sees at $TIVIO_STORAGE_DIR (set by the
+#                              caller); stdin and stdout passed through
+#   storage_xattrs COMMAND     storage-xattrs.js COMMAND on the Storage files
+#                              (stdin and stdout passed through)
+#   tivio_check_storage_xattrs STAGE
+#                              storage-xattrs.js check of STAGE's
+#                              storage-xattrs.jsonl (stdin) against STAGE's
+#                              storage.tar.gz (fd 3)
+#
+# A restore reads every file of the backup exactly once, into a private
+# directory of the caller (the stage, see tivio_verify_backup): the checksums
+# are verified there, and every later check and the restore itself read only
+# that copy, so nothing can change a file between its check and its use.
 #
 # Backup format 2, one directory tivio-<UTC time>-<6 hex>:
 #   database.dump        pg_dump --format=custom --data-only of
@@ -236,9 +249,12 @@ tivio_manifest_value() {
     esac
 }
 
-# tivio_verify_backup DIR CURRENT_MIGRATION_COUNT: every check of a restore,
-# before anything is changed. Dies with the reason when DIR cannot be
-# restored into this installation:
+# tivio_verify_backup DIR CURRENT_MIGRATION_COUNT STAGE: the backup's files
+# copied once into STAGE (an empty directory only the caller can write; each
+# file read through tivio_backup_read), then every check of a restore on that
+# copy, before anything is changed. The restore then uses only the files in
+# STAGE. Dies with the reason when DIR cannot be restored into this
+# installation:
 #  - files missing, not regular files, or other files in SHA256SUMS;
 #  - a checksum that does not match;
 #  - another backup format (1 and 2 are restored);
@@ -251,7 +267,9 @@ tivio_manifest_value() {
 tivio_verify_backup() {
     verify_dir=$1
     verify_current_count=$2
+    verify_stage=$3
 
+    [ -d "$verify_stage" ] || die "no staging directory for the restore"
     [ -d "$verify_dir" ] || die "backup directory not found: $verify_dir"
     for verify_file in database.dump storage.tar.gz manifest.env SHA256SUMS; do
         if [ -L "$verify_dir/$verify_file" ] || [ ! -f "$verify_dir/$verify_file" ]; then
@@ -276,9 +294,19 @@ tivio_verify_backup() {
             die "backup is missing $TIVIO_BACKUP_XATTRS (or it is not a regular file)"
         fi
     fi
-    tivio_backup_sums "$verify_dir" || die "backup checksums do not match; the backup is damaged or incomplete"
+    # The one read of each file: into the stage, where the checksums (the
+    # list just checked) are verified and from where everything is used.
+    verify_files="database.dump storage.tar.gz manifest.env"
+    [ "$verify_listed_format" = 1 ] || verify_files="$verify_files $TIVIO_BACKUP_XATTRS"
+    for verify_file in $verify_files; do
+        tivio_backup_read "$verify_dir/$verify_file" > "$verify_stage/$verify_file" ||
+            die "cannot read $verify_dir/$verify_file"
+    done
+    printf '%s\n' "$verify_sums" > "$verify_stage/SHA256SUMS"
+    (cd "$verify_stage" && sha256sum -c SHA256SUMS) ||
+        die "backup checksums do not match; the backup is damaged or incomplete"
 
-    verify_manifest=$(tivio_backup_read "$verify_dir/manifest.env" | head -c 65536) ||
+    verify_manifest=$(head -c 65536 "$verify_stage/manifest.env") ||
         die "cannot read $verify_dir/manifest.env"
     verify_format=$(tivio_manifest_value "$verify_manifest" FORMAT_VERSION) || exit 1
     case "$verify_format" in
@@ -327,4 +355,78 @@ tivio_verify_backup() {
         TIVIO_BACKUP_HAS_XATTRS=no
     fi
     echo "OK  Backup checksums, format, migrations ($verify_count) and key fingerprint"
+}
+
+# tivio_storage_listing_problem LISTING NAMES: what the Storage archive holds
+# besides regular files and directories below its root, judged from tar's own
+# view of it (LISTING: `tar -tvzf`, NAMES: `tar -tzf`, busybox or GNU tar);
+# prints nothing when there is nothing. Fails closed: a name with a line
+# break continues on the next line, so a line is an entry line only when it
+# starts with a mode string (which tar builds from the mode bits, so every
+# real entry line has one); only those carry a type, and any line with
+# " -> " (a link, busybox shows hard links so too) or a path component ..
+# or a leading / is a problem, whichever entry it belongs to.
+tivio_storage_listing_problem() {
+    awk '
+        /^[^ ][-r][-w][-xsS][-r][-w][-xsS][-r][-w][-xtT] / {
+            entries++
+            type = substr($0, 1, 1)
+            if (type != "-" && type != "d") { print "type"; exit }
+        }
+        NR == 1 && entries == 0 { print "listing"; exit }
+        / -> / { print "link"; exit }
+    ' "$1"
+    awk '
+        /^\// || $0 == ".." || /^\.\.\// || /\/\.\.\// || /\/\.\.$/ { print "path"; exit }
+    ' "$2"
+}
+
+# tivio_check_storage_archive STAGE: the Storage archive of a staged backup
+# holds only regular files and directories below its root (no links,
+# devices, FIFOs, absolute paths or ..), before anything is extracted:
+# tar's own listings (as the owner of the Storage files, every tar error
+# fails the check) and storage-xattrs.js, which reads the tar headers itself
+# (exact names, also with line breaks). With TIVIO_BACKUP_HAS_XATTRS=yes the
+# attributes file must also be valid and name only regular files of the
+# archive. Dies otherwise; changes nothing.
+tivio_check_storage_archive() {
+    archive_stage=$1
+    tivio_storage_run tar -tvzf - < "$archive_stage/storage.tar.gz" > "$archive_stage/storage.listing" ||
+        die "the Storage archive of the backup cannot be read"
+    tivio_storage_run tar -tzf - < "$archive_stage/storage.tar.gz" > "$archive_stage/storage.names" ||
+        die "the Storage archive of the backup cannot be read"
+    archive_problem=$(tivio_storage_listing_problem "$archive_stage/storage.listing" "$archive_stage/storage.names" | head -n 1)
+    rm -f "$archive_stage/storage.listing" "$archive_stage/storage.names"
+    [ -z "$archive_problem" ] ||
+        die "the Storage archive of the backup holds something other than plain files and directories ($archive_problem); refusing to restore it"
+    if [ "$TIVIO_BACKUP_HAS_XATTRS" = yes ]; then
+        tivio_check_storage_xattrs "$archive_stage" ||
+            die "the Storage metadata of the backup ($TIVIO_BACKUP_XATTRS) or its Storage archive is invalid; nothing was changed"
+    else
+        storage_xattrs archive < "$archive_stage/storage.tar.gz" ||
+            die "the Storage archive of the backup holds something other than plain files and directories; refusing to restore it"
+    fi
+}
+
+# The extraction, run by sh as the owner of the Storage files with the
+# archive on stdin and the Storage directory as $1: empty it, extract (owners
+# not taken from the archive), no set-id bits anywhere and every directory
+# readable and enterable by the owner (chmod -R does not follow links), then
+# nothing but files and directories may be there (checked before, verified
+# here: exit 3); the root directory gets mode 0750.
+TIVIO_STORAGE_EXTRACT='set -eu
+find "$1" -mindepth 1 -delete
+tar -xozf - -C "$1"
+chmod -R u+rwX,ug-s "$1"
+leftover=$(find "$1" ! -type f ! -type d -print)
+if [ -n "$leftover" ]; then
+    echo "the restored Storage files contain links or special files" >&2
+    exit 3
+fi
+chmod 0750 "$1"'
+
+# tivio_extract_storage_archive STAGE: replace the Storage files with the
+# staged (checked) archive. Fails when any step fails.
+tivio_extract_storage_archive() {
+    tivio_storage_run sh -c "$TIVIO_STORAGE_EXTRACT" sh "$TIVIO_STORAGE_DIR" < "$1/storage.tar.gz"
 }

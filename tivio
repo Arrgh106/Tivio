@@ -45,8 +45,15 @@ tivio_backup_write() {
     cat > "$1"
 }
 
-tivio_backup_sums() {
-    (cd "$1" && sha256sum -c SHA256SUMS)
+# The Storage files, for the shared archive checks and the extraction
+# (scripts/lib/backup.sh): PROGRAM runs in a one-off container of the
+# Storage service (as root, like Storage itself) on its volume, stdin and
+# stdout passed through.
+TIVIO_STORAGE_DIR=/var/lib/storage
+tivio_storage_run() {
+    storage_program=$1
+    shift
+    docker compose run --rm --no-deps -T --entrypoint "$storage_program" storage "$@"
 }
 
 require_env() {
@@ -623,7 +630,7 @@ import_account() {
     set_env IMPORT_ACCOUNT_AFTER_UP false
 }
 
-# storage_xattrs dump|apply|repair: scripts/lib/storage-xattrs.js on the
+# storage_xattrs dump|archive|apply|repair: scripts/lib/storage-xattrs.js on the
 # Storage volume, with the Node and fs-xattr of the Storage image (as root,
 # like Storage itself) and no other environment (the service's database URL
 # and keys stay out); stdin and stdout passed through.
@@ -636,17 +643,17 @@ storage_xattrs() {
         /opt/tivio/storage-xattrs.js "$1" /var/lib/storage
 }
 
-# check_storage_xattrs BACKUP_DIR: the backup's storage-xattrs.jsonl is valid
-# and names only regular files of its archive (storage-xattrs.js check, fed
-# the archive's tar -tvzf listing). Read-only: runs before the restore
-# changes anything.
-check_storage_xattrs() {
+# tivio_check_storage_xattrs STAGE: the staged storage-xattrs.jsonl is valid
+# and names only regular files of the staged archive (storage-xattrs.js
+# check, the archive on fd 3), the stage mounted read-only. Read-only: runs
+# before the restore changes anything.
+tivio_check_storage_xattrs() {
     docker compose run --rm --no-deps -T \
         --entrypoint sh \
-        -v "$1:/backup:ro,z" \
+        -v "$1:/stage:ro,z" \
         -v "$ROOT/scripts/lib/storage-xattrs.js:/opt/tivio/storage-xattrs.js:ro,z" \
         storage \
-        -c 'l=$(mktemp) && tar -tvzf /backup/storage.tar.gz > "$l" && env -i NODE_PATH=/app/node_modules /usr/local/bin/node /opt/tivio/storage-xattrs.js check 3< "$l" < /backup/storage-xattrs.jsonl'
+        -c 'env -i NODE_PATH=/app/node_modules /usr/local/bin/node /opt/tivio/storage-xattrs.js check 3< /stage/storage.tar.gz < /stage/storage-xattrs.jsonl'
 }
 
 # storage_repair: ./tivio storage-repair, for files that lost their metadata
@@ -756,46 +763,49 @@ restore() {
         *) backup_dir="$ROOT/$backup_dir" ;;
     esac
 
+    # Every file of the backup is read once, into a private directory (the
+    # stage, under backups/ so the Storage container can mount it): the
+    # checks and the restore use only that copy.
+    mkdir -p backups
+    RESTORE_STAGE=$(mktemp -d "$ROOT/backups/.restore.XXXXXX")
+    trap 'rm -rf "$RESTORE_STAGE"' 0
+    trap 'exit 1' 1 2 15
+
     # Every check before the first change (also to .env): files, checksums,
-    # format, migration count and key fingerprint.
+    # format, migration count, key fingerprint, the Storage archive's
+    # entries and the Storage metadata file.
     db_name=$(env_value POSTGRES_DB)
     current_migration_count=$(tivio_migration_count "$db_name")
-    tivio_verify_backup "$backup_dir" "$current_migration_count"
-    if [ "$TIVIO_BACKUP_HAS_XATTRS" = yes ]; then
-        check_storage_xattrs "$backup_dir" ||
-            die "the Storage metadata of the backup ($TIVIO_BACKUP_XATTRS) is invalid; nothing was changed"
-    fi
+    tivio_verify_backup "$backup_dir" "$current_migration_count" "$RESTORE_STAGE"
+    tivio_check_storage_archive "$RESTORE_STAGE"
 
     ensure_tivio_secrets
     ensure_tivio_proxy_hops
     ensure_external_proxy_network
     stop_writers
-    trap 'docker compose up -d --remove-orphans >/dev/null 2>&1 || true' 0
-    trap 'exit 1' 1 2 15
+    trap 'rm -rf "$RESTORE_STAGE"; docker compose up -d --remove-orphans >/dev/null 2>&1 || true' 0
     echo "Creating a safety backup before restore..."
     create_backup
-    trap - 0 1 2 15
+    trap 'rm -rf "$RESTORE_STAGE"; rm -f "${REPAIR_OBJECTS:-}"' 0
     echo "Safety backup written to $LAST_BACKUP_PATH"
 
-    tivio_replace_database "$db_name" < "$backup_dir/database.dump" ||
+    tivio_replace_database "$db_name" < "$RESTORE_STAGE/database.dump" ||
         die "could not restore the database; it is unchanged, the services stay stopped (start them with: ./tivio up)"
 
-    docker compose run --rm --no-deps \
-        --entrypoint sh \
-        -v "$backup_dir:/backup:ro,z" \
-        storage \
-        -c 'find /var/lib/storage -mindepth 1 -delete && tar -xzf /backup/storage.tar.gz -C /var/lib/storage'
+    # Empty, extract, reset the modes, refuse anything but files and
+    # directories (scripts/lib/backup.sh).
+    tivio_extract_storage_archive "$RESTORE_STAGE" ||
+        die "could not restore the Storage files; the services stay stopped (restore the safety backup $LAST_BACKUP_PATH)"
     # The object metadata (extended attributes) of the files: from the
     # backup (format 2), then whatever is still missing from the database.
     if [ "$TIVIO_BACKUP_HAS_XATTRS" = yes ]; then
-        storage_xattrs apply < "$backup_dir/$TIVIO_BACKUP_XATTRS" ||
+        storage_xattrs apply < "$RESTORE_STAGE/$TIVIO_BACKUP_XATTRS" ||
             die "could not restore the metadata of the Storage files; the services stay stopped (restore the safety backup $LAST_BACKUP_PATH)"
     fi
-    trap 'rm -f "${REPAIR_OBJECTS:-}"' 0
-    trap 'exit 1' 1 2 15
     tivio_repair_storage "$db_name" "${TMPDIR:-/tmp}" ||
         die "could not repair the metadata of the Storage files; the services stay stopped (restore the safety backup $LAST_BACKUP_PATH)"
     trap - 0 1 2 15
+    rm -rf "$RESTORE_STAGE"
 
     docker compose up -d --wait --remove-orphans
     migrate

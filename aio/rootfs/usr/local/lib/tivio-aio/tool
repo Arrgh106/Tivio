@@ -20,8 +20,12 @@ set -eu
 . "$TIVIO_SHARE/scripts/lib/import-account.sh"
 umask 077
 
+# die MESSAGE: one error line. While a restore replaces the data,
+# RESTORE_FAILURE_HINT (what state the services are in, how to get back) is
+# part of that line, and the restore's exit trap prints nothing more.
 die() {
-    echo "Error: $*" >&2
+    echo "Error: $*${RESTORE_FAILURE_HINT:+; $RESTORE_FAILURE_HINT}" >&2
+    TOOL_DIED=1
     exit 1
 }
 
@@ -83,57 +87,29 @@ as_storage() {
     s6-setuidgid tivio-storage "$@"
 }
 
-# check_xattrs_against LISTING: storage-xattrs.js check (common.sh) of the
-# backup's attributes file on stdin against the archive listing LISTING
-# (root's file, passed as fd 3 to tivio-storage).
-check_xattrs_against() {
-    storage_xattrs check 3< "$1"
+# The Storage files, for the shared archive checks and the extraction
+# (scripts/lib/backup.sh): tar and sh run as tivio-storage.
+TIVIO_STORAGE_DIR=$STORAGE_DIR
+tivio_storage_run() {
+    as_storage "$@"
 }
 
+# tivio_check_storage_xattrs STAGE: storage-xattrs.js check (common.sh) of
+# the staged attributes file against the staged archive; root opens both,
+# tivio-storage reads them as stdin and fd 3.
+tivio_check_storage_xattrs() {
+    storage_xattrs check 3< "$1/storage.tar.gz" < "$1/$TIVIO_BACKUP_XATTRS"
+}
+
+# tivio_backup_read FILE: read as the owner of /config (a link there leads
+# only to what that owner may read); root writes the copy into its stage.
 tivio_backup_read() {
     as_owner cat "$1"
-}
-
-tivio_backup_sums() {
-    as_owner sh -c 'cd "$1" && sha256sum -c SHA256SUMS' sh "$1"
 }
 
 # tivio_backup_write FILE: stdin into FILE, created by the owner of /config.
 tivio_backup_write() {
     as_owner sh -c 'cat > "$1"' sh "$1"
-}
-
-# check_storage_archive BACKUP_DIR: the Storage archive of a backup holds
-# only regular files and directories below its root (no links, devices,
-# absolute paths or ..), before anything is extracted. busybox tar shows a
-# hard link as "NAME -> TARGET". With TIVIO_BACKUP_HAS_XATTRS=yes the
-# attributes file must be valid and name only regular files of the archive.
-check_storage_archive() {
-    archive_listing=$(mktemp "$TIVIO_RUN/listing.XXXXXX")
-    if ! tivio_read_input "$1/storage.tar.gz" as_storage tar -tvzf - > "$archive_listing"; then
-        rm -f "$archive_listing"
-        die "the Storage archive of the backup cannot be read"
-    fi
-    archive_bad=$(awk '
-        { type = substr($1, 1, 1) }
-        type != "-" && type != "d" { print "type"; exit }
-        / -> / { print "link"; exit }
-    ' "$archive_listing")
-    if [ -z "$archive_bad" ]; then
-        archive_bad=$(tivio_read_input "$1/storage.tar.gz" as_storage tar -tzf - | awk '
-            /^\// || $0 == ".." || /^\.\.\// || /\/\.\.\// || /\/\.\.$/ { print "path"; exit }
-        ') || archive_bad=read
-    fi
-    if [ -n "$archive_bad" ]; then
-        rm -f "$archive_listing"
-        die "the Storage archive of the backup holds something other than plain files and directories ($archive_bad); refusing to restore it"
-    fi
-    if [ "$TIVIO_BACKUP_HAS_XATTRS" = yes ] &&
-        ! tivio_read_input "$1/$TIVIO_BACKUP_XATTRS" check_xattrs_against "$archive_listing"; then
-        rm -f "$archive_listing"
-        die "the Storage metadata of the backup ($TIVIO_BACKUP_XATTRS) is invalid; nothing was changed"
-    fi
-    rm -f "$archive_listing"
 }
 
 # --- Services -----------------------------------------------------------------
@@ -306,46 +282,54 @@ restore() {
     service_ready db || die "the database is not running; wait until the container has started (docker logs)"
     take_lock
 
+    # Every file of the backup is read once, into a directory of root (the
+    # stage): the checks and the restore use only that copy, so the owner of
+    # /config cannot swap a file between its check and its use.
+    RESTORE_STAGE=$(mktemp -d "$TIVIO_RUN/restore.XXXXXX")
+    trap 'rm -rf "$RESTORE_STAGE"' 0
+    trap 'exit 1' 1 2 15
+
     # Every check before the first change: files, checksums, format,
     # migration count, key fingerprint, the Storage archive's entries and the
     # Storage metadata file.
     current_migration_count=$(tivio_migration_count "$POSTGRES_DB")
-    tivio_verify_backup "$backup_dir" "$current_migration_count"
-    check_storage_archive "$backup_dir"
+    tivio_verify_backup "$backup_dir" "$current_migration_count" "$RESTORE_STAGE"
+    tivio_check_storage_archive "$RESTORE_STAGE"
 
     stop_writers
-    trap 'start_services >/dev/null 2>&1 || true' 0
-    trap 'exit 1' 1 2 15
+    trap 'rm -rf "$RESTORE_STAGE"; start_services >/dev/null 2>&1 || true' 0
     echo "Creating a safety backup before restore..."
     create_backup
     echo "Safety backup written to $LAST_BACKUP_PATH"
     # From here on the data is being replaced: on a failure the services stay
-    # stopped and the message names the safety backup.
-    trap 'rm -f "${REPAIR_OBJECTS:-}"; echo "Error: restore failed; the services stay stopped. Restore the safety backup with: tivio restore $(basename "$LAST_BACKUP_PATH") --yes" >&2' 0
+    # stopped and the one error line names the safety backup (die adds the
+    # hint; the trap prints it only for a failure without a message).
+    RESTORE_FAILURE_HINT="the services stay stopped. Restore the safety backup with: tivio restore $(basename "$LAST_BACKUP_PATH") --yes"
+    trap 'rm -rf "$RESTORE_STAGE"; rm -f "${REPAIR_OBJECTS:-}"; [ -n "${TOOL_DIED:-}" ] || echo "Error: restore failed; $RESTORE_FAILURE_HINT" >&2' 0
 
     # One transaction: a failure leaves the database as it was.
-    tivio_read_input "$backup_dir/database.dump" tivio_replace_database "$POSTGRES_DB" ||
+    tivio_replace_database "$POSTGRES_DB" < "$RESTORE_STAGE/database.dump" ||
         die "could not restore the database (it was left unchanged)"
 
-    as_storage find "$STORAGE_DIR" -mindepth 1 -delete
-    tivio_read_input "$backup_dir/storage.tar.gz" as_storage tar -xzf - -C "$STORAGE_DIR" ||
+    # Empty, extract, reset the modes, refuse anything but files and
+    # directories (scripts/lib/backup.sh), all as tivio-storage; root checks
+    # once more for links or special files.
+    tivio_extract_storage_archive "$RESTORE_STAGE" ||
         die "could not restore the Storage files"
-    # The archive's root entry may carry another mode; no set-id bits, and
-    # nothing but files and directories (checked before, verified here).
-    as_storage chmod 0750 "$STORAGE_DIR"
-    as_storage chmod -R ug-s "$STORAGE_DIR"
     [ -z "$(find "$STORAGE_DIR" ! -type f ! -type d -print | head -n 1)" ] ||
         die "the restored Storage files contain links or special files"
     # The object metadata (extended attributes) of the files: from the
     # backup (format 2, checked before), then whatever is still missing from
     # the database.
     if [ "$TIVIO_BACKUP_HAS_XATTRS" = yes ]; then
-        tivio_read_input "$backup_dir/$TIVIO_BACKUP_XATTRS" storage_xattrs apply ||
+        storage_xattrs apply < "$RESTORE_STAGE/$TIVIO_BACKUP_XATTRS" ||
             die "could not restore the metadata of the Storage files"
     fi
     tivio_repair_storage "$POSTGRES_DB" "$TIVIO_RUN" ||
         die "could not repair the metadata of the Storage files"
     trap - 0 1 2 15
+    rm -rf "$RESTORE_STAGE"
+    RESTORE_FAILURE_HINT=""
 
     start_services || die "some services did not start again; see docker logs"
     doctor

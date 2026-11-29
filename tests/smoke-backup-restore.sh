@@ -131,6 +131,50 @@ printf '%s' "$bad_output" | grep -q 'is invalid; nothing was changed' || {
 storage_expect_object "$public_url" "$object_path" "$object_file" image/png "$object_cache" "after the refused restore"
 rm -rf "$bad_host"
 echo "OK  invalid storage-xattrs.jsonl refused before any change"
+# A Storage archive with anything but files and directories below its root
+# (checksums matching): the restore stops before any change, in both
+# variants. The archives come from this host's GNU tar.
+crafted_tree=$(mktemp -d)
+crafted_restore() {
+    crafted_name="$(basename "$backup_dir")-$1"
+    crafted_host="$(dirname "$backup_host")/$crafted_name"
+    cp -R "$backup_host" "$crafted_host"
+    cp "$crafted_tree/archive.tar.gz" "$crafted_host/storage.tar.gz"
+    printf '{"format":"tivio-storage-xattrs","version":1}\n' > "$crafted_host/storage-xattrs.jsonl"
+    (cd "$crafted_host" && sha256sum database.dump storage.tar.gz storage-xattrs.jsonl manifest.env > SHA256SUMS)
+    backups_before=$(ls "$(dirname "$backup_host")" | wc -l)
+    if crafted_output=$(tivio_cli restore "$(dirname "$backup_dir")/$crafted_name" --yes 2>&1); then
+        echo "Restore of a Storage archive with $1 succeeded" >&2
+        exit 1
+    fi
+    printf '%s' "$crafted_output" | grep -q 'holds something other than plain files and directories' || {
+        echo "Storage archive with $1: unexpected output: $crafted_output" >&2
+        exit 1
+    }
+    [ "$(ls "$(dirname "$backup_host")" | wc -l)" = "$backups_before" ] || { echo "Storage archive with $1: a safety backup was written" >&2; exit 1; }
+    [ "$(query "select count(*) from auth.users where id = '$user_id'")" = "1" ] || { echo "Storage archive with $1: data changed" >&2; exit 1; }
+    rm -rf "$crafted_host"
+    echo "OK  Storage archive with $1 refused before any change"
+}
+mkdir -p "$crafted_tree/files/d"
+printf 'x' > "$crafted_tree/files/d/f"
+ln -s /etc/passwd "$crafted_tree/files/d/link"
+tar -czf "$crafted_tree/archive.tar.gz" -C "$crafted_tree/files" .
+crafted_restore "a symbolic link"
+rm "$crafted_tree/files/d/link"
+ln "$crafted_tree/files/d/f" "$crafted_tree/files/d/hard"
+tar -czf "$crafted_tree/archive.tar.gz" -C "$crafted_tree/files" .
+crafted_restore "a hard link"
+rm "$crafted_tree/files/d/hard"
+mkfifo "$crafted_tree/files/d/fifo"
+tar -czf "$crafted_tree/archive.tar.gz" -C "$crafted_tree/files" .
+crafted_restore "a FIFO"
+rm "$crafted_tree/files/d/fifo"
+tar -czPf "$crafted_tree/archive.tar.gz" "$crafted_tree/files/d/f"
+crafted_restore "an absolute path"
+rm -rf "$crafted_tree"
+storage_expect_object "$public_url" "$object_path" "$object_file" image/png "$object_cache" "after the refused restores"
+
 
 # A backup of format 1 (before storage-xattrs.jsonl, like every backup made
 # before this version): the restore repairs the attributes from the

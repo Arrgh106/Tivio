@@ -1,9 +1,11 @@
 #!/bin/sh
 # Unit tests for the backup format (scripts/lib/backup.sh): the key
 # fingerprint, every reason for a restore to stop, and that ./tivio restore
-# stops before its first change. No containers: ./tivio runs against a fake
-# docker command that answers the read-only calls and records all others.
-# Needs openssl and sha256sum.
+# stops before its first change, also for a Storage archive with anything
+# but files and directories. No containers: ./tivio runs against a fake
+# docker command that answers the read-only calls (tar and storage-xattrs.js
+# run on this host) and records all others. Needs openssl, sha256sum, tar and
+# node.
 set -eu
 
 REPO=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -26,8 +28,18 @@ die() {
 
 SECRETS="$WORK/secrets.env"
 tivio_secret_value() { envfile_get "$SECRETS" "$1"; }
-tivio_backup_read() { cat "$1"; }
-tivio_backup_sums() { (cd "$1" && sha256sum -c SHA256SUMS >/dev/null 2>&1); }
+tivio_backup_read() {
+    [ -z "${READ_LOG:-}" ] || basename "$1" >> "$READ_LOG"
+    cat "$1"
+}
+# The Storage hooks of backup.sh on this host: tar, storage-xattrs.js.
+TIVIO_STORAGE_DIR="$WORK/storage-files"
+tivio_storage_run() { "$@"; }
+storage_xattrs() { node "$REPO/scripts/lib/storage-xattrs.js" "$1"; }
+tivio_check_storage_xattrs() {
+    node "$REPO/scripts/lib/storage-xattrs.js" check 3< "$1/storage.tar.gz" < "$1/$TIVIO_BACKUP_XATTRS"
+}
+MAKE_TAR="$REPO/tests/lib/make-tar.js"
 tivio_psql() { die "tivio_psql is not used in these tests"; }
 tivio_pg_tool() { die "tivio_pg_tool is not used in these tests"; }
 
@@ -51,6 +63,12 @@ expect_die() {
     fi
 }
 
+# verify_backup DIR COUNT: tivio_verify_backup with a new stage ($STAGE).
+verify_backup() {
+    STAGE=$(mktemp -d "$WORK/stage.XXXXXX")
+    tivio_verify_backup "$1" "$2" "$STAGE"
+}
+
 expect_ok() {
     expect_name=$1
     shift
@@ -62,12 +80,12 @@ expect_ok() {
 }
 
 # make_backup DIR COUNT: a backup of format 2 for the current secrets (fake
-# dump, archive and attributes: the checks never look inside them).
+# dump; a small Storage archive and its attributes).
 make_backup() {
     mkdir -p "$1"
     printf 'PGDMP fake dump\n' > "$1/database.dump"
-    printf 'fake archive\n' | gzip > "$1/storage.tar.gz"
-    printf '{"format":"tivio-storage-xattrs","version":1}\n' > "$1/storage-xattrs.jsonl"
+    node "$MAKE_TAR" '[{"name":"./","type":"dir"},{"name":"./stub/","type":"dir"},{"name":"./stub/a.png","content":"png"}]' > "$1/storage.tar.gz"
+    printf '{"format":"tivio-storage-xattrs","version":1}\n{"path":"stub/a.png","xattrs":{"user.supabase.content-type":"aW1hZ2UvcG5n"}}\n' > "$1/storage-xattrs.jsonl"
     tivio_write_manifest "$2" 0123456789abcdef unit > "$1/manifest.env"
     resum "$1"
 }
@@ -144,16 +162,16 @@ for secret_name in $TIVIO_SECRET_NAMES; do
 done
 pass "manifest contains no secret value"
 
-expect_ok "matching backup is accepted" tivio_verify_backup "$B" 17
-expect_die "other migration count" "backup has 17 migrations, this database has 18" tivio_verify_backup "$B" 18
-expect_die "unreadable current count" "cannot read the migration count" tivio_verify_backup "$B" ""
+expect_ok "matching backup is accepted" verify_backup "$B" 17
+expect_die "other migration count" "backup has 17 migrations, this database has 18" verify_backup "$B" 18
+expect_die "unreadable current count" "cannot read the migration count" verify_backup "$B" ""
 
 cp "$SECRETS" "$WORK/secrets.saved"
 envfile_set "$SECRETS" JWT_SECRET "$(openssl rand -hex 32)"
-expect_die "other JWT_SECRET" "backup was made with other secrets" tivio_verify_backup "$B" 17
+expect_die "other JWT_SECRET" "backup was made with other secrets" verify_backup "$B" 17
 cp "$WORK/secrets.saved" "$SECRETS"
 envfile_set "$SECRETS" TIVIO_SECRET_KEY "$(openssl rand -hex 32)"
-expect_die "other TIVIO_SECRET_KEY" "backup was made with other secrets" tivio_verify_backup "$B" 17
+expect_die "other TIVIO_SECRET_KEY" "backup was made with other secrets" verify_backup "$B" 17
 cp "$WORK/secrets.saved" "$SECRETS"
 
 # A backup of the launcher before the fingerprint existed.
@@ -162,93 +180,259 @@ mkdir -p "$O"
 cp "$B/database.dump" "$B/storage.tar.gz" "$O/"
 printf 'FORMAT_VERSION=1\nCREATED_AT=2026-11-01T00:00:00Z\nGIT_COMMIT=unknown\nMIGRATION_COUNT=17\n' > "$O/manifest.env"
 resum "$O"
-expect_die "backup without fingerprint is refused" "backup has no key fingerprint" tivio_verify_backup "$O" 17
+expect_die "backup without fingerprint is refused" "backup has no key fingerprint" verify_backup "$O" 17
 
 # Damaged and crafted backups.
 T="$WORK/backups/tampered"
 cp -R "$B" "$T"
 printf 'x' >> "$T/database.dump"
-expect_die "changed dump fails the checksum" "backup checksums do not match" tivio_verify_backup "$T" 17
+expect_die "changed dump fails the checksum" "backup checksums do not match" verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 sed -i 's/^MIGRATION_COUNT=17$/MIGRATION_COUNT=18/' "$T/manifest.env"
-expect_die "edited manifest fails the checksum" "backup checksums do not match" tivio_verify_backup "$T" 18
+expect_die "edited manifest fails the checksum" "backup checksums do not match" verify_backup "$T" 18
 
 rm -rf "$T"; cp -R "$B" "$T"
 sed -i '/^KEY_FINGERPRINT=/d; /^KEY_FINGERPRINT_KEYS=/d' "$T/manifest.env"
 resum "$T"
-expect_die "removed fingerprint is refused" "backup has no key fingerprint" tivio_verify_backup "$T" 17
+expect_die "removed fingerprint is refused" "backup has no key fingerprint" verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 sed -i 's/^KEY_FINGERPRINT_KEYS=.*/KEY_FINGERPRINT_KEYS=POSTGRES_PASSWORD/' "$T/manifest.env"
 resum "$T"
-expect_die "fingerprint over other keys is refused" "backup key fingerprint covers POSTGRES_PASSWORD" tivio_verify_backup "$T" 17
+expect_die "fingerprint over other keys is refused" "backup key fingerprint covers POSTGRES_PASSWORD" verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 sed -i '/^KEY_FINGERPRINT_KEYS=/d' "$T/manifest.env"
 resum "$T"
-expect_die "fingerprint without its key list is refused" "backup key fingerprint covers nothing" tivio_verify_backup "$T" 17
+expect_die "fingerprint without its key list is refused" "backup key fingerprint covers nothing" verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 sed -i 's/^KEY_FINGERPRINT=v1:/KEY_FINGERPRINT=v9:/' "$T/manifest.env"
 resum "$T"
-expect_die "unknown fingerprint version is refused" "invalid key fingerprint" tivio_verify_backup "$T" 17
+expect_die "unknown fingerprint version is refused" "invalid key fingerprint" verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 printf 'MIGRATION_COUNT=17\n' >> "$T/manifest.env"
 resum "$T"
-expect_die "duplicate manifest key is refused" "lists MIGRATION_COUNT more than once" tivio_verify_backup "$T" 17
+expect_die "duplicate manifest key is refused" "lists MIGRATION_COUNT more than once" verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 sed -i 's/^FORMAT_VERSION=2$/FORMAT_VERSION=3/' "$T/manifest.env"
 resum "$T"
-expect_die "other format is refused" "unsupported backup format: 3" tivio_verify_backup "$T" 17
+expect_die "other format is refused" "unsupported backup format: 3" verify_backup "$T" 17
 
 # Format 2 carries the Storage attributes; format 1 (without them) is
 # still restored, and the restore repairs them from the database.
 TIVIO_BACKUP_HAS_XATTRS=unset
-tivio_verify_backup "$B" 17 >/dev/null
+verify_backup "$B" 17 >/dev/null
 [ "$TIVIO_BACKUP_HAS_XATTRS" = yes ] && pass "format 2: attributes are restored" || fail "format 2: TIVIO_BACKUP_HAS_XATTRS=$TIVIO_BACKUP_HAS_XATTRS"
 rm -rf "$T"; cp -R "$B" "$T"
 rm "$T/storage-xattrs.jsonl"
 sed -i 's/^FORMAT_VERSION=2$/FORMAT_VERSION=1/' "$T/manifest.env"
 resum "$T"
 TIVIO_BACKUP_HAS_XATTRS=unset
-tivio_verify_backup "$T" 17 >/dev/null
+verify_backup "$T" 17 >/dev/null
 [ "$TIVIO_BACKUP_HAS_XATTRS" = no ] && pass "format 1 (no attributes) is accepted" || fail "format 1: TIVIO_BACKUP_HAS_XATTRS=$TIVIO_BACKUP_HAS_XATTRS"
 printf 'stray\n' > "$T/storage-xattrs.jsonl"
 TIVIO_BACKUP_HAS_XATTRS=unset
-tivio_verify_backup "$T" 17 >/dev/null
+verify_backup "$T" 17 >/dev/null
 [ "$TIVIO_BACKUP_HAS_XATTRS" = no ] && pass "format 1: an unlisted attributes file is ignored" || fail "format 1 with a stray file: TIVIO_BACKUP_HAS_XATTRS=$TIVIO_BACKUP_HAS_XATTRS"
 resum "$T"
-expect_die "format 1 manifest with format 2 files is refused" "backup format 1 does not match its files" tivio_verify_backup "$T" 17
+expect_die "format 1 manifest with format 2 files is refused" "backup format 1 does not match its files" verify_backup "$T" 17
 rm -rf "$T"; cp -R "$B" "$T"
 rm "$T/storage-xattrs.jsonl"
 resum "$T"
-expect_die "format 2 without the attributes file is refused" "backup format 2 does not match its files" tivio_verify_backup "$T" 17
+expect_die "format 2 without the attributes file is refused" "backup format 2 does not match its files" verify_backup "$T" 17
 rm -rf "$T"; cp -R "$B" "$T"
 printf 'x' >> "$T/storage-xattrs.jsonl"
-expect_die "changed attributes file fails the checksum" "backup checksums do not match" tivio_verify_backup "$T" 17
+expect_die "changed attributes file fails the checksum" "backup checksums do not match" verify_backup "$T" 17
 rm -rf "$T"; cp -R "$B" "$T"
 rm "$T/storage-xattrs.jsonl"
 ln -s "$B/storage-xattrs.jsonl" "$T/storage-xattrs.jsonl"
-expect_die "symlinked attributes file is refused" "backup is missing storage-xattrs.jsonl" tivio_verify_backup "$T" 17
+expect_die "symlinked attributes file is refused" "backup is missing storage-xattrs.jsonl" verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 printf 'secret\n' > "$WORK/outside"
 (cd "$T" && sha256sum database.dump storage.tar.gz manifest.env ../../outside > SHA256SUMS)
-expect_die "SHA256SUMS with other files is refused" "must list exactly" tivio_verify_backup "$T" 17
+expect_die "SHA256SUMS with other files is refused" "must list exactly" verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 rm "$T/storage.tar.gz"
 ln -s "$B/storage.tar.gz" "$T/storage.tar.gz"
-expect_die "symlinked backup file is refused" "backup is missing storage.tar.gz" tivio_verify_backup "$T" 17
+expect_die "symlinked backup file is refused" "backup is missing storage.tar.gz" verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 rm "$T/database.dump"
-expect_die "missing dump is refused" "backup is missing database.dump" tivio_verify_backup "$T" 17
-expect_die "missing directory is refused" "backup directory not found" tivio_verify_backup "$WORK/backups/none" 17
+expect_die "missing dump is refused" "backup is missing database.dump" verify_backup "$T" 17
+expect_die "missing directory is refused" "backup directory not found" verify_backup "$WORK/backups/none" 17
 
+
+# --- The stage: every file read once, checks and restore on the copy ---------
+
+READ_LOG="$WORK/reads"
+: > "$READ_LOG"
+verify_backup "$B" 17 >/dev/null
+tivio_check_storage_archive "$STAGE" >/dev/null
+unset READ_LOG
+reads=$(sort "$WORK/reads" | tr '\n' ' ')
+[ "$reads" = "SHA256SUMS database.dump manifest.env storage-xattrs.jsonl storage.tar.gz " ] &&
+    pass "stage: every backup file is read exactly once" || fail "stage: reads: $reads"
+for staged in database.dump storage.tar.gz storage-xattrs.jsonl manifest.env SHA256SUMS; do
+    cmp -s "$B/$staged" "$STAGE/$staged" || fail "stage: $staged differs from the backup"
+done
+pass "stage: the copies match the checked files"
+# A file swapped in the backup after the check: the stage keeps what was
+# checked, and everything later reads the stage.
+cp "$B/storage.tar.gz" "$WORK/archive.saved"
+node "$MAKE_TAR" '[{"name":"./evil","type":"symlink","link":"/etc/shadow"}]' > "$B/storage.tar.gz"
+expect_ok "stage: a file swapped after the check does not reach the checks" tivio_check_storage_archive "$STAGE"
+cmp -s "$WORK/archive.saved" "$STAGE/storage.tar.gz" && pass "stage: the staged archive is the checked one" || fail "stage: staged archive changed"
+cp "$WORK/archive.saved" "$B/storage.tar.gz"
+expect_die "stage is required" "no staging directory" tivio_verify_backup "$B" 17 "$WORK/no-stage"
+
+# --- The Storage archive: only files and directories --------------------------
+
+XATTRS_HEADER='{"format":"tivio-storage-xattrs","version":1}'
+# archive_case NAME PATTERN ENTRIES [XATTRS]: a backup whose archive holds
+# ENTRIES (tests/lib/make-tar.js) passes verify_backup; the archive check
+# dies with PATTERN (empty: succeeds). XATTRS: the attributes file (default:
+# a header only); "format1" drops it.
+archive_case() {
+    case_name=$1
+    case_pattern=$2
+    rm -rf "$T"; cp -R "$B" "$T"
+    node "$MAKE_TAR" "$3" > "$T/storage.tar.gz"
+    if [ "${4:-}" = format1 ]; then
+        rm "$T/storage-xattrs.jsonl"
+        sed -i 's/^FORMAT_VERSION=2$/FORMAT_VERSION=1/' "$T/manifest.env"
+    else
+        printf '%s\n' "${4:-$XATTRS_HEADER}" > "$T/storage-xattrs.jsonl"
+    fi
+    resum "$T"
+    verify_backup "$T" 17 >/dev/null
+    if [ -z "$case_pattern" ]; then
+        expect_ok "$case_name" tivio_check_storage_archive "$STAGE"
+    else
+        expect_die "$case_name" "$case_pattern" tivio_check_storage_archive "$STAGE"
+    fi
+}
+OTHER="holds something other than plain files and directories"
+LONG=$(printf 'n%.0s' $(seq 1 150))
+for format in 2 format1; do
+    extra=""
+    [ "$format" = 2 ] || extra=format1
+    archive_case "archive ($format): files and directories pass" "" '[{"name":"./","type":"dir"},{"name":"./d/","type":"dir"},{"name":"./d/f","content":"x"}]' $extra
+    archive_case "archive ($format): symbolic link refused" "$OTHER" '[{"name":"./d/","type":"dir"},{"name":"./d/l","type":"symlink","link":"/config/secrets.env"}]' $extra
+    archive_case "archive ($format): hard link refused" "$OTHER" '[{"name":"./f","content":"x"},{"name":"./h","type":"hardlink","link":"./f"}]' $extra
+    archive_case "archive ($format): FIFO refused" "$OTHER" '[{"name":"./p","type":"fifo"}]' $extra
+    archive_case "archive ($format): character device refused" "$OTHER" '[{"name":"./c","type":"chardev"}]' $extra
+    archive_case "archive ($format): block device refused" "$OTHER" '[{"name":"./b","type":"blockdev"}]' $extra
+    archive_case "archive ($format): absolute path refused" "$OTHER" '[{"name":"/etc/cron.d/x","content":"x"}]' $extra
+    archive_case "archive ($format): .. component refused" "$OTHER" '[{"name":"./d/../../x","content":"x"}]' $extra
+    archive_case "archive ($format): .. in a pax path refused" "Storage archive" '[{"name":"../x","header":"pax","content":"x"}]' $extra
+    archive_case "archive ($format): long names pass" "" "[{\"name\":\"./$LONG/v1\",\"content\":\"x\"}]" $extra
+done
+printf 'not gzip\n' > "$WORK/not-gzip"
+rm -rf "$T"; cp -R "$B" "$T"; cp "$WORK/not-gzip" "$T/storage.tar.gz"; resum "$T"
+verify_backup "$T" 17 >/dev/null
+expect_die "archive: unreadable archive refused" "cannot be read" tivio_check_storage_archive "$STAGE"
+# Every tar step counts (the name listing's status was once awk's).
+verify_backup "$B" 17 >/dev/null
+names_tar_fails() {
+    tivio_storage_run() { case "$*" in "tar -tzf -") cat >/dev/null; return 2 ;; *) "$@" ;; esac; }
+    tivio_check_storage_archive "$STAGE"
+}
+expect_die "archive: a failing name listing stops the restore" "cannot be read" names_tar_fails
+listing_tar_fails() {
+    tivio_storage_run() { case "$*" in "tar -tvzf -") cat >/dev/null; return 2 ;; *) "$@" ;; esac; }
+    tivio_check_storage_archive "$STAGE"
+}
+expect_die "archive: a failing verbose listing stops the restore" "cannot be read" listing_tar_fails
+# The attributes file must name regular files of the archive, exactly.
+archive_case "archive: attributes of a file in the archive pass" "" '[{"name":"./a.png","content":"x"}]' \
+    "$XATTRS_HEADER
+{\"path\":\"a.png\",\"xattrs\":{\"user.a\":\"eA==\"}}"
+archive_case "archive: attributes of a missing file refused" "is invalid; nothing was changed" '[{"name":"./a.png","content":"x"}]' \
+    "$XATTRS_HEADER
+{\"path\":\"b.png\",\"xattrs\":{\"user.a\":\"eA==\"}}"
+grep -q 'names no regular file of its archive: "b.png"' "$WORK/err" && pass "archive: the message names the object path" || fail "archive: message: $(cat "$WORK/err")"
+# Object names with a line break: backed up and restored like any other.
+archive_case "archive: a name with a line break passes, with its attributes" "" '[{"name":"./d/","type":"dir"},{"name":"./d/a\nb.png/v1","content":"x"}]' \
+    "$XATTRS_HEADER
+{\"path\":\"d/a\\nb.png/v1\",\"xattrs\":{\"user.a\":\"eA==\"}}"
+
+# tar's listings as busybox prints them: a line break in a name continues on
+# the next line; that line has no mode string and carries no type.
+expect_problem() {
+    printf '%s\n' "$2" > "$WORK/listing"
+    printf '%s\n' "$3" > "$WORK/names"
+    got=$(tivio_storage_listing_problem "$WORK/listing" "$WORK/names")
+    [ "$got" = "$4" ] && pass "listing: $1" || fail "listing: $1: got [$got], expected [$4]"
+}
+D='0/0 3 2026-11-29 12:00:00'
+expect_problem "files and directories" "drwxr-xr-x $D ./
+-rw-r--r-- $D ./a" "./
+./a" ""
+expect_problem "a name with a line break" "drwxr-xr-x $D ./
+-rw-r--r-- $D ./a
+b.png/v1" "./
+./a
+b.png/v1" ""
+expect_problem "set-id and sticky modes are files and directories" "-rwsr-sr-x $D ./s
+drwxrwxrwt $D ./t/" "./s
+./t/" ""
+expect_problem "symbolic link" "lrwxrwxrwx $D ./l -> /etc/shadow" "./l" "type"
+expect_problem "busybox hard link" "-rw-r--r-- $D ./h -> ./f" "./h" "link"
+expect_problem "hard link behind a line break" "-rw-r--r-- $D ./h
+x -> ./f" "./h
+x" "link"
+expect_problem "GNU hard link" "hrw-r--r-- root/root 0 2026-11-29 12:00 ./h link to ./f" "./h" "type"
+expect_problem "FIFO" "prw-r--r-- $D ./p" "./p" "type"
+expect_problem "FIFO with a line break in its owner" "prw-r--r-- a
+b/0 0 2026-11-29 12:00:00 ./p" "./p" "type"
+expect_problem "device" "crw-r--r-- $D ./c" "./c" "type"
+expect_problem "a listing that starts with no entry" "garbage" "" "listing"
+expect_problem "absolute path" "-rw-r--r-- $D /etc/x" "/etc/x" "path"
+expect_problem ".. component" "-rw-r--r-- $D ./a/../../x" "./a/../../x" "path"
+expect_problem ".. after a line break" "-rw-r--r-- $D ./a
+../x" "./a
+../x" "path"
+
+# The extraction: empties the directory, no set-id bits, readable
+# directories, root 0750, and refuses links that got through (exit 3).
+mkdir -p "$TIVIO_STORAGE_DIR/old"
+printf 'old' > "$TIVIO_STORAGE_DIR/old/file"
+mkdir -p "$WORK/extract-src/locked/inner"
+printf 'x' > "$WORK/extract-src/locked/inner/f"
+printf 'x' > "$WORK/extract-src/setid"
+chmod 6755 "$WORK/extract-src/setid"
+chmod 0000 "$WORK/extract-src/locked/inner"
+tar -czf "$WORK/extract.tar.gz" -C "$WORK/extract-src" .
+chmod 0755 "$WORK/extract-src/locked/inner"
+mkdir -p "$WORK/extract-stage"
+cp "$WORK/extract.tar.gz" "$WORK/extract-stage/storage.tar.gz"
+if tivio_extract_storage_archive "$WORK/extract-stage" 2> "$WORK/err"; then
+    if [ ! -e "$TIVIO_STORAGE_DIR/old" ] && [ -f "$TIVIO_STORAGE_DIR/locked/inner/f" ] &&
+        [ "$(stat -c %a "$TIVIO_STORAGE_DIR")" = 750 ] && [ "$(stat -c %a "$TIVIO_STORAGE_DIR/setid")" = 755 ] &&
+        [ -r "$TIVIO_STORAGE_DIR/locked/inner" ] && [ -x "$TIVIO_STORAGE_DIR/locked/inner" ]; then
+        pass "extract: replaces the files, resets the modes"
+    else
+        fail "extract: result: $(ls -laR "$TIVIO_STORAGE_DIR")"
+    fi
+else
+    fail "extract: $(cat "$WORK/err")"
+fi
+mkdir -p "$WORK/link-src"
+ln -s /etc/hostname "$WORK/link-src/l"
+tar -czf "$WORK/extract-stage/storage.tar.gz" -C "$WORK/link-src" .
+if tivio_extract_storage_archive "$WORK/extract-stage" 2> "$WORK/err"; then
+    fail "extract: a link in the archive was accepted"
+elif grep -q "contain links or special files" "$WORK/err"; then
+    pass "extract: links that got through are refused"
+else
+    fail "extract: link: $(cat "$WORK/err")"
+fi
 # --- Writing a backup and replacing the database -----------------------------
 
 tivio_backup_write() { cat > "$1"; }
@@ -336,28 +520,54 @@ case "$*" in
     "compose config --services") printf 'db\nauth\nrest\nstorage\ntivio\n' ;;
     *"psql -U supabase_admin -d postgres -Atc select count(*) from tivio_migrations.schema_migrations") echo "$FAKE_COUNT" ;;
     *" pg_dump "*) echo "PGDMP fake dump" ;;
-    "compose run "*"storage-xattrs.js check"*)
-        [ "${FAKE_XATTRS_CHECK:-ok}" = ok ] || { echo "storage-xattrs: line 2 of the Storage metadata of the backup has an invalid path" >&2; exit 1; }
-        ;;
-    "compose run "*"storage-xattrs.js dump /var/lib/storage")
-        printf '{"format":"tivio-storage-xattrs","version":1}\n'
-        ;;
     "compose run "*)
-        # The Storage archive of create_backup: -v TARGET:/backup:z.
-        previous=""
-        for argument in "$@"; do
-            if [ "$previous" = "-v" ]; then
-                case "$argument" in
-                    *:/backup:z) echo "fake archive" | gzip > "${argument%:/backup:z}/storage.tar.gz" ;;
-                esac
-            fi
-            previous=$argument
+        # docker compose run [OPTION...] storage ARG...: the read-only calls
+        # of a restore's checks run here (tar, storage-xattrs.js archive and
+        # check on the stage mounted at /stage); the Storage archive of
+        # create_backup (-v TARGET:/backup:z) is a real, empty one.
+        shift 2
+        entrypoint=""
+        stage=""
+        backup_target=""
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --entrypoint) entrypoint=$2; shift 2 ;;
+                -v)
+                    case "$2" in
+                        *:/stage:ro,z) stage=${2%:/stage:ro,z} ;;
+                        *:/backup:z) backup_target=${2%:/backup:z} ;;
+                    esac
+                    shift 2
+                    ;;
+                -e) shift 2 ;;
+                storage) shift; break ;;
+                *) shift ;;
+            esac
         done
+        case "$entrypoint $*" in
+            "tar -tvzf -"|"tar -tzf -") exec tar "$@" ;;
+            "env "*"storage-xattrs.js archive "*) exec node "$FAKE_XATTRS_JS" archive ;;
+            "env "*"storage-xattrs.js dump /var/lib/storage") printf '{"format":"tivio-storage-xattrs","version":1}\n' ;;
+            "sh -c "*"storage-xattrs.js check"*)
+                [ "${FAKE_XATTRS_CHECK:-ok}" = ok ] || { echo "storage-xattrs: line 2 of the Storage metadata of the backup has an invalid path" >&2; exit 1; }
+                exec node "$FAKE_XATTRS_JS" check 3< "$stage/storage.tar.gz" < "$stage/storage-xattrs.jsonl"
+                ;;
+            *)
+                [ -z "$backup_target" ] || node "$FAKE_MAKE_TAR" '[{"name":"./","type":"dir"}]' > "$backup_target/storage.tar.gz"
+                cat > /dev/null
+                ;;
+        esac
         ;;
     *) exit 0 ;;
 esac
 EOF
 chmod +x "$P/bin/docker"
+FAKE_XATTRS_JS="$REPO/scripts/lib/storage-xattrs.js"
+FAKE_MAKE_TAR=$MAKE_TAR
+export FAKE_XATTRS_JS FAKE_MAKE_TAR
+# Docker calls of a restore that change nothing: the version, the migration
+# count, and the checks of the staged Storage archive and metadata.
+READ_ONLY_CALLS='^compose version( --short)?$|select count\(\*\) from tivio_migrations\.schema_migrations$|--entrypoint tar storage -tv?zf -$|storage-xattrs\.js (archive|check)'
 
 # A backup of this project (its .env secrets).
 SECRETS="$P/.env"
@@ -380,7 +590,7 @@ run_restore() {
         return
     fi
     grep -Fq -- "$run_pattern" "$WORK/err" || { fail "$run_name: unexpected message: $(cat "$WORK/err")"; return; }
-    unexpected=$(grep -Ev '^compose version( --short)?$|select count\(\*\) from tivio_migrations\.schema_migrations$' "$FAKE_LOG" || true)
+    unexpected=$(grep -Ev "$READ_ONLY_CALLS" "$FAKE_LOG" || true)
     [ -z "$unexpected" ] || { fail "$run_name: changing docker calls: $unexpected"; return; }
     [ "$(sha256sum < "$P/.env")" = "$env_before" ] || { fail "$run_name: .env changed"; return; }
     [ "$(ls "$P/backups")" = "$backups_before" ] || { fail "$run_name: a backup was written"; return; }
@@ -402,6 +612,41 @@ mkdir -p "$P/backups/old"
 cp "$O"/* "$P/backups/old/"
 run_restore "launcher: backup without fingerprint" "backup has no key fingerprint" 17 backups/old --yes
 run_restore "launcher: unknown option" "unknown restore option: --force" 17 backups/tivio-unit --yes --force
+# A Storage archive with anything but files and directories below its root
+# stops ./tivio restore before the first change, in format 2 and 1.
+# launcher_archive NAME ENTRIES [format1]: such a backup of this project.
+launcher_archive() {
+    rm -rf "$P/backups/$1"
+    cp -R "$P/backups/tivio-unit" "$P/backups/$1"
+    node "$MAKE_TAR" "$2" > "$P/backups/$1/storage.tar.gz"
+    if [ "${3:-}" = format1 ]; then
+        rm "$P/backups/$1/storage-xattrs.jsonl"
+        sed -i 's/^FORMAT_VERSION=2$/FORMAT_VERSION=1/' "$P/backups/$1/manifest.env"
+    else
+        printf '%s\n' "$XATTRS_HEADER" > "$P/backups/$1/storage-xattrs.jsonl"
+    fi
+    resum "$P/backups/$1"
+}
+for format in 2 format1; do
+    extra=""
+    [ "$format" = 2 ] || extra=format1
+    launcher_archive bad-symlink '[{"name":"./d/","type":"dir"},{"name":"./d/l","type":"symlink","link":"/etc/shadow"}]' $extra
+    run_restore "launcher ($format): archive with a symbolic link" "$OTHER" 17 backups/bad-symlink --yes
+    launcher_archive bad-hardlink '[{"name":"./f","content":"x"},{"name":"./h","type":"hardlink","link":"./f"}]' $extra
+    run_restore "launcher ($format): archive with a hard link" "$OTHER" 17 backups/bad-hardlink --yes
+    launcher_archive bad-fifo '[{"name":"./p","type":"fifo"}]' $extra
+    run_restore "launcher ($format): archive with a FIFO" "$OTHER" 17 backups/bad-fifo --yes
+    launcher_archive bad-device '[{"name":"./c","type":"chardev"}]' $extra
+    run_restore "launcher ($format): archive with a device" "$OTHER" 17 backups/bad-device --yes
+    launcher_archive bad-absolute '[{"name":"/etc/cron.d/x","content":"x"}]' $extra
+    run_restore "launcher ($format): archive with an absolute path" "$OTHER" 17 backups/bad-absolute --yes
+    launcher_archive bad-dotdot '[{"name":"./d/../../x","content":"x"}]' $extra
+    run_restore "launcher ($format): archive with a .. component" "$OTHER" 17 backups/bad-dotdot --yes
+done
+rm -rf "$P/backups"/bad-*
+[ -z "$(ls -A "$P/backups" | grep '^\.restore\.' || true)" ] && pass "launcher: the stage is removed after a refused restore" ||
+    fail "launcher: stage left behind: $(ls -A "$P/backups")"
+
 
 # The accepted case gets past every check to the first change (stopping
 # the services); the fake docker cannot do the rest.
@@ -426,7 +671,7 @@ if (cd "$P" && FAKE_XATTRS_CHECK=fail PATH="$P/bin:$PATH" COMPOSE_FILE=compose.y
     fail "launcher: invalid Storage metadata: restore succeeded"
 elif ! grep -q 'is invalid; nothing was changed' "$WORK/err"; then
     fail "launcher: invalid Storage metadata: unexpected message: $(cat "$WORK/err")"
-elif unexpected=$(grep -Ev '^compose version( --short)?$|select count\(\*\) from tivio_migrations\.schema_migrations$|storage-xattrs\.js check' "$FAKE_LOG"); then
+elif unexpected=$(grep -Ev "$READ_ONLY_CALLS" "$FAKE_LOG"); then
     fail "launcher: invalid Storage metadata: changing docker calls: $unexpected"
 elif [ "$(sha256sum < "$P/.env")" != "$env_before" ] || [ "$(ls "$P/backups")" != "$backups_before" ]; then
     fail "launcher: invalid Storage metadata: .env or backups changed"

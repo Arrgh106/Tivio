@@ -59,7 +59,12 @@ Die Wiederherstellung:
 Alle Prüfungen kommen vor der ersten Änderung; schlägt eine fehl, bleibt alles
 unverändert.
 
-1. prüft, ob alle Dateien vorhanden sind und die Prüfsummen stimmen;
+1. kopiert die Dateien der Sicherung einmal in ein privates Verzeichnis
+   neben den Sicherungen (`backups/.restore.*`, danach gelöscht; es braucht
+   Platz für eine weitere Kopie der Sicherung) und prüft dort, ob alle
+   Dateien vorhanden sind und die Prüfsummen stimmen. Jeder weitere Schritt
+   liest nur diese Kopie, eine während der Wiederherstellung geänderte Datei
+   kommt also nicht an den Prüfungen vorbei;
 2. lehnt eine Sicherung mit einer anderen Anzahl von Migrationen ab: in
    dieselbe Version wiederherstellen;
 3. lehnt eine Sicherung ab, die mit anderen Schlüsseln erstellt wurde. Der
@@ -67,12 +72,18 @@ unverändert.
    `TIVIO_SECRET_KEY` ab; er ist ein gesalzener Hash, nicht die Schlüssel.
    Stell in eine Installation wieder her, die mit der `.env` der gesicherten
    eingerichtet wurde. Eine Sicherung ohne Fingerabdruck wird ebenfalls
-   abgelehnt; außerdem prüft sie `storage-xattrs.jsonl` Zeile für Zeile
-   gegen das Archiv;
+   abgelehnt; außerdem prüft sie, dass das Storage-Archiv nur einfache
+   Dateien und Verzeichnisse unterhalb seiner Wurzel enthält (keine
+   symbolischen oder harten Links, Geräte, FIFOs, absoluten Pfade oder
+   `..`), und `storage-xattrs.jsonl` Zeile für Zeile gegen das Archiv.
+   Objektnamen mit Zeilenumbruch werden wie alle anderen wiederhergestellt;
 4. erstellt eine **Sicherheitskopie** des aktuellen Stands, ebenfalls unter
    `backups/`;
 5. ersetzt die Daten (in einer Transaktion: schlägt sie fehl, bleibt die
-   Datenbank unverändert) und die Storage-Dateien samt ihren Metadaten;
+   Datenbank unverändert) und die Storage-Dateien samt ihren Metadaten
+   (Besitzer werden nicht aus dem Archiv übernommen, Set-User/Group-ID-Bits
+   entfernt, und alles außer Dateien und Verzeichnissen nach dem Entpacken
+   bricht die Wiederherstellung ab);
 6. setzt Content-Type und Cache-Control jeder Storage-Datei, der sie noch
    fehlen, aus der wiederhergestellten Datenbank (die Ausgabezeile
    `OK  Storage metadata checked for N objects, M files repaired`);

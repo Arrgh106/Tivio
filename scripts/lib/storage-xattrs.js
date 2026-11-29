@@ -11,13 +11,22 @@
 //
 //   node storage-xattrs.js dump DIR     the user.* attributes of every regular
 //                                       file below DIR, to stdout
+//   node storage-xattrs.js archive      stdin: the Storage archive of a
+//                                       backup (storage.tar.gz). Reads the
+//                                       tar headers itself (names exactly,
+//                                       also with line breaks) and fails
+//                                       unless every entry is a regular file
+//                                       or a directory below the archive's
+//                                       root (no links, devices, FIFOs,
+//                                       absolute paths or .. components).
 //   node storage-xattrs.js check        stdin: such a dump from a backup;
-//                                       fd 3: `tar -tvzf` of the backup's
-//                                       Storage archive. Checks every line
-//                                       (format, paths, names, values, sizes)
-//                                       and that each path is a regular file
-//                                       of the archive. Changes nothing: run
-//                                       it before the restore changes data.
+//                                       fd 3: the backup's Storage archive.
+//                                       The archive checks above, then every
+//                                       line of the dump (format, paths,
+//                                       names, values, sizes) and that each
+//                                       path is a regular file of the
+//                                       archive. Changes nothing: run it
+//                                       before the restore changes data.
 //   node storage-xattrs.js apply DIR    set the attributes of a dump (stdin)
 //                                       on the files below DIR (the same
 //                                       checks again, defensively)
@@ -32,6 +41,7 @@
 
 const fs = require('fs')
 const path = require('path')
+const zlib = require('zlib')
 
 const HEADER = { format: 'tivio-storage-xattrs', version: 1 }
 const CONTENT_TYPE = 'user.supabase.content-type'
@@ -59,11 +69,13 @@ function warn (message) {
 }
 
 const [command, rootArgument] = process.argv.slice(2)
-if (!['dump', 'check', 'apply', 'repair'].includes(command) || (command !== 'check' && !rootArgument)) {
-  fail('usage: storage-xattrs.js dump|apply|repair DIR, or check (stdin: dump, fd 3: tar -tvzf listing)')
+// archive and check read only their inputs (a directory argument is ignored).
+const WITHOUT_ROOT = ['archive', 'check']
+if (!['dump', 'archive', 'check', 'apply', 'repair'].includes(command) || (!WITHOUT_ROOT.includes(command) && !rootArgument)) {
+  fail('usage: storage-xattrs.js dump|apply|repair DIR, archive (stdin: storage.tar.gz), or check (stdin: dump, fd 3: storage.tar.gz)')
 }
 let root = null
-if (command !== 'check') {
+if (!WITHOUT_ROOT.includes(command)) {
   try {
     root = fs.realpathSync(rootArgument)
     if (!fs.lstatSync(root).isDirectory()) fail(`not a directory: ${rootArgument}`)
@@ -71,7 +83,7 @@ if (command !== 'check') {
     fail(`cannot open ${rootArgument}: ${error.message}`)
   }
 }
-const xattr = command === 'check' ? null : require('fs-xattr')
+const xattr = WITHOUT_ROOT.includes(command) ? null : require('fs-xattr')
 
 // Every regular file below root, as a path relative to it ('/' separated).
 // Dirent types come from lstat: links are neither files nor directories.
@@ -223,31 +235,177 @@ function dump () {
   process.stderr.write(`OK  Storage metadata of ${count} files saved\n`)
 }
 
-// The regular files of a `tar -tvf` listing (busybox or GNU) on fd 3,
-// without the leading "./". Links ("NAME -> TARGET", hard links too) and
-// directories are not files.
-async function archiveFiles () {
-  let listing
-  try {
-    listing = fs.fstatSync(3)
-  } catch {
-    listing = null
-  }
-  if (listing === null || !(listing.isFile() || listing.isFIFO())) fail('check needs the archive listing (tar -tvzf) on fd 3')
-  const stream = fs.createReadStream(null, { fd: 3 })
-  const files = new Set()
-  await readLines(stream, 'the archive listing', (text) => {
-    const match = /^(\S)\S*\s+\S+\s+\d+\s+\S+\s+\S+ (.*)$/.exec(text)
-    if (match === null || match[1] !== '-' || match[2].includes(' -> ')) return
-    files.add(match[2].replace(/^(\.\/)+/, ''))
+// readArchive(stream): the entries of a gzip-compressed tar archive, read
+// from its headers (ustar with prefix, GNU long names, pax path records:
+// what busybox and GNU tar write and read), so that names with line breaks
+// come out exactly. Fails on the first entry that is not a regular file or a
+// directory, on absolute paths, on .. components and on a damaged or
+// truncated archive. Resolves to the set of regular files, as paths relative
+// to the archive's root (without "./").
+function readArchive (stream) {
+  const what = 'the Storage archive of the backup'
+  return new Promise((resolve, reject) => {
+    const files = new Set()
+    let pending = Buffer.alloc(0)
+    // After a header: `remaining` data bytes of the entry, then `padding`
+    // bytes up to the next 512-byte block. The data of a GNU long name ('L')
+    // or a pax header ('x') is collected, any other is skipped.
+    let remaining = 0
+    let padding = 0
+    let collect = null
+    let collected = []
+    let longName = null
+    let paxPath = null
+    let ended = false
+    const number = (block, offset, length) => {
+      if (block[offset] & 0x80) {
+        // base-256 (GNU tar, sizes of 8 GiB and more)
+        let value = 0
+        for (let index = offset + 1; index < offset + length; index++) value = value * 256 + block[index]
+        if (!Number.isSafeInteger(value)) fail(`${what} has an entry that is too large`)
+        return value
+      }
+      const text = block.subarray(offset, offset + length).toString('latin1').replace(/[\0 ]+$/, '').replace(/^ +/, '')
+      if (text === '') return 0
+      if (!/^[0-7]+$/.test(text)) fail(`${what} has a damaged header`)
+      return parseInt(text, 8)
+    }
+    const cstring = (block, offset, length) => {
+      const field = block.subarray(offset, offset + length)
+      const end = field.indexOf(0)
+      return (end === -1 ? field : field.subarray(0, end)).toString('utf8')
+    }
+    const entry = (name, type) => {
+      const shown = JSON.stringify(name)
+      if (name === '' || name.includes('\0')) fail(`${what} has an entry without a usable name`)
+      if (name.startsWith('/')) fail(`${what} has an absolute path: ${shown}`)
+      const parts = name.split('/')
+      if (parts.includes('..')) fail(`${what} has a path with "..": ${shown}`)
+      const relative = parts.filter((part) => part !== '' && part !== '.').join('/')
+      if (type === 'file') {
+        if (relative === '') fail(`${what} has a file without a name`)
+        files.add(relative)
+      } else if (type !== 'directory') {
+        fail(`${what} holds something other than plain files and directories (${type}): ${shown}`)
+      }
+    }
+    const finishCollect = () => {
+      const data = Buffer.concat(collected)
+      if (collect === 'L') {
+        const end = data.indexOf(0)
+        longName = (end === -1 ? data : data.subarray(0, end)).toString('utf8')
+      } else {
+        // pax records: "LENGTH key=value\n"
+        let offset = 0
+        while (offset < data.length) {
+          const space = data.indexOf(32, offset)
+          if (space === -1) fail(`${what} has a damaged pax header`)
+          const length = parseInt(data.subarray(offset, space).toString('latin1'), 10)
+          if (!Number.isSafeInteger(length) || length <= space - offset || offset + length > data.length) fail(`${what} has a damaged pax header`)
+          const record = data.subarray(space + 1, offset + length - 1).toString('utf8')
+          const equals = record.indexOf('=')
+          if (equals === -1) fail(`${what} has a damaged pax header`)
+          if (record.slice(0, equals) === 'path') paxPath = record.slice(equals + 1)
+          offset += length
+        }
+      }
+      collect = null
+      collected = []
+    }
+    const header = (block) => {
+      if (block.every((byte) => byte === 0)) {
+        ended = true
+        return
+      }
+      let sum = 0
+      for (let index = 0; index < 512; index++) sum += index >= 148 && index < 156 ? 32 : block[index]
+      if (number(block, 148, 8) !== sum) fail(`${what} has a damaged header (checksum)`)
+      const size = number(block, 124, 12)
+      const flag = String.fromCharCode(block[156])
+      remaining = size
+      padding = (512 - (size % 512)) % 512
+      if (flag === 'L' || flag === 'x') {
+        if (size > MAX_LINE) fail(`${what} has an oversized ${flag === 'L' ? 'long name' : 'pax header'}`)
+        collect = flag
+        collected = []
+        if (size === 0) finishCollect()
+        return
+      }
+      let name
+      if (longName !== null) {
+        name = longName
+      } else {
+        name = cstring(block, 0, 100)
+        const prefix = cstring(block, 345, 155)
+        if (prefix !== '') name = prefix.endsWith('/') ? prefix + name : `${prefix}/${name}`
+      }
+      if (paxPath !== null) name = paxPath
+      longName = null
+      paxPath = null
+      let type
+      if (flag === '0' || flag === '\0' || flag === '7') type = 'file'
+      else if (flag === '5') type = 'directory'
+      else if (flag === '1') type = 'hard link'
+      else if (flag === '2') type = 'symbolic link'
+      else if (flag === '3' || flag === '4') type = 'device'
+      else if (flag === '6') type = 'FIFO'
+      else type = `entry type ${JSON.stringify(flag)}`
+      entry(name, type)
+    }
+    const gunzip = zlib.createGunzip()
+    gunzip.on('data', (chunk) => {
+      if (ended) return
+      let data = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk
+      while (!ended) {
+        if (remaining > 0 || padding > 0) {
+          const inData = remaining > 0
+          const take = Math.min(inData ? remaining : padding, data.length)
+          if (take === 0) break
+          if (inData) {
+            if (collect !== null) collected.push(Buffer.from(data.subarray(0, take)))
+            remaining -= take
+            if (remaining === 0 && collect !== null) finishCollect()
+          } else {
+            padding -= take
+          }
+          data = data.subarray(take)
+          continue
+        }
+        if (data.length < 512) break
+        header(data.subarray(0, 512))
+        data = data.subarray(512)
+      }
+      pending = ended ? Buffer.alloc(0) : Buffer.from(data)
+    })
+    gunzip.on('end', () => {
+      if (collect !== null || longName !== null || paxPath !== null ||
+          (!ended && (remaining > 0 || padding > 0 || pending.length > 0))) {
+        fail(`${what} is truncated`)
+      }
+      resolve(files)
+    })
+    gunzip.on('error', (error) => fail(`${what} cannot be read: ${error.message}`))
+    stream.on('error', reject)
+    stream.pipe(gunzip)
   })
-  return files
+}
+
+async function archive () {
+  const files = await readArchive(process.stdin)
+  process.stdout.write(`OK  Storage archive of the backup (${files.size} files; only files and directories)\n`)
 }
 
 async function check () {
-  const files = await archiveFiles()
+  let archiveInput
+  try {
+    archiveInput = fs.fstatSync(3)
+  } catch {
+    archiveInput = null
+  }
+  if (archiveInput === null || !(archiveInput.isFile() || archiveInput.isFIFO())) fail('check needs the Storage archive (storage.tar.gz) on fd 3')
+  const files = await readArchive(fs.createReadStream(null, { fd: 3 }))
   const count = await readDump((relative, _attributes, number) => {
-    if (!files.has(relative)) fail(`line ${number} of the Storage metadata of the backup names no regular file of its archive`)
+    if (!files.has(relative)) fail(`line ${number} of the Storage metadata of the backup names no regular file of its archive: ${JSON.stringify(relative)}`)
   })
   process.stdout.write(`OK  Storage metadata of the backup (${count} files)\n`)
 }
@@ -255,7 +413,7 @@ async function check () {
 async function apply () {
   const count = await readDump((relative, attributes, number) => {
     const file = safeFile(relative)
-    if (file === null) fail(`line ${number} of the Storage metadata names no regular file of the archive`)
+    if (file === null) fail(`line ${number} of the Storage metadata names no regular file of the archive: ${JSON.stringify(relative)}`)
     for (const [name, value] of attributes) xattr.setSync(file, name, value)
   })
   process.stdout.write(`OK  Storage metadata of ${count} files restored\n`)
@@ -327,7 +485,7 @@ async function repair () {
   process.stdout.write(message + '\n')
 }
 
-const run = { dump, check, apply, repair }[command]
+const run = { dump, archive, check, apply, repair }[command]
 Promise.resolve()
   .then(run)
   .catch((error) => fail(error && error.message ? error.message : String(error)))

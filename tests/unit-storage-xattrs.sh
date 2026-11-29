@@ -1,7 +1,9 @@
 #!/bin/sh
 # Unit tests for scripts/lib/storage-xattrs.js (the extended attributes of the
 # Storage files in backups): dump, a busybox tar round trip that loses them,
-# check (the whole file against the archive listing, before any change),
+# check (the whole file against the archive, before any change), archive
+# (the archive's entries: busybox archives with links, FIFOs, line breaks and
+# long names), the archive checks and the extraction of backup.sh on busybox,
 # apply, repair from storage.objects rows, and the refusals (links, paths
 # outside the directory, unknown formats, other attribute namespaces). Runs
 # in the pinned Storage image (STORAGE_IMAGE of versions.env, its Node and
@@ -18,6 +20,10 @@ trap 'docker volume rm -f "$VOLUME" >/dev/null 2>&1 || true' EXIT
 # The script runs in the container; the test steps are a sh script there too,
 # so that the paths stay inside the container (also with Git Bash on Windows).
 script=$(cat "$REPO/scripts/lib/storage-xattrs.js")
+# backup.sh (its archive checks and extraction) goes onto the volume (too
+# large for a variable on the Windows command line).
+MSYS_NO_PATHCONV=1 docker run --rm -i --entrypoint sh -v "$VOLUME:/data" "$STORAGE_IMAGE" \
+    -c 'cat > /data/backup.sh' < "$REPO/scripts/lib/backup.sh"
 MSYS_NO_PATHCONV=1 docker run --rm -i \
     --entrypoint sh \
     -e NODE_PATH=/app/node_modules \
@@ -106,28 +112,65 @@ expect_fail "apply: refuses broken lines" "not JSON" x apply "$R" < /tmp/bad
 printf '{"format":"tivio-storage-xattrs","version":1}\n{"path":"stub/stub/plain/noattr","xattrs":{"user.a":"not base64!"}}\n' > /tmp/bad
 expect_fail "apply: refuses a value that is not base64" "invalid attribute" x apply "$R" < /tmp/bad
 
-# check: the whole file before any change, against the archive listing.
-tar -tvzf /tmp/s.tar.gz > /tmp/listing
+# check: the whole file before any change, against the archive itself (fd 3).
 H='{"format":"tivio-storage-xattrs","version":1}'
-x check 3< /tmp/listing < /tmp/dump.jsonl > /tmp/check.out 2>&1 &&
+x check 3< /tmp/s.tar.gz < /tmp/dump.jsonl > /tmp/check.out 2>&1 &&
     grep -q 'OK  Storage metadata of the backup (2 files)' /tmp/check.out && pass "check: the dump of the archive passes" || fail "check: $(cat /tmp/check.out)"
-expect_fail "check: needs the listing" "on fd 3" x check < /tmp/dump.jsonl
+expect_fail "check: needs the archive" "on fd 3" x check < /tmp/dump.jsonl
 check_bad() {
-    expect_fail "check: $1" "$2" x check 3< /tmp/listing < /tmp/bad
+    expect_fail "check: $1" "$2" x check 3< /tmp/s.tar.gz < /tmp/bad
 }
 printf '%s\n{"path":"stub/stub/missing/v9","xattrs":{"user.a":"eA=="}}\n' "$H" > /tmp/bad
 check_bad "refuses a path that is not in the archive" "names no regular file of its archive"
 printf '%s\n{"path":"stub/stub/avatars/a.png","xattrs":{"user.a":"eA=="}}\n' "$H" > /tmp/bad
 check_bad "refuses a directory of the archive" "names no regular file of its archive"
-mkdir -p /tmp/lt/d && printf 'f' > /tmp/lt/d/f && ln -s f /tmp/lt/d/sl && ln /tmp/lt/d/f /tmp/lt/d/hl
-tar -czf /tmp/lt.tar.gz -C /tmp/lt . && tar -tvzf /tmp/lt.tar.gz > /tmp/lt.listing
-# busybox lists one of the two hard-linked names as "NAME -> TARGET".
-hard_link=$(awk '/^-/ && / -> / { sub(/ -> .*$/, ""); sub(/^.* \.\//, ""); print; exit }' /tmp/lt.listing)
-[ -n "$hard_link" ] || fail "check: no hard link in the test listing: $(cat /tmp/lt.listing)"
-for linked in d/sl "$hard_link"; do
-    printf '%s\n{"path":"%s","xattrs":{"user.a":"eA=="}}\n' "$H" "$linked" > /tmp/bad
-    expect_fail "check: refuses the link $linked of the archive" "names no regular file of its archive" x check 3< /tmp/lt.listing < /tmp/bad
+# Archives of busybox tar (as in the backups) with links and a FIFO: the
+# archive itself is refused, by check and by archive, whatever the dump says.
+mkdir -p /tmp/lt/d && printf 'f' > /tmp/lt/d/f && ln -s f /tmp/lt/d/sl
+tar -czf /tmp/sl.tar.gz -C /tmp/lt . && rm /tmp/lt/d/sl
+ln /tmp/lt/d/f /tmp/lt/d/hl && tar -czf /tmp/hl.tar.gz -C /tmp/lt . && rm /tmp/lt/d/hl
+mkfifo /tmp/lt/d/p && tar -czf /tmp/fifo.tar.gz -C /tmp/lt . && rm /tmp/lt/d/p
+printf '%s\n{"path":"d/f","xattrs":{"user.a":"eA=="}}\n' "$H" > /tmp/lt.dump
+for bad_archive in sl hl fifo; do
+    expect_fail "check: refuses the busybox archive with $bad_archive" "holds something other than plain files and directories" x check 3< /tmp/$bad_archive.tar.gz < /tmp/lt.dump
+    expect_fail "archive: refuses the busybox archive with $bad_archive" "holds something other than plain files and directories" x archive < /tmp/$bad_archive.tar.gz
 done
+tar -czf /tmp/lt.tar.gz -C /tmp/lt .
+x archive < /tmp/lt.tar.gz > /tmp/out 2>&1 && grep -q 'OK  Storage archive of the backup (1 files' /tmp/out &&
+    pass "archive: files and directories pass" || fail "archive: $(cat /tmp/out)"
+head -c 40 /tmp/lt.tar.gz > /tmp/cut.tar.gz
+expect_fail "archive: refuses a cut archive" "Storage archive of the backup" x archive < /tmp/cut.tar.gz
+
+# Object names with a line break, long names (busybox writes GNU long name
+# entries): exact in check, and the shell checks of backup.sh on busybox's
+# own listings pass them while still refusing links and FIFOs.
+LONG=$(printf 'n%.0s' $(seq 1 120))
+mkdir -p "/tmp/nl/stub/stub/bucket/a
+b.png" "/tmp/nl/stub/stub/bucket/$LONG.png"
+printf 'x' > "/tmp/nl/stub/stub/bucket/a
+b.png/v1"
+printf 'x' > "/tmp/nl/stub/stub/bucket/$LONG.png/v2"
+tar -czf /tmp/nl.tar.gz -C /tmp/nl .
+node -e 'console.log(process.argv[1]); for (const p of process.argv.slice(2)) console.log(JSON.stringify({ path: p, xattrs: { "user.a": "eA==" } }))' "$H" "stub/stub/bucket/a
+b.png/v1" "stub/stub/bucket/$LONG.png/v2" > /tmp/nl.dump
+x check 3< /tmp/nl.tar.gz < /tmp/nl.dump > /tmp/out 2>&1 && grep -q '(2 files)' /tmp/out &&
+    pass "check: names with a line break and long names match exactly" || fail "check: line break: $(cat /tmp/out)"
+die() { echo "Error: $*" >&2; exit 1; }
+cp /data/backup.sh /tmp/backup.sh
+. /tmp/backup.sh
+listing_of() {
+    tar -tvzf "$1" > /tmp/listing && tar -tzf "$1" > /tmp/names && tivio_storage_listing_problem /tmp/listing /tmp/names
+}
+[ "$(listing_of /tmp/nl.tar.gz)" = "" ] && pass "backup.sh: busybox listing of a name with a line break passes" || fail "backup.sh: line break: $(listing_of /tmp/nl.tar.gz) $(cat /tmp/listing)"
+[ "$(listing_of /tmp/sl.tar.gz)" = "type" ] && pass "backup.sh: busybox listing of a symbolic link refused" || fail "backup.sh: symlink: $(cat /tmp/listing)"
+[ "$(listing_of /tmp/hl.tar.gz)" = "link" ] && pass "backup.sh: busybox listing of a hard link refused" || fail "backup.sh: hard link: $(cat /tmp/listing)"
+[ "$(listing_of /tmp/fifo.tar.gz)" = "type" ] && pass "backup.sh: busybox listing of a FIFO refused" || fail "backup.sh: FIFO: $(cat /tmp/listing)"
+# The extraction script on busybox: replaces the files, resets set-id bits.
+mkdir -p /data/ex/old && printf 'o' > /data/ex/old/f
+printf 'x' > /tmp/lt/d/s && chmod 6755 /tmp/lt/d/s && tar -czf /tmp/ex.tar.gz -C /tmp/lt . && rm /tmp/lt/d/s
+sh -c "$TIVIO_STORAGE_EXTRACT" sh /data/ex < /tmp/ex.tar.gz > /tmp/out 2>&1 &&
+    [ ! -e /data/ex/old ] && [ "$(stat -c %a /data/ex/d/s)" = 755 ] && [ "$(stat -c %a /data/ex)" = 750 ] &&
+    pass "backup.sh: busybox extraction replaces the files and resets the modes" || fail "backup.sh: extraction: $(cat /tmp/out) $(ls -laR /data/ex)"
 printf '%s\n{"path":"stub/stub/plain/noattr","xattrs":{"user.a":"eA=="}}\n{"path":"stub/stub/plain/noattr","xattrs":{"user.b":"eA=="}}\n' "$H" > /tmp/bad
 check_bad "refuses a file named twice" "names a file twice"
 printf '%s\n{"path":"stub/stub/plain/noattr","xattrs":{"user.a":"eA=="},"extra":1}\n' "$H" > /tmp/bad
@@ -145,7 +188,7 @@ check_bad "refuses base64 with a wrong padding" "invalid attribute"
 printf '%s\n{"path":"stub/stub/plain/noattr","xattrs":{"security.a":"eA=="}}\n' "$H" > /tmp/bad
 check_bad "refuses other namespaces" "invalid attribute"
 printf '%s\n{"path":"stub/stub/plain/noattr","xattrs":{"user.a":"eA=="}}\n' "$H" > /tmp/good
-x check 3< /tmp/listing < /tmp/good > /dev/null 2>&1 && pass "check: changes nothing" || fail "check: valid entry refused"
+x check 3< /tmp/s.tar.gz < /tmp/good > /dev/null 2>&1 && pass "check: changes nothing" || fail "check: valid entry refused"
 [ -z "$(getx "$R/stub/stub/plain/noattr" user.a)" ] && [ -z "$(getx "$S/stub/stub/plain/noattr" user.a)" ] &&
     pass "check: sets no attribute" || fail "check: set an attribute"
 

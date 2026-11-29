@@ -184,6 +184,15 @@ differs). Use a path on a disk or cache pool, not `/mnt/user` (FUSE).
   imgproxy stays unsigned as in Compose; it listens on loopback only.
 - Files a user puts into `/config` (`overrides.env`, `import.env`) are set
   to `PUID:PGID` 0600 on every start; no service user can read them.
+- PUID owns `/config` and can swap any single file there at any moment, so
+  `init` (root) opens each of `secrets.env`, `overrides.env`, `import.env`,
+  `import.env.done` and `imported.env` once, refuses it unless the opened
+  file is that path itself (no symbolic link anywhere) and a regular file
+  without other hard links, changes owner and mode through that descriptor
+  and reads only a root-only copy of it. Writes (`secrets.env`,
+  `imported.env`, the rename to `import.env.done`) run as PUID: a temporary
+  file next to the target, renamed over it (a link there is replaced, not
+  followed).
 - imgproxy runs without its `entrypoint.sh` (only relevant for
   `IMGPROXY_MALLOC=jemalloc|tcmalloc`, which the image refuses).
 - No Studio, Realtime, Supavisor or Kong (as in Compose).
@@ -200,20 +209,32 @@ empty environment (it refuses other users). The settings come from
 | `credentials` | web UI, backend URL, discovery URL, publishable key (as `./tivio credentials`) |
 | `backup` | stops every service but `db` (`s6-rc -d change`), writes a backup to `/config/backups/tivio-…`, starts them again (`s6-rc -u change user`: `migrate` and `seed-avatars` run again), runs `doctor` |
 | `restore BACKUP --yes` | `BACKUP` is a name in `/config/backups`, a path relative to `/config`, or an absolute path; needs only `db` running (so it also works after a failed restore); checks first, then safety backup, data, start, `doctor` |
-| `storage-repair` | sets the Content-Type/Cache-Control that Storage files lack from `storage.objects` (objects answering HTTP 500 after a restore with an older version); also runs on every start in the `seed-avatars` oneshot, never fatal there |
+| `storage-repair` | sets the Content-Type/Cache-Control that Storage files lack from `storage.objects` (objects answering HTTP 500 after a restore with an older version); also runs on every start in the `seed-avatars` oneshot, never fatal there and skipped (with a log line) while a `backup`, `restore` or `storage-repair` holds the tool lock |
 | `import-account [...]` | `scripts/lib/import-account.sh` against `http://gateway:8000` (needs `docker exec -it`) |
 
 Backup and restore share `scripts/lib/backup.sh` with `./tivio`, so the
 format is the same in both directions (Compose → AIO for the move, AIO →
 Compose back). One backup or restore runs at a time (`flock`).
 
-- **Checks before any change** (`tivio_verify_backup`): regular files only,
+- **One read of every file**: the owner of `/config` can change the files
+  of a backup at any time, so the tool reads each of them once (as that
+  owner) into a directory of root under `/run/tivio` (the container's
+  writable layer needs free space for a copy of the backup); the checksums
+  are verified there and every check and the restore itself use only that
+  copy.
+- **Checks before any change** (`tivio_verify_backup`,
+  `tivio_check_storage_archive`): regular files only,
   `SHA256SUMS` lists exactly the files of the backup's format and matches
   (format 2, or format 1 without `storage-xattrs.jsonl`), the same
   number of applied migrations, the key fingerprint, and the Storage
-  archive (only plain files and directories, no absolute or `..` paths)
-  with its `storage-xattrs.jsonl` (`storage-xattrs.js check`: every line,
-  and each path a regular file of the archive listing).
+  archive (only plain files and directories, no links, devices, FIFOs,
+  absolute or `..` paths: judged from busybox tar's own listings, every tar
+  error fatal, and from `storage-xattrs.js archive|check`, which reads the
+  tar headers itself, so names with line breaks are exact) with its
+  `storage-xattrs.jsonl` (every line, and each path a regular file of the
+  archive). The extraction (shared with `./tivio`) does not take owners
+  from the archive, removes set-id bits and refuses links or special files
+  afterwards.
   A failed check
   leaves the services running and writes nothing.
 - **Storage metadata**: Storage keeps each object's Content-Type and

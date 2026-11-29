@@ -229,6 +229,11 @@ ln -s /config/secrets.env "$CFG/link-tree/secrets"
 tar -czf "$CFG/config/backups/link-archive/storage.tar.gz" -C "$CFG/link-tree" .
 (cd "$CFG/config/backups/link-archive" && sha256sum database.dump storage.tar.gz storage-xattrs.jsonl manifest.env > SHA256SUMS)
 refused "restore of a Storage archive with a link" "holds something other than plain files and directories" link-archive --yes
+rm "$CFG/link-tree/secrets"
+ln "$CFG/link-tree/d/f" "$CFG/link-tree/d/hard"
+tar -czf "$CFG/config/backups/link-archive/storage.tar.gz" -C "$CFG/link-tree" .
+(cd "$CFG/config/backups/link-archive" && sha256sum database.dump storage.tar.gz storage-xattrs.jsonl manifest.env > SHA256SUMS)
+refused "restore of a Storage archive with a hard link" "holds something other than plain files and directories" link-archive --yes
 rm -rf "$CFG/config/backups/link-archive" "$CFG/link-tree"
 rm -rf "$CFG/config/backups/other-keys" "$CFG/config/backups/other-version" "$CFG/config/backups/no-fingerprint"
 
@@ -292,6 +297,8 @@ printf '%s' "$failed_output" | grep -q "could not restore the database (it was l
     fail "damaged dump: unexpected output: $failed_output"
 recovery=$(printf '%s\n' "$failed_output" | sed -n 's/.*Restore the safety backup with: //p' | tail -n 1)
 [ -n "$recovery" ] || fail "damaged dump: no recovery command in: $failed_output"
+[ "$(printf '%s\n' "$failed_output" | grep -c 'Error:')" = 1 ] ||
+    fail "damaged dump: the failure is reported more than once: $failed_output"
 [ "$(aio_sql "select count(*) from auth.users where id = '$user_id'")" = "1" ] ||
     fail "damaged dump: the database was changed"
 pass "failed restore leaves the database unchanged (one transaction)"
