@@ -1,29 +1,30 @@
 #!/bin/sh
-# Smoke test: move a Compose installation to the All-in-One container and
-# back, the way docs and spec describe it (backup -> new container with the
-# Compose .env as /config/import.env -> tivio restore).
+# Smoke test: move an All-in-One installation to a new container and back,
+# the way docs and spec describe it (backup -> new container with the old
+# secrets as /config/import.env -> tivio restore). Formerly the move from
+# Compose (smoke-aio-migrate.sh): the source is now an All-in-One container
+# of the same image; the checks on the new container are unchanged.
 #
-#  1. On the running Compose stack: a fixture account (signed in, with a
-#     refresh token), a Storage file and an object uploaded through the
-#     Storage API, then ./tivio backup.
-#  2. A new AIO container takes over the .env secrets; restores that must
-#     stop do so before any change (other key fingerprint, other migration
-#     count, no fingerprint, no --yes).
-#  3. tivio restore: the account signs in on the AIO with its password, the
-#     Compose access token and refresh token still work (devices stay signed
-#     in), its add-ons and the Storage file are there, and the object's GET
-#     through the public Storage API answers 200 with its Content-Type.
+#  1. On the source container: a fixture account (signed in, with a refresh
+#     token), a Tivio web session, a Storage file and an object uploaded
+#     through the Storage API, then tivio backup.
+#  2. A new AIO container takes over the source's secrets.env as import.env;
+#     restores that must stop do so before any change (other key
+#     fingerprint, other migration count, no fingerprint, no --yes).
+#  3. tivio restore: the account signs in on the new container with its
+#     password, the source's access token and refresh token still work
+#     (devices stay signed in), its add-ons and the Storage file are there,
+#     and the object's GET through the public Storage API answers 200 with
+#     its Content-Type.
 #  4. docker stop leaves Postgres cleanly shut down.
-#  5. Back: tivio backup in the AIO, ./tivio restore of it into Compose (the
-#     object's GET again).
+#  5. Back: tivio backup in the new container, tivio restore of it into the
+#     source (the object's GET again).
 #
-# Run from the repository root with a running Compose stack whose public
-# sign-up is on (the CI full-stack job), after ./tivio up:
-#   AIO_IMAGE=tivio-aio:local ./tests/smoke-aio-migrate.sh
-# AIO_PORT (default 18480) is the host port of the AIO container.
+# Only one of the two containers runs at a time.
+#   AIO_IMAGE=tivio:local ./tests/smoke-aio-move.sh
+# AIO_PORT (default 18480) and AIO_PORT + 1 are the host ports (127.0.0.1)
+# of the new and of the source container.
 set -eu
-: "${COMPOSE_ENV_FILES:=versions.env,.env}"
-export COMPOSE_ENV_FILES
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -31,8 +32,11 @@ cd "$ROOT"
 
 AIO_IMAGE=${AIO_IMAGE:?set AIO_IMAGE to the All-in-One image to test}
 AIO_PORT=${AIO_PORT:-18480}
-AIO_NAME=tivio-aio-migrate-smoke
+AIO_NAME=tivio-aio-move-smoke
 AIO_URL="http://127.0.0.1:$AIO_PORT"
+SRC_NAME=tivio-aio-move-source
+SRC_PORT=$((AIO_PORT + 1))
+SRC_URL="http://127.0.0.1:$SRC_PORT"
 
 fail() {
     echo "FAIL $*" >&2
@@ -42,39 +46,74 @@ pass() {
     echo "PASS $*"
 }
 
-env_value() {
-    grep "^$1=" .env | tail -n 1 | cut -d= -f2-
-}
-
-compose_query() {
-    docker compose exec -T db psql -U supabase_admin -d "$(env_value POSTGRES_DB)" -Atc "$1"
-}
-
 command -v jq >/dev/null 2>&1 || fail "jq is required"
 
-public_url=$(env_value SUPABASE_PUBLIC_URL)
-anon_key=$(env_value ANON_KEY)
 stamp=$(date -u +%s)
 email="aio-migrate-$stamp@example.invalid"
 password="Migrate-$(openssl rand -hex 12)"
 sentinel="aio-migrate-$stamp.txt"
 
-CFG=$(mktemp -d "${TMPDIR:-/tmp}/tivio-aio-migrate.XXXXXX")
+CFG=$(mktemp -d "${TMPDIR:-/tmp}/tivio-aio-move.XXXXXX")
+SRC=$CFG/source
 # /config gets owners of the container users (Postgres data); remove it from
 # inside a container.
 cleanup() {
     status=$?
     if [ "$status" -ne 0 ]; then
-        echo "--- AIO log (last lines)" >&2
-        docker logs --tail 60 "$AIO_NAME" 2>&1 | grep -v '^{"level":"info"' >&2 || true
+        for name in "$SRC_NAME" "$AIO_NAME"; do
+            echo "--- $name log (last lines)" >&2
+            docker logs --tail 60 "$name" 2>&1 | grep -v '^{"level":"info"' >&2 || true
+        done
     fi
-    docker rm -f "$AIO_NAME" >/dev/null 2>&1 || true
-    docker run --rm --entrypoint /bin/rm -v "$CFG:/cleanup" "$AIO_IMAGE" -rf /cleanup/config >/dev/null 2>&1 || true
+    docker rm -f "$AIO_NAME" "$SRC_NAME" >/dev/null 2>&1 || true
+    docker run --rm --entrypoint /bin/rm -v "$CFG:/cleanup" "$AIO_IMAGE" -rf /cleanup/config /cleanup/source >/dev/null 2>&1 || true
     rm -rf "$CFG"
     exit "$status"
 }
 trap cleanup EXIT
-mkdir -p "$CFG/config/backups"
+mkdir -p "$CFG/config/backups" "$SRC/config"
+
+# wait_healthy NAME: the container NAME is running and healthy.
+wait_healthy() {
+    tries=0
+    while :; do
+        state=$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$1")
+        case "$state" in
+            "running healthy") return 0 ;;
+            exited*) fail "$1 exited ($state)" ;;
+        esac
+        tries=$((tries + 1))
+        [ "$tries" -lt 200 ] || fail "$1 not healthy after 10 minutes ($state)"
+        sleep 3
+    done
+}
+
+# The source installation: a new container with public sign-up on (the
+# fixture account signs up there).
+docker run -d --name "$SRC_NAME" \
+    -p "127.0.0.1:$SRC_PORT:80" \
+    -v "$SRC/config:/config" \
+    -e PUID="$(id -u)" -e PGID="$(id -g)" \
+    -e TIVIO_PUBLIC_URL="$SRC_URL" \
+    -e TIVIO_PROXY_HOPS=1 \
+    -e DISABLE_SIGNUP=false \
+    "$AIO_IMAGE" >/dev/null
+wait_healthy "$SRC_NAME"
+"$ROOT/tests/lib/aio-env" "$SRC_NAME" > "$CFG/source.env"
+
+# The settings and keys of the source (its secrets are the new container's).
+env_value() {
+    grep "^$1=" "$CFG/source.env" | tail -n 1 | cut -d= -f2-
+}
+
+source_query() {
+    docker exec -e PGPASSWORD="$(env_value POSTGRES_PASSWORD)" "$SRC_NAME" \
+        psql -h /var/run/postgresql -U supabase_admin -d "$(env_value POSTGRES_DB)" -Atc "$1"
+}
+
+public_url=$(env_value SUPABASE_PUBLIC_URL)
+anon_key=$(env_value ANON_KEY)
+[ "$public_url" = "$SRC_URL" ] || fail "unexpected public URL of the source: $public_url"
 
 # auth_json URL BODY: POST to GoTrue with the publishable key.
 auth_post() {
@@ -85,7 +124,7 @@ auth_post() {
         "$1"
 }
 
-# --- 1. Compose: fixture and backup -------------------------------------------
+# --- 1. Source: fixture and backup --------------------------------------------
 
 status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
     -H "apikey: $anon_key" -H "Authorization: Bearer $anon_key" -H "Content-Type: application/json" \
@@ -93,38 +132,35 @@ status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
     "$public_url/auth/v1/signup")
 case "$status" in
     200|201) ;;
-    *) fail "signup on Compose: HTTP $status (is DISABLE_SIGNUP=false?)" ;;
+    *) fail "signup on the source: HTTP $status (is DISABLE_SIGNUP=false?)" ;;
 esac
 session=$(auth_post "$public_url/auth/v1/token?grant_type=password" "{\"email\":\"$email\",\"password\":\"$password\"}")
-access_token=$(printf '%s' "$session" | jq -er .access_token) || fail "password sign-in on Compose"
-refresh_token=$(printf '%s' "$session" | jq -er .refresh_token) || fail "refresh token on Compose"
-user_id=$(compose_query "select id from auth.users where email = '$email'")
+access_token=$(printf '%s' "$session" | jq -er .access_token) || fail "password sign-in on the source"
+refresh_token=$(printf '%s' "$session" | jq -er .refresh_token) || fail "refresh token on the source"
+user_id=$(source_query "select id from auth.users where email = '$email'")
 [ -n "$user_id" ] || fail "fixture user was not created"
 
 # A Tivio web session. Its cookie is sealed with TIVIO_SECRET_KEY (AES-GCM,
-# the same seal as the stored source credentials), so the AIO accepting it
-# shows that what Tivio encrypted on Compose decrypts there.
-case "$(env_value TIVIO_PROXY_MODE)" in
-    bundled|external) compose_tivio=$public_url ;;
-    *) compose_tivio="http://localhost:$(env_value TIVIO_PORT)" ;;
-esac
+# the same seal as the stored source credentials), so the new container
+# accepting it shows that what Tivio encrypted on the source decrypts there.
+source_tivio=$public_url
 tivio_headers=$(mktemp)
 status=$(curl -sS -o /dev/null -D "$tivio_headers" -w '%{http_code}' -X POST \
     --data-urlencode "email=$email" --data-urlencode "password=$password" \
-    "$compose_tivio/manage/anmelden")
+    "$source_tivio/manage/anmelden")
 tivio_cookie=$(tr -d '\r' < "$tivio_headers" | sed -n 's/^[Ss]et-[Cc]ookie: \(tivio_session=[^;]*\).*/\1/p' | tail -n 1)
 rm -f "$tivio_headers"
-[ "$status" = 303 ] && [ -n "$tivio_cookie" ] || fail "Tivio sign-in on Compose: HTTP $status, no session cookie"
+[ "$status" = 303 ] && [ -n "$tivio_cookie" ] || fail "Tivio sign-in on the source: HTTP $status, no session cookie"
 
 # tivio_signed_in URL COOKIE: the login page sends signed-in sessions on to
 # the overview (303), everyone else gets the form (200).
 tivio_signed_in() {
     [ "$(curl -sS -o /dev/null -w '%{http_code}' -H "Cookie: $2" "$1/manage/anmelden")" = 303 ]
 }
-tivio_signed_in "$compose_tivio" "$tivio_cookie" || fail "the Tivio session does not work on Compose"
+tivio_signed_in "$source_tivio" "$tivio_cookie" || fail "the Tivio session does not work on the source"
 
-docker compose run --rm --no-deps --entrypoint sh storage \
-    -c "printf 'migrate fixture' > /var/lib/storage/$sentinel"
+docker exec -u tivio-storage "$SRC_NAME" \
+    sh -c "printf 'migrate fixture' > /var/lib/storage/$sentinel"
 
 # An object through the Storage API (not a catalog avatar: those are
 # uploaded again after a restore). Its GET needs the extended attributes of
@@ -134,22 +170,24 @@ object_path="avatars/aio-migrate-$stamp.png"
 object_file=$(ls assets/avatars/*.png | head -n 1)
 object_cache="public, max-age=4243"
 storage_upload "$public_url" "$service_key" "$object_path" "$object_file" image/png "$object_cache" ||
-    fail "object upload on Compose"
-storage_expect_object "$public_url" "$object_path" "$object_file" image/png "$object_cache" "Compose before the backup" ||
-    fail "object GET on Compose"
+    fail "object upload on the source"
+storage_expect_object "$public_url" "$object_path" "$object_file" image/png "$object_cache" "source before the backup" ||
+    fail "object GET on the source"
 
-backup_output=$(./tivio backup)
-compose_backup=$(printf '%s\n' "$backup_output" | sed -n 's/^Backup written to //p' | tail -n 1)
-[ -d "$compose_backup" ] || fail "Compose backup was not written"
-grep -q '^KEY_FINGERPRINT=v1:' "$compose_backup/manifest.env" || fail "Compose backup has no key fingerprint"
-grep -qx 'CREATED_BY=compose' "$compose_backup/manifest.env" || fail "Compose backup is not marked CREATED_BY=compose"
-backup_name=$(basename "$compose_backup")
-pass "Compose backup with key fingerprint ($backup_name)"
+backup_output=$(docker exec "$SRC_NAME" tivio backup)
+backup_name=$(printf '%s\n' "$backup_output" | sed -n 's|^Backup written to /config/backups/||p' | tail -n 1)
+source_backup=$SRC/config/backups/$backup_name
+[ -n "$backup_name" ] && [ -d "$source_backup" ] || fail "source backup was not written"
+grep -q '^KEY_FINGERPRINT=v1:' "$source_backup/manifest.env" || fail "source backup has no key fingerprint"
+grep -qx 'CREATED_BY=aio' "$source_backup/manifest.env" || fail "source backup is not marked CREATED_BY=aio"
+pass "source backup with key fingerprint ($backup_name)"
+# One container at a time.
+docker stop -t 60 "$SRC_NAME" >/dev/null
 
-# --- 2. AIO: first start with the Compose secrets -----------------------------
+# --- 2. New container: first start with the source's secrets ------------------
 
-cp .env "$CFG/config/import.env"
-cp -R "$compose_backup" "$CFG/config/backups/"
+cp "$SRC/config/secrets.env" "$CFG/config/import.env"
+cp -R "$source_backup" "$CFG/config/backups/"
 docker run -d --name "$AIO_NAME" \
     -p "127.0.0.1:$AIO_PORT:80" \
     -v "$CFG/config:/config" \
@@ -158,20 +196,7 @@ docker run -d --name "$AIO_NAME" \
     -e TIVIO_PROXY_HOPS=1 \
     "$AIO_IMAGE" >/dev/null
 
-wait_healthy() {
-    tries=0
-    while :; do
-        state=$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$AIO_NAME")
-        case "$state" in
-            "running healthy") return 0 ;;
-            exited*) fail "AIO container exited ($state)" ;;
-        esac
-        tries=$((tries + 1))
-        [ "$tries" -lt 200 ] || fail "AIO container not healthy after 10 minutes ($state)"
-        sleep 3
-    done
-}
-wait_healthy
+wait_healthy "$AIO_NAME"
 pass "AIO started with the imported secrets"
 
 aio() {
@@ -189,7 +214,7 @@ backup_dirs() {
 
 [ "$(aio_users)" = "0" ] || fail "the new AIO installation already has users"
 
-# variant NAME SED: a copy of the Compose backup with an edited manifest and
+# variant NAME SED: a copy of the source backup with an edited manifest and
 # new checksums.
 variant() {
     rm -rf "$CFG/config/backups/$1"
@@ -237,27 +262,27 @@ refused "restore of a Storage archive with a hard link" "holds something other t
 rm -rf "$CFG/config/backups/link-archive" "$CFG/link-tree"
 rm -rf "$CFG/config/backups/other-keys" "$CFG/config/backups/other-version" "$CFG/config/backups/no-fingerprint"
 
-# --- 3. AIO: restore of the Compose backup ------------------------------------
+# --- 3. AIO: restore of the source backup -------------------------------------
 
 aio restore "$backup_name" --yes
-pass "tivio restore of the Compose backup"
+pass "tivio restore of the source backup"
 
 session=$(auth_post "$AIO_URL/auth/v1/token?grant_type=password" "{\"email\":\"$email\",\"password\":\"$password\"}")
 printf '%s' "$session" | jq -e '.access_token | length > 20' >/dev/null || fail "password sign-in on the AIO: $session"
 pass "fixture account signs in on the AIO with its password"
 
 user=$(curl -fsS -H "apikey: $anon_key" -H "Authorization: Bearer $access_token" "$AIO_URL/auth/v1/user") ||
-    fail "the Compose access token is not accepted by the AIO"
-[ "$(printf '%s' "$user" | jq -r .id)" = "$user_id" ] || fail "the Compose access token names another user"
-pass "Compose access token still valid (same JWT_SECRET)"
+    fail "the source access token is not accepted by the AIO"
+[ "$(printf '%s' "$user" | jq -r .id)" = "$user_id" ] || fail "the source access token names another user"
+pass "source access token still valid (same JWT_SECRET)"
 
 refreshed=$(auth_post "$AIO_URL/auth/v1/token?grant_type=refresh_token" "{\"refresh_token\":\"$refresh_token\"}")
-printf '%s' "$refreshed" | jq -e '.access_token | length > 20' >/dev/null || fail "the Compose refresh token does not work on the AIO: $refreshed"
-pass "Compose session continues on the AIO (refresh token)"
+printf '%s' "$refreshed" | jq -e '.access_token | length > 20' >/dev/null || fail "the source refresh token does not work on the AIO: $refreshed"
+pass "source session continues on the AIO (refresh token)"
 
 tivio_signed_in "$AIO_URL" "tivio_session=not-a-session" && fail "the AIO accepts any Tivio session cookie"
-tivio_signed_in "$AIO_URL" "$tivio_cookie" || fail "the Compose Tivio session (sealed with TIVIO_SECRET_KEY) is not accepted by the AIO"
-pass "Compose Tivio session decrypts on the AIO (same TIVIO_SECRET_KEY)"
+tivio_signed_in "$AIO_URL" "$tivio_cookie" || fail "the source Tivio session (sealed with TIVIO_SECRET_KEY) is not accepted by the AIO"
+pass "source Tivio session decrypts on the AIO (same TIVIO_SECRET_KEY)"
 
 addons=$(curl -fsS -H "apikey: $anon_key" -H "Authorization: Bearer $access_token" "$AIO_URL/rest/v1/addons?select=id" | jq length)
 [ "$addons" = "2" ] || fail "fixture add-ons on the AIO: $addons"
@@ -336,10 +361,10 @@ cluster_state=$(docker run --rm --user 100:101 --entrypoint /nix/var/nix/profile
 [ "$cluster_state" = "shut down" ] || fail "Postgres after docker stop: $cluster_state"
 pass "Postgres cleanly shut down after the restore"
 
-# --- 5. Back: AIO backup -> Compose restore -----------------------------------
+# --- 5. Back: backup of the new container -> restore into the source ---------
 
 docker start "$AIO_NAME" >/dev/null
-wait_healthy
+wait_healthy "$AIO_NAME"
 storage_expect_object "$AIO_URL" "$object_path" "$object_file" image/png "$object_cache" "AIO after a start with files without attributes" ||
     fail "the start did not repair the Storage file metadata"
 docker logs "$AIO_NAME" 2>&1 | grep -q 'OK  Storage metadata checked for' || fail "no Storage metadata repair in the start log"
@@ -349,18 +374,23 @@ aio_backup=$(printf '%s\n' "$aio_output" | sed -n 's|^Backup written to /config/
 [ -n "$aio_backup" ] && [ -f "$CFG/config/backups/$aio_backup/manifest.env" ] || fail "AIO backup was not written"
 grep -qx 'CREATED_BY=aio' "$CFG/config/backups/$aio_backup/manifest.env" || fail "AIO backup is not marked CREATED_BY=aio"
 pass "tivio backup in the AIO ($aio_backup)"
+# One container at a time.
+docker stop -t 60 "$AIO_NAME" >/dev/null
 
-compose_query "delete from auth.users where id = '$user_id'" >/dev/null
-docker compose run --rm --no-deps --entrypoint rm storage -f "/var/lib/storage/$sentinel"
-./tivio restore "$CFG/config/backups/$aio_backup" --yes >/dev/null
-[ "$(compose_query "select count(*) from auth.users where id = '$user_id'")" = "1" ] || fail "AIO backup: user not restored into Compose"
-[ "$(docker compose run --rm --no-deps --entrypoint cat storage "/var/lib/storage/$sentinel")" = "migrate fixture" ] ||
-    fail "AIO backup: Storage file not restored into Compose"
-storage_expect_object "$public_url" "$object_path" "$object_file" image/png "$object_cache" "Compose after the AIO backup" ||
-    fail "object GET on Compose after restoring the AIO backup"
-pass "AIO backup restored into Compose (object served with its Content-Type)"
+cp -R "$CFG/config/backups/$aio_backup" "$SRC/config/backups/"
+docker start "$SRC_NAME" >/dev/null
+wait_healthy "$SRC_NAME"
+source_query "delete from auth.users where id = '$user_id'" >/dev/null
+docker exec -u tivio-storage "$SRC_NAME" rm -f "/var/lib/storage/$sentinel"
+docker exec "$SRC_NAME" tivio restore "$aio_backup" --yes >/dev/null
+[ "$(source_query "select count(*) from auth.users where id = '$user_id'")" = "1" ] || fail "AIO backup: user not restored into the source"
+[ "$(docker exec -u tivio-storage "$SRC_NAME" cat "/var/lib/storage/$sentinel")" = "migrate fixture" ] ||
+    fail "AIO backup: Storage file not restored into the source"
+storage_expect_object "$public_url" "$object_path" "$object_file" image/png "$object_cache" "source after the AIO backup" ||
+    fail "object GET on the source after restoring the AIO backup"
+pass "AIO backup restored into the source (object served with its Content-Type)"
 
-compose_query "delete from auth.users where id = '$user_id'" >/dev/null
+source_query "delete from auth.users where id = '$user_id'" >/dev/null
 storage_delete "$public_url" "$service_key" "$object_path"
-docker compose run --rm --no-deps --entrypoint rm storage -f "/var/lib/storage/$sentinel"
-echo "OK  Compose -> All-in-One -> Compose backup and restore"
+docker exec -u tivio-storage "$SRC_NAME" rm -f "/var/lib/storage/$sentinel"
+echo "OK  All-in-One -> new All-in-One -> back: backup and restore"

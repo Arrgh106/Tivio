@@ -1,10 +1,7 @@
 #!/bin/sh
 
 set -eu
-# Run from the repository root: image pins from versions.env, settings from .env.
-: "${COMPOSE_ENV_FILES:=versions.env,.env}"
-export COMPOSE_ENV_FILES
-# Compose or All-in-One: tests/lib/target.sh.
+# Run from the repository root against an All-in-One container: tests/lib/target.sh.
 . "$(dirname "$0")/lib/target.sh"
 . "$(dirname "$0")/lib/storage-object.sh"
 
@@ -210,19 +207,18 @@ storage_expect_object "$public_url" "$object_path" "$object_file" image/x-tivio-
 tivio_cli doctor >/dev/null || { echo "doctor fails after storage-repair" >&2; exit 1; }
 echo "OK  doctor detects files without attributes, storage-repair fixes them"
 
-# Compose: ./tivio up repairs them too, before the avatar seeding (which
-# would otherwise only replace the catalog avatars and let doctor pass).
-if [ -z "${TIVIO_HOST_CONFIG:-}" ]; then
-    tivio_exec storage sh -c "find /var/lib/storage/ -type f -path '*/avatars/$object_name/*' |
-        while read -r f; do cp \"\$f\" \"\$f.tmp\" && mv \"\$f.tmp\" \"\$f\"; done"
-    case "$(storage_public_get "$public_url" "$object_path" /dev/null)" in
-        "500 "*) ;;
-        *) echo "Files without attributes: the object still answers" >&2; exit 1 ;;
-    esac
-    tivio_cli up > /dev/null
-    storage_expect_object "$public_url" "$object_path" "$object_file" image/x-tivio-db "max-age=99" "after ./tivio up"
-    echo "OK  ./tivio up repairs Storage files without attributes"
-fi
+# A start of the container repairs them too, before the avatar seeding
+# (which would otherwise only replace the catalog avatars and let doctor
+# pass); formerly ./tivio up of the Compose stack.
+tivio_exec storage sh -c "find /var/lib/storage/ -type f -path '*/avatars/$object_name/*' |
+    while read -r f; do cp \"\$f\" \"\$f.tmp\" && mv \"\$f.tmp\" \"\$f\"; done"
+case "$(storage_public_get "$public_url" "$object_path" /dev/null)" in
+    "500 "*) ;;
+    *) echo "Files without attributes: the object still answers" >&2; exit 1 ;;
+esac
+tivio_restart || { echo "the container did not come back after the restart" >&2; exit 1; }
+storage_expect_object "$public_url" "$object_path" "$object_file" image/x-tivio-db "max-age=99" "after a container start"
+echo "OK  a container start repairs Storage files without attributes"
 
 query "delete from auth.users where id = '$user_id'" >/dev/null
 storage_delete "$public_url" "$service_key" "$object_path"

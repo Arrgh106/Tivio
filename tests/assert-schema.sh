@@ -1,10 +1,7 @@
 #!/bin/sh
 
 set -eu
-# Run from the repository root: image pins from versions.env, settings from .env.
-: "${COMPOSE_ENV_FILES:=versions.env,.env}"
-export COMPOSE_ENV_FILES
-# Compose or All-in-One: tests/lib/target.sh.
+# Run from the repository root against an All-in-One container: tests/lib/target.sh.
 . "$(dirname "$0")/lib/target.sh"
 
 query() {

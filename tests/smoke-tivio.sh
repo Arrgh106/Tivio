@@ -1,12 +1,9 @@
 #!/bin/sh
-# Smoke test for the tivio service in a running stack (after ./tivio up):
+# Smoke test for the tivio service in the All-in-One container (tests/smoke-aio.sh):
 # login page, add-on manifest, root redirect, doctor line and backup contents.
 
 set -eu
-# Run from the repository root: image pins from versions.env, settings from .env.
-: "${COMPOSE_ENV_FILES:=versions.env,.env}"
-export COMPOSE_ENV_FILES
-# Compose or All-in-One: tests/lib/target.sh.
+# Run from the repository root against an All-in-One container: tests/lib/target.sh.
 . "$(dirname "$0")/lib/target.sh"
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -21,8 +18,8 @@ fail() {
     exit 1
 }
 
-# Same address ./tivio doctor uses: the gateway with a domain, else the
-# loopback port of compose.local.yml.
+# Same address tivio doctor uses: the gateway with a domain, else the
+# loopback port of Tivio (3000; TIVIO_TEST_URL overrides it).
 case "$(env_value TIVIO_PROXY_MODE 2>/dev/null || true)" in
     bundled|external) tivio_url=$(env_value SUPABASE_PUBLIC_URL) ;;
     *)

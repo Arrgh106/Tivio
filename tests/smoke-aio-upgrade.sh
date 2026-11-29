@@ -1,0 +1,283 @@
+#!/bin/sh
+# Upgrade test: an existing installation updated in place, the way the
+# Unraid template updates it: the container is recreated from the new image
+# on the same /config (replaces the Compose upgrade test,
+# smoke-compose-upgrade.sh).
+#
+#  1. The previous published image (AIO_PREVIOUS_IMAGE) starts with an empty
+#     /config: a fixture account (signed in, with a refresh token), a Tivio
+#     web session, a Storage file, an object uploaded through the Storage API
+#     and a backup of that version; then docker stop (Postgres cleanly shut
+#     down).
+#  2. The image under test (AIO_IMAGE) starts on the same /config: healthy,
+#     no Postgres recovery and no warning in its log, every migration of this
+#     checkout applied, the full schema asserts (tests/assert-schema.sh, the
+#     catalog avatars included), tivio doctor.
+#  3. The data of the old version: the account signs in with its password,
+#     its access and refresh token and the Tivio session still work (devices
+#     stay signed in), its add-ons, the Storage file and the object with its
+#     Content-Type and Cache-Control are there.
+#  4. Backup and restore with the new image: a new backup restores the
+#     deleted account and file; the backup of the old version restores too
+#     when it has the same migration count, otherwise the restore refuses it
+#     before any change.
+#
+# The previous image is pinned by digest: the last All-in-One image published
+# as ghcr.io/arrgh106/tivio-aio:latest (commit 0f7dbe7, before the image was
+# renamed to ghcr.io/arrgh106/tivio). A digest cannot move, so every run
+# upgrades from the same, known version, independent of what main published
+# last; re-pin it to a newer ghcr.io/arrgh106/tivio@sha256:... digest after a
+# release whose upgrade path matters (and before the old tivio-aio package is
+# deleted from GHCR).
+#
+#   AIO_IMAGE=tivio:local ./tests/smoke-aio-upgrade.sh
+# AIO_PORT (default 18680) is the host port (127.0.0.1).
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+. "$ROOT/tests/lib/storage-object.sh"
+
+AIO_IMAGE=${AIO_IMAGE:?set AIO_IMAGE to the All-in-One image to test}
+AIO_PREVIOUS_IMAGE=${AIO_PREVIOUS_IMAGE:-ghcr.io/arrgh106/tivio-aio@sha256:3f81d7854cb4fe08e4cd19a9d5806cca3bf2107b2a02d823ed7972859cfab6bb}
+AIO_PORT=${AIO_PORT:-18680}
+AIO_NAME=tivio-aio-upgrade-smoke
+AIO_URL="http://127.0.0.1:$AIO_PORT"
+
+fail() {
+    echo "FAIL $*" >&2
+    exit 1
+}
+pass() {
+    echo "PASS $*"
+}
+
+command -v jq >/dev/null 2>&1 || fail "jq is required"
+
+CFG=$(mktemp -d "${TMPDIR:-/tmp}/tivio-aio-upgrade.XXXXXX")
+# /config gets owners of the container users (Postgres data); remove it from
+# inside a container.
+cleanup() {
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "--- AIO log (last lines)" >&2
+        docker logs --tail 80 "$AIO_NAME" 2>&1 | grep -v '^{"level":"info"' >&2 || true
+    fi
+    docker rm -f "$AIO_NAME" >/dev/null 2>&1 || true
+    docker run --rm --entrypoint /bin/rm -v "$CFG:/cleanup" "$AIO_IMAGE" -rf /cleanup/config >/dev/null 2>&1 || true
+    rm -rf "$CFG"
+    exit "$status"
+}
+trap cleanup EXIT
+mkdir -p "$CFG/config"
+
+# start IMAGE: the container on /config, public sign-up on (the fixture
+# account signs up).
+start() {
+    docker run -d --name "$AIO_NAME" \
+        -p "127.0.0.1:$AIO_PORT:80" \
+        -v "$CFG/config:/config" \
+        -e PUID="$(id -u)" -e PGID="$(id -g)" \
+        -e TIVIO_PUBLIC_URL="$AIO_URL" \
+        -e TIVIO_PROXY_HOPS=1 \
+        -e DISABLE_SIGNUP=false \
+        "$1" >/dev/null
+}
+
+wait_healthy() {
+    tries=0
+    while :; do
+        state=$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$AIO_NAME")
+        case "$state" in
+            "running healthy") return 0 ;;
+            exited*) fail "AIO container exited ($state)" ;;
+        esac
+        tries=$((tries + 1))
+        [ "$tries" -lt 200 ] || fail "AIO container not healthy after 10 minutes ($state)"
+        sleep 3
+    done
+}
+
+env_value() {
+    grep "^$1=" "$CFG/aio.env" | tail -n 1 | cut -d= -f2-
+}
+
+aio_sql() {
+    docker exec -e PGPASSWORD="$(env_value POSTGRES_PASSWORD)" "$AIO_NAME" \
+        psql -h /var/run/postgresql -U supabase_admin -d "$(env_value POSTGRES_DB)" -Atc "$1"
+}
+
+# auth_post URL BODY: POST to GoTrue with the publishable key.
+auth_post() {
+    curl -sS -X POST \
+        -H "apikey: $anon_key" \
+        -H "Content-Type: application/json" \
+        --data "$2" \
+        "$1"
+}
+
+# tivio_signed_in COOKIE: the login page sends signed-in sessions on to the
+# overview (303), everyone else gets the form (200).
+tivio_signed_in() {
+    [ "$(curl -sS -o /dev/null -w '%{http_code}' -H "Cookie: $1" "$AIO_URL/manage/anmelden")" = 303 ]
+}
+
+docker run --rm --entrypoint /bin/sh "$AIO_PREVIOUS_IMAGE" -c "test -x /usr/local/lib/tivio-aio/init" ||
+    fail "$AIO_PREVIOUS_IMAGE is not an All-in-One image"
+
+# --- 1. The previous version: fixture and backup -------------------------------
+
+start "$AIO_PREVIOUS_IMAGE"
+wait_healthy
+previous_commit=$(docker exec "$AIO_NAME" cat /usr/local/share/tivio/git-commit)
+pass "previous image healthy (commit $previous_commit)"
+"$ROOT/tests/lib/aio-env" "$AIO_NAME" > "$CFG/aio.env"
+anon_key=$(env_value ANON_KEY)
+service_key=$(env_value SERVICE_ROLE_KEY)
+
+stamp=$(date -u +%s)
+email="aio-upgrade-$stamp@example.invalid"
+password="Upgrade-$(openssl rand -hex 12)"
+sentinel="aio-upgrade-$stamp.txt"
+
+status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+    -H "apikey: $anon_key" -H "Authorization: Bearer $anon_key" -H "Content-Type: application/json" \
+    --data "{\"email\":\"$email\",\"password\":\"$password\"}" \
+    "$AIO_URL/auth/v1/signup")
+case "$status" in
+    200|201) ;;
+    *) fail "signup on the previous version: HTTP $status" ;;
+esac
+session=$(auth_post "$AIO_URL/auth/v1/token?grant_type=password" "{\"email\":\"$email\",\"password\":\"$password\"}")
+access_token=$(printf '%s' "$session" | jq -er .access_token) || fail "password sign-in on the previous version"
+refresh_token=$(printf '%s' "$session" | jq -er .refresh_token) || fail "refresh token on the previous version"
+user_id=$(aio_sql "select id from auth.users where email = '$email'")
+[ -n "$user_id" ] || fail "fixture user was not created"
+
+tivio_headers=$(mktemp)
+status=$(curl -sS -o /dev/null -D "$tivio_headers" -w '%{http_code}' -X POST \
+    --data-urlencode "email=$email" --data-urlencode "password=$password" \
+    "$AIO_URL/manage/anmelden")
+tivio_cookie=$(tr -d '\r' < "$tivio_headers" | sed -n 's/^[Ss]et-[Cc]ookie: \(tivio_session=[^;]*\).*/\1/p' | tail -n 1)
+rm -f "$tivio_headers"
+[ "$status" = 303 ] && [ -n "$tivio_cookie" ] || fail "Tivio sign-in on the previous version: HTTP $status, no session cookie"
+tivio_signed_in "$tivio_cookie" || fail "the Tivio session does not work on the previous version"
+
+docker exec -u tivio-storage "$AIO_NAME" sh -c "printf 'upgrade fixture' > /var/lib/storage/$sentinel"
+object_path="avatars/aio-upgrade-$stamp.png"
+object_file=$(ls assets/avatars/*.png | head -n 1)
+object_cache="public, max-age=4244"
+storage_upload "$AIO_URL" "$service_key" "$object_path" "$object_file" image/png "$object_cache" ||
+    fail "object upload on the previous version"
+storage_expect_object "$AIO_URL" "$object_path" "$object_file" image/png "$object_cache" "previous version" ||
+    fail "object GET on the previous version"
+
+backup_output=$(docker exec "$AIO_NAME" tivio backup) || fail "tivio backup on the previous version: $backup_output"
+old_backup=$(printf '%s\n' "$backup_output" | sed -n 's|^Backup written to /config/backups/||p' | tail -n 1)
+[ -n "$old_backup" ] && [ -f "$CFG/config/backups/$old_backup/manifest.env" ] || fail "backup of the previous version was not written"
+pass "fixture and backup on the previous version ($old_backup)"
+
+docker stop -t 60 "$AIO_NAME" >/dev/null
+exit_code=$(docker inspect -f '{{.State.ExitCode}}' "$AIO_NAME")
+[ "$exit_code" = 0 ] || fail "previous version: exit code $exit_code after docker stop"
+cluster_state=$(docker run --rm --user 100:101 --entrypoint /nix/var/nix/profiles/default/bin/pg_controldata \
+    -v "$CFG/config:/config" "$AIO_IMAGE" /config/postgres/data | sed -n 's/^Database cluster state: *//p')
+[ "$cluster_state" = "shut down" ] || fail "previous version: Postgres after docker stop: $cluster_state"
+docker rm "$AIO_NAME" >/dev/null
+pass "previous version stopped cleanly"
+
+# --- 2. The new image on the same /config ---------------------------------------
+
+start "$AIO_IMAGE"
+wait_healthy
+pass "new image healthy on the /config of the previous version"
+# A cluster in state "shut down" starts without recovery; Postgres runs with
+# log_min_messages=fatal, so also look for anything about it in the log. The
+# services log their warnings as "warning:".
+if docker logs "$AIO_NAME" 2>&1 | grep -Ei 'recovery|not properly shut down|redo (starts|done)|warning:'; then
+    fail "the start of the new image logged recovery or a warning"
+fi
+pass "no recovery and no warning in the log of the new image"
+"$ROOT/tests/lib/aio-env" "$AIO_NAME" > "$CFG/aio.env"
+[ "$(env_value ANON_KEY)" = "$anon_key" ] && [ "$(env_value SERVICE_ROLE_KEY)" = "$service_key" ] ||
+    fail "the keys changed with the upgrade"
+
+expected_migrations=$(find database/migrations -maxdepth 1 -name '*.sql' | wc -l | tr -d ' ')
+[ "$(aio_sql "select count(*) from tivio_migrations.schema_migrations")" = "$expected_migrations" ] ||
+    fail "the new image did not apply every migration ($expected_migrations)"
+pass "every migration applied ($expected_migrations)"
+
+TIVIO_ENV_FILE="$CFG/aio.env" TIVIO_EXEC="$ROOT/tests/lib/aio-exec" TIVIO_AIO_CONTAINER=$AIO_NAME \
+    ./tests/assert-schema.sh || fail "schema after the upgrade"
+docker exec "$AIO_NAME" tivio doctor >/dev/null || fail "tivio doctor after the upgrade"
+pass "schema asserts and tivio doctor after the upgrade"
+
+# --- 3. The data of the previous version ----------------------------------------
+
+session=$(auth_post "$AIO_URL/auth/v1/token?grant_type=password" "{\"email\":\"$email\",\"password\":\"$password\"}")
+printf '%s' "$session" | jq -e '.access_token | length > 20' >/dev/null || fail "password sign-in after the upgrade: $session"
+user=$(curl -fsS -H "apikey: $anon_key" -H "Authorization: Bearer $access_token" "$AIO_URL/auth/v1/user") ||
+    fail "the access token of the previous version is not accepted"
+[ "$(printf '%s' "$user" | jq -r .id)" = "$user_id" ] || fail "the access token names another user"
+refreshed=$(auth_post "$AIO_URL/auth/v1/token?grant_type=refresh_token" "{\"refresh_token\":\"$refresh_token\"}")
+printf '%s' "$refreshed" | jq -e '.access_token | length > 20' >/dev/null || fail "the refresh token does not work after the upgrade: $refreshed"
+tivio_signed_in "tivio_session=not-a-session" && fail "the new image accepts any Tivio session cookie"
+tivio_signed_in "$tivio_cookie" || fail "the Tivio session of the previous version is not accepted"
+pass "account signs in; access token, refresh token and Tivio session of the previous version still work"
+
+addons=$(curl -fsS -H "apikey: $anon_key" -H "Authorization: Bearer $access_token" "$AIO_URL/rest/v1/addons?select=id" | jq length)
+[ "$addons" = "2" ] || fail "fixture add-ons after the upgrade: $addons"
+[ "$(docker exec -u tivio-storage "$AIO_NAME" cat "/var/lib/storage/$sentinel")" = "upgrade fixture" ] ||
+    fail "Storage file lost with the upgrade"
+storage_expect_object "$AIO_URL" "$object_path" "$object_file" image/png "$object_cache" "after the upgrade" ||
+    fail "object GET after the upgrade"
+pass "add-ons, Storage file and object (its Content-Type and Cache-Control) kept"
+
+# --- 4. Backup and restore with the new image -----------------------------------
+
+backup_output=$(docker exec "$AIO_NAME" tivio backup) || fail "tivio backup after the upgrade: $backup_output"
+new_backup=$(printf '%s\n' "$backup_output" | sed -n 's|^Backup written to /config/backups/||p' | tail -n 1)
+[ -n "$new_backup" ] && [ -f "$CFG/config/backups/$new_backup/manifest.env" ] || fail "backup after the upgrade was not written"
+grep -q '^KEY_FINGERPRINT=v1:' "$CFG/config/backups/$new_backup/manifest.env" || fail "backup after the upgrade has no key fingerprint"
+
+# drop_fixture: the account and the Storage file are gone.
+drop_fixture() {
+    aio_sql "delete from auth.users where id = '$user_id'" >/dev/null
+    docker exec -u tivio-storage "$AIO_NAME" rm -f "/var/lib/storage/$sentinel"
+    [ "$(aio_sql "select count(*) from auth.users where id = '$user_id'")" = "0" ] || fail "fixture user was not deleted"
+}
+# fixture_restored WHAT: the account, its add-ons, the file and the object.
+fixture_restored() {
+    [ "$(aio_sql "select count(*) from auth.users where id = '$user_id'")" = "1" ] || fail "$1: user not restored"
+    [ "$(aio_sql "select count(*) from public.addons where user_id = '$user_id'")" = "2" ] || fail "$1: add-ons not restored"
+    [ "$(docker exec -u tivio-storage "$AIO_NAME" cat "/var/lib/storage/$sentinel")" = "upgrade fixture" ] ||
+        fail "$1: Storage file not restored"
+    storage_expect_object "$AIO_URL" "$object_path" "$object_file" image/png "$object_cache" "$1" ||
+        fail "$1: object GET"
+    session=$(auth_post "$AIO_URL/auth/v1/token?grant_type=password" "{\"email\":\"$email\",\"password\":\"$password\"}")
+    printf '%s' "$session" | jq -e '.access_token | length > 20' >/dev/null || fail "$1: sign-in: $session"
+}
+
+drop_fixture
+docker exec "$AIO_NAME" tivio restore "$new_backup" --yes >/dev/null || fail "tivio restore of the backup after the upgrade"
+fixture_restored "restore of the backup after the upgrade"
+pass "backup and restore with the new image ($new_backup)"
+
+old_count=$(sed -n 's/^MIGRATION_COUNT=//p' "$CFG/config/backups/$old_backup/manifest.env")
+drop_fixture
+if [ "$old_count" = "$expected_migrations" ]; then
+    docker exec "$AIO_NAME" tivio restore "$old_backup" --yes >/dev/null || fail "tivio restore of the backup of the previous version"
+    fixture_restored "restore of the backup of the previous version"
+    pass "backup of the previous version restored by the new image ($old_backup)"
+else
+    if output=$(docker exec "$AIO_NAME" tivio restore "$old_backup" --yes 2>&1); then
+        fail "restore of a backup with $old_count migrations succeeded on $expected_migrations"
+    fi
+    printf '%s' "$output" | grep -Fq "backup has $old_count migrations" || fail "backup of the previous version: unexpected output: $output"
+    [ "$(aio_sql "select count(*) from auth.users where id = '$user_id'")" = "0" ] || fail "refused restore changed the data"
+    docker exec "$AIO_NAME" /usr/local/lib/tivio-aio/healthcheck >/dev/null || fail "refused restore stopped the services"
+    pass "backup of the previous version ($old_count migrations) refused before any change"
+fi
+
+docker exec "$AIO_NAME" /usr/local/lib/tivio-aio/healthcheck >/dev/null || fail "AIO not healthy after the test"
+echo "OK  upgrade $previous_commit -> $(git rev-parse --short HEAD 2>/dev/null || echo this checkout): data, sign-in, avatars, backup and restore"

@@ -4,7 +4,7 @@
 
 ## How it was tested
 
-<!-- Commands you ran, e.g. `cargo test`, `./tests/unit-compose-names.sh`, a manual check in /manage. -->
+<!-- Commands you ran, e.g. `cargo test`, `./tests/unit-backup.sh`, a manual check in /manage. -->
 
 ## Checklist
 

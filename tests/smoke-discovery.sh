@@ -1,7 +1,7 @@
 #!/bin/sh
 
 set -eu
-# Compose or All-in-One: tests/lib/target.sh.
+# Run from the repository root against an All-in-One container: tests/lib/target.sh.
 . "$(dirname "$0")/lib/target.sh"
 
 command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 1; }

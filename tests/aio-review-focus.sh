@@ -9,8 +9,8 @@
 #     restart, backup and restore work, Postgres starts, the owners are right.
 #
 # Case 3 (first start with import.env from an existing installation: tokens
-# and stored credentials stay valid) needs a Compose installation and is
-# tests/smoke-aio-migrate.sh.
+# and stored credentials stay valid) needs a source installation and is
+# tests/smoke-aio-move.sh.
 #
 #   AIO_IMAGE=tivio-aio:local ./tests/aio-review-focus.sh
 # AIO_PORT (default 18580) and AIO_PORT + 1 are used on 127.0.0.1.

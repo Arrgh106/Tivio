@@ -44,14 +44,14 @@ jobs:
           sh -n tests/smoke-discovery.sh
           sh -n tests/smoke-security.sh
           sh -n tests/smoke-upgrade.sh
-          sh -n tests/smoke-compose-upgrade.sh
           sh -n tests/smoke-workflows.sh
           sh -n tests/smoke-tivio.sh
-          sh -n tests/unit-compose-names.sh
           sh -n tests/aio-config-hardening.sh
           sh -n tests/unit-backup.sh
           sh -n tests/unit-storage-xattrs.sh
-          sh -n tests/smoke-aio-migrate.sh
+          sh -n tests/smoke-aio-move.sh
+          sh -n tests/smoke-aio-upgrade.sh
+          sh -n tests/aio-database-bootstrap.sh
           sh -n tests/smoke-aio.sh
           sh -n tests/aio-review-focus.sh
           sh -n tests/unit-aio-env.sh
@@ -70,9 +70,6 @@ jobs:
         run: |
           node --check scripts/lib/storage-xattrs.js
           ./tests/unit-storage-xattrs.sh
-      - name: Unit tests (Compose names)
-        run: |
-          ./tests/unit-compose-names.sh
       - name: Unit tests (All-in-One service environment matches compose.yml)
         run: |
           ./tests/unit-aio-env.sh
@@ -234,98 +231,15 @@ jobs:
         if: always()
         run: bash scripts/test-db.sh down
 
-  database-bootstrap:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Generate test configuration
-        run: |
-          cp .env.example .env
-          ./scripts/generate-secrets.sh
-          mkdir -p volumes/db/data volumes/storage
-      - name: Initialize database
-        run: docker compose up -d --wait db
-      - name: Verify bootstrap schema
-        run: ./tests/assert-schema.sh database
-      - name: Show database logs on failure
-        if: failure()
-        run: docker compose logs db
-      - name: Stop services
-        if: always()
-        run: docker compose down --volumes
-
-  full-stack:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Configure backend
-        run: ./tivio setup --catalog-url https://catalog.selfhost.test/manifest.json
-      # New installations have public sign-up off; the smoke tests create
-      # their accounts through it, so CI turns it back on.
-      - name: Verify sign-up defaults and enable sign-up for the smoke tests
-        run: |
-          grep -qx 'DISABLE_SIGNUP=true' .env
-          grep -qx 'ENABLE_ANONYMOUS_USERS=false' .env
-          sed -i 's/^DISABLE_SIGNUP=.*/DISABLE_SIGNUP=false/' .env
-      - name: Build Tivio image from this checkout
-        run: |
-          docker build -t tivio:ci services/tivio
-          echo "TIVIO_IMAGE=tivio:ci" >> .env
-      # Tivio needs the migrations (tivio_app role) first; ./tivio up starts it.
-      - name: Start service dependencies
-        run: docker compose up -d --wait $(docker compose config --services | grep -vx tivio)
-      - name: Verify migration upgrade
-        run: ./tests/smoke-upgrade.sh
-      - name: Verify backend launcher
-        run: ./tivio up
-      - name: Verify application schema
-        run: ./tests/assert-schema.sh
-      - name: Verify signup defaults
-        run: ./tests/smoke-signup.sh
-      - name: Verify backend discovery
-        run: ./tests/smoke-discovery.sh
-      - name: Verify client workflows
-        run: ./tests/smoke-workflows.sh
-      - name: Verify API security boundaries
-        run: ./tests/smoke-security.sh
-      - name: Verify official account import
-        run: ./tests/smoke-account-import.sh
-      - name: Verify Tivio
-        run: ./tests/smoke-tivio.sh
-      - name: Verify backup and restore
-        run: ./tests/smoke-backup-restore.sh
-      - name: Show service logs on failure
-        if: failure()
-        run: docker compose logs
-      - name: Stop services
-        if: always()
-        run: docker compose down --volumes
-
-  # An existing install from before the API gateway switch (Kong, Supavisor)
-  # updated in place: the new ./tivio down, backup and up must cope with the
-  # old containers still running. The old stack comes from a worktree of
-  # 733a870, so this job needs the full history.
-  compose-upgrade:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      # ghcr.io/arrgh106/tivio is the All-in-One image now, not the Tivio
-      # service the old stack runs: the test uses this local build instead.
-      - name: Build Tivio image from this checkout
-        run: docker build -t tivio:ci services/tivio
-      - name: Update a running Kong-era Compose install
-        run: TIVIO_IMAGE=tivio:ci ./tests/smoke-compose-upgrade.sh 733a870
-
   # The All-in-One image (amd64; arm64 is built in publish-aio.yml), built
-  # from this checkout with the pins of versions.env, and tested with the
-  # Compose smoke suite, the review focus cases and the move from Compose.
+  # from this checkout with the pins of versions.env. Every check that ran
+  # against the former Compose stack runs against this container, with the
+  # same asserts: the database bootstrap, the smoke suite, the move to a new
+  # container and the upgrade from the previous published image; plus the
+  # configuration hardening and the review focus cases.
   aio:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Docker Buildx
@@ -344,28 +258,16 @@ jobs:
           --set aio.cache-from=type=gha,scope=aio
           --set aio.cache-to=type=gha,mode=min,scope=aio
           tivio
-      - name: Compose smoke suite against the All-in-One container
+      - name: Database bootstrap of the All-in-One container
+        run: AIO_IMAGE=tivio-aio:ci ./tests/aio-database-bootstrap.sh
+      - name: Smoke suite against the All-in-One container
         run: AIO_IMAGE=tivio-aio:ci ./tests/smoke-aio.sh
       - name: Configuration hardening of the All-in-One container
         run: AIO_IMAGE=tivio-aio:ci ./tests/aio-config-hardening.sh
       - name: Review focus cases (stop, other keys, PUID 99 / PGID 100)
         run: AIO_IMAGE=tivio-aio:ci ./tests/aio-review-focus.sh
-      # Compose -> All-in-One -> Compose with the Tivio image of the same
-      # build (review focus case 3: import.env, tokens, stored credentials).
-      - name: Configure the Compose backend
-        run: |
-          ./tivio setup --catalog-url https://catalog.selfhost.test/manifest.json
-          sed -i 's/^DISABLE_SIGNUP=.*/DISABLE_SIGNUP=false/' .env
-          echo "TIVIO_IMAGE=tivio:ci" >> .env
-      - name: Start the Compose backend
-        run: |
-          docker compose up -d --wait $(docker compose config --services | grep -vx tivio)
-          ./tivio up
-      - name: Move Compose -> All-in-One -> Compose
-        run: AIO_IMAGE=tivio-aio:ci ./tests/smoke-aio-migrate.sh
-      - name: Show Compose logs on failure
-        if: failure()
-        run: docker compose logs
-      - name: Stop services
-        if: always()
-        run: docker compose down --volumes
+      # Review focus case 3: import.env, tokens, stored credentials.
+      - name: Move to a new All-in-One container and back
+        run: AIO_IMAGE=tivio-aio:ci ./tests/smoke-aio-move.sh
+      - name: Upgrade from the previous published All-in-One image
+        run: AIO_IMAGE=tivio-aio:ci ./tests/smoke-aio-upgrade.sh

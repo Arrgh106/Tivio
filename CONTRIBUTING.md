@@ -68,15 +68,10 @@ with your change, because the Docker image does not run Tailwind.
 
 ### Launcher and stack
 
-A shell unit test checks the names in the Compose files. It needs
-`docker compose`, but no running stack:
-
-```sh
-./tests/unit-compose-names.sh
-```
-
-The smoke tests in `tests/smoke-*.sh` need a running stack and are run by CI
-(`.github/workflows/validate.yml`).
+The smoke tests in `tests/smoke-*.sh` and `tests/aio-*.sh` run against the
+All-in-One container and are run by CI (the `aio` job of
+`.github/workflows/validate.yml`); each starts its own container from
+`AIO_IMAGE`.
 
 All image versions are pinned in `versions.env`, for Compose and the
 All-in-One image alike. `./tivio`, CI and the tests set

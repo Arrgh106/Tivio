@@ -1,25 +1,27 @@
 #!/bin/sh
-# The smoke suite of the Compose stack, unchanged, against the All-in-One
-# container (spec, Klärung 9: same asserts against Compose and AIO; the tests
-# are parametrised through tests/lib/target.sh).
+# The smoke suite against the All-in-One container: the tests and asserts of
+# the former Compose full-stack job, unchanged (spec, Klärung 9; the tests
+# reach the container through tests/lib/target.sh).
 #
 #  - A new container with an empty /config and public sign-up on, like the
-#    CI full-stack job (DISABLE_SIGNUP=false, the same catalog URL).
-#  - The upgrade case like the Compose job, which starts from the bootstrap
-#    state: the first start sees every migration but the latest (a copy of
+#    former full-stack job (DISABLE_SIGNUP=false, the same catalog URL).
+#  - The migration upgrade case, which starts from the bootstrap state: the
+#    first start sees every migration but the latest (a copy of
 #    database/migrations mounted over the image's), then the latest file is
 #    added, as a new image would bring it, and smoke-upgrade runs "migrate".
-#  - Then the Compose job's order: assert-schema, signup, discovery,
+#  - Then the full-stack job's order: assert-schema, signup, discovery,
 #    workflows, security (gateway rules on the internal listener), account
-#    import, Tivio, backup/restore.
+#    import, Tivio, backup/restore; plus the tivio schema checks
+#    (assert-tivio-schema, also run in the tivio job against a test
+#    database) against the container's database.
 #
 # The container uses the host network: the tests reach the edge proxy at
-# http://127.0.0.1 and the internal gateway at 127.0.0.1:8000 (the Compose
-# job's GATEWAY_TEST_URL), and tivio import-account inside the container
-# reaches the same public URL as the tests. Ports 80, 3000, 3001, 5000, 5001,
-# 5432, 8000, 8080, 9000 and 9999 must be free (a CI runner).
+# http://127.0.0.1 and the internal gateway at 127.0.0.1:8000
+# (GATEWAY_TEST_URL), and tivio import-account inside the container reaches
+# the same public URL as the tests. Ports 80, 3000, 3001, 5000, 5001, 5432,
+# 8000, 8080, 9000 and 9999 must be free (a CI runner).
 #
-#   AIO_IMAGE=tivio-aio:local ./tests/smoke-aio.sh
+#   AIO_IMAGE=tivio:local ./tests/smoke-aio.sh
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -103,6 +105,7 @@ run() {
 }
 run ./tests/smoke-upgrade.sh
 run ./tests/assert-schema.sh
+run bash ./tests/assert-tivio-schema.sh
 run ./tests/smoke-signup.sh
 run ./tests/smoke-discovery.sh
 run ./tests/smoke-workflows.sh
@@ -111,4 +114,4 @@ run ./tests/smoke-account-import.sh
 run ./tests/smoke-tivio.sh
 run ./tests/smoke-backup-restore.sh
 docker exec "$AIO_NAME" /usr/local/lib/tivio-aio/healthcheck >/dev/null || fail "AIO not healthy after the suite"
-echo "OK  Compose smoke suite against the All-in-One container"
+echo "OK  smoke suite against the All-in-One container"

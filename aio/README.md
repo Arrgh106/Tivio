@@ -337,8 +337,9 @@ Compose back). One backup or restore runs at a time (`flock`).
 
 Moving a Compose installation: `./tivio backup`, copy its `.env` to
 `/config/import.env` and the backup directory to `/config/backups/` of a new
-container, start it, then `docker exec tivio tivio restore NAME --yes`
-(`tests/smoke-aio-migrate.sh`).
+container, start it, then `docker exec tivio tivio restore NAME --yes`.
+Moving an All-in-One installation works the same way with its
+`/config/secrets.env` as `import.env` (`tests/smoke-aio-move.sh`).
 
 ## Health check
 
@@ -351,17 +352,23 @@ The `aio` job of `.github/workflows/validate.yml` builds the amd64 image
 (and the Tivio image of the same checkout, `tivio:ci`) with `aio/build.sh`
 and runs, against `AIO_IMAGE=tivio-aio:ci`:
 
-- `tests/smoke-aio.sh`: the Compose smoke suite with unchanged asserts,
-  through `tests/lib/target.sh` (settings and keys the container resolved
-  from `/config`, exec wrapper `tests/lib/aio-exec`, the tool in the
-  container for `./tivio`). The container uses the host network (ports 80,
+- `tests/aio-database-bootstrap.sh`: the database after its initdb scripts
+  (only the init and db services started), `tests/assert-schema.sh
+  database`, and the sign-up defaults of a new installation.
+- `tests/smoke-aio.sh`: the smoke suite with the asserts of the former
+  Compose job, through `tests/lib/target.sh` (settings and keys the
+  container resolved from `/config`, exec wrapper `tests/lib/aio-exec`, the
+  tool in the container). The container uses the host network (ports 80,
   3000, 3001, 5000, 5001, 5432, 8000, 8080, 9000, 9999 must be free); the
-  upgrade case starts with every migration but the latest.
+  migration upgrade case starts with every migration but the latest.
 - `tests/aio-config-hardening.sh`: the settings-file hardening.
 - `tests/aio-review-focus.sh`: clean `docker stop` and restart without
   recovery, refused restore of another installation's backup, `/config`
   owned by PUID 99 / PGID 100.
-- `tests/smoke-aio-migrate.sh`: Compose → All-in-One → Compose.
+- `tests/smoke-aio-move.sh`: All-in-One → new container (secrets as
+  `import.env`) → back, with tokens, Tivio session and Storage metadata.
+- `tests/smoke-aio-upgrade.sh`: the previous published image (pinned by
+  digest) on a populated `/config`, then this image on the same `/config`.
 
 `tests/unit-aio-env.sh` (static job, no image) checks that every service of
 the `service` script gets the environment of its Compose service.

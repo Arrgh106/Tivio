@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Checks the tivio schema (migrations 12-14) against the throwaway test database.
 # Uses psql with $TEST_DATABASE_ADMIN_URL when both exist, else psql inside the
-# tivio-testdb container (services/tivio/scripts/test-db.sh up).
+# tivio-testdb container (services/tivio/scripts/test-db.sh up), or, with
+# TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh), the database
+# of that All-in-One container (tests/smoke-aio.sh). The behaviour checks run
+# in rolled-back transactions.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -9,6 +12,8 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 psql_admin() {
     if [ -n "${TEST_DATABASE_ADMIN_URL:-}" ] && command -v psql >/dev/null 2>&1; then
         psql -v ON_ERROR_STOP=1 "$TEST_DATABASE_ADMIN_URL" "$@"
+    elif [ -n "${TIVIO_AIO_CONTAINER:-}" ]; then
+        "$ROOT/tests/lib/aio-exec" db psql -v ON_ERROR_STOP=1 -U supabase_admin -d postgres "$@"
     else
         docker exec -i tivio-testdb psql -v ON_ERROR_STOP=1 -U supabase_admin -d postgres "$@"
     fi
