@@ -9,7 +9,10 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN$''']
+# The old paths stay listed: the history still has the key there.
 paths = [
+  '''^aio/defaults\.env$''',
+  '''^aio/lib/import-account\.sh$''',
   '''^\.env\.example$''',
   '''^scripts/import-account\.sh$''',
   '''^scripts/lib/import-account\.sh$''',

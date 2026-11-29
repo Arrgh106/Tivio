@@ -1,15 +1,15 @@
 # shellcheck shell=sh
 # Shared shell functions: deployment secrets.
 #
-# Sourced by scripts/generate-secrets.sh, ./tivio and the All-in-One image.
-# Needs scripts/lib/env.sh and openssl. Callers define die MESSAGE.
+# Sourced by the All-in-One scripts (common.sh) and the unit tests. Needs
+# env.sh and openssl. Callers define die MESSAGE.
 #
 # Only missing secrets are generated: a key that is empty or still has the
-# placeholder generate-me from .env.example. Existing values are never
+# placeholder generate-me of aio/defaults.env. Existing values are never
 # changed, so an imported installation keeps its sign-ins and stored
 # credentials.
 
-# The deployment secrets, as in .env.example.
+# The deployment secrets, as in aio/defaults.env.
 TIVIO_SECRET_NAMES="POSTGRES_PASSWORD JWT_SECRET ANON_KEY SERVICE_ROLE_KEY S3_PROTOCOL_ACCESS_KEY_ID S3_PROTOCOL_ACCESS_KEY_SECRET TIVIO_SECRET_KEY TIVIO_DB_PASSWORD"
 
 # tivio_secret_missing VALUE: true for an empty value or the placeholder.

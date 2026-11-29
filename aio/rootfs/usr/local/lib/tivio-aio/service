@@ -1,21 +1,20 @@
 #!/bin/sh
-# Starts one s6 longrun with the environment of its Compose service.
+# Starts one s6 longrun with its environment.
 #
 # Usage (from /etc/s6-overlay/s6-rc.d/NAME/run, under env -i):
 #   service NAME
 #
-# Each service gets the variables that compose.yml gives its container, from
-# the same .env keys, plus the environment of its upstream image (captured at
-# build time in image-env/). The internal addresses are the Compose service
+# Each service gets only its own variables, from the settings of
+# runtime.env (aio/defaults.env keys and the secrets), plus the environment
+# of its upstream image (captured at build time in image-env/); the result
+# is pinned by tests/unit-aio-env.sh. The internal addresses are service
 # names (db, auth, rest, storage, imgproxy, functions, gateway, tivio), which
-# the init service maps to 127.0.0.1. Differences to Compose are only about
-# running in one container: every service listens on loopback only, and the
-# paths of the copied programs.
+# the init service maps to 127.0.0.1; every service listens on loopback
+# only.
 #
 # Readiness: s6-notifyoncheck runs "check NAME" until it succeeds and then
 # tells s6 (notification-fd 3) that the service is ready; services that
-# depend on it start only after that (like depends_on: condition:
-# service_healthy in compose.yml).
+# depend on it start only after that.
 set -eu
 . /usr/local/lib/tivio-aio/common.sh
 load_runtime_env
@@ -47,8 +46,7 @@ case "$name" in
         export POSTGRES_DB
         export JWT_SECRET
         export JWT_EXP="$JWT_EXPIRY"
-        # Same command as compose.yml, plus the data directory under /config
-        # and loopback only (Compose: the db container's network).
+        # The data directory under /config, loopback only.
         notify /usr/local/bin/docker-entrypoint.sh postgres \
             -c config_file=/etc/postgresql/postgresql.conf \
             -c log_min_messages=fatal \
@@ -133,8 +131,7 @@ case "$name" in
         image_environment imgproxy
         export HOME=/nonexistent
         export IMGPROXY_BIND=127.0.0.1:5001
-        # Compose: "/" of the imgproxy container, which holds only the
-        # Storage volume. Here "/" would include /config, so the root is a
+        # The local file system root: "/" would include /config, so it is a
         # directory that contains nothing but var/lib/storage (a link to
         # /config/storage): the local:///var/lib/storage/... URLs that
         # Storage sends resolve as before, nothing else is reachable.
@@ -193,7 +190,7 @@ case "$name" in
         export SUPABASE_PUBLIC_URL ANON_KEY SERVICE_ROLE_KEY
         export SUPABASE_PUBLISHABLE_KEY="${SUPABASE_PUBLISHABLE_KEY-}"
         export SUPABASE_SECRET_KEY="${SUPABASE_SECRET_KEY-}"
-        # volumes/api/Caddyfile unchanged; only bound to loopback, so the
+        # aio/gateway/Caddyfile, bound to loopback only, so the
         # internal listener is reachable from this container alone.
         export TIVIO_GATEWAY_BIND_OPTION="default_bind 127.0.0.1"
         notify /command/s6-setuidgid tivio-caddy /bin/sh /usr/local/lib/tivio-aio/gateway-entrypoint.sh
@@ -242,7 +239,6 @@ case "$name" in
         export HOME=/nonexistent
         export XDG_DATA_HOME=/config/caddy/data
         export XDG_CONFIG_HOME=/config/caddy/config
-        # compose.external-proxy.yml / compose.production.yml.
         export TIVIO_CADDY_CONFIG_VERSION=tivio-v2
         export TIVIO_CADDY_ADDRESS ANON_KEY
         if [ "$TIVIO_PROXY_MODE" = bundled ]; then

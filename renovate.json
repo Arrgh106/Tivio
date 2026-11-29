@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Updates of the pinned versions: the image pins and s6-overlay in versions.env (Compose and the All-in-One image) and the GitHub Actions. No automerge: every update goes through Validate and a review.",
+  "description": "Updates of the pinned versions: the image pins and s6-overlay in versions.env (the image build) and the GitHub Actions. No automerge: every update goes through Validate and a review.",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "enabledManagers": ["custom.regex", "github-actions"],
   "automerge": false,
@@ -30,12 +30,6 @@
     }
   ],
   "packageRules": [
-    {
-      "description": "TIVIO_IMAGE is the local tag of a Tivio build for Compose (tivio:local), not a published image",
-      "matchManagers": ["custom.regex"],
-      "matchPackageNames": ["tivio"],
-      "enabled": false
-    },
     {
       "description": "A new Postgres major needs a data upgrade (pg_upgrade), not a pin change",
       "matchManagers": ["custom.regex"],

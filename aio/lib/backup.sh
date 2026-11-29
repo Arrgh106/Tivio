@@ -1,10 +1,11 @@
 # shellcheck shell=sh
 # Shared shell functions: backup and restore.
 #
-# Sourced by ./tivio and the All-in-One tool (aio/: `tivio backup|restore`
-# inside the container), so that both write and check the same backup
-# format and a backup moves between the two variants. Needs env.sh,
-# secrets.sh, sha256sum and openssl. Callers define:
+# Sourced by the All-in-One tool (`tivio backup|restore` inside the
+# container, aio/rootfs/usr/local/lib/tivio-aio/tool) and the unit tests
+# (tests/unit-backup.sh, tests/unit-storage-xattrs.sh). Backups of the
+# former Compose variant have the same format and are restored too. Needs
+# env.sh, secrets.sh, sha256sum and openssl. Callers define:
 #   die MESSAGE                print and exit
 #   tivio_psql ARG...          psql against the database (see instance.sh)
 #   tivio_pg_tool PROGRAM ARG...
@@ -14,10 +15,10 @@
 #   tivio_backup_read FILE [SIZE]
 #                              print a file of a backup to be restored: sh -c
 #                              "$TIVIO_BACKUP_READ_FILE" sh FILE SIZE (the
-#                              All-in-One tool runs it as the owner of
-#                              /config, not as root)
+#                              tool runs it as the owner of /config, not as
+#                              root)
 #   tivio_backup_write FILE    write stdin into FILE of a new backup (the
-#                              All-in-One tool writes as the owner of /config)
+#                              tool writes as the owner of /config)
 #   tivio_storage_run PROGRAM ARG...
 #                              run PROGRAM as the owner of the Storage files,
 #                              which it sees at $TIVIO_STORAGE_DIR (set by the
@@ -274,7 +275,7 @@ tivio_key_fingerprint() {
 
 # tivio_write_manifest MIGRATION_COUNT SOURCE_COMMIT CREATED_BY: manifest.env
 # of a new backup, to stdout. FORMAT_VERSION 2 added storage-xattrs.jsonl
-# (launchers that know only format 1 refuse such a backup).
+# (versions that know only format 1 refuse such a backup).
 tivio_write_manifest() {
     # Computed first: a failure inside a printf argument would go unnoticed.
     manifest_fingerprint=$(tivio_key_fingerprint "$(openssl rand -hex 16)") || exit 1
@@ -414,7 +415,7 @@ tivio_verify_backup() {
     [ "${#verify_salt}" -eq 32 ] || die "backup has an invalid key fingerprint"
     verify_expected=$(tivio_key_fingerprint "$verify_salt") || exit 1
     if [ "$verify_expected" != "$verify_fingerprint" ]; then
-        die "backup was made with other secrets ($verify_key_names) than this installation has. Restored devices would be signed out and stored source credentials unreadable. Set up this installation with the secrets of the backed-up one first (Compose: its .env; All-in-One: /config/import.env before the first start), then restore."
+        die "backup was made with other secrets ($verify_key_names) than this installation has. Restored devices would be signed out and stored source credentials unreadable. Set up this installation with the secrets of the backed-up one first (its secrets.env as /config/import.env before the first start), then restore."
     fi
     if [ "$verify_format" = 2 ]; then
         TIVIO_BACKUP_HAS_XATTRS=yes

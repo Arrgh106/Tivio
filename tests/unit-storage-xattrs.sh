@@ -1,5 +1,5 @@
 #!/bin/sh
-# Unit tests for scripts/lib/storage-xattrs.js (the extended attributes of the
+# Unit tests for aio/lib/storage-xattrs.js (the extended attributes of the
 # Storage files in backups): dump, a busybox tar round trip that loses them,
 # check (the whole file against the archive, before any change), archive
 # (the archive's entries: busybox archives with links, FIFOs, line breaks and
@@ -19,11 +19,11 @@ trap 'docker volume rm -f "$VOLUME" >/dev/null 2>&1 || true' EXIT
 
 # The script runs in the container; the test steps are a sh script there too,
 # so that the paths stay inside the container (also with Git Bash on Windows).
-script=$(cat "$REPO/scripts/lib/storage-xattrs.js")
+script=$(cat "$REPO/aio/lib/storage-xattrs.js")
 # backup.sh (its archive checks and extraction) goes onto the volume (too
 # large for a variable on the Windows command line).
 MSYS_NO_PATHCONV=1 docker run --rm -i --entrypoint sh -v "$VOLUME:/data" "$STORAGE_IMAGE" \
-    -c 'cat > /data/backup.sh' < "$REPO/scripts/lib/backup.sh"
+    -c 'cat > /data/backup.sh' < "$REPO/aio/lib/backup.sh"
 MSYS_NO_PATHCONV=1 docker run --rm -i --entrypoint sh -v "$VOLUME:/data" "$STORAGE_IMAGE" \
     -c 'cat > /data/make-tar.js' < "$REPO/tests/lib/make-tar.js"
 MSYS_NO_PATHCONV=1 docker run --rm -i \

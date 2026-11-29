@@ -100,7 +100,7 @@ assert_denied "$access_token" normalize_tv_subtitle_colors '{"p_settings":{}}'
 
 echo "OK  public RPC allowlist and private helpers"
 
-# API gateway rules (formerly Kong, volumes/api/kong.yml): apikey check per
+# API gateway rules (aio/gateway/Caddyfile, formerly Kong): apikey check per
 # route group, Authorization rewrite, CORS and the gateway's own answers.
 
 fail() {

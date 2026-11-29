@@ -1,16 +1,14 @@
 # shellcheck shell=sh
 # Shared shell functions: settings files and value checks.
 #
-# Sourced by ./tivio, scripts/generate-secrets.sh and the All-in-One image
-# (aio/), so that both variants read and check settings the same way.
-# Callers define die MESSAGE (print and exit).
+# Sourced by the All-in-One scripts (aio/rootfs/usr/local/lib/tivio-aio:
+# common.sh) and the unit tests. Callers define die MESSAGE (print and exit).
 #
-# Settings files are written like .env: one KEY=value per line, the value
-# unquoted up to the end of the line.
+# Settings files (aio/defaults.env, /config/secrets.env, ...): one KEY=value
+# per line, the value unquoted up to the end of the line.
 
 # envfile_get FILE KEY: the value of the last KEY= line (a later duplicate
-# wins, as in Docker Compose and the All-in-One runtime settings), empty
-# when there is none.
+# wins, as in the runtime settings of init), empty when there is none.
 envfile_get() {
     grep "^$2=" "$1" | tail -n 1 | cut -d= -f2-
 }
@@ -72,13 +70,3 @@ validate_proxy_mode() {
     esac
 }
 
-validate_port() {
-    port_to_validate=$1
-    label=$2
-    case "$port_to_validate" in
-        ""|*[!0-9]*) die "$label must be a port number" ;;
-    esac
-    if [ "$port_to_validate" -lt 1 ] || [ "$port_to_validate" -gt 65535 ]; then
-        die "$label must be between 1 and 65535"
-    fi
-}

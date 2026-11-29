@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
-# Tivio All-in-One image: the whole backend of the Compose stack in one
-# container, supervised by s6-overlay. Build it with aio/build.sh (or
+# Tivio image: the whole backend (database, GoTrue, PostgREST, Storage,
+# imgproxy, Edge Runtime, API gateway, Tivio, edge proxy) in one container,
+# supervised by s6-overlay. Build it with aio/build.sh (or
 # docker buildx bake -f aio/docker-bake.hcl), which passes the pins of
 # versions.env as build arguments and builds Tivio from services/tivio as the
 # named context "tivio-server". See aio/README.md.
@@ -108,7 +109,7 @@ RUN mkdir -p /usr/local/lib/tivio-aio/image-env && \
 
 COPY --from=s6 /s6/ /
 
-# openssl generates the secrets on the first start (scripts/lib/secrets.sh)
+# openssl generates the secrets on the first start (aio/lib/secrets.sh)
 # and the backup key fingerprints; jq is for tivio import-account.
 RUN apk add --no-cache openssl jq
 
@@ -146,7 +147,7 @@ COPY --from=imgproxy /out/image.env /usr/local/lib/tivio-aio/image-env/imgproxy.
 COPY --from=functions /usr/local/bin/edge-runtime /opt/edge-runtime/bin/edge-runtime
 COPY --from=functions /out/glibc /opt/edge-runtime/glibc
 COPY --from=functions /out/image.env /usr/local/lib/tivio-aio/image-env/functions.env
-COPY volumes/functions /home/deno/functions
+COPY aio/functions /home/deno/functions
 # Caddy: API gateway and public listener.
 COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
 COPY --from=caddy /out/image.env /usr/local/lib/tivio-aio/image-env/caddy.env
@@ -154,24 +155,25 @@ COPY --from=caddy /out/image.env /usr/local/lib/tivio-aio/image-env/caddy.env
 COPY --from=tivio /tivio /opt/tivio/bin/tivio
 COPY --from=tivio-glibc /out/glibc /opt/tivio/glibc
 
-# The database initialisation of compose.yml (same files, same names).
-COPY volumes/db/webhooks.sql /docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql
-COPY volumes/db/roles.sql /docker-entrypoint-initdb.d/init-scripts/99-roles.sql
-COPY volumes/db/jwt.sql /docker-entrypoint-initdb.d/init-scripts/99-jwt.sql
-COPY volumes/db/_supabase.sql /docker-entrypoint-initdb.d/migrations/97-_supabase.sql
-COPY volumes/db/logs.sql /docker-entrypoint-initdb.d/migrations/99-logs.sql
+# The database initialisation (the same files and names as
+# services/tivio/scripts/test-db.sh mounts).
+COPY aio/db/webhooks.sql /docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql
+COPY aio/db/roles.sql /docker-entrypoint-initdb.d/init-scripts/99-roles.sql
+COPY aio/db/jwt.sql /docker-entrypoint-initdb.d/init-scripts/99-jwt.sql
+COPY aio/db/_supabase.sql /docker-entrypoint-initdb.d/migrations/97-_supabase.sql
+COPY aio/db/logs.sql /docker-entrypoint-initdb.d/migrations/99-logs.sql
 COPY database/migrations/00000000000000_baseline.sql /docker-entrypoint-initdb.d/migrations/99999999990000-tivio-baseline.sql
 COPY database/migrations/00000000000001_auth_trigger.sql /docker-entrypoint-initdb.d/migrations/99999999990001-tivio-auth-trigger.sql
 
-# Gateway and edge Caddy configuration of the Compose stack, unchanged.
-COPY volumes/api/Caddyfile /etc/caddy/Caddyfile
-COPY volumes/api/gateway-entrypoint.sh /usr/local/lib/tivio-aio/gateway-entrypoint.sh
-COPY volumes/proxy/caddy/Caddyfile /etc/tivio/edge.Caddyfile
+# Caddy configuration: the API gateway rules and the edge proxy.
+COPY aio/gateway/Caddyfile /etc/caddy/Caddyfile
+COPY aio/gateway/gateway-entrypoint.sh /usr/local/lib/tivio-aio/gateway-entrypoint.sh
+COPY aio/edge/Caddyfile /etc/tivio/edge.Caddyfile
 
-# What ./tivio reads from the repository: defaults, shared shell library,
-# migrations and the catalog avatars.
-COPY .env.example /usr/local/share/tivio/.env.example
-COPY scripts/lib /usr/local/share/tivio/scripts/lib
+# The settings and their defaults, the shell library, the migrations and the
+# catalog avatars.
+COPY aio/defaults.env /usr/local/share/tivio/defaults.env
+COPY aio/lib /usr/local/share/tivio/lib
 COPY database/migrations /usr/local/share/tivio/database/migrations
 COPY assets/avatars /usr/local/share/tivio/assets/avatars
 
@@ -185,10 +187,9 @@ RUN set -eu; \
         /etc/s6-overlay/s6-rc.d/*/run; \
     mkdir -p /etc/s6-overlay/user-bundles.d/user2/contents.d; \
     echo bundle > /etc/s6-overlay/user-bundles.d/user2/type; \
-    # The upstream pg_hba.conf trusts every TCP connection from loopback. In \
-    # Compose only processes inside the db container connect that way; here \
-    # every service does, so loopback needs the password like the Compose \
-    # network did. \
+    # The upstream pg_hba.conf trusts every TCP connection from loopback \
+    # (meant for the processes of a database container alone); here every \
+    # service connects that way, so loopback needs the password. \
     sed -i -E 's/^(host[[:space:]]+all[[:space:]]+all[[:space:]]+(127\.0\.0\.1\/32|::1\/128)[[:space:]]+)trust$/\1scram-sha-256/' /etc/postgresql/pg_hba.conf; \
     if grep -Eq '^[^#]*[[:space:]]trust([[:space:]]|$)' /etc/postgresql/pg_hba.conf; then exit 1; fi; \
     # pgsodium root key and Storage files under /config. \
@@ -217,8 +218,8 @@ RUN set -eu; \
     /usr/bin/caddy version; \
     /opt/tivio/glibc/ld.so --library-path /opt/tivio/glibc /opt/tivio/bin/tivio --version
 
-# The source commit, for the manifest of backups (GIT_COMMIT, as ./tivio
-# backup writes it); aio/build.sh passes it.
+# The source commit, for the manifest of backups (GIT_COMMIT); aio/build.sh
+# passes it.
 ARG TIVIO_GIT_COMMIT=unknown
 RUN printf '%s\n' "$TIVIO_GIT_COMMIT" > /usr/local/share/tivio/git-commit
 

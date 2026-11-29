@@ -1,8 +1,8 @@
 #!/bin/sh
-# Builds the All-in-One image with the pins of versions.env.
+# Builds the Tivio image (All-in-One) with the pins of versions.env.
 #
 # Usage: aio/build.sh [BAKE_OPTION...]
-#   AIO_TAGS=tivio-aio:local        comma-separated tags (default shown)
+#   AIO_TAGS=tivio:local            comma-separated tags (default shown)
 #   AIO_PLATFORMS=linux/arm64       comma-separated platforms (default: the
 #                                   builder's own)
 #   BAKE_OPTION                     passed to docker buildx bake, e.g. --load,

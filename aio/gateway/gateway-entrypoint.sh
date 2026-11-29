@@ -1,5 +1,5 @@
 #!/bin/sh
-# Starts the API gateway (Caddy with volumes/api/Caddyfile). The keys are
+# Starts the API gateway (Caddy with aio/gateway/Caddyfile). The keys are
 # written into the Caddyfile as matcher values, so they must be plain JWTs.
 # Opaque sb_ API keys were translated by the former Kong gateway; this
 # gateway does not support them and refuses to start instead of silently
@@ -19,7 +19,7 @@ done
 for name in ANON_KEY SERVICE_ROLE_KEY; do
     eval "value=\${$name}"
     case "$value" in
-        *[!A-Za-z0-9._-]*) die "$name is not a JWT (HS256 key from scripts/generate-secrets.sh)" ;;
+        *[!A-Za-z0-9._-]*) die "$name is not a JWT (HS256 key, see aio/lib/secrets.sh)" ;;
     esac
 done
 

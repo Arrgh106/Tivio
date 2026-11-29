@@ -80,7 +80,7 @@ echo "OK  database of the All-in-One container initialised (only init and db)"
 
 # The sign-up defaults of a new installation (no DISABLE_SIGNUP given), as
 # init resolved them (the former full-stack job checked them in the .env of
-# ./tivio setup).
+# a new Compose installation).
 grep -qx 'DISABLE_SIGNUP=true' "$CFG/aio.env" || fail "a new installation does not default to DISABLE_SIGNUP=true"
 grep -qx 'ENABLE_ANONYMOUS_USERS=false' "$CFG/aio.env" || fail "a new installation does not default to ENABLE_ANONYMOUS_USERS=false"
 echo "OK  sign-up defaults of a new installation (DISABLE_SIGNUP=true, ENABLE_ANONYMOUS_USERS=false)"

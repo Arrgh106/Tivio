@@ -1,6 +1,6 @@
 # shellcheck shell=sh
-# Shared by the All-in-One scripts: paths, the shared library of the launcher
-# (scripts/lib, copied to $TIVIO_SHARE) and the resolved settings.
+# Shared by the All-in-One scripts: paths, the shell library (aio/lib,
+# copied to $TIVIO_SHARE/lib) and the resolved settings.
 
 TIVIO_PATH=/command:/nix/var/nix/profiles/default/bin:/usr/lib/postgresql/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 PATH=$TIVIO_PATH
@@ -8,7 +8,7 @@ export PATH
 
 # The one data directory of the container.
 TIVIO_CONFIG=/config
-# Files from the repository: .env.example, scripts/lib, database/migrations,
+# Files from the repository: aio/defaults.env, aio/lib, database/migrations,
 # assets/avatars.
 TIVIO_SHARE=/usr/local/share/tivio
 # Settings resolved at start (secrets included), readable by root only.
@@ -27,12 +27,12 @@ info() {
     echo "tivio-aio: $*"
 }
 
-. "$TIVIO_SHARE/scripts/lib/env.sh"
-. "$TIVIO_SHARE/scripts/lib/secrets.sh"
-. "$TIVIO_SHARE/scripts/lib/instance.sh"
+. "$TIVIO_SHARE/lib/env.sh"
+. "$TIVIO_SHARE/lib/secrets.sh"
+. "$TIVIO_SHARE/lib/instance.sh"
 
 # load_runtime_env: the resolved settings as shell variables (not exported;
-# each service exports only what its Compose service gets).
+# each service exports only its own, see service).
 load_runtime_env() {
     [ -r "$TIVIO_RUNTIME_ENV" ] || die "$TIVIO_RUNTIME_ENV is missing (the init service did not run)"
     # shellcheck disable=SC1090
@@ -43,19 +43,19 @@ load_runtime_env() {
     export PATH
 }
 
-# tivio_psql: psql as in ./tivio, here on the local socket of the database.
+# tivio_psql: psql on the local socket of the database.
 tivio_psql() {
     PGPASSWORD=$POSTGRES_PASSWORD psql -h /var/run/postgresql -p 5432 "$@"
 }
 
 # storage_xattrs dump|check|apply|repair: the extended attributes (object
 # metadata) of the Storage files under /config/storage
-# (scripts/lib/storage-xattrs.js), as tivio-storage with the Node and
+# (aio/lib/storage-xattrs.js), as tivio-storage with the Node and
 # fs-xattr of the Storage service and no other environment (no settings or
 # secrets); stdin, stdout and fd 3 passed through.
 storage_xattrs() {
     s6-setuidgid tivio-storage env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH=/opt/storage/app/node_modules \
-        /opt/storage/bin/node "$TIVIO_SHARE/scripts/lib/storage-xattrs.js" "$1" "$TIVIO_CONFIG/storage"
+        /opt/storage/bin/node "$TIVIO_SHARE/lib/storage-xattrs.js" "$1" "$TIVIO_CONFIG/storage"
 }
 
 # The single files in /config (secrets.env, overrides.env, import.env, ...)

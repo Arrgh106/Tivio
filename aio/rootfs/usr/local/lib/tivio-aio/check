@@ -1,6 +1,6 @@
 #!/bin/sh
 # Readiness check of one service (run by s6-notifyoncheck with the service's
-# environment): the healthcheck of the matching service in compose.yml.
+# environment).
 # Usage: check NAME
 PATH=/command:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin
 export PATH
@@ -9,7 +9,7 @@ case "$1" in
     db)
         # TCP only: the temporary server of the first initialisation listens
         # on the socket alone. Ready once the initdb scripts (Tivio baseline
-        # included) have run, like the db healthcheck in compose.yml.
+        # included) have run.
         pg_isready -q -h localhost -p 5432 -U postgres &&
             psql -h localhost -p 5432 -U supabase_admin -d "$POSTGRES_DB" -Atqc \
                 "select exists(select 1 from tivio_migrations.schema_migrations where version = '00000000000000')" 2>/dev/null |
@@ -25,7 +25,7 @@ case "$1" in
     # wget (User-Agent Wget) like the gateway healthcheck, which the gateway
     # does not log.
     gateway) wget -q -O /dev/null http://127.0.0.1:8000/.well-known/nuvio ;;
-    # Any HTTP answer: compose.yml only checks that port 9000 accepts.
+    # Any HTTP answer: the port accepts.
     functions) curl -s -o /dev/null http://127.0.0.1:9000/ ;;
     tivio)
         /opt/tivio/glibc/ld.so --library-path /opt/tivio/glibc \

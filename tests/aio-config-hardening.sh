@@ -29,12 +29,12 @@
 #       not handed to PUID: the start stops, the file stays as it was.
 #   A1: config-dirs.js removes the ACLs of a service directory after its
 #       owner and before its mode (traced), and none is left.
-# Usage: AIO_IMAGE=tivio-aio:local tests/aio-config-hardening.sh
+# Usage: AIO_IMAGE=tivio:local tests/aio-config-hardening.sh
 # Needs docker and a built image (aio/build.sh --load). Uses alpine:3.20 to
 # remove files owned by the container's users.
 set -uo pipefail
 REPO=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-IMG=${AIO_IMAGE:-tivio-aio:local}
+IMG=${AIO_IMAGE:-tivio:local}
 NAME=tivio-aio-hardening-$$
 BASE=$(mktemp -d "${TMPDIR:-/tmp}/tivio-aio-hardening.XXXXXX")
 CFG=$BASE/config
@@ -45,13 +45,13 @@ cleanup() {
     rm -rf "$BASE"
 }
 trap cleanup EXIT
-mkdir -p "$CFG" "$W/scripts"
-cp -R "$REPO/scripts/lib" "$W/scripts/"
-cp "$REPO/scripts/generate-secrets.sh" "$REPO/.env.example" "$W/"
-mv "$W/generate-secrets.sh" "$W/scripts/"
+mkdir -p "$CFG" "$W"
 fails=0
 ok() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: expected [$2] got [$3]"; fails=1; fi; }
-(cd "$W" && cp .env.example .env && sh scripts/generate-secrets.sh >/dev/null)
+# A full settings file of another installation: every key of the defaults,
+# the secrets generated (aio/lib/secrets.sh).
+cp "$REPO/aio/defaults.env" "$W/.env"
+(die() { echo "Error: $*" >&2; exit 1; }; . "$REPO/aio/lib/env.sh"; . "$REPO/aio/lib/secrets.sh"; tivio_fill_secrets "$W/.env") || exit 1
 { cat "$W/.env"; echo "PATH=/config/evil"; echo "BAR_UNKNOWN=2"; } > "$CFG/import.env"
 printf '%s\n' 'PATH=/config/evil' 'LD_PRELOAD=/config/evil/x.so' 'FOO_UNKNOWN=1' 'SMTP_SENDER_NAME=OverrideCheck' > "$CFG/overrides.env"
 mkdir -p "$CFG/evil"

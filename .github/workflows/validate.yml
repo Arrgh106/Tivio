@@ -4,11 +4,6 @@ on:
   push:
   pull_request:
 
-# Every docker compose call reads the image pins from versions.env and the
-# settings from .env (./tivio sets the same).
-env:
-  COMPOSE_ENV_FILES: versions.env,.env
-
 permissions:
   contents: read
 
@@ -24,16 +19,8 @@ jobs:
           docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro"
           ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           git --no-banner --redact /repo
-      - name: Generate test configuration
-        run: |
-          cp .env.example .env
-          ./scripts/generate-secrets.sh
-          mkdir -p volumes/db/data volumes/storage
       - name: Validate shell syntax
         run: |
-          sh -n tivio
-          sh -n scripts/generate-secrets.sh
-          sh -n scripts/import-account.sh
           sh -n tests/assert-schema.sh
           sh -n tests/assert-tivio-schema.sh
           sh -n tests/assert-source-access-migration.sh
@@ -55,52 +42,36 @@ jobs:
           sh -n tests/smoke-aio.sh
           sh -n tests/aio-review-focus.sh
           sh -n tests/unit-aio-env.sh
-          sh -n volumes/api/gateway-entrypoint.sh
-          for script in tests/lib/* scripts/lib/*.sh aio/build.sh aio/build/collect-glibc.sh aio/rootfs/usr/local/bin/tivio aio/rootfs/usr/local/lib/tivio-aio/* aio/rootfs/etc/s6-overlay/s6-rc.d/*/run; do
+          sh -n aio/gateway/gateway-entrypoint.sh
+          for script in tests/lib/* aio/lib/* aio/build.sh aio/build/collect-glibc.sh aio/rootfs/usr/local/bin/tivio aio/rootfs/usr/local/lib/tivio-aio/* aio/rootfs/etc/s6-overlay/s6-rc.d/*/run; do
             case "$script" in
               *.js) node --check "$script" ;;
               *) sh -n "$script" ;;
             esac
           done
-          node --check scripts/lib/storage-xattrs.js
       - name: Unit tests (backup format and restore checks)
         run: |
           ./tests/unit-backup.sh
       - name: Unit tests (extended attributes of the Storage files in backups)
         run: |
-          node --check scripts/lib/storage-xattrs.js
           ./tests/unit-storage-xattrs.sh
-      - name: Unit tests (All-in-One service environment matches compose.yml)
+      - name: Unit tests (the environment of each service of the image)
         run: |
           ./tests/unit-aio-env.sh
-      - name: Validate Compose
-        run: |
-          docker compose config --quiet
-          # Kong, Supavisor, Studio (with meta) and Realtime are gone, also
-          # behind a profile.
-          test -z "$(docker compose --profile '*' config --services | grep -Ex 'kong|supavisor|studio|meta|realtime')"
-          test "$(docker compose config --services | grep -Ec '^tivio$')" -eq 1
-          test -z "$(docker compose config --services | grep -E '^caddy$')"
-          docker compose -f compose.yml -f compose.production.yml config --quiet
-          test "$(docker compose -f compose.yml -f compose.production.yml config --services | grep -Ec '^tivio$')" -eq 1
-          test "$(docker compose -f compose.yml -f compose.production.yml config --services | grep -Ec '^caddy$')" -eq 1
-          TIVIO_PROXY_PORT=18080 docker compose -f compose.yml -f compose.external-proxy.yml config --quiet
-          test "$(TIVIO_PROXY_PORT=18080 docker compose -f compose.yml -f compose.external-proxy.yml config --services | grep -Ec '^tivio$')" -eq 1
-          test "$(TIVIO_PROXY_PORT=18080 docker compose -f compose.yml -f compose.external-proxy.yml config --services | grep -Ec '^caddy$')" -eq 1
       - name: Validate Caddy routing
         run: |
-          # Same Caddy image as the gateway and edge services.
+          # The Caddy image of versions.env (gateway and edge proxy).
           . ./versions.env
           docker run --rm \
             -e TIVIO_CADDY_ADDRESS=backend.example.com \
             -e ANON_KEY=test_publishable_key \
-            -v "$GITHUB_WORKSPACE/volumes/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -v "$GITHUB_WORKSPACE/aio/edge/Caddyfile:/etc/caddy/Caddyfile:ro" \
             "$CADDY_IMAGE" \
             caddy validate --config /etc/caddy/Caddyfile
           docker run --rm \
             -e TIVIO_CADDY_ADDRESS=:80 \
             -e ANON_KEY=test_publishable_key \
-            -v "$GITHUB_WORKSPACE/volumes/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -v "$GITHUB_WORKSPACE/aio/edge/Caddyfile:/etc/caddy/Caddyfile:ro" \
             "$CADDY_IMAGE" \
             caddy validate --config /etc/caddy/Caddyfile
           # API gateway (replaces Kong): the configuration must load.
@@ -108,14 +79,14 @@ jobs:
             -e ANON_KEY=test.anon.key \
             -e SERVICE_ROLE_KEY=test.service.key \
             -e SUPABASE_PUBLIC_URL=http://localhost:8000 \
-            -v "$GITHUB_WORKSPACE/volumes/api/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -v "$GITHUB_WORKSPACE/aio/gateway/Caddyfile:/etc/caddy/Caddyfile:ro" \
             "$CADDY_IMAGE" \
             caddy validate --config /etc/caddy/Caddyfile
           # The domain root must redirect to Tivio (no upstream needed for it).
           docker run -d --name caddy-route-test -p 127.0.0.1:18090:80 \
             -e TIVIO_CADDY_ADDRESS=:80 \
             -e ANON_KEY=test_publishable_key \
-            -v "$GITHUB_WORKSPACE/volumes/proxy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -v "$GITHUB_WORKSPACE/aio/edge/Caddyfile:/etc/caddy/Caddyfile:ro" \
             "$CADDY_IMAGE"
           trap 'docker rm -f caddy-route-test >/dev/null' EXIT
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -123,63 +94,6 @@ jobs:
             sleep 1
           done
           test "$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:18090/)" = "303 http://127.0.0.1:18090/manage"
-      - name: Verify domain conversion preserves existing configuration
-        run: |
-          changed_keys='^(COMPOSE_FILE|TIVIO_PROXY_MODE|TIVIO_PROXY_PORT|TIVIO_DOMAIN|SUPABASE_PUBLIC_URL|API_EXTERNAL_URL|SITE_URL|ADDITIONAL_REDIRECT_URLS|MAILER_EXTERNAL_HOSTS|WEBAUTHN_RP_ID|WEBAUTHN_RP_ORIGINS|TIVIO_PROXY_HOPS)='
-          config_before=$(grep -Ev "$changed_keys" .env | sha256sum | cut -d' ' -f1)
-          ./tivio set-domain backend.example.com
-          config_after=$(grep -Ev "$changed_keys" .env | sha256sum | cut -d' ' -f1)
-          test "$config_before" = "$config_after"
-          grep -qx 'COMPOSE_FILE=compose.yml:compose.production.yml' .env
-          grep -qx 'TIVIO_PROXY_MODE=bundled' .env
-          grep -qx 'TIVIO_PROXY_HOPS=1' .env
-          grep -qx 'SUPABASE_PUBLIC_URL=https://backend.example.com' .env
-          grep -qx 'SITE_URL=https://backend.example.com' .env
-          grep -qx 'ADDITIONAL_REDIRECT_URLS=https://backend.example.com' .env
-          external_output=$(./tivio set-domain proxy.example.com --proxy external --proxy-port 18080)
-          printf '%s\n' "$external_output" | grep -q 'External proxy mode configured.'
-          printf '%s\n' "$external_output" | grep -q 'After ./tivio up, Tivio is available internally at http://127.0.0.1:18080.'
-          printf '%s\n' "$external_output" | grep -q 'HTTPS is not configured automatically.'
-          printf '%s\n' "$external_output" | grep -q 'Configure proxy.example.com in your existing reverse proxy.'
-          printf '%s\n' "$external_output" | grep -q 'Obtain and install a TLS certificate for proxy.example.com.'
-          printf '%s\n' "$external_output" | grep -q 'Run ./tivio doctor.'
-          config_after=$(grep -Ev "$changed_keys" .env | sha256sum | cut -d' ' -f1)
-          test "$config_before" = "$config_after"
-          grep -qx 'COMPOSE_FILE=compose.yml:compose.external-proxy.yml' .env
-          grep -qx 'TIVIO_PROXY_MODE=external' .env
-          grep -qx 'TIVIO_PROXY_HOPS=2' .env
-          grep -qx 'TIVIO_PROXY_PORT=18080' .env
-          grep -qx 'SUPABASE_PUBLIC_URL=https://proxy.example.com' .env
-          grep -qx 'SITE_URL=https://proxy.example.com' .env
-          test "$(stat -c '%a' .env)" = 600
-          test -z "$(find . -maxdepth 1 -name '.env.before-domain-*' -print -quit)"
-      - name: Verify occupied proxy port diagnostics
-        run: |
-          test_root=$(mktemp -d)
-          git archive HEAD | tar -x -C "$test_root"
-          python3 -m http.server 18081 --bind 127.0.0.1 --directory "$test_root" >"$test_root/listener.log" 2>&1 &
-          listener_pid=$!
-          trap 'kill "$listener_pid" 2>/dev/null || true; rm -rf "$test_root"' EXIT
-          for attempt in 1 2 3 4 5; do
-            if curl -fsS -o /dev/null http://127.0.0.1:18081/; then
-              break
-            fi
-            sleep 0.2
-          done
-          if (cd "$test_root" && ./tivio setup --domain proxy.example.com --proxy external --proxy-port 18081 --no-import-account) >"$test_root/setup.log" 2>&1; then
-            echo "setup accepted an occupied external proxy port" >&2
-            exit 1
-          fi
-          grep -q 'Port 18081 is already in use by' "$test_root/setup.log"
-          grep -q 'Choose another loopback gateway port with --proxy-port PORT.' "$test_root/setup.log"
-          test ! -e "$test_root/.env"
-          setup_output=$(cd "$test_root" && ./tivio setup --domain proxy.example.com --proxy external --proxy-port 18082 --no-import-account)
-          printf '%s\n' "$setup_output" | grep -q 'External proxy mode configured.'
-          printf '%s\n' "$setup_output" | grep -q 'Tivio is available internally at http://127.0.0.1:18082.'
-          printf '%s\n' "$setup_output" | grep -q 'HTTPS is not configured automatically.'
-          printf '%s\n' "$setup_output" | grep -q 'Configure proxy.example.com in your existing reverse proxy.'
-          printf '%s\n' "$setup_output" | grep -q 'Obtain and install a TLS certificate for proxy.example.com.'
-          printf '%s\n' "$setup_output" | grep -q 'Run ./tivio doctor.'
 
   # Tivio (services/tivio): formatting, clippy, the tivio schema and the
   # unit and integration tests against a throwaway supabase/postgres with
@@ -247,27 +161,27 @@ jobs:
       # Lets aio/build.sh (docker buildx bake) use the GitHub Actions cache.
       - name: Expose the GitHub Actions runtime for the build cache
         uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4.0.0
-      - name: Build the All-in-One image and Tivio from this checkout
+      - name: Build the image and Tivio from this checkout
         env:
-          AIO_TAGS: tivio-aio:ci
+          AIO_TAGS: tivio:ci
         run: >-
           aio/build.sh --load
-          --set tivio.tags=tivio:ci
+          --set tivio.tags=tivio-server:ci
           --set tivio.cache-from=type=gha,scope=aio-tivio
           --set tivio.cache-to=type=gha,mode=max,scope=aio-tivio
           --set aio.cache-from=type=gha,scope=aio
           --set aio.cache-to=type=gha,mode=min,scope=aio
           tivio
       - name: Database bootstrap of the All-in-One container
-        run: AIO_IMAGE=tivio-aio:ci ./tests/aio-database-bootstrap.sh
+        run: AIO_IMAGE=tivio:ci ./tests/aio-database-bootstrap.sh
       - name: Smoke suite against the All-in-One container
-        run: AIO_IMAGE=tivio-aio:ci ./tests/smoke-aio.sh
+        run: AIO_IMAGE=tivio:ci ./tests/smoke-aio.sh
       - name: Configuration hardening of the All-in-One container
-        run: AIO_IMAGE=tivio-aio:ci ./tests/aio-config-hardening.sh
+        run: AIO_IMAGE=tivio:ci ./tests/aio-config-hardening.sh
       - name: Review focus cases (stop, other keys, PUID 99 / PGID 100)
-        run: AIO_IMAGE=tivio-aio:ci ./tests/aio-review-focus.sh
+        run: AIO_IMAGE=tivio:ci ./tests/aio-review-focus.sh
       # Review focus case 3: import.env, tokens, stored credentials.
       - name: Move to a new All-in-One container and back
-        run: AIO_IMAGE=tivio-aio:ci ./tests/smoke-aio-move.sh
+        run: AIO_IMAGE=tivio:ci ./tests/smoke-aio-move.sh
       - name: Upgrade from the previous published All-in-One image
-        run: AIO_IMAGE=tivio-aio:ci ./tests/smoke-aio-upgrade.sh
+        run: AIO_IMAGE=tivio:ci ./tests/smoke-aio-upgrade.sh

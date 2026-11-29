@@ -1,11 +1,11 @@
 #!/bin/sh
-# Unit tests for the backup format (scripts/lib/backup.sh): the key
-# fingerprint, every reason for a restore to stop, and that ./tivio restore
-# stops before its first change, also for a Storage archive with anything
-# but files and directories. No containers: ./tivio runs against a fake
-# docker command that answers the read-only calls (tar and storage-xattrs.js
-# run on this host) and records all others. Needs openssl, sha256sum, tar and
-# node.
+# Unit tests for the backup format (aio/lib/backup.sh): the key
+# fingerprint, every reason for a restore to stop, and that tivio restore (the
+# tool of the container) stops before its first change, also for a Storage
+# archive with anything but files and directories. No containers: the tool
+# runs with a stub of common.sh and fake s6, pg_dump and pg_restore commands
+# that record every call (tar and storage-xattrs.js run on this host). Needs
+# openssl, sha256sum, tar, flock and node.
 set -eu
 
 REPO=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -23,9 +23,9 @@ die() {
     echo "Error: $*" >&2
     exit 1
 }
-. "$REPO/scripts/lib/env.sh"
-. "$REPO/scripts/lib/secrets.sh"
-. "$REPO/scripts/lib/backup.sh"
+. "$REPO/aio/lib/env.sh"
+. "$REPO/aio/lib/secrets.sh"
+. "$REPO/aio/lib/backup.sh"
 
 SECRETS="$WORK/secrets.env"
 tivio_secret_value() { envfile_get "$SECRETS" "$1"; }
@@ -36,16 +36,16 @@ tivio_backup_read() {
 # The Storage hooks of backup.sh on this host: tar, storage-xattrs.js.
 TIVIO_STORAGE_DIR="$WORK/storage-files"
 tivio_storage_run() { "$@"; }
-storage_xattrs() { node "$REPO/scripts/lib/storage-xattrs.js" "$1"; }
+storage_xattrs() { node "$REPO/aio/lib/storage-xattrs.js" "$1"; }
 tivio_check_storage_xattrs() {
-    node "$REPO/scripts/lib/storage-xattrs.js" check 3< "$1/storage.tar.gz" < "$1/$TIVIO_BACKUP_XATTRS"
+    node "$REPO/aio/lib/storage-xattrs.js" check 3< "$1/storage.tar.gz" < "$1/$TIVIO_BACKUP_XATTRS"
 }
 MAKE_TAR="$REPO/tests/lib/make-tar.js"
 tivio_psql() { die "tivio_psql is not used in these tests"; }
 tivio_pg_tool() { die "tivio_pg_tool is not used in these tests"; }
 
 new_secrets() {
-    cp "$REPO/.env.example" "$SECRETS"
+    cp "$REPO/aio/defaults.env" "$SECRETS"
     tivio_fill_secrets "$SECRETS"
 }
 
@@ -138,7 +138,7 @@ expect_die "fingerprint refuses a bad salt" "invalid key fingerprint salt" tivio
 # The pgsodium root key is deliberately not covered: no backed-up data may
 # depend on it.
 if grep -Eil 'pgsodium|vault\.' "$REPO"/database/migrations/*.sql >/dev/null 2>&1; then
-    fail "a migration uses pgsodium or Vault: the key fingerprint (scripts/lib/backup.sh) must cover the pgsodium root key"
+    fail "a migration uses pgsodium or Vault: the key fingerprint (aio/lib/backup.sh) must cover the pgsodium root key"
 else
     pass "no migration uses pgsodium or Vault"
 fi
@@ -175,7 +175,7 @@ envfile_set "$SECRETS" TIVIO_SECRET_KEY "$(openssl rand -hex 32)"
 expect_die "other TIVIO_SECRET_KEY" "backup was made with other secrets" verify_backup "$B" 17
 cp "$WORK/secrets.saved" "$SECRETS"
 
-# A backup of the launcher before the fingerprint existed.
+# A backup of a version before the fingerprint existed.
 O="$WORK/backups/old"
 mkdir -p "$O"
 cp "$B/database.dump" "$B/storage.tar.gz" "$O/"
@@ -561,205 +561,240 @@ else
 fi
 if replace_with ok fail; then fail "replace_database: failing psql reports success"; else pass "replace_database: failing psql fails"; fi
 
-# --- ./tivio restore stops before its first change ---------------------------
+# --- tivio restore (the tool of the container) stops before its first change --
 
-P="$WORK/project"
-mkdir -p "$P/scripts/lib" "$P/bin" "$P/backups"
-cp "$REPO/tivio" "$REPO/.env.example" "$REPO/versions.env" "$P/"
-cp "$REPO"/scripts/lib/*.sh "$P/scripts/lib/"
-cp "$REPO/.env.example" "$P/.env"
-(cd "$P" && tivio_fill_secrets .env)
-# The fake docker: version answers, the migration count from $FAKE_COUNT,
-# every call recorded in $FAKE_LOG.
-cat > "$P/bin/docker" <<'EOF'
+# The tool (aio/rootfs/usr/local/lib/tivio-aio/tool) runs here with a stub of
+# common.sh: /config, /run/tivio and the shared files are directories of
+# this test, psql and storage-xattrs.js dump/apply/repair answer from stubs
+# (the migration count from $FAKE_COUNT; archive and check are the real
+# storage-xattrs.js), and the s6 programs, pg_dump and pg_restore are fake
+# commands. Every call that is not a pure read is recorded in $FAKE_LOG.
+T="$WORK/aio"
+TOOLBIN="$T/bin"
+mkdir -p "$T/config/backups" "$T/config/storage/stub" "$T/run" "$T/share/assets/avatars" "$TOOLBIN"
+cp -R "$REPO/aio/lib" "$T/share/lib"
+cat > "$T/common.sh" <<STUB
+TIVIO_CONFIG="$T/config"
+TIVIO_SHARE="$T/share"
+TIVIO_RUN="$T/run"
+TIVIO_RUNTIME_ENV="$T/run/runtime.env"
+PATH="$TOOLBIN:\$PATH"
+die() { echo "tivio-aio: error: \$*" >&2; exit 1; }
+info() { echo "tivio-aio: \$*"; }
+. "\$TIVIO_SHARE/lib/env.sh"
+. "\$TIVIO_SHARE/lib/secrets.sh"
+. "\$TIVIO_SHARE/lib/instance.sh"
+load_runtime_env() { . "\$TIVIO_RUNTIME_ENV"; }
+tivio_psql() {
+    case "\$*" in
+        *"select count(*) from tivio_migrations.schema_migrations") echo "psql count" >> "\$FAKE_LOG"; echo "\$FAKE_COUNT" ;;
+        *) echo "psql other" >> "\$FAKE_LOG"; cat > /dev/null ;;
+    esac
+}
+storage_xattrs() {
+    echo "storage-xattrs \$1" >> "\$FAKE_LOG"
+    case "\$1" in
+        archive) node "$REPO/aio/lib/storage-xattrs.js" archive ;;
+        check)
+            [ "\${FAKE_XATTRS_CHECK:-ok}" = ok ] || { echo "storage-xattrs: line 2 of the Storage metadata of the backup has an invalid path" >&2; return 1; }
+            node "$REPO/aio/lib/storage-xattrs.js" check
+            ;;
+        dump) printf '%s\n' '{"format":"tivio-storage-xattrs","version":1}' ;;
+        *) cat > /dev/null ;;
+    esac
+}
+STUB
+sed "s|^\. /usr/local/lib/tivio-aio/common\.sh\$|. $T/common.sh|" \
+    "$REPO/aio/rootfs/usr/local/lib/tivio-aio/tool" > "$T/tool"
+grep -q "^\. $T/common.sh\$" "$T/tool" || fail "tool: common.sh line not found"
+# The fake commands: root for the tool, every service up, the user changes
+# of s6 left out (the test runs as one user).
+cat > "$TOOLBIN/id" <<'FAKE'
 #!/bin/sh
-printf '%s\n' "$*" >> "$FAKE_LOG"
-case "$*" in
-    "compose version") echo "Docker Compose version v2.30.0" ;;
-    "compose version --short") echo "2.30.0" ;;
-    "compose config --services") printf 'db\nauth\nrest\nstorage\ntivio\n' ;;
-    *"psql -U supabase_admin -d postgres -Atc select count(*) from tivio_migrations.schema_migrations") echo "$FAKE_COUNT" ;;
-    *" pg_dump "*) echo "PGDMP fake dump" ;;
-    "compose run "*)
-        # docker compose run [OPTION...] storage ARG...: the read-only calls
-        # of a restore's checks run here (tar, storage-xattrs.js archive and
-        # check on the stage mounted at /stage); the Storage archive of
-        # create_backup (-v TARGET:/backup:z) is a real, empty one.
-        shift 2
-        entrypoint=""
-        stage=""
-        backup_target=""
-        while [ $# -gt 0 ]; do
-            case "$1" in
-                --entrypoint) entrypoint=$2; shift 2 ;;
-                -v)
-                    case "$2" in
-                        *:/stage:ro,z) stage=${2%:/stage:ro,z} ;;
-                        *:/backup:z) backup_target=${2%:/backup:z} ;;
-                    esac
-                    shift 2
-                    ;;
-                -e) shift 2 ;;
-                storage) shift; break ;;
-                *) shift ;;
-            esac
+if [ "$*" = "-u" ]; then echo 0; exit 0; fi
+PATH=${PATH#*:} exec id "$@"
+FAKE
+printf '#!/bin/sh\necho "true true"\n' > "$TOOLBIN/s6-svstat"
+printf '#!/bin/sh\necho "s6-rc $*" >> "$FAKE_LOG"\n' > "$TOOLBIN/s6-rc"
+cat > "$TOOLBIN/s6-applyuidgid" <<'FAKE'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -u|-g|-G) shift 2 ;;
+        *) break ;;
+    esac
+done
+exec "$@"
+FAKE
+printf '#!/bin/sh\nshift\nexec "$@"\n' > "$TOOLBIN/s6-setuidgid"
+printf '#!/bin/sh\necho pg_dump >> "$FAKE_LOG"\necho "PGDMP fake dump"\n' > "$TOOLBIN/pg_dump"
+printf '#!/bin/sh\necho pg_restore >> "$FAKE_LOG"\ncat > /dev/null\necho "-- fake"\n' > "$TOOLBIN/pg_restore"
+chmod +x "$TOOLBIN"/*
+FAKE_COUNT=17
+FAKE_LOG="$WORK/tool.log"
+export FAKE_COUNT FAKE_LOG
+# Calls of a restore that change nothing: the migration count and the
+# checks of the staged Storage archive and metadata.
+READ_ONLY_CALLS='^(psql count|storage-xattrs (archive|check))$'
+
+# The secrets of this installation ($SECRETS) and its settings as init
+# writes them (runtime.env).
+SECRETS="$T/secrets.env"
+cp "$REPO/aio/defaults.env" "$SECRETS"
+tivio_fill_secrets "$SECRETS"
+write_runtime_env() {
+    {
+        printf "POSTGRES_DB='postgres'\nTIVIO_PROXY_MODE='external'\nSUPABASE_PUBLIC_URL='https://tivio.example.test'\n"
+        for runtime_key in $TIVIO_SECRET_NAMES; do
+            printf "%s='%s'\n" "$runtime_key" "$(envfile_get "$SECRETS" "$runtime_key")"
         done
-        case "$entrypoint $*" in
-            "tar -tvzf -"|"tar -tzf -") exec tar "$@" ;;
-            "env "*"storage-xattrs.js archive "*) exec node "$FAKE_XATTRS_JS" archive ;;
-            "env "*"storage-xattrs.js dump /var/lib/storage") printf '{"format":"tivio-storage-xattrs","version":1}\n' ;;
-            "sh -c "*"storage-xattrs.js check"*)
-                [ "${FAKE_XATTRS_CHECK:-ok}" = ok ] || { echo "storage-xattrs: line 2 of the Storage metadata of the backup has an invalid path" >&2; exit 1; }
-                exec node "$FAKE_XATTRS_JS" check 3< "$stage/storage.tar.gz" < "$stage/storage-xattrs.jsonl"
-                ;;
-            *)
-                [ -z "$backup_target" ] || node "$FAKE_MAKE_TAR" '[{"name":"./","type":"dir"}]' > "$backup_target/storage.tar.gz"
-                cat > /dev/null
-                ;;
-        esac
-        ;;
-    *) exit 0 ;;
-esac
-EOF
-chmod +x "$P/bin/docker"
-FAKE_XATTRS_JS="$REPO/scripts/lib/storage-xattrs.js"
-FAKE_MAKE_TAR=$MAKE_TAR
-export FAKE_XATTRS_JS FAKE_MAKE_TAR
-# Docker calls of a restore that change nothing: the version, the migration
-# count, and the checks of the staged Storage archive and metadata.
-READ_ONLY_CALLS='^compose version( --short)?$|select count\(\*\) from tivio_migrations\.schema_migrations$|--entrypoint tar storage -tv?zf -$|storage-xattrs\.js (archive|check)'
+    } > "$T/run/runtime.env"
+}
+write_runtime_env
+printf 'old\n' > "$T/config/storage/stub/old.png"
+make_backup "$T/config/backups/tivio-unit" 17
 
-# A backup of this project (its .env secrets).
-SECRETS="$P/.env"
-make_backup "$P/backups/tivio-unit" 17
+# tool ARG...: the tool, its output in $WORK/out and $WORK/err.
+tool() {
+    sh "$T/tool" "$@" > "$WORK/out" 2> "$WORK/err"
+}
+config_state() {
+    { cat "$T/run/runtime.env"; ls -A "$T/config/backups"; find "$T/config/storage" | sort; } | sha256sum
+}
 
-# run_restore NAME PATTERN COUNT ARG...: ./tivio restore fails with PATTERN
-# and nothing but read-only docker calls happened; .env is unchanged.
+# run_restore NAME PATTERN COUNT ARG...: tivio restore fails with PATTERN and
+# nothing but read-only calls happened; settings, backups and Storage files
+# are unchanged.
 run_restore() {
     run_name=$1
     run_pattern=$2
     FAKE_COUNT=$3
     shift 3
-    FAKE_LOG="$WORK/docker.log"
     : > "$FAKE_LOG"
-    export FAKE_COUNT FAKE_LOG
-    env_before=$(sha256sum < "$P/.env")
-    backups_before=$(ls "$P/backups")
-    if (cd "$P" && PATH="$P/bin:$PATH" COMPOSE_FILE=compose.yml ./tivio restore "$@") > "$WORK/out" 2> "$WORK/err"; then
+    state_before=$(config_state)
+    if tool restore "$@"; then
         fail "$run_name: restore succeeded"
         return
     fi
     grep -Fq -- "$run_pattern" "$WORK/err" || { fail "$run_name: unexpected message: $(cat "$WORK/err")"; return; }
     unexpected=$(grep -Ev "$READ_ONLY_CALLS" "$FAKE_LOG" || true)
-    [ -z "$unexpected" ] || { fail "$run_name: changing docker calls: $unexpected"; return; }
-    [ "$(sha256sum < "$P/.env")" = "$env_before" ] || { fail "$run_name: .env changed"; return; }
-    [ "$(ls "$P/backups")" = "$backups_before" ] || { fail "$run_name: a backup was written"; return; }
+    [ -z "$unexpected" ] || { fail "$run_name: changing calls: $unexpected"; return; }
+    [ "$(config_state)" = "$state_before" ] || { fail "$run_name: settings, backups or Storage files changed"; return; }
     pass "$run_name"
 }
 
-run_restore "launcher: no --yes" "restore is destructive" 17 backups/tivio-unit
-run_restore "launcher: migration count" "backup has 17 migrations, this database has 18" 18 backups/tivio-unit --yes
-cp "$P/.env" "$WORK/env.saved"
-envfile_set "$P/.env" ANON_KEY "$(tivio_sign_token "$(envfile_get "$P/.env" JWT_SECRET)" anon 1 2)"
-run_restore "launcher: other ANON_KEY" "backup was made with other secrets" 17 backups/tivio-unit --yes
-cp "$WORK/env.saved" "$P/.env"
-# Without TIVIO_SECRET_KEY the launcher would generate one; the check comes
-# first and stops.
-envfile_set "$P/.env" TIVIO_SECRET_KEY generate-me
-run_restore "launcher: missing TIVIO_SECRET_KEY stops before generating it" "TIVIO_SECRET_KEY is not configured" 17 backups/tivio-unit --yes
-cp "$WORK/env.saved" "$P/.env"
-mkdir -p "$P/backups/old"
-cp "$O"/* "$P/backups/old/"
-run_restore "launcher: backup without fingerprint" "backup has no key fingerprint" 17 backups/old --yes
-run_restore "launcher: unknown option" "unknown restore option: --force" 17 backups/tivio-unit --yes --force
+run_restore "tool: no --yes" "restore is destructive" 17 tivio-unit
+run_restore "tool: migration count" "backup has 17 migrations, this database has 18" 18 tivio-unit --yes
+cp "$SECRETS" "$WORK/secrets.saved"
+envfile_set "$SECRETS" ANON_KEY "$(tivio_sign_token "$(envfile_get "$SECRETS" JWT_SECRET)" anon 1 2)"
+write_runtime_env
+run_restore "tool: other ANON_KEY" "backup was made with other secrets" 17 tivio-unit --yes
+cp "$WORK/secrets.saved" "$SECRETS"
+envfile_set "$SECRETS" TIVIO_SECRET_KEY generate-me
+write_runtime_env
+run_restore "tool: missing TIVIO_SECRET_KEY stops the restore" "TIVIO_SECRET_KEY is not configured" 17 tivio-unit --yes
+cp "$WORK/secrets.saved" "$SECRETS"
+write_runtime_env
+mkdir -p "$T/config/backups/old"
+cp "$O"/* "$T/config/backups/old/"
+run_restore "tool: backup without fingerprint" "backup has no key fingerprint" 17 old --yes
+run_restore "tool: unknown option" "unknown restore option: --force" 17 tivio-unit --yes --force
+run_restore "tool: missing backup" "backup directory not found" 17 missing --yes
 # A Storage archive with anything but files and directories below its root
-# stops ./tivio restore before the first change, in format 2 and 1.
-# launcher_archive NAME ENTRIES [format1]: such a backup of this project.
-launcher_archive() {
-    rm -rf "$P/backups/$1"
-    cp -R "$P/backups/tivio-unit" "$P/backups/$1"
-    node "$MAKE_TAR" "$2" > "$P/backups/$1/storage.tar.gz"
+# stops tivio restore before the first change, in format 2 and 1.
+# tool_archive NAME ENTRIES [format1]: such a backup of this installation.
+tool_archive() {
+    rm -rf "$T/config/backups/$1"
+    cp -R "$T/config/backups/tivio-unit" "$T/config/backups/$1"
+    node "$MAKE_TAR" "$2" > "$T/config/backups/$1/storage.tar.gz"
     if [ "${3:-}" = format1 ]; then
-        rm "$P/backups/$1/storage-xattrs.jsonl"
-        sed -i 's/^FORMAT_VERSION=2$/FORMAT_VERSION=1/' "$P/backups/$1/manifest.env"
+        rm "$T/config/backups/$1/storage-xattrs.jsonl"
+        sed -i 's/^FORMAT_VERSION=2$/FORMAT_VERSION=1/' "$T/config/backups/$1/manifest.env"
     else
-        printf '%s\n' "$XATTRS_HEADER" > "$P/backups/$1/storage-xattrs.jsonl"
+        printf '%s\n' "$XATTRS_HEADER" > "$T/config/backups/$1/storage-xattrs.jsonl"
     fi
-    resum "$P/backups/$1"
+    resum "$T/config/backups/$1"
 }
 for format in 2 format1; do
     extra=""
     [ "$format" = 2 ] || extra=format1
-    launcher_archive bad-symlink '[{"name":"./d/","type":"dir"},{"name":"./d/l","type":"symlink","link":"/etc/shadow"}]' $extra
-    run_restore "launcher ($format): archive with a symbolic link" "$OTHER" 17 backups/bad-symlink --yes
-    launcher_archive bad-hardlink '[{"name":"./f","content":"x"},{"name":"./h","type":"hardlink","link":"./f"}]' $extra
-    run_restore "launcher ($format): archive with a hard link" "$OTHER" 17 backups/bad-hardlink --yes
-    launcher_archive bad-fifo '[{"name":"./p","type":"fifo"}]' $extra
-    run_restore "launcher ($format): archive with a FIFO" "$OTHER" 17 backups/bad-fifo --yes
-    launcher_archive bad-device '[{"name":"./c","type":"chardev"}]' $extra
-    run_restore "launcher ($format): archive with a device" "$OTHER" 17 backups/bad-device --yes
-    launcher_archive bad-absolute '[{"name":"/etc/cron.d/x","content":"x"}]' $extra
-    run_restore "launcher ($format): archive with an absolute path" "$OTHER" 17 backups/bad-absolute --yes
-    launcher_archive bad-dotdot '[{"name":"./d/../../x","content":"x"}]' $extra
-    run_restore "launcher ($format): archive with a .. component" "$OTHER" 17 backups/bad-dotdot --yes
+    tool_archive bad-symlink '[{"name":"./d/","type":"dir"},{"name":"./d/l","type":"symlink","link":"/etc/shadow"}]' $extra
+    run_restore "tool ($format): archive with a symbolic link" "$OTHER" 17 bad-symlink --yes
+    tool_archive bad-hardlink '[{"name":"./f","content":"x"},{"name":"./h","type":"hardlink","link":"./f"}]' $extra
+    run_restore "tool ($format): archive with a hard link" "$OTHER" 17 bad-hardlink --yes
+    tool_archive bad-fifo '[{"name":"./p","type":"fifo"}]' $extra
+    run_restore "tool ($format): archive with a FIFO" "$OTHER" 17 bad-fifo --yes
+    tool_archive bad-device '[{"name":"./c","type":"chardev"}]' $extra
+    run_restore "tool ($format): archive with a device" "$OTHER" 17 bad-device --yes
+    tool_archive bad-absolute '[{"name":"/etc/cron.d/x","content":"x"}]' $extra
+    run_restore "tool ($format): archive with an absolute path" "$OTHER" 17 bad-absolute --yes
+    tool_archive bad-dotdot '[{"name":"./d/../../x","content":"x"}]' $extra
+    run_restore "tool ($format): archive with a .. component" "$OTHER" 17 bad-dotdot --yes
 done
-rm -rf "$P/backups"/bad-*
-[ -z "$(ls -A "$P/backups" | grep '^\.restore\.' || true)" ] && pass "launcher: the stage is removed after a refused restore" ||
-    fail "launcher: stage left behind: $(ls -A "$P/backups")"
-
-
-# The accepted case gets past every check to the first change (stopping
-# the services); the fake docker cannot do the rest.
-FAKE_LOG="$WORK/docker.log"; FAKE_COUNT=17; export FAKE_LOG FAKE_COUNT
-: > "$FAKE_LOG"
-(cd "$P" && PATH="$P/bin:$PATH" COMPOSE_FILE=compose.yml ./tivio restore backups/tivio-unit --yes) > "$WORK/out" 2> "$WORK/err" || true
-if grep -q "OK  Backup checksums, format, migrations (17) and key fingerprint" "$WORK/out" &&
-    grep -q '^compose stop' "$FAKE_LOG"; then
-    pass "launcher: matching backup passes the checks"
-    grep -q 'storage-xattrs.js check' "$FAKE_LOG" && pass "launcher: the Storage metadata is checked" || fail "launcher: no Storage metadata check"
-else
-    fail "launcher: matching backup: $(cat "$WORK/err")"
-fi
+rm -rf "$T/config/backups"/bad-* "$T/config/backups/old"
+[ -z "$(ls -A "$T/run" | grep '^restore\.' || true)" ] && pass "tool: the stage is removed after a refused restore" ||
+    fail "tool: stage left behind: $(ls -A "$T/run")"
 
 # An invalid storage-xattrs.jsonl (its checksum matches) stops the restore
 # before the first change: no stop, no safety backup, no database or Storage
-# change, .env unchanged.
+# change, settings unchanged.
 : > "$FAKE_LOG"
-env_before=$(sha256sum < "$P/.env")
-backups_before=$(ls "$P/backups")
-if (cd "$P" && FAKE_XATTRS_CHECK=fail PATH="$P/bin:$PATH" COMPOSE_FILE=compose.yml ./tivio restore backups/tivio-unit --yes) > "$WORK/out" 2> "$WORK/err"; then
-    fail "launcher: invalid Storage metadata: restore succeeded"
+state_before=$(config_state)
+if FAKE_XATTRS_CHECK=fail tool restore tivio-unit --yes; then
+    fail "tool: invalid Storage metadata: restore succeeded"
 elif ! grep -q 'is invalid; nothing was changed' "$WORK/err"; then
-    fail "launcher: invalid Storage metadata: unexpected message: $(cat "$WORK/err")"
+    fail "tool: invalid Storage metadata: unexpected message: $(cat "$WORK/err")"
 elif unexpected=$(grep -Ev "$READ_ONLY_CALLS" "$FAKE_LOG"); then
-    fail "launcher: invalid Storage metadata: changing docker calls: $unexpected"
-elif [ "$(sha256sum < "$P/.env")" != "$env_before" ] || [ "$(ls "$P/backups")" != "$backups_before" ]; then
-    fail "launcher: invalid Storage metadata: .env or backups changed"
+    fail "tool: invalid Storage metadata: changing calls: $unexpected"
+elif [ "$(config_state)" != "$state_before" ]; then
+    fail "tool: invalid Storage metadata: settings, backups or Storage files changed"
 else
-    pass "launcher: invalid Storage metadata stops the restore before any change"
+    pass "tool: invalid Storage metadata stops the restore before any change"
 fi
 
-
-# ./tivio backup with a manifest step that fails: no backup is reported.
+# The accepted case gets past every check to the first change (stopping the
+# services), writes the safety backup, then replaces the database (one
+# pg_restore) and the Storage files; the doctor at the end fails without
+# services.
 : > "$FAKE_LOG"
-if (cd "$P" && PATH="$FAKEBIN:$P/bin:$PATH" COMPOSE_FILE=compose.yml ./tivio backup) > "$WORK/out" 2> "$WORK/err"; then
-    fail "launcher: backup with a failing manifest step succeeded"
+tool restore tivio-unit --yes || true
+if grep -q "OK  Backup checksums, format, migrations (17) and key fingerprint" "$WORK/out" &&
+    grep -q '^s6-rc -d change ' "$FAKE_LOG"; then
+    pass "tool: matching backup passes the checks"
+    grep -q '^storage-xattrs check$' "$FAKE_LOG" && pass "tool: the Storage metadata is checked" || fail "tool: no Storage metadata check"
+    first_check=$(sed -n '/^storage-xattrs check$/=' "$FAKE_LOG" | head -n 1)
+    first_stop=$(sed -n '/^s6-rc -d change /=' "$FAKE_LOG" | head -n 1)
+    [ "${first_check:-0}" -gt 0 ] && [ "$first_check" -lt "$first_stop" ] &&
+        pass "tool: every check comes before stopping the services" || fail "tool: a check after the stop: $(cat "$FAKE_LOG")"
+    grep -q "^Safety backup written to $T/config/backups/tivio-" "$WORK/out" && pass "tool: a safety backup comes first" || fail "tool: no safety backup"
+    grep -q '^pg_restore$' "$FAKE_LOG" && [ -f "$T/config/storage/stub/a.png" ] && [ ! -e "$T/config/storage/stub/old.png" ] &&
+        pass "tool: matching backup replaces the database and the Storage files" || fail "tool: restore did not replace the data: $(cat "$WORK/err")"
+    grep -q '^s6-rc -u change user$' "$FAKE_LOG" && pass "tool: the services start again" || fail "tool: services not started again"
+else
+    fail "tool: matching backup: $(cat "$WORK/err")"
+fi
+
+# tivio backup with a manifest step that fails: no backup is reported, the
+# services start again.
+: > "$FAKE_LOG"
+if PATH="$FAKEBIN:$PATH" tool backup; then
+    fail "tool: backup with a failing manifest step succeeded"
 elif grep -q "Backup written" "$WORK/out"; then
-    fail "launcher: backup with a failing manifest step reports a backup"
-elif grep -q "could not write the backup manifest" "$WORK/err"; then
-    pass "launcher: backup with a failing manifest step exits non-zero"
+    fail "tool: backup with a failing manifest step reports a backup"
+elif grep -q "could not write the manifest" "$WORK/err" && grep -q '^s6-rc -u change user$' "$FAKE_LOG"; then
+    pass "tool: backup with a failing manifest step exits non-zero"
 else
-    fail "launcher: failing manifest step: unexpected message: $(cat "$WORK/err")"
+    fail "tool: failing manifest step: unexpected message: $(cat "$WORK/err") $(cat "$FAKE_LOG")"
 fi
-# The same backup without the failure gets past tivio_check_written (the
-# doctor afterwards fails without a stack).
+# The same backup without the failure gets past tivio_check_written and
+# starts the services again (the doctor afterwards fails without them).
 : > "$FAKE_LOG"
-(cd "$P" && PATH="$P/bin:$PATH" COMPOSE_FILE=compose.yml ./tivio backup) > "$WORK/out" 2> "$WORK/err" || true
-# The restart also removes orphans (Kong/Supavisor of an updated install).
-if grep -q '^compose up -d --wait --remove-orphans$' "$FAKE_LOG" && ! grep -q "incomplete\|could not write" "$WORK/err"; then
-    pass "launcher: complete backup passes the written check"
+tool backup || true
+if grep -q '^s6-rc -d change ' "$FAKE_LOG" && grep -q '^s6-rc -u change user$' "$FAKE_LOG" &&
+    ! grep -q "incomplete\|could not write" "$WORK/err" && grep -q 'container health check failed' "$WORK/err"; then
+    pass "tool: complete backup passes the written check"
 else
-    fail "launcher: backup: $(cat "$WORK/err")"
+    fail "tool: backup: $(cat "$WORK/err")"
 fi
 
 if [ "$failures" -ne 0 ]; then

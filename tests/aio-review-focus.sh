@@ -12,7 +12,7 @@
 # and stored credentials stay valid) needs a source installation and is
 # tests/smoke-aio-move.sh.
 #
-#   AIO_IMAGE=tivio-aio:local ./tests/aio-review-focus.sh
+#   AIO_IMAGE=tivio:local ./tests/aio-review-focus.sh
 # AIO_PORT (default 18580) and AIO_PORT + 1 are used on 127.0.0.1.
 set -eu
 

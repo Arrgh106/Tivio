@@ -1,13 +1,12 @@
 #!/bin/sh
-# s6-rc oneshot "migrate": the Tivio migrations and the instance settings,
-# with the same functions as ./tivio migrate and ./tivio configure
-# (scripts/lib/instance.sh). Runs after the database, GoTrue and Storage
-# have created their own schemas, like start_stack in ./tivio.
+# s6-rc oneshot "migrate": the Tivio migrations and the instance settings
+# (aio/lib/instance.sh). Runs after the database, GoTrue and Storage have
+# created their own schemas.
 set -eu
 . /usr/local/lib/tivio-aio/common.sh
 load_runtime_env
 
-# The base image's initdb runs with --allow-group-access (as in Compose) and
+# The base image's initdb runs with --allow-group-access and
 # leaves a new data directory at 0750; init sets 0700 only from the next
 # start on. Postgres accepts both and is running here, so set it now, as
 # postgres (its owner): /config/postgres belongs to a directory PUID could

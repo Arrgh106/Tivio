@@ -1,9 +1,0 @@
-services:
-  # Local mode has no Caddy: Tivio is reached directly on a loopback port,
-  # so that port is its public address and no proxy sits in front of it.
-  tivio:
-    ports:
-      - 127.0.0.1:${TIVIO_PORT:-${ACCOUNT_DASHBOARD_PORT:-3000}}:8080/tcp
-    environment:
-      TIVIO_PUBLIC_URL: http://localhost:${TIVIO_PORT:-${ACCOUNT_DASHBOARD_PORT:-3000}}
-      TIVIO_PROXY_HOPS: "0"

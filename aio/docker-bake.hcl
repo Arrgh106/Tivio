@@ -16,7 +16,7 @@ variable "TIVIO_GIT_COMMIT" {
 
 # Comma-separated image tags and platforms (empty: the builder's platform).
 variable "AIO_TAGS" {
-  default = "tivio-aio:local"
+  default = "tivio:local"
 }
 variable "AIO_PLATFORMS" {
   default = ""
@@ -26,7 +26,8 @@ group "default" {
   targets = ["aio"]
 }
 
-# Tivio from this checkout, with its own Dockerfile (the image Compose runs).
+# Tivio (the web UI and add-on server) from this checkout, with its own
+# Dockerfile; the image copies its binary.
 target "tivio" {
   context    = "services/tivio"
   dockerfile = "Dockerfile"

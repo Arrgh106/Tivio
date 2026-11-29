@@ -1,6 +1,6 @@
 'use strict'
 // Extended attributes of the Storage files (file backend), for backup and
-// restore (scripts/lib/backup.sh). Storage keeps the metadata of every object
+// restore (aio/lib/backup.sh). Storage keeps the metadata of every object
 // in user.* attributes of its file (user.supabase.content-type,
 // user.supabase.cache-control, user.supabase.etag); a GET of a file without
 // them fails with ENODATA (HTTP 500). The busybox tar of the Storage images

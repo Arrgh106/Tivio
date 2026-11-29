@@ -18,17 +18,14 @@ fail() {
     exit 1
 }
 
-# Same address tivio doctor uses: the gateway with a domain, else the
-# loopback port of Tivio (3000; TIVIO_TEST_URL overrides it).
+# The public URL (TIVIO_TEST_URL overrides it); the container runs in proxy
+# mode bundled or external, never without one.
 case "$(env_value TIVIO_PROXY_MODE 2>/dev/null || true)" in
     bundled|external) tivio_url=$(env_value SUPABASE_PUBLIC_URL) ;;
-    *)
-        tivio_port=$(env_value TIVIO_PORT 2>/dev/null || true)
-        [ -n "$tivio_port" ] || tivio_port=$(env_value ACCOUNT_DASHBOARD_PORT 2>/dev/null || true)
-        tivio_url="http://localhost:${tivio_port:-3000}"
-        ;;
+    *) tivio_url="" ;;
 esac
 tivio_url=${TIVIO_TEST_URL:-${tivio_url%/}}
+[ -n "$tivio_url" ] || fail "no proxy mode in $TIVIO_ENV_FILE; set TIVIO_TEST_URL"
 response=$(mktemp)
 headers=$(mktemp)
 trap 'rm -f "$response" "$headers"' EXIT
@@ -57,8 +54,8 @@ status=$(curl -sS -o /dev/null -w '%{http_code}' "$tivio_url/manage/healthz")
 echo "OK  Tivio health endpoint"
 
 doctor_output=$(tivio_cli doctor)
-printf '%s\n' "$doctor_output" | grep -qx 'OK  Tivio' || fail "./tivio doctor does not report Tivio: $doctor_output"
-printf '%s\n' "$doctor_output" | grep -qi 'dashboard' && fail "./tivio doctor still checks the account dashboard"
+printf '%s\n' "$doctor_output" | grep -qx 'OK  Tivio' || fail "tivio doctor does not report Tivio: $doctor_output"
+printf '%s\n' "$doctor_output" | grep -qi 'dashboard' && fail "tivio doctor still checks the account dashboard"
 echo "OK  Doctor reports Tivio"
 
 backup_output=$(tivio_cli backup)

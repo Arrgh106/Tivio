@@ -2,11 +2,11 @@
 # Shared shell functions: proxy settings, migrations, instance settings,
 # avatar assets, the service checks and the sign-up warning.
 #
-# Sourced by ./tivio and the All-in-One image (aio/). Callers define:
+# Sourced by the All-in-One scripts (common.sh). Callers define:
 #   die MESSAGE        print and exit
 #   tivio_psql ARG...  run psql against the Tivio database with these
-#                      arguments, stdin passed through (./tivio: docker
-#                      compose exec -T db psql; All-in-One: the local socket)
+#                      arguments, stdin passed through (common.sh: the local
+#                      socket of the database)
 
 # tivio_proxy_hops MODE: reverse proxies in front of Tivio (its rate limits
 # take the client IP from X-Forwarded-For): Caddy alone (bundled), or an
@@ -114,7 +114,7 @@ tivio_storage_objects() {
 # storage.objects for every Storage file that lacks them (files restored from
 # a backup without their extended attributes answer HTTP 500 otherwise).
 # Idempotent: it only fills in what is missing, also while Storage runs. The
-# caller defines storage_xattrs (scripts/lib/storage-xattrs.js); the object
+# caller defines storage_xattrs (aio/lib/storage-xattrs.js); the object
 # list is a temporary file in TEMP_DIR, removed also when a step fails
 # (REPAIR_OBJECTS names it for the caller's exit trap).
 tivio_repair_storage() {

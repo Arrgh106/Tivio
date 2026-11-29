@@ -1,8 +1,8 @@
 #!/bin/sh
-# ./tivio for the smoke tests, in the All-in-One container named by
+# The operator tool for the smoke tests, in the All-in-One container named by
 # TIVIO_AIO_CONTAINER: the tool inside it (docker exec ... tivio). "migrate"
-# is what ./tivio migrate does (migrations, instance settings, catalog
-# avatars), which the container runs on every start: its two oneshots.
+# applies the migrations, instance settings and catalog avatars, which the
+# container runs on every start: its two oneshots.
 set -eu
 container=${TIVIO_AIO_CONTAINER:?set TIVIO_AIO_CONTAINER}
 case "${1-}" in

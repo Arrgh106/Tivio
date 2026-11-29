@@ -40,7 +40,7 @@ credential=$(psql_admin -Atc "select count(*) from information_schema.columns wh
 ok "7 tables in schema tivio, no offers, no per-profile credential"
 
 # 2. tivio is not exposed through PostgREST.
-if grep -E '^PGRST_DB_SCHEMAS=' "$ROOT/.env.example" | grep -qw tivio; then
+if grep -E '^PGRST_DB_SCHEMAS=' "$ROOT/aio/defaults.env" | grep -qw tivio; then
     fail "tivio is listed in PGRST_DB_SCHEMAS"
 fi
 ok "tivio not in PGRST_DB_SCHEMAS"

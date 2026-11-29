@@ -1,21 +1,20 @@
 # API gateway in front of GoTrue, PostgREST, Storage and the Edge Functions.
 # It replaces Kong and shows clients what Kong showed them with the former
-# volumes/api/kong.yml (Supabase self-hosting configuration, adapted for
-# Nuvio): the same routes, apikey check, Authorization rewrite, CORS, status
-# codes and error bodies. Kong's own headers (Via, X-Kong-*, X-Consumer-*)
-# are not reproduced. Only the HS256 anon and service_role keys are accepted;
+# kong.yml (Supabase self-hosting configuration, adapted for Nuvio; the
+# apps expect its answers): the same routes, apikey check, Authorization
+# rewrite, CORS, status codes and error bodies. Kong's own headers (Via,
+# X-Kong-*, X-Consumer-*) are not reproduced. Only the HS256 anon and service_role keys are accepted;
 # opaque sb_ keys are not supported (gateway-entrypoint.sh refuses them).
 #
 # Tivio and the Edge Functions call this listener directly
-# (http://gateway:8000). In local mode it is also published on
-# 127.0.0.1:KONG_HTTP_PORT; with a domain, the edge Caddy
-# (volumes/proxy/caddy/Caddyfile) forwards the API paths to it.
+# (http://gateway:8000); the edge Caddy (aio/edge/Caddyfile) forwards the
+# API paths to it.
 
 {
 	admin off
 	persist_config off
-	# Empty in Compose. The All-in-One image sets "default_bind 127.0.0.1":
-	# there the gateway is the internal listener of the container only.
+	# The service script sets "default_bind 127.0.0.1": the gateway is the
+	# internal listener of the container only.
 	{$TIVIO_GATEWAY_BIND_OPTION}
 }
 

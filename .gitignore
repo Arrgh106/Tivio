@@ -1,9 +1,5 @@
 .env
 .env.*
-!.env.example
-backups/
-volumes/db/data/
-volumes/storage/
 dashboard/
 *.pem
 *.key

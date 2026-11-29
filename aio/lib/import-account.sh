@@ -1,7 +1,7 @@
 # shellcheck shell=sh
 # Shared shell functions: the import of an account from the official Nuvio
-# cloud (./tivio import-account, and `tivio import-account` in the
-# All-in-One container). Needs env.sh, curl and jq. Callers define:
+# cloud (`tivio import-account` in the All-in-One container, see the tool).
+# Needs env.sh, curl and jq. Callers define:
 #   die MESSAGE                print and exit
 #   tivio_setting KEY          a setting of the installation (TIVIO_CLOUD_URL,
 #                              TIVIO_CLOUD_PUBLISHABLE_KEY, SUPABASE_PUBLIC_URL,
@@ -205,7 +205,7 @@ read_account_password() {
 }
 
 tivio_import_usage() {
-    printf 'Usage: %s [options]\n' "${TIVIO_IMPORT_COMMAND:-./tivio import-account}"
+    printf 'Usage: %s [options]\n' "${TIVIO_IMPORT_COMMAND:-tivio import-account}"
     cat <<'USAGE'
 
 Options:

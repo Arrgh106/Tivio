@@ -37,7 +37,8 @@ up() {
         exit 1
     fi
 
-    # Same init scripts and environment as the db service in compose.yml.
+    # Same init scripts and environment as the db service of the image
+    # (aio/Dockerfile, aio/rootfs/usr/local/lib/tivio-aio/service).
     docker run -d --name "$NAME" \
         -p "127.0.0.1:$PORT:5432" \
         -e POSTGRES_HOST=/var/run/postgresql \
@@ -46,17 +47,17 @@ up() {
         -e PGDATABASE=postgres -e POSTGRES_DB=postgres \
         -e JWT_SECRET=test-jwt-secret-with-at-least-32-characters \
         -e JWT_EXP=7200 \
-        -v "$WROOT/volumes/db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:ro" \
-        -v "$WROOT/volumes/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro" \
-        -v "$WROOT/volumes/db/jwt.sql:/docker-entrypoint-initdb.d/init-scripts/99-jwt.sql:ro" \
-        -v "$WROOT/volumes/db/_supabase.sql:/docker-entrypoint-initdb.d/migrations/97-_supabase.sql:ro" \
-        -v "$WROOT/volumes/db/logs.sql:/docker-entrypoint-initdb.d/migrations/99-logs.sql:ro" \
+        -v "$WROOT/aio/db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:ro" \
+        -v "$WROOT/aio/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro" \
+        -v "$WROOT/aio/db/jwt.sql:/docker-entrypoint-initdb.d/init-scripts/99-jwt.sql:ro" \
+        -v "$WROOT/aio/db/_supabase.sql:/docker-entrypoint-initdb.d/migrations/97-_supabase.sql:ro" \
+        -v "$WROOT/aio/db/logs.sql:/docker-entrypoint-initdb.d/migrations/99-logs.sql:ro" \
         -v "$WROOT/database/migrations/00000000000000_baseline.sql:/docker-entrypoint-initdb.d/migrations/99999999990000-tivio-baseline.sql:ro" \
         -v "$WROOT/database/migrations/00000000000001_auth_trigger.sql:/docker-entrypoint-initdb.d/migrations/99999999990001-tivio-auth-trigger.sql:ro" \
         "$IMAGE" \
         postgres -c config_file=/etc/postgresql/postgresql.conf -c log_min_messages=fatal >/dev/null
 
-    # Ready once init is done: same condition as the compose healthcheck.
+    # Ready once init is done: same condition as the image's readiness check.
     for _ in $(seq 1 120); do
         baseline_applied && break
         sleep 2

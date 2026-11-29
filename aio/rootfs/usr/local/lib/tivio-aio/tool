@@ -1,10 +1,9 @@
 #!/bin/sh
 # tivio inside the All-in-One container (/usr/local/bin/tivio starts this as
-# root with an empty environment). The commands of the Compose launcher that
-# make sense in one container, with the same shared code (scripts/lib):
+# root with an empty environment), with the shell library (aio/lib):
 #
-#   doctor [--public]        service checks (scripts/lib/instance.sh)
-#   backup                   backup in the Compose format (scripts/lib/backup.sh)
+#   doctor [--public]        service checks (aio/lib/instance.sh)
+#   backup                   backup (format: aio/lib/backup.sh)
 #   restore BACKUP --yes
 #   storage-repair           missing Storage file metadata from the database
 #   credentials             web UI, backend URL, discovery, publishable key
@@ -16,8 +15,8 @@
 # the Storage files as tivio-storage. Secret values are never printed.
 set -eu
 . /usr/local/lib/tivio-aio/common.sh
-. "$TIVIO_SHARE/scripts/lib/backup.sh"
-. "$TIVIO_SHARE/scripts/lib/import-account.sh"
+. "$TIVIO_SHARE/lib/backup.sh"
+. "$TIVIO_SHARE/lib/import-account.sh"
 umask 077
 
 # die MESSAGE: one error line. While a restore replaces the data,
@@ -95,7 +94,7 @@ as_storage() {
 }
 
 # The Storage files, for the shared archive checks and the extraction
-# (scripts/lib/backup.sh): tar and sh run as tivio-storage.
+# (aio/lib/backup.sh): tar and sh run as tivio-storage.
 TIVIO_STORAGE_DIR=$STORAGE_DIR
 tivio_storage_run() {
     as_storage "$@"
@@ -141,7 +140,7 @@ stop_writers() {
 }
 
 # start_services: everything again; migrate (migrations, instance settings)
-# and seed-avatars run once more, as after ./tivio restore.
+# and seed-avatars run once more, as on a start.
 start_services() {
     echo "Starting the services..."
     # Their output (psql notices of migrate) is in docker logs as on a start.
@@ -223,7 +222,7 @@ source_commit() {
     esac
 }
 
-# create_backup: a backup in the Compose format under /config/backups,
+# create_backup: a backup (aio/lib/backup.sh) under /config/backups,
 # written by the owner of /config; the writers must be stopped. Dies unless
 # every file was written completely. Sets LAST_BACKUP_PATH.
 create_backup() {
@@ -323,7 +322,7 @@ restore() {
         die "could not restore the database (it was left unchanged)"
 
     # Empty, extract, reset the modes, refuse anything but files and
-    # directories (scripts/lib/backup.sh), all as tivio-storage; root checks
+    # directories (aio/lib/backup.sh), all as tivio-storage; root checks
     # once more for links or special files.
     tivio_extract_storage_archive "$RESTORE_STAGE" ||
         die "could not restore the Storage files"
@@ -385,8 +384,7 @@ Commands:
   credentials                             Show Tivio and client details
   backup                                  Back up database and Storage to /config/backups
   restore BACKUP --yes
-                                          Restore a backup (name in /config/backups or path);
-                                          also one made by ./tivio backup (Compose)
+                                          Restore a backup (name in /config/backups or path)
   storage-repair                          Restore missing Storage file metadata (objects answer HTTP 500)
   import-account [--email EMAIL] [--yes]  Import an official Nuvio account (needs -it)
 EOF

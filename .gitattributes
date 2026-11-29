@@ -3,7 +3,6 @@
 *.md eol=lf
 
 *.env eol=lf
-.env.example eol=lf
 
 *.sh eol=lf
 *.sql eol=lf
@@ -16,7 +15,6 @@
 Caddyfile eol=lf
 Dockerfile* eol=lf
 
-tivio eol=lf
 *.html eol=lf
 *.rs eol=lf
 *.css eol=lf
@@ -29,3 +27,4 @@ tivio eol=lf
 # All-in-One image: scripts and s6 service files without extensions.
 aio/** eol=lf
 tests/lib/* eol=lf
+tests/unit-aio-env.expected eol=lf
