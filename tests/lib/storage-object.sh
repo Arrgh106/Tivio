@@ -1,8 +1,9 @@
 # shellcheck shell=sh
 # Storage objects through the public Storage API, for the backup smoke
 # tests: Storage keeps each object's Content-Type and Cache-Control in
-# extended attributes of its file, and a GET of a file without them fails
-# with HTTP 500 (ENODATA). Checking that the file exists is not enough.
+# extended attributes of its file, and a GET of a file without them answers
+# with the fallbacks application/octet-stream and no-cache (Storage 1.60 and
+# older: HTTP 500, ENODATA). Checking that the file exists is not enough.
 
 # storage_upload BASE_URL SERVICE_KEY OBJECT_PATH FILE CONTENT_TYPE CACHE_CONTROL:
 # upload FILE as OBJECT_PATH (BUCKET/NAME). The key goes to curl in a header

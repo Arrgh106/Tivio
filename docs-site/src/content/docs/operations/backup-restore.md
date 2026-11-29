@@ -95,11 +95,14 @@ rebuilds it from the database. Images older than format 2 refuse a format-2
 backup (`backup SHA256SUMS must list exactly database.dump, storage.tar.gz
 and manifest.env`): restore with the same version that made the backup.
 
-### Uploaded files answer HTTP 500
+### Uploaded files lose their Content-Type
 
 An installation restored with an older version has files without their
-metadata: every uploaded file (custom avatars, covers) answers HTTP 500,
-and `doctor` reports `Storage answers HTTP 500 ...`. The repair needs no
+metadata: every uploaded file (custom avatars, covers) is served as
+`application/octet-stream` with `Cache-Control: no-cache` (before Storage
+1.101: HTTP 500), and `doctor` reports
+`Storage serves avatars/... as application/octet-stream, not image/png ...`.
+The repair needs no
 backup and only fills in what is missing:
 
 ```sh

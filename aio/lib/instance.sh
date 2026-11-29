@@ -170,7 +170,9 @@ tivio_storage_objects() {
 
 # tivio_repair_storage DB_NAME TEMP_DIR: Content-Type and Cache-Control from
 # storage.objects for every Storage file that lacks them (files restored from
-# a backup without their extended attributes answer HTTP 500 otherwise).
+# a backup without their extended attributes are served as
+# application/octet-stream with no-cache otherwise; Storage 1.60 and older
+# answered HTTP 500).
 # Idempotent: it only fills in what is missing, also while Storage runs. The
 # caller defines storage_xattrs (aio/lib/storage-xattrs.js); the object
 # list is a temporary file in TEMP_DIR, removed also when a step fails
@@ -186,9 +188,11 @@ tivio_repair_storage() {
 }
 
 # tivio_check_storage_object BACKEND_URL AVATAR_DIR REPAIR_COMMAND: a real
-# object GET through Storage (the first catalog avatar). HTTP 500 there means
-# files without their metadata (extended attributes), e.g. after a restore
-# with an older version: REPAIR_COMMAND fixes that.
+# object GET through Storage (the first catalog avatar, a PNG). Files without
+# their metadata (extended attributes), e.g. after a restore with an older
+# version, answer with Storage's fallback Content-Type
+# application/octet-stream (Storage 1.60 and older: HTTP 500, ENODATA):
+# REPAIR_COMMAND fixes that.
 tivio_check_storage_object() {
     check_object=""
     for check_asset in "$2"/*.png; do
@@ -197,12 +201,14 @@ tivio_check_storage_object() {
         break
     done
     [ -n "$check_object" ] || return 0
-    check_status=$(curl -sS -o /dev/null -w '%{http_code}' "${1%/}/storage/v1/object/public/avatars/$check_object" 2>/dev/null || true)
-    case "$check_status" in
-        200) echo "OK  Storage object (avatars/$check_object)" ;;
-        400|404) echo "WARN Storage object avatars/$check_object is missing (catalog avatars not seeded yet?)" >&2 ;;
-        500) die "Storage answers HTTP 500 for avatars/$check_object: its files lack their metadata (extended attributes), for example after a restore with an older version. Run: $3" ;;
-        *) die "Storage object avatars/$check_object: HTTP ${check_status:-no answer}" ;;
+    check_result=$(curl -sS -o /dev/null -w '%{http_code} %{content_type}' "${1%/}/storage/v1/object/public/avatars/$check_object" 2>/dev/null || true)
+    check_lacks="its files lack their metadata (extended attributes), for example after a restore with an older version. Run: $3"
+    case "$check_result" in
+        "200 image/png" | "200 image/png;"*) echo "OK  Storage object (avatars/$check_object)" ;;
+        "200 "*) die "Storage serves avatars/$check_object as ${check_result#200 }, not image/png: $check_lacks" ;;
+        "400 "* | "404 "*) echo "WARN Storage object avatars/$check_object is missing (catalog avatars not seeded yet?)" >&2 ;;
+        "500 "*) die "Storage answers HTTP 500 for avatars/$check_object: $check_lacks" ;;
+        *) die "Storage object avatars/$check_object: HTTP ${check_result:-no answer}" ;;
     esac
 }
 

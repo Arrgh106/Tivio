@@ -188,14 +188,16 @@ echo "OK  format-1 backup: object metadata repaired from the database"
 
 # An installation restored by an older version: files without attributes
 # (copied with busybox cp). The object and the catalog avatar that doctor
-# checks answer 500, doctor names storage-repair, and that fixes both.
+# checks answer with Storage's fallbacks (application/octet-stream,
+# no-cache; Storage 1.60 and older: HTTP 500), doctor names storage-repair,
+# and that fixes both.
 avatar_name=$(basename "$object_file")
 tivio_exec storage sh -c "find /var/lib/storage/ -type f \\( -path '*/avatars/$object_name/*' -o -path '*/avatars/$avatar_name/*' \\) |
     while read -r f; do cp \"\$f\" \"\$f.tmp\" && mv \"\$f.tmp\" \"\$f\"; done"
 broken=$(storage_public_get "$public_url" "$object_path" /dev/null)
 case "$broken" in
-    "500 "*) ;;
-    *) echo "Files without attributes: GET answered \"$broken\", expected 500" >&2; exit 1 ;;
+    "200 application/octet-stream|no-cache") ;;
+    *) echo "Files without attributes: GET answered \"$broken\", expected \"200 application/octet-stream|no-cache\"" >&2; exit 1 ;;
 esac
 if doctor_output=$(tivio_cli doctor 2>&1); then
     echo "doctor passed with Storage files without attributes" >&2
@@ -213,8 +215,8 @@ echo "OK  doctor detects files without attributes, storage-repair fixes them"
 tivio_exec storage sh -c "find /var/lib/storage/ -type f -path '*/avatars/$object_name/*' |
     while read -r f; do cp \"\$f\" \"\$f.tmp\" && mv \"\$f.tmp\" \"\$f\"; done"
 case "$(storage_public_get "$public_url" "$object_path" /dev/null)" in
-    "500 "*) ;;
-    *) echo "Files without attributes: the object still answers" >&2; exit 1 ;;
+    "200 application/octet-stream|no-cache") ;;
+    *) echo "Files without attributes: the object still answers with its own metadata" >&2; exit 1 ;;
 esac
 tivio_restart || { echo "the container did not come back after the restart" >&2; exit 1; }
 storage_expect_object "$public_url" "$object_path" "$object_file" image/x-tivio-db "max-age=99" "after a container start"

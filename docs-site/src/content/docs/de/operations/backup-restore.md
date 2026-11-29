@@ -107,12 +107,14 @@ Images, die älter als Format 2 sind, lehnen eine Sicherung im Format 2 ab
 (`backup SHA256SUMS must list exactly database.dump, storage.tar.gz and
 manifest.env`): Spiel sie mit derselben Version ein, die sie gemacht hat.
 
-### Hochgeladene Dateien antworten mit HTTP 500
+### Hochgeladene Dateien verlieren ihren Content-Type
 
 Einer Installation, die mit einer älteren Version wiederhergestellt wurde,
 fehlen die Metadaten ihrer Dateien: Jede hochgeladene Datei (eigene Avatare,
-Cover) antwortet mit HTTP 500, und `doctor` meldet
-`Storage answers HTTP 500 ...`. Die Reparatur braucht keine Sicherung und
+Cover) kommt als `application/octet-stream` mit `Cache-Control: no-cache`
+(vor Storage 1.101: HTTP 500), und `doctor` meldet
+`Storage serves avatars/... as application/octet-stream, not image/png ...`.
+Die Reparatur braucht keine Sicherung und
 ergänzt nur, was fehlt:
 
 ```sh

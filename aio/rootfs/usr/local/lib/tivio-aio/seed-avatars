@@ -1,7 +1,7 @@
 #!/bin/sh
 # s6-rc oneshot "seed-avatars" (after storage and gateway): first the Storage
 # file metadata that files lack (tivio storage-repair: restored with an older
-# version, their GET answers HTTP 500), then the catalog avatars in the public
+# version, their GET answers application/octet-stream), then the catalog avatars in the public
 # avatars bucket (aio/lib/instance.sh), through the
 # internal gateway listener.
 set -eu

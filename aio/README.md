@@ -37,7 +37,7 @@ The build context is the repository root, narrowed by
 | final | `DB_IMAGE` (supabase/postgres, Alpine/musl, Postgres from Nix) | base, `docker-entrypoint.sh`, initdb |
 | `auth` | `AUTH_IMAGE` | `/usr/local/bin/auth` (static), its migrations |
 | `rest` / `rest-files` | `REST_IMAGE` | `/bin/postgrest`: amd64 static (musl) with its `/nix/store` OpenSSL config; arm64 an Ubuntu build, so glibc loader + libraries (listed via chroot) and a wrapper `/usr/local/bin/postgrest` |
-| `storage` | `STORAGE_IMAGE` (Alpine) | `/app`, the image's own `node` and its `libstdc++`/`libgcc_s` |
+| `storage` | `STORAGE_IMAGE` (Alpine) | `/app`, the image's own `node` and the libraries it links from `/usr/lib` (`libstdc++`, `libgcc_s`, `libatomic`) |
 | `imgproxy` | `IMGPROXY_IMAGE` (Ubuntu) | `/opt/imgproxy`, fonts, glibc loader + system libraries |
 | `functions` | `FUNCTIONS_IMAGE` (Debian) | `edge-runtime` (not the 260 MB debug file), glibc loader + libraries |
 | `caddy` | `CADDY_IMAGE` | `/usr/bin/caddy` (static) |
@@ -279,7 +279,7 @@ empty environment (it refuses other users). The settings come from
 | `credentials` | web UI, backend URL, discovery URL, publishable key |
 | `backup` | stops every service but `db` (`s6-rc -d change`), writes a backup to `/config/backups/tivio-…`, starts them again (`s6-rc -u change user`: `migrate` and `seed-avatars` run again), runs `doctor` |
 | `restore BACKUP --yes` | `BACKUP` is a name in `/config/backups`, a path relative to `/config`, or an absolute path; needs only `db` running (so it also works after a failed restore); checks first, then safety backup, data, start, `doctor` |
-| `storage-repair` | sets the Content-Type/Cache-Control that Storage files lack from `storage.objects` (objects answering HTTP 500 after a restore with an older version); also runs on every start in the `seed-avatars` oneshot, never fatal there and skipped (with a log line) while a `backup`, `restore` or `storage-repair` holds the tool lock |
+| `storage-repair` | sets the Content-Type/Cache-Control that Storage files lack from `storage.objects` (objects served as `application/octet-stream` with `no-cache` after a restore with an older version; HTTP 500 with Storage 1.60 and older); also runs on every start in the `seed-avatars` oneshot, never fatal there and skipped (with a log line) while a `backup`, `restore` or `storage-repair` holds the tool lock |
 | `import-account [...]` | `aio/lib/import-account.sh` against `http://gateway:8000` (needs `docker exec -it`) |
 
 Backup and restore use `aio/lib/backup.sh` (also the format of the former
@@ -319,7 +319,8 @@ at a time (`flock`).
   to `storage-xattrs.jsonl` on backup and sets them again after the
   archive is extracted and checked; then it sets whatever a file still lacks
   from `storage.objects.metadata` (format-1 backups). `doctor` GETs one
-  catalog avatar and names `tivio storage-repair` on an HTTP 500.
+  catalog avatar and names `tivio storage-repair` when it is not served as
+  `image/png` (or answers HTTP 500).
 - **Key fingerprint** (`KEY_FINGERPRINT=v1:SALT:HMAC` in `manifest.env`):
   HMAC-SHA256, keyed with a random 16-byte salt, over `JWT_SECRET`,
   `ANON_KEY` and `TIVIO_SECRET_KEY`, the secrets without which restored

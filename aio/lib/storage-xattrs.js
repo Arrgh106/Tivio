@@ -2,8 +2,10 @@
 // Extended attributes of the Storage files (file backend), for backup and
 // restore (aio/lib/backup.sh). Storage keeps the metadata of every object
 // in user.* attributes of its file (user.supabase.content-type,
-// user.supabase.cache-control, user.supabase.etag); a GET of a file without
-// them fails with ENODATA (HTTP 500). The busybox tar of the Storage images
+// user.supabase.cache-control, user.supabase.content-encoding,
+// user.supabase.etag); a GET of a file without them answers with Storage's
+// fallbacks application/octet-stream and no-cache (Storage 1.60 and older:
+// HTTP 500, ENODATA). The busybox tar of the Storage images
 // does not keep them, so a backup carries them in storage-xattrs.jsonl.
 //
 // Runs with the Node binary of the Storage image and Tivio's own fs-xattr

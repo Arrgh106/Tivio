@@ -351,8 +351,8 @@ object_name=${object_path#avatars/}
 docker exec -u tivio-storage "$AIO_NAME" sh -c "find /config/storage -type f -path '*/avatars/$object_name/*' |
     while read -r f; do cp \"\$f\" \"\$f.tmp\" && mv \"\$f.tmp\" \"\$f\"; done"
 case "$(storage_public_get "$AIO_URL" "$object_path" /dev/null)" in
-    "500 "*) ;;
-    *) fail "the object still answers without its file attributes" ;;
+    "200 application/octet-stream|no-cache") ;;
+    *) fail "the object still answers with its own metadata without its file attributes" ;;
 esac
 
 docker stop -t 60 "$AIO_NAME" >/dev/null
