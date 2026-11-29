@@ -1,9 +1,10 @@
 name: Publish All-in-One image
 
-# Publishes ghcr.io/arrgh106/tivio-aio for linux/amd64 and linux/arm64, only
-# for a commit on main whose Validate run (which builds and tests the amd64
-# image in its aio job) succeeded. Tags: sha-<commit>, and latest while that
-# commit is the tip of main (like the Tivio image).
+# Publishes the All-in-One image as ghcr.io/arrgh106/tivio (the only image of
+# Tivio) for linux/amd64 and linux/arm64, only for a commit on main whose
+# Validate run (Rust checks, and the amd64 image built and tested in its aio
+# job) succeeded. Tags: sha-<commit>, and latest while that commit is the tip
+# of main. No other workflow pushes to this name.
 on:
   workflow_run:
     workflows:
@@ -23,7 +24,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: arrgh106/tivio-aio
+  IMAGE_NAME: arrgh106/tivio
 
 jobs:
   publish:
@@ -96,6 +97,16 @@ jobs:
           fi
           echo "AIO_TAGS=$tags" >> "$GITHUB_ENV"
 
+      # Only the aio target is pushed, and only under the tags above: the
+      # Tivio stage (target tivio) is a build context of it and has no tags.
+      - name: Check what the build pushes
+        run: |
+          aio/build.sh --print > "$RUNNER_TEMP/bake.json"
+          tagged=$(jq -r '[.target | to_entries[] | select((.value.tags // []) | length > 0) | .key] | sort | join(",")' "$RUNNER_TEMP/bake.json")
+          [ "$tagged" = aio ] || { echo "targets with tags: $tagged (expected only aio)" >&2; exit 1; }
+          tags=$(jq -r '.target.aio.tags | join(",")' "$RUNNER_TEMP/bake.json")
+          [ "$tags" = "$AIO_TAGS" ] || { echo "aio tags: $tags (expected $AIO_TAGS)" >&2; exit 1; }
+
       # aio/build.sh takes every pin from versions.env (the one version
       # source) and the commit for the backup manifests.
       - name: Build and publish image
@@ -105,7 +116,7 @@ jobs:
           SOURCE_URL: https://github.com/${{ github.repository }}
         run: >-
           aio/build.sh --push --progress=plain
-          --set "aio.labels.org.opencontainers.image.title=Tivio All-in-One"
+          --set "aio.labels.org.opencontainers.image.title=Tivio"
           --set "aio.labels.org.opencontainers.image.description=Tivio backend for the Nuvio apps in one container: database, auth, API, storage, functions, Tivio and proxy"
           --set "aio.labels.org.opencontainers.image.source=$SOURCE_URL"
           --set "aio.labels.org.opencontainers.image.revision=$COMMIT"
@@ -125,3 +136,18 @@ jobs:
           source=$(docker buildx imagetools inspect "$image" --format '{{json .Image}}' |
             jq -r '."linux/amd64".config.Labels."org.opencontainers.image.source"')
           [ "$source" = "https://github.com/$GITHUB_REPOSITORY" ] || { echo "unexpected source label: $source" >&2; exit 1; }
+          # The All-in-One image (s6-overlay /init), not the Tivio service
+          # image that used to be published under this name (/tivio).
+          for platform in linux/amd64 linux/arm64; do
+            entrypoint=$(docker buildx imagetools inspect "$image" --format '{{json .Image}}' |
+              jq -c --arg p "$platform" '.[$p].config.Entrypoint')
+            [ "$entrypoint" = '["/init"]' ] || { echo "unexpected entrypoint on $platform: $entrypoint" >&2; exit 1; }
+          done
+          # :latest, if moved, is the same manifest list.
+          case "$AIO_TAGS" in
+            *":latest,"*)
+              digest() { docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -r .digest; }
+              [ "$(digest "$REGISTRY/$IMAGE_NAME:latest")" = "$(digest "$image")" ] ||
+                { echo ":latest is not sha-$COMMIT" >&2; exit 1; }
+              ;;
+          esac

@@ -18,6 +18,9 @@ services:
   # ./tivio configure sets from TIVIO_DB_PASSWORD after the migrations.
   tivio:
     image: ${TIVIO_IMAGE:?is not set, see versions.env}
+    # A local build (tivio:local, see versions.env); ghcr.io/arrgh106/tivio is
+    # the All-in-One image. Never pulled: without the build, up says so.
+    pull_policy: never
     restart: unless-stopped
     logging: *default-logging
     depends_on:

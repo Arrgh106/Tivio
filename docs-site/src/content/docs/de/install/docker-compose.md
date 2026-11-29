@@ -134,7 +134,7 @@ Nach der Änderung der URL müssen sich die Apps unter Umständen neu anmelden.
 | `--catalog-url URL` | Ein anderer Standardkatalog (`DEFAULT_CATALOG_URL`) |
 | `--import-account`, `--no-import-account` | Nach dem ersten `./tivio up` ein Nuvio-Cloud-Konto übernehmen oder die Frage überspringen |
 
-Für ein lokal gebautes Image (`TIVIO_IMAGE=tivio:local` in der `.env`) führst du vor `./tivio up` zuerst `docker build -t tivio:local services/tivio` aus, sonst versucht Compose, es herunterzuladen.
+Tivio wird nicht als eigenes Image veröffentlicht: Bau es vor `./tivio up` mit `docker build -t tivio:local services/tivio` (`TIVIO_IMAGE=tivio:local` aus `versions.env`).
 
 ## Befehle des Startskripts
 

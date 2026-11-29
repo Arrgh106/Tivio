@@ -112,8 +112,8 @@ flowchart LR
 Das Backend ist ein Supabase-Stack: GoTrue, PostgREST, Storage, Edge Functions
 und Postgres 17 hinter einem API-Gateway (Caddy, Dienst `gateway`) und dem
 vorderen Caddy. Daneben läuft Tivio als ein einzelner
-Rust-Dienst ([`services/tivio`](services/tivio), Image
-`ghcr.io/arrgh106/tivio`). Er liefert die Weboberfläche und das Add-on aus und
+Rust-Dienst ([`services/tivio`](services/tivio)); das Image
+`ghcr.io/arrgh106/tivio` führt alles in einem Container aus. Er liefert die Weboberfläche und das Add-on aus und
 speichert seine eigenen Daten in Postgres. Fragt eine App nach einem Stream,
 sucht das Add-on den Titel auf deinen Servern und gibt eine direkte Adresse
 zurück. Das Video selbst läuft nie über Tivio.

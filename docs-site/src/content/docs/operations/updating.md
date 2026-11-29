@@ -17,16 +17,11 @@ description: Back up first, update the checkout, pull or build the image, then r
    git pull --ff-only
    ```
 
-3. **Get the new images.** With the published image (the default,
-   `TIVIO_IMAGE=ghcr.io/arrgh106/tivio:latest`):
+3. **Get the new images.** Pull the pinned images and rebuild Tivio from
+   the checkout ([Tivio image](#tivio-image)):
 
    ```sh
    ./tivio pull
-   ```
-
-   With a local build (`TIVIO_IMAGE=tivio:local`), rebuild it instead:
-
-   ```sh
    docker build -t tivio:local services/tivio
    ```
 
@@ -55,30 +50,20 @@ restore:
 ./tivio restore BACKUP --yes
 ```
 
-## Image from GHCR
+## Tivio image
 
-`ghcr.io/arrgh106/tivio` is built for `linux/amd64` and `linux/arm64` and
-published on every push to `main` that changes the Tivio service.
-
-If `./tivio pull` fails with `unauthorized` or `denied`, the package is not
-public (yet). Log in with a GitHub token that may read packages:
-
-```sh
-docker login ghcr.io -u <github-user>   # password: a token with read:packages
-```
-
-or build the image locally.
-
-## Local image
+The published image `ghcr.io/arrgh106/tivio` is the
+[All-in-One image](/Tivio/install/all-in-one/), not the Tivio service of the
+Compose stack. Compose runs a local build of `services/tivio`
+(`TIVIO_IMAGE=tivio:local` from `versions.env`):
 
 ```sh
 docker build -t tivio:local services/tivio
 ```
 
-Then set `TIVIO_IMAGE=tivio:local` in `.env` and run `./tivio up`. Rebuild
-after every update of the checkout, because `./tivio pull` cannot fetch a
-local tag. The build needs no Node or Tailwind. A first build takes a few
-minutes.
+Rebuild after every update of the checkout, because `./tivio pull` does not
+fetch a local tag. The build needs no Node or Tailwind. A first build takes a
+few minutes.
 
 ## Time zone rules
 

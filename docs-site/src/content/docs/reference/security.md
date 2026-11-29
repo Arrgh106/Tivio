@@ -55,7 +55,7 @@ key the encrypted data in the database and in backups can no longer be read.
 
 ## The Tivio service
 
-The Tivio image (`ghcr.io/arrgh106/tivio`) is distroless, runs as a non-root
+The Tivio service image (built from `services/tivio`) is distroless, runs as a non-root
 user and contains no shell. In local mode its port binds to `127.0.0.1`. With
 a domain, requests reach it only through the gateway.
 

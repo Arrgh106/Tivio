@@ -25,7 +25,7 @@ HTTPS-Modus `1`, automatisch gesetzt.
 | `TIVIO_PROXY_NETWORK` | `tivio-proxy` | Modus mit externem Proxy: Docker-Netz, das mit einem Proxy in Docker geteilt wird. Nur Buchstaben, Ziffern, `_`, `.` und `-`. |
 | `TIVIO_PROXY_HOPS` | `1` | Reverse Proxys vor Tivio, siehe [unten](#tivio_proxy_hops). |
 | `TIVIO_PORT` | `3000` | Nur im lokalen Modus: Loopback-Port der Weboberfläche. |
-| `TIVIO_IMAGE` | aus `versions.env` | Image des Tivio-Dienstes, zum Beispiel `tivio:local` für einen lokalen Build. Alle Image-Versionen stehen in `versions.env`; eine `*_IMAGE`-Zeile in der `.env` überschreibt eine davon. |
+| `TIVIO_IMAGE` | aus `versions.env` (`tivio:local`) | Image des Tivio-Dienstes, ein lokaler Build von `services/tivio` (Tivio wird nur als All-in-One-Image veröffentlicht). Alle Image-Versionen stehen in `versions.env`; eine `*_IMAGE`-Zeile in der `.env` überschreibt eine davon. |
 | `COMPOSE_FILE` | `compose.yml:compose.local.yml` | Compose-Dateien des Installationsmodus. Wird von `setup` und `set-domain` geschrieben. |
 
 ## Tivio-Dienst

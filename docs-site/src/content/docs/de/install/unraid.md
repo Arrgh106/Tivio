@@ -53,7 +53,7 @@ Mach dann bei [Docker Compose](/Tivio/de/install/docker-compose/) ab Schritt 3
 weiter. Die Datenbank liegt in `volumes/db/data/` in diesem Ordner und die
 Sicherungen in `backups/`, beides bleibt also auf dem Share.
 
-Für ein lokal gebautes Image (`TIVIO_IMAGE=tivio:local` in der `.env`) führst du vor `./tivio up` zuerst `docker build -t tivio:local services/tivio` aus, sonst versucht Compose, es herunterzuladen.
+Tivio wird nicht als eigenes Image veröffentlicht: Bau es vor `./tivio up` mit `docker build -t tivio:local services/tivio` (`TIVIO_IMAGE=tivio:local` aus `versions.env`).
 
 ### Mit Nginx Proxy Manager auf Unraid
 

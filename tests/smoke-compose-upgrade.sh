@@ -16,11 +16,14 @@
 #     second ./tivio backup and ./tivio down.
 #
 # The installation is a local one (no domain, so the launcher's doctor can
-# check every route without DNS) with the Tivio image of its .env
-# (TIVIO_IMAGE, ghcr.io/arrgh106/tivio:latest by default). The orphans are
-# the same in every proxy mode; the external mode only adds the edge Caddy.
+# check every route without DNS). Its .env runs the Tivio service image
+# TIVIO_IMAGE (default tivio:local), a local build of services/tivio:
+# ghcr.io/arrgh106/tivio, the default of the old .env, is the All-in-One image
+# now. The orphans are the same in every proxy mode; the external mode only
+# adds the edge Caddy.
 #
 # Run from the repository root; OLD_REF must be in the clone (full history):
+#   docker build -t tivio:local services/tivio
 #   ./tests/smoke-compose-upgrade.sh [OLD_REF]
 # OLD_REF defaults to 733a870, the last commit with Kong and Supavisor. The
 # test uses the host ports 3000 (Tivio), 8000 (gateway/Kong), 5432
@@ -48,6 +51,9 @@ pass() {
 old_commit=$(git rev-parse --verify -q "$OLD_REF^{commit}") ||
     fail "$OLD_REF is not in this clone; fetch the full history (actions/checkout fetch-depth: 0)"
 new_commit=$(git rev-parse --verify HEAD)
+TIVIO_IMAGE=${TIVIO_IMAGE:-tivio:local}
+docker image inspect "$TIVIO_IMAGE" >/dev/null 2>&1 ||
+    fail "no image $TIVIO_IMAGE; build it first: docker build -t $TIVIO_IMAGE services/tivio"
 git cat-file -e "$old_commit:volumes/api/kong.yml" 2>/dev/null ||
     fail "$OLD_REF has no Kong configuration; it is not a Kong-era commit"
 # The cleanup removes every container of the project: start only from none.
@@ -141,6 +147,9 @@ git worktree add -q --detach "$WORK" "$old_commit"
     unset COMPOSE_ENV_FILES
     ./tivio setup --catalog-url https://catalog.selfhost.test/manifest.json --no-import-account
 ) || fail "old setup ($OLD_REF)"
+# The old and the new launcher read TIVIO_IMAGE from this .env.
+sed -i '/^TIVIO_IMAGE=/d' "$WORK/.env"
+printf 'TIVIO_IMAGE=%s\n' "$TIVIO_IMAGE" >> "$WORK/.env"
 
 # 1. down
 old_stack_up "down"

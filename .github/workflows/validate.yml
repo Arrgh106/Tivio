@@ -184,6 +184,56 @@ jobs:
           printf '%s\n' "$setup_output" | grep -q 'Obtain and install a TLS certificate for proxy.example.com.'
           printf '%s\n' "$setup_output" | grep -q 'Run ./tivio doctor.'
 
+  # Tivio (services/tivio): formatting, clippy, the tivio schema and the
+  # unit and integration tests against a throwaway supabase/postgres with
+  # every migration (DB_IMAGE of versions.env, scripts/test-db.sh).
+  tivio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: services/tivio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            services/tivio/target
+          key: tivio-cargo-${{ runner.os }}-${{ hashFiles('services/tivio/Cargo.lock') }}
+          restore-keys: tivio-cargo-${{ runner.os }}-
+
+      - name: Formatting
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Start test database
+        run: bash scripts/test-db.sh up
+
+      - name: Check tivio schema
+        working-directory: .
+        run: bash tests/assert-tivio-schema.sh
+
+      - name: Unit and integration tests
+        run: |
+          TEST_DATABASE_URL=$(bash scripts/test-db.sh url)
+          export TEST_DATABASE_URL
+          cargo test --locked
+
+      - name: Stop test database
+        if: always()
+        run: bash scripts/test-db.sh down
+
   database-bootstrap:
     runs-on: ubuntu-latest
     steps:
@@ -207,9 +257,6 @@ jobs:
   full-stack:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Configure backend
@@ -225,12 +272,6 @@ jobs:
         run: |
           docker build -t tivio:ci services/tivio
           echo "TIVIO_IMAGE=tivio:ci" >> .env
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
       # Tivio needs the migrations (tivio_app role) first; ./tivio up starts it.
       - name: Start service dependencies
         run: docker compose up -d --wait $(docker compose config --services | grep -vx tivio)
@@ -268,21 +309,16 @@ jobs:
   compose-upgrade:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      # ghcr.io/arrgh106/tivio is the All-in-One image now, not the Tivio
+      # service the old stack runs: the test uses this local build instead.
+      - name: Build Tivio image from this checkout
+        run: docker build -t tivio:ci services/tivio
       - name: Update a running Kong-era Compose install
-        run: ./tests/smoke-compose-upgrade.sh 733a870
+        run: TIVIO_IMAGE=tivio:ci ./tests/smoke-compose-upgrade.sh 733a870
 
   # The All-in-One image (amd64; arm64 is built in publish-aio.yml), built
   # from this checkout with the pins of versions.env, and tested with the

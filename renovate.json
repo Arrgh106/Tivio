@@ -31,9 +31,9 @@
   ],
   "packageRules": [
     {
-      "description": "Tivio is built from this repository; TIVIO_IMAGE follows main (:latest)",
+      "description": "TIVIO_IMAGE is the local tag of a Tivio build for Compose (tivio:local), not a published image",
       "matchManagers": ["custom.regex"],
-      "matchPackageNames": ["ghcr.io/arrgh106/tivio"],
+      "matchPackageNames": ["tivio"],
       "enabled": false
     },
     {

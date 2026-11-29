@@ -1,6 +1,6 @@
 # All-in-One image (developer notes)
 
-`ghcr.io/arrgh106/tivio-aio` runs the whole Tivio backend of the Compose
+`ghcr.io/arrgh106/tivio` runs the whole Tivio backend of the Compose
 stack in one container, for platforms that want exactly one container
 (Unraid Community Apps). Compose stays the variant for development and CI;
 both use the same pins (`versions.env`), migrations, Edge Functions, gateway
@@ -14,14 +14,14 @@ is built and how it works.
 ```sh
 aio/build.sh --load                               # this machine's platform
 AIO_PLATFORMS=linux/arm64 aio/build.sh --load     # arm64 (QEMU or arm64 builder)
-AIO_TAGS=ghcr.io/arrgh106/tivio-aio:test AIO_PLATFORMS=linux/amd64,linux/arm64 aio/build.sh --push
+AIO_TAGS=ghcr.io/arrgh106/tivio:test AIO_PLATFORMS=linux/amd64,linux/arm64 aio/build.sh --push
 ```
 
 `aio/build.sh` exports every line of `versions.env` and runs
 `docker buildx bake -f aio/docker-bake.hcl`. The bake file has two targets:
 
 - `tivio`: `services/tivio` with its own Dockerfile, the image Compose runs
-  (cross-compiled, no QEMU for Rust);
+  (cross-compiled, no QEMU for Rust; never published on its own);
 - `aio`: `aio/Dockerfile`, which gets `tivio` as the named context
   `tivio-server`. A plain `docker build -f aio/Dockerfile .` does not work.
 
@@ -367,7 +367,9 @@ and runs, against `AIO_IMAGE=tivio-aio:ci`:
 the `service` script gets the environment of its Compose service.
 
 `.github/workflows/publish-aio.yml` builds linux/amd64 and linux/arm64 and
-pushes `ghcr.io/arrgh106/tivio-aio:latest` and `:sha-<commit>` after a green
-Validate run of a push to `main`. Renovate (`renovate.json`) proposes updates
+pushes `ghcr.io/arrgh106/tivio:sha-<commit>` (and `:latest` while that commit
+is the tip of `main`) after a green Validate run of a push to `main`; it checks
+that only the `aio` target is pushed and that the published image is the
+All-in-One image for both platforms. No other workflow publishes an image. Renovate (`renovate.json`) proposes updates
 of the pins in `versions.env` and of the GitHub Actions; nothing is merged
 automatically.

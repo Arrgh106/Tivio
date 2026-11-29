@@ -69,7 +69,8 @@ Tivio läuft als eine Docker-Compose-Installation oder als ein einzelner
 die Apps sprechen, ist ein Supabase-Stack (GoTrue, PostgREST, Storage, Edge
 Functions und Postgres 17) hinter einem API-Gateway (Caddy, Dienst `gateway`)
 und dem vorderen Caddy. Tivio selbst ist ein einzelner
-Rust-Dienst daneben (Image `ghcr.io/arrgh106/tivio`). Er liefert die
+Rust-Dienst daneben; das Image `ghcr.io/arrgh106/tivio` führt alles in einem
+Container aus. Er liefert die
 Weboberfläche unter `/manage` und das Add-on unter `/addon` aus. Das
 Startskript `./tivio` richtet die ganze Installation ein, startet und prüft
 sie, sichert sie und stellt sie wieder her.

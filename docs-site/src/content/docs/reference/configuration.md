@@ -25,7 +25,7 @@ automatically.
 | `TIVIO_PROXY_NETWORK` | `tivio-proxy` | External-proxy mode: Docker network shared with a proxy in Docker. Letters, digits, `_`, `.` and `-` only. |
 | `TIVIO_PROXY_HOPS` | `1` | Reverse proxies in front of Tivio, see [below](#tivio_proxy_hops). |
 | `TIVIO_PORT` | `3000` | Local mode only: loopback port of the web UI. |
-| `TIVIO_IMAGE` | from `versions.env` | Image of the Tivio service, for example `tivio:local` for a local build. All image versions are pinned in `versions.env`; a `*_IMAGE` line in `.env` overrides one. |
+| `TIVIO_IMAGE` | from `versions.env` (`tivio:local`) | Image of the Tivio service, a local build of `services/tivio` (Tivio is published only as the All-in-One image). All image versions are pinned in `versions.env`; a `*_IMAGE` line in `.env` overrides one. |
 | `COMPOSE_FILE` | `compose.yml:compose.local.yml` | Compose files of the deployment mode. Written by `setup` and `set-domain`. |
 
 ## Tivio service

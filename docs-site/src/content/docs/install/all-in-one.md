@@ -3,7 +3,7 @@ title: All-in-One container
 description: Run the whole Tivio backend in one Docker container, with the Unraid template or any Docker host.
 ---
 
-The **All-in-One image** `ghcr.io/arrgh106/tivio-aio` runs the complete Tivio
+The **All-in-One image** `ghcr.io/arrgh106/tivio` runs the complete Tivio
 backend in a single container: database, authentication, API gateway,
 storage, image proxy, edge functions and the Tivio web UI. It is made for
 platforms that want exactly one container, such as Unraid, and exists for

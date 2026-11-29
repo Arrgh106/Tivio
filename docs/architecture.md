@@ -67,8 +67,8 @@ proxy terminates HTTPS and sends all traffic through Tivio's gateway, on
 `127.0.0.1:${TIVIO_PROXY_PORT}` (default `8080`) or as `tivio-gateway:80` on
 the shared proxy network.
 
-Tivio is one Rust service (`services/tivio`, image `ghcr.io/arrgh106/tivio`)
-that connects to PostgreSQL as its own `tivio_app` role (schema `tivio`, not
+Tivio is one Rust service (`services/tivio`; published only inside the
+All-in-One image `ghcr.io/arrgh106/tivio`) that connects to PostgreSQL as its own `tivio_app` role (schema `tivio`, not
 published through PostgREST), uses GoTrue for sign-in and account
 administration, and reads and writes the app sync data through the API gateway with the
 signed-in user's token, so the same database rules apply as for the apps.

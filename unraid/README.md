@@ -1,7 +1,7 @@
 # Unraid template
 
 `tivio-aio.xml` is the Unraid Docker template of the All-in-One image
-(`ghcr.io/arrgh106/tivio-aio`). User documentation:
+(`ghcr.io/arrgh106/tivio`). User documentation:
 <https://arrgh106.github.io/Tivio/install/all-in-one/>.
 
 Install without Community Applications: paste

@@ -44,11 +44,10 @@ redirect to `/manage`.
 
 ## Common problems
 
-### `./tivio pull` fails with `unauthorized` or `denied`
+### `./tivio up` fails with `No such image: tivio:local`
 
-The image package on GHCR is not public, or you are not logged in. See
-[Image from GHCR](/Tivio/operations/updating/#image-from-ghcr), or build the
-image locally.
+Compose runs a local build of Tivio. Build it first, see
+[Tivio image](/Tivio/operations/updating/#tivio-image).
 
 ### Tivio does not start: `JWT_KEYS muss leer sein`
 

@@ -63,7 +63,7 @@ Datenbank und in Sicherungen nicht mehr lesen.
 
 ## Der Tivio-Dienst
 
-Das Tivio-Image (`ghcr.io/arrgh106/tivio`) ist distroless, läuft als
+Das Image des Tivio-Dienstes (gebaut aus `services/tivio`) ist distroless, läuft als
 Benutzer ohne Root-Rechte und enthält keine Shell. Im lokalen Modus lauscht
 sein Port auf `127.0.0.1`. Mit Domain erreichen Anfragen ihn nur über das
 Gateway.

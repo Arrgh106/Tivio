@@ -32,8 +32,8 @@ Please do not open a public issue for security problems.
 
 ## Tivio web interface
 
-Tivio (`services/tivio`, image `ghcr.io/arrgh106/tivio`) replaces the account
-dashboard. It is a distroless image that runs as a non-root user and contains
+Tivio (`services/tivio`) replaces the account dashboard. Its service image is
+distroless and runs as a non-root user and contains
 no shell. Local deployments bind its port to `127.0.0.1`; HTTPS deployments
 send requests through the Tivio gateway. Its secrets (`TIVIO_SECRET_KEY`,
 `TIVIO_DB_PASSWORD`, the service-role key) live only in `.env` on the server.
