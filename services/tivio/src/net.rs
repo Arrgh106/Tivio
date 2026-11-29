@@ -163,7 +163,8 @@ pub fn client(policy: NetPolicy, timeout: Duration) -> Client {
 }
 
 /// Clients kept per [`Clients`] at most; past that the oldest is dropped (it
-/// is rebuilt on its next use). The service has one runtime, so two entries.
+/// is rebuilt on its next use). The service runs one runtime, so it keeps at
+/// most two (one per policy); the bound is for the tests, one runtime each.
 const MAX_RUNTIME_CLIENTS: usize = 32;
 
 /// One lazily built client per policy and tokio runtime.
@@ -175,7 +176,7 @@ const MAX_RUNTIME_CLIENTS: usize = 32;
 /// is one shared client per policy; every `#[tokio::test]` (own runtime) gets
 /// its own clients and never sees another test's connections.
 pub struct Clients {
-    clients: std::sync::Mutex<Vec<(Option<tokio::runtime::Id>, NetPolicy, Client)>>,
+    clients: std::sync::Mutex<Vec<ClientEntry>>,
     timeout: Duration,
 }
 
@@ -187,24 +188,50 @@ impl Clients {
         }
     }
 
-    /// The client for `policy` on the current runtime (a cheap handle).
+    /// The client for `policy` on the current runtime (a cheap handle). A
+    /// missing one is built outside the lock (building loads the system's
+    /// TLS roots and can take a while); when another thread inserted one in
+    /// the meantime, that one is used and the new one dropped.
     pub fn get(&self, policy: NetPolicy) -> Client {
         let runtime = tokio::runtime::Handle::try_current().ok().map(|h| h.id());
-        let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, _, c)) = clients
-            .iter()
-            .find(|(r, p, _)| *r == runtime && *p == policy)
-        {
-            return c.clone();
+        if let Some(c) = Self::find(&self.lock(), runtime, policy) {
+            return c;
+        }
+        let built = client(policy, self.timeout);
+        let mut clients = self.lock();
+        if let Some(c) = Self::find(&clients, runtime, policy) {
+            return c;
         }
         if clients.len() >= MAX_RUNTIME_CLIENTS {
             clients.remove(0);
         }
-        let c = client(policy, self.timeout);
-        clients.push((runtime, policy, c.clone()));
-        c
+        clients.push((runtime, policy, built.clone()));
+        built
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<ClientEntry>> {
+        self.clients.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn find(
+        clients: &[ClientEntry],
+        runtime: Option<tokio::runtime::Id>,
+        policy: NetPolicy,
+    ) -> Option<Client> {
+        clients
+            .iter()
+            .find(|(r, p, _)| *r == runtime && *p == policy)
+            .map(|(_, _, c)| c.clone())
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.lock().len()
     }
 }
+
+/// One kept client: the runtime it belongs to, its policy, the client.
+type ClientEntry = (Option<tokio::runtime::Id>, NetPolicy, Client);
 
 #[cfg(test)]
 mod tests {
@@ -280,5 +307,41 @@ mod tests {
             .await
             .expect_err("localhost must be blocked");
         assert!(is_blocked_error(&err), "{err:?}");
+    }
+
+    #[test]
+    fn clients_one_per_policy_and_runtime_under_contention() {
+        let clients = Arc::new(Clients::new(Duration::from_secs(1)));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let tasks: Vec<_> = (0..32)
+                .map(|i| {
+                    let clients = clients.clone();
+                    tokio::spawn(async move {
+                        let policy = if i % 2 == 0 {
+                            NetPolicy::Public
+                        } else {
+                            NetPolicy::AllowPrivate
+                        };
+                        clients.get(policy);
+                    })
+                })
+                .collect();
+            for task in tasks {
+                task.await.expect("task");
+            }
+        });
+        assert_eq!(clients.len(), 2, "one client per policy on one runtime");
+        let other = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        other.block_on(async {
+            clients.get(NetPolicy::Public);
+            clients.get(NetPolicy::Public);
+        });
+        assert_eq!(clients.len(), 3, "another runtime gets its own client");
     }
 }
