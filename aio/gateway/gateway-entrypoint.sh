@@ -28,7 +28,7 @@ case "$SUPABASE_PUBLIC_URL" in
 esac
 
 if [ -n "${SUPABASE_PUBLISHABLE_KEY:-}" ] || [ -n "${SUPABASE_SECRET_KEY:-}" ]; then
-    die "opaque API keys (SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY) are not supported; leave both empty in .env"
+    die "opaque API keys (SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY) are not supported; leave both empty (container variables, /config/overrides.env)"
 fi
 
 exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile

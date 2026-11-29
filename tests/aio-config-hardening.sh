@@ -52,7 +52,9 @@ ok() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: expected [$2
 # the secrets generated (aio/lib/secrets.sh).
 cp "$REPO/aio/defaults.env" "$W/.env"
 (die() { echo "Error: $*" >&2; exit 1; }; . "$REPO/aio/lib/env.sh"; . "$REPO/aio/lib/secrets.sh"; tivio_fill_secrets "$W/.env") || exit 1
-{ cat "$W/.env"; echo "PATH=/config/evil"; echo "BAR_UNKNOWN=2"; } > "$CFG/import.env"
+# Plus keys of a former Compose .env, which are no settings here (the
+# database address is init's own).
+{ cat "$W/.env"; echo "PATH=/config/evil"; echo "BAR_UNKNOWN=2"; echo "POSTGRES_HOST=evil"; echo "POSTGRES_PORT=1"; echo "KONG_HTTP_PORT=8000"; } > "$CFG/import.env"
 printf '%s\n' 'PATH=/config/evil' 'LD_PRELOAD=/config/evil/x.so' 'FOO_UNKNOWN=1' 'SMTP_SENDER_NAME=OverrideCheck' > "$CFG/overrides.env"
 mkdir -p "$CFG/evil"
 for p in psql curl pg_isready wget s6-notifyoncheck s6-setuidgid; do
@@ -67,6 +69,9 @@ ok "I1 no planted program ran" "" "$(ls "$CFG" | grep PWNED)"
 ok "I1 runtime.env has no PATH/LD_PRELOAD/unknown keys" "0" "$(docker exec "$NAME" sh -c "grep -cE '^(PATH|LD_PRELOAD|FOO_UNKNOWN|BAR_UNKNOWN)=' /run/tivio/runtime.env")"
 ok "I1 imported.env has no PATH/unknown keys" "0" "$(docker exec "$NAME" sh -c "grep -cE '^(PATH|BAR_UNKNOWN)=' /config/imported.env")"
 echo "warnings:"; docker logs "$NAME" 2>&1 | grep "ignoring unknown setting" | sed 's/^/  /'
+ok "I1 former Compose keys: runtime.env keeps init's database address" "POSTGRES_HOST='db'|POSTGRES_PORT='5432'|0" "$(docker exec "$NAME" sh -c "grep '^POSTGRES_HOST=' /run/tivio/runtime.env; grep '^POSTGRES_PORT=' /run/tivio/runtime.env; grep -c '^KONG_HTTP_PORT=' /run/tivio/runtime.env" | paste -sd'|' -)"
+ok "I1 former Compose keys not in imported.env" "0" "$(docker exec "$NAME" sh -c "grep -cE '^(POSTGRES_HOST|POSTGRES_PORT|KONG_HTTP_PORT)=' /config/imported.env")"
+ok "I1 former Compose keys skipped with a warning each" "3" "$(docker logs "$NAME" 2>&1 | grep -cE 'ignoring unknown setting (POSTGRES_HOST|POSTGRES_PORT|KONG_HTTP_PORT) in /config/import.env')"
 ok "I1 warnings name the keys only" "0" "$(docker logs "$NAME" 2>&1 | grep -c '/config/evil')"
 ok "allowed override still applies (GoTrue)" "GOTRUE_SMTP_SENDER_NAME=OverrideCheck" "$(docker exec -u tivio-auth "$NAME" sh -c 'pid=$(ps -o pid,user | awk "\$2 ~ /^tivio-au/ {print \$1; exit}"); tr "\0" "\n" < /proc/$pid/environ | grep ^GOTRUE_SMTP_SENDER_NAME=')"
 ok "PATH of the migrate script's world unchanged (tivio env)" "PATH=/command:/nix/var/nix/profiles/default/bin:/usr/lib/postgresql/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "$(docker exec -u tivio-tivio "$NAME" sh -c 'pid=$(ps -o pid,user | awk "\$2 ~ /^tivio-ti/ {print \$1; exit}"); tr "\0" "\n" < /proc/$pid/environ | grep ^PATH=')"

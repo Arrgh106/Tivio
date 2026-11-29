@@ -36,6 +36,64 @@ tivio_public_url_settings() {
         "WEBAUTHN_RP_ORIGINS=$public_settings_url"
 }
 
+# tivio_derive_public_settings MODE DOMAIN PUBLIC_URL: check the proxy mode
+# and public address of the user's settings (init) and set
+# TIVIO_DERIVED_MODE, TIVIO_DERIVED_DOMAIN, TIVIO_DERIVED_URL and
+# TIVIO_DERIVED_CADDY_ADDRESS; dies on invalid input. Tested by
+# tests/unit-aio-settings.sh.
+#   external (default, empty MODE): behind a reverse proxy (NPM, SWAG,
+#     Traefik), one HTTP port (container port 80); the public URL is
+#     https://DOMAIN or PUBLIC_URL.
+#   bundled: HTTPS through Caddy on ports 80/443 with a certificate for
+#     DOMAIN (ACME).
+tivio_derive_public_settings() {
+    derive_mode=$1
+    derive_domain=$2
+    derive_url=$3
+    [ -n "$derive_mode" ] || derive_mode=external
+    validate_proxy_mode "$derive_mode"
+    if [ -n "$derive_domain" ]; then
+        derive_domain=$(normalize_domain "$derive_domain") || exit 1
+    fi
+    if [ -n "$derive_url" ]; then
+        validate_http_url "$derive_url" "TIVIO_PUBLIC_URL"
+        derive_url=${derive_url%/}
+        case "${derive_url#*://}" in
+            */*|*[!A-Za-z0-9.:-]*|"") die "TIVIO_PUBLIC_URL must be scheme://host[:port] without a path" ;;
+        esac
+    fi
+    if [ "$derive_mode" = "bundled" ]; then
+        [ -n "$derive_domain" ] || die "TIVIO_PROXY_MODE=bundled needs TIVIO_DOMAIN (the host name of the certificate)"
+        if [ -n "$derive_url" ] && [ "$derive_url" != "https://$derive_domain" ]; then
+            die "with TIVIO_PROXY_MODE=bundled the public URL is https://$derive_domain; remove TIVIO_PUBLIC_URL"
+        fi
+        derive_url="https://$derive_domain"
+        TIVIO_DERIVED_CADDY_ADDRESS=$derive_domain
+    else
+        if [ -z "$derive_url" ]; then
+            [ -n "$derive_domain" ] || die "set TIVIO_DOMAIN (host name of the reverse proxy) or TIVIO_PUBLIC_URL"
+            derive_url="https://$derive_domain"
+        fi
+        TIVIO_DERIVED_CADDY_ADDRESS=:80
+    fi
+    if [ -z "$derive_domain" ]; then
+        derive_domain=${derive_url#*://}
+        derive_domain=${derive_domain%:*}
+    fi
+    TIVIO_DERIVED_MODE=$derive_mode
+    TIVIO_DERIVED_DOMAIN=$derive_domain
+    TIVIO_DERIVED_URL=$derive_url
+}
+
+# tivio_derived_settings: the settings that follow from the last
+# tivio_derive_public_settings, as KEY=value lines.
+tivio_derived_settings() {
+    printf 'TIVIO_PROXY_MODE=%s\n' "$TIVIO_DERIVED_MODE"
+    printf 'TIVIO_PROXY_HOPS=%s\n' "$(tivio_proxy_hops "$TIVIO_DERIVED_MODE")"
+    printf 'TIVIO_DOMAIN=%s\n' "$TIVIO_DERIVED_DOMAIN"
+    tivio_public_url_settings "$TIVIO_DERIVED_URL"
+}
+
 # tivio_migrate MIGRATIONS_DIR DB_NAME: apply the migrations that are not
 # recorded in tivio_migrations.schema_migrations yet.
 tivio_migrate() {

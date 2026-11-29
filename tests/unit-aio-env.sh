@@ -15,9 +15,12 @@
 #
 # Three settings files: aio/defaults.env as shipped, one where every key has
 # its own value (a variable read from the wrong key shows up), and one where
-# every key is empty (the ${KEY:-default} defaults of the script; init always
-# layers every key of aio/defaults.env first). The keys init sets itself
-# (POSTGRES_HOST, POSTGRES_PORT, TIVIO_CADDY_ADDRESS) get init's values.
+# every key is empty (the ${KEY:-default} defaults of the script). The
+# runtime.env of each run is synthesized here from such a file: the keys init
+# sets itself (POSTGRES_HOST, POSTGRES_PORT, TIVIO_CADDY_ADDRESS) get init's
+# values, the proxy mode is set per run. init's layering, its derivation of
+# the public settings and its allowlist are not covered here but in
+# tests/unit-aio-settings.sh and tests/aio-config-hardening.sh.
 #
 # Also: every variable the service script reads is a documented setting (a
 # key of aio/defaults.env), a secret (aio/lib/secrets.sh), one of init's own

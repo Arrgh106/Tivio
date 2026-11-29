@@ -280,50 +280,14 @@ user_value() {
     grep "^$1=" "$work/user" | tail -n 1 | cut -d= -f2-
 }
 
-# Public URL and proxy mode:
-#   external (default): behind a reverse proxy (NPM, SWAG, Traefik), one HTTP
-#     port (container port 80); the public URL is https://TIVIO_DOMAIN or
-#     TIVIO_PUBLIC_URL.
-#   bundled: HTTPS through Caddy on ports 80/443 with a certificate for
-#     TIVIO_DOMAIN (ACME).
-proxy_mode=$(user_value TIVIO_PROXY_MODE)
-[ -n "$proxy_mode" ] || proxy_mode=external
-validate_proxy_mode "$proxy_mode"
-domain=$(user_value TIVIO_DOMAIN)
-public_url=$(user_value TIVIO_PUBLIC_URL)
-[ -z "$domain" ] || domain=$(normalize_domain "$domain")
-if [ -n "$public_url" ]; then
-    validate_http_url "$public_url" "TIVIO_PUBLIC_URL"
-    public_url=${public_url%/}
-    case "${public_url#*://}" in
-        */*|*[!A-Za-z0-9.:-]*|"") die "TIVIO_PUBLIC_URL must be scheme://host[:port] without a path" ;;
-    esac
-fi
-if [ "$proxy_mode" = "bundled" ]; then
-    [ -n "$domain" ] || die "TIVIO_PROXY_MODE=bundled needs TIVIO_DOMAIN (the host name of the certificate)"
-    if [ -n "$public_url" ] && [ "$public_url" != "https://$domain" ]; then
-        die "with TIVIO_PROXY_MODE=bundled the public URL is https://$domain; remove TIVIO_PUBLIC_URL"
-    fi
-    public_url="https://$domain"
-    caddy_address=$domain
-else
-    if [ -z "$public_url" ]; then
-        [ -n "$domain" ] || die "set TIVIO_DOMAIN (host name of the reverse proxy) or TIVIO_PUBLIC_URL"
-        public_url="https://$domain"
-    fi
-    caddy_address=:80
-fi
-[ -n "$domain" ] || {
-    domain=${public_url#*://}
-    domain=${domain%:*}
-}
-
-{
-    printf 'TIVIO_PROXY_MODE=%s\n' "$proxy_mode"
-    printf 'TIVIO_PROXY_HOPS=%s\n' "$(tivio_proxy_hops "$proxy_mode")"
-    printf 'TIVIO_DOMAIN=%s\n' "$domain"
-    tivio_public_url_settings "$public_url"
-} > "$work/derived"
+# Public URL and proxy mode (tivio_derive_public_settings, instance.sh):
+# the derived settings, which beat the defaults and lose to the user's.
+tivio_derive_public_settings "$(user_value TIVIO_PROXY_MODE)" "$(user_value TIVIO_DOMAIN)" "$(user_value TIVIO_PUBLIC_URL)"
+proxy_mode=$TIVIO_DERIVED_MODE
+domain=$TIVIO_DERIVED_DOMAIN
+public_url=$TIVIO_DERIVED_URL
+caddy_address=$TIVIO_DERIVED_CADDY_ADDRESS
+tivio_derived_settings > "$work/derived"
 
 # --- 4. Runtime settings -----------------------------------------------------
 

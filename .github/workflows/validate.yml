@@ -42,6 +42,7 @@ jobs:
           sh -n tests/smoke-aio.sh
           sh -n tests/aio-review-focus.sh
           sh -n tests/unit-aio-env.sh
+          sh -n tests/unit-aio-settings.sh
           sh -n aio/gateway/gateway-entrypoint.sh
           for script in tests/lib/* aio/lib/* aio/build.sh aio/build/collect-glibc.sh aio/rootfs/usr/local/bin/tivio aio/rootfs/usr/local/lib/tivio-aio/* aio/rootfs/etc/s6-overlay/s6-rc.d/*/run; do
             case "$script" in
@@ -58,6 +59,9 @@ jobs:
       - name: Unit tests (the environment of each service of the image)
         run: |
           ./tests/unit-aio-env.sh
+      - name: Unit tests (settings derived from proxy mode and public address)
+        run: |
+          ./tests/unit-aio-settings.sh
       - name: Validate Caddy routing
         run: |
           # The Caddy image of versions.env (gateway and edge proxy).

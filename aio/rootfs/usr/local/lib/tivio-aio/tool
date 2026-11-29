@@ -384,7 +384,8 @@ Commands:
   credentials                             Show Tivio and client details
   backup                                  Back up database and Storage to /config/backups
   restore BACKUP --yes
-                                          Restore a backup (name in /config/backups or path)
+                                          Restore a backup (name in /config/backups or path;
+                                          also backups of the former Compose variant)
   storage-repair                          Restore missing Storage file metadata (objects answer HTTP 500)
   import-account [--email EMAIL] [--yes]  Import an official Nuvio account (needs -it)
 EOF
