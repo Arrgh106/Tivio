@@ -198,9 +198,14 @@ differs). Use a path on a disk or cache pool, not `/mnt/user` (FUSE).
   their owners and modes with `config-dirs.js` (Node of the Storage
   service, as root), which opens every directory with `O_DIRECTORY |
   O_NOFOLLOW` relative to its opened parent and changes it through that
-  descriptor; everything else below is changed with `lchown`, never
-  followed. A directory swapped for a link stops the start with a message
-  and its target stays unchanged. `migrate` sets the mode of the database
+  descriptor. Below it, only regular files without other hard links change
+  owner, through their own descriptor (opened `O_NOFOLLOW`); links and
+  anything else stay as they are. Files of another service (and, in PUID's
+  `backups`/`exports`, of root) are never handed over, and a tree that
+  belongs to another service (a directory of `/config` renamed into its
+  place) stops the start before anything is created or changed. A directory
+  swapped for a link stops the start with a message and its target stays
+  unchanged. `migrate` sets the mode of the database
   directory as `postgres`, not as root.
 - imgproxy runs without its `entrypoint.sh` (only relevant for
   `IMGPROXY_MALLOC=jemalloc|tcmalloc`, which the image refuses).

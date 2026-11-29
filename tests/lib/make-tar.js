@@ -6,11 +6,12 @@
 //   node tests/lib/make-tar.js 'JSON' > archive.tar.gz
 //
 // JSON: an array of entries. A member: {name, type, content, link, header,
-// magic, prefix, size256}. type is file (default), dir, symlink, hardlink,
+// magic, prefix, size256, mode}. type is file (default), dir, symlink, hardlink,
 // fifo, chardev or blockdev; header is ustar (default; names over 100 bytes
 // get a GNU long name entry first) or pax (the name in a pax path record);
 // magic is gnu (default, "ustar  \0") or posix ("ustar\0" "00"); prefix fills
-// the ustar prefix field; size256 writes the size in base-256.
+// the ustar prefix field; size256 writes the size in base-256; mode is the
+// mode as a number (default 0755 for directories, 0644 otherwise).
 // Raw entries, written as they are: {raw: "zero"} (one zero block),
 // {raw: "pax", records: {KEY: VALUE}} (a pax header for the next member),
 // {raw: "longname", name} (a GNU long name for the next member), {raw:
@@ -113,7 +114,7 @@ for (const entry of JSON.parse(process.argv[2])) {
   }
   parts.push(block({
     name: shortName,
-    mode: type === 'dir' ? 0o755 : 0o644,
+    mode: entry.mode !== undefined ? entry.mode : (type === 'dir' ? 0o755 : 0o644),
     size: content.length,
     flag: FLAGS[type],
     link: entry.link,

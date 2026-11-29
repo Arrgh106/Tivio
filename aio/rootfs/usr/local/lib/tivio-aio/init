@@ -126,7 +126,11 @@ config_spec="[
 {\"path\":\"backups\",$puid_owner,\"recursive\":true,\"mode\":$((0700))},
 {\"path\":\"exports\",$puid_owner,\"recursive\":true,\"mode\":$((0700))}
 ]"
-env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js "$CONFIG" "$config_spec" ||
+# The service users (postgres, tivio-*): their files never go to anyone
+# else, and a tree of theirs renamed into another's place stops the start.
+service_uids=$(getent passwd | awk -F: '$1 == "postgres" || $1 ~ /^tivio-/ { printf "%s%s", sep, $3; sep = "," }')
+config_users="{\"puid\":$PUID,\"services\":[$service_uids]}"
+env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js "$CONFIG" "$config_spec" "$config_users" ||
     exit 1
 chown tivio-caddy:tivio-caddy "$TIVIO_RUN/gateway"
 # The single files in /config belong to PUID, and so does /config: PUID can

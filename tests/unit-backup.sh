@@ -10,7 +10,8 @@ set -eu
 
 REPO=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/tivio-unit-backup.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
+# The extraction tests leave directories of mode 0000 behind for a moment.
+trap 'chmod -R u+rwX "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
 
 failures=0
 pass() { echo "PASS $*"; }
@@ -403,19 +404,14 @@ expect_problem ".. after a line break" "-rw-r--r-- $D ./a
 # directories, root 0750, and refuses links that got through (exit 3).
 mkdir -p "$TIVIO_STORAGE_DIR/old"
 printf 'old' > "$TIVIO_STORAGE_DIR/old/file"
-mkdir -p "$WORK/extract-src/locked/inner"
-printf 'x' > "$WORK/extract-src/locked/inner/f"
-printf 'x' > "$WORK/extract-src/setid"
-chmod 6755 "$WORK/extract-src/setid"
-chmod 0000 "$WORK/extract-src/locked/inner"
-tar -czf "$WORK/extract.tar.gz" -C "$WORK/extract-src" .
-chmod 0755 "$WORK/extract-src/locked/inner"
+# The archive comes from make-tar.js (modes as written, whoever runs this:
+# tar itself could not read a directory of mode 0000 as a normal user).
 mkdir -p "$WORK/extract-stage"
-cp "$WORK/extract.tar.gz" "$WORK/extract-stage/storage.tar.gz"
+node "$MAKE_TAR" '[{"name":"./","type":"dir"},{"name":"./locked/","type":"dir"},{"name":"./locked/inner/","type":"dir","mode":0},{"name":"./locked/inner/f","content":"x"},{"name":"./setid","content":"x","mode":3565}]' > "$WORK/extract-stage/storage.tar.gz"
 if tivio_extract_storage_archive "$WORK/extract-stage" 2> "$WORK/err"; then
     if [ ! -e "$TIVIO_STORAGE_DIR/old" ] && [ -f "$TIVIO_STORAGE_DIR/locked/inner/f" ] &&
         [ "$(stat -c %a "$TIVIO_STORAGE_DIR")" = 750 ] && [ "$(stat -c %a "$TIVIO_STORAGE_DIR/setid")" = 755 ] &&
-        [ -r "$TIVIO_STORAGE_DIR/locked/inner" ] && [ -x "$TIVIO_STORAGE_DIR/locked/inner" ]; then
+        [ "$(stat -c %A "$TIVIO_STORAGE_DIR/locked/inner" | cut -c1-4)" = drwx ]; then
         pass "extract: replaces the files, resets the modes"
     else
         fail "extract: result: $(ls -laR "$TIVIO_STORAGE_DIR")"
@@ -463,6 +459,23 @@ no_space() {
 }
 expect_die "free space: a stage without room is refused before copying" "not enough free space for a copy of the backup" no_space
 [ -z "$(ls -A "$NOSPACE_STAGE")" ] && pass "free space: nothing was copied" || fail "free space: stage has $(ls -A "$NOSPACE_STAGE")"
+# A file grown between the space check and the copy (a sparse truncate -s
+# costs nothing on the backup disk): its size is read once, so the copy is
+# refused at the open and nothing beyond the checked size is written.
+G="$WORK/backups/growing"
+rm -rf "$G"; cp -R "$B" "$G"
+GROW_STAGE=$(mktemp -d "$WORK/stage.XXXXXX")
+dump_size=$(tivio_file_size "$G/database.dump")
+grow_between() {
+    tivio_require_space() { truncate -s 64M "$G/database.dump"; }
+    tivio_verify_backup "$G" 17 "$GROW_STAGE"
+}
+expect_die "grow: a file grown after the space check is refused" "changed during the restore" grow_between
+staged_size=$(tivio_file_size "$GROW_STAGE/database.dump" 2>/dev/null || echo 0)
+[ "$staged_size" -le "$dump_size" ] && pass "grow: nothing beyond the checked size was written ($staged_size bytes)" ||
+    fail "grow: $staged_size bytes written, checked size $dump_size"
+rm -rf "$G" "$GROW_STAGE"
+
 
 # Headers that busybox and GNU tar read differently, or that hide entries
 # from a reader that stops early: refused.

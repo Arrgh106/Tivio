@@ -10,6 +10,9 @@
 #   D1/D2: a link in place of a directory of /config (postgres, storage,
 #       caddy, cache, backups, exports) or inside backups/ is never followed
 #       by root (config-dirs.js).
+#   D3/D4: a service's directory renamed into another tree's place stops
+#       the start; hard links, root's and services' files in backups/ keep
+#       their owner.
 #   L1: a symbolic link (or a directory) in place of secrets.env,
 #       overrides.env, import.env, import.env.done or imported.env stops
 #       init before root chowns, chmods or reads the link target.
@@ -133,9 +136,32 @@ ok "D1 backups -> /usr/sbin refused, target untouched" "rc=1|unchanged|1" "$(dir
 ok "D1 exports -> /var refused, target untouched" "rc=1|unchanged|1" "$(dir_case exports /var)"
 # D2: links inside PUID's backups/ are changed themselves, never followed.
 docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'mkdir -p /config/backups/nested && ln -s /etc /config/backups/evil && ln -s /etc/shadow /config/backups/nested/shadow'
-ok "D2 links in backups/: targets untouched, links PUID's" "rc=0|root:root 755|$shadow_before|99:100|99:100" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null 2>&1; rc=$?; printf "rc=%s|%s|%s|%s|%s" "$rc" "$(stat -c "%U:%G %a" /etc)" "$(stat -c "%U:%G %a" /etc/shadow)" "$(stat -c "%u:%g" /config/backups/evil)" "$(stat -c "%u:%g" /config/backups/nested/shadow)"')"
+ok "D2 links in backups/: targets untouched, links left alone" "rc=0|root:root 755|$shadow_before|0:0|0:0" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null 2>&1; rc=$?; printf "rc=%s|%s|%s|%s|%s" "$rc" "$(stat -c "%U:%G %a" /etc)" "$(stat -c "%U:%G %a" /etc/shadow)" "$(stat -c "%u:%g" /config/backups/evil)" "$(stat -c "%u:%g" /config/backups/nested/shadow)"')"
 docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'rm -rf /config/backups/nested /config/backups/evil'
 ok "D2 init runs again without the links" "POSTGRES_DB='postgres'" "$(init_db)"
+
+# D3: a directory of another service renamed into a tree's place (rename
+# within /config needs no permission on the directory itself): the start
+# stops, and nothing of that service changes hands.
+# rename_case FROM TO: /config/TO is moved aside, /config/FROM takes its
+# place for one init run. Prints "rc=N|owner of the moved tree's files
+# before = after|errors".
+rename_case() {
+    docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "mv /config/$2 /config/$2.keep && mv /config/$1 /config/$2"
+    docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c \
+        "before=\$(find /config/$2 -exec stat -c '%u:%g' {} + | sort | uniq -c | tr -s ' \n' ' '); /usr/local/lib/tivio-aio/init >/dev/null 2>/tmp/err; rc=\$?; after=\$(find /config/$2 -exec stat -c '%u:%g' {} + | sort | uniq -c | tr -s ' \n' ' '); [ \"\$before\" = \"\$after\" ] && state=unchanged || state=\"CHANGED \$before -> \$after\"; printf 'rc=%s|%s|%s' \"\$rc\" \"\$state\" \"\$(grep -c 'belongs to another service' /tmp/err)\""
+    docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "mv /config/$2 /config/$1 && mv /config/$2.keep /config/$2"
+}
+ok "D3 postgres renamed to backups: refused, database stays postgres's" "rc=1|unchanged|1" "$(rename_case postgres backups)"
+ok "D3 caddy renamed to exports: refused, keys stay Caddy's" "rc=1|unchanged|1" "$(rename_case caddy exports)"
+ok "D3 caddy renamed to storage: refused" "rc=1|unchanged|1" "$(rename_case caddy storage)"
+ok "D3 init runs again after the rename" "POSTGRES_DB='postgres'" "$(init_db)"
+# D4: in PUID's backups/, a hard link to a file of another service (same
+# file system) keeps its owner; a file of root is left alone too; a file of
+# another host user becomes PUID's.
+docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'ln /config/postgres/data/PG_VERSION /config/backups/pg_version_link && : > /config/backups/root-file && : > /config/backups/other-user && chown 1234:1234 /config/backups/other-user'
+ok "D4 hard link, root's and another user's file in backups/" "postgres|0:0|99:100" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null 2>&1; printf "%s|%s|%s" "$(stat -c %U /config/postgres/data/PG_VERSION)" "$(stat -c %u:%g /config/backups/root-file)" "$(stat -c %u:%g /config/backups/other-user)"')"
+docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'rm -f /config/backups/pg_version_link /config/backups/root-file /config/backups/other-user'
 # L2: a hard link in place of a user file (same file system as
 # /config/postgres): root must not hand the linked file to PUID.
 docker run --rm -v "$CFG:/config" alpine:3.20 ln /config/postgres/data/PG_VERSION /config/overrides.env

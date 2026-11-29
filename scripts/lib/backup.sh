@@ -345,11 +345,14 @@ tivio_verify_backup() {
     fi
     # The one read of each file: into the stage, where the checksums (the
     # list just checked) are verified and from where everything is used.
-    # Each copy is exactly the size seen here (tivio_backup_read), and the
-    # stage must have room for all of them first.
+    # Each file's size is read once: the stage must have room for all of
+    # them, and each copy is exactly that size (tivio_backup_read refuses a
+    # file of another size at its open), so a file grown in between (say a
+    # sparse truncate -s 1T) is refused before anything is written.
     verify_files="database.dump storage.tar.gz manifest.env"
     [ "$verify_listed_format" = 1 ] || verify_files="$verify_files $TIVIO_BACKUP_XATTRS"
     verify_total=0
+    verify_sizes=""
     for verify_file in $verify_files; do
         verify_size=$(tivio_file_size "$verify_dir/$verify_file") ||
             die "cannot read the size of $verify_dir/$verify_file"
@@ -357,11 +360,14 @@ tivio_verify_backup() {
             ""|*[!0-9]*) die "cannot read the size of $verify_dir/$verify_file" ;;
         esac
         verify_total=$((verify_total + verify_size))
+        verify_sizes="$verify_sizes $verify_size"
     done
     tivio_require_space "$verify_stage" "$verify_total" "a copy of the backup"
+    set -- $verify_sizes
     for verify_file in $verify_files; do
-        tivio_backup_read "$verify_dir/$verify_file" "$(tivio_file_size "$verify_dir/$verify_file")" > "$verify_stage/$verify_file" ||
+        tivio_backup_read "$verify_dir/$verify_file" "$1" > "$verify_stage/$verify_file" ||
             die "cannot read $verify_dir/$verify_file"
+        shift
     done
     printf '%s\n' "$verify_sums" > "$verify_stage/SHA256SUMS"
     (cd "$verify_stage" && sha256sum -c SHA256SUMS) ||

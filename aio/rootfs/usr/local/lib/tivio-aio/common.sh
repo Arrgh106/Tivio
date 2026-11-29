@@ -83,12 +83,13 @@ tivio_user_file_snapshot() {
     case "$snapshot_status" in
         0) ;;
         1) exit 1 ;;
-        *) die "$1 could not be opened in time (is it a FIFO?); put the file itself into $TIVIO_CONFIG" ;;
+        124|137|143) die "$1 could not be opened in time (is it a FIFO?); put the file itself into $TIVIO_CONFIG" ;;
+        *) die "$1 could not be opened or read (status $snapshot_status)" ;;
     esac
 }
 TIVIO_USER_FILE_OPEN='set -u
 fail() { echo "tivio-aio: error: $*" >&2; exit 1; }
-exec 7< "$1" || fail "cannot open $1"
+{ command exec 7< "$1"; } 2>/dev/null || fail "cannot open $1"
 [ "$(readlink /proc/self/fd/7)" = "$1" ] || fail "$1 is a symbolic link; put the file itself into $5"
 [ -f /proc/self/fd/7 ] || fail "$1 is not a regular file"
 [ "$(stat -L -c %h /proc/self/fd/7)" = 1 ] || fail "$1 has other hard links; put a file of its own into $5"
