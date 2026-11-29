@@ -22,6 +22,9 @@
 #       are refused and keep their owner. M10: the host command named in
 #       the refusal makes a copied /config start. M8: without the service
 #       users the start stops. M9: a very deep tree in backups/.
+#   X1: config-dirs.js and storage-xattrs.js load Tivio's own pinned
+#       fs-xattr (root's, not writable by a service), never the Storage
+#       service's node_modules.
 #   L1: a symbolic link (or a directory) in place of secrets.env,
 #       overrides.env, import.env, import.env.done or imported.env stops
 #       init before root chowns, chmods or reads the link target.
@@ -249,10 +252,31 @@ docker run --rm -v "$CFG:/config" alpine:3.20 chown -R 9103:9103 /config/storage
 ok "M10 after the host command init succeeds" "rc=0|0" "$(init_case 'error')"
 ok "M10 layout as before" "$expected_layout" "$(layout)"
 # M8: without the service users the start stops (fails closed).
-ok "M8 config-dirs.js without the service uids refuses, creates nothing" "rc=1|1|0" "$(docker run --rm --entrypoint sh "$IMG" -c 'mkdir /tmp/c; env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH=/opt/storage/app/node_modules /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js /tmp/c "[{\"path\":\"postgres\",\"create\":true},{\"path\":\"postgres\",\"uid\":100,\"gid\":101,\"user\":\"postgres\",\"recursive\":true}]" "{\"puid\":99,\"services\":[]}" 2>/tmp/err; rc=$?; printf "rc=%s|%s|%s" "$rc" "$(grep -c "service users could not be read" /tmp/err)" "$(ls -A /tmp/c | wc -l)"')"
-ok "M8 config-dirs.js refuses a PUID that is a service's uid" "rc=1|1" "$(docker run --rm --entrypoint sh "$IMG" -c 'mkdir /tmp/c; env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH=/opt/storage/app/node_modules /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js /tmp/c "[]" "{\"puid\":100,\"services\":[100,9103]}" 2>/tmp/err; rc=$?; printf "rc=%s|%s" "$rc" "$(grep -c "uid of a service user" /tmp/err)"')"
+ok "M8 config-dirs.js without the service uids refuses, creates nothing" "rc=1|1|0" "$(docker run --rm --entrypoint sh "$IMG" -c 'mkdir /tmp/c; env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js /tmp/c "[{\"path\":\"postgres\",\"create\":true},{\"path\":\"postgres\",\"uid\":100,\"gid\":101,\"user\":\"postgres\",\"recursive\":true}]" "{\"puid\":99,\"services\":[]}" 2>/tmp/err; rc=$?; printf "rc=%s|%s|%s" "$rc" "$(grep -c "service users could not be read" /tmp/err)" "$(ls -A /tmp/c | wc -l)"')"
+ok "M8 config-dirs.js refuses a PUID that is a service's uid" "rc=1|1" "$(docker run --rm --entrypoint sh "$IMG" -c 'mkdir /tmp/c; env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js /tmp/c "[]" "{\"puid\":100,\"services\":[100,9103]}" 2>/tmp/err; rc=$?; printf "rc=%s|%s" "$rc" "$(grep -c "uid of a service user" /tmp/err)"')"
 ok "M8 init without the service users refuses" "rc=1|1" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c "sed -i '/^postgres:/d; /^tivio-/d' /etc/passwd; /usr/local/lib/tivio-aio/init >/dev/null 2>/tmp/err; rc=\$?; printf 'rc=%s|%s' \"\$rc\" \"\$(grep -c 'cannot read the user postgres' /tmp/err)\"")"
 ok "M8 layout unchanged" "$expected_layout" "$(layout)"
+# X1: Tivio's scripts use Tivio's own fs-xattr (versions.env), owned by root
+# and not writable by the services, never the Storage service's
+# node_modules: config-dirs.js (root) loads it by its path even with a
+# NODE_PATH at Storage's, storage-xattrs.js through common.sh's NODE_PATH.
+XM=$BASE/xmod
+mkdir -p "$XM"
+cat > "$XM/loaded.js" <<'LOADED'
+const fs = require('fs')
+process.on('exit', () => { for (const file of Object.keys(require.cache)) if (file.includes('fs-xattr')) fs.writeSync(2, `LOADED ${file}\n`) })
+LOADED
+cat > "$XM/run.sh" <<'RUN'
+mkdir -p /tmp/c /tmp/s
+loaded() { env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH="$1" /opt/storage/bin/node -r /t/loaded.js "$2" "$3" "$4" "$5" 2>&1 >/dev/null | sed -n 's/^LOADED //p' | paste -sd,; }
+printf '%s|%s' "$(loaded /opt/storage/app/node_modules /usr/local/lib/tivio-aio/config-dirs.js /tmp/c '[]' '{"puid":99,"services":[9103]}')" \
+    "$(. /usr/local/lib/tivio-aio/common.sh; loaded "$(sed -n 's/.* NODE_PATH=\([^ ]*\) .*/\1/p' /usr/local/lib/tivio-aio/common.sh)" "$TIVIO_SHARE/lib/storage-xattrs.js" dump /tmp/s '')"
+RUN
+xattr_module=/usr/local/lib/tivio-aio/node_modules/fs-xattr
+ok "X1 config-dirs.js and storage-xattrs.js load Tivio's fs-xattr only" "$xattr_module/index.js,$xattr_module/build/Release/xattr.node|$xattr_module/index.js,$xattr_module/build/Release/xattr.node" "$(MSYS_NO_PATHCONV=1 docker run --rm -v "$XM:/t" --entrypoint sh "$IMG" /t/run.sh)"
+ok "X1 no script of the image names the Storage service's node_modules" "0" "$(docker run --rm --entrypoint sh "$IMG" -c 'grep -rl /opt/storage/app/node_modules /usr/local/lib/tivio-aio /usr/local/share/tivio /usr/local/bin/tivio /etc/s6-overlay 2>/dev/null | wc -l')"
+ok "X1 Tivio's fs-xattr is the pinned version, root's, not writable by a service" "$(sed -n 's/^FS_XATTR_VERSION=//p' "$REPO/versions.env")|0|denied" "$(docker run --rm --entrypoint sh "$IMG" -c 'm=/usr/local/lib/tivio-aio/node_modules; printf "%s|%s|%s" "$(sed -n "s/^  \"version\": \"\(.*\)\",\$/\1/p" $m/fs-xattr/package.json)" "$(find $m \( ! -user 0 -o ! -group 0 -o -perm /022 \) | wc -l)" "$(s6-setuidgid tivio-storage sh -c "echo x >> $m/fs-xattr/index.js" 2>/dev/null && echo written || echo denied)"')"
+rm -rf "$XM"
 # M9: a very deep tree in backups/ is walked without recursion; when the
 # open file limit is reached the start stops with a clear message.
 docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'cd /config/backups && i=0; while [ $i -lt 1500 ]; do mkdir d && cd d || exit 1; i=$((i+1)); done; : > deep; chown -R 1234:1234 /config/backups/d'
@@ -370,7 +394,7 @@ TRC=$BASE/trace
 mkdir -p "$TRC/c"
 cat > "$TRC/trace.js" <<'TRACE'
 const fs = require('fs')
-const xattr = require('fs-xattr')
+const xattr = require('/usr/local/lib/tivio-aio/node_modules/fs-xattr')
 const target = (fd) => { try { return fs.readlinkSync(`/proc/self/fd/${fd}`) } catch (error) { return `fd:${fd}` } }
 const log = (op, what) => fs.writeSync(2, `TRACE ${op} ${what}\n`)
 for (const op of ['fchownSync', 'fchmodSync']) {
@@ -402,7 +426,7 @@ spec='[{"path":"postgres/data","create":true},{"path":"storage","create":true},{
 {"path":"postgres","uid":100,"gid":101,"user":"postgres","recursive":true,"mode":448},
 {"path":"storage","uid":9103,"gid":9103,"user":"tivio-storage","recursive":true,"mode":488},
 {"path":"caddy","uid":9106,"gid":9106,"user":"tivio-caddy","recursive":true,"mode":448}]'
-env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH=/opt/storage/app/node_modules /opt/storage/bin/node -r /t/trace.js \
+env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node -r /t/trace.js \
     /usr/local/lib/tivio-aio/config-dirs.js /t/c "$spec" "{\"puid\":99,\"services\":[$services]}" 2>/tmp/trace
 awk -v rc="$?" -f /t/check.awk /tmp/trace
 RUN

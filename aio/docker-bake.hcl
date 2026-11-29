@@ -10,6 +10,8 @@ variable "IMGPROXY_IMAGE" {}
 variable "FUNCTIONS_IMAGE" {}
 variable "CADDY_IMAGE" {}
 variable "S6_OVERLAY_VERSION" {}
+variable "FS_XATTR_VERSION" {}
+variable "FS_XATTR_SHA512" {}
 variable "TIVIO_GIT_COMMIT" {
   default = "unknown"
 }
@@ -49,6 +51,8 @@ target "aio" {
     FUNCTIONS_IMAGE    = FUNCTIONS_IMAGE
     CADDY_IMAGE        = CADDY_IMAGE
     S6_OVERLAY_VERSION = S6_OVERLAY_VERSION
+    FS_XATTR_VERSION   = FS_XATTR_VERSION
+    FS_XATTR_SHA512    = FS_XATTR_SHA512
     TIVIO_GIT_COMMIT   = TIVIO_GIT_COMMIT
   }
   tags      = split(",", AIO_TAGS)

@@ -54,9 +54,6 @@ jobs:
       - name: Unit tests (backup format and restore checks)
         run: |
           ./tests/unit-backup.sh
-      - name: Unit tests (extended attributes of the Storage files in backups)
-        run: |
-          ./tests/unit-storage-xattrs.sh
       - name: Unit tests (the environment of each service of the image)
         run: |
           ./tests/unit-aio-env.sh
@@ -177,6 +174,9 @@ jobs:
           --set aio.cache-from=type=gha,scope=aio
           --set aio.cache-to=type=gha,mode=min,scope=aio
           tivio
+      # In the image: its busybox, its Node and Tivio's own fs-xattr.
+      - name: Unit tests (extended attributes of the Storage files in backups)
+        run: AIO_IMAGE=tivio:ci ./tests/unit-storage-xattrs.sh
       - name: Database bootstrap of the All-in-One container
         run: AIO_IMAGE=tivio:ci ./tests/aio-database-bootstrap.sh
       - name: Smoke suite against the All-in-One container

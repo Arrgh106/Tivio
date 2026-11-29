@@ -6,8 +6,9 @@
 // them fails with ENODATA (HTTP 500). The busybox tar of the Storage images
 // does not keep them, so a backup carries them in storage-xattrs.jsonl.
 //
-// Runs with the Node and the fs-xattr module of the Storage API (NODE_PATH:
-// its node_modules), as the user that owns the Storage files:
+// Runs with the Node binary of the Storage image and Tivio's own fs-xattr
+// (NODE_PATH: /usr/local/lib/tivio-aio/node_modules, never the Storage
+// service's node_modules), as the user that owns the Storage files:
 //
 //   node storage-xattrs.js dump DIR     the user.* attributes of every regular
 //                                       file below DIR, to stdout

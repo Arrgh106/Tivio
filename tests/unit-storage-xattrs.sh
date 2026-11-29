@@ -6,13 +6,14 @@
 # long names), the archive checks and the extraction of backup.sh on busybox,
 # apply, repair from storage.objects rows, and the refusals (links, paths
 # outside the directory, unknown formats, other attribute namespaces). Runs
-# in the pinned Storage image (STORAGE_IMAGE of versions.env, its Node and
-# fs-xattr) on a scratch Docker volume, as Storage does. Needs docker.
+# the script of this checkout in the All-in-One image (AIO_IMAGE, default
+# tivio:local: its busybox, the Node binary of its Storage service and
+# Tivio's own fs-xattr, as common.sh runs it) on a scratch Docker volume, as
+# Storage does. Needs docker.
 set -eu
 
 REPO=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-STORAGE_IMAGE=$(sed -n 's/^STORAGE_IMAGE=//p' "$REPO/versions.env")
-[ -n "$STORAGE_IMAGE" ] || { echo "STORAGE_IMAGE missing in versions.env" >&2; exit 1; }
+IMG=${AIO_IMAGE:-tivio:local}
 VOLUME="tivio-unit-xattrs-$$"
 docker volume create "$VOLUME" >/dev/null
 trap 'docker volume rm -f "$VOLUME" >/dev/null 2>&1 || true' EXIT
@@ -22,17 +23,19 @@ trap 'docker volume rm -f "$VOLUME" >/dev/null 2>&1 || true' EXIT
 script=$(cat "$REPO/aio/lib/storage-xattrs.js")
 # backup.sh (its archive checks and extraction) goes onto the volume (too
 # large for a variable on the Windows command line).
-MSYS_NO_PATHCONV=1 docker run --rm -i --entrypoint sh -v "$VOLUME:/data" "$STORAGE_IMAGE" \
+MSYS_NO_PATHCONV=1 docker run --rm -i --entrypoint sh -v "$VOLUME:/data" "$IMG" \
     -c 'cat > /data/backup.sh' < "$REPO/aio/lib/backup.sh"
-MSYS_NO_PATHCONV=1 docker run --rm -i --entrypoint sh -v "$VOLUME:/data" "$STORAGE_IMAGE" \
+MSYS_NO_PATHCONV=1 docker run --rm -i --entrypoint sh -v "$VOLUME:/data" "$IMG" \
     -c 'cat > /data/make-tar.js' < "$REPO/tests/lib/make-tar.js"
 MSYS_NO_PATHCONV=1 docker run --rm -i \
     --entrypoint sh \
-    -e NODE_PATH=/app/node_modules \
+    -e NODE_PATH=/usr/local/lib/tivio-aio/node_modules \
     -e XATTRS_SCRIPT="$script" \
     -v "$VOLUME:/data" \
-    "$STORAGE_IMAGE" <<'TEST'
+    "$IMG" <<'TEST'
 set -eu
+# The Node binary of the image's Storage service (as common.sh runs it).
+node() { LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node "$@"; }
 failures=0
 pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*" >&2; failures=$((failures + 1)); }

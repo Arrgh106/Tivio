@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Updates of the pinned versions: the image pins and s6-overlay in versions.env (the image build) and the GitHub Actions. No automerge: every update goes through Validate and a review.",
+  "description": "Updates of the pinned versions: the image pins, s6-overlay and fs-xattr in versions.env (the image build) and the GitHub Actions. No automerge: every update goes through Validate and a review.",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "enabledManagers": ["custom.regex", "github-actions"],
   "automerge": false,
@@ -27,6 +27,14 @@
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^v(?<version>.+)$",
       "versioningTemplate": "loose"
+    },
+    {
+      "customType": "regex",
+      "description": "fs-xattr in versions.env (Tivio's own extended attribute module; FS_XATTR_SHA512 beside it is updated by hand in the same PR, the build checks it)",
+      "managerFilePatterns": ["/^versions\\.env$/"],
+      "matchStrings": ["(?m)^FS_XATTR_VERSION=(?<currentValue>\\S+)$"],
+      "depNameTemplate": "fs-xattr",
+      "datasourceTemplate": "npm"
     }
   ],
   "packageRules": [
@@ -55,6 +63,12 @@
       "matchManagers": ["custom.regex"],
       "matchPackageNames": ["supabase/postgres"],
       "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\.(?<build>\\d+)$"
+    },
+    {
+      "description": "fs-xattr runs as root in config-dirs.js: an update needs its new FS_XATTR_SHA512 and a review of the module (0.4 and later are ES modules with other function names), so it waits for approval on the dependency dashboard",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["fs-xattr"],
+      "dependencyDashboardApproval": true
     },
     {
       "description": "GitHub Actions: grouped, pinned by commit SHA with the version in a comment",

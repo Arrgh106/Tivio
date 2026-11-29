@@ -84,8 +84,9 @@ chmod 0700 "$TIVIO_RUN"
 # Stages of a restore killed with SIGKILL or OOM (tool: restore).
 rm -rf "$TIVIO_RUN"/restore.*
 
-# The directories of /config, their owners and modes: config-dirs.js (Node of
-# the Storage service, as root, no other environment) creates what is
+# The directories of /config, their owners and modes: config-dirs.js (the
+# Node binary of the Storage image with Tivio's own fs-xattr, never Storage's
+# node_modules; as root, no other environment) creates what is
 # missing and changes owners and modes through descriptors opened without
 # following links, so a directory PUID swapped for a link (to /etc, to the
 # image) stops the start instead of being changed; see the script.
@@ -128,7 +129,7 @@ config_spec="[
 # it, and refuses a PUID that is one of them).
 service_uids=$(tivio_service_uids) || die "cannot read the service users of the image"
 config_users="{\"puid\":$PUID,\"services\":[$service_uids]}"
-env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH=/opt/storage/app/node_modules /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js "$CONFIG" "$config_spec" "$config_users" ||
+env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js "$CONFIG" "$config_spec" "$config_users" ||
     exit 1
 chown tivio-caddy:tivio-caddy "$TIVIO_RUN/gateway"
 # The single files in /config belong to PUID, and so does /config: PUID can

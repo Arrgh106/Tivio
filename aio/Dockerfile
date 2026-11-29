@@ -11,7 +11,8 @@
 # PostgREST and Caddy are static; Storage brings the Node runtime of its own
 # image; imgproxy, the Edge Runtime and Tivio are glibc programs and run with
 # the loader and system libraries of their own images
-# (aio/build/collect-glibc.sh).
+# (aio/build/collect-glibc.sh). The one thing built here is fs-xattr for
+# Tivio's own scripts (stage xattr).
 
 ARG DB_IMAGE
 ARG AUTH_IMAGE
@@ -98,6 +99,30 @@ RUN set -eu; \
         tar -C /s6 -Jxpf "$file"; \
     done
 
+# fs-xattr for Tivio's own scripts (config-dirs.js runs as root,
+# storage-xattrs.js as tivio-storage), independent of the module set inside
+# the Storage image: the pinned npm release (FS_XATTR_VERSION), checked
+# against FS_XATTR_SHA512, compiled on the final base (its musl) against the
+# Node-API headers of the Node that runs it. Node-API is ABI-stable, so a
+# newer Node of a later Storage image loads the same build. The addon has no
+# dependencies and no install scripts are run; its C code wraps every
+# Node-API call in assert(), so it is built without NDEBUG (as node-gyp does).
+FROM ${DB_IMAGE} AS xattr
+ARG FS_XATTR_VERSION
+ARG FS_XATTR_SHA512
+COPY --from=storage /usr/local/include/node /usr/local/include/node
+RUN set -eu; \
+    [ -n "$FS_XATTR_VERSION" ] && [ -n "$FS_XATTR_SHA512" ]; \
+    apk add --no-cache gcc musl-dev; \
+    mkdir -p /tmp/fs-xattr /out/fs-xattr/build/Release; cd /tmp/fs-xattr; \
+    curl -fsSLo fs-xattr.tgz "https://registry.npmjs.org/fs-xattr/-/fs-xattr-${FS_XATTR_VERSION}.tgz"; \
+    echo "${FS_XATTR_SHA512}  fs-xattr.tgz" | sha512sum -c -; \
+    tar -xzf fs-xattr.tgz; \
+    grep -Fqx "  \"version\": \"${FS_XATTR_VERSION}\"," package/package.json; \
+    gcc -O2 -fPIC -shared -Wall -DNODE_GYP_MODULE_NAME=xattr -I/usr/local/include/node \
+        -o /out/fs-xattr/build/Release/xattr.node package/src/*.c; \
+    cp package/index.js package/package.json package/LICENSE /out/fs-xattr/
+
 # --- All-in-One image ---------------------------------------------------------
 
 FROM ${DB_IMAGE}
@@ -137,6 +162,8 @@ COPY --from=storage /app /opt/storage/app
 COPY --from=storage /usr/local/bin/node /opt/storage/bin/node
 COPY --from=storage /out/lib /opt/storage/lib
 COPY --from=storage /out/image.env /usr/local/lib/tivio-aio/image-env/storage.env
+# Tivio's own fs-xattr (stage xattr), root's and read-only for everyone else.
+COPY --from=xattr --chown=0:0 /out/fs-xattr /usr/local/lib/tivio-aio/node_modules/fs-xattr
 # imgproxy with libvips (its /opt/imgproxy) and fonts.
 COPY --from=imgproxy /opt/imgproxy /opt/imgproxy
 COPY --from=imgproxy /out/glibc /opt/imgproxy/glibc
@@ -213,6 +240,10 @@ RUN set -eu; \
     /usr/local/bin/auth version; \
     /usr/local/bin/postgrest --version; \
     LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node --version; \
+    # Tivio's fs-xattr: owned by root, writable by root alone, and loadable \
+    # by the Node that runs the scripts, with the functions they use. \
+    if find /usr/local/lib/tivio-aio/node_modules \( ! -user 0 -o ! -group 0 -o -perm /022 \) | grep .; then exit 1; fi; \
+    env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node -e 'const x = require("/usr/local/lib/tivio-aio/node_modules/fs-xattr"); for (const f of ["getSync", "setSync", "listSync", "removeSync"]) if (typeof x[f] !== "function") throw new Error(`fs-xattr: no ${f}`); x.listSync("/")'; \
     /opt/imgproxy/glibc/ld.so --library-path /opt/imgproxy/glibc:/opt/imgproxy/lib /opt/imgproxy/bin/imgproxy version; \
     /opt/edge-runtime/glibc/ld.so --library-path /opt/edge-runtime/glibc /opt/edge-runtime/bin/edge-runtime --version; \
     /usr/bin/caddy version; \

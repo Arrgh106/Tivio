@@ -43,6 +43,7 @@ The build context is the repository root, narrowed by
 | `caddy` | `CADDY_IMAGE` | `/usr/bin/caddy` (static) |
 | `tivio` | bake target `tivio` (distroless) | `/tivio`, glibc loader + libraries (listed via chroot) |
 | `s6` | `DB_IMAGE` | s6-overlay `S6_OVERLAY_VERSION`, SHA-256 checked |
+| `xattr` | `DB_IMAGE` (+ Node-API headers of `storage`) | `fs-xattr` `FS_XATTR_VERSION` from npm, SHA-512 checked (`FS_XATTR_SHA512`), compiled for the final base: `/usr/local/lib/tivio-aio/node_modules/fs-xattr` (root's, read-only for the services) for Tivio's own scripts |
 
 The glibc programs (imgproxy, Edge Runtime, Tivio, PostgREST on arm64) run unchanged through the
 loader of their own image: `/opt/X/glibc/ld.so --library-path /opt/X/glibc
@@ -192,8 +193,9 @@ a group of the same number). Rules for the trees (`config-dirs.js`):
   removed, through the descriptor, from every directory and file of a
   service's tree on every start, and checked afterwards. PUID can give
   `/config` itself a default ACL that a new directory inherits. Removing an
-  ACL only takes access away. `config-dirs.js` uses the Storage service's
-  `fs-xattr` for this (`NODE_PATH`).
+  ACL only takes access away. `config-dirs.js` uses Tivio's own pinned
+  `fs-xattr` for this (stage `xattr`, loaded by its path next to the
+  script), never the Storage service's `node_modules`.
 - Inside a service's tree, root's entries are handed to the service (the
   directories init creates), another service's stay as they are (warning),
   and an entry of PUID or of any other user stops the start. Skipping it
@@ -246,8 +248,8 @@ a group of the same number). Rules for the trees (`config-dirs.js`):
   followed).
 - The same holds for the directories of `/config` (`postgres`, `storage`,
   `caddy`, `cache`, `backups`, `exports`): `init` creates them and sets
-  their owners and modes with `config-dirs.js` (Node of the Storage
-  service, as root), which opens every directory with `O_DIRECTORY |
+  their owners and modes with `config-dirs.js` (the Node binary of the
+  Storage image, as root), which opens every directory with `O_DIRECTORY |
   O_NOFOLLOW` relative to its opened parent and changes it through that
   descriptor. Below it, only regular files without other hard links change
   owner, through their own descriptor (opened `O_NOFOLLOW`); links and
@@ -311,8 +313,9 @@ at a time (`flock`).
   leaves the services running and writes nothing.
 - **Storage metadata**: Storage keeps each object's Content-Type and
   Cache-Control in `user.*` extended attributes of its file, which busybox
-  tar drops. `aio/lib/storage-xattrs.js` (Node and fs-xattr of the
-  Storage service, as `tivio-storage`, without following links) writes them
+  tar drops. `aio/lib/storage-xattrs.js` (the Node binary of the Storage
+  image with Tivio's own `fs-xattr`, as `tivio-storage`, without following
+  links) writes them
   to `storage-xattrs.jsonl` on backup and sets them again after the
   archive is extracted and checked; then it sets whatever a file still lacks
   from `storage.objects.metadata` (format-1 backups). `doctor` GETs one

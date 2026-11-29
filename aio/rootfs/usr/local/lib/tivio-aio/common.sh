@@ -50,11 +50,12 @@ tivio_psql() {
 
 # storage_xattrs dump|check|apply|repair: the extended attributes (object
 # metadata) of the Storage files under /config/storage
-# (aio/lib/storage-xattrs.js), as tivio-storage with the Node and
-# fs-xattr of the Storage service and no other environment (no settings or
-# secrets); stdin, stdout and fd 3 passed through.
+# (aio/lib/storage-xattrs.js), as tivio-storage with the Node binary of the
+# Storage image, Tivio's own fs-xattr (never Storage's node_modules) and no
+# other environment (no settings or secrets); stdin, stdout and fd 3 passed
+# through.
 storage_xattrs() {
-    s6-setuidgid tivio-storage env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH=/opt/storage/app/node_modules \
+    s6-setuidgid tivio-storage env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH=/usr/local/lib/tivio-aio/node_modules \
         /opt/storage/bin/node "$TIVIO_SHARE/lib/storage-xattrs.js" "$1" "$TIVIO_CONFIG/storage"
 }
 

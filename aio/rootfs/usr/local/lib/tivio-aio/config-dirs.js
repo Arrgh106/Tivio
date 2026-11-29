@@ -46,7 +46,9 @@
 //
 //   node config-dirs.js ROOT SPEC USERS
 //
-// Needs fs-xattr (NODE_PATH of the Storage service). ROOT is /config (a
+// Loads Tivio's own fs-xattr from node_modules next to this file (root's,
+// built into the image from the pin of versions.env) by its path: never
+// NODE_PATH or the Storage service's node_modules. ROOT is /config (a
 // mount point: it cannot be swapped). USERS is JSON {puid, services:
 // [uid...]} (the uids of postgres and the tivio-* users; every owner in
 // SPEC but PUID must be one of them, PUID must not).
@@ -64,7 +66,7 @@
 // message naming it.
 
 const fs = require('fs')
-const xattr = require('fs-xattr')
+const xattr = require(`${__dirname}/node_modules/fs-xattr`)
 const C = fs.constants
 const DIR_FLAGS = C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW | C.O_NONBLOCK
 const ENTRY_FLAGS = C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK | C.O_NOCTTY
