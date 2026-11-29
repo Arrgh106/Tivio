@@ -19,11 +19,21 @@
 #   tivio_backup_sums DIR      run `sha256sum -c SHA256SUMS` in DIR (same
 #                              identity as tivio_backup_read)
 #
-# Backup format 1, one directory tivio-<UTC time>-<6 hex>:
-#   database.dump    pg_dump --format=custom --data-only of TIVIO_BACKUP_SCHEMAS
-#   storage.tar.gz   the files of the Storage API (file backend)
-#   manifest.env     KEY=value lines, see tivio_write_manifest
-#   SHA256SUMS       sha256sum of the three files above
+# Backup format 2, one directory tivio-<UTC time>-<6 hex>:
+#   database.dump        pg_dump --format=custom --data-only of
+#                        TIVIO_BACKUP_SCHEMAS
+#   storage.tar.gz       the files of the Storage API (file backend)
+#   storage-xattrs.jsonl the user.* extended attributes of those files
+#                        (storage-xattrs.js dump): Storage keeps each
+#                        object's Content-Type and Cache-Control there, and
+#                        the busybox tar of the Storage images drops them
+#   manifest.env         KEY=value lines, see tivio_write_manifest
+#   SHA256SUMS           sha256sum of the other files
+#
+# Format 1 is the same without storage-xattrs.jsonl; it is still restored.
+# After every restore, storage-xattrs.js repair sets the Content-Type and
+# Cache-Control attributes that a file still lacks from storage.objects
+# (tivio_storage_objects), so restores of format-1 backups work too.
 #
 # The key fingerprint (KEY_FINGERPRINT) ties a backup to the secrets that
 # decide whether its data stays usable: JWT_SECRET (sessions of signed-in
@@ -42,7 +52,8 @@
 # vault schema is not in TIVIO_BACKUP_SCHEMAS), so each installation keeps
 # its own (tests/unit-backup.sh checks the migrations for it).
 
-TIVIO_BACKUP_FORMAT=1
+TIVIO_BACKUP_FORMAT=2
+TIVIO_BACKUP_XATTRS=storage-xattrs.jsonl
 TIVIO_BACKUP_SCHEMAS="public auth storage tivio_private tivio_migrations tivio"
 TIVIO_FINGERPRINT_KEYS="JWT_SECRET ANON_KEY TIVIO_SECRET_KEY"
 TIVIO_FINGERPRINT_VERSION=v1
@@ -68,6 +79,13 @@ tivio_dump_database() {
         --no-owner \
         --no-privileges \
         $(for dump_schema in $TIVIO_BACKUP_SCHEMAS; do printf -- '--schema=%s\n' "$dump_schema"; done)
+}
+
+# tivio_storage_objects DB_NAME: every Storage object as one JSON line
+# {bucket, name, version, mimetype, cacheControl}, the input of
+# storage-xattrs.js repair.
+tivio_storage_objects() {
+    tivio_psql -U supabase_admin -d "$1" -v ON_ERROR_STOP=1 -Atc "select json_build_object('bucket', bucket_id, 'name', name, 'version', version, 'mimetype', metadata->>'mimetype', 'cacheControl', metadata->>'cacheControl') from storage.objects"
 }
 
 # tivio_truncate_sql: SQL that empties every table of the backed-up schemas.
@@ -160,7 +178,7 @@ tivio_read_input() {
 # tivio_check_written DIR: a backup just written is complete: non-empty
 # files and a manifest with format and key fingerprint. Dies otherwise.
 tivio_check_written() {
-    for written_file in database.dump storage.tar.gz manifest.env SHA256SUMS; do
+    for written_file in database.dump storage.tar.gz "$TIVIO_BACKUP_XATTRS" manifest.env SHA256SUMS; do
         written_size=$(tivio_backup_read "$1/$written_file" | wc -c | tr -d ' ')
         [ "${written_size:-0}" -gt 0 ] || die "backup $1 is incomplete: $written_file is empty"
     done
@@ -200,8 +218,8 @@ tivio_key_fingerprint() {
 }
 
 # tivio_write_manifest MIGRATION_COUNT SOURCE_COMMIT CREATED_BY: manifest.env
-# of a new backup, to stdout. FORMAT_VERSION stays 1: the fingerprint lines
-# are additional, older launchers ignore them.
+# of a new backup, to stdout. FORMAT_VERSION 2 added storage-xattrs.jsonl
+# (launchers that know only format 1 refuse such a backup).
 tivio_write_manifest() {
     # Computed first: a failure inside a printf argument would go unnoticed.
     manifest_fingerprint=$(tivio_key_fingerprint "$(openssl rand -hex 16)") || exit 1
@@ -230,11 +248,13 @@ tivio_manifest_value() {
 # restored into this installation:
 #  - files missing, not regular files, or other files in SHA256SUMS;
 #  - a checksum that does not match;
-#  - another backup format;
+#  - another backup format (1 and 2 are restored);
 #  - another number of applied migrations (restore only into the same
 #    version);
 #  - another or no key fingerprint (the backup's sessions and stored
 #    credentials would be unusable here).
+# Sets TIVIO_BACKUP_HAS_XATTRS to yes when the backup carries checked
+# Storage attributes (storage-xattrs.jsonl, format 2), otherwise to no.
 tivio_verify_backup() {
     verify_dir=$1
     verify_current_count=$2
@@ -253,14 +273,27 @@ tivio_verify_backup() {
         NF != 2 || $1 !~ /^[0-9a-f]+$/ || length($1) != 64 { print "invalid"; next }
         { name = $2; sub(/^\*/, "", name); print name }
     ' | sort | tr '\n' ' ')
-    [ "$verify_listed" = "database.dump manifest.env storage.tar.gz " ] ||
-        die "backup SHA256SUMS must list exactly database.dump, storage.tar.gz and manifest.env"
+    case "$verify_listed" in
+        "database.dump manifest.env storage.tar.gz ") verify_listed_format=1 ;;
+        "database.dump manifest.env $TIVIO_BACKUP_XATTRS storage.tar.gz ") verify_listed_format=2 ;;
+        *) die "backup SHA256SUMS must list exactly database.dump, storage.tar.gz, manifest.env and (from format 2) $TIVIO_BACKUP_XATTRS" ;;
+    esac
+    if [ "$verify_listed_format" = 2 ]; then
+        if [ -L "$verify_dir/$TIVIO_BACKUP_XATTRS" ] || [ ! -f "$verify_dir/$TIVIO_BACKUP_XATTRS" ]; then
+            die "backup is missing $TIVIO_BACKUP_XATTRS (or it is not a regular file)"
+        fi
+    fi
     tivio_backup_sums "$verify_dir" || die "backup checksums do not match; the backup is damaged or incomplete"
 
     verify_manifest=$(tivio_backup_read "$verify_dir/manifest.env" | head -c 65536) ||
         die "cannot read $verify_dir/manifest.env"
     verify_format=$(tivio_manifest_value "$verify_manifest" FORMAT_VERSION) || exit 1
-    [ "$verify_format" = "$TIVIO_BACKUP_FORMAT" ] || die "unsupported backup format: ${verify_format:-unknown}"
+    case "$verify_format" in
+        1|2) ;;
+        *) die "unsupported backup format: ${verify_format:-unknown}" ;;
+    esac
+    [ "$verify_format" = "$verify_listed_format" ] ||
+        die "backup format $verify_format does not match its files (SHA256SUMS lists those of format $verify_listed_format)"
 
     verify_count=$(tivio_manifest_value "$verify_manifest" MIGRATION_COUNT) || exit 1
     case "$verify_count" in
@@ -294,6 +327,11 @@ tivio_verify_backup() {
     verify_expected=$(tivio_key_fingerprint "$verify_salt") || exit 1
     if [ "$verify_expected" != "$verify_fingerprint" ]; then
         die "backup was made with other secrets ($verify_key_names) than this installation has. Restored devices would be signed out and stored source credentials unreadable. Set up this installation with the secrets of the backed-up one first (Compose: its .env; All-in-One: /config/import.env before the first start), then restore."
+    fi
+    if [ "$verify_format" = 2 ]; then
+        TIVIO_BACKUP_HAS_XATTRS=yes
+    else
+        TIVIO_BACKUP_HAS_XATTRS=no
     fi
     echo "OK  Backup checksums, format, migrations ($verify_count) and key fingerprint"
 }

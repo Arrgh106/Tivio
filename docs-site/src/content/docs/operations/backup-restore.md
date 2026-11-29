@@ -19,8 +19,9 @@ Each backup is a folder under `backups/`, named
 | --- | --- |
 | `database.dump` | PostgreSQL data (accounts, app sync data, Storage metadata and the `tivio` schema with sources, accesses, grants, assignments, add-on keys, admins and audit log) |
 | `storage.tar.gz` | The uploaded files (avatars, covers) |
+| `storage-xattrs.jsonl` | The metadata Storage keeps on each file (Content-Type, Cache-Control), which the archive cannot hold |
 | `manifest.env` | Format version, creation time, Git commit, migration count and a key fingerprint |
-| `SHA256SUMS` | Checksums of the three files |
+| `SHA256SUMS` | Checksums of the four files |
 
 The folder and its files are readable only by the owner.
 
@@ -54,7 +55,7 @@ The restore:
 
 Every check comes before the first change; if one fails, nothing is changed.
 
-1. checks that all four files exist and that the checksums match;
+1. checks that all files exist and that the checksums match;
 2. refuses a backup with another number of migrations: restore into the
    same version;
 3. refuses a backup made with other secrets. The key fingerprint covers
@@ -63,11 +64,24 @@ Every check comes before the first change; if one fails, nothing is changed.
    backed-up one. A backup without a fingerprint is refused too;
 4. creates a **safety backup** of the current state, under `backups/` as well;
 5. replaces the data (in one transaction: if that fails, the database stays
-   as it was) and the Storage files;
-6. starts the stack again, applies the instance settings and runs
+   as it was) and the Storage files with their metadata;
+6. sets the Content-Type and Cache-Control of every Storage file that still
+   lacks them from the restored database (the output line
+   `OK  Storage metadata checked for N objects, M files repaired`);
+7. starts the stack again, applies the instance settings and runs
    `./tivio doctor`.
 
 Keep the safety backup until you have verified the restore.
+
+### Backups from before format 2
+
+Backups made before this version (format 1, without
+`storage-xattrs.jsonl`) are still restored. Their archive lost the file
+metadata, so without step 6 every uploaded file answered with HTTP 500
+after the restore; the restore now rebuilds it from the database. Launchers
+and images older than this version refuse a format-2 backup (`backup
+SHA256SUMS must list exactly database.dump, storage.tar.gz and
+manifest.env`): restore with the same version that made the backup.
 
 Only restore backups you trust: a restore runs as the database superuser,
 and the fingerprint is a compatibility check, not a proof of origin.

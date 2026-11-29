@@ -113,6 +113,9 @@ assert_backup_with_fingerprint() {
     [ -n "$backup" ] || fail "$2: no new backup under backups/"
     grep -q '^KEY_FINGERPRINT=' "$backup/manifest.env" ||
         fail "$2: the backup has no key fingerprint"
+    # The object metadata of the Storage files (extended attributes).
+    grep -q '^{"format":"tivio-storage-xattrs","version":1}$' "$backup/storage-xattrs.jsonl" ||
+        fail "$2: the backup has no Storage metadata (storage-xattrs.jsonl)"
 }
 
 # The old launcher and Compose files: no versions.env there yet.

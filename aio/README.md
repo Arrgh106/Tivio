@@ -207,11 +207,19 @@ format is the same in both directions (Compose → AIO for the move, AIO →
 Compose back). One backup or restore runs at a time (`flock`).
 
 - **Checks before any change** (`tivio_verify_backup`): regular files only,
-  `SHA256SUMS` lists exactly the three files and matches, format 1, the same
+  `SHA256SUMS` lists exactly the files of the backup's format and matches
+  (format 2, or format 1 without `storage-xattrs.jsonl`), the same
   number of applied migrations, the key fingerprint, and the Storage
   archive (only plain files and directories, no absolute or `..` paths).
   A failed check
   leaves the services running and writes nothing.
+- **Storage metadata**: Storage keeps each object's Content-Type and
+  Cache-Control in `user.*` extended attributes of its file, which busybox
+  tar drops. `scripts/lib/storage-xattrs.js` (Node and fs-xattr of the
+  Storage service, as `tivio-storage`, without following links) writes them
+  to `storage-xattrs.jsonl` on backup and sets them again after the
+  archive is extracted and checked; then it sets whatever a file still lacks
+  from `storage.objects.metadata` (format-1 backups).
 - **Key fingerprint** (`KEY_FINGERPRINT=v1:SALT:HMAC` in `manifest.env`):
   HMAC-SHA256, keyed with a random 16-byte salt, over `JWT_SECRET`,
   `ANON_KEY` and `TIVIO_SECRET_KEY`, the secrets without which restored

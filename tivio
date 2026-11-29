@@ -609,6 +609,34 @@ import_account() {
     set_env IMPORT_ACCOUNT_AFTER_UP false
 }
 
+# storage_xattrs dump|apply|repair: scripts/lib/storage-xattrs.js on the
+# Storage volume, with the Node and fs-xattr of the Storage image (as root,
+# like Storage itself); stdin and stdout passed through.
+storage_xattrs() {
+    docker compose run --rm --no-deps -T \
+        --entrypoint node \
+        -e NODE_PATH=/app/node_modules \
+        -v "$ROOT/scripts/lib/storage-xattrs.js:/opt/tivio/storage-xattrs.js:ro,z" \
+        storage \
+        /opt/tivio/storage-xattrs.js "$1" /var/lib/storage
+}
+
+# repair_storage_xattrs DB_NAME: Content-Type and Cache-Control from
+# storage.objects for every restored file that lacks them (format-1 backups,
+# or a file whose attributes were lost before the backup).
+repair_storage_xattrs() {
+    repair_objects=$(mktemp)
+    if ! tivio_storage_objects "$1" > "$repair_objects"; then
+        rm -f "$repair_objects"
+        return 1
+    fi
+    if ! storage_xattrs repair < "$repair_objects"; then
+        rm -f "$repair_objects"
+        return 1
+    fi
+    rm -f "$repair_objects"
+}
+
 # create_backup: a backup in the format of scripts/lib/backup.sh under
 # backups/; the writers must be stopped. Sets LAST_BACKUP_PATH.
 create_backup() {
@@ -631,6 +659,10 @@ create_backup() {
         -v "$target:/backup:z" \
         storage \
         -c 'tar -czf /backup/storage.tar.gz -C /var/lib/storage . && chown "$HOST_UID:$HOST_GID" /backup/storage.tar.gz'
+    # busybox tar keeps no extended attributes: Storage's object metadata
+    # goes into its own file.
+    storage_xattrs dump > "$target/$TIVIO_BACKUP_XATTRS" ||
+        die "could not save the metadata of the Storage files"
 
     git_commit=$(git rev-parse HEAD 2>/dev/null || printf 'unknown')
     migration_count=$(tivio_migration_count "$db_name")
@@ -639,7 +671,7 @@ create_backup() {
 
     (
         cd "$target"
-        sha256sum database.dump storage.tar.gz manifest.env > SHA256SUMS
+        sha256sum database.dump storage.tar.gz "$TIVIO_BACKUP_XATTRS" manifest.env > SHA256SUMS
     )
     chmod 600 "$target"/*
 
@@ -724,6 +756,14 @@ restore() {
         -v "$backup_dir:/backup:ro,z" \
         storage \
         -c 'find /var/lib/storage -mindepth 1 -delete && tar -xzf /backup/storage.tar.gz -C /var/lib/storage'
+    # The object metadata (extended attributes) of the files: from the
+    # backup (format 2), then whatever is still missing from the database.
+    if [ "$TIVIO_BACKUP_HAS_XATTRS" = yes ]; then
+        storage_xattrs apply < "$backup_dir/$TIVIO_BACKUP_XATTRS" ||
+            die "could not restore the metadata of the Storage files; the services stay stopped (restore the safety backup $LAST_BACKUP_PATH)"
+    fi
+    repair_storage_xattrs "$db_name" ||
+        die "could not repair the metadata of the Storage files; the services stay stopped (restore the safety backup $LAST_BACKUP_PATH)"
 
     docker compose up -d --wait --remove-orphans
     migrate

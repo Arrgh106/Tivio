@@ -61,18 +61,19 @@ expect_ok() {
     fi
 }
 
-# make_backup DIR COUNT: a backup of format 1 for the current secrets (fake
-# dump and archive: the checks never look inside them).
+# make_backup DIR COUNT: a backup of format 2 for the current secrets (fake
+# dump, archive and attributes: the checks never look inside them).
 make_backup() {
     mkdir -p "$1"
     printf 'PGDMP fake dump\n' > "$1/database.dump"
     printf 'fake archive\n' | gzip > "$1/storage.tar.gz"
+    printf '{"format":"tivio-storage-xattrs","version":1}\n' > "$1/storage-xattrs.jsonl"
     tivio_write_manifest "$2" 0123456789abcdef unit > "$1/manifest.env"
     resum "$1"
 }
 
 resum() {
-    (cd "$1" && sha256sum database.dump storage.tar.gz manifest.env > SHA256SUMS)
+    (cd "$1" && if [ -f storage-xattrs.jsonl ]; then sha256sum database.dump storage.tar.gz storage-xattrs.jsonl manifest.env; else sha256sum database.dump storage.tar.gz manifest.env; fi > SHA256SUMS)
 }
 
 # --- Fingerprint -------------------------------------------------------------
@@ -134,7 +135,7 @@ B="$WORK/backups/good"
 make_backup "$B" 17
 grep -q '^KEY_FINGERPRINT=v1:[0-9a-f]\{32\}:[0-9a-f]\{64\}$' "$B/manifest.env" && pass "manifest has a fingerprint" || fail "manifest fingerprint line"
 grep -qx 'KEY_FINGERPRINT_KEYS=JWT_SECRET,ANON_KEY,TIVIO_SECRET_KEY' "$B/manifest.env" && pass "manifest names the fingerprint keys" || fail "manifest key list"
-grep -qx 'FORMAT_VERSION=1' "$B/manifest.env" && pass "format stays 1" || fail "format version"
+grep -qx 'FORMAT_VERSION=2' "$B/manifest.env" && pass "new backups have format 2" || fail "format version"
 for secret_name in $TIVIO_SECRET_NAMES; do
     secret_value=$(envfile_get "$SECRETS" "$secret_name")
     if grep -Fq -- "$secret_value" "$B/manifest.env"; then
@@ -199,9 +200,39 @@ resum "$T"
 expect_die "duplicate manifest key is refused" "lists MIGRATION_COUNT more than once" tivio_verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
-sed -i 's/^FORMAT_VERSION=1$/FORMAT_VERSION=2/' "$T/manifest.env"
+sed -i 's/^FORMAT_VERSION=2$/FORMAT_VERSION=3/' "$T/manifest.env"
 resum "$T"
-expect_die "other format is refused" "unsupported backup format: 2" tivio_verify_backup "$T" 17
+expect_die "other format is refused" "unsupported backup format: 3" tivio_verify_backup "$T" 17
+
+# Format 2 carries the Storage attributes; format 1 (without them) is
+# still restored, and the restore repairs them from the database.
+TIVIO_BACKUP_HAS_XATTRS=unset
+tivio_verify_backup "$B" 17 >/dev/null
+[ "$TIVIO_BACKUP_HAS_XATTRS" = yes ] && pass "format 2: attributes are restored" || fail "format 2: TIVIO_BACKUP_HAS_XATTRS=$TIVIO_BACKUP_HAS_XATTRS"
+rm -rf "$T"; cp -R "$B" "$T"
+rm "$T/storage-xattrs.jsonl"
+sed -i 's/^FORMAT_VERSION=2$/FORMAT_VERSION=1/' "$T/manifest.env"
+resum "$T"
+TIVIO_BACKUP_HAS_XATTRS=unset
+tivio_verify_backup "$T" 17 >/dev/null
+[ "$TIVIO_BACKUP_HAS_XATTRS" = no ] && pass "format 1 (no attributes) is accepted" || fail "format 1: TIVIO_BACKUP_HAS_XATTRS=$TIVIO_BACKUP_HAS_XATTRS"
+printf 'stray\n' > "$T/storage-xattrs.jsonl"
+TIVIO_BACKUP_HAS_XATTRS=unset
+tivio_verify_backup "$T" 17 >/dev/null
+[ "$TIVIO_BACKUP_HAS_XATTRS" = no ] && pass "format 1: an unlisted attributes file is ignored" || fail "format 1 with a stray file: TIVIO_BACKUP_HAS_XATTRS=$TIVIO_BACKUP_HAS_XATTRS"
+resum "$T"
+expect_die "format 1 manifest with format 2 files is refused" "backup format 1 does not match its files" tivio_verify_backup "$T" 17
+rm -rf "$T"; cp -R "$B" "$T"
+rm "$T/storage-xattrs.jsonl"
+resum "$T"
+expect_die "format 2 without the attributes file is refused" "backup format 2 does not match its files" tivio_verify_backup "$T" 17
+rm -rf "$T"; cp -R "$B" "$T"
+printf 'x' >> "$T/storage-xattrs.jsonl"
+expect_die "changed attributes file fails the checksum" "backup checksums do not match" tivio_verify_backup "$T" 17
+rm -rf "$T"; cp -R "$B" "$T"
+rm "$T/storage-xattrs.jsonl"
+ln -s "$B/storage-xattrs.jsonl" "$T/storage-xattrs.jsonl"
+expect_die "symlinked attributes file is refused" "backup is missing storage-xattrs.jsonl" tivio_verify_backup "$T" 17
 
 rm -rf "$T"; cp -R "$B" "$T"
 printf 'secret\n' > "$WORK/outside"
@@ -250,7 +281,7 @@ make_backup "$W" 17
 expect_ok "check_written: complete backup" tivio_check_written "$W"
 : > "$W/manifest.env"
 expect_die "check_written: empty manifest" "manifest.env is empty" tivio_check_written "$W"
-printf 'FORMAT_VERSION=1\n' > "$W/manifest.env"
+printf 'FORMAT_VERSION=2\n' > "$W/manifest.env"
 expect_die "check_written: manifest without fingerprint" "has no key fingerprint" tivio_check_written "$W"
 
 # tivio_replace_database: COMMIT only after the whole dump was read.
@@ -305,6 +336,9 @@ case "$*" in
     "compose config --services") printf 'db\nauth\nrest\nstorage\ntivio\n' ;;
     *"psql -U supabase_admin -d postgres -Atc select count(*) from tivio_migrations.schema_migrations") echo "$FAKE_COUNT" ;;
     *" pg_dump "*) echo "PGDMP fake dump" ;;
+    "compose run "*"storage-xattrs.js dump /var/lib/storage")
+        printf '{"format":"tivio-storage-xattrs","version":1}\n'
+        ;;
     "compose run "*)
         # The Storage archive of create_backup: -v TARGET:/backup:z.
         previous=""

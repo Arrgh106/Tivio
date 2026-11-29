@@ -50,6 +50,7 @@ jobs:
           sh -n tests/unit-compose-names.sh
           sh -n tests/aio-config-hardening.sh
           sh -n tests/unit-backup.sh
+          sh -n tests/unit-storage-xattrs.sh
           sh -n tests/smoke-aio-migrate.sh
           sh -n tests/smoke-aio.sh
           sh -n tests/aio-review-focus.sh
@@ -61,6 +62,10 @@ jobs:
       - name: Unit tests (backup format and restore checks)
         run: |
           ./tests/unit-backup.sh
+      - name: Unit tests (extended attributes of the Storage files in backups)
+        run: |
+          node --check scripts/lib/storage-xattrs.js
+          ./tests/unit-storage-xattrs.sh
       - name: Unit tests (Compose names)
         run: |
           ./tests/unit-compose-names.sh

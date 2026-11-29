@@ -20,8 +20,9 @@ Jede Sicherung ist ein Ordner unter `backups/` mit dem Namen
 | --- | --- |
 | `database.dump` | PostgreSQL-Daten (Konten, Sync-Daten der Apps, Storage-Metadaten und das Schema `tivio` mit Quellen, Zugängen, Vergaben, Zuweisungen, Add-on-Schlüsseln, Admins und Protokoll) |
 | `storage.tar.gz` | Die hochgeladenen Dateien (Avatare, Cover) |
+| `storage-xattrs.jsonl` | Die Metadaten, die Storage an jeder Datei ablegt (Content-Type, Cache-Control) und die das Archiv nicht aufnehmen kann |
 | `manifest.env` | Formatversion, Erstellungszeit, Git-Commit, Anzahl der Migrationen und ein Schlüssel-Fingerabdruck |
-| `SHA256SUMS` | Prüfsummen der drei Dateien |
+| `SHA256SUMS` | Prüfsummen der vier Dateien |
 
 Ordner und Dateien sind nur für den Eigentümer lesbar.
 
@@ -58,7 +59,7 @@ Die Wiederherstellung:
 Alle Prüfungen kommen vor der ersten Änderung; schlägt eine fehl, bleibt alles
 unverändert.
 
-1. prüft, ob alle vier Dateien vorhanden sind und die Prüfsummen stimmen;
+1. prüft, ob alle Dateien vorhanden sind und die Prüfsummen stimmen;
 2. lehnt eine Sicherung mit einer anderen Anzahl von Migrationen ab: in
    dieselbe Version wiederherstellen;
 3. lehnt eine Sicherung ab, die mit anderen Schlüsseln erstellt wurde. Der
@@ -70,11 +71,25 @@ unverändert.
 4. erstellt eine **Sicherheitskopie** des aktuellen Stands, ebenfalls unter
    `backups/`;
 5. ersetzt die Daten (in einer Transaktion: schlägt sie fehl, bleibt die
-   Datenbank unverändert) und die Storage-Dateien;
-6. startet den Stack wieder, wendet die Instanz-Einstellungen an und führt
+   Datenbank unverändert) und die Storage-Dateien samt ihren Metadaten;
+6. setzt Content-Type und Cache-Control jeder Storage-Datei, der sie noch
+   fehlen, aus der wiederhergestellten Datenbank (die Ausgabezeile
+   `OK  Storage metadata checked for N objects, M files repaired`);
+7. startet den Stack wieder, wendet die Instanz-Einstellungen an und führt
    `./tivio doctor` aus.
 
 Behalte die Sicherheitskopie, bis du die Wiederherstellung geprüft hast.
+
+### Sicherungen von vor Format 2
+
+Sicherungen älterer Versionen (Format 1, ohne `storage-xattrs.jsonl`)
+werden weiter wiederhergestellt. In ihrem Archiv fehlen die Metadaten der
+Dateien, ohne Schritt 6 antwortete deshalb jede hochgeladene Datei nach der
+Wiederherstellung mit HTTP 500; jetzt baut die Wiederherstellung sie aus der
+Datenbank neu auf. Startskripte und Images älter als diese Version lehnen
+eine Sicherung im Format 2 ab (`backup SHA256SUMS must list exactly
+database.dump, storage.tar.gz and manifest.env`): Stell mit derselben
+Version wieder her, die die Sicherung erstellt hat.
 
 Stell nur Sicherungen wieder her, denen du vertraust: Die Wiederherstellung
 läuft als Datenbank-Superuser, und der Fingerabdruck ist eine

@@ -4,15 +4,18 @@
 # Compose .env as /config/import.env -> tivio restore).
 #
 #  1. On the running Compose stack: a fixture account (signed in, with a
-#     refresh token) and a Storage file, then ./tivio backup.
+#     refresh token), a Storage file and an object uploaded through the
+#     Storage API, then ./tivio backup.
 #  2. A new AIO container takes over the .env secrets; restores that must
 #     stop do so before any change (other key fingerprint, other migration
 #     count, no fingerprint, no --yes).
 #  3. tivio restore: the account signs in on the AIO with its password, the
 #     Compose access token and refresh token still work (devices stay signed
-#     in), its add-ons and the Storage file are there.
+#     in), its add-ons and the Storage file are there, and the object's GET
+#     through the public Storage API answers 200 with its Content-Type.
 #  4. docker stop leaves Postgres cleanly shut down.
-#  5. Back: tivio backup in the AIO, ./tivio restore of it into Compose.
+#  5. Back: tivio backup in the AIO, ./tivio restore of it into Compose (the
+#     object's GET again).
 #
 # Run from the repository root with a running Compose stack whose public
 # sign-up is on (the CI full-stack job), after ./tivio up:
@@ -24,6 +27,7 @@ export COMPOSE_ENV_FILES
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
+. "$ROOT/tests/lib/storage-object.sh"
 
 AIO_IMAGE=${AIO_IMAGE:?set AIO_IMAGE to the All-in-One image to test}
 AIO_PORT=${AIO_PORT:-18480}
@@ -122,6 +126,18 @@ tivio_signed_in "$compose_tivio" "$tivio_cookie" || fail "the Tivio session does
 docker compose run --rm --no-deps --entrypoint sh storage \
     -c "printf 'migrate fixture' > /var/lib/storage/$sentinel"
 
+# An object through the Storage API (not a catalog avatar: those are
+# uploaded again after a restore). Its GET needs the extended attributes of
+# its file (Content-Type, Cache-Control), which busybox tar drops.
+service_key=$(env_value SERVICE_ROLE_KEY)
+object_path="avatars/aio-migrate-$stamp.png"
+object_file=$(ls assets/avatars/*.png | head -n 1)
+object_cache="public, max-age=4243"
+storage_upload "$public_url" "$service_key" "$object_path" "$object_file" image/png "$object_cache" ||
+    fail "object upload on Compose"
+storage_expect_object "$public_url" "$object_path" "$object_file" image/png "$object_cache" "Compose before the backup" ||
+    fail "object GET on Compose"
+
 backup_output=$(./tivio backup)
 compose_backup=$(printf '%s\n' "$backup_output" | sed -n 's/^Backup written to //p' | tail -n 1)
 [ -d "$compose_backup" ] || fail "Compose backup was not written"
@@ -179,7 +195,7 @@ variant() {
     rm -rf "$CFG/config/backups/$1"
     cp -R "$CFG/config/backups/$backup_name" "$CFG/config/backups/$1"
     sed -i "$2" "$CFG/config/backups/$1/manifest.env"
-    (cd "$CFG/config/backups/$1" && sha256sum database.dump storage.tar.gz manifest.env > SHA256SUMS)
+    (cd "$CFG/config/backups/$1" && sha256sum database.dump storage.tar.gz storage-xattrs.jsonl manifest.env > SHA256SUMS)
 }
 variant other-keys "s/^KEY_FINGERPRINT=.*/KEY_FINGERPRINT=v1:$(openssl rand -hex 16):$(openssl rand -hex 32)/"
 variant other-version 's/^MIGRATION_COUNT=.*/MIGRATION_COUNT=999/'
@@ -211,7 +227,7 @@ mkdir -p "$CFG/link-tree/d"
 echo "file" > "$CFG/link-tree/d/f"
 ln -s /config/secrets.env "$CFG/link-tree/secrets"
 tar -czf "$CFG/config/backups/link-archive/storage.tar.gz" -C "$CFG/link-tree" .
-(cd "$CFG/config/backups/link-archive" && sha256sum database.dump storage.tar.gz manifest.env > SHA256SUMS)
+(cd "$CFG/config/backups/link-archive" && sha256sum database.dump storage.tar.gz storage-xattrs.jsonl manifest.env > SHA256SUMS)
 refused "restore of a Storage archive with a link" "holds something other than plain files and directories" link-archive --yes
 rm -rf "$CFG/config/backups/link-archive" "$CFG/link-tree"
 rm -rf "$CFG/config/backups/other-keys" "$CFG/config/backups/other-version" "$CFG/config/backups/no-fingerprint"
@@ -245,6 +261,10 @@ pass "fixture data restored (2 add-ons)"
 [ "$(docker exec "$AIO_NAME" cat "/config/storage/$sentinel")" = "migrate fixture" ] || fail "Storage file was not restored"
 pass "Storage file restored"
 
+storage_expect_object "$AIO_URL" "$object_path" "$object_file" image/png "$object_cache" "AIO after the restore" ||
+    fail "object GET on the AIO after the restore"
+pass "restored object served by the AIO Storage API (200, image/png, its Cache-Control)"
+
 safety=$(ls "$CFG/config/backups" | grep -vx "$backup_name" | head -n 1)
 [ -n "$safety" ] && grep -qx 'CREATED_BY=aio' "$CFG/config/backups/$safety/manifest.env" || fail "no AIO safety backup"
 pass "safety backup written by the AIO ($safety)"
@@ -264,7 +284,7 @@ dump="$CFG/config/backups/broken-dump/database.dump"
 dump_size=$(wc -c < "$dump")
 head -c $((dump_size / 2)) "$dump" > "$dump.half"
 mv "$dump.half" "$dump"
-(cd "$CFG/config/backups/broken-dump" && sha256sum database.dump storage.tar.gz manifest.env > SHA256SUMS)
+(cd "$CFG/config/backups/broken-dump" && sha256sum database.dump storage.tar.gz storage-xattrs.jsonl manifest.env > SHA256SUMS)
 if failed_output=$(aio restore broken-dump --yes 2>&1); then
     fail "restore of a damaged dump succeeded"
 fi
@@ -315,8 +335,11 @@ docker compose run --rm --no-deps --entrypoint rm storage -f "/var/lib/storage/$
 [ "$(compose_query "select count(*) from auth.users where id = '$user_id'")" = "1" ] || fail "AIO backup: user not restored into Compose"
 [ "$(docker compose run --rm --no-deps --entrypoint cat storage "/var/lib/storage/$sentinel")" = "migrate fixture" ] ||
     fail "AIO backup: Storage file not restored into Compose"
-pass "AIO backup restored into Compose"
+storage_expect_object "$public_url" "$object_path" "$object_file" image/png "$object_cache" "Compose after the AIO backup" ||
+    fail "object GET on Compose after restoring the AIO backup"
+pass "AIO backup restored into Compose (object served with its Content-Type)"
 
 compose_query "delete from auth.users where id = '$user_id'" >/dev/null
+storage_delete "$public_url" "$service_key" "$object_path"
 docker compose run --rm --no-deps --entrypoint rm storage -f "/var/lib/storage/$sentinel"
 echo "OK  Compose -> All-in-One -> Compose backup and restore"

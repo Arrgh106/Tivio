@@ -82,6 +82,15 @@ as_storage() {
     s6-setuidgid tivio-storage "$@"
 }
 
+# storage_xattrs dump|apply|repair: the extended attributes (object metadata)
+# of the Storage files (scripts/lib/storage-xattrs.js), as tivio-storage
+# with the Node and fs-xattr of the Storage service and no other environment
+# (no settings or secrets); stdin and stdout passed through.
+storage_xattrs() {
+    as_storage env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH=/opt/storage/app/node_modules \
+        /opt/storage/bin/node "$TIVIO_SHARE/scripts/lib/storage-xattrs.js" "$1" "$STORAGE_DIR"
+}
+
 tivio_backup_read() {
     as_owner cat "$1"
 }
@@ -229,10 +238,14 @@ create_backup() {
         die "could not write the database dump"
     tivio_write_output "$target/storage.tar.gz" as_storage tar -czf - -C "$STORAGE_DIR" . ||
         die "could not write the Storage archive"
+    # busybox tar keeps no extended attributes: Storage's object metadata
+    # goes into its own file.
+    tivio_write_output "$target/$TIVIO_BACKUP_XATTRS" storage_xattrs dump ||
+        die "could not save the metadata of the Storage files"
     migration_count=$(tivio_migration_count "$POSTGRES_DB")
     tivio_write_output "$target/manifest.env" tivio_write_manifest "$migration_count" "$(source_commit)" aio ||
         die "could not write the manifest"
-    as_owner sh -c 'cd "$1" && sha256sum database.dump storage.tar.gz manifest.env > SHA256SUMS' sh "$target" ||
+    as_owner sh -c 'cd "$1" && sha256sum database.dump storage.tar.gz "$2" manifest.env > SHA256SUMS' sh "$target" "$TIVIO_BACKUP_XATTRS" ||
         die "could not write the checksums"
     tivio_check_written "$target"
     LAST_BACKUP_PATH=$target
@@ -311,6 +324,18 @@ restore() {
     as_storage chmod -R ug-s "$STORAGE_DIR"
     [ -z "$(find "$STORAGE_DIR" ! -type f ! -type d -print | head -n 1)" ] ||
         die "the restored Storage files contain links or special files"
+    # The object metadata (extended attributes) of the files: from the
+    # backup (format 2), then whatever is still missing from the database.
+    if [ "$TIVIO_BACKUP_HAS_XATTRS" = yes ]; then
+        tivio_read_input "$backup_dir/$TIVIO_BACKUP_XATTRS" storage_xattrs apply ||
+            die "could not restore the metadata of the Storage files"
+    fi
+    repair_objects=$(mktemp "$TIVIO_RUN/objects.XXXXXX")
+    tivio_storage_objects "$POSTGRES_DB" > "$repair_objects" ||
+        die "could not read the Storage objects from the database"
+    storage_xattrs repair < "$repair_objects" ||
+        die "could not repair the metadata of the Storage files"
+    rm -f "$repair_objects"
     trap - 0 1 2 15
 
     start_services || die "some services did not start again; see docker logs"
