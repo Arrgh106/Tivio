@@ -38,7 +38,11 @@
 //    kept loses its POSIX ACLs (system.posix_acl_access and _default,
 //    removed through the descriptor and checked afterwards): PUID owns
 //    /config and can give it a default ACL that a new directory inherits.
-//    Removing an ACL only takes access away; the mode stays as it is.
+//    Removing an ACL only takes access away; the mode stays as it is. The
+//    ACLs go right after the owner and before the mode: an inherited ACL
+//    entry only takes effect through the mask a chmod sets (a directory
+//    created 0700 has an empty mask), so the final mode never applies to
+//    a directory that still has one.
 //
 //   node config-dirs.js ROOT SPEC USERS
 //
@@ -52,8 +56,8 @@
 //   create     missing directories on the way are created (mode 0700)
 //   uid, gid   owner; with recursive also of everything below (only where
 //              it differs); user is its name for messages
-//   mode       mode of the directory (set right after its owner, before a
-//              recursive walk) or of the file
+//   mode       mode of the directory (set right after its owner and the
+//              removal of its ACLs, before a recursive walk) or of the file
 //   file       path names a regular file (optional: missing is fine)
 // A path whose directory is a link or not a directory, a tree that may not
 // be used and a hard-linked file item fail the whole run (exit 1) with a
@@ -324,8 +328,8 @@ function ownTree (fd, item, label, kind) {
         fail(`${entryLabel} appeared while init created ${label}; remove it and start again`)
       }
       fs.fchownSync(child, uid, gid)
-      fs.fchmodSync(child, 0o700)
       removeAcls(child, entryLabel)
+      fs.fchmodSync(child, 0o700)
       return DESCEND
     }
     if (child === null) {
@@ -451,8 +455,8 @@ for (const item of spec) {
         fail(`${label} changed while init started; start again`)
       }
       if (stat.uid !== item.uid || stat.gid !== item.gid) fs.fchownSync(fd, item.uid, item.gid)
-      if (item.mode !== undefined) fs.fchmodSync(fd, item.mode)
       if (kind !== 'puid') removeAcls(fd, label)
+      if (item.mode !== undefined) fs.fchmodSync(fd, item.mode)
       ownTree(fd, item, label, kind)
     } else if (item.uid !== undefined) {
       // ROOT itself (a mount point, not swappable): owner and mode only.

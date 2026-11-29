@@ -25,6 +25,8 @@
 #   L1: a symbolic link (or a directory) in place of secrets.env,
 #       overrides.env, import.env, import.env.done or imported.env stops
 #       init before root chowns, chmods or reads the link target.
+#   A1: config-dirs.js removes the ACLs of a service directory after its
+#       owner and before its mode (traced), and none is left.
 # Usage: AIO_IMAGE=tivio-aio:local tests/aio-config-hardening.sh
 # Needs docker and a built image (aio/build.sh --load). Uses alpine:3.20 to
 # remove files owned by the container's users.
@@ -37,7 +39,7 @@ CFG=$BASE/config
 W=$BASE/repo
 cleanup() {
     docker rm -f "$NAME" "$NAME-pre" "$NAME-acl" "$NAME-in-pg" "$NAME-in-caddy" >/dev/null 2>&1
-    docker run --rm -v "$BASE:/b" alpine:3.20 rm -rf /b/config /b/pre /b/acl >/dev/null 2>&1
+    docker run --rm -v "$BASE:/b" alpine:3.20 rm -rf /b/config /b/pre /b/acl /b/trace >/dev/null 2>&1
     rm -rf "$BASE"
 }
 trap cleanup EXIT
@@ -323,6 +325,58 @@ ok "L4 a write replaces a link instead of following it" "99:100 600 regular file
 # Secrets added by a newer version are written back through PUID.
 docker run --rm -v "$CFG:/config" alpine:3.20 sed -i '/^TIVIO_DB_PASSWORD=/d' /config/secrets.env
 ok "L4 a missing secret is generated into secrets.env (PUID's, 0600)" "1|99:100 600" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null 2>&1; printf "%s|%s" "$(grep -c "^TIVIO_DB_PASSWORD=." /config/secrets.env)" "$(stat -c "%u:%g %a" /config/secrets.env)"')"
+
+# A1: an inherited ACL entry takes effect through the mask that a chmod
+# sets (a directory created 0700 under a default ACL has an empty mask), so
+# config-dirs.js removes the ACLs of each service directory right after its
+# owner and before its mode. A preload traces fchown, fchmod and the ACL
+# calls per directory: every fchmod comes after the ACL removal of that
+# directory, no fchown after it, and no ACL is left.
+TRC=$BASE/trace
+mkdir -p "$TRC/c"
+cat > "$TRC/trace.js" <<'TRACE'
+const fs = require('fs')
+const xattr = require('fs-xattr')
+const target = (fd) => { try { return fs.readlinkSync(`/proc/self/fd/${fd}`) } catch (error) { return `fd:${fd}` } }
+const log = (op, what) => fs.writeSync(2, `TRACE ${op} ${what}\n`)
+for (const op of ['fchownSync', 'fchmodSync']) {
+  const original = fs[op]
+  fs[op] = function (fd, ...rest) { log(op, target(fd)); return original.call(this, fd, ...rest) }
+}
+for (const op of ['listSync', 'removeSync']) {
+  const original = xattr[op]
+  xattr[op] = function (path, ...rest) {
+    const match = /^\/proc\/self\/fd\/(\d+)$/.exec(path)
+    log(op, match ? target(match[1]) : path)
+    return original.call(this, path, ...rest)
+  }
+}
+TRACE
+cat > "$TRC/check.awk" <<'CHECK'
+$1 == "TRACE" && $3 ~ /^\/t\/c\// {
+    if ($2 == "listSync") acl[$3] = 1
+    else if ($2 == "removeSync") removed[$3] = 1
+    else if ($2 == "fchownSync") { if (acl[$3]) bad++ }
+    else if ($2 == "fchmodSync") { chmod++; if (acl[$3]) before++; else bad++; if (removed[$3]) gone++ }
+}
+END { printf "rc=%s|chmod=%d|acl-before=%d|removed-before=%d|bad=%d", rc, chmod, before, gone, bad }
+CHECK
+cat > "$TRC/run.sh" <<'RUN'
+. /usr/local/lib/tivio-aio/common.sh
+services=$(tivio_service_uids) || exit 9
+spec='[{"path":"postgres/data","create":true},{"path":"storage","create":true},{"path":"caddy/data","create":true},
+{"path":"postgres","uid":100,"gid":101,"user":"postgres","recursive":true,"mode":448},
+{"path":"storage","uid":9103,"gid":9103,"user":"tivio-storage","recursive":true,"mode":488},
+{"path":"caddy","uid":9106,"gid":9106,"user":"tivio-caddy","recursive":true,"mode":448}]'
+env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH=/opt/storage/app/node_modules /opt/storage/bin/node -r /t/trace.js \
+    /usr/local/lib/tivio-aio/config-dirs.js /t/c "$spec" "{\"puid\":99,\"services\":[$services]}" 2>/tmp/trace
+awk -v rc="$?" -f /t/check.awk /tmp/trace
+RUN
+trace_run() { docker run --rm -v "$TRC:/t" alpine:3.20 sh -c "apk add -q acl >/dev/null 2>&1 || exit 9; $1"; }
+ok "A1 default ACL on the root, an ACL on caddy (9106)" "2" "$(trace_run 'chown 99:100 /t/c && setfacl -m u:99:rwx,d:u:99:rwx /t/c && mkdir /t/c/caddy && chown 9106:9106 /t/c/caddy && setfacl -m u:99:rwx,d:u:99:rwx /t/c/caddy && getfacl -n /t/c /t/c/caddy 2>/dev/null | grep -c "^default:user:99:rwx"')"
+ok "A1 every mode set after the ACL removal of its directory" "rc=0|chmod=4|acl-before=4|removed-before=4|bad=0" "$(docker run --rm -v "$TRC:/t" --entrypoint sh "$IMG" /t/run.sh)"
+ok "A1 owners and modes as before, no ACL left" "100:101 700 postgres|100:101 700 postgres/data|9103:9103 750 storage|9106:9106 700 caddy|9106:9106 700 caddy/data|" "$(trace_run 'cd /t/c && stat -c "%u:%g %a %n" postgres postgres/data storage caddy caddy/data | paste -sd"|"')|$(trace_run 'cd /t/c && getfacl -R -s -n postgres storage caddy 2>/dev/null | grep "^# file"')"
+docker run --rm -v "$BASE:/b" alpine:3.20 rm -rf /b/trace
 
 # R1: the start-time Storage repair (seed-avatars) takes the lock of the
 # tivio tool without waiting: while a backup or restore holds it, the repair
