@@ -96,7 +96,8 @@ backup and only fills in what is missing:
 docker exec tivio-aio tivio storage-repair   # All-in-One
 ```
 
-The All-in-One container also runs it on every start, before the catalog
+`./tivio up` (also `migrate`, `backup` and `restore`) and the All-in-One
+container also run it on every start, before the catalog
 avatars are seeded.
 
 Only restore backups you trust: a restore runs as the database superuser,

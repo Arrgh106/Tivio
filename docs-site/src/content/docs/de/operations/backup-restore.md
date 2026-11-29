@@ -104,7 +104,8 @@ Cover) antwortet mit HTTP 500, und `doctor` meldet `Storage answers HTTP 500
 docker exec tivio-aio tivio storage-repair   # All-in-One
 ```
 
-Der All-in-One-Container führt sie außerdem bei jedem Start aus, bevor die
+`./tivio up` (auch `migrate`, `backup` und `restore`) und der
+All-in-One-Container führen sie außerdem bei jedem Start aus, bevor die
 Katalog-Avatare angelegt werden.
 
 Stell nur Sicherungen wieder her, denen du vertraust: Die Wiederherstellung

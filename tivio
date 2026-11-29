@@ -533,8 +533,21 @@ configure_instance() {
     tivio_configure_instance "$db_name" "$catalog_url" "$tivio_db_password"
 }
 
+# repair_storage_on_start: tivio_repair_storage whenever the launcher starts
+# the stack (before the catalog avatars are seeded, as the All-in-One does
+# on every start): files restored without their metadata answer HTTP 500,
+# and the seeding would otherwise only replace the catalog avatars, so
+# doctor's avatar check would hide broken uploads. Never fatal: a failure
+# is a warning that names ./tivio storage-repair.
+repair_storage_on_start() {
+    if ! tivio_repair_storage "$(env_value POSTGRES_DB)" "${TMPDIR:-/tmp}"; then
+        echo "WARN could not repair the Storage file metadata; run: ./tivio storage-repair" >&2
+    fi
+}
+
 seed_avatar_assets() {
     require_env
+    repair_storage_on_start
 
     kong_port=$(env_value KONG_HTTP_PORT)
     case "$kong_port" in
@@ -703,6 +716,7 @@ backup() {
     create_backup
     docker compose up -d --wait --remove-orphans
     trap - 0 1 2 15
+    repair_storage_on_start
     doctor
     echo "Backup written to $LAST_BACKUP_PATH"
 }
