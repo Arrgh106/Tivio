@@ -4,7 +4,9 @@
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "enabledManagers": ["custom.regex", "github-actions"],
   "automerge": false,
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true
+  },
   "labels": ["dependencies"],
   "customManagers": [
     {
@@ -38,6 +40,19 @@
       "description": "A new Postgres major needs a data upgrade (pg_upgrade), not a pin change",
       "matchManagers": ["custom.regex"],
       "matchPackageNames": ["supabase/postgres"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "The app-facing services follow upstream NuvioMedia/self-host: the apps talk to their APIs (PostgREST, GoTrue, Storage, Edge Functions, imgproxy), so a new major is taken over only once upstream has adopted it (then by hand), not as an update here",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": [
+        "postgrest/postgrest",
+        "supabase/gotrue",
+        "supabase/storage-api",
+        "supabase/edge-runtime",
+        "darthsim/imgproxy"
+      ],
       "matchUpdateTypes": ["major"],
       "enabled": false
     },
