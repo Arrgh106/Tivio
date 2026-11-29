@@ -167,11 +167,7 @@ start() {
     if ours container "$NAME"; then
         docker rm -f "$NAME" >/dev/null
     fi
-    fresh=0
-    if ! ours volume "$VOL_CONFIG"; then
-        docker volume create --label "$LABEL" "$VOL_CONFIG" >/dev/null
-        fresh=1
-    fi
+    volume "$VOL_CONFIG"
     docker run -d --name "$NAME" --label "$LABEL" \
         -p "127.0.0.1:$PORT:80" \
         -v "$VOL_CONFIG:/config" \
@@ -191,17 +187,36 @@ start() {
         [ "$tries" -lt 400 ] || die "the container is not healthy after 10 minutes ($state)"
         sleep 1.5
     done
-    if [ "$fresh" -eq 1 ]; then
+}
+
+# container_psql [PSQL_ARG...]: psql as supabase_admin in the container,
+# SQL on stdin.
+container_psql() {
+    # shellcheck disable=SC2016
+    docker exec -i "$NAME" sh -c '
+        set -eu
+        . /run/tivio/runtime.env
+        PGPASSWORD=$POSTGRES_PASSWORD exec psql -q -X -v ON_ERROR_STOP=1 -h /var/run/postgresql -U supabase_admin -d postgres "$@"
+    ' sh "$@"
+}
+
+# seed: the demo data, unless the database already has it. The check is the
+# database itself (anna@example.com with a password), not a marker: both
+# files are single transactions, so a failed load leaves nothing behind and
+# the next "up" loads again; demo-logins.sql may run again (idempotent).
+seed() {
+    have=$(echo "SELECT count(*) FROM auth.users WHERE email = 'anna@example.com' AND encrypted_password <> '';" |
+        container_psql -tA) || die "cannot query the demo database"
+    [ "$have" = 1 ] && return 0
+    have_users=$(echo "SELECT count(*) FROM auth.users WHERE email = 'anna@example.com';" |
+        container_psql -tA) || die "cannot query the demo database"
+    if [ "$have_users" = 0 ]; then
         info "loading the demo data (scripts/screenshots/seed-demo.sql)"
-        # shellcheck disable=SC2016
-        cat scripts/screenshots/seed-demo.sql aio/dev/demo-logins.sql |
-            docker exec -i "$NAME" sh -c '
-                set -eu
-                . /run/tivio/runtime.env
-                PGPASSWORD=$POSTGRES_PASSWORD psql -q -v ON_ERROR_STOP=1 \
-                    -h /var/run/postgresql -U supabase_admin -d postgres >/dev/null
-            ' || die "loading the demo data failed"
+        container_psql >/dev/null < scripts/screenshots/seed-demo.sql ||
+            die "loading the demo data failed (nothing was loaded; run aio/dev/run.sh up again)"
     fi
+    container_psql >/dev/null < aio/dev/demo-logins.sql ||
+        die "setting the demo passwords failed (run aio/dev/run.sh up again)"
 }
 
 ready_message() {
@@ -236,6 +251,7 @@ case "$cmd" in
         else
             start
         fi
+        seed
         ready_message
         ;;
     reload)
@@ -250,8 +266,13 @@ case "$cmd" in
         while :; do
             if changed "$stamp"; then
                 touch "$stamp"
-                reload || info "build failed; waiting for the next change"
-                ready_message
+                # In a subshell: a failed build ends it (die), not the watch;
+                # the running service keeps the previous build.
+                if (reload); then
+                    ready_message
+                else
+                    info "build or restart failed; the previous build keeps running; waiting for the next change"
+                fi
             fi
             sleep 1
         done
