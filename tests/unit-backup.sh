@@ -30,7 +30,7 @@ SECRETS="$WORK/secrets.env"
 tivio_secret_value() { envfile_get "$SECRETS" "$1"; }
 tivio_backup_read() {
     [ -z "${READ_LOG:-}" ] || basename "$1" >> "$READ_LOG"
-    cat "$1"
+    sh -c "$TIVIO_BACKUP_READ_FILE" sh "$1" "${2:-}"
 }
 # The Storage hooks of backup.sh on this host: tar, storage-xattrs.js.
 TIVIO_STORAGE_DIR="$WORK/storage-files"
@@ -428,11 +428,58 @@ ln -s /etc/hostname "$WORK/link-src/l"
 tar -czf "$WORK/extract-stage/storage.tar.gz" -C "$WORK/link-src" .
 if tivio_extract_storage_archive "$WORK/extract-stage" 2> "$WORK/err"; then
     fail "extract: a link in the archive was accepted"
-elif grep -q "contain links or special files" "$WORK/err"; then
-    pass "extract: links that got through are refused"
+elif grep -q "contain links or special files; the Storage directory was emptied" "$WORK/err" && [ -z "$(ls -A "$TIVIO_STORAGE_DIR")" ]; then
+    pass "extract: links that got through are refused, nothing stays behind"
 else
     fail "extract: link: $(cat "$WORK/err")"
 fi
+
+# --- Round 1: bounded reads, free space, tar headers read like tar ----------
+
+# tivio_backup_read opens the file once and copies exactly its size: a link
+# (to /dev/zero: endless) is refused at once, a file of another size than
+# the caller saw is refused.
+ln -s /dev/zero "$WORK/zero-link"
+if ( tivio_backup_read "$WORK/zero-link" 100 ) > "$WORK/out" 2> "$WORK/err"; then
+    fail "bounded read: a link to /dev/zero was read"
+elif grep -q "not a regular file of the backup" "$WORK/err" && [ ! -s "$WORK/out" ]; then
+    pass "bounded read: a link to /dev/zero is refused, nothing copied"
+else
+    fail "bounded read: link: $(cat "$WORK/err")"
+fi
+printf '12345' > "$WORK/five"
+expect_die "bounded read: a file that changed size is refused" "changed during the restore" tivio_backup_read "$WORK/five" 4
+[ "$(tivio_backup_read "$WORK/five" 5)" = 12345 ] && pass "bounded read: copies the file" || fail "bounded read: copy"
+mkdir -p "$WORK/linkdir-target"
+printf 'x' > "$WORK/linkdir-target/f"
+ln -s "$WORK/linkdir-target" "$WORK/linkdir"
+[ "$(tivio_backup_read "$WORK/linkdir/f" 1)" = x ] && pass "bounded read: a backup directory reached through a link is fine" ||
+    fail "bounded read: linked directory refused"
+# The stage needs room for the copy: checked before copying (df).
+NOSPACE_STAGE=$(mktemp -d "$WORK/stage.XXXXXX")
+no_space() {
+    df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted\nx 100 99 1 99%% /\n'; }
+    tivio_verify_backup "$B" 17 "$NOSPACE_STAGE"
+}
+expect_die "free space: a stage without room is refused before copying" "not enough free space for a copy of the backup" no_space
+[ -z "$(ls -A "$NOSPACE_STAGE")" ] && pass "free space: nothing was copied" || fail "free space: stage has $(ls -A "$NOSPACE_STAGE")"
+
+# Headers that busybox and GNU tar read differently, or that hide entries
+# from a reader that stops early: refused.
+REFUSED="refusing to restore it"
+archive_case "tar: a symbolic link after a single zero block refused" "$REFUSED" '[{"name":"./a","content":"x"},{"raw":"zero"},{"name":"./l","type":"symlink","link":"/etc"}]'
+archive_case "tar: data after the end of the archive refused" "$REFUSED" '[{"name":"./a","content":"x"},{"raw":"zero"},{"raw":"zero"},{"raw":"data","content":"junk"}]'
+archive_case "tar: pax path then GNU long name refused" "$REFUSED" '[{"raw":"pax","records":{"path":"./ok"}},{"raw":"longname","name":"../evil"},{"name":"short","content":"x"}]'
+archive_case "tar: GNU long name then pax path refused" "$REFUSED" '[{"raw":"longname","name":"../evil"},{"raw":"pax","records":{"path":"./ok"}},{"name":"short","content":"x"}]'
+archive_case "tar: two long names for one entry refused" "$REFUSED" '[{"raw":"longname","name":"./a"},{"raw":"longname","name":"./b"},{"name":"short","content":"x"}]'
+archive_case "tar: a pax size record refused" "Storage archive of the backup" '[{"raw":"pax","records":{"size":"0"}},{"name":"./s","content":"hello"}]'
+archive_case "tar: a prefix in an old-GNU header refused" "$REFUSED" '[{"name":"f","prefix":"../x","content":"x"}]'
+archive_case "tar: a POSIX prefix is part of the name" "" '[{"name":"f","prefix":"pre","magic":"posix","content":"x"}]' \
+    "$XATTRS_HEADER
+{\"path\":\"pre/f\",\"xattrs\":{\"user.a\":\"eA==\"}}"
+archive_case "tar: base-256 sizes are read exactly" "" '[{"name":"./big","content":"hello","size256":true},{"name":"./after","content":"y"}]' \
+    "$XATTRS_HEADER
+{\"path\":\"after\",\"xattrs\":{\"user.a\":\"eA==\"}}"
 # --- Writing a backup and replacing the database -----------------------------
 
 tivio_backup_write() { cat > "$1"; }

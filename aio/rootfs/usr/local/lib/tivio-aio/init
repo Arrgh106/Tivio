@@ -94,6 +94,8 @@ mkdir -p "$CONFIG/postgres/data" "$CONFIG/storage" "$CONFIG/caddy/data" "$CONFIG
     "$CONFIG/cache/functions" "$CONFIG/backups" "$CONFIG/exports" \
     "$TIVIO_RUN" "$TIVIO_RUN/gateway"
 chmod 0700 "$TIVIO_RUN"
+# Stages of a restore killed with SIGKILL or OOM (tool: restore).
+rm -rf "$TIVIO_RUN"/restore.*
 
 # owned_by USER:GROUP DIR: recursive chown only when something differs, so a
 # start does not rewrite every file.

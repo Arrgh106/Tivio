@@ -24,6 +24,8 @@ script=$(cat "$REPO/scripts/lib/storage-xattrs.js")
 # large for a variable on the Windows command line).
 MSYS_NO_PATHCONV=1 docker run --rm -i --entrypoint sh -v "$VOLUME:/data" "$STORAGE_IMAGE" \
     -c 'cat > /data/backup.sh' < "$REPO/scripts/lib/backup.sh"
+MSYS_NO_PATHCONV=1 docker run --rm -i --entrypoint sh -v "$VOLUME:/data" "$STORAGE_IMAGE" \
+    -c 'cat > /data/make-tar.js' < "$REPO/tests/lib/make-tar.js"
 MSYS_NO_PATHCONV=1 docker run --rm -i \
     --entrypoint sh \
     -e NODE_PATH=/app/node_modules \
@@ -171,6 +173,45 @@ printf 'x' > /tmp/lt/d/s && chmod 6755 /tmp/lt/d/s && tar -czf /tmp/ex.tar.gz -C
 sh -c "$TIVIO_STORAGE_EXTRACT" sh /data/ex < /tmp/ex.tar.gz > /tmp/out 2>&1 &&
     [ ! -e /data/ex/old ] && [ "$(stat -c %a /data/ex/d/s)" = 755 ] && [ "$(stat -c %a /data/ex)" = 750 ] &&
     pass "backup.sh: busybox extraction replaces the files and resets the modes" || fail "backup.sh: extraction: $(cat /tmp/out) $(ls -laR /data/ex)"
+# Headers busybox reads differently from a reader that stops early or picks
+# another name: busybox's own listing shows what it would extract, the JS
+# reader refuses each of them.
+mt() { node /data/make-tar.js "$1" > "$2"; }
+differs() {
+    name=$1; archive=$2; busybox_sees=$3
+    if tar -tvzf "$archive" 2>/dev/null | grep -Fq -- "$busybox_sees"; then
+        pass "busybox: $name: extracts $busybox_sees"
+    else
+        fail "busybox: $name: listing: $(tar -tvzf "$archive" 2>&1)"
+    fi
+    expect_fail "archive: refuses $name" "Storage archive of the backup" x archive < "$archive"
+}
+mt '[{"name":"./a","content":"x"},{"raw":"zero"},{"name":"./l","type":"symlink","link":"/etc"}]' /tmp/zero1.tgz
+differs "a symbolic link after a single zero block" /tmp/zero1.tgz "./l -> /etc"
+mt '[{"raw":"pax","records":{"path":"./A"}},{"raw":"longname","name":"./B"},{"name":"short","content":"x"}]' /tmp/xl.tgz
+differs "a pax path, then a long name (busybox: the later)" /tmp/xl.tgz "./B"
+mt '[{"raw":"longname","name":"./B"},{"raw":"pax","records":{"path":"./A"}},{"name":"short","content":"x"}]' /tmp/lx.tgz
+differs "a long name, then a pax path (busybox: the later)" /tmp/lx.tgz "./A"
+mt '[{"name":"f","prefix":"pre","content":"x"}]' /tmp/gnuprefix.tgz
+differs "a prefix in an old-GNU header (busybox uses it)" /tmp/gnuprefix.tgz "pre/f"
+mt '[{"raw":"pax","records":{"size":"0"}},{"name":"./s","content":"hello"}]' /tmp/paxsize.tgz
+differs "a pax size record (busybox ignores it)" /tmp/paxsize.tgz "./s"
+# Where both read the same: the JS names match busybox's.
+mt '[{"name":"f","prefix":"pre","magic":"posix","content":"x"},{"name":"./big","content":"hello","size256":true},{"name":"./after","content":"y"}]' /tmp/same.tgz
+tar -tzf /tmp/same.tgz > /tmp/same.names
+node -e 'console.log(process.argv[1]); for (const p of process.argv.slice(2)) console.log(JSON.stringify({ path: p, xattrs: { "user.a": "eA==" } }))' "$H" pre/f big after > /tmp/same.dump
+if [ "$(tr '\n' ' ' < /tmp/same.names)" = "pre/f ./big ./after " ] && x check 3< /tmp/same.tgz < /tmp/same.dump > /tmp/out 2>&1; then
+    pass "check: POSIX prefix and base-256 sizes read as busybox reads them"
+else
+    fail "check: same: $(cat /tmp/same.names) $(cat /tmp/out)"
+fi
+# The bounded read of backup.sh on busybox: exactly the file, never a link.
+printf 'abc' > /tmp/read-me
+ln -sf /dev/zero /tmp/read-zero
+[ "$(sh -c "$TIVIO_BACKUP_READ_FILE" sh /tmp/read-me 3)" = abc ] && pass "backup.sh: busybox bounded read copies the file" || fail "backup.sh: bounded read"
+expect_fail "backup.sh: busybox bounded read refuses a link to /dev/zero" "not a regular file of the backup" sh -c "$TIVIO_BACKUP_READ_FILE" sh /tmp/read-zero 3
+expect_fail "backup.sh: busybox bounded read refuses another size" "changed during the restore" sh -c "$TIVIO_BACKUP_READ_FILE" sh /tmp/read-me 2
+
 printf '%s\n{"path":"stub/stub/plain/noattr","xattrs":{"user.a":"eA=="}}\n{"path":"stub/stub/plain/noattr","xattrs":{"user.b":"eA=="}}\n' "$H" > /tmp/bad
 check_bad "refuses a file named twice" "names a file twice"
 printf '%s\n{"path":"stub/stub/plain/noattr","xattrs":{"user.a":"eA=="},"extra":1}\n' "$H" > /tmp/bad

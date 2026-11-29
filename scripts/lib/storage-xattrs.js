@@ -240,8 +240,16 @@ function dump () {
 // what busybox and GNU tar write and read), so that names with line breaks
 // come out exactly. Fails on the first entry that is not a regular file or a
 // directory, on absolute paths, on .. components and on a damaged or
-// truncated archive. Resolves to the set of regular files, as paths relative
-// to the archive's root (without "./").
+// truncated archive. Where busybox and GNU tar would read a header
+// differently, it fails too instead of guessing: a member with both a GNU
+// long name and a pax path (busybox takes the later one, GNU tar the pax
+// path), two long names or pax paths for one member, a pax size or sparse
+// record (GNU tar uses it, busybox does not), a prefix field in an old-GNU
+// header (busybox uses it, GNU tar does not), and any non-zero byte after
+// the first zero block (busybox reads on after a single one). Resolves to
+// the set of regular files, as paths relative to the archive's root
+// (without "./"). The tar listing checks of backup.sh stay required beside
+// it: they are tar's own reading of the archive.
 function readArchive (stream) {
   const what = 'the Storage archive of the backup'
   return new Promise((resolve, reject) => {
@@ -259,8 +267,11 @@ function readArchive (stream) {
     let ended = false
     const number = (block, offset, length) => {
       if (block[offset] & 0x80) {
-        // base-256 (GNU tar, sizes of 8 GiB and more)
-        let value = 0
+        // base-256 (GNU tar, sizes of 8 GiB and more): the first byte's
+        // 0x80 marks it, its 0x40 bit is the sign (refused), the rest of
+        // its bits belong to the number.
+        if (block[offset] & 0x40) fail(`${what} has a negative size`)
+        let value = block[offset] & 0x3f
         for (let index = offset + 1; index < offset + length; index++) value = value * 256 + block[index]
         if (!Number.isSafeInteger(value)) fail(`${what} has an entry that is too large`)
         return value
@@ -292,6 +303,7 @@ function readArchive (stream) {
     const finishCollect = () => {
       const data = Buffer.concat(collected)
       if (collect === 'L') {
+        if (longName !== null) fail(`${what} has two long names for one entry`)
         const end = data.indexOf(0)
         longName = (end === -1 ? data : data.subarray(0, end)).toString('utf8')
       } else {
@@ -305,7 +317,13 @@ function readArchive (stream) {
           const record = data.subarray(space + 1, offset + length - 1).toString('utf8')
           const equals = record.indexOf('=')
           if (equals === -1) fail(`${what} has a damaged pax header`)
-          if (record.slice(0, equals) === 'path') paxPath = record.slice(equals + 1)
+          const key = record.slice(0, equals)
+          if (key === 'path') {
+            if (paxPath !== null) fail(`${what} has two pax paths for one entry`)
+            paxPath = record.slice(equals + 1)
+          } else if (key === 'size' || key.startsWith('GNU.sparse.')) {
+            fail(`${what} has a pax ${key} record, which tar implementations read differently`)
+          }
           offset += length
         }
       }
@@ -331,15 +349,26 @@ function readArchive (stream) {
         if (size === 0) finishCollect()
         return
       }
+      if (longName !== null && paxPath !== null) {
+        fail(`${what} has an entry with both a long name and a pax path, which tar implementations read differently`)
+      }
       let name
       if (longName !== null) {
         name = longName
+      } else if (paxPath !== null) {
+        name = paxPath
       } else {
         name = cstring(block, 0, 100)
         const prefix = cstring(block, 345, 155)
-        if (prefix !== '') name = prefix.endsWith('/') ? prefix + name : `${prefix}/${name}`
+        if (prefix !== '') {
+          // POSIX ustar ("ustar\0"): the prefix is part of the name. Old GNU
+          // ("ustar  \0") keeps other data there, busybox would still use it.
+          if (block.subarray(257, 263).toString('latin1') !== 'ustar\0') {
+            fail(`${what} has a prefix field in an old-GNU header, which tar implementations read differently`)
+          }
+          name = prefix.endsWith('/') ? prefix + name : `${prefix}/${name}`
+        }
       }
-      if (paxPath !== null) name = paxPath
       longName = null
       paxPath = null
       let type
@@ -353,8 +382,15 @@ function readArchive (stream) {
       entry(name, type)
     }
     const gunzip = zlib.createGunzip()
+    // After the end (the first zero block) only zero bytes may follow.
+    const onlyZeros = (data) => {
+      if (!data.every((byte) => byte === 0)) fail(`${what} has data after the end of the archive`)
+    }
     gunzip.on('data', (chunk) => {
-      if (ended) return
+      if (ended) {
+        onlyZeros(chunk)
+        return
+      }
       let data = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk
       while (!ended) {
         if (remaining > 0 || padding > 0) {
@@ -375,6 +411,7 @@ function readArchive (stream) {
         header(data.subarray(0, 512))
         data = data.subarray(512)
       }
+      if (ended) onlyZeros(data)
       pending = ended ? Buffer.alloc(0) : Buffer.from(data)
     })
     gunzip.on('end', () => {

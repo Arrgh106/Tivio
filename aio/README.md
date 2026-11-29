@@ -218,10 +218,12 @@ Compose back). One backup or restore runs at a time (`flock`).
 
 - **One read of every file**: the owner of `/config` can change the files
   of a backup at any time, so the tool reads each of them once (as that
-  owner) into a directory of root under `/run/tivio` (the container's
-  writable layer needs free space for a copy of the backup); the checksums
-  are verified there and every check and the restore itself use only that
-  copy.
+  owner, opened once, a regular file reached directly, exactly the size it
+  had) into a directory of root under `/run/tivio` (the container's
+  writable layer needs free space for a copy of the backup, checked with
+  `df` before copying; stages of killed restores are removed by the next
+  restore and on every start); the checksums are verified there and every
+  check and the restore itself use only that copy.
 - **Checks before any change** (`tivio_verify_backup`,
   `tivio_check_storage_archive`): regular files only,
   `SHA256SUMS` lists exactly the files of the backup's format and matches
@@ -230,7 +232,9 @@ Compose back). One backup or restore runs at a time (`flock`).
   archive (only plain files and directories, no links, devices, FIFOs,
   absolute or `..` paths: judged from busybox tar's own listings, every tar
   error fatal, and from `storage-xattrs.js archive|check`, which reads the
-  tar headers itself, so names with line breaks are exact) with its
+  tar headers itself, so names with line breaks are exact, and refuses
+  headers that busybox and GNU tar would read differently; the tar listing
+  check stays required) with its
   `storage-xattrs.jsonl` (every line, and each path a regular file of the
   archive). The extraction (shared with `./tivio`) does not take owners
   from the archive, removes set-id bits and refuses links or special files

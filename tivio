@@ -38,7 +38,7 @@ tivio_secret_value() {
 }
 
 tivio_backup_read() {
-    cat "$1"
+    sh -c "$TIVIO_BACKUP_READ_FILE" sh "$1" "${2:-}"
 }
 
 tivio_backup_write() {
@@ -767,6 +767,8 @@ restore() {
     # stage, under backups/ so the Storage container can mount it): the
     # checks and the restore use only that copy.
     mkdir -p backups
+    # Stages of restores that were killed (SIGKILL, OOM) a day or more ago.
+    find "$ROOT/backups" -mindepth 1 -maxdepth 1 -type d -name '.restore.*' -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
     RESTORE_STAGE=$(mktemp -d "$ROOT/backups/.restore.XXXXXX")
     trap 'rm -rf "$RESTORE_STAGE"' 0
     trap 'exit 1' 1 2 15

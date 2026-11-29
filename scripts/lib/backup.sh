@@ -11,8 +11,10 @@
 #                              run pg_dump or pg_restore against the
 #                              database, stdin/stdout passed through
 #   tivio_secret_value KEY     the current value of a deployment secret
-#   tivio_backup_read FILE     print a file of a backup to be restored (the
-#                              All-in-One tool reads it as the owner of
+#   tivio_backup_read FILE [SIZE]
+#                              print a file of a backup to be restored: sh -c
+#                              "$TIVIO_BACKUP_READ_FILE" sh FILE SIZE (the
+#                              All-in-One tool runs it as the owner of
 #                              /config, not as root)
 #   tivio_backup_write FILE    write stdin into FILE of a new backup (the
 #                              All-in-One tool writes as the owner of /config)
@@ -66,6 +68,53 @@
 # its own (tests/unit-backup.sh checks the migrations for it).
 
 TIVIO_BACKUP_FORMAT=2
+
+# The read of one file of a backup, run by sh as the reader (the caller's
+# tivio_backup_read): FILE ($1) is opened once, as stdin, and refused unless
+# the opened file is FILE itself (not reached through a link; checked
+# through /proc/self/fd/0 where there is one) and a regular file. Then
+# exactly its size at the open is copied to stdout, and with SIZE ($2, the
+# size the caller saw) only when it is that size: a file swapped for a link
+# to /dev/zero, or one that keeps growing, cannot fill the stage. A FIFO
+# swapped in blocks the open (only the owner's own restore waits; Ctrl-C).
+TIVIO_BACKUP_READ_FILE='exec < "$1" || exit 1
+read_dir=$(cd -P -- "$(dirname -- "$1")" && pwd -P) || exit 1
+if [ -e /proc/self/fd/0 ]; then
+    if [ "$(readlink /proc/self/fd/0)" != "$read_dir/$(basename -- "$1")" ] || [ ! -f /proc/self/fd/0 ]; then
+        echo "$1 is not a regular file of the backup (a link?)" >&2
+        exit 1
+    fi
+    read_size=$(stat -L -c %s /proc/self/fd/0) || exit 1
+else
+    if [ -L "$1" ] || [ ! -f "$1" ]; then
+        echo "$1 is not a regular file of the backup (a link?)" >&2
+        exit 1
+    fi
+    read_size=$(stat -f %z -- "$1" 2>/dev/null || stat -c %s -- "$1") || exit 1
+fi
+if [ -n "${2:-}" ] && [ "$read_size" != "$2" ]; then
+    echo "$1 changed during the restore" >&2
+    exit 1
+fi
+head -c "$read_size"'
+
+# tivio_file_size FILE: the size of FILE in bytes (GNU, busybox or BSD stat).
+tivio_file_size() {
+    stat -c %s -- "$1" 2>/dev/null || stat -f %z -- "$1"
+}
+
+# tivio_require_space DIR BYTES WHAT: DIR's file system has room for BYTES
+# more (plus 16 MiB for listings); dies naming WHAT otherwise.
+tivio_require_space() {
+    space_free=$(df -Pk "$1" | awk 'NR == 2 { print $4 }')
+    case "$space_free" in
+        ""|*[!0-9]*) die "cannot read the free space of $1" ;;
+    esac
+    space_need=$(( ($2 + 1023) / 1024 + 16384 ))
+    if [ "$space_free" -lt "$space_need" ]; then
+        die "not enough free space for $3 in $1: needs $((space_need / 1024)) MiB, has $((space_free / 1024)) MiB"
+    fi
+}
 TIVIO_BACKUP_XATTRS=storage-xattrs.jsonl
 TIVIO_BACKUP_SCHEMAS="public auth storage tivio_private tivio_migrations tivio"
 TIVIO_FINGERPRINT_KEYS="JWT_SECRET ANON_KEY TIVIO_SECRET_KEY"
@@ -296,10 +345,22 @@ tivio_verify_backup() {
     fi
     # The one read of each file: into the stage, where the checksums (the
     # list just checked) are verified and from where everything is used.
+    # Each copy is exactly the size seen here (tivio_backup_read), and the
+    # stage must have room for all of them first.
     verify_files="database.dump storage.tar.gz manifest.env"
     [ "$verify_listed_format" = 1 ] || verify_files="$verify_files $TIVIO_BACKUP_XATTRS"
+    verify_total=0
     for verify_file in $verify_files; do
-        tivio_backup_read "$verify_dir/$verify_file" > "$verify_stage/$verify_file" ||
+        verify_size=$(tivio_file_size "$verify_dir/$verify_file") ||
+            die "cannot read the size of $verify_dir/$verify_file"
+        case "$verify_size" in
+            ""|*[!0-9]*) die "cannot read the size of $verify_dir/$verify_file" ;;
+        esac
+        verify_total=$((verify_total + verify_size))
+    done
+    tivio_require_space "$verify_stage" "$verify_total" "a copy of the backup"
+    for verify_file in $verify_files; do
+        tivio_backup_read "$verify_dir/$verify_file" "$(tivio_file_size "$verify_dir/$verify_file")" > "$verify_stage/$verify_file" ||
             die "cannot read $verify_dir/$verify_file"
     done
     printf '%s\n' "$verify_sums" > "$verify_stage/SHA256SUMS"
@@ -357,7 +418,9 @@ tivio_verify_backup() {
     echo "OK  Backup checksums, format, migrations ($verify_count) and key fingerprint"
 }
 
-# tivio_storage_listing_problem LISTING NAMES: what the Storage archive holds
+# tivio_storage_listing_problem LISTING NAMES (required, not redundant beside
+# storage-xattrs.js archive: this is the extracting tar's own reading of the
+# archive, the JS reader only mirrors it): what the Storage archive holds
 # besides regular files and directories below its root, judged from tar's own
 # view of it (LISTING: `tar -tvzf`, NAMES: `tar -tzf`, busybox or GNU tar);
 # prints nothing when there is nothing. Fails closed: a name with a line
@@ -414,14 +477,17 @@ tivio_check_storage_archive() {
 # not taken from the archive), no set-id bits anywhere and every directory
 # readable and enterable by the owner (chmod -R does not follow links), then
 # nothing but files and directories may be there (checked before, verified
-# here: exit 3); the root directory gets mode 0750.
+# here: exit 3, after emptying the directory again, so no link stays there
+# for a Storage started before the safety backup is restored); the root
+# directory gets mode 0750.
 TIVIO_STORAGE_EXTRACT='set -eu
 find "$1" -mindepth 1 -delete
 tar -xozf - -C "$1"
 chmod -R u+rwX,ug-s "$1"
 leftover=$(find "$1" ! -type f ! -type d -print)
 if [ -n "$leftover" ]; then
-    echo "the restored Storage files contain links or special files" >&2
+    find "$1" -mindepth 1 -delete || true
+    echo "the restored Storage files contain links or special files; the Storage directory was emptied" >&2
     exit 3
 fi
 chmod 0750 "$1"'

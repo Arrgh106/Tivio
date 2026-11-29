@@ -69,23 +69,34 @@ storage_xattrs() {
 # a link) and a regular file without other hard links. That opened file
 # becomes UID:GID's with mode 0600 (through the descriptor, so a swap after
 # the check changes nothing else), and its content is copied to COPY (empty:
-# no copy). A missing FILE is fine: nothing happens, no COPY. A FILE swapped
-# for a FIFO in between blocks the open (PUID only stops its own start).
+# no copy). A missing FILE is fine: nothing happens, no COPY. The open runs
+# in its own sh under a time limit: a FILE swapped for a FIFO in between
+# would block it (an open for reading and writing would not, but it would
+# create the target of a dangling link), so that fails the start instead of
+# hanging it.
 tivio_user_file_snapshot() {
     [ ! -L "$1" ] || die "$1 is a symbolic link; put the file itself into $TIVIO_CONFIG"
     [ -e "$1" ] || return 0
     [ -f "$1" ] || die "$1 is not a regular file"
-    command exec 7< "$1" || die "cannot open $1"
-    [ "$(readlink /proc/self/fd/7)" = "$1" ] || die "$1 is a symbolic link; put the file itself into $TIVIO_CONFIG"
-    [ -f /proc/self/fd/7 ] || die "$1 is not a regular file"
-    [ "$(stat -L -c %h /proc/self/fd/7)" = 1 ] || die "$1 has other hard links; put a file of its own into $TIVIO_CONFIG"
-    chown "$3:$4" /proc/self/fd/7
-    chmod 0600 /proc/self/fd/7
-    if [ -n "$2" ]; then
-        cat <&7 > "$2" || die "cannot read $1"
-    fi
-    exec 7<&-
+    snapshot_status=0
+    timeout 30 sh -c "$TIVIO_USER_FILE_OPEN" sh "$1" "$2" "$3" "$4" "$TIVIO_CONFIG" || snapshot_status=$?
+    case "$snapshot_status" in
+        0) ;;
+        1) exit 1 ;;
+        *) die "$1 could not be opened in time (is it a FIFO?); put the file itself into $TIVIO_CONFIG" ;;
+    esac
 }
+TIVIO_USER_FILE_OPEN='set -u
+fail() { echo "tivio-aio: error: $*" >&2; exit 1; }
+exec 7< "$1" || fail "cannot open $1"
+[ "$(readlink /proc/self/fd/7)" = "$1" ] || fail "$1 is a symbolic link; put the file itself into $5"
+[ -f /proc/self/fd/7 ] || fail "$1 is not a regular file"
+[ "$(stat -L -c %h /proc/self/fd/7)" = 1 ] || fail "$1 has other hard links; put a file of its own into $5"
+chown "$3:$4" /proc/self/fd/7 || fail "cannot change the owner of $1"
+chmod 0600 /proc/self/fd/7 || fail "cannot change the mode of $1"
+if [ -n "$2" ]; then
+    cat <&7 > "$2" || fail "cannot read $1"
+fi'
 
 # tivio_user_file_write FILE UID GID: stdin into FILE, written by UID:GID: a
 # new file next to it (mode 0600), renamed over FILE. A link at FILE is

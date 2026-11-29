@@ -55,11 +55,15 @@ The restore:
 
 Every check comes before the first change; if one fails, nothing is changed.
 
-1. copies the backup's files once into a private directory next to the
-   backups (`backups/.restore.*`, removed afterwards; it needs free space
-   for one more copy of the backup) and checks there that all files exist
-   and that the checksums match. Every later step reads only this copy, so a
-   file changed during the restore cannot get past the checks;
+1. copies the backup's files once into a private directory, removed
+   afterwards: with Compose `backups/.restore.*` next to the backups, in the
+   All-in-One container `/run/tivio/restore.*`, which lives in the
+   container's writable layer (on Unraid: `docker.img`), not on the
+   `/config` disk. That place needs free space for one more copy of the
+   backup; the restore checks this first and stops with a message
+   otherwise. It then checks there that all files exist and that the
+   checksums match. Every later step reads only this copy, so a file changed
+   during the restore cannot get past the checks;
 2. refuses a backup with another number of migrations: restore into the
    same version;
 3. refuses a backup made with other secrets. The key fingerprint covers

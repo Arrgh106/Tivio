@@ -15,13 +15,14 @@ load_runtime_env
 # repairs the metadata before that), the repair is skipped with a log line
 # instead of running alongside it.
 trap 'rm -f "${REPAIR_OBJECTS:-}"' 0
-exec 9> "$TIVIO_RUN/tool.lock"
-if ! flock -n 9; then
+if ! { command exec 9> "$TIVIO_RUN/tool.lock"; } 2>/dev/null; then
+    info "warning: cannot open the tool lock; skipping the Storage metadata repair (run: docker exec CONTAINER tivio storage-repair)"
+elif ! flock -n 9; then
     info "skipping the Storage metadata repair: a tivio backup, restore or storage-repair is running"
 elif ! tivio_repair_storage "$POSTGRES_DB" "$TIVIO_RUN"; then
     info "warning: could not repair the Storage file metadata; run: docker exec CONTAINER tivio storage-repair"
 fi
-exec 9>&-
+exec 9>&- 2>/dev/null || true
 
 tivio_seed_avatars "$TIVIO_SHARE/assets/avatars" \
     http://gateway:8000/storage/v1/object \

@@ -22,10 +22,17 @@ umask 077
 
 # die MESSAGE: one error line. While a restore replaces the data,
 # RESTORE_FAILURE_HINT (what state the services are in, how to get back) is
-# part of that line, and the restore's exit trap prints nothing more.
+# part of that line, and only the first die prints (also one inside a
+# command substitution: the marker is a file in the stage); the restore's
+# exit trap then prints nothing more.
 die() {
-    echo "Error: $*${RESTORE_FAILURE_HINT:+; $RESTORE_FAILURE_HINT}" >&2
-    TOOL_DIED=1
+    if [ -n "${RESTORE_FAILURE_HINT:-}" ]; then
+        [ ! -e "$RESTORE_STAGE/failed" ] || exit 1
+        : > "$RESTORE_STAGE/failed" 2>/dev/null || true
+        echo "Error: $*; $RESTORE_FAILURE_HINT" >&2
+    else
+        echo "Error: $*" >&2
+    fi
     exit 1
 }
 
@@ -101,10 +108,11 @@ tivio_check_storage_xattrs() {
     storage_xattrs check 3< "$1/storage.tar.gz" < "$1/$TIVIO_BACKUP_XATTRS"
 }
 
-# tivio_backup_read FILE: read as the owner of /config (a link there leads
+# tivio_backup_read FILE [SIZE]: read as the owner of /config, once, exactly
+# its size (TIVIO_BACKUP_READ_FILE, backup.sh; a link there leads
 # only to what that owner may read); root writes the copy into its stage.
 tivio_backup_read() {
-    as_owner cat "$1"
+    as_owner sh -c "$TIVIO_BACKUP_READ_FILE" sh "$1" "${2:-}"
 }
 
 # tivio_backup_write FILE: stdin into FILE, created by the owner of /config.
@@ -285,6 +293,9 @@ restore() {
     # Every file of the backup is read once, into a directory of root (the
     # stage): the checks and the restore use only that copy, so the owner of
     # /config cannot swap a file between its check and its use.
+    # Stages of restores that were killed (SIGKILL, OOM) go first; the lock
+    # says no other restore runs.
+    rm -rf "$TIVIO_RUN"/restore.*
     RESTORE_STAGE=$(mktemp -d "$TIVIO_RUN/restore.XXXXXX")
     trap 'rm -rf "$RESTORE_STAGE"' 0
     trap 'exit 1' 1 2 15
@@ -305,7 +316,7 @@ restore() {
     # stopped and the one error line names the safety backup (die adds the
     # hint; the trap prints it only for a failure without a message).
     RESTORE_FAILURE_HINT="the services stay stopped. Restore the safety backup with: tivio restore $(basename "$LAST_BACKUP_PATH") --yes"
-    trap 'rm -rf "$RESTORE_STAGE"; rm -f "${REPAIR_OBJECTS:-}"; [ -n "${TOOL_DIED:-}" ] || echo "Error: restore failed; $RESTORE_FAILURE_HINT" >&2' 0
+    trap '[ -e "$RESTORE_STAGE/failed" ] || echo "Error: restore failed; $RESTORE_FAILURE_HINT" >&2; rm -rf "$RESTORE_STAGE"; rm -f "${REPAIR_OBJECTS:-}"' 0
 
     # One transaction: a failure leaves the database as it was.
     tivio_replace_database "$POSTGRES_DB" < "$RESTORE_STAGE/database.dump" ||
@@ -316,8 +327,10 @@ restore() {
     # once more for links or special files.
     tivio_extract_storage_archive "$RESTORE_STAGE" ||
         die "could not restore the Storage files"
-    [ -z "$(find "$STORAGE_DIR" ! -type f ! -type d -print | head -n 1)" ] ||
-        die "the restored Storage files contain links or special files"
+    if [ -n "$(find "$STORAGE_DIR" ! -type f ! -type d -print | head -n 1)" ]; then
+        as_storage find "$STORAGE_DIR" -mindepth 1 -delete || true
+        die "the restored Storage files contain links or special files; the Storage directory was emptied"
+    fi
     # The object metadata (extended attributes) of the files: from the
     # backup (format 2, checked before), then whatever is still missing from
     # the database.

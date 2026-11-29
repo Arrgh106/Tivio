@@ -140,5 +140,15 @@ repair_while_locked=$(docker exec "$NAME" sh -c 'exec 9> /run/tivio/tool.lock; f
 ok "R1 repair skipped while the tool lock is held" "1|0" "$(printf '%s\n' "$repair_while_locked" | grep -c 'skipping the Storage metadata repair')|$(printf '%s\n' "$repair_while_locked" | grep -c 'Storage metadata checked for')"
 repair_unlocked=$(docker exec "$NAME" /usr/local/lib/tivio-aio/seed-avatars 2>&1)
 ok "R1 repair runs without the lock" "0|1" "$(printf '%s\n' "$repair_unlocked" | grep -c 'skipping the Storage metadata repair')|$(printf '%s\n' "$repair_unlocked" | grep -c 'Storage metadata checked for')"
+# R2: a lock file that cannot be opened (here a directory) does not stop the
+# start: the repair is skipped with a warning, seed-avatars still succeeds.
+ok "R2 unusable lock file: repair skipped, seed-avatars succeeds" "1|0" "$(docker exec "$NAME" sh -c 'mv /run/tivio/tool.lock /run/tivio/tool.lock.keep; mkdir /run/tivio/tool.lock; out=$(/usr/local/lib/tivio-aio/seed-avatars 2>&1); rc=$?; rmdir /run/tivio/tool.lock; mv /run/tivio/tool.lock.keep /run/tivio/tool.lock; printf "%s|%s" "$(printf "%s\n" "$out" | grep -c "cannot open the tool lock")" "$rc"')"
+# R3: the stage of a killed restore is removed by the next restore (and on
+# every start, by init).
+ok "R3 a stale restore stage is removed" "gone" "$(docker exec "$NAME" sh -c 'mkdir -p /run/tivio/restore.stale && : > /run/tivio/restore.stale/database.dump; tivio restore no-such-backup --yes >/dev/null 2>&1; [ -e /run/tivio/restore.stale ] && echo left || echo gone')"
+# L5: init opens a user file in its own sh under a time limit: a FIFO
+# swapped in after the type check fails the start instead of hanging it.
+ok "L5 a FIFO at the open times out" "timed out" "$(docker exec "$NAME" sh -c '. /usr/local/lib/tivio-aio/common.sh; mkfifo /tmp/fifo.env; start=$(date +%s); timeout 2 sh -c "$TIVIO_USER_FILE_OPEN" sh /tmp/fifo.env "" 99 100 /config; rc=$?; rm -f /tmp/fifo.env; [ "$rc" -gt 1 ] && [ $(( $(date +%s) - start )) -lt 10 ] && echo "timed out" || echo "rc=$rc"')"
+
 docker rm -f "$NAME" >/dev/null
 [ "$fails" -eq 0 ] && echo "aio-config-hardening: OK" || { echo "aio-config-hardening: FAILED"; exit 1; }

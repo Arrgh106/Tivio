@@ -59,12 +59,16 @@ Die Wiederherstellung:
 Alle Prüfungen kommen vor der ersten Änderung; schlägt eine fehl, bleibt alles
 unverändert.
 
-1. kopiert die Dateien der Sicherung einmal in ein privates Verzeichnis
-   neben den Sicherungen (`backups/.restore.*`, danach gelöscht; es braucht
-   Platz für eine weitere Kopie der Sicherung) und prüft dort, ob alle
-   Dateien vorhanden sind und die Prüfsummen stimmen. Jeder weitere Schritt
-   liest nur diese Kopie, eine während der Wiederherstellung geänderte Datei
-   kommt also nicht an den Prüfungen vorbei;
+1. kopiert die Dateien der Sicherung einmal in ein privates Verzeichnis,
+   das danach gelöscht wird: bei Compose `backups/.restore.*` neben den
+   Sicherungen, im All-in-One-Container `/run/tivio/restore.*`, das in der
+   beschreibbaren Schicht des Containers liegt (unter Unraid: `docker.img`),
+   nicht auf dem Datenträger von `/config`. Dort braucht es Platz für eine
+   weitere Kopie der Sicherung; die Wiederherstellung prüft das zuerst und
+   bricht sonst mit einer Meldung ab. Dann prüft sie dort, ob alle Dateien
+   vorhanden sind und die Prüfsummen stimmen. Jeder weitere Schritt liest
+   nur diese Kopie, eine während der Wiederherstellung geänderte Datei kommt
+   also nicht an den Prüfungen vorbei;
 2. lehnt eine Sicherung mit einer anderen Anzahl von Migrationen ab: in
    dieselbe Version wiederherstellen;
 3. lehnt eine Sicherung ab, die mit anderen Schlüsseln erstellt wurde. Der
