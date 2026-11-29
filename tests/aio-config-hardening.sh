@@ -134,7 +134,9 @@ ok "L4 a missing secret is generated into secrets.env (PUID's, 0600)" "1|99:100 
 docker run -d --name "$NAME" -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test "$IMG" >/dev/null
 until [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME")" = healthy ] || [ "$(docker inspect -f '{{.State.Status}}' "$NAME")" != running ]; do sleep 2; done
 ok "R1 container healthy" "running healthy" "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$NAME")"
-repair_while_locked=$(docker exec "$NAME" sh -c 'exec 9> /run/tivio/tool.lock; flock -n 9 || exit 9; /usr/local/lib/tivio-aio/seed-avatars 2>&1')
+# The holder keeps running (": " after the command) and the repair does not
+# inherit its descriptor, as with the tool (s6 starts seed-avatars).
+repair_while_locked=$(docker exec "$NAME" sh -c 'exec 9> /run/tivio/tool.lock; flock -n 9 || exit 9; 9>&- /usr/local/lib/tivio-aio/seed-avatars 2>&1; :')
 ok "R1 repair skipped while the tool lock is held" "1|0" "$(printf '%s\n' "$repair_while_locked" | grep -c 'skipping the Storage metadata repair')|$(printf '%s\n' "$repair_while_locked" | grep -c 'Storage metadata checked for')"
 repair_unlocked=$(docker exec "$NAME" /usr/local/lib/tivio-aio/seed-avatars 2>&1)
 ok "R1 repair runs without the lock" "0|1" "$(printf '%s\n' "$repair_unlocked" | grep -c 'skipping the Storage metadata repair')|$(printf '%s\n' "$repair_unlocked" | grep -c 'Storage metadata checked for')"

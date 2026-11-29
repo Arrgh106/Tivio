@@ -399,12 +399,13 @@ tivio_check_storage_archive() {
     rm -f "$archive_stage/storage.listing" "$archive_stage/storage.names"
     [ -z "$archive_problem" ] ||
         die "the Storage archive of the backup holds something other than plain files and directories ($archive_problem); refusing to restore it"
+    # busybox tar lists (and extracts) an absolute name without its leading
+    # /; storage-xattrs.js sees the name as stored.
+    storage_xattrs archive < "$archive_stage/storage.tar.gz" ||
+        die "the Storage archive of the backup holds something other than plain files and directories, or is damaged; refusing to restore it"
     if [ "$TIVIO_BACKUP_HAS_XATTRS" = yes ]; then
         tivio_check_storage_xattrs "$archive_stage" ||
-            die "the Storage metadata of the backup ($TIVIO_BACKUP_XATTRS) or its Storage archive is invalid; nothing was changed"
-    else
-        storage_xattrs archive < "$archive_stage/storage.tar.gz" ||
-            die "the Storage archive of the backup holds something other than plain files and directories; refusing to restore it"
+            die "the Storage metadata of the backup ($TIVIO_BACKUP_XATTRS) is invalid; nothing was changed"
     fi
 }
 
