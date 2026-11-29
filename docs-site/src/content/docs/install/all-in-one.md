@@ -268,6 +268,49 @@ with a warning in the log. Secrets are generated and kept in
 with your backups: without `TIVIO_SECRET_KEY` the stored source credentials
 cannot be read.
 
+## Owners in `/config`
+
+The container sets the owners in `/config` on every start:
+
+| Folder | Owner (uid:gid) |
+| --- | --- |
+| `/config`, `backups`, `exports`, the `.env` files | `PUID:PGID` (99:100 on Unraid) |
+| `postgres` | 100:101 |
+| `storage` | 9103:9103 |
+| `caddy` | 9106:9106 |
+| `cache` | 9105:9105 |
+
+The container takes a service folder (`postgres`, `storage`, `caddy`,
+`cache`) only in two cases: the folder already belongs to that service, or it
+is empty (new, or a folder you made in advance). A non-empty folder that
+belongs to someone else stops the start. So does a file inside one that
+belongs to `PUID` or another user. The container does not hand such files to
+the database or the gateway, because the owner of `/config` could have put
+them there. The log names the folder and the fix, for example:
+
+```text
+tivio-aio: error: /config/postgres belongs to PUID (uid 99), not to postgres (uid 100), and is not empty; only an empty directory is taken over. If it really is the data of postgres (...), run on the host: chown -R 100:101 <host folder of /config>/postgres (see the README). ...
+```
+
+This happens mostly after `/config` was copied. A tool that runs as
+`nobody:users` makes every folder 99:100, and a copy from another host can
+carry other uids. If the folder really holds that service's data, run the
+command from the log on the host, as root, with the host folder of `/config`.
+On Unraid:
+
+```sh
+chown -R 100:101 /mnt/cache/appdata/tivio-aio/postgres
+chown -R 9103:9103 /mnt/cache/appdata/tivio-aio/storage
+chown -R 9106:9106 /mnt/cache/appdata/tivio-aio/caddy
+chown -R 9105:9105 /mnt/cache/appdata/tivio-aio/cache
+```
+
+Then start the container again. To move `/config` to another host, copy it
+as root and keep the owners (`cp -a`, `rsync -a` or `tar` as root), or run
+these commands after copying. If you copied nothing and do not know where the
+folder came from, do not run the command. Move the folder away and look at it
+first.
+
 ## Limits
 
 - Opaque `sb_…` API keys and `JWT_KEYS`/JWKS are not supported in version 1

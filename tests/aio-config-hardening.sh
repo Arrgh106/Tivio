@@ -13,6 +13,13 @@
 #   D3/D4: a service's directory renamed into another tree's place stops
 #       the start; hard links, root's and services' files in backups/ keep
 #       their owner.
+#   N1-N4: normal states boot: the real server's layout, a changed PUID,
+#       folders made in advance (99:100, empty), a backup and restore.
+#   S4: a non-empty tree of PUID (or a host user) in place of postgres,
+#       caddy, storage or cache, and PUID's files inside a service's tree,
+#       are refused and keep their owner. M10: the host command named in
+#       the refusal makes a copied /config start. M8: without the service
+#       users the start stops. M9: a very deep tree in backups/.
 #   L1: a symbolic link (or a directory) in place of secrets.env,
 #       overrides.env, import.env, import.env.done or imported.env stops
 #       init before root chowns, chmods or reads the link target.
@@ -27,8 +34,8 @@ BASE=$(mktemp -d "${TMPDIR:-/tmp}/tivio-aio-hardening.XXXXXX")
 CFG=$BASE/config
 W=$BASE/repo
 cleanup() {
-    docker rm -f "$NAME" >/dev/null 2>&1
-    docker run --rm -v "$BASE:/b" alpine:3.20 rm -rf /b/config >/dev/null 2>&1
+    docker rm -f "$NAME" "$NAME-pre" >/dev/null 2>&1
+    docker run --rm -v "$BASE:/b" alpine:3.20 rm -rf /b/config /b/pre >/dev/null 2>&1
     rm -rf "$BASE"
 }
 trap cleanup EXIT
@@ -162,6 +169,99 @@ ok "D3 init runs again after the rename" "POSTGRES_DB='postgres'" "$(init_db)"
 docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'ln /config/postgres/data/PG_VERSION /config/backups/pg_version_link && : > /config/backups/root-file && : > /config/backups/other-user && chown 1234:1234 /config/backups/other-user'
 ok "D4 hard link, root's and another user's file in backups/" "postgres|0:0|99:100" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null 2>&1; printf "%s|%s|%s" "$(stat -c %U /config/postgres/data/PG_VERSION)" "$(stat -c %u:%g /config/backups/root-file)" "$(stat -c %u:%g /config/backups/other-user)"')"
 docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'rm -f /config/backups/pg_version_link /config/backups/root-file /config/backups/other-user'
+
+# init alone; prints "rc=N|count of lines matching PATTERN in its errors".
+init_case() {
+    local pattern="$1"
+    shift
+    docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test "$@" --entrypoint sh "$IMG" -c \
+        "/usr/local/lib/tivio-aio/init >/dev/null 2>/tmp/err; rc=\$?; printf 'rc=%s|%s' \"\$rc\" \"\$(grep -c -- '$pattern' /tmp/err)\""
+}
+# Owners and modes of everything below /config/DIR... (count per kind).
+tree_state() { docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "cd /config && find $* -exec stat -c '%u:%g %a %F %n' {} + | sort | cksum"; }
+layout() { docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'cd /config && stat -c "%u:%g %a %n" . backups exports cache caddy postgres storage import.env.done imported.env secrets.env' | tr '\n' ' '; }
+
+# N1: the layout of the real server boots unchanged.
+real_layout=". 99:100 755|backups 99:100 700|exports 99:100 700|cache 9105:9105 700|caddy 9106:9106 700|postgres 100:101 700|storage 9103:9103 750|import.env.done 99:100 600|imported.env 99:100 600|secrets.env 99:100 600"
+docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'cd /config && IFS="|" && for e in $0; do IFS=" "; set -- $e; chown "$2" "$1"; chmod "$3" "$1"; IFS="|"; done' "$real_layout"
+expected_layout=$(docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'cd /config && stat -c "%u:%g %a %n" . backups exports cache caddy postgres storage import.env.done imported.env secrets.env' | tr '\n' ' ')
+ok "N1 real server layout: init succeeds" "rc=0|0" "$(init_case 'error')"
+ok "N1 real server layout unchanged" "$expected_layout" "$(layout)"
+ok "N1 real server layout is the expected one" "99:100 755 . 99:100 700 backups 99:100 700 exports 9105:9105 700 cache 9106:9106 700 caddy 100:101 700 postgres 9103:9103 750 storage 99:100 600 import.env.done 99:100 600 imported.env 99:100 600 secrets.env " "$(layout)"
+# N2: a changed PUID: PUID's trees and files move to the new one, the
+# services' stay; and back.
+ok "N2 PUID 1000: init succeeds" "rc=0|0" "$(init_case 'error' -e PUID=1000 -e PGID=1000)"
+ok "N2 PUID 1000 owns /config, backups, secrets.env; services unchanged" "1000:1000 1000:1000 1000:1000 100:101 9103:9103" "$(docker run --rm -v "$CFG:/config" alpine:3.20 stat -c %u:%g /config /config/backups /config/secrets.env /config/postgres /config/storage | tr '\n' ' ' | sed 's/ $//')"
+ok "N2 back to PUID 99" "rc=0|0" "$(init_case 'error')"
+ok "N2 layout as before" "$expected_layout" "$(layout)"
+
+# S4: a tree of PUID's own (or of another host user) in a service's place is
+# never handed to that service; init stops before anything changes, naming
+# the host command for a tree that really is the service's.
+# take_case DIR UID: /config/DIR moved aside, a non-empty tree of UID put
+# there. Prints "rc=N|both trees unchanged|message".
+take_case() {
+    docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "mv /config/$1 /config/$1.keep && mkdir -p /config/$1/data /config/$1/config && echo \"archive_command = 'touch /config/PWNED-archive'\" > /config/$1/data/postgresql.conf && echo ':80 { respond pwned }' > /config/$1/config/Caddyfile && chown -R $2:$2 /config/$1"
+    local before after state
+    before=$(tree_state "$1" "$1.keep")
+    result=$(init_case 'is not empty; only an empty directory is taken over. If it really is the data of')
+    after=$(tree_state "$1" "$1.keep")
+    [ "$before" = "$after" ] && state=unchanged || state=CHANGED
+    docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "rm -rf /config/$1 && mv /config/$1.keep /config/$1"
+    printf '%s|%s' "${result%%|*}" "$state|${result#*|}"
+}
+for dir in postgres caddy storage cache; do
+    ok "S4 PUID's tree in place of $dir refused, nothing changed" "rc=1|unchanged|1" "$(take_case $dir 99)"
+done
+ok "S4 another host user's tree in place of storage refused" "rc=1|unchanged|1" "$(take_case storage 1234)"
+ok "S4 no planted command ran" "" "$(ls "$CFG" | grep PWNED)"
+# S4: a file or directory of PUID inside a service's tree is not handed to
+# the service (it could still read it); init stops.
+for planted in postgres/data/evil.conf caddy/data/evil cache/functions/evil storage/evil; do
+    docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "echo x > /config/$planted && chown 99:100 /config/$planted"
+    ok "S4 PUID's $planted refused" "rc=1|1" "$(init_case 'it is not handed to the service')"
+    ok "S4 PUID's $planted stays PUID's" "99:100" "$(docker run --rm -v "$CFG:/config" alpine:3.20 stat -c %u:%g /config/$planted)"
+    docker run --rm -v "$CFG:/config" alpine:3.20 rm -f /config/$planted
+done
+docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'mkdir /config/caddy/config/x && echo x > /config/caddy/config/x/Caddyfile && chown -R 99:100 /config/caddy/config/x'
+ok "S4 PUID's directory inside caddy refused" "rc=1|1|99:100" "$(init_case 'it is not handed to the service')|$(docker run --rm -v "$CFG:/config" alpine:3.20 stat -c %u:%g /config/caddy/config/x/Caddyfile)"
+docker run --rm -v "$CFG:/config" alpine:3.20 rm -rf /config/caddy/config/x
+ok "S4 init runs again" "rc=0|0" "$(init_case 'error')"
+# M10: /config copied by a tool as nobody:users (every tree PUID's) or from
+# another host (uids that differ): refused with the host command, and that
+# command (run here as root) makes it start.
+docker run --rm -v "$CFG:/config" alpine:3.20 chown -R 99:100 /config/postgres
+ok "M10 postgres copied as 99:100 refused with the host command" "rc=1|1" "$(init_case 'chown -R 100:101 <host folder of /config>/postgres')"
+docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'chown -R 100:101 /config/postgres && chown -R 9105:9105 /config/storage'
+ok "M10 storage with another service's uid refused with the host command" "rc=1|1" "$(init_case 'belongs to another service (uid 9105); a directory of /config was moved there. If it really is the data of tivio-storage.*chown -R 9103:9103 <host folder of /config>/storage')"
+docker run --rm -v "$CFG:/config" alpine:3.20 chown -R 9103:9103 /config/storage
+ok "M10 after the host command init succeeds" "rc=0|0" "$(init_case 'error')"
+ok "M10 layout as before" "$expected_layout" "$(layout)"
+# M8: without the service users the start stops (fails closed).
+ok "M8 config-dirs.js without the service uids refuses, creates nothing" "rc=1|1|0" "$(docker run --rm --entrypoint sh "$IMG" -c 'mkdir /tmp/c; env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js /tmp/c "[{\"path\":\"postgres\",\"create\":true},{\"path\":\"postgres\",\"uid\":100,\"gid\":101,\"user\":\"postgres\",\"recursive\":true}]" "{\"puid\":99,\"services\":[]}" 2>/tmp/err; rc=$?; printf "rc=%s|%s|%s" "$rc" "$(grep -c "service users could not be read" /tmp/err)" "$(ls -A /tmp/c | wc -l)"')"
+ok "M8 config-dirs.js refuses a PUID that is a service's uid" "rc=1|1" "$(docker run --rm --entrypoint sh "$IMG" -c 'mkdir /tmp/c; env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js /tmp/c "[]" "{\"puid\":100,\"services\":[100,9103]}" 2>/tmp/err; rc=$?; printf "rc=%s|%s" "$rc" "$(grep -c "uid of a service user" /tmp/err)"')"
+ok "M8 init without the service users refuses" "rc=1|1" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c "sed -i '/^postgres:/d; /^tivio-/d' /etc/passwd; /usr/local/lib/tivio-aio/init >/dev/null 2>/tmp/err; rc=\$?; printf 'rc=%s|%s' \"\$rc\" \"\$(grep -c 'cannot read the user postgres' /tmp/err)\"")"
+ok "M8 layout unchanged" "$expected_layout" "$(layout)"
+# M9: a very deep tree in backups/ is walked without recursion; when the
+# open file limit is reached the start stops with a clear message.
+docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'cd /config/backups && i=0; while [ $i -lt 1500 ]; do mkdir d && cd d || exit 1; i=$((i+1)); done; : > deep; chown -R 1234:1234 /config/backups/d'
+ok "M9 1500 levels in backups/: init succeeds, the deepest file is PUID's" "rc=0|0|99:100" "$(init_case 'error')|$(docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'cd /config/backups; i=0; while [ $i -lt 1500 ]; do cd d; i=$((i+1)); done; stat -c %u:%g deep')"
+ok "M9 with 256 open files: refused with a message" "rc=1|1" "$(init_case 'nested too deeply to walk' --ulimit nofile=256:256)"
+docker run --rm -v "$CFG:/config" alpine:3.20 rm -rf /config/backups/d
+ok "M9 init runs again" "rc=0|0" "$(init_case 'error')"
+
+# N3: folders the user made in advance (empty, 99:100) are taken over, and
+# the container starts.
+PRE=$BASE/pre
+mkdir -p "$PRE"
+docker run --rm -v "$PRE:/config" alpine:3.20 sh -c 'mkdir -p /config/postgres /config/storage /config/caddy/data /config/cache /config/backups /config/exports && chown -R 99:100 /config'
+docker run -d --name "$NAME-pre" -v "$PRE:/config" -e TIVIO_DOMAIN=tivio.example.test "$IMG" >/dev/null
+until [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME-pre")" = healthy ] || [ "$(docker inspect -f '{{.State.Status}}' "$NAME-pre")" != running ]; do sleep 2; done
+ok "N3 pre-created 99:100 folders: healthy" "running healthy" "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$NAME-pre")"
+ok "N3 owners taken over" "100:101 700|9103:9103 750|9106:9106 700|9106:9106 700|9105:9105 700|99:100 700" "$(docker exec "$NAME-pre" stat -c '%u:%g %a' /config/postgres /config/storage /config/caddy /config/caddy/data /config/cache /config/backups | paste -sd'|')"
+docker rm -f "$NAME-pre" >/dev/null
+docker run --rm -v "$BASE:/b" alpine:3.20 rm -rf /b/pre
+
 # L2: a hard link in place of a user file (same file system as
 # /config/postgres): root must not hand the linked file to PUID.
 docker run --rm -v "$CFG:/config" alpine:3.20 ln /config/postgres/data/PG_VERSION /config/overrides.env
@@ -199,6 +299,17 @@ ok "R2 unusable lock file: repair skipped, seed-avatars succeeds" "1|0" "$(docke
 # R3: the stage of a killed restore is removed by the next restore (and on
 # every start, by init).
 ok "R3 a stale restore stage is removed" "gone" "$(docker exec "$NAME" sh -c 'mkdir -p /run/tivio/restore.stale && : > /run/tivio/restore.stale/database.dump; tivio restore no-such-backup --yes >/dev/null 2>&1; [ -e /run/tivio/restore.stale ] && echo left || echo gone')"
+# N4: after a backup and a restore the container starts again, with the
+# owners of the real layout.
+backup_out=$(docker exec "$NAME" tivio backup 2>&1)
+backup_name=$(printf '%s\n' "$backup_out" | sed -n 's|^Backup written to .*/||p')
+ok "N4 backup made" "1" "$([ -n "$backup_name" ] && echo 1 || printf '%s' "$backup_out")"
+ok "N4 restore succeeds" "0" "$(docker exec "$NAME" tivio restore "$backup_name" --yes >/dev/null 2>&1; echo $?)"
+docker restart -t 30 "$NAME" >/dev/null
+until [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME")" = healthy ] || [ "$(docker inspect -f '{{.State.Status}}' "$NAME")" != running ]; do sleep 2; done
+ok "N4 healthy after restore and restart" "running healthy" "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$NAME")"
+ok "N4 owners after the restore" "100:101 700|9103:9103 750|9106:9106 700|9105:9105 700|99:100 700" "$(docker exec "$NAME" stat -c '%u:%g %a' /config/postgres /config/storage /config/caddy /config/cache /config/backups | paste -sd'|')"
+ok "N4 no foreign owner inside the service trees" "0" "$(docker exec "$NAME" sh -c 'find /config/postgres ! -user postgres; find /config/storage ! -user tivio-storage; find /config/caddy ! -user tivio-caddy; find /config/cache ! -user tivio-functions' | wc -l)"
 # L5: init opens a user file in its own sh under a time limit: a FIFO
 # swapped in after the type check fails the start instead of hanging it.
 ok "L5 a FIFO at the open times out" "timed out" "$(docker exec "$NAME" sh -c '. /usr/local/lib/tivio-aio/common.sh; mkfifo /tmp/fifo.env; start=$(date +%s); timeout 2 sh -c "$TIVIO_USER_FILE_OPEN" sh /tmp/fifo.env "" 99 100 /config; rc=$?; rm -f /tmp/fifo.env; [ "$rc" -gt 1 ] && [ $(( $(date +%s) - start )) -lt 10 ] && echo "timed out" || echo "rc=$rc"')"

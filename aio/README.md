@@ -169,6 +169,38 @@ their path variables are `readonly`.
 Owners are corrected on every start (recursively only where something
 differs). Use a path on a disk or cache pool, not `/mnt/user` (FUSE).
 
+The uids inside the image: `postgres` 100:101, `tivio-storage` 9103,
+`tivio-imgproxy` 9104, `tivio-functions` 9105, `tivio-caddy` 9106 (each with
+a group of the same number). Rules for the trees (`config-dirs.js`):
+
+- `backups/`, `exports/`: any owner but a service is taken over by PUID (a
+  changed PUID, a folder made by root on the host). Inside, files of root
+  and of the services stay as they are.
+- `postgres/`, `storage/`, `caddy/`, `cache/`: the top directory must belong
+  to that service. A directory of anyone else (root, PUID, a host user) is
+  taken over only when it holds nothing but directories: a fresh start, an
+  interrupted first start, folders the user made in advance. Otherwise the
+  start stops: PUID could rename the real tree aside and put its own there
+  (a cluster with `archive_command`, a Caddy configuration), which would
+  then run as the service.
+- Inside a service's tree, root's entries are handed to the service (the
+  directories init creates), another service's stay as they are (warning),
+  and an entry of PUID or of any other user stops the start. Skipping it
+  would not be enough, because the service could still read it.
+- A tree that belongs to another service (a directory of `/config` renamed
+  into another's place) stops the start too.
+- The refusals name the host command for a tree that really is the
+  service's: `chown -R UID:GID <host folder of /config>/DIR`. That is the
+  fix after `/config` was copied by a tool running as `nobody:users` (every
+  tree 99:100) or from another host whose uids differ (also when such a uid
+  happens to be another service's here). Copying as root with owners kept
+  (`cp -a`, `rsync -a`) needs no fix.
+- The service uids come from `/etc/passwd` of the image. When they cannot
+  be read (or an owner of the spec is missing among them, or PUID is one of
+  them) the start stops instead of running without that protection.
+- The walk is iterative. It holds one descriptor per directory level, and a
+  tree too deep for the open file limit stops the start with a message.
+
 ### Differences to Compose (not visible to clients)
 
 - One network namespace: services bind to loopback, names via `/etc/hosts`.
@@ -201,9 +233,9 @@ differs). Use a path on a disk or cache pool, not `/mnt/user` (FUSE).
   descriptor. Below it, only regular files without other hard links change
   owner, through their own descriptor (opened `O_NOFOLLOW`); links and
   anything else stay as they are. Files of another service (and, in PUID's
-  `backups`/`exports`, of root) are never handed over, and a tree that
-  belongs to another service (a directory of `/config` renamed into its
-  place) stops the start before anything is created or changed. A directory
+  `backups`/`exports`, of root) are never handed over. A tree that may not
+  be taken over (see the rules under `/config` above) stops the start
+  before anything is created or changed. A directory
   swapped for a link stops the start with a message and its target stays
   unchanged. `migrate` sets the mode of the database
   directory as `postgres`, not as root.

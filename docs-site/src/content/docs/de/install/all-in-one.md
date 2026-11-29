@@ -278,6 +278,50 @@ eine Kopie von `/config` oder wenigstens dieser Datei bei deinen Sicherungen
 auf: Ohne `TIVIO_SECRET_KEY` lassen sich die gespeicherten Zugangsdaten der
 Quellen nicht mehr lesen.
 
+## Besitzer in `/config`
+
+Der Container setzt die Besitzer in `/config` bei jedem Start:
+
+| Ordner | Besitzer (uid:gid) |
+| --- | --- |
+| `/config`, `backups`, `exports`, die `.env`-Dateien | `PUID:PGID` (99:100 auf Unraid) |
+| `postgres` | 100:101 |
+| `storage` | 9103:9103 |
+| `caddy` | 9106:9106 |
+| `cache` | 9105:9105 |
+
+Einen Dienst-Ordner (`postgres`, `storage`, `caddy`, `cache`) übernimmt der
+Container nur in zwei Fällen: Der Ordner gehört schon diesem Dienst, oder er
+ist leer (neu, oder ein Ordner, den du vorher angelegt hast). Ein nicht leerer
+Ordner, der jemand anderem gehört, stoppt den Start. Das gilt auch für eine
+Datei darin, die `PUID` oder einem anderen Benutzer gehört. Der Container gibt
+solche Dateien nicht an die Datenbank oder das Gateway weiter, denn der
+Besitzer von `/config` könnte sie dort abgelegt haben. Das Log nennt den Ordner
+und die Abhilfe, zum Beispiel:
+
+```text
+tivio-aio: error: /config/postgres belongs to PUID (uid 99), not to postgres (uid 100), and is not empty; only an empty directory is taken over. If it really is the data of postgres (...), run on the host: chown -R 100:101 <host folder of /config>/postgres (see the README). ...
+```
+
+Das passiert vor allem, nachdem `/config` kopiert wurde. Ein Werkzeug, das als
+`nobody:users` läuft, macht jeden Ordner zu 99:100, und eine Kopie von einem
+anderen Host kann andere uids mitbringen. Enthält der Ordner wirklich die Daten
+dieses Dienstes, führe den Befehl aus dem Log auf dem Host als root aus, mit
+dem Host-Ordner von `/config`. Auf Unraid:
+
+```sh
+chown -R 100:101 /mnt/cache/appdata/tivio-aio/postgres
+chown -R 9103:9103 /mnt/cache/appdata/tivio-aio/storage
+chown -R 9106:9106 /mnt/cache/appdata/tivio-aio/caddy
+chown -R 9105:9105 /mnt/cache/appdata/tivio-aio/cache
+```
+
+Danach den Container wieder starten. Um `/config` auf einen anderen Host zu
+bringen, kopiere es als root und behalte die Besitzer (`cp -a`, `rsync -a`
+oder `tar` als root), oder führe diese Befehle nach dem Kopieren aus. Hast du
+nichts kopiert und weißt nicht, woher der Ordner kommt, führe den Befehl nicht
+aus. Verschiebe den Ordner und sieh ihn dir zuerst an.
+
 ## Grenzen
 
 - Opake `sb_…`-API-Schlüssel und `JWT_KEYS`/JWKS werden in Version 1 nicht

@@ -100,14 +100,20 @@ rm -rf "$TIVIO_RUN"/restore.*
 # missing and changes owners and modes through descriptors opened without
 # following links, so a directory PUID swapped for a link (to /etc, to the
 # image) stops the start instead of being changed; see the script.
-user_id() { id -u "$1"; }
-group_id() { getent group "$1" | cut -d: -f3; }
-config_owner() { printf '"uid":%s,"gid":%s' "$(user_id "$1")" "$(group_id "$1")"; }
-pg_owner=$(config_owner postgres)
-storage_owner=$(config_owner tivio-storage)
-caddy_owner=$(config_owner tivio-caddy)
-functions_owner=$(config_owner tivio-functions)
-puid_owner=$(printf '"uid":%s,"gid":%s' "$PUID" "$PGID")
+# config_owner USER: its owner fields for the spec; fails when the user or
+# its group cannot be read.
+config_owner() {
+    set -- "$1" "$(id -u "$1" 2>/dev/null)" "$(getent group "$1" | cut -d: -f3)"
+    case "$2:$3" in
+        :* | *: | *[!0-9:]*) return 1 ;;
+    esac
+    printf '"uid":%s,"gid":%s,"user":"%s"' "$2" "$3" "$1"
+}
+pg_owner=$(config_owner postgres) || die "cannot read the user postgres of the image"
+storage_owner=$(config_owner tivio-storage) || die "cannot read the user tivio-storage of the image"
+caddy_owner=$(config_owner tivio-caddy) || die "cannot read the user tivio-caddy of the image"
+functions_owner=$(config_owner tivio-functions) || die "cannot read the user tivio-functions of the image"
+puid_owner=$(printf '"uid":%s,"gid":%s,"user":"PUID"' "$PUID" "$PGID")
 config_spec="[
 {\"path\":\"\",$puid_owner,\"mode\":$((0755))},
 {\"path\":\"postgres/data\",\"create\":true},
@@ -128,7 +134,14 @@ config_spec="[
 ]"
 # The service users (postgres, tivio-*): their files never go to anyone
 # else, and a tree of theirs renamed into another's place stops the start.
-service_uids=$(getent passwd | awk -F: '$1 == "postgres" || $1 ~ /^tivio-/ { printf "%s%s", sep, $3; sep = "," }')
+# Without them that protection would be off, so a list that cannot be read
+# stops the start (config-dirs.js also requires every owner of the spec in
+# it, and refuses a PUID that is one of them).
+service_uids=$(getent passwd | awk -F: '$1 == "postgres" || $1 ~ /^tivio-/ { printf "%s%s", sep, $3; sep = "," }') ||
+    die "cannot read the service users of the image"
+case "$service_uids" in
+    "" | *[!0-9,]*) die "cannot read the service users of the image" ;;
+esac
 config_users="{\"puid\":$PUID,\"services\":[$service_uids]}"
 env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js "$CONFIG" "$config_spec" "$config_users" ||
     exit 1
