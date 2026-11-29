@@ -415,7 +415,7 @@ tivio_verify_backup() {
     [ "${#verify_salt}" -eq 32 ] || die "backup has an invalid key fingerprint"
     verify_expected=$(tivio_key_fingerprint "$verify_salt") || exit 1
     if [ "$verify_expected" != "$verify_fingerprint" ]; then
-        die "backup was made with other secrets ($verify_key_names) than this installation has. Restored devices would be signed out and stored source credentials unreadable. Set up this installation with the secrets of the backed-up one first (its secrets.env as /config/import.env before the first start), then restore."
+        die "backup was made with other secrets ($verify_key_names) than this installation has. Restored devices would be signed out and stored source credentials unreadable. Set up this installation with the secrets of the backed-up one first (its secrets.env, or the .env of a former Compose installation, as /config/import.env before the first start), then restore."
     fi
     if [ "$verify_format" = 2 ]; then
         TIVIO_BACKUP_HAS_XATTRS=yes

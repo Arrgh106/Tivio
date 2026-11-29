@@ -22,8 +22,10 @@ description: Back up first, pull the new image and recreate the container; migra
      ```sh
      docker pull ghcr.io/arrgh106/tivio:latest
      docker stop tivio && docker rm tivio
-     docker run -d --name tivio ...   # the same command as before
      ```
+
+     Then start it again with the same command as before, see
+     [With `docker run`](/Tivio/install/all-in-one/#with-docker-run).
 
    - **`compose.yml`:** `docker compose pull && docker compose up -d`.
 
@@ -54,6 +56,9 @@ by an older image either. To go back:
    empty `/config` that holds the secrets and the backup, and restore it,
    as in [Move to another host](/Tivio/operations/backup-restore/#move-to-another-host).
    On Unraid, enter that image in the template's **Repository** field.
+   A backup made before commit `e90faab` (with the former image
+   `ghcr.io/arrgh106/tivio-aio`) needs `ghcr.io/arrgh106/tivio-aio:sha-<that commit>`
+   instead.
 
 ## Time zone rules
 

@@ -151,7 +151,9 @@ Geheimnisse bei seinem **ersten** Start übernehmen: Hat er einmal seine eigene
 1. **Nimm dieselbe Version** wie die Sicherung. Die Wiederherstellung lehnt
    eine Sicherung mit einer anderen Zahl von Migrationen ab. `GIT_COMMIT=` in
    der `manifest.env` der Sicherung nennt die Version; ihr Image ist
-   `ghcr.io/arrgh106/tivio:sha-<commit>`. Ist das neueste Image schon neuer,
+   `ghcr.io/arrgh106/tivio:sha-<commit>` (für eine Sicherung von vor Commit
+   `e90faab` mit dem früheren Image: `ghcr.io/arrgh106/tivio-aio:sha-<commit>`).
+   Ist das neueste Image schon neuer,
    starte diesen Tag, spiel die Sicherung ein und aktualisiere danach.
 2. **Bereite ein leeres `/config` vor**, vor dem ersten Start. Leg die alte
    `secrets.env` dort als `import.env` ab und den Ordner der Sicherung in

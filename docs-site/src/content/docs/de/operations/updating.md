@@ -23,8 +23,10 @@ description: Zuerst sichern, dann das neue Image holen und den Container neu ers
      ```sh
      docker pull ghcr.io/arrgh106/tivio:latest
      docker stop tivio && docker rm tivio
-     docker run -d --name tivio ...   # derselbe Befehl wie bisher
      ```
+
+     Starte ihn danach mit demselben Befehl wie bisher, siehe
+     [Mit `docker run`](/Tivio/de/install/all-in-one/#mit-docker-run).
 
    - **`compose.yml`:** `docker compose pull && docker compose up -d`.
 
@@ -58,6 +60,9 @@ Datenbank einer neueren Version kann ein älteres Image nicht einfach
    die Sicherung ein, wie unter
    [Auf einen anderen Host umziehen](/Tivio/de/operations/backup-restore/#auf-einen-anderen-host-umziehen).
    Auf Unraid trägst du dieses Image im Feld **Repository** der Vorlage ein.
+   Eine Sicherung von vor Commit `e90faab` (mit dem früheren Image
+   `ghcr.io/arrgh106/tivio-aio`) braucht stattdessen
+   `ghcr.io/arrgh106/tivio-aio:sha-<dieser Commit>`.
 
 ## Zeitzonenregeln
 
