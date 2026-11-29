@@ -1,6 +1,6 @@
 //! Watch progress, library, watched history and the overview counters:
 //! Nuvio sync data through the same RPCs the Nuvio dashboard calls, with the
-//! signed-in user's own access token. wiremock plays Kong and checks the
+//! signed-in user's own access token. wiremock plays gateway and checks the
 //! token and the exact payloads.
 
 mod common;
@@ -80,7 +80,7 @@ impl Browser {
 
 struct Setup {
     app: Router,
-    kong: MockServer,
+    gateway: MockServer,
     gotrue: MockServer,
     user: UserId,
     b: Browser,
@@ -88,15 +88,15 @@ struct Setup {
 
 async fn setup(test: &str) -> Option<Setup> {
     let db_url = common::db_url(test)?;
-    let kong = MockServer::start().await;
+    let gateway = MockServer::start().await;
     let gotrue = MockServer::start().await;
     let mut config = common::config(&db_url, &gotrue.uri());
-    config.kong_url = kong.uri();
+    config.gateway_url = gateway.uri();
     let state = tivio::AppState::new(config, common::pool(&db_url).await);
     let (user, _) = common::create_user(&db_url).await;
     Some(Setup {
         app: tivio::app(state, web::routes()),
-        kong,
+        gateway,
         gotrue,
         user,
         b: browser(user),
@@ -117,7 +117,7 @@ impl Setup {
                 {"profile_index": 3, "name": "Gast", "uses_primary_addons": true,
                  "uses_primary_plugins": true, "avatar_color_hex": "#1E88E5"}
             ])))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -129,7 +129,7 @@ impl Setup {
             .and(has_header("authorization", self.b.bearer().as_str()))
             .and(body_json(args))
             .respond_with(ResponseTemplate::new(200).set_body_json(answer))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -143,7 +143,7 @@ impl Setup {
             .respond_with(ResponseTemplate::new(200).set_body_json(answer))
             .up_to_n_times(1)
             .with_priority(1)
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -156,7 +156,7 @@ impl Setup {
             .and(body_json(args))
             .respond_with(ResponseTemplate::new(204))
             .expect(times)
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -168,7 +168,7 @@ impl Setup {
             .and(has_header("apikey", "anon-key"))
             .and(has_header("authorization", self.b.bearer().as_str()))
             .respond_with(ResponseTemplate::new(204))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -178,14 +178,14 @@ impl Setup {
             .and(path(format!("/rest/v1/rpc/{name}")))
             .respond_with(ResponseTemplate::new(204))
             .expect(0)
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
-    /// The JSON bodies Kong received for the RPC `name`.
+    /// The JSON bodies gateway received for the RPC `name`.
     async fn bodies(&self, name: &str) -> Vec<Value> {
         let wanted = format!("/rest/v1/rpc/{name}");
-        self.kong
+        self.gateway
             .received_requests()
             .await
             .unwrap()
@@ -453,7 +453,7 @@ async fn progress_upstream_error_is_not_echoed() {
             ResponseTemplate::new(400)
                 .set_body_json(json!({"message": "GEHEIMES_UPSTREAM_DETAIL"})),
         )
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
 
     let response = s
@@ -781,7 +781,7 @@ async fn mount_watched_count(s: &Setup, profile: u8, total: u64) {
                 .insert_header("content-range", format!("0-0/{total}").as_str())
                 .set_body_json(json!([{"id": "w1"}])),
         )
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
 }
 
@@ -1051,7 +1051,7 @@ async fn mount_addon_count(s: &Setup, profile: u8, total: u64) {
                 .insert_header("content-range", format!("0-0/{total}").as_str())
                 .set_body_json(json!([{"id": "a1"}])),
         )
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
 }
 
@@ -1139,7 +1139,10 @@ async fn overview_shows_sync_counters_and_last_sync() {
             .filter(|r| r.url.path() == "/rest/v1/addons")
             .count()
     };
-    assert_eq!(addon_requests(s.kong.received_requests().await.unwrap()), 1);
+    assert_eq!(
+        addon_requests(s.gateway.received_requests().await.unwrap()),
+        1
+    );
 
     // Profile 3 uses profile 1's add-ons and plugins.
     let html = body_text(s.send(s.b.get("/manage?profil=3")).await).await;
@@ -1157,11 +1160,11 @@ async fn overview_shows_sync_counters_and_last_sync() {
 }
 
 #[tokio::test]
-async fn overview_renders_without_kong() {
-    let Some(db_url) = common::db_url("overview_renders_without_kong") else {
+async fn overview_renders_without_gateway() {
+    let Some(db_url) = common::db_url("overview_renders_without_gateway") else {
         return;
     };
-    // Kong unreachable (the default test URL has nothing listening).
+    // Gateway unreachable (the default test URL has nothing listening).
     let gotrue = MockServer::start().await;
     let state = common::state(&db_url, &gotrue.uri()).await;
     let app = tivio::app(state, web::routes());
@@ -1209,11 +1212,11 @@ fn session_cookie(response: &Response) -> Option<String> {
         .map(|c| c.split(';').next().unwrap().to_owned())
 }
 
-/// The overview never logs out because of Kong: a 401 after a successful
+/// The overview never logs out because of gateway: a 401 after a successful
 /// renewal shows the Tivio parts with the notice and keeps the session.
 #[tokio::test]
-async fn overview_kong_401_after_refresh_keeps_the_session() {
-    let Some(s) = setup("overview_kong_401_after_refresh_keeps_the_session").await else {
+async fn overview_gateway_401_after_refresh_keeps_the_session() {
+    let Some(s) = setup("overview_gateway_401_after_refresh_keeps_the_session").await else {
         return;
     };
     let fresh = common::access_token(s.user, 3700);
@@ -1222,7 +1225,7 @@ async fn overview_kong_401_after_refresh_keeps_the_session() {
         .and(path("/rest/v1/rpc/sync_pull_profiles"))
         .respond_with(ResponseTemplate::new(401))
         .expect(2)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s.send(s.b.get("/manage")).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -1244,15 +1247,15 @@ async fn mount_profiles_any_token(s: &Setup) {
             {"profile_index": 2, "name": "Kinder", "uses_primary_addons": false,
              "uses_primary_plugins": false, "avatar_color_hex": "#FF8800"}
         ])))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
 }
 
-/// R38 on a list page: the profile read meets a Kong 401 after a successful
+/// R38 on a list page: the profile read meets a gateway 401 after a successful
 /// renewal. Friendly error, renewed session, no logout.
 #[tokio::test]
-async fn list_page_kong_401_after_refresh_keeps_the_session() {
-    let Some(s) = setup("list_page_kong_401_after_refresh_keeps_the_session").await else {
+async fn list_page_gateway_401_after_refresh_keeps_the_session() {
+    let Some(s) = setup("list_page_gateway_401_after_refresh_keeps_the_session").await else {
         return;
     };
     let fresh = common::access_token(s.user, 3700);
@@ -1261,7 +1264,7 @@ async fn list_page_kong_401_after_refresh_keeps_the_session() {
         .and(path("/rest/v1/rpc/sync_pull_profiles"))
         .respond_with(ResponseTemplate::new(401))
         .expect(2)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s.send(s.b.get("/manage/fortschritt?profil=1")).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
@@ -1274,11 +1277,11 @@ async fn list_page_kong_401_after_refresh_keeps_the_session() {
     );
 }
 
-/// R38 on a write: the push meets a Kong 401 after a successful renewal.
+/// R38 on a write: the push meets a gateway 401 after a successful renewal.
 /// The list is shown again with the friendly error; the session stays.
 #[tokio::test]
-async fn write_kong_401_after_refresh_keeps_the_session() {
-    let Some(s) = setup("write_kong_401_after_refresh_keeps_the_session").await else {
+async fn write_gateway_401_after_refresh_keeps_the_session() {
+    let Some(s) = setup("write_gateway_401_after_refresh_keeps_the_session").await else {
         return;
     };
     let fresh = common::access_token(s.user, 3700);
@@ -1287,13 +1290,13 @@ async fn write_kong_401_after_refresh_keeps_the_session() {
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/sync_pull_watch_progress"))
         .respond_with(ResponseTemplate::new(200).set_body_json(progress_rows()))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/sync_push_watch_progress"))
         .respond_with(ResponseTemplate::new(401))
         .expect(2)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s
         .send(s.b.post(
@@ -1316,11 +1319,11 @@ async fn write_kong_401_after_refresh_keeps_the_session() {
     );
 }
 
-/// R38 on the watched count: a Kong 401 after a successful renewal only
+/// R38 on the watched count: a gateway 401 after a successful renewal only
 /// costs the exact count, not the session.
 #[tokio::test]
-async fn watched_count_kong_401_after_refresh_keeps_the_session() {
-    let Some(s) = setup("watched_count_kong_401_after_refresh_keeps_the_session").await else {
+async fn watched_count_gateway_401_after_refresh_keeps_the_session() {
+    let Some(s) = setup("watched_count_gateway_401_after_refresh_keeps_the_session").await else {
         return;
     };
     let fresh = common::access_token(s.user, 3700);
@@ -1329,13 +1332,13 @@ async fn watched_count_kong_401_after_refresh_keeps_the_session() {
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/sync_pull_watched_items"))
         .respond_with(ResponseTemplate::new(200).set_body_json(watched_rows()))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     Mock::given(method("GET"))
         .and(path("/rest/v1/watched_items"))
         .respond_with(ResponseTemplate::new(401))
         .expect(2)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s.send(s.b.get("/manage/gesehen")).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -1358,7 +1361,7 @@ async fn overview_refused_refresh_logs_out() {
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/sync_pull_profiles"))
         .respond_with(ResponseTemplate::new(401))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s.send(s.b.get("/manage")).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);

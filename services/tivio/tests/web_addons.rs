@@ -1,5 +1,5 @@
-//! Add-ons and plugins pages: Nuvio sync data through Kong (PostgREST) with
-//! the signed-in user's own access token. wiremock plays Kong and the add-on
+//! Add-ons and plugins pages: Nuvio sync data through gateway (PostgREST) with
+//! the signed-in user's own access token. wiremock plays gateway and the add-on
 //! servers whose manifests are fetched.
 
 mod common;
@@ -93,7 +93,7 @@ fn set_cookie(response: &Response) -> Option<String> {
 
 struct Setup {
     app: Router,
-    kong: MockServer,
+    gateway: MockServer,
     gotrue: MockServer,
     state: tivio::AppState,
     user: UserId,
@@ -107,17 +107,17 @@ async fn setup(test: &str) -> Option<Setup> {
 /// `allow_private`: TIVIO_ALLOW_PRIVATE_SOURCES (the SSRF tests turn it off).
 async fn setup_with(test: &str, allow_private: bool) -> Option<Setup> {
     let db_url = common::db_url(test)?;
-    let kong = MockServer::start().await;
+    let gateway = MockServer::start().await;
     let gotrue = MockServer::start().await;
     let mut config = common::config(&db_url, &gotrue.uri());
-    config.kong_url = kong.uri();
+    config.gateway_url = gateway.uri();
     config.allow_private_sources = allow_private;
     let state = tivio::AppState::new(config, common::pool(&db_url).await);
     let (user, _) = common::create_user(&db_url).await;
     let b = browser(user);
     Some(Setup {
         app: tivio::app(state.clone(), web::routes()),
-        kong,
+        gateway,
         gotrue,
         state,
         user,
@@ -147,7 +147,7 @@ impl Setup {
                 {"profile_index": 3, "name": "Gast", "uses_primary_addons": true,
                  "uses_primary_plugins": true, "avatar_color_hex": "#1E88E5"}
             ])))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -165,7 +165,7 @@ impl Setup {
             .and(has_header("apikey", "anon-key"))
             .and(has_header("authorization", bearer(token).as_str()))
             .respond_with(ResponseTemplate::new(200).set_body_json(rows))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -180,7 +180,7 @@ impl Setup {
             ))
             .respond_with(ResponseTemplate::new(204))
             .expect(1)
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -194,7 +194,7 @@ impl Setup {
             ))
             .respond_with(ResponseTemplate::new(204))
             .expect(times)
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -204,7 +204,7 @@ impl Setup {
             .and(path(format!("/rest/v1/rpc/sync_push_{table}")))
             .respond_with(ResponseTemplate::new(204))
             .expect(0)
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -694,8 +694,8 @@ async fn profile_using_primary_addons_is_read_only() {
 }
 
 #[tokio::test]
-async fn kong_errors_are_friendly() {
-    let Some(s) = setup("kong_errors_are_friendly").await else {
+async fn gateway_errors_are_friendly() {
+    let Some(s) = setup("gateway_errors_are_friendly").await else {
         return;
     };
     s.profiles().await;
@@ -704,7 +704,7 @@ async fn kong_errors_are_friendly() {
         .respond_with(
             ResponseTemplate::new(500).set_body_string(r#"{"message":"UPSTREAM-DETAILS"}"#),
         )
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s.send(s.b.get("/manage/addons")).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
@@ -720,7 +720,7 @@ async fn kong_errors_are_friendly() {
     Mock::given(method("GET"))
         .and(path("/rest/v1/plugins"))
         .respond_with(ResponseTemplate::new(403).set_body_string("UPSTREAM-DETAILS"))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s.send(s.b.get("/manage/plugins")).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -733,8 +733,8 @@ async fn kong_errors_are_friendly() {
 }
 
 #[tokio::test]
-async fn kong_401_ends_the_session() {
-    let Some(s) = setup("kong_401_ends_the_session").await else {
+async fn gateway_401_ends_the_session() {
+    let Some(s) = setup("gateway_401_ends_the_session").await else {
         return;
     };
     // The refresh is refused too: only then does the session end.
@@ -748,7 +748,7 @@ async fn kong_401_ends_the_session() {
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/sync_pull_profiles"))
         .respond_with(ResponseTemplate::new(401).set_body_string(r#"{"message":"JWT expired"}"#))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s.send(s.b.get("/manage/addons")).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -903,11 +903,11 @@ async fn mount_refresh(gotrue: &MockServer, user: UserId, fresh: &str, times: u6
         .await;
 }
 
-/// R38 (b): Kong refuses the token, the handler renews the session once,
+/// R38 (b): gateway refuses the token, the handler renews the session once,
 /// repeats the call and hands the new cookie to the browser.
 #[tokio::test]
-async fn kong_401_refreshes_and_retries() {
-    let Some(s) = setup("kong_401_refreshes_and_retries").await else {
+async fn gateway_401_refreshes_and_retries() {
+    let Some(s) = setup("gateway_401_refreshes_and_retries").await else {
         return;
     };
     // A token issued later than the browser's (different `exp`).
@@ -919,7 +919,7 @@ async fn kong_401_refreshes_and_retries() {
         .and(has_header("authorization", s.b.bearer().as_str()))
         .respond_with(ResponseTemplate::new(401).set_body_json(json!({"message": "JWT expired"})))
         .expect(1)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     s.profiles_for(&fresh).await;
     s.rows_for("addons", 1, addon_rows(), &fresh).await;
@@ -930,7 +930,7 @@ async fn kong_401_refreshes_and_retries() {
     assert_ne!(cookie, "tivio_session=", "not a logout");
     assert!(body_text(response).await.contains("Cinemeta"));
 
-    // The renewed cookie carries the new token: Kong accepts it directly
+    // The renewed cookie carries the new token: gateway accepts it directly
     // (GoTrue allows only the one refresh above).
     let response = s
         .send(
@@ -943,12 +943,12 @@ async fn kong_401_refreshes_and_retries() {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
-/// A second 401 after a successful refresh is Kong's problem, not the
+/// A second 401 after a successful refresh is gateway's problem, not the
 /// session's (R38): one refresh only (no loop), the friendly sync error and
 /// the renewed session, no logout.
 #[tokio::test]
-async fn kong_401_after_refresh_keeps_the_session() {
-    let Some(s) = setup("kong_401_after_refresh_keeps_the_session").await else {
+async fn gateway_401_after_refresh_keeps_the_session() {
+    let Some(s) = setup("gateway_401_after_refresh_keeps_the_session").await else {
         return;
     };
     let fresh = common::access_token(s.user, 3700);
@@ -957,7 +957,7 @@ async fn kong_401_after_refresh_keeps_the_session() {
         .and(path("/rest/v1/rpc/sync_pull_profiles"))
         .respond_with(ResponseTemplate::new(401))
         .expect(2)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s.send(s.b.get("/manage/addons")).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
@@ -970,11 +970,11 @@ async fn kong_401_after_refresh_keeps_the_session() {
     );
 }
 
-/// The same for a write: the push meets a Kong 401 after a successful
+/// The same for a write: the push meets a gateway 401 after a successful
 /// refresh. The list shows the friendly error, the session stays.
 #[tokio::test]
-async fn push_kong_401_after_refresh_keeps_the_session() {
-    let Some(s) = setup("push_kong_401_after_refresh_keeps_the_session").await else {
+async fn push_gateway_401_after_refresh_keeps_the_session() {
+    let Some(s) = setup("push_gateway_401_after_refresh_keeps_the_session").await else {
         return;
     };
     let fresh = common::access_token(s.user, 3700);
@@ -987,7 +987,7 @@ async fn push_kong_401_after_refresh_keeps_the_session() {
         .and(path("/rest/v1/rpc/sync_push_addons"))
         .respond_with(ResponseTemplate::new(401))
         .expect(2)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s
         .send(s.b.post("/manage/addons/alle-loeschen?profil=2", &[]))
@@ -1003,7 +1003,7 @@ async fn push_kong_401_after_refresh_keeps_the_session() {
     assert!(html.contains("Cinemeta"), "{html}");
 }
 
-/// A refused refresh after a Kong 401 on a write ends the session.
+/// A refused refresh after a gateway 401 on a write ends the session.
 #[tokio::test]
 async fn push_refused_refresh_ends_the_session() {
     let Some(s) = setup("push_refused_refresh_ends_the_session").await else {
@@ -1020,7 +1020,7 @@ async fn push_refused_refresh_ends_the_session() {
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/sync_push_addons"))
         .respond_with(ResponseTemplate::new(401))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s
         .send(s.b.post("/manage/addons/alle-loeschen?profil=2", &[]))
@@ -1031,29 +1031,29 @@ async fn push_refused_refresh_ends_the_session() {
 }
 
 /// R38 (a): a token that expires within 60 s is renewed by the middleware
-/// before the handler calls Kong.
+/// before the handler calls gateway.
 #[tokio::test]
-async fn near_expiry_token_is_refreshed_before_kong() {
-    let Some(mut s) = setup("near_expiry_token_is_refreshed_before_kong").await else {
+async fn near_expiry_token_is_refreshed_before_gateway() {
+    let Some(mut s) = setup("near_expiry_token_is_refreshed_before_gateway").await else {
         return;
     };
     s.b = browser_with(s.user, 30);
     let fresh = common::access_token(s.user, 3600);
     mount_refresh(&s.gotrue, s.user, &fresh, 1).await;
-    // Kong knows only the new token; the old one would get wiremock's 404.
+    // The gateway knows only the new token; the old one would get wiremock's 404.
     s.profiles_for(&fresh).await;
     s.rows_for("addons", 1, addon_rows(), &fresh).await;
     let response = s.send(s.b.get("/manage/addons")).await;
     assert_eq!(response.status(), StatusCode::OK);
     let cookie = set_cookie(&response).expect("renewed session cookie");
     assert_ne!(cookie, "tivio_session=");
-    let requests = s.kong.received_requests().await.unwrap();
+    let requests = s.gateway.received_requests().await.unwrap();
     let old = s.b.bearer();
     assert!(
         requests
             .iter()
             .all(|r| r.headers.get("authorization").unwrap().to_str().unwrap() != old),
-        "the near-expiry token reached Kong"
+        "the near-expiry token reached gateway"
     );
 }
 
@@ -1137,7 +1137,7 @@ async fn list_changed_in_between_is_not_overwritten() {
         .and(path("/rest/v1/addons"))
         .respond_with(ResponseTemplate::new(200).set_body_json(addon_rows()))
         .up_to_n_times(1)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let mut changed = addon_rows();
     changed.as_array_mut().unwrap().push(json!({
@@ -1198,7 +1198,7 @@ async fn failed_edit_keeps_entered_values() {
 // ---------------------------------------------------------------------------
 
 impl Setup {
-    /// The count of the visible add-ons of profile `n` (Kong answers
+    /// The count of the visible add-ons of profile `n` (gateway answers
     /// `status`, with `total` in `Content-Range`), called exactly `times`
     /// times when given.
     async fn addon_count(&self, n: u8, status: u16, total: u64, times: Option<u64>) {
@@ -1219,7 +1219,7 @@ impl Setup {
         if let Some(times) = times {
             mock = mock.expect(times);
         }
-        mock.mount(&self.kong).await;
+        mock.mount(&self.gateway).await;
     }
 
     /// Any count request is a failure.
@@ -1229,7 +1229,7 @@ impl Setup {
             .and(query_param("managed_by", "is.null"))
             .respond_with(ResponseTemplate::new(206))
             .expect(0)
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 }
@@ -1331,7 +1331,7 @@ async fn sidebar_addon_count_timeout_keeps_the_page() {
                 .insert_header("content-range", "0-0/3")
                 .set_delay(std::time::Duration::from_secs(5)),
         )
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let started = std::time::Instant::now();
     let response = s.send(s.b.get("/manage/quellen")).await;

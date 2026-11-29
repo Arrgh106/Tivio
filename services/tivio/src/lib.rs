@@ -45,7 +45,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub db: PgPool,
     pub gotrue: GoTrue,
-    /// Nuvio sync data through Kong, with the user's own token.
+    /// Nuvio sync data through gateway, with the user's own token.
     pub sync_api: SyncClient,
     pub login_limiter: Arc<LoginLimiter>,
     /// Library indexes and the TMDB client, shared by all add-on requests.
@@ -65,7 +65,7 @@ impl AppState {
             &config.service_role_key,
         );
         let tmdb = Arc::new(Tmdb::new(config.tmdb_api_key.clone()));
-        let sync_api = SyncClient::new(&config.kong_url, &config.anon_key);
+        let sync_api = SyncClient::new(&config.gateway_url, &config.anon_key);
         AppState {
             config: Arc::new(config),
             db,

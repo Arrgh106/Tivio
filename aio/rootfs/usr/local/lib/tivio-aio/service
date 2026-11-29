@@ -222,7 +222,7 @@ case "$name" in
         export JWT_SECRET
         export JWT_KEYS="${JWT_KEYS-}"
         export GOTRUE_URL=http://auth:9999
-        export KONG_URL=http://gateway:8000
+        export GATEWAY_URL=http://gateway:8000
         export ANON_KEY SERVICE_ROLE_KEY
         export TIVIO_SECRET_KEY="${TIVIO_SECRET_KEY:-}"
         export TIVIO_PUBLIC_URL="$SUPABASE_PUBLIC_URL"

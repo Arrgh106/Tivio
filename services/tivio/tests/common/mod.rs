@@ -47,8 +47,8 @@ pub fn config(db_url: &str, gotrue_url: &str) -> Config {
         gotrue_url: gotrue_url.to_owned(),
         anon_key: "anon-key".to_owned(),
         service_role_key: "service-key".to_owned(),
-        // Nothing listens there; tests that talk to Kong set a wiremock URL.
-        kong_url: "http://127.0.0.1:9".to_owned(),
+        // Nothing listens there; tests that talk to gateway set a wiremock URL.
+        gateway_url: "http://127.0.0.1:9".to_owned(),
         secret_key: SECRET_KEY,
         public_url: "https://tivio.example".to_owned(),
         tmdb_api_key: None,

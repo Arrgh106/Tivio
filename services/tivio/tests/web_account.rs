@@ -3,7 +3,7 @@
 //! `list_my_sessions` / `revoke_my_session` and GoTrue's
 //! `/logout?scope=others`, the `delete-account` edge function, and the
 //! password change through a GoTrue login and `PUT /user` — all with the
-//! signed-in user's own access token. wiremock plays Kong and GoTrue.
+//! signed-in user's own access token. wiremock plays gateway and GoTrue.
 
 mod common;
 
@@ -131,7 +131,7 @@ struct Setup {
     app: Router,
     db: PgPool,
     db_url: String,
-    kong: MockServer,
+    gateway: MockServer,
     gotrue: MockServer,
     user: UserId,
     email: String,
@@ -140,10 +140,10 @@ struct Setup {
 
 async fn setup(test: &str) -> Option<Setup> {
     let db_url = common::db_url(test)?;
-    let kong = MockServer::start().await;
+    let gateway = MockServer::start().await;
     let gotrue = MockServer::start().await;
     let mut config = common::config(&db_url, &gotrue.uri());
-    config.kong_url = kong.uri();
+    config.gateway_url = gateway.uri();
     let state = tivio::AppState::new(config, common::pool(&db_url).await);
     let db = state.db.clone();
     let (user, email) = common::create_user(&db_url).await;
@@ -151,7 +151,7 @@ async fn setup(test: &str) -> Option<Setup> {
         app: tivio::app(state, web::routes()),
         db,
         db_url: db_url.clone(),
-        kong,
+        gateway,
         gotrue,
         user,
         email,
@@ -172,7 +172,7 @@ impl Setup {
             .and(has_header("apikey", "anon-key"))
             .and(has_header("authorization", self.b.bearer().as_str()))
             .respond_with(ResponseTemplate::new(200).set_body_json(rows))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -320,14 +320,14 @@ async fn no_devices_shows_the_empty_state() {
 }
 
 #[tokio::test]
-async fn kong_failures_are_framed_not_echoed() {
-    let Some(s) = setup("kong_failures_are_framed_not_echoed").await else {
+async fn gateway_failures_are_framed_not_echoed() {
+    let Some(s) = setup("gateway_failures_are_framed_not_echoed").await else {
         return;
     };
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/list_my_sessions"))
         .respond_with(ResponseTemplate::new(500).set_body_string("geheimer Stacktrace"))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s.send(s.b.get(DEVICES)).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
@@ -348,7 +348,7 @@ async fn signing_out_a_device_revokes_its_session() {
         .and(body_json(json!({"p_session_id": TV_SESSION})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!(true)))
         .expect(1)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s
         .send(s.b.post("/manage/geraete/abmelden", &[("session_id", TV_SESSION)]))
@@ -372,7 +372,7 @@ async fn a_session_already_gone_is_reported() {
         .and(path("/rest/v1/rpc/revoke_my_session"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!(false)))
         .expect(1)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s
         .send(s.b.post("/manage/geraete/abmelden", &[("session_id", PHONE_SESSION)]))
@@ -394,7 +394,7 @@ async fn signing_out_this_session_logs_out_of_tivio() {
         .and(path("/rest/v1/rpc/revoke_my_session"))
         .respond_with(ResponseTemplate::new(400))
         .expect(0)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     Mock::given(method("POST"))
         .and(path("/logout"))
@@ -446,7 +446,7 @@ async fn invalid_session_ids_call_nothing() {
         .and(path("/rest/v1/rpc/revoke_my_session"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!(true)))
         .expect(0)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     for bad in [
         "",
@@ -539,7 +539,7 @@ async fn expect_delete_function(s: &Setup, times: u64) {
         .and(has_header("authorization", s.b.bearer().as_str()))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"success": true})))
         .expect(times)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
 }
 
@@ -623,7 +623,7 @@ async fn a_failed_deletion_keeps_the_account_and_audits_it() {
         .and(path("/functions/v1/delete-account"))
         .respond_with(ResponseTemplate::new(500).set_body_json(json!({"error": "geheim"})))
         .expect(1)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s
         .send(s.b.post("/manage/erweitert/konto-loeschen", &[("email", &s.email)]))

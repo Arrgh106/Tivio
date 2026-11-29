@@ -143,7 +143,7 @@ pub fn routes(kind: &'static ListKind) -> Router<AppState> {
         )
 }
 
-/// Runs `op` with the user's Kong access and adds a renewed session cookie.
+/// Runs `op` with the user's gateway access and adds a renewed session cookie.
 async fn handle(kind: &'static ListKind, req: SyncRequest, op: Op) -> Response {
     let api = req.api();
     let response = run(kind, &req, &api, op).await;

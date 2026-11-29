@@ -299,7 +299,7 @@ impl Upload {
     }
 }
 
-/// Runs `op` with the user's Kong access and adds a renewed session cookie.
+/// Runs `op` with the user's gateway access and adds a renewed session cookie.
 async fn handle(req: SyncRequest, op: Op) -> Response {
     let api = req.api();
     let response = match Ctx::load(&req, &api).await {

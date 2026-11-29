@@ -1,5 +1,5 @@
 //! Shared parts of the sync-data pages (Nuvio dashboard sections): calls to
-//! Kong on the user's behalf ([`UserApi`]), the profile selector
+//! Gateway on the user's behalf ([`UserApi`]), the profile selector
 //! (`?profil=N`, profiles 1–6 of the signed-in account) and the framed error
 //! pages, plus the scaffolding every sync page shares ([`SyncRequest`],
 //! [`SyncPage`]). Everything here acts on the signed-in account only, with
@@ -50,7 +50,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ProfileParam {
     }
 }
 
-/// Kong calls with the session's access token. A `401` is answered once per
+/// Gateway calls with the session's access token. A `401` is answered once per
 /// request by renewing the session through GoTrue and repeating the call;
 /// [`UserApi::finish`] then hands the renewed session to the browser. Only
 /// when GoTrue refuses the refresh does the call fail with
@@ -74,8 +74,8 @@ impl<'a> UserApi<'a> {
     }
 
     /// Whether GoTrue refused to renew the session during this request. Only
-    /// then is a [`SyncError::Unauthorized`] a reason to log out; a Kong
-    /// `401` after a successful renewal is Kong's problem, not the session's.
+    /// then is a [`SyncError::Unauthorized`] a reason to log out; a gateway
+    /// `401` after a successful renewal is gateway's problem, not the session's.
     pub fn session_ended(&self) -> bool {
         self.ended.load(Ordering::SeqCst)
     }
@@ -309,7 +309,7 @@ pub fn session_rejected() -> Response {
     response
 }
 
-/// Status and message for a failed Kong call (never the upstream text).
+/// Status and message for a failed gateway call (never the upstream text).
 pub fn failure_parts(t: &'static Texts, error: SyncError) -> (StatusCode, &'static str) {
     match error {
         SyncError::Forbidden => (StatusCode::FORBIDDEN, t.error_sync_forbidden),
@@ -344,7 +344,7 @@ pub fn error_page(
 /// The answer when a sync page cannot be shown at all: login when the
 /// session is over (GoTrue refused the refresh, see
 /// [`UserApi::session_ended`]), otherwise the framed page with a friendly
-/// message. A Kong `401` after a successful renewal keeps the session (R38).
+/// message. A gateway `401` after a successful renewal keeps the session (R38).
 pub fn failure(
     lang: Lang,
     account: &Account,
@@ -361,7 +361,7 @@ pub fn failure(
 }
 
 /// What every sync page request extracts: the account, its session for
-/// Kong and the `?profil=N` choice.
+/// Gateway and the `?profil=N` choice.
 pub struct SyncRequest {
     pub state: AppState,
     pub lang: Lang,
@@ -390,7 +390,7 @@ impl FromRequestParts<AppState> for SyncRequest {
 }
 
 impl SyncRequest {
-    /// Kong access for the user; hand the response to [`UserApi::finish`].
+    /// Gateway access for the user; hand the response to [`UserApi::finish`].
     pub fn api(&self) -> UserApi<'_> {
         UserApi::new(&self.state, self.session.clone())
     }

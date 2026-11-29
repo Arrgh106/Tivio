@@ -76,7 +76,7 @@ init (oneshot) -> db -> auth, rest, imgproxy, gateway
   schemas (base services first, then migrations).
 - `seed-avatars`: `tivio_seed_avatars` through the internal gateway.
 - `gateway`: `aio/gateway/Caddyfile` with `gateway-entrypoint.sh`, unchanged,
-  bound to `127.0.0.1:8000` (`TIVIO_GATEWAY_BIND_OPTION`). Tivio (`KONG_URL`)
+  bound to `127.0.0.1:8000` (`TIVIO_GATEWAY_BIND_OPTION`). Tivio (`GATEWAY_URL`)
   and the functions (`SUPABASE_URL`) use `http://gateway:8000`.
 - `caddy`: `aio/edge/Caddyfile` as the public listener
   (`/manage`, `/addon` -> Tivio, the API paths -> gateway).

@@ -6,7 +6,7 @@
 //!   for a while ([`CatalogCache`]).
 //! - Catalog images live in the public storage bucket `avatars`. Pages link
 //!   them as `/storage/v1/object/public/avatars/<file>` on Tivio's own
-//!   domain: behind the proxy that path belongs to Kong, in local mode Tivio
+//!   domain: behind the proxy that path belongs to gateway, in local mode Tivio
 //!   passes it through ([`crate::web::storage_routes`]).
 //! - Own image URLs are only accepted as plain `https://` URLs and are never
 //!   fetched by Tivio; only browsers and the apps load them.
@@ -24,7 +24,7 @@ pub const MAX_URL_LEN: usize = 2048;
 /// How long a loaded catalog is used before it is asked for again.
 const FRESH: Duration = Duration::from_secs(10 * 60);
 /// After a failed load the (empty) result is kept this long, so a missing
-/// Kong does not slow down every page.
+/// gateway does not slow down every page.
 const RETRY: Duration = Duration::from_secs(60);
 
 /// One entry of `get_avatar_catalog` (the fields used here).
@@ -196,7 +196,7 @@ impl CatalogCache {
     }
 }
 
-/// The catalog through Kong with the anon key, cached. Without Kong the
+/// The catalog through gateway with the anon key, cached. Without gateway the
 /// pages show initials and the catalog choice is not offered.
 pub async fn catalog(state: &crate::AppState) -> Arc<Catalog> {
     if let Some(catalog) = state.avatar_catalog.current() {
@@ -222,7 +222,7 @@ pub async fn catalog(state: &crate::AppState) -> Arc<Catalog> {
         .store(loaded.map(Catalog::from_entries))
 }
 
-/// [`catalog`], but only when `profiles` use a catalog figure (no Kong call
+/// [`catalog`], but only when `profiles` use a catalog figure (no gateway call
 /// otherwise).
 pub async fn catalog_for(state: &crate::AppState, profiles: &[crate::db::Profile]) -> Arc<Catalog> {
     if profiles.iter().any(|p| p.avatar_id.is_some()) {

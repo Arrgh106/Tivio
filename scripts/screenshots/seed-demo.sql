@@ -43,7 +43,7 @@ INSERT INTO public.profiles (user_id, profile_index, profile_id, name, avatar_co
 
 -- Sources:
 -- - Anna's Jellyfin, accepted (admin-owned). Its internal address lets the
---   source page list the Jellyfin users (mock-kong.js answers there).
+--   source page list the Jellyfin users (mock-gateway.js answers there).
 -- - Ben's Plex, submitted to the admin with a pool of three accesses.
 -- - Anna's IPTV (Xtream), accepted; the logins live in the accesses only.
 INSERT INTO tivio.sources (id, owner_user_id, type, name, internal_url, public_url, secret_enc, status, created_at) VALUES

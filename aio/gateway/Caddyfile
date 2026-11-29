@@ -18,8 +18,8 @@
 	{$TIVIO_GATEWAY_BIND_OPTION}
 }
 
-# kong_error STATUS MESSAGE: Kong's own JSON error body.
-(kong_error) {
+# json_error STATUS MESSAGE: Kong's own JSON error body.
+(json_error) {
 	header Content-Type "application/json; charset=utf-8"
 	respond `{
   "message":"{args[1]}",
@@ -34,19 +34,19 @@
 	vars @apikey_header gw_key "{http.request.header.apikey}"
 	handle @apikey_duplicate_header {
 		header WWW-Authenticate Key
-		import kong_error 401 "Duplicate API key found"
+		import json_error 401 "Duplicate API key found"
 	}
 	handle @apikey_duplicate_query {
 		header WWW-Authenticate Key
-		import kong_error 401 "Duplicate API key found"
+		import json_error 401 "Duplicate API key found"
 	}
 	handle @apikey_missing {
 		header WWW-Authenticate Key
-		import kong_error 401 "No API key found in request"
+		import json_error 401 "No API key found in request"
 	}
 	handle @apikey_unknown {
 		header WWW-Authenticate Key
-		import kong_error 401 "Unauthorized"
+		import json_error 401 "Unauthorized"
 	}
 }
 
@@ -236,7 +236,7 @@
 		handle @realtime {
 			header >Access-Control-Allow-Origin *
 			import key_auth
-			import kong_error 503 "name resolution failed"
+			import json_error 503 "name resolution failed"
 		}
 
 		# Storage: no apikey check (S3 requests carry none). After the
@@ -262,7 +262,7 @@
 		handle {
 			header >Access-Control-Allow-Origin *
 			header WWW-Authenticate `Basic realm="service"`
-			import kong_error 401 "Unauthorized"
+			import json_error 401 "Unauthorized"
 		}
 	}
 
@@ -274,10 +274,10 @@
 		header @cors >Access-Control-Allow-Origin *
 		@timeout expression `{http.error.status_code} == 504`
 		handle @timeout {
-			import kong_error 504 "The upstream server is timing out"
+			import json_error 504 "The upstream server is timing out"
 		}
 		handle {
-			import kong_error 502 "An invalid response was received from the upstream server"
+			import json_error 502 "An invalid response was received from the upstream server"
 		}
 	}
 }

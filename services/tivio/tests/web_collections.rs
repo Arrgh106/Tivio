@@ -1,6 +1,6 @@
 //! Collections (Nuvio dashboard section "Collections"): the profile's
 //! collections JSON through `sync_pull_collections` / `sync_push_collections`
-//! with the signed-in user's own access token. wiremock plays Kong (and an
+//! with the signed-in user's own access token. wiremock plays gateway (and an
 //! add-on server) and checks the token and the exact payloads.
 
 mod common;
@@ -160,22 +160,22 @@ impl Browser {
 
 struct Setup {
     app: Router,
-    kong: MockServer,
+    gateway: MockServer,
     user: UserId,
     b: Browser,
 }
 
 async fn setup(test: &str) -> Option<Setup> {
     let db_url = common::db_url(test)?;
-    let kong = MockServer::start().await;
+    let gateway = MockServer::start().await;
     let gotrue = MockServer::start().await;
     let mut config = common::config(&db_url, &gotrue.uri());
-    config.kong_url = kong.uri();
+    config.gateway_url = gateway.uri();
     let state = tivio::AppState::new(config, common::pool(&db_url).await);
     let (user, _) = common::create_user(&db_url).await;
     Some(Setup {
         app: tivio::app(state, web::routes()),
-        kong,
+        gateway,
         user,
         b: browser(user),
     })
@@ -243,7 +243,7 @@ impl Setup {
                 {"profile_index": 2, "name": "Kinder", "uses_primary_addons": false},
                 {"profile_index": 3, "name": "Gast", "uses_primary_addons": true}
             ])))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -261,7 +261,7 @@ impl Setup {
             .and(has_header("authorization", self.b.bearer().as_str()))
             .and(body_json(json!({"p_profile_id": profile})))
             .respond_with(ResponseTemplate::new(200).set_body_json(answer))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -276,7 +276,7 @@ impl Setup {
             ))
             .respond_with(ResponseTemplate::new(204))
             .expect(times)
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -286,7 +286,7 @@ impl Setup {
             .and(path("/rest/v1/rpc/sync_push_collections"))
             .and(has_header("authorization", self.b.bearer().as_str()))
             .respond_with(ResponseTemplate::new(204))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -295,13 +295,13 @@ impl Setup {
             .and(path("/rest/v1/rpc/sync_push_collections"))
             .respond_with(ResponseTemplate::new(204))
             .expect(0)
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
     /// The bodies of all pushes.
     async fn pushed(&self) -> Vec<Value> {
-        self.kong
+        self.gateway
             .received_requests()
             .await
             .unwrap()
@@ -318,9 +318,9 @@ impl Setup {
         bodies[0]["p_collections_json"].clone()
     }
 
-    /// Profile `profile`'s add-on list: one add-on served by the Kong mock.
+    /// Profile `profile`'s add-on list: one add-on served by the gateway mock.
     async fn addons(&self, profile: i16) {
-        let manifest = format!("{}/demo/manifest.json", self.kong.uri());
+        let manifest = format!("{}/demo/manifest.json", self.gateway.uri());
         Mock::given(method("GET"))
             .and(path("/rest/v1/addons"))
             .and(query_param("profile_id", format!("eq.{profile}")))
@@ -329,7 +329,7 @@ impl Setup {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 {"id": "a1", "url": manifest, "name": "Demo", "enabled": true, "sort_order": 0}
             ])))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
         Mock::given(method("GET"))
             .and(path("/demo/manifest.json"))
@@ -343,7 +343,7 @@ impl Setup {
                      "extra": [{"name": "search", "isRequired": true}]}
                 ]
             })))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -1273,8 +1273,8 @@ async fn changes_on_stale_data_are_refused() {
 }
 
 #[tokio::test]
-async fn kong_failures_are_not_echoed() {
-    let Some(s) = setup("kong_failures_are_not_echoed").await else {
+async fn gateway_failures_are_not_echoed() {
+    let Some(s) = setup("gateway_failures_are_not_echoed").await else {
         return;
     };
     s.profiles().await;
@@ -1282,7 +1282,7 @@ async fn kong_failures_are_not_echoed() {
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/sync_push_collections"))
         .respond_with(ResponseTemplate::new(400).set_body_string("GEHEIMER-UPSTREAM-TEXT"))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let response = s
         .send(s.b.post(
@@ -1478,13 +1478,13 @@ async fn manifests_are_cached_between_page_views() {
     };
     s.profiles().await;
     s.collections(1, Some(stored())).await;
-    let manifest = format!("{}/cache/manifest.json", s.kong.uri());
+    let manifest = format!("{}/cache/manifest.json", s.gateway.uri());
     Mock::given(method("GET"))
         .and(path("/rest/v1/addons"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"id": "a1", "url": manifest, "name": "Demo", "enabled": true, "sort_order": 0}
         ])))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     Mock::given(method("GET"))
         .and(path("/cache/manifest.json"))
@@ -1493,7 +1493,7 @@ async fn manifests_are_cached_between_page_views() {
             "catalogs": [{"type": "movie", "id": "top", "name": "Top-Filme"}]
         })))
         .expect(1)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     for uri in [
         "/manage/sammlungen/collection-aaaa1111?profil=1",

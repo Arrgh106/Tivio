@@ -223,7 +223,7 @@ struct Ctx<'a> {
     platform: Platform,
     schema: &'static Schema,
     blob: Value,
-    /// `updated_at` as Kong sent it (empty without a stored snapshot).
+    /// `updated_at` as gateway sent it (empty without a stored snapshot).
     stand: String,
 }
 

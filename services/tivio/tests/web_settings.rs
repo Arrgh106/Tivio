@@ -1,7 +1,7 @@
 //! TV and mobile settings (Nuvio dashboard sections "TV Settings" and
 //! "Mobile Settings"): the profile's settings snapshot through
 //! `sync_pull_profile_settings_blob` / `sync_push_profile_settings_blob_guarded`
-//! with the signed-in user's own access token. wiremock plays Kong and checks
+//! with the signed-in user's own access token. wiremock plays gateway and checks
 //! the token and the exact payloads.
 
 mod common;
@@ -80,22 +80,22 @@ impl Browser {
 
 struct Setup {
     app: Router,
-    kong: MockServer,
+    gateway: MockServer,
     user: UserId,
     b: Browser,
 }
 
 async fn setup(test: &str) -> Option<Setup> {
     let db_url = common::db_url(test)?;
-    let kong = MockServer::start().await;
+    let gateway = MockServer::start().await;
     let gotrue = MockServer::start().await;
     let mut config = common::config(&db_url, &gotrue.uri());
-    config.kong_url = kong.uri();
+    config.gateway_url = gateway.uri();
     let state = tivio::AppState::new(config, common::pool(&db_url).await);
     let (user, _) = common::create_user(&db_url).await;
     Some(Setup {
         app: tivio::app(state, web::routes()),
-        kong,
+        gateway,
         user,
         b: browser(user),
     })
@@ -157,7 +157,7 @@ impl Setup {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!([
                 {"profile_index": 2, "name": "Kinder"}
             ])))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -176,7 +176,7 @@ impl Setup {
                 json!({"p_platform": platform, "p_profile_id": profile}),
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(answer))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -191,7 +191,7 @@ impl Setup {
                 ResponseTemplate::new(200).set_body_json(json!("2026-11-28T08:00:00+00:00")),
             )
             .expect(1)
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -200,7 +200,7 @@ impl Setup {
             .and(path("/rest/v1/rpc/sync_push_profile_settings_blob_guarded"))
             .respond_with(ResponseTemplate::new(200))
             .expect(0)
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -212,7 +212,7 @@ impl Setup {
             .and(has_header("authorization", self.b.bearer().as_str()))
             .and(body_json(json!({"p_profile_id": 1})))
             .respond_with(ResponseTemplate::new(200).set_body_json(rows))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -225,7 +225,7 @@ impl Setup {
             .and(body_json(args))
             .respond_with(ResponseTemplate::new(204))
             .expect(times)
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -235,7 +235,7 @@ impl Setup {
             .and(path(format!("/rest/v1/rpc/{name}")))
             .respond_with(ResponseTemplate::new(204))
             .expect(0)
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -245,7 +245,7 @@ impl Setup {
             Mock::given(method("GET"))
                 .and(path(format!("/rest/v1/{table}")))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-                .mount(&self.kong)
+                .mount(&self.gateway)
                 .await;
         }
     }
@@ -490,12 +490,12 @@ async fn playback_offers_the_profiles_addons() {
             {"id": "a2", "url": "https://aus.example/manifest.json", "name": "Aus",
              "enabled": false, "sort_order": 1}
         ])))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     Mock::given(method("GET"))
         .and(path("/rest/v1/plugins"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
 
     let html = body_text(s.send(s.b.get(&format!("{TV}?kategorie=wiedergabe"))).await).await;
@@ -609,7 +609,7 @@ async fn mobile_save_changes_one_payload_key() {
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/sync_push_profile_settings_blob_guarded"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!(UPDATED)))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
 
     let response = s
@@ -627,7 +627,7 @@ async fn mobile_save_changes_one_payload_key() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
 
     let pushes: Vec<Value> = s
-        .kong
+        .gateway
         .received_requests()
         .await
         .unwrap()
@@ -708,12 +708,12 @@ async fn out_of_range_values_are_refused_and_kept() {
     Mock::given(method("GET"))
         .and(path("/rest/v1/addons"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     Mock::given(method("GET"))
         .and(path("/rest/v1/plugins"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
 
     let response = s
@@ -763,7 +763,7 @@ async fn conflict_keeps_the_edits() {
             "message": "Settings changed on another device. Reload and try again."
         })))
         .expect(1)
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
 
     let form = appearance_form(UPDATED, true);
@@ -842,15 +842,15 @@ async fn invalid_profile_and_unknown_fields() {
 }
 
 #[tokio::test]
-async fn kong_failures_are_not_echoed() {
-    let Some(s) = setup("kong_failures_are_not_echoed").await else {
+async fn gateway_failures_are_not_echoed() {
+    let Some(s) = setup("gateway_failures_are_not_echoed").await else {
         return;
     };
     s.profiles().await;
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/sync_pull_profile_settings_blob"))
         .respond_with(ResponseTemplate::new(500).set_body_string("interner Fehler xyz"))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
 
     let response = s.send(s.b.get(TV)).await;

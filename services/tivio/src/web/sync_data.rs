@@ -3,7 +3,7 @@
 //! of the overview.
 //!
 //! Every call is one the Nuvio dashboard makes, with the user's own access
-//! token through Kong (spec 7.9, ruling R28); the RPCs record the sync
+//! token through gateway (spec 7.9, ruling R28); the RPCs record the sync
 //! events, so the apps pick the changes up:
 //!
 //! - Progress: `sync_pull_watch_progress` (`p_limit` 50 for the list, without
@@ -151,7 +151,7 @@ fn section_routes(section: Section) -> Router<AppState> {
         )
 }
 
-/// Runs `op` with the user's Kong access and adds a renewed session cookie.
+/// Runs `op` with the user's gateway access and adds a renewed session cookie.
 async fn handle(section: Section, req: SyncRequest, op: Op) -> Response {
     let api = req.api();
     let response = run(section, &req, &api, op).await;
@@ -344,7 +344,7 @@ struct Ctx<'a> {
 
 /// Why "delete all" did not finish.
 enum ClearError {
-    Kong(SyncError),
+    Gateway(SyncError),
     /// Rows remain that the RPC does not remove.
     Incomplete,
 }
@@ -390,7 +390,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// A write failed: back to the list with a friendly message.
-    /// Only a refused refresh ends the session; a Kong `401` after a
+    /// Only a refused refresh ends the session; a gateway `401` after a
     /// successful renewal is a sync error like any other (R38).
     async fn write_failed(&self, error: SyncError, view: &View, form: &FormState) -> Response {
         if error == SyncError::Unauthorized && self.api().session_ended() {
@@ -557,7 +557,7 @@ impl<'a> Ctx<'a> {
         let (view, form) = (View::default(), FormState::default());
         match result {
             Ok(()) => self.back(&ItemForm::default()),
-            Err(ClearError::Kong(e)) => self.write_failed(e, &view, &form).await,
+            Err(ClearError::Gateway(e)) => self.write_failed(e, &view, &form).await,
             Err(ClearError::Incomplete) => {
                 self.show(
                     StatusCode::CONFLICT,
@@ -570,7 +570,7 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    // --- Kong calls --------------------------------------------------------
+    // --- gateway calls --------------------------------------------------------
 
     async fn pull_progress(&self, limit: Option<usize>) -> Result<Vec<ProgressRow>, SyncError> {
         let mut args = json!({"p_profile_id": self.profil()});
@@ -618,7 +618,7 @@ impl<'a> Ctx<'a> {
     async fn clear(&self) -> Result<(), ClearError> {
         let mut deleted: HashSet<String> = HashSet::new();
         for _ in 0..MAX_ROUNDS {
-            let (left, keys) = self.clear_pull().await.map_err(ClearError::Kong)?;
+            let (left, keys) = self.clear_pull().await.map_err(ClearError::Gateway)?;
             if left == 0 {
                 return Ok(());
             }
@@ -629,7 +629,9 @@ impl<'a> Ctx<'a> {
             if fresh.is_empty() {
                 return Err(ClearError::Incomplete);
             }
-            self.clear_delete(&fresh).await.map_err(ClearError::Kong)?;
+            self.clear_delete(&fresh)
+                .await
+                .map_err(ClearError::Gateway)?;
         }
         Err(ClearError::Incomplete)
     }

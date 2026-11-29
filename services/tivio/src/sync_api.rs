@@ -1,17 +1,17 @@
 //! Client for the Nuvio sync data: the same Supabase interfaces the Nuvio
-//! account dashboard uses, reached through Kong with the anon key and the
+//! account dashboard uses, reached through gateway with the anon key and the
 //! signed-in user's own access token (spec 7.9, ruling R28). Row-level
 //! security, the sync events and the validation of the RPCs apply exactly as
 //! for the apps; Tivio never touches these tables as `tivio_app`.
 //!
-//! - [`SyncClient::rpc`]: PostgREST RPC, `POST {kong}/rest/v1/rpc/{name}`
+//! - [`SyncClient::rpc`]: PostgREST RPC, `POST {gateway}/rest/v1/rpc/{name}`
 //! - [`SyncClient::select`]: PostgREST table read under RLS,
-//!   `GET {kong}/rest/v1/{table}?{query}` (the dashboard lists add-ons and
+//!   `GET {gateway}/rest/v1/{table}?{query}` (the dashboard lists add-ons and
 //!   plugins this way)
 //! - [`SyncClient::count`]: exact row count under RLS, the same read with
 //!   `Prefer: count=exact` and `Range: 0-0` (the dashboard counts the
 //!   watched history this way)
-//! - [`SyncClient::function`]: edge function, `POST {kong}/functions/v1/{name}`
+//! - [`SyncClient::function`]: edge function, `POST {gateway}/functions/v1/{name}`
 //!
 //! Access tokens, request bodies and upstream responses never appear in
 //! errors or logs.
@@ -23,10 +23,10 @@ use reqwest::{Client, Method, RequestBuilder, StatusCode, redirect};
 use serde::de::DeserializeOwned;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
-/// Largest response accepted from Kong.
+/// Largest response accepted from gateway.
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
-/// What went wrong talking to Kong; never carries tokens or upstream text.
+/// What went wrong talking to gateway; never carries tokens or upstream text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SyncError {
     /// 401: the access token is not accepted (the session is useless).
@@ -46,10 +46,10 @@ pub enum SyncError {
     Decode,
 }
 
-/// Kong client; cheap to clone.
+/// Gateway client; cheap to clone.
 #[derive(Clone)]
 pub struct SyncClient {
-    kong_url: String,
+    gateway_url: String,
     anon_key: String,
     http: Client,
 }
@@ -57,7 +57,7 @@ pub struct SyncClient {
 impl fmt::Debug for SyncClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SyncClient")
-            .field("kong_url", &self.kong_url)
+            .field("gateway_url", &self.gateway_url)
             .finish_non_exhaustive()
     }
 }
@@ -72,14 +72,14 @@ fn valid_name(name: &str) -> bool {
 }
 
 impl SyncClient {
-    pub fn new(kong_url: &str, anon_key: &str) -> SyncClient {
+    pub fn new(gateway_url: &str, anon_key: &str) -> SyncClient {
         let http = Client::builder()
             .timeout(TIMEOUT)
             .redirect(redirect::Policy::none())
             .build()
             .expect("reqwest client");
         SyncClient {
-            kong_url: kong_url.trim_end_matches('/').to_owned(),
+            gateway_url: gateway_url.trim_end_matches('/').to_owned(),
             anon_key: anon_key.to_owned(),
             http,
         }
@@ -87,7 +87,7 @@ impl SyncClient {
 
     fn request(&self, method: Method, path: &str, access_token: &str) -> RequestBuilder {
         self.http
-            .request(method, format!("{}{path}", self.kong_url))
+            .request(method, format!("{}{path}", self.gateway_url))
             .header("apikey", &self.anon_key)
             .bearer_auth(access_token)
     }
@@ -129,7 +129,7 @@ impl SyncClient {
     }
 
     /// Counts the rows of `table` matching `query` from the `Content-Range`
-    /// answer (`0-0/123`); `None` when Kong sends no total.
+    /// answer (`0-0/123`); `None` when gateway sends no total.
     pub async fn count(
         &self,
         access_token: &str,
@@ -182,7 +182,7 @@ impl SyncClient {
         }
         let request = self.http.get(format!(
             "{}{}{file}",
-            self.kong_url,
+            self.gateway_url,
             crate::avatars::STORAGE_PREFIX
         ));
         let mut response = self.execute(request, "avatars").await?;
@@ -225,13 +225,13 @@ impl SyncClient {
             tracing::warn!(
                 call = what,
                 timeout = e.is_timeout(),
-                "Kong nicht erreichbar"
+                "gateway nicht erreichbar"
             );
             SyncError::Unavailable
         })?;
         let status = response.status();
         if !status.is_success() {
-            tracing::info!(call = what, status = status.as_u16(), "Kong lehnte ab");
+            tracing::info!(call = what, status = status.as_u16(), "gateway lehnte ab");
             return Err(match status {
                 StatusCode::UNAUTHORIZED => SyncError::Unauthorized,
                 StatusCode::FORBIDDEN => SyncError::Forbidden,
@@ -262,7 +262,7 @@ impl SyncClient {
             &body
         };
         serde_json::from_slice(body).map_err(|_| {
-            tracing::warn!(call = what, "Kong-Antwort nicht lesbar");
+            tracing::warn!(call = what, "gateway-Antwort nicht lesbar");
             SyncError::Decode
         })
     }
@@ -297,9 +297,9 @@ mod tests {
 
     #[test]
     fn debug_hides_the_anon_key() {
-        let client = SyncClient::new("http://kong:8000/", "geheimer-anon-key");
+        let client = SyncClient::new("http://gateway:8000/", "geheimer-anon-key");
         let debug = format!("{client:?}");
-        assert!(debug.contains("http://kong:8000"));
+        assert!(debug.contains("http://gateway:8000"));
         assert!(!debug.contains("geheimer-anon-key"));
     }
 }

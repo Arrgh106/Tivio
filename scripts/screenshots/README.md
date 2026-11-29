@@ -11,7 +11,7 @@ taken as Anna.
 | --- | --- |
 | `seed-demo.sql` | Demo accounts and profiles (most with a catalog avatar); Anna's accepted Jellyfin and IPTV with accesses granted to Anna, the grandparents and the neighbours; Ben's Plex, submitted with a pool of accesses (run on an empty database) |
 | `mock-gotrue.js` | GoTrue stand-in on `127.0.0.1:8091`: any password, HS256 tokens, user id by e-mail |
-| `mock-kong.js` | Kong stand-in on `127.0.0.1:8092` (sync data: profiles, add-ons, plugins, counters, progress, library; the avatar catalog of migration 5 and its images from `assets/avatars`) and a Jellyfin stand-in on `localhost:8096` (user list) |
+| `mock-gateway.js` | gateway stand-in on `127.0.0.1:8092` (sync data: profiles, add-ons, plugins, counters, progress, library; the avatar catalog of migration 5 and its images from `assets/avatars`) and a Jellyfin stand-in on `localhost:8096` (user list) |
 | `capture.mjs` | Logs in with Playwright and writes the PNGs |
 
 ## Run
@@ -27,13 +27,13 @@ MSYS_NO_PATHCONV=1 docker exec -i tivio-demodb \
 
 # 2. The mocks (each in its own terminal, or with &)
 node scripts/screenshots/mock-gotrue.js &
-node scripts/screenshots/mock-kong.js &
+node scripts/screenshots/mock-gateway.js &
 
 # 3. Tivio against the demo database and the mocks
 (cd services/tivio && \
   DATABASE_URL=postgres://tivio_app:test@127.0.0.1:55433/postgres \
   JWT_SECRET=local-dev-jwt-secret-with-32-characters \
-  GOTRUE_URL=http://127.0.0.1:8091 KONG_URL=http://127.0.0.1:8092 \
+  GOTRUE_URL=http://127.0.0.1:8091 GATEWAY_URL=http://127.0.0.1:8092 \
   ANON_KEY=demo-anon SERVICE_ROLE_KEY=demo-service \
   TIVIO_SECRET_KEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff \
   TIVIO_PUBLIC_URL=http://localhost:8080 TIVIO_LISTEN=127.0.0.1:8080 \
@@ -58,7 +58,7 @@ Notes:
   `Origin` of form posts against it, and the browser accepts the `Secure`
   session cookie on `localhost`.
 - The Jellyfin source's internal address `http://localhost:8096` points at
-  the Jellyfin stand-in in `mock-kong.js`; it lists the server's users on the
+  the Jellyfin stand-in in `mock-gateway.js`; it lists the server's users on the
   source page.
 
 ## Clean up

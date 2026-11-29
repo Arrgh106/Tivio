@@ -17,7 +17,7 @@
 //! - every other page: profile 1, the account's main profile (the default of
 //!   `?profil=N` on the sync pages).
 //!
-//! The count is the PostgREST count the Nuvio dashboard uses, through Kong
+//! The count is the PostgREST count the Nuvio dashboard uses, through gateway
 //! with the user's own access token (R28), for the add-ons the add-ons page
 //! lists (not the managed one). The session middleware has already renewed
 //! an expiring token; no refresh happens here, so it cannot race the
@@ -154,7 +154,7 @@ async fn submissions(state: &AppState, user: UserId) -> Option<i64> {
     }
 }
 
-/// The visible add-ons of `profile` through Kong; `None` on any failure.
+/// The visible add-ons of `profile` through gateway; `None` on any failure.
 async fn fetch(state: &AppState, session: Option<(UserId, String)>, profile: i16) -> Option<u64> {
     let (user, token) = session?;
     let query = super::sync_list::visible_addons_query(user, profile);

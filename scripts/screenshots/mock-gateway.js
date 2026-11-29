@@ -1,16 +1,16 @@
-// Kong stand-in for the screenshots only: answers the Supabase calls of the
+// Gateway stand-in for the screenshots only: answers the Supabase calls of the
 // sync-data pages (overview counters, add-ons, plugins, progress, library)
 // with demo data, plus a tiny Jellyfin server for the source edit page.
 // Shapes follow the wiremock fixtures in services/tivio/tests/web_*.rs.
 //
-//   node scripts/screenshots/mock-kong.js
-//     Kong      http://127.0.0.1:8092  (KONG_URL)
+//   node scripts/screenshots/mock-gateway.js
+//     Gateway      http://127.0.0.1:8092  (GATEWAY_URL)
 //     Jellyfin  http://localhost:8096  (internal address of the demo source)
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
 
-const KONG_PORT = Number(process.env.MOCK_KONG_PORT || 8092);
+const GATEWAY_PORT = Number(process.env.MOCK_GATEWAY_PORT || 8092);
 const JELLYFIN_PORT = Number(process.env.MOCK_JELLYFIN_PORT || 8096);
 const MINUTE = 60 * 1000;
 const now = () => Date.now();
@@ -179,7 +179,7 @@ http
       raw += chunk;
     });
     req.on('end', () => {
-      const url = new URL(req.url, 'http://kong');
+      const url = new URL(req.url, 'http://gateway');
       let args = {};
       try {
         args = JSON.parse(raw || '{}');
@@ -209,7 +209,7 @@ http
       return json(res, 404, { message: 'not mocked' });
     });
   })
-  .listen(KONG_PORT, '127.0.0.1', () => console.log(`mock Kong on http://127.0.0.1:${KONG_PORT}`));
+  .listen(GATEWAY_PORT, '127.0.0.1', () => console.log(`mock gateway on http://127.0.0.1:${GATEWAY_PORT}`));
 
 // Jellyfin: the users the source edit page offers for a profile's access.
 function jellyfin(req, res) {

@@ -214,7 +214,7 @@ fn own_session(state: &AppState, api: &UserApi<'_>) -> Option<uuid::Uuid> {
 }
 
 /// The page cannot be shown: login when the session is over (a refused
-/// refresh), otherwise the framed message. A Kong `401` after a successful
+/// refresh), otherwise the framed message. A gateway `401` after a successful
 /// renewal is not a reason to log out (R38).
 fn failure(lang: Lang, account: &Account, api: &UserApi<'_>, error: SyncError) -> Response {
     sync::failure(

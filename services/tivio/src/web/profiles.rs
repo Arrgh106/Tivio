@@ -310,7 +310,7 @@ fn views(
                 if catalog.get(id).is_some() {
                     ("catalog", id.to_owned(), String::new(), false)
                 } else {
-                    // Without a catalog (Kong down) nothing can be judged.
+                    // Without a catalog (gateway down) nothing can be judged.
                     ("", String::new(), String::new(), !catalog.is_empty())
                 }
             } else {
@@ -394,14 +394,14 @@ pub async fn overview(
         Err(e) => return internal(lang, e),
     };
     // The sync counters (Nuvio's overview); the admin does not see another
-    // account's sync data. Without Kong the Tivio parts still show.
+    // account's sync data. Without gateway the Tivio parts still show.
     let api = UserApi::new(&state, session);
     let (mut sync, mut sync_error) = (None, None);
     if !scope.admin {
         let tz = &state.config.timezone;
         match sync_data::overview_summary(&api, scope.target, lang, tz, profil.unwrap_or(1)).await {
             Ok(summary) => sync = Some(summary),
-            // Only GoTrue ends the session; a Kong 401 after a successful
+            // Only GoTrue ends the session; a gateway 401 after a successful
             // renewal must not log out (that would loop), it is a notice.
             Err(SyncError::Unauthorized) if api.session_ended() => {
                 return sync::session_rejected();
@@ -458,7 +458,7 @@ struct ProfilesTemplate<'a> {
     can_add: bool,
     error: Option<&'a str>,
     profiles: Vec<ProfileView>,
-    /// The avatar catalog by category (empty without Kong).
+    /// The avatar catalog by category (empty without gateway).
     groups: Vec<AvatarGroup>,
     static_prefix: &'static str,
     asset_version: &'static str,

@@ -185,7 +185,7 @@ async fn seventh_profile_rejected() {
 
 #[tokio::test]
 async fn create_and_edit_validate_input() {
-    let Some(s) = setup_kong("create_and_edit_validate_input").await else {
+    let Some(s) = setup_gateway("create_and_edit_validate_input").await else {
         return;
     };
     let (state, user, app, b) = (s.state.clone(), s.user, s.app.clone(), &s.b);
@@ -823,7 +823,7 @@ async fn asset_links_carry_content_hash() {
 
 // ---------------------------------------------------------------------------
 // Profile dialog like the Nuvio dashboard: avatar, shared setup, PIN.
-// wiremock plays Kong; the owner writes through the dashboard's RPCs, the
+// wiremock plays gateway; the owner writes through the dashboard's RPCs, the
 // admin writes another account's profiles in the database.
 // ---------------------------------------------------------------------------
 
@@ -834,21 +834,21 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const MAX: &str = "/storage/v1/object/public/avatars/avatar_linear_purple_v3.png";
 const LIN: &str = "/storage/v1/object/public/avatars/avatar_linear_teal_v3.png";
 
-struct KongSetup {
+struct GatewaySetup {
     db_url: String,
     app: Router,
-    kong: MockServer,
+    gateway: MockServer,
     state: tivio::AppState,
     user: UserId,
     b: Browser,
     token: String,
 }
 
-async fn setup_kong(test: &str) -> Option<KongSetup> {
+async fn setup_gateway(test: &str) -> Option<GatewaySetup> {
     let db_url = common::db_url(test)?;
-    let kong = MockServer::start().await;
+    let gateway = MockServer::start().await;
     let mut config = common::config(&db_url, "http://127.0.0.1:9");
-    config.kong_url = kong.uri();
+    config.gateway_url = gateway.uri();
     let state = tivio::AppState::new(config, common::pool(&db_url).await);
     let (user, _) = common::create_user(&db_url).await;
     let token = common::access_token(user, 3600);
@@ -862,10 +862,10 @@ async fn setup_kong(test: &str) -> Option<KongSetup> {
         cookie: set_cookie.split(';').next().unwrap().to_owned(),
         csrf: session::csrf_token(&common::SECRET_KEY, &session.session_id),
     };
-    Some(KongSetup {
+    Some(GatewaySetup {
         db_url,
         app: app(state.clone()),
-        kong,
+        gateway,
         state,
         user,
         b,
@@ -875,7 +875,7 @@ async fn setup_kong(test: &str) -> Option<KongSetup> {
 
 /// `get_avatar_catalog` as the baseline returns it (two of its entries and a
 /// broken one); the catalog is public, so Tivio asks with the anon key.
-async fn mount_catalog(kong: &MockServer) {
+async fn mount_catalog(gateway: &MockServer) {
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/get_avatar_catalog"))
         .and(has_header("apikey", "anon-key"))
@@ -894,7 +894,7 @@ async fn mount_catalog(kong: &MockServer) {
              "sort_order": 99, "is_active": true, "created_at": "2026-03-24T05:39:36Z",
              "bg_color": "red"}
         ])))
-        .mount(kong)
+        .mount(gateway)
         .await;
 }
 
@@ -928,7 +928,7 @@ fn patch_body(
     })
 }
 
-impl KongSetup {
+impl GatewaySetup {
     async fn send(&self, request: Request<Body>) -> Response {
         self.app.clone().oneshot(request).await.unwrap()
     }
@@ -946,7 +946,7 @@ impl KongSetup {
             .respond_with(answer)
             .expect(1)
             .named(name)
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -957,7 +957,7 @@ impl KongSetup {
             .respond_with(ResponseTemplate::new(204))
             .expect(0)
             .named(format!("kein {name}"))
-            .mount(&self.kong)
+            .mount(&self.gateway)
             .await;
     }
 
@@ -992,10 +992,10 @@ async fn avatar_columns(
 
 #[tokio::test]
 async fn catalog_avatar_is_saved_through_the_rpc_and_shown() {
-    let Some(s) = setup_kong("catalog_avatar_is_saved_through_the_rpc_and_shown").await else {
+    let Some(s) = setup_gateway("catalog_avatar_is_saved_through_the_rpc_and_shown").await else {
         return;
     };
-    mount_catalog(&s.kong).await;
+    mount_catalog(&s.gateway).await;
     insert_profile(&s.state.db, s.user, 2, "Lea").await;
 
     // The dialog offers the catalog grouped by category, as images.
@@ -1083,10 +1083,10 @@ async fn catalog_avatar_is_saved_through_the_rpc_and_shown() {
 
 #[tokio::test]
 async fn custom_avatar_url_must_be_https() {
-    let Some(s) = setup_kong("custom_avatar_url_must_be_https").await else {
+    let Some(s) = setup_gateway("custom_avatar_url_must_be_https").await else {
         return;
     };
-    mount_catalog(&s.kong).await;
+    mount_catalog(&s.gateway).await;
     insert_profile(&s.state.db, s.user, 2, "Lea").await;
     s.expect_rpc(
         "sync_patch_profile",
@@ -1152,7 +1152,7 @@ async fn custom_avatar_url_must_be_https() {
     .bind(s.user)
     .bind(format!(
         "{}/eigen.png?a=1&b=\"2\"",
-        s.kong.uri().replace("http://", "https://")
+        s.gateway.uri().replace("http://", "https://")
     ))
     .execute(&s.state.db)
     .await
@@ -1161,7 +1161,7 @@ async fn custom_avatar_url_must_be_https() {
     assert!(html.contains("/eigen.png?a=1&#38;b=&#34;2&#34;"), "{html}");
     assert!(!html.contains("b=\"2\""), "{html}");
     assert!(html.contains(r#"referrerpolicy="no-referrer""#), "{html}");
-    let requests = s.kong.received_requests().await.unwrap();
+    let requests = s.gateway.received_requests().await.unwrap();
     assert!(
         requests.iter().all(|r| !r.url.path().contains("eigen.png")),
         "Tivio fetched the custom avatar"
@@ -1170,10 +1170,10 @@ async fn custom_avatar_url_must_be_https() {
 
 #[tokio::test]
 async fn initials_clear_avatar_id_and_url() {
-    let Some(s) = setup_kong("initials_clear_avatar_id_and_url").await else {
+    let Some(s) = setup_gateway("initials_clear_avatar_id_and_url").await else {
         return;
     };
-    mount_catalog(&s.kong).await;
+    mount_catalog(&s.gateway).await;
     // Owner: profile 1 has no row yet; Tivio creates it (like the apps do)
     // before the RPC, which needs the row.
     s.expect_rpc(
@@ -1335,10 +1335,10 @@ async fn plex_source(pool: &PgPool, actor: &Actor, owner: UserId) -> uuid::Uuid 
 /// (the profile page warns), and is there again once the switch is off.
 #[tokio::test]
 async fn shared_setup_switches_keep_the_managed_addon_row() {
-    let Some(s) = setup_kong("shared_setup_switches_keep_the_managed_addon_row").await else {
+    let Some(s) = setup_gateway("shared_setup_switches_keep_the_managed_addon_row").await else {
         return;
     };
-    mount_catalog(&s.kong).await;
+    mount_catalog(&s.gateway).await;
     let (other, _) = common::create_user(&s.db_url).await;
     insert_profile(&s.state.db, other, 2, "Lea").await;
     insert_profile(&s.state.db, other, 3, "Gast").await;
@@ -1470,9 +1470,9 @@ async fn shared_setup_switches_keep_the_managed_addon_row() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     // Switched on: nothing is copied or rebuilt (that would undo the switch).
     assert!(managed_rows(&s.state.db, s.user, 2).await.is_empty());
-    s.kong.verify().await;
-    s.kong.reset().await;
-    mount_catalog(&s.kong).await;
+    s.gateway.verify().await;
+    s.gateway.reset().await;
+    mount_catalog(&s.gateway).await;
     s.expect_rpc(
         "sync_patch_profile",
         patch_body(
@@ -1505,10 +1505,10 @@ async fn shared_setup_switches_keep_the_managed_addon_row() {
 
 #[tokio::test]
 async fn owner_sets_changes_and_removes_pin_through_rpcs() {
-    let Some(s) = setup_kong("owner_sets_changes_and_removes_pin_through_rpcs").await else {
+    let Some(s) = setup_gateway("owner_sets_changes_and_removes_pin_through_rpcs").await else {
         return;
     };
-    mount_catalog(&s.kong).await;
+    mount_catalog(&s.gateway).await;
     insert_profile(&s.state.db, s.user, 2, "Lea").await;
 
     let html = s.html("/manage/profile").await;
@@ -1517,7 +1517,7 @@ async fn owner_sets_changes_and_removes_pin_through_rpcs() {
     // with the admin's reset.
     assert!(!html.contains("pin-zuruecksetzen"), "{html}");
 
-    // Malformed input never reaches Kong.
+    // Malformed input never reaches gateway.
     s.forbid_rpc("set_profile_pin").await;
     for (pin, confirm) in [
         ("12a4", "12a4"),
@@ -1537,9 +1537,9 @@ async fn owner_sets_changes_and_removes_pin_through_rpcs() {
             "{pin}/{confirm}"
         );
     }
-    s.kong.verify().await;
-    s.kong.reset().await;
-    mount_catalog(&s.kong).await;
+    s.gateway.verify().await;
+    s.gateway.reset().await;
+    mount_catalog(&s.gateway).await;
 
     // Set (no PIN yet: no current PIN).
     s.expect_rpc(
@@ -1702,10 +1702,10 @@ async fn owner_sets_changes_and_removes_pin_through_rpcs() {
 
 #[tokio::test]
 async fn admin_edits_avatar_and_switches_but_cannot_set_pin() {
-    let Some(s) = setup_kong("admin_edits_avatar_and_switches_but_cannot_set_pin").await else {
+    let Some(s) = setup_gateway("admin_edits_avatar_and_switches_but_cannot_set_pin").await else {
         return;
     };
-    mount_catalog(&s.kong).await;
+    mount_catalog(&s.gateway).await;
     // The admin never calls a sync RPC for another account.
     for name in [
         "sync_patch_profile",
@@ -1810,7 +1810,7 @@ async fn admin_edits_avatar_and_switches_but_cannot_set_pin() {
 
 #[tokio::test]
 async fn profile_dialog_posts_need_csrf() {
-    let Some(s) = setup_kong("profile_dialog_posts_need_csrf").await else {
+    let Some(s) = setup_gateway("profile_dialog_posts_need_csrf").await else {
         return;
     };
     for name in [
@@ -1856,10 +1856,10 @@ async fn profile_dialog_posts_need_csrf() {
 /// Profile chips of the sync pages show the avatar the apps saved.
 #[tokio::test]
 async fn profile_chips_show_avatar_images() {
-    let Some(s) = setup_kong("profile_chips_show_avatar_images").await else {
+    let Some(s) = setup_gateway("profile_chips_show_avatar_images").await else {
         return;
     };
-    mount_catalog(&s.kong).await;
+    mount_catalog(&s.gateway).await;
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/sync_pull_profiles"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
@@ -1869,12 +1869,12 @@ async fn profile_chips_show_avatar_images() {
              "avatar_url": "https://bilder.example/ben.png", "avatar_color_hex": "#1E88E5"},
             {"profile_index": 3, "name": "Gast", "avatar_color_hex": "#1E88E5"}
         ])))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     Mock::given(method("GET"))
         .and(path("/rest/v1/plugins"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let html = s.html("/manage/plugins").await;
     assert!(html.contains(&format!(r#"<img src="{MAX}""#)), "{html}");
@@ -1887,10 +1887,10 @@ async fn profile_chips_show_avatar_images() {
 }
 
 /// Without a proxy in front (local mode) Tivio passes the public catalog
-/// images through from Kong, so they stay same-origin; nothing else.
+/// images through from gateway, so they stay same-origin; nothing else.
 #[tokio::test]
 async fn catalog_images_are_served_locally() {
-    let Some(s) = setup_kong("catalog_images_are_served_locally").await else {
+    let Some(s) = setup_gateway("catalog_images_are_served_locally").await else {
         return;
     };
     Mock::given(method("GET"))
@@ -1900,7 +1900,7 @@ async fn catalog_images_are_served_locally() {
                 .insert_header("content-type", "image/png")
                 .set_body_bytes(b"\x89PNG-bild".to_vec()),
         )
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     Mock::given(method("GET"))
         .and(path("/storage/v1/object/public/avatars/boese.png"))
@@ -1909,7 +1909,7 @@ async fn catalog_images_are_served_locally() {
                 .insert_header("content-type", "image/svg+xml")
                 .set_body_string("<svg onload=alert(1)>"),
         )
-        .mount(&s.kong)
+        .mount(&s.gateway)
         .await;
     let get = |uri: &str| Request::get(uri).body(Body::empty()).unwrap();
     let response = s.send(get(MAX)).await;
@@ -1985,10 +1985,10 @@ fn checked_avatar_radios(html: &str, index: i16) -> Vec<String> {
 /// pre-selected: a rename saves without touching the stored avatar.
 #[tokio::test]
 async fn app_http_avatar_does_not_block_saving() {
-    let Some(s) = setup_kong("app_http_avatar_does_not_block_saving").await else {
+    let Some(s) = setup_gateway("app_http_avatar_does_not_block_saving").await else {
         return;
     };
-    mount_catalog(&s.kong).await;
+    mount_catalog(&s.gateway).await;
     let http_url = "http://bilder.example/aus-der-app.png";
     let store = |user: UserId| {
         let pool = s.state.db.clone();

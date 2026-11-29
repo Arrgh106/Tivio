@@ -238,7 +238,7 @@ struct Claims {
 }
 
 /// An access token that expires within this many seconds is renewed before
-/// the request runs, so calls made with it (Kong) do not hit its expiry.
+/// the request runs, so calls made with it (gateway) do not hit its expiry.
 pub const REFRESH_MARGIN_SECS: i64 = 60;
 
 /// Subject and expiry (Unix seconds) of a valid access token.
