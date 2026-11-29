@@ -3,7 +3,7 @@
 //! of the overview.
 //!
 //! Every call is one the Nuvio dashboard makes, with the user's own access
-//! token through gateway (spec 7.9, ruling R28); the RPCs record the sync
+//! token through the gateway (spec 7.9, ruling R28); the RPCs record the sync
 //! events, so the apps pick the changes up:
 //!
 //! - Progress: `sync_pull_watch_progress` (`p_limit` 50 for the list, without
@@ -570,7 +570,7 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    // --- gateway calls --------------------------------------------------------
+    // --- gateway calls -----------------------------------------------------
 
     async fn pull_progress(&self, limit: Option<usize>) -> Result<Vec<ProgressRow>, SyncError> {
         let mut args = json!({"p_profile_id": self.profil()});

@@ -1,5 +1,5 @@
 //! Client for the Nuvio sync data: the same Supabase interfaces the Nuvio
-//! account dashboard uses, reached through gateway with the anon key and the
+//! account dashboard uses, reached through the gateway with the anon key and the
 //! signed-in user's own access token (spec 7.9, ruling R28). Row-level
 //! security, the sync events and the validation of the RPCs apply exactly as
 //! for the apps; Tivio never touches these tables as `tivio_app`.
@@ -23,10 +23,10 @@ use reqwest::{Client, Method, RequestBuilder, StatusCode, redirect};
 use serde::de::DeserializeOwned;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
-/// Largest response accepted from gateway.
+/// Largest response accepted from the gateway.
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
-/// What went wrong talking to gateway; never carries tokens or upstream text.
+/// What went wrong talking to the gateway; never carries tokens or upstream text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SyncError {
     /// 401: the access token is not accepted (the session is useless).
@@ -225,13 +225,13 @@ impl SyncClient {
             tracing::warn!(
                 call = what,
                 timeout = e.is_timeout(),
-                "gateway nicht erreichbar"
+                "Gateway nicht erreichbar"
             );
             SyncError::Unavailable
         })?;
         let status = response.status();
         if !status.is_success() {
-            tracing::info!(call = what, status = status.as_u16(), "gateway lehnte ab");
+            tracing::info!(call = what, status = status.as_u16(), "Gateway lehnte ab");
             return Err(match status {
                 StatusCode::UNAUTHORIZED => SyncError::Unauthorized,
                 StatusCode::FORBIDDEN => SyncError::Forbidden,
@@ -262,7 +262,7 @@ impl SyncClient {
             &body
         };
         serde_json::from_slice(body).map_err(|_| {
-            tracing::warn!(call = what, "gateway-Antwort nicht lesbar");
+            tracing::warn!(call = what, "Gateway-Antwort nicht lesbar");
             SyncError::Decode
         })
     }

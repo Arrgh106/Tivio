@@ -1887,7 +1887,7 @@ async fn profile_chips_show_avatar_images() {
 }
 
 /// Without a proxy in front (local mode) Tivio passes the public catalog
-/// images through from gateway, so they stay same-origin; nothing else.
+/// images through from the gateway, so they stay same-origin; nothing else.
 #[tokio::test]
 async fn catalog_images_are_served_locally() {
     let Some(s) = setup_gateway("catalog_images_are_served_locally").await else {

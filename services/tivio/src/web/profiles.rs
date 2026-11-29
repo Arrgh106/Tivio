@@ -394,7 +394,7 @@ pub async fn overview(
         Err(e) => return internal(lang, e),
     };
     // The sync counters (Nuvio's overview); the admin does not see another
-    // account's sync data. Without gateway the Tivio parts still show.
+    // account's sync data. Without the gateway the Tivio parts still show.
     let api = UserApi::new(&state, session);
     let (mut sync, mut sync_error) = (None, None);
     if !scope.admin {
@@ -458,7 +458,7 @@ struct ProfilesTemplate<'a> {
     can_add: bool,
     error: Option<&'a str>,
     profiles: Vec<ProfileView>,
-    /// The avatar catalog by category (empty without gateway).
+    /// The avatar catalog by category (empty without the gateway).
     groups: Vec<AvatarGroup>,
     static_prefix: &'static str,
     asset_version: &'static str,

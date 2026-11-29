@@ -1,4 +1,4 @@
-//! Add-ons and plugins pages: Nuvio sync data through gateway (PostgREST) with
+//! Add-ons and plugins pages: Nuvio sync data through the gateway (PostgREST) with
 //! the signed-in user's own access token. wiremock plays gateway and the add-on
 //! servers whose manifests are fetched.
 

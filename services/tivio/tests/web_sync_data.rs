@@ -1212,7 +1212,7 @@ fn session_cookie(response: &Response) -> Option<String> {
         .map(|c| c.split(';').next().unwrap().to_owned())
 }
 
-/// The overview never logs out because of gateway: a 401 after a successful
+/// The overview never logs out because of the gateway: a 401 after a successful
 /// renewal shows the Tivio parts with the notice and keeps the session.
 #[tokio::test]
 async fn overview_gateway_401_after_refresh_keeps_the_session() {

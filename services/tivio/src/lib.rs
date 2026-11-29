@@ -45,7 +45,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub db: PgPool,
     pub gotrue: GoTrue,
-    /// Nuvio sync data through gateway, with the user's own token.
+    /// Nuvio sync data through the gateway, with the user's own token.
     pub sync_api: SyncClient,
     pub login_limiter: Arc<LoginLimiter>,
     /// Library indexes and the TMDB client, shared by all add-on requests.

@@ -6,7 +6,7 @@
 //!   for a while ([`CatalogCache`]).
 //! - Catalog images live in the public storage bucket `avatars`. Pages link
 //!   them as `/storage/v1/object/public/avatars/<file>` on Tivio's own
-//!   domain: behind the proxy that path belongs to gateway, in local mode Tivio
+//!   domain: behind the proxy that path belongs to the gateway, in local mode Tivio
 //!   passes it through ([`crate::web::storage_routes`]).
 //! - Own image URLs are only accepted as plain `https://` URLs and are never
 //!   fetched by Tivio; only browsers and the apps load them.
@@ -196,7 +196,7 @@ impl CatalogCache {
     }
 }
 
-/// The catalog through gateway with the anon key, cached. Without gateway the
+/// The catalog through the gateway with the anon key, cached. Without the gateway the
 /// pages show initials and the catalog choice is not offered.
 pub async fn catalog(state: &crate::AppState) -> Arc<Catalog> {
     if let Some(catalog) = state.avatar_catalog.current() {

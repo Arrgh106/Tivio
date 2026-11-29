@@ -141,10 +141,10 @@ async fn asset(Path((version, file)): Path<(String, String)>) -> Response {
 }
 
 /// The public catalog images under [`crate::avatars::STORAGE_PREFIX`].
-/// Behind the proxy that path belongs to gateway and never reaches Tivio; in
+/// Behind the proxy that path belongs to the gateway and never reaches Tivio; in
 /// local mode (no proxy) Tivio passes the file through, so the pages can
 /// link the same same-origin path everywhere. Only this one public bucket,
-/// only plain image files: nothing else of gateway is reachable this way.
+/// only plain image files: nothing else of the gateway is reachable this way.
 pub fn storage_routes() -> Router<AppState> {
     Router::new().route(
         "/storage/v1/object/public/avatars/{file}",
