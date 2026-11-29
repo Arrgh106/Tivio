@@ -22,13 +22,13 @@
 #     when it has the same migration count, otherwise the restore refuses it
 #     before any change.
 #
-# The previous image is pinned by digest: the last All-in-One image published
-# as ghcr.io/arrgh106/tivio-aio:latest (commit 0f7dbe7, before the image was
-# renamed to ghcr.io/arrgh106/tivio). A digest cannot move, so every run
+# The previous image is pinned by digest: the manifest index (linux/amd64 and
+# linux/arm64) of the first All-in-One image published as
+# ghcr.io/arrgh106/tivio (commit e90faab). A digest cannot move, so every run
 # upgrades from the same, known version, independent of what main published
-# last; re-pin it to a newer ghcr.io/arrgh106/tivio@sha256:... digest after a
-# release whose upgrade path matters (and before the old tivio-aio package is
-# deleted from GHCR).
+# last; re-pin it to a newer ghcr.io/arrgh106/tivio@sha256:... index digest
+# (docker buildx imagetools inspect, the "Digest:" line, not one of its
+# manifests) after a release whose upgrade path matters.
 #
 #   AIO_IMAGE=tivio:local ./tests/smoke-aio-upgrade.sh
 # AIO_PORT (default 18680) is the host port (127.0.0.1).
@@ -39,7 +39,7 @@ cd "$ROOT"
 . "$ROOT/tests/lib/storage-object.sh"
 
 AIO_IMAGE=${AIO_IMAGE:?set AIO_IMAGE to the All-in-One image to test}
-AIO_PREVIOUS_IMAGE=${AIO_PREVIOUS_IMAGE:-ghcr.io/arrgh106/tivio-aio@sha256:3f81d7854cb4fe08e4cd19a9d5806cca3bf2107b2a02d823ed7972859cfab6bb}
+AIO_PREVIOUS_IMAGE=${AIO_PREVIOUS_IMAGE:-ghcr.io/arrgh106/tivio@sha256:b6626ed73d4de4a3b01ab60dc68346d5b042bf1444a65226345961a859fbd30f}
 AIO_PORT=${AIO_PORT:-18680}
 AIO_NAME=tivio-aio-upgrade-smoke
 AIO_URL="http://127.0.0.1:$AIO_PORT"
@@ -239,6 +239,12 @@ backup_output=$(docker exec "$AIO_NAME" tivio backup) || fail "tivio backup afte
 new_backup=$(printf '%s\n' "$backup_output" | sed -n 's|^Backup written to /config/backups/||p' | tail -n 1)
 [ -n "$new_backup" ] && [ -f "$CFG/config/backups/$new_backup/manifest.env" ] || fail "backup after the upgrade was not written"
 grep -q '^KEY_FINGERPRINT=v1:' "$CFG/config/backups/$new_backup/manifest.env" || fail "backup after the upgrade has no key fingerprint"
+# The object metadata of the Storage files (extended attributes), in both
+# backups (the former Compose upgrade test asserted it on its backups).
+for backup in "$old_backup" "$new_backup"; do
+    grep -q '^{"format":"tivio-storage-xattrs","version":1}$' "$CFG/config/backups/$backup/storage-xattrs.jsonl" ||
+        fail "$backup: the backup has no Storage metadata (storage-xattrs.jsonl)"
+done
 
 # drop_fixture: the account and the Storage file are gone.
 drop_fixture() {
