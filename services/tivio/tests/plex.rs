@@ -639,3 +639,52 @@ async fn owner_check_is_tri_state() {
     );
     assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }
+
+/// Each `#[tokio::test]` has its own runtime. A test that is still running
+/// keeps driving the keep-alive connections it opened; another test that
+/// reaches the same server (wiremock hands a dropped server to the next test,
+/// same port) must not send over them: when the first test ends, its runtime
+/// drops the connection mid-request ("runtime dropped the dispatch task") and
+/// the lookup fails or, if it was a section scan, comes back empty.
+#[test]
+fn connections_are_not_shared_between_runtimes() {
+    let rt = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    let setup = rt();
+    let server = setup.block_on(MockServer::start());
+    for _ in 0..10 {
+        setup.block_on(async {
+            server.reset().await;
+            mount_movie(&server).await;
+        });
+        // "test A": leaves idle connections in the pool and keeps running
+        let (warm, warmed) = std::sync::mpsc::channel();
+        let p = provider(&server);
+        let a = std::thread::spawn(move || {
+            rt().block_on(async {
+                assert_eq!(p.streams(&movie()).await.unwrap().len(), 2);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                warm.send(()).unwrap();
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            });
+        });
+        warmed.recv().unwrap();
+        // "test B": its first answer is still pending when A ends
+        setup.block_on(async {
+            server.reset().await;
+            sections_mock()
+                .respond_with(json("sections.json").set_delay(Duration::from_millis(60)))
+                .mount(&server)
+                .await;
+            mount_movie(&server).await;
+        });
+        let found = rt().block_on(provider(&server).streams(&movie()));
+        a.join().unwrap();
+        let found = found.map(|c| c.len()).map_err(|e| format!("{e:#}"));
+        assert_eq!(found, Ok(2), "lookup over another runtime's connection");
+    }
+}

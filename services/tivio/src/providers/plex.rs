@@ -77,9 +77,10 @@ impl PlexIndexCache {
     }
 }
 
-/// Clients per address policy; redirects are never followed (the custom
-/// token header would be forwarded to the target).
-fn client(policy: NetPolicy) -> &'static Client {
+/// Clients per address policy (and runtime, see [`net::Clients`]);
+/// redirects are never followed (the custom token header would be forwarded
+/// to the target).
+fn client(policy: NetPolicy) -> Client {
     static CLIENTS: net::Clients = net::Clients::new(Duration::from_secs(10));
     CLIENTS.get(policy)
 }

@@ -136,9 +136,9 @@ async fn get_items(
         .context("Jellyfin-Antwort nicht lesbar")
 }
 
-/// Clients per address policy; redirects are never followed (the token
-/// header would travel along).
-fn client(policy: NetPolicy) -> &'static Client {
+/// Clients per address policy (and runtime, see [`net::Clients`]);
+/// redirects are never followed (the token header would travel along).
+fn client(policy: NetPolicy) -> Client {
     static CLIENTS: net::Clients = net::Clients::new(Duration::from_secs(10));
     CLIENTS.get(policy)
 }

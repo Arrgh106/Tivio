@@ -162,28 +162,47 @@ pub fn client(policy: NetPolicy, timeout: Duration) -> Client {
     builder.build().expect("reqwest client")
 }
 
-/// One lazily built client per policy.
+/// Clients kept per [`Clients`] at most; past that the oldest is dropped (it
+/// is rebuilt on its next use). The service has one runtime, so two entries.
+const MAX_RUNTIME_CLIENTS: usize = 32;
+
+/// One lazily built client per policy and tokio runtime.
+///
+/// A client's pool keeps keep-alive connections whose I/O runs as a task on
+/// the runtime that opened them. A request from another runtime can pick such
+/// a connection up and then fails ("runtime dropped the dispatch task") when
+/// that runtime shuts down mid-request. The service runs one runtime, so this
+/// is one shared client per policy; every `#[tokio::test]` (own runtime) gets
+/// its own clients and never sees another test's connections.
 pub struct Clients {
-    public: std::sync::OnceLock<Client>,
-    private: std::sync::OnceLock<Client>,
+    clients: std::sync::Mutex<Vec<(Option<tokio::runtime::Id>, NetPolicy, Client)>>,
     timeout: Duration,
 }
 
 impl Clients {
     pub const fn new(timeout: Duration) -> Clients {
         Clients {
-            public: std::sync::OnceLock::new(),
-            private: std::sync::OnceLock::new(),
+            clients: std::sync::Mutex::new(Vec::new()),
             timeout,
         }
     }
 
-    pub fn get(&self, policy: NetPolicy) -> &Client {
-        let cell = match policy {
-            NetPolicy::Public => &self.public,
-            NetPolicy::AllowPrivate => &self.private,
-        };
-        cell.get_or_init(|| client(policy, self.timeout))
+    /// The client for `policy` on the current runtime (a cheap handle).
+    pub fn get(&self, policy: NetPolicy) -> Client {
+        let runtime = tokio::runtime::Handle::try_current().ok().map(|h| h.id());
+        let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, c)) = clients
+            .iter()
+            .find(|(r, p, _)| *r == runtime && *p == policy)
+        {
+            return c.clone();
+        }
+        if clients.len() >= MAX_RUNTIME_CLIENTS {
+            clients.remove(0);
+        }
+        let c = client(policy, self.timeout);
+        clients.push((runtime, policy, c.clone()));
+        c
     }
 }
 

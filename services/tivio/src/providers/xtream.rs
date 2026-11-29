@@ -161,9 +161,10 @@ fn valid_extension(e: &str) -> bool {
     !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// Clients per address policy. Catalogues can be large (long timeout); the
-/// credentials are part of the URL, so redirects are never followed.
-fn client(policy: NetPolicy) -> &'static Client {
+/// Clients per address policy (and runtime, see [`net::Clients`]).
+/// Catalogues can be large (long timeout); the credentials are part of the
+/// URL, so redirects are never followed.
+fn client(policy: NetPolicy) -> Client {
     static CLIENTS: net::Clients = net::Clients::new(Duration::from_secs(120));
     CLIENTS.get(policy)
 }
