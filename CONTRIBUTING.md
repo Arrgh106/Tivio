@@ -11,7 +11,7 @@ Security problems go through a private advisory, not a public issue. See
 
 | Path | What it is |
 | --- | --- |
-| `aio/` | The image (`ghcr.io/arrgh106/tivio`): Dockerfile, s6 services, init and the `tivio` tool, shell library (`aio/lib`), settings defaults (`aio/defaults.env`), gateway and edge Caddyfiles, database init scripts, Edge Functions |
+| `aio/` | The image (`ghcr.io/arrgh106/tivio`): Dockerfile, s6 services, init and the `tivio` tool, shell library (`aio/lib`), settings defaults (`aio/defaults.env`), gateway and edge Caddyfiles, database init scripts, Edge Functions; `aio/dev/` is the local developer mode |
 | `database/` | Migrations of the backend database (the schema the Nuvio apps use, plus Tivio's own) |
 | `services/tivio/` | The Tivio service (Rust): web UI `/manage` and add-on `/addon` |
 | `tests/` | Shell unit tests and smoke tests used by CI |
@@ -65,17 +65,78 @@ Without the binary, the build uses the committed `assets/app.css`. If you
 change templates or classes, rebuild it and commit `assets/app.css` together
 with your change, because the Docker image does not run Tailwind.
 
-### Launcher and stack
+### Preview web UI changes (developer mode)
+
+`aio/dev/run.sh` runs the real image locally with made-up demo data and swaps
+in Tivio built from your checkout, so a change to a template, the CSS or the
+Rust code is visible in about ten seconds instead of after a full image build.
+You need Docker (on Windows: Docker Desktop) and a POSIX shell (Git Bash or
+WSL); Rust is not needed on the host, Tivio is built in a `rust:1-bookworm`
+container with cached cargo volumes.
+
+```sh
+aio/dev/run.sh up       # first run: builds the image tivio:dev and Tivio,
+                        # starts the container, loads the demo data
+                        # -> http://localhost:8089/manage
+                        #    anna@example.com / tivio-demo (super-admin)
+aio/dev/run.sh reload   # after a change: rebuild Tivio, restart only the
+                        # tivio service (s6) in the running container
+aio/dev/run.sh watch    # reload on every change under services/tivio
+aio/dev/run.sh logs     # follow the container log
+aio/dev/run.sh down     # remove the container and its /config
+aio/dev/run.sh clean    # down plus the cargo caches
+```
+
+- Templates (askama) and assets are compiled into the binary, so every change
+  is a quick incremental `cargo build` (dev profile, dependencies optimised);
+  Tailwind runs on the host first when `services/tivio/tools/tailwindcss[.exe]`
+  is there. Measured on a Windows PC: about 10 s from saving a template or a
+  Rust file to the new page; the first build about 2 minutes.
+- The other accounts are the demo accounts of
+  [scripts/screenshots](scripts/screenshots/README.md) (`ben@`, `grosseltern@`,
+  `nachbarn@example.com`), all with the password `tivio-demo`. Session cookies
+  survive a reload.
+- After changes outside `services/tivio` (`aio/`, `database/migrations`),
+  rebuild the image: `AIO_TAGS=tivio:dev aio/build.sh --load`, then
+  `aio/dev/run.sh down` and `up`.
+- `TIVIO_DEV_PORT` changes the port (bound to `127.0.0.1` only);
+  `TIVIO_DEV_IMAGE` uses another image, e.g. `tivio:local`.
+
+This is only a local preview. The image has no developer switch: the
+container runs the shipped image with its own init, service users and
+`/config` checks; the script only mounts its build read-only over
+`/opt/tivio/bin` (owned by root, as in the image) and uses a fresh volume as
+`/config` with the public demo key of the screenshots. Never use it with a
+real `/config`. The usual quality bar still applies before anything is
+deployed: open a pull request, let CI build the image and run the tests
+below, and have it reviewed.
+
+### Tests against the container
 
 The smoke tests in `tests/smoke-*.sh` and `tests/aio-*.sh` run against the
 All-in-One container and are run by CI (the `aio` job of
 `.github/workflows/validate.yml`); each starts its own container from
-`AIO_IMAGE`.
+`AIO_IMAGE`, e.g. `AIO_IMAGE=tivio:local ./tests/smoke-aio.sh` after
+`aio/build.sh --load`.
 
-All image versions are pinned in `versions.env`, for Compose and the
-All-in-One image alike. `./tivio`, CI and the tests set
-`COMPOSE_ENV_FILES=versions.env,.env`; a plain `docker compose` call needs the
-same variable (Docker Compose 2.23 or newer).
+All image versions are pinned in `versions.env`; `aio/build.sh` passes them
+to the image build.
+
+### Kurz auf Deutsch: Web-Oberfläche lokal ansehen
+
+`aio/dev/run.sh up` startet das echte Image lokal mit erfundenen Demodaten
+und baut Tivio aus dem Arbeitsstand (in einem `rust:1-bookworm`-Container,
+Rust auf dem Rechner ist nicht nötig). Danach unter
+http://localhost:8089/manage mit `anna@example.com` / `tivio-demo` anmelden.
+Nach einer Änderung an Templates, CSS oder Rust-Code baut
+`aio/dev/run.sh reload` Tivio neu und startet nur den Tivio-Dienst neu
+(etwa 10 Sekunden); `aio/dev/run.sh watch` macht das bei jeder Änderung
+selbst, `aio/dev/run.sh down` räumt auf. Unter Windows in Git Bash oder WSL
+ausführen. Das ist nur eine Vorschau: Das Image hat keinen Entwicklerschalter,
+das Skript hängt nur seinen Build schreibgeschützt ein und nutzt ein frisches
+`/config` mit dem öffentlichen Demo-Schlüssel – nie mit einer echten
+Installation verwenden. Vor dem Einspielen gilt weiter: Pull Request, CI und
+Review.
 
 ## Documentation site
 

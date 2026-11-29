@@ -44,6 +44,7 @@ jobs:
           sh -n tests/unit-aio-env.sh
           sh -n tests/unit-aio-settings.sh
           sh -n aio/gateway/gateway-entrypoint.sh
+          sh -n aio/dev/run.sh
           for script in tests/lib/* aio/lib/* aio/build.sh aio/build/collect-glibc.sh aio/rootfs/usr/local/bin/tivio aio/rootfs/usr/local/lib/tivio-aio/* aio/rootfs/etc/s6-overlay/s6-rc.d/*/run; do
             case "$script" in
               *.js) node --check "$script" ;;

@@ -27,6 +27,7 @@ regexes = ['''^00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff$
 paths = [
   '''^scripts/screenshots/README\.md$''',
   '''^scripts/screenshots/seed-demo\.sql$''',
+  '''^aio/dev/run\.sh$''',
 ]
 
 [[allowlists]]
