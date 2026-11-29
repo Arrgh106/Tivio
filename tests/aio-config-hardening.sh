@@ -108,4 +108,35 @@ ok "L1 import.env as a directory refused" "1|1" "$(docker run --rm -v "$CFG:/con
 docker run --rm -v "$CFG:/config" alpine:3.20 rmdir /config/import.env
 ok "L1 init runs again without the links" "POSTGRES_DB='postgres'" "$(init_db)"
 ok "L1 secrets.env still PUID's and 0600" "99:100 600" "$(docker run --rm -v "$CFG:/config" alpine:3.20 stat -c '%u:%g %a' /config/secrets.env)"
+
+# L2: a hard link in place of a user file (same file system as
+# /config/postgres): root must not hand the linked file to PUID.
+docker run --rm -v "$CFG:/config" alpine:3.20 ln /config/postgres/data/PG_VERSION /config/overrides.env
+ok "L2 overrides.env as a hard link to PG_VERSION refused" "1|1" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null 2>/tmp/err; rc=$?; printf "%s|%s" "$rc" "$(grep -c "has other hard links" /tmp/err)"')"
+ok "L2 PG_VERSION keeps its owner and mode" "$pg_version_before" "$(docker run --rm -v "$CFG:/config" alpine:3.20 stat -c '%u:%g %a' /config/postgres/data/PG_VERSION)"
+docker run --rm -v "$CFG:/config" alpine:3.20 rm -f /config/overrides.env
+# L3: root works on the file it opened, not on the path: a file reached
+# through a linked directory (what a swap after the link check amounts to)
+# is refused after the open, and its target keeps owner and mode.
+ok "L3 a file opened through a link is refused, target untouched" "rc=1|$shadow_before" "$(docker run --rm -v "$CFG:/config" --entrypoint sh "$IMG" -c \
+    '. /usr/local/lib/tivio-aio/common.sh; ln -s /etc /config/linkdir; (tivio_user_file_snapshot /config/linkdir/shadow /tmp/copy 99 100) 2>/dev/null; rc=$?; rm -f /config/linkdir; printf "rc=%s|%s" "$rc" "$(stat -c "%U:%G %a" /etc/shadow)"; [ ! -e /tmp/copy ] || echo " COPIED"')"
+# L4: writes go through PUID and a rename: a link at the target is
+# replaced, its target (a file of root) stays as it was.
+ok "L4 a write replaces a link instead of following it" "99:100 600 regular file|new|root:root 644|old" "$(docker run --rm -v "$CFG:/config" --entrypoint sh "$IMG" -c \
+    '. /usr/local/lib/tivio-aio/common.sh; echo old > /etc/victim; chmod 644 /etc/victim; ln -s /etc/victim /config/written.env; echo new | tivio_user_file_write /config/written.env 99 100; printf "%s|%s|%s|%s" "$(stat -c "%u:%g %a %F" /config/written.env)" "$(cat /config/written.env)" "$(stat -c "%U:%G %a" /etc/victim)" "$(cat /etc/victim)"; rm -f /config/written.env')"
+# Secrets added by a newer version are written back through PUID.
+docker run --rm -v "$CFG:/config" alpine:3.20 sed -i '/^TIVIO_DB_PASSWORD=/d' /config/secrets.env
+ok "L4 a missing secret is generated into secrets.env (PUID's, 0600)" "1|99:100 600" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null 2>&1; printf "%s|%s" "$(grep -c "^TIVIO_DB_PASSWORD=." /config/secrets.env)" "$(stat -c "%u:%g %a" /config/secrets.env)"')"
+
+# R1: the start-time Storage repair (seed-avatars) takes the lock of the
+# tivio tool without waiting: while a backup or restore holds it, the repair
+# is skipped with a log line instead of running alongside.
+docker run -d --name "$NAME" -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test "$IMG" >/dev/null
+until [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME")" = healthy ] || [ "$(docker inspect -f '{{.State.Status}}' "$NAME")" != running ]; do sleep 2; done
+ok "R1 container healthy" "running healthy" "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$NAME")"
+repair_while_locked=$(docker exec "$NAME" sh -c 'exec 9> /run/tivio/tool.lock; flock -n 9 || exit 9; /usr/local/lib/tivio-aio/seed-avatars 2>&1')
+ok "R1 repair skipped while the tool lock is held" "1|0" "$(printf '%s\n' "$repair_while_locked" | grep -c 'skipping the Storage metadata repair')|$(printf '%s\n' "$repair_while_locked" | grep -c 'Storage metadata checked for')"
+repair_unlocked=$(docker exec "$NAME" /usr/local/lib/tivio-aio/seed-avatars 2>&1)
+ok "R1 repair runs without the lock" "0|1" "$(printf '%s\n' "$repair_unlocked" | grep -c 'skipping the Storage metadata repair')|$(printf '%s\n' "$repair_unlocked" | grep -c 'Storage metadata checked for')"
+docker rm -f "$NAME" >/dev/null
 [ "$fails" -eq 0 ] && echo "aio-config-hardening: OK" || { echo "aio-config-hardening: FAILED"; exit 1; }

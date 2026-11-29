@@ -9,11 +9,19 @@ set -eu
 load_runtime_env
 
 # Idempotent and never fatal for the start: a failure is reported, the
-# container keeps running, and tivio doctor names the fix.
+# container keeps running, and tivio doctor names the fix. Under the lock of
+# the tivio tool (backup, restore, storage-repair), never waiting for it:
+# while one of them runs (a restore starts the services again itself, and
+# repairs the metadata before that), the repair is skipped with a log line
+# instead of running alongside it.
 trap 'rm -f "${REPAIR_OBJECTS:-}"' 0
-if ! tivio_repair_storage "$POSTGRES_DB" "$TIVIO_RUN"; then
+exec 9> "$TIVIO_RUN/tool.lock"
+if ! flock -n 9; then
+    info "skipping the Storage metadata repair: a tivio backup, restore or storage-repair is running"
+elif ! tivio_repair_storage "$POSTGRES_DB" "$TIVIO_RUN"; then
     info "warning: could not repair the Storage file metadata; run: docker exec CONTAINER tivio storage-repair"
 fi
+exec 9>&-
 
 tivio_seed_avatars "$TIVIO_SHARE/assets/avatars" \
     http://gateway:8000/storage/v1/object \

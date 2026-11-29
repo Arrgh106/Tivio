@@ -121,26 +121,26 @@ owned_by tivio-functions:tivio-functions "$CONFIG/cache"
 chmod 0700 "$CONFIG/cache"
 chown tivio-caddy:tivio-caddy "$TIVIO_RUN/gateway"
 # The single files in /config belong to PUID, and so does /config: PUID can
-# replace any of them with a symbolic link (to a file of Postgres or of the
-# image). Root reads or changes them only after this check, and changes
-# them without following a link: chown -h, chmod as PUID.
-check_user_file() {
-    [ ! -L "$1" ] || die "$1 is a symbolic link; put the file itself into $CONFIG"
-    [ ! -e "$1" ] || [ -f "$1" ] || die "$1 is not a regular file"
-}
-own_user_file() {
-    chown -h "$PUID:$PGID" "$1"
-    s6-applyuidgid -u "$PUID" -g "$PGID" -G "$PGID" chmod 0600 "$1"
-}
+# replace any of them at any moment with a link (to a file of Postgres or of
+# the image). Root opens each of them once (tivio_user_file_snapshot,
+# common.sh: refused when it is a link, a hard link or not a regular file),
+# makes that opened file PUID's with mode 0600 (files a user may put there
+# can hold secrets: SMTP_PASS, a Compose .env; readable by PUID/PGID only,
+# never by the service users) and from then on reads only its copy in
+# $work/copy (root only). Writes go through PUID (tivio_user_file_write):
+# a temporary file next to the target, renamed over it.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+COPY=$work/copy
+mkdir "$COPY"
 for user_file in "$SECRETS" "$OVERRIDES" "$IMPORT" "$IMPORT.done" "$IMPORTED"; do
-    check_user_file "$user_file"
+    [ ! -L "$user_file" ] || die "$user_file is a symbolic link; put the file itself into $CONFIG"
+    [ ! -e "$user_file" ] || [ -f "$user_file" ] || die "$user_file is not a regular file"
 done
-# Files a user may put into /config can hold secrets (SMTP_PASS, a Compose
-# .env): readable by PUID/PGID only, never by the service users.
-for user_file in "$OVERRIDES" "$IMPORT" "$IMPORT.done" "$IMPORTED"; do
-    [ -f "$user_file" ] || continue
-    own_user_file "$user_file"
+for user_file in "$SECRETS" "$OVERRIDES" "$IMPORT" "$IMPORTED"; do
+    tivio_user_file_snapshot "$user_file" "$COPY/$(basename "$user_file")" "$PUID" "$PGID"
 done
+tivio_user_file_snapshot "$IMPORT.done" "" "$PUID" "$PGID"
 # Backups, exports and the readable configuration: PUID/PGID.
 owned_by "$PUID:$PGID" "$CONFIG/backups"
 owned_by "$PUID:$PGID" "$CONFIG/exports"
@@ -148,9 +148,11 @@ chmod 0700 "$CONFIG/backups" "$CONFIG/exports"
 
 # --- 2. Secrets --------------------------------------------------------------
 
-if [ ! -f "$SECRETS" ]; then
-    secrets_temp=$(mktemp "$CONFIG/secrets.env.tmp.XXXXXX")
-    trap 'rm -f "$secrets_temp"' EXIT
+# The copies, as they were when init opened the files.
+SECRETS_COPY=$COPY/secrets.env
+IMPORT_COPY=$COPY/import.env
+if [ ! -f "$SECRETS_COPY" ]; then
+    secrets_temp=$work/secrets.env
     {
         echo "# Deployment secrets of this Tivio installation (like the Compose .env)."
         echo "# Created on the first start; keep a copy with your backups. Changing"
@@ -160,8 +162,8 @@ if [ ! -f "$SECRETS" ]; then
     for key in $TIVIO_SECRET_NAMES; do
         from_env=$(container_value "$key")
         from_import=""
-        if [ -f "$IMPORT" ]; then
-            from_import=$(read_settings "$IMPORT" | grep "^$key=" | tail -n 1 | cut -d= -f2-)
+        if [ -f "$IMPORT_COPY" ]; then
+            from_import=$(read_settings "$IMPORT_COPY" | grep "^$key=" | tail -n 1 | cut -d= -f2-)
             tivio_secret_missing "$from_import" && from_import=""
         fi
         if [ -n "$from_env" ] && [ -n "$from_import" ] && [ "$from_env" != "$from_import" ]; then
@@ -171,10 +173,8 @@ if [ ! -f "$SECRETS" ]; then
         printf '%s=%s\n' "$key" "$value" >> "$secrets_temp"
     done
     tivio_fill_secrets "$secrets_temp"
-    # Created 0600 by root (umask 077).
-    chown -h "$PUID:$PGID" "$secrets_temp"
-    mv "$secrets_temp" "$SECRETS"
-    trap - EXIT
+    tivio_user_file_write "$SECRETS" "$PUID" "$PGID" < "$secrets_temp" || die "cannot write $SECRETS"
+    mv "$secrets_temp" "$SECRETS_COPY"
     if [ -n "$tivio_generated_secrets" ]; then
         info "generated secrets in $SECRETS: $tivio_generated_secrets"
     else
@@ -183,10 +183,10 @@ if [ ! -f "$SECRETS" ]; then
 
     # The other settings of the imported .env, without the secrets (now in
     # secrets.env), the Compose-only keys and the derived ones.
-    if [ -f "$IMPORT" ]; then
-        imported_temp=$(mktemp "$CONFIG/imported.env.tmp.XXXXXX")
+    if [ -f "$IMPORT_COPY" ]; then
+        imported_temp=$work/imported.env
         echo "# Settings taken over from import.env on the first start." > "$imported_temp"
-        read_settings "$IMPORT" | while IFS= read -r line; do
+        read_settings "$IMPORT_COPY" | while IFS= read -r line; do
             key=${line%%=*}
             is_secret_key "$key" && continue
             is_compose_only_key "$key" && continue
@@ -197,32 +197,32 @@ if [ ! -f "$SECRETS" ]; then
             fi
             printf '%s\n' "$line"
         done >> "$imported_temp"
-        chown -h "$PUID:$PGID" "$imported_temp"
-        mv "$imported_temp" "$IMPORTED"
-        # import.env is already PUID's and 0600 (above); mv keeps that.
-        mv "$IMPORT" "$IMPORT.done"
+        tivio_user_file_write "$IMPORTED" "$PUID" "$PGID" < "$imported_temp" || die "cannot write $IMPORTED"
+        mv "$imported_temp" "$COPY/imported.env"
+        # import.env is already PUID's and 0600 (above); the rename keeps that.
+        tivio_user_file_move "$IMPORT" "$IMPORT.done" "$PUID" "$PGID" || die "cannot rename $IMPORT to $IMPORT.done"
         info "imported $IMPORT (now $IMPORT.done); its other settings are in $IMPORTED"
     fi
 else
-    [ ! -f "$IMPORT" ] || info "warning: ignoring $IMPORT: this installation already has $SECRETS"
+    [ ! -f "$IMPORT_COPY" ] || info "warning: ignoring $IMPORT: this installation already has $SECRETS"
     # A container variable must not silently replace a stored secret.
     for key in $TIVIO_SECRET_NAMES; do
         from_env=$(container_value "$key")
         [ -n "$from_env" ] || continue
-        if [ "$from_env" != "$(envfile_get "$SECRETS" "$key")" ]; then
+        if [ "$from_env" != "$(envfile_get "$SECRETS_COPY" "$key")" ]; then
             die "the container variable $key differs from $SECRETS; remove the variable or change the file"
         fi
     done
-    # Secrets added by a newer version; existing keys are checked.
-    tivio_fill_secrets "$SECRETS"
-    [ -z "$tivio_generated_secrets" ] || info "generated secrets in $SECRETS: $tivio_generated_secrets"
-    own_user_file "$SECRETS"
+    # Secrets added by a newer version (existing keys are checked): filled
+    # in the copy, written back only when something was generated.
+    tivio_fill_secrets "$SECRETS_COPY"
+    if [ -n "$tivio_generated_secrets" ]; then
+        tivio_user_file_write "$SECRETS" "$PUID" "$PGID" < "$SECRETS_COPY" || die "cannot write $SECRETS"
+        info "generated secrets in $SECRETS: $tivio_generated_secrets"
+    fi
 fi
 
 # --- 3. Settings -------------------------------------------------------------
-
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 
 # Layers, later ones win: .env.example < import.env < overrides.env <
 # container variables. Secrets come from secrets.env only.
@@ -236,8 +236,9 @@ read_settings "$DEFAULTS" | while IFS= read -r line; do
 done > "$work/defaults"
 : > "$work/user"
 for layer in "$IMPORTED" "$OVERRIDES"; do
-    [ -f "$layer" ] || continue
-    read_settings "$layer" | while IFS= read -r line; do
+    layer_copy=$COPY/$(basename "$layer")
+    [ -f "$layer_copy" ] || continue
+    read_settings "$layer_copy" | while IFS= read -r line; do
         key=${line%%=*}
         if is_secret_key "$key"; then
             info "warning: ignoring $key in $layer (secrets live in $SECRETS)" >&2
@@ -326,8 +327,8 @@ fi
 # quotes), read by the services with load_runtime_env.
 cat "$work/defaults" "$work/derived" "$work/user" > "$work/all"
 # secrets.env belongs to PUID like the Compose .env: only the secret keys
-# are read from it.
-read_settings "$SECRETS" | while IFS= read -r line; do
+# are read from it (its copy).
+read_settings "$SECRETS_COPY" | while IFS= read -r line; do
     if is_secret_key "${line%%=*}"; then
         printf '%s\n' "$line"
     else
