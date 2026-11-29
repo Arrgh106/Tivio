@@ -193,6 +193,15 @@ differs). Use a path on a disk or cache pool, not `/mnt/user` (FUSE).
   `imported.env`, the rename to `import.env.done`) run as PUID: a temporary
   file next to the target, renamed over it (a link there is replaced, not
   followed).
+- The same holds for the directories of `/config` (`postgres`, `storage`,
+  `caddy`, `cache`, `backups`, `exports`): `init` creates them and sets
+  their owners and modes with `config-dirs.js` (Node of the Storage
+  service, as root), which opens every directory with `O_DIRECTORY |
+  O_NOFOLLOW` relative to its opened parent and changes it through that
+  descriptor; everything else below is changed with `lchown`, never
+  followed. A directory swapped for a link stops the start with a message
+  and its target stays unchanged. `migrate` sets the mode of the database
+  directory as `postgres`, not as root.
 - imgproxy runs without its `entrypoint.sh` (only relevant for
   `IMGPROXY_MALLOC=jemalloc|tcmalloc`, which the image refuses).
 - No Studio, Realtime, Supavisor or Kong (as in Compose).

@@ -9,8 +9,10 @@ load_runtime_env
 
 # The base image's initdb runs with --allow-group-access (as in Compose) and
 # leaves a new data directory at 0750; init sets 0700 only from the next
-# start on. Postgres accepts both and is running here, so set it now.
-chmod 0700 /config/postgres/data
+# start on. Postgres accepts both and is running here, so set it now, as
+# postgres (its owner): /config/postgres belongs to a directory PUID could
+# swap for a link, and root must not change what such a link leads to.
+s6-setuidgid postgres chmod 0700 /config/postgres/data
 
 tivio_migrate "$TIVIO_SHARE/database/migrations" "$POSTGRES_DB"
 

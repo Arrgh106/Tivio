@@ -7,6 +7,9 @@
 #   S1: hostile lines in /config/secrets.env (TIVIO_PATH, PATH, LD_PRELOAD,
 #       ENV, TIVIO_RUN) are ignored; the real secrets still load.
 #   M2: the base image's POSTGRES_DB does not beat overrides.env.
+#   D1/D2: a link in place of a directory of /config (postgres, storage,
+#       caddy, cache, backups, exports) or inside backups/ is never followed
+#       by root (config-dirs.js).
 #   L1: a symbolic link (or a directory) in place of secrets.env,
 #       overrides.env, import.env, import.env.done or imported.env stops
 #       init before root chowns, chmods or reads the link target.
@@ -109,6 +112,30 @@ docker run --rm -v "$CFG:/config" alpine:3.20 rmdir /config/import.env
 ok "L1 init runs again without the links" "POSTGRES_DB='postgres'" "$(init_db)"
 ok "L1 secrets.env still PUID's and 0600" "99:100 600" "$(docker run --rm -v "$CFG:/config" alpine:3.20 stat -c '%u:%g %a' /config/secrets.env)"
 
+
+# D1: the directories of /config belong to directories PUID can rename and
+# replace with a link. init (root) must refuse to start and leave the link
+# target alone: no chown, no chmod, nothing created in it.
+# dir_case DIR TARGET: /config/DIR becomes a link to TARGET (a root-owned
+# directory of the image) for one init run. Prints "rc=N|TARGET unchanged
+# or CHANGED|errors naming it".
+dir_case() {
+    docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "mv /config/$1 /config/$1.keep && ln -s '$2' /config/$1"
+    docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c \
+        "before=\$(stat -c '%U:%G %a' '$2'; ls -A '$2' | wc -l); /usr/local/lib/tivio-aio/init >/dev/null 2>/tmp/err; rc=\$?; after=\$(stat -c '%U:%G %a' '$2'; ls -A '$2' | wc -l); [ \"\$before\" = \"\$after\" ] && state=unchanged || state=CHANGED; printf 'rc=%s|%s|%s' \"\$rc\" \"\$state\" \"\$(grep -c '/config/$1 is a symbolic link or not a directory' /tmp/err)\""
+    docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "rm -f /config/$1 && mv /config/$1.keep /config/$1"
+}
+ok "D1 postgres -> /usr/share refused, target untouched" "rc=1|unchanged|1" "$(dir_case postgres /usr/share)"
+ok "D1 storage -> /etc refused, target untouched" "rc=1|unchanged|1" "$(dir_case storage /etc)"
+ok "D1 caddy -> /usr/lib refused, target untouched" "rc=1|unchanged|1" "$(dir_case caddy /usr/lib)"
+ok "D1 cache -> /usr/bin refused, target untouched" "rc=1|unchanged|1" "$(dir_case cache /usr/bin)"
+ok "D1 backups -> /usr/sbin refused, target untouched" "rc=1|unchanged|1" "$(dir_case backups /usr/sbin)"
+ok "D1 exports -> /var refused, target untouched" "rc=1|unchanged|1" "$(dir_case exports /var)"
+# D2: links inside PUID's backups/ are changed themselves, never followed.
+docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'mkdir -p /config/backups/nested && ln -s /etc /config/backups/evil && ln -s /etc/shadow /config/backups/nested/shadow'
+ok "D2 links in backups/: targets untouched, links PUID's" "rc=0|root:root 755|$shadow_before|99:100|99:100" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null 2>&1; rc=$?; printf "rc=%s|%s|%s|%s|%s" "$rc" "$(stat -c "%U:%G %a" /etc)" "$(stat -c "%U:%G %a" /etc/shadow)" "$(stat -c "%u:%g" /config/backups/evil)" "$(stat -c "%u:%g" /config/backups/nested/shadow)"')"
+docker run --rm -v "$CFG:/config" alpine:3.20 sh -c 'rm -rf /config/backups/nested /config/backups/evil'
+ok "D2 init runs again without the links" "POSTGRES_DB='postgres'" "$(init_db)"
 # L2: a hard link in place of a user file (same file system as
 # /config/postgres): root must not hand the linked file to PUID.
 docker run --rm -v "$CFG:/config" alpine:3.20 ln /config/postgres/data/PG_VERSION /config/overrides.env

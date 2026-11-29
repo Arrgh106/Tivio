@@ -90,37 +90,44 @@ case "$PUID$PGID" in
 esac
 
 [ -d "$CONFIG" ] || die "$CONFIG is missing; mount a host directory there"
-mkdir -p "$CONFIG/postgres/data" "$CONFIG/storage" "$CONFIG/caddy/data" "$CONFIG/caddy/config" \
-    "$CONFIG/cache/functions" "$CONFIG/backups" "$CONFIG/exports" \
-    "$TIVIO_RUN" "$TIVIO_RUN/gateway"
+mkdir -p "$TIVIO_RUN" "$TIVIO_RUN/gateway"
 chmod 0700 "$TIVIO_RUN"
 # Stages of a restore killed with SIGKILL or OOM (tool: restore).
 rm -rf "$TIVIO_RUN"/restore.*
 
-# owned_by USER:GROUP DIR: recursive chown only when something differs, so a
-# start does not rewrite every file.
-owned_by() {
-    owner_uid=$(id -u "${1%%:*}" 2>/dev/null || printf '%s' "${1%%:*}")
-    owner_gid=$(getent group "${1#*:}" 2>/dev/null | cut -d: -f3)
-    [ -n "$owner_gid" ] || owner_gid=${1#*:}
-    if [ -n "$(find "$2" \( ! -user "$owner_uid" -o ! -group "$owner_gid" \) -print | head -n 1)" ]; then
-        chown -R "$owner_uid:$owner_gid" "$2"
-    fi
-}
-
-chown "$PUID:$PGID" "$CONFIG"
-chmod 0755 "$CONFIG"
-# Postgres: its own user, data directory 0700; the pgsodium root key lives
-# next to it (/etc/postgresql-custom/pgsodium_root.key points there).
-owned_by postgres:postgres "$CONFIG/postgres"
-chmod 0700 "$CONFIG/postgres" "$CONFIG/postgres/data"
-[ ! -f "$CONFIG/postgres/pgsodium_root.key" ] || chmod 0600 "$CONFIG/postgres/pgsodium_root.key"
-owned_by tivio-storage:tivio-storage "$CONFIG/storage"
-chmod 0750 "$CONFIG/storage"
-owned_by tivio-caddy:tivio-caddy "$CONFIG/caddy"
-chmod 0700 "$CONFIG/caddy"
-owned_by tivio-functions:tivio-functions "$CONFIG/cache"
-chmod 0700 "$CONFIG/cache"
+# The directories of /config, their owners and modes: config-dirs.js (Node of
+# the Storage service, as root, no other environment) creates what is
+# missing and changes owners and modes through descriptors opened without
+# following links, so a directory PUID swapped for a link (to /etc, to the
+# image) stops the start instead of being changed; see the script.
+user_id() { id -u "$1"; }
+group_id() { getent group "$1" | cut -d: -f3; }
+config_owner() { printf '"uid":%s,"gid":%s' "$(user_id "$1")" "$(group_id "$1")"; }
+pg_owner=$(config_owner postgres)
+storage_owner=$(config_owner tivio-storage)
+caddy_owner=$(config_owner tivio-caddy)
+functions_owner=$(config_owner tivio-functions)
+puid_owner=$(printf '"uid":%s,"gid":%s' "$PUID" "$PGID")
+config_spec="[
+{\"path\":\"\",$puid_owner,\"mode\":$((0755))},
+{\"path\":\"postgres/data\",\"create\":true},
+{\"path\":\"storage\",\"create\":true},
+{\"path\":\"caddy/data\",\"create\":true},
+{\"path\":\"caddy/config\",\"create\":true},
+{\"path\":\"cache/functions\",\"create\":true},
+{\"path\":\"backups\",\"create\":true},
+{\"path\":\"exports\",\"create\":true},
+{\"path\":\"postgres\",$pg_owner,\"recursive\":true,\"mode\":$((0700))},
+{\"path\":\"postgres/data\",\"mode\":$((0700))},
+{\"path\":\"postgres/pgsodium_root.key\",\"file\":true,\"mode\":$((0600))},
+{\"path\":\"storage\",$storage_owner,\"recursive\":true,\"mode\":$((0750))},
+{\"path\":\"caddy\",$caddy_owner,\"recursive\":true,\"mode\":$((0700))},
+{\"path\":\"cache\",$functions_owner,\"recursive\":true,\"mode\":$((0700))},
+{\"path\":\"backups\",$puid_owner,\"recursive\":true,\"mode\":$((0700))},
+{\"path\":\"exports\",$puid_owner,\"recursive\":true,\"mode\":$((0700))}
+]"
+env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js "$CONFIG" "$config_spec" ||
+    exit 1
 chown tivio-caddy:tivio-caddy "$TIVIO_RUN/gateway"
 # The single files in /config belong to PUID, and so does /config: PUID can
 # replace any of them at any moment with a link (to a file of Postgres or of
@@ -143,10 +150,6 @@ for user_file in "$SECRETS" "$OVERRIDES" "$IMPORT" "$IMPORTED"; do
     tivio_user_file_snapshot "$user_file" "$COPY/$(basename "$user_file")" "$PUID" "$PGID"
 done
 tivio_user_file_snapshot "$IMPORT.done" "" "$PUID" "$PGID"
-# Backups, exports and the readable configuration: PUID/PGID.
-owned_by "$PUID:$PGID" "$CONFIG/backups"
-owned_by "$PUID:$PGID" "$CONFIG/exports"
-chmod 0700 "$CONFIG/backups" "$CONFIG/exports"
 
 # --- 2. Secrets --------------------------------------------------------------
 
