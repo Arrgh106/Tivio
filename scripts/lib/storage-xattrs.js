@@ -11,8 +11,16 @@
 //
 //   node storage-xattrs.js dump DIR     the user.* attributes of every regular
 //                                       file below DIR, to stdout
-//   node storage-xattrs.js apply DIR    set the attributes of such a dump
-//                                       (stdin) on the files below DIR
+//   node storage-xattrs.js check        stdin: such a dump from a backup;
+//                                       fd 3: `tar -tvzf` of the backup's
+//                                       Storage archive. Checks every line
+//                                       (format, paths, names, values, sizes)
+//                                       and that each path is a regular file
+//                                       of the archive. Changes nothing: run
+//                                       it before the restore changes data.
+//   node storage-xattrs.js apply DIR    set the attributes of a dump (stdin)
+//                                       on the files below DIR (the same
+//                                       checks again, defensively)
 //   node storage-xattrs.js repair DIR   stdin: one JSON object per line
 //                                       {bucket, name, version, mimetype,
 //                                       cacheControl} from storage.objects;
@@ -24,31 +32,46 @@
 
 const fs = require('fs')
 const path = require('path')
-const readline = require('readline')
-const xattr = require('fs-xattr')
 
 const HEADER = { format: 'tivio-storage-xattrs', version: 1 }
 const CONTENT_TYPE = 'user.supabase.content-type'
 const CACHE_CONTROL = 'user.supabase.cache-control'
 const MAX_VALUE = 65536
+const MAX_LINE = 1024 * 1024
+const MAX_ATTRIBUTES = 32
+const MAX_PATH = 4096
+const MAX_HEADER_VALUE = 1024
 const NAME_PATTERN = /^user\.[\x21-\x7e]{1,250}$/
+const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
+const HEADER_VALUE_PATTERN = /^[\x20-\x7e]+$/
+// Storage's file layout below its root (storage-api file backend, key
+// "TENANT_ID/BUCKET/NAME" in the global bucket directory, the version as the
+// last path component): GLOBAL_S3_BUCKET/TENANT_ID/BUCKET/NAME/VERSION.
+const LAYOUT_PREFIX = 2
 
 function fail (message) {
   process.stderr.write(`storage-xattrs: ${message}\n`)
   process.exit(1)
 }
 
+function warn (message) {
+  process.stderr.write(`storage-xattrs: warning: ${message}\n`)
+}
+
 const [command, rootArgument] = process.argv.slice(2)
-if (!['dump', 'apply', 'repair'].includes(command) || !rootArgument) {
-  fail('usage: storage-xattrs.js dump|apply|repair DIR')
+if (!['dump', 'check', 'apply', 'repair'].includes(command) || (command !== 'check' && !rootArgument)) {
+  fail('usage: storage-xattrs.js dump|apply|repair DIR, or check (stdin: dump, fd 3: tar -tvzf listing)')
 }
-let root
-try {
-  root = fs.realpathSync(rootArgument)
-  if (!fs.lstatSync(root).isDirectory()) fail(`not a directory: ${rootArgument}`)
-} catch (error) {
-  fail(`cannot open ${rootArgument}: ${error.message}`)
+let root = null
+if (command !== 'check') {
+  try {
+    root = fs.realpathSync(rootArgument)
+    if (!fs.lstatSync(root).isDirectory()) fail(`not a directory: ${rootArgument}`)
+  } catch (error) {
+    fail(`cannot open ${rootArgument}: ${error.message}`)
+  }
 }
+const xattr = command === 'check' ? null : require('fs-xattr')
 
 // Every regular file below root, as a path relative to it ('/' separated).
 // Dirent types come from lstat: links are neither files nor directories.
@@ -67,12 +90,17 @@ function regularFiles () {
   return files
 }
 
+// A relative path without empty, '.' or '..' components or NUL.
+function validRelative (relative) {
+  if (typeof relative !== 'string' || relative === '' || relative.length > MAX_PATH || relative.includes('\0')) return false
+  return !relative.split('/').some((part) => part === '' || part === '.' || part === '..')
+}
+
 // The absolute path of a regular file at relative, which must not leave root
 // or pass through a link; null when there is no such file.
 function safeFile (relative) {
-  if (typeof relative !== 'string' || relative === '' || relative.includes('\0')) return null
+  if (!validRelative(relative)) return null
   const parts = relative.split('/')
-  if (parts.some((part) => part === '' || part === '.' || part === '..')) return null
   let current = root
   for (let index = 0; index < parts.length; index++) {
     current = path.join(current, parts[index])
@@ -92,21 +120,90 @@ function userAttributes (file) {
   return xattr.listSync(file).filter((name) => name.startsWith('user.'))
 }
 
-async function readLines (handleLine) {
-  const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
-  let number = 0
-  for await (const line of lines) {
-    number++
-    if (line.trim() === '') continue
-    let value
-    try {
-      value = JSON.parse(line)
-    } catch {
-      fail(`line ${number} of the input is not JSON`)
+// readLines(stream, what, handle): every line of stream (at most MAX_LINE
+// bytes) to handle(text, number); empty lines are skipped.
+function readLines (stream, what, handle) {
+  return new Promise((resolve, reject) => {
+    let pending = Buffer.alloc(0)
+    let number = 0
+    const tooLong = () => fail(`line ${number + 1} of ${what} is longer than ${MAX_LINE} bytes`)
+    const emit = (buffer) => {
+      number++
+      const text = buffer.toString('utf8').replace(/\r$/, '')
+      if (text.trim() !== '') handle(text, number)
     }
-    handleLine(value, number)
+    stream.on('data', (chunk) => {
+      let data = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk
+      let newline
+      while ((newline = data.indexOf(10)) !== -1) {
+        if (newline > MAX_LINE) tooLong()
+        emit(data.subarray(0, newline))
+        data = data.subarray(newline + 1)
+      }
+      if (data.length > MAX_LINE) tooLong()
+      pending = Buffer.from(data)
+    })
+    stream.on('end', () => {
+      if (pending.length > 0) emit(pending)
+      resolve(number)
+    })
+    stream.on('error', reject)
+  })
+}
+
+function parseJson (text, number, what) {
+  try {
+    return JSON.parse(text)
+  } catch {
+    fail(`line ${number} of ${what} is not JSON`)
   }
-  return number
+}
+
+function isPlainObject (value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+// readDump(handle): a dump from stdin, every line checked; handle(path,
+// [[name, Buffer]], number) for each entry. Fails on the first invalid line.
+async function readDump (handle) {
+  const what = 'the Storage metadata of the backup'
+  let header = false
+  let count = 0
+  const seen = new Set()
+  await readLines(process.stdin, what, (text, number) => {
+    const entry = parseJson(text, number, what)
+    if (!header) {
+      if (!isPlainObject(entry) || entry.format !== HEADER.format || entry.version !== HEADER.version ||
+          Object.keys(entry).length !== 2) {
+        fail(`${what} has an unknown format`)
+      }
+      header = true
+      return
+    }
+    if (!isPlainObject(entry) || Object.keys(entry).sort().join(',') !== 'path,xattrs' || !isPlainObject(entry.xattrs)) {
+      fail(`line ${number} of ${what} is invalid`)
+    }
+    if (!validRelative(entry.path)) fail(`line ${number} of ${what} has an invalid path`)
+    if (seen.has(entry.path)) fail(`line ${number} of ${what} names a file twice`)
+    seen.add(entry.path)
+    const attributes = Object.entries(entry.xattrs)
+    if (attributes.length === 0 || attributes.length > MAX_ATTRIBUTES) {
+      fail(`line ${number} of ${what} has ${attributes.length} attributes (1 to ${MAX_ATTRIBUTES} allowed)`)
+    }
+    const decoded = []
+    for (const [name, encoded] of attributes) {
+      if (!NAME_PATTERN.test(name) || typeof encoded !== 'string' || !BASE64_PATTERN.test(encoded)) {
+        fail(`line ${number} of ${what} has an invalid attribute`)
+      }
+      const value = Buffer.from(encoded, 'base64')
+      if (value.length > MAX_VALUE) fail(`line ${number} of ${what} has an oversized attribute`)
+      decoded.push([name, value])
+    }
+    handle(entry.path, decoded, number)
+    count++
+  })
+  if (!header) fail(`${what} is empty`)
+  return count
 }
 
 function dump () {
@@ -116,6 +213,7 @@ function dump () {
     const file = path.join(root, relative)
     const names = userAttributes(file)
     if (names.length === 0) continue
+    if (names.length > MAX_ATTRIBUTES) fail(`${relative} has more than ${MAX_ATTRIBUTES} attributes`)
     const attributes = {}
     for (const name of names.sort()) attributes[name] = xattr.getSync(file, name).toString('base64')
     out.push(JSON.stringify({ path: relative, xattrs: attributes }))
@@ -125,91 +223,111 @@ function dump () {
   process.stderr.write(`OK  Storage metadata of ${count} files saved\n`)
 }
 
-async function apply () {
-  let header = false
-  let count = 0
-  await readLines((entry, number) => {
-    if (!header) {
-      if (entry === null || entry.format !== HEADER.format || entry.version !== HEADER.version) {
-        fail('the Storage metadata of the backup has an unknown format')
-      }
-      header = true
-      return
-    }
-    if (entry === null || typeof entry !== 'object' || typeof entry.xattrs !== 'object' || entry.xattrs === null) {
-      fail(`line ${number} of the Storage metadata is invalid`)
-    }
-    const file = safeFile(entry.path)
-    if (file === null) fail(`line ${number} of the Storage metadata names no regular file of the archive`)
-    for (const [name, encoded] of Object.entries(entry.xattrs)) {
-      if (!NAME_PATTERN.test(name) || typeof encoded !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) {
-        fail(`line ${number} of the Storage metadata has an invalid attribute`)
-      }
-      const value = Buffer.from(encoded, 'base64')
-      if (value.length > MAX_VALUE) fail(`line ${number} of the Storage metadata has an oversized attribute`)
-      xattr.setSync(file, name, value)
-    }
-    count++
+// The regular files of a `tar -tvf` listing (busybox or GNU) on fd 3,
+// without the leading "./". Links ("NAME -> TARGET", hard links too) and
+// directories are not files.
+async function archiveFiles () {
+  let listing
+  try {
+    listing = fs.fstatSync(3)
+  } catch {
+    listing = null
+  }
+  if (listing === null || !(listing.isFile() || listing.isFIFO())) fail('check needs the archive listing (tar -tvzf) on fd 3')
+  const stream = fs.createReadStream(null, { fd: 3 })
+  const files = new Set()
+  await readLines(stream, 'the archive listing', (text) => {
+    const match = /^(\S)\S*\s+\S+\s+\d+\s+\S+\s+\S+ (.*)$/.exec(text)
+    if (match === null || match[1] !== '-' || match[2].includes(' -> ')) return
+    files.add(match[2].replace(/^(\.\/)+/, ''))
   })
-  if (!header) fail('the Storage metadata of the backup is empty')
+  return files
+}
+
+async function check () {
+  const files = await archiveFiles()
+  const count = await readDump((relative, _attributes, number) => {
+    if (!files.has(relative)) fail(`line ${number} of the Storage metadata of the backup names no regular file of its archive`)
+  })
+  process.stdout.write(`OK  Storage metadata of the backup (${count} files)\n`)
+}
+
+async function apply () {
+  const count = await readDump((relative, attributes, number) => {
+    const file = safeFile(relative)
+    if (file === null) fail(`line ${number} of the Storage metadata names no regular file of the archive`)
+    for (const [name, value] of attributes) xattr.setSync(file, name, value)
+  })
   process.stdout.write(`OK  Storage metadata of ${count} files restored\n`)
 }
 
+// A Content-Type or Cache-Control from the database, or the fallback when it
+// is missing, too long or has characters an HTTP header cannot carry.
+function headerValue (value, fallback, label, object) {
+  if (value === null || value === undefined || value === '') return fallback
+  if (typeof value === 'string' && value.length <= MAX_HEADER_VALUE && HEADER_VALUE_PATTERN.test(value)) return value
+  warn(`${object}: unusable ${label} in the database, using ${fallback}`)
+  return fallback
+}
+
 async function repair () {
-  // Files by their last path component; an object's file ends with
-  // BUCKET/NAME/VERSION (or BUCKET/NAME-$v-VERSION, or BUCKET/NAME without a
-  // version) below the tenant directories.
-  const byBasename = new Map()
+  // Files by their path below the layout prefix: BUCKET/NAME/VERSION.
+  const byKey = new Map()
   for (const relative of regularFiles()) {
-    const base = relative.slice(relative.lastIndexOf('/') + 1)
-    if (!byBasename.has(base)) byBasename.set(base, [])
-    byBasename.get(base).push(relative)
+    const parts = relative.split('/')
+    if (parts.length <= LAYOUT_PREFIX + 1) continue
+    const key = parts.slice(LAYOUT_PREFIX).join('/')
+    if (!byKey.has(key)) byKey.set(key, [])
+    byKey.get(key).push(relative)
   }
   let objects = 0
   let repaired = 0
   let missing = 0
-  await readLines((object, number) => {
-    if (object === null || typeof object.bucket !== 'string' || typeof object.name !== 'string' ||
+  let failed = 0
+  await readLines(process.stdin, 'the object list', (text, number) => {
+    const object = parseJson(text, number, 'the object list')
+    if (!isPlainObject(object) || typeof object.bucket !== 'string' || typeof object.name !== 'string' ||
         (object.version !== null && object.version !== undefined && typeof object.version !== 'string')) {
       fail(`line ${number} of the object list is invalid`)
     }
     objects++
-    const key = `${object.bucket}/${object.name}`
-    const suffixes = object.version ? [`${key}/${object.version}`, `${key}-$v-${object.version}`] : [key]
-    const matches = new Set()
-    for (const suffix of suffixes) {
-      for (const relative of byBasename.get(suffix.slice(suffix.lastIndexOf('/') + 1)) || []) {
-        if (relative === suffix || relative.endsWith(`/${suffix}`)) matches.add(relative)
-      }
-    }
-    if (matches.size === 0) {
+    const label = `${object.bucket}/${object.name}`
+    const key = object.version ? `${label}/${object.version}` : label
+    const matches = byKey.get(key) || []
+    if (matches.length === 0) {
       missing++
       return
     }
-    const contentType = typeof object.mimetype === 'string' && object.mimetype !== '' ? object.mimetype : 'application/octet-stream'
-    const cacheControl = typeof object.cacheControl === 'string' && object.cacheControl !== '' ? object.cacheControl : 'no-cache'
+    const contentType = headerValue(object.mimetype, 'application/octet-stream', 'mimetype', label)
+    const cacheControl = headerValue(object.cacheControl, 'no-cache', 'cacheControl', label)
     for (const relative of matches) {
       const file = safeFile(relative)
       if (file === null) continue
-      const present = new Set(userAttributes(file))
-      let changed = false
-      if (!present.has(CONTENT_TYPE)) {
-        xattr.setSync(file, CONTENT_TYPE, contentType)
-        changed = true
+      try {
+        const present = new Set(userAttributes(file))
+        let changed = false
+        if (!present.has(CONTENT_TYPE)) {
+          xattr.setSync(file, CONTENT_TYPE, contentType)
+          changed = true
+        }
+        if (!present.has(CACHE_CONTROL)) {
+          xattr.setSync(file, CACHE_CONTROL, cacheControl)
+          changed = true
+        }
+        if (changed) repaired++
+      } catch (error) {
+        warn(`${label}: ${error.message}`)
+        failed++
       }
-      if (!present.has(CACHE_CONTROL)) {
-        xattr.setSync(file, CACHE_CONTROL, cacheControl)
-        changed = true
-      }
-      if (changed) repaired++
     }
   })
   let message = `OK  Storage metadata checked for ${objects} objects, ${repaired} files repaired`
   if (missing > 0) message += ` (${missing} objects have no file)`
+  if (failed > 0) message += ` (${failed} files could not be repaired, see the warnings)`
   process.stdout.write(message + '\n')
 }
 
-const run = { dump, apply, repair }[command]
+const run = { dump, check, apply, repair }[command]
 Promise.resolve()
   .then(run)
   .catch((error) => fail(error && error.message ? error.message : String(error)))

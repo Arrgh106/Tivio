@@ -67,7 +67,8 @@ unverändert.
    `TIVIO_SECRET_KEY` ab; er ist ein gesalzener Hash, nicht die Schlüssel.
    Stell in eine Installation wieder her, die mit der `.env` der gesicherten
    eingerichtet wurde. Eine Sicherung ohne Fingerabdruck wird ebenfalls
-   abgelehnt;
+   abgelehnt; außerdem prüft sie `storage-xattrs.jsonl` Zeile für Zeile
+   gegen das Archiv;
 4. erstellt eine **Sicherheitskopie** des aktuellen Stands, ebenfalls unter
    `backups/`;
 5. ersetzt die Daten (in einer Transaktion: schlägt sie fehl, bleibt die
@@ -90,6 +91,21 @@ Datenbank neu auf. Startskripte und Images älter als diese Version lehnen
 eine Sicherung im Format 2 ab (`backup SHA256SUMS must list exactly
 database.dump, storage.tar.gz and manifest.env`): Stell mit derselben
 Version wieder her, die die Sicherung erstellt hat.
+
+### Hochgeladene Dateien antworten mit HTTP 500
+
+In einer Installation, die mit einer älteren Version wiederhergestellt wurde,
+fehlen den Dateien ihre Metadaten: Jede hochgeladene Datei (eigene Avatare,
+Cover) antwortet mit HTTP 500, und `doctor` meldet `Storage answers HTTP 500
+...`. Die Reparatur braucht keine Sicherung und ergänzt nur, was fehlt:
+
+```sh
+./tivio storage-repair                       # Compose
+docker exec tivio-aio tivio storage-repair   # All-in-One
+```
+
+Der All-in-One-Container führt sie außerdem bei jedem Start aus, bevor die
+Katalog-Avatare angelegt werden.
 
 Stell nur Sicherungen wieder her, denen du vertraust: Die Wiederherstellung
 läuft als Datenbank-Superuser, und der Fingerabdruck ist eine

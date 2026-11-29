@@ -313,6 +313,16 @@ rm -rf "$CFG/config/backups/broken-dump"
 
 # --- 4. Clean shutdown --------------------------------------------------------
 
+# Files without their attributes (as after a restore with an older version):
+# the next start repairs them (seed-avatars oneshot) before anything else.
+object_name=${object_path#avatars/}
+docker exec -u tivio-storage "$AIO_NAME" sh -c "find /config/storage -type f -path '*/avatars/$object_name/*' |
+    while read -r f; do cp \"\$f\" \"\$f.tmp\" && mv \"\$f.tmp\" \"\$f\"; done"
+case "$(storage_public_get "$AIO_URL" "$object_path" /dev/null)" in
+    "500 "*) ;;
+    *) fail "the object still answers without its file attributes" ;;
+esac
+
 docker stop -t 60 "$AIO_NAME" >/dev/null
 cluster_state=$(docker run --rm --user 100:101 --entrypoint /nix/var/nix/profiles/default/bin/pg_controldata \
     -v "$CFG/config:/config" "$AIO_IMAGE" /config/postgres/data | sed -n 's/^Database cluster state: *//p')
@@ -323,6 +333,10 @@ pass "Postgres cleanly shut down after the restore"
 
 docker start "$AIO_NAME" >/dev/null
 wait_healthy
+storage_expect_object "$AIO_URL" "$object_path" "$object_file" image/png "$object_cache" "AIO after a start with files without attributes" ||
+    fail "the start did not repair the Storage file metadata"
+docker logs "$AIO_NAME" 2>&1 | grep -q 'OK  Storage metadata checked for' || fail "no Storage metadata repair in the start log"
+pass "container start repairs Storage files without attributes"
 aio_output=$(aio backup)
 aio_backup=$(printf '%s\n' "$aio_output" | sed -n 's|^Backup written to /config/backups/||p' | tail -n 1)
 [ -n "$aio_backup" ] && [ -f "$CFG/config/backups/$aio_backup/manifest.env" ] || fail "AIO backup was not written"

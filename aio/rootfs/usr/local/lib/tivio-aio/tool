@@ -6,7 +6,8 @@
 #   doctor [--public]        service checks (scripts/lib/instance.sh)
 #   backup                   backup in the Compose format (scripts/lib/backup.sh)
 #   restore BACKUP --yes
-#   credentials              web UI, backend URL, discovery, publishable key
+#   storage-repair           missing Storage file metadata from the database
+#   credentials             web UI, backend URL, discovery, publishable key
 #   import-account [...]     import from the official Nuvio cloud
 #
 # Nothing under /config is sourced or run: the settings come from
@@ -82,13 +83,11 @@ as_storage() {
     s6-setuidgid tivio-storage "$@"
 }
 
-# storage_xattrs dump|apply|repair: the extended attributes (object metadata)
-# of the Storage files (scripts/lib/storage-xattrs.js), as tivio-storage
-# with the Node and fs-xattr of the Storage service and no other environment
-# (no settings or secrets); stdin and stdout passed through.
-storage_xattrs() {
-    as_storage env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH=/opt/storage/app/node_modules \
-        /opt/storage/bin/node "$TIVIO_SHARE/scripts/lib/storage-xattrs.js" "$1" "$STORAGE_DIR"
+# check_xattrs_against LISTING: storage-xattrs.js check (common.sh) of the
+# backup's attributes file on stdin against the archive listing LISTING
+# (root's file, passed as fd 3 to tivio-storage).
+check_xattrs_against() {
+    storage_xattrs check 3< "$1"
 }
 
 tivio_backup_read() {
@@ -104,13 +103,14 @@ tivio_backup_write() {
     as_owner sh -c 'cat > "$1"' sh "$1"
 }
 
-# check_storage_archive FILE: the Storage archive of a backup holds only
-# regular files and directories below its root (no links, devices, absolute
-# paths or ..), before anything is extracted. busybox tar shows a hard link
-# as "NAME -> TARGET".
+# check_storage_archive BACKUP_DIR: the Storage archive of a backup holds
+# only regular files and directories below its root (no links, devices,
+# absolute paths or ..), before anything is extracted. busybox tar shows a
+# hard link as "NAME -> TARGET". With TIVIO_BACKUP_HAS_XATTRS=yes the
+# attributes file must be valid and name only regular files of the archive.
 check_storage_archive() {
     archive_listing=$(mktemp "$TIVIO_RUN/listing.XXXXXX")
-    if ! tivio_read_input "$1" as_storage tar -tvzf - > "$archive_listing"; then
+    if ! tivio_read_input "$1/storage.tar.gz" as_storage tar -tvzf - > "$archive_listing"; then
         rm -f "$archive_listing"
         die "the Storage archive of the backup cannot be read"
     fi
@@ -120,13 +120,20 @@ check_storage_archive() {
         / -> / { print "link"; exit }
     ' "$archive_listing")
     if [ -z "$archive_bad" ]; then
-        archive_bad=$(tivio_read_input "$1" as_storage tar -tzf - | awk '
+        archive_bad=$(tivio_read_input "$1/storage.tar.gz" as_storage tar -tzf - | awk '
             /^\// || $0 == ".." || /^\.\.\// || /\/\.\.\// || /\/\.\.$/ { print "path"; exit }
         ') || archive_bad=read
     fi
-    rm -f "$archive_listing"
-    [ -z "$archive_bad" ] ||
+    if [ -n "$archive_bad" ]; then
+        rm -f "$archive_listing"
         die "the Storage archive of the backup holds something other than plain files and directories ($archive_bad); refusing to restore it"
+    fi
+    if [ "$TIVIO_BACKUP_HAS_XATTRS" = yes ] &&
+        ! tivio_read_input "$1/$TIVIO_BACKUP_XATTRS" check_xattrs_against "$archive_listing"; then
+        rm -f "$archive_listing"
+        die "the Storage metadata of the backup ($TIVIO_BACKUP_XATTRS) is invalid; nothing was changed"
+    fi
+    rm -f "$archive_listing"
 }
 
 # --- Services -----------------------------------------------------------------
@@ -185,6 +192,8 @@ doctor() {
         # internal listeners, then Caddy's HTTPS listener for the domain.
         tivio_check_services http://tivio:8080 http://gateway:8000 \
             "$ANON_KEY" "$SUPABASE_PUBLIC_URL" "$ANON_KEY"
+        tivio_check_storage_object http://gateway:8000 "$TIVIO_SHARE/assets/avatars" \
+            "docker exec CONTAINER tivio storage-repair"
         https_url="https://$TIVIO_DOMAIN/manage/healthz"
         if curl -fsS -o /dev/null --max-time 10 --resolve "$TIVIO_DOMAIN:443:127.0.0.1" "$https_url" 2>/dev/null; then
             echo "OK  HTTPS listener ($TIVIO_DOMAIN)"
@@ -197,6 +206,8 @@ doctor() {
         # The proxy upstream: what the reverse proxy reaches on port 80.
         tivio_check_services http://127.0.0.1:80 http://127.0.0.1:80 \
             "$ANON_KEY" "$SUPABASE_PUBLIC_URL" "$ANON_KEY"
+        tivio_check_storage_object http://127.0.0.1:80 "$TIVIO_SHARE/assets/avatars" \
+            "docker exec CONTAINER tivio storage-repair"
         echo "OK  Proxy upstream (container port 80)"
     fi
 
@@ -296,10 +307,11 @@ restore() {
     take_lock
 
     # Every check before the first change: files, checksums, format,
-    # migration count, key fingerprint and the Storage archive's entries.
+    # migration count, key fingerprint, the Storage archive's entries and the
+    # Storage metadata file.
     current_migration_count=$(tivio_migration_count "$POSTGRES_DB")
     tivio_verify_backup "$backup_dir" "$current_migration_count"
-    check_storage_archive "$backup_dir/storage.tar.gz"
+    check_storage_archive "$backup_dir"
 
     stop_writers
     trap 'start_services >/dev/null 2>&1 || true' 0
@@ -309,7 +321,7 @@ restore() {
     echo "Safety backup written to $LAST_BACKUP_PATH"
     # From here on the data is being replaced: on a failure the services stay
     # stopped and the message names the safety backup.
-    trap 'echo "Error: restore failed; the services stay stopped. Restore the safety backup with: tivio restore $(basename "$LAST_BACKUP_PATH") --yes" >&2' 0
+    trap 'rm -f "${REPAIR_OBJECTS:-}"; echo "Error: restore failed; the services stay stopped. Restore the safety backup with: tivio restore $(basename "$LAST_BACKUP_PATH") --yes" >&2' 0
 
     # One transaction: a failure leaves the database as it was.
     tivio_read_input "$backup_dir/database.dump" tivio_replace_database "$POSTGRES_DB" ||
@@ -325,22 +337,34 @@ restore() {
     [ -z "$(find "$STORAGE_DIR" ! -type f ! -type d -print | head -n 1)" ] ||
         die "the restored Storage files contain links or special files"
     # The object metadata (extended attributes) of the files: from the
-    # backup (format 2), then whatever is still missing from the database.
+    # backup (format 2, checked before), then whatever is still missing from
+    # the database.
     if [ "$TIVIO_BACKUP_HAS_XATTRS" = yes ]; then
         tivio_read_input "$backup_dir/$TIVIO_BACKUP_XATTRS" storage_xattrs apply ||
             die "could not restore the metadata of the Storage files"
     fi
-    repair_objects=$(mktemp "$TIVIO_RUN/objects.XXXXXX")
-    tivio_storage_objects "$POSTGRES_DB" > "$repair_objects" ||
-        die "could not read the Storage objects from the database"
-    storage_xattrs repair < "$repair_objects" ||
+    tivio_repair_storage "$POSTGRES_DB" "$TIVIO_RUN" ||
         die "could not repair the metadata of the Storage files"
-    rm -f "$repair_objects"
     trap - 0 1 2 15
 
     start_services || die "some services did not start again; see docker logs"
     doctor
     echo "Restore complete. Safety backup: $LAST_BACKUP_PATH"
+}
+
+# storage_repair: Content-Type and Cache-Control from the database for every
+# Storage file that lacks them (also runs on every container start, before
+# the catalog avatars are seeded). Idempotent, needs only the database.
+storage_repair() {
+    [ $# -eq 0 ] || die "storage-repair takes no options"
+    load_runtime_env
+    service_ready db || die "the database is not running; wait until the container has started (docker logs)"
+    take_lock
+    trap 'rm -f "${REPAIR_OBJECTS:-}"' 0
+    trap 'exit 1' 1 2 15
+    tivio_repair_storage "$POSTGRES_DB" "$TIVIO_RUN" ||
+        die "could not repair the metadata of the Storage files"
+    trap - 0 1 2 15
 }
 
 import_account() {
@@ -365,6 +389,7 @@ Commands:
   restore BACKUP --yes
                                           Restore a backup (name in /config/backups or path);
                                           also one made by ./tivio backup (Compose)
+  storage-repair                          Restore missing Storage file metadata (objects answer HTTP 500)
   import-account [--email EMAIL] [--yes]  Import an official Nuvio account (needs -it)
 EOF
 }
@@ -377,6 +402,7 @@ case "$command" in
     credentials) credentials "$@" ;;
     backup) backup "$@" ;;
     restore) restore "$@" ;;
+    storage-repair) storage_repair "$@" ;;
     import-account) import_account "$@" ;;
     help|-h|--help) usage ;;
     *) usage >&2; exit 1 ;;

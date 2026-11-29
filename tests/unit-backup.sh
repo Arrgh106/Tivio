@@ -336,6 +336,9 @@ case "$*" in
     "compose config --services") printf 'db\nauth\nrest\nstorage\ntivio\n' ;;
     *"psql -U supabase_admin -d postgres -Atc select count(*) from tivio_migrations.schema_migrations") echo "$FAKE_COUNT" ;;
     *" pg_dump "*) echo "PGDMP fake dump" ;;
+    "compose run "*"storage-xattrs.js check"*)
+        [ "${FAKE_XATTRS_CHECK:-ok}" = ok ] || { echo "storage-xattrs: line 2 of the Storage metadata of the backup has an invalid path" >&2; exit 1; }
+        ;;
     "compose run "*"storage-xattrs.js dump /var/lib/storage")
         printf '{"format":"tivio-storage-xattrs","version":1}\n'
         ;;
@@ -408,8 +411,27 @@ FAKE_LOG="$WORK/docker.log"; FAKE_COUNT=17; export FAKE_LOG FAKE_COUNT
 if grep -q "OK  Backup checksums, format, migrations (17) and key fingerprint" "$WORK/out" &&
     grep -q '^compose stop' "$FAKE_LOG"; then
     pass "launcher: matching backup passes the checks"
+    grep -q 'storage-xattrs.js check' "$FAKE_LOG" && pass "launcher: the Storage metadata is checked" || fail "launcher: no Storage metadata check"
 else
     fail "launcher: matching backup: $(cat "$WORK/err")"
+fi
+
+# An invalid storage-xattrs.jsonl (its checksum matches) stops the restore
+# before the first change: no stop, no safety backup, no database or Storage
+# change, .env unchanged.
+: > "$FAKE_LOG"
+env_before=$(sha256sum < "$P/.env")
+backups_before=$(ls "$P/backups")
+if (cd "$P" && FAKE_XATTRS_CHECK=fail PATH="$P/bin:$PATH" COMPOSE_FILE=compose.yml ./tivio restore backups/tivio-unit --yes) > "$WORK/out" 2> "$WORK/err"; then
+    fail "launcher: invalid Storage metadata: restore succeeded"
+elif ! grep -q 'is invalid; nothing was changed' "$WORK/err"; then
+    fail "launcher: invalid Storage metadata: unexpected message: $(cat "$WORK/err")"
+elif unexpected=$(grep -Ev '^compose version( --short)?$|select count\(\*\) from tivio_migrations\.schema_migrations$|storage-xattrs\.js check' "$FAKE_LOG"); then
+    fail "launcher: invalid Storage metadata: changing docker calls: $unexpected"
+elif [ "$(sha256sum < "$P/.env")" != "$env_before" ] || [ "$(ls "$P/backups")" != "$backups_before" ]; then
+    fail "launcher: invalid Storage metadata: .env or backups changed"
+else
+    pass "launcher: invalid Storage metadata stops the restore before any change"
 fi
 
 

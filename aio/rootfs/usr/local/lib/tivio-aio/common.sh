@@ -47,3 +47,13 @@ load_runtime_env() {
 tivio_psql() {
     PGPASSWORD=$POSTGRES_PASSWORD psql -h /var/run/postgresql -p 5432 "$@"
 }
+
+# storage_xattrs dump|check|apply|repair: the extended attributes (object
+# metadata) of the Storage files under /config/storage
+# (scripts/lib/storage-xattrs.js), as tivio-storage with the Node and
+# fs-xattr of the Storage service and no other environment (no settings or
+# secrets); stdin, stdout and fd 3 passed through.
+storage_xattrs() {
+    s6-setuidgid tivio-storage env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH=/opt/storage/app/node_modules \
+        /opt/storage/bin/node "$TIVIO_SHARE/scripts/lib/storage-xattrs.js" "$1" "$TIVIO_CONFIG/storage"
+}

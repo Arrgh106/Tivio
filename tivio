@@ -557,6 +557,7 @@ check_services() {
 
     tivio_check_services "$1" "$2" "$(env_value ANON_KEY)" \
         "$(env_value SUPABASE_PUBLIC_URL)" "$expected_discovery_key"
+    tivio_check_storage_object "$2" "$ROOT/assets/avatars" "./tivio storage-repair"
 }
 
 # A domain deployment is reachable from the internet (scripts/lib/instance.sh).
@@ -611,30 +612,40 @@ import_account() {
 
 # storage_xattrs dump|apply|repair: scripts/lib/storage-xattrs.js on the
 # Storage volume, with the Node and fs-xattr of the Storage image (as root,
-# like Storage itself); stdin and stdout passed through.
+# like Storage itself) and no other environment (the service's database URL
+# and keys stay out); stdin and stdout passed through.
 storage_xattrs() {
     docker compose run --rm --no-deps -T \
-        --entrypoint node \
-        -e NODE_PATH=/app/node_modules \
+        --entrypoint env \
         -v "$ROOT/scripts/lib/storage-xattrs.js:/opt/tivio/storage-xattrs.js:ro,z" \
         storage \
+        -i NODE_PATH=/app/node_modules /usr/local/bin/node \
         /opt/tivio/storage-xattrs.js "$1" /var/lib/storage
 }
 
-# repair_storage_xattrs DB_NAME: Content-Type and Cache-Control from
-# storage.objects for every restored file that lacks them (format-1 backups,
-# or a file whose attributes were lost before the backup).
-repair_storage_xattrs() {
-    repair_objects=$(mktemp)
-    if ! tivio_storage_objects "$1" > "$repair_objects"; then
-        rm -f "$repair_objects"
-        return 1
-    fi
-    if ! storage_xattrs repair < "$repair_objects"; then
-        rm -f "$repair_objects"
-        return 1
-    fi
-    rm -f "$repair_objects"
+# check_storage_xattrs BACKUP_DIR: the backup's storage-xattrs.jsonl is valid
+# and names only regular files of its archive (storage-xattrs.js check, fed
+# the archive's tar -tvzf listing). Read-only: runs before the restore
+# changes anything.
+check_storage_xattrs() {
+    docker compose run --rm --no-deps -T \
+        --entrypoint sh \
+        -v "$1:/backup:ro,z" \
+        -v "$ROOT/scripts/lib/storage-xattrs.js:/opt/tivio/storage-xattrs.js:ro,z" \
+        storage \
+        -c 'l=$(mktemp) && tar -tvzf /backup/storage.tar.gz > "$l" && env -i NODE_PATH=/app/node_modules /usr/local/bin/node /opt/tivio/storage-xattrs.js check 3< "$l" < /backup/storage-xattrs.jsonl'
+}
+
+# storage_repair: ./tivio storage-repair, for files that lost their metadata
+# (an object GET answers HTTP 500), e.g. restored with an older version.
+storage_repair() {
+    require_env
+    require_docker
+    trap 'rm -f "${REPAIR_OBJECTS:-}"' 0
+    trap 'exit 1' 1 2 15
+    tivio_repair_storage "$(env_value POSTGRES_DB)" "${TMPDIR:-/tmp}" ||
+        die "could not repair the metadata of the Storage files (is the stack running? ./tivio up)"
+    trap - 0 1 2 15
 }
 
 # create_backup: a backup in the format of scripts/lib/backup.sh under
@@ -736,6 +747,10 @@ restore() {
     db_name=$(env_value POSTGRES_DB)
     current_migration_count=$(tivio_migration_count "$db_name")
     tivio_verify_backup "$backup_dir" "$current_migration_count"
+    if [ "$TIVIO_BACKUP_HAS_XATTRS" = yes ]; then
+        check_storage_xattrs "$backup_dir" ||
+            die "the Storage metadata of the backup ($TIVIO_BACKUP_XATTRS) is invalid; nothing was changed"
+    fi
 
     ensure_tivio_secrets
     ensure_tivio_proxy_hops
@@ -762,8 +777,11 @@ restore() {
         storage_xattrs apply < "$backup_dir/$TIVIO_BACKUP_XATTRS" ||
             die "could not restore the metadata of the Storage files; the services stay stopped (restore the safety backup $LAST_BACKUP_PATH)"
     fi
-    repair_storage_xattrs "$db_name" ||
+    trap 'rm -f "${REPAIR_OBJECTS:-}"' 0
+    trap 'exit 1' 1 2 15
+    tivio_repair_storage "$db_name" "${TMPDIR:-/tmp}" ||
         die "could not repair the metadata of the Storage files; the services stay stopped (restore the safety backup $LAST_BACKUP_PATH)"
+    trap - 0 1 2 15
 
     docker compose up -d --wait --remove-orphans
     migrate
@@ -796,6 +814,7 @@ Commands:
   import-account [--email EMAIL] [--yes]  Import an official Nuvio account
   backup                                  Back up database (with Tivio) and local Storage
   restore BACKUP_DIR --yes                Restore database and local Storage
+  storage-repair                          Restore missing Storage file metadata (objects answer HTTP 500)
   pull                                    Pull pinned container images
 EOF
 }
@@ -832,6 +851,7 @@ case "$command" in
     import-account) import_account "$@" ;;
     backup) backup ;;
     restore) restore "$@" ;;
+    storage-repair) [ $# -eq 0 ] || die "storage-repair takes no options"; storage_repair ;;
     pull) require_env; require_docker; docker compose pull ;;
     help|-h|--help) usage ;;
     *) usage >&2; exit 1 ;;

@@ -200,6 +200,7 @@ empty environment (it refuses other users). The settings come from
 | `credentials` | web UI, backend URL, discovery URL, publishable key (as `./tivio credentials`) |
 | `backup` | stops every service but `db` (`s6-rc -d change`), writes a backup to `/config/backups/tivio-…`, starts them again (`s6-rc -u change user`: `migrate` and `seed-avatars` run again), runs `doctor` |
 | `restore BACKUP --yes` | `BACKUP` is a name in `/config/backups`, a path relative to `/config`, or an absolute path; needs only `db` running (so it also works after a failed restore); checks first, then safety backup, data, start, `doctor` |
+| `storage-repair` | sets the Content-Type/Cache-Control that Storage files lack from `storage.objects` (objects answering HTTP 500 after a restore with an older version); also runs on every start in the `seed-avatars` oneshot, never fatal there |
 | `import-account [...]` | `scripts/lib/import-account.sh` against `http://gateway:8000` (needs `docker exec -it`) |
 
 Backup and restore share `scripts/lib/backup.sh` with `./tivio`, so the
@@ -210,7 +211,9 @@ Compose back). One backup or restore runs at a time (`flock`).
   `SHA256SUMS` lists exactly the files of the backup's format and matches
   (format 2, or format 1 without `storage-xattrs.jsonl`), the same
   number of applied migrations, the key fingerprint, and the Storage
-  archive (only plain files and directories, no absolute or `..` paths).
+  archive (only plain files and directories, no absolute or `..` paths)
+  with its `storage-xattrs.jsonl` (`storage-xattrs.js check`: every line,
+  and each path a regular file of the archive listing).
   A failed check
   leaves the services running and writes nothing.
 - **Storage metadata**: Storage keeps each object's Content-Type and
@@ -219,7 +222,8 @@ Compose back). One backup or restore runs at a time (`flock`).
   Storage service, as `tivio-storage`, without following links) writes them
   to `storage-xattrs.jsonl` on backup and sets them again after the
   archive is extracted and checked; then it sets whatever a file still lacks
-  from `storage.objects.metadata` (format-1 backups).
+  from `storage.objects.metadata` (format-1 backups). `doctor` GETs one
+  catalog avatar and names `tivio storage-repair` on an HTTP 500.
 - **Key fingerprint** (`KEY_FINGERPRINT=v1:SALT:HMAC` in `manifest.env`):
   HMAC-SHA256, keyed with a random 16-byte salt, over `JWT_SECRET`,
   `ANON_KEY` and `TIVIO_SECRET_KEY`, the secrets without which restored

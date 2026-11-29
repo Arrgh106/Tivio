@@ -33,7 +33,7 @@
 # Format 1 is the same without storage-xattrs.jsonl; it is still restored.
 # After every restore, storage-xattrs.js repair sets the Content-Type and
 # Cache-Control attributes that a file still lacks from storage.objects
-# (tivio_storage_objects), so restores of format-1 backups work too.
+# (tivio_repair_storage in instance.sh), so format-1 backups work too.
 #
 # The key fingerprint (KEY_FINGERPRINT) ties a backup to the secrets that
 # decide whether its data stays usable: JWT_SECRET (sessions of signed-in
@@ -79,13 +79,6 @@ tivio_dump_database() {
         --no-owner \
         --no-privileges \
         $(for dump_schema in $TIVIO_BACKUP_SCHEMAS; do printf -- '--schema=%s\n' "$dump_schema"; done)
-}
-
-# tivio_storage_objects DB_NAME: every Storage object as one JSON line
-# {bucket, name, version, mimetype, cacheControl}, the input of
-# storage-xattrs.js repair.
-tivio_storage_objects() {
-    tivio_psql -U supabase_admin -d "$1" -v ON_ERROR_STOP=1 -Atc "select json_build_object('bucket', bucket_id, 'name', name, 'version', version, 'mimetype', metadata->>'mimetype', 'cacheControl', metadata->>'cacheControl') from storage.objects"
 }
 
 # tivio_truncate_sql: SQL that empties every table of the backed-up schemas.

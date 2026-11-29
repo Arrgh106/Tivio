@@ -110,6 +110,28 @@ sentinel_value=$(tivio_exec storage cat \
 storage_expect_object "$public_url" "$object_path" "$object_file" image/png "$object_cache" "after the restore"
 echo "OK  restored object served with its own Content-Type and Cache-Control"
 
+# An invalid storage-xattrs.jsonl whose checksum matches: the restore stops
+# before any change (no safety backup, the data stays).
+bad_name="$(basename "$backup_dir")-badxattrs"
+bad_host="$(dirname "$backup_host")/$bad_name"
+cp -R "$backup_host" "$bad_host"
+printf '{"format":"tivio-storage-xattrs","version":1}\n{"path":"tivio/../../etc/passwd","xattrs":{"user.a":"eA=="}}\n' > "$bad_host/storage-xattrs.jsonl"
+(cd "$bad_host" && sha256sum database.dump storage.tar.gz storage-xattrs.jsonl manifest.env > SHA256SUMS)
+backups_before=$(ls "$(dirname "$backup_host")" | wc -l)
+if bad_output=$(tivio_cli restore "$(dirname "$backup_dir")/$bad_name" --yes 2>&1); then
+    echo "Restore of an invalid storage-xattrs.jsonl succeeded" >&2
+    exit 1
+fi
+printf '%s' "$bad_output" | grep -q 'is invalid; nothing was changed' || {
+    echo "Invalid storage-xattrs.jsonl: unexpected output: $bad_output" >&2
+    exit 1
+}
+[ "$(ls "$(dirname "$backup_host")" | wc -l)" = "$backups_before" ] || { echo "Invalid storage-xattrs.jsonl: a safety backup was written" >&2; exit 1; }
+[ "$(query "select count(*) from auth.users where id = '$user_id'")" = "1" ] || { echo "Invalid storage-xattrs.jsonl: data changed" >&2; exit 1; }
+storage_expect_object "$public_url" "$object_path" "$object_file" image/png "$object_cache" "after the refused restore"
+rm -rf "$bad_host"
+echo "OK  invalid storage-xattrs.jsonl refused before any change"
+
 # A backup of format 1 (before storage-xattrs.jsonl, like every backup made
 # before this version): the restore repairs the attributes from the
 # database copy of the metadata.
@@ -122,6 +144,27 @@ sed -i 's/^FORMAT_VERSION=2$/FORMAT_VERSION=1/' "$legacy_host/manifest.env"
 tivio_cli restore "$(dirname "$backup_dir")/$legacy_name" --yes
 storage_expect_object "$public_url" "$object_path" "$object_file" image/x-tivio-db "max-age=99" "after the restore of a format-1 backup"
 echo "OK  format-1 backup: object metadata repaired from the database"
+
+# An installation restored by an older version: files without attributes
+# (copied with busybox cp). The object and the catalog avatar that doctor
+# checks answer 500, doctor names storage-repair, and that fixes both.
+avatar_name=$(basename "$object_file")
+tivio_exec storage sh -c "find /var/lib/storage/ -type f \\( -path '*/avatars/$object_name/*' -o -path '*/avatars/$avatar_name/*' \\) |
+    while read -r f; do cp \"\$f\" \"\$f.tmp\" && mv \"\$f.tmp\" \"\$f\"; done"
+broken=$(storage_public_get "$public_url" "$object_path" /dev/null)
+case "$broken" in
+    "500 "*) ;;
+    *) echo "Files without attributes: GET answered \"$broken\", expected 500" >&2; exit 1 ;;
+esac
+if doctor_output=$(tivio_cli doctor 2>&1); then
+    echo "doctor passed with Storage files without attributes" >&2
+    exit 1
+fi
+printf '%s' "$doctor_output" | grep -q 'storage-repair' || { echo "doctor names no repair: $doctor_output" >&2; exit 1; }
+tivio_cli storage-repair
+storage_expect_object "$public_url" "$object_path" "$object_file" image/x-tivio-db "max-age=99" "after storage-repair"
+tivio_cli doctor >/dev/null || { echo "doctor fails after storage-repair" >&2; exit 1; }
+echo "OK  doctor detects files without attributes, storage-repair fixes them"
 
 query "delete from auth.users where id = '$user_id'" >/dev/null
 storage_delete "$public_url" "$service_key" "$object_path"

@@ -103,6 +103,51 @@ SQL
         -d "$db_name"
 }
 
+# tivio_storage_objects DB_NAME: every Storage object as one JSON line
+# {bucket, name, version, mimetype, cacheControl}, the input of
+# storage-xattrs.js repair.
+tivio_storage_objects() {
+    tivio_psql -U supabase_admin -d "$1" -v ON_ERROR_STOP=1 -Atc "select json_build_object('bucket', bucket_id, 'name', name, 'version', version, 'mimetype', metadata->>'mimetype', 'cacheControl', metadata->>'cacheControl') from storage.objects"
+}
+
+# tivio_repair_storage DB_NAME TEMP_DIR: Content-Type and Cache-Control from
+# storage.objects for every Storage file that lacks them (files restored from
+# a backup without their extended attributes answer HTTP 500 otherwise).
+# Idempotent: it only fills in what is missing, also while Storage runs. The
+# caller defines storage_xattrs (scripts/lib/storage-xattrs.js); the object
+# list is a temporary file in TEMP_DIR, removed also when a step fails
+# (REPAIR_OBJECTS names it for the caller's exit trap).
+tivio_repair_storage() {
+    REPAIR_OBJECTS=$(mktemp "$2/tivio-objects.XXXXXX") || return 1
+    if tivio_storage_objects "$1" > "$REPAIR_OBJECTS" && storage_xattrs repair < "$REPAIR_OBJECTS"; then
+        rm -f "$REPAIR_OBJECTS"
+        return 0
+    fi
+    rm -f "$REPAIR_OBJECTS"
+    return 1
+}
+
+# tivio_check_storage_object BACKEND_URL AVATAR_DIR REPAIR_COMMAND: a real
+# object GET through Storage (the first catalog avatar). HTTP 500 there means
+# files without their metadata (extended attributes), e.g. after a restore
+# with an older version: REPAIR_COMMAND fixes that.
+tivio_check_storage_object() {
+    check_object=""
+    for check_asset in "$2"/*.png; do
+        [ -f "$check_asset" ] || continue
+        check_object=$(basename "$check_asset")
+        break
+    done
+    [ -n "$check_object" ] || return 0
+    check_status=$(curl -sS -o /dev/null -w '%{http_code}' "${1%/}/storage/v1/object/public/avatars/$check_object" 2>/dev/null || true)
+    case "$check_status" in
+        200) echo "OK  Storage object (avatars/$check_object)" ;;
+        400|404) echo "WARN Storage object avatars/$check_object is missing (catalog avatars not seeded yet?)" >&2 ;;
+        500) die "Storage answers HTTP 500 for avatars/$check_object: its files lack their metadata (extended attributes), for example after a restore with an older version. Run: $3" ;;
+        *) die "Storage object avatars/$check_object: HTTP ${check_status:-no answer}" ;;
+    esac
+}
+
 # tivio_seed_avatars AVATAR_DIR STORAGE_OBJECT_URL SERVICE_ROLE_KEY: upload
 # the catalog avatars (PNG files) that are not in the public avatars bucket
 # yet. STORAGE_OBJECT_URL is the gateway's .../storage/v1/object.

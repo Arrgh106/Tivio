@@ -62,6 +62,7 @@ Every check comes before the first change; if one fails, nothing is changed.
    `JWT_SECRET`, `ANON_KEY` and `TIVIO_SECRET_KEY`; it is a salted hash,
    not the keys. Restore into an installation set up with the `.env` of the
    backed-up one. A backup without a fingerprint is refused too;
+   it also checks `storage-xattrs.jsonl` line by line against the archive;
 4. creates a **safety backup** of the current state, under `backups/` as well;
 5. replaces the data (in one transaction: if that fails, the database stays
    as it was) and the Storage files with their metadata;
@@ -82,6 +83,21 @@ after the restore; the restore now rebuilds it from the database. Launchers
 and images older than this version refuse a format-2 backup (`backup
 SHA256SUMS must list exactly database.dump, storage.tar.gz and
 manifest.env`): restore with the same version that made the backup.
+
+### Uploaded files answer HTTP 500
+
+An installation restored with an older version has files without their
+metadata: every uploaded file (custom avatars, covers) answers HTTP 500,
+and `doctor` reports `Storage answers HTTP 500 ...`. The repair needs no
+backup and only fills in what is missing:
+
+```sh
+./tivio storage-repair                       # Compose
+docker exec tivio-aio tivio storage-repair   # All-in-One
+```
+
+The All-in-One container also runs it on every start, before the catalog
+avatars are seeded.
 
 Only restore backups you trust: a restore runs as the database superuser,
 and the fingerprint is a compatibility check, not a proof of origin.

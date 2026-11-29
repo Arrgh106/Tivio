@@ -1,10 +1,19 @@
 #!/bin/sh
-# s6-rc oneshot "seed-avatars": the catalog avatars in the public avatars
-# bucket, like ./tivio up (scripts/lib/instance.sh), through the internal
-# gateway listener.
+# s6-rc oneshot "seed-avatars" (after storage and gateway): first the Storage
+# file metadata that files lack (tivio storage-repair: restored with an older
+# version, their GET answers HTTP 500), then the catalog avatars in the public
+# avatars bucket, like ./tivio up (scripts/lib/instance.sh), through the
+# internal gateway listener.
 set -eu
 . /usr/local/lib/tivio-aio/common.sh
 load_runtime_env
+
+# Idempotent and never fatal for the start: a failure is reported, the
+# container keeps running, and tivio doctor names the fix.
+trap 'rm -f "${REPAIR_OBJECTS:-}"' 0
+if ! tivio_repair_storage "$POSTGRES_DB" "$TIVIO_RUN"; then
+    info "warning: could not repair the Storage file metadata; run: docker exec CONTAINER tivio storage-repair"
+fi
 
 tivio_seed_avatars "$TIVIO_SHARE/assets/avatars" \
     http://gateway:8000/storage/v1/object \
