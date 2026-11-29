@@ -42,39 +42,15 @@ Quellen, die der Super-Admin für ein anderes Konto anlegt. Eine Quelle eines
 Kontos ohne Admin-Recht bleibt auch nach der Annahme auf öffentliche Adressen
 beschränkt.
 
-#### Private Adressen allen Konten erlauben
+#### Kein Schalter für alle Konten
 
-Der Tivio-Dienst liest außerdem `TIVIO_ALLOW_PRIVATE_SOURCES=true`. Damit
-dürfen die Quellen **jedes** Kontos private Adressen erreichen. Die
-Einstellung ist für Tests und lokale Entwicklung gedacht. Mit ihr kann jedes
-Konto deinen Server Anfragen in dein lokales Netz schicken lassen.
-
-Sie ist absichtlich **keine** `.env`-Einstellung: `compose.yml` reicht sie
-nicht an den Container weiter, eine Zeile in der `.env` wirkt also nicht.
-Willst du sie trotzdem setzen, leg neben `compose.yml` eine
-`compose.override.yml` an:
-
-```yaml title="compose.override.yml"
-services:
-  tivio:
-    environment:
-      TIVIO_ALLOW_PRIVATE_SOURCES: "true"
-```
-
-Docker Compose lädt diese Datei nicht von selbst, weil die `.env`
-`COMPOSE_FILE` setzt. Häng sie dort an, mit einem Doppelpunkt getrennt, zum
-Beispiel im lokalen Modus:
-
-```sh
-COMPOSE_FILE=compose.yml:compose.local.yml:compose.override.yml
-```
-
-Lass die schon eingetragenen Dateien stehen (`compose.production.yml` mit dem
-mitgelieferten Caddy, `compose.external-proxy.yml` mit externem Proxy) und
-häng `compose.override.yml` ans Ende. Starte dann `./tivio up`.
-`./tivio setup` und `./tivio set-domain` schreiben `COMPOSE_FILE` neu, häng
-die Datei danach also erneut an. Zum Rückgängigmachen nimm die Datei wieder
-aus `COMPOSE_FILE` heraus und starte `./tivio up`.
+Das Tivio-Programm kennt zwar einen Schalter,
+`TIVIO_ALLOW_PRIVATE_SOURCES=true`, mit dem die Quellen **jedes** Kontos
+private Adressen erreichen dürfen. Er ist nur für Tests und lokale
+Entwicklung gedacht: Mit ihm könnte jedes Konto deinen Server Anfragen in
+dein lokales Netz schicken lassen. Der Container reicht ihn nie an Tivio
+weiter, keine Container-Variable und keine Zeile in `/config/overrides.env`
+schaltet ihn also ein.
 
 ## Zugänge
 

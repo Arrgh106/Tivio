@@ -1,92 +1,112 @@
 ---
 title: Unraid
-description: Tivio auf Unraid mit der All-in-One-Vorlage oder mit dem Compose-basierten Startskript installieren.
+description: Tivio auf Unraid mit der Vorlage installieren, hinter Nginx Proxy Manager.
 ---
 
-Am einfachsten läuft Tivio auf Unraid mit der **All-in-One-Vorlage**: ein
-Container mit dem kompletten Backend, eingerichtet über die Docker-Seite von
-Unraid wie jede andere App. Sie funktioniert mit Nginx Proxy Manager oder jedem
-anderen Reverse Proxy. Folge der Seite [All-in-One-Container](/Tivio/de/install/all-in-one/):
-Sie behandelt die Vorlage, den Pfad für `/config` (ein Cache- oder
-Plattenpfad, nicht `/mnt/user`), das Stopp-Timeout, den ersten Admin, den
-HTTPS-Modus und den Umzug von Compose.
+Auf Unraid ist Tivio ein Container, den du wie jede andere App über die
+Docker-Seite einrichtest. Das Image `ghcr.io/arrgh106/tivio` enthält das ganze
+Backend: Datenbank, Anmeldung, API-Gateway, Storage, Edge Functions und die
+Weboberfläche. Was darin läuft und was auf jedem Host gleich ist, steht unter
+[Docker-Container](/Tivio/de/install/all-in-one/).
 
-Tivio ist noch nicht in den Community Applications gelistet. Bis dahin fügst
-du die Vorlage mit ihrem Link hinzu: `https://raw.githubusercontent.com/Arrgh106/Tivio/main/unraid/tivio-aio.xml`.
+## Mit der Vorlage installieren
 
-## Alternative: Docker Compose
+1. Öffne den Reiter **Docker** und klicke auf **Add Container**.
+2. Wähle bei **Template** den Eintrag **tivio**, sobald Tivio in den
+   Community Applications gelistet ist. Bis dahin fügst du diesen Link in das
+   Template-Feld am Ende der Liste ein und bestätigst:
 
-Bevorzugst du getrennte Dienste oder betreibst Tivio schon mit Compose, wird
-Tivio auf Unraid genauso installiert wie auf jedem Linux-Server: mit dem
-Repository und dem Startskript `./tivio`, das Docker Compose nutzt. Der Rest
-dieser Seite beschreibt diese Variante.
+   ```text
+   https://raw.githubusercontent.com/Arrgh106/Tivio/main/unraid/tivio-aio.xml
+   ```
 
-### Bevor du anfängst
+   (oder du kopierst `unraid/tivio-aio.xml` aus dem Repository nach
+   `/boot/config/plugins/dockerMan/templates-user/`).
+3. Fülle die Felder aus:
 
-Öffne ein Terminal auf dem Unraid-Server (Web-Terminal oder SSH) und prüfe die
-Werkzeuge, die das Startskript braucht:
+   | Feld | Wert |
+   | --- | --- |
+   | Name | `tivio` (lass ihn so: die Befehle dieser Dokumentation nutzen ihn) |
+   | Network Type | `bridge` |
+   | Web port | ein freier Host-Port, zum Beispiel `8080`, oder `8088`, wenn `8080` belegt ist; der Container-Port ist `80` |
+   | Config / data | `/mnt/cache/appdata/tivio-aio` |
+   | Domain | `tivio.example.com`, der Hostname deines Reverse Proxys, ohne `https://` |
+   | Admin e-mail | zunächst leer lassen, siehe [Erster Admin](/Tivio/de/install/all-in-one/#erster-admin) |
 
-```sh
-docker compose version
-git --version
-openssl version
-curl --version
-```
+   Alles andere kann bleiben. `PUID` 99 und `PGID` 100 sind `nobody:users` von
+   Unraid. Die Vorlage enthält keine Geheimnisse: Tivio erzeugt seine Schlüssel
+   beim ersten Start und legt sie in `/config/secrets.env` ab.
+4. Klicke auf **Apply**. Der erste Start dauert eine Minute: Die Datenbank wird
+   angelegt und die Migrationen laufen. Der Container ist bereit, wenn
+   `docker exec tivio tivio doctor` keinen Fehler meldet.
 
-Alle vier müssen funktionieren. Fehlt `docker compose`, installiere ein
-Plugin, das die Docker-Compose-CLI mitbringt, zum Beispiel
-**Docker Compose Manager** aus Community Applications.
+Die Vorlage setzt den Zusatzparameter `--stop-timeout 60`. Beim Stoppen
+schreibt Postgres einen Checkpoint und fährt sauber herunter. Die 10 Sekunden
+von Docker reichen auf schneller Hardware, auf einer langsamen Platte kann die
+Datenbank aber mitten im Herunterfahren beendet werden. Der nächste Start
+spielt dann das Write-ahead-Log ab, was funktioniert, aber länger dauert. Lass
+den Parameter drin. Auch das eigene Limit von Unraid gilt, wenn das Array
+stoppt: Lass unter **Settings → Disk Settings** das **Shutdown time-out** auf
+60 Sekunden oder mehr.
 
-### Installieren
+### Der Pfad für `/config`
 
-Klone das Repository auf das Array oder einen Pool, nicht ins
-Root-Dateisystem, das Unraid im RAM hält. Ein `appdata`-Share ist ein guter
-Ort:
+Nimm den Cache- oder Plattenpfad direkt (`/mnt/cache/...`, `/mnt/disk1/...`
+oder den Namen deines Pools), nie `/mnt/user/...`. Dieser Pfad läuft über die
+FUSE-Schicht, die langsam ist und das Datei-Locking der Datenbank stören kann.
+Liegt dein `appdata` nur im Array, nimm `/mnt/disk1/appdata/tivio-aio`. Der
+Ordnername ist nur der Vorschlag der Vorlage; jeder neue, leere Ordner geht.
 
-```sh
-cd /mnt/user/appdata
-git clone https://github.com/Arrgh106/Tivio tivio
-cd tivio
-```
+## Nginx Proxy Manager
 
-Mach dann bei [Docker Compose](/Tivio/de/install/docker-compose/) ab Schritt 3
-weiter. Die Datenbank liegt in `volumes/db/data/` in diesem Ordner und die
-Sicherungen in `backups/`, beides bleibt also auf dem Share.
+Die empfohlene Einrichtung: Der Container bleibt im Netz `bridge` mit
+veröffentlichtem Web-Port, und Nginx Proxy Manager leitet an die IP des
+Unraid-Servers und diesen Port weiter. Lege einen Proxy-Host an:
 
-Tivio wird nicht als eigenes Image veröffentlicht: Bau es vor `./tivio up` mit `docker build -t tivio:local services/tivio` (`TIVIO_IMAGE=tivio:local` aus `versions.env`).
+| Feld | Wert |
+| --- | --- |
+| Domain Names | `tivio.example.com` |
+| Scheme | `http` |
+| Forward Hostname / IP | die IP des Unraid-Servers, zum Beispiel `192.168.1.10` |
+| Forward Port | der Web-Port der Vorlage, zum Beispiel `8080` |
+| Websockets Support | an |
+| SSL | Zertifikat anfordern oder wählen, Force SSL einschalten |
 
-### Mit Nginx Proxy Manager auf Unraid
-
-Auf den meisten Unraid-Servern läuft schon ein Reverse Proxy wie Nginx Proxy
-Manager auf den Ports 80 und 443. Nimm dann den Modus mit externem Proxy:
-
-```sh
-./tivio setup --domain tivio.example.com --proxy external
-./tivio up
-docker network connect tivio-proxy <npm-container>
-```
-
-Leite in Nginx Proxy Manager den Host an `tivio-gateway` weiter, Port `80`,
-Scheme `http`, mit eingeschaltetem Websockets Support. Details stehen unter
-[Hinter einem vorhandenen Reverse Proxy](/Tivio/de/install/external-proxy/#nginx-proxy-manager).
-
-:::caution
-`docker network connect` hängt den laufenden Container an. Erstellt Unraid
-den Container von Nginx Proxy Manager neu, etwa nach einem Update oder einer
-Änderung der Vorlage, prüf, ob er noch im Netz `tivio-proxy` ist, und
-verbinde ihn bei Bedarf erneut.
+:::caution[Nur der Proxy sollte den Port erreichen]
+Tivio begrenzt fehlgeschlagene Anmeldungen je Client-IP und liest diese IP aus
+`X-Forwarded-For`; es vertraut dabei zwei Stationen (deinem Proxy und dem
+eigenen Caddy). Ein Gerät, das den Web-Port direkt aufruft, kann eine
+beliebige Adresse in diesen Header schreiben und die Begrenzung umgehen.
+Leite den Web-Port nie ins Internet weiter. Halte ihn nur für den Proxy
+erreichbar oder wenigstens nur für dein LAN, zum Beispiel mit einer
+Firewall-Regel oder einem VLAN, das Gäste nicht erreichen.
 :::
 
-### Start nach einem Neustart
+### Alternative: ein eigenes Docker-Netz
 
-Die Tivio-Container haben die Restart-Policy `unless-stopped`. Docker startet
-sie also wieder, sobald der Docker-Dienst hochkommt. Prüf nach einem Neustart
-mit `./tivio doctor`, ob alles in Ordnung ist.
+Soll der Port ganz zu sein, lege Nginx Proxy Manager und Tivio in ein eigenes
+Docker-Netz (zum Beispiel `docker network create tivio-net`, dann in beiden
+Vorlagen als **Network Type** wählen) und entferne den Web-Port aus der
+Tivio-Vorlage. Nginx Proxy Manager leitet dann an `tivio`, Port `80`, weiter,
+und sonst erreicht im LAN niemand den HTTP-Port von Tivio. Ohne
+veröffentlichten Port funktioniert der WebUI-Link auf der Docker-Seite nicht;
+öffne die Weboberfläche über deine Domain.
 
-### Updates und Sicherungen
+## Nach einem Neustart
 
-Die Docker-Seite von Unraid zeigt die Tivio-Container an. Aktualisiere oder
-erstelle sie dort aber nicht neu. Nimm das Startskript, wie unter
+Unraid startet den Container mit dem Array, wenn **Autostart** für ihn an ist.
+Prüfe nach einem Neustart mit `docker exec tivio tivio doctor`, ob alles
+läuft.
+
+## Aktualisieren und sichern
+
+Aktualisiere über die Docker-Seite: **Check for Updates**, dann
+**apply update**. Sichere vorher (`docker exec tivio tivio backup`). Siehe
 [Aktualisieren](/Tivio/de/operations/updating/) und
-[Sichern und wiederherstellen](/Tivio/de/operations/backup-restore/)
-beschrieben.
+[Sichern und wiederherstellen](/Tivio/de/operations/backup-restore/).
+
+## Nächste Schritte
+
+- [Den ersten Admin anlegen](/Tivio/de/install/all-in-one/#erster-admin).
+- [Die Apps verbinden](/Tivio/de/guides/connect-apps/).
+- Bei Bedarf [die Einstellungen](/Tivio/de/reference/configuration/) anpassen.

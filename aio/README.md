@@ -1,10 +1,12 @@
-# All-in-One image (developer notes)
+# The Tivio image (developer notes)
 
-`ghcr.io/arrgh106/tivio` runs the whole Tivio backend of the Compose
-stack in one container, for platforms that want exactly one container
-(Unraid Community Apps). Compose stays the variant for development and CI;
-both use the same pins (`versions.env`), migrations, Edge Functions, gateway
-rules and Tivio build.
+`ghcr.io/arrgh106/tivio` runs the whole Tivio backend in one container,
+named `tivio` (Unraid template `unraid/tivio-aio.xml`). It is the only way
+Tivio is shipped and the target of CI. Its inputs: the pins in
+`versions.env`, `database/migrations`, the Edge Functions in
+`aio/functions`, the gateway rules in `aio/gateway` and the Tivio build of
+`services/tivio`. For quick web UI previews see developer mode
+(`aio/dev/run.sh`, CONTRIBUTING.md).
 
 User documentation lives in the docs site; this file is about how the image
 is built and how it works.
@@ -20,8 +22,8 @@ AIO_TAGS=ghcr.io/arrgh106/tivio:test AIO_PLATFORMS=linux/amd64,linux/arm64 aio/b
 `aio/build.sh` exports every line of `versions.env` and runs
 `docker buildx bake -f aio/docker-bake.hcl`. The bake file has two targets:
 
-- `tivio`: `services/tivio` with its own Dockerfile, the image Compose runs
-  (cross-compiled, no QEMU for Rust; never published on its own);
+- `tivio`: `services/tivio` with its own Dockerfile (cross-compiled, no
+  QEMU for Rust; never published on its own);
 - `aio`: `aio/Dockerfile`, which gets `tivio` as the named context
   `tivio-server`. A plain `docker build -f aio/Dockerfile .` does not work.
 
@@ -63,15 +65,15 @@ init (oneshot) -> db -> auth, rest, imgproxy, gateway
 
 - `init`: `/config` layout and owners, secrets, settings, `/etc/hosts`.
 - Longruns start through `service NAME` (`usr/local/lib/tivio-aio/service`)
-  with `env -i` and only the variables their Compose service gets, as their
-  own user (`tivio-auth`, `tivio-rest`, `tivio-storage`, `tivio-imgproxy`,
-  `tivio-functions`, `tivio-caddy`, `tivio-tivio`; Postgres as `postgres`).
-  Readiness: `s6-notifyoncheck` with `check NAME`, the healthcheck of the
-  Compose service. Dependents start after readiness, like
-  `condition: service_healthy`.
+  with `env -i` and only the variables that service needs
+  (`tests/unit-aio-env.expected`), as their own user (`tivio-auth`,
+  `tivio-rest`, `tivio-storage`, `tivio-imgproxy`, `tivio-functions`,
+  `tivio-caddy`, `tivio-tivio`; Postgres as `postgres`).
+  Readiness: `s6-notifyoncheck` with `check NAME`, the service's health
+  check. Dependents start only after readiness.
 - `migrate`: `tivio_migrate` and `tivio_configure_instance` from
   `aio/lib/instance.sh`, after GoTrue and Storage have created their
-  schemas (as `./tivio up` does: base services first, then migrations).
+  schemas (base services first, then migrations).
 - `seed-avatars`: `tivio_seed_avatars` through the internal gateway.
 - `gateway`: `aio/gateway/Caddyfile` with `gateway-entrypoint.sh`, unchanged,
   bound to `127.0.0.1:8000` (`TIVIO_GATEWAY_BIND_OPTION`). Tivio (`KONG_URL`)
@@ -79,9 +81,9 @@ init (oneshot) -> db -> auth, rest, imgproxy, gateway
 - `caddy`: `aio/edge/Caddyfile` as the public listener
   (`/manage`, `/addon` -> Tivio, the API paths -> gateway).
 
-The Compose service names (`db`, `auth`, `rest`, `storage`, `imgproxy`,
+The service names (`db`, `auth`, `rest`, `storage`, `imgproxy`,
 `functions`, `gateway`, `tivio`) resolve to `127.0.0.1` through `/etc/hosts`,
-so URLs and the gateway configuration stay as in Compose. All internal
+so URLs and the gateway configuration address the services by name. All internal
 services listen on loopback only; only Caddy's 80/443 are reachable from
 outside the container.
 
@@ -115,7 +117,7 @@ change.
 Later layers win:
 
 1. `aio/defaults.env` (the documented settings and their defaults),
-2. derived from mode and public URL (as `./tivio set-domain`),
+2. derived from mode and public URL (`tivio_derive_public_settings`),
 3. `/config/imported.env` (non-secret settings of an `import.env`),
 4. `/config/overrides.env`,
 5. container variables with the name of any key of `aio/defaults.env` (and
@@ -134,15 +136,15 @@ unset. The result is
 `POSTGRES_PASSWORD`, `JWT_SECRET`, `ANON_KEY`,
 `SERVICE_ROLE_KEY`, `S3_PROTOCOL_ACCESS_KEY_*`, `TIVIO_SECRET_KEY`,
 `TIVIO_DB_PASSWORD`). On the first start they come from container variables
-or `/config/import.env` (a Compose `.env`); only missing ones are generated
+or `/config/import.env` (the `secrets.env` of another installation); only
+missing ones are generated
 with the same code (`tivio_fill_secrets`). Present API keys must be signed
 with `JWT_SECRET`. After that the file is authoritative: a container variable
 with a different value stops the start. `import.env` is renamed to
 `import.env.done`.
 
-`secrets.env` belongs to `PUID:PGID` (0600), like the Compose `.env` belongs
-to the host user: the owner of the appdata share can back it up and move it
-to another installation. Since that user is not root inside the container,
+`secrets.env` belongs to `PUID:PGID` (0600): the owner of the appdata
+share can back it up and move it to another installation. Since that user is not root inside the container,
 the file is treated as untrusted input. Only the secret key names are read
 from it, and `runtime.env` has a final allowlist: the settings keys, the
 secrets and `TIVIO_CADDY_ADDRESS`. So `PATH`, `LD_*`, `IFS`, `ENV` or the
@@ -210,7 +212,7 @@ a group of the same number). Rules for the trees (`config-dirs.js`):
 - The walk is iterative. It holds one descriptor per directory level, and a
   tree too deep for the open file limit stops the start with a message.
 
-### Differences to Compose (not visible to clients)
+### Differences to the upstream Supabase containers (not visible to clients)
 
 - One network namespace: services bind to loopback, names via `/etc/hosts`.
 - `pg_hba.conf`: loopback TCP needs the password (`scram-sha-256`) instead of
@@ -220,9 +222,10 @@ a group of the same number). Rules for the trees (`config-dirs.js`):
 - imgproxy: `IMGPROXY_LOCAL_FILESYSTEM_ROOT=/var/lib/tivio-imgproxy` instead
   of `/`. That directory holds only `var/lib/storage` (a link to
   `/config/storage`), so the `local:///var/lib/storage/...` URLs Storage
-  sends resolve as in Compose, while `/config` (secrets, database) is out of
-  reach. The pinned Storage image has no imgproxy signing key setting, so
-  imgproxy stays unsigned as in Compose; it listens on loopback only.
+  sends resolve as in separate containers, while `/config` (secrets,
+  database) is out of reach. The pinned Storage image has no imgproxy
+  signing key setting, so imgproxy stays unsigned; it listens on loopback
+  only.
 - Files a user puts into `/config` (`overrides.env`, `import.env`) are set
   to `PUID:PGID` 0600 on every start; no service user can read them.
 - PUID owns `/config` and can swap any single file there at any moment, so
@@ -230,7 +233,14 @@ a group of the same number). Rules for the trees (`config-dirs.js`):
   `import.env.done` and `imported.env` once, refuses it unless the opened
   file is that path itself (no symbolic link anywhere) and a regular file
   without other hard links, changes owner and mode through that descriptor
-  and reads only a root-only copy of it. Writes (`secrets.env`,
+  and reads only a root-only copy of it. It also refuses a file that
+  belongs to root or to a service user: PUID could have moved such a file
+  there (a hard link is ruled out, a rename is not), and handing it to PUID
+  would give PUID a file it never owned. The message names the fix for a
+  file that really is the user's, `chown PUID:PGID <host folder of
+  /config>/FILE` (on Unraid `chown 99:100 ...`); a file copied in as root on
+  the host needs exactly that. A file of any other uid (another host user)
+  is taken over by PUID. Writes (`secrets.env`,
   `imported.env`, the rename to `import.env.done`) run as PUID: a temporary
   file next to the target, renamed over it (a link there is replaced, not
   followed).
@@ -250,7 +260,7 @@ a group of the same number). Rules for the trees (`config-dirs.js`):
   directory as `postgres`, not as root.
 - imgproxy runs without its `entrypoint.sh` (only relevant for
   `IMGPROXY_MALLOC=jemalloc|tcmalloc`, which the image refuses).
-- No Studio, Realtime, Supavisor or Kong (as in Compose).
+- No Studio or Realtime.
 
 ## Operator tool (`docker exec tivio tivio ...`)
 
@@ -264,14 +274,15 @@ empty environment (it refuses other users). The settings come from
 | Command | What it does |
 |---|---|
 | `doctor [--public]` | s6 state, then `tivio_check_services` through Caddy's port 80 (proxy mode) or the internal listeners plus the HTTPS listener (HTTPS mode); `--public` also through the public URL; sign-up warning |
-| `credentials` | web UI, backend URL, discovery URL, publishable key (as `./tivio credentials`) |
+| `credentials` | web UI, backend URL, discovery URL, publishable key |
 | `backup` | stops every service but `db` (`s6-rc -d change`), writes a backup to `/config/backups/tivio-…`, starts them again (`s6-rc -u change user`: `migrate` and `seed-avatars` run again), runs `doctor` |
 | `restore BACKUP --yes` | `BACKUP` is a name in `/config/backups`, a path relative to `/config`, or an absolute path; needs only `db` running (so it also works after a failed restore); checks first, then safety backup, data, start, `doctor` |
 | `storage-repair` | sets the Content-Type/Cache-Control that Storage files lack from `storage.objects` (objects answering HTTP 500 after a restore with an older version); also runs on every start in the `seed-avatars` oneshot, never fatal there and skipped (with a log line) while a `backup`, `restore` or `storage-repair` holds the tool lock |
 | `import-account [...]` | `aio/lib/import-account.sh` against `http://gateway:8000` (needs `docker exec -it`) |
 
-Backup and restore use `aio/lib/backup.sh` (the format of the former
-Compose launcher too, so its backups are restored as well). One backup or restore runs at a time (`flock`).
+Backup and restore use `aio/lib/backup.sh` (also the format of the former
+launcher, so its backups are restored as well). One backup or restore runs
+at a time (`flock`).
 
 - **One read of every file**: the owner of `/config` can change the files
   of a backup at any time, so the tool reads each of them once (as that
@@ -293,7 +304,7 @@ Compose launcher too, so its backups are restored as well). One backup or restor
   headers that busybox and GNU tar would read differently; the tar listing
   check stays required) with its
   `storage-xattrs.jsonl` (every line, and each path a regular file of the
-  archive). The extraction (shared with `./tivio`) does not take owners
+  archive). The extraction does not take owners
   from the archive, removes set-id bits and refuses links or special files
   afterwards.
   A failed check
@@ -330,13 +341,15 @@ Compose launcher too, so its backups are restored as well). One backup or restor
 - **Storage files:** after extraction `/config/storage` is reset to 0750,
   set-id bits are removed, and any link or special file stops the restore.
 - Postgres keeps running during backup and restore (a logical
-  `pg_dump`/`pg_restore`, as in Compose); only `docker stop` shuts it down.
+  `pg_dump`/`pg_restore`); only `docker stop` shuts it down.
 
-Moving a Compose installation: `./tivio backup`, copy its `.env` to
-`/config/import.env` and the backup directory to `/config/backups/` of a new
-container, start it, then `docker exec tivio tivio restore NAME --yes`.
-Moving an All-in-One installation works the same way with its
-`/config/secrets.env` as `import.env` (`tests/smoke-aio-move.sh`).
+Moving an installation to a new container: copy its `/config/secrets.env`
+to `/config/import.env` and the backup directory to `/config/backups/` of
+the new, not yet started container, both owned by `PUID:PGID` (init refuses
+an `import.env` of root, see above; the tool reads backups as PUID), start
+it, then `docker exec tivio tivio restore NAME --yes`
+(`tests/smoke-aio-move.sh`). The user steps are on the docs site
+(Backup and restore, Move to another host).
 
 ## Health check
 
@@ -352,8 +365,8 @@ The `aio` job of `.github/workflows/validate.yml` builds the amd64 image
 - `tests/aio-database-bootstrap.sh`: the database after its initdb scripts
   (only the init and db services started), `tests/assert-schema.sh
   database`, and the sign-up defaults of a new installation.
-- `tests/smoke-aio.sh`: the smoke suite with the asserts of the former
-  Compose job, through `tests/lib/target.sh` (settings and keys the
+- `tests/smoke-aio.sh`: the smoke suite (the same asserts as before the
+  move to one image), through `tests/lib/target.sh` (settings and keys the
   container resolved from `/config`, exec wrapper `tests/lib/aio-exec`, the
   tool in the container). The container uses the host network (ports 80,
   3000, 3001, 5000, 5001, 5432, 8000, 8080, 9000, 9999 must be free); the
@@ -362,21 +375,21 @@ The `aio` job of `.github/workflows/validate.yml` builds the amd64 image
 - `tests/aio-review-focus.sh`: clean `docker stop` and restart without
   recovery, refused restore of another installation's backup, `/config`
   owned by PUID 99 / PGID 100.
-- `tests/smoke-aio-move.sh`: All-in-One → new container (secrets as
+- `tests/smoke-aio-move.sh`: one container → a new one (secrets as
   `import.env`) → back, with tokens, Tivio session and Storage metadata.
 - `tests/smoke-aio-upgrade.sh`: the previous published image (pinned by
   digest) on a populated `/config`, then this image on the same `/config`.
 
 `tests/unit-aio-env.sh` (static job, no image) checks the environment every
 service of the `service` script gets against `tests/unit-aio-env.expected`
-(first written while it still matched the former `compose.yml`), and that
+(first written from the former multi-container setup), and that
 every variable the script reads is a key of `aio/defaults.env`, a secret or
 one of init's own.
 
 `.github/workflows/publish-aio.yml` builds linux/amd64 and linux/arm64 and
 pushes `ghcr.io/arrgh106/tivio:sha-<commit>` (and `:latest` while that commit
 is the tip of `main`) after a green Validate run of a push to `main`; it checks
-that only the `aio` target is pushed and that the published image is the
-All-in-One image for both platforms. No other workflow publishes an image. Renovate (`renovate.json`) proposes updates
-of the pins in `versions.env` and of the GitHub Actions; nothing is merged
-automatically.
+that only the `aio` target is pushed and that the published image is this
+image for both platforms. No other workflow publishes an image. Renovate
+(`renovate.json`) proposes updates of the pins in `versions.env` and of the
+GitHub Actions; nothing is merged automatically.

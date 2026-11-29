@@ -1,102 +1,188 @@
 ---
 title: Einstellungen
-description: Die TIVIO_*-Einstellungen in der .env und die übrigen Einstellungen, die für Tivio wichtig sind.
+description: Jede Einstellung des Tivio-Containers, ihr Standardwert und wo du sie setzt.
 ---
 
-Alle Einstellungen stehen in der `.env` im Checkout. `./tivio setup` legt sie
-aus `.env.example` an und erzeugt die Geheimnisse. Nach einer Änderung startest
-du `./tivio up`. Committe die `.env` nie.
+## Woher die Einstellungen kommen
 
-Im [All-in-One-Container](/Tivio/de/install/all-in-one/) sind dieselben
-Einstellungen Container-Variablen (zum Beispiel `TIVIO_DOMAIN`,
-`TIVIO_PROXY_MODE`, `TIVIO_PUBLIC_URL`, `TIVIO_BOOTSTRAP_ADMIN_EMAIL`,
-`TMDB_API_KEY`, `TZ` als Zeitzone) oder Zeilen in `/config/overrides.env`. Die
-reinen Compose-Einträge unten (`COMPOSE_FILE`, Ports, `TIVIO_PROXY_NETWORK`,
-`*_IMAGE`) gelten dort nicht. Im Proxy-Modus ist `TIVIO_PROXY_HOPS` `2`, im
-HTTPS-Modus `1`, automatisch gesetzt.
+Der Container liest seine Einstellungen aus vier Quellen. Spätere gewinnen:
 
-## Installation
+1. die Standardwerte des Images (`aio/defaults.env` im Repository, die Werte
+   in den Tabellen unten) und die Werte, die aus Proxy-Modus und öffentlicher
+   Adresse folgen;
+2. `/config/imported.env`: die Einstellungen einer `import.env`, die beim
+   ersten Start übernommen wurden (siehe
+   [Auf einen anderen Host umziehen](/Tivio/de/operations/backup-restore/#auf-einen-anderen-host-umziehen));
+3. `/config/overrides.env`: eine Zeile `KEY=value` je Eintrag, von dir
+   geschrieben;
+4. Container-Variablen mit demselben Namen (die Unraid-Vorlage, `-e`, das
+   `environment` einer `compose.yml`).
+
+Nur die Namen auf dieser Seite zählen. Jeder andere Name in `overrides.env`
+oder `import.env` wird mit einer Warnung im Log übersprungen, und andere
+Container-Variablen erreichen die Dienste nicht. Starte den Container nach
+einer Änderung neu (bei Container-Variablen: erstelle ihn neu, das macht
+Unraid bei **Apply**).
+
+Geheimnisse sind keine Einstellungen: Der Container erzeugt sie beim ersten
+Start und bewahrt sie in `/config/secrets.env` auf (siehe
+[Geheimnisse](#geheimnisse)).
+
+## Container
+
+Diese liest der Container selbst, nur als Container-Variablen.
 
 | Variable | Standard | Bedeutung |
 | --- | --- | --- |
-| `TIVIO_PROXY_MODE` | `local` | `local`, `bundled` oder `external`. Wird von `setup` und `set-domain` geschrieben. |
-| `TIVIO_DOMAIN` | `localhost` | Öffentlicher Hostname. Wird von `setup --domain` und `set-domain` geschrieben. |
-| `TIVIO_PROXY_PORT` | `8080` | Modus mit externem Proxy: Loopback-Port des HTTP-Gateways (`--proxy-port`). |
-| `TIVIO_PROXY_NETWORK` | `tivio-proxy` | Modus mit externem Proxy: Docker-Netz, das mit einem Proxy in Docker geteilt wird. Nur Buchstaben, Ziffern, `_`, `.` und `-`. |
-| `TIVIO_PROXY_HOPS` | `1` | Reverse Proxys vor Tivio, siehe [unten](#tivio_proxy_hops). |
-| `TIVIO_PORT` | `3000` | Nur im lokalen Modus: Loopback-Port der Weboberfläche. |
-| `TIVIO_IMAGE` | aus `versions.env` (`tivio:local`) | Image des Tivio-Dienstes, ein lokaler Build von `services/tivio` (Tivio wird nur als All-in-One-Image veröffentlicht). Alle Image-Versionen stehen in `versions.env`; eine `*_IMAGE`-Zeile in der `.env` überschreibt eine davon. |
-| `COMPOSE_FILE` | `compose.yml:compose.local.yml` | Compose-Dateien des Installationsmodus. Wird von `setup` und `set-domain` geschrieben. |
+| `PUID` | `99` | Benutzer-ID, der `/config` und seine Dateien gehören (Unraid: `nobody`). |
+| `PGID` | `100` | Gruppen-ID von `/config` (Unraid: `users`). |
+| `TZ` | leer | Zeitzone; dient als `TIVIO_TIMEZONE`, wenn das nicht gesetzt ist. |
 
-## Tivio-Dienst
+## Öffentliche Adresse und Proxy
 
 | Variable | Standard | Bedeutung |
 | --- | --- | --- |
-| `TIVIO_SECRET_KEY` | erzeugt | 64 Hex-Zeichen, AES-256-GCM-Schlüssel für gespeicherte Zugangsdaten der Quellen und das Sitzungs-Cookie. **Niemals ändern.** Mit einem anderen Schlüssel lassen sich die verschlüsselten Daten in der Datenbank und in Sicherungen nicht mehr lesen. |
-| `TIVIO_DB_PASSWORD` | erzeugt | Passwort der Datenbankrolle `tivio_app`. Wird von `./tivio configure` (und `./tivio up`) gesetzt. |
-| `TIVIO_BOOTSTRAP_ADMIN_EMAIL` | leer | Vorhandenes Konto, das beim Start Super-Admin wird. Es muss bestätigt und darf nicht gesperrt sein. Leere die Variable, sobald es einen Admin gibt. |
-| `TIVIO_TIMEZONE` | `Europe/Berlin` | IANA-Zone, in der die Weboberfläche alle Zeiten anzeigt und annimmt. Gespeichert und übertragen wird UTC. Ein unbekannter Name verhindert den Start. |
-| `TMDB_API_KEY` | leer | API-Schlüssel für TMDB v3. Rechnet die IMDb-IDs, die die Apps schicken, bei der Titelsuche in TMDB-IDs um. Optional. |
+| `TIVIO_DOMAIN` | keiner | Öffentlicher Hostname, zum Beispiel `tivio.example.com`, ohne `https://`. Setze ihn oder `TIVIO_PUBLIC_URL`. |
+| `TIVIO_PUBLIC_URL` | keiner | `scheme://host[:port]` ohne Pfad, wenn die öffentliche URL nicht `https://TIVIO_DOMAIN` ist, zum Beispiel `http://192.168.1.10:8080` ohne Domain. |
+| `TIVIO_PROXY_MODE` | `external` | `external`: hinter einem Reverse Proxy auf Container-Port `80`. `bundled`: HTTPS über das mitgelieferte Caddy auf `80`/`443` mit einem Zertifikat für `TIVIO_DOMAIN`, siehe [HTTPS-Modus](/Tivio/de/install/all-in-one/#https-modus). |
+| `TIVIO_PROXY_HOPS` | `2` (external), `1` (bundled) | Reverse Proxys vor Tivio, siehe [unten](#tivio_proxy_hops). |
 
-`./tivio up` erzeugt `TIVIO_SECRET_KEY` und `TIVIO_DB_PASSWORD`, wenn sie
-fehlen, und ändert vorhandene Werte nie.
+Domain oder URL werden bei jedem Start ausgewertet. Eine Änderung ändert den
+Aussteller aller Tokens, danach müssen sich alle Geräte neu anmelden.
 
-`TIVIO_ALLOW_PRIVATE_SOURCES=true` (Standard `false`) erlaubt den Quellen
-jedes Kontos, private Adressen zu erreichen. Jedes Konto könnte deinen Server
-dann Anfragen in dein lokales Netz schicken lassen. Es ist keine
-`.env`-Einstellung: `compose.yml` reicht sie absichtlich nicht an den
-Container weiter, eine Zeile in der `.env` wirkt nicht. Setzen lässt sie sich
-nur mit einer Compose-Override-Datei. Siehe
-[Private Adressen allen Konten erlauben](/Tivio/de/guides/sources/#private-adressen-allen-konten-erlauben).
-Quellen von Admins dürfen LAN-Adressen auch ohne sie nutzen.
+Aus der öffentlichen URL leitet der Container bei jedem Start
+`SUPABASE_PUBLIC_URL`, `API_EXTERNAL_URL`, `SITE_URL`,
+`ADDITIONAL_REDIRECT_URLS`, `MAILER_EXTERNAL_HOSTS`, `WEBAUTHN_RP_ID` und
+`WEBAUTHN_RP_ORIGINS` ab. Auch das sind Einstellungen, ein Wert in
+`overrides.env` oder eine Container-Variable würde also gewinnen, aber es gibt
+keinen Grund, sie zu setzen.
 
 ### `TIVIO_PROXY_HOPS`
 
-Tivio begrenzt fehlgeschlagene Anmeldungen und Einladungsversuche pro
-Client-IP. Hinter Reverse Proxys liest es die Client-IP aus
-`X-Forwarded-For`, an das jeder Proxy die Adresse anhängt, von der er die
-Anfrage bekommen hat. Der Wert gibt an, wie viele Proxys vor Tivio sitzen,
-Caddy mitgezählt:
+Tivio begrenzt fehlgeschlagene Anmeldungen und Einladungsversuche je
+Client-IP. Hinter Reverse Proxys liest es die Client-IP aus `X-Forwarded-For`,
+an das jeder Proxy die Adresse anhängt, von der er die Anfrage bekommen hat.
+Der Wert sagt, wie viele Proxys vor Tivio stehen, das eigene Caddy des
+Containers eingeschlossen:
 
-- mitgeliefertes Caddy: `1` (geschrieben von `./tivio setup --domain …`)
-- externer Proxy vor Caddy (Nginx Proxy Manager, Traefik, Nginx …): `2`
-  (geschrieben von `--proxy external`)
-- lokaler Modus: immer `0`, es gibt keinen Proxy (`compose.local.yml`)
+- `TIVIO_PROXY_MODE=external` (Nginx Proxy Manager, Traefik, Nginx … vor
+  Caddy): `2`
+- `TIVIO_PROXY_MODE=bundled` (Caddy allein): `1`
+- kein Reverse Proxy vor dem Port des Containers (`TIVIO_PUBLIC_URL` zeigt
+  direkt auf den Container): setze `1`
 
-Hängen weitere Proxys in der Kette, zum Beispiel ein CDN, zähl pro Proxy eins
-dazu, starte `./tivio up` und stell sicher, dass jeder davon an
-`X-Forwarded-For` anhängt. Ist der Wert zu klein, teilen sich alle Clients die
-Adresse eines Proxys, und die Fehlversuche eines Clients sperren alle aus. Ist
-er zu groß, können Clients ihre Adresse fälschen. `./tivio set-domain`
-schreibt den Wert für den gewählten Modus neu.
+Sind weitere Proxys hintereinander geschaltet, zum Beispiel ein CDN, zähl für
+jeden einen dazu und sorge dafür, dass jeder an `X-Forwarded-For` anhängt. Ein
+zu kleiner Wert lässt alle Clients die Adresse eines Proxys teilen, dann
+sperren die Fehlversuche eines Clients alle aus. Ein zu großer Wert lässt
+Clients ihre Adresse fälschen. Dasselbe passiert, wenn Clients den Port des
+Containers am Proxy vorbei erreichen; halte ihn deshalb für sie geschlossen,
+siehe
+[Hinter einem vorhandenen Reverse Proxy](/Tivio/de/install/external-proxy/#client-adressen).
+
+## Tivio
+
+| Variable | Standard | Bedeutung |
+| --- | --- | --- |
+| `TIVIO_BOOTSTRAP_ADMIN_EMAIL` | leer | Vorhandenes Konto, das beim Start Super-Admin wird. Es muss bestätigt und nicht gesperrt sein und als einziges diese Adresse haben. Leere die Variable, sobald es einen Admin gibt. |
+| `TIVIO_TIMEZONE` | `Europe/Berlin` (oder `TZ`) | IANA-Zone, in der die Weboberfläche alle Zeiten zeigt und annimmt. Gespeichert und übertragen wird UTC. Ein unbekannter Name verhindert den Start. |
+| `TMDB_API_KEY` | leer | TMDB-API-Schlüssel (v3). Ordnet die IMDb-IDs der Apps beim Suchen von Titeln TMDB-IDs zu. Optional. |
+| `DEFAULT_CATALOG_URL` | `https://catalog.nuvio.tv/manifest.json` | Standardkatalog der Installation. |
+
+Nur Quellen von Admins dürfen private Adressen (LAN) erreichen. Der Container
+hat keine Einstellung, die das für alle Konten aufhebt, siehe
+[Welche Adressen Tivio erreichen darf](/Tivio/de/guides/sources/#welche-adressen-tivio-erreichen-darf).
 
 ## Übernahme aus der Nuvio Cloud
 
 | Variable | Standard | Bedeutung |
 | --- | --- | --- |
-| `TIVIO_CLOUD_URL` | `https://api.nuvio.tv` | Offizielle Nuvio Cloud, die Quelle von `./tivio import-account`. |
-| `TIVIO_CLOUD_PUBLISHABLE_KEY` | öffentlicher Schlüssel | Der Publishable Key der Cloud. Öffentliche Client-Konfiguration, kein Geheimnis. |
-| `IMPORT_ACCOUNT_AFTER_UP` | `false` | Den Import nach dem nächsten `./tivio up` ausführen (`setup --import-account`). |
+| `TIVIO_CLOUD_URL` | `https://api.nuvio.tv` | Offizielle Nuvio Cloud, die Quelle von `tivio import-account`. |
+| `TIVIO_CLOUD_PUBLISHABLE_KEY` | öffentlicher Schlüssel der Cloud | Der Publishable Key der Cloud. Öffentliche Client-Konfiguration, kein Geheimnis. |
 
 ## Registrierung und Anmeldung
 
 | Variable | Standard | Bedeutung |
 | --- | --- | --- |
-| `DISABLE_SIGNUP` | `true` | Schaltet die öffentliche Registrierung von GoTrue aus. Auf einer öffentlichen Domain Pflicht. Blockiert auch anonyme Anmeldungen. |
-| `ENABLE_ANONYMOUS_USERS` | `false` | Anonyme Anmeldungen, die die QR-Anmeldung der TV-App braucht. Siehe [Apps verbinden](/Tivio/de/guides/connect-apps/#mit-e-mail-und-passwort-anmelden). |
-| `ENABLE_EMAIL_SIGNUP` | `true` | Auf `true` lassen: Es schaltet auch die Anmeldung mit E-Mail und Passwort ein. |
-| `ENABLE_EMAIL_AUTOCONFIRM` | `true` | Bestätigt neue E-Mail-Adressen automatisch, solange kein SMTP eingerichtet ist. |
-| `PASSWORD_MIN_LENGTH` | `10` | Mindestlänge für Passwörter bei GoTrue. In Tivio gesetzte Passwörter brauchen immer 10 Zeichen. |
-| `JWT_KEYS` | leer | Leer lassen. Tivio prüft Tokens nur mit `JWT_SECRET` (HS256) und startet sonst nicht. |
-| `SMTP_*` | Platzhalter | Mailserver für die eigenen Mails von GoTrue. Setz ihn und `ENABLE_EMAIL_AUTOCONFIRM=false`, um Bestätigungs- und Wiederherstellungsmails zu verschicken. |
+| `DISABLE_SIGNUP` | `true` | Schaltet die öffentliche Registrierung von GoTrue ab. Auf einer öffentlichen Domain Pflicht. Sperrt auch anonyme Anmeldungen. |
+| `ENABLE_ANONYMOUS_USERS` | `false` | Anonyme Anmeldungen, nötig für die QR-Anmeldung der TV-App. Siehe [Apps verbinden](/Tivio/de/guides/connect-apps/#mit-e-mail-und-passwort-anmelden). |
+| `ENABLE_EMAIL_SIGNUP` | `true` | Lass es auf `true`: Es schaltet auch die Anmeldung mit E-Mail und Passwort ein. |
+| `ENABLE_EMAIL_AUTOCONFIRM` | `true` | Bestätigt neue E-Mail-Adressen automatisch, bis SMTP eingerichtet ist. |
+| `ENABLE_PHONE_SIGNUP` | `false` | Registrierung mit Telefonnummer. |
+| `ENABLE_PHONE_AUTOCONFIRM` | `false` | Bestätigt Telefonnummern automatisch. |
+| `PASSWORD_MIN_LENGTH` | `10` | Mindestlänge von Passwörtern bei GoTrue. In Tivio gesetzte Passwörter brauchen immer 10. |
+| `JWT_EXPIRY` | `7200` | Gültigkeit eines Access-Tokens in Sekunden. |
+| `AUTH_REFRESH_TOKEN_ROTATION_ENABLED` | `true` | Ein Refresh-Token wird bei jeder Verwendung ersetzt. |
+| `AUTH_REFRESH_TOKEN_REUSE_INTERVAL` | `120` | Sekunden, in denen ein ersetzter Refresh-Token noch gilt. |
+| `RATE_LIMIT_TOKEN_REFRESH` | `150` | Grenze von GoTrue für Token-Erneuerungen. |
+| `RATE_LIMIT_ANONYMOUS_USERS` | `600` | Grenze von GoTrue für anonyme Anmeldungen. |
+| `RATE_LIMIT_VERIFY` | `3000` | Grenze von GoTrue für Bestätigungen. |
+| `RATE_LIMIT_HEADER` | `X-Forwarded-For` | Header, aus dem GoTrue die Client-Adresse für seine Grenzen nimmt. |
+| `MFA_TOTP_ENROLL_ENABLED` | `true` | Konten dürfen eine Authenticator-App hinzufügen. |
+| `MFA_TOTP_VERIFY_ENABLED` | `true` | Anmeldung mit einer Authenticator-App. |
+| `MFA_MAX_ENROLLED_FACTORS` | `10` | Höchstzahl der Faktoren je Konto. |
+| `PASSKEY_ENABLED` | `false` | Passkeys (WebAuthn). |
+| `WEBAUTHN_RP_DISPLAY_NAME` | `Tivio` | Name, der bei Passkeys angezeigt wird. |
+| `MAILER_SECURE_EMAIL_CHANGE_ENABLED` | `true` | Eine E-Mail-Änderung muss an der alten und der neuen Adresse bestätigt werden. |
+| `MAILER_URLPATHS_CONFIRMATION`, `MAILER_URLPATHS_INVITE`, `MAILER_URLPATHS_RECOVERY`, `MAILER_URLPATHS_EMAIL_CHANGE` | `/auth/v1/verify` | Pfade der Links in den Mails von GoTrue. |
 
-## Weitere Einstellungen
+## E-Mail
 
-| Variable | Bedeutung |
+GoTrue verschickt seine eigenen Mails (Bestätigung, Passwort-Wiederherstellung,
+E-Mail-Änderung) über SMTP. Die Standardwerte sind Platzhalter, die nichts
+verschicken. Um Mails zu verschicken, setze diese Werte und
+`ENABLE_EMAIL_AUTOCONFIRM=false`.
+
+| Variable | Standard | Bedeutung |
+| --- | --- | --- |
+| `SMTP_HOST` | `supabase-mail` | Mailserver. |
+| `SMTP_PORT` | `2500` | Sein Port. |
+| `SMTP_USER` | `fake_mail_user` | Benutzername. |
+| `SMTP_PASS` | `fake_mail_password` | Passwort. Leg es in `overrides.env` oder eine maskierte Container-Variable. |
+| `SMTP_ADMIN_EMAIL` | `admin@example.com` | Absenderadresse. |
+| `SMTP_SENDER_NAME` | `Tivio` | Absendername. |
+
+## Datenbank, Storage und API
+
+Lass diese, wie sie sind, wenn du nicht weißt, warum du sie ändern solltest.
+
+| Variable | Standard | Bedeutung |
+| --- | --- | --- |
+| `POSTGRES_DB` | `postgres` | Name der Datenbank. Sie lauscht nur im Container. |
+| `GLOBAL_S3_BUCKET` | `tivio` | Storage-Bucket der Dateien. |
+| `STORAGE_TENANT_ID` | `tivio` | Storage-Tenant. |
+| `REGION` | `local` | Storage-Region. |
+| `FUNCTIONS_VERIFY_JWT` | `false` | Die Edge Functions prüfen Tokens selbst. |
+| `PGRST_DB_SCHEMAS` | `public,storage,graphql_public` | Schemas, die PostgREST veröffentlicht. |
+| `PGRST_DB_MAX_ROWS` | `1000` | Höchstzahl der Zeilen je PostgREST-Antwort. |
+| `PGRST_DB_EXTRA_SEARCH_PATH` | `public` | Zusätzlicher Suchpfad von PostgREST. |
+| `IMGPROXY_AUTO_WEBP` | `true` | imgproxy antwortet mit WebP, wo der Client es annimmt. |
+
+## Nicht unterstützt: leer lassen
+
+Asymmetrische und opake API-Schlüssel werden nicht unterstützt, nur die
+HS256-Schlüssel `ANON_KEY` und `SERVICE_ROLE_KEY`. Das API-Gateway startet
+nicht, wenn `SUPABASE_PUBLISHABLE_KEY` oder `SUPABASE_SECRET_KEY` gesetzt ist,
+und Tivio startet nicht, wenn `JWT_KEYS` gesetzt ist. Lass alle diese leer:
+`SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `JWT_KEYS`, `JWT_JWKS`,
+`ANON_KEY_ASYMMETRIC`, `SERVICE_ROLE_KEY_ASYMMETRIC`.
+
+## Geheimnisse
+
+Der Container bewahrt sie in `/config/secrets.env` auf (Besitzer `PUID`,
+Rechte `0600`). Beim ersten Start übernimmt er sie aus Container-Variablen
+oder aus `/config/import.env` und erzeugt die fehlenden. Danach gilt die
+Datei: Eine Container-Variable mit einem anderen Wert verhindert den Start.
+
+| Geheimnis | Bedeutung |
 | --- | --- |
-| `DEFAULT_CATALOG_URL` | Standardkatalog der Installation (`setup --catalog-url`). |
-| `SUPABASE_PUBLIC_URL`, `API_EXTERNAL_URL`, `SITE_URL` | Öffentliche URLs, geschrieben von `setup` und `set-domain`. |
-| `POSTGRES_PASSWORD`, `JWT_SECRET`, `ANON_KEY`, `SERVICE_ROLE_KEY`, … | Von `setup` erzeugt. `ANON_KEY` ist der Publishable Key für die Apps. Alle anderen bleiben auf dem Server. |
+| `TIVIO_SECRET_KEY` | 64 Hex-Zeichen, AES-256-GCM-Schlüssel für die gespeicherten Zugangsdaten der Quellen und das Sitzungs-Cookie. **Ändere ihn nie.** Mit einem anderen Schlüssel lassen sich die verschlüsselten Daten in der Datenbank und in Sicherungen nicht mehr lesen. |
+| `TIVIO_DB_PASSWORD` | Passwort der Datenbankrolle `tivio_app`. |
+| `JWT_SECRET` | Signiert alle Tokens. |
+| `ANON_KEY` | Der Publishable Key für die Apps (`tivio credentials`). Öffentliche Client-Konfiguration. |
+| `SERVICE_ROLE_KEY` | Verwaltungsschlüssel. Bleibt auf dem Server. |
+| `POSTGRES_PASSWORD` | Passwort der Datenbank. |
+| `S3_PROTOCOL_ACCESS_KEY_ID`, `S3_PROTOCOL_ACCESS_KEY_SECRET` | Schlüssel des S3-Protokolls von Storage. |
 
-Die übrigen Einstellungen in `.env.example` konfigurieren die Supabase-Dienste
-und müssen selten geändert werden.
+Sichere `secrets.env` getrennt von den Sicherungen, siehe
+[Sichern und wiederherstellen](/Tivio/de/operations/backup-restore/#secretsenv-getrennt-sicher-aufbewahren).

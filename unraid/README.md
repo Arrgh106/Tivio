@@ -1,19 +1,22 @@
 # Unraid template
 
-`tivio-aio.xml` is the Unraid Docker template of the All-in-One image
-(`ghcr.io/arrgh106/tivio`). User documentation:
-<https://arrgh106.github.io/Tivio/install/all-in-one/>.
+`tivio-aio.xml` is the Unraid Docker template of the image
+`ghcr.io/arrgh106/tivio`; it creates the container `tivio`. User
+documentation: <https://arrgh106.github.io/Tivio/install/unraid/>.
 
 Install without Community Applications: paste
 `https://raw.githubusercontent.com/Arrgh106/Tivio/main/unraid/tivio-aio.xml`
 into the template field of Docker, Add Container.
 
-Decisions in the template: `/config` defaults to
-`/mnt/cache/appdata/tivio-aio` (cache path, not the FUSE `/mnt/user`; not
-`tivio`, which a Compose checkout often uses); `--stop-timeout 60` so Postgres
-can shut down cleanly; one port (container 80, host 8080) for proxy mode;
-no secrets or secret-like defaults (keys are generated into
-`/config/secrets.env`). HTTPS mode (ports 80/443) is documented, not templated.
+Decisions in the template: network `bridge` with one port (container 80,
+host 8080) for proxy mode, which Nginx Proxy Manager reaches at the Unraid
+IP and that port; `/config` defaults to `/mnt/cache/appdata/tivio-aio`
+(cache path, not the FUSE `/mnt/user`); `--stop-timeout 60` so Postgres can
+shut down cleanly; no secrets or secret-like defaults (keys are generated
+into `/config/secrets.env`). HTTPS mode (ports 80/443) and a custom network
+without a published port are documented, not templated. The file keeps its
+name `tivio-aio.xml`, because installed templates refer to it by
+`<TemplateURL>`.
 
 ## Getting listed in Community Applications
 
@@ -40,5 +43,5 @@ The maintainer does these steps (they need an account and cannot be scripted):
 Check before submitting: the XML parses
 (`python -c "import xml.dom.minidom,sys;xml.dom.minidom.parse(sys.argv[1])" unraid/tivio-aio.xml`),
 the icon URL (`.github/assets/tivio-icon.png`) opens, the forum links above
-still match the pinned Community Applications thread (they may have moved), and an install from the raw template URL on a clean
-Unraid works.
+still match the pinned Community Applications thread (they may have moved),
+and an install from the raw template URL on a clean Unraid works.

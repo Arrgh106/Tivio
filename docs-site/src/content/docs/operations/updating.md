@@ -1,71 +1,61 @@
 ---
 title: Updating
-description: Back up first, update the checkout, pull or build the image, then run ./tivio up.
+description: Back up first, pull the new image and recreate the container; migrations run at start.
 ---
 
 ## The update procedure
 
-1. **Back up first**, while the checkout still matches the running stack:
+1. **Back up first:**
 
    ```sh
-   ./tivio backup
+   docker exec tivio tivio backup
    ```
 
-2. **Update the checkout:**
+2. **Pull the new image and recreate the container** with the same
+   settings:
+
+   - **Unraid:** on the Docker page, **Check for Updates**, then
+     **apply update**.
+   - **`docker run`:** pull the image, remove the container and run the same
+     `docker run` command as before (the data stays in `/config`):
+
+     ```sh
+     docker pull ghcr.io/arrgh106/tivio:latest
+     docker stop tivio && docker rm tivio
+     docker run -d --name tivio ...   # the same command as before
+     ```
+
+   - **`compose.yml`:** `docker compose pull && docker compose up -d`.
+
+3. **Check it:** on the start, the container applies pending database
+   migrations before it starts Tivio. Then run:
 
    ```sh
-   git pull --ff-only
+   docker exec tivio tivio doctor
    ```
 
-3. **Get the new images.** Pull the pinned images and rebuild Tivio from
-   the checkout ([Tivio image](#tivio-image)):
+## Image tags
 
-   ```sh
-   ./tivio pull
-   docker build -t tivio:local services/tivio
-   ```
-
-4. **Start:**
-
-   ```sh
-   ./tivio up
-   ```
-
-   `./tivio up` starts the backend services first, applies pending
-   migrations, sets the database role of Tivio and only then starts Tivio and
-   Caddy. It runs the health checks at the end.
-
-Run `./tivio up` after updating, before other commands such as
-`./tivio backup`.
+`ghcr.io/arrgh106/tivio:latest` is the current version of `main`. Every
+version is also published as `ghcr.io/arrgh106/tivio:sha-<commit>`, for
+example to stay on one version or to go back to it.
 
 ## Rollback
 
-A backup can only be restored into the same version it was made with:
-`./tivio restore` refuses a backup whose number of database migrations differs
-from the current database. To go back to an earlier version, check out the
-previous version, start with a fresh database, run `./tivio up`, and then
-restore:
+A backup can only be restored into the same version it was made with: the
+restore refuses a backup whose number of database migrations differs from
+the current database. The database of a newer version cannot simply be used
+by an older image either. To go back:
 
-```sh
-./tivio restore BACKUP --yes
-```
-
-## Tivio image
-
-The published image `ghcr.io/arrgh106/tivio` is the
-[All-in-One image](/Tivio/install/all-in-one/), not the Tivio service of the
-Compose stack. Compose runs a local build of `services/tivio`
-(`TIVIO_IMAGE=tivio:local` from `versions.env`):
-
-```sh
-docker build -t tivio:local services/tivio
-```
-
-Rebuild after every update of the checkout, because `./tivio pull` does not
-fetch a local tag. The build needs no Node or Tailwind. A first build takes a
-few minutes.
+1. Find the version of the backup you made before the update: the line
+   `GIT_COMMIT=` in its `manifest.env`.
+2. Stop the container and move its `/config` folder aside (keep it).
+3. Start the image `ghcr.io/arrgh106/tivio:sha-<that commit>` with a new,
+   empty `/config` that holds the secrets and the backup, and restore it,
+   as in [Move to another host](/Tivio/operations/backup-restore/#move-to-another-host).
+   On Unraid, enter that image in the template's **Repository** field.
 
 ## Time zone rules
 
 The time zone rules for `TIVIO_TIMEZONE` are compiled into the image. When the
-rules of your zone change, pull a newer image or rebuild it.
+rules of your zone change, pull a newer image.

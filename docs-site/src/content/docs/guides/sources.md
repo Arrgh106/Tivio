@@ -41,38 +41,14 @@ own servers does not need anything else. This also holds for sources the
 admin creates for another account. A source of a non-admin account stays
 limited to public addresses even after the admin accepts it.
 
-#### Lifting the restriction for all accounts
+#### No switch for all accounts
 
-The Tivio service also reads `TIVIO_ALLOW_PRIVATE_SOURCES=true`, which lets the
-sources of **every** account reach private addresses. It exists for tests and
-local development. With it, any account can make your server send requests
-into your local network.
-
-It is deliberately **not** an `.env` setting: `compose.yml` does not pass it to
-the container, so a line in `.env` has no effect. To set it anyway, create
-`compose.override.yml` next to `compose.yml`:
-
-```yaml title="compose.override.yml"
-services:
-  tivio:
-    environment:
-      TIVIO_ALLOW_PRIVATE_SOURCES: "true"
-```
-
-Docker Compose does not load this file by itself, because `.env` sets
-`COMPOSE_FILE`. Append it there, separated by a colon, for example in local
-mode:
-
-```sh
-COMPOSE_FILE=compose.yml:compose.local.yml:compose.override.yml
-```
-
-Keep the files that are already listed (`compose.production.yml` with bundled
-Caddy, `compose.external-proxy.yml` with an external proxy) and add
-`compose.override.yml` at the end. Then run `./tivio up`. `./tivio setup` and
-`./tivio set-domain` rewrite `COMPOSE_FILE`, so append the file again after
-running them. To undo it, remove the file from `COMPOSE_FILE` and run
-`./tivio up`.
+The Tivio program also knows a switch, `TIVIO_ALLOW_PRIVATE_SOURCES=true`,
+that lets the sources of **every** account reach private addresses. It exists
+for tests and local development only: with it, any account could make your
+server send requests into your local network. The container never passes it
+to Tivio, so no container variable or line in `/config/overrides.env` can
+turn it on.
 
 ## Accesses
 

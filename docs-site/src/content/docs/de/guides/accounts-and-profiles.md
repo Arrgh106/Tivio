@@ -24,21 +24,21 @@ DISABLE_SIGNUP=true
 ENABLE_ANONYMOUS_USERS=false
 ```
 
-Neue Installationen schreiben beide Werte. Installationen aus der Zeit vor
-Tivio behalten ihre `.env`: Setz die Werte selbst und starte `./tivio up`.
-`./tivio doctor` warnt bei einer Installation mit Domain, wenn
+Beides sind die Standardwerte des Containers. `tivio doctor` warnt bei einer
+Installation mit Domain, wenn
 `DISABLE_SIGNUP` nicht `true` ist. `ENABLE_EMAIL_SIGNUP` bleibt `true`, denn
 es schaltet auch die Anmeldung mit E-Mail und Passwort ein.
 
 ## Der erste Admin
 
 1. Leg dein eigenes Konto einmal an. Bei ausgeschalteter Registrierung
-   übernimmst du es entweder mit `./tivio import-account` (das legt das lokale
-   Konto über die Admin-API an), oder du setzt `DISABLE_SIGNUP=false`, startest
-   `./tivio up`, registrierst dich in einer Nuvio-App bei diesem Server,
-   setzt danach wieder `DISABLE_SIGNUP=true` und startest `./tivio up`.
-2. Setz `TIVIO_BOOTSTRAP_ADMIN_EMAIL=<diese Adresse>` in der `.env` und starte
-   `./tivio up`. Bei jedem Start macht Tivio dieses Konto zum Super-Admin,
+   übernimmst du es entweder mit `docker exec -it tivio tivio import-account`
+   (das legt das lokale Konto über die Admin-API an), oder du setzt die
+   Container-Variable `DISABLE_SIGNUP=false`, registrierst dich in einer
+   Nuvio-App bei diesem Server und entfernst die Variable danach wieder.
+2. Setz die Container-Variable `TIVIO_BOOTSTRAP_ADMIN_EMAIL=<diese Adresse>`
+   (**Admin e-mail** in der Unraid-Vorlage) und erstelle den Container neu.
+   Bei jedem Start macht Tivio dieses Konto zum Super-Admin,
    wenn genau ein bestätigtes, nicht gesperrtes Konto diese Adresse hat. Klappt
    das nicht, steht der Grund im Log.
 3. Sobald du Admin bist, kannst du die Variable wieder leeren. Alle weiteren

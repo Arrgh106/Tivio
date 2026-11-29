@@ -12,61 +12,67 @@ Issue.
 
 ## Checkliste für die Installation
 
-- Erzeuge mit `./tivio setup` eigene Geheimnisse für die Installation.
-- Halte `.env`, Sicherungen, Datenbankdateien und Storage-Dateien aus Git
-  heraus.
-- Gib die Ports `80` und `443` über das mitgelieferte Caddy oder einen
-  vorhandenen HTTPS-Reverse-Proxy frei.
-- Im Modus mit externem Proxy holt und erneuert dieser Proxy das
-  TLS-Zertifikat.
-- Lass das Gateway für den externen Proxy an localhost oder an das eigene
-  Docker-Proxy-Netz gebunden (`TIVIO_PROXY_NETWORK`, Standard `tivio-proxy`).
-- Veröffentliche den Postgres-Port nicht: Die Datenbank ist nur im
-  Compose-Netz erreichbar.
-- Behalte `SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY` und die
-  Datenbank-Zugangsdaten auf dem Server.
-- Nimm in den Apps den Publishable Key, den `./tivio credentials` anzeigt.
+- Lass den Container seine Geheimnisse beim ersten Start erzeugen; schreib
+  nie Geheimnisse in eine Vorlage, eine Datei in Git oder einen Screenshot.
+- Halte `/config` auf einer lokalen Platte oder einem Cache-Pfad und bewahre
+  eine Kopie von `/config/secrets.env` getrennt von den Sicherungen auf.
+- Lass deinen Reverse Proxy HTTPS beenden und das Zertifikat erneuern, oder
+  nimm den [HTTPS-Modus](/Tivio/de/install/all-in-one/#https-modus).
+- Leite den HTTP-Port des Containers nie ins Internet weiter. Nur der Reverse
+  Proxy sollte ihn erreichen: Veröffentliche ihn auf Loopback, nimm ein
+  gemeinsames Docker-Netz oder sperre ihn wenigstens für Gäste und nicht
+  vertrauenswürdige Geräte im LAN.
+- Meide Host-Netzwerk: Es legt die Ports der internen Dienste (`5432`,
+  `3000`, `9999` und weitere) auf das Loopback-Interface des Hosts.
+- Nimm in den Apps den Publishable Key, den
+  `docker exec tivio tivio credentials` anzeigt. Behalte `SERVICE_ROLE_KEY`
+  und die Datenbank-Passwörter auf dem Server.
 - Lass die öffentliche Registrierung auf einer öffentlichen Domain aus
-  (`DISABLE_SIGNUP=true`, der Standard für neue Installationen).
-  `./tivio doctor` warnt sonst.
-- Führ `./tivio doctor` nach der Installation, nach Änderungen an den
-  Einstellungen und nach Updates aus.
-- Erstelle und prüfe vor einem Update eine Sicherung.
-- Bewahr Sicherungen sicher auf. Sie enthalten Kontodaten und
-  Storage-Dateien.
+  (`DISABLE_SIGNUP=true`, der Standard). `tivio doctor` warnt sonst.
+- Führ `docker exec tivio tivio doctor` nach der Installation, nach
+  Änderungen an den Einstellungen und nach Updates aus.
+- Erstelle und prüfe vor einem Update eine Sicherung. Bewahr Sicherungen
+  sicher auf: Sie enthalten Kontodaten und Storage-Dateien.
 - Behalte die automatische Sicherheitskopie, bis eine Wiederherstellung
-  geprüft ist.
+  geprüft ist, und spiel nur Sicherungen ein, denen du vertraust.
 - Halte Betriebssystem und Docker Engine des Hosts aktuell.
 
-## All-in-One-Container
+## Der Container
 
-Der [All-in-One-Container](/Tivio/de/install/all-in-one/) braucht einige
-zusätzliche Vorkehrungen. Im Proxy-Modus vertraut Tivio `X-Forwarded-For` über
-zwei Stationen, deshalb darf nur der Reverse Proxy seinen HTTP-Port erreichen,
-zum Beispiel über ein gemeinsames Docker-Netz ohne veröffentlichten Port oder
-per Firewall-Regel. Sonst könnte ein Gerät im LAN seine Adresse fälschen und
-die Begrenzungen umgehen. Meide Host-Netzwerk: Es legt die Ports der internen
-Dienste (`5432`, `3000`, `9999` und weitere) auf das Loopback-Interface des
-Hosts. Die Geheimnisse liegen in `/config/secrets.env`; halte `/config` auf
-einem Platten- oder Cache-Pfad. Spiel nur Sicherungen ein, denen du vertraust.
+Alle Dienste des Containers lauschen im Container auf Loopback; von außen
+erreichbar ist nur sein Caddy, auf Port `80` (und im HTTPS-Modus `443`). Jeder
+Dienst läuft als eigener Benutzer ohne Root-Rechte. Postgres wird nie
+veröffentlicht.
+
+- **Client-Adressen.** Im Proxy-Modus vertraut Tivio `X-Forwarded-For` über
+  zwei Stationen, deinem Proxy und seinem eigenen Caddy. Ein Client, der den
+  Port des Containers direkt erreicht, könnte seine Adresse fälschen und die
+  Begrenzungen umgehen.
+- **`/config` ist nicht vertrauenswürdig.** Sein Besitzer (`PUID`) ist im
+  Container nicht root. Das Startskript öffnet die Dateien dort, ohne Links
+  zu folgen, liest nur die dokumentierten Einstellungen daraus und lehnt
+  Dateien und Ordner mit unerwartetem Besitzer ab, siehe
+  [Besitzer in `/config`](/Tivio/de/install/all-in-one/#besitzer-in-config).
+- **Sicherungen** werden vollständig geprüft, bevor sich etwas ändert:
+  Prüfsummen, Version, Schlüssel-Fingerabdruck und der Inhalt des
+  Storage-Archivs. Der Fingerabdruck ist eine Verträglichkeitsprüfung, keine
+  Authentifizierung: Eine Wiederherstellung läuft als Datenbank-Superuser.
 
 ## Geheimnisse
 
-`./tivio setup` erzeugt für jede Installation neue Geheimnisse und schreibt sie
-mit den Dateirechten `0600` in die `.env`. Der Service-Role-Key und die
+Der Container erzeugt beim ersten Start neue Geheimnisse und legt sie in
+`/config/secrets.env` ab, lesbar nur für `PUID`. Der Service-Role-Key und die
 Datenbank-Zugangsdaten geben Verwaltungszugriff auf alle Kontodaten.
 
 `TIVIO_SECRET_KEY` verschlüsselt die gespeicherten Zugangsdaten der Quellen
-und das Sitzungs-Cookie. Sichere ihn zusammen mit der `.env` und ändere ihn
-nie: Mit einem anderen Schlüssel lassen sich die verschlüsselten Daten in der
-Datenbank und in Sicherungen nicht mehr lesen.
+und das Sitzungs-Cookie. Sichere ihn zusammen mit `secrets.env` und ändere
+ihn nie: Mit einem anderen Schlüssel lassen sich die verschlüsselten Daten in
+der Datenbank und in Sicherungen nicht mehr lesen.
 
 ## Der Tivio-Dienst
 
-Das Image des Tivio-Dienstes (gebaut aus `services/tivio`) ist distroless, läuft als
-Benutzer ohne Root-Rechte und enthält keine Shell. Im lokalen Modus lauscht
-sein Port auf `127.0.0.1`. Mit Domain erreichen Anfragen ihn nur über das
-Gateway.
+Tivio läuft als eigener Benutzer ohne Root-Rechte und ist nur über das Caddy
+des Containers erreichbar.
 
 - **Anmeldegrenzen.** Fehlgeschlagene Anmeldungen und Einladungsversuche sind
   pro E-Mail-Adresse und pro Client-IP begrenzt. Die Client-IP kommt aus
@@ -111,16 +117,16 @@ denen du sie anvertraust.
 
 Standardmäßig bestätigt das Backend neue E-Mail-Adressen automatisch. Um
 Bestätigungs-, Passwort-Wiederherstellungs- und E-Mail-Änderungsmails zu
-verschicken, richte die `SMTP_*`-Einstellungen in der `.env` ein, setz
-`ENABLE_EMAIL_AUTOCONFIRM=false` und starte `./tivio up`.
+verschicken, richte die [`SMTP_*`-Einstellungen](/Tivio/de/reference/configuration/#e-mail)
+ein, setz `ENABLE_EMAIL_AUTOCONFIRM=false` und starte den Container neu.
 
 ## Kontoübernahme
 
-Starte `./tivio import-account` in einem vertrauenswürdigen Terminal auf dem
-Server. Das Importskript fragt dein Passwort interaktiv ab und schickt es
-direkt an die Anmeldung der Nuvio Cloud und an den lokalen Anmeldedienst.
-Temporäre Tokens und Kontodaten hält es in einem privaten Verzeichnis und
-entfernt sie beim Beenden.
+Starte `docker exec -it tivio tivio import-account` in einem
+vertrauenswürdigen Terminal auf dem Server. Das Importskript fragt dein
+Passwort interaktiv ab und schickt es direkt an die Anmeldung der Nuvio Cloud
+und an den lokalen Anmeldedienst. Temporäre Tokens und Kontodaten hält es in
+einem privaten Verzeichnis und entfernt sie beim Beenden.
 
 Gibt es dieselbe E-Mail-Adresse schon auf dem Server, fragt das Importskript
 nach, bevor es das lokale Passwort zurücksetzt und die App-Daten ersetzt. Es

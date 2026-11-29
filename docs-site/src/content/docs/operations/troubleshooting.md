@@ -1,17 +1,19 @@
 ---
 title: Troubleshooting
-description: Check the deployment with ./tivio doctor, read the logs, and fix the most common problems.
+description: Check the installation with tivio doctor, read the log, and fix the most common problems.
 ---
 
-## Start with `./tivio doctor`
+## Start with `tivio doctor`
 
 ```sh
-./tivio doctor
+docker exec tivio tivio doctor
 ```
 
-It checks each part of the deployment and prints one line per check:
+It checks the services inside the container and then each part of the
+backend, one line per check:
 
 ```text
+OK  Services running (s6)
 OK  Tivio
 OK  Backend Discovery
 OK  Auth
@@ -21,22 +23,20 @@ OK  Edge Functions
 OK  Public sign-up disabled
 ```
 
-The sign-up check only runs on domain deployments. The first failing check
-stops the run and points at the broken part. In
-external-proxy mode, `./tivio up` checks the local gateway; run
-`./tivio doctor` to test the public HTTPS route through your proxy.
+The first failing check stops the run and points at the broken part.
+`doctor` tests through the container's own port by default; add `--public`
+to test the public HTTPS route through your reverse proxy as well.
 
-## Status and logs
+## The log
 
 ```sh
-./tivio status          # all services and their health
-./tivio logs tivio      # follow the Tivio service
-./tivio logs caddy      # follow the gateway
-./tivio logs            # follow everything
+docker logs tivio            # everything since the start
+docker logs -f tivio         # follow
 ```
 
-The containers are named `tivio-<service>-1`, for example `tivio-tivio-1`, so
-`docker logs tivio-tivio-1` works as well.
+All services of the container write to this one log; the lines of the start
+script begin with `tivio-aio:`. On Unraid, the log icon on the Docker page
+shows the same.
 
 For uptime monitors, use `/health` (answered by Caddy, always `200`) or
 `/manage/healthz` (Tivio and its database). The domain root `/` answers with a
@@ -44,21 +44,30 @@ redirect to `/manage`.
 
 ## Common problems
 
-### `./tivio up` fails with `No such image: tivio:local`
+### The container stops right after the start
 
-Compose runs a local build of Tivio. Build it first, see
-[Tivio image](/Tivio/operations/updating/#tivio-image).
+Read the last lines of `docker logs tivio`: the start script names the
+problem and, where there is one, the fix. The most common ones:
+
+- `set TIVIO_DOMAIN (host name of the reverse proxy) or TIVIO_PUBLIC_URL`:
+  the container has no public address yet.
+- A file or folder in `/config` with the wrong owner, often after copying
+  `/config` or creating a file as root. See
+  [Owners in `/config`](/Tivio/install/all-in-one/#owners-in-config).
+- A container variable with a secret that differs from
+  `/config/secrets.env`: once the file exists, it is authoritative. Remove
+  the variable.
 
 ### Tivio does not start: `JWT_KEYS muss leer sein`
 
 Tivio verifies tokens with `JWT_SECRET` (HS256) only and refuses to start when
-`JWT_KEYS` is set to anything other than empty or `[]`. Empty `JWT_KEYS` in
-`.env` and run `./tivio up`.
+`JWT_KEYS` is set to anything other than empty or `[]`. Remove `JWT_KEYS`
+from the container variables and `/config/overrides.env`.
 
 ### Tivio does not start after changing `TIVIO_TIMEZONE`
 
 An unknown zone name stops the start. Use an IANA name such as
-`Europe/Berlin` or `America/New_York`.
+`Europe/Berlin` or `America/New_York` (in `TIVIO_TIMEZONE` or `TZ`).
 
 ### QR sign-in on the TV fails: “Anonymous sign-ins are disabled”
 
@@ -89,15 +98,17 @@ so all clients share one address for the rate limit. See
 
 ### `WARN DISABLE_SIGNUP is not true`
 
-Anyone who can reach the domain could create an account. Set
-`DISABLE_SIGNUP=true` in `.env` and run `./tivio up`.
+Anyone who can reach the domain could create an account. Remove the variable
+`DISABLE_SIGNUP` (the default is `true`) or set it to `true`, and recreate the
+container.
 
-### Setup says a port is busy
+### The port is already in use
 
-Bundled Caddy needs ports `80` and `443`. Setup names the process that uses
-them. If it is your reverse proxy, use
-[external-proxy mode](/Tivio/install/external-proxy/). In external mode, pick
-another gateway port with `--proxy-port PORT`.
+The host port of the container (for example `8080`) is taken by another
+program. Publish another host port (`-p 8088:80`, or the **Web port** in the
+Unraid template) and point the reverse proxy at it. HTTPS mode needs ports
+`80` and `443`; if your reverse proxy holds them, use the default proxy mode,
+see [Behind an existing reverse proxy](/Tivio/install/external-proxy/).
 
 ### An invitation link says “link invalid or expired”
 
@@ -107,5 +118,6 @@ Links work once and expire after 24 hours by default. Create a new one with
 ## Report a bug
 
 Open an issue on [GitHub](https://github.com/Arrgh106/Tivio/issues) with the
-Tivio version, the installation type and the relevant log lines. Report
-security problems privately, see [Security](/Tivio/reference/security/).
+Tivio version (the image tag), the host (Unraid or another Docker host) and the
+relevant log lines. Report security problems privately, see
+[Security](/Tivio/reference/security/).

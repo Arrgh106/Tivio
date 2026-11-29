@@ -1,17 +1,19 @@
 ---
 title: Fehlerbehebung
-description: Die Installation mit ./tivio doctor prüfen, die Logs lesen und die häufigsten Probleme lösen.
+description: Die Installation mit tivio doctor prüfen, das Log lesen und die häufigsten Probleme lösen.
 ---
 
-## Mit `./tivio doctor` anfangen
+## Mit `tivio doctor` anfangen
 
 ```sh
-./tivio doctor
+docker exec tivio tivio doctor
 ```
 
-Es prüft jeden Teil der Installation und gibt pro Prüfung eine Zeile aus:
+Es prüft die Dienste im Container und dann jeden Teil des Backends, eine
+Zeile pro Prüfung:
 
 ```text
+OK  Services running (s6)
 OK  Tivio
 OK  Backend Discovery
 OK  Auth
@@ -21,22 +23,21 @@ OK  Edge Functions
 OK  Public sign-up disabled
 ```
 
-Die Prüfung der Registrierung läuft nur bei Installationen mit Domain. Die
-erste fehlgeschlagene Prüfung beendet den Lauf und zeigt auf den defekten
-Teil. Im Modus mit externem Proxy prüft `./tivio up` das lokale Gateway; mit
-`./tivio doctor` testest du die öffentliche HTTPS-Route durch deinen Proxy.
+Die erste fehlgeschlagene Prüfung beendet den Lauf und zeigt auf den defekten
+Teil. `doctor` prüft standardmäßig über den eigenen Port des Containers; mit
+`--public` testest du zusätzlich die öffentliche HTTPS-Route durch deinen
+Reverse Proxy.
 
-## Status und Logs
+## Das Log
 
 ```sh
-./tivio status          # all services and their health
-./tivio logs tivio      # follow the Tivio service
-./tivio logs caddy      # follow the gateway
-./tivio logs            # follow everything
+docker logs tivio            # alles seit dem Start
+docker logs -f tivio         # mitlesen
 ```
 
-Die Container heißen `tivio-<service>-1`, zum Beispiel `tivio-tivio-1`,
-`docker logs tivio-tivio-1` funktioniert also auch.
+Alle Dienste des Containers schreiben in dieses eine Log; die Zeilen des
+Startskripts beginnen mit `tivio-aio:`. Auf Unraid zeigt das Log-Symbol auf
+der Docker-Seite dasselbe.
 
 Für Uptime-Monitore nimm `/health` (beantwortet Caddy, immer `200`) oder
 `/manage/healthz` (Tivio und seine Datenbank). Die Domain-Wurzel `/` antwortet
@@ -44,21 +45,29 @@ mit einer Weiterleitung auf `/manage`.
 
 ## Häufige Probleme
 
-### `./tivio up` scheitert mit `No such image: tivio:local`
+### Der Container stoppt gleich nach dem Start
 
-Compose führt einen lokalen Build von Tivio aus. Bau ihn zuerst, siehe
-[Tivio-Image](/Tivio/de/operations/updating/#tivio-image).
+Lies die letzten Zeilen von `docker logs tivio`: Das Startskript nennt das
+Problem und, wo es eine gibt, die Abhilfe. Die häufigsten:
+
+- `set TIVIO_DOMAIN (host name of the reverse proxy) or TIVIO_PUBLIC_URL`:
+  Der Container hat noch keine öffentliche Adresse.
+- Eine Datei oder ein Ordner in `/config` mit falschem Besitzer, oft nachdem
+  `/config` kopiert oder eine Datei als root angelegt wurde. Siehe
+  [Besitzer in `/config`](/Tivio/de/install/all-in-one/#besitzer-in-config).
+- Eine Container-Variable mit einem Geheimnis, das von `/config/secrets.env`
+  abweicht: Sobald die Datei existiert, gilt sie. Entferne die Variable.
 
 ### Tivio startet nicht: `JWT_KEYS muss leer sein`
 
 Tivio prüft Tokens nur mit `JWT_SECRET` (HS256) und startet nicht, wenn
-`JWT_KEYS` auf etwas anderes als leer oder `[]` gesetzt ist. Leere `JWT_KEYS`
-in der `.env` und starte `./tivio up`.
+`JWT_KEYS` auf etwas anderes als leer oder `[]` gesetzt ist. Entferne
+`JWT_KEYS` aus den Container-Variablen und aus `/config/overrides.env`.
 
 ### Tivio startet nach einer Änderung von `TIVIO_TIMEZONE` nicht
 
 Ein unbekannter Zonenname verhindert den Start. Nimm einen IANA-Namen wie
-`Europe/Berlin` oder `America/New_York`.
+`Europe/Berlin` oder `America/New_York` (in `TIVIO_TIMEZONE` oder `TZ`).
 
 ### QR-Anmeldung am Fernseher scheitert: „Anonymous sign-ins are disabled“
 
@@ -90,15 +99,18 @@ teilen sich alle Clients eine Adresse für die Begrenzung. Siehe
 
 ### `WARN DISABLE_SIGNUP is not true`
 
-Jeder, der die Domain erreicht, könnte ein Konto anlegen. Setz
-`DISABLE_SIGNUP=true` in der `.env` und starte `./tivio up`.
+Jeder, der die Domain erreicht, könnte ein Konto anlegen. Entferne die
+Variable `DISABLE_SIGNUP` (Standard ist `true`) oder setze sie auf `true` und
+erstelle den Container neu.
 
-### Das Setup meldet einen belegten Port
+### Der Port ist schon belegt
 
-Das mitgelieferte Caddy braucht die Ports `80` und `443`. Das Setup nennt den
-Prozess, der sie nutzt. Ist es dein Reverse Proxy, nimm den
-[Modus mit externem Proxy](/Tivio/de/install/external-proxy/). Im externen
-Modus wählst du mit `--proxy-port PORT` einen anderen Gateway-Port.
+Den Host-Port des Containers (zum Beispiel `8080`) nutzt schon ein anderes
+Programm. Veröffentliche einen anderen Host-Port (`-p 8088:80` oder der
+**Web port** in der Unraid-Vorlage) und lass den Reverse Proxy darauf zeigen.
+Der HTTPS-Modus braucht die Ports `80` und `443`; hält dein Reverse Proxy sie,
+nimm den Standard-Proxy-Modus, siehe
+[Hinter einem vorhandenen Reverse Proxy](/Tivio/de/install/external-proxy/).
 
 ### Ein Einladungslink meldet „Dieser Link ist ungültig oder abgelaufen“
 
@@ -108,6 +120,6 @@ Erstell unter **Verwaltung → Konten** mit **Reset-Link** einen neuen.
 ## Einen Fehler melden
 
 Eröffne ein Issue auf [GitHub](https://github.com/Arrgh106/Tivio/issues) mit
-der Tivio-Version, der Installationsart und den passenden Logzeilen.
-Sicherheitsprobleme meldest du vertraulich, siehe
-[Sicherheit](/Tivio/de/reference/security/).
+der Tivio-Version (dem Image-Tag), dem Host (Unraid oder ein anderer
+Docker-Host) und den passenden Logzeilen. Sicherheitsprobleme meldest du
+vertraulich, siehe [Sicherheit](/Tivio/de/reference/security/).

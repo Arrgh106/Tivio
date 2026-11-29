@@ -1,69 +1,73 @@
 ---
 title: Behind an existing reverse proxy
-description: Run Tivio behind Nginx Proxy Manager, Caddy, Traefik or Nginx that already serves HTTPS on ports 80 and 443.
+description: Run Tivio behind Nginx Proxy Manager, Caddy, Traefik or Nginx that already serves HTTPS.
 ---
 
-Use external-proxy mode if Nginx Proxy Manager, Caddy, Traefik, Nginx or a
-hosting panel already serves HTTPS on ports `80` and `443`.
+By default the Tivio container expects a reverse proxy in front of it
+(`TIVIO_PROXY_MODE=external`): Nginx Proxy Manager, Caddy, Traefik, Nginx or
+a hosting panel terminates HTTPS and forwards all requests for the Tivio
+host name to the container. The proxy is responsible for the certificate and
+its renewal.
 
-## Start the Tivio gateway
+## Where the proxy sends the traffic
 
-Point the domain at the server, then configure and start Tivio:
+The container serves the web UI, the add-on and the API on one plain HTTP
+port, container port `80`. Your proxy reaches it in one of three ways:
+
+| Proxy runs | Address | Container |
+| --- | --- | --- |
+| on the same host, outside Docker | `http://127.0.0.1:8080` | port published on loopback: `-p 127.0.0.1:8080:80` |
+| on another machine (or as an Unraid container in `bridge`) | `http://<host IP>:8080`, for example `http://192.168.1.10:8080` | port published: `-p 8080:80` |
+| in Docker, on a shared network | `http://tivio:80` | in the same Docker network, no published port needed |
+
+Set `TIVIO_DOMAIN` to the host name your proxy serves, see
+[Docker container](/Tivio/install/all-in-one/#start-the-container).
+
+For the shared network, create it once and attach both containers:
 
 ```sh
-./tivio setup --domain tivio.example.com --proxy external
-./tivio up
+docker network create tivio-net
+docker network connect tivio-net tivio
+docker network connect tivio-net <proxy-container>
 ```
 
-Tivio then serves the web UI, the add-on and the API through one HTTP
-gateway (its internal Caddy). You can reach that gateway in two ways:
-
-| From | Address |
-| --- | --- |
-| A proxy on the host | `http://127.0.0.1:8080` (`TIVIO_PROXY_PORT`, change it with `--proxy-port PORT`) |
-| A proxy in Docker on the shared network | `http://tivio-gateway:80` |
-
-`./tivio up` creates the shared Docker network `tivio-proxy`
-(`TIVIO_PROXY_NETWORK`) if it does not exist.
-
-Your proxy terminates HTTPS and forwards all requests for the hostname to the
-gateway. It is responsible for the certificate and its renewal.
+(or start Tivio with `--network tivio-net` right away).
 
 ### Client addresses
 
 Your proxy must append the client address to `X-Forwarded-For`. All examples
 below do. Tivio uses it for its sign-in rate limits and, in this mode, expects
 two proxies in front of it: yours and Tivio's own Caddy
-(`TIVIO_PROXY_HOPS=2`, written by setup). If requests pass through more
+(`TIVIO_PROXY_HOPS=2`, set automatically). If requests pass through more
 proxies, for example a CDN, see
 [`TIVIO_PROXY_HOPS`](/Tivio/reference/configuration/#tivio_proxy_hops).
 
+:::caution[Only the proxy should reach the port]
+A client that reaches Tivio's HTTP port directly can put any address into
+`X-Forwarded-For` and dodge the rate limits. The port speaks plain HTTP: never
+forward it to the internet. Keep it on loopback or on the shared Docker
+network where you can; a port published on the LAN should at least be closed
+to guests and other untrusted devices (firewall rule, VLAN).
+:::
+
 ## Nginx Proxy Manager
 
-If Nginx Proxy Manager runs in Docker, connect its container to the shared
-network once:
-
-```sh
-docker network connect tivio-proxy <npm-container>
-```
-
-Then add a proxy host:
+Add a proxy host:
 
 | Field | Value |
 | --- | --- |
 | Domain Names | `tivio.example.com` |
 | Scheme | `http` |
-| Forward Hostname / IP | `tivio-gateway` |
-| Forward Port | `80` |
+| Forward Hostname / IP | the host IP (for example `192.168.1.10`), or `tivio` on a shared Docker network |
+| Forward Port | the published port (for example `8080`), or `80` on a shared Docker network |
 | Websockets Support | on |
 | SSL | request or select a certificate, enable Force SSL |
 
-If Nginx Proxy Manager runs directly on the host instead, forward to
-`127.0.0.1` port `8080`.
+On Unraid, see [Unraid](/Tivio/install/unraid/#nginx-proxy-manager).
 
 ## Caddy
 
-Add the hostname to the existing Caddyfile:
+Add the host name to the existing Caddyfile:
 
 ```text title="Caddyfile"
 tivio.example.com {
@@ -72,7 +76,7 @@ tivio.example.com {
 ```
 
 Caddy handles HTTPS and WebSocket forwarding by itself. A Caddy container on
-the shared network uses `reverse_proxy tivio-gateway:80` instead.
+the shared network uses `reverse_proxy tivio:80` instead.
 
 ## Traefik
 
@@ -97,23 +101,8 @@ http:
           - url: http://127.0.0.1:8080
 ```
 
-Traefik in Docker joins the shared network:
-
-```yaml
-services:
-  traefik:
-    networks:
-      - default
-      - tivio-proxy
-
-networks:
-  tivio-proxy:
-    external: true
-    name: tivio-proxy
-```
-
-and uses `http://tivio-gateway:80` as the service URL. If you change
-`TIVIO_PROXY_NETWORK` in `.env`, use the new name in the Traefik Compose file.
+Traefik in Docker joins the shared network and uses `http://tivio:80` as the
+service URL.
 
 ## Nginx
 
@@ -155,7 +144,7 @@ server {
 }
 ```
 
-Redirect the matching port `80` hostname to HTTPS in your existing
+Redirect the matching port `80` host name to HTTPS in your existing
 configuration.
 
 ## Verify
@@ -164,15 +153,10 @@ Reload the proxy, then test the public route:
 
 ```sh
 curl https://tivio.example.com/health
-./tivio doctor
-./tivio credentials
+docker exec tivio tivio doctor --public
+docker exec tivio tivio credentials
 ```
 
 `/health` is answered by Tivio's Caddy and always returns `200`.
 `/manage/healthz` checks Tivio and its database. Point uptime monitors at one
 of these, not at `/`, which redirects to `/manage`.
-
-:::caution[Loopback only]
-Keep the gateway on `127.0.0.1` or on the dedicated proxy network. It speaks
-plain HTTP and must not be reachable from the internet.
-:::

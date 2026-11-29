@@ -1,43 +1,53 @@
 ---
 title: Schnellstart
-description: Tivio mit Docker Compose installieren, den ersten Admin anlegen und die Apps verbinden.
+description: Den Tivio-Container hinter deinem Reverse Proxy starten, den ersten Admin anlegen und die Apps verbinden.
 ---
 
-Mit dieser Seite bringst du einen neuen Tivio-Server mit HTTPS über das
-mitgelieferte Caddy zum Laufen. Belegt schon ein anderer Reverse Proxy die
-Ports 80 und 443, lies zuerst
-[Hinter einem vorhandenen Reverse Proxy](/Tivio/de/install/external-proxy/).
+Mit dieser Seite bringst du einen neuen Tivio-Server hinter einem Reverse
+Proxy mit HTTPS zum Laufen, etwa Nginx Proxy Manager. Ohne Proxy siehe
+[HTTPS-Modus](/Tivio/de/install/all-in-one/#https-modus).
 
 ## Voraussetzungen
 
-- Ein 64-Bit-Linux-Server (`amd64` oder `arm64`)
-- Docker Engine mit Docker Compose 2.23 oder neuer
-- Git, OpenSSL und curl
-- Eine Domain oder Subdomain, die auf den Server zeigt (ein `A`- oder
-  `AAAA`-Eintrag)
-- Die Ports `80` und `443` aus dem Internet erreichbar, für Caddy und sein
-  Zertifikat
+- Ein 64-Bit-Linux-Server mit Docker (`amd64` oder `arm64`), zum Beispiel
+  Unraid
+- Ein Reverse Proxy mit HTTPS und eine Domain oder Subdomain, die auf ihn
+  zeigt
+- Ein leerer Ordner für `/config` auf einer lokalen Platte
 
 ## Installieren
 
+**Auf Unraid** legst du den Container mit der Vorlage an, siehe
+[Unraid](/Tivio/de/install/unraid/).
+
+**Auf jedem anderen Docker-Host**:
+
 ```sh
-git clone https://github.com/Arrgh106/Tivio
-cd Tivio
-./tivio setup --domain tivio.example.com
-./tivio up
-./tivio credentials
+mkdir -p /srv/tivio
+docker run -d --name tivio \
+  --restart unless-stopped \
+  --stop-timeout 60 \
+  -p 127.0.0.1:8080:80 \
+  -v /srv/tivio:/config \
+  -e TIVIO_DOMAIN=tivio.example.com \
+  -e PUID=$(id -u) -e PGID=$(id -g) \
+  ghcr.io/arrgh106/tivio:latest
 ```
 
-- `./tivio setup` erzeugt die Geheimnisse, schreibt die `.env` und richtet die
-  Domain ein. Gib den Hostnamen ohne `https://` an.
-- `./tivio up` startet den Stack, spielt die Datenbank-Migrationen ein, legt
-  die mitgelieferten Dateien an und führt die Gesundheitsprüfungen aus. Caddy
-  holt das HTTPS-Zertifikat.
-- `./tivio credentials` zeigt die Adresse der Weboberfläche, die Backend-URL
-  und den Publishable Key.
+Gib die Domain ohne `https://` an. Dasselbe als `compose.yml` und mit einem
+Proxy in Docker: [Docker-Container](/Tivio/de/install/all-in-one/#den-container-starten).
 
-Ohne `--domain` läuft Tivio im lokalen Modus unter `http://localhost:3000`.
-Siehe [Docker Compose](/Tivio/de/install/docker-compose/#lokaler-modus).
+Lass danach deinen Reverse Proxy auf den Port des Containers zeigen
+([Hinter einem Reverse Proxy](/Tivio/de/install/external-proxy/)) und prüfe
+die Installation:
+
+```sh
+docker exec tivio tivio doctor --public
+docker exec tivio tivio credentials
+```
+
+`credentials` zeigt die Adresse der Weboberfläche, die Backend-URL und den
+Publishable Key.
 
 ## Den ersten Admin anlegen
 
@@ -45,12 +55,13 @@ Die öffentliche Registrierung ist aus, deshalb braucht das erste Konto einen
 zusätzlichen Schritt:
 
 1. Leg dein Konto einmal an. Hast du ein Nuvio-Cloud-Konto, übernimm es mit
-   `./tivio import-account`. Sonst setz `DISABLE_SIGNUP=false` in der `.env`,
-   starte `./tivio up`, registriere dich in einer Nuvio-App bei diesem Server,
-   setz danach wieder `DISABLE_SIGNUP=true` und starte `./tivio up`.
-2. Setz `TIVIO_BOOTSTRAP_ADMIN_EMAIL=<deine Adresse>` in der `.env` und starte
-   `./tivio up`. Bei jedem Start macht Tivio dieses Konto zum Admin, wenn
-   genau ein bestätigtes, nicht gesperrtes Konto diese Adresse hat.
+   `docker exec -it tivio tivio import-account`. Sonst setz die
+   Container-Variable `DISABLE_SIGNUP=false`, registriere dich in einer
+   Nuvio-App bei diesem Server und entferne die Variable danach wieder.
+2. Setz die Container-Variable `TIVIO_BOOTSTRAP_ADMIN_EMAIL=<deine Adresse>`
+   und erstelle den Container neu. Bei jedem Start macht Tivio dieses Konto
+   zum Super-Admin, wenn genau ein bestätigtes, nicht gesperrtes Konto diese
+   Adresse hat.
 3. Öffne `https://tivio.example.com/manage` und melde dich an. Danach kannst
    du `TIVIO_BOOTSTRAP_ADMIN_EMAIL` wieder leeren.
 
@@ -63,6 +74,7 @@ Siehe [Konten und Profile](/Tivio/de/guides/accounts-and-profiles/).
    zu.
 2. [Verbinde die Apps](/Tivio/de/guides/connect-apps/) mit deinem Server.
 3. [Erstelle eine Sicherung](/Tivio/de/operations/backup-restore/) und bewahre
-   die `.env` sicher auf.
+   `/config/secrets.env` sicher auf.
 
-Mit `./tivio doctor` kannst du die Installation jederzeit prüfen.
+Mit `docker exec tivio tivio doctor` kannst du die Installation jederzeit
+prüfen.

@@ -1,15 +1,14 @@
 ---
 title: Architektur
-description: Wie Anfragen durch die Tivio-Installation laufen, wo die Daten liegen und welche Ports genutzt werden.
+description: Wie Anfragen durch den Tivio-Container laufen, wo die Daten liegen und welche Ports genutzt werden.
 ---
 
 import Mermaid from '../../../../components/Mermaid.astro';
 
-Tivio läuft als eine einzige Docker-Compose-Installation (Projekt `tivio`).
-Das Backend, mit dem die Nuvio-Apps sprechen, ist ein Supabase-Stack. Tivio
-ist ein einzelner Rust-Dienst daneben. Der
-[All-in-One-Container](/Tivio/de/install/all-in-one/) führt dieselben Dienste
-mit derselben Konfiguration als Prozesse in einem Container aus.
+Tivio läuft als ein Container (`ghcr.io/arrgh106/tivio`, Containername
+`tivio`). Das Backend, mit dem die Nuvio-Apps sprechen, ist ein
+Supabase-Stack. Tivio ist ein einzelner Rust-Dienst daneben. Alle laufen als
+Prozesse im Container, gestartet und überwacht von s6.
 
 <Mermaid
 	label="Anfragefluss einer Tivio-Installation"
@@ -35,16 +34,17 @@ mit derselben Konfiguration als Prozesse in einem Container aus.
 
 | Dienst | Aufgabe |
 | --- | --- |
-| `caddy` | Der vordere Proxy (mitgeliefertes Caddy und externer Modus). Beendet HTTPS mit dem mitgelieferten Caddy oder liefert im externen Modus unverschlüsseltes HTTP an deinen eigenen Proxy. Leitet API-Pfade an das API-Gateway und alles andere an Tivio. |
-| `tivio` | Weboberfläche (`/manage`) und Add-on (`/addon`). Distroless-Image, kein Root, keine Shell. |
-| `gateway` | API-Gateway (Caddy, `volumes/api/Caddyfile`) vor den Supabase-Diensten: prüft den API-Schlüssel, leitet `/auth/v1`, `/rest/v1`, `/storage/v1`, `/functions/v1` weiter und beantwortet `/.well-known/nuvio`. Seine Logs: `./tivio logs gateway`. |
+| `caddy` | Der vordere Proxy, der einzige von außen erreichbare Listener. Liefert auf Port `80` unverschlüsseltes HTTP an deinen Reverse Proxy oder beendet im HTTPS-Modus HTTPS auf `80`/`443`. Leitet API-Pfade an das API-Gateway und alles andere an Tivio. |
+| `tivio` | Weboberfläche (`/manage`) und Add-on (`/addon`). |
+| `gateway` | API-Gateway (Caddy) vor den Supabase-Diensten: prüft den API-Schlüssel, leitet `/auth/v1`, `/rest/v1`, `/storage/v1`, `/functions/v1` weiter und beantwortet `/.well-known/nuvio`. |
 | `auth` | GoTrue: Anmeldung, Konten, Tokens. |
 | `rest` | PostgREST: die Datenbank-API, die die Apps nutzen. |
 | `storage`, `imgproxy` | Dateispeicher für Avatare und Cover. |
 | `functions` | Edge Functions: Gesundheitsprüfung, Kontolöschung, TV-Anmeldung, Tracker-Anmeldung. |
-| `db` | Postgres 17. Nur im Compose-Netz erreichbar. |
+| `db` | Postgres 17, nur auf Loopback im Container. |
 
-Die Container heißen `tivio-<service>-1`.
+Jeder Dienst läuft als eigener Benutzer. Alle schreiben in das Log des
+Containers (`docker logs tivio`).
 
 ## Anfragefluss
 
@@ -52,13 +52,10 @@ Die Apps nutzen eine einzige Backend-URL für Anmeldung, Synchronisation,
 Dateispeicher und Hilfsfunktionen. Ihre öffentlichen Verbindungseinstellungen
 holen sie ohne Anmeldung von `/.well-known/nuvio`.
 
-- **Mitgeliefertes Caddy:** Tivios Caddy beendet HTTPS auf den Ports `80` und
-  `443`.
-- **Externer Proxy:** Dein Proxy beendet HTTPS und schickt den gesamten
-  Verkehr an Tivios Gateway auf `127.0.0.1:8080` oder, aus einem Container im
-  gemeinsamen Netz, an `tivio-gateway:80`.
-- **Lokaler Modus:** Die Weboberfläche liegt unter `http://localhost:3000`
-  und das Backend unter `http://localhost:8000`, beide auf `127.0.0.1`.
+- **Proxy-Modus (Standard):** Dein Reverse Proxy beendet HTTPS und schickt den
+  gesamten Verkehr an Port `80` des Containers.
+- **HTTPS-Modus:** Das Caddy des Containers beendet HTTPS auf den Ports `80`
+  und `443` mit eigenem Zertifikat.
 
 Ein Browser, der die Domain-Wurzel öffnet, wird auf `/manage` weitergeleitet.
 Supabase-API-Pfade gehen an das API-Gateway. `/manage`, `/addon` und alle
@@ -87,27 +84,31 @@ Authentifizierung. Das Video läuft direkt vom Medienserver zur App.
 
 ## Daten
 
+Alles liegt in `/config`:
+
 | Daten | Wo |
 | --- | --- |
 | Konten, Profile, Add-ons, Plugins, Bibliothek, Fortschritt, Einstellungen, Geräte | Postgres (Schemas `public`, `auth`) |
 | Quellen, Zugänge und Vergaben, Profilzuweisungen, Add-on-Schlüssel, Admins, Protokoll | Postgres (Schema `tivio`), Zugangsdaten verschlüsselt mit `TIVIO_SECRET_KEY` |
 | Datei-Metadaten | Postgres (Schema `storage`) |
-| Dateien (Avatare, Cover) | Docker-Volume `tivio_storage-data` |
-| Datenbankdateien | `volumes/db/data/` im Checkout |
-| Einstellungen und Geheimnisse | `.env` |
+| Datenbankdateien | `/config/postgres` |
+| Dateien (Avatare, Cover) | `/config/storage` |
+| Geheimnisse | `/config/secrets.env` |
+| Deine Einstellungen | Container-Variablen, `/config/overrides.env` |
+| Sicherungen | `/config/backups` |
+| Zertifikat (HTTPS-Modus) | `/config/caddy` |
 
-`./tivio up` und `./tivio migrate` spielen ausstehende Datenbank-Migrationen
-ein und halten den mitgelieferten Avatar-Katalog vollständig, ohne
-hochgeladene Dateien zu ersetzen. Jede Migration wird vermerkt, damit sie nur
-einmal läuft.
+Bei jedem Start spielt der Container ausstehende Datenbank-Migrationen ein
+und hält den mitgelieferten Avatar-Katalog vollständig, ohne hochgeladene
+Dateien zu ersetzen. Jede Migration wird vermerkt, damit sie nur einmal läuft.
 
 ## Netzwerk-Ports
 
 | Port | Verwendung |
 | --- | --- |
-| `80`, `443` | Mitgeliefertes Caddy: HTTP-Validierung und HTTPS |
-| `8080` | Gateway für den externen Proxy auf `127.0.0.1` |
-| `3000` | Lokaler Modus: Tivio-Weboberfläche |
-| `8000` | API-Gateway auf `127.0.0.1` (in jedem Modus; im lokalen Modus die Backend-URL) |
+| `80` | Proxy-Modus: unverschlüsseltes HTTP für deinen Reverse Proxy (auf einem Host-Port veröffentlicht, zum Beispiel `8080`). HTTPS-Modus: HTTP-Validierung und Weiterleitung. |
+| `443` | Nur HTTPS-Modus |
 
-Die lokalen Ports von Tivio und dem API-Gateway lauschen auf `127.0.0.1`.
+Alle anderen Dienste lauschen im Container auf Loopback und sind von außen
+nicht erreichbar, außer der Container nutzt Host-Netzwerk, siehe
+[HTTPS-Modus](/Tivio/de/install/all-in-one/#https-modus).

@@ -1,17 +1,17 @@
 ---
 title: Architecture
-description: How requests move through the Tivio deployment, where data is stored and which ports are used.
+description: How requests move through the Tivio container, where data is stored and which ports are used.
 ---
 
 import Mermaid from '../../../components/Mermaid.astro';
 
-Tivio runs as one Docker Compose deployment (project `tivio`). The backend that
-the Nuvio apps talk to is a Supabase stack. Tivio is one Rust service next to
-it. The [All-in-One container](/Tivio/install/all-in-one/) runs the same
-services, with the same configuration, as processes in one container.
+Tivio runs as one container (`ghcr.io/arrgh106/tivio`, container name
+`tivio`). The backend that the Nuvio apps talk to is a Supabase stack. Tivio
+is one Rust service next to it. All of them run as processes in the
+container, started and supervised by s6.
 
 <Mermaid
-	label="Request flow of a Tivio deployment"
+	label="Request flow of a Tivio installation"
 	code={`flowchart TB
     apps["Nuvio apps"] --> caddy["Caddy (HTTPS)"]
     browser["Browser"] --> caddy
@@ -34,16 +34,17 @@ services, with the same configuration, as processes in one container.
 
 | Service | Role |
 | --- | --- |
-| `caddy` | The edge proxy (bundled and external mode). Terminates HTTPS with bundled Caddy, or serves plain HTTP to your own proxy in external mode. Routes API paths to the API gateway and everything else to Tivio. |
-| `tivio` | Web UI (`/manage`) and add-on (`/addon`). Distroless image, non-root, no shell. |
-| `gateway` | API gateway (Caddy, `volumes/api/Caddyfile`) in front of the Supabase services: checks the API key, routes `/auth/v1`, `/rest/v1`, `/storage/v1`, `/functions/v1` and answers `/.well-known/nuvio`. Its logs: `./tivio logs gateway`. |
+| `caddy` | The edge proxy, the only listener reachable from outside. Serves plain HTTP on port `80` to your reverse proxy, or terminates HTTPS on `80`/`443` in HTTPS mode. Routes API paths to the API gateway and everything else to Tivio. |
+| `tivio` | Web UI (`/manage`) and add-on (`/addon`). |
+| `gateway` | API gateway (Caddy) in front of the Supabase services: checks the API key, routes `/auth/v1`, `/rest/v1`, `/storage/v1`, `/functions/v1` and answers `/.well-known/nuvio`. |
 | `auth` | GoTrue: sign-in, accounts, tokens. |
 | `rest` | PostgREST: the database API the apps use. |
 | `storage`, `imgproxy` | File storage for avatars and covers. |
 | `functions` | Edge Functions: health check, account deletion, TV sign-in, tracker sign-in. |
-| `db` | Postgres 17. Reachable only inside the Compose network. |
+| `db` | Postgres 17, on loopback inside the container only. |
 
-Containers are named `tivio-<service>-1`.
+Each service runs as its own user. All of them write to the container's log
+(`docker logs tivio`).
 
 ## Request flow
 
@@ -51,12 +52,10 @@ The apps use one Backend URL for sign-in, sync, file storage and supporting
 functions. They fetch their public connection settings from
 `/.well-known/nuvio` without signing in.
 
-- **Bundled mode:** Tivio's Caddy terminates HTTPS on ports `80` and `443`.
-- **External-proxy mode:** your proxy terminates HTTPS and sends all traffic
-  to Tivio's gateway on `127.0.0.1:8080` or, from a container on the shared
-  network, to `tivio-gateway:80`.
-- **Local mode:** the web UI is at `http://localhost:3000` and the backend at
-  `http://localhost:8000`, both on `127.0.0.1`.
+- **Proxy mode (default):** your reverse proxy terminates HTTPS and sends all
+  traffic to the container's port `80`.
+- **HTTPS mode:** the container's Caddy terminates HTTPS on ports `80` and
+  `443` with its own certificate.
 
 A browser that opens the domain root is redirected to `/manage`. Supabase API
 paths go to the API gateway. `/manage`, `/addon` and every other path go to
@@ -85,16 +84,21 @@ server to the app.
 
 ## Data
 
+Everything lives in `/config`:
+
 | Data | Where |
 | --- | --- |
 | Accounts, profiles, add-ons, plugins, library, progress, settings, devices | Postgres (schemas `public`, `auth`) |
 | Sources, accesses and grants, profile assignments, add-on keys, admins, audit log | Postgres (schema `tivio`), credentials encrypted with `TIVIO_SECRET_KEY` |
 | File metadata | Postgres (schema `storage`) |
-| Files (avatars, covers) | Docker volume `tivio_storage-data` |
-| Database files | `volumes/db/data/` in the checkout |
-| Settings and secrets | `.env` |
+| Database files | `/config/postgres` |
+| Files (avatars, covers) | `/config/storage` |
+| Secrets | `/config/secrets.env` |
+| Your settings | container variables, `/config/overrides.env` |
+| Backups | `/config/backups` |
+| Certificate (HTTPS mode) | `/config/caddy` |
 
-`./tivio up` and `./tivio migrate` apply pending database migrations and keep
+On every start the container applies pending database migrations and keeps
 the built-in avatar catalog complete without replacing uploaded files. Each
 migration is recorded so that it runs only once.
 
@@ -102,9 +106,9 @@ migration is recorded so that it runs only once.
 
 | Port | Use |
 | --- | --- |
-| `80`, `443` | Bundled Caddy: HTTP validation and HTTPS |
-| `8080` | External-proxy gateway on `127.0.0.1` |
-| `3000` | Local mode: Tivio web UI |
-| `8000` | API gateway on `127.0.0.1` (every mode; the backend URL in local mode) |
+| `80` | Proxy mode: plain HTTP for your reverse proxy (published on a host port, for example `8080`). HTTPS mode: HTTP validation and redirect. |
+| `443` | HTTPS mode only |
 
-The local Tivio and API gateway ports bind to `127.0.0.1`.
+Every other service listens on loopback inside the container and is not
+reachable from outside, unless the container uses host networking, see
+[HTTPS mode](/Tivio/install/all-in-one/#https-mode).

@@ -69,7 +69,7 @@ Zeit, Wer, Aktion, Ziel und Details.
 
 ## Änderungen außerhalb von Tivio
 
-- `./tivio import-account` in ein Konto, das schon Tivio-Zuweisungen hat,
+- `tivio import-account` in ein Konto, das schon Tivio-Zuweisungen hat,
   entfernt diese. Der Import löscht die Profile und Add-ons des Kontos und
   legt sie neu an, und mit einem Profil verschwinden auch seine Zuweisungen
   und sein Add-on-Schlüssel. Weise die Quellen danach erneut zu.

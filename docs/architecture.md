@@ -4,41 +4,42 @@ Developer notes on the Tivio deployment. The user documentation lives on the
 website: [arrgh106.github.io/Tivio](https://arrgh106.github.io/Tivio/)
 ([Architecture](https://arrgh106.github.io/Tivio/reference/architecture/),
 German: [Architektur](https://arrgh106.github.io/Tivio/de/reference/architecture/)).
+How the image is built and how it works inside is in
+[aio/README.md](../aio/README.md).
 
-Tivio runs as a single Docker Compose deployment (project `tivio`). The diagram
-below shows how requests move through the services, where data is stored, and
-which ports the server uses.
+Tivio runs as one container: the image `ghcr.io/arrgh106/tivio`, container
+name `tivio`. s6 starts every service as a process in it; all of them listen
+on loopback, only Caddy on port 80 (and 443 in HTTPS mode) is reachable from
+outside. The diagram shows how requests move through the services.
 
 ```text
-HTTPS browser/client --> Bundled Caddy or existing reverse proxy
-                          +-- Tivio gateway (Caddy)
+HTTPS browser/client --> existing reverse proxy (or Caddy itself in HTTPS mode)
+                          +-- Caddy (edge, container port 80/443)
                                 +-- /, /manage, /addon --> Tivio (web UI + add-on)
                                 +-- API routes --> API gateway (Caddy, service gateway)
                                                      +-- Auth
                                                      +-- PostgREST --> PostgreSQL
-                                                     +-- Storage ---> PostgreSQL + local files
+                                                     +-- Storage ---> PostgreSQL + /config/storage
                                                      +-- Edge Runtime --> Edge Functions
 
-Local browser --+--> Tivio (localhost:3000)
-                +--> API gateway (localhost:8000)
-
-./tivio commands
-    +-- migrations ------------> PostgreSQL
-    +-- tivio_app password ----> PostgreSQL
-    +-- backup and restore ----> PostgreSQL + local files
+docker exec tivio tivio ...
+    +-- doctor, credentials
+    +-- backup and restore ----> PostgreSQL + /config/storage
+    +-- import-account --------> API gateway
+start of the container
+    +-- migrations, tivio_app password, instance settings --> PostgreSQL
 ```
 
 ## Names
 
 | What | Name |
 | --- | --- |
-| Launcher | `./tivio` |
-| Settings in `.env` | `TIVIO_*` |
-| Compose project and containers | `tivio`, containers `tivio-<service>-1` |
-| Docker volumes | `tivio_*` |
-| External-proxy network | `tivio-proxy` (`TIVIO_PROXY_NETWORK`) |
-| Gateway alias on that network | `tivio-gateway` |
-| Backup folders | `backups/tivio-<time>-<id>` |
+| Image and container | `ghcr.io/arrgh106/tivio`, container `tivio` |
+| Operator tool | `docker exec tivio tivio <command>` |
+| Settings | `aio/defaults.env` (the documented keys), container variables, `/config/overrides.env` |
+| Secrets | `/config/secrets.env` |
+| Backup folders | `/config/backups/tivio-<time>-<id>` |
+| Unraid template | `unraid/tivio-aio.xml` |
 | Internal database schemas | `tivio`, `tivio_private` (instance settings), `tivio_migrations` (applied migrations) |
 | Health check `/health` | `{"service":"tivio-backend","status":"ok"}` |
 | Storage bucket and tenant | `tivio` (`GLOBAL_S3_BUCKET`, `STORAGE_TENANT_ID`) |
@@ -52,27 +53,22 @@ client names (`Nuvio TV`, `Nuvio Mobile`, …).
 ## Request flow
 
 The Nuvio apps use one backend URL for sign-in, synchronization, file storage,
-and supporting functions. A local deployment serves the Tivio web interface at
-`http://localhost:3000` and the backend at `http://localhost:8000`.
+and supporting functions. Supported clients fetch public connection settings
+from `/.well-known/nuvio`. The request does not require authentication.
 
-Supported clients fetch public connection settings from
-`/.well-known/nuvio`. The request does not require authentication.
+A browser that opens the public backend URL is redirected to the Tivio web
+interface under `/manage`; `/addon` serves Tivio's add-on to the apps.
+Supabase API paths go to the API gateway (Caddy, service `gateway`,
+`aio/gateway/Caddyfile`) instead. In proxy mode (`TIVIO_PROXY_MODE=external`,
+the default) the server's existing proxy terminates HTTPS and sends all
+traffic to the container's port 80. In HTTPS mode (`bundled`) the container's
+Caddy terminates HTTPS itself.
 
-With HTTPS, a browser that opens the public backend URL is redirected to the
-Tivio web interface under `/manage`; `/addon` serves Tivio's add-on to the
-apps. Supabase API paths go to the API gateway (Caddy, service `gateway`,
-`volumes/api/Caddyfile`) instead. In bundled mode, Tivio's Caddy
-container terminates HTTPS. In external-proxy mode, the server's existing
-proxy terminates HTTPS and sends all traffic through Tivio's gateway, on
-`127.0.0.1:${TIVIO_PROXY_PORT}` (default `8080`) or as `tivio-gateway:80` on
-the shared proxy network.
-
-Tivio is one Rust service (`services/tivio`; published only inside the
-All-in-One image `ghcr.io/arrgh106/tivio`) that connects to PostgreSQL as its own `tivio_app` role (schema `tivio`, not
-published through PostgREST), uses GoTrue for sign-in and account
-administration, and reads and writes the app sync data through the API gateway with the
-signed-in user's token, so the same database rules apply as for the apps.
-See the user documentation for
+Tivio is one Rust service (`services/tivio`) that connects to PostgreSQL as
+its own `tivio_app` role (schema `tivio`, not published through PostgREST),
+uses GoTrue for sign-in and account administration, and reads and writes the
+app sync data through the API gateway with the signed-in user's token, so the
+same database rules apply as for the apps. See the user documentation for
 [accounts](https://arrgh106.github.io/Tivio/guides/accounts-and-profiles/),
 [sources](https://arrgh106.github.io/Tivio/guides/sources/) and
 [configuration](https://arrgh106.github.io/Tivio/reference/configuration/).
@@ -82,37 +78,34 @@ See the user documentation for
 PostgreSQL stores accounts, profiles, add-ons, plugins, library items, watch
 progress, settings, tracker connections, login sessions, and sync state.
 Database access rules separate the data for each account. Tivio's own data
-(sources, accesses, grants, assignments, add-on keys, admins, audit log) lives in the
-schema `tivio`; source credentials are encrypted with `TIVIO_SECRET_KEY`.
+(sources, accesses, grants, assignments, add-on keys, admins, audit log) lives
+in the schema `tivio`; source credentials are encrypted with
+`TIVIO_SECRET_KEY`.
 
-`./tivio up` applies pending database updates automatically. You can also run
-`./tivio migrate` after updating the installation. Each applied update is
-recorded so it does not run twice.
+On every start the container's `migrate` step applies the pending migrations
+of `database/migrations`. Each applied migration is recorded in
+`tivio_migrations.schema_migrations`, so it does not run twice.
 
 ## Storage
 
-PostgreSQL stores file metadata, while the files themselves live in the
-Docker volume `tivio_storage-data`. The `avatars` and
-`covers` storage areas are created automatically. `./tivio up` and
-`./tivio migrate` keep the built-in avatar catalog complete without replacing
-uploaded files.
+PostgreSQL stores file metadata, while the files themselves live in
+`/config/storage`. The `avatars` and `covers` storage areas are created
+automatically. On every start the `seed-avatars` step keeps the built-in
+avatar catalog complete without replacing uploaded files.
 
 ## Edge functions
 
-Edge functions handle health checks, account deletion, TV sign-in, and tracker
-sign-in. A function that needs administrative access first verifies either the
-signed-in account or a one-time sign-in code.
+Edge functions (`aio/functions`) handle health checks, account deletion,
+TV sign-in, and tracker sign-in. A function that needs administrative access
+first verifies either the signed-in account or a one-time sign-in code.
 
 ## Network ports
 
 | Port | Use |
 | --- | --- |
-| `80` and `443` | Caddy HTTP validation and HTTPS traffic |
-| `8080` | External-proxy gateway on localhost (`TIVIO_PROXY_PORT`) |
-| `3000` | Local Tivio web interface (`TIVIO_PORT`) |
-| `8000` | Local API gateway |
+| `80` | Proxy mode: plain HTTP for the reverse proxy (published on a host port, for example 8080). HTTPS mode: HTTP validation and redirect. |
+| `443` | HTTPS mode only |
 
-The local Tivio and API gateway ports bind to the server's `127.0.0.1`
-interface. Bundled Caddy publishes ports `80` and `443`. In external-proxy
-mode, the gateway stays on localhost port `8080`, and the existing proxy
-publishes HTTPS.
+Every other service listens on loopback inside the container. Developer mode
+(`aio/dev/run.sh`, see [CONTRIBUTING.md](../CONTRIBUTING.md)) publishes the
+web UI on `127.0.0.1` only.

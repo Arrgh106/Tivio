@@ -1,71 +1,65 @@
 ---
 title: Aktualisieren
-description: Zuerst sichern, dann den Checkout aktualisieren, das Image holen oder bauen und ./tivio up starten.
+description: Zuerst sichern, dann das neue Image holen und den Container neu erstellen; die Migrationen laufen beim Start.
 ---
 
-## So läuft ein Update ab
+## So aktualisierst du
 
-1. **Zuerst sichern**, solange der Checkout noch zum laufenden Stack passt:
-
-   ```sh
-   ./tivio backup
-   ```
-
-2. **Den Checkout aktualisieren:**
+1. **Sichere zuerst:**
 
    ```sh
-   git pull --ff-only
+   docker exec tivio tivio backup
    ```
 
-3. **Die neuen Images holen.** Hol die festgelegten Images und bau Tivio
-   aus dem Checkout neu ([Tivio-Image](#tivio-image)):
+2. **Hol das neue Image und erstelle den Container** mit denselben
+   Einstellungen neu:
+
+   - **Unraid:** auf der Docker-Seite **Check for Updates**, dann
+     **apply update**.
+   - **`docker run`:** Hol das Image, entferne den Container und führe
+     denselben `docker run`-Befehl wie bisher aus (die Daten bleiben in
+     `/config`):
+
+     ```sh
+     docker pull ghcr.io/arrgh106/tivio:latest
+     docker stop tivio && docker rm tivio
+     docker run -d --name tivio ...   # derselbe Befehl wie bisher
+     ```
+
+   - **`compose.yml`:** `docker compose pull && docker compose up -d`.
+
+3. **Prüfe es:** Beim Start spielt der Container ausstehende
+   Datenbank-Migrationen ein, bevor er Tivio startet. Führe danach aus:
 
    ```sh
-   ./tivio pull
-   docker build -t tivio:local services/tivio
+   docker exec tivio tivio doctor
    ```
 
-4. **Starten:**
+## Image-Tags
 
-   ```sh
-   ./tivio up
-   ```
+`ghcr.io/arrgh106/tivio:latest` ist die aktuelle Version von `main`. Jede
+Version gibt es außerdem als `ghcr.io/arrgh106/tivio:sha-<commit>`, zum
+Beispiel, um bei einer Version zu bleiben oder zu ihr zurückzugehen.
 
-   `./tivio up` startet zuerst die Backend-Dienste, spielt ausstehende
-   Migrationen ein, setzt die Datenbankrolle von Tivio und startet erst dann
-   Tivio und Caddy. Am Ende führt es die Gesundheitsprüfungen aus.
+## Zurück zur alten Version
 
-Starte nach einem Update `./tivio up`, bevor du andere Befehle wie
-`./tivio backup` ausführst.
+Eine Sicherung lässt sich nur in dieselbe Version einspielen, mit der sie
+gemacht wurde: Die Wiederherstellung lehnt eine Sicherung ab, deren Zahl von
+Datenbank-Migrationen von der aktuellen Datenbank abweicht. Auch die
+Datenbank einer neueren Version kann ein älteres Image nicht einfach
+übernehmen. So gehst du zurück:
 
-## Zurückrollen
-
-Ein Backup lässt sich nur in dieselbe Version zurückspielen, mit der es
-erstellt wurde: `./tivio restore` lehnt ein Backup ab, dessen Anzahl an
-Datenbank-Migrationen von der aktuellen Datenbank abweicht. Willst du auf eine
-frühere Version zurück, checke die vorherige Version aus, starte mit einer
-frischen Datenbank, führe `./tivio up` aus und spiele dann das Backup ein:
-
-```sh
-./tivio restore BACKUP --yes
-```
-
-## Tivio-Image
-
-Das veröffentlichte Image `ghcr.io/arrgh106/tivio` ist das
-[All-in-One-Image](/Tivio/de/install/all-in-one/), nicht der Tivio-Dienst des
-Compose-Stacks. Compose führt einen lokalen Build von `services/tivio` aus
-(`TIVIO_IMAGE=tivio:local` aus `versions.env`):
-
-```sh
-docker build -t tivio:local services/tivio
-```
-
-Bau nach jedem Update des Checkouts neu, denn `./tivio pull` lädt keinen
-lokalen Tag herunter. Der Build braucht weder Node noch Tailwind. Ein erster
-Build dauert ein paar Minuten.
+1. Finde die Version der Sicherung, die du vor dem Update gemacht hast: die
+   Zeile `GIT_COMMIT=` in ihrer `manifest.env`.
+2. Stoppe den Container und schieb seinen `/config`-Ordner beiseite (behalte
+   ihn).
+3. Starte das Image `ghcr.io/arrgh106/tivio:sha-<dieser Commit>` mit einem
+   neuen, leeren `/config`, in dem Schlüssel und Sicherung liegen, und spiel
+   die Sicherung ein, wie unter
+   [Auf einen anderen Host umziehen](/Tivio/de/operations/backup-restore/#auf-einen-anderen-host-umziehen).
+   Auf Unraid trägst du dieses Image im Feld **Repository** der Vorlage ein.
 
 ## Zeitzonenregeln
 
 Die Zeitzonenregeln für `TIVIO_TIMEZONE` sind ins Image eingebaut. Ändern
-sich die Regeln deiner Zone, hol ein neueres Image oder bau es neu.
+sich die Regeln deiner Zone, hol ein neueres Image.

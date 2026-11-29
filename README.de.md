@@ -69,24 +69,25 @@ dem Fernseher oder Handy musst du nichts einrichten.
 
 ## Schnellstart
 
-Du brauchst einen 64-Bit-Linux-Server mit Docker Compose 2.23 oder neuer, Git,
-OpenSSL und curl sowie eine Domain, die auf den Server zeigt.
+Tivio ist ein Container. Du brauchst einen 64-Bit-Linux-Host mit Docker
+(Unraid geht), einen Reverse Proxy mit HTTPS wie Nginx Proxy Manager und eine
+Domain, die auf ihn zeigt. Auf Unraid legst du den Container mit der Vorlage
+[`unraid/tivio-aio.xml`](unraid/tivio-aio.xml) an, siehe die
+[Unraid-Anleitung](https://arrgh106.github.io/Tivio/de/install/unraid/). Auf
+jedem anderen Docker-Host:
 
 ```sh
-git clone https://github.com/Arrgh106/Tivio
-cd Tivio
-./tivio setup --domain tivio.example.com
-./tivio up
-./tivio credentials
-# danach https://tivio.example.com/manage öffnen
+docker run -d --name tivio --restart unless-stopped --stop-timeout 60   -p 8080:80 -v /srv/tivio:/config   -e TIVIO_DOMAIN=tivio.example.com -e PUID=1000 -e PGID=1000   ghcr.io/arrgh106/tivio:latest
 ```
 
-Ohne `--domain` läuft Tivio lokal unter `http://localhost:3000`. Belegen
-Nginx Proxy Manager, Traefik oder ein anderer HTTPS-Proxy schon die Ports 80
-und 443, richtest du Tivio mit
-`./tivio setup --domain tivio.example.com --proxy external` ein und lässt den
-Proxy auf `http://127.0.0.1:8080` zeigen. `./tivio doctor` prüft die
-Installation.
+Lass den Proxy auf `http://<Host-IP>:8080` zeigen und halte diesen Port für
+alle außer dem Proxy geschlossen. Danach:
+
+```sh
+docker exec tivio tivio doctor --public
+docker exec tivio tivio credentials
+# danach https://tivio.example.com/manage öffnen
+```
 
 ## So funktioniert es
 
@@ -111,10 +112,10 @@ flowchart LR
 
 Das Backend ist ein Supabase-Stack: GoTrue, PostgREST, Storage, Edge Functions
 und Postgres 17 hinter einem API-Gateway (Caddy, Dienst `gateway`) und dem
-vorderen Caddy. Daneben läuft Tivio als ein einzelner
-Rust-Dienst ([`services/tivio`](services/tivio)); das Image
-`ghcr.io/arrgh106/tivio` führt alles in einem Container aus. Er liefert die Weboberfläche und das Add-on aus und
-speichert seine eigenen Daten in Postgres. Fragt eine App nach einem Stream,
+vorderen Caddy. Daneben läuft Tivio als ein einzelner Rust-Dienst
+([`services/tivio`](services/tivio)). Das Image `ghcr.io/arrgh106/tivio`
+führt alles in einem Container aus. Tivio liefert die Weboberfläche und das
+Add-on aus und speichert seine eigenen Daten in Postgres. Fragt eine App nach einem Stream,
 sucht das Add-on den Titel auf deinen Servern und gibt eine direkte Adresse
 zurück. Das Video selbst läuft nie über Tivio.
 
@@ -122,8 +123,8 @@ zurück. Das Video selbst läuft nie über Tivio.
 
 Die vollständige Dokumentation findest du unter
 **[arrgh106.github.io/Tivio/de](https://arrgh106.github.io/Tivio/de/)**. Sie
-behandelt die Installation (Docker Compose, All-in-One-Container, vorhandener
-Reverse Proxy, Unraid), Konten, Quellen, Einreichen und Vergeben, die Verbindung der Apps,
+behandelt die Installation (Unraid, jeder Docker-Host, vorhandener Reverse
+Proxy), Konten, Quellen, Einreichen und Vergeben, die Verbindung der Apps,
 Sicherungen, Updates, Einstellungen und Sicherheit.
 
 Siehe auch [SECURITY.md](SECURITY.md) und [CONTRIBUTING.md](CONTRIBUTING.md)

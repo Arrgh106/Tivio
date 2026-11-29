@@ -4,7 +4,7 @@ description: Die Nuvio-Apps auf deinen Tivio-Server einstellen und mit E-Mail un
 ---
 
 Die Nuvio-Apps sprechen mit dem Backend deines Tivio-Servers. Sie brauchen
-zwei Werte, die `./tivio credentials` ausgibt:
+zwei Werte, die `docker exec tivio tivio credentials` ausgibt:
 
 ```text
 Backend URL:       https://tivio.example.com
@@ -40,9 +40,9 @@ https://tivio.example.com/.well-known/nuvio
 
 Der Endpunkt braucht keine Anmeldung und gibt keine Geheimnisse heraus.
 
-Nimm für Handys und Fernseher die öffentliche HTTPS-Adresse. Die Adressen des
-lokalen Modus (`localhost`) funktionieren nur auf dem Server selbst oder über
-einen SSH-Tunnel.
+Nimm für Handys und Fernseher die öffentliche HTTPS-Adresse. Eine
+`localhost`-Adresse funktioniert nur auf dem Server selbst oder über einen
+SSH-Tunnel.
 
 ## Mit E-Mail und Passwort anmelden
 
@@ -109,7 +109,7 @@ Build-Befehle stehen in der Dokumentation der jeweiligen App.
 ## Den Server prüfen
 
 ```sh
-./tivio doctor
+docker exec tivio tivio doctor --public
 ```
 
 prüft Tivio, Discovery, Auth, REST, Storage und die Edge Functions, bevor du

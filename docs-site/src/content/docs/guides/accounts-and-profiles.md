@@ -21,21 +21,21 @@ DISABLE_SIGNUP=true
 ENABLE_ANONYMOUS_USERS=false
 ```
 
-New installations write both values. Installations from before Tivio keep
-their `.env`: set the values yourself and run `./tivio up`. `./tivio doctor`
-warns on a domain deployment when `DISABLE_SIGNUP` is not `true`.
+Both are the defaults of the container. `tivio doctor` warns on a domain
+installation when `DISABLE_SIGNUP` is not `true`.
 `ENABLE_EMAIL_SIGNUP` stays `true`, because it also switches e-mail and
 password sign-in on.
 
 ## The first admin
 
 1. Create your own account once. With public sign-up off, either import it
-   with `./tivio import-account` (it creates the local account through the
-   admin API), or set `DISABLE_SIGNUP=false`, run `./tivio up`, sign up in a
-   Nuvio app against this server, then set `DISABLE_SIGNUP=true` again and run
-   `./tivio up`.
-2. Set `TIVIO_BOOTSTRAP_ADMIN_EMAIL=<that address>` in `.env` and run
-   `./tivio up`. At every start Tivio makes this account an admin if
+   with `docker exec -it tivio tivio import-account` (it creates the local
+   account through the admin API), or set the container variable
+   `DISABLE_SIGNUP=false`, sign up in a Nuvio app against this server, then
+   remove the variable again.
+2. Set the container variable `TIVIO_BOOTSTRAP_ADMIN_EMAIL=<that address>`
+   (**Admin e-mail** in the Unraid template) and recreate the container. At
+   every start Tivio makes this account a super admin if
    exactly one confirmed, not banned account has that address. The log says
    why if it does not.
 3. Once you are admin, you can empty the variable again. All further admins

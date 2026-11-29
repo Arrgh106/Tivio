@@ -14,7 +14,6 @@ This guide has moved to the documentation website:
   (`TIVIO_*` settings, [`TIVIO_PROXY_HOPS`](https://arrgh106.github.io/Tivio/reference/configuration/#tivio_proxy_hops))
 - [Backup and restore](https://arrgh106.github.io/Tivio/operations/backup-restore/)
   and [Updating](https://arrgh106.github.io/Tivio/operations/updating/)
-  (building the image)
 
 Deutsch: Die Anleitung steht jetzt auf der Website, siehe
 [Konten und Profile](https://arrgh106.github.io/Tivio/de/guides/accounts-and-profiles/),

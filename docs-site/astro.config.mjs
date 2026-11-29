@@ -38,12 +38,7 @@ export default defineConfig({
 				{
 					label: 'Install',
 					translations: { de: 'Installation' },
-					items: [
-						'install/docker-compose',
-						'install/external-proxy',
-						'install/all-in-one',
-						'install/unraid',
-					],
+					items: ['install/unraid', 'install/all-in-one', 'install/external-proxy'],
 				},
 				{
 					label: 'Guides',

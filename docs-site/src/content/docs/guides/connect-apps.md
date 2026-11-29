@@ -4,7 +4,7 @@ description: Point the Nuvio apps at your Tivio server and sign in with e-mail a
 ---
 
 The Nuvio apps talk to the backend of your Tivio server. They need two
-values, which `./tivio credentials` prints:
+values, which `docker exec tivio tivio credentials` prints:
 
 ```text
 Backend URL:       https://tivio.example.com
@@ -40,8 +40,8 @@ https://tivio.example.com/.well-known/nuvio
 
 The endpoint needs no sign-in and returns no secrets.
 
-Use the public HTTPS address for phones and TVs. The local-mode addresses
-(`localhost`) only work on the server itself or through an SSH tunnel.
+Use the public HTTPS address for phones and TVs. A `localhost` address only
+works on the server itself or through an SSH tunnel.
 
 ## Sign in with e-mail and password
 
@@ -106,7 +106,7 @@ build commands.
 ## Check the server
 
 ```sh
-./tivio doctor
+docker exec tivio tivio doctor --public
 ```
 
 checks Tivio, discovery, auth, REST, Storage and the Edge Functions before you

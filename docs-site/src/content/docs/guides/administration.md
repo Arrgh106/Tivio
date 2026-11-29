@@ -66,7 +66,7 @@ actor, action, target and details.
 
 ## Changes made outside Tivio
 
-- `./tivio import-account` into an account that already has Tivio assignments
+- `tivio import-account` into an account that already has Tivio assignments
   removes them. The import deletes and recreates the account's profiles and
   add-ons, and deleting a profile also deletes its assignments and add-on key.
   Assign the sources again afterwards.

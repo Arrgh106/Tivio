@@ -64,16 +64,16 @@ der Quelle und der Qualität, zum Beispiel `Jellyfin · 1080p · DE`.
 
 ## Die Bausteine
 
-Tivio läuft als eine Docker-Compose-Installation oder als ein einzelner
-[All-in-One-Container](/Tivio/de/install/all-in-one/). Das Backend, mit dem
+Tivio läuft als ein einzelner [Docker-Container](/Tivio/de/install/all-in-one/),
+auf [Unraid](/Tivio/de/install/unraid/) oder jedem anderen Docker-Host. Das Backend, mit dem
 die Apps sprechen, ist ein Supabase-Stack (GoTrue, PostgREST, Storage, Edge
 Functions und Postgres 17) hinter einem API-Gateway (Caddy, Dienst `gateway`)
 und dem vorderen Caddy. Tivio selbst ist ein einzelner
 Rust-Dienst daneben; das Image `ghcr.io/arrgh106/tivio` führt alles in einem
-Container aus. Er liefert die
-Weboberfläche unter `/manage` und das Add-on unter `/addon` aus. Das
-Startskript `./tivio` richtet die ganze Installation ein, startet und prüft
-sie, sichert sie und stellt sie wieder her.
+Container aus. Tivio liefert die Weboberfläche unter `/manage` und das
+Add-on unter `/addon` aus. Das Werkzeug im Container
+(`docker exec tivio tivio …`) prüft die ganze Installation, sichert sie und
+stellt sie wieder her.
 
 Details stehen unter [Architektur](/Tivio/de/reference/architecture/).
 
