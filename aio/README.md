@@ -70,13 +70,13 @@ init (oneshot) -> db -> auth, rest, imgproxy, gateway
   Compose service. Dependents start after readiness, like
   `condition: service_healthy`.
 - `migrate`: `tivio_migrate` and `tivio_configure_instance` from
-  `scripts/lib/instance.sh`, after GoTrue and Storage have created their
+  `aio/lib/instance.sh`, after GoTrue and Storage have created their
   schemas (as `./tivio up` does: base services first, then migrations).
 - `seed-avatars`: `tivio_seed_avatars` through the internal gateway.
-- `gateway`: `volumes/api/Caddyfile` with `gateway-entrypoint.sh`, unchanged,
+- `gateway`: `aio/gateway/Caddyfile` with `gateway-entrypoint.sh`, unchanged,
   bound to `127.0.0.1:8000` (`TIVIO_GATEWAY_BIND_OPTION`). Tivio (`KONG_URL`)
   and the functions (`SUPABASE_URL`) use `http://gateway:8000`.
-- `caddy`: `volumes/proxy/caddy/Caddyfile` as the public listener
+- `caddy`: `aio/edge/Caddyfile` as the public listener
   (`/manage`, `/addon` -> Tivio, the API paths -> gateway).
 
 The Compose service names (`db`, `auth`, `rest`, `storage`, `imgproxy`,
@@ -114,17 +114,15 @@ change.
 
 Later layers win:
 
-1. `.env.example` (defaults of the Compose stack),
+1. `aio/defaults.env` (the documented settings and their defaults),
 2. derived from mode and public URL (as `./tivio set-domain`),
 3. `/config/imported.env` (non-secret settings of an `import.env`),
 4. `/config/overrides.env`,
-5. container variables with the name of any `.env` key (and `TZ` as
-   `TIVIO_TIMEZONE` unless that is set).
+5. container variables with the name of any key of `aio/defaults.env` (and
+   `TZ` as `TIVIO_TIMEZONE` unless that is set).
 
-Compose-only keys (`COMPOSE_FILE`, host ports, `TIVIO_PROXY_NETWORK`,
-`*_IMAGE`, `POSTGRES_HOST`/`POSTGRES_PORT`) are ignored. All three user
-sources share one allowlist: the keys of `.env.example` plus
-`TIVIO_PUBLIC_URL`; any other name in `import.env` or `overrides.env` (e.g.
+All three user sources share one allowlist: the keys of
+`aio/defaults.env`; any other name in `import.env` or `overrides.env` (e.g.
 `PATH`) is skipped with a warning naming the key. A container variable whose
 value equals the base image's own ENV (`POSTGRES_DB=postgres`) counts as
 unset. The result is
@@ -132,8 +130,8 @@ unset. The result is
 
 ### Secrets
 
-`/config/secrets.env` holds the keys that `scripts/generate-secrets.sh` writes
-into the Compose `.env` (`POSTGRES_PASSWORD`, `JWT_SECRET`, `ANON_KEY`,
+`/config/secrets.env` holds the deployment secrets (`aio/lib/secrets.sh`:
+`POSTGRES_PASSWORD`, `JWT_SECRET`, `ANON_KEY`,
 `SERVICE_ROLE_KEY`, `S3_PROTOCOL_ACCESS_KEY_*`, `TIVIO_SECRET_KEY`,
 `TIVIO_DB_PASSWORD`). On the first start they come from container variables
 or `/config/import.env` (a Compose `.env`); only missing ones are generated
@@ -270,11 +268,10 @@ empty environment (it refuses other users). The settings come from
 | `backup` | stops every service but `db` (`s6-rc -d change`), writes a backup to `/config/backups/tivio-…`, starts them again (`s6-rc -u change user`: `migrate` and `seed-avatars` run again), runs `doctor` |
 | `restore BACKUP --yes` | `BACKUP` is a name in `/config/backups`, a path relative to `/config`, or an absolute path; needs only `db` running (so it also works after a failed restore); checks first, then safety backup, data, start, `doctor` |
 | `storage-repair` | sets the Content-Type/Cache-Control that Storage files lack from `storage.objects` (objects answering HTTP 500 after a restore with an older version); also runs on every start in the `seed-avatars` oneshot, never fatal there and skipped (with a log line) while a `backup`, `restore` or `storage-repair` holds the tool lock |
-| `import-account [...]` | `scripts/lib/import-account.sh` against `http://gateway:8000` (needs `docker exec -it`) |
+| `import-account [...]` | `aio/lib/import-account.sh` against `http://gateway:8000` (needs `docker exec -it`) |
 
-Backup and restore share `scripts/lib/backup.sh` with `./tivio`, so the
-format is the same in both directions (Compose → AIO for the move, AIO →
-Compose back). One backup or restore runs at a time (`flock`).
+Backup and restore use `aio/lib/backup.sh` (the format of the former
+Compose launcher too, so its backups are restored as well). One backup or restore runs at a time (`flock`).
 
 - **One read of every file**: the owner of `/config` can change the files
   of a backup at any time, so the tool reads each of them once (as that
@@ -303,7 +300,7 @@ Compose back). One backup or restore runs at a time (`flock`).
   leaves the services running and writes nothing.
 - **Storage metadata**: Storage keeps each object's Content-Type and
   Cache-Control in `user.*` extended attributes of its file, which busybox
-  tar drops. `scripts/lib/storage-xattrs.js` (Node and fs-xattr of the
+  tar drops. `aio/lib/storage-xattrs.js` (Node and fs-xattr of the
   Storage service, as `tivio-storage`, without following links) writes them
   to `storage-xattrs.jsonl` on backup and sets them again after the
   archive is extracted and checked; then it sets whatever a file still lacks
@@ -349,8 +346,8 @@ Moving an All-in-One installation works the same way with its
 ## Tests and publishing
 
 The `aio` job of `.github/workflows/validate.yml` builds the amd64 image
-(and the Tivio image of the same checkout, `tivio:ci`) with `aio/build.sh`
-and runs, against `AIO_IMAGE=tivio-aio:ci`:
+(and Tivio of the same checkout, tagged `tivio-server:ci`) with
+`aio/build.sh` and runs, against `AIO_IMAGE=tivio:ci`:
 
 - `tests/aio-database-bootstrap.sh`: the database after its initdb scripts
   (only the init and db services started), `tests/assert-schema.sh
@@ -370,8 +367,11 @@ and runs, against `AIO_IMAGE=tivio-aio:ci`:
 - `tests/smoke-aio-upgrade.sh`: the previous published image (pinned by
   digest) on a populated `/config`, then this image on the same `/config`.
 
-`tests/unit-aio-env.sh` (static job, no image) checks that every service of
-the `service` script gets the environment of its Compose service.
+`tests/unit-aio-env.sh` (static job, no image) checks the environment every
+service of the `service` script gets against `tests/unit-aio-env.expected`
+(first written while it still matched the former `compose.yml`), and that
+every variable the script reads is a key of `aio/defaults.env`, a secret or
+one of init's own.
 
 `.github/workflows/publish-aio.yml` builds linux/amd64 and linux/arm64 and
 pushes `ghcr.io/arrgh106/tivio:sha-<commit>` (and `:latest` while that commit

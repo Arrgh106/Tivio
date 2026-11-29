@@ -11,8 +11,7 @@ Security problems go through a private advisory, not a public issue. See
 
 | Path | What it is |
 | --- | --- |
-| `tivio` | The launcher (`./tivio setup`, `up`, `doctor`, `backup`, …), POSIX shell |
-| `compose*.yml`, `volumes/` | The Docker Compose stack and its configuration |
+| `aio/` | The image (`ghcr.io/arrgh106/tivio`): Dockerfile, s6 services, init and the `tivio` tool, shell library (`aio/lib`), settings defaults (`aio/defaults.env`), gateway and edge Caddyfiles, database init scripts, Edge Functions |
 | `database/` | Migrations of the backend database (the schema the Nuvio apps use, plus Tivio's own) |
 | `services/tivio/` | The Tivio service (Rust): web UI `/manage` and add-on `/addon` |
 | `tests/` | Shell unit tests and smoke tests used by CI |

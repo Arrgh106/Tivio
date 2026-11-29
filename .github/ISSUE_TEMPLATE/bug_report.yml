@@ -27,8 +27,8 @@ body:
     id: version
     attributes:
       label: Version
-      description: Output of `git rev-parse --short HEAD` in your checkout, or the image tag you run.
-      placeholder: a57cdf9
+      description: The image tag you run (e.g. sha-a57cdf9), or the commit of your build.
+      placeholder: sha-a57cdf9
     validations:
       required: true
   - type: dropdown
@@ -36,9 +36,8 @@ body:
     attributes:
       label: Installation type
       options:
-        - HTTPS with bundled Caddy
-        - Existing reverse proxy (--proxy external)
-        - Local mode
+        - HTTPS with bundled Caddy (TIVIO_PROXY_MODE=bundled)
+        - Existing reverse proxy (TIVIO_PROXY_MODE=external)
         - Unraid
         - Other
     validations:
@@ -54,7 +53,7 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: Output of `./tivio doctor` and the relevant part of `./tivio logs tivio` (or another service).
+      description: Output of `docker exec tivio tivio doctor` and the relevant part of `docker logs tivio`.
       render: text
     validations:
       required: false
