@@ -136,8 +136,9 @@ ignores an `import.env`.
 1. **Use the same version** as the backup. The restore refuses a backup with
    another number of migrations. `GIT_COMMIT=` in the backup's
    `manifest.env` names the version; its image is
-   `ghcr.io/arrgh106/tivio:sha-<commit>` (for a backup made before commit
-   `e90faab` with the former image: `ghcr.io/arrgh106/tivio-aio:sha-<commit>`).
+   `ghcr.io/arrgh106/tivio:sha-<commit>`. The former image
+   `ghcr.io/arrgh106/tivio-aio` (backups made before commit `e90faab`) is no
+   longer published; use any `tivio` image with the same number of migrations.
    If the latest image is already
    newer, start that tag, restore, and update afterwards.
 2. **Prepare an empty `/config`** before the first start. Put the old

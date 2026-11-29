@@ -60,9 +60,9 @@ Datenbank einer neueren Version kann ein älteres Image nicht einfach
    die Sicherung ein, wie unter
    [Auf einen anderen Host umziehen](/Tivio/de/operations/backup-restore/#auf-einen-anderen-host-umziehen).
    Auf Unraid trägst du dieses Image im Feld **Repository** der Vorlage ein.
-   Eine Sicherung von vor Commit `e90faab` (mit dem früheren Image
-   `ghcr.io/arrgh106/tivio-aio`) braucht stattdessen
-   `ghcr.io/arrgh106/tivio-aio:sha-<dieser Commit>`.
+   Das frühere Image `ghcr.io/arrgh106/tivio-aio` (Sicherungen von vor Commit
+   `e90faab`) wird nicht mehr veröffentlicht; nimm ein `tivio`-Image mit
+   derselben Zahl von Migrationen.
 
 ## Zeitzonenregeln
 
