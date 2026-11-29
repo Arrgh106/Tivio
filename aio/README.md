@@ -254,7 +254,10 @@ a group of the same number). Rules for the trees (`config-dirs.js`):
   `IMGPROXY_MALLOC=jemalloc|tcmalloc`, which the image refuses).
 - No Studio, Realtime, Supavisor or Kong (as in Compose).
 
-## Operator tool (`docker exec CONTAINER tivio ...`)
+## Operator tool (`docker exec tivio tivio ...`)
+
+The container is named `tivio` (Unraid template `<Name>`); the examples use
+that name. Nothing in the image depends on it.
 
 `/usr/local/bin/tivio` runs `usr/local/lib/tivio-aio/tool` as root with an
 empty environment (it refuses other users). The settings come from
@@ -334,7 +337,7 @@ Compose back). One backup or restore runs at a time (`flock`).
 
 Moving a Compose installation: `./tivio backup`, copy its `.env` to
 `/config/import.env` and the backup directory to `/config/backups/` of a new
-container, start it, then `docker exec CONTAINER tivio restore NAME --yes`
+container, start it, then `docker exec tivio tivio restore NAME --yes`
 (`tests/smoke-aio-migrate.sh`).
 
 ## Health check

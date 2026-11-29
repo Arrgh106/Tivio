@@ -1,6 +1,6 @@
 #!/bin/sh
 # The operator tool of the All-in-One container:
-#   docker exec CONTAINER tivio doctor|backup|restore|credentials|import-account
+#   docker exec tivio tivio doctor|backup|restore|credentials|import-account
 # It runs as root with an empty environment (only TERM is kept for the
 # prompts of import-account); /usr/local/lib/tivio-aio/tool does the work.
 PATH=/command:/usr/local/bin:/usr/bin:/bin

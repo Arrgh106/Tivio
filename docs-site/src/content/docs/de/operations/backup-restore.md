@@ -39,8 +39,8 @@ Sicherungen enthalten Kontodaten und Storage-Dateien. Bewahr sie sicher auf.
 ## All-in-One-Container
 
 Im [All-in-One-Container](/Tivio/de/install/all-in-one/) entstehen dieselben
-Sicherungen mit `docker exec tivio-aio tivio backup` und
-`docker exec tivio-aio tivio restore NAME --yes`. Sie liegen in
+Sicherungen mit `docker exec tivio tivio backup` und
+`docker exec tivio tivio restore NAME --yes`. Sie liegen in
 `/config/backups`, und das Format ist in beiden Richtungen gleich, so ziehst
 du auch zwischen Compose und All-in-One um. Die Geheimnisse stehen in
 `/config/secrets.env` statt in der `.env`: Sichere auch diese Datei getrennt.
@@ -116,7 +116,7 @@ Cover) antwortet mit HTTP 500, und `doctor` meldet `Storage answers HTTP 500
 
 ```sh
 ./tivio storage-repair                       # Compose
-docker exec tivio-aio tivio storage-repair   # All-in-One
+docker exec tivio tivio storage-repair   # All-in-One
 ```
 
 `./tivio up` (auch `migrate`, `backup` und `restore`) und der

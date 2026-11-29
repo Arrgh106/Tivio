@@ -26,7 +26,7 @@ bevorzugst. Beide nutzen dieselben Versionen, Migrationen und Regeln.
 ## Auf Unraid installieren
 
 1. Öffne den Reiter **Docker** und klicke auf **Add Container**.
-2. Wähle bei **Template** den Eintrag **tivio-aio**, sobald Tivio in den
+2. Wähle bei **Template** den Eintrag **tivio**, sobald Tivio in den
    Community Applications gelistet ist. Bis dahin fügst du diesen Link in das
    Template-Feld am Ende der Liste ein und bestätigst:
 
@@ -50,7 +50,7 @@ bevorzugst. Beide nutzen dieselben Versionen, Migrationen und Regeln.
    beim ersten Start und legt sie in `/config/secrets.env` ab.
 4. Klicke auf **Apply**. Der erste Start dauert eine Minute: Die Datenbank wird
    angelegt und die Migrationen laufen. Der Container ist bereit, wenn
-   `docker exec tivio-aio tivio doctor` keinen Fehler meldet.
+   `docker exec tivio tivio doctor` keinen Fehler meldet.
 
 Die Vorlage setzt den Zusatzparameter `--stop-timeout 60`. Beim Stoppen
 schreibt Postgres einen Checkpoint und fährt sauber herunter. Die 10 Sekunden
@@ -67,7 +67,8 @@ Nimm den Cache- oder Plattenpfad direkt (`/mnt/cache/...`, `/mnt/disk1/...`
 oder den Namen deines Pools), nie `/mnt/user/...`. Liegt dein `appdata` nur im
 Array, nimm `/mnt/disk1/appdata/tivio-aio`. Der Ordnername `tivio-aio` ist
 Absicht: Ein vorhandener Compose-Ordner heißt oft `tivio` und soll nicht mit
-dem neuen Datenordner verwechselt werden.
+dem neuen Datenordner verwechselt werden. Der Container selbst heißt `tivio`
+(Compose nennt seine Container `tivio-<dienst>-1`).
 
 ### Reverse Proxy
 
@@ -77,7 +78,7 @@ Lege in Nginx Proxy Manager einen Proxy-Host an:
 | --- | --- |
 | Domain Names | `tivio.example.com` |
 | Scheme | `http` |
-| Forward Hostname / IP | die IP des Unraid-Servers, oder `tivio-aio` in einem gemeinsamen Docker-Netz |
+| Forward Hostname / IP | die IP des Unraid-Servers, oder `tivio` (der Containername) in einem gemeinsamen Docker-Netz |
 | Forward Port | `8080` (Container-Port `80` im gemeinsamen Netz) |
 | Websockets Support | an |
 | SSL | Zertifikat anfordern oder wählen, Force SSL einschalten |
@@ -106,7 +107,7 @@ Umweg, wie bei [Konten und Profile](/Tivio/de/guides/accounts-and-profiles/#der-
    Nuvio-Cloud:
 
    ```sh
-   docker exec -it tivio-aio tivio import-account
+   docker exec -it tivio tivio import-account
    ```
 
    oder füge dem Container die Variable `DISABLE_SIGNUP` mit dem Wert `false`
@@ -117,7 +118,7 @@ Umweg, wie bei [Konten und Profile](/Tivio/de/guides/accounts-and-profiles/#der-
    bestätigt und nicht gesperrt ist.
 3. Öffne die Weboberfläche (`/manage`), melde dich an und leere das Feld wieder.
 
-`docker exec tivio-aio tivio credentials` gibt Backend-Adresse und
+`docker exec tivio tivio credentials` gibt Backend-Adresse und
 Publishable Key für die Apps aus, siehe [Apps verbinden](/Tivio/de/guides/connect-apps/).
 
 ## HTTPS-Modus
@@ -209,25 +210,25 @@ mit dem Compose-Ordner in `/mnt/user/appdata/tivio` und dem neuen Ordner für
    mit derselben Domain wie bisher (`grep '^TIVIO_DOMAIN=' .env` im
    Compose-Ordner zeigt sie). Beim ersten Start übernimmt er Schlüssel und
    Einstellungen aus `import.env` und benennt die Datei in `import.env.done`
-   um. Warte, bis `docker exec tivio-aio tivio doctor` keinen Fehler mehr
+   um. Warte, bis `docker exec tivio tivio doctor` keinen Fehler mehr
    meldet.
 5. **Stelle die Daten wieder her:**
 
    ```sh
-   docker exec tivio-aio tivio restore tivio-20261128T091500Z-a1b2c3 --yes
+   docker exec tivio tivio restore tivio-20261128T091500Z-a1b2c3 --yes
    ```
 
 6. **Stell den Reverse Proxy um.** Bearbeite in Nginx Proxy Manager den
    Proxy-Host der Domain: Forward Hostname / IP ist die IP des Unraid-Servers,
    Forward Port `8080` (statt `tivio-gateway` und `80`). Liegen Nginx Proxy
-   Manager und `tivio-aio` in einem gemeinsamen eigenen Docker-Netz, nimm
-   `tivio-aio` und Port `80`. Websockets Support und Zertifikat bleiben, wie
+   Manager und der Container `tivio` in einem gemeinsamen eigenen Docker-Netz, nimm
+   `tivio` und Port `80`. Websockets Support und Zertifikat bleiben, wie
    sie sind. Wer den Port erreichen sollte, steht unter
    [Reverse Proxy](#reverse-proxy).
 7. **Prüfe es:**
 
    ```sh
-   docker exec tivio-aio tivio doctor --public
+   docker exec tivio tivio doctor --public
    ```
 
    Melde dich danach unter `/manage` an und öffne eine Nuvio-App: Sie sollte
@@ -240,7 +241,7 @@ mit dem Compose-Ordner in `/mnt/user/appdata/tivio` und dem neuen Ordner für
 Geht vor Schritt 8 etwas schief, stoppe den Container und starte Compose mit
 `./tivio up` im Ordner wieder: Seine Daten sind auf dem Stand der Sicherung.
 Was inzwischen geschrieben wurde, liegt nur im Container; um es mitzunehmen,
-mach dort eine Sicherung (`docker exec tivio-aio tivio backup`) und stelle sie
+mach dort eine Sicherung (`docker exec tivio tivio backup`) und stelle sie
 in Compose wieder her.
 
 Eine Wiederherstellung nimmt nur Sicherungen, die mit denselben Schlüsseln
@@ -254,10 +255,10 @@ Format funktioniert auch in die Gegenrichtung, von All-in-One zu Compose.
 
 | Aufgabe | Befehl |
 | --- | --- |
-| Zustand prüfen | `docker exec tivio-aio tivio doctor` (`--public` prüft auch die öffentliche URL) |
-| Sichern | `docker exec tivio-aio tivio backup`, die Dateien liegen in `/config/backups` |
-| Wiederherstellen | `docker exec tivio-aio tivio restore NAME --yes` |
-| Zugangsdaten für die Apps | `docker exec tivio-aio tivio credentials` |
+| Zustand prüfen | `docker exec tivio tivio doctor` (`--public` prüft auch die öffentliche URL) |
+| Sichern | `docker exec tivio tivio backup`, die Dateien liegen in `/config/backups` |
+| Wiederherstellen | `docker exec tivio tivio restore NAME --yes` |
+| Zugangsdaten für die Apps | `docker exec tivio tivio credentials` |
 
 Aktualisiere, indem du das neuere Image holst (Unraid: **Check for updates**,
 dann **apply update**). Die Migrationen laufen beim Start. Sichere vorher.

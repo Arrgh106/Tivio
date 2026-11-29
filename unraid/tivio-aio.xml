@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <Container version="2">
-  <Name>tivio-aio</Name>
+  <Name>tivio</Name>
   <Repository>ghcr.io/arrgh106/tivio-aio:latest</Repository>
   <Registry>https://github.com/Arrgh106/Tivio/pkgs/container/tivio-aio</Registry>
   <Network>bridge</Network>

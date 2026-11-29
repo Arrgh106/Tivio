@@ -177,7 +177,7 @@ doctor() {
         tivio_check_services http://tivio:8080 http://gateway:8000 \
             "$ANON_KEY" "$SUPABASE_PUBLIC_URL" "$ANON_KEY"
         tivio_check_storage_object http://gateway:8000 "$TIVIO_SHARE/assets/avatars" \
-            "docker exec CONTAINER tivio storage-repair"
+            "docker exec tivio tivio storage-repair"
         https_url="https://$TIVIO_DOMAIN/manage/healthz"
         if curl -fsS -o /dev/null --max-time 10 --resolve "$TIVIO_DOMAIN:443:127.0.0.1" "$https_url" 2>/dev/null; then
             echo "OK  HTTPS listener ($TIVIO_DOMAIN)"
@@ -191,7 +191,7 @@ doctor() {
         tivio_check_services http://127.0.0.1:80 http://127.0.0.1:80 \
             "$ANON_KEY" "$SUPABASE_PUBLIC_URL" "$ANON_KEY"
         tivio_check_storage_object http://127.0.0.1:80 "$TIVIO_SHARE/assets/avatars" \
-            "docker exec CONTAINER tivio storage-repair"
+            "docker exec tivio tivio storage-repair"
         echo "OK  Proxy upstream (container port 80)"
     fi
 
@@ -365,7 +365,7 @@ storage_repair() {
 }
 
 import_account() {
-    TIVIO_IMPORT_COMMAND="docker exec -it CONTAINER tivio import-account"
+    TIVIO_IMPORT_COMMAND="docker exec -it tivio tivio import-account"
     case "${1:-}" in
         -h|--help) tivio_import_usage; return ;;
     esac
@@ -376,7 +376,8 @@ import_account() {
 
 usage() {
     cat <<'EOF'
-Usage: docker exec [-it] CONTAINER tivio <command>
+Usage: docker exec [-it] tivio tivio <command>
+(the first tivio is the container's name: tivio in the Unraid template)
 
 Commands:
   doctor [--public]                       Check Tivio, Discovery, Auth, REST, Storage, Functions
