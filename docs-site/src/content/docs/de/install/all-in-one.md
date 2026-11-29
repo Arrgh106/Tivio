@@ -292,7 +292,10 @@ Der Container setzt die Besitzer in `/config` bei jedem Start:
 
 Einen Dienst-Ordner (`postgres`, `storage`, `caddy`, `cache`) übernimmt der
 Container nur in zwei Fällen: Der Ordner gehört schon diesem Dienst, oder er
-ist leer (neu, oder ein Ordner, den du vorher angelegt hast). Ein nicht leerer
+ist leer (neu, oder ein Ordner, den du vorher angelegt hast). Einen leeren
+Ordner von jemand anderem entfernt er und legt ihn für den Dienst neu an, damit
+seine Rechte und ACLs nicht mitkommen. Außerdem entfernt der Container bei
+jedem Start ACLs in den Dienst-Ordnern. Ein nicht leerer
 Ordner, der jemand anderem gehört, stoppt den Start. Das gilt auch für eine
 Datei darin, die `PUID` oder einem anderen Benutzer gehört. Der Container gibt
 solche Dateien nicht an die Datenbank oder das Gateway weiter, denn der
@@ -300,7 +303,7 @@ Besitzer von `/config` könnte sie dort abgelegt haben. Das Log nennt den Ordner
 und die Abhilfe, zum Beispiel:
 
 ```text
-tivio-aio: error: /config/postgres belongs to PUID (uid 99), not to postgres (uid 100), and is not empty; only an empty directory is taken over. If it really is the data of postgres (...), run on the host: chown -R 100:101 <host folder of /config>/postgres (see the README). ...
+tivio-aio: error: /config/postgres belongs to PUID (uid 99), not to postgres (uid 100), and is not empty; only an empty directory is used (it is created again). If it really is the data of postgres (...), run on the host: chown -R 100:101 <host folder of /config>/postgres (see the README). ...
 ```
 
 Das passiert vor allem, nachdem `/config` kopiert wurde. Ein Werkzeug, das als

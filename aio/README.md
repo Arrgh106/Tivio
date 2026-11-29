@@ -177,12 +177,23 @@ a group of the same number). Rules for the trees (`config-dirs.js`):
   changed PUID, a folder made by root on the host). Inside, files of root
   and of the services stay as they are.
 - `postgres/`, `storage/`, `caddy/`, `cache/`: the top directory must belong
-  to that service. A directory of anyone else (root, PUID, a host user) is
-  taken over only when it holds nothing but directories: a fresh start, an
-  interrupted first start, folders the user made in advance. Otherwise the
-  start stops: PUID could rename the real tree aside and put its own there
-  (a cluster with `archive_command`, a Caddy configuration), which would
-  then run as the service.
+  to that service (or to root, when init created it in this run). A tree of
+  anyone else (root, PUID, a host user) that holds nothing but directories
+  (an interrupted first start, folders the user made in advance) is removed
+  bottom-up through the held parent descriptors and created again by root.
+  It is not taken over, because a directory of PUID's could carry its POSIX
+  ACLs (a default ACL every new file of the service would inherit) or a
+  process of PUID's working inside it. Any other tree stops the start: PUID
+  could rename the real tree aside and put its own there (a cluster with
+  `archive_command`, a Caddy configuration), which would then run as the
+  service. A foreign mount point there cannot be created again and is
+  refused.
+- POSIX ACLs (`system.posix_acl_access`, `system.posix_acl_default`) are
+  removed, through the descriptor, from every directory and file of a
+  service's tree on every start, and checked afterwards. PUID can give
+  `/config` itself a default ACL that a new directory inherits. Removing an
+  ACL only takes access away. `config-dirs.js` uses the Storage service's
+  `fs-xattr` for this (`NODE_PATH`).
 - Inside a service's tree, root's entries are handed to the service (the
   directories init creates), another service's stay as they are (warning),
   and an entry of PUID or of any other user stops the start. Skipping it

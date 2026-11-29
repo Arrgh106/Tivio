@@ -20,23 +20,32 @@
 //    PUID, a host user). One that belongs to a service, i.e. a directory of
 //    /config renamed into its place, stops the start. Inside, entries of
 //    root and of the services are never handed to PUID.
-//  - A service's tree (postgres, storage, caddy, cache): that service. Any
-//    other owner (root, PUID, a host user) only for a tree that holds
-//    nothing but directories (made by init in this run, or folders the user
-//    made in advance); it is taken over. Otherwise PUID could put a tree of
-//    its own there (a database cluster with an archive_command, a Caddy
-//    configuration) and have it run as the service. Anything else stops the
-//    start, naming the host command for a tree that really is the
-//    service's. Inside a service's tree, root's entries are handed over
-//    (init's own directories), other services' are left alone, and one of
-//    PUID or of any other user stops the start: if it were only skipped,
-//    the service could still read it.
+//  - A service's tree (postgres, storage, caddy, cache): that service, or
+//    root when init created the directory in this run. A tree of anyone
+//    else that holds nothing but directories (folders the user made in
+//    advance, an interrupted first start) is removed and created again by
+//    root: a directory of PUID's could carry its ACLs (a default ACL that
+//    every file the service creates would inherit) or a process of PUID's
+//    working inside it. Any other tree stops the start, naming the host
+//    command for a tree that really is the service's: PUID could otherwise
+//    put a tree of its own there (a database cluster with an
+//    archive_command, a Caddy configuration) and have it run as the service.
+//  - Inside a service's tree, root's entries are handed over (init's own
+//    directories), other services' are left alone, and one of PUID or of
+//    any other user stops the start: if it were only skipped, the service
+//    could still read it.
+//  - Every directory and file of a service's tree that is handed over or
+//    kept loses its POSIX ACLs (system.posix_acl_access and _default,
+//    removed through the descriptor and checked afterwards): PUID owns
+//    /config and can give it a default ACL that a new directory inherits.
+//    Removing an ACL only takes access away; the mode stays as it is.
 //
 //   node config-dirs.js ROOT SPEC USERS
 //
-// ROOT is /config (a mount point: it cannot be swapped). USERS is JSON
-// {puid, services: [uid...]} (the uids of postgres and the tivio-* users;
-// every owner in SPEC but PUID must be one of them, PUID must not).
+// Needs fs-xattr (NODE_PATH of the Storage service). ROOT is /config (a
+// mount point: it cannot be swapped). USERS is JSON {puid, services:
+// [uid...]} (the uids of postgres and the tivio-* users; every owner in
+// SPEC but PUID must be one of them, PUID must not).
 // SPEC is a JSON array of {path, uid, gid, user, mode, recursive, create,
 // file}, applied in order:
 //   path       relative to ROOT ("" is ROOT), '/' separated
@@ -44,17 +53,18 @@
 //   uid, gid   owner; with recursive also of everything below (only where
 //              it differs); user is its name for messages
 //   mode       mode of the directory (set right after its owner, before a
-//              recursive walk, so a directory PUID swapped in is no longer
-//              writable for it during the walk) or of the file
+//              recursive walk) or of the file
 //   file       path names a regular file (optional: missing is fine)
 // A path whose directory is a link or not a directory, a tree that may not
-// be taken over and a hard-linked file item fail the whole run (exit 1)
-// with a message naming it.
+// be used and a hard-linked file item fail the whole run (exit 1) with a
+// message naming it.
 
 const fs = require('fs')
+const xattr = require('fs-xattr')
 const C = fs.constants
 const DIR_FLAGS = C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW | C.O_NONBLOCK
 const ENTRY_FLAGS = C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK | C.O_NOCTTY
+const ACL_NAMES = ['system.posix_acl_access', 'system.posix_acl_default']
 const SKIP = 0
 const DESCEND = 1
 const STOP = 2
@@ -77,13 +87,35 @@ function tooDeep (label, levels) {
   fail(`${label} holds a tree nested too deeply to walk (more than ${levels} levels, the limit of open files was reached); flatten or remove that tree and start again`)
 }
 
+function readNames (fd, label, levels) {
+  try {
+    return fs.readdirSync(at(fd, ''), { encoding: 'buffer' })
+  } catch (error) {
+    if (error.code === 'EMFILE' || error.code === 'ENFILE') tooDeep(label, levels)
+    throw error
+  }
+}
+
+// The directories init created in this run (device:inode of the opened
+// directory right after its mkdir).
+const created = new Set()
+const key = (stat) => `${stat.dev}:${stat.ino}`
+
 function openDirectory (parentFd, name, create, label) {
   try {
     return fs.openSync(at(parentFd, name), DIR_FLAGS)
   } catch (error) {
     if (error.code === 'ENOENT' && create) {
-      fs.mkdirSync(at(parentFd, name), { mode: 0o700 })
-      return openDirectory(parentFd, name, false, label)
+      try {
+        fs.mkdirSync(at(parentFd, name), { mode: 0o700 })
+      } catch (mkdirError) {
+        if (mkdirError.code === 'EEXIST') fail(`${label} appeared while init created it; start again`)
+        throw mkdirError
+      }
+      const fd = openDirectory(parentFd, name, false, label)
+      if (fd === null) fail(`${label} disappeared while init created it; start again`)
+      created.add(key(fs.fstatSync(fd)))
+      return fd
     }
     if (error.code === 'ELOOP' || error.code === 'ENOTDIR') {
       fail(`${label} is a symbolic link or not a directory; put the directory itself there (or remove it)`)
@@ -91,6 +123,29 @@ function openDirectory (parentFd, name, create, label) {
     if (error.code === 'ENOENT') return null
     throw error
   }
+}
+
+// Removes the POSIX ACLs of the file or directory open as fd and checks
+// that none is left. A file system without extended attributes has none.
+function removeAcls (fd, label) {
+  const path = `/proc/self/fd/${fd}`
+  let names
+  try {
+    names = xattr.listSync(path)
+  } catch (error) {
+    if (error.code === 'ENOTSUP' || error.code === 'EOPNOTSUPP') return
+    throw error
+  }
+  const acls = names.filter((name) => ACL_NAMES.includes(name))
+  if (acls.length === 0) return
+  for (const name of acls) {
+    try {
+      xattr.removeSync(path, name)
+    } catch (error) {
+      if (error.code !== 'ENODATA') throw error
+    }
+  }
+  if (xattr.listSync(path).some((name) => ACL_NAMES.includes(name))) fail(`${label}: its ACL could not be removed`)
 }
 
 // Visits everything below the directory open as topFd, depth first and
@@ -102,18 +157,8 @@ function openDirectory (parentFd, name, create, label) {
 // or STOP. Returns false when stopped.
 function walkTree (topFd, label, visit) {
   const frames = []
-  const push = (fd, frameLabel) => {
-    let names
-    try {
-      names = fs.readdirSync(at(fd, ''), { encoding: 'buffer' })
-    } catch (error) {
-      if (error.code === 'EMFILE' || error.code === 'ENFILE') tooDeep(label, frames.length)
-      throw error
-    }
-    frames.push({ fd, label: frameLabel, names, next: 0 })
-  }
   try {
-    push(topFd, label)
+    frames.push({ fd: topFd, label, names: readNames(topFd, label, 0), next: 0 })
     while (frames.length > 0) {
       const frame = frames[frames.length - 1]
       if (frame.next === frame.names.length) {
@@ -149,7 +194,7 @@ function walkTree (topFd, label, visit) {
         const opened = fs.fstatSync(child)
         action = visit(child, opened, entryLabel)
         if (action === DESCEND && opened.isDirectory()) {
-          push(child, entryLabel)
+          frames.push({ fd: child, label: entryLabel, names: readNames(child, label, frames.length), next: 0 })
           child = null
         }
       } finally {
@@ -176,6 +221,10 @@ for (const item of spec) {
     fail(`the service users could not be read (uid ${item.uid} of ${item.user || item.path} is not among them); not starting without them`)
   }
 }
+for (const item of spec) {
+  const parts = item.path === '' ? [] : item.path.split('/')
+  if (parts.some((part) => part === '' || part === '.' || part === '..')) fail(`invalid path in the spec: ${item.path}`)
+}
 let rootFd
 try {
   rootFd = fs.openSync(root, DIR_FLAGS)
@@ -195,7 +244,7 @@ function hostFix (item, label) {
 }
 
 // A tree that holds nothing but directories of root or of its top's owner
-// (no file, no link, nothing else): nothing in it a service could run.
+// (no file, no link, nothing else).
 function onlyDirectories (fd, owner, label) {
   return walkTree(fd, label, (child, stat) => {
     if (child === null || !stat.isDirectory()) return STOP
@@ -204,33 +253,79 @@ function onlyDirectories (fd, owner, label) {
   })
 }
 
-// 'own', or 'claim' (a service's tree that is not yet that service's and
-// holds only directories); fails for anything else.
-function treeMode (fd, item, label) {
+// Before any change: 'own' (the tree is its owner's, or a PUID tree),
+// 'replace' (a service's tree of someone else that holds only
+// directories); fails for anything else.
+function checkTree (fd, item, label) {
   const owner = fs.fstatSync(fd).uid
   if (owner === item.uid) return 'own'
   if (services.has(owner)) {
     fail(`${label} belongs to another service (uid ${owner}); a directory of ${root} was moved there. ${hostFix(item, label)}`)
   }
   if (item.uid === users.puid) return 'own'
-  if (onlyDirectories(fd, owner, label)) return 'claim'
-  fail(`${label} belongs to ${who(owner)}, not to ${item.user} (uid ${item.uid}), and is not empty; only an empty directory is taken over. ${hostFix(item, label)}`)
+  if (onlyDirectories(fd, owner, label)) return 'replace'
+  fail(`${label} belongs to ${who(owner)}, not to ${item.user} (uid ${item.uid}), and is not empty; only an empty directory is used (it is created again). ${hostFix(item, label)}`)
+}
+
+// Removes the tree NAME in the directory open as parentFd, which must hold
+// nothing but directories of root or of owner, bottom-up through the held
+// parent descriptors (rmdir only removes empty directories).
+function removeTree (parentFd, name, label, owner) {
+  const topFd = openDirectory(parentFd, name, false, label)
+  if (topFd === null) return
+  const frames = [{ fd: topFd, parentFd, name: Buffer.from(name), label, names: readNames(topFd, label, 0), next: 0 }]
+  const changed = (what, error) => fail(`${what} changed while init removed ${label} to create it again${error ? ` (${error.code})` : ''}; start again`)
+  while (frames.length > 0) {
+    const frame = frames[frames.length - 1]
+    if (frame.next === frame.names.length) {
+      frames.pop()
+      fs.closeSync(frame.fd)
+      try {
+        fs.rmdirSync(at(frame.parentFd, frame.name))
+      } catch (error) {
+        if (error.code === 'EBUSY') fail(`${frame.label} is a mount point and does not belong to ${owner === 0 ? 'its service' : who(owner)}; init cannot create it again. Run on the host the chown -R for that service (see the README) and start again`)
+        changed(frame.label, error)
+      }
+      continue
+    }
+    const entryName = frame.names[frame.next++]
+    const entryLabel = `${frame.label}/${entryName.toString()}`
+    let stat
+    try {
+      stat = fs.lstatSync(at(frame.fd, entryName))
+    } catch (error) {
+      if (error.code === 'ENOENT') continue
+      throw error
+    }
+    if (!stat.isDirectory()) changed(entryLabel)
+    let child
+    try {
+      child = fs.openSync(at(frame.fd, entryName), DIR_FLAGS)
+    } catch (error) {
+      if (error.code === 'EMFILE' || error.code === 'ENFILE') tooDeep(label, frames.length)
+      changed(entryLabel, error)
+    }
+    const opened = fs.fstatSync(child)
+    if (opened.uid !== 0 && opened.uid !== owner) changed(entryLabel)
+    frames.push({ fd: child, parentFd: frame.fd, name: entryName, label: entryLabel, names: readNames(child, label, frames.length), next: 0 })
+  }
 }
 
 // Everything below the directory open as fd becomes item.uid:gid, where it
 // is not already (see the top of this file for what is left alone or
 // refused). kind: 'puid' (PUID's tree), 'service' (a service's own tree) or
-// 'claim' (a service's tree being taken over: only directories, which
-// become 0700; formerOwner is the top's owner before).
-function ownTree (fd, item, label, kind, formerOwner) {
+// 'fresh' (a service's tree init created in this run: only directories
+// created in this run, which become 0700).
+function ownTree (fd, item, label, kind) {
   const { uid, gid } = item
   walkTree(fd, label, (child, stat, entryLabel) => {
-    if (kind === 'claim') {
-      if (child === null || !stat.isDirectory() || (stat.uid !== 0 && stat.uid !== formerOwner && stat.uid !== uid)) {
-        fail(`${entryLabel} appeared while ${label} was taken over for ${item.user}; remove it and start again`)
+    if (kind === 'fresh') {
+      if (child === null || !stat.isDirectory() || stat.uid !== 0 || !created.has(key(stat))) {
+        fail(`${entryLabel} appeared while init created ${label}; remove it and start again`)
       }
-      if (stat.uid !== uid || stat.gid !== gid) fs.fchownSync(child, uid, gid)
+      fs.fchownSync(child, uid, gid)
       fs.fchmodSync(child, 0o700)
+      removeAcls(child, entryLabel)
       return DESCEND
     }
     if (child === null) {
@@ -248,58 +343,81 @@ function ownTree (fd, item, label, kind, formerOwner) {
     if (kind === 'service' && stat.uid !== uid && stat.uid !== 0) {
       fail(`${entryLabel} belongs to ${who(stat.uid)}, not to ${item.user}; it is not handed to the service. If it really is the data of ${item.user}, run on the host: chown -R ${uid}:${gid} <host folder of ${root}>${label.slice(root.length)}. Otherwise remove it. Then start again`)
     }
-    if (stat.isDirectory()) {
-      if (stat.uid !== uid || stat.gid !== gid) fs.fchownSync(child, uid, gid)
-      return DESCEND
+    if (stat.isFile() && stat.uid === uid && stat.gid === gid) {
+      // Already the service's (also with other hard links): only its ACLs.
+      if (kind === 'service') removeAcls(child, entryLabel)
+      return SKIP
     }
-    if (stat.uid === uid && stat.gid === gid) return SKIP
-    if (stat.isFile() && stat.nlink === 1) {
-      fs.fchownSync(child, uid, gid)
-    } else if (stat.isFile()) {
+    if (stat.isFile() && stat.nlink !== 1) {
       warn(`${entryLabel} has other hard links; its owner is left as it is`)
-    } else {
-      warn(`${entryLabel} is neither a file nor a directory; left as it is`)
+      return SKIP
     }
-    return SKIP
+    if (!stat.isFile() && !stat.isDirectory()) {
+      warn(`${entryLabel} is neither a file nor a directory; left as it is`)
+      return SKIP
+    }
+    if (stat.uid !== uid || stat.gid !== gid) fs.fchownSync(child, uid, gid)
+    if (kind === 'service') removeAcls(child, entryLabel)
+    return stat.isDirectory() ? DESCEND : SKIP
   })
 }
 
-// First every tree that exists is checked, before anything is created or
-// changed: a refused start leaves /config as it was.
-for (const item of spec) {
-  if (item.uid === undefined || !item.recursive || item.file || item.path === '') continue
+// Opens the directories of path (an array of names) from ROOT; null when
+// one is missing. Returns {fd, label, opened}.
+function openPath (parts, create) {
   let fd = rootFd
   let label = root
   const opened = []
-  for (const part of item.path.split('/')) {
-    label = `${label}/${part}`
-    fd = openDirectory(fd, part, false, label)
-    if (fd === null) break
-    opened.push(fd)
-  }
-  if (fd !== null) treeMode(fd, item, label)
-  for (const openedFd of opened) fs.closeSync(openedFd)
-}
-
-for (const item of spec) {
-  const parts = item.path === '' ? [] : item.path.split('/')
-  if (parts.some((part) => part === '' || part === '.' || part === '..')) fail(`invalid path in the spec: ${item.path}`)
-  const last = item.file ? parts.pop() : null
-  let fd = rootFd
-  let label = root
-  const opened = []
-  let missing = false
   for (const part of parts) {
     label = `${label}/${part}`
-    const next = openDirectory(fd, part, Boolean(item.create), label)
-    if (next === null) {
-      missing = true
-      break
-    }
+    const next = openDirectory(fd, part, create, label)
+    if (next === null) return { fd: null, label, opened }
     opened.push(next)
     fd = next
   }
-  if (!missing) {
+  return { fd, label, opened }
+}
+
+function closeAll (opened) {
+  for (const fd of opened) fs.closeSync(fd)
+}
+
+const trees = spec.filter((item) => item.uid !== undefined && item.recursive && !item.file && item.path !== '')
+
+// 1. Every tree that exists is checked, before anything is created or
+// changed: a refused start leaves /config as it was.
+const toReplace = []
+for (const item of trees) {
+  const { fd, label, opened } = openPath(item.path.split('/'), false)
+  if (fd !== null && checkTree(fd, item, label) === 'replace') toReplace.push(item)
+  closeAll(opened)
+}
+
+// 2. The service trees of someone else that hold only directories are
+// removed; step 3 creates them again as root.
+for (const item of toReplace) {
+  const parts = item.path.split('/')
+  const name = parts.pop()
+  const { fd, label, opened } = openPath(parts, false)
+  if (fd !== null) {
+    const topFd = openDirectory(fd, name, false, `${label}/${name}`)
+    if (topFd !== null) {
+      const owner = fs.fstatSync(topFd).uid
+      fs.closeSync(topFd)
+      if (owner === item.uid || services.has(owner)) fail(`${label}/${name} changed while init started; start again`)
+      removeTree(fd, name, `${label}/${name}`, owner)
+    }
+  }
+  closeAll(opened)
+}
+
+// 3. The spec in order.
+for (const item of spec) {
+  const parts = item.path === '' ? [] : item.path.split('/')
+  const last = item.file ? parts.pop() : null
+  const { fd, opened, label: dirLabel } = openPath(parts, Boolean(item.create))
+  let label = dirLabel
+  if (fd !== null) {
     if (last !== null) {
       label = `${label}/${last}`
       let fileFd = null
@@ -318,15 +436,24 @@ for (const item of spec) {
         fs.closeSync(fileFd)
       }
     } else if (item.uid !== undefined && item.recursive) {
-      // Decided again on the descriptor actually used. The owner changes
-      // before the mode: while PUID still owns the directory, it could undo
-      // a mode set first.
-      const mode = treeMode(fd, item, label)
+      // Decided again on the descriptor actually used.
       const stat = fs.fstatSync(fd)
+      let kind
+      if (item.uid === users.puid) {
+        if (services.has(stat.uid)) checkTree(fd, item, label)
+        kind = 'puid'
+      } else if (stat.uid === item.uid) {
+        kind = 'service'
+      } else if (stat.uid === 0 && created.has(key(stat))) {
+        kind = 'fresh'
+      } else {
+        checkTree(fd, item, label)
+        fail(`${label} changed while init started; start again`)
+      }
       if (stat.uid !== item.uid || stat.gid !== item.gid) fs.fchownSync(fd, item.uid, item.gid)
       if (item.mode !== undefined) fs.fchmodSync(fd, item.mode)
-      const kind = mode === 'claim' ? 'claim' : item.uid === users.puid ? 'puid' : 'service'
-      ownTree(fd, item, label, kind, stat.uid)
+      if (kind !== 'puid') removeAcls(fd, label)
+      ownTree(fd, item, label, kind)
     } else if (item.uid !== undefined) {
       // ROOT itself (a mount point, not swappable): owner and mode only.
       const stat = fs.fstatSync(fd)
@@ -336,5 +463,5 @@ for (const item of spec) {
       fs.fchmodSync(fd, item.mode)
     }
   }
-  for (const openedFd of opened) fs.closeSync(openedFd)
+  closeAll(opened)
 }

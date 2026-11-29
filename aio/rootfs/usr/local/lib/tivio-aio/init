@@ -143,7 +143,7 @@ case "$service_uids" in
     "" | *[!0-9,]*) die "cannot read the service users of the image" ;;
 esac
 config_users="{\"puid\":$PUID,\"services\":[$service_uids]}"
-env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js "$CONFIG" "$config_spec" "$config_users" ||
+env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH=/opt/storage/app/node_modules /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js "$CONFIG" "$config_spec" "$config_users" ||
     exit 1
 chown tivio-caddy:tivio-caddy "$TIVIO_RUN/gateway"
 # The single files in /config belong to PUID, and so does /config: PUID can

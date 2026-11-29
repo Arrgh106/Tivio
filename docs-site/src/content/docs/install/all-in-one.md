@@ -282,14 +282,17 @@ The container sets the owners in `/config` on every start:
 
 The container takes a service folder (`postgres`, `storage`, `caddy`,
 `cache`) only in two cases: the folder already belongs to that service, or it
-is empty (new, or a folder you made in advance). A non-empty folder that
+is empty (new, or a folder you made in advance). An empty folder of someone
+else is removed and created again for the service, so its permissions and
+ACLs do not carry over. The container also removes ACLs inside the service
+folders on every start. A non-empty folder that
 belongs to someone else stops the start. So does a file inside one that
 belongs to `PUID` or another user. The container does not hand such files to
 the database or the gateway, because the owner of `/config` could have put
 them there. The log names the folder and the fix, for example:
 
 ```text
-tivio-aio: error: /config/postgres belongs to PUID (uid 99), not to postgres (uid 100), and is not empty; only an empty directory is taken over. If it really is the data of postgres (...), run on the host: chown -R 100:101 <host folder of /config>/postgres (see the README). ...
+tivio-aio: error: /config/postgres belongs to PUID (uid 99), not to postgres (uid 100), and is not empty; only an empty directory is used (it is created again). If it really is the data of postgres (...), run on the host: chown -R 100:101 <host folder of /config>/postgres (see the README). ...
 ```
 
 This happens mostly after `/config` was copied. A tool that runs as

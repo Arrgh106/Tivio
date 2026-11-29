@@ -13,6 +13,8 @@
 #   D3/D4: a service's directory renamed into another tree's place stops
 #       the start; hard links, root's and services' files in backups/ keep
 #       their owner.
+#   S5: PUID's POSIX ACLs (default ACLs on /config and on folders made in
+#       advance) and PUID processes inside them never reach the services.
 #   N1-N4: normal states boot: the real server's layout, a changed PUID,
 #       folders made in advance (99:100, empty), a backup and restore.
 #   S4: a non-empty tree of PUID (or a host user) in place of postgres,
@@ -34,8 +36,8 @@ BASE=$(mktemp -d "${TMPDIR:-/tmp}/tivio-aio-hardening.XXXXXX")
 CFG=$BASE/config
 W=$BASE/repo
 cleanup() {
-    docker rm -f "$NAME" "$NAME-pre" >/dev/null 2>&1
-    docker run --rm -v "$BASE:/b" alpine:3.20 rm -rf /b/config /b/pre >/dev/null 2>&1
+    docker rm -f "$NAME" "$NAME-pre" "$NAME-acl" "$NAME-in-pg" "$NAME-in-caddy" >/dev/null 2>&1
+    docker run --rm -v "$BASE:/b" alpine:3.20 rm -rf /b/config /b/pre /b/acl >/dev/null 2>&1
     rm -rf "$BASE"
 }
 trap cleanup EXIT
@@ -204,7 +206,7 @@ take_case() {
     docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "mv /config/$1 /config/$1.keep && mkdir -p /config/$1/data /config/$1/config && echo \"archive_command = 'touch /config/PWNED-archive'\" > /config/$1/data/postgresql.conf && echo ':80 { respond pwned }' > /config/$1/config/Caddyfile && chown -R $2:$2 /config/$1"
     local before after state
     before=$(tree_state "$1" "$1.keep")
-    result=$(init_case 'is not empty; only an empty directory is taken over. If it really is the data of')
+    result=$(init_case 'is not empty; only an empty directory is used (it is created again). If it really is the data of')
     after=$(tree_state "$1" "$1.keep")
     [ "$before" = "$after" ] && state=unchanged || state=CHANGED
     docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "rm -rf /config/$1 && mv /config/$1.keep /config/$1"
@@ -238,8 +240,8 @@ docker run --rm -v "$CFG:/config" alpine:3.20 chown -R 9103:9103 /config/storage
 ok "M10 after the host command init succeeds" "rc=0|0" "$(init_case 'error')"
 ok "M10 layout as before" "$expected_layout" "$(layout)"
 # M8: without the service users the start stops (fails closed).
-ok "M8 config-dirs.js without the service uids refuses, creates nothing" "rc=1|1|0" "$(docker run --rm --entrypoint sh "$IMG" -c 'mkdir /tmp/c; env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js /tmp/c "[{\"path\":\"postgres\",\"create\":true},{\"path\":\"postgres\",\"uid\":100,\"gid\":101,\"user\":\"postgres\",\"recursive\":true}]" "{\"puid\":99,\"services\":[]}" 2>/tmp/err; rc=$?; printf "rc=%s|%s|%s" "$rc" "$(grep -c "service users could not be read" /tmp/err)" "$(ls -A /tmp/c | wc -l)"')"
-ok "M8 config-dirs.js refuses a PUID that is a service's uid" "rc=1|1" "$(docker run --rm --entrypoint sh "$IMG" -c 'mkdir /tmp/c; env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js /tmp/c "[]" "{\"puid\":100,\"services\":[100,9103]}" 2>/tmp/err; rc=$?; printf "rc=%s|%s" "$rc" "$(grep -c "uid of a service user" /tmp/err)"')"
+ok "M8 config-dirs.js without the service uids refuses, creates nothing" "rc=1|1|0" "$(docker run --rm --entrypoint sh "$IMG" -c 'mkdir /tmp/c; env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH=/opt/storage/app/node_modules /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js /tmp/c "[{\"path\":\"postgres\",\"create\":true},{\"path\":\"postgres\",\"uid\":100,\"gid\":101,\"user\":\"postgres\",\"recursive\":true}]" "{\"puid\":99,\"services\":[]}" 2>/tmp/err; rc=$?; printf "rc=%s|%s|%s" "$rc" "$(grep -c "service users could not be read" /tmp/err)" "$(ls -A /tmp/c | wc -l)"')"
+ok "M8 config-dirs.js refuses a PUID that is a service's uid" "rc=1|1" "$(docker run --rm --entrypoint sh "$IMG" -c 'mkdir /tmp/c; env -i LD_LIBRARY_PATH=/opt/storage/lib NODE_PATH=/opt/storage/app/node_modules /opt/storage/bin/node /usr/local/lib/tivio-aio/config-dirs.js /tmp/c "[]" "{\"puid\":100,\"services\":[100,9103]}" 2>/tmp/err; rc=$?; printf "rc=%s|%s" "$rc" "$(grep -c "uid of a service user" /tmp/err)"')"
 ok "M8 init without the service users refuses" "rc=1|1" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c "sed -i '/^postgres:/d; /^tivio-/d' /etc/passwd; /usr/local/lib/tivio-aio/init >/dev/null 2>/tmp/err; rc=\$?; printf 'rc=%s|%s' \"\$rc\" \"\$(grep -c 'cannot read the user postgres' /tmp/err)\"")"
 ok "M8 layout unchanged" "$expected_layout" "$(layout)"
 # M9: a very deep tree in backups/ is walked without recursion; when the
@@ -261,6 +263,47 @@ ok "N3 pre-created 99:100 folders: healthy" "running healthy" "$(docker inspect 
 ok "N3 owners taken over" "100:101 700|9103:9103 750|9106:9106 700|9106:9106 700|9105:9105 700|99:100 700" "$(docker exec "$NAME-pre" stat -c '%u:%g %a' /config/postgres /config/storage /config/caddy /config/caddy/data /config/cache /config/backups | paste -sd'|')"
 docker rm -f "$NAME-pre" >/dev/null
 docker run --rm -v "$BASE:/b" alpine:3.20 rm -rf /b/pre
+
+# S5: folders made in advance by PUID carry its POSIX ACLs (a default ACL
+# that new files would inherit), /config itself has a default ACL, and PUID
+# processes already work inside postgres/data and caddy/data (working
+# directory and an open descriptor) when the container starts. init creates
+# such directories again as root and removes the ACLs: after the start no
+# service directory or file has an ACL, and the waiting processes read
+# nothing of the new cluster or of Caddy's data.
+ACLCFG=$BASE/acl
+mkdir -p "$ACLCFG"
+acl_run() { docker run --rm -v "$ACLCFG:/config" alpine:3.20 sh -c "apk add -q acl >/dev/null 2>&1 || exit 9; $1"; }
+ok "S5 ACLs set up (default ACL of PUID on the folders)" "1" "$(acl_run 'mkdir -p /config/postgres/data /config/storage /config/caddy/data /config/cache /config/backups /config/exports && chown -R 99:100 /config && setfacl -m u:99:rwx,d:u:99:rwx /config && for d in postgres postgres/data storage caddy caddy/data cache; do setfacl -m u:99:rwx,d:u:99:rwx /config/$d; done; getfacl -n /config/postgres/data | grep -c "default:user:99:rwx"')"
+# in_case NAME DIR: a process of PUID with DIR as working directory and fd 3
+# open on it, which lists and reads it once /tmp/go exists.
+in_case() {
+    docker run -d --name "$NAME-$1" --user 99:100 -v "$ACLCFG:/config" alpine:3.20 sh -c \
+        "cd /config/$2 && exec 3< . && while [ ! -e /tmp/go ]; do sleep 1; done; echo \"cwd=[\$(ls -A . 2>/dev/null | tr '\n' ' ')] fd=[\$(ls -A /proc/\$\$/fd/3/ 2>/dev/null | tr '\n' ' ')] read=[\$(cat PG_VERSION /proc/\$\$/fd/3/PG_VERSION 2>/dev/null)]\"; sleep 600" >/dev/null
+}
+in_case in-pg postgres/data
+in_case in-caddy caddy/data
+sleep 2
+ok "S5 PUID processes are inside before the start" "running running" "$(docker inspect -f '{{.State.Status}}' "$NAME-in-pg" "$NAME-in-caddy" | paste -sd' ')"
+docker run -d --name "$NAME-acl" -v "$ACLCFG:/config" -e TIVIO_DOMAIN=tivio.example.test "$IMG" >/dev/null
+until [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME-acl")" = healthy ] || [ "$(docker inspect -f '{{.State.Status}}' "$NAME-acl")" != running ]; do sleep 2; done
+ok "S5 start with PUID's ACLs and processes inside: healthy" "running healthy" "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$NAME-acl")"
+ok "S5 owners as documented" "100:101 700|100:101 700|9103:9103 750|9106:9106 700|9105:9105 700" "$(docker exec "$NAME-acl" stat -c '%u:%g %a' /config/postgres /config/postgres/data /config/storage /config/caddy /config/cache | paste -sd'|')"
+ok "S5 the new cluster exists" "1" "$(docker exec "$NAME-acl" sh -c '[ -s /config/postgres/data/PG_VERSION ] && echo 1')"
+ok "S5 no ACL anywhere in the service trees" "" "$(acl_run 'cd /config && getfacl -R -s -n postgres storage caddy cache 2>/dev/null | grep "^# file"')"
+for holder in in-pg in-caddy; do
+    docker exec "$NAME-$holder" touch /tmp/go
+done
+sleep 3
+ok "S5 PUID inside postgres/data reads nothing" "cwd=[] fd=[] read=[]" "$(docker logs "$NAME-in-pg" 2>&1 | tail -n 1)"
+ok "S5 PUID inside caddy/data reads nothing" "cwd=[] fd=[] read=[]" "$(docker logs "$NAME-in-caddy" 2>&1 | tail -n 1)"
+ok "S5 PUID cannot read the cluster by path" "denied" "$(docker run --rm --user 99:100 -v "$ACLCFG:/config" alpine:3.20 sh -c 'cat /config/postgres/data/PG_VERSION >/dev/null 2>&1 && echo READ || echo denied')"
+docker rm -f "$NAME-acl" "$NAME-in-pg" "$NAME-in-caddy" >/dev/null
+# An ACL on an existing service tree (its own files) is removed at the
+# next start too.
+acl_run 'setfacl -m u:99:r /config/postgres/data/PG_VERSION && setfacl -m u:99:rwx,d:u:99:rwx /config/caddy /config/postgres/data && getfacl -R -s -n /config/postgres /config/caddy 2>/dev/null | grep -c "^# file"' >/dev/null
+ok "S5 existing tree: ACLs removed, start succeeds" "rc=0|" "$(docker run --rm -v "$ACLCFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null 2>&1; printf "rc=%s" "$?"')|$(acl_run 'cd /config && getfacl -R -s -n postgres storage caddy cache 2>/dev/null | grep "^# file"')"
+docker run --rm -v "$BASE:/b" alpine:3.20 rm -rf /b/acl
 
 # L2: a hard link in place of a user file (same file system as
 # /config/postgres): root must not hand the linked file to PUID.
