@@ -37,6 +37,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 . "$ROOT/tests/lib/storage-object.sh"
+. "$ROOT/tests/lib/start-log.sh"
 
 AIO_IMAGE=${AIO_IMAGE:?set AIO_IMAGE to the All-in-One image to test}
 AIO_PREVIOUS_IMAGE=${AIO_PREVIOUS_IMAGE:-ghcr.io/arrgh106/tivio@sha256:b6626ed73d4de4a3b01ab60dc68346d5b042bf1444a65226345961a859fbd30f}
@@ -192,9 +193,10 @@ start "$AIO_IMAGE"
 wait_healthy
 pass "new image healthy on the /config of the previous version"
 # A cluster in state "shut down" starts without recovery; Postgres runs with
-# log_min_messages=fatal, so also look for anything about it in the log. The
-# services log their warnings as "warning:".
-if docker logs "$AIO_NAME" 2>&1 | grep -Ei 'recovery|not properly shut down|redo (starts|done)|warning:'; then
+# log_min_messages=fatal, so also look for anything about it in the log, and
+# for warnings (tests/lib/start-log.sh: plain-text lines only, so GoTrue's
+# migration names such as add_recovery_codes_tables do not count).
+if docker logs "$AIO_NAME" 2>&1 | start_log_problems; then
     fail "the start of the new image logged recovery or a warning"
 fi
 pass "no recovery and no warning in the log of the new image"
