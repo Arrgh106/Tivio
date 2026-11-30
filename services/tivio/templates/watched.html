@@ -30,7 +30,7 @@
     {% include "sync_card_head.html" %}
     <div class="min-w-0 flex-1">
       <div class="media-head">
-        <h2 class="media-title">{{ r.card.heading }}</h2>
+        <h2 id="watched-title-{{ loop.index }}" class="media-title">{{ r.card.heading }}</h2>
         <p class="media-sub">{{ r.type_label }}{% if let Some(label) = r.episode_label %} · <span class="tabular-nums">{{ label }}</span>{% endif %}{% if r.card.has_title %} · <span class="media-id">{{ r.content_id }}</span>{% endif %}</p>
       </div>
       {% if !r.card.overview.is_empty() %}
@@ -38,7 +38,7 @@
       {% endif %}
       <p class="entry-meta mt-3">{{ t.watched_at_label }}: {{ r.watched }}</p>
       <div class="media-actions">
-        <button type="button" class="btn btn-sm" popovertarget="watched-delete-{{ loop.index }}">{{ t.sync_delete }}</button>
+        <button type="button" class="btn btn-sm" popovertarget="watched-delete-{{ loop.index }}" aria-describedby="watched-title-{{ loop.index }}">{{ t.sync_delete }}</button>
       </div>
     </div>
 

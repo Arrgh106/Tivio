@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reqwest::{Client, Url};
@@ -80,6 +80,9 @@ pub struct Tmdb {
     client: Client,
     cache: Mutex<TtlCache<(String, MediaKind), Option<u64>>>,
     meta_cache: Mutex<TtlCache<MetaKey, Option<TitleMeta>>>,
+    /// One lock per metadata lookup in flight: concurrent requests for the
+    /// same title wait for the first one and then read its cached result.
+    in_flight: Mutex<HashMap<MetaKey, Arc<tokio::sync::Mutex<()>>>>,
     permits: tokio::sync::Semaphore,
 }
 
@@ -112,6 +115,7 @@ impl Tmdb {
             client: crate::net::client(policy, Duration::from_secs(5)),
             cache: Mutex::new(TtlCache::new(MAX_ENTRIES)),
             meta_cache: Mutex::new(TtlCache::new(MAX_ENTRIES)),
+            in_flight: Mutex::new(HashMap::new()),
             permits: tokio::sync::Semaphore::new(MAX_CONCURRENT),
         }
     }
@@ -147,25 +151,45 @@ impl Tmdb {
         if let Some(hit) = self.cached_meta(id, kind, language) {
             return hit;
         }
-        let fetched = {
-            let _permit = self.permits.acquire().await.ok()?;
-            // Another request may have filled the cache meanwhile.
-            if let Some(hit) = self.cached_meta(id, kind, language) {
-                return hit;
-            }
-            self.fetch_meta(api_key, id, kind, language).await
-        };
-        let (value, ttl) = match fetched {
-            Some(Some(meta)) => (Some(meta), POSITIVE_TTL),
-            Some(None) => (None, NEGATIVE_TTL),
-            None => (None, FAILURE_TTL),
-        };
-        self.meta_cache.lock().unwrap().insert(
-            (id.clone(), kind, language),
-            value.clone(),
-            ttl,
-            Instant::now(),
+        let key: MetaKey = (id.clone(), kind, language);
+        let lock = Arc::clone(
+            self.in_flight
+                .lock()
+                .unwrap()
+                .entry(key.clone())
+                .or_default(),
         );
+        let value = {
+            let _same_title = lock.lock().await;
+            // A request for the same title may have filled the cache meanwhile.
+            if let Some(hit) = self.cached_meta(id, kind, language) {
+                hit
+            } else {
+                let _permit = self.permits.acquire().await.ok()?;
+                let (value, ttl) = match self.fetch_meta(api_key, id, kind, language).await {
+                    Some(Some(meta)) => (Some(meta), POSITIVE_TTL),
+                    Some(None) => (None, NEGATIVE_TTL),
+                    None => (None, FAILURE_TTL),
+                };
+                // Written while the slot and the title lock are held, so no
+                // waiter can miss it.
+                self.meta_cache.lock().unwrap().insert(
+                    key.clone(),
+                    value.clone(),
+                    ttl,
+                    Instant::now(),
+                );
+                value
+            }
+        };
+        // Only this map holds the lock now unless another request waits.
+        let mut in_flight = self.in_flight.lock().unwrap();
+        if in_flight
+            .get(&key)
+            .is_some_and(|l| Arc::strong_count(l) <= 2)
+        {
+            in_flight.remove(&key);
+        }
         value
     }
 

@@ -348,13 +348,11 @@ async fn progress_shows_tmdb_titles_posters_and_overviews() {
         assert_eq!(response.status(), StatusCode::OK);
         let html = body_text(response).await;
         assert!(
-            html.contains(r#"<h2 class="media-title">Matrix</h2>"#),
+            html.contains(r#"class="media-title">Matrix</h2>"#),
             "{html}"
         );
         assert!(
-            html.contains(
-                r#"src="https://image.tmdb.org/t/p/w185/matrix.jpg" alt="Poster: Matrix""#
-            ),
+            html.contains(r#"src="https://image.tmdb.org/t/p/w185/matrix.jpg" alt="""#),
             "{html}"
         );
         assert!(html.contains(r#"loading="lazy""#), "{html}");
@@ -362,13 +360,23 @@ async fn progress_shows_tmdb_titles_posters_and_overviews() {
         assert!(!html.contains("<b>erwacht"), "{html}");
         assert!(html.contains("erwacht"), "{html}");
         assert!(
-            html.contains(r#"<h2 class="media-title">Breaking Bad</h2>"#),
+            html.contains(r#"class="media-title">Breaking Bad</h2>"#),
             "{html}"
         );
         // Type, episode and id under the title; numbers above the bar.
         assert!(html.contains("tt0903747</span>"), "{html}");
         assert!(html.contains("S1 · E2"), "{html}");
-        assert!(html.contains("42:00 / 2:16:00 (31 %)"), "{html}");
+        assert!(html.contains(">42:00 / 2:16:00</span>"), "{html}");
+        // The buttons name their entry for screen readers.
+        assert!(
+            html.contains(r#"popovertarget="progress-edit-1" aria-describedby="progress-title-1""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<h2 id="progress-title-1" class="media-title">Matrix</h2>"#),
+            "{html}"
+        );
+        assert!(html.contains("Ab 90 % gilt der Titel"), "{html}");
         assert!(html.contains("Zuletzt gesehen: "), "{html}");
         // The edit dialog with the stored values.
         assert!(
@@ -424,11 +432,11 @@ async fn progress_shows_ids_when_tmdb_fails_or_is_slow() {
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_text(response).await;
     assert!(
-        html.contains(r#"<h2 class="media-title">tt0133093</h2>"#),
+        html.contains(r#"class="media-title">tt0133093</h2>"#),
         "{html}"
     );
     assert!(
-        html.contains(r#"<h2 class="media-title">tt0903747</h2>"#),
+        html.contains(r#"class="media-title">tt0903747</h2>"#),
         "{html}"
     );
     assert!(!html.contains("<img"), "{html}");
@@ -437,7 +445,7 @@ async fn progress_shows_ids_when_tmdb_fails_or_is_slow() {
     // (the mock expects exactly one request).
     let html = body_text(s.send(s.b.get("/manage/fortschritt")).await).await;
     assert!(
-        html.contains(r#"<h2 class="media-title">tt0133093</h2>"#),
+        html.contains(r#"class="media-title">tt0133093</h2>"#),
         "{html}"
     );
 }
@@ -461,7 +469,7 @@ async fn progress_without_tmdb_key_shows_ids_and_asks_nobody() {
         .await;
     let html = body_text(s.send(s.b.get("/manage/fortschritt")).await).await;
     assert!(
-        html.contains(r#"<h2 class="media-title">tt0133093</h2>"#),
+        html.contains(r#"class="media-title">tt0133093</h2>"#),
         "{html}"
     );
     assert!(!html.contains("<img"), "{html}");
@@ -1813,19 +1821,17 @@ async fn library_cards_use_stored_metadata_and_tmdb_only_for_gaps() {
 
     let html = body_text(s.send(s.b.get("/manage/bibliothek")).await).await;
     assert!(
-        html.contains(r#"<h2 class="media-title">Matrix (Addon)</h2>"#),
+        html.contains(r#"class="media-title">Matrix (Addon)</h2>"#),
         "{html}"
     );
     assert!(
-        html.contains(
-            r#"src="https://images.example.org/matrix.jpg" alt="Poster: Matrix (Addon)""#
-        ),
+        html.contains(r#"src="https://images.example.org/matrix.jpg" alt="""#),
         "{html}"
     );
     assert!(html.contains("Vom Add-on."), "{html}");
     // No name: TMDB title, poster and overview.
     assert!(
-        html.contains(r#"<h2 class="media-title">Breaking Bad</h2>"#),
+        html.contains(r#"class="media-title">Breaking Bad</h2>"#),
         "{html}"
     );
     assert!(
@@ -1836,7 +1842,7 @@ async fn library_cards_use_stored_metadata_and_tmdb_only_for_gaps() {
     // Unusable poster: TMDB's; the stored name and description win.
     assert!(!html.contains("javascript:"), "{html}");
     assert!(
-        html.contains(r#"<h2 class="media-title">Interstellar</h2>"#),
+        html.contains(r#"class="media-title">Interstellar</h2>"#),
         "{html}"
     );
     assert!(
@@ -1848,7 +1854,7 @@ async fn library_cards_use_stored_metadata_and_tmdb_only_for_gaps() {
     // Not a TMDB id, http poster refused: the id and the type box.
     assert!(!html.contains("insecure.example.org"), "{html}");
     assert!(
-        html.contains(r#"<h2 class="media-title">kitsu:1</h2>"#),
+        html.contains(r#"class="media-title">kitsu:1</h2>"#),
         "{html}"
     );
     assert!(html.contains("Hinzugefügt: "), "{html}");
@@ -1886,7 +1892,7 @@ async fn watched_cards_use_tmdb_and_keep_stored_titles() {
 
     let html = body_text(s.send(s.b.get("/manage/gesehen")).await).await;
     assert!(
-        html.contains(r#"<h2 class="media-title">Breaking Bad</h2>"#),
+        html.contains(r#"class="media-title">Breaking Bad</h2>"#),
         "{html}"
     );
     assert!(!html.contains("Breaking Bad (TMDB)"), "{html}");
@@ -1899,7 +1905,7 @@ async fn watched_cards_use_tmdb_and_keep_stored_titles() {
     assert!(html.contains("tt0903747</span>"), "{html}");
     // TMDB failed: the id, no poster.
     assert!(
-        html.contains(r#"<h2 class="media-title">tt0133093</h2>"#),
+        html.contains(r#"class="media-title">tt0133093</h2>"#),
         "{html}"
     );
     assert!(html.contains("Gesehen am: "), "{html}");
@@ -1907,4 +1913,40 @@ async fn watched_cards_use_tmdb_and_keep_stored_titles() {
         html.contains(r#"popovertarget="watched-delete-1""#),
         "{html}"
     );
+}
+
+/// Edit sends an empty stored video id back empty; only a form without the
+/// field gets one built like an add.
+#[tokio::test]
+async fn progress_edit_keeps_an_empty_video_id() {
+    let Some(s) = setup("progress_edit_keeps_an_empty_video_id").await else {
+        return;
+    };
+    s.profiles().await;
+    s.accept_rpc("sync_push_watch_progress").await;
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 1, "p_limit": 50}),
+        json!([]),
+    )
+    .await;
+    let mut fields = vec![
+        ("progress_key", "tt0133093"),
+        ("content_id", "tt0133093"),
+        ("content_type", "movie"),
+        ("season", ""),
+        ("episode", ""),
+        ("position", "10:00"),
+        ("duration", "2:16:00"),
+        ("video_id", ""),
+    ];
+    s.send(s.b.post("/manage/fortschritt/bearbeiten?profil=1", &fields))
+        .await;
+    fields.pop();
+    s.send(s.b.post("/manage/fortschritt/bearbeiten?profil=1", &fields))
+        .await;
+    let bodies = s.bodies("sync_push_watch_progress").await;
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0]["p_entries"][0]["video_id"], "");
+    assert_eq!(bodies[1]["p_entries"][0]["video_id"], "tt0133093");
 }

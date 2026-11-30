@@ -277,9 +277,10 @@ struct ItemForm {
     watched_at: String,
     #[serde(default)]
     progress_key: String,
-    /// Edit: the stored `video_id` of the entry.
+    /// Edit: the stored `video_id` of the entry (may be empty); `None` when
+    /// the form has no such field.
     #[serde(default)]
-    video_id: String,
+    video_id: Option<String>,
     #[serde(default)]
     seite: String,
     #[serde(default)]
@@ -1154,8 +1155,9 @@ fn progress_entry(form: &ItemForm, t: &'static Texts, now: i64) -> Result<Value,
 }
 
 /// The entry "Edit" pushes: the stored key, id, type, episode and video id
-/// (sent back unchanged, as an app may have written other id schemes) with
-/// the new position and duration, validated like an add.
+/// (sent back unchanged, also an empty video id, as an app may have written
+/// other id schemes) with the new position and duration, validated like an
+/// add.
 fn progress_edit_entry(
     form: &ItemForm,
     t: &'static Texts,
@@ -1166,8 +1168,12 @@ fn progress_edit_entry(
     let kind = stored_value(&form.content_type).ok_or(t.error_sync_key)?;
     let season = parse_index(&form.season, MAX_SEASON).map_err(|()| t.error_sync_key)?;
     let episode = parse_index(&form.episode, MAX_EPISODE).map_err(|()| t.error_sync_key)?;
-    let video_id = match stored_value(&form.video_id) {
-        Some(video_id) => video_id,
+    let video_id = match form.video_id.as_deref() {
+        // Sent back exactly as stored, also when empty (the RPC stores a
+        // missing one as '').
+        Some("") => String::new(),
+        Some(stored) => stored_value(stored).ok_or(t.error_sync_key)?,
+        // No such field (a form of an older page): as an add would send it.
         None => match (season, episode) {
             (Some(s), Some(e)) => format!("{id}:{s}:{e}"),
             _ => id.clone(),
@@ -1504,10 +1510,6 @@ impl Card {
         if self.overview.is_empty() {
             self.overview = meta.overview.clone();
         }
-    }
-
-    fn poster_alt(&self, t: &'static Texts) -> String {
-        format!("{}: {}", t.progress_poster_alt, self.heading)
     }
 }
 

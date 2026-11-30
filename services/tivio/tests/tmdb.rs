@@ -160,3 +160,29 @@ async fn without_key_nothing_is_asked() {
     let t = tmdb(&server, Some(""));
     assert!(!t.enabled());
 }
+
+#[tokio::test]
+async fn concurrent_lookups_of_one_title_ask_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0133093"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"movie_results": [{"id": 603, "title": "Matrix"}]}))
+                .set_delay(std::time::Duration::from_millis(200)),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let t = std::sync::Arc::new(tmdb(&server, Some("k")));
+    let mut tasks = Vec::new();
+    for _ in 0..12 {
+        let t = std::sync::Arc::clone(&t);
+        tasks.push(tokio::spawn(async move {
+            t.meta(&imdb("tt0133093"), MediaKind::Movie, "de-DE").await
+        }));
+    }
+    for task in tasks {
+        assert_eq!(task.await.unwrap().unwrap().title, "Matrix");
+    }
+}

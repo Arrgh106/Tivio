@@ -465,7 +465,6 @@ pub struct Texts {
     pub progress_delete_all_text: &'static str,
     pub progress_edit_heading: &'static str,
     pub progress_edit_text: &'static str,
-    pub progress_poster_alt: &'static str,
     pub progress_saved_completed: &'static str,
     pub library_title: &'static str,
     pub library_count_one: &'static str,

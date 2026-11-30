@@ -1,6 +1,6 @@
 <div class="media-poster">
   {% if let Some(poster) = r.card.poster %}
-  <img src="{{ poster }}" alt="{{ r.card.poster_alt(t) }}" width="185" height="278" loading="lazy" decoding="async" referrerpolicy="no-referrer">
+  <img src="{{ poster }}" alt="" width="185" height="278" loading="lazy" decoding="async" referrerpolicy="no-referrer">
   {% else %}
   <span class="media-poster-empty" aria-hidden="true">{{ r.type_label }}</span>
   {% endif %}
