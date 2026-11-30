@@ -39,7 +39,9 @@
 #       before (roles on POSTGRES_PASSWORD, secrets missing) gets them on
 #       the next start. pgbouncer and supabase_functions_admin (unused)
 #       have no password. P6: a role password with other characters than
-#       letters and digits stops init.
+#       letters and digits stops init. P7: after tivio prepare-rollback, tivio
+#       backup refuses (services stopped) and a tivio restore (no restart)
+#       brings the services back with their own passwords.
 # Usage: AIO_IMAGE=tivio:local tests/aio-config-hardening.sh
 # Needs docker and a built image (aio/build.sh --load). Uses alpine:3.20 to
 # remove files owned by the container's users.
@@ -173,6 +175,15 @@ ok "P5 GoTrue's role has a new password" "new" "$([ "$(secret AUTH_DB_PASSWORD)"
 ok "P5 each service role signs in with its own password, not with POSTGRES_PASSWORD" "$expected_logins" "$(role_logins)"
 ok "P5 pgbouncer and supabase_functions_admin have no password again" "$expected_unused" "$(unused_roles)"
 ok "P5 no database password in the log" "" "$(db_secrets_in_log)"
+# P7: prepare-rollback, then (no image switch, no restart) the tool starts
+# the services again (tivio restore; tivio backup refuses while they are
+# stopped): that start runs db-roles again, so they come back with their
+# own passwords.
+p7_backup=$(docker exec "$NAME" tivio backup 2>/dev/null | sed -n 's|^Backup written to /config/backups/||p' | tail -n 1)
+ok "P7 setup: a backup to restore" "1" "$([ -n "$p7_backup" ] && echo 1 || echo 0)"
+ok "P7 prepare-rollback gives the roles POSTGRES_PASSWORD" "0|supabase_auth_admin=refused,admin-accepted authenticator=refused,admin-accepted supabase_storage_admin=refused,admin-accepted tivio_app=tivio_app,admin-refused " "$(docker exec "$NAME" tivio prepare-rollback --yes >/dev/null 2>&1; echo "$?|$(role_logins)")"
+ok "P7 tivio backup refuses while the services are stopped" "1" "$(docker exec "$NAME" tivio backup >/dev/null 2>&1; echo "$?")"
+ok "P7 a restore afterwards starts the services with their own passwords" "0|1|ok|$expected_logins" "$(out=$(docker exec "$NAME" tivio restore "$p7_backup" --yes 2>&1); rc=$?; printf '%s|%s|%s|%s' "$rc" "$(printf '%s\n' "$out" | grep -c '^Restore complete\. ')" "$(docker exec "$NAME" /usr/local/lib/tivio-aio/healthcheck)" "$(role_logins)")"
 docker stop -t 30 "$NAME" >/dev/null
 
 # S1: secrets.env belongs to PUID and is untrusted too. Hostile lines next to

@@ -438,9 +438,14 @@ prepare_rollback() {
     take_lock
     stop_writers
     tivio_rollback_service_passwords "$POSTGRES_DB" "$POSTGRES_PASSWORD"
-    echo "Auth, REST API and Storage sign in to the database with POSTGRES_PASSWORD again, as older images expect."
-    echo "Stop this container and start the older image on the same /config now."
-    echo "To stay on this version instead, restart the container: they get their own passwords again."
+    # db-roles counts as down from here: whatever starts the services again
+    # (a container restart, tivio restore) runs it first and gives
+    # the roles their own passwords back before GoTrue, PostgREST and
+    # Storage connect.
+    s6-rc -d change db-roles
+    echo "Auth, REST API and Storage sign in to the database with POSTGRES_PASSWORD again, as older images expect; their services are stopped."
+    echo "Switch to the older image now: stop this container and start the older image on the same /config."
+    echo "To undo instead, restart the container: the roles get their own passwords again and the services start."
 }
 
 import_account() {
