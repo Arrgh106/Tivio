@@ -105,7 +105,7 @@ async fn login_page_has_no_signup_link() {
     );
     let html = body_text(response).await;
     assert!(html.contains("Willkommen zurück."), "{html}");
-    assert!(html.contains(r#"autocomplete="email""#));
+    assert!(html.contains(r#"autocomplete="username""#));
     assert!(html.contains(r#"autocomplete="current-password""#));
     assert!(html.contains(&format!("/manage/static/{VERSION}/app.css")));
     assert!(html.contains(&format!("/manage/static/{VERSION}/htmx.min.js")));
@@ -190,7 +190,10 @@ async fn wrong_password_generic_message() {
     assert_eq!(response.status(), StatusCode::OK);
     assert!(set_cookies(&response).is_empty());
     let html = body_text(response).await;
-    assert!(html.contains("E-Mail oder Passwort falsch."), "{html}");
+    assert!(
+        html.contains("E-Mail, Benutzername oder Passwort falsch."),
+        "{html}"
+    );
     assert!(html.contains(r#"value="anna@tivio.test""#), "{html}");
     assert!(!html.contains("geheim-123"));
 }
@@ -216,10 +219,15 @@ async fn successful_login_sets_cookie_and_redirects_to_overview() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/manage");
     let cookies = set_cookies(&response);
-    assert_eq!(cookies.len(), 1, "{cookies:?}");
+    assert_eq!(cookies.len(), 2, "{cookies:?}");
     assert!(cookies[0].starts_with("tivio_session="), "{cookies:?}");
     assert!(!cookies[0].contains("Max-Age=0"), "{cookies:?}");
     assert!(cookies[0].contains("HttpOnly"), "{cookies:?}");
+    // A user login ends a Root session in this browser.
+    assert!(
+        cookies[1].starts_with("tivio_root=; Max-Age=0;"),
+        "{cookies:?}"
+    );
 }
 
 #[tokio::test]
@@ -329,12 +337,16 @@ async fn logout_calls_gotrue_and_clears_cookie() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/manage/anmelden");
     let cookies = set_cookies(&response);
-    assert_eq!(cookies.len(), 2, "{cookies:?}");
+    assert_eq!(cookies.len(), 3, "{cookies:?}");
     assert!(cookies[0].starts_with("tivio_session=;"), "{cookies:?}");
     assert!(cookies[0].contains("Max-Age=0"), "{cookies:?}");
     // The active-profile choice goes with the session.
     assert!(
         cookies[1].starts_with("tivio_profile=; Max-Age=0;"),
+        "{cookies:?}"
+    );
+    assert!(
+        cookies[2].starts_with("tivio_root=; Max-Age=0;"),
         "{cookies:?}"
     );
 }
@@ -370,7 +382,7 @@ async fn logout_after_silent_refresh_still_clears_cookie() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let cookies = set_cookies(&response);
-    assert_eq!(cookies.len(), 2, "{cookies:?}");
+    assert_eq!(cookies.len(), 3, "{cookies:?}");
     assert!(cookies[0].starts_with("tivio_session=;"), "{cookies:?}");
 }
 

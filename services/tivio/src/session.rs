@@ -5,8 +5,16 @@
 //! [`middleware`] opens it, checks CSRF on state-changing requests, renews an
 //! expired access token through the refresh token and stores the session in
 //! the request; [`CurrentUser`] then loads the actor.
+//!
+//! Root (see [`root`]) has its own server-side session in the
+//! [`root::COOKIE_NAME`] cookie. A live Root session wins over a user
+//! session cookie in the same request (which is then removed): the request
+//! carries [`RootSession`], every user extractor answers `404`. While no Root
+//! exists, every page except the health check and the setup page redirects
+//! to the setup page ([`SETUP_PATH`]).
 
 mod limiter;
+pub mod root;
 
 use std::convert::Infallible;
 use std::fmt;
@@ -35,15 +43,20 @@ pub const COOKIE_NAME: &str = "tivio_session";
 pub const LOGIN_PATH: &str = "/manage/anmelden";
 /// The public invitation page (set a password from a recovery link).
 pub const INVITE_PATH: &str = "/manage/einladung";
+/// The setup page (create Root with the setup code); the only page while no
+/// Root exists.
+pub const SETUP_PATH: &str = "/manage/einrichtung";
+/// The health check; answers in setup mode too.
+pub const HEALTH_PATH: &str = "/manage/healthz";
 pub const COOKIE_FLAGS: &str = "HttpOnly; Secure; SameSite=Lax; Path=/manage";
 const COOKIE_AAD: &str = "session";
 /// A session ends 14 days after login, refreshes do not extend it.
 pub const SESSION_MAX_AGE_SECS: i64 = 14 * 24 * 60 * 60;
 pub const CSRF_FIELD: &str = "csrf";
 pub const CSRF_HEADER: &str = "x-csrf-token";
-/// POST targets reachable without a session (login and invitation forms);
-/// their handlers check the request's origin instead (`web::origin`).
-const CSRF_EXEMPT: &[&str] = &[LOGIN_PATH, INVITE_PATH];
+/// POST targets reachable without a session (login, invitation and setup
+/// forms); their handlers check the request's origin instead (`web::origin`).
+const CSRF_EXEMPT: &[&str] = &[LOGIN_PATH, INVITE_PATH, SETUP_PATH];
 /// Largest form body buffered to look for the CSRF field.
 const MAX_FORM_BYTES: usize = 1024 * 1024;
 /// Largest `multipart/form-data` body (file uploads): room for a 1 MB file,
@@ -221,6 +234,12 @@ struct Session {
 /// Marks a request whose session could not be checked because GoTrue is down.
 #[derive(Clone)]
 struct SessionUnavailable;
+
+/// The live Root session of a request, put there by [`middleware`].
+#[derive(Clone)]
+struct RootAuth {
+    token: String,
+}
 
 enum Auth {
     Valid(Session),
@@ -446,15 +465,52 @@ pub async fn middleware(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let path = request.uri().path();
-    if !is_manage_path(path) {
+    let path = request.uri().path().to_owned();
+    if !is_manage_path(&path) {
         return next.run(request).await;
     }
+    // Setup mode: nothing but the setup page until Root exists. A database
+    // error does not lock the service: the pages report it themselves.
+    if path != HEALTH_PATH && path != SETUP_PATH {
+        match state.root.is_set_up(&state.db).await {
+            Ok(true) => {}
+            Ok(false) => return Redirect::to(SETUP_PATH).into_response(),
+            Err(e) => tracing::warn!(error = %e, "Root-Konto konnte nicht geprüft werden"),
+        }
+    }
     let key = &state.config.secret_key;
-    let cookie = cookie_value(request.headers()).map(|value| open_cookie(key, value));
-
     let safe = matches!(*request.method(), Method::GET | Method::HEAD);
-    if !safe && !CSRF_EXEMPT.contains(&path) {
+    let csrf_checked = !safe && !CSRF_EXEMPT.contains(&path.as_str());
+    let mut set_cookies = Vec::new();
+
+    if let Some(token) = root::cookie_value(request.headers()).map(str::to_owned) {
+        match root::touch_session(&state.db, &token).await {
+            Ok(true) => {
+                if csrf_checked {
+                    request = match check_csrf(key, &root::csrf_basis(&token), request).await {
+                        Ok(request) => request,
+                        Err(StatusCode::FORBIDDEN) => return forbidden(),
+                        Err(status) => return status.into_response(),
+                    };
+                }
+                // Root and user sessions exclude each other in one browser.
+                if cookie_value(request.headers()).is_some() {
+                    set_cookies.push(clear_cookie());
+                }
+                request.extensions_mut().insert(RootAuth { token });
+                let response = next.run(request).await;
+                return with_cookies(response, set_cookies);
+            }
+            Ok(false) => set_cookies.push(root::clear_cookie()),
+            Err(e) => {
+                tracing::error!(error = %e, "Root-Sitzung konnte nicht geprüft werden");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        }
+    }
+
+    let cookie = cookie_value(request.headers()).map(|value| open_cookie(key, value));
+    if csrf_checked {
         let Some(Some(data)) = &cookie else {
             return forbidden();
         };
@@ -465,39 +521,56 @@ pub async fn middleware(
         };
     }
 
-    let mut set_cookie = None;
     match cookie {
         None => {}
-        Some(None) => set_cookie = Some(clear_cookie()),
+        Some(None) => set_cookies.push(clear_cookie()),
         Some(Some(data)) => match authenticate(&state, data).await {
             Auth::Valid(session) => {
                 request.extensions_mut().insert(session);
             }
             Auth::Refreshed(session) => {
-                set_cookie = Some(session_cookie(key, &session.data));
+                set_cookies.push(session_cookie(key, &session.data));
                 request.extensions_mut().insert(session);
             }
-            Auth::Invalid => set_cookie = Some(clear_cookie()),
+            Auth::Invalid => set_cookies.push(clear_cookie()),
             Auth::Unavailable => {
                 request.extensions_mut().insert(SessionUnavailable);
             }
         },
     }
 
-    let mut response = next.run(request).await;
-    // A handler that sets the session cookie itself (login, logout) has the
-    // last word; appending the refreshed cookie after it would undo a logout.
-    let prefix = format!("{COOKIE_NAME}=");
-    let handler_set = response
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .any(|v| v.as_bytes().starts_with(prefix.as_bytes()));
-    if let Some(value) = set_cookie.filter(|_| !handler_set) {
-        let value = HeaderValue::from_str(&value).expect("cookie is ASCII");
-        response.headers_mut().append(header::SET_COOKIE, value);
+    let response = next.run(request).await;
+    with_cookies(response, set_cookies)
+}
+
+/// Appends the middleware's cookies. A handler that sets a cookie itself
+/// (login, logout) has the last word on it; appending the refreshed cookie
+/// after it would undo a logout.
+fn with_cookies(mut response: Response, cookies: Vec<String>) -> Response {
+    for value in cookies {
+        let name = value.split('=').next().unwrap_or_default();
+        let prefix = format!("{name}=");
+        let handler_set = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .any(|v| v.as_bytes().starts_with(prefix.as_bytes()));
+        if !handler_set {
+            let value = HeaderValue::from_str(&value).expect("cookie is ASCII");
+            response.headers_mut().append(header::SET_COOKIE, value);
+        }
     }
     response
+}
+
+/// Answer of the user extractors to a Root session: user pages do not exist
+/// for Root.
+fn root_not_user() -> Response {
+    StatusCode::NOT_FOUND.into_response()
+}
+
+fn is_root(parts: &Parts) -> bool {
+    parts.extensions.get::<RootAuth>().is_some()
 }
 
 /// Rejection when the request has no usable session: `303` to the login page,
@@ -530,7 +603,8 @@ async fn load_account(
         })
 }
 
-/// The signed-in, not banned account; otherwise a `303` to the login page.
+/// The signed-in, not banned account; otherwise a `303` to the login page
+/// (`404` for a Root session).
 pub struct CurrentUser(pub Actor);
 
 impl FromRequestParts<AppState> for CurrentUser {
@@ -545,7 +619,8 @@ impl FromRequestParts<AppState> for CurrentUser {
     }
 }
 
-/// `Option<CurrentUser>`: `None` instead of the redirect (e.g. for the login page).
+/// `Option<CurrentUser>`: `None` instead of the redirect (e.g. for the login
+/// page), also for a Root session (Root is no user account).
 impl OptionalFromRequestParts<AppState> for CurrentUser {
     type Rejection = Response;
 
@@ -553,6 +628,9 @@ impl OptionalFromRequestParts<AppState> for CurrentUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Option<Self>, Self::Rejection> {
+        if is_root(parts) {
+            return Ok(None);
+        }
         Ok(load_account(parts, state)
             .await
             .map_err(IntoResponse::into_response)?
@@ -562,7 +640,7 @@ impl OptionalFromRequestParts<AppState> for CurrentUser {
 
 /// Like [`CurrentUser`], with the account's id and e-mail address from
 /// `auth.users`. A GoTrue session always belongs to a user account, so
-/// `actor` is `Actor::User(user_id)`.
+/// `actor` is `Actor::User(user_id)`. A Root session gets `404`.
 pub struct CurrentAccount {
     pub actor: Actor,
     pub user_id: crate::db::UserId,
@@ -576,6 +654,9 @@ impl FromRequestParts<AppState> for CurrentAccount {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
+        if is_root(parts) {
+            return Err(root_not_user());
+        }
         if parts.extensions.get::<Session>().is_none() {
             return Err(no_session(parts));
         }
@@ -596,7 +677,8 @@ impl FromRequestParts<AppState> for CurrentAccount {
     }
 }
 
-/// CSRF token to embed in forms (`csrf` field) or send as `X-CSRF-Token`.
+/// CSRF token to embed in forms (`csrf` field) or send as `X-CSRF-Token`;
+/// of the Root session or the user session, whichever the request has.
 pub struct CsrfToken(pub String);
 
 impl FromRequestParts<AppState> for CsrfToken {
@@ -606,6 +688,12 @@ impl FromRequestParts<AppState> for CsrfToken {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
+        if let Some(root) = parts.extensions.get::<RootAuth>() {
+            return Ok(CsrfToken(csrf_token(
+                &state.config.secret_key,
+                &root::csrf_basis(&root.token),
+            )));
+        }
         let Some(session) = parts.extensions.get::<Session>() else {
             return Err(no_session(parts));
         };
@@ -646,16 +734,84 @@ pub fn session_of(extensions: &axum::http::Extensions) -> Option<(UserId, &Sessi
 /// calls to the Supabase interfaces on the user's behalf (see
 /// [`crate::sync_api`]). The middleware has already renewed a token that was
 /// expired or about to expire. Rejects like [`CurrentAccount`] without a
-/// usable session. Never log the tokens.
+/// usable session or with a Root session. Never log the tokens.
 pub struct UserSession(pub SessionData);
 
 impl FromRequestParts<AppState> for UserSession {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &AppState) -> Result<Self, Self::Rejection> {
+        if is_root(parts) {
+            return Err(root_not_user());
+        }
         match parts.extensions.get::<Session>() {
             Some(session) => Ok(UserSession(session.data.clone())),
             None => Err(no_session(parts)),
         }
+    }
+}
+
+/// The signed-in Root (for the administration pages). Without any session:
+/// `303` to the login page; with a user session: `404` (administration does
+/// not exist for user accounts).
+///
+/// Tests get a Root session with [`root::create_session`]: send
+/// `tivio_root=<token>` as cookie and
+/// `csrf_token(key, &root::csrf_basis(&token))` as CSRF token (see
+/// `root_browser` in `tests/common`).
+pub struct RootSession {
+    token: String,
+    /// CSRF token of the session, for forms and htmx requests.
+    pub csrf: String,
+}
+
+impl RootSession {
+    fn of(state: &AppState, root: &RootAuth) -> RootSession {
+        RootSession {
+            csrf: csrf_token(&state.config.secret_key, &root::csrf_basis(&root.token)),
+            token: root.token.clone(),
+        }
+    }
+
+    /// Root acts as [`Actor::Root`].
+    pub fn actor(&self) -> Actor {
+        Actor::Root
+    }
+
+    /// Ends this session (logout).
+    pub async fn end(&self, pool: &sqlx::PgPool) -> sqlx::Result<()> {
+        root::delete_session(pool, &self.token).await
+    }
+}
+
+impl FromRequestParts<AppState> for RootSession {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        match parts.extensions.get::<RootAuth>() {
+            Some(root) => Ok(RootSession::of(state, root)),
+            None if parts.extensions.get::<Session>().is_some() => {
+                Err(StatusCode::NOT_FOUND.into_response())
+            }
+            None => Err(no_session(parts)),
+        }
+    }
+}
+
+/// `Option<RootSession>`: `None` without a Root session; never rejects.
+impl OptionalFromRequestParts<AppState> for RootSession {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Option<Self>, Infallible> {
+        Ok(parts
+            .extensions
+            .get::<RootAuth>()
+            .map(|root| RootSession::of(state, root)))
     }
 }

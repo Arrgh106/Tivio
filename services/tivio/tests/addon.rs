@@ -247,7 +247,7 @@ async fn private_source_of_account_is_not_queried() {
     let mut config = common::config(&url, "http://127.0.0.1:9");
     config.allow_private_sources = false;
     let app = tivio::app(
-        tivio::AppState::new(config, common::pool(&url).await),
+        common::set_up(tivio::AppState::new(config, common::pool(&url).await)),
         Router::new(),
     );
     let (a, _) = common::create_user(&url).await;

@@ -37,6 +37,7 @@ use crate::providers::jellyfin::JellyfinIndexCache;
 use crate::providers::plex::PlexIndexCache;
 use crate::providers::xtream::XtreamIndexCache;
 use crate::session::LoginLimiter;
+use crate::session::root::RootState;
 use crate::sync_api::SyncClient;
 use crate::tmdb::Tmdb;
 
@@ -48,6 +49,8 @@ pub struct AppState {
     /// Nuvio sync data through the gateway, with the user's own token.
     pub sync_api: SyncClient,
     pub login_limiter: Arc<LoginLimiter>,
+    /// Root account: setup mode, setup code and its brake.
+    pub root: Arc<RootState>,
     /// Library indexes and the TMDB client, shared by all add-on requests.
     pub jellyfin_index: Arc<JellyfinIndexCache>,
     pub plex_index: Arc<PlexIndexCache>,
@@ -66,12 +69,14 @@ impl AppState {
         );
         let tmdb = Arc::new(Tmdb::new(config.tmdb_api_key.clone()));
         let sync_api = SyncClient::new(&config.gateway_url, &config.anon_key);
+        let root = Arc::new(RootState::new(config.setup_code_file.clone()));
         AppState {
             config: Arc::new(config),
             db,
             gotrue,
             sync_api,
             login_limiter: Arc::new(LoginLimiter::new()),
+            root,
             jellyfin_index: Arc::default(),
             plex_index: Arc::default(),
             xtream_index: Arc::default(),
@@ -87,7 +92,7 @@ impl AppState {
 /// not behind it either (it is authenticated by the key in its path).
 pub fn app(state: AppState, manage: Router<AppState>) -> Router {
     Router::new()
-        .route("/manage/healthz", get(healthz))
+        .route(session::HEALTH_PATH, get(healthz))
         .merge(manage)
         // Inside the session middleware: it needs the authenticated session.
         .layer(middleware::from_fn_with_state(

@@ -154,6 +154,15 @@ case " $TIVIO_BACKUP_SCHEMAS " in
     *" vault "*|*" pgsodium "*) fail "the backup holds pgsodium-encrypted schemas" ;;
     *) pass "the backup schemas hold no pgsodium/Vault data" ;;
 esac
+# Root sessions never travel with a backup; the Root account does.
+case " $TIVIO_BACKUP_SKIP_DATA " in
+    *" tivio_private.root_sessions "*) pass "the backup leaves out the Root sessions" ;;
+    *) fail "the backup would hold tivio_private.root_sessions" ;;
+esac
+case " $TIVIO_BACKUP_SKIP_DATA " in
+    *" tivio_private.root_account "*) fail "the backup leaves out the Root account" ;;
+    *) pass "the backup keeps the Root account" ;;
+esac
 
 # --- tivio_verify_backup -----------------------------------------------------
 

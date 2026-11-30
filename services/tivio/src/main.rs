@@ -1,5 +1,6 @@
-use anyhow::Context;
+use anyhow::{Context, bail};
 use tivio::config::Config;
+use tivio::session::root;
 use tivio::{AppState, db};
 use tracing_subscriber::EnvFilter;
 
@@ -7,12 +8,13 @@ fn main() -> anyhow::Result<()> {
     match std::env::args().nth(1).as_deref() {
         None => serve(),
         Some("healthcheck") => healthcheck(),
+        Some("root-password") => root_password(std::env::args().skip(2).collect()),
         Some("--version" | "version") => {
             println!("tivio {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         Some(other) => anyhow::bail!(
-            "unbekannter Befehl {other:?} (ohne Argument: Dienst starten; healthcheck; --version)"
+            "unbekannter Befehl {other:?} (ohne Argument: Dienst starten; healthcheck; root-password [--generate]; --version)"
         ),
     }
 }
@@ -25,6 +27,64 @@ fn healthcheck() -> anyhow::Result<()> {
         eprintln!("unhealthy: {e:#}");
         std::process::exit(1);
     }
+    Ok(())
+}
+
+/// `tivio root-password [--generate]`: sets a new Root password and signs
+/// Root out everywhere. The password comes from the first line of stdin
+/// (never from the command line); with `--generate` a random one is created
+/// and printed once on stdout. Needs `DATABASE_URL`; fails while no Root
+/// exists.
+#[tokio::main(flavor = "current_thread")]
+async fn root_password(args: Vec<String>) -> anyhow::Result<()> {
+    let generate = match args.as_slice() {
+        [] => false,
+        [flag] if flag == "--generate" => true,
+        _ => bail!(
+            "Aufruf: tivio root-password [--generate] (ohne --generate: neues Passwort als erste Zeile auf stdin)"
+        ),
+    };
+    let url = std::env::var("DATABASE_URL")
+        .ok()
+        .filter(|url| !url.trim().is_empty())
+        .context("DATABASE_URL ist nicht gesetzt")?;
+    let pool = db::connect(&url)
+        .await
+        .context("Datenbankverbindung fehlgeschlagen")?;
+    if !root::exists(&pool).await? {
+        bail!(
+            "Es gibt noch kein Root-Konto: zuerst die Einrichtung unter /manage/einrichtung abschließen"
+        );
+    }
+    let password = if generate {
+        root::generate_code()
+    } else {
+        let mut line = String::new();
+        std::io::stdin()
+            .read_line(&mut line)
+            .context("Passwort konnte nicht von stdin gelesen werden")?;
+        line.trim_end_matches(['\r', '\n']).to_owned()
+    };
+    if !root::valid_password(&password) {
+        bail!(
+            "Das Passwort muss {} bis {} Zeichen lang sein",
+            root::PASSWORD_MIN,
+            root::PASSWORD_MAX
+        );
+    }
+    let hash = {
+        let password = password.clone();
+        tokio::task::spawn_blocking(move || root::hash_password(&password)).await?
+    };
+    if !root::reset_password(&pool, &hash).await? {
+        bail!(
+            "Es gibt noch kein Root-Konto: zuerst die Einrichtung unter /manage/einrichtung abschließen"
+        );
+    }
+    if generate {
+        println!("{password}");
+    }
+    eprintln!("Root-Passwort geändert; alle Root-Sitzungen sind abgemeldet.");
     Ok(())
 }
 
@@ -46,16 +106,14 @@ async fn serve() -> anyhow::Result<()> {
         .await
         .context("Datenbankverbindung fehlgeschlagen")?;
 
-    // User accounts have no administration rights any more (Root account);
-    // the old setting grants nothing.
-    if config.bootstrap_admin_email.is_some() {
-        tracing::warn!(
-            "TIVIO_BOOTSTRAP_ADMIN_EMAIL wird nicht mehr ausgewertet: Konten erhalten keine Verwaltungsrechte"
-        );
-    }
-
     let listen = config.listen;
-    let app = tivio::app(AppState::new(config, pool), tivio::web::routes());
+    let state = AppState::new(config, pool);
+    // Without Root: setup code into the log and the code file.
+    root::prepare_setup(&state.root, &state.db)
+        .await
+        .context("Root-Konto konnte nicht geprüft werden")?;
+    tokio::task::spawn_blocking(root::warm_up).await?;
+    let app = tivio::app(state, tivio::web::routes());
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("bind {listen}"))?;

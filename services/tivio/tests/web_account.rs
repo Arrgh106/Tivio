@@ -143,7 +143,7 @@ async fn setup(test: &str) -> Option<Setup> {
     let gotrue = MockServer::start().await;
     let mut config = common::config(&db_url, &gotrue.uri());
     config.gateway_url = gateway.uri();
-    let state = tivio::AppState::new(config, common::pool(&db_url).await);
+    let state = common::set_up(tivio::AppState::new(config, common::pool(&db_url).await));
     let db = state.db.clone();
     let (user, email) = common::create_user(&db_url).await;
     Some(Setup {

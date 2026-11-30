@@ -1,17 +1,22 @@
 //! `GET/POST /manage/anmelden` and `POST /manage/abmelden`.
+//!
+//! One login form for both kinds of accounts: an entry with `@` is an
+//! e-mail address and goes to GoTrue, one without is the Root user name and
+//! is checked against the Root account (`session::root`). Both answer a
+//! failure with the same message and share the login brake.
 
 use askama::Template;
 use axum::Form;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
-use super::{OVERVIEW_PATH, layout, origin};
+use super::{OVERVIEW_PATH, ROOT_HOME, layout, origin};
 use crate::AppState;
 use crate::gotrue::GoTrueError;
 use crate::i18n::{Lang, Texts};
-use crate::session::{self, ClientIp, CurrentUser, SessionData, SessionTokens};
+use crate::session::{self, ClientIp, CurrentUser, RootSession, SessionData, SessionTokens, root};
 
 #[derive(Template)]
 #[template(path = "login.html")]
@@ -28,8 +33,11 @@ fn login_page(lang: Lang, status: StatusCode, email: &str, error: Option<&str>) 
     (status, layout::page(lang, t.login_title, None, body)).into_response()
 }
 
-/// The login form; signed-in accounts go straight to the overview.
-pub async fn form(lang: Lang, user: Option<CurrentUser>) -> Response {
+/// The login form; signed-in accounts go straight to their start page.
+pub async fn form(lang: Lang, root: Option<RootSession>, user: Option<CurrentUser>) -> Response {
+    if root.is_some() {
+        return Redirect::to(ROOT_HOME).into_response();
+    }
     if user.is_some() {
         return Redirect::to(OVERVIEW_PATH).into_response();
     }
@@ -38,6 +46,7 @@ pub async fn form(lang: Lang, user: Option<CurrentUser>) -> Response {
 
 #[derive(Deserialize)]
 pub struct LoginForm {
+    /// E-mail address of a user account, or the Root user name.
     #[serde(default)]
     email: String,
     #[serde(default)]
@@ -48,6 +57,7 @@ pub async fn submit(
     State(state): State<AppState>,
     lang: Lang,
     ClientIp(ip): ClientIp,
+    SessionTokens(user_tokens): SessionTokens,
     headers: HeaderMap,
     Form(form): Form<LoginForm>,
 ) -> Response {
@@ -61,7 +71,7 @@ pub async fn submit(
     if email.is_empty() || form.password.is_empty() {
         return login_page(lang, StatusCode::OK, email, Some(t.login_failed));
     }
-    // Reserve before asking GoTrue, so parallel guesses cannot pass the limit.
+    // Reserve before checking, so parallel guesses cannot pass the limit.
     let Some(attempt) = state.login_limiter.try_begin(ip, email) else {
         return login_page(
             lang,
@@ -70,12 +80,30 @@ pub async fn submit(
             Some(t.login_rate_limited),
         );
     };
+    if !email.contains('@') {
+        let login = RootLogin {
+            name: email,
+            password: &form.password,
+            user_tokens,
+            headers: &headers,
+        };
+        return root_login(&state, lang, ip, login, attempt).await;
+    }
     match state.gotrue.password_login(email, &form.password).await {
         Ok(tokens) => {
             attempt.succeeded();
+            // A user session replaces a Root session in this browser.
+            root::end_browser_session(&state.db, &headers).await;
             let cookie =
                 session::session_cookie(&state.config.secret_key, &SessionData::new(tokens));
-            ([(header::SET_COOKIE, cookie)], Redirect::to(OVERVIEW_PATH)).into_response()
+            (
+                AppendHeaders([
+                    (header::SET_COOKIE, cookie),
+                    (header::SET_COOKIE, root::clear_cookie()),
+                ]),
+                Redirect::to(OVERVIEW_PATH),
+            )
+                .into_response()
         }
         Err(GoTrueError::Rejected(status)) => {
             // Dropping the reservation counts it as a failed attempt.
@@ -97,20 +125,102 @@ pub async fn submit(
     }
 }
 
-/// Ends the session in GoTrue (best effort) and removes the cookie.
+/// A login with a Root user name.
+struct RootLogin<'a> {
+    name: &'a str,
+    password: &'a str,
+    /// The user session of the browser, if any: it ends with the Root login.
+    user_tokens: Option<session::Tokens>,
+    /// The request's headers: a Root session it carries is replaced.
+    headers: &'a HeaderMap,
+}
+
+/// Login with the Root user name. A wrong name and a wrong password get the
+/// same answer as a failed user login, after the same work (see
+/// [`root::check_login`]).
+async fn root_login(
+    state: &AppState,
+    lang: Lang,
+    ip: std::net::IpAddr,
+    login: RootLogin<'_>,
+    attempt: session::LoginAttempt<'_>,
+) -> Response {
+    let t = lang.texts();
+    let unavailable = || {
+        login_page(
+            lang,
+            StatusCode::SERVICE_UNAVAILABLE,
+            login.name,
+            Some(t.login_unavailable),
+        )
+    };
+    match root::check_login(&state.db, login.name, login.password).await {
+        Ok(true) => attempt.succeeded(),
+        Ok(false) => {
+            drop(attempt);
+            tracing::info!(%ip, "Anmeldung abgelehnt");
+            return login_page(lang, StatusCode::OK, login.name, Some(t.login_failed));
+        }
+        Err(e) => {
+            attempt.succeeded();
+            tracing::error!(error = %e, "Root-Anmeldung: Datenbank nicht verfügbar");
+            return unavailable();
+        }
+    }
+    let token = match root::create_session(&state.db).await {
+        Ok(token) => token,
+        Err(e) => {
+            tracing::error!(error = %e, "Root-Sitzung konnte nicht angelegt werden");
+            return unavailable();
+        }
+    };
+    root::end_browser_session(&state.db, login.headers).await;
+    tracing::info!(%ip, "Root angemeldet");
+    // A Root session replaces a user session in this browser.
+    if let Some(tokens) = login.user_tokens
+        && let Err(e) = state.gotrue.logout(&tokens.access_token).await
+    {
+        tracing::info!(error = %e, "Abmeldung bei GoTrue fehlgeschlagen, Cookie wird trotzdem entfernt");
+    }
+    root_signed_in(&token)
+}
+
+/// The answer that signs Root in: Root cookie, user session cookies removed,
+/// on to the administration. Also used by the setup page.
+pub(super) fn root_signed_in(token: &str) -> Response {
+    (
+        AppendHeaders([
+            (header::SET_COOKIE, root::cookie(token)),
+            (header::SET_COOKIE, session::clear_cookie()),
+            (header::SET_COOKIE, super::active_profile::clear_cookie()),
+        ]),
+        Redirect::to(ROOT_HOME),
+    )
+        .into_response()
+}
+
+/// Ends the session (Root: its row; a user: in GoTrue, best effort) and
+/// removes the cookies.
 pub async fn logout(
     State(state): State<AppState>,
+    root: Option<RootSession>,
     SessionTokens(tokens): SessionTokens,
 ) -> Response {
+    if let Some(root) = root
+        && let Err(e) = root.end(&state.db).await
+    {
+        tracing::warn!(error = %e, "Root-Sitzung konnte nicht beendet werden, Cookie wird trotzdem entfernt");
+    }
     if let Some(tokens) = tokens
         && let Err(e) = state.gotrue.logout(&tokens.access_token).await
     {
         tracing::info!(error = %e, "Abmeldung bei GoTrue fehlgeschlagen, Cookie wird trotzdem entfernt");
     }
     (
-        axum::response::AppendHeaders([
+        AppendHeaders([
             (header::SET_COOKIE, session::clear_cookie()),
             (header::SET_COOKIE, super::active_profile::clear_cookie()),
+            (header::SET_COOKIE, root::clear_cookie()),
         ]),
         Redirect::to(session::LOGIN_PATH),
     )

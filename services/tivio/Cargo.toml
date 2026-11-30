@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 aes-gcm = "0.10"
 anyhow = "1"
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
 askama = "0.14"
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "form", "json", "matched-path", "multipart"] }
@@ -36,6 +37,13 @@ jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bun
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
 wiremock = "0.6"
+
+# Argon2 is slow without optimisation; tests hash Root passwords.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 codegen-units = 1

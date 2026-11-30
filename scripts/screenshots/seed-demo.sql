@@ -27,7 +27,10 @@ INSERT INTO tivio.accounts_meta (user_id, display_name, created_by) VALUES
     ('00000000-0000-4000-a000-00000000a004', 'Ben', '00000000-0000-4000-a000-00000000a001');
 
 -- No account has administration rights (migration 19); the administration
--- pages belong to the Root account.
+-- pages belong to the Root account: user name root, password
+-- demo-root-password (Argon2id, as src/session/root.rs hashes it).
+INSERT INTO tivio_private.root_account (username, password_hash) VALUES
+    ('root', '$argon2id$v=19$m=19456,t=2,p=1$lJcVAJrGlfcH0yl/5nOMZw$CeAicdyuXY/XyyY+5xxyuAVGdHF8nwVCR5t1v5cD0mc');
 
 -- Profiles: Anna, Ben and Kinder in Anna's account; Opa and Oma at the
 -- grandparents; one each for the neighbours and for Ben's account.

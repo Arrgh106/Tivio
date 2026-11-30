@@ -1713,7 +1713,7 @@ async fn guarded_setup(test: &str) -> Option<(String, tivio::AppState)> {
     let db_url = common::db_url(test)?;
     let mut config = common::config(&db_url, "http://127.0.0.1:9");
     config.allow_private_sources = false;
-    let state = tivio::AppState::new(config, common::pool(&db_url).await);
+    let state = common::set_up(tivio::AppState::new(config, common::pool(&db_url).await));
     Some((db_url, state))
 }
 

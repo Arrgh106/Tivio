@@ -16,6 +16,7 @@ pub mod origin;
 pub mod plugins;
 pub mod profiles;
 pub mod settings;
+pub mod setup;
 pub mod sources;
 pub mod sync;
 pub mod sync_data;
@@ -36,6 +37,8 @@ use crate::session::{CsrfToken, CurrentAccount};
 pub const STATIC_PREFIX: &str = concat!("/manage/static/", env!("CARGO_PKG_VERSION"));
 /// Where a successful login lands.
 pub const OVERVIEW_PATH: &str = "/manage";
+/// Where Root lands after setup and login: the administration.
+pub const ROOT_HOME: &str = "/manage/verwaltung";
 
 /// Page routes; they run behind the session and CSRF middleware.
 pub fn routes() -> Router<AppState> {
@@ -59,6 +62,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             crate::session::LOGIN_PATH,
             get(login::form).post(login::submit),
+        )
+        .route(
+            crate::session::SETUP_PATH,
+            get(setup::form).post(setup::submit),
         )
         .route("/manage/abmelden", post(login::logout))
         .layer(middleware::map_response(layout::security_headers))

@@ -1,0 +1,51 @@
+<div class="auth-page">
+<section class="auth-shell" aria-labelledby="auth-title">
+  <header class="auth-intro">
+    <h1 id="auth-title" class="auth-title">{{ t.setup_heading }}</h1>
+    {% if form %}
+    <p class="auth-description">{{ t.setup_subtitle }}</p>
+    {% endif %}
+  </header>
+
+  {% if let Some(error) = error %}
+  <p role="alert" class="alert-danger mt-7">{{ error }}</p>
+  {% endif %}
+
+  {% if form %}
+  <form method="post" action="/manage/einrichtung" class="auth-form">
+    <div>
+      <label for="code" class="field-label">{{ t.setup_code }}</label>
+      <input id="code" name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" required
+             aria-describedby="code-hint" class="field-input field-input-auth font-mono" autofocus>
+      <p id="code-hint" class="field-hint">{{ t.setup_code_hint }}</p>
+    </div>
+    <div>
+      <label for="username" class="field-label">{{ t.setup_username }}</label>
+      <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required
+             minlength="{{ username_min }}" maxlength="{{ username_max }}" pattern="[a-z0-9._\-]+"
+             value="{{ username }}" aria-describedby="username-hint" class="field-input field-input-auth">
+      <p id="username-hint" class="field-hint">{{ t.setup_username_hint }}</p>
+    </div>
+    <div>
+      <label for="password" class="field-label">{{ t.field_new_password }}</label>
+      <input id="password" name="password" type="password" autocomplete="new-password" required
+             minlength="{{ password_min }}" maxlength="{{ password_max }}"
+             aria-describedby="password-hint" class="field-input field-input-auth">
+      <p id="password-hint" class="field-hint">{{ t.setup_password_hint }}</p>
+    </div>
+    <div>
+      <label for="password_confirm" class="field-label">{{ t.field_password_confirm }}</label>
+      <input id="password_confirm" name="password_confirm" type="password" autocomplete="new-password" required
+             minlength="{{ password_min }}" maxlength="{{ password_max }}" class="field-input field-input-auth">
+    </div>
+    <div class="pt-3">
+      <button type="submit" class="btn-block">{{ t.setup_submit }}</button>
+    </div>
+  </form>
+  {% else %}
+  <p class="mt-7"><a href="/manage/anmelden" class="btn-block">{{ t.to_login }}</a></p>
+  {% endif %}
+
+  <p class="auth-note">{{ t.setup_footnote }}</p>
+</section>
+</div>

@@ -11,7 +11,7 @@
     {% endif %}
     <div>
       <label for="email" class="field-label">{{ t.login_email }}</label>
-      <input id="email" name="email" type="email" autocomplete="email" required
+      <input id="email" name="email" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required
              value="{{ email }}" placeholder="{{ t.login_email_placeholder }}"
              class="field-input field-input-auth"{% if email.is_empty() %} autofocus{% endif %}>
     </div>

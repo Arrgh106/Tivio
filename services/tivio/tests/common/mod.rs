@@ -52,7 +52,7 @@ pub fn config(db_url: &str, gotrue_url: &str) -> Config {
         secret_key: SECRET_KEY,
         public_url: "https://tivio.example".to_owned(),
         tmdb_api_key: None,
-        bootstrap_admin_email: None,
+        setup_code_file: None,
         listen: "127.0.0.1:0".parse().unwrap(),
         proxy_hops: 1,
         // The fixtures talk to wiremock on 127.0.0.1; the SSRF tests switch
@@ -70,15 +70,49 @@ pub async fn pool(db_url: &str) -> PgPool {
         .expect("connect to test database")
 }
 
+/// State of a set-up service: Root counts as existing, so the pages are not
+/// sent to the setup page (the root tests in `web_root.rs` build their state
+/// without this).
 pub async fn state(db_url: &str, gotrue_url: &str) -> AppState {
-    AppState::new(config(db_url, gotrue_url), pool(db_url).await)
+    set_up(AppState::new(
+        config(db_url, gotrue_url),
+        pool(db_url).await,
+    ))
+}
+
+/// Marks Root as existing in `state` (see [`state`]).
+pub fn set_up(state: AppState) -> AppState {
+    state.root.mark_exists();
+    state
+}
+
+/// A signed-in Root browser: `cookie` for the `Cookie` header and the CSRF
+/// token of the session (form field `csrf` or header `X-CSRF-Token`).
+/// Needs no Root account row: the session is what the pages check.
+pub struct RootBrowser {
+    pub cookie: String,
+    pub csrf: String,
+    /// The session token (the value of the `tivio_root` cookie).
+    pub token: String,
+}
+
+/// Starts a Root session in the database (see `tivio::session::RootSession`).
+pub async fn root_browser(pool: &PgPool) -> RootBrowser {
+    let token = tivio::session::root::create_session(pool)
+        .await
+        .expect("create root session");
+    RootBrowser {
+        cookie: format!("{}={token}", tivio::session::root::COOKIE_NAME),
+        csrf: tivio::session::csrf_token(&SECRET_KEY, &tivio::session::root::csrf_basis(&token)),
+        token,
+    }
 }
 
 /// State whose pool never connects: for tests that must not reach the database.
 pub fn lazy_state(gotrue_url: &str) -> AppState {
     let url = "postgres://nobody:nothing@127.0.0.1:9/none";
     let pool = PgPoolOptions::new().connect_lazy(url).unwrap();
-    AppState::new(config(url, gotrue_url), pool)
+    set_up(AppState::new(config(url, gotrue_url), pool))
 }
 
 /// Creates a confirmed user in `auth.users` and returns its id and e-mail address.

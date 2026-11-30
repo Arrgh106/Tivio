@@ -804,7 +804,7 @@ async fn setup_gateway(test: &str) -> Option<GatewaySetup> {
     let gateway = MockServer::start().await;
     let mut config = common::config(&db_url, "http://127.0.0.1:9");
     config.gateway_url = gateway.uri();
-    let state = tivio::AppState::new(config, common::pool(&db_url).await);
+    let state = common::set_up(tivio::AppState::new(config, common::pool(&db_url).await));
     let (user, _) = common::create_user(&db_url).await;
     let token = common::access_token(user, 3600);
     let session = SessionData::new(Tokens {

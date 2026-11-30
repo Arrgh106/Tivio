@@ -111,7 +111,7 @@ async fn setup_with(test: &str, allow_private: bool) -> Option<Setup> {
     let mut config = common::config(&db_url, &gotrue.uri());
     config.gateway_url = gateway.uri();
     config.allow_private_sources = allow_private;
-    let state = tivio::AppState::new(config, common::pool(&db_url).await);
+    let state = common::set_up(tivio::AppState::new(config, common::pool(&db_url).await));
     let (user, _) = common::create_user(&db_url).await;
     let b = browser(user);
     Some(Setup {

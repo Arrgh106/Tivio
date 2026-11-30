@@ -37,7 +37,9 @@
 #
 # Backup format 2, one directory tivio-<UTC time>-<6 hex>:
 #   database.dump        pg_dump --format=custom --data-only of
-#                        TIVIO_BACKUP_SCHEMAS
+#                        TIVIO_BACKUP_SCHEMAS, without the rows of
+#                        TIVIO_BACKUP_SKIP_DATA (Root sessions: a restore
+#                        signs Root out; the Root account itself is kept)
 #   storage.tar.gz       the files of the Storage API (file backend)
 #   storage-xattrs.jsonl the user.* extended attributes of those files
 #                        (storage-xattrs.js dump): Storage keeps each
@@ -118,6 +120,9 @@ tivio_require_space() {
 }
 TIVIO_BACKUP_XATTRS=storage-xattrs.jsonl
 TIVIO_BACKUP_SCHEMAS="public auth storage tivio_private tivio_migrations tivio"
+# Tables of those schemas whose rows never go into a backup. The restore
+# empties them like every other table (tivio_truncate_sql).
+TIVIO_BACKUP_SKIP_DATA="tivio_private.root_sessions"
 TIVIO_FINGERPRINT_KEYS="JWT_SECRET ANON_KEY TIVIO_SECRET_KEY"
 TIVIO_FINGERPRINT_VERSION=v1
 
@@ -174,7 +179,8 @@ tivio_dump_database() {
         --data-only \
         --no-owner \
         --no-privileges \
-        $(for dump_schema in $TIVIO_BACKUP_SCHEMAS; do printf -- '--schema=%s\n' "$dump_schema"; done)
+        $(for dump_schema in $TIVIO_BACKUP_SCHEMAS; do printf -- '--schema=%s\n' "$dump_schema"; done) \
+        $(for skip_table in $TIVIO_BACKUP_SKIP_DATA; do printf -- '--exclude-table-data=%s\n' "$skip_table"; done)
 }
 
 # tivio_truncate_sql: SQL that empties every table of the backed-up schemas.

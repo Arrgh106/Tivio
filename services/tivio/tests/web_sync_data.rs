@@ -104,7 +104,7 @@ async fn setup_with(test: &str, tmdb_key: Option<&str>) -> Option<Setup> {
     let tmdb = MockServer::start().await;
     let mut config = common::config(&db_url, &gotrue.uri());
     config.gateway_url = gateway.uri();
-    let mut state = tivio::AppState::new(config, common::pool(&db_url).await);
+    let mut state = common::set_up(tivio::AppState::new(config, common::pool(&db_url).await));
     state.tmdb = std::sync::Arc::new(tivio::tmdb::Tmdb::with_base_url(
         tmdb_key.map(str::to_owned),
         tmdb.uri().parse().unwrap(),

@@ -1,0 +1,519 @@
+//! The Root account: credentials, the one-time setup code and Root sessions.
+//!
+//! Root belongs to Tivio, not to GoTrue (`tivio_private.root_account`, a
+//! singleton). Its password is stored as an Argon2id hash (default
+//! parameters of the `argon2` crate: 19 MiB, 2 passes, 1 lane). Root
+//! sessions are server-side rows in `tivio_private.root_sessions`: the
+//! browser holds a random token in the [`COOKIE_NAME`] cookie, the database
+//! only its SHA-256 hash. A session ends [`SESSION_MAX_SECS`] after login or
+//! after [`SESSION_IDLE_SECS`] without a request, and resetting the password
+//! ([`reset_password`]) ends all of them.
+//!
+//! While no Root exists, the service is in setup mode: [`prepare_setup`]
+//! creates a random setup code at startup, writes it to
+//! `TIVIO_SETUP_CODE_FILE` (mode 0600) and logs it in exactly one marked
+//! line; whoever knows it creates Root on `/manage/einrichtung`
+//! (`crate::web::setup`).
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
+
+use argon2::Argon2;
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use axum::http::{HeaderMap, header};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+
+use super::LoginLimiter;
+
+/// Cookie of a Root session (random token, hex).
+pub const COOKIE_NAME: &str = "tivio_root";
+/// A Root session ends this long after login, whatever happens.
+pub const SESSION_MAX_SECS: i64 = 12 * 60 * 60;
+/// A Root session ends after this long without a request.
+pub const SESSION_IDLE_SECS: i64 = 2 * 60 * 60;
+/// Shortest and longest Root user name (characters `a-z 0-9 . _ -`).
+pub const USERNAME_MIN: usize = 3;
+pub const USERNAME_MAX: usize = 32;
+/// Shortest Root password (characters).
+pub const PASSWORD_MIN: usize = 12;
+/// Longest Root password (characters): bounds the hashing work per request.
+pub const PASSWORD_MAX: usize = 256;
+/// The user name the setup page suggests.
+pub const DEFAULT_USERNAME: &str = "root";
+
+/// Characters of setup codes and generated passwords: digits and capitals
+/// without 0, 1, I and O, which are easily mixed up. 32 characters, so
+/// every character carries 5 bits.
+const CODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+/// Characters of a setup code: 32 × 5 = 160 random bits.
+const CODE_CHARS: usize = 32;
+/// Characters per group (`XXXX-XXXX-…`).
+const CODE_GROUP: usize = 4;
+
+// ---------------------------------------------------------------------------
+// User name and password rules
+// ---------------------------------------------------------------------------
+
+/// The user name as it is stored and compared: trimmed, lower case.
+pub fn normalize_username(input: &str) -> String {
+    input.trim().to_lowercase()
+}
+
+/// Whether a (normalized) user name is allowed: 3–32 characters of
+/// `a-z 0-9 . _ -`. In particular it never contains `@`, so the login page
+/// tells it apart from an e-mail address.
+pub fn valid_username(name: &str) -> bool {
+    (USERNAME_MIN..=USERNAME_MAX).contains(&name.chars().count())
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
+/// Whether a new Root password is long enough and not absurdly long.
+pub fn valid_password(password: &str) -> bool {
+    (PASSWORD_MIN..=PASSWORD_MAX).contains(&password.chars().count())
+}
+
+/// Argon2id hash (PHC string) of `password` with a random salt.
+pub fn hash_password(password: &str) -> String {
+    let salt =
+        SaltString::encode_b64(&rand::random::<[u8; 16]>()).expect("16 bytes are a valid salt");
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .expect("Argon2 accepts every password")
+        .to_string()
+}
+
+/// Whether `password` matches the PHC string `hash`; `false` for an
+/// unreadable hash.
+pub fn verify_password(hash: &str, password: &str) -> bool {
+    match PasswordHash::new(hash) {
+        Ok(parsed) => Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// A hash no password is known for: checked when the user name is wrong or
+/// no Root exists, so those answers take as long as a wrong password.
+static DUMMY_HASH: LazyLock<String> =
+    LazyLock::new(|| hash_password(&hex::encode(rand::random::<[u8; 32]>())));
+
+/// Computes the stand-in hash ahead of the first login (see `DUMMY_HASH`).
+pub fn warm_up() {
+    LazyLock::force(&DUMMY_HASH);
+}
+
+/// A random code in groups of four (`XXXX-XXXX-…`, 160 bits): the setup code
+/// and the passwords `root-password --generate` creates.
+pub fn generate_code() -> String {
+    let bytes: [u8; CODE_CHARS] = rand::random();
+    let chars: Vec<char> = bytes
+        .iter()
+        .map(|b| char::from(CODE_ALPHABET[usize::from(b & 31)]))
+        .collect();
+    chars
+        .chunks(CODE_GROUP)
+        .map(|group| group.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// A presented setup code without separators and in capitals, so spaces,
+/// dashes and lower case do not matter.
+fn normalize_code(code: &str) -> String {
+    code.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// The account
+// ---------------------------------------------------------------------------
+
+/// Whether the Root account exists.
+pub async fn exists(pool: &PgPool) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tivio_private.root_account)")
+        .fetch_one(pool)
+        .await
+}
+
+/// Creates Root. `false` if it already exists: the singleton key lets
+/// exactly one of several concurrent setups win.
+pub async fn create(pool: &PgPool, username: &str, password_hash: &str) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "INSERT INTO tivio_private.root_account (username, password_hash)
+         VALUES ($1, $2) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(username)
+    .bind(password_hash)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Checks a Root login. Unknown name, missing Root and wrong password are
+/// indistinguishable: the password is always checked against a hash (the
+/// stand-in one if needed), off the async workers.
+pub async fn check_login(pool: &PgPool, username: &str, password: &str) -> sqlx::Result<bool> {
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT username, password_hash FROM tivio_private.root_account")
+            .fetch_optional(pool)
+            .await?;
+    let presented = normalize_username(username);
+    let (name_ok, hash) = match row {
+        Some((name, hash)) => (same_digest(&name, &presented), hash),
+        None => (false, DUMMY_HASH.clone()),
+    };
+    let password = password.to_owned();
+    let password_ok = tokio::task::spawn_blocking(move || verify_password(&hash, &password))
+        .await
+        .unwrap_or(false);
+    Ok(name_ok && password_ok)
+}
+
+/// Compares two strings through their SHA-256 digests (no early exit on
+/// the first differing character of the secret).
+fn same_digest(a: &str, b: &str) -> bool {
+    Sha256::digest(a.as_bytes()) == Sha256::digest(b.as_bytes())
+}
+
+/// Sets a new Root password and ends every Root session, in one
+/// transaction. `false` (nothing changed) if no Root exists.
+pub async fn reset_password(pool: &PgPool, password_hash: &str) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let updated = sqlx::query(
+        "UPDATE tivio_private.root_account
+            SET password_hash = $1, password_changed_at = now()",
+    )
+    .bind(password_hash)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    sqlx::query("DELETE FROM tivio_private.root_sessions")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+// ---------------------------------------------------------------------------
+// Sessions
+// ---------------------------------------------------------------------------
+
+/// SHA-256 of a session token: what the database stores.
+pub fn token_hash(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
+}
+
+/// Starts a Root session and returns its token (for [`cookie`]). Expired
+/// sessions are removed on the way.
+pub async fn create_session(pool: &PgPool) -> sqlx::Result<String> {
+    let token = hex::encode(rand::random::<[u8; 32]>());
+    sqlx::query(
+        "DELETE FROM tivio_private.root_sessions
+          WHERE expires_at <= now() OR last_seen_at <= now() - make_interval(secs => $1)",
+    )
+    .bind(SESSION_IDLE_SECS as f64)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO tivio_private.root_sessions (token_hash, expires_at)
+         VALUES ($1, now() + make_interval(secs => $2))",
+    )
+    .bind(token_hash(&token).as_slice())
+    .bind(SESSION_MAX_SECS as f64)
+    .execute(pool)
+    .await?;
+    Ok(token)
+}
+
+/// Whether the token names a live Root session; marks it as used. A session
+/// past its end or idle for too long does not count (and is left for the
+/// clean-up in [`create_session`]).
+pub async fn touch_session(pool: &PgPool, token: &str) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE tivio_private.root_sessions SET last_seen_at = now()
+          WHERE token_hash = $1
+            AND expires_at > now()
+            AND last_seen_at > now() - make_interval(secs => $2)",
+    )
+    .bind(token_hash(token).as_slice())
+    .bind(SESSION_IDLE_SECS as f64)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Ends one Root session.
+pub async fn delete_session(pool: &PgPool, token: &str) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM tivio_private.root_sessions WHERE token_hash = $1")
+        .bind(token_hash(token).as_slice())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Ends the Root session whose cookie the request carries, if any (best
+/// effort: a failure only leaves a row that expires on its own). For a login
+/// as a user account, which replaces a Root session in the browser.
+pub async fn end_browser_session(pool: &PgPool, headers: &HeaderMap) {
+    if let Some(token) = cookie_value(headers)
+        && let Err(e) = delete_session(pool, token).await
+    {
+        tracing::warn!(error = %e, "Root-Sitzung konnte nicht beendet werden");
+    }
+}
+
+/// `Set-Cookie` value carrying a Root session token.
+pub fn cookie(token: &str) -> String {
+    format!(
+        "{COOKIE_NAME}={token}; Max-Age={SESSION_MAX_SECS}; {}",
+        super::COOKIE_FLAGS
+    )
+}
+
+/// `Set-Cookie` value that removes the Root cookie.
+pub fn clear_cookie() -> String {
+    format!("{COOKIE_NAME}=; Max-Age=0; {}", super::COOKIE_FLAGS)
+}
+
+/// The Root token of a request's cookies, if it looks like one (64 hex
+/// characters; anything else is not looked up).
+pub fn cookie_value(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|pair| pair.trim().strip_prefix(COOKIE_NAME)?.strip_prefix('='))
+        .filter(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The value the CSRF token of a Root session is derived from (see
+/// [`super::csrf_token`]): fixed for the session, unknown without its token,
+/// and distinct from every user session id.
+pub fn csrf_basis(token: &str) -> String {
+    format!("root:{}", hex::encode(token_hash(token)))
+}
+
+// ---------------------------------------------------------------------------
+// Setup mode
+// ---------------------------------------------------------------------------
+
+/// Root state of the running service (part of [`crate::AppState`]).
+pub struct RootState {
+    /// Set once Root is known to exist; Root is never deleted, so it never
+    /// goes back.
+    exists: AtomicBool,
+    /// The setup code while no Root exists (normalized form, see
+    /// `normalize_code`).
+    code: Mutex<Option<String>>,
+    /// `TIVIO_SETUP_CODE_FILE`.
+    code_file: Option<PathBuf>,
+    /// Brake for wrong setup codes: 5 per client in 5 minutes, 20 in
+    /// 15 minutes over all clients (a [`LoginLimiter`] with one fixed key).
+    pub setup_limiter: LoginLimiter,
+}
+
+/// The fixed "e-mail" of the setup brake (see [`RootState::setup_limiter`]).
+pub const SETUP_LIMIT_KEY: &str = "tivio-einrichtung";
+
+impl RootState {
+    pub fn new(code_file: Option<PathBuf>) -> RootState {
+        RootState {
+            exists: AtomicBool::new(false),
+            code: Mutex::new(None),
+            code_file,
+            setup_limiter: LoginLimiter::new(),
+        }
+    }
+
+    /// Records that Root exists: the setup page is gone for good. Tests
+    /// that do not deal with the setup call it on their state (see
+    /// `tests/common`).
+    pub fn mark_exists(&self) {
+        self.exists.store(true, Ordering::Release);
+    }
+
+    /// Whether Root exists; asks the database until it does.
+    pub async fn is_set_up(&self, pool: &PgPool) -> sqlx::Result<bool> {
+        if self.exists.load(Ordering::Acquire) {
+            return Ok(true);
+        }
+        let exists = exists(pool).await?;
+        if exists {
+            self.finish_setup();
+        }
+        Ok(exists)
+    }
+
+    /// Whether `presented` is the current setup code.
+    pub fn check_code(&self, presented: &str) -> bool {
+        let presented = normalize_code(presented);
+        let code = self.code.lock().expect("setup code lock");
+        code.as_deref()
+            .is_some_and(|code| !presented.is_empty() && same_digest(code, &presented))
+    }
+
+    /// Root exists: the code becomes invalid and its file goes away.
+    pub fn finish_setup(&self) {
+        self.mark_exists();
+        self.code.lock().expect("setup code lock").take();
+        if let Some(path) = &self.code_file {
+            remove_code_file(path);
+        }
+    }
+
+    /// Sets a new setup code (startup without Root) and writes its file.
+    fn start_setup(&self) -> String {
+        let code = generate_code();
+        *self.code.lock().expect("setup code lock") = Some(normalize_code(&code));
+        if let Some(path) = &self.code_file {
+            match write_code_file(path, &code) {
+                Ok(()) => {
+                    tracing::info!(file = %path.display(), "Einrichtungscode-Datei geschrieben")
+                }
+                Err(e) => tracing::error!(
+                    error = %e,
+                    file = %path.display(),
+                    "Einrichtungscode-Datei konnte nicht geschrieben werden; der Code steht nur im Log"
+                ),
+            }
+        }
+        code
+    }
+}
+
+/// At startup: with Root, removes a leftover code file; without, creates the
+/// setup code, writes its file and logs it in exactly one marked line (the
+/// only log entry that ever carries a secret, see the spec).
+pub async fn prepare_setup(state: &RootState, pool: &PgPool) -> sqlx::Result<()> {
+    if state.is_set_up(pool).await? {
+        if let Some(path) = &state.code_file {
+            remove_code_file(path);
+        }
+        return Ok(());
+    }
+    let code = state.start_setup();
+    tracing::warn!(
+        "==== TIVIO EINRICHTUNGSCODE: {code} ==== Noch kein Root-Konto: /manage/einrichtung öffnen und diesen Code eingeben."
+    );
+    Ok(())
+}
+
+/// Writes the code file with mode 0600 (through a temporary file in the same
+/// directory, so a reader never sees half a code).
+fn write_code_file(path: &Path, code: &str) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&tmp)?;
+    file.write_all(format!("{code}\n").as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)
+}
+
+fn remove_code_file(path: &Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => tracing::info!(file = %path.display(), "Einrichtungscode-Datei entfernt"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(
+            error = %e,
+            file = %path.display(),
+            "Einrichtungscode-Datei konnte nicht entfernt werden"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usernames() {
+        for ok in ["root", "abc", "a.b_c-d", "x1y2z3", &"a".repeat(32)] {
+            assert!(valid_username(ok), "{ok}");
+        }
+        for bad in ["", "ab", "Root", "ro ot", "root@x", "röot", &"a".repeat(33)] {
+            assert!(!valid_username(bad), "{bad}");
+        }
+        assert_eq!(normalize_username("  Root "), "root");
+    }
+
+    #[test]
+    fn passwords() {
+        assert!(!valid_password("elf-zeichen"));
+        assert!(valid_password("zwölf-zeichn"));
+        assert!(!valid_password(&"x".repeat(PASSWORD_MAX + 1)));
+        let hash = hash_password("richtig-und-lang");
+        assert!(hash.starts_with("$argon2id$"), "{hash}");
+        assert!(verify_password(&hash, "richtig-und-lang"));
+        assert!(!verify_password(&hash, "falsch-und-lang"));
+        assert!(!verify_password("kein-hash", "richtig-und-lang"));
+        assert_ne!(hash, hash_password("richtig-und-lang"), "salted");
+    }
+
+    #[test]
+    fn codes() {
+        let code = generate_code();
+        assert_eq!(code.len(), 32 + 7, "{code}");
+        assert_eq!(code.split('-').count(), 8);
+        assert!(code.split('-').all(|g| g.len() == 4));
+        assert!(
+            normalize_code(&code)
+                .bytes()
+                .all(|b| CODE_ALPHABET.contains(&b))
+        );
+        assert_ne!(code, generate_code());
+        assert_eq!(normalize_code(" abcd-efgh ijkl "), "ABCDEFGHIJKL");
+    }
+
+    #[test]
+    fn setup_code_check() {
+        let state = RootState::new(None);
+        assert!(!state.check_code(""), "no code yet");
+        let code = state.start_setup();
+        assert!(state.check_code(&code));
+        assert!(state.check_code(&code.to_lowercase().replace('-', " ")));
+        assert!(!state.check_code(""));
+        assert!(!state.check_code(&generate_code()));
+        state.finish_setup();
+        assert!(!state.check_code(&code), "invalid after setup");
+    }
+
+    #[test]
+    fn cookie_value_needs_a_token() {
+        let token = "ab".repeat(32);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            format!("tivio_session=x; {COOKIE_NAME}={token}")
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(cookie_value(&headers), Some(token.as_str()));
+        headers.insert(header::COOKIE, format!("{COOKIE_NAME}=zz").parse().unwrap());
+        assert_eq!(cookie_value(&headers), None);
+        assert!(cookie(&token).contains("HttpOnly; Secure; SameSite=Lax; Path=/manage"));
+        assert!(clear_cookie().contains("Max-Age=0"));
+    }
+}

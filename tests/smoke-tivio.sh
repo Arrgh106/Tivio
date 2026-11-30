@@ -67,5 +67,8 @@ for table in sources source_accesses profile_sources profile_addon_keys accounts
     printf '%s\n' "$toc" | grep -Eq "TABLE DATA tivio $table " || fail "backup lacks tivio.$table"
 done
 echo "OK  Backup contains schema tivio"
+printf '%s\n' "$toc" | grep -Eq "TABLE DATA tivio_private root_account " || fail "backup lacks tivio_private.root_account"
+printf '%s\n' "$toc" | grep -Eq "TABLE DATA tivio_private root_sessions " && fail "backup holds the Root sessions"
+echo "OK  Backup keeps the Root account, not its sessions"
 
 echo "Tivio smoke test passed."

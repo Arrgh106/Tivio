@@ -262,9 +262,12 @@ pub async fn submit(
         return response;
     }
     let session = session::session_cookie(&state.config.secret_key, &SessionData::new(tokens));
+    // A user session replaces a Root session in this browser.
+    session::root::end_browser_session(&state.db, &headers).await;
     let mut response = Redirect::to(OVERVIEW_PATH).into_response();
     append_cookie(&mut response, &session);
     append_cookie(&mut response, &clear_cookie());
+    append_cookie(&mut response, &session::root::clear_cookie());
     response
 }
 

@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use anyhow::{Context, anyhow, bail};
 
@@ -24,7 +25,10 @@ pub struct Config {
     pub secret_key: [u8; 32],
     pub public_url: String,
     pub tmdb_api_key: Option<String>,
-    pub bootstrap_admin_email: Option<String>,
+    /// Where the setup code is written while no Root exists
+    /// (`TIVIO_SETUP_CODE_FILE`, mode 0600, removed once Root exists); unset:
+    /// the code is only logged. See [`crate::session::root`].
+    pub setup_code_file: Option<PathBuf>,
     pub listen: SocketAddr,
     /// Number of reverse proxies in front of the service, Caddy included
     /// (TIVIO_PROXY_HOPS); decides which `X-Forwarded-For` entry is the client.
@@ -32,7 +36,7 @@ pub struct Config {
     /// DANGEROUS, for tests and local development only
     /// (`TIVIO_ALLOW_PRIVATE_SOURCES=true`): sources of every account may
     /// reach private and loopback addresses. By default only sources owned
-    /// by admins may (SSRF guard, see [`crate::net`]).
+    /// by Root may (SSRF guard, see [`crate::net`]).
     pub allow_private_sources: bool,
     /// Zone every time in the UI is shown and entered in (`TIVIO_TIMEZONE`,
     /// IANA name, default `Europe/Berlin`); stored and sent as UTC (R40).
@@ -81,7 +85,7 @@ impl Config {
                 .trim_end_matches('/')
                 .to_owned(),
             tmdb_api_key: optional("TMDB_API_KEY"),
-            bootstrap_admin_email: optional("TIVIO_BOOTSTRAP_ADMIN_EMAIL"),
+            setup_code_file: optional("TIVIO_SETUP_CODE_FILE").map(PathBuf::from),
             listen,
             proxy_hops: match optional("TIVIO_PROXY_HOPS") {
                 Some(value) => value
@@ -128,7 +132,7 @@ impl fmt::Debug for Config {
                 "tmdb_api_key",
                 &self.tmdb_api_key.as_ref().map(|_| "<gesetzt>"),
             )
-            .field("bootstrap_admin_email", &self.bootstrap_admin_email)
+            .field("setup_code_file", &self.setup_code_file)
             .field("listen", &self.listen)
             .field("proxy_hops", &self.proxy_hops)
             .field("allow_private_sources", &self.allow_private_sources)
@@ -171,7 +175,7 @@ mod tests {
     fn reads_required_values_and_defaults() {
         let config = load(&env(&[
             ("TMDB_API_KEY", " "),
-            ("TIVIO_BOOTSTRAP_ADMIN_EMAIL", "a@b.de"),
+            ("TIVIO_SETUP_CODE_FILE", "/config/tivio/setup-code"),
         ]))
         .unwrap();
         assert_eq!(config.secret_key, [0xab; 32]);
@@ -180,7 +184,11 @@ mod tests {
         assert_eq!(config.public_url, "https://tivio.example");
         assert_eq!(config.listen, "0.0.0.0:8080".parse().unwrap());
         assert_eq!(config.tmdb_api_key, None);
-        assert_eq!(config.bootstrap_admin_email.as_deref(), Some("a@b.de"));
+        assert_eq!(
+            config.setup_code_file,
+            Some(PathBuf::from("/config/tivio/setup-code"))
+        );
+        assert_eq!(load(&env(&[])).unwrap().setup_code_file, None);
     }
 
     #[test]
