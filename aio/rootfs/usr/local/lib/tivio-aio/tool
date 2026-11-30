@@ -455,10 +455,17 @@ prepare_rollback() {
 SETUP_CODE_FILE=$TIVIO_CONFIG/tivio/setup-code
 
 # root_exists: t or f, whether the Root account exists (f also before the
-# migration that adds it).
+# migration that adds it: the table is looked up first, because a query that
+# names a missing table fails while it is parsed).
 root_exists() {
+    root_table=$(tivio_psql -U supabase_admin -d "$POSTGRES_DB" -Atc \
+        "select to_regclass('tivio_private.root_account') is not null") || return 1
+    if [ "$root_table" != t ]; then
+        echo f
+        return
+    fi
     tivio_psql -U supabase_admin -d "$POSTGRES_DB" -Atc \
-        "select to_regclass('tivio_private.root_account') is not null and exists (select 1 from tivio_private.root_account)"
+        "select exists (select 1 from tivio_private.root_account)"
 }
 
 # setup_code: the code of the setup page while no Root exists. The file
@@ -475,8 +482,14 @@ setup_code() {
         echo "Forgotten password: docker exec -it tivio tivio root-password"
         return
     fi
-    code=$(s6-setuidgid tivio-tivio cat "$SETUP_CODE_FILE" 2>/dev/null) || code=""
-    if ! printf '%s\n' "$code" | grep -Eqx '[2-9A-Z]{4}(-[2-9A-Z]{4}){7}'; then
+    # At most 64 bytes within 5 seconds (a FIFO or an endless file there
+    # cannot hang or flood the tool); the whole value must be one code of
+    # 8 groups of 4 (39 characters, nothing else, no second line).
+    code=$(s6-setuidgid tivio-tivio timeout 5 head -c 64 "$SETUP_CODE_FILE" 2>/dev/null) || code=""
+    case "$code" in
+        *[!2-9A-Z-]*) code="" ;;
+    esac
+    if [ "${#code}" -ne 39 ] || ! printf '%s\n' "$code" | grep -Eqx '[2-9A-Z]{4}(-[2-9A-Z]{4}){7}'; then
         die "no setup code yet; wait until the container has started, or look for TIVIO EINRICHTUNGSCODE in docker logs"
     fi
     printf '%s\n' "$code"
@@ -504,7 +517,7 @@ root_password() {
     elif [ -t 0 ]; then
         echo "Use a long random password, for example from a password manager (at least 12 characters)." >&2
         trap 'stty echo 2>/dev/null || true' 0
-        trap 'exit 1' 1 2 15
+        trap 'exit 1' 1 2 3 15
         stty -echo || die "cannot turn off the echo of the terminal"
         printf 'New Root password: ' >&2
         IFS= read -r new_password || new_password=""
@@ -512,13 +525,17 @@ root_password() {
         IFS= read -r repeated_password || repeated_password=""
         printf '\n' >&2
         stty echo
-        trap - 0 1 2 15
+        trap - 0 1 2 3 15
         [ -n "$new_password" ] || die "no password entered; nothing changed"
         [ "$new_password" = "$repeated_password" ] || die "the passwords differ; nothing changed"
         # printf is a builtin: the password is in no command line.
         printf '%s\n' "$new_password" | run_root_password
     else
-        run_root_password
+        new_password=""
+        IFS= read -r new_password || true
+        [ -n "$new_password" ] ||
+            die "no password on stdin; use docker exec -it tivio tivio root-password to type one, or --generate"
+        printf '%s\n' "$new_password" | run_root_password
     fi
 }
 

@@ -574,14 +574,18 @@ ok "R3 a stale restore stage is removed" "gone" "$(docker exec "$NAME" sh -c 'mk
 ok "T1 setup code file of tivio-tivio, 0600" "9107:9107 700|9107:9107 600" "$(docker exec "$NAME" stat -c '%u:%g %a' /config/tivio /config/tivio/setup-code | paste -sd'|')"
 ok "T1 tivio setup-code prints the code of the file" "same" "$(docker exec "$NAME" sh -c '[ "$(tivio setup-code 2>/dev/null)" = "$(cat /config/tivio/setup-code)" ] && echo same || echo differs')"
 # T2: tivio-tivio can put a link in place of the code file; root reads it
-# as tivio-tivio, so the link never leads to a file of root or PUID.
-ok "T2 a link in place of the setup code is not followed" "rc=1|0" "$(docker exec "$NAME" sh -c 'cd /config/tivio && mv setup-code setup-code.keep && s6-setuidgid tivio-tivio ln -s /config/secrets.env setup-code; out=$(tivio setup-code 2>&1); rc=$?; rm -f setup-code; mv setup-code.keep setup-code; printf "rc=%s|%s" "$rc" "$(printf "%s\n" "$out" | grep -c "JWT_SECRET")"')"
+# only with tivio-tivio's rights. The link target is a root-only file that
+# holds a code of the valid form, so reading it as root would print it.
+ok "T2 a link is read only with tivio-tivio's rights" "rc=1|0" "$(docker exec "$NAME" sh -c 'umask 077; printf "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789\n" > /root/t2-code; cd /config/tivio && mv setup-code setup-code.keep && s6-setuidgid tivio-tivio ln -s /root/t2-code setup-code; out=$(tivio setup-code 2>&1); rc=$?; rm -f setup-code /root/t2-code; mv setup-code.keep setup-code; printf "rc=%s|%s" "$rc" "$(printf "%s\n" "$out" | grep -c "ABCD-EFGH")"')"
+# T3: only a file that is exactly one code is printed (no second line).
+ok "T3 a code file with more than the code is refused" "rc=1|0" "$(docker exec "$NAME" sh -c 'cd /config/tivio && cp -p setup-code setup-code.keep && { cat setup-code.keep; printf "other text\n"; } > setup-code; out=$(tivio setup-code 2>&1); rc=$?; mv setup-code.keep setup-code; printf "rc=%s|%s" "$rc" "$(printf "%s\n" "$out" | grep -c "other text")"')"
 
 # N4: after a backup and a restore the container starts again, with the
 # owners of the real layout.
 backup_out=$(docker exec "$NAME" tivio backup 2>&1)
 backup_name=$(printf '%s\n' "$backup_out" | sed -n 's|^Backup written to .*/||p')
 ok "N4 backup made" "1" "$([ -n "$backup_name" ] && echo 1 || printf '%s' "$backup_out")"
+ok "T1 the backup holds only its own files (no setup code)" "SHA256SUMS database.dump manifest.env storage-xattrs.jsonl storage.tar.gz" "$(docker exec "$NAME" ls "/config/backups/$backup_name" | LC_ALL=C sort | paste -sd' ')"
 ok "N4 restore succeeds" "0" "$(docker exec "$NAME" tivio restore "$backup_name" --yes >/dev/null 2>&1; echo $?)"
 docker restart -t 30 "$NAME" >/dev/null
 until [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME")" = healthy ] || [ "$(docker inspect -f '{{.State.Status}}' "$NAME")" != running ]; do sleep 2; done

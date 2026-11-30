@@ -103,9 +103,12 @@ Benutzernamen an; ein vergessenes Root-Passwort setzt
 `docker exec -it tivio tivio root-password` zurück. Als Root legst du die
 Konten an und trägst deine Quellen ein, siehe
 [Verwaltung](https://arrgh106.github.io/Tivio/de/guides/administration/).
-Auch ein Update einer älteren Installation führt zur Einrichtung: Das
-bisherige Admin-Konto wird ein normales Konto, und seine Quellen bleiben
-seine eigenen.
+Auch ein Update einer älteren Installation führt zur Einrichtung, und das
+bisherige Admin-Konto wird ein normales Konto. Seine Quellen mit einer
+internen Adresse oder einem Hostnamen, der ins Heimnetz auflöst, liefern
+direkt nach dem Update keine Streams mehr, bis Root sie als Root-Quellen neu
+anlegt; siehe
+[Umstieg](https://arrgh106.github.io/Tivio/de/guides/administration/#umstieg-von-einer-älteren-version).
 
 ## So funktioniert es
 

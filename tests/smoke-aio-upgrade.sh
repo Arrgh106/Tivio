@@ -254,7 +254,8 @@ tivio_cookie=$(tivio_sign_in "$AIO_URL" "$email" "$password") ||
 tivio_signed_in "$AIO_URL" "$tivio_cookie" || fail "the Tivio session does not work on the previous version"
 
 # The fixture account is the previous version's super admin
-# (tivio.instance_admins, what TIVIO_BOOTSTRAP_ADMIN_EMAIL set) and owns a
+# (tivio.instance_admins, what the previous version's bootstrap variable
+# set) and owns a
 # source; the new image takes neither over: no admin, no Root source.
 aio_sql "insert into tivio.instance_admins (user_id) values ('$user_id')" >/dev/null ||
     fail "fixture admin on the previous version"
@@ -383,8 +384,10 @@ pass "Root set up over HTTP (code of tivio setup-code = code in the log)"
 
 tivio_signed_in "$AIO_URL" "tivio_session=not-a-session" && fail "the new image accepts any Tivio session cookie"
 tivio_signed_in "$AIO_URL" "$tivio_cookie" || fail "the Tivio session of the previous version is not accepted"
-[ "$(tivio_status /manage/verwaltung "$tivio_cookie")" = 404 ] ||
-    fail "the former admin still reaches the administration: HTTP $(tivio_status /manage/verwaltung "$tivio_cookie")"
+for path in /manage/verwaltung /manage/verwaltung/konten /manage/verwaltung/quellen "/manage/verwaltung/quellen/$admin_source"; do
+    status=$(tivio_status "$path" "$tivio_cookie")
+    [ "$status" = 404 ] || fail "the former admin still reaches $path: HTTP $status"
+done
 pass "account signs in; access token, refresh token and Tivio session of the previous version still work; the former admin has no administration"
 
 rpc sync_pull_profiles '{}' | jq -e '[.[] | select(.profile_index == 1 and .name == "Upgrade Profile")] | length == 1' >/dev/null ||

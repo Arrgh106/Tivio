@@ -39,10 +39,13 @@ description: Zuerst sichern, dann das neue Image holen und den Container neu ers
    ```
 
 :::note[Update auf das Root-Konto]
-Der erste Start einer Version mit Root-Konto (Dezember 2026) versetzt die
-Weboberfläche in den Einrichtungsmodus: Richte Root mit dem Einrichtungscode
-aus dem Log ein. Das bisherige Admin-Konto wird ein normales Konto, und seine
-Quellen bleiben seine eigenen. Siehe
+Der erste Start einer Version mit Root-Konto versetzt die Weboberfläche in
+den Einrichtungsmodus, und das bisherige Admin-Konto wird ein normales Konto.
+Seine Quellen mit einer internen Adresse oder einem Hostnamen, der ins
+Heimnetz auflöst, liefern sofort keine Streams mehr, bis Root sie als
+Root-Quellen neu anlegt. Reihenfolge: Update → Einrichtungscode aus dem Log →
+Root einrichten → Server zu Hause als Root-Quellen neu anlegen und zuweisen →
+alte Quellen löschen → `TIVIO_BOOTSTRAP_ADMIN_EMAIL` entfernen. Siehe
 [Umstieg von einer älteren Version](/Tivio/de/guides/administration/#umstieg-von-einer-älteren-version).
 :::
 

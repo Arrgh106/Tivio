@@ -38,10 +38,13 @@ description: Back up first, pull the new image and recreate the container; migra
    ```
 
 :::note[Update to the Root account]
-The first start of a version with the Root account (December 2026) puts the
-web UI into setup mode: set up Root with the setup code from the log. The
-former admin account becomes an ordinary account, and its sources stay its
-own. See
+The first start of a version with the Root account puts the web UI into
+setup mode, and the former admin account becomes an ordinary account. Its
+sources that use an internal address, or a host name that resolves into the
+home network, stop delivering streams right away, until Root creates them
+again as Root sources. Order: update → setup code from the log → set up Root
+→ create the home servers again as Root sources and assign them → delete the
+old sources → remove `TIVIO_BOOTSTRAP_ADMIN_EMAIL`. See
 [Upgrading from an older version](/Tivio/guides/administration/#upgrading-from-an-older-version).
 :::
 

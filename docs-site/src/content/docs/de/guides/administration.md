@@ -65,7 +65,8 @@ aus dem Internet erreichbar.
 Der Code gilt nur, bis es Root gibt, und jeder Start des Containers ohne Root
 erzeugt einen neuen (es zählt die neueste Zeile im Log). Er liegt als Datei
 im eigenen Ordner des Containers `/config/tivio/` und ist nie Teil einer
-Sicherung. Falsche Codes werden gebremst. Root einrichten kann nur, wer das
+`tivio backup`-Sicherung (eine rohe Kopie von `/config` kann ihn enthalten,
+siehe [Einstellungen](/Tivio/de/install/all-in-one/#einstellungen)). Falsche Codes werden gebremst. Root einrichten kann nur, wer das
 Container-Log lesen oder `docker exec` ausführen kann.
 
 ## Als Root anmelden
@@ -174,19 +175,30 @@ Zeit, Wer (ein Konto oder Root), Aktion, Ziel und Details.
 
 Vor dieser Version war der Super-Admin ein normales Konto, das
 `TIVIO_BOOTSTRAP_ADMIN_EMAIL` zum Admin machte. Diese Variable gibt es nicht
-mehr. Beim ersten Start der neuen Version:
+mehr. Ab dem ersten Start der neuen Version gilt:
 
-- Die Weboberfläche ist im Einrichtungsmodus: Richte Root ein wie unter
-  [Erste Einrichtung](#erste-einrichtung).
+- Die Weboberfläche ist im Einrichtungsmodus, bis du Root einrichtest.
 - Das bisherige Admin-Konto verliert seine Verwaltungsrechte und ist ein
   normales Konto, mit seinen Profilen, Quellen, Vergaben und App-Daten.
-- Quellen gehen **nicht** auf Root über. Quellen des bisherigen Admins
-  bleiben seine eigenen und folgen ab jetzt den Regeln für Konten (keine
-  Heimnetz-Adressen). Soll ein Server zu Hause für alle da sein, leg ihn neu
-  als Root-Quelle an, leg seine Zugänge an, vergib sie und weise die Profile
-  zu.
-- Entferne `TIVIO_BOOTSTRAP_ADMIN_EMAIL` aus den Container-Einstellungen
-  (unter Unraid hat die Vorlage das Feld nicht mehr).
+- Quellen gehen **nicht** auf Root über. Die Quellen des bisherigen Admins
+  bleiben seine eigenen und folgen sofort den Regeln für Konten: **Quellen
+  mit einer internen Adresse oder einem Hostnamen, der ins Heimnetz
+  auflöst, liefern direkt nach dem Update keine Streams mehr**, bis du sie
+  als Root-Quellen neu anlegst (Zugänge, Vergaben, Profile).
+
+Geh in dieser Reihenfolge vor, damit der Ausfall kurz bleibt:
+
+1. Sichern und das Image aktualisieren.
+2. Den Einrichtungscode aus dem Log lesen (`docker logs tivio`, Unraid: das
+   Log-Symbol) oder mit `docker exec tivio tivio setup-code`.
+3. Root einrichten, siehe [Erste Einrichtung](#erste-einrichtung).
+4. Als Root die Server zu Hause neu als [Root-Quellen](#root-quellen)
+   anlegen: Zugänge anlegen, an die Konten vergeben und die Profile
+   zuweisen.
+5. Die alten Quellen des bisherigen Admin-Kontos löschen (angemeldet als
+   dieses Konto oder als Root unter **Verwaltung → Alle Quellen**).
+6. `TIVIO_BOOTSTRAP_ADMIN_EMAIL` aus den Container-Einstellungen entfernen
+   (unter Unraid hat die Vorlage das Feld nicht mehr).
 
 Einen Weg zurück zum alten Admin-Modell gibt es nicht.
 

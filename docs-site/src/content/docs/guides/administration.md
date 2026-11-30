@@ -60,7 +60,9 @@ internet.
 
 The code is only valid until Root exists, and every container start without
 Root makes a new one (the latest line in the log counts). It is a file in the
-container's own folder `/config/tivio/` and is never part of a backup. Wrong
+container's own folder `/config/tivio/` and is never part of a
+`tivio backup` (a raw copy of `/config` can hold it, see
+[Settings](/Tivio/install/all-in-one/#settings)). Wrong
 codes are rate limited. Only someone who can read the container log or run
 `docker exec` can set up Root.
 
@@ -164,18 +166,31 @@ actor (an account or Root), action, target and details.
 ## Upgrading from an older version
 
 Before this version, the super admin was an ordinary account, made admin with
-`TIVIO_BOOTSTRAP_ADMIN_EMAIL`. That variable no longer exists. On the first
+`TIVIO_BOOTSTRAP_ADMIN_EMAIL`. That variable no longer exists. From the first
 start of the new version:
 
-- The web UI is in setup mode: set up Root as in [First setup](#first-setup).
+- The web UI is in setup mode until you set up Root.
 - The former admin account loses its administration rights and is an
   ordinary account, with its profiles, sources, grants and app data.
-- Sources are **not** moved to Root. Sources of the former admin stay its
-  own and follow the rules for accounts from now on (no LAN addresses). To
-  serve a home server to everyone, create it again as a Root source, add its
-  accesses, grant them and assign the profiles.
-- Remove `TIVIO_BOOTSTRAP_ADMIN_EMAIL` from the container settings (on
-  Unraid the template no longer has the field).
+- Sources are **not** moved to Root. The former admin's sources stay its own
+  and follow the rules for accounts at once: **sources that use an internal
+  address, or a host name that resolves into the home network, stop
+  delivering streams right after the update**, until you create them again
+  as Root sources (accesses, grants, profiles).
+
+Do it in this order, to keep the outage short:
+
+1. Take a backup and update the image.
+2. Read the setup code from the log (`docker logs tivio`, Unraid: the log
+   icon) or with `docker exec tivio tivio setup-code`.
+3. Set up Root, see [First setup](#first-setup).
+4. As Root, create the home servers again as
+   [Root sources](#root-sources): add their accesses, grant them to the
+   accounts and assign the profiles.
+5. Delete the old sources of the former admin account (signed in as that
+   account, or as Root under **Administration → All sources**).
+6. Remove `TIVIO_BOOTSTRAP_ADMIN_EMAIL` from the container settings (on
+   Unraid the template no longer has the field).
 
 There is no way back to the old admin model.
 
