@@ -764,7 +764,6 @@ impl<'a> Ctx<'a> {
             title: self.page.title,
             subtitle,
             updated,
-            tabs: self.page.tabs(base),
             categories: categories_nav,
             base,
             profil,
@@ -1117,8 +1116,6 @@ struct SettingsTemplate<'a> {
     title: &'a str,
     subtitle: String,
     updated: String,
-    /// The profile selector (`sync_profiles.html`).
-    tabs: Vec<sync::ProfileTab>,
     categories: Vec<CategoryTab>,
     base: &'static str,
     profil: i16,

@@ -35,7 +35,7 @@ pub const COOKIE_NAME: &str = "tivio_session";
 pub const LOGIN_PATH: &str = "/manage/anmelden";
 /// The public invitation page (set a password from a recovery link).
 pub const INVITE_PATH: &str = "/manage/einladung";
-const COOKIE_FLAGS: &str = "HttpOnly; Secure; SameSite=Lax; Path=/manage";
+pub const COOKIE_FLAGS: &str = "HttpOnly; Secure; SameSite=Lax; Path=/manage";
 const COOKIE_AAD: &str = "session";
 /// A session ends 14 days after login, refreshes do not extend it.
 pub const SESSION_MAX_AGE_SECS: i64 = 14 * 24 * 60 * 60;

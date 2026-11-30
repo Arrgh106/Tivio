@@ -33,6 +33,12 @@ pub struct Texts {
     pub nav_login: &'static str,
     pub nav_logout: &'static str,
     pub theme_toggle: &'static str,
+    pub menu_open: &'static str,
+    pub menu_active_profile: &'static str,
+    pub menu_profiles: &'static str,
+    pub menu_account_sub: &'static str,
+    pub menu_admin_sub: &'static str,
+    pub menu_new_tab: &'static str,
 
     pub group_sync: &'static str,
     pub group_system: &'static str,

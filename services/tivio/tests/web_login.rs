@@ -464,18 +464,37 @@ fn actor(is_admin: bool) -> Actor {
     }
 }
 
+fn menu_profile(index: i16, name: &str) -> web::active_profile::MenuProfile {
+    web::active_profile::MenuProfile {
+        index,
+        name: name.to_owned(),
+        avatar: web::avatar::Avatar {
+            color: "#1E88E5".to_owned(),
+            initial: name[..1].to_owned(),
+            image: None,
+        },
+        uses_primary_addons: false,
+    }
+}
+
 #[test]
 fn layout_nav_shows_admin_only_for_admins() {
-    let render = |actor: &Actor| {
+    let menu = web::Menu::new(
+        vec![menu_profile(1, "Niklas"), menu_profile(2, "Claudia")],
+        2,
+    );
+    let render = |actor: &Actor, active: layout::Nav| {
         let viewer = layout::Viewer {
             actor,
             email: "anna@tivio.test",
             csrf: "tok",
-            active: layout::Nav::Sources,
+            active,
+            menu: &menu,
+            shown_profile: None,
         };
         layout::page(Lang::De, "Test", Some(viewer), String::from("<p>x</p>")).0
     };
-    let user = render(&actor(false));
+    let user = render(&actor(false), layout::Nav::Sources);
     assert!(user.contains(r#"href="/manage/quellen""#), "{user}");
     assert!(user.contains("Abmelden"));
     assert!(user.contains("anna@tivio.test"));
@@ -489,31 +508,95 @@ fn layout_nav_shows_admin_only_for_admins() {
     assert!(!user.contains(r#"data-nav-group="admin""#), "{user}");
     assert!(!user.contains("Verwaltung"), "{user}");
     assert!(!user.contains("/manage/verwaltung"), "{user}");
-    // "Konto" is only the current page on the overview.
+    assert!(!user.contains("data-menu-admin"), "{user}");
+
+    // The pill: wordmark, theme toggle and the menu button with the active
+    // profile; the old "Konto" pill, e-mail chip and logout button are gone.
+    assert!(!user.contains("nav-current"), "{user}");
+    assert!(!user.contains("nav-chip"), "{user}");
     assert!(
-        user.contains(r#"<a href="/manage" class="nav-current">"#),
+        user.contains(r#"popovertarget="account-menu" aria-controls="account-menu""#),
         "{user}"
     );
-    let on_overview = layout::page(
-        Lang::De,
+    let button = &user[user.find("data-account-menu-button").unwrap()..];
+    let button = &button[..button.find("</button>").unwrap()];
+    assert!(
+        button.contains(r#"<span class="nav-profile-name">Claudia</span>"#),
+        "{button}"
+    );
+    // The panel: head, all profiles with the active one marked, the switch
+    // form (CSRF, return to the section), account, GitHub and logout.
+    let panel = &user[user.find(r#"id="account-menu""#).unwrap()..];
+    assert!(
+        panel.contains(r#"popover aria-labelledby="account-menu-title""#),
+        "{panel}"
+    );
+    assert!(panel.contains("Aktives Profil"), "{panel}");
+    assert!(
+        panel.contains(r#"action="/manage/profil-wechseln""#),
+        "{panel}"
+    );
+    assert!(
+        panel.contains(r#"<input type="hidden" name="zurueck" value="/manage/quellen">"#),
+        "{panel}"
+    );
+    assert!(
+        panel.contains(
+            r#"name="profil" value="1" class="account-menu-profile" data-profile-index="1">"#
+        ),
+        "{panel}"
+    );
+    assert!(
+        panel.contains(r#"name="profil" value="2" class="account-menu-profile account-menu-profile-active" aria-current="true" data-profile-index="2">"#),
+        "{panel}"
+    );
+    assert!(panel.contains("Profile, Geräte und Sync"), "{panel}");
+    assert!(
+        panel.contains(r#"href="https://github.com/Arrgh106/Tivio" class="account-menu-item" target="_blank" rel="noopener noreferrer""#),
+        "{panel}"
+    );
+    assert!(panel.contains(r#"action="/manage/abmelden""#), "{panel}");
+    // "Konto" is only the current page on the overview.
+    assert!(
+        user.contains(r#"<a href="/manage" class="account-menu-card">"#),
+        "{user}"
+    );
+    let on_overview = render(&actor(false), layout::Nav::Overview);
+    assert!(
+        on_overview.contains(r#"<a href="/manage" class="account-menu-card" aria-current="page">"#),
+        "{on_overview}"
+    );
+    // A page that shows another profile (`?profil=N`) names that one.
+    let shown = layout::page(
+        Lang::En,
         "Test",
         Some(layout::Viewer {
             actor: &actor(false),
-            email: "anna@tivio.test",
+            email: "",
             csrf: "tok",
-            active: layout::Nav::Overview,
+            active: layout::Nav::Progress,
+            menu: &menu,
+            shown_profile: Some(1),
         }),
         String::new(),
     )
     .0;
     assert!(
-        on_overview.contains(r#"<a href="/manage" class="nav-current" aria-current="page">"#),
-        "{on_overview}"
+        shown.contains(r#"<span class="nav-profile-name">Niklas</span>"#),
+        "{shown}"
     );
-    let admin = render(&actor(true));
+    assert!(shown.contains("Active profile"), "{shown}");
+    assert!(shown.contains(r#"value="/manage/fortschritt""#), "{shown}");
+
+    let admin = render(&actor(true), layout::Nav::Sources);
     assert!(admin.contains(r#"data-nav-group="admin""#), "{admin}");
     assert!(admin.contains("Verwaltung"));
     assert!(admin.contains(r#"href="/manage/verwaltung""#), "{admin}");
+    assert!(
+        admin
+            .contains(r#"<a href="/manage/verwaltung" class="account-menu-item" data-menu-admin>"#),
+        "{admin}"
+    );
     assert!(
         admin.contains(r#"href="/manage/verwaltung/protokoll""#),
         "{admin}"
@@ -521,6 +604,7 @@ fn layout_nav_shows_admin_only_for_admins() {
     let anonymous = layout::page(Lang::De, "Test", None, String::new()).0;
     assert!(!anonymous.contains("Abmelden"));
     assert!(!anonymous.contains("/manage/quellen"));
+    assert!(!anonymous.contains("data-account-menu"));
     assert!(anonymous.contains(r#"href="/manage/anmelden""#));
 }
 

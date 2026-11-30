@@ -395,10 +395,7 @@ async fn list_shows_collections_with_counts_and_updated() {
     );
     assert!(html.contains(r#"enctype="multipart/form-data""#), "{html}");
     assert!(html.contains(&stand()), "{html}");
-    assert!(
-        html.contains(r#"href="/manage/sammlungen?profil=2""#),
-        "{html}"
-    );
+    assert!(!html.contains("profile-chip"), "{html}");
 }
 
 #[tokio::test]

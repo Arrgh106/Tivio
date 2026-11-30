@@ -54,7 +54,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::layout;
-use super::sync::{self, ProfileTab, SyncPage, SyncRequest, UserApi};
+use super::sync::{self, SyncPage, SyncRequest, UserApi};
 use crate::AppState;
 use crate::i18n::{Lang, Texts};
 use crate::sync_api::SyncError;
@@ -840,7 +840,6 @@ impl<'a> Ctx<'a> {
             csrf: &self.page.account.csrf,
             base: self.section.base(),
             profil: self.profil(),
-            tabs: self.page.tabs(self.section.base()),
             count_label,
             error,
             notice,
@@ -885,7 +884,6 @@ impl<'a> Ctx<'a> {
             csrf: &self.page.account.csrf,
             base: self.section.base(),
             profil: self.profil(),
-            tabs: self.page.tabs(self.section.base()),
             count_label,
             error,
             page,
@@ -946,7 +944,6 @@ impl<'a> Ctx<'a> {
             csrf: &self.page.account.csrf,
             base: self.section.base(),
             profil: self.profil(),
-            tabs: self.page.tabs(self.section.base()),
             count_label,
             error,
             page,
@@ -1658,7 +1655,6 @@ struct ProgressTemplate<'a> {
     csrf: &'a str,
     base: &'static str,
     profil: i16,
-    tabs: Vec<ProfileTab>,
     count_label: String,
     error: Option<&'a str>,
     /// A hint that is not an error (an entry the RPC skipped).
@@ -1677,7 +1673,6 @@ struct LibraryTemplate<'a> {
     csrf: &'a str,
     base: &'static str,
     profil: i16,
-    tabs: Vec<ProfileTab>,
     count_label: String,
     error: Option<&'a str>,
     page: usize,
@@ -1694,7 +1689,6 @@ struct WatchedTemplate<'a> {
     csrf: &'a str,
     base: &'static str,
     profil: i16,
-    tabs: Vec<ProfileTab>,
     count_label: String,
     error: Option<&'a str>,
     page: usize,
@@ -1718,7 +1712,8 @@ pub struct Counter {
 
 /// The sync part of the overview for one profile.
 pub struct SyncSummary {
-    pub tabs: Vec<ProfileTab>,
+    /// The profile shown (the requested one, or 1 when it is gone).
+    pub profile_index: i16,
     pub profile_name: String,
     pub profile_avatar: super::avatar::Avatar,
     pub last_sync: String,
@@ -1806,7 +1801,8 @@ pub async fn overview_summary(
         )
         .await?
         .map_or(0, |n| i64::try_from(n).unwrap_or(i64::MAX));
-    let link = |path: &str| format!("{path}?profil={index}");
+    // The pages show the active profile, which this one is (or becomes).
+    let link = |path: &str| path.to_owned();
     let counters = vec![
         Counter {
             label: t.nav_plugins,
@@ -1840,7 +1836,7 @@ pub async fn overview_summary(
         },
     ];
     Ok(SyncSummary {
-        tabs: sync::tabs(super::OVERVIEW_PATH, &profiles, index),
+        profile_index: index,
         profile_avatar: profile.avatar,
         profile_name: profile.name,
         last_sync,

@@ -30,7 +30,7 @@ use serde_json::json;
 
 use super::avatar::Avatar;
 use super::nav_count::AddonBadge;
-use super::sync::{self, ProfileParam, ProfileTab, UserApi};
+use super::sync::{self, ProfileParam, UserApi};
 use super::sync_data::{self, SyncSummary};
 use super::{Account, OVERVIEW_PATH, STATIC_PREFIX, layout};
 use crate::AppState;
@@ -375,8 +375,6 @@ struct OverviewTemplate<'a> {
     profiles: Vec<ProfileView>,
     /// Nuvio sync data of the signed-in account (never for another account).
     sync: Option<SyncSummary>,
-    /// Profile selector of the sync part (`sync_profiles.html`).
-    tabs: Vec<ProfileTab>,
     /// Why the sync part is missing.
     sync_error: Option<&'static str>,
 }
@@ -386,20 +384,22 @@ pub async fn overview(
     lang: Lang,
     scope: Scope,
     UserSession(session): UserSession,
-    ProfileParam(profil): ProfileParam,
+    param: ProfileParam,
 ) -> Response {
     let t = lang.texts();
     let profiles = match load_views(&state, &scope, t, false).await {
         Ok((profiles, _)) => profiles,
         Err(e) => return internal(lang, e),
     };
-    // The sync counters (Nuvio's overview); the admin does not see another
-    // account's sync data. Without the gateway the Tivio parts still show.
+    // The sync counters (Nuvio's overview) of the active profile; the admin
+    // does not see another account's sync data. Without the gateway the
+    // Tivio parts still show.
     let api = UserApi::new(&state, session);
     let (mut sync, mut sync_error) = (None, None);
     if !scope.admin {
         let tz = &state.config.timezone;
-        match sync_data::overview_summary(&api, scope.target, lang, tz, profil.unwrap_or(1)).await {
+        let requested = param.or_active(scope.account.menu.active).unwrap_or(1);
+        match sync_data::overview_summary(&api, scope.target, lang, tz, requested).await {
             Ok(summary) => sync = Some(summary),
             // Only GoTrue ends the session; a gateway 401 after a successful
             // renewal must not log out (that would loop), it is a notice.
@@ -409,16 +409,11 @@ pub async fn overview(
             Err(e) => sync_error = Some(sync::failure_parts(t, e).1),
         }
     }
-    // The sidebar counts the main profile's add-ons; when the overview's
-    // profile uses that list, its count is the same number.
+    // The sidebar counts the active profile's add-ons: the same number.
     let addon_badge = sync
         .as_ref()
-        .filter(|s| s.addon_source == 1)
         .map(|s| AddonBadge::Known(u64::try_from(s.addon_count).unwrap_or(0)));
-    let tabs = sync
-        .as_mut()
-        .map(|s: &mut SyncSummary| std::mem::take(&mut s.tabs))
-        .unwrap_or_default();
+    let shown = sync.as_ref().map(|s| s.profile_index);
     let body = layout::render(&OverviewTemplate {
         t,
         email: &scope.email,
@@ -427,18 +422,21 @@ pub async fn overview(
         profile_count: profiles.len(),
         profiles,
         sync,
-        tabs,
         sync_error,
     });
-    let mut response = layout::page(
-        lang,
-        t.overview_title,
-        Some(scope.account.viewer(scope.nav(layout::Nav::Overview))),
-        body,
-    )
-    .into_response();
+    let nav = scope.nav(layout::Nav::Overview);
+    let viewer = match shown {
+        Some(index) => scope.account.viewer_for(nav, index),
+        None => scope.account.viewer(nav),
+    };
+    let mut response = layout::page(lang, t.overview_title, Some(viewer), body).into_response();
     if let Some(badge) = addon_badge {
         response.extensions_mut().insert(badge);
+    }
+    if let Some(index) = shown {
+        response = scope
+            .account
+            .remember_profile(&state.config.secret_key, response, index);
     }
     api.finish(response)
 }

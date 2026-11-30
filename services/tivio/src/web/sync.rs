@@ -1,5 +1,5 @@
 //! Shared parts of the sync-data pages (Nuvio dashboard sections): calls to
-//! Gateway on the user's behalf ([`UserApi`]), the profile selector
+//! Gateway on the user's behalf ([`UserApi`]), the profile to show
 //! (`?profil=N`, profiles 1–6 of the signed-in account) and the framed error
 //! pages, plus the scaffolding every sync page shares ([`SyncRequest`],
 //! [`SyncPage`]). Everything here acts on the signed-in account only, with
@@ -26,10 +26,30 @@ use crate::i18n::{Lang, Texts};
 use crate::session::{self, RefreshError, SessionData};
 use crate::sync_api::SyncError;
 
-/// The `profil` query parameter: 1 when absent, `None` unless it is 1..=6
-/// (the page answers `400` with its frame, see [`error_page`]).
+/// The `profil` query parameter. Without it a page shows the active profile
+/// (the account menu's choice, see [`super::active_profile`]); with it, that
+/// profile (links and form actions name it explicitly).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProfileParam(pub Option<i16>);
+pub enum ProfileParam {
+    Absent,
+    /// 1..=6.
+    Given(i16),
+    /// Not a profile index: the page answers `400` with its frame
+    /// (see [`error_page`]).
+    Invalid,
+}
+
+impl ProfileParam {
+    /// The profile to show: the given one, otherwise `active`; `None` for an
+    /// invalid parameter.
+    pub fn or_active(self, active: i16) -> Option<i16> {
+        match self {
+            ProfileParam::Absent => Some(active),
+            ProfileParam::Given(index) => Some(index),
+            ProfileParam::Invalid => None,
+        }
+    }
+}
 
 impl<S: Send + Sync> FromRequestParts<S> for ProfileParam {
     type Rejection = Infallible;
@@ -38,15 +58,16 @@ impl<S: Send + Sync> FromRequestParts<S> for ProfileParam {
         let Ok(Query(params)) =
             Query::<HashMap<String, String>>::from_request_parts(parts, state).await
         else {
-            return Ok(ProfileParam(None));
+            return Ok(ProfileParam::Invalid);
         };
-        Ok(ProfileParam(match params.get("profil") {
-            None => Some(1),
+        Ok(match params.get("profil") {
+            None => ProfileParam::Absent,
             Some(value) => value
                 .parse::<i16>()
                 .ok()
-                .filter(|i| (1..=MAX_PROFILES).contains(i)),
-        }))
+                .filter(|i| (1..=MAX_PROFILES).contains(i))
+                .map_or(ProfileParam::Invalid, ProfileParam::Given),
+        })
     }
 }
 
@@ -279,27 +300,6 @@ pub async fn load_profiles(api: &UserApi<'_>, t: &Texts) -> Result<Vec<SyncProfi
     Ok(profiles)
 }
 
-/// One entry of the profile selector.
-pub struct ProfileTab {
-    pub href: String,
-    pub name: String,
-    pub avatar: Avatar,
-    pub active: bool,
-}
-
-/// The selector for a page at `base` (e.g. `/manage/addons`).
-pub fn tabs(base: &str, profiles: &[SyncProfile], active: i16) -> Vec<ProfileTab> {
-    profiles
-        .iter()
-        .map(|p| ProfileTab {
-            href: format!("{base}?profil={}", p.index),
-            name: p.name.clone(),
-            avatar: p.avatar.clone(),
-            active: p.index == active,
-        })
-        .collect()
-}
-
 /// `303` to the login page that also removes the session cookie: the
 /// session can no longer be renewed, so it is useless.
 pub fn session_rejected() -> Response {
@@ -361,13 +361,16 @@ pub fn failure(
 }
 
 /// What every sync page request extracts: the account, its session for
-/// Gateway and the `?profil=N` choice.
+/// Gateway and the profile to show (`?profil=N`, otherwise the active one).
 pub struct SyncRequest {
     pub state: AppState,
     pub lang: Lang,
     pub account: Account,
     pub session: SessionData,
+    /// `None` for an invalid `?profil=`.
     pub profil: Option<i16>,
+    /// The profile came from `?profil=N`, not from the account menu.
+    pub explicit: bool,
 }
 
 impl FromRequestParts<AppState> for SyncRequest {
@@ -378,13 +381,14 @@ impl FromRequestParts<AppState> for SyncRequest {
         let account = Account::from_request_parts(parts, state).await?;
         let session::UserSession(session) =
             session::UserSession::from_request_parts(parts, state).await?;
-        let Ok(ProfileParam(profil)) = ProfileParam::from_request_parts(parts, state).await;
+        let Ok(param) = ProfileParam::from_request_parts(parts, state).await;
         Ok(SyncRequest {
             state: state.clone(),
             lang,
+            profil: param.or_active(account.menu.active),
+            explicit: param != ProfileParam::Absent,
             account,
             session,
-            profil,
         })
     }
 }
@@ -396,8 +400,7 @@ impl SyncRequest {
     }
 }
 
-/// A sync page of one profile: the frame, the profile selector and the
-/// account's profiles.
+/// A sync page of one profile: the frame and the account's profiles.
 pub struct SyncPage<'a> {
     pub lang: Lang,
     pub account: &'a Account,
@@ -406,11 +409,14 @@ pub struct SyncPage<'a> {
     pub title: &'static str,
     pub profil: i16,
     pub profiles: Vec<SyncProfile>,
+    /// For remembering the shown profile as the active one.
+    key: &'a [u8; 32],
 }
 
 impl<'a> SyncPage<'a> {
     /// Checks `?profil=N` (`400`), loads the profiles and requires the chosen
-    /// one (`404`).
+    /// one (`404`). The active profile from the menu falls back to the main
+    /// profile when the apps deleted it meanwhile.
     pub async fn load(
         req: &'a SyncRequest,
         api: &'a UserApi<'a>,
@@ -419,7 +425,7 @@ impl<'a> SyncPage<'a> {
     ) -> Result<SyncPage<'a>, Box<Response>> {
         let (lang, account) = (req.lang, &req.account);
         let t = lang.texts();
-        let Some(profil) = req.profil else {
+        let Some(mut profil) = req.profil else {
             return Err(Box::new(error_page(
                 lang,
                 account,
@@ -433,14 +439,17 @@ impl<'a> SyncPage<'a> {
             .await
             .map_err(|e| Box::new(failure(lang, account, nav, title, api, e)))?;
         if !profiles.iter().any(|p| p.index == profil) {
-            return Err(Box::new(error_page(
-                lang,
-                account,
-                nav,
-                title,
-                StatusCode::NOT_FOUND,
-                t.error_sync_profile_missing,
-            )));
+            if req.explicit {
+                return Err(Box::new(error_page(
+                    lang,
+                    account,
+                    nav,
+                    title,
+                    StatusCode::NOT_FOUND,
+                    t.error_sync_profile_missing,
+                )));
+            }
+            profil = 1;
         }
         Ok(SyncPage {
             lang,
@@ -450,6 +459,7 @@ impl<'a> SyncPage<'a> {
             title,
             profil,
             profiles,
+            key: &req.state.config.secret_key,
         })
     }
 
@@ -463,11 +473,6 @@ impl<'a> SyncPage<'a> {
             .iter()
             .find(|p| p.index == self.profil)
             .expect("checked in load")
-    }
-
-    /// The profile selector of the page at `base`.
-    pub fn tabs(&self, base: &str) -> Vec<ProfileTab> {
-        tabs(base, &self.profiles, self.profil)
     }
 
     /// The sidebar's add-on count follows the selected profile (its add-on
@@ -485,19 +490,22 @@ impl<'a> SyncPage<'a> {
         response
     }
 
-    /// `body` in the page frame.
+    /// `body` in the page frame; the menu names the shown profile, and a
+    /// full page makes it the active one (see [`Account::remember_profile`]).
     pub fn frame(&self, status: StatusCode, body: String) -> Response {
+        let response = (
+            status,
+            layout::page(
+                self.lang,
+                self.title,
+                Some(self.account.viewer_for(self.nav, self.profil)),
+                body,
+            ),
+        )
+            .into_response();
         self.with_addon_badge(
-            (
-                status,
-                layout::page(
-                    self.lang,
-                    self.title,
-                    Some(self.account.viewer(self.nav)),
-                    body,
-                ),
-            )
-                .into_response(),
+            self.account
+                .remember_profile(self.key, response, self.profil),
         )
     }
 

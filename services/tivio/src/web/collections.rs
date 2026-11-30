@@ -653,7 +653,6 @@ impl<'a> Ctx<'a> {
         let body = layout::render(&ImportTemplate {
             t,
             csrf: &self.page.account.csrf,
-            tabs: self.page.tabs(BASE),
             back: self.list_url(),
             action: format!("{BASE}/import/bestaetigen?profil={}", self.profil()),
             file_name,
@@ -732,7 +731,6 @@ impl<'a> Ctx<'a> {
             t,
             csrf: &self.page.account.csrf,
             profil: self.profil(),
-            tabs: self.page.tabs(BASE),
             subtitle: t
                 .collections_subtitle
                 .replace("{name}", &self.page.profile().name),
@@ -766,7 +764,6 @@ impl<'a> Ctx<'a> {
         let body = layout::render(&NewTemplate {
             t,
             csrf: &self.page.account.csrf,
-            tabs: self.page.tabs(&format!("{BASE}/neu")),
             back: self.list_url(),
             action: format!("{BASE}/neu?profil={}", self.profil()),
             error,
@@ -855,7 +852,6 @@ impl<'a> Ctx<'a> {
         let body = layout::render(&EditTemplate {
             t,
             csrf: &self.page.account.csrf,
-            tabs: self.page.tabs(BASE),
             profil: self.profil(),
             back: self.list_url(),
             base,
@@ -1378,7 +1374,6 @@ struct ListTemplate<'a> {
     t: &'static Texts,
     csrf: &'a str,
     profil: i16,
-    tabs: Vec<sync::ProfileTab>,
     subtitle: String,
     updated: String,
     count: String,
@@ -1397,7 +1392,6 @@ struct ListTemplate<'a> {
 struct NewTemplate<'a> {
     t: &'static Texts,
     csrf: &'a str,
-    tabs: Vec<sync::ProfileTab>,
     back: String,
     action: String,
     error: Option<&'a str>,
@@ -1445,7 +1439,6 @@ struct FolderView {
 struct EditTemplate<'a> {
     t: &'static Texts,
     csrf: &'a str,
-    tabs: Vec<sync::ProfileTab>,
     profil: i16,
     back: String,
     /// `/manage/sammlungen/{id}` (forms append their action).
@@ -1469,7 +1462,6 @@ struct EditTemplate<'a> {
 struct ImportTemplate<'a> {
     t: &'static Texts,
     csrf: &'a str,
-    tabs: Vec<sync::ProfileTab>,
     back: String,
     action: String,
     file_name: String,

@@ -19,6 +19,12 @@ pub const TEXTS: Texts = Texts {
     nav_login: "Anmelden",
     nav_logout: "Abmelden",
     theme_toggle: "Hell/Dunkel umschalten",
+    menu_open: "Kontomenü",
+    menu_active_profile: "Aktives Profil",
+    menu_profiles: "Profile",
+    menu_account_sub: "Profile, Geräte und Sync",
+    menu_admin_sub: "Konten, Einreichungen, Quellen, Protokoll",
+    menu_new_tab: "öffnet in neuem Tab",
 
     group_sync: "Sync-Daten",
     group_system: "System",

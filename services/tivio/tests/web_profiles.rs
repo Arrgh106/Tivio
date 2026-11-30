@@ -456,6 +456,13 @@ async fn pin_reset_clears_pin() {
         html.contains(&format!(r#"action="{base}/3/pin-zuruecksetzen""#)),
         "{html}"
     );
+    // The account menu stays the admin's own: their profiles, never the
+    // viewed account's, plus the administration entry.
+    let menu = &html[html.find(r#"id="account-menu""#).unwrap()..html.find("</header>").unwrap()];
+    assert!(menu.contains(r#"data-profile-index="1""#), "{menu}");
+    assert!(!menu.contains(r#"data-profile-index="3""#), "{menu}");
+    assert!(!menu.contains("Kind"), "{menu}");
+    assert!(menu.contains("data-menu-admin"), "{menu}");
 
     let response = app
         .clone()
@@ -1853,21 +1860,35 @@ async fn profile_dialog_posts_need_csrf() {
     );
 }
 
-/// Profile chips of the sync pages show the avatar the apps saved.
+/// The account menu shows the avatars the apps saved (from the database,
+/// the signed-in account's own profiles only).
 #[tokio::test]
-async fn profile_chips_show_avatar_images() {
-    let Some(s) = setup_gateway("profile_chips_show_avatar_images").await else {
+async fn account_menu_shows_avatar_images() {
+    let Some(s) = setup_gateway("account_menu_shows_avatar_images").await else {
         return;
     };
     mount_catalog(&s.gateway).await;
+    insert_profile(&s.state.db, s.user, 1, "Anna").await;
+    insert_profile(&s.state.db, s.user, 2, "Ben").await;
+    insert_profile(&s.state.db, s.user, 3, "Gast").await;
+    sqlx::query(
+        "UPDATE public.profiles SET avatar_id = 'avatar_linear_man_purple',
+                avatar_url = CASE WHEN profile_index = 2 THEN 'https://bilder.example/ben.png' END
+          WHERE user_id = $1 AND profile_index IN (1, 2)",
+    )
+    .bind(s.user)
+    .execute(&s.state.db)
+    .await
+    .unwrap();
+    // Another account's profile never shows up.
+    let (other, _) = common::create_user(&s.db_url).await;
+    insert_profile(&s.state.db, other, 4, "Fremd").await;
     Mock::given(method("POST"))
         .and(path("/rest/v1/rpc/sync_pull_profiles"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            {"profile_index": 1, "name": "Anna", "avatar_id": "avatar_linear_man_purple",
-             "avatar_color_hex": "#FF8800"},
-            {"profile_index": 2, "name": "Ben", "avatar_id": "avatar_linear_man_purple",
-             "avatar_url": "https://bilder.example/ben.png", "avatar_color_hex": "#1E88E5"},
-            {"profile_index": 3, "name": "Gast", "avatar_color_hex": "#1E88E5"}
+            {"profile_index": 1, "name": "Anna"},
+            {"profile_index": 2, "name": "Ben"},
+            {"profile_index": 3, "name": "Gast"}
         ])))
         .mount(&s.gateway)
         .await;
@@ -1877,13 +1898,23 @@ async fn profile_chips_show_avatar_images() {
         .mount(&s.gateway)
         .await;
     let html = s.html("/manage/plugins").await;
-    assert!(html.contains(&format!(r#"<img src="{MAX}""#)), "{html}");
+    let menu = &html[html.find(r#"id="account-menu""#).unwrap()..];
+    let list = &menu[menu.find("account-menu-profiles").unwrap()..];
+    let list = &list[..list.find("</ul>").unwrap()];
+    assert!(list.contains(&format!(r#"<img src="{MAX}""#)), "{list}");
     // The custom URL wins over the catalog id, like in the apps.
     assert!(
-        html.contains(r#"<img src="https://bilder.example/ben.png""#),
-        "{html}"
+        list.contains(r#"<img src="https://bilder.example/ben.png""#),
+        "{list}"
     );
-    assert_eq!(html.matches("<img src=").count(), 2, "{html}");
+    assert_eq!(list.matches("<img src=").count(), 2, "{list}");
+    assert_eq!(list.matches("data-profile-index=").count(), 3, "{list}");
+    assert!(!html.contains("Fremd"), "{html}");
+    // The pill shows the active profile (the main one without a choice).
+    let button = &html[html.find("data-account-menu-button").unwrap()..];
+    let button = &button[..button.find("</button>").unwrap()];
+    assert!(button.contains(&format!(r#"<img src="{MAX}""#)), "{button}");
+    assert!(button.contains(">Anna</span>"), "{button}");
 }
 
 /// Without a proxy in front (local mode) Tivio passes the public catalog

@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="{{ static_prefix }}/app.css?v={{ asset_version }}">
 <link rel="icon" type="image/svg+xml" href="{{ static_prefix }}/tivio-wordmark.svg?v={{ asset_version }}">
 <script src="{{ static_prefix }}/htmx.min.js?v={{ asset_version }}" defer></script>
+<script src="{{ static_prefix }}/account-menu.js?v={{ asset_version }}" defer></script>
 </head>
 <body class="min-h-dvh bg-bg font-sans text-fg antialiased"{% if let Some(csrf) = csrf %} hx-headers='{"x-csrf-token": "{{ csrf }}"}'{% endif %}>
 <a href="#main" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-full focus:bg-fg focus:px-4 focus:py-2 focus:text-bg">{{ t.skip_to_content }}</a>
@@ -18,21 +19,74 @@
 <header class="nav-header">
   <nav aria-label="{{ t.nav_label }}" class="nav-pill">
     <a href="/manage" class="nav-wordmark" aria-label="{{ t.nav_home }}">{{ wordmark|safe }}</a>
+    {% if menu.is_none() %}
     <span class="nav-divider" aria-hidden="true"></span>
-    {% if let Some(email) = email %}
-    <a href="/manage" class="nav-current"{% if account_current %} aria-current="page"{% endif %}>{{ t.nav_account }}</a>
-    {% if !email.is_empty() %}<span class="nav-chip" title="{{ email }}"><span class="nav-chip-avatar" aria-hidden="true">{{ email_initial }}</span><span class="truncate">{{ email }}</span></span>{% endif %}
-    <form method="post" action="/manage/abmelden" class="contents">
-      {% if let Some(csrf) = csrf %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endif %}
-      <button type="submit" class="nav-link">{{ t.nav_logout }}</button>
-    </form>
-    {% else %}
     <a href="/manage/anmelden" class="nav-current" aria-current="page">{{ t.nav_login }}</a>
     {% endif %}
     <button type="button" class="nav-icon" data-theme-toggle aria-label="{{ t.theme_toggle }}" title="{{ t.theme_toggle }}">
       <svg class="size-5 dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.1A8.5 8.5 0 0 1 9.9 3.5a8.5 8.5 0 1 0 10.6 10.6Z"/></svg>
       <svg class="hidden size-5 dark:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg>
     </button>
+    {% if let Some(menu) = menu %}
+    <button type="button" class="nav-profile" popovertarget="account-menu" aria-controls="account-menu" data-account-menu-button>
+      {{ menu.avatar_button|safe }}<span class="nav-profile-name">{{ menu.name }}</span>
+      <span class="sr-only">– {{ t.menu_open }}</span>
+      <svg class="nav-profile-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 7.5 5 5 5-5"/></svg>
+    </button>
+    <div id="account-menu" class="account-menu" popover aria-labelledby="account-menu-title" data-account-menu>
+      <div class="account-menu-head">
+        {{ menu.avatar_head|safe }}
+        <div class="min-w-0">
+          <p id="account-menu-title" class="account-menu-name">{{ menu.name }}</p>
+          <p class="account-menu-sub">{{ t.menu_active_profile }}</p>
+        </div>
+      </div>
+      {% if !menu.profiles.is_empty() %}
+      <p id="account-menu-profiles" class="account-menu-label">{{ t.menu_profiles }}</p>
+      <form method="post" action="/manage/profil-wechseln" aria-labelledby="account-menu-profiles">
+        {% if let Some(csrf) = csrf %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endif %}
+        <input type="hidden" name="zurueck" value="{{ menu.return_to }}">
+        <ul class="account-menu-profiles">
+          {% for p in menu.profiles %}
+          <li><button type="submit" name="profil" value="{{ p.index }}" class="account-menu-profile{% if p.active %} account-menu-profile-active{% endif %}"{% if p.active %} aria-current="true"{% endif %} data-profile-index="{{ p.index }}">{{ p.avatar|safe }}<span class="truncate">{{ p.name }}</span>{% if p.active %}<svg class="ml-auto size-4 shrink-0" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg>{% endif %}</button></li>
+          {% endfor %}
+        </ul>
+      </form>
+      {% endif %}
+      <div class="account-menu-rule" role="separator"></div>
+      <a href="/manage" class="account-menu-card"{% if menu.account_current %} aria-current="page"{% endif %}>
+        <span class="account-menu-icon" aria-hidden="true"><svg class="size-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="7" r="3.25"/><path d="M3.75 16.5c.9-2.9 3.3-4.5 6.25-4.5s5.35 1.6 6.25 4.5"/></svg></span>
+        <span class="min-w-0">
+          <span class="account-menu-item-title">{{ t.nav_account }}</span>
+          <span class="account-menu-item-sub">{{ t.menu_account_sub }}</span>
+          {% if let Some(email) = email %}{% if !email.is_empty() %}<span class="account-menu-email" title="{{ email }}">{{ email }}</span>{% endif %}{% endif %}
+        </span>
+      </a>
+      {% if menu.is_admin %}
+      <a href="/manage/verwaltung" class="account-menu-item" data-menu-admin{% if menu.admin_current %} aria-current="page"{% endif %}>
+        <span class="account-menu-icon" aria-hidden="true"><svg class="size-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.75 4 5v4.5c0 3.6 2.5 6.6 6 7.75 3.5-1.15 6-4.15 6-7.75V5Z"/><path d="m7.5 10 1.75 1.75L12.75 8"/></svg></span>
+        <span class="min-w-0">
+          <span class="account-menu-item-title">{{ t.group_admin }}</span>
+          <span class="account-menu-item-sub">{{ t.menu_admin_sub }}</span>
+        </span>
+      </a>
+      {% endif %}
+      <a href="https://github.com/Arrgh106/Tivio" class="account-menu-item" target="_blank" rel="noopener noreferrer">
+        <span class="account-menu-icon" aria-hidden="true"><svg class="size-4" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg></span>
+        <span class="account-menu-item-title">GitHub</span>
+        <span class="sr-only">({{ t.menu_new_tab }})</span>
+        <svg class="ml-auto size-3.5 shrink-0 opacity-50" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4.5H4.5v11h11V12M11.5 4.5h4v4M15.5 4.5 9 11"/></svg>
+      </a>
+      <div class="account-menu-rule" role="separator"></div>
+      <form method="post" action="/manage/abmelden">
+        {% if let Some(csrf) = csrf %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endif %}
+        <button type="submit" class="account-menu-item">
+          <span class="account-menu-icon" aria-hidden="true"><svg class="size-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 16.25H4.75a1 1 0 0 1-1-1V4.75a1 1 0 0 1 1-1H8M12.5 13.5 16 10l-3.5-3.5M16 10H8"/></svg></span>
+          <span class="account-menu-item-title">{{ t.nav_logout }}</span>
+        </button>
+      </form>
+    </div>
+    {% endif %}
   </nav>
 </header>
 

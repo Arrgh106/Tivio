@@ -1,6 +1,7 @@
 //! Web UI under `/manage`: pages, login and the static assets they use.
 
 pub mod account;
+pub mod active_profile;
 pub mod addons;
 pub mod admin;
 pub mod admin_sources;
@@ -50,6 +51,7 @@ pub fn routes() -> Router<AppState> {
         .merge(settings::routes())
         .merge(devices::routes())
         .merge(account::routes())
+        .merge(active_profile::routes())
         .route(
             crate::session::INVITE_PATH,
             get(invite::form).post(invite::submit),
@@ -78,6 +80,11 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         "copy.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../../assets/copy.js"),
+    ),
+    (
+        "account-menu.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../assets/account-menu.js"),
     ),
     (
         "profile-dialog.js",
@@ -179,6 +186,42 @@ pub struct Account {
     pub actor: Actor,
     pub email: String,
     pub csrf: String,
+    /// The account menu: own profiles and the active one.
+    pub menu: Menu,
+}
+
+/// What the account menu in the navigation pill shows (see
+/// [`active_profile`]).
+pub struct Menu {
+    /// The signed-in account's own profiles (empty if they could not be
+    /// loaded).
+    pub profiles: Vec<active_profile::MenuProfile>,
+    /// The active profile: the session's valid choice, otherwise 1.
+    pub active: i16,
+    /// The choice in the cookie, if it is valid for this session.
+    stored: Option<i16>,
+    /// The session the choice is bound to.
+    pub session_id: String,
+    /// Where switching the profile returns to (`None`: the current section).
+    pub return_to: Option<String>,
+    /// A full page load (`GET` without htmx): only those remember a profile.
+    full_page: bool,
+}
+
+impl Menu {
+    /// A menu with `profiles` and `active`, outside a request (no stored
+    /// choice, the section as switch target); for rendering the frame in
+    /// tests.
+    pub fn new(profiles: Vec<active_profile::MenuProfile>, active: i16) -> Menu {
+        Menu {
+            profiles,
+            active,
+            stored: None,
+            session_id: String::new(),
+            return_to: None,
+            full_page: false,
+        }
+    }
 }
 
 impl Account {
@@ -188,7 +231,37 @@ impl Account {
             email: &self.email,
             csrf: &self.csrf,
             active,
+            menu: &self.menu,
+            shown_profile: None,
         }
+    }
+
+    /// Like [`Account::viewer`] for a page that shows profile `index` (it may
+    /// come from `?profil=N`): the menu then names that profile.
+    pub fn viewer_for(&self, active: layout::Nav, index: i16) -> layout::Viewer<'_> {
+        layout::Viewer {
+            shown_profile: Some(index),
+            ..self.viewer(active)
+        }
+    }
+
+    /// Makes profile `shown` the active one when a full page showed it
+    /// successfully and the session's choice differs (a deep link with
+    /// `?profil=N`, or a choice whose profile is gone), so the next page and
+    /// the menu agree with it.
+    pub fn remember_profile(&self, key: &[u8; 32], mut response: Response, shown: i16) -> Response {
+        let stale = self.menu.stored.is_some_and(|s| s != self.menu.active);
+        if self.menu.full_page
+            && (shown != self.menu.active || stale)
+            && response.status().is_success()
+        {
+            let value = active_profile::cookie(key, &self.menu.session_id, shown);
+            response.headers_mut().append(
+                header::SET_COOKIE,
+                axum::http::HeaderValue::from_str(&value).expect("cookie is ASCII"),
+            );
+        }
+        response
     }
 }
 
@@ -199,6 +272,28 @@ impl FromRequestParts<AppState> for Account {
         let CurrentAccount { actor, email } =
             CurrentAccount::from_request_parts(parts, state).await?;
         let CsrfToken(csrf) = CsrfToken::from_request_parts(parts, state).await?;
-        Ok(Account { actor, email, csrf })
+        let Ok(lang) = crate::i18n::Lang::from_request_parts(parts, state).await;
+        let session_id = crate::session::session_of(&parts.extensions)
+            .map(|(_, data)| data.session_id.clone())
+            .unwrap_or_default();
+        let stored = active_profile::read(&parts.headers, &state.config.secret_key, &session_id);
+        let profiles = active_profile::load(state, &actor, lang.texts()).await;
+        let active = active_profile::resolve(&profiles, stored);
+        let full_page =
+            parts.method == axum::http::Method::GET && !parts.headers.contains_key("hx-request");
+        let menu = Menu {
+            active,
+            stored,
+            return_to: active_profile::return_path(&parts.method, &parts.uri),
+            session_id,
+            full_page,
+            profiles,
+        };
+        Ok(Account {
+            actor,
+            email,
+            csrf,
+            menu,
+        })
     }
 }

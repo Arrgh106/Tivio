@@ -265,10 +265,7 @@ async fn progress_list_pulls_latest_entries_and_hides_completed() {
         ),
         "{html}"
     );
-    assert!(
-        html.contains(r#"href="/manage/fortschritt?profil=2""#),
-        "{html}"
-    );
+    assert!(!html.contains("profile-chip"), "{html}");
     assert!(
         html.contains(r#"<input type="hidden" name="ausblenden" value="1">"#),
         "{html}"
@@ -1449,10 +1446,7 @@ async fn overview_shows_sync_counters_and_last_sync() {
     // 19:17 UTC in Berlin; the current session (22:00 local) does not count.
     assert!(html.contains("27.11.2026, 20:17"), "{html}");
     assert!(!html.contains("22:00"), "{html}");
-    assert!(
-        html.contains(r#"href="/manage/fortschritt?profil=1""#),
-        "{html}"
-    );
+    assert!(html.contains(r#"href="/manage/fortschritt""#), "{html}");
     // The Tivio parts are still there.
     assert!(html.contains(r#"id="profiles-heading""#));
     // The sidebar shows the tile's add-on count without a second request.
@@ -1477,10 +1471,7 @@ async fn overview_shows_sync_counters_and_last_sync() {
     assert!(counter(&html, "Bibliothek", 5), "{html}");
     assert!(counter(&html, "Sammlungen", 0), "{html}");
     assert!(counter(&html, "Gesehen", 1), "{html}");
-    assert!(
-        html.contains(r#"href="/manage/bibliothek?profil=3""#),
-        "{html}"
-    );
+    assert!(html.contains(r#"href="/manage/bibliothek""#), "{html}");
 }
 
 #[tokio::test]
@@ -1949,4 +1940,276 @@ async fn progress_edit_keeps_an_empty_video_id() {
     assert_eq!(bodies.len(), 2);
     assert_eq!(bodies[0]["p_entries"][0]["video_id"], "");
     assert_eq!(bodies[1]["p_entries"][0]["video_id"], "tt0133093");
+}
+
+// ---------------------------------------------------------------------------
+// Active profile (account menu)
+// ---------------------------------------------------------------------------
+
+const SWITCH: &str = "/manage/profil-wechseln";
+
+/// Rows in `public.profiles` for `user` (the account menu lists them from
+/// there).
+async fn insert_profiles(user: UserId, profiles: &[(i32, &str)]) {
+    let pool = common::pool(&common::db_url("insert_profiles").unwrap()).await;
+    for (index, name) in profiles {
+        sqlx::query(
+            "INSERT INTO public.profiles (user_id, profile_index, profile_id, name)
+             VALUES ($1, $2, $2, $3)",
+        )
+        .bind(user)
+        .bind(index)
+        .bind(name)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+}
+
+/// The `tivio_profile=…` pair a response sets, if any.
+fn profile_cookie(response: &Response) -> Option<String> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("tivio_profile="))
+        .map(|v| v.split(';').next().unwrap().to_owned())
+}
+
+impl Browser {
+    /// The same browser with an additional cookie pair.
+    fn with(&self, pair: &str) -> Browser {
+        Browser {
+            cookie: format!("{}; {pair}", self.cookie),
+            csrf: self.csrf.clone(),
+            token: self.token.clone(),
+        }
+    }
+}
+
+/// The name in the pill's menu button.
+fn menu_name(html: &str) -> &str {
+    let marker = r#"<span class="nav-profile-name">"#;
+    let start = html.find(marker).unwrap() + marker.len();
+    &html[start..start + html[start..].find('<').unwrap()]
+}
+
+impl Setup {
+    /// Switches to `profil` through the menu; the cookie pair it sets.
+    async fn switch(&self, b: &Browser, profil: &str) -> String {
+        let response = self
+            .send(b.post(
+                SWITCH,
+                &[("profil", profil), ("zurueck", "/manage/fortschritt")],
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        profile_cookie(&response).expect("switch sets the cookie")
+    }
+
+    async fn progress_of(&self, profile: i16, rows: Value) {
+        self.rpc(
+            "sync_pull_watch_progress",
+            json!({"p_profile_id": profile, "p_limit": 50}),
+            rows,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn switching_the_profile_needs_csrf_and_an_own_profile() {
+    let Some(s) = setup("switching_the_profile_needs_csrf_and_an_own_profile").await else {
+        return;
+    };
+    insert_profiles(s.user, &[(2, "Kinder"), (3, "Gast")]).await;
+    let (other, _) = common::create_user(&common::db_url("x").unwrap()).await;
+    insert_profiles(other, &[(4, "Fremd")]).await;
+    let form = |body: &str| {
+        Request::post(SWITCH)
+            .header(header::COOKIE, &s.b.cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    };
+
+    // No or a wrong CSRF token: refused, nothing set.
+    for body in [
+        "profil=2&zurueck=%2Fmanage",
+        "profil=2&zurueck=%2Fmanage&csrf=00",
+    ] {
+        let response = s.send(form(body)).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(profile_cookie(&response), None);
+    }
+    // Profiles the account does not have (also another account's).
+    for profil in ["5", "4", "0", "x", ""] {
+        let response = s
+            .send(s.b.post(SWITCH, &[("profil", profil), ("zurueck", "/manage")]))
+            .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{profil}");
+        assert_eq!(profile_cookie(&response), None, "{profil}");
+    }
+
+    // An own profile: cookie and back to the page, without the old
+    // profile parameter.
+    let response = s
+        .send(s.b.post(
+            SWITCH,
+            &[
+                ("profil", "2"),
+                ("zurueck", "/manage/fortschritt?profil=1&ausblenden=0"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage/fortschritt?ausblenden=0");
+    let set = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .find(|v| v.starts_with("tivio_profile=2."))
+        .unwrap();
+    assert!(
+        set.contains("HttpOnly; Secure; SameSite=Lax; Path=/manage"),
+        "{set}"
+    );
+
+    // Never somewhere else.
+    for target in [
+        "https://evil.example/manage",
+        "//evil.example",
+        "/logout",
+        "",
+    ] {
+        let response = s
+            .send(s.b.post(SWITCH, &[("profil", "3"), ("zurueck", target)]))
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{target}");
+        assert_eq!(location(&response), "/manage", "{target}");
+    }
+}
+
+#[tokio::test]
+async fn pages_follow_the_active_profile() {
+    let Some(s) = setup("pages_follow_the_active_profile").await else {
+        return;
+    };
+    s.profiles().await;
+    insert_profiles(s.user, &[(2, "Kinder"), (3, "Gast")]).await;
+    s.progress_of(1, json!([])).await;
+    s.progress_of(2, progress_rows()).await;
+
+    // Without a choice: the main profile.
+    let response = s.send(s.b.get("/manage/fortschritt")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(profile_cookie(&response), None);
+    let html = body_text(response).await;
+    assert_eq!(menu_name(&html), "Profil 1");
+    assert!(html.contains("0 Einträge sichtbar"), "{html}");
+
+    // After switching to "Kinder" the same page shows that profile; the
+    // menu marks it and returns to the page.
+    let pair = s.switch(&s.b, "2").await;
+    let b = s.b.with(&pair);
+    let response = s.send(b.get("/manage/fortschritt")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(profile_cookie(&response), None, "unchanged choice");
+    let html = body_text(response).await;
+    assert_eq!(menu_name(&html), "Kinder");
+    assert!(!html.contains("0 Einträge sichtbar"), "{html}");
+    assert!(
+        html.contains(r#"class="account-menu-profile account-menu-profile-active" aria-current="true" data-profile-index="2">"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<input type="hidden" name="zurueck" value="/manage/fortschritt">"#),
+        "{html}"
+    );
+    assert!(!html.contains("profile-chip"), "{html}");
+    let bodies = s.bodies("sync_pull_watch_progress").await;
+    assert_eq!(bodies.last().unwrap()["p_profile_id"], 2);
+
+    // The cookie is bound to its session: another login of the same account
+    // (or any other account) ignores it.
+    let other_session = browser(s.user).with(&pair);
+    let html = body_text(s.send(other_session.get("/manage/fortschritt")).await).await;
+    assert_eq!(menu_name(&html), "Profil 1");
+    // A forged index with the tag of another one is ignored as well.
+    let forged = pair.replacen("tivio_profile=2.", "tivio_profile=3.", 1);
+    let html = body_text(s.send(s.b.with(&forged).get("/manage/fortschritt")).await).await;
+    assert_eq!(menu_name(&html), "Profil 1");
+}
+
+#[tokio::test]
+async fn deleted_active_profile_falls_back_to_the_main_one() {
+    let Some(s) = setup("deleted_active_profile_falls_back_to_the_main_one").await else {
+        return;
+    };
+    insert_profiles(s.user, &[(2, "Kinder"), (3, "Gast")]).await;
+    let pair = s.switch(&s.b, "3").await;
+    // The apps delete "Gast".
+    let pool = common::pool(&common::db_url("x").unwrap()).await;
+    sqlx::query("DELETE FROM public.profiles WHERE user_id = $1 AND profile_index = 3")
+        .bind(s.user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_profiles"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!([{"profile_index": 2, "name": "Kinder"}])),
+        )
+        .mount(&s.gateway)
+        .await;
+    s.progress_of(1, json!([])).await;
+
+    let response = s.send(s.b.with(&pair).get("/manage/fortschritt")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    // The page shows the main profile and the choice is reset to it.
+    let reset = profile_cookie(&response).unwrap();
+    assert!(reset.starts_with("tivio_profile=1."), "{reset}");
+    let html = body_text(response).await;
+    assert_eq!(menu_name(&html), "Profil 1");
+    let bodies = s.bodies("sync_pull_watch_progress").await;
+    assert_eq!(bodies.last().unwrap()["p_profile_id"], 1);
+}
+
+#[tokio::test]
+async fn links_with_profil_make_it_the_active_profile() {
+    let Some(s) = setup("links_with_profil_make_it_the_active_profile").await else {
+        return;
+    };
+    s.profiles().await;
+    insert_profiles(s.user, &[(2, "Kinder"), (3, "Gast")]).await;
+    s.progress_of(2, progress_rows()).await;
+    s.progress_of(3, json!([])).await;
+
+    // An old link with ?profil=2 shows profile 2 and makes it the active one.
+    let response = s.send(s.b.get("/manage/fortschritt?profil=2")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let pair = profile_cookie(&response).unwrap();
+    assert!(pair.starts_with("tivio_profile=2."), "{pair}");
+    let html = body_text(response).await;
+    assert_eq!(menu_name(&html), "Kinder");
+    assert!(!html.contains("0 Einträge sichtbar"), "{html}");
+
+    // htmx partials act on their profile but leave the choice alone.
+    let request = Request::get("/manage/fortschritt?profil=3")
+        .header(header::COOKIE, &s.b.with(&pair).cookie)
+        .header("hx-request", "true")
+        .body(Body::empty())
+        .unwrap();
+    let response = s.send(request).await;
+    assert_eq!(profile_cookie(&response), None);
+
+    // An unknown profile in a link stays an error, without a new choice.
+    let response = s
+        .send(s.b.with(&pair).get("/manage/fortschritt?profil=6"))
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(profile_cookie(&response), None);
 }

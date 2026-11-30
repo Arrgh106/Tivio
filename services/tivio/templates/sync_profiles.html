@@ -1,5 +1,0 @@
-<nav aria-label="{{ t.sync_profile_label }}" class="profile-chips">
-  {% for tab in tabs %}
-  <a href="{{ tab.href }}" class="profile-chip{% if tab.active %} profile-chip-active{% endif %}"{% if tab.active %} aria-current="page"{% endif %}>{{ tab.avatar.html("avatar-xs")|safe }}<span class="truncate">{{ tab.name }}</span></a>
-  {% endfor %}
-</nav>

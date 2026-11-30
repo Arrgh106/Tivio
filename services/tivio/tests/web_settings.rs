@@ -339,10 +339,7 @@ async fn tv_page_shows_categories_and_stored_values() {
         "{html}"
     );
     assert!(html.contains(">Speichern<"), "{html}");
-    assert!(
-        html.contains(r#"href="/manage/tv-einstellungen?profil=2""#),
-        "{html}"
-    );
+    assert!(!html.contains("profile-chip"), "{html}");
 }
 
 #[tokio::test]

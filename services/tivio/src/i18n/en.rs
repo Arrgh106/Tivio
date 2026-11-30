@@ -19,6 +19,12 @@ pub const TEXTS: Texts = Texts {
     nav_login: "Log in",
     nav_logout: "Log out",
     theme_toggle: "Toggle light/dark mode",
+    menu_open: "Account menu",
+    menu_active_profile: "Active profile",
+    menu_profiles: "Profiles",
+    menu_account_sub: "Profiles, devices and sync",
+    menu_admin_sub: "Accounts, submissions, sources, log",
+    menu_new_tab: "opens in a new tab",
 
     group_sync: "Sync data",
     group_system: "System",

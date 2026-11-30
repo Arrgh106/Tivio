@@ -11,6 +11,8 @@ use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};
 
 use super::STATIC_PREFIX;
+use super::avatar::Avatar;
+use crate::avatars::Catalog;
 use crate::db::Actor;
 use crate::i18n::{Lang, Texts};
 
@@ -45,6 +47,11 @@ pub struct Viewer<'a> {
     /// For the logout form and htmx requests.
     pub csrf: &'a str,
     pub active: Nav,
+    /// The account menu (own profiles, the active one).
+    pub menu: &'a super::Menu,
+    /// The profile the page shows when it shows one (it wins over the
+    /// session's choice in the menu, see [`super::Account::viewer_for`]).
+    pub shown_profile: Option<i16>,
 }
 
 struct NavLink {
@@ -169,18 +176,89 @@ struct Base<'a> {
     asset_version: &'static str,
     wordmark: &'static str,
     theme_script: &'static str,
-    /// Whether the overview (the "Konto" pill) is the current page.
-    account_current: bool,
     /// `Some` for signed-in pages.
     email: Option<&'a str>,
     csrf: Option<&'a str>,
-    /// First letter of the e-mail for the account chip in the pill.
-    email_initial: String,
+    /// The account menu of signed-in pages.
+    menu: Option<AccountMenu>,
     groups: Vec<NavGroup>,
     /// Label of the current section, shown next to the menu button on
     /// narrow screens (falls back to the page title).
     current_label: &'a str,
     body: String,
+}
+
+/// A profile in the account menu.
+struct MenuEntry {
+    index: i16,
+    name: String,
+    /// Trusted HTML.
+    avatar: String,
+    active: bool,
+}
+
+/// The account menu at the right end of the pill (Nuvio's profile menu):
+/// the active profile, the account's profiles, account, administration
+/// (admins only), GitHub and logout.
+struct AccountMenu {
+    name: String,
+    /// Trusted HTML of the active profile's avatar in the pill and in the
+    /// menu's head.
+    avatar_button: String,
+    avatar_head: String,
+    profiles: Vec<MenuEntry>,
+    /// Hidden field of the switch form (a local `/manage` path).
+    return_to: String,
+    is_admin: bool,
+    /// The overview (the "Konto" entry) is the current page.
+    account_current: bool,
+    /// An administration page is the current page.
+    admin_current: bool,
+}
+
+impl AccountMenu {
+    fn new(t: &Texts, viewer: &Viewer<'_>, section_href: Option<&str>) -> AccountMenu {
+        let active = viewer.shown_profile.unwrap_or(viewer.menu.active);
+        let current = viewer.menu.profiles.iter().find(|p| p.index == active);
+        let (name, avatar) = match current {
+            Some(p) => (p.name.clone(), p.avatar.clone()),
+            None => {
+                let name = format!("{} {active}", t.profile_fallback);
+                let avatar = Avatar::new(&name, "", None, None, &Catalog::default());
+                (name, avatar)
+            }
+        };
+        let return_to = viewer
+            .menu
+            .return_to
+            .as_deref()
+            .or(section_href)
+            .map_or(super::OVERVIEW_PATH, super::active_profile::safe_return)
+            .to_owned();
+        AccountMenu {
+            avatar_button: avatar.html("avatar-xs"),
+            avatar_head: avatar.html("avatar"),
+            name,
+            profiles: viewer
+                .menu
+                .profiles
+                .iter()
+                .map(|p| MenuEntry {
+                    index: p.index,
+                    name: p.name.clone(),
+                    avatar: p.avatar.html("avatar-sm"),
+                    active: p.index == active,
+                })
+                .collect(),
+            return_to,
+            is_admin: viewer.actor.is_admin,
+            account_current: viewer.active == Nav::Overview,
+            admin_current: matches!(
+                viewer.active,
+                Nav::AdminAccounts | Nav::AdminSubmissions | Nav::AdminSources | Nav::AdminAudit
+            ),
+        }
+    }
 }
 
 /// The Tivio wordmark, inlined so it takes the text colour.
@@ -194,16 +272,11 @@ pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -
         .as_ref()
         .map(|v| groups(t, v.actor.is_admin, v.active))
         .unwrap_or_default();
-    let current_label = groups
-        .iter()
-        .flat_map(|g| &g.links)
-        .find(|l| l.active)
-        .map_or(title, |l| l.label);
-    let email_initial = viewer
+    let current = groups.iter().flat_map(|g| &g.links).find(|l| l.active);
+    let current_label = current.map_or(title, |l| l.label);
+    let menu = viewer
         .as_ref()
-        .and_then(|v| v.email.chars().next())
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_default();
+        .map(|v| AccountMenu::new(t, v, current.map(|l| l.href)));
     let base = Base {
         t,
         title,
@@ -211,10 +284,9 @@ pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -
         asset_version: super::asset_version(),
         wordmark: WORDMARK.trim_end(),
         theme_script: THEME_SCRIPT,
-        account_current: viewer.as_ref().is_some_and(|v| v.active == Nav::Overview),
         email: viewer.as_ref().map(|v| v.email),
         csrf: viewer.as_ref().map(|v| v.csrf),
-        email_initial,
+        menu,
         groups,
         current_label,
         body,

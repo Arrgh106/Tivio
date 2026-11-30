@@ -270,10 +270,12 @@ async fn addon_list_renders_and_hides_managed_row() {
     assert!(!html.contains(&format!("/manage/addons/{managed}/")));
     let other = "11111111-1111-1111-1111-111111111111";
     assert!(html.contains(&format!("addon-delete-{other}")));
-    // Profile selector with all profiles; profile 1 is selected.
-    assert!(html.contains(r#"href="/manage/addons?profil=2""#), "{html}");
-    assert!(html.contains("Kinder"));
-    assert!(html.contains(r#"href="/manage/addons?profil=1" class="profile-chip profile-chip-active" aria-current="page""#), "{html}");
+    // No profile selector on the page: the account menu names the profile.
+    assert!(!html.contains("profile-chip"), "{html}");
+    assert!(
+        html.contains(r#"<span class="nav-profile-name">Profil 1</span>"#),
+        "{html}"
+    );
     // Sidebar groups as in the Nuvio dashboard.
     for group in ["sync", "system", "account"] {
         assert!(

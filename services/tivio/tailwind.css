@@ -174,15 +174,111 @@
   .nav-current {
     @apply shrink-0 whitespace-nowrap rounded-pill bg-white px-5 py-2 text-sm font-medium text-[#121212] transition-colors hover:bg-white/90;
   }
-  /* The account chip (Nuvio shows the active profile there). */
-  .nav-chip {
-    @apply hidden max-w-44 min-w-0 items-center gap-2 rounded-pill px-3 py-2 text-sm font-medium text-white/65 sm:inline-flex;
+  /* The account menu button at the right end of the pill: the active
+     profile's avatar and name (Nuvio's profile switcher). */
+  .nav-profile {
+    @apply inline-flex min-w-0 max-w-48 shrink cursor-pointer items-center gap-2 rounded-pill py-1 pl-1 pr-2.5 text-sm font-medium text-white transition-colors hover:bg-white/8;
+    anchor-name: --account-menu;
   }
-  .nav-chip-avatar {
-    @apply inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-white/20 bg-white/10 text-xs font-bold uppercase text-white;
+  .nav-profile:has(+ .account-menu:popover-open) {
+    @apply bg-white/10;
   }
-  .nav-link {
-    @apply shrink-0 cursor-pointer whitespace-nowrap rounded-pill px-3 py-2 text-sm font-medium text-white/65 transition-colors hover:bg-white/5 hover:text-white;
+  .nav-profile-name {
+    @apply min-w-0 truncate;
+  }
+  .nav-profile-chevron {
+    @apply size-4 shrink-0 text-white/60 transition-transform;
+  }
+  .nav-profile:has(+ .account-menu:popover-open) .nav-profile-chevron {
+    @apply rotate-180;
+  }
+  /* The menu panel: dark in both themes like the pill, an HTML popover
+     (Esc and an outside click close it, also without script). Below the
+     button where CSS anchors work, centred below the pill otherwise, a
+     full-width sheet on phones. */
+  .account-menu {
+    @apply m-0 w-80 overflow-y-auto overscroll-contain rounded-[1.25rem] border border-nav-border bg-[#181818] p-2 text-nav-fg;
+    position: fixed;
+    inset: auto;
+    top: 4.75rem;
+    left: 50%;
+    translate: -50% 0;
+    max-height: calc(100dvh - 6rem);
+    box-shadow: var(--shadow-stage);
+  }
+  @supports (anchor-name: --a) {
+    .account-menu {
+      position-anchor: --account-menu;
+      top: calc(anchor(bottom) + 0.875rem);
+      left: auto;
+      right: anchor(right);
+      translate: none;
+    }
+  }
+  @media (max-width: 39.999rem) {
+    .account-menu {
+      top: 5rem;
+      left: 0.75rem;
+      right: 0.75rem;
+      width: auto;
+      translate: none;
+    }
+  }
+  .account-menu:popover-open {
+    animation: menu-in 0.14s ease-out;
+  }
+  .account-menu :focus-visible {
+    outline-color: rgb(255 255 255 / 0.8);
+    outline-offset: -2px;
+  }
+  .account-menu-head {
+    @apply flex items-center gap-3 px-2.5 pb-3 pt-2;
+  }
+  .account-menu-name {
+    @apply truncate text-[15px] font-semibold leading-tight text-white;
+  }
+  .account-menu-sub {
+    @apply mt-0.5 text-xs text-white/50;
+  }
+  .account-menu-label {
+    @apply px-2.5 pb-1.5 pt-1 text-[10px] font-semibold uppercase leading-[1.5] tracking-[0.14em] text-white/40;
+  }
+  .account-menu-profiles {
+    @apply space-y-0.5;
+  }
+  .account-menu-profile {
+    @apply flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-xl px-2 py-1.5 text-left text-sm font-medium text-white/80 transition-colors hover:bg-white/8 hover:text-white;
+  }
+  .account-menu-profile-active {
+    @apply bg-white font-semibold text-[#121212] hover:bg-white hover:text-[#121212];
+  }
+  .account-menu-profile-active:focus-visible {
+    outline-color: var(--color-accent);
+  }
+  .account-menu-rule {
+    @apply mx-1 my-2 h-px bg-white/10;
+  }
+  .account-menu-card {
+    @apply mb-1 flex w-full items-start gap-3 rounded-2xl border border-white/10 bg-white/[0.05] p-3 text-left transition-colors hover:bg-white/10;
+  }
+  .account-menu-item {
+    @apply flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-white/8;
+  }
+  .account-menu-card[aria-current="page"],
+  .account-menu-item[aria-current="page"] {
+    @apply bg-white/10;
+  }
+  .account-menu-icon {
+    @apply grid size-8 shrink-0 place-items-center rounded-lg bg-white/[0.07] text-white/80;
+  }
+  .account-menu-item-title {
+    @apply block text-sm font-medium text-white;
+  }
+  .account-menu-item-sub {
+    @apply block text-xs leading-snug text-white/50;
+  }
+  .account-menu-email {
+    @apply mt-1 block truncate text-xs text-white/35;
   }
   .nav-icon {
     @apply grid size-9 shrink-0 cursor-pointer place-items-center rounded-pill text-white transition-colors hover:bg-white/8;
@@ -647,15 +743,6 @@
   }
 
   /* ---- Sync-data pages ---- */
-  .profile-chips {
-    @apply flex flex-wrap gap-2;
-  }
-  .profile-chip {
-    @apply inline-flex min-h-9 max-w-48 items-center gap-2 rounded-lg border border-fg/10 bg-panel/70 pl-1.5 pr-3 text-sm font-semibold text-fg/70 transition-colors hover:border-fg/30 hover:text-fg dark:bg-black/20;
-  }
-  .profile-chip-active {
-    @apply border-fg bg-fg text-bg hover:border-fg hover:text-bg dark:bg-fg;
-  }
   .sync-list {
     @apply divide-y divide-line-soft overflow-hidden rounded-card bg-surface;
   }
@@ -936,5 +1023,12 @@
 @keyframes drawer-in {
   from {
     transform: translateX(-100%);
+  }
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
   }
 }

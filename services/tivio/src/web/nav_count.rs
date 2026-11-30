@@ -10,12 +10,12 @@
 //! the middleware what it already knows through an [`AddonBadge`] response
 //! extension:
 //!
-//! - sync pages with a profile selector: the selected profile's list
+//! - sync pages: the shown profile's list
 //!   ([`AddonBadge::Profile`], set by [`super::sync::SyncPage`]);
 //! - pages that loaded the list or its count anyway (the add-ons page, the
 //!   overview): the number itself ([`AddonBadge::Known`]), no second request;
-//! - every other page: profile 1, the account's main profile (the default of
-//!   `?profil=N` on the sync pages).
+//! - every other page: the active profile of the account menu (see
+//!   [`super::active_profile`]), profile 1 without a choice.
 //!
 //! The count is the PostgREST count the Nuvio dashboard uses, through the gateway
 //! with the user's own access token (R28), for the add-ons the add-ons page
@@ -70,8 +70,17 @@ pub async fn middleware(State(state): State<AppState>, request: Request, next: N
     let (mut parts, body) = request.into_parts();
     let Ok(lang) = Lang::from_request_parts(&mut parts, &state).await;
     let htmx = parts.headers.contains_key("hx-request");
-    let session = session::session_of(&parts.extensions)
-        .map(|(user, data)| (user, data.tokens.access_token.clone()));
+    let session = session::session_of(&parts.extensions).map(|(user, data)| {
+        (
+            user,
+            data.tokens.access_token.clone(),
+            data.session_id.clone(),
+        )
+    });
+    let stored = session.as_ref().and_then(|(_, _, sid)| {
+        super::active_profile::read(&parts.headers, &state.config.secret_key, sid)
+    });
+    let session = session.map(|(user, token, _)| (user, token));
     let response = next.run(Request::from_parts(parts, body)).await;
 
     let html = response
@@ -111,7 +120,16 @@ pub async fn middleware(State(state): State<AppState>, request: Request, next: N
             match parts.extensions.get::<AddonBadge>().copied() {
                 Some(AddonBadge::Known(n)) => Some(n),
                 Some(AddonBadge::Profile(profile)) => fetch(&state, session, profile).await,
-                None => fetch(&state, session, 1).await,
+                None => {
+                    let user = session.as_ref().map(|(user, _)| *user);
+                    let source = match user {
+                        Some(user) => {
+                            super::active_profile::addon_source(&state, user, stored).await
+                        }
+                        None => 1,
+                    };
+                    fetch(&state, session, source).await
+                }
             }
         } else {
             None
