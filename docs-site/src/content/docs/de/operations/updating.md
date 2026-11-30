@@ -76,8 +76,12 @@ Datenbank einer neueren Version kann ein älteres Image nicht einfach
    `e90faab`) wird nicht mehr veröffentlicht; nimm ein `tivio`-Image mit
    derselben Zahl von Migrationen.
 
-Stellst du das Image stattdessen auf demselben `/config` zurück, ohne
-Wiederherstellung, führ vorher im laufenden Container aus:
+Zurück über das Update auf das Root-Konto geht nur so: mit der Sicherung von
+vor diesem Update, wiederhergestellt im älteren Image. Ein älteres Image kann
+die Datenbank auf demselben `/config` nicht nutzen.
+
+Stellst du bei anderen Updates das Image stattdessen auf demselben `/config`
+zurück, ohne Wiederherstellung, führ vorher im laufenden Container aus:
 
 ```sh
 docker exec tivio tivio prepare-rollback --yes

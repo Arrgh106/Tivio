@@ -1,10 +1,10 @@
 //! Source pages under `/manage/quellen`: the account's own sources (create,
-//! edit, connection test, delete, submit to the admin, the access pool and
-//! the profile assignments) and the sources an admin granted to it (assign
-//! one of its accesses to its profiles only).
+//! edit, connection test, delete, submit to Root, the access pool and the
+//! profile assignments) and the sources Root granted to it (assign one of
+//! its accesses to its profiles only).
 //!
-//! Only the signed-in account's own sources open here, admins included (the
-//! admin view of all sources is a separate page): any other id is `404`
+//! Only the signed-in account's own sources open here (Root's view of all
+//! sources is a separate page): any other id is `404`
 //! without data, whether it does not exist, belongs to someone else or is a
 //! granted source (those only allow `…/profile/{index}`). The owner sees per
 //! access whether it is free, granted to itself or granted to someone else,

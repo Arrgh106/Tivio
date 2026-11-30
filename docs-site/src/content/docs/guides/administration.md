@@ -187,8 +187,10 @@ Do it in this order, to keep the outage short:
 4. As Root, create the home servers again as
    [Root sources](#root-sources): add their accesses, grant them to the
    accounts and assign the profiles.
-5. Delete the old sources of the former admin account (signed in as that
-   account, or as Root under **Administration → All sources**).
+5. Delete the old sources of the former admin account: signed in as that
+   account, or as Root under **Administration → All sources**, where an
+   accepted source has to be **rejected** first and can then be
+   **deleted**.
 6. Remove `TIVIO_BOOTSTRAP_ADMIN_EMAIL` from the container settings (on
    Unraid the template no longer has the field).
 

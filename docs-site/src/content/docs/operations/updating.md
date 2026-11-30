@@ -72,8 +72,12 @@ by an older image either. To go back:
    `e90faab`) is no longer published; use any `tivio` image with the same
    number of migrations.
 
-If you switch the image back on the same `/config` instead, without a
-restore, run this in the running container first:
+Going back across the update to the Root account only works this way: with
+the backup made before that update, restored into the older image. Its
+database cannot be used by an older image on the same `/config`.
+
+For other updates, if you switch the image back on the same `/config`
+instead, without a restore, run this in the running container first:
 
 ```sh
 docker exec tivio tivio prepare-rollback --yes

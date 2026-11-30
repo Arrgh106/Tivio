@@ -195,8 +195,10 @@ Geh in dieser Reihenfolge vor, damit der Ausfall kurz bleibt:
 4. Als Root die Server zu Hause neu als [Root-Quellen](#root-quellen)
    anlegen: Zugänge anlegen, an die Konten vergeben und die Profile
    zuweisen.
-5. Die alten Quellen des bisherigen Admin-Kontos löschen (angemeldet als
-   dieses Konto oder als Root unter **Verwaltung → Alle Quellen**).
+5. Die alten Quellen des bisherigen Admin-Kontos löschen: angemeldet als
+   dieses Konto, oder als Root unter **Verwaltung → Alle Quellen**; dort
+   musst du eine angenommene Quelle erst **ablehnen**, dann kannst du sie
+   **löschen**.
 6. `TIVIO_BOOTSTRAP_ADMIN_EMAIL` aus den Container-Einstellungen entfernen
    (unter Unraid hat die Vorlage das Feld nicht mehr).
 

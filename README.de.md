@@ -93,6 +93,7 @@ alle außer dem Proxy geschlossen. Danach:
 ```sh
 docker exec tivio tivio doctor --public
 docker exec tivio tivio setup-code   # der Einrichtungscode, auch in docker logs tivio
+docker exec tivio tivio credentials  # Backend-URL und Publishable Key für die Apps
 # danach https://tivio.example.com/manage öffnen
 ```
 
@@ -102,7 +103,8 @@ etwa aus einem Passwort-Manager). Ab dann meldet sich Root mit seinem
 Benutzernamen an; ein vergessenes Root-Passwort setzt
 `docker exec -it tivio tivio root-password` zurück. Als Root legst du die
 Konten an und trägst deine Quellen ein, siehe
-[Verwaltung](https://arrgh106.github.io/Tivio/de/guides/administration/).
+[Verwaltung](https://arrgh106.github.io/Tivio/de/guides/administration/), dann
+[verbindest du die Apps](https://arrgh106.github.io/Tivio/de/guides/connect-apps/).
 Auch ein Update einer älteren Installation führt zur Einrichtung, und das
 bisherige Admin-Konto wird ein normales Konto. Seine Quellen mit einer
 internen Adresse oder einem Hostnamen, der ins Heimnetz auflöst, liefern

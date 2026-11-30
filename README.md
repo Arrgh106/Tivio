@@ -90,6 +90,7 @@ everyone but the proxy. Then:
 ```sh
 docker exec tivio tivio doctor --public
 docker exec tivio tivio setup-code   # the setup code, also in docker logs tivio
+docker exec tivio tivio credentials  # backend URL and publishable key for the apps
 # then open https://tivio.example.com/manage
 ```
 
@@ -99,7 +100,8 @@ example from a password manager). Root signs in with its user name from then
 on; a forgotten Root password is reset with
 `docker exec -it tivio tivio root-password`. As Root, create the accounts and
 add your sources, see
-[Administration](https://arrgh106.github.io/Tivio/guides/administration/).
+[Administration](https://arrgh106.github.io/Tivio/guides/administration/), then
+[connect the apps](https://arrgh106.github.io/Tivio/guides/connect-apps/).
 Updating an older installation also leads to the setup page, and the former
 admin account becomes an ordinary account. Its sources that use an internal
 address, or a host name that resolves into the home network, stop delivering

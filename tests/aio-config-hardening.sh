@@ -576,7 +576,7 @@ ok "T1 tivio setup-code prints the code of the file" "same" "$(docker exec "$NAM
 # T2: tivio-tivio can put a link in place of the code file; root reads it
 # only with tivio-tivio's rights. The link target is a root-only file that
 # holds a code of the valid form, so reading it as root would print it.
-ok "T2 a link is read only with tivio-tivio's rights" "rc=1|0" "$(docker exec "$NAME" sh -c 'umask 077; printf "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789\n" > /root/t2-code; cd /config/tivio && mv setup-code setup-code.keep && s6-setuidgid tivio-tivio ln -s /root/t2-code setup-code; out=$(tivio setup-code 2>&1); rc=$?; rm -f setup-code /root/t2-code; mv setup-code.keep setup-code; printf "rc=%s|%s" "$rc" "$(printf "%s\n" "$out" | grep -c "ABCD-EFGH")"')"
+ok "T2 a link is read only with tivio-tivio's rights" "rc=1|0" "$(docker exec "$NAME" sh -c 'umask 077; printf "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789\n" > /run/tivio/t2-code; cd /config/tivio && mv setup-code setup-code.keep && s6-setuidgid tivio-tivio ln -s /run/tivio/t2-code setup-code; out=$(tivio setup-code 2>&1); rc=$?; rm -f setup-code /run/tivio/t2-code; mv setup-code.keep setup-code; printf "rc=%s|%s" "$rc" "$(printf "%s\n" "$out" | grep -c "ABCD-EFGH")"')"
 # T3: only a file that is exactly one code is printed (no second line).
 ok "T3 a code file with more than the code is refused" "rc=1|0" "$(docker exec "$NAME" sh -c 'cd /config/tivio && cp -p setup-code setup-code.keep && { cat setup-code.keep; printf "other text\n"; } > setup-code; out=$(tivio setup-code 2>&1); rc=$?; mv setup-code.keep setup-code; printf "rc=%s|%s" "$rc" "$(printf "%s\n" "$out" | grep -c "other text")"')"
 

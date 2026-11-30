@@ -4,11 +4,10 @@
 //!
 //! Deleting goes through the `delete-account` edge function as the user,
 //! like the dashboard (ruling R28); the function deletes the GoTrue user,
-//! whose cascade removes the Nuvio and Tivio rows. The last usable admin
-//! cannot delete itself (the rule of the admin pages, checked under the same
-//! locks). The audit entry is written before the function is called, in a
-//! transaction that is committed either way: as is when the account is
-//! gone, marked `"failed": true` when it is not.
+//! whose cascade removes the Nuvio and Tivio rows. The audit entry is
+//! written before the function is called, in a transaction that is committed
+//! either way: as is when the account is gone, marked `"failed": true` when
+//! it is not.
 //!
 //! Changing the password checks the current one with a GoTrue password login
 //! (rate limited like the login form, per client and e-mail), ends the
