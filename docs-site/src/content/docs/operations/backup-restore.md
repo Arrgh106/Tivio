@@ -58,7 +58,7 @@ The restore:
    copy, so a file changed during the restore cannot get past the checks;
 2. refuses a backup with another number of migrations: restore into the
    same version. It also refuses a backup whose Storage or Auth database
-   schema is newer than this installation's (made by a newer image), with a
+   schema is newer than this image can handle (made by a newer image), with a
    message naming both levels, before it changes anything. A backup with an
    older Storage or Auth schema is restored; Storage and Auth bring it up to
    date at the next start. Backups made before these levels were recorded

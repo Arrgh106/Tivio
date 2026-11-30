@@ -64,7 +64,7 @@ nichts. Die Wiederherstellung:
    Prüfungen vorbei;
 2. lehnt eine Sicherung mit einer anderen Zahl von Migrationen ab: Spiel sie
    in dieselbe Version ein. Ebenso lehnt sie eine Sicherung ab, deren
-   Datenbankschema von Storage oder Auth neuer ist als das dieser Installation
+   Datenbankschema von Storage oder Auth neuer ist, als dieses Image kennt
    (von einem neueren Image gemacht), mit einer Meldung, die beide Stände
    nennt, und bevor sie etwas ändert. Eine Sicherung mit älterem Storage- oder
    Auth-Schema wird eingespielt; Storage und Auth bringen es beim nächsten

@@ -14,9 +14,11 @@ TIVIO_SHARE=/usr/local/share/tivio
 # Settings resolved at start (secrets included), readable by root only.
 TIVIO_RUN=/run/tivio
 TIVIO_RUNTIME_ENV=$TIVIO_RUN/runtime.env
+# The newest Storage and GoTrue migrations of this image (aio/Dockerfile).
+TIVIO_IMAGE_LEVELS=/usr/local/lib/tivio-aio/image-levels.env
 # Nothing sourced later (runtime.env, image-env) may change these: an
 # assignment to them stops the script instead.
-readonly TIVIO_PATH TIVIO_CONFIG TIVIO_SHARE TIVIO_RUN TIVIO_RUNTIME_ENV
+readonly TIVIO_PATH TIVIO_CONFIG TIVIO_SHARE TIVIO_RUN TIVIO_RUNTIME_ENV TIVIO_IMAGE_LEVELS
 
 die() {
     echo "tivio-aio: error: $*" >&2

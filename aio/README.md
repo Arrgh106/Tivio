@@ -299,11 +299,14 @@ at a time (`flock`).
   `SHA256SUMS` lists exactly the files of the backup's format and matches
   (format 2, or format 1 without `storage-xattrs.jsonl`), the same
   number of applied migrations, Storage and GoTrue schemas not newer than
-  this database's (`STORAGE_MIGRATION_LEVEL`: highest id in
+  this image can migrate to (`STORAGE_MIGRATION_LEVEL`: highest id in
   `storage.migrations`, `AUTH_MIGRATION_LEVEL`: highest version in
-  `auth.schema_migrations`; older ones are accepted and re-migrated by
-  Storage and GoTrue at the start, backups without these fields skip the
-  check), the key fingerprint, and the Storage
+  `auth.schema_migrations`, recorded from the database at backup time;
+  compared with `/usr/local/lib/tivio-aio/image-levels.env`, the newest
+  migrations the image ships, written at build time, so the safety backup
+  of a failed restore stays restorable; older ones are accepted and
+  re-migrated by Storage and GoTrue at the start, backups without these
+  fields skip the check), the key fingerprint, and the Storage
   archive (only plain files and directories, no links, devices, FIFOs,
   absolute or `..` paths: judged from busybox tar's own listings, every tar
   error fatal, and from `storage-xattrs.js archive|check`, which reads the

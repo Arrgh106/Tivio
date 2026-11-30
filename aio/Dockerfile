@@ -255,6 +255,21 @@ RUN set -eu; \
     /usr/bin/caddy version; \
     /opt/tivio/glibc/ld.so --library-path /opt/tivio/glibc /opt/tivio/bin/tivio --version
 
+# The newest Storage and GoTrue migrations this image ships, for the restore
+# check (tivio_verify_backup): the highest numeric prefix of Storage's tenant
+# migrations (its migration ids) and of GoTrue's migrations (their
+# versions). Root's, read-only; the build fails without both.
+RUN set -eu; \
+    level() { sed -n 's/^\([0-9][0-9]*\)[-_].*\.sql$/\1/p' | sed 's/^0*//; s/^$/0/' | sort -n | tail -n 1; }; \
+    storage_level=$(ls /opt/storage/app/migrations/tenant | level); \
+    auth_level=$(ls /usr/local/etc/auth/migrations | level); \
+    case "$storage_level:$auth_level" in \
+        *[!0-9:]*|:*|*:) echo "cannot compute the Storage/GoTrue migration levels ($storage_level:$auth_level)" >&2; exit 1 ;; \
+    esac; \
+    printf 'STORAGE_MIGRATION_LEVEL=%s\nAUTH_MIGRATION_LEVEL=%s\n' "$storage_level" "$auth_level" > /usr/local/lib/tivio-aio/image-levels.env; \
+    chmod 0444 /usr/local/lib/tivio-aio/image-levels.env; \
+    cat /usr/local/lib/tivio-aio/image-levels.env
+
 # The source commit, for the manifest of backups (GIT_COMMIT); aio/build.sh
 # passes it.
 ARG TIVIO_GIT_COMMIT=unknown

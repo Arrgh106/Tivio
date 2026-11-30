@@ -240,6 +240,21 @@ read_upstream_levels() {
     esac
 }
 
+# read_image_levels: IMAGE_STORAGE_LEVEL and IMAGE_AUTH_LEVEL, the newest
+# Storage and GoTrue migrations this image ships ($TIVIO_IMAGE_LEVELS,
+# written at build time by aio/Dockerfile). A restore compares a backup's
+# levels with these, not with the database's migration rows (see
+# tivio_verify_backup). Dies when the file is missing or invalid.
+read_image_levels() {
+    [ -f "$TIVIO_IMAGE_LEVELS" ] && [ ! -L "$TIVIO_IMAGE_LEVELS" ] ||
+        die "cannot read the migration levels of this image ($TIVIO_IMAGE_LEVELS)"
+    IMAGE_STORAGE_LEVEL=$(sed -n 's/^STORAGE_MIGRATION_LEVEL=//p' "$TIVIO_IMAGE_LEVELS")
+    IMAGE_AUTH_LEVEL=$(sed -n 's/^AUTH_MIGRATION_LEVEL=//p' "$TIVIO_IMAGE_LEVELS")
+    case "$IMAGE_STORAGE_LEVEL:$IMAGE_AUTH_LEVEL" in
+        *[!0-9:]*|:*|*:) die "cannot read the migration levels of this image ($TIVIO_IMAGE_LEVELS)" ;;
+    esac
+}
+
 # create_backup: a backup (aio/lib/backup.sh) under /config/backups,
 # written by the owner of /config; the writers must be stopped and
 # read_upstream_levels must have run (before the stop). Dies unless every
@@ -325,13 +340,14 @@ restore() {
     trap 'exit 1' 1 2 15
 
     # Every check before the first change: files, checksums, format,
-    # migration count, Storage and Auth migration levels, key fingerprint,
-    # the Storage archive's entries and the Storage metadata file. The
-    # current levels are required for every backup (also one without
-    # levels): the safety backup records them.
+    # migration count, Storage and Auth migration levels (against this
+    # image's), key fingerprint, the Storage archive's entries and the
+    # Storage metadata file. The database's levels are required for every
+    # backup (also one without levels): the safety backup records them.
     current_migration_count=$(tivio_migration_count "$POSTGRES_DB")
     read_upstream_levels
-    tivio_verify_backup "$backup_dir" "$current_migration_count" "$RESTORE_STAGE" "$CURRENT_STORAGE_LEVEL" "$CURRENT_AUTH_LEVEL"
+    read_image_levels
+    tivio_verify_backup "$backup_dir" "$current_migration_count" "$RESTORE_STAGE" "$IMAGE_STORAGE_LEVEL" "$IMAGE_AUTH_LEVEL"
     tivio_check_storage_archive "$RESTORE_STAGE"
 
     stop_writers

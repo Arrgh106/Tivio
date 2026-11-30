@@ -101,6 +101,20 @@ grep -qx "STORAGE_MIGRATION_LEVEL=$current_storage_level" "$backup_host/manifest
     echo "Backup does not record the Storage ($current_storage_level) and Auth ($current_auth_level) migration levels: $(cat "$backup_host/manifest.env")" >&2
     exit 1
 }
+# The levels the image ships (written at build time, root's, read-only)
+# are the ones Storage and GoTrue migrated this database to.
+image_levels_file=/usr/local/lib/tivio-aio/image-levels.env
+[ "$(docker exec "$TIVIO_AIO_CONTAINER" stat -c '%U:%G %a' "$image_levels_file")" = "root:root 444" ] || {
+    echo "$image_levels_file is not root's and read-only" >&2
+    exit 1
+}
+image_levels=$(docker exec "$TIVIO_AIO_CONTAINER" cat "$image_levels_file")
+[ "$image_levels" = "STORAGE_MIGRATION_LEVEL=$current_storage_level
+AUTH_MIGRATION_LEVEL=$current_auth_level" ] || {
+    echo "$image_levels_file does not match the database's levels (Storage $current_storage_level, Auth $current_auth_level): $image_levels" >&2
+    exit 1
+}
+echo "OK  image-levels.env matches the database's Storage and Auth levels"
 grep -Fq "\"path\":\"" "$backup_host/storage-xattrs.jsonl" &&
     grep -Fq "/avatars/$object_name/" "$backup_host/storage-xattrs.jsonl" || {
     echo "Backup has no extended attributes for $object_path" >&2
@@ -174,7 +188,7 @@ for newer_component in Storage Auth; do
     sed -i "s/^$newer_key=.*/$newer_key=$newer_level/" "$newer_host/manifest.env"
     (cd "$newer_host" && sha256sum database.dump storage.tar.gz storage-xattrs.jsonl manifest.env > SHA256SUMS)
     refused_restore "Backup with a newer $newer_component schema" \
-        "its $newer_component schema is at migration $newer_level, this database's at $current_level" \
+        "its $newer_component schema is at migration $newer_level, this image migrates up to $current_level" \
         "$(dirname "$backup_dir")/$newer_name"
     rm -rf "$newer_host"
     echo "OK  backup with a newer $newer_component schema refused before any change"
@@ -312,6 +326,33 @@ printf '%s\n' "$older_toc" | grep -q ' TABLE DATA storage migrations ' &&
 # after the restore (executed_at after its start), not kept or loaded.
 oldest_storage_xmin() { query "select xmin::text from storage.migrations where id = (select min(id) from storage.migrations)"; }
 oldest_auth_xmin() { query "select xmin::text from auth.schema_migrations where version = (select min(version) from auth.schema_migrations)"; }
+# Review I-1: a restore of this older backup that fails after the database
+# load (a root-owned file the Storage user cannot delete stops the Storage
+# extraction) leaves the older migration rows and stopped services; the
+# safety backup it names, at the image's levels, must still restore.
+tivio_exec db sh -c 'mkdir /config/storage/restore-blocker && echo x > /config/storage/restore-blocker/f'
+if failed_output=$(tivio_cli restore "$older_dir" --yes 2>&1); then
+    echo "Restore with a blocked Storage extraction succeeded" >&2
+    exit 1
+fi
+printf '%s' "$failed_output" | grep -q 'could not restore the Storage files' || {
+    echo "Blocked restore: unexpected output: $failed_output" >&2
+    exit 1
+}
+failed_safety=$(printf '%s\n' "$failed_output" | sed -n 's/^Safety backup written to //p' | tail -n 1)
+[ -n "$failed_safety" ] || { echo "Blocked restore: no safety backup: $failed_output" >&2; exit 1; }
+[ "$(storage_level)" = "$older_storage_level" ] && [ "$(auth_level)" = "$older_auth_level" ] || {
+    echo "Blocked restore: the older migration rows were not loaded (Storage $(storage_level), Auth $(auth_level))" >&2
+    exit 1
+}
+tivio_exec db rm -rf /config/storage/restore-blocker
+tivio_cli restore "$(basename "$failed_safety")" --yes
+[ "$(storage_level)" = "$current_storage_level" ] && [ "$(auth_level)" = "$current_auth_level" ] || {
+    echo "After the safety backup: Storage $(storage_level), Auth $(auth_level)" >&2
+    exit 1
+}
+[ "$(query "select count(*) from auth.users where id = '$user_id'")" = "1" ] || { echo "After the safety backup: fixture user missing" >&2; exit 1; }
+echo "OK  the safety backup of a restore that failed after the load restores"
 storage_xmin_before=$(oldest_storage_xmin)
 auth_xmin_before=$(oldest_auth_xmin)
 restore_started=$(query "select now()")

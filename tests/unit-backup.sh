@@ -180,17 +180,17 @@ grep -qx "STORAGE_MIGRATION_LEVEL=$UNIT_STORAGE_LEVEL" "$B/manifest.env" && grep
     pass "manifest records the Storage and Auth migration levels" || fail "manifest levels: $(cat "$B/manifest.env")"
 expect_die "manifest: missing Storage level refused" "cannot read the Storage and Auth migration levels" tivio_write_manifest 17 abc unit "" 1
 expect_die "manifest: invalid Auth level refused" "cannot read the Storage and Auth migration levels" tivio_write_manifest 17 abc unit 81 "v1"
-expect_die "newer Storage schema is refused" "its Storage schema is at migration 81, this database's at 60" verify_backup "$B" 17 60 "$UNIT_AUTH_LEVEL"
+expect_die "newer Storage schema is refused" "its Storage schema is at migration 81, this image migrates up to 60" verify_backup "$B" 17 60 "$UNIT_AUTH_LEVEL"
 grep -q "Nothing was changed" "$WORK/err" && pass "newer Storage schema: the message says nothing was changed" || fail "newer Storage message: $(cat "$WORK/err")"
-expect_die "newer Auth schema is refused" "its Auth schema is at migration 20250731150234, this database's at 20250101000000" verify_backup "$B" 17 "$UNIT_STORAGE_LEVEL" 20250101000000
+expect_die "newer Auth schema is refused" "its Auth schema is at migration 20250731150234, this image migrates up to 20250101000000" verify_backup "$B" 17 "$UNIT_STORAGE_LEVEL" 20250101000000
 expect_die "newer Auth schema is refused (shorter current version)" "its Auth schema is at migration" verify_backup "$B" 17 "$UNIT_STORAGE_LEVEL" 99
 expect_ok "same levels are accepted" verify_backup "$B" 17 "$UNIT_STORAGE_LEVEL" "$UNIT_AUTH_LEVEL"
 grep -q "migrations (17, Storage 81, Auth 20250731150234)" "$WORK/out" && pass "the OK line names the levels" || fail "OK line: $(cat "$WORK/out")"
 expect_ok "older Storage schema is accepted" verify_backup "$B" 17 82 "$UNIT_AUTH_LEVEL"
 expect_ok "older Auth schema is accepted" verify_backup "$B" 17 "$UNIT_STORAGE_LEVEL" 20260101000000
 expect_ok "older Auth schema is accepted (longer current version)" verify_backup "$B" 17 "$UNIT_STORAGE_LEVEL" 120250731150234
-expect_die "unreadable current Storage level" "cannot read the Storage migration level of this database" verify_backup "$B" 17 "" "$UNIT_AUTH_LEVEL"
-expect_die "unreadable current Auth level" "cannot read the Auth migration level of this database" verify_backup "$B" 17 "$UNIT_STORAGE_LEVEL" ""
+expect_die "unknown image Storage level" "cannot read the Storage migration level of this image" verify_backup "$B" 17 "" "$UNIT_AUTH_LEVEL"
+expect_die "unknown image Auth level" "cannot read the Auth migration level of this image" verify_backup "$B" 17 "$UNIT_STORAGE_LEVEL" ""
 T="$WORK/backups/tampered"
 rm -rf "$T"; cp -R "$B" "$T"
 sed -i 's/^STORAGE_MIGRATION_LEVEL=.*/STORAGE_MIGRATION_LEVEL=8x/' "$T/manifest.env"
@@ -664,6 +664,7 @@ TIVIO_CONFIG="$T/config"
 TIVIO_SHARE="$T/share"
 TIVIO_RUN="$T/run"
 TIVIO_RUNTIME_ENV="$T/run/runtime.env"
+TIVIO_IMAGE_LEVELS="$T/image-levels.env"
 PATH="$TOOLBIN:\$PATH"
 die() { echo "tivio-aio: error: \$*" >&2; exit 1; }
 info() { echo "tivio-aio: \$*"; }
@@ -752,6 +753,11 @@ write_runtime_env() {
 write_runtime_env
 printf 'old\n' > "$T/config/storage/stub/old.png"
 make_backup "$T/config/backups/tivio-unit" 17
+# image_levels STORAGE AUTH: this image's levels (image-levels.env).
+image_levels() {
+    printf 'STORAGE_MIGRATION_LEVEL=%s\nAUTH_MIGRATION_LEVEL=%s\n' "$1" "$2" > "$T/image-levels.env"
+}
+image_levels "$UNIT_STORAGE_LEVEL" "$UNIT_AUTH_LEVEL"
 
 # tool ARG...: the tool, its output in $WORK/out and $WORK/err.
 tool() {
@@ -797,13 +803,19 @@ write_runtime_env
 mkdir -p "$T/config/backups/old"
 cp "$O"/* "$T/config/backups/old/"
 run_restore "tool: backup without fingerprint" "backup has no key fingerprint" 17 old --yes
-# A backup made by a newer Storage or GoTrue: refused before any change,
-# with the message naming the levels.
-FAKE_STORAGE_LEVEL=60
-run_restore "tool: newer Storage schema" "its Storage schema is at migration 81, this database's at 60" 17 tivio-unit --yes
-FAKE_STORAGE_LEVEL=$UNIT_STORAGE_LEVEL
-FAKE_AUTH_LEVEL=20240101000000
-run_restore "tool: newer Auth schema" "its Auth schema is at migration $UNIT_AUTH_LEVEL, this database's at 20240101000000" 17 tivio-unit --yes
+# A backup made by a newer Storage or GoTrue than this image ships
+# (image-levels.env): refused before any change, with the message naming
+# the levels.
+image_levels 60 "$UNIT_AUTH_LEVEL"
+run_restore "tool: newer Storage schema" "its Storage schema is at migration 81, this image migrates up to 60" 17 tivio-unit --yes
+image_levels "$UNIT_STORAGE_LEVEL" 20240101000000
+run_restore "tool: newer Auth schema" "its Auth schema is at migration $UNIT_AUTH_LEVEL, this image migrates up to 20240101000000" 17 tivio-unit --yes
+rm -f "$T/image-levels.env"
+run_restore "tool: missing image-levels.env" "cannot read the migration levels of this image" 17 tivio-unit --yes
+printf 'STORAGE_MIGRATION_LEVEL=81\n' > "$T/image-levels.env"
+run_restore "tool: image-levels.env without the Auth level" "cannot read the migration levels of this image" 17 tivio-unit --yes
+image_levels "$UNIT_STORAGE_LEVEL" "$UNIT_AUTH_LEVEL"
+FAKE_AUTH_LEVEL=$UNIT_AUTH_LEVEL
 FAKE_AUTH_LEVEL=""
 run_restore "tool: unreadable Auth level" "cannot read the Auth migration level of this database" 17 tivio-unit --yes
 FAKE_AUTH_LEVEL=$UNIT_AUTH_LEVEL
@@ -899,6 +911,22 @@ if grep -q "OK  Backup checksums, format, migrations (17, Storage $UNIT_STORAGE_
 else
     fail "tool: matching backup: $(cat "$WORK/err")"
 fi
+
+# Review I-1: this database's migration rows older than the backup (a
+# restore of an older backup failed after the load; the services stay
+# stopped): the safety backup, at the image's levels, is accepted.
+FAKE_STORAGE_LEVEL=60
+FAKE_AUTH_LEVEL=20240101000000
+: > "$FAKE_LOG"
+tool restore tivio-unit --yes || true
+if grep -q "OK  Backup checksums, format, migrations (17, Storage $UNIT_STORAGE_LEVEL, Auth $UNIT_AUTH_LEVEL)" "$WORK/out" &&
+    grep -q '^pg_restore$' "$FAKE_LOG"; then
+    pass "tool: a backup above the database's rows but within the image's levels is restored"
+else
+    fail "tool: rollback after a failed restore of an older backup: $(cat "$WORK/err")"
+fi
+FAKE_STORAGE_LEVEL=$UNIT_STORAGE_LEVEL
+FAKE_AUTH_LEVEL=$UNIT_AUTH_LEVEL
 
 # tivio backup with a manifest step that fails: no backup is reported, the
 # services start again.

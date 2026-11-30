@@ -347,8 +347,8 @@ tivio_manifest_value() {
     esac
 }
 
-# tivio_verify_backup DIR CURRENT_MIGRATION_COUNT STAGE [CURRENT_STORAGE_LEVEL
-# CURRENT_AUTH_LEVEL]: the backup's files
+# tivio_verify_backup DIR CURRENT_MIGRATION_COUNT STAGE [IMAGE_STORAGE_LEVEL
+# IMAGE_AUTH_LEVEL]: the backup's files
 # copied once into STAGE (an empty directory only the caller can write; each
 # file read through tivio_backup_read), then every check of a restore on that
 # copy, before anything is changed. The restore then uses only the files in
@@ -359,11 +359,16 @@ tivio_manifest_value() {
 #  - another backup format (1 and 2 are restored);
 #  - another number of applied migrations (restore only into the same
 #    version);
-#  - a Storage or GoTrue schema newer than this database's (the manifest's
-#    STORAGE_MIGRATION_LEVEL or AUTH_MIGRATION_LEVEL above the current
-#    level, tivio_upstream_migration_level): its data would not fit the
-#    older tables. Backups without these fields (made before they were
-#    recorded) skip this check, as before. An older level is accepted: the
+#  - a Storage or GoTrue schema newer than this image can migrate to (the
+#    manifest's STORAGE_MIGRATION_LEVEL or AUTH_MIGRATION_LEVEL, the
+#    database's level when the backup was made, above IMAGE_*_LEVEL, the
+#    newest migration the image ships, recorded at build time): its data
+#    would not fit the tables of this image. Compared with the image, not
+#    with this database's migration rows: those are data, and after a
+#    restore of an older backup that failed after the load they are the
+#    older backup's, which must not block restoring the safety backup.
+#    Backups without these fields (made before they were recorded) skip
+#    this check, as before. An older level is accepted: the
 #    dump carries storage.migrations and auth.schema_migrations, so after
 #    the restore Storage and GoTrue see their newer migrations as not
 #    applied and run them again at the start (both migrate on every start;
@@ -379,8 +384,8 @@ tivio_verify_backup() {
     verify_dir=$1
     verify_current_count=$2
     verify_stage=$3
-    verify_current_storage=${4-}
-    verify_current_auth=${5-}
+    verify_image_storage=${4-}
+    verify_image_auth=${5-}
 
     [ -d "$verify_stage" ] || die "no staging directory for the restore"
     [ -d "$verify_dir" ] || die "backup directory not found: $verify_dir"
@@ -460,19 +465,19 @@ tivio_verify_backup() {
     verify_levels=""
     for verify_component in Storage Auth; do
         case "$verify_component" in
-            Storage) verify_key=STORAGE_MIGRATION_LEVEL verify_current_level=$verify_current_storage ;;
-            Auth) verify_key=AUTH_MIGRATION_LEVEL verify_current_level=$verify_current_auth ;;
+            Storage) verify_key=STORAGE_MIGRATION_LEVEL verify_image_level=$verify_image_storage ;;
+            Auth) verify_key=AUTH_MIGRATION_LEVEL verify_image_level=$verify_image_auth ;;
         esac
         verify_level=$(tivio_manifest_value "$verify_manifest" "$verify_key") || exit 1
         [ -n "$verify_level" ] || continue
         case "$verify_level" in
             *[!0-9]*) die "backup manifest has an invalid $verify_key" ;;
         esac
-        case "$verify_current_level" in
-            ""|*[!0-9]*) die "cannot read the $verify_component migration level of this database; wait until the container has started completely, then restore" ;;
+        case "$verify_image_level" in
+            ""|*[!0-9]*) die "cannot read the $verify_component migration level of this image" ;;
         esac
-        if tivio_level_newer "$verify_level" "$verify_current_level"; then
-            die "backup was made by a newer version: its $verify_component schema is at migration $verify_level, this database's at $verify_current_level. A backup can only be restored into the version that made it (or one with the same Tivio migrations and newer Storage and Auth): use that version, set up a fresh installation, start it, then restore. Nothing was changed."
+        if tivio_level_newer "$verify_level" "$verify_image_level"; then
+            die "backup was made by a newer version: its $verify_component schema is at migration $verify_level, this image migrates up to $verify_image_level. A backup can only be restored into the version that made it (or one with the same Tivio migrations and newer Storage and Auth): use that version, set up a fresh installation, start it, then restore. Nothing was changed."
         fi
         verify_levels="$verify_levels, $verify_component $verify_level"
     done
