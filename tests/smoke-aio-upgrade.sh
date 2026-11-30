@@ -5,10 +5,11 @@
 # smoke-compose-upgrade.sh).
 #
 #  1. The previous published image (AIO_PREVIOUS_IMAGE) starts with an empty
-#     /config: a fixture account (signed in, with a refresh token), a Tivio
-#     web session, a profile, a Storage file, an object uploaded through the
-#     Storage API, the answer of /graphql/v1 and a backup of that version;
-#     then docker stop (Postgres cleanly shut down).
+#     /config: a fixture account (signed in, with a refresh token, super
+#     admin with a source of its own), a Tivio web session, a profile, a
+#     Storage file, an object uploaded through the Storage API, the answer
+#     of /graphql/v1 and a backup of that version; then docker stop
+#     (Postgres cleanly shut down).
 #  2. The image under test (AIO_IMAGE) starts on the same /config: healthy,
 #     no Postgres recovery and no warning in its log, every migration of this
 #     checkout applied, the full schema asserts (tests/assert-schema.sh, the
@@ -19,7 +20,10 @@
 #     services shared POSTGRES_PASSWORD; now secrets.env has a password per
 #     service, each role signs in with its own and no longer with
 #     POSTGRES_PASSWORD, and no service process but the database's has it.
-#  3. The data of the old version: the account signs in with its password,
+#  3. The data of the old version: setup mode (the Root account is set up
+#     over HTTP with the code of tivio setup-code, the same as in the log);
+#     the former super admin (tivio.instance_admins) has no administration
+#     any more and keeps its source; the account signs in with its password,
 #     its access and refresh token and the Tivio session still work (devices
 #     stay signed in), its add-ons and profile, the Storage file, the object
 #     with its Content-Type and Cache-Control and a catalog avatar are there,
@@ -50,6 +54,7 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 . "$ROOT/tests/lib/storage-object.sh"
 . "$ROOT/tests/lib/start-log.sh"
+. "$ROOT/tests/lib/root-setup.sh"
 
 AIO_IMAGE=${AIO_IMAGE:?set AIO_IMAGE to the All-in-One image to test}
 AIO_PREVIOUS_IMAGE=${AIO_PREVIOUS_IMAGE:-ghcr.io/arrgh106/tivio@sha256:792ff95af1ad0bd035a5b61c845826daaf876b1c00b215f3a23eabb038e3449e}
@@ -207,10 +212,9 @@ admin_password_holders() {
     done
 }
 
-# tivio_signed_in COOKIE: the login page sends signed-in sessions on to the
-# overview (303), everyone else gets the form (200).
-tivio_signed_in() {
-    [ "$(curl -sS -o /dev/null -w '%{http_code}' -H "Cookie: $1" "$AIO_URL/manage/anmelden")" = 303 ]
+# tivio_status PATH COOKIE: the HTTP status of a GET of the web UI.
+tivio_status() {
+    curl -sS -o /dev/null -w '%{http_code}' -H "Cookie: $2" "$AIO_URL$1"
 }
 
 docker run --rm --entrypoint /bin/sh "$AIO_PREVIOUS_IMAGE" -c "test -x /usr/local/lib/tivio-aio/init" ||
@@ -245,14 +249,19 @@ refresh_token=$(printf '%s' "$session" | jq -er .refresh_token) || fail "refresh
 user_id=$(aio_sql "select id from auth.users where email = '$email'")
 [ -n "$user_id" ] || fail "fixture user was not created"
 
-tivio_headers=$(mktemp)
-status=$(curl -sS -o /dev/null -D "$tivio_headers" -w '%{http_code}' -X POST \
-    --data-urlencode "email=$email" --data-urlencode "password=$password" \
-    "$AIO_URL/manage/anmelden")
-tivio_cookie=$(tr -d '\r' < "$tivio_headers" | sed -n 's/^[Ss]et-[Cc]ookie: \(tivio_session=[^;]*\).*/\1/p' | tail -n 1)
-rm -f "$tivio_headers"
-[ "$status" = 303 ] && [ -n "$tivio_cookie" ] || fail "Tivio sign-in on the previous version: HTTP $status, no session cookie"
-tivio_signed_in "$tivio_cookie" || fail "the Tivio session does not work on the previous version"
+tivio_cookie=$(tivio_sign_in "$AIO_URL" "$email" "$password") ||
+    fail "Tivio sign-in on the previous version"
+tivio_signed_in "$AIO_URL" "$tivio_cookie" || fail "the Tivio session does not work on the previous version"
+
+# The fixture account is the previous version's super admin
+# (tivio.instance_admins, what TIVIO_BOOTSTRAP_ADMIN_EMAIL set) and owns a
+# source; the new image takes neither over: no admin, no Root source.
+aio_sql "insert into tivio.instance_admins (user_id) values ('$user_id')" >/dev/null ||
+    fail "fixture admin on the previous version"
+admin_source=$(aio_sql "insert into tivio.sources (owner_user_id, type, name, public_url, status) values ('$user_id', 'jellyfin', 'Upgrade Jellyfin', 'https://jellyfin.example.invalid', 'accepted') returning id" | head -n 1)
+[ -n "$admin_source" ] || fail "fixture source on the previous version"
+[ "$(tivio_status /manage/verwaltung "$tivio_cookie")" = 200 ] ||
+    fail "the fixture admin does not reach the administration on the previous version"
 
 rpc sync_push_profiles '{"p_profiles":[{"profile_index":1,"name":"Upgrade Profile","avatar_color_hex":"#336699"}],"p_client_max_profiles":6,"p_origin_client_id":"aio-upgrade"}' >/dev/null ||
     fail "profile push on the previous version"
@@ -358,9 +367,25 @@ user=$(curl -fsS -H "apikey: $anon_key" -H "Authorization: Bearer $access_token"
 [ "$(printf '%s' "$user" | jq -r .id)" = "$user_id" ] || fail "the access token names another user"
 refreshed=$(auth_post "$AIO_URL/auth/v1/token?grant_type=refresh_token" "{\"refresh_token\":\"$refresh_token\"}")
 printf '%s' "$refreshed" | jq -e '.access_token | length > 20' >/dev/null || fail "the refresh token does not work after the upgrade: $refreshed"
-tivio_signed_in "tivio_session=not-a-session" && fail "the new image accepts any Tivio session cookie"
-tivio_signed_in "$tivio_cookie" || fail "the Tivio session of the previous version is not accepted"
-pass "account signs in; access token, refresh token and Tivio session of the previous version still work"
+# No Root yet: setup mode, also for the session of the former admin; the
+# admin flag and its table are gone, the source stays the account's.
+[ "$(tivio_redirect "$AIO_URL/manage/anmelden" "$tivio_cookie")" = "303 /manage/einrichtung" ] ||
+    fail "the new image is not in setup mode: $(tivio_redirect "$AIO_URL/manage/anmelden" "$tivio_cookie")"
+[ "$(aio_sql "select to_regclass('tivio.instance_admins') is null and not exists (select 1 from tivio_private.root_account)")" = t ] ||
+    fail "the admin table or a Root account exists after the upgrade"
+[ "$(aio_sql "select owner_user_id from tivio.sources where id = '$admin_source'")" = "$user_id" ] ||
+    fail "the source of the former admin changed its owner"
+pass "setup mode after the upgrade; no admin left, the former admin's source stays its own"
+root_password="Root-$(openssl rand -hex 16)"
+root_cookie=$(tivio_root_setup "$AIO_URL" "$AIO_NAME" root "$root_password") || fail "Root setup after the upgrade"
+[ "$(tivio_status /manage/verwaltung "$root_cookie")" = 200 ] || fail "Root does not reach the administration"
+pass "Root set up over HTTP (code of tivio setup-code = code in the log)"
+
+tivio_signed_in "$AIO_URL" "tivio_session=not-a-session" && fail "the new image accepts any Tivio session cookie"
+tivio_signed_in "$AIO_URL" "$tivio_cookie" || fail "the Tivio session of the previous version is not accepted"
+[ "$(tivio_status /manage/verwaltung "$tivio_cookie")" = 404 ] ||
+    fail "the former admin still reaches the administration: HTTP $(tivio_status /manage/verwaltung "$tivio_cookie")"
+pass "account signs in; access token, refresh token and Tivio session of the previous version still work; the former admin has no administration"
 
 rpc sync_pull_profiles '{}' | jq -e '[.[] | select(.profile_index == 1 and .name == "Upgrade Profile")] | length == 1' >/dev/null ||
     fail "profile of the previous version after the upgrade"

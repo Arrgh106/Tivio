@@ -1,10 +1,15 @@
 #!/bin/sh
 # Smoke test for the tivio service in the All-in-One container (tests/smoke-aio.sh):
-# login page, add-on manifest, root redirect, doctor line and backup contents.
+# the Root account (setup mode of a new container, the code of
+# tivio setup-code the same as in the log, setup over HTTP, sign-in with the
+# username, an account created by Root, no administration for accounts,
+# tivio root-password), add-on manifest, root redirect, doctor line and
+# backup contents.
 
 set -eu
 # Run from the repository root against an All-in-One container: tests/lib/target.sh.
 . "$(dirname "$0")/lib/target.sh"
+. "$(dirname "$0")/lib/root-setup.sh"
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -16,6 +21,10 @@ env_value() {
 fail() {
     echo "FAIL $*" >&2
     exit 1
+}
+
+tivio_sql() {
+    tivio_exec db psql -U supabase_admin -d postgres -Atc "$1"
 }
 
 # The public URL (TIVIO_TEST_URL overrides it); the container runs in proxy
@@ -30,18 +39,87 @@ response=$(mktemp)
 headers=$(mktemp)
 trap 'rm -f "$response" "$headers"' EXIT
 
-status=$(curl -sS -o "$response" -D "$headers" -w '%{http_code}' "$tivio_url/manage/anmelden")
-if [ "$status" = "303" ] && tr -d '\r' < "$headers" | grep -Eqi '^location: (https?://[^/]+)?/manage/einrichtung$'; then
-    # No Root account yet: every page leads to the setup page.
-    status=$(curl -sS -o "$response" -w '%{http_code}' "$tivio_url/manage/einrichtung")
-    [ "$status" = "200" ] || fail "/manage/einrichtung answered HTTP $status"
-    grep -q 'name="code"' "$response" || fail "/manage/einrichtung shows no setup form"
-    echo "OK  Tivio setup page (no Root account yet)"
-else
-    [ "$status" = "200" ] || fail "/manage/anmelden answered HTTP $status"
-    grep -q 'name="password"' "$response" || fail "/manage/anmelden shows no login form"
-    echo "OK  Tivio login page"
-fi
+# A new container: no Root account yet, every page leads to the setup page.
+status=$(curl -sS -o "$response" -w '%{http_code}' "$tivio_url/manage/einrichtung")
+[ "$status" = "200" ] || fail "/manage/einrichtung answered HTTP $status"
+grep -q 'name="code"' "$response" || fail "/manage/einrichtung shows no setup form"
+[ "$(tivio_redirect "$tivio_url/manage")" = "303 /manage/einrichtung" ] || fail "/manage does not lead to the setup page"
+echo "OK  Tivio setup page (no Root account yet)"
+
+stamp=$(date -u +%s)
+root_name=root
+root_password="Root-$(openssl rand -hex 16)"
+root_cookie=$(tivio_root_setup "$tivio_url" "$TIVIO_AIO_CONTAINER" "$root_name" "$root_password") ||
+    fail "Root setup over HTTP"
+tivio_signed_in "$tivio_url" "$root_cookie" || fail "the Root session of the setup does not work"
+[ "$(tivio_redirect "$tivio_url/manage" "$root_cookie")" = "303 /manage/verwaltung" ] ||
+    fail "/manage does not take Root to the administration"
+echo "OK  Root set up over HTTP with the code of tivio setup-code (the same as in the log)"
+
+status=$(curl -sS -o /dev/null -w '%{http_code}' "$tivio_url/manage/einrichtung")
+[ "$status" = "404" ] || fail "/manage/einrichtung answered HTTP $status after the setup"
+docker exec "$TIVIO_AIO_CONTAINER" test ! -e /config/tivio/setup-code || fail "the setup code file is still there"
+tivio_cli setup-code | grep -q 'already set up' || fail "tivio setup-code does not say Root is set up"
+status=$(curl -sS -o "$response" -w '%{http_code}' "$tivio_url/manage/anmelden")
+[ "$status" = "200" ] || fail "/manage/anmelden answered HTTP $status"
+grep -q 'name="password"' "$response" || fail "/manage/anmelden shows no login form"
+echo "OK  setup page gone, code file removed, Tivio login page"
+
+root_cookie=$(tivio_sign_in "$tivio_url" "$root_name" "$root_password") || fail "Root sign-in with the username"
+tivio_signed_in "$tivio_url" "$root_cookie" || fail "the Root session does not work"
+echo "OK  Root signs in with its username"
+
+# Root creates an account (GoTrue, with an invitation link).
+csrf=$(curl -sS -H "Cookie: $root_cookie" "$tivio_url/manage/verwaltung/konten" |
+    sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' | head -n 1)
+[ -n "$csrf" ] || fail "no CSRF token on the accounts page of Root"
+created_email="smoke-root-$stamp@example.invalid"
+status=$(curl -sS -o "$response" -w '%{http_code}' -X POST -H "Cookie: $root_cookie" \
+    --data-urlencode "csrf=$csrf" --data-urlencode "email=$created_email" --data-urlencode "display_name=Smoke Konto" \
+    "$tivio_url/manage/verwaltung/konten")
+[ "$status" = "200" ] || fail "Root creating an account answered HTTP $status"
+[ "$(tivio_sql "select count(*) from tivio.accounts_meta m join auth.users u on u.id = m.user_id where u.email = '$created_email'")" = 1 ] ||
+    fail "the account Root created is missing"
+echo "OK  Root creates an account"
+
+# An account has no administration (sign-up is on in tests/smoke-aio.sh).
+user_email="smoke-user-$stamp@example.invalid"
+user_password="User-$(openssl rand -hex 12)"
+anon_key=$(env_value ANON_KEY)
+status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+    -H "apikey: $anon_key" -H "Authorization: Bearer $anon_key" -H "Content-Type: application/json" \
+    --data "{\"email\":\"$user_email\",\"password\":\"$user_password\"}" \
+    "$(env_value SUPABASE_PUBLIC_URL)/auth/v1/signup")
+case "$status" in
+    200|201) ;;
+    *) fail "signup of the account: HTTP $status" ;;
+esac
+user_cookie=$(tivio_sign_in "$tivio_url" "$user_email" "$user_password") || fail "sign-in of the account"
+tivio_signed_in "$tivio_url" "$user_cookie" || fail "the account's session does not work"
+for path in /manage/verwaltung /manage/verwaltung/konten /manage/verwaltung/quellen; do
+    status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Cookie: $user_cookie" "$tivio_url$path")
+    [ "$status" = "404" ] || fail "an account gets HTTP $status on $path"
+done
+status=$(curl -sS -o "$response" -w '%{http_code}' -H "Cookie: $user_cookie" "$tivio_url/manage")
+[ "$status" = "200" ] || fail "an account's overview answered HTTP $status"
+grep -q 'href="/manage/verwaltung' "$response" && fail "an account's pages link to the administration"
+echo "OK  accounts have no administration"
+
+# tivio root-password: a password from stdin, and --generate; each signs Root
+# out everywhere.
+new_root_password="Root-$(openssl rand -hex 16)"
+printf '%s\n' "$new_root_password" | tivio_cli root-password >/dev/null 2>&1 || fail "tivio root-password from stdin"
+tivio_signed_in "$tivio_url" "$root_cookie" && fail "the Root session survives tivio root-password"
+tivio_sign_in "$tivio_url" "$root_name" "$root_password" >/dev/null 2>&1 && fail "the old Root password still works"
+root_cookie=$(tivio_sign_in "$tivio_url" "$root_name" "$new_root_password") || fail "Root sign-in with the new password"
+generated=$(tivio_cli root-password --generate 2>/dev/null) || fail "tivio root-password --generate"
+[ "${#generated}" -ge 12 ] || fail "tivio root-password --generate printed no password"
+tivio_signed_in "$tivio_url" "$root_cookie" && fail "the Root session survives tivio root-password --generate"
+tivio_sign_in "$tivio_url" "$root_name" "$generated" >/dev/null || fail "Root sign-in with the generated password"
+for secret in "$root_password" "$new_root_password" "$generated"; do
+    docker logs "$TIVIO_AIO_CONTAINER" 2>&1 | grep -qF "$secret" && fail "a Root password is in the log"
+done
+echo "OK  tivio root-password (stdin, --generate) signs Root out; no password in the log"
 
 status=$(curl -sS -o "$response" -w '%{http_code}' "$tivio_url/addon/x/manifest.json")
 [ "$status" = "200" ] || fail "add-on manifest answered HTTP $status"

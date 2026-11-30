@@ -5,15 +5,18 @@
 # Compose (smoke-aio-migrate.sh): the source is now an All-in-One container
 # of the same image; the checks on the new container are unchanged.
 #
-#  1. On the source container: a fixture account (signed in, with a refresh
-#     token), a Tivio web session, a Storage file and an object uploaded
-#     through the Storage API, then tivio backup.
+#  1. On the source container: the Root account (set up over HTTP with the
+#     code of tivio setup-code, the same as in the log), a fixture account
+#     (signed in, with a refresh token), a Tivio web session, a Storage file
+#     and an object uploaded through the Storage API, then tivio backup.
 #  2. A new AIO container takes over the source's secrets.env as import.env;
 #     restores that must stop do so before any change (other key
 #     fingerprint, other migration count, no fingerprint, no --yes).
 #  3. tivio restore: the account signs in on the new container with its
 #     password, the source's access token and refresh token still work
-#     (devices stay signed in), its add-ons and the Storage file are there,
+#     (devices stay signed in), Root signs in with the source's username and
+#     password (the Root account travels with the backup, its sessions do
+#     not), its add-ons and the Storage file are there,
 #     and the object's GET through the public Storage API answers 200 with
 #     its Content-Type.
 #  4. docker stop leaves Postgres cleanly shut down.
@@ -29,6 +32,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 . "$ROOT/tests/lib/storage-object.sh"
+. "$ROOT/tests/lib/root-setup.sh"
 
 AIO_IMAGE=${AIO_IMAGE:?set AIO_IMAGE to the All-in-One image to test}
 AIO_PORT=${AIO_PORT:-18480}
@@ -51,6 +55,8 @@ command -v jq >/dev/null 2>&1 || fail "jq is required"
 stamp=$(date -u +%s)
 email="aio-migrate-$stamp@example.invalid"
 password="Migrate-$(openssl rand -hex 12)"
+root_name=root
+root_password="Root-$(openssl rand -hex 16)"
 sentinel="aio-migrate-$stamp.txt"
 
 CFG=$(mktemp -d "${TMPDIR:-/tmp}/tivio-aio-move.XXXXXX")
@@ -140,23 +146,19 @@ refresh_token=$(printf '%s' "$session" | jq -er .refresh_token) || fail "refresh
 user_id=$(source_query "select id from auth.users where email = '$email'")
 [ -n "$user_id" ] || fail "fixture user was not created"
 
+# A new installation is in setup mode until Root exists: every page of the
+# web UI leads to the setup page.
+source_tivio=$public_url
+root_cookie=$(tivio_root_setup "$source_tivio" "$SRC_NAME" "$root_name" "$root_password") ||
+    fail "Root setup on the source"
+tivio_signed_in "$source_tivio" "$root_cookie" || fail "the Root session does not work on the source"
+pass "Root set up on the source (code of tivio setup-code = code in the log)"
+
 # A Tivio web session. Its cookie is sealed with TIVIO_SECRET_KEY (AES-GCM,
 # the same seal as the stored source credentials), so the new container
 # accepting it shows that what Tivio encrypted on the source decrypts there.
-source_tivio=$public_url
-tivio_headers=$(mktemp)
-status=$(curl -sS -o /dev/null -D "$tivio_headers" -w '%{http_code}' -X POST \
-    --data-urlencode "email=$email" --data-urlencode "password=$password" \
-    "$source_tivio/manage/anmelden")
-tivio_cookie=$(tr -d '\r' < "$tivio_headers" | sed -n 's/^[Ss]et-[Cc]ookie: \(tivio_session=[^;]*\).*/\1/p' | tail -n 1)
-rm -f "$tivio_headers"
-[ "$status" = 303 ] && [ -n "$tivio_cookie" ] || fail "Tivio sign-in on the source: HTTP $status, no session cookie"
-
-# tivio_signed_in URL COOKIE: the login page sends signed-in sessions on to
-# the overview (303), everyone else gets the form (200).
-tivio_signed_in() {
-    [ "$(curl -sS -o /dev/null -w '%{http_code}' -H "Cookie: $2" "$1/manage/anmelden")" = 303 ]
-}
+tivio_cookie=$(tivio_sign_in "$source_tivio" "$email" "$password") ||
+    fail "Tivio sign-in on the source"
 tivio_signed_in "$source_tivio" "$tivio_cookie" || fail "the Tivio session does not work on the source"
 
 docker exec -u tivio-storage "$SRC_NAME" \
@@ -283,6 +285,12 @@ pass "source session continues on the AIO (refresh token)"
 tivio_signed_in "$AIO_URL" "tivio_session=not-a-session" && fail "the AIO accepts any Tivio session cookie"
 tivio_signed_in "$AIO_URL" "$tivio_cookie" || fail "the source Tivio session (sealed with TIVIO_SECRET_KEY) is not accepted by the AIO"
 pass "source Tivio session decrypts on the AIO (same TIVIO_SECRET_KEY)"
+
+tivio_signed_in "$AIO_URL" "$root_cookie" && fail "the source's Root session works on the AIO (sessions are not in the backup)"
+aio_root_cookie=$(tivio_sign_in "$AIO_URL" "$root_name" "$root_password") || fail "Root sign-in on the AIO"
+tivio_signed_in "$AIO_URL" "$aio_root_cookie" || fail "the Root session does not work on the AIO"
+docker exec "$AIO_NAME" tivio setup-code | grep -q 'already set up' || fail "tivio setup-code on the AIO does not say Root is set up"
+pass "Root restored with the backup: signs in with the source's username and password, its sessions are not restored"
 
 addons=$(curl -fsS -H "apikey: $anon_key" -H "Authorization: Bearer $access_token" "$AIO_URL/rest/v1/addons?select=id" | jq length)
 [ "$addons" = "2" ] || fail "fixture add-ons on the AIO: $addons"

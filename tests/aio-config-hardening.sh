@@ -15,6 +15,9 @@
 #       their owner.
 #   S5: PUID's POSIX ACLs (default ACLs on /config and on folders made in
 #       advance) and PUID processes inside them never reach the services.
+#   T1/T2: the setup code file of the Root account belongs to tivio-tivio
+#       (its own tree /config/tivio); tivio setup-code never follows a link
+#       there as root.
 #   N1-N4: normal states boot: the real server's layout, a changed PUID,
 #       folders made in advance (99:100, empty), a backup and restore.
 #   S4: a non-empty tree of PUID (or a host user) in place of postgres,
@@ -327,14 +330,14 @@ take_case() {
     docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "rm -rf /config/$1 && mv /config/$1.keep /config/$1"
     printf '%s|%s' "${result%%|*}" "$state|${result#*|}"
 }
-for dir in postgres caddy storage cache; do
+for dir in postgres caddy storage cache tivio; do
     ok "S4 PUID's tree in place of $dir refused, nothing changed" "rc=1|unchanged|1" "$(take_case $dir 99)"
 done
 ok "S4 another host user's tree in place of storage refused" "rc=1|unchanged|1" "$(take_case storage 1234)"
 ok "S4 no planted command ran" "" "$(ls "$CFG" | grep PWNED)"
 # S4: a file or directory of PUID inside a service's tree is not handed to
 # the service (it could still read it); init stops.
-for planted in postgres/data/evil.conf caddy/data/evil cache/functions/evil storage/evil; do
+for planted in postgres/data/evil.conf caddy/data/evil cache/functions/evil storage/evil tivio/evil; do
     docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "echo x > /config/$planted && chown 99:100 /config/$planted"
     ok "S4 PUID's $planted refused" "rc=1|1" "$(init_case 'it is not handed to the service')"
     ok "S4 PUID's $planted stays PUID's" "99:100" "$(docker run --rm -v "$CFG:/config" alpine:3.20 stat -c %u:%g /config/$planted)"
@@ -565,6 +568,15 @@ ok "R2 unusable lock file: repair skipped, seed-avatars succeeds" "1|0" "$(docke
 # R3: the stage of a killed restore is removed by the next restore (and on
 # every start, by init).
 ok "R3 a stale restore stage is removed" "gone" "$(docker exec "$NAME" sh -c 'mkdir -p /run/tivio/restore.stale && : > /run/tivio/restore.stale/database.dump; tivio restore no-such-backup --yes >/dev/null 2>&1; [ -e /run/tivio/restore.stale ] && echo left || echo gone')"
+# T1: the setup code of the Root account (no Root yet) is a file of
+# tivio-tivio in its own tree, the same code tivio setup-code prints, and
+# not part of a backup.
+ok "T1 setup code file of tivio-tivio, 0600" "9107:9107 700|9107:9107 600" "$(docker exec "$NAME" stat -c '%u:%g %a' /config/tivio /config/tivio/setup-code | paste -sd'|')"
+ok "T1 tivio setup-code prints the code of the file" "same" "$(docker exec "$NAME" sh -c '[ "$(tivio setup-code 2>/dev/null)" = "$(cat /config/tivio/setup-code)" ] && echo same || echo differs')"
+# T2: tivio-tivio can put a link in place of the code file; root reads it
+# as tivio-tivio, so the link never leads to a file of root or PUID.
+ok "T2 a link in place of the setup code is not followed" "rc=1|0" "$(docker exec "$NAME" sh -c 'cd /config/tivio && mv setup-code setup-code.keep && s6-setuidgid tivio-tivio ln -s /config/secrets.env setup-code; out=$(tivio setup-code 2>&1); rc=$?; rm -f setup-code; mv setup-code.keep setup-code; printf "rc=%s|%s" "$rc" "$(printf "%s\n" "$out" | grep -c "JWT_SECRET")"')"
+
 # N4: after a backup and a restore the container starts again, with the
 # owners of the real layout.
 backup_out=$(docker exec "$NAME" tivio backup 2>&1)
@@ -574,8 +586,8 @@ ok "N4 restore succeeds" "0" "$(docker exec "$NAME" tivio restore "$backup_name"
 docker restart -t 30 "$NAME" >/dev/null
 until [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME")" = healthy ] || [ "$(docker inspect -f '{{.State.Status}}' "$NAME")" != running ]; do sleep 2; done
 ok "N4 healthy after restore and restart" "running healthy" "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$NAME")"
-ok "N4 owners after the restore" "100:101 700|9103:9103 750|9106:9106 700|9105:9105 700|99:100 700" "$(docker exec "$NAME" stat -c '%u:%g %a' /config/postgres /config/storage /config/caddy /config/cache /config/backups | paste -sd'|')"
-ok "N4 no foreign owner inside the service trees" "0" "$(docker exec "$NAME" sh -c 'find /config/postgres ! -user postgres; find /config/storage ! -user tivio-storage; find /config/caddy ! -user tivio-caddy; find /config/cache ! -user tivio-functions' | wc -l)"
+ok "N4 owners after the restore" "100:101 700|9103:9103 750|9106:9106 700|9105:9105 700|9107:9107 700|99:100 700" "$(docker exec "$NAME" stat -c '%u:%g %a' /config/postgres /config/storage /config/caddy /config/cache /config/tivio /config/backups | paste -sd'|')"
+ok "N4 no foreign owner inside the service trees" "0" "$(docker exec "$NAME" sh -c 'find /config/postgres ! -user postgres; find /config/storage ! -user tivio-storage; find /config/caddy ! -user tivio-caddy; find /config/cache ! -user tivio-functions; find /config/tivio ! -user tivio-tivio' | wc -l)"
 # L5: init opens a user file in its own sh under a time limit: a FIFO
 # swapped in after the type check fails the start instead of hanging it.
 ok "L5 a FIFO at the open times out" "timed out" "$(docker exec "$NAME" sh -c '. /usr/local/lib/tivio-aio/common.sh; mkfifo /tmp/fifo.env; start=$(date +%s); timeout 2 sh -c "$TIVIO_USER_FILE_OPEN" sh /tmp/fifo.env "" 99 100 /config; rc=$?; rm -f /tmp/fifo.env; [ "$rc" -gt 1 ] && [ $(( $(date +%s) - start )) -lt 10 ] && echo "timed out" || echo "rc=$rc"')"

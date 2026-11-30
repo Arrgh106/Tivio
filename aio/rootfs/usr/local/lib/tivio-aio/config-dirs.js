@@ -20,7 +20,7 @@
 //    PUID, a host user). One that belongs to a service, i.e. a directory of
 //    /config renamed into its place, stops the start. Inside, entries of
 //    root and of the services are never handed to PUID.
-//  - A service's tree (postgres, storage, caddy, cache): that service, or
+//  - A service's tree (postgres, storage, caddy, cache, tivio): that service, or
 //    root when init created the directory in this run. A tree of anyone
 //    else that holds nothing but directories (folders the user made in
 //    advance, an interrupted first start) is removed and created again by

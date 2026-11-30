@@ -103,6 +103,7 @@ pg_owner=$(config_owner postgres) || die "cannot read the user postgres of the i
 storage_owner=$(config_owner tivio-storage) || die "cannot read the user tivio-storage of the image"
 caddy_owner=$(config_owner tivio-caddy) || die "cannot read the user tivio-caddy of the image"
 functions_owner=$(config_owner tivio-functions) || die "cannot read the user tivio-functions of the image"
+tivio_owner=$(config_owner tivio-tivio) || die "cannot read the user tivio-tivio of the image"
 puid_owner=$(printf '"uid":%s,"gid":%s,"user":"PUID"' "$PUID" "$PGID")
 config_spec="[
 {\"path\":\"\",$puid_owner,\"mode\":$((0755))},
@@ -111,6 +112,7 @@ config_spec="[
 {\"path\":\"caddy/data\",\"create\":true},
 {\"path\":\"caddy/config\",\"create\":true},
 {\"path\":\"cache/functions\",\"create\":true},
+{\"path\":\"tivio\",\"create\":true},
 {\"path\":\"backups\",\"create\":true},
 {\"path\":\"exports\",\"create\":true},
 {\"path\":\"postgres\",$pg_owner,\"recursive\":true,\"mode\":$((0700))},
@@ -119,6 +121,7 @@ config_spec="[
 {\"path\":\"storage\",$storage_owner,\"recursive\":true,\"mode\":$((0750))},
 {\"path\":\"caddy\",$caddy_owner,\"recursive\":true,\"mode\":$((0700))},
 {\"path\":\"cache\",$functions_owner,\"recursive\":true,\"mode\":$((0700))},
+{\"path\":\"tivio\",$tivio_owner,\"recursive\":true,\"mode\":$((0700))},
 {\"path\":\"backups\",$puid_owner,\"recursive\":true,\"mode\":$((0700))},
 {\"path\":\"exports\",$puid_owner,\"recursive\":true,\"mode\":$((0700))}
 ]"

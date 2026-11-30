@@ -180,19 +180,20 @@ their path variables are `readonly`.
 | `storage/` | `tivio-storage` | 0750 |
 | `caddy/` (ACME data) | `tivio-caddy` | 0700 |
 | `cache/functions` (Deno cache) | `tivio-functions` | 0700 |
+| `tivio/` (`setup-code`: the setup code of the Root account, 0600, only until Root is set up) | `tivio-tivio` | 0700 |
 | `backups/`, `exports/` | `PUID:PGID` | 0700 |
 
 Owners are corrected on every start (recursively only where something
 differs). Use a path on a disk or cache pool, not `/mnt/user` (FUSE).
 
 The uids inside the image: `postgres` 100:101, `tivio-storage` 9103,
-`tivio-imgproxy` 9104, `tivio-functions` 9105, `tivio-caddy` 9106 (each with
-a group of the same number). Rules for the trees (`config-dirs.js`):
+`tivio-imgproxy` 9104, `tivio-functions` 9105, `tivio-caddy` 9106,
+`tivio-tivio` 9107 (each with a group of the same number). Rules for the trees (`config-dirs.js`):
 
 - `backups/`, `exports/`: any owner but a service is taken over by PUID (a
   changed PUID, a folder made by root on the host). Inside, files of root
   and of the services stay as they are.
-- `postgres/`, `storage/`, `caddy/`, `cache/`: the top directory must belong
+- `postgres/`, `storage/`, `caddy/`, `cache/`, `tivio/`: the top directory must belong
   to that service (or to root, when init created it in this run). A tree of
   anyone else (root, PUID, a host user) that holds nothing but directories
   (an interrupted first start, folders the user made in advance) is removed
@@ -263,7 +264,7 @@ a group of the same number). Rules for the trees (`config-dirs.js`):
   file next to the target, renamed over it (a link there is replaced, not
   followed).
 - The same holds for the directories of `/config` (`postgres`, `storage`,
-  `caddy`, `cache`, `backups`, `exports`): `init` creates them and sets
+  `caddy`, `cache`, `tivio`, `backups`, `exports`): `init` creates them and sets
   their owners and modes with `config-dirs.js` (the Node binary of the
   Storage image, as root), which opens every directory with `O_DIRECTORY |
   O_NOFOLLOW` relative to its opened parent and changes it through that
@@ -293,6 +294,8 @@ empty environment (it refuses other users). The settings come from
 |---|---|
 | `doctor [--public]` | s6 state, then `tivio_check_services` through Caddy's port 80 (proxy mode) or the internal listeners plus the HTTPS listener (HTTPS mode); `tivio_check_extensions` (fails on an extension not at the image's version); `--public` also through the public URL; sign-up warning |
 | `credentials` | web UI, backend URL, discovery URL, publishable key |
+| `setup-code` | while no Root account exists: the setup code of the web UI's setup page, read as `tivio-tivio` from `/config/tivio/setup-code` (the tivio service writes it, `TIVIO_SETUP_CODE_FILE`, and logs it once as `TIVIO EINRICHTUNGSCODE`); only a code of the expected form is printed. With Root: says so. The file is not part of a backup; a new one is made on every start without Root |
+| `root-password [--generate]` | a new Root password: `tivio root-password` of the tivio binary as `tivio-tivio` with `DATABASE_URL` (role `tivio_app`) in its environment, the password on its stdin only (typed twice without echo with `docker exec -it`, otherwise the first line of stdin; `--generate` makes one and prints it once); signs every Root session out and clears the Root login brake |
 | `backup` | stops every service but `db` (`s6-rc -d change`), writes a backup to `/config/backups/tivio-…`, starts them again (`s6-rc -u change user`: `migrate` and `seed-avatars` run again), prints `Backup written to …`, then runs `doctor` (an extension not at the image's version is only a WARN there) |
 | `restore BACKUP --yes` | `BACKUP` is a name in `/config/backups`, a path relative to `/config`, or an absolute path; needs only `db` running (so it also works after a failed restore); checks first, then safety backup, data, start, `Restore complete …`, `doctor` (extensions only a WARN, as in `backup`) |
 | `storage-repair` | sets the Content-Type/Cache-Control that Storage files lack from `storage.objects` (objects served as `application/octet-stream` with `no-cache` after a restore with an older version; HTTP 500 with Storage 1.60 and older); also runs on every start in the `seed-avatars` oneshot, never fatal there and skipped (with a log line) while a `backup`, `restore` or `storage-repair` holds the tool lock |

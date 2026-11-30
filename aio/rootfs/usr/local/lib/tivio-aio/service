@@ -235,7 +235,10 @@ case "$name" in
         export TIVIO_PROXY_HOPS="${TIVIO_PROXY_HOPS:-1}"
         export TIVIO_TIMEZONE="${TIVIO_TIMEZONE:-Europe/Berlin}"
         export TMDB_API_KEY="${TMDB_API_KEY:-}"
-        export TIVIO_BOOTSTRAP_ADMIN_EMAIL="${TIVIO_BOOTSTRAP_ADMIN_EMAIL:-}"
+        # Until Root is set up: the setup code (also in docker logs), read by
+        # "tivio setup-code". In tivio-tivio's own tree, outside the backups
+        # (tivio backup holds only the database and Storage).
+        export TIVIO_SETUP_CODE_FILE=/config/tivio/setup-code
         notify /command/s6-setuidgid tivio-tivio \
             /opt/tivio/glibc/ld.so --library-path /opt/tivio/glibc /opt/tivio/bin/tivio
         ;;

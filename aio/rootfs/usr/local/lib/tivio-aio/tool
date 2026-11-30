@@ -7,6 +7,8 @@
 #   restore BACKUP --yes
 #   storage-repair           missing Storage file metadata from the database
 #   credentials             web UI, backend URL, discovery, publishable key
+#   setup-code               the setup code of the Root account (until set up)
+#   root-password [--generate]  a new Root password (signs Root out everywhere)
 #   import-account [...]     import from the official Nuvio cloud
 #   prepare-rollback --yes   database roles as images before the services'
 #                            own passwords expect, before going back to one
@@ -448,6 +450,92 @@ prepare_rollback() {
     echo "To undo instead, restart the container: the roles get their own passwords again and the services start."
 }
 
+# The setup code file of the tivio service (TIVIO_SETUP_CODE_FILE in
+# service): written by tivio-tivio while no Root account exists.
+SETUP_CODE_FILE=$TIVIO_CONFIG/tivio/setup-code
+
+# root_exists: t or f, whether the Root account exists (f also before the
+# migration that adds it).
+root_exists() {
+    tivio_psql -U supabase_admin -d "$POSTGRES_DB" -Atc \
+        "select to_regclass('tivio_private.root_account') is not null and exists (select 1 from tivio_private.root_account)"
+}
+
+# setup_code: the code of the setup page while no Root exists. The file
+# belongs to tivio-tivio, so it is read as that user (a link there leads
+# only to what tivio-tivio may read), and only a code of the expected form
+# is printed.
+setup_code() {
+    [ $# -eq 0 ] || die "setup-code takes no options"
+    load_runtime_env
+    service_ready db || die "the database is not running; wait until the container has started (docker logs)"
+    set_up=$(root_exists) || die "cannot read the Root account from the database"
+    if [ "$set_up" = t ]; then
+        echo "Root is already set up: sign in at ${SUPABASE_PUBLIC_URL%/}/manage with its username."
+        echo "Forgotten password: docker exec -it tivio tivio root-password"
+        return
+    fi
+    code=$(s6-setuidgid tivio-tivio cat "$SETUP_CODE_FILE" 2>/dev/null) || code=""
+    if ! printf '%s\n' "$code" | grep -Eqx '[2-9A-Z]{4}(-[2-9A-Z]{4}){7}'; then
+        die "no setup code yet; wait until the container has started, or look for TIVIO EINRICHTUNGSCODE in docker logs"
+    fi
+    printf '%s\n' "$code"
+    echo "Open ${SUPABASE_PUBLIC_URL%/}/manage, enter this code and choose the Root username and password." >&2
+}
+
+# root_password [--generate]: a new password for Root through the tivio
+# binary (it signs out every Root session). The password reaches the binary
+# on stdin only, never as an argument: typed twice without echo on a
+# terminal, otherwise the first line of stdin; --generate makes one and
+# prints it once.
+root_password() {
+    generate=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --generate) generate=--generate ;;
+            *) die "unknown root-password option: $1" ;;
+        esac
+        shift
+    done
+    load_runtime_env
+    service_ready db || die "the database is not running; wait until the container has started (docker logs)"
+    if [ -n "$generate" ]; then
+        run_root_password --generate < /dev/null
+    elif [ -t 0 ]; then
+        echo "Use a long random password, for example from a password manager (at least 12 characters)." >&2
+        trap 'stty echo 2>/dev/null || true' 0
+        trap 'exit 1' 1 2 15
+        stty -echo || die "cannot turn off the echo of the terminal"
+        printf 'New Root password: ' >&2
+        IFS= read -r new_password || new_password=""
+        printf '\nRepeat it: ' >&2
+        IFS= read -r repeated_password || repeated_password=""
+        printf '\n' >&2
+        stty echo
+        trap - 0 1 2 15
+        [ -n "$new_password" ] || die "no password entered; nothing changed"
+        [ "$new_password" = "$repeated_password" ] || die "the passwords differ; nothing changed"
+        # printf is a builtin: the password is in no command line.
+        printf '%s\n' "$new_password" | run_root_password
+    else
+        run_root_password
+    fi
+}
+
+# run_root_password ARG...: tivio root-password as tivio-tivio with only the
+# database connection (role tivio_app), stdin and stdout passed through.
+run_root_password() {
+    (
+        # In the environment, not on a command line (which every process
+        # may read); the tool's own environment holds only HOME, TERM and
+        # PATH besides it.
+        DATABASE_URL="postgres://tivio_app:${TIVIO_DB_PASSWORD:-}@db:5432/${POSTGRES_DB}"
+        export DATABASE_URL
+        exec s6-setuidgid tivio-tivio \
+            /opt/tivio/glibc/ld.so --library-path /opt/tivio/glibc /opt/tivio/bin/tivio root-password "$@"
+    )
+}
+
 import_account() {
     TIVIO_IMPORT_COMMAND="docker exec -it tivio tivio import-account"
     case "${1:-}" in
@@ -467,6 +555,9 @@ Commands:
   doctor [--public]                       Check Tivio, Discovery, Auth, REST, Storage, Functions
                                           (--public: also through the public URL)
   credentials                             Show Tivio and client details
+  setup-code                              Show the setup code of the Root account (until it is set up)
+  root-password [--generate]              Set a new Root password (needs -it to type it; --generate
+                                          makes one and prints it once); signs Root out everywhere
   backup                                  Back up database and Storage to /config/backups
   restore BACKUP --yes
                                           Restore a backup (name in /config/backups or path;
@@ -484,6 +575,8 @@ command=${1:-help}
 case "$command" in
     doctor) doctor "$@" ;;
     credentials) credentials "$@" ;;
+    setup-code) setup_code "$@" ;;
+    root-password) root_password "$@" ;;
     backup) backup "$@" ;;
     restore) restore "$@" ;;
     storage-repair) storage_repair "$@" ;;
