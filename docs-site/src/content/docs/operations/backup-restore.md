@@ -20,7 +20,7 @@ Each backup is a folder under `/config/backups/`, named
 | `database.dump` | PostgreSQL data (accounts, app sync data, Storage metadata and the `tivio` schema with sources, accesses, grants, assignments, add-on keys, admins and audit log) |
 | `storage.tar.gz` | The uploaded files (avatars, covers) |
 | `storage-xattrs.jsonl` | The metadata Storage keeps on each file (Content-Type, Cache-Control), which the archive cannot hold |
-| `manifest.env` | Format version, creation time, Git commit of the image, migration count and a key fingerprint |
+| `manifest.env` | Format version, creation time, Git commit of the image, migration count, the migration levels of Storage and Auth, and a key fingerprint |
 | `SHA256SUMS` | Checksums of the four files |
 
 The folder and its files are readable only by `PUID`.
@@ -57,7 +57,12 @@ The restore:
    files exist and that the checksums match. Every later step reads only this
    copy, so a file changed during the restore cannot get past the checks;
 2. refuses a backup with another number of migrations: restore into the
-   same version;
+   same version. It also refuses a backup whose Storage or Auth database
+   schema is newer than this installation's (made by a newer image), with a
+   message naming both levels, before it changes anything. A backup with an
+   older Storage or Auth schema is restored; Storage and Auth bring it up to
+   date at the next start. Backups made before these levels were recorded
+   are checked by the migration count only, as before;
 3. refuses a backup made with other secrets. The key fingerprint covers
    `JWT_SECRET`, `ANON_KEY` and `TIVIO_SECRET_KEY`; it is a salted hash,
    not the keys. Restore into an installation set up with the secrets of the
@@ -99,8 +104,8 @@ and manifest.env`): restore with the same version that made the backup.
 
 An installation restored with an older version has files without their
 metadata: every uploaded file (custom avatars, covers) is served as
-`application/octet-stream` with `Cache-Control: no-cache` (before Storage
-1.101: HTTP 500), and `doctor` reports
+`application/octet-stream` with `Cache-Control: no-cache` (Storage 1.60
+and older: HTTP 500), and `doctor` reports
 `Storage serves avatars/... as application/octet-stream, not image/png ...`.
 The repair needs no
 backup and only fills in what is missing:

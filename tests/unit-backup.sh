@@ -64,11 +64,15 @@ expect_die() {
     fi
 }
 
-# verify_backup DIR COUNT: tivio_verify_backup with a new stage ($STAGE).
+# verify_backup DIR COUNT [STORAGE_LEVEL AUTH_LEVEL]: tivio_verify_backup
+# with a new stage ($STAGE); the current Storage and Auth levels default to
+# those of make_backup.
 verify_backup() {
     STAGE=$(mktemp -d "$WORK/stage.XXXXXX")
-    tivio_verify_backup "$1" "$2" "$STAGE"
+    tivio_verify_backup "$1" "$2" "$STAGE" "${3-$UNIT_STORAGE_LEVEL}" "${4-$UNIT_AUTH_LEVEL}"
 }
+UNIT_STORAGE_LEVEL=81
+UNIT_AUTH_LEVEL=20250731150234
 
 expect_ok() {
     expect_name=$1
@@ -87,7 +91,7 @@ make_backup() {
     printf 'PGDMP fake dump\n' > "$1/database.dump"
     node "$MAKE_TAR" '[{"name":"./","type":"dir"},{"name":"./stub/","type":"dir"},{"name":"./stub/a.png","content":"png"}]' > "$1/storage.tar.gz"
     printf '{"format":"tivio-storage-xattrs","version":1}\n{"path":"stub/a.png","xattrs":{"user.supabase.content-type":"aW1hZ2UvcG5n"}}\n' > "$1/storage-xattrs.jsonl"
-    tivio_write_manifest "$2" 0123456789abcdef unit > "$1/manifest.env"
+    tivio_write_manifest "$2" 0123456789abcdef unit "$UNIT_STORAGE_LEVEL" "$UNIT_AUTH_LEVEL" > "$1/manifest.env"
     resum "$1"
 }
 
@@ -166,6 +170,46 @@ pass "manifest contains no secret value"
 expect_ok "matching backup is accepted" verify_backup "$B" 17
 expect_die "other migration count" "backup has 17 migrations, this database has 18" verify_backup "$B" 18
 expect_die "unreadable current count" "cannot read the migration count" verify_backup "$B" ""
+
+# Storage and GoTrue (Auth) migration levels: recorded by every new backup;
+# a backup newer than this database is refused by the checks (before the
+# tool changes anything), an older one is accepted (Storage and GoTrue run
+# their missing migrations again at the start), one without the fields
+# (made before they were recorded) is checked as before.
+grep -qx "STORAGE_MIGRATION_LEVEL=$UNIT_STORAGE_LEVEL" "$B/manifest.env" && grep -qx "AUTH_MIGRATION_LEVEL=$UNIT_AUTH_LEVEL" "$B/manifest.env" &&
+    pass "manifest records the Storage and Auth migration levels" || fail "manifest levels: $(cat "$B/manifest.env")"
+expect_die "manifest: missing Storage level refused" "cannot read the Storage and Auth migration levels" tivio_write_manifest 17 abc unit "" 1
+expect_die "manifest: invalid Auth level refused" "cannot read the Storage and Auth migration levels" tivio_write_manifest 17 abc unit 81 "v1"
+expect_die "newer Storage schema is refused" "its Storage schema is at migration 81, this database's at 60" verify_backup "$B" 17 60 "$UNIT_AUTH_LEVEL"
+grep -q "Nothing was changed" "$WORK/err" && pass "newer Storage schema: the message says nothing was changed" || fail "newer Storage message: $(cat "$WORK/err")"
+expect_die "newer Auth schema is refused" "its Auth schema is at migration 20250731150234, this database's at 20250101000000" verify_backup "$B" 17 "$UNIT_STORAGE_LEVEL" 20250101000000
+expect_die "newer Auth schema is refused (shorter current version)" "its Auth schema is at migration" verify_backup "$B" 17 "$UNIT_STORAGE_LEVEL" 99
+expect_ok "same levels are accepted" verify_backup "$B" 17 "$UNIT_STORAGE_LEVEL" "$UNIT_AUTH_LEVEL"
+grep -q "migrations (17, Storage 81, Auth 20250731150234)" "$WORK/out" && pass "the OK line names the levels" || fail "OK line: $(cat "$WORK/out")"
+expect_ok "older Storage schema is accepted" verify_backup "$B" 17 82 "$UNIT_AUTH_LEVEL"
+expect_ok "older Auth schema is accepted" verify_backup "$B" 17 "$UNIT_STORAGE_LEVEL" 20260101000000
+expect_ok "older Auth schema is accepted (longer current version)" verify_backup "$B" 17 "$UNIT_STORAGE_LEVEL" 120250731150234
+expect_die "unreadable current Storage level" "cannot read the Storage migration level of this database" verify_backup "$B" 17 "" "$UNIT_AUTH_LEVEL"
+expect_die "unreadable current Auth level" "cannot read the Auth migration level of this database" verify_backup "$B" 17 "$UNIT_STORAGE_LEVEL" ""
+T="$WORK/backups/tampered"
+rm -rf "$T"; cp -R "$B" "$T"
+sed -i 's/^STORAGE_MIGRATION_LEVEL=.*/STORAGE_MIGRATION_LEVEL=8x/' "$T/manifest.env"
+resum "$T"
+expect_die "invalid Storage level in the manifest is refused" "invalid STORAGE_MIGRATION_LEVEL" verify_backup "$T" 17
+rm -rf "$T"; cp -R "$B" "$T"
+printf 'AUTH_MIGRATION_LEVEL=1\n' >> "$T/manifest.env"
+resum "$T"
+expect_die "duplicate Auth level is refused" "lists AUTH_MIGRATION_LEVEL more than once" verify_backup "$T" 17
+# A backup made before the levels were recorded (every production backup
+# so far): accepted as before, also when this database's levels cannot be
+# read or are newer.
+rm -rf "$T"; cp -R "$B" "$T"
+sed -i '/^STORAGE_MIGRATION_LEVEL=/d; /^AUTH_MIGRATION_LEVEL=/d' "$T/manifest.env"
+resum "$T"
+expect_ok "backup without levels is accepted (as before)" verify_backup "$T" 17 "" ""
+grep -q "migrations (17) and key fingerprint" "$WORK/out" && pass "backup without levels: OK line as before" || fail "OK line without levels: $(cat "$WORK/out")"
+expect_ok "backup without levels: any current level is accepted" verify_backup "$T" 17 1 1
+expect_die "backup without levels: the Tivio count is still checked" "backup has 17 migrations, this database has 18" verify_backup "$T" 18 "" ""
 
 cp "$SECRETS" "$WORK/secrets.saved"
 envfile_set "$SECRETS" JWT_SECRET "$(openssl rand -hex 32)"
@@ -510,13 +554,13 @@ exec "$REAL_OPENSSL" "$@"
 FAKE
 chmod +x "$FAKEBIN/openssl"
 
-if ( PATH="$FAKEBIN:$PATH"; tivio_write_output "$WORK/failed-manifest.env" tivio_write_manifest 17 abc unit ) 2>/dev/null; then
+if ( PATH="$FAKEBIN:$PATH"; tivio_write_output "$WORK/failed-manifest.env" tivio_write_manifest 17 abc unit 81 20250731150234 ) 2>/dev/null; then
     fail "write_output: a manifest step that exits reports success"
 else
     pass "write_output: a manifest step that exits fails the write"
 fi
 if ( tivio_write_output "$WORK/false.out" false ); then fail "write_output: failing command reports success"; else pass "write_output: failing command fails the write"; fi
-tivio_write_output "$WORK/good-manifest.env" tivio_write_manifest 17 abc unit &&
+tivio_write_output "$WORK/good-manifest.env" tivio_write_manifest 17 abc unit 81 20250731150234 &&
     grep -q '^KEY_FINGERPRINT=v1:' "$WORK/good-manifest.env" && pass "write_output: manifest written" || fail "write_output: manifest"
 if ( tivio_read_input "$WORK/missing-file" cat ) >/dev/null 2>&1; then fail "read_input: unreadable file reports success"; else pass "read_input: unreadable file fails"; fi
 
@@ -527,6 +571,46 @@ expect_ok "check_written: complete backup" tivio_check_written "$W"
 expect_die "check_written: empty manifest" "manifest.env is empty" tivio_check_written "$W"
 printf 'FORMAT_VERSION=2\n' > "$W/manifest.env"
 expect_die "check_written: manifest without fingerprint" "has no key fingerprint" tivio_check_written "$W"
+make_backup "$W" 17
+sed -i '/^AUTH_MIGRATION_LEVEL=/d' "$W/manifest.env"
+expect_die "check_written: manifest without the Auth level" "has no AUTH_MIGRATION_LEVEL" tivio_check_written "$W"
+
+# tivio_level_newer: decimal comparison of any length.
+level_case() {
+    if tivio_level_newer "$1" "$2"; then level_got=yes; else level_got=no; fi
+    [ "$level_got" = "$3" ] && pass "level_newer $1 $2: $3" || fail "level_newer $1 $2: got $level_got, expected $3"
+}
+level_case 81 60 yes
+level_case 60 81 no
+level_case 81 81 no
+level_case 100 99 yes
+level_case 99 100 no
+level_case 007 7 no
+level_case 0 0 no
+level_case 1 0 yes
+level_case 20250731150234 20250101000000 yes
+level_case 20250101000000 20250731150234 no
+
+# tivio_upstream_migration_level: the query of each table, empty when the
+# table does not exist.
+upstream_level() {
+    (
+        tivio_psql() {
+            case "$*" in
+                *to_regclass*) printf '%s\n' "$LEVEL_EXISTS" ;;
+                *) printf '%s\n' "$*" > "$WORK/level-query"; printf '42\n' ;;
+            esac
+        }
+        tivio_upstream_migration_level postgres "$1"
+    )
+}
+LEVEL_EXISTS=t
+[ "$(upstream_level storage)" = 42 ] && grep -q 'max(id::text::numeric).*from storage.migrations' "$WORK/level-query" &&
+    pass "upstream level: Storage reads storage.migrations" || fail "upstream level storage: $(cat "$WORK/level-query")"
+[ "$(upstream_level auth)" = 42 ] && grep -q 'max(version::text::numeric).*from auth.schema_migrations' "$WORK/level-query" &&
+    pass "upstream level: Auth reads auth.schema_migrations" || fail "upstream level auth: $(cat "$WORK/level-query")"
+LEVEL_EXISTS=f
+[ -z "$(upstream_level storage)" ] && pass "upstream level: empty without the table" || fail "upstream level: missing table"
 
 # tivio_replace_database: COMMIT only after the whole dump was read.
 replace_with() {
@@ -566,7 +650,9 @@ if replace_with ok fail; then fail "replace_database: failing psql reports succe
 # The tool (aio/rootfs/usr/local/lib/tivio-aio/tool) runs here with a stub of
 # common.sh: /config, /run/tivio and the shared files are directories of
 # this test, psql and storage-xattrs.js dump/apply/repair answer from stubs
-# (the migration count from $FAKE_COUNT; archive and check are the real
+# (the migration count from $FAKE_COUNT, the Storage and Auth migration
+# levels from $FAKE_STORAGE_LEVEL and $FAKE_AUTH_LEVEL; archive and check
+# are the real
 # storage-xattrs.js), and the s6 programs, pg_dump and pg_restore are fake
 # commands. Every call that is not a pure read is recorded in $FAKE_LOG.
 T="$WORK/aio"
@@ -588,6 +674,9 @@ load_runtime_env() { . "\$TIVIO_RUNTIME_ENV"; }
 tivio_psql() {
     case "\$*" in
         *"select count(*) from tivio_migrations.schema_migrations") echo "psql count" >> "\$FAKE_LOG"; echo "\$FAKE_COUNT" ;;
+        *to_regclass*) echo "psql level" >> "\$FAKE_LOG"; echo t ;;
+        *"from storage.migrations "*) echo "psql level" >> "\$FAKE_LOG"; echo "\$FAKE_STORAGE_LEVEL" ;;
+        *"from auth.schema_migrations "*) echo "psql level" >> "\$FAKE_LOG"; echo "\$FAKE_AUTH_LEVEL" ;;
         *) echo "psql other" >> "\$FAKE_LOG"; cat > /dev/null ;;
     esac
 }
@@ -631,11 +720,13 @@ printf '#!/bin/sh\necho pg_dump >> "$FAKE_LOG"\necho "PGDMP fake dump"\n' > "$TO
 printf '#!/bin/sh\necho pg_restore >> "$FAKE_LOG"\ncat > /dev/null\necho "-- fake"\n' > "$TOOLBIN/pg_restore"
 chmod +x "$TOOLBIN"/*
 FAKE_COUNT=17
+FAKE_STORAGE_LEVEL=$UNIT_STORAGE_LEVEL
+FAKE_AUTH_LEVEL=$UNIT_AUTH_LEVEL
 FAKE_LOG="$WORK/tool.log"
-export FAKE_COUNT FAKE_LOG
-# Calls of a restore that change nothing: the migration count and the
-# checks of the staged Storage archive and metadata.
-READ_ONLY_CALLS='^(psql count|storage-xattrs (archive|check))$'
+export FAKE_COUNT FAKE_STORAGE_LEVEL FAKE_AUTH_LEVEL FAKE_LOG
+# Calls of a restore that change nothing: the migration count and levels
+# and the checks of the staged Storage archive and metadata.
+READ_ONLY_CALLS='^(psql count|psql level|storage-xattrs (archive|check))$'
 
 # The secrets of this installation ($SECRETS) and its settings as init
 # writes them (runtime.env).
@@ -698,6 +789,16 @@ write_runtime_env
 mkdir -p "$T/config/backups/old"
 cp "$O"/* "$T/config/backups/old/"
 run_restore "tool: backup without fingerprint" "backup has no key fingerprint" 17 old --yes
+# A backup made by a newer Storage or GoTrue: refused before any change,
+# with the message naming the levels.
+FAKE_STORAGE_LEVEL=60
+run_restore "tool: newer Storage schema" "its Storage schema is at migration 81, this database's at 60" 17 tivio-unit --yes
+FAKE_STORAGE_LEVEL=$UNIT_STORAGE_LEVEL
+FAKE_AUTH_LEVEL=20240101000000
+run_restore "tool: newer Auth schema" "its Auth schema is at migration $UNIT_AUTH_LEVEL, this database's at 20240101000000" 17 tivio-unit --yes
+FAKE_AUTH_LEVEL=""
+run_restore "tool: unreadable Auth level" "cannot read the Auth migration level of this database" 17 tivio-unit --yes
+FAKE_AUTH_LEVEL=$UNIT_AUTH_LEVEL
 run_restore "tool: unknown option" "unknown restore option: --force" 17 tivio-unit --yes --force
 run_restore "tool: missing backup" "backup directory not found" 17 missing --yes
 # A Storage archive with anything but files and directories below its root
@@ -758,7 +859,7 @@ fi
 # services.
 : > "$FAKE_LOG"
 tool restore tivio-unit --yes || true
-if grep -q "OK  Backup checksums, format, migrations (17) and key fingerprint" "$WORK/out" &&
+if grep -q "OK  Backup checksums, format, migrations (17, Storage $UNIT_STORAGE_LEVEL, Auth $UNIT_AUTH_LEVEL) and key fingerprint" "$WORK/out" &&
     grep -q '^s6-rc -d change ' "$FAKE_LOG"; then
     pass "tool: matching backup passes the checks"
     grep -q '^storage-xattrs check$' "$FAKE_LOG" && pass "tool: the Storage metadata is checked" || fail "tool: no Storage metadata check"
@@ -789,12 +890,29 @@ fi
 # The same backup without the failure gets past tivio_check_written and
 # starts the services again (the doctor afterwards fails without them).
 : > "$FAKE_LOG"
+ls "$T/config/backups" | sort > "$WORK/backups-before"
 tool backup || true
 if grep -q '^s6-rc -d change ' "$FAKE_LOG" && grep -q '^s6-rc -u change user$' "$FAKE_LOG" &&
     ! grep -q "incomplete\|could not write" "$WORK/err" && grep -q 'container health check failed' "$WORK/err"; then
     pass "tool: complete backup passes the written check"
 else
     fail "tool: backup: $(cat "$WORK/err")"
+fi
+new_backup=$(ls "$T/config/backups" | sort | comm -13 "$WORK/backups-before" - | head -n 1)
+if [ -n "$new_backup" ] && grep -qx "STORAGE_MIGRATION_LEVEL=$UNIT_STORAGE_LEVEL" "$T/config/backups/$new_backup/manifest.env" &&
+    grep -qx "AUTH_MIGRATION_LEVEL=$UNIT_AUTH_LEVEL" "$T/config/backups/$new_backup/manifest.env"; then
+    pass "tool: the backup records the Storage and Auth migration levels of the database"
+else
+    fail "tool: backup levels: ${new_backup:-no new backup}"
+fi
+# Without a readable level the backup fails (and the services start again).
+: > "$FAKE_LOG"
+if FAKE_STORAGE_LEVEL="" tool backup; then
+    fail "tool: backup without a Storage level succeeded"
+elif grep -q "could not write the manifest" "$WORK/err" && grep -q '^s6-rc -u change user$' "$FAKE_LOG"; then
+    pass "tool: backup without a readable Storage level fails"
+else
+    fail "tool: backup without a Storage level: $(cat "$WORK/err")"
 fi
 
 if [ "$failures" -ne 0 ]; then

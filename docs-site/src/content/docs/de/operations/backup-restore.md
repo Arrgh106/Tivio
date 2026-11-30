@@ -21,7 +21,7 @@ Jede Sicherung ist ein Ordner unter `/config/backups/` mit dem Namen
 | `database.dump` | PostgreSQL-Daten (Konten, Sync-Daten der Apps, Storage-Metadaten und das Schema `tivio` mit Quellen, Zugängen, Vergaben, Zuweisungen, Add-on-Schlüsseln, Admins und Protokoll) |
 | `storage.tar.gz` | Die hochgeladenen Dateien (Avatare, Cover) |
 | `storage-xattrs.jsonl` | Die Metadaten, die Storage an jeder Datei speichert (Content-Type, Cache-Control) und die das Archiv nicht aufnehmen kann |
-| `manifest.env` | Formatversion, Erstellungszeit, Git-Commit des Images, Zahl der Migrationen und ein Schlüssel-Fingerabdruck |
+| `manifest.env` | Formatversion, Erstellungszeit, Git-Commit des Images, Zahl der Migrationen, die Migrationsstände von Storage und Auth und ein Schlüssel-Fingerabdruck |
 | `SHA256SUMS` | Prüfsummen der vier Dateien |
 
 Ordner und Dateien kann nur `PUID` lesen.
@@ -63,7 +63,13 @@ nichts. Die Wiederherstellung:
    während der Wiederherstellung geänderte Datei kommt also nicht an den
    Prüfungen vorbei;
 2. lehnt eine Sicherung mit einer anderen Zahl von Migrationen ab: Spiel sie
-   in dieselbe Version ein;
+   in dieselbe Version ein. Ebenso lehnt sie eine Sicherung ab, deren
+   Datenbankschema von Storage oder Auth neuer ist als das dieser Installation
+   (von einem neueren Image gemacht), mit einer Meldung, die beide Stände
+   nennt, und bevor sie etwas ändert. Eine Sicherung mit älterem Storage- oder
+   Auth-Schema wird eingespielt; Storage und Auth bringen es beim nächsten
+   Start auf den aktuellen Stand. Sicherungen, die vor diesen Ständen gemacht
+   wurden, prüft sie wie bisher nur an der Zahl der Migrationen;
 3. lehnt eine Sicherung ab, die mit anderen Geheimnissen gemacht wurde. Der
    Schlüssel-Fingerabdruck umfasst `JWT_SECRET`, `ANON_KEY` und
    `TIVIO_SECRET_KEY`; er ist ein gesalzener Hash, nicht die Schlüssel. Spiel
@@ -112,7 +118,7 @@ manifest.env`): Spiel sie mit derselben Version ein, die sie gemacht hat.
 Einer Installation, die mit einer älteren Version wiederhergestellt wurde,
 fehlen die Metadaten ihrer Dateien: Jede hochgeladene Datei (eigene Avatare,
 Cover) kommt als `application/octet-stream` mit `Cache-Control: no-cache`
-(vor Storage 1.101: HTTP 500), und `doctor` meldet
+(Storage 1.60 und älter: HTTP 500), und `doctor` meldet
 `Storage serves avatars/... as application/octet-stream, not image/png ...`.
 Die Reparatur braucht keine Sicherung und
 ergänzt nur, was fehlt:

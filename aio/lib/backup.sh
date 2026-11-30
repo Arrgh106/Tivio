@@ -131,6 +131,35 @@ tivio_migration_count() {
     tivio_psql -U supabase_admin -d "$1" -Atc "select count(*) from tivio_migrations.schema_migrations"
 }
 
+# tivio_upstream_migration_level DB_NAME storage|auth: the newest applied
+# migration of Storage (the highest id in storage.migrations) or of GoTrue
+# (the highest version in auth.schema_migrations), digits only; empty when
+# the table does not exist (yet). Fails when the database cannot be read.
+tivio_upstream_migration_level() {
+    case "$2" in
+        storage) level_table=storage.migrations level_column=id ;;
+        auth) level_table=auth.schema_migrations level_column=version ;;
+        *) die "unknown migration table: $2" ;;
+    esac
+    level_exists=$(tivio_psql -U supabase_admin -d "$1" -Atc "select to_regclass('$level_table') is not null") || return 1
+    [ "$level_exists" = t ] || return 0
+    tivio_psql -U supabase_admin -d "$1" -Atc \
+        "select coalesce(max($level_column::text::numeric)::text, '') from $level_table where $level_column::text ~ '^[0-9]+\$'"
+}
+
+# tivio_level_newer A B: the decimal number A is greater than B (any length:
+# GoTrue's versions are 14-digit timestamps).
+tivio_level_newer() {
+    newer_a=$(printf '%s' "$1" | sed 's/^0*//')
+    newer_b=$(printf '%s' "$2" | sed 's/^0*//')
+    if [ "${#newer_a}" -ne "${#newer_b}" ]; then
+        [ "${#newer_a}" -gt "${#newer_b}" ]
+        return
+    fi
+    [ "$newer_a" != "$newer_b" ] &&
+        [ "$(printf '%s\n%s\n' "$newer_a" "$newer_b" | LC_ALL=C sort | tail -n 1)" = "$newer_a" ]
+}
+
 # tivio_dump_database DB_NAME: the database part of a backup, to stdout.
 tivio_dump_database() {
     # shellcheck disable=SC2046
@@ -245,6 +274,11 @@ tivio_check_written() {
         "$TIVIO_FINGERPRINT_VERSION":*:*) ;;
         *) die "backup $1 is incomplete: its manifest has no key fingerprint" ;;
     esac
+    for written_key in STORAGE_MIGRATION_LEVEL AUTH_MIGRATION_LEVEL; do
+        case "$(tivio_manifest_value "$written_manifest" "$written_key")" in
+            ""|*[!0-9]*) die "backup $1 is incomplete: its manifest has no $written_key" ;;
+        esac
+    done
 }
 
 # tivio_key_fingerprint SALT: the fingerprint of the current secrets with
@@ -273,16 +307,26 @@ tivio_key_fingerprint() {
     printf '%s:%s:%s\n' "$TIVIO_FINGERPRINT_VERSION" "$fingerprint_salt" "$fingerprint_hmac"
 }
 
-# tivio_write_manifest MIGRATION_COUNT SOURCE_COMMIT CREATED_BY: manifest.env
-# of a new backup, to stdout. FORMAT_VERSION 2 added storage-xattrs.jsonl
-# (versions that know only format 1 refuse such a backup).
+# tivio_write_manifest MIGRATION_COUNT SOURCE_COMMIT CREATED_BY STORAGE_LEVEL
+# AUTH_LEVEL: manifest.env of a new backup, to stdout. FORMAT_VERSION 2
+# added storage-xattrs.jsonl (versions that know only format 1 refuse such a
+# backup). STORAGE_MIGRATION_LEVEL and AUTH_MIGRATION_LEVEL
+# (tivio_upstream_migration_level) came later within format 2: older
+# versions ignore them, and backups without them are checked as before.
 tivio_write_manifest() {
+    for manifest_level in "${4-}" "${5-}"; do
+        case "$manifest_level" in
+            ""|*[!0-9]*) die "cannot read the Storage and Auth migration levels of the database" ;;
+        esac
+    done
     # Computed first: a failure inside a printf argument would go unnoticed.
     manifest_fingerprint=$(tivio_key_fingerprint "$(openssl rand -hex 16)") || exit 1
     printf 'FORMAT_VERSION=%s\n' "$TIVIO_BACKUP_FORMAT"
     printf 'CREATED_AT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'GIT_COMMIT=%s\n' "$2"
     printf 'MIGRATION_COUNT=%s\n' "$1"
+    printf 'STORAGE_MIGRATION_LEVEL=%s\n' "$4"
+    printf 'AUTH_MIGRATION_LEVEL=%s\n' "$5"
     printf 'CREATED_BY=%s\n' "$3"
     printf 'KEY_FINGERPRINT_KEYS=%s\n' "$(printf '%s' "$TIVIO_FINGERPRINT_KEYS" | tr ' ' ',')"
     printf 'KEY_FINGERPRINT=%s\n' "$manifest_fingerprint"
@@ -299,7 +343,8 @@ tivio_manifest_value() {
     esac
 }
 
-# tivio_verify_backup DIR CURRENT_MIGRATION_COUNT STAGE: the backup's files
+# tivio_verify_backup DIR CURRENT_MIGRATION_COUNT STAGE [CURRENT_STORAGE_LEVEL
+# CURRENT_AUTH_LEVEL]: the backup's files
 # copied once into STAGE (an empty directory only the caller can write; each
 # file read through tivio_backup_read), then every check of a restore on that
 # copy, before anything is changed. The restore then uses only the files in
@@ -310,6 +355,18 @@ tivio_manifest_value() {
 #  - another backup format (1 and 2 are restored);
 #  - another number of applied migrations (restore only into the same
 #    version);
+#  - a Storage or GoTrue schema newer than this database's (the manifest's
+#    STORAGE_MIGRATION_LEVEL or AUTH_MIGRATION_LEVEL above the current
+#    level, tivio_upstream_migration_level): its data would not fit the
+#    older tables. Backups without these fields (made before they were
+#    recorded) skip this check, as before. An older level is accepted: the
+#    dump carries storage.migrations and auth.schema_migrations, so after
+#    the restore Storage and GoTrue see their newer migrations as not
+#    applied and run them again at the start (both migrate on every start;
+#    their migrations are written to be re-runnable, and
+#    tests/smoke-backup-restore.sh restores such a backup). Re-running is
+#    deliberate rather than keeping this database's rows: a migration that
+#    changes data has to see the older data;
 #  - another or no key fingerprint (the backup's sessions and stored
 #    credentials would be unusable here).
 # Sets TIVIO_BACKUP_HAS_XATTRS to yes when the backup carries checked
@@ -318,6 +375,8 @@ tivio_verify_backup() {
     verify_dir=$1
     verify_current_count=$2
     verify_stage=$3
+    verify_current_storage=${4-}
+    verify_current_auth=${5-}
 
     [ -d "$verify_stage" ] || die "no staging directory for the restore"
     [ -d "$verify_dir" ] || die "backup directory not found: $verify_dir"
@@ -394,6 +453,25 @@ tivio_verify_backup() {
     if [ "$verify_count" -ne "$verify_current_count" ]; then
         die "backup has $verify_count migrations, this database has $verify_current_count. A backup can only be restored into the same version: use the version that matches the backup, set up a fresh installation, start it, then restore."
     fi
+    verify_levels=""
+    for verify_component in Storage Auth; do
+        case "$verify_component" in
+            Storage) verify_key=STORAGE_MIGRATION_LEVEL verify_current_level=$verify_current_storage ;;
+            Auth) verify_key=AUTH_MIGRATION_LEVEL verify_current_level=$verify_current_auth ;;
+        esac
+        verify_level=$(tivio_manifest_value "$verify_manifest" "$verify_key") || exit 1
+        [ -n "$verify_level" ] || continue
+        case "$verify_level" in
+            *[!0-9]*) die "backup manifest has an invalid $verify_key" ;;
+        esac
+        case "$verify_current_level" in
+            ""|*[!0-9]*) die "cannot read the $verify_component migration level of this database; wait until the container has started completely, then restore" ;;
+        esac
+        if tivio_level_newer "$verify_level" "$verify_current_level"; then
+            die "backup was made by a newer version: its $verify_component schema is at migration $verify_level, this database's at $verify_current_level. A backup can only be restored into the version that made it (or a newer one): use that version, set up a fresh installation, start it, then restore. Nothing was changed."
+        fi
+        verify_levels="$verify_levels, $verify_component $verify_level"
+    done
 
     verify_fingerprint=$(tivio_manifest_value "$verify_manifest" KEY_FINGERPRINT) || exit 1
     verify_keys=$(tivio_manifest_value "$verify_manifest" KEY_FINGERPRINT_KEYS) || exit 1
@@ -422,7 +500,7 @@ tivio_verify_backup() {
     else
         TIVIO_BACKUP_HAS_XATTRS=no
     fi
-    echo "OK  Backup checksums, format, migrations ($verify_count) and key fingerprint"
+    echo "OK  Backup checksums, format, migrations ($verify_count$verify_levels) and key fingerprint"
 }
 
 # tivio_storage_listing_problem LISTING NAMES (required, not redundant beside

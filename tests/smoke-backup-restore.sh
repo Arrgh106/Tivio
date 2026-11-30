@@ -18,6 +18,30 @@ query() {
     tivio_exec db psql -U supabase_admin -d postgres -Atc "$1"
 }
 
+# The migration levels of Storage and GoTrue as the backup records them.
+storage_level() {
+    query "select max(id) from storage.migrations"
+}
+auth_level() {
+    query "select max(version::numeric) from auth.schema_migrations where version ~ '^[0-9]+\$'"
+}
+
+# refused_restore NAME PATTERN BACKUP: tivio restore BACKUP fails with
+# PATTERN before any change: no safety backup, the fixture user stays.
+refused_restore() {
+    backups_before=$(ls "$(dirname "$backup_host")" | wc -l)
+    if refused_output=$(tivio_cli restore "$3" --yes 2>&1); then
+        echo "$1: the restore succeeded" >&2
+        exit 1
+    fi
+    printf '%s' "$refused_output" | grep -Fq -- "$2" || {
+        echo "$1: unexpected output: $refused_output" >&2
+        exit 1
+    }
+    [ "$(ls "$(dirname "$backup_host")" | wc -l)" = "$backups_before" ] || { echo "$1: a safety backup was written" >&2; exit 1; }
+    [ "$(query "select count(*) from auth.users where id = '$user_id'")" = "1" ] || { echo "$1: data changed" >&2; exit 1; }
+}
+
 stamp=$(date -u +%s)
 email="restore-smoke-$stamp@example.invalid"
 password="Restore-$(openssl rand -hex 12)"
@@ -70,6 +94,13 @@ case "$(basename "$backup_dir")" in
     *) echo "Backup directory is not named tivio-*: $backup_dir" >&2; exit 1 ;;
 esac
 grep -qx 'FORMAT_VERSION=2' "$backup_host/manifest.env" || { echo "Backup is not format 2" >&2; exit 1; }
+current_storage_level=$(storage_level)
+current_auth_level=$(auth_level)
+grep -qx "STORAGE_MIGRATION_LEVEL=$current_storage_level" "$backup_host/manifest.env" &&
+    grep -qx "AUTH_MIGRATION_LEVEL=$current_auth_level" "$backup_host/manifest.env" || {
+    echo "Backup does not record the Storage ($current_storage_level) and Auth ($current_auth_level) migration levels: $(cat "$backup_host/manifest.env")" >&2
+    exit 1
+}
 grep -Fq "\"path\":\"" "$backup_host/storage-xattrs.jsonl" &&
     grep -Fq "/avatars/$object_name/" "$backup_host/storage-xattrs.jsonl" || {
     echo "Backup has no extended attributes for $object_path" >&2
@@ -128,6 +159,27 @@ printf '%s' "$bad_output" | grep -q 'is invalid; nothing was changed' || {
 storage_expect_object "$public_url" "$object_path" "$object_file" image/png "$object_cache" "after the refused restore"
 rm -rf "$bad_host"
 echo "OK  invalid storage-xattrs.jsonl refused before any change"
+
+# A backup made by a newer image (a newer Storage or GoTrue schema; its
+# manifest says so, checksums matching): refused before any change, with a
+# message naming both levels.
+for newer_component in Storage Auth; do
+    newer_name="$(basename "$backup_dir")-newer-$newer_component"
+    newer_host="$(dirname "$backup_host")/$newer_name"
+    cp -R "$backup_host" "$newer_host"
+    case "$newer_component" in
+        Storage) newer_level=$((current_storage_level + 1)) newer_key=STORAGE_MIGRATION_LEVEL current_level=$current_storage_level ;;
+        Auth) newer_level=99991231235959 newer_key=AUTH_MIGRATION_LEVEL current_level=$current_auth_level ;;
+    esac
+    sed -i "s/^$newer_key=.*/$newer_key=$newer_level/" "$newer_host/manifest.env"
+    (cd "$newer_host" && sha256sum database.dump storage.tar.gz storage-xattrs.jsonl manifest.env > SHA256SUMS)
+    refused_restore "Backup with a newer $newer_component schema" \
+        "its $newer_component schema is at migration $newer_level, this database's at $current_level" \
+        "$(dirname "$backup_dir")/$newer_name"
+    rm -rf "$newer_host"
+    echo "OK  backup with a newer $newer_component schema refused before any change"
+done
+storage_expect_object "$public_url" "$object_path" "$object_file" image/png "$object_cache" "after the refused newer backups"
 # A Storage archive with anything but files and directories below its root
 # (checksums matching): the restore stops before any change, in both
 # variants. The archives come from this host's GNU tar.
@@ -221,6 +273,44 @@ esac
 tivio_restart || { echo "the container did not come back after the restart" >&2; exit 1; }
 storage_expect_object "$public_url" "$object_path" "$object_file" image/x-tivio-db "max-age=99" "after a container start"
 echo "OK  a container start repairs Storage files without attributes"
+
+# A backup made by an older image (older Storage and GoTrue schemas): the
+# restore accepts it, and Storage and GoTrue run their newer migrations
+# again at the start. Simulated by forgetting the latest applied migration
+# of each before the backup: the backup records the older levels and
+# carries the shorter migration tables, the restore loads them, and the
+# start after it must bring both back to the current level.
+storage_rows=$(query "select count(*) from storage.migrations")
+auth_rows=$(query "select count(*) from auth.schema_migrations")
+query "delete from storage.migrations where id = (select max(id) from storage.migrations)" >/dev/null
+query "delete from auth.schema_migrations where version ~ '^[0-9]+\$' and version::numeric = $current_auth_level" >/dev/null
+older_storage_level=$(storage_level)
+older_auth_level=$(auth_level)
+older_output=$(tivio_cli backup)
+older_dir=$(printf '%s\n' "$older_output" | sed -n 's/^Backup written to //p' | tail -n 1)
+older_host=$(tivio_host_path "$older_dir")
+grep -qx "STORAGE_MIGRATION_LEVEL=$older_storage_level" "$older_host/manifest.env" &&
+    grep -qx "AUTH_MIGRATION_LEVEL=$older_auth_level" "$older_host/manifest.env" || {
+    echo "Older backup: unexpected levels: $(cat "$older_host/manifest.env")" >&2
+    exit 1
+}
+# The start after that backup already migrated this database again.
+[ "$(storage_level)" = "$current_storage_level" ] && [ "$(auth_level)" = "$current_auth_level" ] || {
+    echo "Storage or GoTrue did not migrate again at the start: Storage $(storage_level), Auth $(auth_level)" >&2
+    exit 1
+}
+tivio_cli restore "$older_dir" --yes
+[ "$(storage_level)" = "$current_storage_level" ] && [ "$(query "select count(*) from storage.migrations")" = "$storage_rows" ] || {
+    echo "Older backup: Storage did not migrate again after the restore: level $(storage_level), expected $current_storage_level" >&2
+    exit 1
+}
+[ "$(auth_level)" = "$current_auth_level" ] && [ "$(query "select count(*) from auth.schema_migrations")" = "$auth_rows" ] || {
+    echo "Older backup: GoTrue did not migrate again after the restore: level $(auth_level), expected $current_auth_level" >&2
+    exit 1
+}
+[ "$(query "select count(*) from auth.users where id = '$user_id'")" = "1" ] || { echo "Older backup: fixture user missing" >&2; exit 1; }
+tivio_cli doctor >/dev/null || { echo "doctor fails after restoring an older backup" >&2; exit 1; }
+echo "OK  backup with older Storage and Auth schemas restored, both migrated again at the start"
 
 query "delete from auth.users where id = '$user_id'" >/dev/null
 storage_delete "$public_url" "$service_key" "$object_path"

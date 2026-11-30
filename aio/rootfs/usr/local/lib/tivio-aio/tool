@@ -237,7 +237,11 @@ create_backup() {
     tivio_write_output "$target/$TIVIO_BACKUP_XATTRS" storage_xattrs dump ||
         die "could not save the metadata of the Storage files"
     migration_count=$(tivio_migration_count "$POSTGRES_DB")
-    tivio_write_output "$target/manifest.env" tivio_write_manifest "$migration_count" "$(source_commit)" aio ||
+    storage_level=$(tivio_upstream_migration_level "$POSTGRES_DB" storage) ||
+        die "cannot read the Storage migration level"
+    auth_level=$(tivio_upstream_migration_level "$POSTGRES_DB" auth) ||
+        die "cannot read the Auth migration level"
+    tivio_write_output "$target/manifest.env" tivio_write_manifest "$migration_count" "$(source_commit)" aio "$storage_level" "$auth_level" ||
         die "could not write the manifest"
     as_owner sh -c 'cd "$1" && sha256sum database.dump storage.tar.gz "$2" manifest.env > SHA256SUMS' sh "$target" "$TIVIO_BACKUP_XATTRS" ||
         die "could not write the checksums"
@@ -300,10 +304,14 @@ restore() {
     trap 'exit 1' 1 2 15
 
     # Every check before the first change: files, checksums, format,
-    # migration count, key fingerprint, the Storage archive's entries and the
-    # Storage metadata file.
+    # migration count, Storage and Auth migration levels, key fingerprint,
+    # the Storage archive's entries and the Storage metadata file. A level
+    # that cannot be read stays empty: only a backup that records that level
+    # needs it (tivio_verify_backup).
     current_migration_count=$(tivio_migration_count "$POSTGRES_DB")
-    tivio_verify_backup "$backup_dir" "$current_migration_count" "$RESTORE_STAGE"
+    current_storage_level=$(tivio_upstream_migration_level "$POSTGRES_DB" storage) || current_storage_level=""
+    current_auth_level=$(tivio_upstream_migration_level "$POSTGRES_DB" auth) || current_auth_level=""
+    tivio_verify_backup "$backup_dir" "$current_migration_count" "$RESTORE_STAGE" "$current_storage_level" "$current_auth_level"
     tivio_check_storage_archive "$RESTORE_STAGE"
 
     stop_writers
