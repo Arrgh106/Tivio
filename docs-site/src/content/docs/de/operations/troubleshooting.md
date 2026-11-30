@@ -20,6 +20,8 @@ OK  Auth
 OK  Database and REST API
 OK  Storage
 OK  Edge Functions
+OK  Proxy upstream (container port 80)
+OK  Database extensions (at the versions of this image)
 OK  Public sign-up disabled
 ```
 
@@ -27,6 +29,12 @@ Die erste fehlgeschlagene Prüfung beendet den Lauf und zeigt auf den defekten
 Teil. `doctor` prüft standardmäßig über den eigenen Port des Containers; mit
 `--public` testest du zusätzlich die öffentliche HTTPS-Route durch deinen
 Reverse Proxy.
+
+`Database extensions` schlägt fehl, wenn eine Erweiterung der Datenbank
+älter ist als die im Image. Jeder Start aktualisiert sie, also starte den
+Container neu (`docker restart tivio`). Schlägt die Prüfung danach noch
+fehl, nennt das Log die Erweiterung, die nicht aktualisiert werden konnte
+(eine Zeile mit `extension` und `WARNING`).
 
 ## Das Log
 

@@ -7,6 +7,9 @@
 #     refused with a message before anything changes.
 #  5. /config owned by PUID 99 / PGID 100 (the Unraid default): first start,
 #     restart, backup and restore work, Postgres starts, the owners are right.
+#  6. An extension left behind the image (here pg_trgm created at an old
+#     version): tivio doctor fails and names it with the restart hint; the
+#     restart updates it and doctor passes again.
 #
 # Case 3 (first start with import.env from an existing installation: tokens
 # and stored credentials stay valid) needs a source installation and is
@@ -64,6 +67,11 @@ wait_healthy() {
         [ "$tries" -lt 200 ] || fail "$1 not healthy after 10 minutes ($state)"
         sleep 3
     done
+}
+
+# sql NAME QUERY: one query as supabase_admin on the socket of container NAME.
+sql() {
+    docker exec -e PGPASSWORD="$(setting "$1" POSTGRES_PASSWORD)" "$1"         psql -h /var/run/postgresql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -Atqc "$2"
 }
 
 # setting NAME KEY: a resolved setting of container NAME.
@@ -159,6 +167,21 @@ for file in "" /manifest.env /database.dump /storage.tar.gz /SHA256SUMS; do
 done
 pass "5: tivio backup with PUID 99 ($backup_name, files 99:100)"
 
+# --- 6. An extension behind the image ---------------------------------------
+
+image_trgm=$(sql "$A" "select default_version from pg_available_extensions where name = 'pg_trgm'")
+[ -n "$image_trgm" ] && [ "$image_trgm" != 1.3 ] || fail "6: unexpected pg_trgm default version: $image_trgm"
+sql "$A" "create extension pg_trgm version '1.3' schema extensions" >/dev/null || fail "6: cannot create pg_trgm 1.3"
+if output=$(docker exec "$A" tivio doctor 2>&1); then
+    fail "6: tivio doctor passes with pg_trgm 1.3"
+fi
+printf '%s
+' "$output" | grep -Fq "database extensions behind this image: pg_trgm 1.3 (image $image_trgm)" ||
+    fail "6: doctor does not name the extension: $output"
+printf '%s
+' "$output" | grep -Fq "restart the container (docker restart tivio)" || fail "6: doctor gives no restart hint: $output"
+pass "6: tivio doctor fails on pg_trgm 1.3 (image $image_trgm) and names the restart"
+
 # --- 2. docker stop and the next start ----------------------------------------
 
 clean_stop "$A" "$CFG/a/config" default
@@ -174,6 +197,12 @@ fi
 docker exec "$A" pg_isready -q -h localhost -p 5432 && docker exec "$A" tivio doctor >/dev/null || fail "Postgres is not ready after the restart"
 signs_in "$A_URL" "$a_anon" "$email" "$password" || fail "2: the account does not sign in after the restart"
 pass "2: next start healthy, no recovery, data intact"
+[ "$(sql "$A" "select extversion from pg_extension where extname = 'pg_trgm'")" = "$image_trgm" ] ||
+    fail "6: the start did not update pg_trgm"
+docker exec "$A" tivio doctor | grep -qx 'OK  Database extensions (at the versions of this image)' ||
+    fail "6: doctor reports no current extensions after the restart"
+sql "$A" "drop extension pg_trgm" >/dev/null || fail "6: cannot drop pg_trgm"
+pass "6: the restart updated pg_trgm to $image_trgm, doctor passes"
 pass "5: restart with PUID 99 / PGID 100"
 
 docker exec "$A" tivio restore "$backup_name" --yes > /dev/null || fail "5: tivio restore with PUID 99"
@@ -214,4 +243,4 @@ pass "4: restore with other keys stops with \"$(printf '%s' "$output" | grep -F 
 clean_stop "$A" "$CFG/a/config"
 clean_stop "$B" "$CFG/b/config"
 pass "2: both containers stop cleanly after backup and restore"
-echo "OK  All-in-One review focus cases 2, 4 and 5"
+echo "OK  All-in-One review focus cases 2, 4, 5 and 6"

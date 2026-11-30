@@ -77,7 +77,7 @@ init (oneshot) -> db -> auth, rest, imgproxy, gateway
   schemas (base services first, then migrations). `tivio_migrate` then
   brings the installed extensions to the versions of the image
   (`tivio_update_extensions`; one that cannot be updated is a warning in
-  the log, never a failed start).
+  the log and fails `tivio doctor`, never a failed start).
 - `seed-avatars`: `tivio_seed_avatars` through the internal gateway.
 - `gateway`: `aio/gateway/Caddyfile` with `gateway-entrypoint.sh`, unchanged,
   bound to `127.0.0.1:8000` (`TIVIO_GATEWAY_BIND_OPTION`). Tivio (`GATEWAY_URL`)
@@ -279,7 +279,7 @@ empty environment (it refuses other users). The settings come from
 
 | Command | What it does |
 |---|---|
-| `doctor [--public]` | s6 state, then `tivio_check_services` through Caddy's port 80 (proxy mode) or the internal listeners plus the HTTPS listener (HTTPS mode); `--public` also through the public URL; sign-up warning |
+| `doctor [--public]` | s6 state, then `tivio_check_services` through Caddy's port 80 (proxy mode) or the internal listeners plus the HTTPS listener (HTTPS mode); `tivio_check_extensions` (fails on an extension behind the image's version); `--public` also through the public URL; sign-up warning |
 | `credentials` | web UI, backend URL, discovery URL, publishable key |
 | `backup` | stops every service but `db` (`s6-rc -d change`), writes a backup to `/config/backups/tivio-…`, starts them again (`s6-rc -u change user`: `migrate` and `seed-avatars` run again), runs `doctor` |
 | `restore BACKUP --yes` | `BACKUP` is a name in `/config/backups`, a path relative to `/config`, or an absolute path; needs only `db` running (so it also works after a failed restore); checks first, then safety backup, data, start, `doctor` |

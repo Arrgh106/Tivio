@@ -193,6 +193,7 @@ doctor() {
             "docker exec tivio tivio storage-repair"
         echo "OK  Proxy upstream (container port 80)"
     fi
+    tivio_check_extensions "$POSTGRES_DB" "docker restart tivio"
 
     if [ "$check_public" -eq 1 ]; then
         tivio_check_services "$SUPABASE_PUBLIC_URL" "$SUPABASE_PUBLIC_URL" \

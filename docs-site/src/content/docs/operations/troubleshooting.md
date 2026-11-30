@@ -20,12 +20,20 @@ OK  Auth
 OK  Database and REST API
 OK  Storage
 OK  Edge Functions
+OK  Proxy upstream (container port 80)
+OK  Database extensions (at the versions of this image)
 OK  Public sign-up disabled
 ```
 
 The first failing check stops the run and points at the broken part.
 `doctor` tests through the container's own port by default; add `--public`
 to test the public HTTPS route through your reverse proxy as well.
+
+`Database extensions` fails when an extension of the database is older than
+the one in the image. Every start updates them, so restart the container
+(`docker restart tivio`). If the check still fails, the log names the
+extension that could not be updated (a line with `extension` and
+`WARNING`).
 
 ## The log
 

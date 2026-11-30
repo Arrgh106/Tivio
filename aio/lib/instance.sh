@@ -175,6 +175,36 @@ SQL
         echo "tivio-aio: warning: the extension update did not run; the extensions keep their versions" >&2
 }
 
+# tivio_outdated_extensions DB_NAME: the installed extensions that are not at
+# the version of this image (the same selection as tivio_update_extensions),
+# one "name installed (image default)" per line; empty when every extension
+# is current. Fails when the database cannot be read.
+tivio_outdated_extensions() {
+    tivio_psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$1" -Atq <<'SQL'
+SELECT e.extname || ' ' || e.extversion || ' (image ' || a.default_version || ')'
+FROM pg_extension AS e
+JOIN pg_available_extensions AS a ON a.name = e.extname
+WHERE a.default_version IS NOT NULL
+  AND e.extversion IS DISTINCT FROM a.default_version
+ORDER BY e.extname;
+SQL
+}
+
+# tivio_check_extensions DB_NAME RESTART_COMMAND: every extension at the
+# version of this image. Each start updates them (tivio_update_extensions);
+# one that stays behind (no update path, a failed update) is named, with the
+# restart that tries again and where its warning is.
+tivio_check_extensions() {
+    check_outdated=$(tivio_outdated_extensions "$1") ||
+        die "cannot read the extension versions of the database"
+    if [ -z "$check_outdated" ]; then
+        echo "OK  Database extensions (at the versions of this image)"
+        return 0
+    fi
+    check_outdated=$(printf '%s\n' "$check_outdated" | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')
+    die "database extensions behind this image: $check_outdated. Every start updates them: restart the container ($2); if one stays behind, its warning (\"extension ...\") is in docker logs"
+}
+
 # tivio_configure_instance DB_NAME CATALOG_URL TIVIO_DB_PASSWORD: store the
 # default catalog URL and set the tivio_app role's password.
 tivio_configure_instance() {
