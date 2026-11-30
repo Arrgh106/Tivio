@@ -95,7 +95,8 @@ tivio_derived_settings() {
 }
 
 # tivio_migrate MIGRATIONS_DIR DB_NAME: apply the migrations that are not
-# recorded in tivio_migrations.schema_migrations yet.
+# recorded in tivio_migrations.schema_migrations yet, then update the
+# extensions (tivio_update_extensions).
 tivio_migrate() {
     migrations_dir=$1
     db_name=$2
@@ -116,6 +117,62 @@ tivio_migrate() {
         echo "Applying $name"
         tivio_psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$db_name" < "$migration"
     done
+
+    tivio_update_extensions "$db_name"
+}
+
+# tivio_update_extensions DB_NAME: bring every installed extension to the
+# version of the running image. A new supabase/postgres image only replaces
+# the libraries; the SQL objects keep the version of the image that created
+# them until ALTER EXTENSION ... UPDATE. pg_graphql ships no update scripts
+# (and no files of older versions), so it is dropped and created again: it
+# holds no data, and the event triggers of the Supabase initialisation
+# recreate graphql_public.graphql. Each extension in its own subtransaction:
+# one that cannot be updated is reported as a WARNING and left as it is, it
+# never stops the start (nor does a failure of this whole step). Without an
+# outdated extension it changes nothing.
+tivio_update_extensions() {
+    tivio_psql -v ON_ERROR_STOP=1 -U supabase_admin -d "$1" -Atq <<'SQL' ||
+DO $$
+DECLARE
+    ext record;
+BEGIN
+    FOR ext IN
+        SELECT e.extname, e.extversion, a.default_version
+        FROM pg_extension AS e
+        JOIN pg_available_extensions AS a ON a.name = e.extname
+        WHERE a.default_version IS NOT NULL
+          AND e.extversion IS DISTINCT FROM a.default_version
+        ORDER BY e.extname
+    LOOP
+        BEGIN
+            IF EXISTS (
+                SELECT 1
+                FROM pg_extension_update_paths(ext.extname) AS p
+                WHERE p.source = ext.extversion
+                  AND p.target = ext.default_version
+                  AND p.path IS NOT NULL
+            ) THEN
+                EXECUTE format('ALTER EXTENSION %I UPDATE', ext.extname);
+            ELSIF ext.extname = 'pg_graphql' THEN
+                DROP EXTENSION pg_graphql;
+                CREATE EXTENSION pg_graphql;
+            ELSE
+                RAISE WARNING 'extension % %: no update path to %, left as it is',
+                    ext.extname, ext.extversion, ext.default_version;
+                CONTINUE;
+            END IF;
+            RAISE NOTICE 'extension % updated from % to %',
+                ext.extname, ext.extversion, ext.default_version;
+        EXCEPTION WHEN OTHERS THEN
+            RAISE WARNING 'extension % %: update to % failed: %',
+                ext.extname, ext.extversion, ext.default_version, SQLERRM;
+        END;
+    END LOOP;
+END
+$$;
+SQL
+        echo "tivio-aio: warning: the extension update did not run; the extensions keep their versions" >&2
 }
 
 # tivio_configure_instance DB_NAME CATALOG_URL TIVIO_DB_PASSWORD: store the

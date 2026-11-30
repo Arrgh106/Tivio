@@ -6,25 +6,29 @@
 #
 #  1. The previous published image (AIO_PREVIOUS_IMAGE) starts with an empty
 #     /config: a fixture account (signed in, with a refresh token), a Tivio
-#     web session, a Storage file, an object uploaded through the Storage API
-#     and a backup of that version; then docker stop (Postgres cleanly shut
-#     down).
+#     web session, a profile, a Storage file, an object uploaded through the
+#     Storage API, the answer of /graphql/v1 and a backup of that version;
+#     then docker stop (Postgres cleanly shut down).
 #  2. The image under test (AIO_IMAGE) starts on the same /config: healthy,
 #     no Postgres recovery and no warning in its log, every migration of this
 #     checkout applied, the full schema asserts (tests/assert-schema.sh, the
-#     catalog avatars included), tivio doctor.
+#     catalog avatars included), tivio doctor. The database: every extension
+#     at the version of the new image (tivio_update_extensions), the API
+#     roles' settings as before, supabase_admin needs its password on the
+#     Unix socket too.
 #  3. The data of the old version: the account signs in with its password,
 #     its access and refresh token and the Tivio session still work (devices
-#     stay signed in), its add-ons, the Storage file and the object with its
-#     Content-Type and Cache-Control are there.
+#     stay signed in), its add-ons and profile, the Storage file, the object
+#     with its Content-Type and Cache-Control and a catalog avatar are there,
+#     /graphql/v1 answers as before.
 #  4. Backup and restore with the new image: a new backup restores the
 #     deleted account and file; the backup of the old version restores too
 #     when it has the same migration count, otherwise the restore refuses it
 #     before any change.
 #
 # The previous image is pinned by digest: the manifest index (linux/amd64 and
-# linux/arm64) of the first All-in-One image published as
-# ghcr.io/arrgh106/tivio (commit e90faab). A digest cannot move, so every run
+# linux/arm64) of ghcr.io/arrgh106/tivio at commit cb16298 (supabase/postgres
+# 17.6.1.084, the last image before 17.12). A digest cannot move, so every run
 # upgrades from the same, known version, independent of what main published
 # last; re-pin it to a newer ghcr.io/arrgh106/tivio@sha256:... index digest
 # (docker buildx imagetools inspect, the "Digest:" line, not one of its
@@ -40,7 +44,7 @@ cd "$ROOT"
 . "$ROOT/tests/lib/start-log.sh"
 
 AIO_IMAGE=${AIO_IMAGE:?set AIO_IMAGE to the All-in-One image to test}
-AIO_PREVIOUS_IMAGE=${AIO_PREVIOUS_IMAGE:-ghcr.io/arrgh106/tivio@sha256:b6626ed73d4de4a3b01ab60dc68346d5b042bf1444a65226345961a859fbd30f}
+AIO_PREVIOUS_IMAGE=${AIO_PREVIOUS_IMAGE:-ghcr.io/arrgh106/tivio@sha256:792ff95af1ad0bd035a5b61c845826daaf876b1c00b215f3a23eabb038e3449e}
 AIO_PORT=${AIO_PORT:-18680}
 AIO_NAME=tivio-aio-upgrade-smoke
 AIO_URL="http://127.0.0.1:$AIO_PORT"
@@ -117,6 +121,39 @@ auth_post() {
         "$1"
 }
 
+# rpc NAME BODY: a PostgREST function call as the fixture account.
+rpc() {
+    curl -fsS -X POST \
+        -H "apikey: $anon_key" \
+        -H "Authorization: Bearer $access_token" \
+        -H "Content-Type: application/json" \
+        --data "$2" \
+        "$AIO_URL/rest/v1/rpc/$1"
+}
+
+# graphql_answer: the answer of /graphql/v1 (pg_graphql through PostgREST) to
+# the publishable key.
+graphql_answer() {
+    curl -sS -X POST \
+        -H "apikey: $anon_key" \
+        -H "Content-Type: application/json" \
+        --data '{"query":"{ __typename }"}' \
+        "$AIO_URL/graphql/v1"
+}
+
+# catalog_avatar_ok WHAT: a catalog avatar (seed-avatars) is served publicly.
+catalog_avatar_ok() {
+    avatar_type=$(curl -fsS -o /dev/null -w '%{content_type}' \
+        "$AIO_URL/storage/v1/object/public/avatars/avatar_linear_navy_v3.png") ||
+        fail "$1: catalog avatar GET"
+    [ "$avatar_type" = image/png ] || fail "$1: catalog avatar Content-Type $avatar_type"
+}
+
+# role_settings: the settings of the roles PostgREST and the API requests use.
+role_settings() {
+    aio_sql "select r.rolname || ' ' || array_to_string(s.setconfig, ',') from pg_db_role_setting s join pg_roles r on r.oid = s.setrole where r.rolname in ('authenticator', 'anon', 'authenticated', 'service_role') and s.setdatabase = 0 order by 1"
+}
+
 # tivio_signed_in COOKIE: the login page sends signed-in sessions on to the
 # overview (303), everyone else gets the form (200).
 tivio_signed_in() {
@@ -163,6 +200,17 @@ tivio_cookie=$(tr -d '\r' < "$tivio_headers" | sed -n 's/^[Ss]et-[Cc]ookie: \(ti
 rm -f "$tivio_headers"
 [ "$status" = 303 ] && [ -n "$tivio_cookie" ] || fail "Tivio sign-in on the previous version: HTTP $status, no session cookie"
 tivio_signed_in "$tivio_cookie" || fail "the Tivio session does not work on the previous version"
+
+rpc sync_push_profiles '{"p_profiles":[{"profile_index":1,"name":"Upgrade Profile","avatar_color_hex":"#336699"}],"p_client_max_profiles":6,"p_origin_client_id":"aio-upgrade"}' >/dev/null ||
+    fail "profile push on the previous version"
+rpc sync_pull_profiles '{}' | jq -e '[.[] | select(.profile_index == 1 and .name == "Upgrade Profile")] | length == 1' >/dev/null ||
+    fail "profile on the previous version"
+catalog_avatar_ok "previous version"
+previous_graphql=$(graphql_answer)
+printf '%s' "$previous_graphql" | jq -e '.data.__typename == "Query"' >/dev/null ||
+    fail "/graphql/v1 on the previous version: $previous_graphql"
+previous_role_settings=$(role_settings)
+[ -n "$previous_role_settings" ] || fail "no role settings on the previous version"
 
 docker exec -u tivio-storage "$AIO_NAME" sh -c "printf 'upgrade fixture' > /var/lib/storage/$sentinel"
 object_path="avatars/aio-upgrade-$stamp.png"
@@ -214,6 +262,23 @@ TIVIO_ENV_FILE="$CFG/aio.env" TIVIO_EXEC="$ROOT/tests/lib/aio-exec" TIVIO_AIO_CO
 docker exec "$AIO_NAME" tivio doctor >/dev/null || fail "tivio doctor after the upgrade"
 pass "schema asserts and tivio doctor after the upgrade"
 
+outdated=$(aio_sql "select string_agg(e.extname || ' ' || e.extversion || ' (image ' || a.default_version || ')', ', ') from pg_extension e join pg_available_extensions a on a.name = e.extname where a.default_version is not null and e.extversion <> a.default_version")
+[ -z "$outdated" ] || fail "extensions not at the version of the new image: $outdated"
+[ "$(aio_sql "select count(*) from pg_extension where extname = 'pg_graphql'")" = 1 ] || fail "pg_graphql is not installed after the upgrade"
+[ "$(aio_sql "select pg_has_role('postgres', 'supabase_privileged_role', 'member')")" = t ] ||
+    fail "postgres is not a member of supabase_privileged_role (supautils.privileged_role)"
+[ "$(role_settings)" = "$previous_role_settings" ] ||
+    fail "the API role settings changed: $(role_settings) (before: $previous_role_settings)"
+pass "extensions at the versions of the new image ($(aio_sql "select string_agg(extname || ' ' || extversion, ', ' order by extname) from pg_extension")), API role settings unchanged"
+
+# Every service user reaches the Unix socket: supabase_admin needs its
+# password there (pg_hba.conf of the image, aio/Dockerfile).
+if output=$(docker exec -u tivio-storage "$AIO_NAME" psql -w -h /var/run/postgresql -U supabase_admin -d postgres -Atc "select 1" 2>&1); then
+    fail "supabase_admin signs in on the Unix socket without a password"
+fi
+printf '%s' "$output" | grep -q 'password' || fail "socket sign-in of supabase_admin refused for another reason: $output"
+pass "supabase_admin on the Unix socket only with its password"
+
 # --- 3. The data of the previous version ----------------------------------------
 
 session=$(auth_post "$AIO_URL/auth/v1/token?grant_type=password" "{\"email\":\"$email\",\"password\":\"$password\"}")
@@ -226,6 +291,13 @@ printf '%s' "$refreshed" | jq -e '.access_token | length > 20' >/dev/null || fai
 tivio_signed_in "tivio_session=not-a-session" && fail "the new image accepts any Tivio session cookie"
 tivio_signed_in "$tivio_cookie" || fail "the Tivio session of the previous version is not accepted"
 pass "account signs in; access token, refresh token and Tivio session of the previous version still work"
+
+rpc sync_pull_profiles '{}' | jq -e '[.[] | select(.profile_index == 1 and .name == "Upgrade Profile")] | length == 1' >/dev/null ||
+    fail "profile of the previous version after the upgrade"
+catalog_avatar_ok "after the upgrade"
+graphql=$(graphql_answer)
+[ "$graphql" = "$previous_graphql" ] || fail "/graphql/v1 answers otherwise after the upgrade: $graphql (before: $previous_graphql)"
+pass "profile, catalog avatar and /graphql/v1 as before"
 
 addons=$(curl -fsS -H "apikey: $anon_key" -H "Authorization: Bearer $access_token" "$AIO_URL/rest/v1/addons?select=id" | jq length)
 [ "$addons" = "2" ] || fail "fixture add-ons after the upgrade: $addons"
@@ -258,6 +330,7 @@ drop_fixture() {
 fixture_restored() {
     [ "$(aio_sql "select count(*) from auth.users where id = '$user_id'")" = "1" ] || fail "$1: user not restored"
     [ "$(aio_sql "select count(*) from public.addons where user_id = '$user_id'")" = "2" ] || fail "$1: add-ons not restored"
+    [ "$(aio_sql "select count(*) from public.profiles where user_id = '$user_id' and name = 'Upgrade Profile'")" = "1" ] || fail "$1: profile not restored"
     [ "$(docker exec -u tivio-storage "$AIO_NAME" cat "/var/lib/storage/$sentinel")" = "upgrade fixture" ] ||
         fail "$1: Storage file not restored"
     storage_expect_object "$AIO_URL" "$object_path" "$object_file" image/png "$object_cache" "$1" ||
