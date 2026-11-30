@@ -112,7 +112,9 @@ ARG FS_XATTR_VERSION
 ARG FS_XATTR_SHA512
 COPY --from=storage /usr/local/include/node /usr/local/include/node
 RUN set -eu; \
-    [ -n "$FS_XATTR_VERSION" ] && [ -n "$FS_XATTR_SHA512" ]; \
+    # set -e ignores a failing test on the left of &&: each one exits. \
+    [ -n "$FS_XATTR_VERSION" ] || { echo "FS_XATTR_VERSION is not set (versions.env)" >&2; exit 1; }; \
+    [ -n "$FS_XATTR_SHA512" ] || { echo "FS_XATTR_SHA512 is not set (versions.env)" >&2; exit 1; }; \
     apk add --no-cache gcc musl-dev; \
     mkdir -p /tmp/fs-xattr /out/fs-xattr/build/Release; cd /tmp/fs-xattr; \
     curl -fsSLo fs-xattr.tgz "https://registry.npmjs.org/fs-xattr/-/fs-xattr-${FS_XATTR_VERSION}.tgz"; \
@@ -240,9 +242,11 @@ RUN set -eu; \
     /usr/local/bin/auth version; \
     /usr/local/bin/postgrest --version; \
     LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node --version; \
-    # Tivio's fs-xattr: owned by root, writable by root alone, and loadable \
-    # by the Node that runs the scripts, with the functions they use. \
-    if find /usr/local/lib/tivio-aio/node_modules \( ! -user 0 -o ! -group 0 -o -perm /022 \) | grep .; then exit 1; fi; \
+    # What root runs: the Node binary and libraries of the Storage image and \
+    # Tivio's fs-xattr, owned by root and writable by root alone (links are \
+    # judged by owner only: their mode is always 0777). fs-xattr must be \
+    # loadable by the Node that runs the scripts, with the functions they use. \
+    if find /opt/storage/bin /opt/storage/lib /usr/local/lib/tivio-aio/node_modules \( ! -user 0 -o ! -group 0 -o \( ! -type l -perm /022 \) \) | grep .; then exit 1; fi; \
     env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node -e 'const x = require("/usr/local/lib/tivio-aio/node_modules/fs-xattr"); for (const f of ["getSync", "setSync", "listSync", "removeSync"]) if (typeof x[f] !== "function") throw new Error(`fs-xattr: no ${f}`); x.listSync("/")'; \
     /opt/imgproxy/glibc/ld.so --library-path /opt/imgproxy/glibc:/opt/imgproxy/lib /opt/imgproxy/bin/imgproxy version; \
     /opt/edge-runtime/glibc/ld.so --library-path /opt/edge-runtime/glibc /opt/edge-runtime/bin/edge-runtime --version; \
