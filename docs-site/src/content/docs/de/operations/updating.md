@@ -31,7 +31,8 @@ description: Zuerst sichern, dann das neue Image holen und den Container neu ers
    - **`compose.yml`:** `docker compose pull && docker compose up -d`.
 
 3. **Prüfe es:** Beim Start spielt der Container ausstehende
-   Datenbank-Migrationen ein, bevor er Tivio startet. Führe danach aus:
+   Datenbank-Migrationen ein und bringt die Datenbank-Erweiterungen auf den
+   Stand des Images, bevor er Tivio startet. Führe danach aus:
 
    ```sh
    docker exec tivio tivio doctor

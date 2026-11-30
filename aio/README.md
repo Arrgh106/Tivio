@@ -74,7 +74,10 @@ init (oneshot) -> db -> auth, rest, imgproxy, gateway
   check. Dependents start only after readiness.
 - `migrate`: `tivio_migrate` and `tivio_configure_instance` from
   `aio/lib/instance.sh`, after GoTrue and Storage have created their
-  schemas (base services first, then migrations).
+  schemas (base services first, then migrations). `tivio_migrate` then
+  brings the installed extensions to the versions of the image
+  (`tivio_update_extensions`; one that cannot be updated is a warning in
+  the log, never a failed start).
 - `seed-avatars`: `tivio_seed_avatars` through the internal gateway.
 - `gateway`: `aio/gateway/Caddyfile` with `gateway-entrypoint.sh`, unchanged,
   bound to `127.0.0.1:8000` (`TIVIO_GATEWAY_BIND_OPTION`). Tivio (`GATEWAY_URL`)
@@ -217,8 +220,9 @@ a group of the same number). Rules for the trees (`config-dirs.js`):
 ### Differences to the upstream Supabase containers (not visible to clients)
 
 - One network namespace: services bind to loopback, names via `/etc/hosts`.
-- `pg_hba.conf`: loopback TCP needs the password (`scram-sha-256`) instead of
-  `trust`, because every service connects from loopback here.
+- `pg_hba.conf`: loopback TCP and `supabase_admin` on the Unix socket need
+  the password (`scram-sha-256`) instead of `trust`, because every service
+  connects from loopback and reaches the socket here.
 - Postgres listens on `localhost` only; data in `/config/postgres/data`.
 - Storage: `/var/lib/storage` is a link to `/config/storage`.
 - imgproxy: `IMGPROXY_LOCAL_FILESYSTEM_ROOT=/var/lib/tivio-imgproxy` instead

@@ -30,7 +30,8 @@ description: Back up first, pull the new image and recreate the container; migra
    - **`compose.yml`:** `docker compose pull && docker compose up -d`.
 
 3. **Check it:** on the start, the container applies pending database
-   migrations before it starts Tivio. Then run:
+   migrations and updates the database extensions to the versions of the
+   image before it starts Tivio. Then run:
 
    ```sh
    docker exec tivio tivio doctor
