@@ -1610,8 +1610,8 @@ async fn private_addresses_blocked_for_account_sources() {
     );
 
     // The former admin's source is blocked the same way (only sources of
-    // Root may reach the home network; the web test for those is Task 3,
-    // the add-on side is in tests/addon.rs).
+    // Root may reach the home network, see below; the add-on side is in
+    // tests/addon.rs).
     let former_source = xtream_source(&app, &a, &server.uri()).await;
     let html = test_result(&app, &a, former_source).await;
     assert!(html.contains("Adresse nicht erlaubt"), "{html}");
@@ -1632,6 +1632,52 @@ async fn private_addresses_blocked_for_account_sources() {
         server.received_requests().await.unwrap().is_empty(),
         "a blocked source reached the server"
     );
+
+    // The same address works for a source of Root (created in the
+    // administration): test and access check reach the server.
+    let root = common::root_browser(&state.db).await;
+    let r = Browser {
+        cookie: root.cookie,
+        csrf: root.csrf,
+    };
+    let response = app
+        .clone()
+        .oneshot(r.post(
+            "/manage/verwaltung/quellen/neu",
+            &[
+                ("kind", "xtream"),
+                ("name", "Root IPTV"),
+                ("public_url", &server.uri()),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let root_page = location(&response).to_owned();
+    let response = app
+        .clone()
+        .oneshot(r.htmx_post(&format!("{root_page}/test")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("Server erreichbar"), "{html}");
+    let (status, _) = send(
+        &app,
+        r.post(
+            &format!("{root_page}/zugaenge"),
+            &[
+                ("label", "x"),
+                ("username", "xt-user"),
+                ("password", "xt-pass"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    // Root's form has the internal address.
+    let html = get(&app, &r, "/manage/verwaltung/quellen/neu").await;
+    assert!(html.contains(r#"name="internal_url""#), "{html}");
 
     // No account gets, or may set, the internal address.
     for browser in [&b, &a] {

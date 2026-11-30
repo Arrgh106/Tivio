@@ -31,7 +31,7 @@ use axum::{Router, middleware};
 
 use crate::AppState;
 use crate::db::Actor;
-use crate::session::{CsrfToken, CurrentAccount};
+use crate::session::{CsrfToken, CurrentAccount, RootSession};
 
 /// URL prefix of the static assets; changes with every release (cache busting).
 pub const STATIC_PREFIX: &str = concat!("/manage/static/", env!("CARGO_PKG_VERSION"));
@@ -235,6 +235,40 @@ impl Menu {
     }
 }
 
+/// The signed-in Root on an administration page: `404` for a user
+/// session, `303` to the login page without any session (see
+/// [`RootSession`]).
+pub struct Root {
+    /// Always [`Actor::Root`].
+    pub actor: Actor,
+    pub csrf: String,
+}
+
+impl Root {
+    pub fn viewer(&self, active: layout::Nav) -> layout::Viewer<'_> {
+        layout::Viewer {
+            actor: &self.actor,
+            email: crate::db::ROOT_LABEL,
+            csrf: &self.csrf,
+            active,
+            menu: None,
+            shown_profile: None,
+        }
+    }
+}
+
+impl FromRequestParts<AppState> for Root {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        let session = RootSession::from_request_parts(parts, state).await?;
+        Ok(Root {
+            actor: session.actor(),
+            csrf: session.csrf,
+        })
+    }
+}
+
 impl Account {
     pub fn viewer(&self, active: layout::Nav) -> layout::Viewer<'_> {
         layout::Viewer {
@@ -242,7 +276,7 @@ impl Account {
             email: &self.email,
             csrf: &self.csrf,
             active,
-            menu: &self.menu,
+            menu: Some(&self.menu),
             shown_profile: None,
         }
     }

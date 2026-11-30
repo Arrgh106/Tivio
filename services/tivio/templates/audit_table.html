@@ -1,0 +1,28 @@
+{#- The audit log table, on the log page and on the overview. -#}
+
+{%- macro table(t, entries) -%}
+<div class="table-wrap">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">{{ t.audit_col_time }}</th>
+        <th scope="col">{{ t.audit_col_actor }}</th>
+        <th scope="col">{{ t.audit_col_action }}</th>
+        <th scope="col">{{ t.audit_col_target }}</th>
+        <th scope="col">{{ t.audit_col_details }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for e in entries %}
+      <tr>
+        <td class="whitespace-nowrap tabular-nums">{{ e.at }}</td>
+        <td class="min-w-32 max-w-56 break-words">{{ e.actor }}</td>
+        <td class="whitespace-nowrap"><span class="tag font-mono">{{ e.action }}</span></td>
+        <td class="audit-mono">{{ e.target }}</td>
+        <td class="audit-mono">{{ e.details }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{%- endmacro -%}

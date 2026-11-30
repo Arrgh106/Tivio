@@ -452,6 +452,13 @@
   .stat-label {
     @apply mt-1 text-xs text-fg/45;
   }
+  /* Root's overview: three numbers, each a link to its page. */
+  .admin-stats {
+    @apply grid grid-cols-1 gap-2 sm:grid-cols-3;
+  }
+  .stat-detail {
+    @apply mt-2 text-xs text-muted;
+  }
   .overview-profiles {
     @apply grid gap-2 sm:grid-cols-2 lg:grid-cols-4;
   }
@@ -490,6 +497,10 @@
   }
   .avatar-xs {
     @apply size-6 shrink-0 select-none;
+  }
+  /* Root's menu button: a shield instead of a profile avatar. */
+  .root-badge {
+    @apply inline-flex items-center justify-center rounded-full bg-white/15 text-white;
   }
   .avatar-lg {
     @apply size-16 shrink-0 select-none;

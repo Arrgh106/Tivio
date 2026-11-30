@@ -197,13 +197,16 @@ pub struct SourceOverview {
     pub status: SourceStatus,
     /// The owner as [`account_label`] names it to Root; `Root` for its own.
     pub owner: String,
+    /// A source of Root (no owning account).
+    pub root: bool,
     /// Profiles (of any account) the source is assigned to.
     pub profiles: i64,
     /// Accesses granted to accounts other than the owner.
     pub grants: i64,
 }
 
-/// All sources of Root and of all accounts, by owner and name.
+/// All sources of Root and of all accounts: Root's first, then by owner and
+/// name.
 pub async fn all_sources(db: &PgPool, actor: &Actor) -> Result<Vec<SourceOverview>, Error> {
     if !actor.is_root() {
         return Err(Error::NotFound);
@@ -246,13 +249,14 @@ pub async fn all_sources(db: &PgPool, actor: &Actor) -> Result<Vec<SourceOvervie
                     } else {
                         account_label(display_name.as_deref(), email.as_deref(), actor)
                     },
+                    root,
                     profiles,
                     grants,
                 }
             },
         )
         .collect();
-    sources.sort_by_cached_key(|s| (s.owner.to_lowercase(), s.name.to_lowercase(), s.id));
+    sources.sort_by_cached_key(|s| (!s.root, s.owner.to_lowercase(), s.name.to_lowercase(), s.id));
     Ok(sources)
 }
 

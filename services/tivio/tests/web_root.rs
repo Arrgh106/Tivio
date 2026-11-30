@@ -458,7 +458,9 @@ async fn setup_with_wrong_and_right_code() {
         .oneshot(get_req("/manage", Some(&cookie)))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    // `/manage` is the entry: Root goes to the administration.
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), web::ROOT_HOME);
     let response = env
         .app
         .clone()
@@ -1167,12 +1169,7 @@ async fn root_and_user_sessions_exclude_each_other() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let root_browser = common::root_browser(&env.pool).await;
-    for uri in [
-        "/manage",
-        "/manage/quellen",
-        "/manage/geraete",
-        "/manage/erweitert",
-    ] {
+    for uri in ["/manage/quellen", "/manage/geraete", "/manage/erweitert"] {
         let response = env
             .app
             .clone()
@@ -1187,7 +1184,7 @@ async fn root_and_user_sessions_exclude_each_other() {
     let response = env
         .app
         .clone()
-        .oneshot(get_req("/manage", Some(&both)))
+        .oneshot(get_req("/manage/quellen", Some(&both)))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);

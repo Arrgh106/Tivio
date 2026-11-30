@@ -1,6 +1,7 @@
 //! The counts in the sidebar: the add-ons next to "Add-ons", as the Nuvio
-//! dashboard shows it ("Addons 3"), and for admins the open submissions next
-//! to "Einreichungen" ([`SUBMISSIONS_SLOT`], from the database).
+//! dashboard shows it ("Addons 3"), on a user account's pages; and on Root's
+//! pages the open submissions next to "Einreichungen" ([`SUBMISSIONS_SLOT`],
+//! from the database).
 //!
 //! The page frame ([`super::layout::page`]) is rendered synchronously and
 //! leaves a placeholder ([`SLOT`]) in the add-ons link; [`middleware`] fills
@@ -33,13 +34,13 @@ use axum::middleware::Next;
 use axum::response::Response;
 
 use crate::AppState;
-use crate::db::UserId;
+use crate::db::{Actor, UserId};
 use crate::i18n::{Lang, Texts};
 use crate::session;
 
 /// Placeholder in the add-ons link of the sidebar.
 pub const SLOT: &str = "<!--tivio:addon-count-->";
-/// Placeholder in the submissions link of the sidebar (admins only).
+/// Placeholder in the submissions link of the sidebar (Root only).
 pub const SUBMISSIONS_SLOT: &str = "<!--tivio:submission-count-->";
 
 /// How long a page waits for the count at most.
@@ -73,6 +74,7 @@ pub async fn middleware(State(state): State<AppState>, request: Request, next: N
     let htmx = parts.headers.contains_key("hx-request");
     let session = session::session_of(&parts.extensions)
         .map(|(user, data)| (user, data.tokens.access_token.clone()));
+    let root = session::is_root_request(&parts.extensions);
     let slot = super::active_profile::AddonSourceSlot::default();
     parts.extensions.insert(slot.clone());
     let response = next.run(Request::from_parts(parts, body)).await;
@@ -82,7 +84,7 @@ pub async fn middleware(State(state): State<AppState>, request: Request, next: N
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("text/html"));
-    if !html || session.is_none() {
+    if !html || (session.is_none() && !root) {
         return response;
     }
     let (mut parts, body) = response.into_parts();
@@ -101,16 +103,17 @@ pub async fn middleware(State(state): State<AppState>, request: Request, next: N
     let counted = !htmx && !parts.status.is_server_error();
     let mut filled = page.to_owned();
     if filled.contains(SUBMISSIONS_SLOT) {
-        let user = session.as_ref().map(|(user, _)| *user);
-        let count = match user {
-            Some(user) if counted => submissions(&state, user).await,
-            _ => None,
+        // Only Root counts them; a user account never gets the number.
+        let count = if counted && root {
+            submissions(&state).await
+        } else {
+            None
         };
         let html = count.map_or_else(String::new, |n| open_badge(lang.texts(), n));
         filled = filled.replacen(SUBMISSIONS_SLOT, &html, 1);
     }
     if filled.contains(SLOT) {
-        let count = if counted {
+        let count = if counted && !root {
             match parts.extensions.get::<AddonBadge>().copied() {
                 Some(AddonBadge::Known(n)) => Some(n),
                 Some(AddonBadge::Profile(profile)) => fetch(&state, session, profile).await,
@@ -138,17 +141,10 @@ fn open_badge(t: &Texts, count: i64) -> String {
     )
 }
 
-/// Open submissions, for Root only; `None` for anyone else or on failure.
-async fn submissions(state: &AppState, user: UserId) -> Option<i64> {
-    let actor = match crate::db::load_actor(&state.db, user).await {
-        Ok(Some(actor)) if actor.is_root() => actor,
-        Ok(_) => return None,
-        Err(e) => {
-            tracing::warn!(error = %e, "Zahl der Einreichungen nicht ladbar");
-            return None;
-        }
-    };
-    match crate::db::submitted_count(&state.db, &actor).await {
+/// Open submissions (the caller checked the Root session); `None` on
+/// failure.
+async fn submissions(state: &AppState) -> Option<i64> {
+    match crate::db::submitted_count(&state.db, &Actor::Root).await {
         Ok(count) => Some(count),
         Err(e) => {
             tracing::warn!(error = %e, "Zahl der Einreichungen nicht ladbar");

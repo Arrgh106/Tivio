@@ -1,10 +1,11 @@
 //! Overview and profile management: `GET /manage`, `/manage/profile…`, and
-//! the same routes for admins under `/manage/konten/{user_id}/…`.
+//! the same routes for Root under `/manage/konten/{user_id}/…`.
 //!
-//! Every handler works on a [`Scope`]: the signed-in account plus the account
-//! it manages. The own routes always target the signed-in account; the admin
-//! prefix is only open to admins (everyone else gets `404`) and only for
-//! existing accounts.
+//! Every handler works on a [`Scope`]: who is signed in plus the account it
+//! manages. The own routes are a user account's and always target it (Root
+//! has no profiles: `404`, only `/manage` itself sends Root to the
+//! administration); the admin prefix is only open to Root (every user
+//! account gets `404`) and only for existing accounts.
 //!
 //! The edit dialog follows the Nuvio dashboard: name and colour, avatar
 //! (initials, catalog figure or own image URL) and, for profiles 2–6, the
@@ -32,7 +33,7 @@ use super::avatar::Avatar;
 use super::nav_count::AddonBadge;
 use super::sync::{self, ProfileParam, UserApi};
 use super::sync_data::{self, SyncSummary};
-use super::{Account, OVERVIEW_PATH, STATIC_PREFIX, layout};
+use super::{Account, OVERVIEW_PATH, ROOT_HOME, Root, STATIC_PREFIX, layout};
 use crate::AppState;
 use crate::avatars::{self, Catalog, Figure};
 use crate::db::{
@@ -40,7 +41,7 @@ use crate::db::{
     SharedSetup, SourceType, UserId,
 };
 use crate::i18n::{Lang, Texts};
-use crate::session::{SessionData, UserSession};
+use crate::session::{RootSession, SessionData, UserSession};
 use crate::sync_api::SyncError;
 
 /// Base of the admin variant's route patterns and URLs.
@@ -92,9 +93,17 @@ fn internal(lang: Lang, e: impl std::fmt::Display) -> Response {
         .into_response()
 }
 
-/// The signed-in account and the account it manages on this request.
+/// Who works on the profiles: the account itself, or Root on another
+/// account.
+enum Who {
+    User(Box<Account>),
+    Root(Root),
+}
+
+/// The signed-in account (or Root) and the account it manages on this
+/// request.
 pub struct Scope {
-    account: Account,
+    who: Who,
     target: UserId,
     /// E-mail address of the target account (may be empty).
     email: String,
@@ -115,30 +124,59 @@ impl Scope {
             own
         }
     }
+
+    fn actor(&self) -> &db::Actor {
+        match &self.who {
+            Who::User(account) => &account.actor,
+            Who::Root(root) => &root.actor,
+        }
+    }
+
+    fn csrf(&self) -> &str {
+        match &self.who {
+            Who::User(account) => &account.csrf,
+            Who::Root(root) => &root.csrf,
+        }
+    }
+
+    fn viewer(&self, nav: layout::Nav) -> layout::Viewer<'_> {
+        match &self.who {
+            Who::User(account) => account.viewer(nav),
+            Who::Root(root) => root.viewer(nav),
+        }
+    }
+
+    /// The signed-in user account; `None` for Root.
+    fn account(&self) -> Option<&Account> {
+        match &self.who {
+            Who::User(account) => Some(account),
+            Who::Root(_) => None,
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for Scope {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
-        let account = Account::from_request_parts(parts, state).await?;
         // The route pattern, not the URI, decides: only routes registered
         // under the admin base carry a target account.
         let Some(pattern) = parts.extensions.get::<MatchedPath>() else {
             return Err(internal(Lang::default(), "Routenmuster fehlt"));
         };
         if !pattern.as_str().starts_with(ADMIN_BASE_PATTERN) {
+            // A user account's own pages: `404` for Root.
+            let account = Account::from_request_parts(parts, state).await?;
             return Ok(Scope {
                 target: account.user_id,
                 email: account.email.clone(),
                 base: "/manage".to_owned(),
                 admin: false,
-                account,
+                who: Who::User(Box::new(account)),
             });
         }
-        if !account.actor.is_root() {
-            return Err(not_found());
-        }
+        // Another account's pages: Root only, `404` for every user account.
+        let root = Root::from_request_parts(parts, state).await?;
         let Ok(Path(params)) =
             Path::<HashMap<String, String>>::from_request_parts(parts, state).await
         else {
@@ -156,7 +194,7 @@ impl FromRequestParts<AppState> for Scope {
             Err(e) => return Err(internal(Lang::default(), e)),
         };
         Ok(Scope {
-            account,
+            who: Who::Root(root),
             target,
             email,
             base: format!("{ADMIN_PREFIX}{target}"),
@@ -344,7 +382,7 @@ async fn load_views(
     t: &Texts,
     full_catalog: bool,
 ) -> Result<(Vec<ProfileView>, std::sync::Arc<Catalog>), db::Error> {
-    let actor = &scope.account.actor;
+    let actor = scope.actor();
     let profiles = db::list_profiles(&state.db, actor, scope.target).await?;
     let sources = db::profile_source_names(&state.db, actor, scope.target).await?;
     let catalog = if full_catalog {
@@ -382,10 +420,22 @@ struct OverviewTemplate<'a> {
 pub async fn overview(
     State(state): State<AppState>,
     lang: Lang,
-    scope: Scope,
-    UserSession(session): UserSession,
+    root: Option<RootSession>,
+    matched: MatchedPath,
+    scope: Result<Scope, Response>,
+    session: Option<UserSession>,
     param: ProfileParam,
 ) -> Response {
+    // `GET /manage` is the entry of the web interface: Root, which has no
+    // account overview, goes to its start page, the administration. Every
+    // other user page answers Root with `404`.
+    if root.is_some() && matched.as_str() == OVERVIEW_PATH {
+        return Redirect::to(ROOT_HOME).into_response();
+    }
+    let scope = match scope {
+        Ok(scope) => scope,
+        Err(response) => return response,
+    };
     let t = lang.texts();
     let profiles = match load_views(&state, &scope, t, false).await {
         Ok((profiles, _)) => profiles,
@@ -394,14 +444,15 @@ pub async fn overview(
     // The sync counters (Nuvio's overview) of the active profile; the admin
     // does not see another account's sync data. Without the gateway the
     // Tivio parts still show.
-    let api = UserApi::new(&state, session);
     let (mut sync, mut sync_error) = (None, None);
-    if !scope.admin {
+    let mut api = None;
+    if let (Some(account), Some(UserSession(session))) = (scope.account(), session) {
+        let api = api.insert(UserApi::new(&state, session));
         let tz = &state.config.timezone;
         // An invalid `?profil=` keeps the current choice (it is not a profile).
-        let active = scope.account.menu.active;
+        let active = account.menu.active;
         let requested = param.or_active(active).unwrap_or(active);
-        match sync_data::overview_summary(&api, scope.target, lang, tz, requested).await {
+        match sync_data::overview_summary(api, scope.target, lang, tz, requested).await {
             Ok(summary) => sync = Some(summary),
             // Only GoTrue ends the session; a gateway 401 after a successful
             // renewal must not log out (that would loop), it is a notice.
@@ -427,20 +478,21 @@ pub async fn overview(
         sync_error,
     });
     let nav = scope.nav(layout::Nav::Overview);
-    let viewer = match shown {
-        Some(index) => scope.account.viewer_for(nav, index),
-        None => scope.account.viewer(nav),
+    let viewer = match (shown, scope.account()) {
+        (Some(index), Some(account)) => account.viewer_for(nav, index),
+        _ => scope.viewer(nav),
     };
     let mut response = layout::page(lang, t.overview_title, Some(viewer), body).into_response();
     if let Some(badge) = addon_badge {
         response.extensions_mut().insert(badge);
     }
-    if let Some(index) = shown {
-        response = scope
-            .account
-            .remember_profile(&state.config.secret_key, response, index);
+    if let (Some(index), Some(account)) = (shown, scope.account()) {
+        response = account.remember_profile(&state.config.secret_key, response, index);
     }
-    api.finish(response)
+    match api {
+        Some(api) => api.finish(response),
+        None => response,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -478,7 +530,7 @@ async fn profiles_page(
     };
     let body = layout::render(&ProfilesTemplate {
         t,
-        csrf: &scope.account.csrf,
+        csrf: scope.csrf(),
         email: &scope.email,
         admin: scope.admin,
         profiles_url: scope.profiles_url(),
@@ -494,7 +546,7 @@ async fn profiles_page(
         layout::page(
             lang,
             t.profiles_title,
-            Some(scope.account.viewer(scope.nav(layout::Nav::Profiles))),
+            Some(scope.viewer(scope.nav(layout::Nav::Profiles))),
             body,
         ),
     )
@@ -599,7 +651,7 @@ pub async fn create(
             .await;
         }
     };
-    match db::create_profile(&state.db, &scope.account.actor, scope.target, &name, &color).await {
+    match db::create_profile(&state.db, scope.actor(), scope.target, &name, &color).await {
         Ok(Some(_)) => back(&scope),
         Ok(None) => {
             profiles_page(
@@ -620,7 +672,7 @@ pub async fn update(
     lang: Lang,
     scope: Scope,
     ProfileIndex(index): ProfileIndex,
-    UserSession(session): UserSession,
+    session: Option<UserSession>,
     Form(form): Form<ProfileForm>,
 ) -> Response {
     let t = lang.texts();
@@ -641,7 +693,7 @@ pub async fn update(
         return match db::update_profile(
             &state.db,
             &state.config.public_url,
-            &scope.account.actor,
+            scope.actor(),
             scope.target,
             index,
             &change,
@@ -653,6 +705,10 @@ pub async fn update(
             Err(e) => internal(lang, e),
         };
     }
+    // The own account's session (its scope needed one).
+    let Some(UserSession(session)) = session else {
+        return not_found();
+    };
     let api = UserApi::new(&state, session);
     let response = update_own(&state, lang, &scope, &api, index, &change).await;
     api.finish(response)
@@ -661,7 +717,7 @@ pub async fn update(
 /// Makes sure the own profile `index` exists for the RPCs: `404` for a
 /// missing profile 2–6, profile 1 gets its row like the apps create it.
 async fn prepare_own(state: &AppState, lang: Lang, scope: &Scope, index: i16) -> Option<Response> {
-    let actor = &scope.account.actor;
+    let actor = scope.actor();
     match db::profile_exists(&state.db, actor, scope.target, index).await {
         Ok(true) => {}
         Ok(false) | Err(db::Error::NotFound) => return Some(not_found()),
@@ -728,7 +784,7 @@ async fn update_own(
     };
     if let Err(e) = db::audit(
         &mut *tx,
-        &scope.account.actor,
+        scope.actor(),
         "profile.update",
         &db::profile_audit_target(scope.target, index),
         change.audit_details(),
@@ -834,7 +890,7 @@ async fn pin_rpc(
     };
     if let Err(e) = db::audit(
         &mut *tx,
-        &scope.account.actor,
+        scope.actor(),
         call.action,
         &db::profile_audit_target(scope.target, index),
         call.details,
@@ -951,7 +1007,7 @@ pub async fn reset_pin(
     if !scope.admin {
         return not_found();
     }
-    match db::reset_profile_pin(&state.db, &scope.account.actor, scope.target, index).await {
+    match db::reset_profile_pin(&state.db, scope.actor(), scope.target, index).await {
         Ok(()) => back(&scope),
         Err(db::Error::NotFound) => not_found(),
         Err(e) => internal(lang, e),
@@ -968,7 +1024,7 @@ pub async fn delete(
         let message = lang.texts().error_primary_delete;
         return profiles_page(&state, lang, &scope, StatusCode::CONFLICT, Some(message)).await;
     }
-    match db::delete_profile(&state.db, &scope.account.actor, scope.target, index).await {
+    match db::delete_profile(&state.db, scope.actor(), scope.target, index).await {
         Ok(()) => back(&scope),
         Err(db::Error::NotFound) => not_found(),
         Err(e) => internal(lang, e),

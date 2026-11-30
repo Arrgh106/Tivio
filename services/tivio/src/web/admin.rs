@@ -1,11 +1,15 @@
-//! Root's administration pages under `/manage/verwaltung`: accounts (create
-//! with an invitation link, reset link, ban, delete), all sources and the
-//! audit log. Submissions and the management of single sources and of an
-//! account's sources are in [`super::admin_sources`].
+//! Root's administration pages under `/manage/verwaltung`: the overview,
+//! accounts (create with an invitation link, reset link, ban, delete), all
+//! sources and the audit log. Submissions and the management of single
+//! sources, of Root's own sources and of an account's sources are in
+//! [`super::admin_sources`].
 //!
-//! Everything here is for Root only; every user account gets `404`, like an
-//! unknown page (user accounts have no administration rights). Invitation and reset links are shown once on the response
-//! page and never stored or logged (not in the audit log either). Changes
+//! Everything here needs a Root session ([`Admin`]); every user account gets
+//! `404`, like an unknown page (user accounts have no administration
+//! rights). Root is no GoTrue account: it is not in the account list and can
+//! be neither banned nor deleted. Invitation and reset links are shown once
+//! on the response page and never stored or logged (not in the audit log
+//! either). Changes
 //! that also happen in GoTrue keep their database part and audit entry in a
 //! transaction that is only committed after GoTrue agreed.
 
@@ -22,14 +26,15 @@ use axum::routing::{get, post};
 use serde::Deserialize;
 
 use super::profiles::{kind_label, not_found};
-use super::{Account, layout};
+use super::{ROOT_HOME, Root, layout};
 use crate::AppState;
 use crate::db::{self, AccountRow, Actor, UserId};
 use crate::gotrue::GoTrueError;
 use crate::i18n::{Lang, Texts};
 use crate::session::INVITE_PATH;
 
-const ACCOUNTS_PATH: &str = "/manage/verwaltung";
+/// The account list; creating an account posts here.
+pub const ACCOUNTS_PATH: &str = "/manage/verwaltung/konten";
 const DISPLAY_NAME_MAX_CHARS: usize = 60;
 const EMAIL_MAX_LEN: usize = 254;
 /// Audit entries per page.
@@ -39,8 +44,8 @@ const AUDIT_MAX_PAGE: i64 = 1_000_000;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route(ACCOUNTS_PATH, get(accounts))
-        .route("/manage/verwaltung/konten", post(create))
+        .route(ROOT_HOME, get(overview))
+        .route(ACCOUNTS_PATH, get(accounts).post(create))
         .route(
             "/manage/verwaltung/konten/{id}/reset-link",
             post(reset_link),
@@ -65,20 +70,18 @@ fn back() -> Response {
     Redirect::to(ACCOUNTS_PATH).into_response()
 }
 
-/// The signed-in actor, if it is Root; `404` otherwise. A GoTrue session
-/// always belongs to a user account, which never has administration rights,
-/// so until Root sessions exist this lets nobody in.
-pub struct Admin(pub Account);
+/// The signed-in Root; `404` for every user session (user accounts never
+/// have administration rights), `303` to the login page without a session.
+/// Every administration route and partial extracts it first.
+pub struct Admin(pub Root);
 
 impl FromRequestParts<AppState> for Admin {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
-        let account = Account::from_request_parts(parts, state).await?;
-        if !account.actor.is_root() {
-            return Err(not_found());
-        }
-        Ok(Admin(account))
+        let root = Root::from_request_parts(parts, state).await?;
+        debug_assert!(root.actor.is_root());
+        Ok(Admin(root))
     }
 }
 
@@ -115,6 +118,87 @@ pub(super) fn label(display_name: Option<&str>, email: &str, viewer: &Actor) -> 
 }
 
 // ---------------------------------------------------------------------------
+// Overview (Root's start page)
+// ---------------------------------------------------------------------------
+
+/// A number on the overview with the page it leads to.
+struct OverviewCard {
+    href: &'static str,
+    label: &'static str,
+    value: i64,
+    /// A second, smaller number with its label (`None`: nothing).
+    detail: Option<(i64, &'static str)>,
+    /// `data-card` value for tests and styling.
+    id: &'static str,
+}
+
+#[derive(Template)]
+#[template(path = "admin_overview.html")]
+struct OverviewTemplate {
+    t: &'static Texts,
+    cards: Vec<OverviewCard>,
+    recent: Vec<AuditView>,
+}
+
+/// Entries of the audit log on the overview.
+const OVERVIEW_AUDIT: i64 = 5;
+
+/// Root's start page: accounts, open submissions, sources and the latest
+/// audit entries.
+pub async fn overview(State(state): State<AppState>, lang: Lang, Admin(root): Admin) -> Response {
+    let t = lang.texts();
+    let actor = &root.actor;
+    let loaded = async {
+        Ok::<_, db::Error>((
+            db::admin_accounts(&state.db).await?,
+            db::submitted_count(&state.db, actor).await?,
+            db::all_sources(&state.db, actor).await?,
+            db::audit_entries(&state.db, actor, 0, OVERVIEW_AUDIT).await?,
+        ))
+    }
+    .await;
+    let (accounts, submitted, sources, recent) = match loaded {
+        Ok(loaded) => loaded,
+        Err(e) => return internal(lang, e),
+    };
+    let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+    let banned = count(accounts.iter().filter(|a| a.banned).count());
+    let root_sources = count(sources.iter().filter(|s| s.root).count());
+    let cards = vec![
+        OverviewCard {
+            href: ACCOUNTS_PATH,
+            label: t.nav_admin_accounts,
+            value: count(accounts.len()),
+            detail: (banned > 0).then_some((banned, t.admin_overview_banned)),
+            id: "accounts",
+        },
+        OverviewCard {
+            href: "/manage/verwaltung/einreichungen",
+            label: t.nav_admin_submissions,
+            value: submitted,
+            detail: (submitted > 0).then_some((submitted, t.admin_overview_open)),
+            id: "submissions",
+        },
+        OverviewCard {
+            href: "/manage/verwaltung/quellen",
+            label: t.nav_admin_sources,
+            value: count(sources.len()),
+            detail: Some((root_sources, t.admin_overview_root_sources)),
+            id: "sources",
+        },
+    ];
+    let recent = audit_views(&state, lang, actor, recent);
+    let body = layout::render(&OverviewTemplate { t, cards, recent });
+    layout::page(
+        lang,
+        t.group_admin,
+        Some(root.viewer(layout::Nav::AdminOverview)),
+        body,
+    )
+    .into_response()
+}
+
+// ---------------------------------------------------------------------------
 // Account list
 // ---------------------------------------------------------------------------
 
@@ -126,7 +210,6 @@ struct AccountView {
     sources: i64,
     banned: bool,
     created: String,
-    is_me: bool,
 }
 
 #[derive(Template)]
@@ -144,7 +227,7 @@ struct AccountsTemplate<'a> {
 async fn accounts_page(
     state: &AppState,
     lang: Lang,
-    account: &Account,
+    root: &Root,
     status: StatusCode,
     error: Option<&str>,
     form: Option<&CreateForm>,
@@ -154,12 +237,11 @@ async fn accounts_page(
         Ok(rows) => rows,
         Err(e) => return internal(lang, e),
     };
-    let me = account.actor.user_id();
     let accounts = rows
         .into_iter()
         .map(|row| AccountView {
             id: row.user_id,
-            name: label(row.display_name.as_deref(), &row.email, &account.actor),
+            name: label(row.display_name.as_deref(), &row.email, &root.actor),
             email: row.email,
             profiles: row.profiles,
             sources: row.sources,
@@ -168,12 +250,11 @@ async fn accounts_page(
                 .created_ms
                 .map(|ms| crate::time::format_date(&state.config.timezone, lang, ms))
                 .unwrap_or_default(),
-            is_me: Some(row.user_id) == me,
         })
         .collect();
     let body = layout::render(&AccountsTemplate {
         t,
-        csrf: &account.csrf,
+        csrf: &root.csrf,
         error,
         form_email: form.map_or("", |f| f.email.trim()),
         form_name: form.map_or("", |f| f.display_name.trim()),
@@ -184,19 +265,15 @@ async fn accounts_page(
         layout::page(
             lang,
             t.nav_admin_accounts,
-            Some(account.viewer(layout::Nav::AdminAccounts)),
+            Some(root.viewer(layout::Nav::AdminAccounts)),
             body,
         ),
     )
         .into_response()
 }
 
-pub async fn accounts(
-    State(state): State<AppState>,
-    lang: Lang,
-    Admin(account): Admin,
-) -> Response {
-    accounts_page(&state, lang, &account, StatusCode::OK, None, None).await
+pub async fn accounts(State(state): State<AppState>, lang: Lang, Admin(root): Admin) -> Response {
+    accounts_page(&state, lang, &root, StatusCode::OK, None, None).await
 }
 
 // ---------------------------------------------------------------------------
@@ -218,7 +295,7 @@ struct LinkTemplate<'a> {
 fn link_page(
     state: &AppState,
     lang: Lang,
-    account: &Account,
+    root: &Root,
     title: &str,
     name: &str,
     token: &str,
@@ -238,7 +315,7 @@ fn link_page(
         layout::page(
             lang,
             title,
-            Some(account.viewer(layout::Nav::AdminAccounts)),
+            Some(root.viewer(layout::Nav::AdminAccounts)),
             body,
         ),
     )
@@ -290,19 +367,19 @@ impl CreateForm {
 pub async fn create(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     Form(form): Form<CreateForm>,
 ) -> Response {
     let t = lang.texts();
     let fail = |status, message| {
-        let (state, account, form) = (&state, &account, &form);
-        async move { accounts_page(state, lang, account, status, Some(message), Some(form)).await }
+        let (state, root, form) = (&state, &root, &form);
+        async move { accounts_page(state, lang, root, status, Some(message), Some(form)).await }
     };
     let (email, name) = match form.validate(t) {
         Ok(valid) => valid,
         Err(message) => return fail(StatusCode::UNPROCESSABLE_ENTITY, message).await,
     };
-    let actor = &account.actor;
+    let actor = &root.actor;
     let user = match state.gotrue.admin_create_user(&email).await {
         Ok(user) => user,
         // Address taken or not accepted; anything else (401, 403, …) is a
@@ -336,7 +413,7 @@ pub async fn create(
         Ok(token) => link_page(
             &state,
             lang,
-            &account,
+            &root,
             t.admin_link_created_title,
             &name,
             &token,
@@ -346,7 +423,7 @@ pub async fn create(
             accounts_page(
                 &state,
                 lang,
-                &account,
+                &root,
                 StatusCode::BAD_GATEWAY,
                 Some(t.error_link_failed),
                 None,
@@ -359,7 +436,7 @@ pub async fn create(
 pub async fn reset_link(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     Target(target): Target,
 ) -> Response {
     let t = lang.texts();
@@ -367,7 +444,7 @@ pub async fn reset_link(
         return accounts_page(
             &state,
             lang,
-            &account,
+            &root,
             StatusCode::CONFLICT,
             Some(t.error_account_email),
             None,
@@ -382,7 +459,7 @@ pub async fn reset_link(
     };
     if let Err(e) = db::audit(
         &mut *tx,
-        &account.actor,
+        &root.actor,
         "account.reset_link",
         &db::account_audit_target(target.user_id),
         serde_json::json!({}),
@@ -398,7 +475,7 @@ pub async fn reset_link(
             return accounts_page(
                 &state,
                 lang,
-                &account,
+                &root,
                 StatusCode::BAD_GATEWAY,
                 Some(t.error_accounts_unavailable),
                 None,
@@ -409,19 +486,8 @@ pub async fn reset_link(
     if let Err(e) = tx.commit().await {
         return internal(lang, e);
     }
-    let name = label(
-        target.display_name.as_deref(),
-        &target.email,
-        &account.actor,
-    );
-    link_page(
-        &state,
-        lang,
-        &account,
-        t.admin_link_reset_title,
-        &name,
-        &token,
-    )
+    let name = label(target.display_name.as_deref(), &target.email, &root.actor);
+    link_page(&state, lang, &root, t.admin_link_reset_title, &name, &token)
 }
 
 // ---------------------------------------------------------------------------
@@ -431,28 +497,16 @@ pub async fn reset_link(
 async fn set_banned(
     state: AppState,
     lang: Lang,
-    account: Account,
+    root: Root,
     target: AccountRow,
     banned: bool,
 ) -> Response {
     let t = lang.texts();
-    if banned && account.actor.user_id() == Some(target.user_id) {
-        return accounts_page(
-            &state,
-            lang,
-            &account,
-            StatusCode::CONFLICT,
-            Some(t.error_self_ban),
-            None,
-        )
-        .await;
-    }
     let mut tx = match state.db.begin().await {
         Ok(tx) => tx,
         Err(e) => return internal(lang, e),
     };
-    let disabled =
-        db::set_account_disabled_in(&mut tx, &account.actor, target.user_id, banned).await;
+    let disabled = db::set_account_disabled_in(&mut tx, &root.actor, target.user_id, banned).await;
     if let Err(e) = disabled {
         return internal(lang, e);
     }
@@ -465,7 +519,7 @@ async fn set_banned(
         return accounts_page(
             &state,
             lang,
-            &account,
+            &root,
             StatusCode::BAD_GATEWAY,
             Some(t.error_accounts_unavailable),
             None,
@@ -481,45 +535,28 @@ async fn set_banned(
 pub async fn ban(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     Target(target): Target,
 ) -> Response {
-    set_banned(state, lang, account, target, true).await
+    set_banned(state, lang, root, target, true).await
 }
 
 pub async fn unban(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     Target(target): Target,
 ) -> Response {
-    set_banned(state, lang, account, target, false).await
+    set_banned(state, lang, root, target, false).await
 }
 
 pub async fn delete(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     Target(target): Target,
 ) -> Response {
     let t = lang.texts();
-    let refuse = |message| {
-        let (state, account) = (&state, &account);
-        async move {
-            accounts_page(
-                state,
-                lang,
-                account,
-                StatusCode::CONFLICT,
-                Some(message),
-                None,
-            )
-            .await
-        }
-    };
-    if account.actor.user_id() == Some(target.user_id) {
-        return refuse(t.error_self_delete).await;
-    }
     // No row locks in this transaction: GoTrue's delete cascades into the
     // tivio tables and would wait for them.
     let mut tx = match state.db.begin().await {
@@ -535,7 +572,7 @@ pub async fn delete(
     };
     if let Err(e) = db::audit(
         &mut *tx,
-        &account.actor,
+        &root.actor,
         "account.delete",
         &db::account_audit_target(target.user_id),
         serde_json::json!({ "email": target.email, "display_name": target.display_name }),
@@ -550,7 +587,7 @@ pub async fn delete(
         return accounts_page(
             &state,
             lang,
-            &account,
+            &root,
             StatusCode::BAD_GATEWAY,
             Some(t.error_accounts_unavailable),
             None,
@@ -586,6 +623,8 @@ struct SourceView {
     status_label: &'static str,
     profiles: i64,
     grants: i64,
+    /// A source of Root.
+    root: bool,
 }
 
 #[derive(Template)]
@@ -595,9 +634,9 @@ struct SourcesTemplate {
     sources: Vec<SourceView>,
 }
 
-pub async fn sources(State(state): State<AppState>, lang: Lang, Admin(account): Admin) -> Response {
+pub async fn sources(State(state): State<AppState>, lang: Lang, Admin(root): Admin) -> Response {
     let t = lang.texts();
-    let rows = match db::all_sources(&state.db, &account.actor).await {
+    let rows = match db::all_sources(&state.db, &root.actor).await {
         Ok(rows) => rows,
         Err(e) => return internal(lang, e),
     };
@@ -612,13 +651,14 @@ pub async fn sources(State(state): State<AppState>, lang: Lang, Admin(account): 
             status_label: super::sources::status_label(t, s.status),
             profiles: s.profiles,
             grants: s.grants,
+            root: s.root,
         })
         .collect();
     let body = layout::render(&SourcesTemplate { t, sources });
     layout::page(
         lang,
         t.nav_admin_sources,
-        Some(account.viewer(layout::Nav::AdminSources)),
+        Some(root.viewer(layout::Nav::AdminSources)),
         body,
     )
     .into_response()
@@ -662,7 +702,7 @@ fn page_number(raw: Option<&str>) -> i64 {
 pub async fn audit_log(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     Query(query): Query<AuditQuery>,
 ) -> Response {
     let t = lang.texts();
@@ -670,15 +710,38 @@ pub async fn audit_log(
     let offset = (page - 1) * AUDIT_PAGE_SIZE;
     // One more than shown, to know whether an older page exists.
     let mut rows =
-        match db::audit_entries(&state.db, &account.actor, offset, AUDIT_PAGE_SIZE + 1).await {
+        match db::audit_entries(&state.db, &root.actor, offset, AUDIT_PAGE_SIZE + 1).await {
             Ok(rows) => rows,
             Err(e) => return internal(lang, e),
         };
     let has_older = rows.len() as i64 > AUDIT_PAGE_SIZE;
     rows.truncate(AUDIT_PAGE_SIZE as usize);
-    let actor = &account.actor;
-    let entries = rows
-        .into_iter()
+    let entries = audit_views(&state, lang, &root.actor, rows);
+    let body = layout::render(&AuditTemplate {
+        t,
+        page,
+        has_newer: page > 1,
+        has_older,
+        entries,
+    });
+    layout::page(
+        lang,
+        t.nav_admin_audit,
+        Some(root.viewer(layout::Nav::AdminAudit)),
+        body,
+    )
+    .into_response()
+}
+
+/// The audit entries as the pages show them.
+fn audit_views(
+    state: &AppState,
+    lang: Lang,
+    actor: &Actor,
+    rows: Vec<db::AuditEntry>,
+) -> Vec<AuditView> {
+    let t = lang.texts();
+    rows.into_iter()
         .map(|row| {
             let name = db::account_label(
                 row.actor_display_name.as_deref(),
@@ -704,21 +767,7 @@ pub async fn audit_log(
                 details,
             }
         })
-        .collect();
-    let body = layout::render(&AuditTemplate {
-        t,
-        page,
-        has_newer: page > 1,
-        has_older,
-        entries,
-    });
-    layout::page(
-        lang,
-        t.nav_admin_audit,
-        Some(account.viewer(layout::Nav::AdminAudit)),
-        body,
-    )
-    .into_response()
+        .collect()
 }
 
 /// The first block of a UUID, enough to tell deleted accounts apart.

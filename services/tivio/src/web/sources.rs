@@ -496,13 +496,21 @@ fn new_page(
     error: Option<&str>,
 ) -> Response {
     let target = NewTarget::own(lang.texts(), &account.actor);
-    new_source_page(lang, account, &target, status, values, error)
+    new_source_page(
+        lang,
+        account.viewer(target.nav),
+        &target,
+        status,
+        values,
+        error,
+    )
 }
 
-/// The create form, for an own source or (admins) for another account.
+/// The create form: for an own source of a user account, or Root's for
+/// itself or for an account.
 pub(super) fn new_source_page(
     lang: Lang,
-    account: &Account,
+    viewer: layout::Viewer<'_>,
     target: &NewTarget<'_>,
     status: StatusCode,
     values: Values,
@@ -528,7 +536,7 @@ pub(super) fn new_source_page(
     .collect();
     let body = layout::render(&NewTemplate {
         t,
-        csrf: &account.csrf,
+        csrf: viewer.csrf,
         admin: target.owner_is_root,
         values,
         kinds,
@@ -537,12 +545,7 @@ pub(super) fn new_source_page(
     });
     (
         status,
-        layout::page(
-            lang,
-            t.source_new_title,
-            Some(account.viewer(target.nav)),
-            body,
-        ),
+        layout::page(lang, t.source_new_title, Some(viewer), body),
     )
         .into_response()
 }
@@ -619,7 +622,7 @@ impl SourceForm {
     }
 
     /// The optional Jellyfin admin key as entered (`None` when left empty).
-    fn admin_key(&self, t: &'static Texts) -> Result<Option<String>, &'static str> {
+    pub(super) fn admin_key(&self, t: &'static Texts) -> Result<Option<String>, &'static str> {
         match self.admin_key.trim() {
             "" => Ok(None),
             key if valid_secret(key) => Ok(Some(key.to_owned())),

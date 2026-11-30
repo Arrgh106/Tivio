@@ -36,7 +36,6 @@
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div class="flex min-w-0 flex-wrap items-center gap-2">
         <h2 class="min-w-0 truncate text-base font-semibold">{{ a.name }}</h2>
-        {% if a.is_me %}<span class="tag">{{ t.tag_you }}</span>{% endif %}
         {% if a.banned %}<span class="tag tag-danger">{{ t.tag_banned }}</span>{% endif %}
       </div>
       <div class="flex flex-wrap gap-2">
@@ -51,12 +50,10 @@
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <button type="submit" class="btn">{{ t.admin_unban }}</button>
         </form>
-        {% else if !a.is_me %}
+        {% else %}
         <button type="button" class="btn btn-danger" popovertarget="account-ban-{{ a.id }}">{{ t.admin_ban }}</button>
         {% endif %}
-        {% if !a.is_me %}
         <button type="button" class="btn btn-danger" popovertarget="account-delete-{{ a.id }}">{{ t.profile_delete }}</button>
-        {% endif %}
       </div>
     </div>
     <dl class="mt-4 grid grid-cols-3 gap-x-6 gap-y-1 text-xs sm:flex sm:flex-wrap sm:gap-x-8">
@@ -78,7 +75,6 @@
       </div>
     </dl>
 
-    {% if !a.is_me %}
     {% if !a.banned %}
     <div id="account-ban-{{ a.id }}" popover class="dialog">
       <h3 class="dialog-title">{{ t.admin_ban_heading }}</h3>
@@ -99,7 +95,6 @@
         <button type="submit" class="btn btn-danger">{{ t.profile_delete_confirm }}</button>
       </form>
     </div>
-    {% endif %}
   </li>
   {% endfor %}
 </ul>

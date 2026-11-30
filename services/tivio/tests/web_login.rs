@@ -497,7 +497,7 @@ fn menu_profile(index: i16, name: &str) -> web::active_profile::MenuProfile {
 }
 
 #[test]
-fn layout_nav_shows_admin_only_for_admins() {
+fn layout_frames_of_accounts_and_root() {
     let menu = web::Menu::new(
         vec![menu_profile(1, "Niklas"), menu_profile(2, "Claudia")],
         2,
@@ -508,7 +508,7 @@ fn layout_nav_shows_admin_only_for_admins() {
             email: "anna@tivio.test",
             csrf: "tok",
             active,
-            menu: &menu,
+            menu: Some(&menu),
             shown_profile: None,
         };
         layout::page(Lang::De, "Test", Some(viewer), String::from("<p>x</p>")).0
@@ -594,7 +594,7 @@ fn layout_nav_shows_admin_only_for_admins() {
             email: "",
             csrf: "tok",
             active: layout::Nav::Progress,
-            menu: &menu,
+            menu: Some(&menu),
             shown_profile: Some(1),
         }),
         String::new(),
@@ -607,19 +607,88 @@ fn layout_nav_shows_admin_only_for_admins() {
     assert!(shown.contains("Active profile"), "{shown}");
     assert!(shown.contains(r#"value="/manage/fortschritt""#), "{shown}");
 
-    let admin = render(&actor(true), layout::Nav::Sources);
-    assert!(admin.contains(r#"data-nav-group="admin""#), "{admin}");
-    assert!(admin.contains("Verwaltung"));
-    assert!(admin.contains(r#"href="/manage/verwaltung""#), "{admin}");
     assert!(
-        admin
-            .contains(r#"<a href="/manage/verwaltung" class="account-menu-item" data-menu-admin>"#),
-        "{admin}"
+        user.contains(r#"<a href="/manage" class="nav-wordmark""#),
+        "{user}"
+    );
+
+    // Root: only the administration, a "Root" menu, no profiles.
+    let root = layout::page(
+        Lang::De,
+        "Test",
+        Some(layout::Viewer {
+            actor: &actor(true),
+            email: "Root",
+            csrf: "tok",
+            active: layout::Nav::AdminSources,
+            menu: None,
+            shown_profile: None,
+        }),
+        String::new(),
+    )
+    .0;
+    assert!(root.contains(r#"data-nav-group="admin""#), "{root}");
+    for group in ["general", "sync", "system", "sources", "account"] {
+        assert!(
+            !root.contains(&format!(r#"data-nav-group="{group}""#)),
+            "{group}: {root}"
+        );
+    }
+    for user_page in [
+        r#"href="/manage""#,
+        "/manage/profile",
+        "/manage/quellen\"",
+        "/manage/fortschritt",
+        "/manage/geraete",
+        "/manage/konto/passwort",
+        "/manage/profil-wechseln",
+    ] {
+        assert!(!root.contains(user_page), "{user_page}: {root}");
+    }
+    assert!(!root.contains("account-menu-profile"), "{root}");
+    assert!(!root.contains("Aktives Profil"), "{root}");
+    assert!(
+        root.contains(r#"<a href="/manage/verwaltung" class="nav-wordmark""#),
+        "{root}"
     );
     assert!(
-        admin.contains(r#"href="/manage/verwaltung/protokoll""#),
-        "{admin}"
+        root.contains(
+            r#"<a href="/manage/verwaltung/quellen" class="side-link side-link-active" aria-current="page">Alle Quellen"#
+        ),
+        "{root}"
     );
+    let button = &root[root.find("data-root-menu-button").unwrap()..];
+    let button = &button[..button.find("</button>").unwrap()];
+    assert!(
+        button.contains(r#"<span class="nav-profile-name">Root</span>"#),
+        "{button}"
+    );
+    let panel = &root[root.find(r#"id="root-menu""#).unwrap()..];
+    for (href, label) in [
+        ("/manage/verwaltung", "Übersicht"),
+        ("/manage/verwaltung/konten", "Konten"),
+        ("/manage/verwaltung/einreichungen", "Einreichungen"),
+        ("/manage/verwaltung/quellen", "Alle Quellen"),
+        ("/manage/verwaltung/protokoll", "Protokoll"),
+    ] {
+        assert!(
+            panel.contains(&format!(
+                r#"href="{href}" class="account-menu-item" data-menu-admin"#
+            )),
+            "{href}: {panel}"
+        );
+        assert!(panel.contains(label), "{label}: {panel}");
+    }
+    assert!(
+        panel.contains(r#"href="/manage/verwaltung/quellen" class="account-menu-item" data-menu-admin aria-current="page">"#),
+        "{panel}"
+    );
+    assert!(
+        panel.contains(r#"href="https://github.com/Arrgh106/Tivio""#),
+        "{panel}"
+    );
+    assert!(panel.contains(r#"action="/manage/abmelden""#), "{panel}");
+    assert!(panel.contains(r#"name="csrf" value="tok""#), "{panel}");
     let anonymous = layout::page(Lang::De, "Test", None, String::new()).0;
     assert!(!anonymous.contains("Abmelden"));
     assert!(!anonymous.contains("/manage/quellen"));
@@ -633,6 +702,7 @@ async fn nav_shows_no_admin_to_accounts() {
         return;
     };
     let state = common::state(&db_url, "http://127.0.0.1:9").await;
+    let pool = state.db.clone();
     let (user, email) = common::create_user(&db_url).await;
     let app = app(state);
     let overview = |cookie: String| {
@@ -666,6 +736,33 @@ async fn nav_shows_no_admin_to_accounts() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/manage");
+
+    // Root: the entry `/manage` leads to the administration, whose frame
+    // has the "Root" menu and no profile menu.
+    let root = common::root_browser(&pool).await;
+    let response = app
+        .clone()
+        .oneshot(overview(root.cookie.clone()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/manage/verwaltung");
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/manage/verwaltung")
+                .header(header::COOKIE, &root.cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("data-root-menu-button"), "{html}");
+    assert!(html.contains(r#"data-nav-group="admin""#), "{html}");
+    assert!(!html.contains("data-profile-index"), "{html}");
+    assert!(!html.contains(r#"href="/manage/profile""#), "{html}");
 }
 
 #[tokio::test]

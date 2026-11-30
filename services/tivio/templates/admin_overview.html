@@ -1,0 +1,21 @@
+{%- import "audit_table.html" as audit -%}
+<h1 class="page-title">{{ t.group_admin }}</h1>
+<p class="page-subtitle max-w-2xl">{{ t.admin_overview_subtitle }}</p>
+
+<ul class="admin-stats mt-8">
+  {% for c in cards %}
+  <li><a href="{{ c.href }}" class="stat-link" data-card="{{ c.id }}"><span class="stat-number">{{ c.value }}</span><span class="stat-label">{{ c.label }}</span>{% if let Some((n, label)) = c.detail %}<span class="stat-detail">{{ n }} {{ label }}</span>{% endif %}</a></li>
+  {% endfor %}
+</ul>
+
+<section class="mt-10" aria-labelledby="recent-heading">
+  <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
+    <h2 id="recent-heading" class="section-label">{{ t.admin_overview_recent }}</h2>
+    <a href="/manage/verwaltung/protokoll" class="text-link">{{ t.admin_overview_all_log }}</a>
+  </div>
+  {% if recent.is_empty() %}
+  <p class="empty-state text-sm text-quiet">{{ t.audit_empty }}</p>
+  {% else %}
+  {% call audit::table(t, recent) %}
+  {% endif %}
+</section>

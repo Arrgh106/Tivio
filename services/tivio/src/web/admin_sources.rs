@@ -1,17 +1,21 @@
-//! Super-admin management of sources under `/manage/verwaltung`:
+//! Root's management of sources under `/manage/verwaltung`:
 //!
 //! - the submissions (`…/einreichungen`): accept or reject;
+//! - Root's own sources (`…/quellen/neu`): created accepted, they may reach
+//!   private addresses;
 //! - every source's page (`…/quellen/{id}`): status, name and addresses,
 //!   accesses (create, overwrite) and their grants to any account;
 //! - the sources of one account (`…/konten/{id}/quellen`): its own sources,
 //!   the sources granted to it, creating a source for it and the profile
 //!   assignments, never preselected.
 //!
-//! Admins only; everyone else gets `404` like an unknown page. The rights
-//! themselves are checked in the db functions (R16): grants only at accepted
-//! sources (or the admin's own), accesses deleted only by the owner. Access
-//! checks against a server use the address policy of the source's owner,
-//! never the admin's, so the SSRF guard holds. Credentials are never shown.
+//! Root only ([`Admin`]); every user session gets `404` like an unknown page,
+//! also for the htmx partials (connection test). The rights themselves are
+//! checked in the db functions (R16): grants only at accepted sources (Root's
+//! own always are), accesses deleted only by the owner. Access checks against
+//! a server use the address policy of the source's owner (private addresses
+//! only for Root's sources), so the SSRF guard holds for account sources.
+//! Credentials are never shown.
 //! Every change writes its audit entry in the same transaction, through the
 //! helpers shared with the owner's pages ([`super::sources`]).
 
@@ -32,7 +36,7 @@ use super::sources::{
     self, AccessForm, AccessId, AccessItem, AssignForm, CheckedAccess, NewTarget, PlexConfirm,
     SourceForm, SourceId, StatusChange, Values, see_other, status_label, status_value,
 };
-use super::{Account, layout};
+use super::{Root, layout};
 use crate::AppState;
 use crate::db::{
     self, AccessView, AccountRow, Actor, GrantedAccess, ProfileRef, SecretChange, Source,
@@ -41,10 +45,13 @@ use crate::db::{
 use crate::i18n::{Lang, Texts};
 
 const SUBMISSIONS_PATH: &str = "/manage/verwaltung/einreichungen";
+const SOURCES_PATH: &str = "/manage/verwaltung/quellen";
+const NEW_ROOT_SOURCE_PATH: &str = "/manage/verwaltung/quellen/neu";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(SUBMISSIONS_PATH, get(submissions))
+        .route(NEW_ROOT_SOURCE_PATH, get(new_root_form).post(create_root))
         .route("/manage/verwaltung/quellen/{id}", get(page).post(update))
         .route("/manage/verwaltung/quellen/{id}/annehmen", post(accept))
         .route("/manage/verwaltung/quellen/{id}/ablehnen", post(reject))
@@ -97,7 +104,7 @@ fn account_path(user: UserId) -> String {
 fn owner_path(owner: Option<UserId>) -> String {
     match owner {
         Some(user) => account_path(user),
-        None => "/manage/verwaltung/quellen".to_owned(),
+        None => SOURCES_PATH.to_owned(),
     }
 }
 
@@ -147,12 +154,12 @@ struct SubmissionsTemplate<'a> {
 async fn submissions_page(
     state: &AppState,
     lang: Lang,
-    account: &Account,
+    root: &Root,
     status: StatusCode,
     error: Option<&str>,
 ) -> Response {
     let t = lang.texts();
-    let rows = match db::submitted_sources(&state.db, &account.actor).await {
+    let rows = match db::submitted_sources(&state.db, &root.actor).await {
         Ok(rows) => rows,
         Err(e) => return internal(lang, e),
     };
@@ -169,7 +176,7 @@ async fn submissions_page(
         .collect();
     let body = layout::render(&SubmissionsTemplate {
         t,
-        csrf: &account.csrf,
+        csrf: &root.csrf,
         error,
         submissions,
     });
@@ -178,7 +185,7 @@ async fn submissions_page(
         layout::page(
             lang,
             t.nav_admin_submissions,
-            Some(account.viewer(layout::Nav::AdminSubmissions)),
+            Some(root.viewer(layout::Nav::AdminSubmissions)),
             body,
         ),
     )
@@ -188,9 +195,9 @@ async fn submissions_page(
 pub async fn submissions(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
 ) -> Response {
-    submissions_page(&state, lang, &account, StatusCode::OK, None).await
+    submissions_page(&state, lang, &root, StatusCode::OK, None).await
 }
 
 /// Where accept and reject return to: the source's page (`from=source`) or
@@ -204,13 +211,13 @@ pub struct StatusForm {
 async fn change_status(
     state: &AppState,
     lang: Lang,
-    account: &Account,
+    root: &Root,
     source: &Source,
     change: StatusChange,
     form: &StatusForm,
 ) -> Response {
     let from_source = form.from == "source";
-    match sources::store_status(state, &account.actor, source, change).await {
+    match sources::store_status(state, &root.actor, source, change).await {
         Ok(()) if from_source => see_other(&source_path(source.id)),
         Ok(()) => see_other(SUBMISSIONS_PATH),
         // Not possible from this status (or the source of an admin).
@@ -218,9 +225,9 @@ async fn change_status(
             let message = lang.texts().error_status_change;
             if from_source {
                 let view = PageView::failed(source, StatusCode::CONFLICT, message);
-                source_page(state, lang, account, source, view).await
+                source_page(state, lang, root, source, view).await
             } else {
-                submissions_page(state, lang, account, StatusCode::CONFLICT, Some(message)).await
+                submissions_page(state, lang, root, StatusCode::CONFLICT, Some(message)).await
             }
         }
         Err(e) => refused(lang, e),
@@ -230,21 +237,21 @@ async fn change_status(
 pub async fn accept(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     AnySource(source): AnySource,
     Form(form): Form<StatusForm>,
 ) -> Response {
-    change_status(&state, lang, &account, &source, StatusChange::Accept, &form).await
+    change_status(&state, lang, &root, &source, StatusChange::Accept, &form).await
 }
 
 pub async fn reject(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     AnySource(source): AnySource,
     Form(form): Form<StatusForm>,
 ) -> Response {
-    change_status(&state, lang, &account, &source, StatusChange::Reject, &form).await
+    change_status(&state, lang, &root, &source, StatusChange::Reject, &form).await
 }
 
 // ---------------------------------------------------------------------------
@@ -252,7 +259,7 @@ pub async fn reject(
 // ---------------------------------------------------------------------------
 
 /// The source in the `{id}` of the route, whoever owns it; `404` unless it
-/// exists. Extract it after [`Admin`].
+/// exists, and for every session but Root's. Extract it after [`Admin`].
 pub struct AnySource(Source);
 
 impl FromRequestParts<AppState> for AnySource {
@@ -260,8 +267,8 @@ impl FromRequestParts<AppState> for AnySource {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
         let SourceId(id) = SourceId::from_request_parts(parts, state).await?;
-        let account = Account::from_request_parts(parts, state).await?;
-        match db::get_source_for(&state.db, &account.actor, id).await {
+        let Admin(root) = Admin::from_request_parts(parts, state).await?;
+        match db::get_source_for(&state.db, &root.actor, id).await {
             Ok(Some(source)) => Ok(AnySource(source)),
             Ok(None) => Err(not_found()),
             Err(e) => Err(internal(Lang::default(), e)),
@@ -418,12 +425,12 @@ impl PageView<'_> {
 async fn source_page(
     state: &AppState,
     lang: Lang,
-    account: &Account,
+    root: &Root,
     source: &Source,
     view: PageView<'_>,
 ) -> Response {
     let t = lang.texts();
-    let actor = &account.actor;
+    let actor = &root.actor;
     let loaded = async {
         Ok::<_, db::Error>((
             owner_of(state, actor, source).await?,
@@ -475,7 +482,7 @@ async fn source_page(
     };
     let body = layout::render(&SourceTemplate {
         t,
-        csrf: &account.csrf,
+        csrf: &root.csrf,
         id: source.id,
         title: source.name.clone(),
         kind: sources::kind_value(source.kind),
@@ -499,7 +506,7 @@ async fn source_page(
         layout::page(
             lang,
             &source.name,
-            Some(account.viewer(layout::Nav::AdminSources)),
+            Some(root.viewer(layout::Nav::AdminSources)),
             body,
         ),
     )
@@ -509,29 +516,44 @@ async fn source_page(
 pub async fn page(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     AnySource(source): AnySource,
 ) -> Response {
-    source_page(&state, lang, &account, &source, PageView::of(&source)).await
+    source_page(&state, lang, &root, &source, PageView::of(&source)).await
 }
 
-/// Name and addresses; the status stays (admin edits never change it). The
-/// internal address only for sources of admins; the admin key stays.
+/// Name and addresses; the status stays (Root's edits never change it). The
+/// internal address and the admin key only for Root's own sources; at
+/// account sources the internal address and the admin key stay.
 pub async fn update(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     AnySource(source): AnySource,
     Form(form): Form<SourceForm>,
 ) -> Response {
     let t = lang.texts();
-    let actor = &account.actor;
+    let actor = &root.actor;
     let root_source = match owner_of(&state, actor, &source).await {
         Ok(owner) => owner.root,
         Err(e) => return refused(lang, e),
     };
-    let common = match form.common(t, root_source) {
-        Ok(common) => common,
+    // Root's own Jellyfin sources: the admin key may be replaced (never
+    // shown); at account sources it stays the owner's.
+    let checked = form.common(t, root_source).and_then(|common| {
+        let secret = match source.kind {
+            SourceType::Jellyfin if root_source => match form.admin_key(t)? {
+                Some(admin_key) => SecretChange::Set(
+                    crate::db::SourceSecret::JellyfinAdmin { admin_key }.to_json(),
+                ),
+                None => SecretChange::Keep,
+            },
+            _ => SecretChange::Keep,
+        };
+        Ok((common, secret))
+    });
+    let (common, secret) = match checked {
+        Ok(checked) => checked,
         Err(message) => {
             let mut values = Values::from_form(&form);
             values.kind = sources::kind_value(source.kind).to_owned();
@@ -539,7 +561,7 @@ pub async fn update(
                 values,
                 ..PageView::failed(&source, StatusCode::UNPROCESSABLE_ENTITY, message)
             };
-            return source_page(&state, lang, &account, &source, view).await;
+            return source_page(&state, lang, &root, &source, view).await;
         }
     };
     let change = db::UpdateSource {
@@ -551,7 +573,7 @@ pub async fn update(
         },
         public_url: common.public_url,
         config: source.config.clone(),
-        secret: SecretChange::Keep,
+        secret,
     };
     match sources::store_source_update(&state, actor, source.id, change).await {
         Ok(()) => see_other(&source_path(source.id)),
@@ -562,13 +584,13 @@ pub async fn update(
 pub async fn delete(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     AnySource(source): AnySource,
 ) -> Response {
-    if !Rights::of(&account.actor, &source).delete {
+    if !Rights::of(&root.actor, &source).delete {
         return refused(lang, db::Error::Forbidden);
     }
-    match sources::store_source_delete(&state, &account.actor, &source).await {
+    match sources::store_source_delete(&state, &root.actor, &source).await {
         Ok(()) => see_other(&owner_path(source.owner_user_id)),
         Err(e) => refused(lang, e),
     }
@@ -578,10 +600,10 @@ pub async fn delete(
 pub async fn test(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     AnySource(source): AnySource,
 ) -> Response {
-    let actor = &account.actor;
+    let actor = &root.actor;
     let root_source = match owner_of(&state, actor, &source).await {
         Ok(owner) => owner.root,
         Err(e) => return refused(lang, e),
@@ -618,14 +640,14 @@ enum Checked {
 async fn checked_access(
     state: &AppState,
     lang: Lang,
-    account: &Account,
+    root: &Root,
     source: &Source,
     form: &AccessForm,
     action: String,
     label: Option<String>,
 ) -> Checked {
     let t = lang.texts();
-    let root_source = match owner_of(state, &account.actor, source).await {
+    let root_source = match owner_of(state, &root.actor, source).await {
         Ok(owner) => owner.root,
         Err(e) => return Checked::Refused(refused(lang, e)),
     };
@@ -646,7 +668,7 @@ async fn checked_access(
             ..PageView::of(source)
         },
     };
-    Checked::Refused(source_page(state, lang, account, source, view).await)
+    Checked::Refused(source_page(state, lang, root, source, view).await)
 }
 
 /// `403`, before any server is asked, when the admin may not set up
@@ -658,12 +680,12 @@ fn not_set_up(lang: Lang, actor: &Actor, source: &Source) -> Option<Response> {
 pub async fn create_access(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     AnySource(source): AnySource,
     Form(form): Form<AccessForm>,
 ) -> Response {
     let t = lang.texts();
-    let actor = &account.actor;
+    let actor = &root.actor;
     if let Some(response) = not_set_up(lang, actor, &source) {
         return response;
     }
@@ -671,14 +693,14 @@ pub async fn create_access(
     let label = match sources::access_label(t, form.label()) {
         Ok(label) => label,
         Err(message) => {
-            return source_page(&state, lang, &account, &source, refuse(message)).await;
+            return source_page(&state, lang, &root, &source, refuse(message)).await;
         }
     };
     // A taken label is refused before the server is asked.
     match db::list_accesses(&state.db, actor, source.id).await {
         Ok(pool) if pool.iter().any(|a| a.label == label) => {
             let view = refuse(t.error_access_label_taken);
-            return source_page(&state, lang, &account, &source, view).await;
+            return source_page(&state, lang, &root, &source, view).await;
         }
         Ok(_) => {}
         Err(e) => return internal(lang, e),
@@ -687,7 +709,7 @@ pub async fn create_access(
     let checked = checked_access(
         &state,
         lang,
-        &account,
+        &root,
         &source,
         &form,
         action,
@@ -702,7 +724,7 @@ pub async fn create_access(
         // Taken meanwhile.
         Err(db::Error::Invalid(_)) => {
             let view = refuse(t.error_access_label_taken);
-            source_page(&state, lang, &account, &source, view).await
+            source_page(&state, lang, &root, &source, view).await
         }
         Err(e) => refused(lang, e),
     }
@@ -711,12 +733,12 @@ pub async fn create_access(
 pub async fn overwrite_access(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     AnySource(source): AnySource,
     AccessId(access): AccessId,
     Form(form): Form<AccessForm>,
 ) -> Response {
-    let actor = &account.actor;
+    let actor = &root.actor;
     let view = match access_of(&state, actor, &source, access).await {
         Ok(Some(view)) => view,
         Ok(None) => return not_found(),
@@ -726,11 +748,10 @@ pub async fn overwrite_access(
         return response;
     }
     let action = format!("{}/zugaenge/{access}", source_path(source.id));
-    let credential =
-        match checked_access(&state, lang, &account, &source, &form, action, None).await {
-            Checked::Valid(credential) => credential,
-            Checked::Refused(response) => return response,
-        };
+    let credential = match checked_access(&state, lang, &root, &source, &form, action, None).await {
+        Checked::Valid(credential) => credential,
+        Checked::Refused(response) => return response,
+    };
     match sources::store_credential(&state, actor, source.id, &view, &credential).await {
         Ok(()) => see_other(&source_path(source.id)),
         Err(e) => refused(lang, e),
@@ -747,13 +768,13 @@ pub struct GrantForm {
 pub async fn grant(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     AnySource(source): AnySource,
     AccessId(access): AccessId,
     Form(form): Form<GrantForm>,
 ) -> Response {
     let t = lang.texts();
-    let actor = &account.actor;
+    let actor = &root.actor;
     let view = match access_of(&state, actor, &source, access).await {
         Ok(Some(view)) => view,
         Ok(None) => return not_found(),
@@ -771,7 +792,7 @@ pub async fn grant(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 t.error_account_banned,
             );
-            return source_page(&state, lang, &account, &source, view).await;
+            return source_page(&state, lang, &root, &source, view).await;
         }
         Ok(Some(row)) => row.user_id,
         Ok(None) => {
@@ -780,7 +801,7 @@ pub async fn grant(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 t.error_account_required,
             );
-            return source_page(&state, lang, &account, &source, view).await;
+            return source_page(&state, lang, &root, &source, view).await;
         }
         Err(e) => return internal(lang, e),
     };
@@ -789,13 +810,13 @@ pub async fn grant(
         // Never moved from the account that holds it.
         Err(db::Error::AlreadyGranted) => {
             let view = PageView::failed(&source, StatusCode::CONFLICT, t.error_access_taken);
-            source_page(&state, lang, &account, &source, view).await
+            source_page(&state, lang, &root, &source, view).await
         }
         // Banned meanwhile (checked again in the db).
         Err(db::Error::Invalid(_)) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
             let view = PageView::failed(&source, status, t.error_account_banned);
-            source_page(&state, lang, &account, &source, view).await
+            source_page(&state, lang, &root, &source, view).await
         }
         Err(e) => refused(lang, e),
     }
@@ -805,11 +826,11 @@ pub async fn grant(
 pub async fn revoke(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     AnySource(source): AnySource,
     AccessId(access): AccessId,
 ) -> Response {
-    let actor = &account.actor;
+    let actor = &root.actor;
     match access_of(&state, actor, &source, access).await {
         Ok(Some(_)) => {}
         Ok(None) => return not_found(),
@@ -833,11 +854,11 @@ pub async fn revoke(
 pub async fn delete_access(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     AnySource(source): AnySource,
     AccessId(access): AccessId,
 ) -> Response {
-    let actor = &account.actor;
+    let actor = &root.actor;
     let view = match access_of(&state, actor, &source, access).await {
         Ok(Some(view)) => view,
         Ok(None) => return not_found(),
@@ -888,13 +909,13 @@ struct AccountSourcesTemplate<'a> {
 async fn account_page(
     state: &AppState,
     lang: Lang,
-    account: &Account,
+    root: &Root,
     target: &AccountRow,
     status: StatusCode,
     error: Option<&str>,
 ) -> Response {
     let t = lang.texts();
-    let actor = &account.actor;
+    let actor = &root.actor;
     let user = target.user_id;
     let loaded = async {
         let sources = db::sources_for_account(&state.db, actor, user).await?;
@@ -949,7 +970,7 @@ async fn account_page(
     let name = account_name(target, actor);
     let body = layout::render(&AccountSourcesTemplate {
         t,
-        csrf: &account.csrf,
+        csrf: &root.csrf,
         base: account_path(user),
         name: name.clone(),
         error,
@@ -961,7 +982,7 @@ async fn account_page(
         layout::page(
             lang,
             &format!("{} · {name}", t.admin_account_sources_title),
-            Some(account.viewer(layout::Nav::AdminAccounts)),
+            Some(root.viewer(layout::Nav::AdminAccounts)),
             body,
         ),
     )
@@ -971,10 +992,10 @@ async fn account_page(
 pub async fn account_sources(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     Target(target): Target,
 ) -> Response {
-    account_page(&state, lang, &account, &target, StatusCode::OK, None).await
+    account_page(&state, lang, &root, &target, StatusCode::OK, None).await
 }
 
 fn new_target<'a>(
@@ -993,14 +1014,14 @@ fn new_target<'a>(
     }
 }
 
-pub async fn new_form(lang: Lang, Admin(account): Admin, Target(target): Target) -> Response {
+pub async fn new_form(lang: Lang, Admin(root): Admin, Target(target): Target) -> Response {
     let back = account_path(target.user_id);
     let action = format!("{back}/neu");
-    let owner = account_name(&target, &account.actor);
+    let owner = account_name(&target, &root.actor);
     let target = new_target(lang.texts(), &action, &back, &owner);
     sources::new_source_page(
         lang,
-        &account,
+        root.viewer(target.nav),
         &target,
         StatusCode::OK,
         Values::default(),
@@ -1012,7 +1033,7 @@ pub async fn new_form(lang: Lang, Admin(account): Admin, Target(target): Target)
 pub async fn create(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     Target(target): Target,
     Form(form): Form<SourceForm>,
 ) -> Response {
@@ -1022,13 +1043,65 @@ pub async fn create(
         Err((status, message)) => {
             let back = account_path(target.user_id);
             let action = format!("{back}/neu");
-            let owner = account_name(&target, &account.actor);
+            let owner = account_name(&target, &root.actor);
             let page = new_target(t, &action, &back, &owner);
             let values = Values::from_form(&form);
-            return sources::new_source_page(lang, &account, &page, status, values, Some(message));
+            let viewer = root.viewer(page.nav);
+            return sources::new_source_page(lang, viewer, &page, status, values, Some(message));
         }
     };
-    match sources::store_new_source(&state, &account.actor, Some(target.user_id), new).await {
+    match sources::store_new_source(&state, &root.actor, Some(target.user_id), new).await {
+        Ok(id) => see_other(&source_path(id)),
+        Err(e) => refused(lang, e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Root's own sources
+// ---------------------------------------------------------------------------
+
+fn root_target(t: &'static Texts) -> NewTarget<'static> {
+    NewTarget {
+        action: NEW_ROOT_SOURCE_PATH,
+        back: SOURCES_PATH,
+        back_label: t.nav_admin_sources,
+        owner_is_root: true,
+        owner: None,
+        nav: layout::Nav::AdminSources,
+    }
+}
+
+pub async fn new_root_form(lang: Lang, Admin(root): Admin) -> Response {
+    let target = root_target(lang.texts());
+    sources::new_source_page(
+        lang,
+        root.viewer(target.nav),
+        &target,
+        StatusCode::OK,
+        Values::default(),
+        None,
+    )
+}
+
+/// A new source of Root: accepted at once, an internal address (private
+/// network) allowed. Its accesses are created and granted on its page.
+pub async fn create_root(
+    State(state): State<AppState>,
+    lang: Lang,
+    Admin(root): Admin,
+    Form(form): Form<SourceForm>,
+) -> Response {
+    let t = lang.texts();
+    let new = match form.new_source(t, true) {
+        Ok(new) => new,
+        Err((status, message)) => {
+            let target = root_target(t);
+            let values = Values::from_form(&form);
+            let viewer = root.viewer(target.nav);
+            return sources::new_source_page(lang, viewer, &target, status, values, Some(message));
+        }
+    };
+    match sources::store_new_source(&state, &root.actor, None, new).await {
         Ok(id) => see_other(&source_path(id)),
         Err(e) => refused(lang, e),
     }
@@ -1055,14 +1128,14 @@ impl<S: Send + Sync> FromRequestParts<S> for SourceParam {
 pub async fn assign(
     State(state): State<AppState>,
     lang: Lang,
-    Admin(account): Admin,
+    Admin(root): Admin,
     Target(target): Target,
     SourceParam(source): SourceParam,
     ProfileIndex(index): ProfileIndex,
     Form(form): Form<AssignForm>,
 ) -> Response {
     let t = lang.texts();
-    let actor = &account.actor;
+    let actor = &root.actor;
     let user = target.user_id;
     match db::list_profiles(&state.db, actor, user).await {
         Ok(profiles) if profiles.iter().any(|p| p.profile_index == index) => {}
@@ -1089,7 +1162,7 @@ pub async fn assign(
         return account_page(
             &state,
             lang,
-            &account,
+            &root,
             &target,
             status,
             Some(t.error_access_required),

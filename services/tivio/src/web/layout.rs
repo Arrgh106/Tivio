@@ -1,5 +1,10 @@
 //! The page frame: floating navigation pill, sidebar for signed-in accounts,
 //! theme handling and the static assets.
+//!
+//! Two frames: a user account gets its sections (overview, profiles, sync
+//! data, system, sources, account) and the profile menu; Root gets only the
+//! administration in the sidebar and a "Root" menu (administration, GitHub,
+//! logout). Neither frame links the other's pages.
 
 use std::sync::LazyLock;
 
@@ -30,6 +35,7 @@ pub enum Nav {
     TvSettings,
     MobileSettings,
     Sources,
+    AdminOverview,
     AdminAccounts,
     AdminSubmissions,
     AdminSources,
@@ -39,7 +45,7 @@ pub enum Nav {
     Password,
 }
 
-/// The signed-in account a page is rendered for.
+/// The signed-in account (or Root) a page is rendered for.
 pub struct Viewer<'a> {
     pub actor: &'a Actor,
     /// Shown in the navigation; may be empty.
@@ -47,8 +53,9 @@ pub struct Viewer<'a> {
     /// For the logout form and htmx requests.
     pub csrf: &'a str,
     pub active: Nav,
-    /// The account menu (own profiles, the active one).
-    pub menu: &'a super::Menu,
+    /// The account menu (own profiles, the active one); `None` for Root,
+    /// which has no profiles.
+    pub menu: Option<&'a super::Menu>,
     /// The profile the page shows when it shows one (it wins over the
     /// session's choice in the menu, see [`super::Account::viewer_for`]).
     pub shown_profile: Option<i16>,
@@ -81,7 +88,18 @@ fn groups(t: &'static Texts, is_root: bool, active: Nav) -> Vec<NavGroup> {
             _ => "",
         },
     };
-    let mut groups = vec![
+    // Root administers; it has no profiles, sync data or own account pages.
+    if is_root {
+        return vec![NavGroup {
+            id: "admin",
+            label: t.group_admin,
+            links: admin_links()
+                .into_iter()
+                .map(|(nav, href, label)| link(nav, href, label(t)))
+                .collect(),
+        }];
+    }
+    vec![
         NavGroup {
             id: "general",
             label: t.group_general,
@@ -125,45 +143,69 @@ fn groups(t: &'static Texts, is_root: bool, active: Nav) -> Vec<NavGroup> {
             label: t.group_sources,
             links: vec![link(Nav::Sources, "/manage/quellen", t.nav_sources)],
         },
-    ];
-    if is_root {
-        groups.push(NavGroup {
-            id: "admin",
-            label: t.group_admin,
+        NavGroup {
+            id: "account",
+            label: t.group_account,
             links: vec![
-                link(
-                    Nav::AdminAccounts,
-                    "/manage/verwaltung",
-                    t.nav_admin_accounts,
-                ),
-                link(
-                    Nav::AdminSubmissions,
-                    "/manage/verwaltung/einreichungen",
-                    t.nav_admin_submissions,
-                ),
-                link(
-                    Nav::AdminSources,
-                    "/manage/verwaltung/quellen",
-                    t.nav_admin_sources,
-                ),
-                link(
-                    Nav::AdminAudit,
-                    "/manage/verwaltung/protokoll",
-                    t.nav_admin_audit,
-                ),
+                link(Nav::Devices, "/manage/geraete", t.nav_devices),
+                link(Nav::Advanced, "/manage/erweitert", t.nav_advanced),
+                link(Nav::Password, "/manage/konto/passwort", t.nav_password),
             ],
-        });
+        },
+    ]
+}
+
+/// A label from the texts.
+type Label = fn(&'static Texts) -> &'static str;
+
+/// The administration's pages, in the sidebar and in the Root menu.
+fn admin_links() -> [(Nav, &'static str, Label); 5] {
+    [
+        (Nav::AdminOverview, super::ROOT_HOME, |t| {
+            t.nav_admin_overview
+        }),
+        (Nav::AdminAccounts, super::admin::ACCOUNTS_PATH, |t| {
+            t.nav_admin_accounts
+        }),
+        (
+            Nav::AdminSubmissions,
+            "/manage/verwaltung/einreichungen",
+            |t| t.nav_admin_submissions,
+        ),
+        (Nav::AdminSources, "/manage/verwaltung/quellen", |t| {
+            t.nav_admin_sources
+        }),
+        (Nav::AdminAudit, "/manage/verwaltung/protokoll", |t| {
+            t.nav_admin_audit
+        }),
+    ]
+}
+
+/// The menu behind the "Root" button: the administration's pages, GitHub
+/// and logout.
+struct RootMenu {
+    links: Vec<RootMenuLink>,
+}
+
+struct RootMenuLink {
+    href: &'static str,
+    label: &'static str,
+    current: bool,
+}
+
+impl RootMenu {
+    fn new(t: &'static Texts, active: Nav) -> RootMenu {
+        RootMenu {
+            links: admin_links()
+                .into_iter()
+                .map(|(nav, href, label)| RootMenuLink {
+                    href,
+                    label: label(t),
+                    current: nav == active,
+                })
+                .collect(),
+        }
     }
-    groups.push(NavGroup {
-        id: "account",
-        label: t.group_account,
-        links: vec![
-            link(Nav::Devices, "/manage/geraete", t.nav_devices),
-            link(Nav::Advanced, "/manage/erweitert", t.nav_advanced),
-            link(Nav::Password, "/manage/konto/passwort", t.nav_password),
-        ],
-    });
-    groups
 }
 
 #[derive(Template)]
@@ -179,8 +221,12 @@ struct Base<'a> {
     /// `Some` for signed-in pages.
     email: Option<&'a str>,
     csrf: Option<&'a str>,
-    /// The account menu of signed-in pages.
+    /// The account menu of a user account's pages.
     menu: Option<AccountMenu>,
+    /// The menu of Root's pages.
+    root_menu: Option<RootMenu>,
+    /// Where the wordmark leads: the overview, for Root the administration.
+    home: &'static str,
     groups: Vec<NavGroup>,
     /// Label of the current section, shown next to the menu button on
     /// narrow screens (falls back to the page title).
@@ -198,8 +244,7 @@ struct MenuEntry {
 }
 
 /// The account menu at the right end of the pill (Nuvio's profile menu):
-/// the active profile, the account's profiles, account, administration
-/// (admins only), GitHub and logout.
+/// the active profile, the account's profiles, account, GitHub and logout.
 struct AccountMenu {
     name: String,
     /// Trusted HTML of the active profile's avatar in the pill and in the
@@ -209,17 +254,19 @@ struct AccountMenu {
     profiles: Vec<MenuEntry>,
     /// Hidden field of the switch form (a local `/manage` path).
     return_to: String,
-    is_root: bool,
     /// The overview (the "Konto" entry) is the current page.
     account_current: bool,
-    /// An administration page is the current page.
-    admin_current: bool,
 }
 
 impl AccountMenu {
-    fn new(t: &Texts, viewer: &Viewer<'_>, section_href: Option<&str>) -> AccountMenu {
-        let active = viewer.shown_profile.unwrap_or(viewer.menu.active);
-        let current = viewer.menu.profiles.iter().find(|p| p.index == active);
+    fn new(
+        t: &Texts,
+        viewer: &Viewer<'_>,
+        menu: &super::Menu,
+        section_href: Option<&str>,
+    ) -> AccountMenu {
+        let active = viewer.shown_profile.unwrap_or(menu.active);
+        let current = menu.profiles.iter().find(|p| p.index == active);
         let (name, avatar) = match current {
             Some(p) => (p.name.clone(), p.avatar.clone()),
             None => {
@@ -228,8 +275,7 @@ impl AccountMenu {
                 (name, avatar)
             }
         };
-        let return_to = viewer
-            .menu
+        let return_to = menu
             .return_to
             .as_deref()
             .or(section_href)
@@ -239,8 +285,7 @@ impl AccountMenu {
             avatar_button: avatar.html("avatar-xs"),
             avatar_head: avatar.html("avatar"),
             name,
-            profiles: viewer
-                .menu
+            profiles: menu
                 .profiles
                 .iter()
                 .map(|p| MenuEntry {
@@ -251,12 +296,7 @@ impl AccountMenu {
                 })
                 .collect(),
             return_to,
-            is_root: viewer.actor.is_root(),
             account_current: viewer.active == Nav::Overview,
-            admin_current: matches!(
-                viewer.active,
-                Nav::AdminAccounts | Nav::AdminSubmissions | Nav::AdminSources | Nav::AdminAudit
-            ),
         }
     }
 }
@@ -274,9 +314,15 @@ pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -
         .unwrap_or_default();
     let current = groups.iter().flat_map(|g| &g.links).find(|l| l.active);
     let current_label = current.map_or(title, |l| l.label);
-    let menu = viewer
+    let is_root = viewer.as_ref().is_some_and(|v| v.actor.is_root());
+    let menu = viewer.as_ref().and_then(|v| {
+        let menu = v.menu.filter(|_| !is_root)?;
+        Some(AccountMenu::new(t, v, menu, current.map(|l| l.href)))
+    });
+    let root_menu = viewer
         .as_ref()
-        .map(|v| AccountMenu::new(t, v, current.map(|l| l.href)));
+        .filter(|_| is_root)
+        .map(|v| RootMenu::new(t, v.active));
     let base = Base {
         t,
         title,
@@ -287,6 +333,12 @@ pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -
         email: viewer.as_ref().map(|v| v.email),
         csrf: viewer.as_ref().map(|v| v.csrf),
         menu,
+        root_menu,
+        home: if is_root {
+            super::ROOT_HOME
+        } else {
+            super::OVERVIEW_PATH
+        },
         groups,
         current_label,
         body,

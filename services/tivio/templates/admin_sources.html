@@ -1,12 +1,17 @@
-<h1 class="page-title">{{ t.nav_admin_sources }}</h1>
-<p class="page-subtitle max-w-2xl">{{ t.admin_sources_subtitle }}</p>
+<div class="flex flex-wrap items-end justify-between gap-4">
+  <div>
+    <h1 class="page-title">{{ t.nav_admin_sources }}</h1>
+    <p class="page-subtitle max-w-2xl">{{ t.admin_sources_subtitle }}</p>
+  </div>
+  <a href="/manage/verwaltung/quellen/neu" class="btn-primary" data-root-source-new>{{ t.admin_source_new }}</a>
+</div>
 
 {% if sources.is_empty() %}
 <p class="empty-state mt-6 text-sm text-quiet">{{ t.admin_sources_empty }}</p>
 {% else %}
 <ul class="mt-8 space-y-3">
   {% for s in sources %}
-  <li class="card" data-source="{{ s.id }}">
+  <li class="card" data-source="{{ s.id }}"{% if s.root %} data-root-source{% endif %}>
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
         <h2 class="min-w-0 truncate text-base font-semibold">{{ s.name }}</h2>

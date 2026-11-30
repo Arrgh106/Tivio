@@ -116,12 +116,53 @@ async fn setup(test: &str) -> Option<(String, MockServer, tivio::AppState)> {
     Some((db_url, gotrue, state))
 }
 
-/// Until Root sessions exist (Task 3) no browser session has administration
-/// rights: the tests that drive the admin pages are ignored and get a Root
-/// session there. This only creates the account they sign in with.
-async fn admin_user(db_url: &str, _pool: &PgPool) -> UserId {
-    let (admin, _) = common::create_user(db_url).await;
-    admin
+/// Root in these tests: a Root session and where the audit log stood when it
+/// started. Root has no account id, so its audit rows cannot be told apart by
+/// actor: the tests that act as Root run one at a time ([`ROOT_LOCK`]), and
+/// the Root rows after `since` are the test's own. (Other test binaries run
+/// before or after this one, never alongside.)
+struct RootAdmin {
+    browser: Browser,
+    since: i64,
+    _turn: tokio::sync::MutexGuard<'static, ()>,
+}
+
+static ROOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn root_admin(pool: &PgPool) -> RootAdmin {
+    let turn = ROOT_LOCK.lock().await;
+    let since: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM tivio.audit_log")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let root = common::root_browser(pool).await;
+    RootAdmin {
+        browser: Browser {
+            cookie: root.cookie,
+            csrf: root.csrf,
+        },
+        since,
+        _turn: turn,
+    }
+}
+
+impl RootAdmin {
+    fn browser(&self) -> &Browser {
+        &self.browser
+    }
+
+    /// Root's audit rows since the test started: action, target, details.
+    async fn audit(&self, pool: &PgPool) -> Vec<(String, String, Value)> {
+        sqlx::query_as(
+            "SELECT action, target, details FROM tivio.audit_log
+              WHERE actor_kind = 'root' AND actor_user_id IS NULL AND id > $1
+              ORDER BY id",
+        )
+        .bind(self.since)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
 }
 
 async fn audit_rows(pool: &PgPool, actor: UserId) -> Vec<(String, String, Value)> {
@@ -158,12 +199,16 @@ async fn non_admin_gets_404_on_admin_routes() {
     let app = app(state.clone());
     let b = browser(user);
 
-    for uri in [
-        "/manage/verwaltung",
-        "/manage/verwaltung/quellen",
-        "/manage/verwaltung/protokoll",
-        "/manage/verwaltung/protokoll?seite=2",
-    ] {
+    let gets = [
+        "/manage/verwaltung".to_owned(),
+        "/manage/verwaltung/konten".to_owned(),
+        "/manage/verwaltung/quellen".to_owned(),
+        "/manage/verwaltung/protokoll".to_owned(),
+        "/manage/verwaltung/protokoll?seite=2".to_owned(),
+        format!("/manage/konten/{other}"),
+        format!("/manage/konten/{other}/profile"),
+    ];
+    for uri in &gets {
         let (status, _) = send(&app, b.get(uri)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "GET {uri}");
     }
@@ -173,6 +218,10 @@ async fn non_admin_gets_404_on_admin_routes() {
         format!("/manage/verwaltung/konten/{other}/sperren"),
         format!("/manage/verwaltung/konten/{other}/entsperren"),
         format!("/manage/verwaltung/konten/{other}/loeschen"),
+        format!("/manage/konten/{other}/profile"),
+        format!("/manage/konten/{other}/profile/1"),
+        format!("/manage/konten/{other}/profile/2/loeschen"),
+        format!("/manage/konten/{other}/profile/1/pin-zuruecksetzen"),
         format!("/manage/verwaltung/admins/{other}"),
         format!("/manage/verwaltung/admins/{other}/entziehen"),
         format!("/manage/verwaltung/admins/{user}"),
@@ -192,8 +241,35 @@ async fn non_admin_gets_404_on_admin_routes() {
     // The admin navigation is not shown either.
     let (_, html) = send(&app, b.get("/manage")).await;
     assert!(!html.contains("/manage/verwaltung"), "{html}");
-    // The positive control (Root gets the pages, unknown ids stay 404) needs
-    // a Root session: Task 3.
+
+    // Positive control: Root gets the pages (without touching GoTrue).
+    let admin = root_admin(&state.db).await;
+    let a = admin.browser();
+    for uri in &gets {
+        let (status, _) = send(&app, a.get(uri)).await;
+        assert_eq!(status, StatusCode::OK, "Root GET {uri}");
+    }
+    // Unknown or malformed account ids are 404 for Root as well.
+    for uri in [
+        format!("/manage/verwaltung/konten/{}/sperren", uuid::Uuid::new_v4()),
+        "/manage/verwaltung/konten/kaputt/sperren".to_owned(),
+        format!("/manage/konten/{}/profile", uuid::Uuid::new_v4()),
+    ] {
+        let (status, _) = send(&app, a.post(&uri, &[])).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "Root POST {uri}");
+    }
+    // Without any session: the login page, as everywhere.
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/manage/verwaltung")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage/anmelden");
 }
 
 // ---------------------------------------------------------------------------
@@ -201,13 +277,12 @@ async fn non_admin_gets_404_on_admin_routes() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn create_account_returns_invite_link_once() {
     let Some((db_url, gotrue, state)) = setup("create_account_returns_invite_link_once").await
     else {
         return;
     };
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     // GoTrue is mocked: the account it "creates" must exist in auth.users.
     let (created, email) = common::create_user(&db_url).await;
     let token = "geheimer-token-0815";
@@ -226,7 +301,7 @@ async fn create_account_returns_invite_link_once() {
         .mount(&gotrue)
         .await;
     let app = app(state.clone());
-    let a = browser(admin);
+    let a = admin.browser();
 
     let response = app
         .clone()
@@ -259,10 +334,11 @@ async fn create_account_returns_invite_link_once() {
     .fetch_one(&state.db)
     .await
     .unwrap();
-    assert_eq!(meta, (Some("Oma Inge".to_owned()), Some(admin)));
+    // Root is no account: `created_by` stays empty.
+    assert_eq!(meta, (Some("Oma Inge".to_owned()), None));
 
     // Neither the list nor the audit log keeps the token.
-    let (status, list) = send(&app, a.get("/manage/verwaltung")).await;
+    let (status, list) = send(&app, a.get("/manage/verwaltung/konten")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(list.contains("Oma Inge"), "{list}");
     assert!(list.contains(&email), "{list}");
@@ -271,7 +347,7 @@ async fn create_account_returns_invite_link_once() {
         "{list}"
     );
     assert!(!list.contains(token), "{list}");
-    let rows = audit_rows(&state.db, admin).await;
+    let rows = admin.audit(&state.db).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].0, "account.create");
     assert_eq!(rows[0].1, format!("account:{created}"));
@@ -293,20 +369,19 @@ async fn create_account_returns_invite_link_once() {
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let html = body_text(response).await;
     assert!(html.contains(&invite_link(token)), "{html}");
-    let rows = audit_rows(&state.db, admin).await;
+    let rows = admin.audit(&state.db).await;
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[1].0, "account.reset_link");
     assert!(!rows[1].2.to_string().contains(token), "{rows:?}");
 }
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn create_account_validates_and_compensates() {
-    let Some((db_url, gotrue, state)) = setup("create_account_validates_and_compensates").await
+    let Some((_db_url, gotrue, state)) = setup("create_account_validates_and_compensates").await
     else {
         return;
     };
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     // An id that is not in auth.users: the accounts_meta insert fails.
     let ghost = uuid::Uuid::new_v4();
     Mock::given(method("POST"))
@@ -328,7 +403,7 @@ async fn create_account_validates_and_compensates() {
         .mount(&gotrue)
         .await;
     let app = app(state.clone());
-    let a = browser(admin);
+    let a = admin.browser();
 
     // Invalid input never reaches GoTrue.
     for (email, name) in [
@@ -358,17 +433,16 @@ async fn create_account_validates_and_compensates() {
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(!html.contains("/manage/einladung"), "{html}");
-    assert!(audit_rows(&state.db, admin).await.is_empty());
+    assert!(admin.audit(&state.db).await.is_empty());
 }
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn create_account_existing_email_is_refused() {
-    let Some((db_url, gotrue, state)) = setup("create_account_existing_email_is_refused").await
+    let Some((_db_url, gotrue, state)) = setup("create_account_existing_email_is_refused").await
     else {
         return;
     };
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     Mock::given(method("POST"))
         .and(path("/admin/users"))
         .respond_with(
@@ -380,7 +454,7 @@ async fn create_account_existing_email_is_refused() {
     let app = app(state.clone());
     let (status, html) = send(
         &app,
-        browser(admin).post(
+        admin.browser().post(
             "/manage/verwaltung/konten",
             &[("email", "doppelt@tivio.test"), ("display_name", "Doppelt")],
         ),
@@ -507,12 +581,11 @@ async fn stream_count(app: &Router, key: &str) -> usize {
 }
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn ban_makes_addon_return_empty() {
     let Some((db_url, gotrue, state)) = setup("ban_makes_addon_return_empty").await else {
         return;
     };
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     let (user, _) = common::create_user(&db_url).await;
     Mock::given(method("PUT"))
         .and(path(format!("/admin/users/{user}")))
@@ -531,7 +604,7 @@ async fn ban_makes_addon_return_empty() {
     let plex = plex_server("TOK-BAN").await;
     let key = addon_with_source(&state, user, &plex).await;
     let app = app(state.clone());
-    let a = browser(admin);
+    let a = admin.browser();
     let u = browser(user);
     assert_eq!(stream_count(&app, &key).await, 2);
     let (status, _) = send(&app, u.get("/manage")).await;
@@ -543,14 +616,14 @@ async fn ban_makes_addon_return_empty() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(location(&response), "/manage/verwaltung");
+    assert_eq!(location(&response), "/manage/verwaltung/konten");
 
     // Add-on empty, the account's session ends at its next request.
     assert_eq!(stream_count(&app, &key).await, 0);
     let response = app.clone().oneshot(u.get("/manage")).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/manage/anmelden");
-    let (_, list) = send(&app, a.get("/manage/verwaltung")).await;
+    let (_, list) = send(&app, a.get("/manage/verwaltung/konten")).await;
     assert!(list.contains("Gesperrt"), "{list}");
 
     let response = app
@@ -561,7 +634,8 @@ async fn ban_makes_addon_return_empty() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(stream_count(&app, &key).await, 2);
 
-    let actions: Vec<String> = audit_rows(&state.db, admin)
+    let actions: Vec<String> = admin
+        .audit(&state.db)
         .await
         .into_iter()
         .map(|r| r.0)
@@ -570,19 +644,18 @@ async fn ban_makes_addon_return_empty() {
 }
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn ban_fails_cleanly_when_gotrue_refuses() {
     let Some((db_url, gotrue, state)) = setup("ban_fails_cleanly_when_gotrue_refuses").await else {
         return;
     };
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     let (user, _) = common::create_user(&db_url).await;
     Mock::given(method("PUT"))
         .respond_with(ResponseTemplate::new(503))
         .mount(&gotrue)
         .await;
     let app = app(state.clone());
-    let a = browser(admin);
+    let a = admin.browser();
     let (status, html) = send(
         &app,
         a.post(&format!("/manage/verwaltung/konten/{user}/sperren"), &[]),
@@ -598,15 +671,19 @@ async fn ban_fails_cleanly_when_gotrue_refuses() {
     .await
     .unwrap();
     assert_ne!(disabled, Some(true));
-    assert!(audit_rows(&state.db, admin).await.is_empty());
+    assert!(admin.audit(&state.db).await.is_empty());
 
-    // Banning yourself is refused before GoTrue is asked.
+    // Root is no account: there is no id to ban it by, an unknown id is
+    // `404` before GoTrue is asked.
     let (status, _) = send(
         &app,
-        a.post(&format!("/manage/verwaltung/konten/{admin}/sperren"), &[]),
+        a.post(
+            &format!("/manage/verwaltung/konten/{}/sperren", uuid::Uuid::nil()),
+            &[],
+        ),
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 // ---------------------------------------------------------------------------
@@ -614,13 +691,12 @@ async fn ban_fails_cleanly_when_gotrue_refuses() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn all_sources_without_addresses_or_secrets() {
     let Some((db_url, _gotrue, state)) = setup("all_sources_without_addresses_or_secrets").await
     else {
         return;
     };
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     let (owner, owner_email) = common::create_user(&db_url).await;
     let actor = Actor::User(owner);
     let source = db::create_source(
@@ -654,7 +730,7 @@ async fn all_sources_without_addresses_or_secrets() {
     .await
     .unwrap();
     let app = app(state.clone());
-    let (status, html) = send(&app, browser(admin).get("/manage/verwaltung/quellen")).await;
+    let (status, html) = send(&app, admin.browser().get("/manage/verwaltung/quellen")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
         html.contains(&format!("data-source=\"{}\"", source.id)),
@@ -674,12 +750,11 @@ async fn all_sources_without_addresses_or_secrets() {
 }
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn audit_log_is_paged_and_escaped() {
-    let Some((db_url, _gotrue, state)) = setup("audit_log_is_paged_and_escaped").await else {
+    let Some((_db_url, _gotrue, state)) = setup("audit_log_is_paged_and_escaped").await else {
         return;
     };
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     let me = Actor::Root;
     db::audit(
         &state.db,
@@ -691,7 +766,7 @@ async fn audit_log_is_paged_and_escaped() {
     .await
     .unwrap();
     let app = app(state.clone());
-    let a = browser(admin);
+    let a = admin.browser();
     let (status, html) = send(&app, a.get("/manage/verwaltung/protokoll")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("test.escape"), "{html}");
@@ -764,13 +839,12 @@ async fn managed_addon(pool: &PgPool, user: UserId) -> (i64, i64) {
 }
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn delete_owner_removes_recipients_addon_rows() {
     let Some((db_url, gotrue, state)) = setup("delete_owner_removes_recipients_addon_rows").await
     else {
         return;
     };
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     let (owner, _) = common::create_user(&db_url).await;
     let (recipient, _) = common::create_user(&db_url).await;
     let plex = plex_server("TOK-OFFER").await;
@@ -843,7 +917,11 @@ async fn delete_owner_removes_recipients_addon_rows() {
     let app = app(state.clone());
     let response = app
         .clone()
-        .oneshot(browser(admin).post(&format!("/manage/verwaltung/konten/{owner}/loeschen"), &[]))
+        .oneshot(
+            admin
+                .browser()
+                .post(&format!("/manage/verwaltung/konten/{owner}/loeschen"), &[]),
+        )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -851,7 +929,8 @@ async fn delete_owner_removes_recipients_addon_rows() {
     // The cascade took the assignments; the recipient's managed rows and
     // keys followed.
     assert_eq!(managed_addon(&state.db, recipient).await, (0, 0));
-    let actions: Vec<String> = audit_rows(&state.db, admin)
+    let actions: Vec<String> = admin
+        .audit(&state.db)
         .await
         .into_iter()
         .map(|r| r.0)
@@ -1180,19 +1259,19 @@ async fn invite_sets_password_and_signs_in() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn admin_times_are_shown_in_the_configured_zone() {
     let Some((db_url, _gotrue, state)) =
         setup("admin_times_are_shown_in_the_configured_zone").await
     else {
         return;
     };
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     let me = Actor::Root;
+    let (account, _) = common::create_user(&db_url).await;
     let superuser = common::admin_pool(&db_url).await;
     // Winter: 23:30 UTC is already the next day in Berlin.
     sqlx::query("UPDATE auth.users SET created_at = '2025-01-04T23:30:00Z' WHERE id = $1")
-        .bind(admin)
+        .bind(account)
         .execute(&superuser)
         .await
         .unwrap();
@@ -1209,10 +1288,11 @@ async fn admin_times_are_shown_in_the_configured_zone() {
     superuser.close().await;
 
     let app = app(state.clone());
-    let a = browser(admin);
-    let (status, html) = send(&app, a.get("/manage/verwaltung")).await;
+    let a = admin.browser();
+    let (status, html) = send(&app, a.get("/manage/verwaltung/konten")).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("05.01.2025"), "{html}");
+    let card = &html[html.find(&format!("data-account=\"{account}\"")).unwrap()..];
+    assert!(card.contains("05.01.2025"), "{card}");
     let (status, html) = send(&app, a.get("/manage/verwaltung/protokoll")).await;
     assert_eq!(status, StatusCode::OK);
     let row = &html[html.find(&action).map(|i| i.saturating_sub(600)).unwrap()..];
@@ -1273,6 +1353,53 @@ async fn owned_source(
     .id
 }
 
+/// A source of Root, created in the database (accepted).
+async fn root_source(
+    state: &tivio::AppState,
+    kind: SourceType,
+    name: &str,
+    url: &str,
+) -> uuid::Uuid {
+    db::create_source(
+        &state.db,
+        &common::SECRET_KEY,
+        &Actor::Root,
+        None,
+        NewSource {
+            kind,
+            name: name.to_owned(),
+            internal_url: None,
+            public_url: url.to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+/// An Xtream access of a source of Root.
+async fn root_xtream_access(
+    state: &tivio::AppState,
+    source: uuid::Uuid,
+    label: &str,
+) -> uuid::Uuid {
+    db::create_access(
+        &state.db,
+        &common::SECRET_KEY,
+        &Actor::Root,
+        source,
+        label,
+        &AccessCredential::Xtream {
+            username: "xt-user".to_owned(),
+            password: "xt-pass".to_owned(),
+        },
+    )
+    .await
+    .unwrap()
+}
+
 async fn xtream_access(
     state: &tivio::AppState,
     owner: UserId,
@@ -1301,7 +1428,7 @@ async fn submit(state: &tivio::AppState, owner: UserId, source: uuid::Uuid) {
         .unwrap();
 }
 
-async fn accept(state: &tivio::AppState, _admin: UserId, source: uuid::Uuid) {
+async fn accept(state: &tivio::AppState, source: uuid::Uuid) {
     db::accept_source(&state.db, PUBLIC_URL, &Actor::Root, source)
         .await
         .unwrap();
@@ -1362,9 +1489,10 @@ async fn xtream_server() -> MockServer {
     server
 }
 
-/// The sidebar badge of "Einreichungen" in a page, if any.
+/// The sidebar badge of "Einreichungen" in a page, if any (the Root menu
+/// links the page too, without a number).
 fn submissions_badge(html: &str) -> Option<i64> {
-    let link = html.find(r#"href="/manage/verwaltung/einreichungen""#)?;
+    let link = html.find(r#"href="/manage/verwaltung/einreichungen" class="side-link"#)?;
     let rest = &html[link..];
     let rest = &rest[..rest.find("</a>").unwrap()];
     let start = rest.find("data-badge=\"")? + "data-badge=\"".len();
@@ -1408,8 +1536,10 @@ async fn non_admin_gets_404_on_admin_source_routes() {
         format!("/manage/verwaltung/konten/{owner}/quellen"),
         format!("/manage/verwaltung/konten/{owner}/quellen/neu"),
         format!("/manage/verwaltung/konten/{user}/quellen"),
+        "/manage/verwaltung/quellen/neu".to_owned(),
     ];
     let posts = [
+        "/manage/verwaltung/quellen/neu".to_owned(),
         format!("/manage/verwaltung/quellen/{source}/annehmen"),
         format!("/manage/verwaltung/quellen/{source}/ablehnen"),
         format!("/manage/verwaltung/quellen/{source}"),
@@ -1470,10 +1600,16 @@ async fn non_admin_gets_404_on_admin_source_routes() {
             .await
             .unwrap();
     assert_eq!(owned, 1);
+    // No source of Root came into being either.
+    let hijacked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tivio.sources WHERE name = 'Gekapert'")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(hijacked, 0);
 }
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn submissions_are_accepted_and_rejected_with_the_nav_count() {
     let Some((db_url, _gotrue, state)) =
         setup("submissions_are_accepted_and_rejected_with_the_nav_count").await
@@ -1481,7 +1617,7 @@ async fn submissions_are_accepted_and_rejected_with_the_nav_count() {
         return;
     };
     let _lock = SUBMISSIONS.lock().await;
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     let (owner, _) = common::create_user(&db_url).await;
     let (recipient, _) = common::create_user(&db_url).await;
     set_display_name(&state.db, owner, "Ben Besitzer").await;
@@ -1507,7 +1643,7 @@ async fn submissions_are_accepted_and_rejected_with_the_nav_count() {
     submit(&state, owner, iptv).await;
     submit(&state, owner, plex).await;
     let app = app(state.clone());
-    let a = browser(admin);
+    let a = admin.browser();
 
     let (status, html) = send(&app, a.get("/manage/verwaltung/einreichungen")).await;
     assert_eq!(status, StatusCode::OK);
@@ -1530,9 +1666,24 @@ async fn submissions_are_accepted_and_rejected_with_the_nav_count() {
         html.contains(&format!(r#"data-submission="{plex}""#)),
         "{html}"
     );
-    // The count is on every page of an admin, also outside the admin area.
-    let (_, html) = send(&app, a.get("/manage/quellen")).await;
+    // The count is on every page of Root (here the overview, whose card
+    // shows it too); a user account never gets it.
+    let (_, html) = send(&app, a.get("/manage/verwaltung")).await;
     assert_eq!(submissions_badge(&html), Some(before + 2), "{html}");
+    let card = item(&html, r#"data-card="submissions""#);
+    assert!(
+        card.contains(&format!(
+            r#"<span class="stat-number">{}</span>"#,
+            before + 2
+        )),
+        "{card}"
+    );
+    // Root itself has no user pages (they do not exist for it) …
+    let (status, _) = send(&app, a.get("/manage/quellen")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // … and the owner's pages carry neither the link nor the number.
+    let (_, html) = send(&app, browser(owner).get("/manage/quellen")).await;
+    assert_eq!(submissions_badge(&html), None, "{html}");
 
     // Accept: back to the list, one fewer.
     let response = app
@@ -1614,7 +1765,7 @@ async fn submissions_are_accepted_and_rejected_with_the_nav_count() {
     );
     assert_eq!(holder(&state.db, gast1).await, Some(None));
 
-    let rows = audit_rows(&state.db, admin).await;
+    let rows = admin.audit(&state.db).await;
     let actions: Vec<(&str, &str)> = rows.iter().map(|r| (r.0.as_str(), r.1.as_str())).collect();
     let iptv_target = format!("source:{iptv}");
     let plex_target = format!("source:{plex}");
@@ -1635,7 +1786,6 @@ async fn submissions_are_accepted_and_rejected_with_the_nav_count() {
 }
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn admin_cannot_delete_accesses_of_other_owners() {
     let Some((db_url, _gotrue, state)) =
         setup("admin_cannot_delete_accesses_of_other_owners").await
@@ -1643,7 +1793,7 @@ async fn admin_cannot_delete_accesses_of_other_owners() {
         return;
     };
     let _lock = SUBMISSIONS.lock().await;
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     let (owner, _) = common::create_user(&db_url).await;
     let source = owned_source(
         &state,
@@ -1656,13 +1806,13 @@ async fn admin_cannot_delete_accesses_of_other_owners() {
     let access = xtream_access(&state, owner, source, "gast1").await;
     submit(&state, owner, source).await;
     let app = app(state.clone());
-    let a = browser(admin);
+    let a = admin.browser();
     let delete = format!("/manage/verwaltung/quellen/{source}/zugaenge/{access}/loeschen");
 
     // Submitted, then accepted: never the admin's to delete.
     for accepted in [false, true] {
         if accepted {
-            accept(&state, admin, source).await;
+            accept(&state, source).await;
         }
         let (status, html) =
             send(&app, a.get(&format!("/manage/verwaltung/quellen/{source}"))).await;
@@ -1676,30 +1826,30 @@ async fn admin_cannot_delete_accesses_of_other_owners() {
         assert_eq!(status, StatusCode::FORBIDDEN, "accepted: {accepted}");
         assert_eq!(access_labels(&state.db, source).await, ["gast1"]);
     }
-    let actions: Vec<String> = audit_rows(&state.db, admin)
+    let actions: Vec<String> = admin
+        .audit(&state.db)
         .await
         .into_iter()
         .map(|r| r.0)
         .collect();
     assert!(!actions.iter().any(|a| a == "access.delete"), "{actions:?}");
 
-    // At its own source the admin is the owner and may.
-    let own = owned_source(
+    // At its own source Root is the owner and may.
+    let own = root_source(
         &state,
-        admin,
         SourceType::Xtream,
-        "Admin IPTV",
+        "Root IPTV",
         "https://iptv.example",
     )
     .await;
-    let own_access = xtream_access(&state, admin, own, "eigen").await;
+    let own_access = root_xtream_access(&state, own, "eigen").await;
     let own_delete = format!("/manage/verwaltung/quellen/{own}/zugaenge/{own_access}/loeschen");
     let (_, html) = send(&app, a.get(&format!("/manage/verwaltung/quellen/{own}"))).await;
     assert!(html.contains(&own_delete), "{html}");
     let (status, _) = send(&app, a.post(&own_delete, &[])).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert!(access_labels(&state.db, own).await.is_empty());
-    let rows = audit_rows(&state.db, admin).await;
+    let rows = admin.audit(&state.db).await;
     let last = rows.last().unwrap();
     assert_eq!(
         (last.0.as_str(), last.1.clone()),
@@ -1718,7 +1868,6 @@ async fn guarded_setup(test: &str) -> Option<(String, tivio::AppState)> {
 }
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn admin_access_checks_use_the_owners_address_policy() {
     let Some((db_url, state)) =
         guarded_setup("admin_access_checks_use_the_owners_address_policy").await
@@ -1727,15 +1876,15 @@ async fn admin_access_checks_use_the_owners_address_policy() {
     };
     let _lock = SUBMISSIONS.lock().await;
     let server = xtream_server().await;
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     let (owner, _) = common::create_user(&db_url).await;
     // A non-admin's source pointing into the private network (loopback).
     let source = owned_source(&state, owner, SourceType::Xtream, "Lokal", &server.uri()).await;
     let existing = xtream_access(&state, owner, source, "gast1").await;
     submit(&state, owner, source).await;
-    accept(&state, admin, source).await;
+    accept(&state, source).await;
     let app = app(state.clone());
-    let a = browser(admin);
+    let a = admin.browser();
     let login = [
         ("label", "neu"),
         ("username", "xt-user"),
@@ -1782,17 +1931,10 @@ async fn admin_access_checks_use_the_owners_address_policy() {
         server.received_requests().await.unwrap().is_empty(),
         "a blocked source reached the server"
     );
-    assert!(audit_rows(&state.db, admin).await.is_empty());
+    assert!(admin.audit(&state.db).await.is_empty());
 
-    // The same address works for the admin's own source.
-    let own = owned_source(
-        &state,
-        admin,
-        SourceType::Xtream,
-        "Admin lokal",
-        &server.uri(),
-    )
-    .await;
+    // The same address works for Root's own source.
+    let own = root_source(&state, SourceType::Xtream, "Root lokal", &server.uri()).await;
     let response = app
         .clone()
         .oneshot(a.post(
@@ -1811,7 +1953,6 @@ async fn admin_access_checks_use_the_owners_address_policy() {
 }
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn admin_grants_accesses_of_accepted_sources() {
     let Some((db_url, _gotrue, state)) = setup("admin_grants_accesses_of_accepted_sources").await
     else {
@@ -1819,7 +1960,7 @@ async fn admin_grants_accesses_of_accepted_sources() {
     };
     let _lock = SUBMISSIONS.lock().await;
     let server = xtream_server().await;
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     let (owner, _) = common::create_user(&db_url).await;
     let (bea, _) = common::create_user(&db_url).await;
     let (carl, carl_email) = common::create_user(&db_url).await;
@@ -1830,7 +1971,7 @@ async fn admin_grants_accesses_of_accepted_sources() {
     let gast1 = xtream_access(&state, owner, source, "gast1").await;
     let gast2 = xtream_access(&state, owner, source, "gast2").await;
     let app = app(state.clone());
-    let a = browser(admin);
+    let a = admin.browser();
     let page = format!("/manage/verwaltung/quellen/{source}");
     let grant1 = format!("{page}/zugaenge/{gast1}/vergeben");
     let (bea_s, carl_s) = (bea.to_string(), carl.to_string());
@@ -1843,7 +1984,7 @@ async fn admin_grants_accesses_of_accepted_sources() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(holder(&state.db, gast1).await, Some(None));
 
-    accept(&state, admin, source).await;
+    accept(&state, source).await;
     let (status, html) = send(&app, a.get(&page)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains(&grant1), "{html}");
@@ -1964,7 +2105,7 @@ async fn admin_grants_accesses_of_accepted_sources() {
         "{html}"
     );
 
-    let rows = audit_rows(&state.db, admin).await;
+    let rows = admin.audit(&state.db).await;
     let actions: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
     assert_eq!(
         actions,
@@ -2013,7 +2154,6 @@ async fn assigned_access(
 }
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn admin_manages_the_sources_and_profiles_of_an_account() {
     let Some((db_url, _gotrue, state)) =
         setup("admin_manages_the_sources_and_profiles_of_an_account").await
@@ -2021,7 +2161,7 @@ async fn admin_manages_the_sources_and_profiles_of_an_account() {
         return;
     };
     let _lock = SUBMISSIONS.lock().await;
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     let (owner, _) = common::create_user(&db_url).await;
     let (bea, _) = common::create_user(&db_url).await;
     insert_profile(&state.db, bea, 2, "Kinder").await;
@@ -2037,7 +2177,7 @@ async fn admin_manages_the_sources_and_profiles_of_an_account() {
     let for_bea = xtream_access(&state, owner, shared, "bea").await;
     let free = xtream_access(&state, owner, shared, "frei").await;
     submit(&state, owner, shared).await;
-    accept(&state, admin, shared).await;
+    accept(&state, shared).await;
     db::grant_access(&state.db, &Actor::Root, for_bea, bea)
         .await
         .unwrap();
@@ -2051,10 +2191,10 @@ async fn admin_manages_the_sources_and_profiles_of_an_account() {
     )
     .await;
     let app = app(state.clone());
-    let a = browser(admin);
+    let a = admin.browser();
     let page = format!("/manage/verwaltung/konten/{bea}/quellen");
 
-    let (_, accounts) = send(&app, a.get("/manage/verwaltung")).await;
+    let (_, accounts) = send(&app, a.get("/manage/verwaltung/konten")).await;
     assert!(
         accounts.contains(&format!(r#"href="{page}""#)),
         "{accounts}"
@@ -2206,7 +2346,7 @@ async fn admin_manages_the_sources_and_profiles_of_an_account() {
     assert_eq!(location(&response), page);
     assert_eq!(source_status(&state.db, own).await, None);
 
-    let rows = audit_rows(&state.db, admin).await;
+    let rows = admin.audit(&state.db).await;
     let actions: Vec<(&str, String)> = rows.iter().map(|r| (r.0.as_str(), r.1.clone())).collect();
     assert_eq!(
         actions,
@@ -2224,7 +2364,6 @@ async fn admin_manages_the_sources_and_profiles_of_an_account() {
 }
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn admin_deletes_foreign_sources_only_while_private_or_rejected() {
     let Some((db_url, _gotrue, state)) =
         setup("admin_deletes_foreign_sources_only_while_private_or_rejected").await
@@ -2232,24 +2371,26 @@ async fn admin_deletes_foreign_sources_only_while_private_or_rejected() {
         return;
     };
     let _lock = SUBMISSIONS.lock().await;
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     let (owner, _) = common::create_user(&db_url).await;
     let private = owned_source(&state, owner, SourceType::Xtream, "P", "https://p.example").await;
     let submitted = owned_source(&state, owner, SourceType::Xtream, "S", "https://s.example").await;
     let accepted = owned_source(&state, owner, SourceType::Xtream, "A", "https://a.example").await;
     submit(&state, owner, submitted).await;
     submit(&state, owner, accepted).await;
-    accept(&state, admin, accepted).await;
+    accept(&state, accepted).await;
     let app = app(state.clone());
     for id in [submitted, accepted] {
         let uri = format!("/manage/verwaltung/quellen/{id}/loeschen");
-        let (status, _) = send(&app, browser(admin).post(&uri, &[])).await;
+        let (status, _) = send(&app, admin.browser().post(&uri, &[])).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
         assert!(source_status(&state.db, id).await.is_some());
         // The page offers no delete button, only the hint.
         let (_, html) = send(
             &app,
-            browser(admin).get(&format!("/manage/verwaltung/quellen/{id}")),
+            admin
+                .browser()
+                .get(&format!("/manage/verwaltung/quellen/{id}")),
         )
         .await;
         assert!(!html.contains("popovertarget=\"source-delete\""), "{html}");
@@ -2261,7 +2402,7 @@ async fn admin_deletes_foreign_sources_only_while_private_or_rejected() {
     }
     let (status, _) = send(
         &app,
-        browser(admin).post(
+        admin.browser().post(
             &format!("/manage/verwaltung/quellen/{private}/loeschen"),
             &[],
         ),
@@ -2277,14 +2418,13 @@ async fn admin_deletes_foreign_sources_only_while_private_or_rejected() {
 }
 
 #[tokio::test]
-#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn all_sources_show_status_grants_and_link() {
     let Some((db_url, _gotrue, state)) = setup("all_sources_show_status_grants_and_link").await
     else {
         return;
     };
     let _lock = SUBMISSIONS.lock().await;
-    let admin = admin_user(&db_url, &state.db).await;
+    let admin = root_admin(&state.db).await;
     let (owner, _) = common::create_user(&db_url).await;
     let (bea, _) = common::create_user(&db_url).await;
     let source = owned_source(
@@ -2297,12 +2437,12 @@ async fn all_sources_show_status_grants_and_link() {
     .await;
     let access = xtream_access(&state, owner, source, "gast1").await;
     submit(&state, owner, source).await;
-    accept(&state, admin, source).await;
+    accept(&state, source).await;
     db::grant_access(&state.db, &Actor::Root, access, bea)
         .await
         .unwrap();
     let app = app(state.clone());
-    let (_, html) = send(&app, browser(admin).get("/manage/verwaltung/quellen")).await;
+    let (_, html) = send(&app, admin.browser().get("/manage/verwaltung/quellen")).await;
     let card = item(&html, &format!(r#"data-source="{source}""#));
     assert!(card.contains(r#"data-status="accepted""#), "{card}");
     assert!(card.contains("Angenommen"), "{card}");
@@ -2311,4 +2451,352 @@ async fn all_sources_show_status_grants_and_link() {
         card.contains(&format!(r#"href="/manage/verwaltung/quellen/{source}""#)),
         "{card}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Root's own sources, Root's overview, user pages for Root
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn root_creates_grants_and_assigns_its_own_sources() {
+    // Production default: account sources may not reach private addresses;
+    // the Xtream mock listens on loopback.
+    let Some((db_url, state)) =
+        guarded_setup("root_creates_grants_and_assigns_its_own_sources").await
+    else {
+        return;
+    };
+    let server = xtream_server().await;
+    let admin = root_admin(&state.db).await;
+    let (bea, bea_email) = common::create_user(&db_url).await;
+    set_display_name(&state.db, bea, "Bea Empfängerin").await;
+    insert_profile(&state.db, bea, 1, "Bea").await;
+    let app = app(state.clone());
+    let a = admin.browser();
+
+    // "Alle Quellen" offers a new source of Root; its form has the internal
+    // address and says the source is Root's and accepted.
+    let (_, html) = send(&app, a.get("/manage/verwaltung/quellen")).await;
+    assert!(
+        html.contains(r#"href="/manage/verwaltung/quellen/neu""#),
+        "{html}"
+    );
+    let (status, html) = send(&app, a.get("/manage/verwaltung/quellen/neu")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(r#"name="internal_url""#), "{html}");
+    assert!(html.contains("Sie gehört Root"), "{html}");
+    assert!(
+        html.contains(r#"action="/manage/verwaltung/quellen/neu""#),
+        "{html}"
+    );
+
+    let name = format!("Root IPTV {}", uuid::Uuid::new_v4().simple());
+    let response = app
+        .clone()
+        .oneshot(a.post(
+            "/manage/verwaltung/quellen/neu",
+            &[
+                ("kind", "xtream"),
+                ("name", &name),
+                ("public_url", "https://iptv.example"),
+                ("internal_url", &server.uri()),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let source_page = location(&response).to_owned();
+    type Row = (uuid::Uuid, Option<UserId>, String, Option<String>);
+    let (source, owner, status, internal): Row = sqlx::query_as(
+        "SELECT id, owner_user_id, status::text, internal_url FROM tivio.sources
+          WHERE name = $1",
+    )
+    .bind(&name)
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    assert_eq!(source_page, format!("/manage/verwaltung/quellen/{source}"));
+    assert_eq!(
+        (owner, status.as_str(), internal.as_deref()),
+        (None, "accepted", Some(server.uri().as_str()))
+    );
+
+    // Its page: accepted, nothing to accept or reject, Root is the owner.
+    let (status, html) = send(&app, a.get(&source_page)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(r#"data-status="accepted""#), "{html}");
+    assert!(
+        !html.contains("/annehmen") && !html.contains("/ablehnen"),
+        "{html}"
+    );
+    assert!(html.contains(r#"name="internal_url""#), "{html}");
+
+    // An access: checked against the server in the home network (allowed
+    // for Root's sources only), then granted to Bea.
+    let response = app
+        .clone()
+        .oneshot(a.post(
+            &format!("{source_page}/zugaenge"),
+            &[
+                ("label", "Wohnzimmer"),
+                ("username", "xt-user"),
+                ("password", "xt-pass"),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(!server.received_requests().await.unwrap().is_empty());
+    let access: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM tivio.source_accesses WHERE source_id = $1")
+            .bind(source)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    let bea_str = bea.to_string();
+    let (status, _) = send(
+        &app,
+        a.post(
+            &format!("{source_page}/zugaenge/{access}/vergeben"),
+            &[("account", &bea_str)],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(holder(&state.db, access).await, Some(Some(bea)));
+
+    // Bea's sources: the granted source of Root, assigned to her profile.
+    let account_page = format!("/manage/verwaltung/konten/{bea}/quellen");
+    let (_, html) = send(&app, a.get(&account_page)).await;
+    assert!(html.contains(&name), "{html}");
+    let access_str = access.to_string();
+    let response = app
+        .clone()
+        .oneshot(a.post(
+            &format!("{account_page}/{source}/profile/1"),
+            &[("access", &access_str)],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), account_page);
+    assert_eq!(
+        assigned_access(&state.db, source, bea, 1).await,
+        Some(access)
+    );
+
+    // "Alle Quellen": Root's source, owner Root, one grant, no address.
+    let (_, html) = send(&app, a.get("/manage/verwaltung/quellen")).await;
+    let card = item(&html, &format!(r#"data-source="{source}""#));
+    assert!(card.contains("data-root-source"), "{card}");
+    assert!(card.contains("Root"), "{card}");
+    assert!(card.contains(r#"data-grants="1""#), "{card}");
+    assert!(!card.contains(&bea_email), "{card}");
+    assert!(!card.contains(&server.uri()), "{card}");
+
+    // The audit log names Root for every step.
+    let actions: Vec<String> = admin
+        .audit(&state.db)
+        .await
+        .into_iter()
+        .map(|r| r.0)
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "source.create",
+            "access.create",
+            "access.grant",
+            "source.assign"
+        ],
+        "{actions:?}"
+    );
+    let (_, log) = send(&app, a.get("/manage/verwaltung/protokoll")).await;
+    let at = log.find("source.assign").unwrap();
+    let row = &log[log[..at].rfind("<tr>").unwrap()..];
+    let row = &row[..row.find("</tr>").unwrap()];
+    assert!(row.contains(">Root<"), "{row}");
+}
+
+#[tokio::test]
+async fn root_overview_shows_accounts_sources_and_latest_changes() {
+    let Some((db_url, _gotrue, state)) =
+        setup("root_overview_shows_accounts_sources_and_latest_changes").await
+    else {
+        return;
+    };
+    let admin = root_admin(&state.db).await;
+    common::create_user(&db_url).await;
+    let action = format!("test.overview.{}", uuid::Uuid::new_v4().simple());
+    db::audit(&state.db, &Actor::Root, &action, "ziel", json!({}))
+        .await
+        .unwrap();
+    let app = app(state.clone());
+    let (status, html) = send(&app, admin.browser().get("/manage/verwaltung")).await;
+    assert_eq!(status, StatusCode::OK);
+    for (card, href) in [
+        ("accounts", "/manage/verwaltung/konten"),
+        ("submissions", "/manage/verwaltung/einreichungen"),
+        ("sources", "/manage/verwaltung/quellen"),
+    ] {
+        assert!(
+            html.contains(&format!(
+                r#"<a href="{href}" class="stat-link" data-card="{card}">"#
+            )),
+            "{card}: {html}"
+        );
+    }
+    let tile = &html[html.find(r#"data-card="accounts""#).unwrap()..];
+    let number = &tile[tile.find(r#"stat-number">"#).unwrap() + r#"stat-number">"#.len()..];
+    let number: i64 = number[..number.find('<').unwrap()].parse().unwrap();
+    assert!(number >= 1, "{number}");
+    // The latest changes, with a link to the whole log.
+    assert!(html.contains(&action), "{html}");
+    assert!(
+        html.contains(r#"href="/manage/verwaltung/protokoll""#),
+        "{html}"
+    );
+    // The sidebar marks the overview; no user sections.
+    assert!(
+        html.contains(
+            r#"<a href="/manage/verwaltung" class="side-link side-link-active" aria-current="page">"#
+        ),
+        "{html}"
+    );
+    assert!(!html.contains(r#"data-nav-group="sync""#), "{html}");
+}
+
+/// Every page and action of a user account answers Root with `404`: no
+/// redirect, no sync call (Review Focus 4). Only `/manage` itself, the entry
+/// of the web interface, sends Root to its start page.
+#[tokio::test]
+async fn root_gets_404_on_user_pages() {
+    let Some(db_url) = common::db_url("root_gets_404_on_user_pages") else {
+        return;
+    };
+    // Neither GoTrue nor the gateway may be asked on Root's behalf.
+    let gotrue = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&gotrue)
+        .await;
+    let gateway = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&gateway)
+        .await;
+    let mut config = common::config(&db_url, &gotrue.uri());
+    config.gateway_url = gateway.uri();
+    let state = common::set_up(tivio::AppState::new(config, common::pool(&db_url).await));
+    let (owner, _) = common::create_user(&db_url).await;
+    let source = owned_source(
+        &state,
+        owner,
+        SourceType::Xtream,
+        "IPTV",
+        "https://iptv.example",
+    )
+    .await;
+    let access = xtream_access(&state, owner, source, "gast1").await;
+    let app = app(state.clone());
+    let root = common::root_browser(&state.db).await;
+    let r = Browser {
+        cookie: root.cookie,
+        csrf: root.csrf,
+    };
+
+    let gets = [
+        "/manage/profile".to_owned(),
+        "/manage/plugins".to_owned(),
+        "/manage/addons".to_owned(),
+        "/manage/fortschritt".to_owned(),
+        "/manage/fortschritt?profil=2".to_owned(),
+        "/manage/bibliothek".to_owned(),
+        "/manage/sammlungen".to_owned(),
+        "/manage/sammlungen/neu".to_owned(),
+        "/manage/sammlungen/export".to_owned(),
+        "/manage/gesehen".to_owned(),
+        "/manage/tv-einstellungen".to_owned(),
+        "/manage/mobil-einstellungen".to_owned(),
+        "/manage/quellen".to_owned(),
+        "/manage/quellen/neu".to_owned(),
+        format!("/manage/quellen/{source}"),
+        "/manage/geraete".to_owned(),
+        "/manage/erweitert".to_owned(),
+        "/manage/konto/passwort".to_owned(),
+    ];
+    for uri in &gets {
+        let (status, _) = send(&app, r.get(uri)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "GET {uri}");
+    }
+    let posts = [
+        "/manage/profile".to_owned(),
+        "/manage/profile/1".to_owned(),
+        "/manage/profile/2/loeschen".to_owned(),
+        "/manage/profile/1/pin".to_owned(),
+        "/manage/profile/1/pin-entfernen".to_owned(),
+        "/manage/profil-wechseln".to_owned(),
+        "/manage/fortschritt/hinzufuegen".to_owned(),
+        "/manage/fortschritt/bearbeiten".to_owned(),
+        "/manage/fortschritt/loeschen".to_owned(),
+        "/manage/bibliothek/hinzufuegen".to_owned(),
+        "/manage/gesehen/alle-loeschen".to_owned(),
+        "/manage/sammlungen/neu".to_owned(),
+        "/manage/sammlungen/import".to_owned(),
+        "/manage/sammlungen/alle-loeschen".to_owned(),
+        "/manage/addons/hinzufuegen".to_owned(),
+        "/manage/addons/alle-loeschen".to_owned(),
+        "/manage/plugins/hinzufuegen".to_owned(),
+        "/manage/tv-einstellungen".to_owned(),
+        "/manage/mobil-einstellungen".to_owned(),
+        "/manage/quellen/neu".to_owned(),
+        format!("/manage/quellen/{source}"),
+        format!("/manage/quellen/{source}/test"),
+        format!("/manage/quellen/{source}/einreichen"),
+        format!("/manage/quellen/{source}/zurueckziehen"),
+        format!("/manage/quellen/{source}/zugaenge"),
+        format!("/manage/quellen/{source}/zugaenge/{access}"),
+        format!("/manage/quellen/{source}/zugaenge/{access}/vergeben"),
+        format!("/manage/quellen/{source}/zugaenge/{access}/zuruecknehmen"),
+        format!("/manage/quellen/{source}/zugaenge/{access}/loeschen"),
+        format!("/manage/quellen/{source}/profile/1"),
+        format!("/manage/quellen/{source}/loeschen"),
+        "/manage/geraete/abmelden".to_owned(),
+        "/manage/geraete/andere-abmelden".to_owned(),
+        "/manage/erweitert/konto-loeschen".to_owned(),
+        "/manage/konto/passwort".to_owned(),
+    ];
+    let fields = [
+        ("profil", "2"),
+        ("name", "Root"),
+        ("kind", "xtream"),
+        ("public_url", "https://evil.example"),
+        ("label", "x"),
+        ("username", "xt-user"),
+        ("password", "xt-pass"),
+        ("pin", "1234"),
+        ("pin_confirm", "1234"),
+    ];
+    for uri in &posts {
+        // With a client address, as behind the real listener (the password
+        // page reads it before the session).
+        let mut request = r.post(uri, &fields);
+        request.extensions_mut().insert(ConnectInfo(peer()));
+        let (status, _) = send(&app, request).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "POST {uri}");
+    }
+    // Nothing changed at the account's source.
+    assert_eq!(
+        source_status(&state.db, source).await,
+        Some(db::SourceStatus::Private)
+    );
+    assert_eq!(access_labels(&state.db, source).await, ["gast1"]);
+    assert_eq!(holder(&state.db, access).await, Some(None));
+
+    // `/manage` is the entry: Root lands on the administration.
+    let response = app.clone().oneshot(r.get("/manage")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage/verwaltung");
 }

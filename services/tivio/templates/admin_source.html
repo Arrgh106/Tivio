@@ -188,6 +188,13 @@
       <input id="source-internal" name="internal_url" type="url" maxlength="500" value="{{ values.internal_url }}" placeholder="http://" class="field-input">
       <p class="field-hint">{{ t.field_internal_url_hint }}</p>
     </div>
+    {% if kind == "jellyfin" %}
+    <div class="md:col-span-2">
+      <label for="source-admin-key" class="field-label">{{ t.field_admin_key }}</label>
+      <input id="source-admin-key" name="admin_key" type="password" autocomplete="off" maxlength="1000" placeholder="{{ t.secret_unchanged }}" class="field-input">
+      <p class="field-hint">{{ t.field_admin_key_hint }} {{ t.secret_unchanged_hint }}</p>
+    </div>
+    {% endif %}
     {% endif %}
   </div>
   <div class="flex justify-end border-t border-line pt-5">

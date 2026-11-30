@@ -733,6 +733,12 @@ pub fn session_of(extensions: &axum::http::Extensions) -> Option<(UserId, &Sessi
         .map(|session| (session.user_id, &session.data))
 }
 
+/// Whether the request carries a live Root session (for code outside the
+/// extractors such as [`crate::web::nav_count`]).
+pub fn is_root_request(extensions: &axum::http::Extensions) -> bool {
+    extensions.get::<RootAuth>().is_some()
+}
+
 /// The session of the request (GoTrue tokens, session id, login time), for
 /// calls to the Supabase interfaces on the user's behalf (see
 /// [`crate::sync_api`]). The middleware has already renewed a token that was
@@ -751,6 +757,25 @@ impl FromRequestParts<AppState> for UserSession {
             Some(session) => Ok(UserSession(session.data.clone())),
             None => Err(no_session(parts)),
         }
+    }
+}
+
+/// `Option<UserSession>`: `None` without a user session or with a Root
+/// session; never rejects.
+impl OptionalFromRequestParts<AppState> for UserSession {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _: &AppState,
+    ) -> Result<Option<Self>, Infallible> {
+        if is_root(parts) {
+            return Ok(None);
+        }
+        Ok(parts
+            .extensions
+            .get::<Session>()
+            .map(|session| UserSession(session.data.clone())))
     }
 }
 
