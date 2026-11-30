@@ -697,7 +697,7 @@
     @apply grid gap-3;
   }
   .progress-card {
-    @apply flex min-w-0 gap-3.5 rounded-card bg-surface p-3.5 sm:gap-5 sm:p-4;
+    @apply relative flex min-w-0 gap-3.5 rounded-card bg-surface p-3.5 sm:gap-5 sm:p-4;
   }
   .progress-poster {
     @apply aspect-[2/3] w-[4.5rem] shrink-0 self-start overflow-hidden rounded-lg bg-fg/[0.06] sm:w-24 dark:bg-white/[0.06];
@@ -708,6 +708,10 @@
   .progress-poster-empty {
     @apply flex size-full items-center justify-center p-1 text-center text-[0.6875rem] font-medium text-quiet;
   }
+  /* Room for the buttons, which sit top right from sm on. */
+  .progress-head {
+    @apply min-w-0 sm:pr-52;
+  }
   .progress-heading {
     @apply text-[0.9375rem] font-semibold leading-snug break-words sm:text-base;
   }
@@ -715,10 +719,10 @@
     @apply mt-0.5 text-xs text-muted;
   }
   .progress-id {
-    @apply break-all;
+    @apply whitespace-nowrap;
   }
   .progress-actions {
-    @apply flex shrink-0 flex-col gap-1.5 sm:flex-row sm:gap-2;
+    @apply mt-3 flex flex-wrap gap-2 sm:absolute sm:top-4 sm:right-4 sm:mt-0;
   }
   .progress-overview {
     @apply mt-2 line-clamp-2 text-[0.8125rem] leading-snug text-muted;

@@ -44,15 +44,9 @@
       {% endif %}
     </div>
     <div class="min-w-0 flex-1">
-      <div class="flex items-start justify-between gap-3">
-        <div class="min-w-0">
-          <h2 class="progress-heading">{{ r.heading }}</h2>
-          <p class="progress-sub">{{ r.type_label }}{% if let Some(label) = r.episode_label %} · <span class="tabular-nums">{{ label }}</span>{% endif %}{% if r.has_title %} · <span class="progress-id">{{ r.content_id }}</span>{% endif %}</p>
-        </div>
-        <div class="progress-actions">
-          <button type="button" class="btn btn-sm" popovertarget="progress-edit-{{ loop.index }}">{{ t.sync_edit }}</button>
-          <button type="button" class="btn btn-sm" popovertarget="progress-delete-{{ loop.index }}">{{ t.sync_delete }}</button>
-        </div>
+      <div class="progress-head">
+        <h2 class="progress-heading">{{ r.heading }}</h2>
+        <p class="progress-sub">{{ r.type_label }}{% if let Some(label) = r.episode_label %} · <span class="tabular-nums">{{ label }}</span>{% endif %}{% if r.has_title %} · <span class="progress-id">{{ r.content_id }}</span>{% endif %}</p>
       </div>
       {% if !r.overview.is_empty() %}
       <p class="progress-overview">{{ r.overview }}</p>
@@ -63,6 +57,10 @@
       </div>
       <progress class="progress-meter progress-meter-full" max="100" value="{{ r.percent }}">{{ r.percent }} %</progress>
       <p class="entry-meta">{{ t.progress_last_watched }}: {{ r.last_watched }}</p>
+      <div class="progress-actions">
+        <button type="button" class="btn btn-sm" popovertarget="progress-edit-{{ loop.index }}">{{ t.sync_edit }}</button>
+        <button type="button" class="btn btn-sm" popovertarget="progress-delete-{{ loop.index }}">{{ t.sync_delete }}</button>
+      </div>
     </div>
 
     <div id="progress-edit-{{ loop.index }}" popover class="dialog">
