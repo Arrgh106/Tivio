@@ -128,8 +128,9 @@ Public sign-up is off, so the first account needs a detour, the same as in
 2. Set the variable `TIVIO_BOOTSTRAP_ADMIN_EMAIL` (**Admin e-mail** in the
    Unraid template) to that address and recreate the container. At every
    start this account becomes super admin if it is confirmed and not banned.
-3. Open the web UI at the public address (`https://<your domain>/manage`),
-   sign in and empty the variable again.
+3. Open the web UI at the public address (`https://<your domain>/manage`,
+   or your `TIVIO_PUBLIC_URL` followed by `/manage`; `tivio credentials`
+   prints it), sign in and empty the variable again.
 
 `docker exec tivio tivio credentials` prints the backend address and
 the publishable key for the apps, see [Connect the apps](/Tivio/guides/connect-apps/).

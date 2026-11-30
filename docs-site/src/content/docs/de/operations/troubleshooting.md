@@ -107,8 +107,10 @@ erstelle den Container neu.
 
 Die Weboberfläche wurde über eine andere Adresse als die öffentliche von
 Tivio geöffnet, meist `http://<Host-IP>:<Port>/manage`. Tivio nimmt das
-Anmeldeformular nur von seiner öffentlichen Adresse an (`TIVIO_PUBLIC_URL`,
-aus `TIVIO_DOMAIN` abgeleitet) und lehnt es von jeder anderen Herkunft ab.
+Anmeldeformular (und die Formulare zum Setzen eines Passworts aus einer
+Einladung, zum Ändern des Passworts und zum Löschen des Kontos) nur von
+seiner öffentlichen Adresse an (`TIVIO_PUBLIC_URL`, aus `TIVIO_DOMAIN`
+abgeleitet) und lehnt sie von jeder anderen Herkunft ab.
 Öffne die Weboberfläche über die öffentliche HTTPS-Adresse, zum Beispiel
 `https://tivio.example.com/manage`; `docker exec tivio tivio credentials` gibt
 sie aus. Der Host-Port ist nur für den Reverse Proxy da. Unter Unraid stellst

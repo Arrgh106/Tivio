@@ -138,8 +138,9 @@ Umweg, wie bei [Konten und Profile](/Tivio/de/guides/accounts-and-profiles/#der-
    Start wird dieses Konto Super-Admin, wenn es bestätigt und nicht gesperrt
    ist.
 3. Öffne die Weboberfläche über die öffentliche Adresse
-   (`https://<deine Domain>/manage`), melde dich an und leere die Variable
-   wieder.
+   (`https://<deine Domain>/manage` oder deine `TIVIO_PUBLIC_URL` gefolgt von
+   `/manage`; `tivio credentials` gibt sie aus), melde dich an und leere die
+   Variable wieder.
 
 `docker exec tivio tivio credentials` gibt Backend-Adresse und
 Publishable Key für die Apps aus, siehe [Apps verbinden](/Tivio/de/guides/connect-apps/).

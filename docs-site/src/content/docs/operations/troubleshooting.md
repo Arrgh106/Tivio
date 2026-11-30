@@ -106,9 +106,10 @@ container.
 
 (German interface: “Die Anfrage kam nicht von dieser Seite”.) The web UI was
 opened through another address than Tivio's public one, usually
-`http://<host IP>:<port>/manage`. Tivio accepts the sign-in form only from its
-public address (`TIVIO_PUBLIC_URL`, derived from `TIVIO_DOMAIN`) and refuses
-it from any other origin. Open the web UI at the public HTTPS address, for
+`http://<host IP>:<port>/manage`. Tivio accepts the sign-in form (and the
+forms for setting a password from an invitation, changing your password and
+deleting your account) only from its public address (`TIVIO_PUBLIC_URL`,
+derived from `TIVIO_DOMAIN`) and refuses them from any other origin. Open the web UI at the public HTTPS address, for
 example `https://tivio.example.com/manage`; `docker exec tivio tivio
 credentials` prints it. The host port is only for the reverse proxy. On
 Unraid, set the container's **WebUI** link to that address, see
