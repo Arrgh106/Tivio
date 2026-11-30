@@ -2650,6 +2650,31 @@ async fn root_overview_shows_accounts_sources_and_latest_changes() {
     let number = &tile[tile.find(r#"stat-number">"#).unwrap() + r#"stat-number">"#.len()..];
     let number: i64 = number[..number.find('<').unwrap()].parse().unwrap();
     assert!(number >= 1, "{number}");
+    // Proper singular/plural, the number only once per line.
+    let tile = item(&html, r#"data-card="sources""#);
+    let detail = &tile[tile.find("stat-detail").unwrap()..];
+    let detail = &detail[detail.find('>').unwrap() + 1..detail.find("</span>").unwrap()];
+    let n: i64 = detail
+        .strip_prefix("davon ")
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{detail}"));
+    let noun = if n == 1 {
+        "Root-Quelle"
+    } else {
+        "Root-Quellen"
+    };
+    assert_eq!(detail, format!("davon {n} {noun}"));
+    // The submissions card names its number once; its line has none.
+    let tile = item(&html, r#"data-card="submissions""#);
+    if let Some(at) = tile.find("stat-detail") {
+        let line = &tile[at..];
+        let line = &line[line.find('>').unwrap() + 1..line.find("</span>").unwrap()];
+        assert!(
+            ["wartet auf dich", "warten auf dich"].contains(&line),
+            "{line}"
+        );
+    }
     // The latest changes, with a link to the whole log.
     assert!(html.contains(&action), "{html}");
     assert!(
@@ -2799,4 +2824,157 @@ async fn root_gets_404_on_user_pages() {
     let response = app.clone().oneshot(r.get("/manage")).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/manage/verwaltung");
+}
+
+/// A Jellyfin source of `owner` (`None`: Root) with a stored admin key.
+async fn jellyfin_with_key(
+    state: &tivio::AppState,
+    owner: Option<UserId>,
+    url: &str,
+    key: &str,
+) -> uuid::Uuid {
+    let actor = owner.map_or(Actor::Root, Actor::User);
+    db::create_source(
+        &state.db,
+        &common::SECRET_KEY,
+        &actor,
+        owner,
+        NewSource {
+            kind: SourceType::Jellyfin,
+            name: "Jellyfin".to_owned(),
+            internal_url: None,
+            public_url: url.to_owned(),
+            config: json!({}),
+            secret: Some(
+                db::SourceSecret::JellyfinAdmin {
+                    admin_key: key.to_owned(),
+                }
+                .to_json(),
+            ),
+        },
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+/// The stored admin key of a source, decrypted.
+async fn stored_key(state: &tivio::AppState, source: uuid::Uuid) -> String {
+    let plain = db::source_secret(&state.db, &common::SECRET_KEY, &Actor::Root, source)
+        .await
+        .unwrap()
+        .unwrap();
+    let json: Value = serde_json::from_slice(&plain).unwrap();
+    json["admin_key"].as_str().unwrap().to_owned()
+}
+
+/// The sealed column holds no plain key.
+async fn sealed_contains(state: &tivio::AppState, source: uuid::Uuid, key: &str) -> bool {
+    let sealed: Vec<u8> = sqlx::query_scalar("SELECT secret_enc FROM tivio.sources WHERE id = $1")
+        .bind(source)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    sealed.windows(key.len()).any(|w| w == key.as_bytes())
+}
+
+#[tokio::test]
+async fn root_replaces_the_admin_key_of_its_own_jellyfin_only() {
+    let Some((db_url, _gotrue, state)) =
+        setup("root_replaces_the_admin_key_of_its_own_jellyfin_only").await
+    else {
+        return;
+    };
+    // The source page lists the Jellyfin users with the stored key.
+    let jellyfin = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/Users"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"Id": "u", "Name": "U"}])))
+        .mount(&jellyfin)
+        .await;
+    let admin = root_admin(&state.db).await;
+    let (owner, _) = common::create_user(&db_url).await;
+    let own = jellyfin_with_key(&state, None, &jellyfin.uri(), "jf-alt-geheim").await;
+    let foreign = jellyfin_with_key(&state, Some(owner), "https://jf.example", "jf-konto").await;
+    let app = app(state.clone());
+    let a = admin.browser();
+    let page = format!("/manage/verwaltung/quellen/{own}");
+    let jellyfin_uri = jellyfin.uri();
+    let fields = |key: &'static str| {
+        [
+            ("name", "Jellyfin"),
+            ("public_url", jellyfin_uri.as_str()),
+            ("admin_key", key),
+        ]
+    };
+
+    // The field is there, empty; the stored key is never shown.
+    let (status, html) = send(&app, a.get(&page)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(r#"name="admin_key""#), "{html}");
+    assert!(!html.contains("jf-alt-geheim"), "{html}");
+
+    // A new key: stored sealed, never in the page.
+    let response = app
+        .clone()
+        .oneshot(a.post(&page, &fields("jf-neu-geheim")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(stored_key(&state, own).await, "jf-neu-geheim");
+    assert!(!sealed_contains(&state, own, "jf-neu-geheim").await);
+    let (_, html) = send(&app, a.get(&page)).await;
+    assert!(!html.contains("jf-neu-geheim"), "{html}");
+
+    // An empty field keeps it.
+    let (status, _) = send(&app, a.post(&page, &fields(""))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(stored_key(&state, own).await, "jf-neu-geheim");
+
+    // At an account's source a posted key is ignored: the key is the owner's.
+    let (status, html) = send(
+        &app,
+        a.post(
+            &format!("/manage/verwaltung/quellen/{foreign}"),
+            &[
+                ("name", "Jellyfin"),
+                ("public_url", "https://jf.example"),
+                ("admin_key", "jf-boese"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{html}");
+    assert_eq!(stored_key(&state, foreign).await, "jf-konto");
+    let (_, html) = send(
+        &app,
+        a.get(&format!("/manage/verwaltung/quellen/{foreign}")),
+    )
+    .await;
+    assert!(!html.contains(r#"name="admin_key""#), "{html}");
+
+    // The audit rows say only whether the key changed, never the key.
+    let rows = admin.audit(&state.db).await;
+    let updates: Vec<(String, Value)> = rows
+        .into_iter()
+        .filter(|r| r.0 == "source.update")
+        .map(|r| (r.1, r.2))
+        .collect();
+    assert_eq!(updates.len(), 3, "{updates:?}");
+    let expected = [
+        (format!("source:{own}"), true),
+        (format!("source:{own}"), false),
+        (format!("source:{foreign}"), false),
+    ];
+    for ((target, details), (want_target, changed)) in updates.iter().zip(expected) {
+        assert_eq!(target, &want_target);
+        assert_eq!(
+            details,
+            &json!({ "name": "Jellyfin", "secret_changed": changed })
+        );
+        let text = details.to_string();
+        for key in ["jf-alt-geheim", "jf-neu-geheim", "jf-konto", "jf-boese"] {
+            assert!(!text.contains(key), "{text}");
+        }
+    }
 }

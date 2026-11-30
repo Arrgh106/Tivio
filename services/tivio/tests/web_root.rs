@@ -292,6 +292,9 @@ async fn setup_mode_sends_every_page_to_setup() {
     assert!(html.contains("Tivio einrichten."), "{html}");
     assert!(html.contains(r#"name="code""#), "{html}");
     assert!(html.contains(r#"value="root""#), "{html}");
+    // No "Anmelden" pill: logging in needs Root first.
+    assert!(!html.contains("nav-current"), "{html}");
+    assert!(!html.contains(r#"href="/manage/anmelden""#), "{html}");
     assert!(
         !html.contains(&read_code(&env)),
         "the page never shows the code"

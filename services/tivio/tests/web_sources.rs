@@ -1698,7 +1698,7 @@ async fn private_addresses_blocked_for_account_sources() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(html.contains("nur Administratoren"), "{html}");
+    assert!(html.contains("nur bei Quellen von Root"), "{html}");
 
     // An internal address Root set stays when the owner edits the source.
     sqlx::query("UPDATE tivio.sources SET internal_url = 'http://10.0.0.5:8080' WHERE id = $1")

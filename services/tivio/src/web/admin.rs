@@ -126,8 +126,8 @@ struct OverviewCard {
     href: &'static str,
     label: &'static str,
     value: i64,
-    /// A second, smaller number with its label (`None`: nothing).
-    detail: Option<(i64, &'static str)>,
+    /// A second, smaller line (`None`: nothing).
+    detail: Option<String>,
     /// `data-card` value for tests and styling.
     id: &'static str,
 }
@@ -169,21 +169,34 @@ pub async fn overview(State(state): State<AppState>, lang: Lang, Admin(root): Ad
             href: ACCOUNTS_PATH,
             label: t.nav_admin_accounts,
             value: count(accounts.len()),
-            detail: (banned > 0).then_some((banned, t.admin_overview_banned)),
+            detail: (banned > 0).then(|| format!("{banned} {}", t.admin_overview_banned)),
             id: "accounts",
         },
         OverviewCard {
             href: "/manage/verwaltung/einreichungen",
             label: t.nav_admin_submissions,
             value: submitted,
-            detail: (submitted > 0).then_some((submitted, t.admin_overview_open)),
+            // The number is the card's own; the line only says what to do.
+            detail: match submitted {
+                0 => None,
+                1 => Some(t.admin_overview_waits_one.to_owned()),
+                _ => Some(t.admin_overview_waits_many.to_owned()),
+            },
             id: "submissions",
         },
         OverviewCard {
             href: "/manage/verwaltung/quellen",
             label: t.nav_admin_sources,
             value: count(sources.len()),
-            detail: Some((root_sources, t.admin_overview_root_sources)),
+            detail: Some(format!(
+                "{} {root_sources} {}",
+                t.admin_overview_of_them,
+                if root_sources == 1 {
+                    t.admin_overview_root_source
+                } else {
+                    t.admin_overview_root_sources_many
+                }
+            )),
             id: "sources",
         },
     ];

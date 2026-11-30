@@ -4,7 +4,7 @@
 
 <ul class="admin-stats mt-8">
   {% for c in cards %}
-  <li><a href="{{ c.href }}" class="stat-link" data-card="{{ c.id }}"><span class="stat-number">{{ c.value }}</span><span class="stat-label">{{ c.label }}</span>{% if let Some((n, label)) = c.detail %}<span class="stat-detail">{{ n }} {{ label }}</span>{% endif %}</a></li>
+  <li><a href="{{ c.href }}" class="stat-link" data-card="{{ c.id }}"><span class="stat-number">{{ c.value }}</span><span class="stat-label">{{ c.label }}</span>{% if let Some(detail) = c.detail %}<span class="stat-detail">{{ detail }}</span>{% endif %}</a></li>
   {% endfor %}
 </ul>
 

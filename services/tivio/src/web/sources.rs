@@ -187,10 +187,10 @@ fn query_url(source: &Source) -> Option<Url> {
     Url::parse(source.internal_url.as_deref().unwrap_or(&source.public_url)).ok()
 }
 
-/// Address policy for the actor's own sources: private addresses only for
-/// Root's (SSRF guard, see [`crate::net`]); never for a user account.
-fn policy(state: &AppState, actor: &Actor) -> NetPolicy {
-    owner_policy(state, actor.is_root())
+/// Address policy of `source`, from its owner: private addresses only for
+/// Root's sources (SSRF guard, see [`crate::net`]); never for an account's.
+fn source_policy(state: &AppState, source: &Source) -> NetPolicy {
+    owner_policy(state, source.owner_user_id.is_none())
 }
 
 /// Address policy of a source: always its owner's, also when Root acts on
@@ -455,7 +455,7 @@ struct KindOption {
 struct NewTemplate<'a> {
     t: &'static Texts,
     csrf: &'a str,
-    /// Only sources of admins get the internal-address field.
+    /// Only sources of Root get the internal-address field.
     admin: bool,
     values: Values,
     kinds: Vec<KindOption>,
@@ -476,12 +476,12 @@ pub(super) struct NewTarget<'a> {
 }
 
 impl NewTarget<'static> {
-    fn own(t: &'static Texts, actor: &Actor) -> NewTarget<'static> {
+    fn own(t: &'static Texts) -> NewTarget<'static> {
         NewTarget {
             action: "/manage/quellen/neu",
             back: LIST_PATH,
             back_label: t.back_to_sources,
-            owner_is_root: actor.is_root(),
+            owner_is_root: false,
             owner: None,
             nav: layout::Nav::Sources,
         }
@@ -495,7 +495,7 @@ fn new_page(
     values: Values,
     error: Option<&str>,
 ) -> Response {
-    let target = NewTarget::own(lang.texts(), &account.actor);
+    let target = NewTarget::own(lang.texts());
     new_source_page(
         lang,
         account.viewer(target.nav),
@@ -598,7 +598,7 @@ pub(super) struct Common {
 }
 
 impl SourceForm {
-    /// Name and addresses; only sources of admins may have an internal
+    /// Name and addresses; only sources of Root may have an internal
     /// address (it usually points into the private network).
     pub(super) fn common(&self, t: &'static Texts, admin: bool) -> Result<Common, &'static str> {
         let name = self.name.trim();
@@ -706,7 +706,8 @@ pub async fn create(
 ) -> Response {
     let t = lang.texts();
     let actor = &account.actor;
-    let new = match form.new_source(t, actor.is_root()) {
+    // An account's own source: never an internal address.
+    let new = match form.new_source(t, false) {
         Ok(new) => new,
         Err((status, message)) => {
             let values = Values::from_form(&form);
@@ -734,10 +735,9 @@ struct StatusPanel {
 }
 
 impl StatusPanel {
-    fn of(t: &'static Texts, source: &Source, owner_is_root: bool) -> StatusPanel {
+    fn of(t: &'static Texts, source: &Source) -> StatusPanel {
         let status = source.status;
         let (text, submit, withdraw) = match status {
-            _ if owner_is_root => (t.status_admin_text, None, false),
             SourceStatus::Private => (t.status_private_text, Some(t.source_submit), false),
             SourceStatus::Submitted => (t.status_submitted_text, None, true),
             SourceStatus::Accepted => (t.status_accepted_text, None, true),
@@ -823,8 +823,6 @@ struct EditTemplate<'a> {
     /// Why the Jellyfin users could not be listed.
     jellyfin_error: Option<&'static str>,
     confirm: Option<PlexConfirm>,
-    /// Only admins get the internal-address field.
-    admin: bool,
     label_max: usize,
 }
 
@@ -841,7 +839,13 @@ pub(super) async fn jellyfin_users(
         return Ok(None);
     };
     let url = query_url(source).ok_or(t.jellyfin_users_failed)?;
-    match within(jellyfin::list_users(&url, &admin_key, policy(state, actor))).await {
+    match within(jellyfin::list_users(
+        &url,
+        &admin_key,
+        source_policy(state, source),
+    ))
+    .await
+    {
         Some(Ok(users)) => Ok(Some(users.into_iter().map(|(_, name)| name).collect())),
         Some(Err(e)) if net::is_blocked_anyhow(&e) => {
             tracing::info!(source = %source.id, error = "blocked", "Jellyfin-Benutzer nicht ladbar");
@@ -943,8 +947,7 @@ pub(super) async fn edit_page(
         title: source.name.clone(),
         kind: kind_value(source.kind),
         kind_label: kind_label(source.kind),
-        // An own source of an admin: the admin owns it.
-        status: StatusPanel::of(t, source, source.owner_user_id.is_none()),
+        status: StatusPanel::of(t, source),
         values,
         error,
         accesses: pool.into_iter().map(|a| AccessItem::of(t, a)).collect(),
@@ -953,7 +956,6 @@ pub(super) async fn edit_page(
         jellyfin_users,
         jellyfin_error,
         confirm,
-        admin: source.owner_user_id.is_none(),
         label_max: db::ACCESS_LABEL_MAX_CHARS,
     });
     (
@@ -997,7 +999,7 @@ pub async fn update(
         Err(e) => return internal(lang, e),
     };
     let checked = (|| {
-        let common = form.common(t, source.owner_user_id.is_none())?;
+        let common = form.common(t, false)?;
         let secret = match source.kind {
             SourceType::Jellyfin => match form.admin_key(t)? {
                 Some(admin_key) => {
@@ -1023,12 +1025,9 @@ pub async fn update(
     };
     let change = db::UpdateSource {
         name: common.name,
-        // Non-admins never see or change the internal address.
-        internal_url: if source.owner_user_id.is_none() {
-            common.internal_url
-        } else {
-            source.internal_url.clone()
-        },
+        // Accounts never see or change the internal address (Root sets it
+        // in the administration).
+        internal_url: source.internal_url.clone(),
         public_url: common.public_url,
         config: source.config.clone(),
         secret,
@@ -1290,7 +1289,7 @@ pub async fn test(
         Ok(None) => return not_found(),
         Err(e) => return internal(lang, e),
     };
-    let policy = policy(&state, &account.actor);
+    let policy = source_policy(&state, &source);
     test_response(&state, t, &account.actor, &source, policy).await
 }
 
@@ -1513,7 +1512,7 @@ pub async fn create_access(
         Ok(_) => {}
         Err(e) => return internal(lang, e),
     }
-    let credential = match check_access(t, &source, policy(&state, actor), &form).await {
+    let credential = match check_access(t, &source, source_policy(&state, &source), &form).await {
         CheckedAccess::Valid(credential) => credential,
         checked => {
             let action = format!("{}/zugaenge", edit_path(id));
@@ -1556,7 +1555,7 @@ pub async fn overwrite_access(
         Ok(None) => return not_found(),
         Err(e) => return internal(lang, e),
     };
-    let credential = match check_access(t, &source, policy(&state, actor), &form).await {
+    let credential = match check_access(t, &source, source_policy(&state, &source), &form).await {
         CheckedAccess::Valid(credential) => credential,
         checked => {
             let action = format!("{}/zugaenge/{access}", edit_path(id));

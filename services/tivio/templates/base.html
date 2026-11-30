@@ -20,7 +20,7 @@
 <header class="nav-header">
   <nav aria-label="{{ t.nav_label }}" class="nav-pill">
     <a href="{{ home }}" class="nav-wordmark" aria-label="{{ t.nav_home }}">{{ wordmark|safe }}</a>
-    {% if menu.is_none() && root_menu.is_none() %}
+    {% if login_link && menu.is_none() && root_menu.is_none() %}
     <span class="nav-divider" aria-hidden="true"></span>
     <a href="/manage/anmelden" class="nav-current" aria-current="page">{{ t.nav_login }}</a>
     {% endif %}

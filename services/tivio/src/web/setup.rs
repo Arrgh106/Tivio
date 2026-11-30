@@ -58,7 +58,7 @@ fn setup_page(
     (
         status,
         [(header::CACHE_CONTROL, "no-store")],
-        layout::page(lang, t.setup_title, None, body),
+        layout::setup_page(lang, t.setup_title, body),
     )
         .into_response()
 }

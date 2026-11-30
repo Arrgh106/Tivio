@@ -227,6 +227,8 @@ struct Base<'a> {
     root_menu: Option<RootMenu>,
     /// Where the wordmark leads: the overview, for Root the administration.
     home: &'static str,
+    /// The "Anmelden" pill of anonymous pages (not on the setup page).
+    login_link: bool,
     groups: Vec<NavGroup>,
     /// Label of the current section, shown next to the menu button on
     /// narrow screens (falls back to the page title).
@@ -307,6 +309,22 @@ const WORDMARK: &str = include_str!("../../assets/tivio-wordmark.svg");
 /// A complete HTML page around `body` (already rendered, trusted HTML).
 /// Without a viewer: the anonymous frame of the login page.
 pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -> Html<String> {
+    frame(lang, title, viewer, body, true)
+}
+
+/// The anonymous frame of the setup page: without the "Anmelden" pill
+/// (logging in is not possible before Root exists).
+pub fn setup_page(lang: Lang, title: &str, body: String) -> Html<String> {
+    frame(lang, title, None, body, false)
+}
+
+fn frame(
+    lang: Lang,
+    title: &str,
+    viewer: Option<Viewer<'_>>,
+    body: String,
+    login_link: bool,
+) -> Html<String> {
     let t = lang.texts();
     let groups = viewer
         .as_ref()
@@ -334,6 +352,7 @@ pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -
         csrf: viewer.as_ref().map(|v| v.csrf),
         menu,
         root_menu,
+        login_link,
         home: if is_root {
             super::ROOT_HOME
         } else {
