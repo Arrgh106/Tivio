@@ -84,13 +84,18 @@ siehe
 
 | Variable | Standard | Bedeutung |
 | --- | --- | --- |
-| `TIVIO_BOOTSTRAP_ADMIN_EMAIL` | leer | Vorhandenes Konto, das beim Start Super-Admin wird. Es muss bestätigt und nicht gesperrt sein und als einziges diese Adresse haben. Leere die Variable, sobald es einen Admin gibt. |
 | `TIVIO_TIMEZONE` | `Europe/Berlin` (oder `TZ`) | IANA-Zone, in der die Weboberfläche alle Zeiten zeigt und annimmt. Gespeichert und übertragen wird UTC. Ein unbekannter Name verhindert den Start. |
 | `TMDB_API_KEY` | leer | TMDB-API-Schlüssel (v3). Ordnet die IMDb-IDs der Apps beim Suchen von Titeln TMDB-IDs zu. Optional. |
 | `DEFAULT_CATALOG_URL` | `https://catalog.nuvio.tv/manifest.json` | Standardkatalog der Installation. |
 
-Nur Quellen von Admins dürfen private Adressen (LAN) erreichen. Der Container
-hat keine Einstellung, die das für alle Konten aufhebt, siehe
+Das Root-Konto braucht keine Einstellung: Es wird in der Weboberfläche mit dem
+Einrichtungscode aus dem Container-Log eingerichtet, siehe
+[Erste Einrichtung](/Tivio/de/guides/administration/#erste-einrichtung). Das
+frühere `TIVIO_BOOTSTRAP_ADMIN_EMAIL` gibt es nicht mehr und wird ignoriert;
+entferne es aus den Container-Einstellungen.
+
+Nur Root-Quellen dürfen private Adressen (LAN) erreichen. Der Container hat
+keine Einstellung, die das für alle Konten aufhebt, siehe
 [Welche Adressen Tivio erreichen darf](/Tivio/de/guides/sources/#welche-adressen-tivio-erreichen-darf).
 
 ## Übernahme aus der Nuvio Cloud

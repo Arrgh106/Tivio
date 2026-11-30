@@ -89,7 +89,9 @@ Everything lives in `/config`:
 | Data | Where |
 | --- | --- |
 | Accounts, profiles, add-ons, plugins, library, progress, settings, devices | Postgres (schemas `public`, `auth`) |
-| Sources, accesses and grants, profile assignments, add-on keys, admins, audit log | Postgres (schema `tivio`), credentials encrypted with `TIVIO_SECRET_KEY` |
+| Sources, accesses and grants, profile assignments, add-on keys, audit log | Postgres (schema `tivio`), credentials encrypted with `TIVIO_SECRET_KEY` |
+| Root account (user name, Argon2id password hash) and its sessions | Postgres (schema `tivio_private`; the sessions are not backed up) |
+| Setup code (only until Root exists) | `/config/tivio/setup-code` and the container log |
 | File metadata | Postgres (schema `storage`) |
 | Database files | `/config/postgres` |
 | Files (avatars, covers) | `/config/storage` |

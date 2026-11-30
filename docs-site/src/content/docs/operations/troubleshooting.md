@@ -96,7 +96,8 @@ This is expected with `ENABLE_ANONYMOUS_USERS=false`. Use the E-Mail tab. See
 
 ### “Address not allowed” on a source
 
-Only admin-owned sources may reach private (LAN) addresses. See
+Only Root sources may reach private (LAN) addresses. A home server belongs
+under **Administration → All sources → New source**. See
 [Which addresses Tivio may reach](/Tivio/guides/sources/#which-addresses-tivio-may-reach).
 
 ### Everyone is locked out after a few failed sign-ins
@@ -134,6 +135,36 @@ program. Publish another host port (`-p 8088:80`, or the **Web port** in the
 Unraid template) and point the reverse proxy at it. HTTPS mode needs ports
 `80` and `443`; if your reverse proxy holds them, use the default proxy mode,
 see [Behind an existing reverse proxy](/Tivio/install/external-proxy/).
+
+### Where is the setup code?
+
+The web UI shows the setup page until the Root account exists. The code is
+in the container log, in the line with `TIVIO EINRICHTUNGSCODE` (Unraid: the
+log icon of the container), or:
+
+```sh
+docker exec tivio tivio setup-code
+```
+
+Each start without Root makes a new code, so take the newest line. Too many
+wrong codes from one address are rate limited for a few minutes. See
+[First setup](/Tivio/guides/administration/#first-setup).
+
+### Root password forgotten
+
+```sh
+docker exec -it tivio tivio root-password
+```
+
+sets a new one and signs Root out everywhere, see
+[Reset the Root password](/Tivio/guides/administration/#reset-the-root-password).
+
+### The former admin account has no administration any more
+
+Since the Root account, no ordinary account has administration rights. Set
+up Root (the web UI shows the setup page after the update) and sign in with
+its user name. See
+[Upgrading from an older version](/Tivio/guides/administration/#upgrading-from-an-older-version).
 
 ### An invitation link says “link invalid or expired”
 

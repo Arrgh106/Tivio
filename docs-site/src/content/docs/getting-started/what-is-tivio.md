@@ -14,8 +14,9 @@ on the TV or the phone.
 
 ## What it does
 
-- **Accounts and profiles.** You, the operator, are the admin. You invite
-  people with an invitation link, so public sign-up stays off. Each account
+- **Accounts and profiles.** You, the operator, administer the server as
+  **Root**, an account of its own for the web UI only. You invite people
+  with an invitation link, so public sign-up stays off. Each account
   has up to 6 profiles, and its owner manages them.
 - **Sources and accesses.** An account owner adds Jellyfin, Plex and Xtream
   (IPTV VOD movies and series) servers. Each source has a pool of
@@ -24,15 +25,15 @@ on the TV or the phone.
   profiles that use them. Nothing is preselected, so a kids' profile never
   gets a source by accident.
 - **Submit and grant.** An owner can submit a source, with its pool of
-  accesses, to the admin. The admin accepts or rejects it and grants single
+  accesses, to Root. Root accepts or rejects it and grants single
   accesses to other accounts. Accounts never see each other: the owner only
   sees whether an access is free, theirs or granted to someone else, and the
   recipient sees the source's name and type, never its address or
   credentials.
-- **Administration.** The admin creates, bans and deletes accounts, hands out
-  invitation and reset links, makes other accounts admins, manages the
-  profiles, sources, grants and profile assignments of every account and
-  reads the audit log. Only the apps' private sync data stays out of reach.
+- **Administration.** Root creates, bans and deletes accounts, hands out
+  invitation and reset links, adds the servers of your home network as Root
+  sources and grants their accesses, manages the profiles, sources, grants
+  and profile assignments of every account and reads the audit log. Only the apps' private sync data stays out of reach.
 - **App sync data.** Add-ons, plugins, watch progress, library, collections,
   watched items, TV and mobile settings and devices of the Nuvio apps stay on
   your server. You can view and edit them in the web UI.

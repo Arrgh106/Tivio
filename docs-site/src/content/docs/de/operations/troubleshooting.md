@@ -97,7 +97,8 @@ E-Mail. Siehe
 
 ### „Adresse nicht erlaubt“ bei einer Quelle
 
-Nur Quellen von Admins dürfen private Adressen (LAN) erreichen. Siehe
+Nur Root-Quellen dürfen private Adressen (LAN) erreichen. Ein Server zu Hause
+gehört unter **Verwaltung → Alle Quellen → Neue Quelle**. Siehe
 [Welche Adressen Tivio erreichen darf](/Tivio/de/guides/sources/#welche-adressen-tivio-erreichen-darf).
 
 ### Nach ein paar fehlgeschlagenen Anmeldungen ist niemand mehr drin
@@ -137,6 +138,37 @@ Programm. Veröffentliche einen anderen Host-Port (`-p 8088:80` oder der
 Der HTTPS-Modus braucht die Ports `80` und `443`; hält dein Reverse Proxy sie,
 nimm den Standard-Proxy-Modus, siehe
 [Hinter einem vorhandenen Reverse Proxy](/Tivio/de/install/external-proxy/).
+
+### Wo steht der Einrichtungscode?
+
+Die Weboberfläche zeigt die Einrichtungsseite, bis es das Root-Konto gibt.
+Der Code steht im Container-Log, in der Zeile mit `TIVIO EINRICHTUNGSCODE`
+(Unraid: das Log-Symbol des Containers), oder:
+
+```sh
+docker exec tivio tivio setup-code
+```
+
+Jeder Start ohne Root erzeugt einen neuen Code, nimm also die neueste Zeile.
+Zu viele falsche Codes von einer Adresse werden für ein paar Minuten
+gebremst. Siehe
+[Erste Einrichtung](/Tivio/de/guides/administration/#erste-einrichtung).
+
+### Root-Passwort vergessen
+
+```sh
+docker exec -it tivio tivio root-password
+```
+
+setzt ein neues und meldet Root überall ab, siehe
+[Root-Passwort zurücksetzen](/Tivio/de/guides/administration/#root-passwort-zurücksetzen).
+
+### Das bisherige Admin-Konto hat keine Verwaltung mehr
+
+Seit es das Root-Konto gibt, hat kein normales Konto Verwaltungsrechte.
+Richte Root ein (nach dem Update zeigt die Weboberfläche die
+Einrichtungsseite) und melde dich mit seinem Benutzernamen an. Siehe
+[Umstieg von einer älteren Version](/Tivio/de/guides/administration/#umstieg-von-einer-älteren-version).
 
 ### Ein Einladungslink meldet „Dieser Link ist ungültig oder abgelaufen“
 

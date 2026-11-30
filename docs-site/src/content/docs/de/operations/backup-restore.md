@@ -18,7 +18,7 @@ Jede Sicherung ist ein Ordner unter `/config/backups/` mit dem Namen
 
 | Datei | Inhalt |
 | --- | --- |
-| `database.dump` | PostgreSQL-Daten (Konten, Sync-Daten der Apps, Storage-Metadaten und das Schema `tivio` mit Quellen, Zugängen, Vergaben, Zuweisungen, Add-on-Schlüsseln, Admins und Protokoll) |
+| `database.dump` | PostgreSQL-Daten (Konten, Sync-Daten der Apps, Storage-Metadaten und das Schema `tivio` mit Quellen, Zugängen, Vergaben, Zuweisungen, Add-on-Schlüsseln und Protokoll, dazu das Root-Konto mit Benutzername und Passwort-Hash, ohne seine Sitzungen) |
 | `storage.tar.gz` | Die hochgeladenen Dateien (Avatare, Cover) |
 | `storage-xattrs.jsonl` | Die Metadaten, die Storage an jeder Datei speichert (Content-Type, Cache-Control) und die das Archiv nicht aufnehmen kann |
 | `manifest.env` | Formatversion, Erstellungszeit, Git-Commit des Images, Zahl der Migrationen, die Migrationsstände von Storage und Auth und ein Schlüssel-Fingerabdruck |

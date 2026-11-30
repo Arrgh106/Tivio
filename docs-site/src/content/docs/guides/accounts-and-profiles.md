@@ -1,14 +1,15 @@
 ---
 title: Accounts and profiles
-description: The first admin, invitation and reset links, passwords and the up to six profiles of an account.
+description: Root and accounts, invitation and reset links, passwords and the up to six profiles of an account.
 ---
 
 An **account** belongs to one person and signs in with e-mail and password.
-The admin invites people; each account owner then manages their own account.
+Root, the administration account, invites people; each account owner then
+manages their own account.
 Each account has up to **6 profiles**, the same profiles the Nuvio apps show.
 Sources are assigned per profile, and only to the profiles you tick.
 
-Accounts never see each other. Only the admin sees the list of accounts.
+Accounts never see each other. Only Root sees the list of accounts.
 
 ## Public sign-up stays off
 
@@ -26,24 +27,21 @@ installation when `DISABLE_SIGNUP` is not `true`.
 `ENABLE_EMAIL_SIGNUP` stays `true`, because it also switches e-mail and
 password sign-in on.
 
-## The first admin
+## Root and your own account
 
-1. Create your own account once. With public sign-up off, either import it
-   with `docker exec -it tivio tivio import-account` (it creates the local
-   account through the admin API), or set the container variable
-   `DISABLE_SIGNUP=false`, sign up in a Nuvio app against this server, then
-   remove the variable again.
-2. Set the container variable `TIVIO_BOOTSTRAP_ADMIN_EMAIL=<that address>`
-   (**Admin e-mail** in the Unraid template) and recreate the container. At
-   every start Tivio makes this account a super admin if
-   exactly one confirmed, not banned account has that address. The log says
-   why if it does not.
-3. Once you are admin, you can empty the variable again. All further admins
-   and accounts are managed in the web UI.
+The server is administered by **Root**, an account of its own without
+profiles that you set up on the first visit of the web UI (see
+[First setup](/Tivio/guides/administration/#first-setup)). Root creates all
+accounts. To watch yourself, create an ordinary account for yourself as
+Root, or import your Nuvio Cloud account with
+`docker exec -it tivio tivio import-account`.
+
+Accounts have no administration rights, not even yours. Keep Root's
+password apart from your account's.
 
 ## Invitation and reset links
 
-New accounts are created by an admin under **Administration → Accounts** (see
+New accounts are created by Root under **Administration → Accounts** (see
 [Administration](/Tivio/guides/administration/)). The account gets a random
 password that nobody knows, and Tivio shows an **invitation link**. With it
 the person sets their own password. A forgotten password gets a **reset link**

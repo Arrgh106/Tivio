@@ -72,14 +72,23 @@ be read.
 Tivio runs as its own non-root user and is reached only through the
 container's Caddy.
 
+- **Root.** The one administration account is not an app account: it has
+  no GoTrue identity, so it cannot sign in to the apps, and no account has
+  administration rights. It is created once with a setup code that only the
+  container log and `docker exec tivio tivio setup-code` show (only until
+  Root exists, never in a backup), and its password is reset only with
+  `docker exec -it tivio tivio root-password`, which ends every Root
+  session. Its password is stored as an Argon2id hash. Use a long random
+  password.
 - **Sign-in limits.** Failed sign-ins and invitation attempts are limited per
-  e-mail address and per client IP. The client IP comes from
+  e-mail address and per client IP. Root sign-ins and setup codes are
+  limited per client IP, so strangers cannot lock Root out. The client IP comes from
   `X-Forwarded-For`, so [`TIVIO_PROXY_HOPS`](/Tivio/reference/configuration/#tivio_proxy_hops)
   must match the number of proxies.
 - **Invitation and reset links** work once and expire. Proxies may log them;
   keep access logs private.
 - **Source credentials** are encrypted with AES-256-GCM, bound to their row.
-  Nobody can read them back in the web UI, not even the admin; they can only
+  Nobody can read them back in the web UI, not even Root; they can only
   be replaced. The Jellyfin admin API key of a source never leaves the
   server, and Jellyfin passwords are not stored at all.
 - **Accounts stay apart.** No account sees another account's name, e-mail or
@@ -87,11 +96,11 @@ container's Caddy.
   theirs or granted to someone else; a recipient sees the source's name and
   type, never its address, owner or credentials.
 - **Profiles are ticked explicitly.** No source reaches a profile unless its
-  owner or the admin chose it for that profile.
-- **Network access.** Sources of non-admin accounts may only reach public
-  addresses, checked after DNS resolution, without following redirects, also
-  after the admin accepted them. Only admin-owned sources (including those
-  the admin creates for an account) may reach private addresses. See
+  owner or Root chose it for that profile.
+- **Network access.** Sources of accounts may only reach public addresses,
+  checked after DNS resolution, without following redirects, also after
+  Root accepted them or created them for the account. Only Root sources may
+  reach private addresses. See
   [Sources](/Tivio/guides/sources/#which-addresses-tivio-may-reach).
 
 ## The add-on and direct play

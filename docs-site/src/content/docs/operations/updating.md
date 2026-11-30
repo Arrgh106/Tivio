@@ -37,6 +37,14 @@ description: Back up first, pull the new image and recreate the container; migra
    docker exec tivio tivio doctor
    ```
 
+:::note[Update to the Root account]
+The first start of a version with the Root account (December 2026) puts the
+web UI into setup mode: set up Root with the setup code from the log. The
+former admin account becomes an ordinary account, and its sources stay its
+own. See
+[Upgrading from an older version](/Tivio/guides/administration/#upgrading-from-an-older-version).
+:::
+
 ## Image tags
 
 `ghcr.io/arrgh106/tivio:latest` is the current version of `main`. Every

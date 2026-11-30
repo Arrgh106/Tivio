@@ -50,14 +50,18 @@ dem Fernseher oder Handy musst du nichts einrichten.
   Plex-Token oder Xtream-Login), und du hakst die Profile an, die sie nutzen.
   Vorausgewählt ist nichts, Kinderprofile bekommen also nur, was du für sie
   auswählst.
-- **Einreichen und Vergeben.** Kontoinhaber können eine Quelle beim
-  Super-Admin einreichen. Er nimmt sie an oder lehnt sie ab und vergibt
-  einzelne Zugänge an andere Konten. Konten sehen sich gegenseitig nie: Der
-  Inhaber sieht nur, ob ein Zugang frei, an ihn vergeben oder verteilt ist.
-- **Verwaltung.** Der Super-Admin verwaltet alle Konten mit Einladungs- und
-  Reset-Links, sperrt Konten, vergibt Admin-Rechte, verwaltet Profile,
-  Quellen und Vergaben jedes Kontos und hat ein Protokoll der Änderungen. Die
-  privaten Sync-Daten der Apps bleiben ihm verschlossen.
+- **Einreichen und Vergeben.** Kontoinhaber können eine Quelle bei Root
+  einreichen. Root nimmt sie an oder lehnt sie ab und vergibt einzelne
+  Zugänge an andere Konten. Konten sehen sich gegenseitig nie: Der Inhaber
+  sieht nur, ob ein Zugang frei, an ihn vergeben oder verteilt ist.
+- **Root verwaltet, Konten schauen.** Ein Root-Konto, beim ersten Aufruf mit
+  einem Code aus dem Container-Log eingerichtet, verwaltet den Server: Es
+  legt Konten mit Einladungs- und Reset-Links an und sperrt sie, trägt die
+  Server deines Heimnetzes als Root-Quellen ein und vergibt ihre Zugänge,
+  verwaltet Profile, Quellen und Vergaben jedes Kontos und hat ein Protokoll
+  der Änderungen. Root hat keine Profile und kann sich nicht in den Apps
+  anmelden; Konten haben keine Verwaltungsrechte. Die privaten Sync-Daten der
+  Apps bleiben Root verschlossen.
 - **Sync-Daten der Apps.** Add-ons, Plugins, Wiedergabefortschritt,
   Bibliothek, Sammlungen, Gesehenes, TV- und Handy-Einstellungen und Geräte
   bleiben auf deinem Server.
@@ -77,7 +81,10 @@ Domain, die auf ihn zeigt. Auf Unraid legst du den Container mit der Vorlage
 jedem anderen Docker-Host:
 
 ```sh
-docker run -d --name tivio --restart unless-stopped --stop-timeout 60   -p 8080:80 -v /srv/tivio:/config   -e TIVIO_DOMAIN=tivio.example.com -e PUID=1000 -e PGID=1000   ghcr.io/arrgh106/tivio:latest
+docker run -d --name tivio --restart unless-stopped --stop-timeout 60 \
+  -p 8080:80 -v /srv/tivio:/config \
+  -e TIVIO_DOMAIN=tivio.example.com -e PUID=1000 -e PGID=1000 \
+  ghcr.io/arrgh106/tivio:latest
 ```
 
 Lass den Proxy auf `http://<Host-IP>:8080` zeigen und halte diesen Port für
@@ -85,9 +92,20 @@ alle außer dem Proxy geschlossen. Danach:
 
 ```sh
 docker exec tivio tivio doctor --public
-docker exec tivio tivio credentials
+docker exec tivio tivio setup-code   # der Einrichtungscode, auch in docker logs tivio
 # danach https://tivio.example.com/manage öffnen
 ```
+
+Der erste Aufruf führt zur Einrichtung: Code eingeben und Benutzername und
+Passwort des **Root**-Kontos wählen (nimm ein langes, zufälliges Passwort,
+etwa aus einem Passwort-Manager). Ab dann meldet sich Root mit seinem
+Benutzernamen an; ein vergessenes Root-Passwort setzt
+`docker exec -it tivio tivio root-password` zurück. Als Root legst du die
+Konten an und trägst deine Quellen ein, siehe
+[Verwaltung](https://arrgh106.github.io/Tivio/de/guides/administration/).
+Auch ein Update einer älteren Installation führt zur Einrichtung: Das
+bisherige Admin-Konto wird ein normales Konto, und seine Quellen bleiben
+seine eigenen.
 
 ## So funktioniert es
 

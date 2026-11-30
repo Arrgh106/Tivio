@@ -1,22 +1,23 @@
 ---
 title: "Sharing sources: submit and grant"
-description: Submit a source with its pool of accesses to the admin, who accepts it and grants single accesses to other accounts.
+description: Submit a source with its pool of accesses to Root, who accepts it and grants single accesses to other accounts.
 ---
 
 Accounts on a Tivio server never share sources with each other directly.
-Instead, an account owner **submits** a source to the admin. The admin
+Instead, an account owner **submits** a source to Root. Root
 **accepts** or **rejects** it and **grants** single accesses to other
 accounts. The owner of those accounts then ticks the profiles that use them.
 
-The same model covers the admin's own servers: the admin's sources are
-accepted from the start, and the admin grants their accesses to any account.
+The same model covers the servers of Root:
+[Root sources](/Tivio/guides/administration/#root-sources) are accepted from
+the start, and Root grants their accesses to any account.
 
 ## Submit a source
 
 1. Add the source and its accesses as described in
    [Sources](/Tivio/guides/sources/#accesses). Add one access for each account
    or person that should get the source, for example “guest1” and “guest2”.
-   These accesses are the **pool** the admin hands out.
+   These accesses are the **pool** Root hands out.
 2. On the source page, under **Status**, click **Submit**. The status changes
    to **Submitted**.
 
@@ -28,15 +29,15 @@ keep working.
 - After a **rejection**, you keep using the source yourself and can
   **Submit again**.
 - If you change the address or the admin API key of an accepted source, it
-  goes back to **Submitted**, and grants to other accounts go. The admin has
-  to accept it again.
+  goes back to **Submitted**, and grants to other accounts go. Root has to
+  accept it again.
 
 You do not learn who gets your accesses. On the source page, an access shows
 only **Free**, **Granted to you** or **Granted to someone else**.
 
-## Accept and grant (admin)
+## Accept and grant (Root)
 
-Admins see **Administration → Submissions**, with a counter in the navigation
+Root sees **Administration → Submissions**, with a counter in the navigation
 while submissions are open. Each entry shows the source's name, type, owner,
 address and number of accesses.
 
@@ -51,8 +52,7 @@ address and number of accesses.
    owner does that under **Sources → Sources granted to you**.
 
 **Take back** removes a grant; the account's profiles that used the access
-lose the source. The admin can add accesses to their own and to accepted
-sources, can rename a source and change its addresses, but can never read
+lose the source. Root can add accesses to its own and to accepted sources, can rename a source and change its addresses, but can never read
 stored credentials, only replace them. Only the owner can delete an access of
 a submitted source.
 
@@ -68,13 +68,14 @@ Banned accounts cannot be granted accesses.
   disappears from its profiles at once, without a notice. The audit log has an
   entry.
 
-## Create a source for an account (admin)
+## Create a source for an account (Root)
 
-Under **Administration → Accounts → Manage sources → Add source**, the admin
-can set up a source that belongs to another account. It is accepted right
-away, so the admin can add and grant accesses at once. The account can
-withdraw it at any time. Such a source counts as admin-owned for the network
-rules and may use internal (LAN) addresses.
+Under **Administration → Accounts → Manage sources → Add source**, Root can
+set up a source that belongs to an account. It is accepted right away, so
+Root can add and grant accesses at once. The account can withdraw it at any
+time. It is the account's source and follows the network rules for accounts:
+public addresses only. A server in your home network becomes a
+[Root source](/Tivio/guides/administration/#root-sources) instead.
 
 :::caution[Privacy limit of direct play]
 Streams go **directly** from the media server to the device. Tivio does not

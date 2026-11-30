@@ -31,7 +31,6 @@ and for everything that is the same on every host.
    | Web port | a free host port, for example `8080`, or `8088` if `8080` is taken; the container port is `80` |
    | Config / data | `/mnt/cache/appdata/tivio-aio` |
    | Domain | `tivio.example.com`, the host name of your reverse proxy, without `https://` |
-   | Admin e-mail | leave empty for now, see [First admin](/Tivio/install/all-in-one/#first-admin) |
 
    Everything else can stay as it is. `PUID` 99 and `PGID` 100 are Unraid's
    `nobody:users`. The template contains no secrets: Tivio generates its keys
@@ -39,6 +38,11 @@ and for everything that is the same on every host.
 4. Click **Apply**. The first start takes a minute: the database is
    initialised and the migrations run. The container is ready when
    `docker exec tivio tivio doctor` reports no failure.
+5. Click the container's log icon on the Docker page and look for the line
+   with `TIVIO EINRICHTUNGSCODE`: that is the **setup code** for the Root
+   account (or run `docker exec tivio tivio setup-code`). Open the web UI
+   through your domain (below) and set up Root with it, see
+   [Set up Root](/Tivio/install/all-in-one/#set-up-root).
 
 ### Open the web UI through your domain
 
@@ -121,6 +125,7 @@ Take a backup first (`docker exec tivio tivio backup`). See
 
 ## Next steps
 
-- [Create the first admin](/Tivio/install/all-in-one/#first-admin).
+- [Set up Root](/Tivio/install/all-in-one/#set-up-root), then create the
+  accounts and [Root sources](/Tivio/guides/administration/#root-sources).
 - [Connect the apps](/Tivio/guides/connect-apps/).
 - Adjust [the settings](/Tivio/reference/configuration/) if needed.

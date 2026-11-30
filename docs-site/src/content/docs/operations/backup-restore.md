@@ -17,7 +17,7 @@ Each backup is a folder under `/config/backups/`, named
 
 | File | Content |
 | --- | --- |
-| `database.dump` | PostgreSQL data (accounts, app sync data, Storage metadata and the `tivio` schema with sources, accesses, grants, assignments, add-on keys, admins and audit log) |
+| `database.dump` | PostgreSQL data (accounts, app sync data, Storage metadata and the `tivio` schema with sources, accesses, grants, assignments, add-on keys and audit log, and the Root account with its user name and password hash, without its sessions) |
 | `storage.tar.gz` | The uploaded files (avatars, covers) |
 | `storage-xattrs.jsonl` | The metadata Storage keeps on each file (Content-Type, Cache-Control), which the archive cannot hold |
 | `manifest.env` | Format version, creation time, Git commit of the image, migration count, the migration levels of Storage and Auth, and a key fingerprint |

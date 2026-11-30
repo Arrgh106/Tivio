@@ -111,26 +111,33 @@ Set `TIVIO_PUBLIC_URL` (for example `http://192.168.1.10:8080`) instead of
 `TIVIO_PROXY_HOPS=1`. The web UI is then opened at exactly that address
 (`http://192.168.1.10:8080/manage`).
 
-## First admin
+## Set up Root
 
-Public sign-up is off, so the first account needs a detour, the same as in
-[Accounts and profiles](/Tivio/guides/accounts-and-profiles/#the-first-admin):
+The server is administered by **Root**, an account of its own for the web UI
+(no profiles, no sign-in in the apps). On the first start the container
+writes a **setup code** to its log, in a line with
+`TIVIO EINRICHTUNGSCODE`:
 
-1. Create your own account. Either import it from the official Nuvio cloud:
+```sh
+docker logs tivio
+docker exec tivio tivio setup-code   # prints only the code
+```
 
-   ```sh
-   docker exec -it tivio tivio import-account
-   ```
+Open the web UI at the public address (`https://<your domain>/manage`, or
+your `TIVIO_PUBLIC_URL` followed by `/manage`; `tivio credentials` prints
+it). Until Root exists, every page leads to the setup page: enter the code,
+a user name (for example `root`) and a long random password, for example
+from a password manager. Root then signs in on the normal sign-in page with
+its user name. A forgotten Root password:
 
-   or add the variable `DISABLE_SIGNUP` with the value `false` to the
-   container, sign up in a Nuvio app against this server, and then remove the
-   variable again.
-2. Set the variable `TIVIO_BOOTSTRAP_ADMIN_EMAIL` (**Admin e-mail** in the
-   Unraid template) to that address and recreate the container. At every
-   start this account becomes super admin if it is confirmed and not banned.
-3. Open the web UI at the public address (`https://<your domain>/manage`,
-   or your `TIVIO_PUBLIC_URL` followed by `/manage`; `tivio credentials`
-   prints it), sign in and empty the variable again.
+```sh
+docker exec -it tivio tivio root-password
+```
+
+Details: [Administration](/Tivio/guides/administration/#first-setup). Root
+creates all other accounts with invitation links. To bring your own Nuvio
+Cloud account along, import it with
+`docker exec -it tivio tivio import-account`.
 
 `docker exec tivio tivio credentials` prints the backend address and
 the publishable key for the apps, see [Connect the apps](/Tivio/guides/connect-apps/).
@@ -204,7 +211,9 @@ line). Any name that is not a setting of the configuration page is skipped
 with a warning in the log. Secrets are generated and kept in
 `/config/secrets.env`. Keep a copy of `/config`, or at least of this file,
 with your backups: without `TIVIO_SECRET_KEY` the stored source credentials
-cannot be read.
+cannot be read. Such a copy may contain `/config/tivio/setup-code` while Root
+is not set up yet; that code is useless once Root exists, and each start
+without Root makes a new one.
 
 ## Owners in `/config`
 
@@ -217,6 +226,7 @@ The container sets the owners in `/config` on every start:
 | `storage` | 9103:9103 |
 | `caddy` | 9106:9106 |
 | `cache` | 9105:9105 |
+| `tivio` (the setup code until Root exists) | 9107:9107 |
 
 The `.env` files directly in `/config` (`secrets.env`, `overrides.env`,
 `import.env`) must belong to `PUID`, or to another ordinary user of the host,
@@ -231,7 +241,7 @@ chown 99:100 /mnt/cache/appdata/tivio-aio/overrides.env
 ```
 
 The container takes a service folder (`postgres`, `storage`, `caddy`,
-`cache`) only in two cases: the folder already belongs to that service, or it
+`cache`, `tivio`) only in two cases: the folder already belongs to that service, or it
 is empty (new, or a folder you made in advance). An empty folder of someone
 else is removed and created again for the service, so its permissions and
 ACLs do not carry over. The container also removes ACLs inside the service
@@ -256,6 +266,7 @@ chown -R 100:101 /mnt/cache/appdata/tivio-aio/postgres
 chown -R 9103:9103 /mnt/cache/appdata/tivio-aio/storage
 chown -R 9106:9106 /mnt/cache/appdata/tivio-aio/caddy
 chown -R 9105:9105 /mnt/cache/appdata/tivio-aio/cache
+chown -R 9107:9107 /mnt/cache/appdata/tivio-aio/tivio
 ```
 
 Then start the container again. To move `/config` to another host, copy it

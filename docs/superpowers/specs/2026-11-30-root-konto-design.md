@@ -20,6 +20,7 @@ Heute ist der Super-Admin ein ganz normales Konto mit Profilen, das über `TIVIO
 - Root lässt sich nicht löschen, nur sein Passwort zurücksetzen.
 - Der Umbau ist eine Einbahnstraße (Testumgebung, niemand sonst nutzt Tivio).
 - Seiten, die Root nicht braucht (Profile, Sync-Seiten …), werden in der Root-Oberfläche **gar nicht angezeigt** – keine Umleitung, kein Menüeintrag. Direkt aufgerufen antworten sie für Root mit „nicht gefunden“.
+  - **Ausnahme Einstieg (angenommen nach Task 3):** `/manage` ist der Einstieg der Weboberfläche (auch `/` leitet dorthin). Für Root leitet `/manage` mit 303 auf die Verwaltungsübersicht `/manage/verwaltung` weiter, statt 404 zu antworten; sonst bekäme Root beim Aufruf der Domain „nicht gefunden“. Alle anderen Nutzerseiten bleiben für Root 404.
 
 ## Ziele
 
@@ -33,7 +34,7 @@ Heute ist der Super-Admin ein ganz normales Konto mit Profilen, das über `TIVIO
 3. **Root-Oberfläche:**
    - Kein Profilmenü, keine Sync-Seiten (Fortschritt, Bibliothek …), keine eigenen Quellen-Zugänge zum Schauen.
    - Obere Leiste: „tivio“, Mond, Knopf „Root“ mit Menü (Verwaltung, GitHub, Abmelden).
-   - Startseite nach der Anmeldung ist die Verwaltung: Konten (anlegen, sperren, löschen, Profil-PIN zurücksetzen), Einreichungen, Alle Quellen (inkl. Zugänge/Vergaben), Protokoll – alles, was der Super-Admin heute darf. Private Sync-Daten der Nutzer bleiben wie heute außen vor.
+   - Startseite nach der Anmeldung (und Ziel von `/manage`) ist die Verwaltung: Konten (anlegen, sperren, löschen, Profil-PIN zurücksetzen), Einreichungen, Alle Quellen (inkl. Zugänge/Vergaben), Protokoll – alles, was der Super-Admin heute darf. Private Sync-Daten der Nutzer bleiben wie heute außen vor.
 4. **Nutzerkonten:** Haben keinerlei Verwaltungsrechte mehr. Der Menüpunkt „Verwaltung“ entfällt für sie; alle Admin-Routen prüfen serverseitig, dass eine Root-Sitzung vorliegt.
 5. **Passwort-Reset für Root:** `docker exec tivio tivio root-password` (fragt neues Passwort ab oder erzeugt eines und zeigt es einmal an); meldet alle Root-Sitzungen ab.
 6. **Bestehende Installationen (auch der Server des Betreibers):**

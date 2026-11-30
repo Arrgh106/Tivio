@@ -1,16 +1,15 @@
 ---
 title: Konten und Profile
-description: Der erste Admin, Einladungs- und Reset-Links, Passwörter und die bis zu sechs Profile eines Kontos.
+description: Root und Konten, Einladungs- und Reset-Links, Passwörter und die bis zu sechs Profile eines Kontos.
 ---
 
 Ein **Konto** gehört einer Person und meldet sich mit E-Mail und Passwort
-an. Der Super-Admin lädt die Leute ein; danach verwaltet jeder Kontoinhaber
-sein Konto selbst. Jedes Konto hat bis zu **6 Profile**, dieselben Profile,
+an. Root, das Verwaltungskonto, lädt die Leute ein; danach verwaltet jeder
+Kontoinhaber sein Konto selbst. Jedes Konto hat bis zu **6 Profile**, dieselben Profile,
 die auch die Nuvio-Apps zeigen. Quellen werden pro Profil zugewiesen, und
 zwar nur den Profilen, die du anhakst.
 
-Konten sehen sich gegenseitig nie. Die Liste der Konten sieht nur der
-Super-Admin.
+Konten sehen sich gegenseitig nie. Die Liste der Konten sieht nur Root.
 
 ## Die öffentliche Registrierung bleibt aus
 
@@ -29,24 +28,21 @@ Installation mit Domain, wenn
 `DISABLE_SIGNUP` nicht `true` ist. `ENABLE_EMAIL_SIGNUP` bleibt `true`, denn
 es schaltet auch die Anmeldung mit E-Mail und Passwort ein.
 
-## Der erste Admin
+## Root und dein eigenes Konto
 
-1. Leg dein eigenes Konto einmal an. Bei ausgeschalteter Registrierung
-   übernimmst du es entweder mit `docker exec -it tivio tivio import-account`
-   (das legt das lokale Konto über die Admin-API an), oder du setzt die
-   Container-Variable `DISABLE_SIGNUP=false`, registrierst dich in einer
-   Nuvio-App bei diesem Server und entfernst die Variable danach wieder.
-2. Setz die Container-Variable `TIVIO_BOOTSTRAP_ADMIN_EMAIL=<diese Adresse>`
-   (**Admin e-mail** in der Unraid-Vorlage) und erstelle den Container neu.
-   Bei jedem Start macht Tivio dieses Konto zum Super-Admin,
-   wenn genau ein bestätigtes, nicht gesperrtes Konto diese Adresse hat. Klappt
-   das nicht, steht der Grund im Log.
-3. Sobald du Admin bist, kannst du die Variable wieder leeren. Alle weiteren
-   Admins und Konten verwaltest du in der Weboberfläche.
+Verwaltet wird der Server von **Root**, einem eigenen Konto ohne Profile,
+das du beim ersten Aufruf der Weboberfläche einrichtest (siehe
+[Erste Einrichtung](/Tivio/de/guides/administration/#erste-einrichtung)).
+Root legt alle Konten an. Willst du selbst schauen, legst du dir als Root ein
+normales Konto an oder übernimmst dein Nuvio-Cloud-Konto mit
+`docker exec -it tivio tivio import-account`.
+
+Konten haben keine Verwaltungsrechte, auch deines nicht. Nimm für Root ein
+anderes Passwort als für dein Konto.
 
 ## Einladungslinks und Reset-Links
 
-Neue Konten legt ein Admin unter **Verwaltung → Konten** an (siehe
+Neue Konten legt Root unter **Verwaltung → Konten** an (siehe
 [Verwaltung](/Tivio/de/guides/administration/)). Das Konto bekommt ein
 zufälliges Passwort, das niemand kennt, und Tivio zeigt einen
 **Einladungslink** an. Damit legt die Person ihr eigenes Passwort fest. Bei

@@ -1,25 +1,25 @@
 ---
 title: "Quellen teilen: Einreichen und Vergeben"
-description: Eine Quelle samt Zugangsvorrat beim Super-Admin einreichen, der sie annimmt und einzelne Zugänge an andere Konten vergibt.
+description: Eine Quelle samt Zugangsvorrat bei Root einreichen, das sie annimmt und einzelne Zugänge an andere Konten vergibt.
 ---
 
 Konten auf einem Tivio-Server teilen Quellen nie direkt miteinander.
-Stattdessen **reicht** ein Kontoinhaber eine Quelle beim Super-Admin **ein**.
-Der Super-Admin **nimmt** sie **an** oder **lehnt** sie **ab** und **vergibt**
+Stattdessen **reicht** ein Kontoinhaber eine Quelle bei Root **ein**. Root
+**nimmt** sie **an** oder **lehnt** sie **ab** und **vergibt**
 einzelne Zugänge an andere Konten. Deren Inhaber hakt dann die Profile an, die
 sie nutzen.
 
-Dasselbe Modell gilt für die eigenen Server des Super-Admins: Seine Quellen
-sind von Anfang an angenommen, und er vergibt ihre Zugänge an beliebige
-Konten.
+Dasselbe Modell gilt für die Server von Root:
+[Root-Quellen](/Tivio/de/guides/administration/#root-quellen) sind von Anfang
+an angenommen, und Root vergibt ihre Zugänge an beliebige Konten.
 
 ## Eine Quelle einreichen
 
 1. Lege die Quelle und ihre Zugänge an, wie unter
    [Quellen](/Tivio/de/guides/sources/#zugänge) beschrieben. Lege für jedes
    Konto oder jede Person, die die Quelle bekommen soll, einen Zugang an, zum
-   Beispiel „gast1“ und „gast2“. Diese Zugänge sind der **Vorrat**, den der
-   Super-Admin verteilt.
+   Beispiel „gast1“ und „gast2“. Diese Zugänge sind der **Vorrat**, den Root
+   verteilt.
 2. Klicke auf der Seite der Quelle unter **Status** auf **Einreichen**. Der
    Status wechselt zu **Eingereicht**.
 
@@ -32,14 +32,14 @@ Vergaben und Zuweisungen weiter.
   **erneut einreichen**.
 - Änderst du Adresse oder Admin-API-Schlüssel einer angenommenen Quelle, geht
   sie zurück auf **Eingereicht**, und Vergaben an andere Konten fallen weg.
-  Der Super-Admin muss sie erneut annehmen.
+  Root muss sie erneut annehmen.
 
 Wer deine Zugänge bekommt, erfährst du nicht. Auf der Seite der Quelle zeigt
 ein Zugang nur **Frei**, **An dich vergeben** oder **Verteilt**.
 
-## Annehmen und vergeben (Super-Admin)
+## Annehmen und vergeben (Root)
 
-Super-Admins sehen **Verwaltung → Einreichungen**, mit einer Zahl in der
+Root sieht **Verwaltung → Einreichungen**, mit einer Zahl in der
 Navigation, solange Einreichungen offen sind. Jeder Eintrag zeigt Name, Typ,
 Inhaber, Adresse und Zahl der Zugänge der Quelle.
 
@@ -54,8 +54,8 @@ Inhaber, Adresse und Zahl der Zugänge der Quelle.
    Kontoinhaber selbst unter **Quellen → Dir vergebene Quellen**.
 
 **Zurücknehmen** löst eine Vergabe; Profile des Kontos, die den Zugang nutzen,
-verlieren die Quelle. Der Super-Admin kann bei eigenen und angenommenen
-Quellen Zugänge anlegen, Name und Adressen jeder Quelle ändern, gespeicherte
+verlieren die Quelle. Root kann bei eigenen und angenommenen Quellen Zugänge
+anlegen, Name und Adressen jeder Quelle ändern, gespeicherte
 Zugangsdaten aber nie lesen, nur überschreiben. Zugänge einer eingereichten
 Quelle löschen kann nur der Inhaber.
 
@@ -71,13 +71,15 @@ Gesperrte Konten können keine Zugänge erhalten.
   gelöscht), verschwindet die Quelle sofort und ohne Hinweis aus seinen
   Profilen. Im Protokoll steht ein Eintrag.
 
-## Eine Quelle für ein Konto anlegen (Super-Admin)
+## Eine Quelle für ein Konto anlegen (Root)
 
-Unter **Verwaltung → Konten → Quellen verwalten → Quelle hinzufügen** legt der
-Super-Admin eine Quelle an, die einem anderen Konto gehört. Sie ist sofort
-angenommen, er kann also gleich Zugänge anlegen und vergeben. Das Konto kann
-sie jederzeit zurückziehen. Für die Netzwerkregeln gilt sie als Admin-Quelle
-und darf interne (LAN-)Adressen nutzen.
+Unter **Verwaltung → Konten → Quellen verwalten → Quelle hinzufügen** legt
+Root eine Quelle an, die einem Konto gehört. Sie ist sofort angenommen, Root
+kann also gleich Zugänge anlegen und vergeben. Das Konto kann sie jederzeit
+zurückziehen. Es ist die Quelle des Kontos, und für sie gelten die
+Netzwerkregeln für Konten: nur öffentliche Adressen. Ein Server in deinem
+Heimnetz wird stattdessen eine
+[Root-Quelle](/Tivio/de/guides/administration/#root-quellen).
 
 :::caution[Datenschutzgrenze der direkten Wiedergabe]
 Streams laufen **direkt** vom Medienserver zum Gerät. Tivio leitet sie nicht

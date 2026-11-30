@@ -49,14 +49,17 @@ the TV or the phone.
   source has a pool of accesses (a Jellyfin user, a Plex token or an Xtream
   login each), and you tick the profiles that use them. Nothing is
   preselected, so kids' profiles only get what you choose for them.
-- **Submit and grant.** Account owners can submit a source to the admin. The
-  admin accepts or rejects it and grants single accesses to other accounts.
+- **Submit and grant.** Account owners can submit a source to Root. Root
+  accepts or rejects it and grants single accesses to other accounts.
   Accounts never see each other: an owner only sees whether an access is
   free, theirs or granted to someone else.
-- **Administration.** The admin manages all accounts with invite and reset
-  links, bans accounts, grants admin rights, manages every account's
-  profiles, sources and grants, and has an audit log. The apps' private
-  sync data stays out of reach.
+- **Root administers, accounts watch.** One Root account, set up on the first
+  visit with a code from the container log, administers the server: it
+  creates and bans accounts with invite and reset links, adds the servers of
+  your home network as Root sources and grants their accesses, manages every
+  account's profiles, sources and grants, and has an audit log. Root has no
+  profiles and cannot sign in to the apps; accounts have no administration
+  rights. The apps' private sync data stays out of reach.
 - **App sync data.** Add-ons, plugins, watch progress, library, collections,
   watched items, TV and mobile settings and devices stay on your server.
 - **A managed add-on per profile.** Tivio installs a Stremio-protocol add-on
@@ -75,7 +78,10 @@ that points at it. On Unraid, add the template
 Docker host:
 
 ```sh
-docker run -d --name tivio --restart unless-stopped --stop-timeout 60   -p 8080:80 -v /srv/tivio:/config   -e TIVIO_DOMAIN=tivio.example.com -e PUID=1000 -e PGID=1000   ghcr.io/arrgh106/tivio:latest
+docker run -d --name tivio --restart unless-stopped --stop-timeout 60 \
+  -p 8080:80 -v /srv/tivio:/config \
+  -e TIVIO_DOMAIN=tivio.example.com -e PUID=1000 -e PGID=1000 \
+  ghcr.io/arrgh106/tivio:latest
 ```
 
 Point the proxy at `http://<host IP>:8080` and keep that port closed to
@@ -83,9 +89,19 @@ everyone but the proxy. Then:
 
 ```sh
 docker exec tivio tivio doctor --public
-docker exec tivio tivio credentials
+docker exec tivio tivio setup-code   # the setup code, also in docker logs tivio
 # then open https://tivio.example.com/manage
 ```
+
+The first visit leads to the setup page: enter the code and choose the user
+name and password of the **Root** account (use a long random password, for
+example from a password manager). Root signs in with its user name from then
+on; a forgotten Root password is reset with
+`docker exec -it tivio tivio root-password`. As Root, create the accounts and
+add your sources, see
+[Administration](https://arrgh106.github.io/Tivio/guides/administration/).
+Updating an older installation also leads to the setup page: the former admin
+account becomes an ordinary account, and its sources stay its own.
 
 ## How it works
 

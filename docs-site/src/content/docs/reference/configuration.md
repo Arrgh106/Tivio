@@ -79,13 +79,18 @@ without the proxy, so keep that port closed to them, see
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `TIVIO_BOOTSTRAP_ADMIN_EMAIL` | empty | Existing account that becomes super admin at startup. It must be confirmed and not banned, and the only account with that address. Empty it once an admin exists. |
 | `TIVIO_TIMEZONE` | `Europe/Berlin` (or `TZ`) | IANA zone in which the web UI shows and accepts all times. Stored and sent as UTC. An unknown name stops the start. |
 | `TMDB_API_KEY` | empty | TMDB v3 API key. Maps the IMDb ids the apps send to TMDB ids when looking up titles. Optional. |
 | `DEFAULT_CATALOG_URL` | `https://catalog.nuvio.tv/manifest.json` | Default catalog of the installation. |
 
-Only admin-owned sources may reach private (LAN) addresses. The container
-has no setting that lifts this for all accounts, see
+The Root account needs no setting: it is set up in the web UI with the setup
+code from the container log, see
+[First setup](/Tivio/guides/administration/#first-setup). The former
+`TIVIO_BOOTSTRAP_ADMIN_EMAIL` no longer exists and is ignored; remove it
+from the container settings.
+
+Only Root sources may reach private (LAN) addresses. The container has no
+setting that lifts this for all accounts, see
 [Which addresses Tivio may reach](/Tivio/guides/sources/#which-addresses-tivio-may-reach).
 
 ## Nuvio Cloud import

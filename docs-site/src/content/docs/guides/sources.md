@@ -9,8 +9,8 @@ A **source** is one of your media servers. Tivio supports **Jellyfin**,
 to your profiles.
 
 The **Sources** page lists your own sources with their status, address,
-accesses and profiles, and below them the **Sources granted to you** by the
-admin. Of those you see the name, the type and your accesses, but neither the
+accesses and profiles, and below them the **Sources granted to you** by
+Root. Of those you see the name, the type and your accesses, but neither the
 address nor the credentials.
 
 ## Addresses
@@ -29,17 +29,17 @@ Each source has two addresses:
 Tivio fetches data from the servers you configure. So that an account cannot
 use it to probe your network:
 
-- Sources of **non-admin** accounts may only reach **public** addresses. This
+- Sources of **accounts** may only reach **public** addresses. This
   is checked after DNS resolution. Private, loopback and link-local addresses
   are refused, and redirects are not followed. The connection test then says
   “Address not allowed”.
-- Only **admins** can set an internal address, and only sources owned by an
-  admin may reach private (LAN) addresses.
+- Only **Root sources** may have an internal address and reach private (LAN)
+  addresses.
 
-Admin-owned sources can always use LAN addresses, so an admin who adds their
-own servers does not need anything else. This also holds for sources the
-admin creates for another account. A source of a non-admin account stays
-limited to public addresses even after the admin accepts it.
+So Root adds the servers of your home network as its own sources (see
+[Root sources](/Tivio/guides/administration/#root-sources)) and needs
+nothing else. A source of an account stays limited to public addresses even
+after Root accepts it, also when Root created it for that account.
 
 #### No switch for all accounts
 
@@ -70,7 +70,7 @@ shows its state:
 | --- | --- |
 | Free | Nobody uses it yet |
 | Granted to you | You can choose it for your own profiles |
-| Granted to someone else | The admin granted it to another account. You never see which one |
+| Granted to someone else | Root granted it to another account. You never see which one |
 
 **Grant to me** takes a free access for your own account, **Take back** frees
 it again (profiles that use it lose the source). **Replace** overwrites the
@@ -120,12 +120,12 @@ Every source has a status, shown on its page:
 | Status | Meaning |
 | --- | --- |
 | Private | Only you use it |
-| Submitted | Waiting for the admin's decision |
-| Accepted | The admin may grant its accesses to other accounts |
-| Rejected | The admin said no. You keep using it and can submit it again |
+| Submitted | Waiting for Root's decision |
+| Accepted | Root may grant its accesses to other accounts |
+| Rejected | Root said no. You keep using it and can submit it again |
 
-Your own grants and assignments keep working in every status. Sources of an
-admin are always accepted. To share a source with other accounts, see
+Your own grants and assignments keep working in every status. Root sources
+are always accepted. To share a source with other accounts, see
 [Sharing sources: submit and grant](/Tivio/guides/sharing/).
 
 ## Test the connection
@@ -174,7 +174,7 @@ Tivio keeps an index of each source's library to answer requests quickly:
 
 Changes to a source apply right away to every profile it is assigned to.
 Renaming keeps the status. If you change the address or the admin API key of
-an **accepted** source, it goes back to **submitted**: the admin has to look
+an **accepted** source, it goes back to **submitted**: Root has to look
 at it again, and grants to other accounts go with their assignments.
 
 Deleting a source removes it with all its accesses, grants and assignments,

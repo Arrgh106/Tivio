@@ -76,8 +76,18 @@ der Datenbank und in Sicherungen nicht mehr lesen.
 Tivio läuft als eigener Benutzer ohne Root-Rechte und ist nur über das Caddy
 des Containers erreichbar.
 
+- **Root.** Das eine Verwaltungskonto ist kein App-Konto: Es hat keine
+  GoTrue-Identität, kann sich also nicht in den Apps anmelden, und kein Konto
+  hat Verwaltungsrechte. Angelegt wird es einmal mit einem Einrichtungscode,
+  den nur das Container-Log und `docker exec tivio tivio setup-code` zeigen
+  (nur bis es Root gibt, nie in einer Sicherung). Sein Passwort lässt sich nur
+  mit `docker exec -it tivio tivio root-password` zurücksetzen, das jede
+  Root-Sitzung beendet. Gespeichert wird es als Argon2id-Hash. Nimm ein
+  langes, zufälliges Passwort.
 - **Anmeldegrenzen.** Fehlgeschlagene Anmeldungen und Einladungsversuche sind
-  pro E-Mail-Adresse und pro Client-IP begrenzt. Die Client-IP kommt aus
+  pro E-Mail-Adresse und pro Client-IP begrenzt. Root-Anmeldungen und
+  Einrichtungscodes sind pro Client-IP begrenzt, damit Fremde Root nicht
+  aussperren können. Die Client-IP kommt aus
   `X-Forwarded-For`, deshalb muss
   [`TIVIO_PROXY_HOPS`](/Tivio/de/reference/configuration/#tivio_proxy_hops)
   zur Zahl der Proxys passen.
@@ -85,7 +95,7 @@ des Containers erreichbar.
   schreiben sie unter Umständen ins Log; halte Zugriffslogs privat.
 - **Zugangsdaten der Quellen** sind mit AES-256-GCM verschlüsselt und an
   ihre Zeile gebunden. In der Weboberfläche kann sie niemand zurücklesen,
-  auch der Super-Admin nicht; sie lassen sich nur überschreiben. Der
+  auch Root nicht; sie lassen sich nur überschreiben. Der
   Jellyfin-Admin-API-Schlüssel einer Quelle verlässt den Server nie, und
   Jellyfin-Passwörter werden gar nicht gespeichert.
 - **Konten bleiben getrennt.** Kein Konto sieht Name, E-Mail oder Existenz
@@ -93,13 +103,11 @@ des Containers erreichbar.
   frei, an ihn vergeben oder verteilt ist; ein Empfänger sieht Name und Typ
   der Quelle, nie Adresse, Inhaber oder Zugangsdaten.
 - **Profile werden ausdrücklich angehakt.** Keine Quelle erreicht ein Profil,
-  ohne dass der Inhaber oder der Super-Admin sie für dieses Profil gewählt
-  hat.
-- **Netzwerkzugriff.** Quellen von Konten ohne Admin-Recht dürfen nur
-  öffentliche Adressen erreichen, geprüft nach der DNS-Auflösung und ohne
-  Weiterleitungen zu folgen, auch nach der Annahme durch den Super-Admin. Nur
-  Quellen von Admins (auch solche, die der Super-Admin für ein Konto anlegt)
-  dürfen private Adressen erreichen. Siehe
+  ohne dass der Inhaber oder Root sie für dieses Profil gewählt hat.
+- **Netzwerkzugriff.** Quellen von Konten dürfen nur öffentliche Adressen
+  erreichen, geprüft nach der DNS-Auflösung und ohne Weiterleitungen zu
+  folgen, auch nachdem Root sie angenommen oder für das Konto angelegt hat.
+  Nur Root-Quellen dürfen private Adressen erreichen. Siehe
   [Quellen](/Tivio/de/guides/sources/#welche-adressen-tivio-erreichen-darf).
 
 ## Das Add-on und die direkte Wiedergabe

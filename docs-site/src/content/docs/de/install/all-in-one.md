@@ -118,29 +118,33 @@ Setze statt `TIVIO_DOMAIN` die Variable `TIVIO_PUBLIC_URL` (zum Beispiel
 `TIVIO_PROXY_HOPS=1`. Die Weboberfläche öffnest du dann genau unter dieser
 Adresse (`http://192.168.1.10:8080/manage`).
 
-## Erster Admin
+## Root einrichten
 
-Die öffentliche Registrierung ist aus, das erste Konto braucht deshalb einen
-Umweg, wie bei [Konten und Profile](/Tivio/de/guides/accounts-and-profiles/#der-erste-admin):
+Verwaltet wird der Server von **Root**, einem eigenen Konto für die
+Weboberfläche (keine Profile, keine Anmeldung in den Apps). Beim ersten Start
+schreibt der Container einen **Einrichtungscode** ins Log, in einer Zeile mit
+`TIVIO EINRICHTUNGSCODE`:
 
-1. Lege dein eigenes Konto an. Importiere es entweder aus der offiziellen
-   Nuvio-Cloud:
+```sh
+docker logs tivio
+docker exec tivio tivio setup-code   # gibt nur den Code aus
+```
 
-   ```sh
-   docker exec -it tivio tivio import-account
-   ```
+Öffne die Weboberfläche über die öffentliche Adresse
+(`https://<deine Domain>/manage` oder deine `TIVIO_PUBLIC_URL` gefolgt von
+`/manage`; `tivio credentials` gibt sie aus). Bis es Root gibt, führt jede
+Seite zur Einrichtung: Code, Benutzername (zum Beispiel `root`) und ein
+langes, zufälliges Passwort eingeben, etwa aus einem Passwort-Manager. Danach
+meldet sich Root auf der normalen Anmeldeseite mit seinem Benutzernamen an.
+Root-Passwort vergessen:
 
-   oder füge dem Container die Variable `DISABLE_SIGNUP` mit dem Wert `false`
-   hinzu, registriere dich in einer Nuvio-App an diesem Server und entferne die
-   Variable danach wieder.
-2. Setze die Variable `TIVIO_BOOTSTRAP_ADMIN_EMAIL` (**Admin e-mail** in der
-   Unraid-Vorlage) auf diese Adresse und erstelle den Container neu. Bei jedem
-   Start wird dieses Konto Super-Admin, wenn es bestätigt und nicht gesperrt
-   ist.
-3. Öffne die Weboberfläche über die öffentliche Adresse
-   (`https://<deine Domain>/manage` oder deine `TIVIO_PUBLIC_URL` gefolgt von
-   `/manage`; `tivio credentials` gibt sie aus), melde dich an und leere die
-   Variable wieder.
+```sh
+docker exec -it tivio tivio root-password
+```
+
+Details: [Verwaltung](/Tivio/de/guides/administration/#erste-einrichtung).
+Root legt alle anderen Konten mit Einladungslinks an. Dein Nuvio-Cloud-Konto
+übernimmst du mit `docker exec -it tivio tivio import-account`.
 
 `docker exec tivio tivio credentials` gibt Backend-Adresse und
 Publishable Key für die Apps aus, siehe [Apps verbinden](/Tivio/de/guides/connect-apps/).
@@ -216,7 +220,9 @@ Konfigurationsseite ist, wird mit einer Warnung im Log übersprungen.
 Geheimnisse werden erzeugt und in `/config/secrets.env` aufbewahrt. Bewahre
 eine Kopie von `/config` oder wenigstens dieser Datei bei deinen Sicherungen
 auf: Ohne `TIVIO_SECRET_KEY` lassen sich die gespeicherten Zugangsdaten der
-Quellen nicht mehr lesen.
+Quellen nicht mehr lesen. Solange Root nicht eingerichtet ist, kann so eine
+Kopie `/config/tivio/setup-code` enthalten; der Code ist nutzlos, sobald es
+Root gibt, und jeder Start ohne Root erzeugt einen neuen.
 
 ## Besitzer in `/config`
 
@@ -229,6 +235,7 @@ Der Container setzt die Besitzer in `/config` bei jedem Start:
 | `storage` | 9103:9103 |
 | `caddy` | 9106:9106 |
 | `cache` | 9105:9105 |
+| `tivio` (der Einrichtungscode, bis es Root gibt) | 9107:9107 |
 
 Die `.env`-Dateien direkt in `/config` (`secrets.env`, `overrides.env`,
 `import.env`) müssen `PUID` gehören oder einem anderen gewöhnlichen Benutzer
@@ -242,8 +249,8 @@ root dorthin verschoben haben. Eine Datei, die du als root anlegst (etwa mit
 chown 99:100 /mnt/cache/appdata/tivio-aio/overrides.env
 ```
 
-Einen Dienst-Ordner (`postgres`, `storage`, `caddy`, `cache`) übernimmt der
-Container nur in zwei Fällen: Der Ordner gehört schon diesem Dienst, oder er
+Einen Dienst-Ordner (`postgres`, `storage`, `caddy`, `cache`, `tivio`)
+übernimmt der Container nur in zwei Fällen: Der Ordner gehört schon diesem Dienst, oder er
 ist leer (neu, oder ein Ordner, den du vorher angelegt hast). Einen leeren
 Ordner von jemand anderem entfernt er und legt ihn für den Dienst neu an, damit
 seine Rechte und ACLs nicht mitkommen. Außerdem entfernt der Container bei
@@ -269,6 +276,7 @@ chown -R 100:101 /mnt/cache/appdata/tivio-aio/postgres
 chown -R 9103:9103 /mnt/cache/appdata/tivio-aio/storage
 chown -R 9106:9106 /mnt/cache/appdata/tivio-aio/caddy
 chown -R 9105:9105 /mnt/cache/appdata/tivio-aio/cache
+chown -R 9107:9107 /mnt/cache/appdata/tivio-aio/tivio
 ```
 
 Danach den Container wieder starten. Um `/config` auf einen anderen Host zu

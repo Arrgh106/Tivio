@@ -1,33 +1,115 @@
 ---
 title: Administration
-description: The admin manages accounts, invitation and reset links, admin rights, submissions, every account's sources and grants, and the audit log.
+description: Root, the one administration account, manages accounts, invitation and reset links, submissions, its own sources, every account's sources and grants, and the audit log.
 ---
 
-The operator of a Tivio server is its **admin** (in the German UI:
-Super-Admin). Admins see an extra section **Administration** in the navigation
-of the web UI. In the German UI it is called **Verwaltung**. On a phone, open the
-☰ menu to reach it.
+A Tivio server is administered by exactly one **Root** account (super admin).
+Root is not a Nuvio account: it signs in only to the web UI, with a user name
+instead of an e-mail address, and has no profiles, no app data and no sources
+to watch. All other accounts are ordinary accounts with profiles and have no
+administration rights at all.
+
+You create Root once, on the first visit of the web UI, with the setup code
+from the container log; see [First setup](#first-setup).
 
 ## Roles
 
 | Role | Can |
 | --- | --- |
-| Admin | Create, ban and delete accounts, create invitation and reset links, make other accounts admins and revoke that. Accept or reject submitted sources and grant their accesses to any account. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Plus everything an account owner can do with their own account. |
-| Account owner | Manage their own profiles and sources, add accesses, grant them to themselves and assign them to their profiles, submit a source to the admin or withdraw it, and assign sources granted to them to their profiles. |
+| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Root cannot sign in to the Nuvio apps. |
+| Account owner | Manage their own profiles and sources, add accesses, grant them to themselves and assign them to their profiles, submit a source to Root or withdraw it, and assign sources granted to them to their profiles. |
 | Profile (in the app) | Gets streams only from the accesses assigned to it, through the add-on. |
 
-Admins can rename any source and change its addresses, but never read stored
-credentials; they can only replace them. Only the owner can delete an access
-of a submitted source. Admins do not see or change the app sync data
-(library, progress, add-ons, settings) of other accounts.
+Root can rename any source and change its addresses, but never read stored
+credentials; it can only replace them. Only the owner can delete an access of
+a submitted source. Root does not see or change the app sync data (library,
+progress, add-ons, settings) of the accounts.
 
 Accounts never see each other: there is no account list outside the
 administration, and an owner never learns who holds an access of their
 source.
 
+## First setup
+
+A new container, and an existing installation on its first start with this
+version, has no Root yet. Until Root exists, every page of the web UI leads
+to the setup page (`/manage/einrichtung`).
+
+1. Find the **setup code**. The container writes it to its log in one line:
+
+   ```text
+   ==== TIVIO EINRICHTUNGSCODE: ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789 ==== …
+   ```
+
+   On Unraid, click the log icon of the container (or the container icon,
+   then **Logs**). On any other host run `docker logs tivio`, or print just
+   the code:
+
+   ```sh
+   docker exec tivio tivio setup-code
+   ```
+
+2. Open `https://<your domain>/manage`, enter the code, a user name (the
+   suggestion is `root`; 3 to 32 characters, lower-case letters, digits, dot,
+   underscore and hyphen, no `@`) and a password twice.
+3. **Create Root account** signs you in as Root.
+
+Use a long random password, for example one made by a password manager. Root
+can do everything on the server, and its sign-in page is reachable from the
+internet.
+
+The code is only valid until Root exists, and every container start without
+Root makes a new one (the latest line in the log counts). It is a file in the
+container's own folder `/config/tivio/` and is never part of a backup. Wrong
+codes are rate limited. Only someone who can read the container log or run
+`docker exec` can set up Root.
+
+## Sign in as Root
+
+Sign in on the normal sign-in page: enter Root's **user name** in the field
+**Email or user name**, then its password. An entry without `@` is checked
+against Root, an e-mail address against the accounts. Wrong user names and
+wrong passwords get the same answer, and repeated failures are rate limited.
+
+Root sees only the administration. After signing in, and whenever it opens
+`/manage`, it lands on **Administration → Overview**. Pages of accounts
+(profiles, sync data, their own source view) do not exist for Root; opened
+directly, they answer “not found”. The **Root** button at the top opens a
+menu with the administration pages, GitHub and **Log out**.
+
+A browser holds either a Root session or an account session: signing in as
+one signs the other out. A Root session ends after 2 hours without use, and
+after 12 hours at the latest.
+
+## Reset the Root password
+
+Root has no e-mail address and no reset link. Set a new password in the
+container:
+
+```sh
+docker exec -it tivio tivio root-password
+```
+
+It asks for the new password twice without showing it (at least 12
+characters). To let Tivio make one instead and print it once:
+
+```sh
+docker exec tivio tivio root-password --generate
+```
+
+Both sign Root out in every browser at once and clear the Root sign-in rate
+limit. The user name stays. Root cannot be deleted or banned.
+
+## Overview
+
+**Administration → Overview** shows the number of accounts (and how many are
+banned), the open submissions, all sources (and how many belong to Root) and
+the latest entries of the audit log.
+
 ## Accounts
 
-**Administration → Accounts** lists all accounts of the server.
+**Administration → Accounts** lists all accounts of the server. Root itself
+is not in the list.
 
 - **Create account.** Enter e-mail and display name. Tivio shows an
   invitation link once. See
@@ -36,33 +118,66 @@ source.
 - **Manage profiles.** Opens the profiles of that account.
 - **Manage sources.** Opens the account's own sources and the sources whose
   accesses are granted to it. Tick its profiles there; nothing is
-  preselected. **Add source** creates a source that belongs to the account and
-  is accepted right away.
+  preselected. **Add source** creates a source that belongs to the account
+  and is accepted right away.
 - **Ban.** Ends its sign-in right away. None of its profiles gets streams any
   more. All data is kept, and **Unban** restores access.
 - **Delete.** Deletes the account for good, with all its profiles, sources,
   grants and app data.
-- **Make admin** and **Revoke admin.** The last administrator cannot be
-  removed, and you cannot ban or delete your own account.
+
+## Root sources
+
+Root's own servers, for example the Jellyfin at home, are **Root sources**.
+Create one under **Administration → All sources → New source**.
+
+- A Root source is **accepted** right away and may use an **internal
+  address** and addresses in the home network (LAN); see
+  [Which addresses Tivio may reach](/Tivio/guides/sources/#which-addresses-tivio-may-reach).
+- On its page, add one **access** per account or person (for example one
+  Jellyfin user each) and **grant** each access to an account.
+- Assign it to profiles under **Administration → Accounts → Manage sources**
+  for that account, or let the account owner tick their profiles under
+  **Sources → Sources granted to you**. Nothing is preselected.
+- For Jellyfin, the admin API key of a Root source can be replaced on its
+  page; it is never shown.
 
 ## Submissions
 
 **Administration → Submissions** lists the sources that accounts have
 submitted, with a counter in the navigation while any are open. Accept or
 reject them there. See
-[Sharing sources: submit and grant](/Tivio/guides/sharing/#accept-and-grant-admin).
+[Sharing sources: submit and grant](/Tivio/guides/sharing/#accept-and-grant-root).
 
 ## All sources
 
-**Administration → All sources** lists the sources of every account with name,
-type, status, owner, profiles and grants. Addresses and credentials are not
-shown here. **Open** leads to the source's admin page, where you change its
-name and addresses, accept or reject it, and add and grant accesses.
+**Administration → All sources** lists Root's sources first, then the sources
+of every account, with name, type, status, owner, profiles and grants.
+Addresses and credentials are not shown here. **Open** leads to the source's
+administration page, where you change its name and addresses, accept or
+reject it, and add and grant accesses.
 
 ## Audit log
 
 **Administration → Audit log** shows all changes, newest first, with time,
-actor, action, target and details.
+actor (an account or Root), action, target and details.
+
+## Upgrading from an older version
+
+Before this version, the super admin was an ordinary account, made admin with
+`TIVIO_BOOTSTRAP_ADMIN_EMAIL`. That variable no longer exists. On the first
+start of the new version:
+
+- The web UI is in setup mode: set up Root as in [First setup](#first-setup).
+- The former admin account loses its administration rights and is an
+  ordinary account, with its profiles, sources, grants and app data.
+- Sources are **not** moved to Root. Sources of the former admin stay its
+  own and follow the rules for accounts from now on (no LAN addresses). To
+  serve a home server to everyone, create it again as a Root source, add its
+  accesses, grant them and assign the profiles.
+- Remove `TIVIO_BOOTSTRAP_ADMIN_EMAIL` from the container settings (on
+  Unraid the template no longer has the field).
+
+There is no way back to the old admin model.
 
 ## Changes made outside Tivio
 
@@ -70,7 +185,5 @@ actor, action, target and details.
   removes them. The import deletes and recreates the account's profiles and
   add-ons, and deleting a profile also deletes its assignments and add-on key.
   Assign the sources again afterwards.
-- Deleting an account from inside a Nuvio app bypasses Tivio. It does not
-  check that an admin remains. If the last admin deleted their own account
-  that way, make another account admin with `TIVIO_BOOTSTRAP_ADMIN_EMAIL`
-  (see [The first admin](/Tivio/guides/accounts-and-profiles/#the-first-admin)).
+- Deleting an account from inside a Nuvio app bypasses Tivio. Root is not an
+  app account and is never affected.

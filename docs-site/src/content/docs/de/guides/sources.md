@@ -9,8 +9,8 @@ unter **Quellen → Quelle hinzufügen** hinzu, legst für jede einen oder mehre
 Zugänge an und weist sie deinen Profilen zu.
 
 Die Seite **Quellen** listet deine eigenen Quellen mit Status, Adresse,
-Zugängen und Profilen, darunter die **Dir vergebenen Quellen** vom
-Super-Admin. Von diesen siehst du Name, Typ und deine Zugänge, aber weder
+Zugängen und Profilen, darunter die **Dir vergebenen Quellen** von Root.
+Von diesen siehst du Name, Typ und deine Zugänge, aber weder
 Adresse noch Zugangsdaten.
 
 ## Adressen
@@ -29,18 +29,18 @@ Jede Quelle hat zwei Adressen:
 Tivio ruft Daten von den Servern ab, die du einträgst. Damit niemand über ein
 Konto dein Netz ausspähen kann, gilt:
 
-- Quellen von Konten **ohne Admin-Recht** dürfen nur **öffentliche** Adressen
+- Quellen von **Konten** dürfen nur **öffentliche** Adressen
   erreichen. Das wird nach der DNS-Auflösung geprüft. Private, Loopback- und
   Link-Local-Adressen werden abgelehnt, Weiterleitungen werden nicht
   verfolgt. Der Verbindungstest meldet dann „Adresse nicht erlaubt“.
-- Nur **Admins** können eine interne Adresse festlegen, und nur Quellen, die
-  einem Admin gehören, dürfen private Adressen (LAN) erreichen.
+- Nur **Root-Quellen** dürfen eine interne Adresse haben und private
+  Adressen (LAN) erreichen.
 
-Quellen von Admins dürfen LAN-Adressen immer nutzen. Ein Admin, der seine
-eigenen Server einträgt, braucht also nichts weiter. Das gilt auch für
-Quellen, die der Super-Admin für ein anderes Konto anlegt. Eine Quelle eines
-Kontos ohne Admin-Recht bleibt auch nach der Annahme auf öffentliche Adressen
-beschränkt.
+Die Server in deinem Heimnetz trägt Root also als eigene Quellen ein (siehe
+[Root-Quellen](/Tivio/de/guides/administration/#root-quellen)) und braucht
+nichts weiter. Eine Quelle eines Kontos bleibt auch nach der Annahme durch
+Root auf öffentliche Adressen beschränkt, auch wenn Root sie für dieses Konto
+angelegt hat.
 
 #### Kein Schalter für alle Konten
 
@@ -72,7 +72,7 @@ Jeder Zugang zeigt seinen Zustand:
 | --- | --- |
 | Frei | Noch nutzt ihn niemand |
 | An dich vergeben | Du kannst ihn für deine eigenen Profile wählen |
-| Verteilt | Der Super-Admin hat ihn an ein anderes Konto vergeben. An welches, siehst du nie |
+| Verteilt | Root hat ihn an ein anderes Konto vergeben. An welches, siehst du nie |
 
 **An mich vergeben** nimmt einen freien Zugang für dein eigenes Konto,
 **Zurücknehmen** gibt ihn wieder frei (Profile, die ihn nutzen, verlieren die
@@ -126,12 +126,12 @@ Jede Quelle hat einen Status, der auf ihrer Seite steht:
 | Status | Bedeutung |
 | --- | --- |
 | Privat | Nur du nutzt sie |
-| Eingereicht | Wartet auf die Entscheidung des Super-Admins |
-| Angenommen | Der Super-Admin darf ihre Zugänge an andere Konten vergeben |
-| Abgelehnt | Der Super-Admin hat abgelehnt. Du nutzt sie weiter und kannst sie erneut einreichen |
+| Eingereicht | Wartet auf die Entscheidung von Root |
+| Angenommen | Root darf ihre Zugänge an andere Konten vergeben |
+| Abgelehnt | Root hat abgelehnt. Du nutzt sie weiter und kannst sie erneut einreichen |
 
-Deine eigenen Vergaben und Zuweisungen gelten in jedem Status. Quellen eines
-Super-Admins sind immer angenommen. Wie du eine Quelle mit anderen Konten
+Deine eigenen Vergaben und Zuweisungen gelten in jedem Status. Root-Quellen
+sind immer angenommen. Wie du eine Quelle mit anderen Konten
 teilst, steht unter
 [Quellen teilen: Einreichen und Vergeben](/Tivio/de/guides/sharing/).
 
@@ -185,7 +185,7 @@ beantworten:
 Änderungen an einer Quelle gelten sofort für alle Profile, denen sie
 zugewiesen ist. Umbenennen lässt den Status, wie er ist. Änderst du Adresse
 oder Admin-API-Schlüssel einer **angenommenen** Quelle, geht sie zurück auf
-**Eingereicht**: Der Super-Admin muss sie erneut ansehen, und Vergaben an
+**Eingereicht**: Root muss sie erneut ansehen, und Vergaben an
 andere Konten fallen samt ihrer Zuweisungen weg.
 
 Löschst du eine Quelle, verschwindet sie mit allen Zugängen, Vergaben und

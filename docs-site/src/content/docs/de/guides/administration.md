@@ -1,33 +1,121 @@
 ---
 title: Verwaltung
-description: Der Super-Admin verwaltet Konten, Einladungs- und Reset-Links, Admin-Rechte, Einreichungen, Quellen und Vergaben jedes Kontos und das Protokoll.
+description: Root, das eine Verwaltungskonto, verwaltet Konten, Einladungs- und Reset-Links, Einreichungen, eigene Quellen, Quellen und Vergaben jedes Kontos und das Protokoll.
 ---
 
-Der Betreiber eines Tivio-Servers ist sein **Super-Admin**. Super-Admins sehen
-in der Navigation der Weboberfläche zusätzlich den Bereich **Verwaltung**. In der englischen Oberfläche heißt er
-**Administration**. Auf dem Handy erreichst du ihn über das Menü ☰.
+Ein Tivio-Server wird von genau einem **Root**-Konto (Super-Admin)
+verwaltet. Root ist kein Nuvio-Konto: Es meldet sich nur in der
+Weboberfläche an, mit einem Benutzernamen statt einer E-Mail-Adresse, und hat
+keine Profile, keine App-Daten und keine Quellen zum Schauen. Alle anderen
+Konten sind normale Konten mit Profilen und haben keinerlei
+Verwaltungsrechte.
+
+Root legst du einmal an, beim ersten Aufruf der Weboberfläche, mit dem
+Einrichtungscode aus dem Container-Log; siehe
+[Erste Einrichtung](#erste-einrichtung).
 
 ## Rollen
 
 | Rolle | Darf |
 | --- | --- |
-| Super-Admin | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen, andere Konten zu Admins machen und das wieder entziehen. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge an beliebige Konten vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Dazu alles, was ein Kontoinhaber mit dem eigenen Konto darf. |
-| Kontoinhaber | Die eigenen Profile und Quellen verwalten, Zugänge anlegen, an sich selbst vergeben und den eigenen Profilen zuweisen, eine Quelle beim Super-Admin einreichen oder zurückziehen und ihm vergebene Quellen den eigenen Profilen zuweisen. |
+| Root | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen. Eigene Quellen (Root-Quellen) anlegen, ihre Zugänge anlegen und an beliebige Konten vergeben. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Root kann sich nicht in den Nuvio-Apps anmelden. |
+| Kontoinhaber | Die eigenen Profile und Quellen verwalten, Zugänge anlegen, an sich selbst vergeben und den eigenen Profilen zuweisen, eine Quelle bei Root einreichen oder zurückziehen und ihm vergebene Quellen den eigenen Profilen zuweisen. |
 | Profil (in der App) | Bekommt über das Add-on nur Streams aus den Zugängen, die ihm zugewiesen sind. |
 
-Super-Admins können jede Quelle umbenennen und ihre Adressen ändern,
-gespeicherte Zugangsdaten aber nie lesen, nur überschreiben. Zugänge einer
-eingereichten Quelle löschen kann nur der Inhaber. Die Sync-Daten der Apps
-(Bibliothek, Fortschritt, Add-ons, Einstellungen) anderer Konten sehen und
-ändern Super-Admins nicht.
+Root kann jede Quelle umbenennen und ihre Adressen ändern, gespeicherte
+Zugangsdaten aber nie lesen, nur überschreiben. Zugänge einer eingereichten
+Quelle löschen kann nur der Inhaber. Die Sync-Daten der Apps (Bibliothek,
+Fortschritt, Add-ons, Einstellungen) der Konten sieht und ändert Root nicht.
 
 Konten sehen sich gegenseitig nie: Außerhalb der Verwaltung gibt es keine
 Kontenliste, und ein Inhaber erfährt nie, wer einen Zugang seiner Quelle
 hat.
 
+## Erste Einrichtung
+
+Ein neuer Container, und eine bestehende Installation beim ersten Start mit
+dieser Version, hat noch kein Root. Bis es Root gibt, führt jede Seite der
+Weboberfläche zur Einrichtungsseite (`/manage/einrichtung`).
+
+1. Such den **Einrichtungscode**. Der Container schreibt ihn in einer Zeile
+   ins Log:
+
+   ```text
+   ==== TIVIO EINRICHTUNGSCODE: ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789 ==== …
+   ```
+
+   Unter Unraid klickst du auf das Log-Symbol des Containers (oder auf das
+   Container-Symbol, dann **Logs**). Auf jedem anderen Host hilft
+   `docker logs tivio`, oder du lässt dir nur den Code ausgeben:
+
+   ```sh
+   docker exec tivio tivio setup-code
+   ```
+
+2. Öffne `https://<deine Domain>/manage` und gib den Code, einen
+   Benutzernamen (Vorschlag `root`; 3 bis 32 Zeichen, Kleinbuchstaben,
+   Ziffern, Punkt, Unterstrich und Bindestrich, kein `@`) und zweimal ein
+   Passwort ein.
+3. **Root-Konto anlegen** meldet dich als Root an.
+
+Nimm ein langes, zufälliges Passwort, zum Beispiel aus einem
+Passwort-Manager. Root darf auf dem Server alles, und seine Anmeldeseite ist
+aus dem Internet erreichbar.
+
+Der Code gilt nur, bis es Root gibt, und jeder Start des Containers ohne Root
+erzeugt einen neuen (es zählt die neueste Zeile im Log). Er liegt als Datei
+im eigenen Ordner des Containers `/config/tivio/` und ist nie Teil einer
+Sicherung. Falsche Codes werden gebremst. Root einrichten kann nur, wer das
+Container-Log lesen oder `docker exec` ausführen kann.
+
+## Als Root anmelden
+
+Du meldest dich auf der normalen Anmeldeseite an: Root-**Benutzername** in
+das Feld **E-Mail oder Benutzername**, dann das Passwort. Eine Eingabe ohne
+`@` wird gegen Root geprüft, eine E-Mail-Adresse gegen die Konten. Falscher
+Benutzername und falsches Passwort bekommen dieselbe Antwort, und wiederholte
+Fehlversuche werden gebremst.
+
+Root sieht nur die Verwaltung. Nach der Anmeldung, und immer wenn es
+`/manage` öffnet, landet es auf **Verwaltung → Übersicht**. Seiten der Konten
+(Profile, Sync-Daten, deren eigene Quellenansicht) gibt es für Root nicht;
+direkt aufgerufen antworten sie mit „nicht gefunden“. Der Knopf **Root** oben
+öffnet ein Menü mit den Verwaltungsseiten, GitHub und **Abmelden**.
+
+Ein Browser hat entweder eine Root-Sitzung oder eine Konto-Sitzung: Wer sich
+als das eine anmeldet, meldet das andere ab. Eine Root-Sitzung endet nach
+2 Stunden ohne Nutzung, spätestens nach 12 Stunden.
+
+## Root-Passwort zurücksetzen
+
+Root hat keine E-Mail-Adresse und keinen Reset-Link. Ein neues Passwort
+setzt du im Container:
+
+```sh
+docker exec -it tivio tivio root-password
+```
+
+Der Befehl fragt das neue Passwort zweimal ab, ohne es anzuzeigen
+(mindestens 12 Zeichen). Soll Tivio eines erzeugen und einmal ausgeben:
+
+```sh
+docker exec tivio tivio root-password --generate
+```
+
+Beides meldet Root sofort in allen Browsern ab und hebt die Anmeldebremse für
+Root auf. Der Benutzername bleibt. Root lässt sich weder löschen noch
+sperren.
+
+## Übersicht
+
+**Verwaltung → Übersicht** zeigt die Zahl der Konten (und wie viele gesperrt
+sind), die offenen Einreichungen, alle Quellen (und wie viele davon Root
+gehören) und die letzten Einträge des Protokolls.
+
 ## Konten
 
-**Verwaltung → Konten** listet alle Konten des Servers.
+**Verwaltung → Konten** listet alle Konten des Servers. Root selbst steht
+nicht in der Liste.
 
 - **Konto anlegen.** E-Mail und Anzeigenamen eingeben. Tivio zeigt einmal
   einen Einladungslink an. Siehe
@@ -43,29 +131,64 @@ hat.
   Zugang zurück.
 - **Löschen.** Löscht das Konto endgültig, mit allen Profilen, Quellen,
   Vergaben und App-Daten.
-- **Zum Admin machen** und **Admin-Recht entziehen.** Der letzte Admin kann
-  nicht entfernt werden, und das eigene Konto kannst du weder sperren noch
-  löschen.
+
+## Root-Quellen
+
+Die eigenen Server von Root, zum Beispiel das Jellyfin zu Hause, sind
+**Root-Quellen**. Du legst sie unter **Verwaltung → Alle Quellen → Neue
+Quelle** an.
+
+- Eine Root-Quelle ist sofort **angenommen** und darf eine **interne
+  Adresse** und Adressen im Heimnetz (LAN) nutzen; siehe
+  [Welche Adressen Tivio erreichen darf](/Tivio/de/guides/sources/#welche-adressen-tivio-erreichen-darf).
+- Auf ihrer Seite legst du pro Konto oder Person einen **Zugang** an (zum
+  Beispiel je einen Jellyfin-Benutzer) und **vergibst** jeden Zugang an ein
+  Konto.
+- Den Profilen weist du sie unter **Verwaltung → Konten → Quellen
+  verwalten** des Kontos zu, oder der Kontoinhaber hakt seine Profile unter
+  **Quellen → Dir vergebene Quellen** an. Vorausgewählt ist nichts.
+- Bei Jellyfin kann Root den Admin-API-Schlüssel einer Root-Quelle auf ihrer
+  Seite ersetzen; angezeigt wird er nie.
 
 ## Einreichungen
 
 **Verwaltung → Einreichungen** listet die Quellen, die Konten eingereicht
 haben, mit einer Zahl in der Navigation, solange welche offen sind. Dort
 nimmst du sie an oder lehnst sie ab. Siehe
-[Quellen teilen: Einreichen und Vergeben](/Tivio/de/guides/sharing/#annehmen-und-vergeben-super-admin).
+[Quellen teilen: Einreichen und Vergeben](/Tivio/de/guides/sharing/#annehmen-und-vergeben-root).
 
 ## Alle Quellen
 
-**Verwaltung → Alle Quellen** listet die Quellen aller Konten mit Name, Typ,
-Status, Inhaber, Profilen und Vergaben. Adressen und Zugangsdaten werden hier
-nicht angezeigt. **Öffnen** führt zur Verwaltungsseite der Quelle. Dort
-änderst du Name und Adressen, nimmst sie an oder lehnst sie ab und legst
-Zugänge an und vergibst sie.
+**Verwaltung → Alle Quellen** listet zuerst die Quellen von Root, dann die
+Quellen aller Konten, mit Name, Typ, Status, Inhaber, Profilen und Vergaben.
+Adressen und Zugangsdaten werden hier nicht angezeigt. **Öffnen** führt zur
+Verwaltungsseite der Quelle. Dort änderst du Name und Adressen, nimmst sie an
+oder lehnst sie ab und legst Zugänge an und vergibst sie.
 
 ## Protokoll
 
 **Verwaltung → Protokoll** zeigt alle Änderungen, die neuesten zuerst, mit
-Zeit, Wer, Aktion, Ziel und Details.
+Zeit, Wer (ein Konto oder Root), Aktion, Ziel und Details.
+
+## Umstieg von einer älteren Version
+
+Vor dieser Version war der Super-Admin ein normales Konto, das
+`TIVIO_BOOTSTRAP_ADMIN_EMAIL` zum Admin machte. Diese Variable gibt es nicht
+mehr. Beim ersten Start der neuen Version:
+
+- Die Weboberfläche ist im Einrichtungsmodus: Richte Root ein wie unter
+  [Erste Einrichtung](#erste-einrichtung).
+- Das bisherige Admin-Konto verliert seine Verwaltungsrechte und ist ein
+  normales Konto, mit seinen Profilen, Quellen, Vergaben und App-Daten.
+- Quellen gehen **nicht** auf Root über. Quellen des bisherigen Admins
+  bleiben seine eigenen und folgen ab jetzt den Regeln für Konten (keine
+  Heimnetz-Adressen). Soll ein Server zu Hause für alle da sein, leg ihn neu
+  als Root-Quelle an, leg seine Zugänge an, vergib sie und weise die Profile
+  zu.
+- Entferne `TIVIO_BOOTSTRAP_ADMIN_EMAIL` aus den Container-Einstellungen
+  (unter Unraid hat die Vorlage das Feld nicht mehr).
+
+Einen Weg zurück zum alten Admin-Modell gibt es nicht.
 
 ## Änderungen außerhalb von Tivio
 
@@ -73,8 +196,5 @@ Zeit, Wer, Aktion, Ziel und Details.
   entfernt diese. Der Import löscht die Profile und Add-ons des Kontos und
   legt sie neu an, und mit einem Profil verschwinden auch seine Zuweisungen
   und sein Add-on-Schlüssel. Weise die Quellen danach erneut zu.
-- Löschst du ein Konto in einer Nuvio-App, geht das an Tivio vorbei. Dabei
-  wird nicht geprüft, ob noch ein Admin übrig bleibt. Hat der letzte Admin
-  sein Konto auf diese Weise gelöscht, mach ein anderes Konto mit
-  `TIVIO_BOOTSTRAP_ADMIN_EMAIL` zum Admin
-  (siehe [Der erste Admin](/Tivio/de/guides/accounts-and-profiles/#der-erste-admin)).
+- Löschst du ein Konto in einer Nuvio-App, geht das an Tivio vorbei. Root ist
+  kein App-Konto und davon nie betroffen.

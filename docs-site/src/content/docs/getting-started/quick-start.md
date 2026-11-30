@@ -1,6 +1,6 @@
 ---
 title: Quick start
-description: Start the Tivio container behind your reverse proxy, create the first admin and connect the apps.
+description: Start the Tivio container behind your reverse proxy, set up Root and connect the apps.
 ---
 
 This page gets a new Tivio server running behind a reverse proxy that
@@ -47,26 +47,37 @@ docker exec tivio tivio credentials
 `credentials` prints the web UI address, the Backend URL and the publishable
 key.
 
-## Create the first admin
+## Set up Root
 
-Public sign-up is off, so the first account needs one extra step:
+The server is administered by **Root**, an account of its own for the web UI
+only. You create it on the first visit:
 
-1. Create your account once. If you have a Nuvio Cloud account, import it
-   with `docker exec -it tivio tivio import-account`. Otherwise set the
-   container variable `DISABLE_SIGNUP=false`, sign up in a Nuvio app against
-   this server, then remove the variable again.
-2. Set the container variable `TIVIO_BOOTSTRAP_ADMIN_EMAIL=<your address>`
-   and recreate the container. At every start Tivio makes this account a
-   super admin if exactly one confirmed, not banned account has that address.
-3. Open `https://tivio.example.com/manage` and sign in. You can empty
-   `TIVIO_BOOTSTRAP_ADMIN_EMAIL` again afterwards.
+1. Find the setup code in the container log: on Unraid the log icon of the
+   container, elsewhere `docker logs tivio`. Or print just the code:
 
-All further accounts are created in the web UI with invitation links. See
-[Accounts and profiles](/Tivio/guides/accounts-and-profiles/).
+   ```sh
+   docker exec tivio tivio setup-code
+   ```
+
+2. Open `https://tivio.example.com/manage`. Every page leads to the setup
+   page until Root exists. Enter the code, a user name (for example `root`)
+   and a long random password, for example from a password manager.
+3. You are signed in as Root and see the administration.
+
+From then on Root signs in on the normal sign-in page with its user name.
+A forgotten Root password is reset with
+`docker exec -it tivio tivio root-password`. See
+[Administration](/Tivio/guides/administration/#first-setup).
+
+As Root, create the accounts (yours too, if you want to watch) with
+invitation links, and add your home servers as Root sources. See
+[Accounts and profiles](/Tivio/guides/accounts-and-profiles/) and
+[Root sources](/Tivio/guides/administration/#root-sources).
 
 ## Next steps
 
-1. [Add your sources](/Tivio/guides/sources/) and assign them to profiles.
+1. [Add your sources](/Tivio/guides/administration/#root-sources), grant
+   their accesses and assign them to profiles.
 2. [Connect the apps](/Tivio/guides/connect-apps/) to your server.
 3. [Take a backup](/Tivio/operations/backup-restore/) and keep
    `/config/secrets.env` safe.

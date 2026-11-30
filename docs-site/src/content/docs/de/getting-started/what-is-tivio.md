@@ -15,7 +15,8 @@ nichts einrichten.
 
 ## Was Tivio kann
 
-- **Konten und Profile.** Du als Betreiber bist der Super-Admin. Du lädst
+- **Konten und Profile.** Du als Betreiber verwaltest den Server als
+  **Root**, einem eigenen Konto nur für die Weboberfläche. Du lädst
   Leute mit einem Einladungslink ein, die öffentliche Registrierung bleibt
   aus. Jedes Konto hat bis zu 6 Profile, und sein Inhaber verwaltet sie
   selbst.
@@ -27,15 +28,16 @@ nichts einrichten.
   Vorausgewählt ist nichts, ein Kinderprofil bekommt also nie aus Versehen
   eine Quelle.
 - **Einreichen und Vergeben.** Ein Inhaber kann eine Quelle samt ihrem
-  Zugangsvorrat beim Super-Admin einreichen. Der nimmt sie an oder lehnt sie
+  Zugangsvorrat bei Root einreichen. Root nimmt sie an oder lehnt sie
   ab und vergibt einzelne Zugänge an andere Konten. Konten sehen sich
   gegenseitig nie: Der Inhaber sieht nur, ob ein Zugang frei, an ihn vergeben
   oder verteilt ist, und der Empfänger sieht Name und Typ der Quelle, nie
   Adresse oder Zugangsdaten.
-- **Verwaltung.** Der Super-Admin legt Konten an, sperrt und löscht sie, gibt
-  Einladungs- und Reset-Links heraus, macht andere Konten zu Admins,
+- **Verwaltung.** Root legt Konten an, sperrt und löscht sie, gibt
+  Einladungs- und Reset-Links heraus, trägt die Server deines Heimnetzes als
+  Root-Quellen ein und vergibt ihre Zugänge,
   verwaltet Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos und
-  liest das Protokoll. Nur die privaten Sync-Daten der Apps bleiben ihm
+  liest das Protokoll. Nur die privaten Sync-Daten der Apps bleiben Root
   verschlossen.
 - **Sync-Daten der Apps.** Add-ons, Plugins, Fortschritt, Bibliothek,
   Sammlungen, Gesehenes, TV- und Mobile-Einstellungen und Geräte der

@@ -38,6 +38,14 @@ description: Zuerst sichern, dann das neue Image holen und den Container neu ers
    docker exec tivio tivio doctor
    ```
 
+:::note[Update auf das Root-Konto]
+Der erste Start einer Version mit Root-Konto (Dezember 2026) versetzt die
+Weboberfläche in den Einrichtungsmodus: Richte Root mit dem Einrichtungscode
+aus dem Log ein. Das bisherige Admin-Konto wird ein normales Konto, und seine
+Quellen bleiben seine eigenen. Siehe
+[Umstieg von einer älteren Version](/Tivio/de/guides/administration/#umstieg-von-einer-älteren-version).
+:::
+
 ## Image-Tags
 
 `ghcr.io/arrgh106/tivio:latest` ist die aktuelle Version von `main`. Jede
