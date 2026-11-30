@@ -103,6 +103,21 @@ Jeder, der die Domain erreicht, könnte ein Konto anlegen. Entferne die
 Variable `DISABLE_SIGNUP` (Standard ist `true`) oder setze sie auf `true` und
 erstelle den Container neu.
 
+### Anmeldung scheitert: „Die Anfrage kam nicht von dieser Seite“
+
+Die Weboberfläche wurde über eine andere Adresse als die öffentliche von
+Tivio geöffnet, meist `http://<Host-IP>:<Port>/manage`. Tivio nimmt das
+Anmeldeformular nur von seiner öffentlichen Adresse an (`TIVIO_PUBLIC_URL`,
+aus `TIVIO_DOMAIN` abgeleitet) und lehnt es von jeder anderen Herkunft ab.
+Öffne die Weboberfläche über die öffentliche HTTPS-Adresse, zum Beispiel
+`https://tivio.example.com/manage`; `docker exec tivio tivio credentials` gibt
+sie aus. Der Host-Port ist nur für den Reverse Proxy da. Unter Unraid stellst
+du den **WebUI**-Link des Containers auf diese Adresse, siehe
+[Unraid](/Tivio/de/install/unraid/#die-weboberfläche-über-die-domain-öffnen).
+Kommt der Fehler auch über die öffentliche Adresse, passt `TIVIO_DOMAIN` oder
+`TIVIO_PUBLIC_URL` nicht zur Adresse im Browser (anderer Host-Name, `http`
+statt `https` oder ein Port).
+
 ### Der Port ist schon belegt
 
 Den Host-Port des Containers (zum Beispiel `8080`) nutzt schon ein anderes

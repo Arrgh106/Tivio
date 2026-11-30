@@ -102,6 +102,21 @@ Anyone who can reach the domain could create an account. Remove the variable
 `DISABLE_SIGNUP` (the default is `true`) or set it to `true`, and recreate the
 container.
 
+### Sign-in fails: “This request did not come from this page”
+
+(German interface: “Die Anfrage kam nicht von dieser Seite”.) The web UI was
+opened through another address than Tivio's public one, usually
+`http://<host IP>:<port>/manage`. Tivio accepts the sign-in form only from its
+public address (`TIVIO_PUBLIC_URL`, derived from `TIVIO_DOMAIN`) and refuses
+it from any other origin. Open the web UI at the public HTTPS address, for
+example `https://tivio.example.com/manage`; `docker exec tivio tivio
+credentials` prints it. The host port is only for the reverse proxy. On
+Unraid, set the container's **WebUI** link to that address, see
+[Unraid](/Tivio/install/unraid/#open-the-web-ui-through-your-domain). If the
+error also appears at the public address, `TIVIO_DOMAIN` or `TIVIO_PUBLIC_URL`
+does not match the address in the browser (another host name, `http` instead
+of `https`, or a port).
+
 ### The port is already in use
 
 The host port of the container (for example `8080`) is taken by another

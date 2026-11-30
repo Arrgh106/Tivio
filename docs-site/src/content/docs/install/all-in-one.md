@@ -80,6 +80,14 @@ Keep the name `tivio`: the commands in this documentation use it. Point your
 reverse proxy at `http://<host IP>:8080`, see
 [Behind a reverse proxy](/Tivio/install/external-proxy/).
 
+Open the web UI through the public address, for example
+`https://tivio.example.com/manage` (`docker exec tivio tivio credentials`
+prints it), not through `http://<host IP>:8080`. Tivio accepts the sign-in
+form only from its public address (`TIVIO_PUBLIC_URL`, derived from
+`TIVIO_DOMAIN`); through the host port the sign-in fails with “This request
+did not come from this page”. The published port is only for the reverse
+proxy.
+
 :::caution[Only the proxy should reach the port]
 Tivio limits failed sign-ins per client IP and reads that IP from
 `X-Forwarded-For`, trusting two hops (your proxy and Tivio's own Caddy). A
@@ -100,7 +108,8 @@ the write-ahead log, which works but takes longer.
 
 Set `TIVIO_PUBLIC_URL` (for example `http://192.168.1.10:8080`) instead of
 `TIVIO_DOMAIN`. When no reverse proxy is in front, also set
-`TIVIO_PROXY_HOPS=1`.
+`TIVIO_PROXY_HOPS=1`. The web UI is then opened at exactly that address
+(`http://192.168.1.10:8080/manage`).
 
 ## First admin
 
@@ -119,7 +128,8 @@ Public sign-up is off, so the first account needs a detour, the same as in
 2. Set the variable `TIVIO_BOOTSTRAP_ADMIN_EMAIL` (**Admin e-mail** in the
    Unraid template) to that address and recreate the container. At every
    start this account becomes super admin if it is confirmed and not banned.
-3. Open the web UI (`/manage`), sign in and empty the variable again.
+3. Open the web UI at the public address (`https://<your domain>/manage`),
+   sign in and empty the variable again.
 
 `docker exec tivio tivio credentials` prints the backend address and
 the publishable key for the apps, see [Connect the apps](/Tivio/guides/connect-apps/).

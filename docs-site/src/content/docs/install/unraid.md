@@ -40,6 +40,22 @@ and for everything that is the same on every host.
    initialised and the migrations run. The container is ready when
    `docker exec tivio tivio doctor` reports no failure.
 
+### Open the web UI through your domain
+
+Open the web UI at your public HTTPS address, for example
+`https://tivio.example.com/manage` (`docker exec tivio tivio credentials`
+prints it). Signing in only works there: Tivio accepts the sign-in form only
+from its own public address (`TIVIO_PUBLIC_URL`, derived from the domain).
+Opened through `http://<Unraid IP>:8080/manage`, the page loads, but signing
+in fails with “This request did not come from this page” (German interface:
+“Die Anfrage kam nicht von dieser Seite”). The web port is only for the
+reverse proxy.
+
+The **WebUI** link on the Docker page points to `http://[IP]:[PORT:80]/manage`
+by default, because an Unraid template cannot build the link from the domain
+variable. Change it once: switch the container's edit page to
+**Advanced View** and set **WebUI** to `https://tivio.example.com/manage`.
+
 The template sets the extra parameter `--stop-timeout 60`. When the container
 stops, Postgres writes a checkpoint and shuts down cleanly. Docker's default
 of 10 seconds is enough on fast hardware, but on a slow disk it can kill the

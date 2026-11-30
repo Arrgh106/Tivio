@@ -40,6 +40,23 @@ Weboberfläche. Was darin läuft und was auf jedem Host gleich ist, steht unter
    angelegt und die Migrationen laufen. Der Container ist bereit, wenn
    `docker exec tivio tivio doctor` keinen Fehler meldet.
 
+### Die Weboberfläche über die Domain öffnen
+
+Öffne die Weboberfläche über deine öffentliche HTTPS-Adresse, zum Beispiel
+`https://tivio.example.com/manage` (`docker exec tivio tivio credentials`
+gibt sie aus). Nur dort funktioniert die Anmeldung: Tivio nimmt das
+Anmeldeformular nur von seiner eigenen öffentlichen Adresse an
+(`TIVIO_PUBLIC_URL`, aus der Domain abgeleitet). Über
+`http://<Unraid-IP>:8080/manage` lädt die Seite zwar, die Anmeldung scheitert
+aber mit „Die Anfrage kam nicht von dieser Seite“. Der Web-Port ist nur für
+den Reverse Proxy da.
+
+Der **WebUI**-Link auf der Docker-Seite zeigt standardmäßig auf
+`http://[IP]:[PORT:80]/manage`, weil eine Unraid-Vorlage den Link nicht aus der
+Domain-Variable bilden kann. Stell ihn einmal um: Schalte die
+Bearbeiten-Seite des Containers auf **Advanced View** und setze **WebUI** auf
+`https://tivio.example.com/manage`.
+
 Die Vorlage setzt den Zusatzparameter `--stop-timeout 60`. Beim Stoppen
 schreibt Postgres einen Checkpoint und fährt sauber herunter. Die 10 Sekunden
 von Docker reichen auf schneller Hardware, auf einer langsamen Platte kann die

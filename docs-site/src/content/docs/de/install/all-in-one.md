@@ -85,6 +85,14 @@ Behalte den Namen `tivio`: Die Befehle dieser Dokumentation nutzen ihn. Lass
 deinen Reverse Proxy auf `http://<Host-IP>:8080` zeigen, siehe
 [Hinter einem Reverse Proxy](/Tivio/de/install/external-proxy/).
 
+Öffne die Weboberfläche über die öffentliche Adresse, zum Beispiel
+`https://tivio.example.com/manage` (`docker exec tivio tivio credentials`
+gibt sie aus), nicht über `http://<Host-IP>:8080`. Tivio nimmt das
+Anmeldeformular nur von seiner öffentlichen Adresse an (`TIVIO_PUBLIC_URL`,
+aus `TIVIO_DOMAIN` abgeleitet); über den Host-Port scheitert die Anmeldung mit
+„Die Anfrage kam nicht von dieser Seite“. Der veröffentlichte Port ist nur für
+den Reverse Proxy da.
+
 :::caution[Nur der Proxy sollte den Port erreichen]
 Tivio begrenzt fehlgeschlagene Anmeldungen je Client-IP und liest diese IP aus
 `X-Forwarded-For`; es vertraut dabei zwei Stationen (deinem Proxy und dem
@@ -107,7 +115,8 @@ länger dauert.
 
 Setze statt `TIVIO_DOMAIN` die Variable `TIVIO_PUBLIC_URL` (zum Beispiel
 `http://192.168.1.10:8080`). Steht kein Reverse Proxy davor, setze zusätzlich
-`TIVIO_PROXY_HOPS=1`.
+`TIVIO_PROXY_HOPS=1`. Die Weboberfläche öffnest du dann genau unter dieser
+Adresse (`http://192.168.1.10:8080/manage`).
 
 ## Erster Admin
 
@@ -128,7 +137,8 @@ Umweg, wie bei [Konten und Profile](/Tivio/de/guides/accounts-and-profiles/#der-
    Unraid-Vorlage) auf diese Adresse und erstelle den Container neu. Bei jedem
    Start wird dieses Konto Super-Admin, wenn es bestätigt und nicht gesperrt
    ist.
-3. Öffne die Weboberfläche (`/manage`), melde dich an und leere die Variable
+3. Öffne die Weboberfläche über die öffentliche Adresse
+   (`https://<deine Domain>/manage`), melde dich an und leere die Variable
    wieder.
 
 `docker exec tivio tivio credentials` gibt Backend-Adresse und

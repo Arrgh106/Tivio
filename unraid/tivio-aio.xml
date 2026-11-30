@@ -9,7 +9,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/Arrgh106/Tivio/issues</Support>
   <Project>https://github.com/Arrgh106/Tivio</Project>
-  <Overview>Tivio is a self-hosted backend for the Nuvio apps (accounts, profiles, sync, sources and add-on). This all-in-one container runs the whole backend (database, authentication, API gateway, storage, edge functions and the Tivio web UI) in a single container. It expects a reverse proxy such as Nginx Proxy Manager in front that provides HTTPS for your domain. Open the WebUI to manage accounts, profiles and sources. Documentation: https://arrgh106.github.io/Tivio/install/all-in-one/</Overview>
+  <Overview>Tivio is a self-hosted backend for the Nuvio apps (accounts, profiles, sync, sources and add-on). This all-in-one container runs the whole backend (database, authentication, API gateway, storage, edge functions and the Tivio web UI) in a single container. It expects a reverse proxy such as Nginx Proxy Manager in front that provides HTTPS for your domain. Open the web UI through your public HTTPS address (https://your-domain/manage): signing in only works there, http://IP:PORT answers with &quot;This request did not come from this page&quot;. The web port is only for the reverse proxy. Tip: in the Advanced View, set WebUI to https://your-domain/manage. Documentation: https://arrgh106.github.io/Tivio/install/all-in-one/</Overview>
   <Category>MediaServer:Video Tools:Utilities</Category>
   <WebUI>http://[IP]:[PORT:80]/manage</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/Arrgh106/Tivio/main/unraid/tivio-aio.xml</TemplateURL>
@@ -21,7 +21,7 @@
   <DonateText/>
   <DonateLink/>
   <Requires>A reverse proxy (for example Nginx Proxy Manager) that serves your Tivio domain over HTTPS and forwards to this container. Use a cache or disk path for /config, not /mnt/user.</Requires>
-  <Config Name="Web port" Target="80" Default="8080" Mode="tcp" Description="HTTP port of the container (Tivio web UI and API). Point your reverse proxy here. Do not forward it to the internet directly." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="Web port" Target="80" Default="8080" Mode="tcp" Description="HTTP port of the container (Tivio web UI and API), for the reverse proxy only: point your reverse proxy here and open the web UI through your domain (signing in via http://IP:PORT fails). Do not forward it to the internet directly." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
   <Config Name="Config / data" Target="/config" Default="/mnt/cache/appdata/tivio-aio" Mode="rw" Description="Database, files, generated secrets and backups. Use a path on the cache or a disk, not /mnt/user (FUSE). Back up this folder, in particular secrets.env." Type="Path" Display="always" Required="true" Mask="false">/mnt/cache/appdata/tivio-aio</Config>
   <Config Name="Domain" Target="TIVIO_DOMAIN" Default="" Mode="" Description="Public host name of your reverse proxy, for example tivio.example.com (no https://). Needed unless you set the public URL below. Devices have to sign in again when it changes." Type="Variable" Display="always" Required="false" Mask="false"/>
   <Config Name="Public URL (alternative)" Target="TIVIO_PUBLIC_URL" Default="" Mode="" Description="Only without a domain, for example http://192.168.1.10:8080 (scheme://host[:port], no path). Without a reverse proxy in front also set TIVIO_PROXY_HOPS=1 (see the documentation)." Type="Variable" Display="always" Required="false" Mask="false"/>
