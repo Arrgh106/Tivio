@@ -218,9 +218,16 @@ RUN set -eu; \
     echo bundle > /etc/s6-overlay/user-bundles.d/user2/type; \
     # The upstream pg_hba.conf trusts every TCP connection from loopback \
     # (meant for the processes of a database container alone); here every \
-    # service connects that way, so loopback needs the password. \
-    sed -i -E 's/^(host[[:space:]]+all[[:space:]]+all[[:space:]]+(127\.0\.0\.1\/32|::1\/128)[[:space:]]+)trust$/\1scram-sha-256/' /etc/postgresql/pg_hba.conf; \
-    if grep -Eq '^[^#]*[[:space:]]trust([[:space:]]|$)' /etc/postgresql/pg_hba.conf; then exit 1; fi; \
+    # service connects that way, so loopback needs the password. Since \
+    # 17.12 it also trusts supabase_admin on the Unix socket, which every \
+    # service user here reaches as well: password there too, as up to 17.6. \
+    sed -i -E \
+        -e 's/^(host[[:space:]]+all[[:space:]]+all[[:space:]]+(127\.0\.0\.1\/32|::1\/128)[[:space:]]+)trust$/\1scram-sha-256/' \
+        -e 's/^(local[[:space:]]+all[[:space:]]+supabase_admin[[:space:]]+)trust$/\1scram-sha-256/' \
+        /etc/postgresql/pg_hba.conf; \
+    if grep -En '^[^#]*[[:space:]]trust([[:space:]]|$)' /etc/postgresql/pg_hba.conf; then \
+        echo "pg_hba.conf of the base image still trusts the lines above" >&2; exit 1; \
+    fi; \
     # pgsodium root key and Storage files under /config. \
     ln -sfn /config/postgres/pgsodium_root.key /etc/postgresql-custom/pgsodium_root.key; \
     rm -rf /var/lib/storage; ln -s /config/storage /var/lib/storage; \
