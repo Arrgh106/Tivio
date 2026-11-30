@@ -9,7 +9,9 @@
 //! - Progress: `sync_pull_watch_progress` (`p_limit` 50 for the list, without
 //!   a limit for "delete all"), `sync_push_watch_progress` (`p_entries`),
 //!   `sync_delete_watch_progress` (`p_keys`: the stored key, the content id
-//!   and for episodes `{id}_s{n}e{m}`, as the dashboard sends them).
+//!   and for episodes `{id}_s{n}e{m}`, as the dashboard sends them). "Edit"
+//!   pushes the entry again under its stored key with the new position and
+//!   duration (and the current time as `last_watched`).
 //! - Library: `sync_pull_library` in steps of 500 (`p_limit`, `p_offset`),
 //!   `sync_push_library_items` (`p_items`), `sync_delete_library_items`
 //!   (`p_keys` of `{content_id, content_type}`, at most 500 per call).
@@ -26,10 +28,14 @@
 //! finds nothing; a round that brings no key not already deleted, or too
 //! many rounds, is reported as incomplete instead of succeeding silently.
 //!
-//! The rows only carry ids; titles are not looked up (no TMDB calls here).
+//! The rows only carry ids. The progress page looks up title, poster and
+//! overview at TMDB (`tt…` and `tmdb:…` ids, cached in memory by
+//! [`crate::tmdb::Tmdb`]) and waits at most [`META_WAIT`] for them; an entry
+//! without them (no API key, TMDB unreachable, unknown id) shows its id.
 
-use std::collections::HashSet;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use askama::Template;
 use axum::extract::Query;
@@ -47,6 +53,7 @@ use crate::AppState;
 use crate::i18n::{Lang, Texts};
 use crate::sync_api::SyncError;
 use crate::time::{self, LocalTimeError};
+use crate::tmdb::{MediaKind, TitleId, TitleMeta, Tmdb};
 
 /// The dashboard lists the latest 50 progress entries.
 const PROGRESS_LIMIT: usize = 50;
@@ -68,6 +75,9 @@ const MAX_SEASON: i64 = 10_000;
 const MAX_EPISODE: i64 = 100_000;
 /// 100 hours.
 const MAX_DURATION_MS: i64 = 100 * 3600 * 1000;
+/// Longest wait of the progress page for TMDB; lookups still running then
+/// finish in the background and fill the cache for the next load.
+const META_WAIT: Duration = Duration::from_millis(1500);
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -111,11 +121,14 @@ enum Op {
     Show(View),
     Add(ItemForm),
     Delete(ItemForm),
+    /// Progress only: new position and duration of an entry.
+    Edit(ItemForm),
     DeleteAll,
 }
 
 /// `GET base`, `POST base/hinzufuegen`, `POST base/loeschen`,
-/// `POST base/alle-loeschen` for each section.
+/// `POST base/alle-loeschen` for each section, `POST base/bearbeiten` for
+/// the progress.
 pub fn routes() -> Router<AppState> {
     [Section::Progress, Section::Library, Section::Watched]
         .into_iter()
@@ -126,7 +139,17 @@ pub fn routes() -> Router<AppState> {
 
 fn section_routes(section: Section) -> Router<AppState> {
     let base = section.base();
-    Router::new()
+    let router = if section == Section::Progress {
+        Router::new().route(
+            &format!("{base}/bearbeiten"),
+            post(move |req: SyncRequest, Form(form): Form<ItemForm>| {
+                handle(section, req, Op::Edit(form))
+            }),
+        )
+    } else {
+        Router::new()
+    };
+    router
         .route(
             base,
             get(move |req: SyncRequest, Query(view): Query<View>| {
@@ -168,6 +191,7 @@ async fn run(section: Section, req: &SyncRequest, api: &UserApi<'_>, op: Op) -> 
         section,
         page,
         tz: &req.state.config.timezone,
+        tmdb: &req.state.tmdb,
     };
     match op {
         Op::Show(view) => {
@@ -176,6 +200,7 @@ async fn run(section: Section, req: &SyncRequest, api: &UserApi<'_>, op: Op) -> 
         }
         Op::Add(form) => ctx.add(form).await,
         Op::Delete(form) => ctx.delete(form).await,
+        Op::Edit(form) => ctx.edit(form).await,
         Op::DeleteAll => ctx.delete_all().await,
     }
 }
@@ -232,6 +257,9 @@ struct ItemForm {
     watched_at: String,
     #[serde(default)]
     progress_key: String,
+    /// Edit: the stored `video_id` of the entry.
+    #[serde(default)]
+    video_id: String,
     #[serde(default)]
     seite: String,
     #[serde(default)]
@@ -292,6 +320,8 @@ struct ProgressRow {
     #[serde(default)]
     content_type: String,
     #[serde(default)]
+    video_id: Option<String>,
+    #[serde(default)]
     season: Option<i64>,
     #[serde(default)]
     episode: Option<i64>,
@@ -340,6 +370,7 @@ struct Ctx<'a> {
     page: SyncPage<'a>,
     /// Zone of the UI (`TIVIO_TIMEZONE`).
     tz: &'a TimeZone,
+    tmdb: &'a Arc<Tmdb>,
 }
 
 /// Why "delete all" did not finish.
@@ -552,6 +583,25 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// New position and duration of a progress entry: the entry is pushed
+    /// again under its stored key (like an add), then checked like an add.
+    async fn edit(&self, form: ItemForm) -> Response {
+        let view = form.view();
+        let item = match progress_edit_entry(&form, self.t(), now_ms()) {
+            Ok(item) => item,
+            Err(message) => return self.refuse(message, &view, &FormState::default()).await,
+        };
+        let args = json!({"p_entries": [&item], "p_profile_id": self.profil()});
+        if let Err(e) = self
+            .api()
+            .rpc::<Value>("sync_push_watch_progress", args)
+            .await
+        {
+            return self.write_failed(e, &view, &FormState::default()).await;
+        }
+        self.check_progress_applied(&form, &item, &view).await
+    }
+
     async fn delete_all(&self) -> Response {
         let result = self.clear().await;
         let (view, form) = (View::default(), FormState::default());
@@ -709,11 +759,18 @@ impl<'a> Ctx<'a> {
         rows.sort_by_key(|r| std::cmp::Reverse(r.last_watched.unwrap_or(0)));
         let loaded = rows.len();
         let hide = view.hide_completed();
-        let visible: Vec<ProgressView> = rows
+        let mut visible: Vec<ProgressView> = rows
             .iter()
             .map(|r| ProgressView::new(r, self.lang(), self.tz))
             .filter(|v| !hide || v.percent < COMPLETED_PERCENT)
             .collect();
+        let wanted: Vec<(TitleId, MediaKind)> = visible.iter().filter_map(|v| v.lookup()).collect();
+        let metas = lookup_meta(self.tmdb, wanted, tmdb_language(self.lang()), META_WAIT).await;
+        for v in &mut visible {
+            if let Some(meta) = v.lookup().and_then(|key| metas.get(&key)) {
+                v.set_meta(meta, t);
+            }
+        }
         let hidden = loaded - visible.len();
         let mut count_label = format!(
             "{} {}",
@@ -922,6 +979,13 @@ fn valid_key(value: &str) -> Option<String> {
         .then(|| value.to_owned())
 }
 
+/// A stored value sent back by the edit form, unchanged (not trimmed: the
+/// push must hit the stored key exactly).
+fn stored_value(value: &str) -> Option<String> {
+    (!value.trim().is_empty() && value.len() <= KEY_MAX_LEN && !value.chars().any(char::is_control))
+        .then(|| value.to_owned())
+}
+
 fn valid_type(value: &str) -> Option<&'static str> {
     match value.trim() {
         "movie" => Some("movie"),
@@ -1019,6 +1083,50 @@ fn progress_entry(form: &ItemForm, t: &'static Texts, now: i64) -> Result<Value,
         ),
         None => (id.clone(), id.clone(), Value::Null, Value::Null),
     };
+    Ok(json!({
+        "progress_key": key,
+        "content_id": id,
+        "content_type": kind,
+        "video_id": video_id,
+        "season": season,
+        "episode": episode,
+        "position": position,
+        "duration": duration,
+        "last_watched": now,
+    }))
+}
+
+/// The entry "Edit" pushes: the stored key, id, type, episode and video id
+/// (sent back unchanged, as an app may have written other id schemes) with
+/// the new position and duration, validated like an add.
+fn progress_edit_entry(
+    form: &ItemForm,
+    t: &'static Texts,
+    now: i64,
+) -> Result<Value, &'static str> {
+    let key = stored_value(&form.progress_key).ok_or(t.error_sync_key)?;
+    let id = stored_value(&form.content_id).ok_or(t.error_sync_key)?;
+    let kind = stored_value(&form.content_type).ok_or(t.error_sync_key)?;
+    let season = parse_index(&form.season, MAX_SEASON).map_err(|()| t.error_sync_key)?;
+    let episode = parse_index(&form.episode, MAX_EPISODE).map_err(|()| t.error_sync_key)?;
+    let video_id = match stored_value(&form.video_id) {
+        Some(video_id) => video_id,
+        None => match (season, episode) {
+            (Some(s), Some(e)) => format!("{id}:{s}:{e}"),
+            _ => id.clone(),
+        },
+    };
+    let duration = parse_time_ms(&form.duration)
+        .filter(|d| *d > 0)
+        .ok_or(t.error_progress_time)?;
+    let position = if form.position.trim().is_empty() {
+        0
+    } else {
+        parse_time_ms(&form.position).ok_or(t.error_progress_time)?
+    };
+    if position > duration {
+        return Err(t.error_progress_time);
+    }
     Ok(json!({
         "progress_key": key,
         "content_id": id,
@@ -1215,17 +1323,96 @@ fn opt_number(n: Option<i64>) -> String {
     n.map(|n| n.to_string()).unwrap_or_default()
 }
 
+/// TMDB's `language` for the UI language.
+fn tmdb_language(lang: Lang) -> &'static str {
+    match lang {
+        Lang::De => "de-DE",
+        Lang::En => "en-US",
+    }
+}
+
+/// What a content type is looked up as; other types are not looked up.
+fn media_kind(content_type: &str) -> Option<MediaKind> {
+    match content_type.trim().to_ascii_lowercase().as_str() {
+        "movie" => Some(MediaKind::Movie),
+        "series" | "tv" => Some(MediaKind::Series),
+        _ => None,
+    }
+}
+
+/// The metadata of `wanted` (repeats looked up once) that is cached or
+/// arrives within `wait`. Each lookup runs as its own task, so one still
+/// running when the wait ends completes in the background and fills the
+/// cache for the next load. Without an API key nothing is looked up.
+async fn lookup_meta(
+    tmdb: &Arc<Tmdb>,
+    wanted: Vec<(TitleId, MediaKind)>,
+    language: &'static str,
+    wait: Duration,
+) -> HashMap<(TitleId, MediaKind), TitleMeta> {
+    let mut found = HashMap::new();
+    if !tmdb.enabled() {
+        return found;
+    }
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut seen = HashSet::new();
+    for (id, kind) in wanted {
+        if !seen.insert((id.clone(), kind)) {
+            continue;
+        }
+        match tmdb.cached_meta(&id, kind, language) {
+            Some(Some(meta)) => {
+                found.insert((id, kind), meta);
+            }
+            Some(None) => {}
+            None => {
+                let tmdb = Arc::clone(tmdb);
+                tasks.spawn(async move {
+                    let meta = tmdb.meta(&id, kind, language).await;
+                    ((id, kind), meta)
+                });
+            }
+        }
+    }
+    let deadline = tokio::time::Instant::now() + wait;
+    while !tasks.is_empty() {
+        match tokio::time::timeout_at(deadline, tasks.join_next()).await {
+            Ok(Some(Ok((key, Some(meta))))) => {
+                found.insert(key, meta);
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(_) => {
+                tasks.detach_all();
+                break;
+            }
+        }
+    }
+    found
+}
+
 struct ProgressView {
     key: String,
     content_id: String,
     content_type: String,
+    video_id: String,
     type_label: String,
     episode_label: Option<String>,
     season: String,
     episode: String,
     clock: String,
+    /// Position and duration as the edit form takes them.
+    position_input: String,
+    duration_input: String,
     percent: i64,
     last_watched: String,
+    /// The TMDB title, or the id when there is none.
+    heading: String,
+    /// Whether the heading is the TMDB title (the id then follows the type).
+    has_title: bool,
+    poster: Option<String>,
+    poster_alt: String,
+    overview: String,
 }
 
 impl ProgressView {
@@ -1237,14 +1424,38 @@ impl ProgressView {
             key: row.progress_key.clone(),
             content_id: row.content_id.clone(),
             content_type: row.content_type.clone(),
+            video_id: row.video_id.clone().unwrap_or_default(),
             type_label: type_label(t, &row.content_type),
             episode_label: episode_label(t, row.season, row.episode),
             season: opt_number(row.season),
             episode: opt_number(row.episode),
             clock: format!("{} / {}", format_clock(position), format_clock(duration)),
+            position_input: format_clock(position),
+            duration_input: format_clock(duration),
             percent: percent(position, duration),
             last_watched: format_opt(tz, lang, row.last_watched),
+            heading: row.content_id.clone(),
+            has_title: false,
+            poster: None,
+            poster_alt: String::new(),
+            overview: String::new(),
         }
+    }
+
+    /// The TMDB lookup of this entry, if its id and type allow one.
+    fn lookup(&self) -> Option<(TitleId, MediaKind)> {
+        Some((
+            TitleId::parse(&self.content_id)?,
+            media_kind(&self.content_type)?,
+        ))
+    }
+
+    fn set_meta(&mut self, meta: &TitleMeta, t: &'static Texts) {
+        self.heading = meta.title.clone();
+        self.has_title = true;
+        self.poster = meta.poster.clone();
+        self.poster_alt = format!("{}: {}", t.progress_poster_alt, meta.title);
+        self.overview = meta.overview.clone();
     }
 }
 

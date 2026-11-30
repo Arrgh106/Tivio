@@ -82,22 +82,40 @@ struct Setup {
     app: Router,
     gateway: MockServer,
     gotrue: MockServer,
+    /// TMDB; only asked when the setup has an API key ([`setup_with_tmdb`]).
+    tmdb: MockServer,
     user: UserId,
     b: Browser,
 }
 
 async fn setup(test: &str) -> Option<Setup> {
+    setup_with(test, None).await
+}
+
+/// Like [`setup`], with the TMDB API key `k` and wiremock as TMDB.
+async fn setup_with_tmdb(test: &str) -> Option<Setup> {
+    setup_with(test, Some("k")).await
+}
+
+async fn setup_with(test: &str, tmdb_key: Option<&str>) -> Option<Setup> {
     let db_url = common::db_url(test)?;
     let gateway = MockServer::start().await;
     let gotrue = MockServer::start().await;
+    let tmdb = MockServer::start().await;
     let mut config = common::config(&db_url, &gotrue.uri());
     config.gateway_url = gateway.uri();
-    let state = tivio::AppState::new(config, common::pool(&db_url).await);
+    let mut state = tivio::AppState::new(config, common::pool(&db_url).await);
+    state.tmdb = std::sync::Arc::new(tivio::tmdb::Tmdb::with_base_url(
+        tmdb_key.map(str::to_owned),
+        tmdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
     let (user, _) = common::create_user(&db_url).await;
     Some(Setup {
         app: tivio::app(state, web::routes()),
         gateway,
         gotrue,
+        tmdb,
         user,
         b: browser(user),
     })
@@ -261,6 +279,266 @@ async fn progress_list_pulls_latest_entries_and_hides_completed() {
         html.contains(r#"href="/manage/fortschritt?profil=1""#),
         "{html}"
     );
+}
+
+/// `/find` of `imdb` answers one result of `kind` (`movie_results` or
+/// `tv_results`), expected exactly once (later loads use the cache).
+async fn tmdb_find(s: &Setup, imdb: &str, kind: &str, result: Value) {
+    let mut body = json!({"movie_results": [], "tv_results": []});
+    body[kind] = json!([result]);
+    Mock::given(method("GET"))
+        .and(path(format!("/3/find/{imdb}")))
+        .and(query_param("external_source", "imdb_id"))
+        .and(query_param("language", "de-DE"))
+        .and(query_param("api_key", "k"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .expect(1)
+        .mount(&s.tmdb)
+        .await;
+}
+
+#[tokio::test]
+async fn progress_shows_tmdb_titles_posters_and_overviews() {
+    let Some(s) = setup_with_tmdb("progress_shows_tmdb_titles_posters_and_overviews").await else {
+        return;
+    };
+    s.profiles().await;
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 1, "p_limit": 50}),
+        progress_rows(),
+    )
+    .await;
+    tmdb_find(
+        &s,
+        "tt0133093",
+        "movie_results",
+        json!({"id": 603, "title": "Matrix", "poster_path": "/matrix.jpg",
+               "overview": "Neo <b>erwacht</b>."}),
+    )
+    .await;
+    tmdb_find(
+        &s,
+        "tt0903747",
+        "tv_results",
+        json!({"id": 1396, "name": "Breaking Bad", "poster_path": null, "overview": ""}),
+    )
+    .await;
+
+    // The second load comes from the cache (each mock expects one request).
+    for _ in 0..2 {
+        let response = s.send(s.b.get("/manage/fortschritt")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let html = body_text(response).await;
+        assert!(
+            html.contains(r#"<h2 class="progress-heading">Matrix</h2>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                r#"src="https://image.tmdb.org/t/p/w185/matrix.jpg" alt="Poster: Matrix""#
+            ),
+            "{html}"
+        );
+        assert!(html.contains(r#"loading="lazy""#), "{html}");
+        // The overview is text, escaped.
+        assert!(!html.contains("<b>erwacht"), "{html}");
+        assert!(html.contains("erwacht"), "{html}");
+        assert!(
+            html.contains(r#"<h2 class="progress-heading">Breaking Bad</h2>"#),
+            "{html}"
+        );
+        // Type, episode and id under the title; numbers above the bar.
+        assert!(html.contains("tt0903747</span>"), "{html}");
+        assert!(html.contains("S1 · E2"), "{html}");
+        assert!(html.contains("42:00 / 2:16:00 (31 %)"), "{html}");
+        assert!(html.contains("Zuletzt gesehen: "), "{html}");
+        // The edit dialog with the stored values.
+        assert!(
+            html.contains(r#"action="/manage/fortschritt/bearbeiten?profil=1""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"name="video_id" value="tt0903747:1:2""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                r#"id="position-edit-1" name="position" type="text" maxlength="12" value="42:00""#
+            ),
+            "{html}"
+        );
+        assert!(html.contains(">Bearbeiten</button>"), "{html}");
+    }
+}
+
+#[tokio::test]
+async fn progress_shows_ids_when_tmdb_fails_or_is_slow() {
+    let Some(s) = setup_with_tmdb("progress_shows_ids_when_tmdb_fails_or_is_slow").await else {
+        return;
+    };
+    s.profiles().await;
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 1, "p_limit": 50}),
+        progress_rows(),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0133093"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&s.tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0903747"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"movie_results": [],
+                                      "tv_results": [{"id": 1396, "name": "Breaking Bad"}]}))
+                .set_delay(std::time::Duration::from_secs(4)),
+        )
+        .mount(&s.tmdb)
+        .await;
+
+    let started = std::time::Instant::now();
+    let response = s.send(s.b.get("/manage/fortschritt")).await;
+    assert!(started.elapsed() < std::time::Duration::from_millis(3000));
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(
+        html.contains(r#"<h2 class="progress-heading">tt0133093</h2>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<h2 class="progress-heading">tt0903747</h2>"#),
+        "{html}"
+    );
+    assert!(!html.contains("<img"), "{html}");
+    assert!(html.contains("42:00 / 2:16:00"), "{html}");
+    // The failure is remembered: the next load does not ask TMDB again
+    // (the mock expects exactly one request).
+    let html = body_text(s.send(s.b.get("/manage/fortschritt")).await).await;
+    assert!(
+        html.contains(r#"<h2 class="progress-heading">tt0133093</h2>"#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn progress_without_tmdb_key_shows_ids_and_asks_nobody() {
+    let Some(s) = setup("progress_without_tmdb_key_shows_ids_and_asks_nobody").await else {
+        return;
+    };
+    s.profiles().await;
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 1, "p_limit": 50}),
+        progress_rows(),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&s.tmdb)
+        .await;
+    let html = body_text(s.send(s.b.get("/manage/fortschritt")).await).await;
+    assert!(
+        html.contains(r#"<h2 class="progress-heading">tt0133093</h2>"#),
+        "{html}"
+    );
+    assert!(!html.contains("<img"), "{html}");
+}
+
+#[tokio::test]
+async fn progress_edit_pushes_the_stored_key_with_new_times() {
+    let Some(s) = setup("progress_edit_pushes_the_stored_key_with_new_times").await else {
+        return;
+    };
+    s.profiles().await;
+    s.accept_rpc("sync_push_watch_progress").await;
+    let later = now_ms() + 3_600_000;
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 2, "p_limit": 50}),
+        json!([
+            {"progress_key": " tt0903747_s1e2", "content_id": "tt0903747", "content_type": "series",
+             "video_id": "tt0903747:1:2", "season": 1, "episode": 2,
+             "position": 2_700_000, "duration": 2_900_000, "last_watched": later}
+        ]),
+    )
+    .await;
+
+    let before = now_ms();
+    let fields = [
+        ("progress_key", " tt0903747_s1e2"),
+        ("content_id", "tt0903747"),
+        ("content_type", "series"),
+        ("video_id", "tt0903747:1:2"),
+        ("season", "1"),
+        ("episode", "2"),
+        ("position", "45:00"),
+        ("duration", "48:20"),
+        ("ausblenden", "1"),
+    ];
+    let response = s
+        .send(s.b.post("/manage/fortschritt/bearbeiten?profil=2", &fields))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        "/manage/fortschritt?profil=2&ausblenden=1"
+    );
+    let bodies = s.bodies("sync_push_watch_progress").await;
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0]["p_profile_id"], 2);
+    let entry = &bodies[0]["p_entries"][0];
+    let last_watched = entry["last_watched"].as_i64().unwrap();
+    assert!(last_watched >= before && last_watched <= now_ms() + 1000);
+    let mut expected = json!({
+        "progress_key": " tt0903747_s1e2",
+        "content_id": "tt0903747",
+        "content_type": "series",
+        "video_id": "tt0903747:1:2",
+        "season": 1,
+        "episode": 2,
+        "position": 2_700_000,
+        "duration": 2_900_000,
+    });
+    expected["last_watched"] = json!(last_watched);
+    assert_eq!(entry, &expected);
+
+    // Position after the duration: refused like an add, nothing pushed.
+    let mut bad = fields;
+    bad[6] = ("position", "50:00");
+    let response = s
+        .send(s.b.post("/manage/fortschritt/bearbeiten?profil=2", &bad))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(response).await;
+    assert!(html.contains("Position und Dauer"), "{html}");
+    // Without a key: refused.
+    let mut bad = fields;
+    bad[0] = ("progress_key", " ");
+    let response = s
+        .send(s.b.post("/manage/fortschritt/bearbeiten?profil=2", &bad))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(s.bodies("sync_push_watch_progress").await.len(), 1);
+
+    // Without the CSRF token nothing happens.
+    let mut form = form_urlencoded::Serializer::new(String::new());
+    for (name, value) in fields {
+        form.append_pair(name, value);
+    }
+    let request = Request::post("/manage/fortschritt/bearbeiten?profil=2")
+        .header(header::COOKIE, &s.b.cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form.finish()))
+        .unwrap();
+    let response = s.send(request).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(s.bodies("sync_push_watch_progress").await.len(), 1);
 }
 
 #[tokio::test]

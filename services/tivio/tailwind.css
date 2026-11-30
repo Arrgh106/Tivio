@@ -688,6 +688,44 @@
   .progress-meter::-moz-progress-bar {
     @apply rounded-pill bg-fg/32;
   }
+  .progress-meter-full {
+    @apply mt-1.5 block max-w-none;
+  }
+  /* Progress entries as cards like Nuvio's "Watch Progress": poster (2:3)
+     on the left, title, type/episode/id, overview, numbers and bar. */
+  .progress-list {
+    @apply grid gap-3;
+  }
+  .progress-card {
+    @apply flex min-w-0 gap-3.5 rounded-card bg-surface p-3.5 sm:gap-5 sm:p-4;
+  }
+  .progress-poster {
+    @apply aspect-[2/3] w-[4.5rem] shrink-0 self-start overflow-hidden rounded-lg bg-fg/[0.06] sm:w-24 dark:bg-white/[0.06];
+  }
+  .progress-poster img {
+    @apply size-full object-cover;
+  }
+  .progress-poster-empty {
+    @apply flex size-full items-center justify-center p-1 text-center text-[0.6875rem] font-medium text-quiet;
+  }
+  .progress-heading {
+    @apply text-[0.9375rem] font-semibold leading-snug break-words sm:text-base;
+  }
+  .progress-sub {
+    @apply mt-0.5 text-xs text-muted;
+  }
+  .progress-id {
+    @apply break-all;
+  }
+  .progress-actions {
+    @apply flex shrink-0 flex-col gap-1.5 sm:flex-row sm:gap-2;
+  }
+  .progress-overview {
+    @apply mt-2 line-clamp-2 text-[0.8125rem] leading-snug text-muted;
+  }
+  .progress-numbers {
+    @apply mt-3 flex items-baseline justify-between gap-3 text-xs text-muted;
+  }
   /* "Abgeschlossene ausblenden": a link that looks like a checkbox. */
   .check-toggle {
     @apply inline-flex min-h-9 items-center gap-2 rounded-lg border border-fg/8 px-3 py-1.5 text-xs text-fg/60 hover:text-fg;

@@ -1,5 +1,7 @@
-//! TMDB lookup: maps an IMDb id to a TMDB id (`/3/find`), with a bounded
-//! in-memory cache. Without an API key every lookup yields `None`.
+//! TMDB lookups with bounded in-memory caches: an IMDb id to a TMDB id
+//! (`/3/find`, for the add-on) and title, poster and overview of a movie or
+//! series (`/3/find` for IMDb ids, `/3/movie/{id}` or `/3/tv/{id}` for TMDB
+//! ids, for the web UI). Without an API key every lookup yields `None`.
 //!
 //! The API key (v3 form, `api_key` query parameter) is part of the request URL,
 //! so request errors are stripped of the URL and the key never reaches logs.
@@ -17,6 +19,15 @@ use serde::Deserialize;
 const MAX_ENTRIES: usize = 10_000;
 const POSITIVE_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 const NEGATIVE_TTL: Duration = Duration::from_secs(24 * 3600);
+/// A failed metadata lookup is not retried for this long, so a page does not
+/// wait for an unreachable TMDB on every load.
+const FAILURE_TTL: Duration = Duration::from_secs(120);
+/// Concurrent TMDB requests of the metadata lookups (TMDB allows ~50/s).
+const MAX_CONCURRENT: usize = 8;
+const IMAGE_BASE: &str = "https://image.tmdb.org/t/p/w185";
+/// Longest title and overview kept (characters).
+const MAX_TITLE_CHARS: usize = 300;
+const MAX_OVERVIEW_CHARS: usize = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MediaKind {
@@ -24,11 +35,52 @@ pub enum MediaKind {
     Series,
 }
 
+/// A title as the sync data names it: `tt…` or `tmdb:…`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TitleId {
+    Imdb(String),
+    Tmdb(u64),
+}
+
+impl TitleId {
+    /// `tt123` (any case) or `tmdb:603`; a Stremio episode id such as
+    /// `tt123:1:2` or `tmdb:1399:1:2` names its show. Anything else is `None`.
+    pub fn parse(content_id: &str) -> Option<TitleId> {
+        let value = content_id.trim().to_ascii_lowercase();
+        let mut parts = value.split(':');
+        let first = parts.next()?;
+        if first == "tmdb" {
+            let id = parts.next()?;
+            if id.is_empty() || id.len() > 12 || !id.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            return id.parse().ok().filter(|n| *n > 0).map(TitleId::Tmdb);
+        }
+        let digits = first.strip_prefix("tt")?;
+        (!digits.is_empty() && digits.len() <= 12 && digits.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| TitleId::Imdb(first.to_owned()))
+    }
+}
+
+/// What the web UI shows of a title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TitleMeta {
+    pub title: String,
+    /// Full `https://image.tmdb.org/...` URL of a small poster.
+    pub poster: Option<String>,
+    /// Empty when TMDB has none in the language.
+    pub overview: String,
+}
+
+type MetaKey = (TitleId, MediaKind, &'static str);
+
 pub struct Tmdb {
     key: Option<String>,
     base: Url,
     client: Client,
     cache: Mutex<TtlCache<(String, MediaKind), Option<u64>>>,
+    meta_cache: Mutex<TtlCache<MetaKey, Option<TitleMeta>>>,
+    permits: tokio::sync::Semaphore,
 }
 
 impl std::fmt::Debug for Tmdb {
@@ -59,6 +111,158 @@ impl Tmdb {
             base,
             client: crate::net::client(policy, Duration::from_secs(5)),
             cache: Mutex::new(TtlCache::new(MAX_ENTRIES)),
+            meta_cache: Mutex::new(TtlCache::new(MAX_ENTRIES)),
+            permits: tokio::sync::Semaphore::new(MAX_CONCURRENT),
+        }
+    }
+
+    /// Whether lookups can find anything (an API key is set).
+    pub fn enabled(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// The cached metadata of `id`: `Some(found)` when known (also "TMDB
+    /// does not know it" and a recent failure, both `Some(None)`), `None`
+    /// when it has to be looked up.
+    pub fn cached_meta(
+        &self,
+        id: &TitleId,
+        kind: MediaKind,
+        language: &'static str,
+    ) -> Option<Option<TitleMeta>> {
+        let key = (id.clone(), kind, language);
+        self.meta_cache.lock().unwrap().get(&key, Instant::now())
+    }
+
+    /// Title, poster and overview of a movie or series in `language`
+    /// (`de-DE`, `en-US`). `None` without API key, for unknown ids and on
+    /// failure; failures are remembered for [`FAILURE_TTL`].
+    pub async fn meta(
+        &self,
+        id: &TitleId,
+        kind: MediaKind,
+        language: &'static str,
+    ) -> Option<TitleMeta> {
+        let api_key = self.key.as_deref()?;
+        if let Some(hit) = self.cached_meta(id, kind, language) {
+            return hit;
+        }
+        let fetched = {
+            let _permit = self.permits.acquire().await.ok()?;
+            // Another request may have filled the cache meanwhile.
+            if let Some(hit) = self.cached_meta(id, kind, language) {
+                return hit;
+            }
+            self.fetch_meta(api_key, id, kind, language).await
+        };
+        let (value, ttl) = match fetched {
+            Some(Some(meta)) => (Some(meta), POSITIVE_TTL),
+            Some(None) => (None, NEGATIVE_TTL),
+            None => (None, FAILURE_TTL),
+        };
+        self.meta_cache.lock().unwrap().insert(
+            (id.clone(), kind, language),
+            value.clone(),
+            ttl,
+            Instant::now(),
+        );
+        value
+    }
+
+    /// `Some(result)` when TMDB answered (a 404 is "unknown"), `None` on failure.
+    async fn fetch_meta(
+        &self,
+        api_key: &str,
+        id: &TitleId,
+        kind: MediaKind,
+        language: &'static str,
+    ) -> Option<Option<TitleMeta>> {
+        match id {
+            TitleId::Imdb(imdb) => {
+                let body: FindResponse = self
+                    .get_json(
+                        &["3", "find", imdb],
+                        &[("external_source", "imdb_id"), ("language", language)],
+                        api_key,
+                    )
+                    .await?
+                    .unwrap_or_default();
+                let results = match kind {
+                    MediaKind::Movie => body.movie_results,
+                    MediaKind::Series => body.tv_results,
+                };
+                let found = results.into_iter().find(|r| r.id > 0);
+                if let Some(r) = &found {
+                    // The add-on's lookup gets the id for free.
+                    self.cache.lock().unwrap().insert(
+                        (imdb.clone(), kind),
+                        Some(r.id),
+                        POSITIVE_TTL,
+                        Instant::now(),
+                    );
+                }
+                Some(found.and_then(FindResult::into_meta))
+            }
+            TitleId::Tmdb(tmdb) => {
+                let kind_segment = match kind {
+                    MediaKind::Movie => "movie",
+                    MediaKind::Series => "tv",
+                };
+                let tmdb = tmdb.to_string();
+                let body: Option<FindResult> = self
+                    .get_json(
+                        &["3", kind_segment, &tmdb],
+                        &[("language", language)],
+                        api_key,
+                    )
+                    .await?;
+                Some(body.and_then(FindResult::into_meta))
+            }
+        }
+    }
+
+    /// GET `segments` with `query` and the API key: `Some(Some(body))` on
+    /// success, `Some(None)` on 404, `None` on any other failure (logged
+    /// without the URL, which carries the key).
+    async fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        api_key: &str,
+    ) -> Option<Option<T>> {
+        let mut url = self.base.clone();
+        url.set_query(None);
+        url.path_segments_mut()
+            .ok()?
+            .pop_if_empty()
+            .extend(segments);
+        {
+            let mut pairs = url.query_pairs_mut();
+            for (name, value) in query {
+                pairs.append_pair(name, value);
+            }
+            pairs.append_pair("api_key", api_key);
+        }
+        let resp = match self.client.get(url).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e.without_url(), "TMDB nicht erreichbar");
+                return None;
+            }
+        };
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Some(None);
+        }
+        if !resp.status().is_success() {
+            tracing::warn!(status = %resp.status(), "TMDB-Abfrage fehlgeschlagen");
+            return None;
+        }
+        match resp.json().await {
+            Ok(body) => Some(Some(body)),
+            Err(e) => {
+                tracing::warn!(error = %e.without_url(), "TMDB-Antwort nicht lesbar");
+                None
+            }
         }
     }
 
@@ -85,33 +289,10 @@ impl Tmdb {
 
     /// `Some(result)` when TMDB answered, `None` on failure.
     async fn find(&self, key: &str, imdb: &str, kind: MediaKind) -> Option<Option<u64>> {
-        let mut url = self.base.clone();
-        url.set_query(None);
-        url.path_segments_mut()
-            .ok()?
-            .pop_if_empty()
-            .extend(["3", "find", imdb]);
-        url.query_pairs_mut()
-            .append_pair("external_source", "imdb_id")
-            .append_pair("api_key", key);
-        let resp = match self.client.get(url).send().await {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!(error = %e.without_url(), "TMDB nicht erreichbar");
-                return None;
-            }
-        };
-        if !resp.status().is_success() {
-            tracing::warn!(status = %resp.status(), "TMDB-Abfrage fehlgeschlagen");
-            return None;
-        }
-        let body: FindResponse = match resp.json().await {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::warn!(error = %e.without_url(), "TMDB-Antwort nicht lesbar");
-                return None;
-            }
-        };
+        let body: FindResponse = self
+            .get_json(&["3", "find", imdb], &[("external_source", "imdb_id")], key)
+            .await?
+            .unwrap_or_default();
         let results = match kind {
             MediaKind::Movie => body.movie_results,
             MediaKind::Series => body.tv_results,
@@ -127,9 +308,52 @@ struct FindResponse {
     tv_results: Vec<FindResult>,
 }
 
-#[derive(Deserialize)]
+/// A `/find` result or a `/movie/{id}` / `/tv/{id}` answer: movies have a
+/// `title`, series a `name`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
 struct FindResult {
     id: u64,
+    title: Option<String>,
+    name: Option<String>,
+    poster_path: Option<String>,
+    overview: Option<String>,
+}
+
+impl FindResult {
+    /// `None` without a usable title.
+    fn into_meta(self) -> Option<TitleMeta> {
+        let title = clean(self.title.or(self.name)?, MAX_TITLE_CHARS);
+        if title.is_empty() {
+            return None;
+        }
+        Some(TitleMeta {
+            title,
+            poster: self.poster_path.as_deref().and_then(poster_url),
+            overview: clean(self.overview.unwrap_or_default(), MAX_OVERVIEW_CHARS),
+        })
+    }
+}
+
+/// Trimmed, without control characters, at most `max` characters.
+fn clean(value: String, max: usize) -> String {
+    value
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max)
+        .collect()
+}
+
+/// `/abc.jpg` → the small poster on image.tmdb.org; other paths are refused.
+fn poster_url(path: &str) -> Option<String> {
+    let file = path.strip_prefix('/')?;
+    let ok = !file.is_empty()
+        && file.len() <= 100
+        && file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    ok.then(|| format!("{IMAGE_BASE}/{file}"))
 }
 
 /// Bounded map with per-entry expiry. When full, expired entries are dropped
@@ -178,6 +402,55 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_ids() {
+        assert_eq!(
+            TitleId::parse(" Tt5622316 "),
+            Some(TitleId::Imdb("tt5622316".into()))
+        );
+        assert_eq!(
+            TitleId::parse("tt0903747:1:2"),
+            Some(TitleId::Imdb("tt0903747".into()))
+        );
+        assert_eq!(TitleId::parse("tmdb:603"), Some(TitleId::Tmdb(603)));
+        assert_eq!(TitleId::parse("tmdb:1399:1:2"), Some(TitleId::Tmdb(1399)));
+        for bad in [
+            "", "tt", "ttx1", "tmdb:", "tmdb:0", "tmdb:-1", "kitsu:1", "603",
+        ] {
+            assert_eq!(TitleId::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn results_map_to_meta() {
+        let movie: FindResult = serde_json::from_value(serde_json::json!({
+            "id": 603, "title": " The Matrix ", "poster_path": "/p.jpg",
+            "overview": "Neo\u{7} wakes up."
+        }))
+        .unwrap();
+        assert_eq!(
+            movie.into_meta(),
+            Some(TitleMeta {
+                title: "The Matrix".into(),
+                poster: Some("https://image.tmdb.org/t/p/w185/p.jpg".into()),
+                overview: "Neo wakes up.".into(),
+            })
+        );
+        let series: FindResult = serde_json::from_value(serde_json::json!({
+            "id": 1396, "name": "Breaking Bad", "poster_path": null, "overview": null
+        }))
+        .unwrap();
+        let meta = series.into_meta().unwrap();
+        assert_eq!(meta.title, "Breaking Bad");
+        assert_eq!(meta.poster, None);
+        assert_eq!(meta.overview, "");
+        let untitled: FindResult = serde_json::from_value(serde_json::json!({"id": 1})).unwrap();
+        assert_eq!(untitled.into_meta(), None);
+        assert_eq!(poster_url("/a/../b.jpg"), None);
+        assert_eq!(poster_url("x.jpg"), None);
+        assert_eq!(poster_url("/\"x.jpg"), None);
+    }
 
     #[test]
     fn entries_expire() {

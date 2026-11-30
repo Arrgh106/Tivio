@@ -33,28 +33,73 @@
   {% endif %}
 </div>
 {% else %}
-<ul class="sync-list mt-6">
+<ul class="progress-list mt-6">
   {% for r in rows %}
-  <li class="sync-row">
-    <div class="min-w-0 sm:flex-1">
-      <div class="flex min-w-0 flex-wrap items-center gap-2">
-        <p class="entry-id">{{ r.content_id }}</p>
-        <span class="tag shrink-0">{{ r.type_label }}</span>
-        {% if let Some(label) = r.episode_label %}<span class="tag shrink-0 tabular-nums">{{ label }}</span>{% endif %}
-      </div>
-      <div class="mt-2 flex items-center gap-3">
-        <progress class="progress-meter" max="100" value="{{ r.percent }}">{{ r.percent }} %</progress>
-        <span class="shrink-0 text-[0.75rem] font-semibold tabular-nums">{{ r.percent }} %</span>
-      </div>
-      <p class="entry-meta"><span class="tabular-nums">{{ r.clock }}</span> · {{ t.progress_last_watched }} {{ r.last_watched }}</p>
+  <li class="progress-card">
+    <div class="progress-poster">
+      {% if let Some(poster) = r.poster %}
+      <img src="{{ poster }}" alt="{{ r.poster_alt }}" width="185" height="278" loading="lazy" decoding="async" referrerpolicy="no-referrer">
+      {% else %}
+      <span class="progress-poster-empty" aria-hidden="true">{{ r.type_label }}</span>
+      {% endif %}
     </div>
-    <div class="flex items-center gap-2">
-      <button type="button" class="btn btn-sm" popovertarget="progress-delete-{{ loop.index }}">{{ t.sync_delete }}</button>
+    <div class="min-w-0 flex-1">
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <h2 class="progress-heading">{{ r.heading }}</h2>
+          <p class="progress-sub">{{ r.type_label }}{% if let Some(label) = r.episode_label %} · <span class="tabular-nums">{{ label }}</span>{% endif %}{% if r.has_title %} · <span class="progress-id">{{ r.content_id }}</span>{% endif %}</p>
+        </div>
+        <div class="progress-actions">
+          <button type="button" class="btn btn-sm" popovertarget="progress-edit-{{ loop.index }}">{{ t.sync_edit }}</button>
+          <button type="button" class="btn btn-sm" popovertarget="progress-delete-{{ loop.index }}">{{ t.sync_delete }}</button>
+        </div>
+      </div>
+      {% if !r.overview.is_empty() %}
+      <p class="progress-overview">{{ r.overview }}</p>
+      {% endif %}
+      <div class="progress-numbers">
+        <span class="tabular-nums">{{ r.clock }} ({{ r.percent }} %)</span>
+        <span class="shrink-0 font-semibold tabular-nums">{{ r.percent }} %</span>
+      </div>
+      <progress class="progress-meter progress-meter-full" max="100" value="{{ r.percent }}">{{ r.percent }} %</progress>
+      <p class="entry-meta">{{ t.progress_last_watched }}: {{ r.last_watched }}</p>
+    </div>
+
+    <div id="progress-edit-{{ loop.index }}" popover class="dialog">
+      <h3 class="dialog-title">{{ t.progress_edit_heading }}</h3>
+      <p class="mt-2 break-words text-sm text-muted"><strong class="text-fg">{{ r.heading }}{% if let Some(label) = r.episode_label %} · {{ label }}{% endif %}</strong> · {{ t.progress_edit_text }}</p>
+      <form method="post" action="{{ base }}/bearbeiten?profil={{ profil }}" class="mt-5 space-y-4">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="progress_key" value="{{ r.key }}">
+        <input type="hidden" name="content_id" value="{{ r.content_id }}">
+        <input type="hidden" name="content_type" value="{{ r.content_type }}">
+        <input type="hidden" name="video_id" value="{{ r.video_id }}">
+        <input type="hidden" name="season" value="{{ r.season }}">
+        <input type="hidden" name="episode" value="{{ r.episode }}">
+        {% if hide %}<input type="hidden" name="ausblenden" value="1">{% endif %}
+        <div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label for="position-edit-{{ loop.index }}" class="field-label">{{ t.field_position }}</label>
+              <input id="position-edit-{{ loop.index }}" name="position" type="text" maxlength="12" value="{{ r.position_input }}" placeholder="0:00" class="field-input" autocomplete="off">
+            </div>
+            <div>
+              <label for="duration-edit-{{ loop.index }}" class="field-label">{{ t.field_duration }}</label>
+              <input id="duration-edit-{{ loop.index }}" name="duration" type="text" required maxlength="12" value="{{ r.duration_input }}" placeholder="1:45:00" class="field-input" autocomplete="off">
+            </div>
+          </div>
+          <p class="field-hint">{{ t.time_hint }}</p>
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="btn" popovertarget="progress-edit-{{ loop.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
+          <button type="submit" class="btn-primary">{{ t.save }}</button>
+        </div>
+      </form>
     </div>
 
     <div id="progress-delete-{{ loop.index }}" popover class="dialog">
       <h3 class="dialog-title">{{ t.progress_delete_heading }}</h3>
-      <p class="mt-2 break-words text-sm text-muted"><strong class="text-fg">{{ r.content_id }}{% if let Some(label) = r.episode_label %} · {{ label }}{% endif %}</strong> · {{ t.progress_delete_text }}</p>
+      <p class="mt-2 break-words text-sm text-muted"><strong class="text-fg">{{ r.heading }}{% if let Some(label) = r.episode_label %} · {{ label }}{% endif %}</strong> · {{ t.progress_delete_text }}</p>
       <form method="post" action="{{ base }}/loeschen?profil={{ profil }}" class="mt-5 flex justify-end gap-2">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="progress_key" value="{{ r.key }}">
