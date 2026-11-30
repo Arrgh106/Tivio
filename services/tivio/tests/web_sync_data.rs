@@ -246,37 +246,54 @@ async fn progress_list_pulls_latest_entries_and_hides_completed() {
     )
     .await;
 
+    // Completed entries are hidden by default (Nuvio: checked); 93 % counts
+    // as completed (Nuvio: ≥ 85 %).
     let response = s.send(s.b.get("/manage/fortschritt")).await;
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_text(response).await;
-    assert!(html.contains("2 Einträge"), "{html}");
-    assert!(html.contains("tt0133093"), "{html}");
-    assert!(html.contains("tt0903747"), "{html}");
-    assert!(html.contains("S1 · E2"), "{html}");
-    // 42 of 136 minutes; positions as h:mm:ss like the Nuvio dashboard.
-    assert!(html.contains("42:00 / 2:16:00"), "{html}");
-    assert!(html.contains(r#"value="31""#), "{html}");
-    assert!(html.contains("Abgeschlossene ausblenden"));
-    assert!(
-        html.contains(r#"href="/manage/fortschritt?profil=1&ausblenden=1""#),
-        "{html}"
-    );
-    assert!(
-        html.contains(r#"href="/manage/fortschritt?profil=2""#),
-        "{html}"
-    );
-
-    // 93 % counts as completed (Nuvio: ≥ 85 %).
-    let html = body_text(s.send(s.b.get("/manage/fortschritt?ausblenden=1")).await).await;
     assert!(html.contains("tt0133093"), "{html}");
     assert!(!html.contains("tt0903747"), "{html}");
     assert!(
         html.contains("1 Eintrag sichtbar · 1 abgeschlossen ausgeblendet"),
         "{html}"
     );
+    assert!(html.contains("Abgeschlossene ausblenden"));
     assert!(html.contains(r#"aria-checked="true""#), "{html}");
     assert!(
-        html.contains(r#"href="/manage/fortschritt?profil=1""#),
+        html.contains(
+            r#"href="/manage/fortschritt?profil=1&ausblenden=0" class="btn check-toggle""#
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"href="/manage/fortschritt?profil=2""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<input type="hidden" name="ausblenden" value="1">"#),
+        "{html}"
+    );
+    // The same with ?ausblenden=1 (older links).
+    let html = body_text(s.send(s.b.get("/manage/fortschritt?ausblenden=1")).await).await;
+    assert!(!html.contains("tt0903747"), "{html}");
+
+    // ?ausblenden=0 shows everything.
+    let html = body_text(s.send(s.b.get("/manage/fortschritt?ausblenden=0")).await).await;
+    assert!(html.contains("2 Einträge"), "{html}");
+    assert!(!html.contains("sichtbar"), "{html}");
+    assert!(html.contains("tt0133093"), "{html}");
+    assert!(html.contains("tt0903747"), "{html}");
+    assert!(html.contains("S1 · E2"), "{html}");
+    // 42 of 136 minutes; positions as h:mm:ss like the Nuvio dashboard.
+    assert!(html.contains("42:00 / 2:16:00"), "{html}");
+    assert!(html.contains(r#"value="31""#), "{html}");
+    assert!(html.contains(r#"aria-checked="false""#), "{html}");
+    assert!(
+        html.contains(r#"href="/manage/fortschritt?profil=1" class="btn check-toggle""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<input type="hidden" name="ausblenden" value="0">"#),
         "{html}"
     );
 }
@@ -327,11 +344,11 @@ async fn progress_shows_tmdb_titles_posters_and_overviews() {
 
     // The second load comes from the cache (each mock expects one request).
     for _ in 0..2 {
-        let response = s.send(s.b.get("/manage/fortschritt")).await;
+        let response = s.send(s.b.get("/manage/fortschritt?ausblenden=0")).await;
         assert_eq!(response.status(), StatusCode::OK);
         let html = body_text(response).await;
         assert!(
-            html.contains(r#"<h2 class="progress-heading">Matrix</h2>"#),
+            html.contains(r#"<h2 class="media-title">Matrix</h2>"#),
             "{html}"
         );
         assert!(
@@ -345,7 +362,7 @@ async fn progress_shows_tmdb_titles_posters_and_overviews() {
         assert!(!html.contains("<b>erwacht"), "{html}");
         assert!(html.contains("erwacht"), "{html}");
         assert!(
-            html.contains(r#"<h2 class="progress-heading">Breaking Bad</h2>"#),
+            html.contains(r#"<h2 class="media-title">Breaking Bad</h2>"#),
             "{html}"
         );
         // Type, episode and id under the title; numbers above the bar.
@@ -402,16 +419,16 @@ async fn progress_shows_ids_when_tmdb_fails_or_is_slow() {
         .await;
 
     let started = std::time::Instant::now();
-    let response = s.send(s.b.get("/manage/fortschritt")).await;
+    let response = s.send(s.b.get("/manage/fortschritt?ausblenden=0")).await;
     assert!(started.elapsed() < std::time::Duration::from_millis(3000));
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_text(response).await;
     assert!(
-        html.contains(r#"<h2 class="progress-heading">tt0133093</h2>"#),
+        html.contains(r#"<h2 class="media-title">tt0133093</h2>"#),
         "{html}"
     );
     assert!(
-        html.contains(r#"<h2 class="progress-heading">tt0903747</h2>"#),
+        html.contains(r#"<h2 class="media-title">tt0903747</h2>"#),
         "{html}"
     );
     assert!(!html.contains("<img"), "{html}");
@@ -420,7 +437,7 @@ async fn progress_shows_ids_when_tmdb_fails_or_is_slow() {
     // (the mock expects exactly one request).
     let html = body_text(s.send(s.b.get("/manage/fortschritt")).await).await;
     assert!(
-        html.contains(r#"<h2 class="progress-heading">tt0133093</h2>"#),
+        html.contains(r#"<h2 class="media-title">tt0133093</h2>"#),
         "{html}"
     );
 }
@@ -444,7 +461,7 @@ async fn progress_without_tmdb_key_shows_ids_and_asks_nobody() {
         .await;
     let html = body_text(s.send(s.b.get("/manage/fortschritt")).await).await;
     assert!(
-        html.contains(r#"<h2 class="progress-heading">tt0133093</h2>"#),
+        html.contains(r#"<h2 class="media-title">tt0133093</h2>"#),
         "{html}"
     );
     assert!(!html.contains("<img"), "{html}");
@@ -485,12 +502,35 @@ async fn progress_edit_pushes_the_stored_key_with_new_times() {
         .send(s.b.post("/manage/fortschritt/bearbeiten?profil=2", &fields))
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    // 93 %: completed, so the hiding list says where the entry went.
     assert_eq!(
         location(&response),
-        "/manage/fortschritt?profil=2&ausblenden=1"
+        "/manage/fortschritt?profil=2&hinweis=abgeschlossen"
+    );
+    let html = body_text(
+        s.send(s.b.get("/manage/fortschritt?profil=2&hinweis=abgeschlossen"))
+            .await,
+    )
+    .await;
+    assert!(html.contains("gilt damit als abgeschlossen"), "{html}");
+    assert!(
+        html.contains(
+            r#"href="/manage/fortschritt?profil=2&ausblenden=0" class="font-semibold underline""#
+        ),
+        "{html}"
+    );
+    // With completed entries shown: no notice, the view state is kept.
+    let mut shown = fields;
+    shown[8] = ("ausblenden", "0");
+    let response = s
+        .send(s.b.post("/manage/fortschritt/bearbeiten?profil=2", &shown))
+        .await;
+    assert_eq!(
+        location(&response),
+        "/manage/fortschritt?profil=2&ausblenden=0"
     );
     let bodies = s.bodies("sync_push_watch_progress").await;
-    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies.len(), 2);
     assert_eq!(bodies[0]["p_profile_id"], 2);
     let entry = &bodies[0]["p_entries"][0];
     let last_watched = entry["last_watched"].as_i64().unwrap();
@@ -524,7 +564,7 @@ async fn progress_edit_pushes_the_stored_key_with_new_times() {
         .send(s.b.post("/manage/fortschritt/bearbeiten?profil=2", &bad))
         .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(s.bodies("sync_push_watch_progress").await.len(), 1);
+    assert_eq!(s.bodies("sync_push_watch_progress").await.len(), 2);
 
     // Without the CSRF token nothing happens.
     let mut form = form_urlencoded::Serializer::new(String::new());
@@ -538,7 +578,7 @@ async fn progress_edit_pushes_the_stored_key_with_new_times() {
         .unwrap();
     let response = s.send(request).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert_eq!(s.bodies("sync_push_watch_progress").await.len(), 1);
+    assert_eq!(s.bodies("sync_push_watch_progress").await.len(), 2);
 }
 
 #[tokio::test]
@@ -585,10 +625,8 @@ async fn progress_add_pushes_entry_with_user_token() {
         ))
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(
-        location(&response),
-        "/manage/fortschritt?profil=2&ausblenden=1"
-    );
+    // Hiding is the default: no parameter needed; the entry (27 %) is visible.
+    assert_eq!(location(&response), "/manage/fortschritt?profil=2");
     let bodies = s.bodies("sync_push_watch_progress").await;
     assert_eq!(bodies.len(), 1);
     let body = &bodies[0];
@@ -1718,4 +1756,155 @@ async fn delete_all_sends_stored_keys_and_reports_leftovers() {
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let html = body_text(response).await;
     assert!(html.contains("Nicht alle Einträge"), "{html}");
+}
+
+// ---------------------------------------------------------------------------
+// Cards of Bibliothek and Gesehen
+// ---------------------------------------------------------------------------
+
+/// Library rows show their own poster and description; TMDB is asked only
+/// for a row without name or poster, and only fills what is missing.
+#[tokio::test]
+async fn library_cards_use_stored_metadata_and_tmdb_only_for_gaps() {
+    let Some(s) = setup_with_tmdb("library_cards_use_stored_metadata_and_tmdb_only_for_gaps").await
+    else {
+        return;
+    };
+    s.profiles().await;
+    s.rpc(
+        "sync_pull_library",
+        json!({"p_limit": 500, "p_offset": 0, "p_profile_id": 1}),
+        json!([
+            {"content_id": "tt0133093", "content_type": "movie", "name": "Matrix (Addon)",
+             "poster": "https://images.example.org/matrix.jpg", "description": "Vom Add-on.",
+             "added_at": 1_795_000_000_000_i64},
+            {"content_id": "tt0903747", "content_type": "series", "name": "",
+             "poster": null, "description": null, "added_at": 1_794_000_000_000_i64},
+            {"content_id": "tt0816692", "content_type": "movie", "name": "Interstellar",
+             "poster": "javascript:alert(1)", "description": "Eigene Beschreibung.",
+             "added_at": 1_793_000_000_000_i64},
+            {"content_id": "kitsu:1", "content_type": "series", "name": "",
+             "poster": "http://insecure.example.org/p.jpg", "added_at": 1_792_000_000_000_i64}
+        ]),
+    )
+    .await;
+    // Complete row: never asked.
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0133093"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&s.tmdb)
+        .await;
+    tmdb_find(
+        &s,
+        "tt0903747",
+        "tv_results",
+        json!({"id": 1396, "name": "Breaking Bad", "poster_path": "/bb.jpg", "overview": "Von TMDB."}),
+    )
+    .await;
+    tmdb_find(
+        &s,
+        "tt0816692",
+        "movie_results",
+        json!({"id": 157336, "title": "Interstellar (TMDB)", "poster_path": "/i.jpg",
+               "overview": "TMDB-Beschreibung."}),
+    )
+    .await;
+
+    let html = body_text(s.send(s.b.get("/manage/bibliothek")).await).await;
+    assert!(
+        html.contains(r#"<h2 class="media-title">Matrix (Addon)</h2>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            r#"src="https://images.example.org/matrix.jpg" alt="Poster: Matrix (Addon)""#
+        ),
+        "{html}"
+    );
+    assert!(html.contains("Vom Add-on."), "{html}");
+    // No name: TMDB title, poster and overview.
+    assert!(
+        html.contains(r#"<h2 class="media-title">Breaking Bad</h2>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains("https://image.tmdb.org/t/p/w185/bb.jpg"),
+        "{html}"
+    );
+    assert!(html.contains("Von TMDB."), "{html}");
+    // Unusable poster: TMDB's; the stored name and description win.
+    assert!(!html.contains("javascript:"), "{html}");
+    assert!(
+        html.contains(r#"<h2 class="media-title">Interstellar</h2>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains("https://image.tmdb.org/t/p/w185/i.jpg"),
+        "{html}"
+    );
+    assert!(html.contains("Eigene Beschreibung."), "{html}");
+    assert!(!html.contains("TMDB-Beschreibung."), "{html}");
+    // Not a TMDB id, http poster refused: the id and the type box.
+    assert!(!html.contains("insecure.example.org"), "{html}");
+    assert!(
+        html.contains(r#"<h2 class="media-title">kitsu:1</h2>"#),
+        "{html}"
+    );
+    assert!(html.contains("Hinzugefügt: "), "{html}");
+}
+
+/// Watched cards: TMDB poster and overview; a stored title wins; without
+/// TMDB the id (or the stored title) as before.
+#[tokio::test]
+async fn watched_cards_use_tmdb_and_keep_stored_titles() {
+    let Some(s) = setup_with_tmdb("watched_cards_use_tmdb_and_keep_stored_titles").await else {
+        return;
+    };
+    s.profiles().await;
+    s.rpc(
+        "sync_pull_watched_items",
+        json!({"p_page": 1, "p_page_size": 50, "p_profile_id": 1}),
+        watched_rows(),
+    )
+    .await;
+    mount_watched_count(&s, 1, 3).await;
+    tmdb_find(
+        &s,
+        "tt0903747",
+        "tv_results",
+        json!({"id": 1396, "name": "Breaking Bad (TMDB)", "poster_path": "/bb.jpg",
+               "overview": "Walter White."}),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0133093"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&s.tmdb)
+        .await;
+
+    let html = body_text(s.send(s.b.get("/manage/gesehen")).await).await;
+    assert!(
+        html.contains(r#"<h2 class="media-title">Breaking Bad</h2>"#),
+        "{html}"
+    );
+    assert!(!html.contains("Breaking Bad (TMDB)"), "{html}");
+    assert!(
+        html.contains("https://image.tmdb.org/t/p/w185/bb.jpg"),
+        "{html}"
+    );
+    assert!(html.contains("Walter White."), "{html}");
+    assert!(html.contains("S1 · E2"), "{html}");
+    assert!(html.contains("tt0903747</span>"), "{html}");
+    // TMDB failed: the id, no poster.
+    assert!(
+        html.contains(r#"<h2 class="media-title">tt0133093</h2>"#),
+        "{html}"
+    );
+    assert!(html.contains("Gesehen am: "), "{html}");
+    assert!(
+        html.contains(r#"popovertarget="watched-delete-1""#),
+        "{html}"
+    );
 }

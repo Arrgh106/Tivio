@@ -451,6 +451,7 @@ pub const TEXTS: Texts = Texts {
     progress_edit_heading: "Edit progress",
     progress_edit_text: "The new position and duration apply on all devices.",
     progress_poster_alt: "Poster",
+    progress_saved_completed: "Saved. The entry is at least 85 % watched, counts as completed and is hidden.",
     library_title: "Library",
     library_count_one: "item saved",
     library_count_many: "items saved",

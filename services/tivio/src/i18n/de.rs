@@ -451,6 +451,7 @@ pub const TEXTS: Texts = Texts {
     progress_edit_heading: "Fortschritt bearbeiten",
     progress_edit_text: "Position und Dauer gelten danach auf allen Geräten.",
     progress_poster_alt: "Poster",
+    progress_saved_completed: "Gespeichert. Der Eintrag ist zu mindestens 85 % gesehen, gilt damit als abgeschlossen und ist ausgeblendet.",
     library_title: "Bibliothek",
     library_count_one: "Eintrag gespeichert",
     library_count_many: "Einträge gespeichert",

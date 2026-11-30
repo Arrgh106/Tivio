@@ -691,40 +691,43 @@
   .progress-meter-full {
     @apply mt-1.5 block max-w-none;
   }
-  /* Progress entries as cards like Nuvio's "Watch Progress": poster (2:3)
-     on the left, title, type/episode/id, overview, numbers and bar. */
-  .progress-list {
+  /* Entries as cards like Nuvio's "Watch Progress" (also Library and
+     Watched): poster (2:3) on the left, title, type/episode/id, overview. */
+  .media-list {
     @apply grid gap-3;
   }
-  .progress-card {
+  .media-card {
     @apply relative flex min-w-0 gap-3.5 rounded-card bg-surface p-3.5 sm:gap-5 sm:p-4;
   }
-  .progress-poster {
+  .media-poster {
     @apply aspect-[2/3] w-[4.5rem] shrink-0 self-start overflow-hidden rounded-lg bg-fg/[0.06] sm:w-24 dark:bg-white/[0.06];
   }
-  .progress-poster img {
+  .media-poster img {
     @apply size-full object-cover;
   }
-  .progress-poster-empty {
+  .media-poster-empty {
     @apply flex size-full items-center justify-center p-1 text-center text-[0.6875rem] font-medium text-quiet;
   }
   /* Room for the buttons, which sit top right from sm on. */
-  .progress-head {
-    @apply min-w-0 sm:pr-52;
+  .media-head {
+    @apply min-w-0 sm:pr-28;
   }
-  .progress-heading {
+  .media-head-wide {
+    @apply sm:pr-52;
+  }
+  .media-title {
     @apply text-[0.9375rem] font-semibold leading-snug break-words sm:text-base;
   }
-  .progress-sub {
+  .media-sub {
     @apply mt-0.5 text-xs text-muted;
   }
-  .progress-id {
+  .media-id {
     @apply whitespace-nowrap;
   }
-  .progress-actions {
+  .media-actions {
     @apply mt-3 flex flex-wrap gap-2 sm:absolute sm:top-4 sm:right-4 sm:mt-0;
   }
-  .progress-overview {
+  .media-overview {
     @apply mt-2 line-clamp-2 text-[0.8125rem] leading-snug text-muted;
   }
   .progress-numbers {

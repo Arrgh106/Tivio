@@ -28,10 +28,16 @@
 //! finds nothing; a round that brings no key not already deleted, or too
 //! many rounds, is reported as incomplete instead of succeeding silently.
 //!
-//! The rows only carry ids. The progress page looks up title, poster and
-//! overview at TMDB (`tt…` and `tmdb:…` ids, cached in memory by
-//! [`crate::tmdb::Tmdb`]) and waits at most [`META_WAIT`] for them; an entry
-//! without them (no API key, TMDB unreachable, unknown id) shows its id.
+//! Entries are shown as cards with poster, title and overview. Progress
+//! and watched rows only carry ids (watched rows sometimes a title), so
+//! these pages look the metadata up at TMDB (`tt…` and `tmdb:…` ids, cached
+//! in memory by [`crate::tmdb::Tmdb`]); library rows carry name, poster and
+//! description themselves and are looked up only when name or poster is
+//! missing. A page waits at most [`META_WAIT`] for TMDB; an entry without
+//! metadata (no API key, TMDB unreachable, unknown id) shows its id.
+//!
+//! The progress list hides completed entries (≥ 85 %) by default like the
+//! dashboard; `?ausblenden=0` shows them.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -78,6 +84,11 @@ const MAX_DURATION_MS: i64 = 100 * 3600 * 1000;
 /// Longest wait of the progress page for TMDB; lookups still running then
 /// finish in the background and fill the cache for the next load.
 const META_WAIT: Duration = Duration::from_millis(1500);
+/// `?hinweis=` after saving an entry that is completed and therefore hidden.
+const SAVED_COMPLETED: &str = "abgeschlossen";
+/// Longest library description kept (characters).
+const DESCRIPTION_MAX_CHARS: usize = 1000;
+const POSTER_URL_MAX_LEN: usize = 2048;
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -205,13 +216,18 @@ async fn run(section: Section, req: &SyncRequest, api: &UserApi<'_>, op: Op) -> 
     }
 }
 
-/// The view state of a list: `?seite=P` and `?ausblenden=1`.
+/// The view state of a list: `?seite=P`, `?ausblenden=0` (progress: show
+/// completed entries too; hiding them is the default) and
+/// `?hinweis=abgeschlossen` (progress: the saved entry counts as completed
+/// and is hidden).
 #[derive(Debug, Default, Deserialize)]
 struct View {
     #[serde(default)]
     seite: Option<String>,
     #[serde(default)]
     ausblenden: Option<String>,
+    #[serde(default)]
+    hinweis: Option<String>,
 }
 
 impl View {
@@ -220,7 +236,11 @@ impl View {
     }
 
     fn hide_completed(&self) -> bool {
-        self.ausblenden.as_deref() == Some("1")
+        self.ausblenden.as_deref().map(str::trim) != Some("0")
+    }
+
+    fn saved_completed(&self) -> bool {
+        self.hinweis.as_deref() == Some(SAVED_COMPLETED)
     }
 }
 
@@ -271,6 +291,7 @@ impl ItemForm {
         View {
             seite: Some(self.seite.clone()),
             ausblenden: Some(self.ausblenden.clone()),
+            hinweis: None,
         }
     }
 }
@@ -342,6 +363,10 @@ struct LibraryRow {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
+    poster: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
     added_at: Option<i64>,
 }
 
@@ -406,9 +431,13 @@ impl<'a> Ctx<'a> {
 
     /// Back to the list, keeping the view state of `form`.
     fn back(&self, form: &ItemForm) -> Response {
+        Redirect::to(&self.list_url(form)).into_response()
+    }
+
+    fn list_url(&self, form: &ItemForm) -> String {
         let mut url = format!("{}?profil={}", self.section.base(), self.profil());
         match self.section {
-            Section::Progress if form.ausblenden == "1" => url.push_str("&ausblenden=1"),
+            Section::Progress if form.ausblenden.trim() == "0" => url.push_str("&ausblenden=0"),
             Section::Library | Section::Watched => {
                 let page = parse_page(&form.seite);
                 if page > 1 {
@@ -417,7 +446,7 @@ impl<'a> Ctx<'a> {
             }
             Section::Progress => {}
         }
-        Redirect::to(&url).into_response()
+        url
     }
 
     /// A write failed: back to the list with a friendly message.
@@ -446,7 +475,7 @@ impl<'a> Ctx<'a> {
                 Err(e) => self.page.fail(e),
             },
             Section::Library => match self.pull_library().await {
-                Ok(rows) => self.library_page(status, alert, view, form, &rows),
+                Ok(rows) => self.library_page(status, alert, view, form, &rows).await,
                 Err(e) => self.page.fail(e),
             },
             Section::Watched => {
@@ -499,13 +528,15 @@ impl<'a> Ctx<'a> {
                 if rows.iter().any(|r| {
                     r.content_id == item["content_id"] && r.content_type == item["content_type"]
                 }) {
-                    return self.library_page(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        Some(Alert::Error(self.t().library_duplicate)),
-                        &view,
-                        &state,
-                        &rows,
-                    );
+                    return self
+                        .library_page(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            Some(Alert::Error(self.t().library_duplicate)),
+                            &view,
+                            &state,
+                            &rows,
+                        )
+                        .await;
                 }
                 let args = json!({"p_items": [item], "p_profile_id": self.profil()});
                 self.api()
@@ -547,6 +578,13 @@ impl<'a> Ctx<'a> {
                 && item["duration"].as_i64() == r.duration
         });
         if applied {
+            let position = item["position"].as_i64().unwrap_or(0);
+            let duration = item["duration"].as_i64().unwrap_or(0);
+            if view.hide_completed() && percent(position, duration) >= COMPLETED_PERCENT {
+                // Saved, but the list hides it: say where it went.
+                let url = format!("{}&hinweis={SAVED_COMPLETED}", self.list_url(form));
+                return Redirect::to(&url).into_response();
+            }
             return self.back(form);
         }
         self.progress_page(
@@ -764,25 +802,24 @@ impl<'a> Ctx<'a> {
             .map(|r| ProgressView::new(r, self.lang(), self.tz))
             .filter(|v| !hide || v.percent < COMPLETED_PERCENT)
             .collect();
-        let wanted: Vec<(TitleId, MediaKind)> = visible.iter().filter_map(|v| v.lookup()).collect();
-        let metas = lookup_meta(self.tmdb, wanted, tmdb_language(self.lang()), META_WAIT).await;
-        for v in &mut visible {
-            if let Some(meta) = v.lookup().and_then(|key| metas.get(&key)) {
-                v.set_meta(meta, t);
-            }
-        }
+        self.fill_cards(visible.iter_mut().map(|v| &mut v.card))
+            .await;
         let hidden = loaded - visible.len();
         let mut count_label = format!(
             "{} {}",
             visible.len(),
             plural(visible.len(), t.progress_count_one, t.progress_count_many)
         );
-        if hide && hidden > 0 {
+        if hide {
             count_label.push_str(&format!(
                 " {} · {hidden} {}",
                 t.progress_visible, t.progress_completed_hidden
             ));
         }
+        let notice = match alert {
+            None if hide && view.saved_completed() => Some(t.progress_saved_completed),
+            _ => None,
+        };
         // Like the dashboard: only the latest 50 are loaded; the total comes
         // from the overview counts.
         if loaded >= PROGRESS_LIMIT {
@@ -795,7 +832,8 @@ impl<'a> Ctx<'a> {
                 None => count_label.push_str(&format!(" · {} {loaded}", t.progress_latest)),
             }
         }
-        let (error, notice) = split_alert(alert);
+        let (error, alert_notice) = split_alert(alert);
+        let notice = alert_notice.or(notice);
         let body = layout::render(&ProgressTemplate {
             t,
             csrf: &self.page.account.csrf,
@@ -814,7 +852,7 @@ impl<'a> Ctx<'a> {
         self.page.frame(status, body)
     }
 
-    fn library_page(
+    async fn library_page(
         &self,
         status: StatusCode,
         alert: Option<Alert<'_>>,
@@ -835,6 +873,11 @@ impl<'a> Ctx<'a> {
         if total > LIBRARY_PAGE {
             count_label.push_str(&format!(" · {} {}–{end}", t.library_showing, start + 1));
         }
+        let mut views: Vec<LibraryView> = rows[start..end]
+            .iter()
+            .map(|r| LibraryView::new(r, self.lang(), self.tz))
+            .collect();
+        self.fill_cards(views.iter_mut().map(|v| &mut v.card)).await;
         let (error, _) = split_alert(alert);
         let body = layout::render(&LibraryTemplate {
             t,
@@ -847,10 +890,7 @@ impl<'a> Ctx<'a> {
             page,
             has_prev: page > 1,
             has_next: page < pages,
-            rows: rows[start..end]
-                .iter()
-                .map(|r| LibraryView::new(r, self.lang(), self.tz))
-                .collect(),
+            rows: views,
             form,
         });
         self.page.frame(status, body)
@@ -894,6 +934,11 @@ impl<'a> Ctx<'a> {
             plural(titles.len(), t.watched_titles_one, t.watched_titles_many),
             t.watched_on_page,
         );
+        let mut views: Vec<WatchedView> = rows
+            .iter()
+            .map(|r| WatchedView::new(r, self.lang(), self.tz))
+            .collect();
+        self.fill_cards(views.iter_mut().map(|v| &mut v.card)).await;
         let (error, _) = split_alert(alert);
         let body = layout::render(&WatchedTemplate {
             t,
@@ -907,13 +952,25 @@ impl<'a> Ctx<'a> {
             has_prev: page > 1,
             has_next,
             can_delete_all: !rows.is_empty() || page > 1,
-            rows: rows
-                .iter()
-                .map(|r| WatchedView::new(r, self.lang(), self.tz))
-                .collect(),
+            rows: views,
             form,
         });
         self.page.frame(status, body)
+    }
+
+    /// TMDB metadata for the cards that want it (waits at most [`META_WAIT`]).
+    async fn fill_cards<'c>(&self, cards: impl Iterator<Item = &'c mut Card>) {
+        let mut cards: Vec<&mut Card> = cards.filter(|c| c.lookup.is_some()).collect();
+        if cards.is_empty() || !self.tmdb.enabled() {
+            return;
+        }
+        let wanted = cards.iter().filter_map(|c| c.lookup.clone()).collect();
+        let metas = lookup_meta(self.tmdb, wanted, tmdb_language(self.lang()), META_WAIT).await;
+        for card in &mut cards {
+            if let Some(meta) = card.lookup.as_ref().and_then(|key| metas.get(key)) {
+                card.apply(meta);
+            }
+        }
     }
 
     /// One count of `get_sync_overview` for this profile; `None` when it is
@@ -1391,6 +1448,95 @@ async fn lookup_meta(
     found
 }
 
+/// What a card shows besides the row's own fields: heading, poster and
+/// overview, from the stored row or TMDB.
+struct Card {
+    /// The title, or the id when there is none.
+    heading: String,
+    /// Whether the heading is a title (the id then follows the type).
+    has_title: bool,
+    poster: Option<String>,
+    overview: String,
+    /// The TMDB lookup this card wants, if any.
+    lookup: Option<(TitleId, MediaKind)>,
+}
+
+impl Card {
+    /// A card for `content_id` with the stored title, poster and overview
+    /// (empty when the row has none). `look_up` says whether TMDB is asked
+    /// (only possible for `tt…`/`tmdb:…` ids of movies and series).
+    fn new(
+        content_id: &str,
+        content_type: &str,
+        title: &str,
+        poster: Option<String>,
+        overview: String,
+        look_up: bool,
+    ) -> Card {
+        let title = title.trim();
+        let lookup = if look_up {
+            TitleId::parse(content_id).zip(media_kind(content_type))
+        } else {
+            None
+        };
+        Card {
+            heading: if title.is_empty() {
+                content_id.to_owned()
+            } else {
+                title.to_owned()
+            },
+            has_title: !title.is_empty(),
+            poster,
+            overview,
+            lookup,
+        }
+    }
+
+    /// Fills what the row does not have from TMDB; stored values win.
+    fn apply(&mut self, meta: &TitleMeta) {
+        if !self.has_title {
+            self.heading = meta.title.clone();
+            self.has_title = true;
+        }
+        if self.poster.is_none() {
+            self.poster = meta.poster.clone();
+        }
+        if self.overview.is_empty() {
+            self.overview = meta.overview.clone();
+        }
+    }
+
+    fn poster_alt(&self, t: &'static Texts) -> String {
+        format!("{}: {}", t.progress_poster_alt, self.heading)
+    }
+}
+
+/// A stored poster the page may show: an `https://` URL without whitespace,
+/// quotes or angle brackets (the CSP allows `https:` images only).
+fn stored_poster(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    let ok = value.len() <= POSTER_URL_MAX_LEN
+        && value.len() > "https://".len()
+        && value
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+        && !value.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | '\\')
+        });
+    ok.then(|| value.to_owned())
+}
+
+/// A stored description: trimmed, without control characters, capped.
+fn stored_text(value: Option<&str>, max: usize) -> String {
+    value
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max)
+        .collect()
+}
+
 struct ProgressView {
     key: String,
     content_id: String,
@@ -1406,13 +1552,7 @@ struct ProgressView {
     duration_input: String,
     percent: i64,
     last_watched: String,
-    /// The TMDB title, or the id when there is none.
-    heading: String,
-    /// Whether the heading is the TMDB title (the id then follows the type).
-    has_title: bool,
-    poster: Option<String>,
-    poster_alt: String,
-    overview: String,
+    card: Card,
 }
 
 impl ProgressView {
@@ -1434,28 +1574,15 @@ impl ProgressView {
             duration_input: format_clock(duration),
             percent: percent(position, duration),
             last_watched: format_opt(tz, lang, row.last_watched),
-            heading: row.content_id.clone(),
-            has_title: false,
-            poster: None,
-            poster_alt: String::new(),
-            overview: String::new(),
+            card: Card::new(
+                &row.content_id,
+                &row.content_type,
+                "",
+                None,
+                String::new(),
+                true,
+            ),
         }
-    }
-
-    /// The TMDB lookup of this entry, if its id and type allow one.
-    fn lookup(&self) -> Option<(TitleId, MediaKind)> {
-        Some((
-            TitleId::parse(&self.content_id)?,
-            media_kind(&self.content_type)?,
-        ))
-    }
-
-    fn set_meta(&mut self, meta: &TitleMeta, t: &'static Texts) {
-        self.heading = meta.title.clone();
-        self.has_title = true;
-        self.poster = meta.poster.clone();
-        self.poster_alt = format!("{}: {}", t.progress_poster_alt, meta.title);
-        self.overview = meta.overview.clone();
     }
 }
 
@@ -1463,30 +1590,41 @@ struct LibraryView {
     content_id: String,
     content_type: String,
     type_label: String,
-    name: String,
     added: String,
+    card: Card,
 }
 
 impl LibraryView {
     fn new(row: &LibraryRow, lang: Lang, tz: &TimeZone) -> LibraryView {
+        let name = row.name.as_deref().unwrap_or("").trim();
+        let poster = stored_poster(row.poster.as_deref());
+        // The row usually has it all; TMDB only fills a missing name or poster.
+        let look_up = name.is_empty() || poster.is_none();
         LibraryView {
             content_id: row.content_id.clone(),
             content_type: row.content_type.clone(),
             type_label: type_label(lang.texts(), &row.content_type),
-            name: row.name.as_deref().unwrap_or("").trim().to_owned(),
             added: format_opt(tz, lang, row.added_at),
+            card: Card::new(
+                &row.content_id,
+                &row.content_type,
+                name,
+                poster,
+                stored_text(row.description.as_deref(), DESCRIPTION_MAX_CHARS),
+                look_up,
+            ),
         }
     }
 }
 
 struct WatchedView {
     content_id: String,
-    title: String,
     type_label: String,
     episode_label: Option<String>,
     season: String,
     episode: String,
     watched: String,
+    card: Card,
 }
 
 impl WatchedView {
@@ -1494,12 +1632,19 @@ impl WatchedView {
         let t = lang.texts();
         WatchedView {
             content_id: row.content_id.clone(),
-            title: row.title.as_deref().unwrap_or("").trim().to_owned(),
             type_label: type_label(t, &row.content_type),
             episode_label: episode_label(t, row.season, row.episode),
             season: opt_number(row.season),
             episode: opt_number(row.episode),
             watched: format_opt(tz, lang, row.watched_at),
+            card: Card::new(
+                &row.content_id,
+                &row.content_type,
+                row.title.as_deref().unwrap_or(""),
+                None,
+                String::new(),
+                true,
+            ),
         }
     }
 }
