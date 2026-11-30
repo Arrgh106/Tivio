@@ -53,7 +53,6 @@ pub struct Texts {
     pub nav_mobile_settings: &'static str,
     pub nav_devices: &'static str,
     pub nav_advanced: &'static str,
-    pub sync_profile_label: &'static str,
     pub sync_refresh: &'static str,
     pub sync_delete_all: &'static str,
     pub sync_edit: &'static str,

@@ -39,7 +39,6 @@ pub const TEXTS: Texts = Texts {
     nav_mobile_settings: "Mobile-Einstellungen",
     nav_devices: "Geräte",
     nav_advanced: "Erweitert",
-    sync_profile_label: "Profil",
     sync_refresh: "Neu laden",
     sync_delete_all: "Alle löschen",
     sync_edit: "Bearbeiten",
