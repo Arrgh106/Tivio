@@ -247,6 +247,8 @@ RUN set -eu; \
     # judged by owner only: their mode is always 0777). fs-xattr must be \
     # loadable by the Node that runs the scripts, with the functions they use. \
     if find /opt/storage/bin /opt/storage/lib /usr/local/lib/tivio-aio/node_modules \( ! -user 0 -o ! -group 0 -o \( ! -type l -perm /022 \) \) | grep .; then exit 1; fi; \
+    # Their parents too (whoever can write there could swap bin/ or lib/). \
+    if find /opt /opt/storage /usr/local/lib/tivio-aio -maxdepth 0 \( ! -user 0 -o ! -group 0 -o -perm /022 \) | grep .; then exit 1; fi; \
     env -i LD_LIBRARY_PATH=/opt/storage/lib /opt/storage/bin/node -e 'const x = require("/usr/local/lib/tivio-aio/node_modules/fs-xattr"); for (const f of ["getSync", "setSync", "listSync", "removeSync"]) if (typeof x[f] !== "function") throw new Error(`fs-xattr: no ${f}`); x.listSync("/")'; \
     /opt/imgproxy/glibc/ld.so --library-path /opt/imgproxy/glibc:/opt/imgproxy/lib /opt/imgproxy/bin/imgproxy version; \
     /opt/edge-runtime/glibc/ld.so --library-path /opt/edge-runtime/glibc /opt/edge-runtime/bin/edge-runtime --version; \

@@ -222,10 +222,35 @@ source_commit() {
     esac
 }
 
+# read_upstream_levels: CURRENT_STORAGE_LEVEL and CURRENT_AUTH_LEVEL, the
+# migration levels of Storage and GoTrue in this database
+# (tivio_upstream_migration_level). Every backup records them, so backup
+# and restore read them before they stop anything; dies when one cannot be
+# read (Storage or GoTrue never started, or psql fails).
+read_upstream_levels() {
+    CURRENT_STORAGE_LEVEL=$(tivio_upstream_migration_level "$POSTGRES_DB" storage) ||
+        die "cannot read the Storage migration level of this database; wait until the container has started completely"
+    CURRENT_AUTH_LEVEL=$(tivio_upstream_migration_level "$POSTGRES_DB" auth) ||
+        die "cannot read the Auth migration level of this database; wait until the container has started completely"
+    case "$CURRENT_STORAGE_LEVEL" in
+        ""|*[!0-9]*) die "cannot read the Storage migration level of this database; wait until the container has started completely" ;;
+    esac
+    case "$CURRENT_AUTH_LEVEL" in
+        ""|*[!0-9]*) die "cannot read the Auth migration level of this database; wait until the container has started completely" ;;
+    esac
+}
+
 # create_backup: a backup (aio/lib/backup.sh) under /config/backups,
-# written by the owner of /config; the writers must be stopped. Dies unless
-# every file was written completely. Sets LAST_BACKUP_PATH.
+# written by the owner of /config; the writers must be stopped and
+# read_upstream_levels must have run (before the stop). Dies unless every
+# file was written completely. Sets LAST_BACKUP_PATH.
 create_backup() {
+    # Everything the manifest needs is read before the backup directory
+    # exists: a failure leaves no partial backup behind.
+    case "${CURRENT_STORAGE_LEVEL:-}:${CURRENT_AUTH_LEVEL:-}" in
+        *[!0-9:]*|:*|*:) die "the Storage and Auth migration levels were not read before the backup" ;;
+    esac
+    migration_count=$(tivio_migration_count "$POSTGRES_DB")
     target="$BACKUPS/$(tivio_backup_id)"
     as_owner mkdir -m 0700 "$target"
     tivio_write_output "$target/database.dump" tivio_dump_database "$POSTGRES_DB" ||
@@ -236,12 +261,7 @@ create_backup() {
     # goes into its own file.
     tivio_write_output "$target/$TIVIO_BACKUP_XATTRS" storage_xattrs dump ||
         die "could not save the metadata of the Storage files"
-    migration_count=$(tivio_migration_count "$POSTGRES_DB")
-    storage_level=$(tivio_upstream_migration_level "$POSTGRES_DB" storage) ||
-        die "cannot read the Storage migration level"
-    auth_level=$(tivio_upstream_migration_level "$POSTGRES_DB" auth) ||
-        die "cannot read the Auth migration level"
-    tivio_write_output "$target/manifest.env" tivio_write_manifest "$migration_count" "$(source_commit)" aio "$storage_level" "$auth_level" ||
+    tivio_write_output "$target/manifest.env" tivio_write_manifest "$migration_count" "$(source_commit)" aio "$CURRENT_STORAGE_LEVEL" "$CURRENT_AUTH_LEVEL" ||
         die "could not write the manifest"
     as_owner sh -c 'cd "$1" && sha256sum database.dump storage.tar.gz "$2" manifest.env > SHA256SUMS' sh "$target" "$TIVIO_BACKUP_XATTRS" ||
         die "could not write the checksums"
@@ -254,6 +274,7 @@ backup() {
     load_runtime_env
     require_ready
     take_lock
+    read_upstream_levels
     stop_writers
     trap 'start_services >/dev/null 2>&1 || true' 0
     trap 'exit 1' 1 2 15
@@ -305,13 +326,12 @@ restore() {
 
     # Every check before the first change: files, checksums, format,
     # migration count, Storage and Auth migration levels, key fingerprint,
-    # the Storage archive's entries and the Storage metadata file. A level
-    # that cannot be read stays empty: only a backup that records that level
-    # needs it (tivio_verify_backup).
+    # the Storage archive's entries and the Storage metadata file. The
+    # current levels are required for every backup (also one without
+    # levels): the safety backup records them.
     current_migration_count=$(tivio_migration_count "$POSTGRES_DB")
-    current_storage_level=$(tivio_upstream_migration_level "$POSTGRES_DB" storage) || current_storage_level=""
-    current_auth_level=$(tivio_upstream_migration_level "$POSTGRES_DB" auth) || current_auth_level=""
-    tivio_verify_backup "$backup_dir" "$current_migration_count" "$RESTORE_STAGE" "$current_storage_level" "$current_auth_level"
+    read_upstream_levels
+    tivio_verify_backup "$backup_dir" "$current_migration_count" "$RESTORE_STAGE" "$CURRENT_STORAGE_LEVEL" "$CURRENT_AUTH_LEVEL"
     tivio_check_storage_archive "$RESTORE_STAGE"
 
     stop_writers

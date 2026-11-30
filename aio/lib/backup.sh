@@ -135,6 +135,10 @@ tivio_migration_count() {
 # migration of Storage (the highest id in storage.migrations) or of GoTrue
 # (the highest version in auth.schema_migrations), digits only; empty when
 # the table does not exist (yet). Fails when the database cannot be read.
+# Only the maximum counts: a newer GoTrue that adds a migration with an
+# older timestamp than the current maximum is not detected here; such a
+# backup fails inside the data load instead (one transaction, nothing
+# changed), as before these levels existed.
 tivio_upstream_migration_level() {
     case "$2" in
         storage) level_table=storage.migrations level_column=id ;;
@@ -468,7 +472,7 @@ tivio_verify_backup() {
             ""|*[!0-9]*) die "cannot read the $verify_component migration level of this database; wait until the container has started completely, then restore" ;;
         esac
         if tivio_level_newer "$verify_level" "$verify_current_level"; then
-            die "backup was made by a newer version: its $verify_component schema is at migration $verify_level, this database's at $verify_current_level. A backup can only be restored into the version that made it (or a newer one): use that version, set up a fresh installation, start it, then restore. Nothing was changed."
+            die "backup was made by a newer version: its $verify_component schema is at migration $verify_level, this database's at $verify_current_level. A backup can only be restored into the version that made it (or one with the same Tivio migrations and newer Storage and Auth): use that version, set up a fresh installation, start it, then restore. Nothing was changed."
         fi
         verify_levels="$verify_levels, $verify_component $verify_level"
     done

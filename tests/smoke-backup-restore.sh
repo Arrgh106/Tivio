@@ -294,12 +294,36 @@ grep -qx "STORAGE_MIGRATION_LEVEL=$older_storage_level" "$older_host/manifest.en
     echo "Older backup: unexpected levels: $(cat "$older_host/manifest.env")" >&2
     exit 1
 }
+# The dump carries both migration tables (data-only dump of auth and
+# storage), so the restore loads the backup's shorter ones.
+older_toc=$(tivio_exec db pg_restore -l < "$older_host/database.dump")
+printf '%s\n' "$older_toc" | grep -q ' TABLE DATA storage migrations ' &&
+    printf '%s\n' "$older_toc" | grep -q ' TABLE DATA auth schema_migrations ' || {
+    echo "Older backup: the dump does not carry storage.migrations and auth.schema_migrations" >&2
+    exit 1
+}
 # The start after that backup already migrated this database again.
 [ "$(storage_level)" = "$current_storage_level" ] && [ "$(auth_level)" = "$current_auth_level" ] || {
     echo "Storage or GoTrue did not migrate again at the start: Storage $(storage_level), Auth $(auth_level)" >&2
     exit 1
 }
+# Row versions before the restore: the oldest rows are loaded again by the
+# restore (new xmin), the newest Storage row is written again by Storage
+# after the restore (executed_at after its start), not kept or loaded.
+oldest_storage_xmin() { query "select xmin::text from storage.migrations where id = (select min(id) from storage.migrations)"; }
+oldest_auth_xmin() { query "select xmin::text from auth.schema_migrations where version = (select min(version) from auth.schema_migrations)"; }
+storage_xmin_before=$(oldest_storage_xmin)
+auth_xmin_before=$(oldest_auth_xmin)
+restore_started=$(query "select now()")
 tivio_cli restore "$older_dir" --yes
+[ "$(oldest_storage_xmin)" != "$storage_xmin_before" ] && [ "$(oldest_auth_xmin)" != "$auth_xmin_before" ] || {
+    echo "Older backup: the migration tables were not replaced by the backup's rows" >&2
+    exit 1
+}
+[ "$(query "select executed_at > '$restore_started'::timestamptz from storage.migrations where id = $current_storage_level")" = t ] || {
+    echo "Older backup: the newest Storage migration was not run again after the restore" >&2
+    exit 1
+}
 [ "$(storage_level)" = "$current_storage_level" ] && [ "$(query "select count(*) from storage.migrations")" = "$storage_rows" ] || {
     echo "Older backup: Storage did not migrate again after the restore: level $(storage_level), expected $current_storage_level" >&2
     exit 1

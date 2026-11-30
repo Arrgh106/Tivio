@@ -201,15 +201,15 @@ printf 'AUTH_MIGRATION_LEVEL=1\n' >> "$T/manifest.env"
 resum "$T"
 expect_die "duplicate Auth level is refused" "lists AUTH_MIGRATION_LEVEL more than once" verify_backup "$T" 17
 # A backup made before the levels were recorded (every production backup
-# so far): accepted as before, also when this database's levels cannot be
-# read or are newer.
+# so far): accepted as before, whatever this database's levels are (the
+# tool requires them anyway, for the safety backup).
 rm -rf "$T"; cp -R "$B" "$T"
 sed -i '/^STORAGE_MIGRATION_LEVEL=/d; /^AUTH_MIGRATION_LEVEL=/d' "$T/manifest.env"
 resum "$T"
-expect_ok "backup without levels is accepted (as before)" verify_backup "$T" 17 "" ""
+expect_ok "backup without levels is accepted (as before)" verify_backup "$T" 17
 grep -q "migrations (17) and key fingerprint" "$WORK/out" && pass "backup without levels: OK line as before" || fail "OK line without levels: $(cat "$WORK/out")"
 expect_ok "backup without levels: any current level is accepted" verify_backup "$T" 17 1 1
-expect_die "backup without levels: the Tivio count is still checked" "backup has 17 migrations, this database has 18" verify_backup "$T" 18 "" ""
+expect_die "backup without levels: the Tivio count is still checked" "backup has 17 migrations, this database has 18" verify_backup "$T" 18
 
 cp "$SECRETS" "$WORK/secrets.saved"
 envfile_set "$SECRETS" JWT_SECRET "$(openssl rand -hex 32)"
@@ -674,7 +674,15 @@ load_runtime_env() { . "\$TIVIO_RUNTIME_ENV"; }
 tivio_psql() {
     case "\$*" in
         *"select count(*) from tivio_migrations.schema_migrations") echo "psql count" >> "\$FAKE_LOG"; echo "\$FAKE_COUNT" ;;
-        *to_regclass*) echo "psql level" >> "\$FAKE_LOG"; echo t ;;
+        *to_regclass*)
+            echo "psql level" >> "\$FAKE_LOG"
+            # FAKE_LEVEL_FAIL=storage.migrations|auth.schema_migrations: psql
+            # fails for that table.
+            if [ -n "\${FAKE_LEVEL_FAIL:-}" ]; then
+                case "\$*" in *"\$FAKE_LEVEL_FAIL"*) return 1 ;; esac
+            fi
+            echo t
+            ;;
         *"from storage.migrations "*) echo "psql level" >> "\$FAKE_LOG"; echo "\$FAKE_STORAGE_LEVEL" ;;
         *"from auth.schema_migrations "*) echo "psql level" >> "\$FAKE_LOG"; echo "\$FAKE_AUTH_LEVEL" ;;
         *) echo "psql other" >> "\$FAKE_LOG"; cat > /dev/null ;;
@@ -799,6 +807,23 @@ run_restore "tool: newer Auth schema" "its Auth schema is at migration $UNIT_AUT
 FAKE_AUTH_LEVEL=""
 run_restore "tool: unreadable Auth level" "cannot read the Auth migration level of this database" 17 tivio-unit --yes
 FAKE_AUTH_LEVEL=$UNIT_AUTH_LEVEL
+export FAKE_LEVEL_FAIL=storage.migrations
+run_restore "tool: failing Storage level query" "cannot read the Storage migration level of this database" 17 tivio-unit --yes
+unset FAKE_LEVEL_FAIL
+# Also a backup without levels needs this database's levels (the safety
+# backup records them): refused before the first change, not after the
+# services were stopped.
+rm -rf "$T/config/backups/nolevels"
+cp -R "$T/config/backups/tivio-unit" "$T/config/backups/nolevels"
+sed -i '/^STORAGE_MIGRATION_LEVEL=/d; /^AUTH_MIGRATION_LEVEL=/d' "$T/config/backups/nolevels/manifest.env"
+resum "$T/config/backups/nolevels"
+FAKE_STORAGE_LEVEL=""
+run_restore "tool: backup without levels, unreadable Storage level" "cannot read the Storage migration level of this database" 17 nolevels --yes
+FAKE_STORAGE_LEVEL=$UNIT_STORAGE_LEVEL
+export FAKE_LEVEL_FAIL=auth.schema_migrations
+run_restore "tool: backup without levels, failing Auth level query" "cannot read the Auth migration level of this database" 17 nolevels --yes
+unset FAKE_LEVEL_FAIL
+rm -rf "$T/config/backups/nolevels"
 run_restore "tool: unknown option" "unknown restore option: --force" 17 tivio-unit --yes --force
 run_restore "tool: missing backup" "backup directory not found" 17 missing --yes
 # A Storage archive with anything but files and directories below its root
@@ -905,15 +930,34 @@ if [ -n "$new_backup" ] && grep -qx "STORAGE_MIGRATION_LEVEL=$UNIT_STORAGE_LEVEL
 else
     fail "tool: backup levels: ${new_backup:-no new backup}"
 fi
-# Without a readable level the backup fails (and the services start again).
-: > "$FAKE_LOG"
-if FAKE_STORAGE_LEVEL="" tool backup; then
-    fail "tool: backup without a Storage level succeeded"
-elif grep -q "could not write the manifest" "$WORK/err" && grep -q '^s6-rc -u change user$' "$FAKE_LOG"; then
-    pass "tool: backup without a readable Storage level fails"
-else
-    fail "tool: backup without a Storage level: $(cat "$WORK/err")"
-fi
+# Without a readable level the backup fails before it stops anything or
+# creates a backup directory: an empty level, and a failing query (psql).
+# backup_refused NAME PATTERN: tivio backup (with the environment the
+# caller set) fails with PATTERN, no service was stopped, no backup
+# directory appeared.
+backup_refused() {
+    : > "$FAKE_LOG"
+    ls "$T/config/backups" | sort > "$WORK/backups-before"
+    if tool backup; then
+        fail "$1: backup succeeded"
+    elif ! grep -q "$2" "$WORK/err"; then
+        fail "$1: unexpected message: $(cat "$WORK/err")"
+    elif grep -q '^s6-rc ' "$FAKE_LOG"; then
+        fail "$1: services were stopped or started: $(cat "$FAKE_LOG")"
+    elif [ "$(ls "$T/config/backups" | sort)" != "$(cat "$WORK/backups-before")" ]; then
+        fail "$1: a backup directory was created"
+    else
+        pass "$1"
+    fi
+}
+FAKE_STORAGE_LEVEL=""
+backup_refused "tool: backup without a Storage level stops before any change" "cannot read the Storage migration level of this database"
+FAKE_STORAGE_LEVEL=$UNIT_STORAGE_LEVEL
+export FAKE_LEVEL_FAIL=storage.migrations
+backup_refused "tool: backup with a failing Storage level query stops before any change" "cannot read the Storage migration level of this database"
+export FAKE_LEVEL_FAIL=auth.schema_migrations
+backup_refused "tool: backup with a failing Auth level query stops before any change" "cannot read the Auth migration level of this database"
+unset FAKE_LEVEL_FAIL
 
 if [ "$failures" -ne 0 ]; then
     echo "unit-backup: $failures FAILED" >&2
