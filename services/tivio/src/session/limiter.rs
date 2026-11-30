@@ -412,7 +412,9 @@ impl LoginLimiter {
     /// A limiter without the per-e-mail counter: only the per-client and
     /// per-(client, name) limits apply. For the Root account and the setup
     /// code, where a counter shared by all clients would let anybody lock
-    /// out the one operator.
+    /// out the one operator. For the same reason an attempt whose counters
+    /// do not fit a full table passes uncounted instead of being charged to
+    /// the shared overflow counter.
     pub fn clients_only() -> LoginLimiter {
         LoginLimiter {
             per_email: false,
@@ -448,6 +450,11 @@ impl LoginLimiter {
     /// Reserves an attempt against the per-client counter only (no
     /// per-(client, e-mail) and no per-e-mail counter): for logins that have
     /// their own limiter (Root) but must not get a second client budget.
+    ///
+    /// Refuses only when this client's own counter blocks. When the table is
+    /// full and the shared overflow counter is exhausted (a flood from many
+    /// addresses), the attempt passes uncounted instead: the Root login must
+    /// never be refused by other clients' floods; its own brakes still apply.
     pub fn try_begin_client(&self, ip: IpAddr) -> Option<LoginAttempt<'_>> {
         self.try_begin_client_at(ip, Instant::now())
     }
@@ -513,8 +520,14 @@ impl LoginLimiter {
                 emails.counters.contains_key(&email) || emails.counters.len() < self.max_emails
             });
 
-        let overflow = !all_counted || (per_email && !email_counted);
-        if overflow {
+        let mut overflow = !all_counted || (per_email && !email_counted);
+        if overflow && (email.is_none() || !self.per_email) {
+            // Client-only attempts and limiters without the e-mail counter
+            // (Root login, setup code) never depend on the shared overflow
+            // counter: uncounted rather than refused, so a flood from many
+            // addresses cannot lock the operator out.
+            overflow = false;
+        } else if overflow {
             let warned = state.last_warning;
             if warned.is_none_or(|t| now.saturating_duration_since(t) >= WARN_INTERVAL) {
                 state.last_warning = Some(now);
@@ -626,6 +639,49 @@ mod tests {
         assert!(limiter.try_begin_client_at(ip(8), start).is_some());
         let state = limiter.lock();
         assert_eq!(state.emails.counters.len(), 25);
+    }
+
+    #[test]
+    fn client_only_attempts_pass_a_full_table() {
+        let limiter = LoginLimiter::with_caps(11, 100);
+        let start = Instant::now();
+        let _held = fill_with_blocking(&limiter, start);
+        // Other clients exhaust the shared overflow counter.
+        for i in 0..OVERFLOW_LIMIT.0 {
+            fail(&limiter, nth_ip(i), &format!("x{i}@b.de"), start);
+        }
+        assert!(limiter.try_begin_at(ip(200), "y@b.de", start).is_none());
+        // A client-only attempt still passes (uncounted) ...
+        let attempt = limiter
+            .try_begin_client_at(ip(200), start)
+            .expect("never refused by the overflow");
+        assert!(!attempt.overflow);
+        drop(attempt);
+        assert!(limiter.try_begin_client_at(ip(201), start).is_some());
+        // ... but a client whose own counter blocks stays refused.
+        assert!(limiter.try_begin_client_at(ip(1), start).is_none());
+    }
+
+    #[test]
+    fn clients_only_limiter_passes_a_full_table() {
+        let limiter = LoginLimiter {
+            per_email: false,
+            ..LoginLimiter::with_caps(11, 100)
+        };
+        let start = Instant::now();
+        let _held = fill_with_blocking(&limiter, start);
+        // The table is full of blocking counters: new clients do not fit,
+        // yet their Root attempts pass, uncounted and without overflow.
+        for n in 10..100 {
+            let attempt = limiter
+                .try_begin_at(ip(n), "root", start)
+                .expect("never refused by a full table");
+            assert!(!attempt.overflow);
+            drop(attempt);
+        }
+        assert!(limiter.lock().overflow.is_empty());
+        // The blocked client stays blocked.
+        assert!(limiter.try_begin_at(ip(1), "root", start).is_none());
     }
 
     #[test]

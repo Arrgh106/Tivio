@@ -142,9 +142,10 @@ struct RootLogin<'a> {
 /// Root has its own brake (`RootState::login_limiter`): per client and per
 /// (client, name), but no counter over all clients, so strangers cannot keep
 /// the one Root locked out; a password reset clears it. Attempts also count
-/// against the client's budget of the user login brake. Against guessing
-/// from many clients at once, `RootState::soft_brake` slows every Root login
-/// down (at most 5 s) instead of refusing it.
+/// against the client's budget of the user login brake (never refused by
+/// the shared overflow of a full table). Against guessing from many clients
+/// at once, `RootState::soft_brake` queues the checks (at most 5 s wait)
+/// instead of refusing them.
 async fn root_login(
     state: &AppState,
     lang: Lang,
@@ -182,9 +183,10 @@ async fn root_login(
         client.succeeded();
         return limited();
     };
-    // Many failures from all clients together slow every Root login down
-    // (never refused, so the operator always gets in).
-    let delay = state.root.soft_brake.delay();
+    // Many failures from all clients together queue the Root password
+    // checks (never refused, at most 5 s, so the operator always gets in).
+    // The wait happens before the hashing permit is taken.
+    let delay = state.root.soft_brake.reserve();
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;
     }

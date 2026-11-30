@@ -837,13 +837,18 @@ async fn strangers_cannot_lock_root_out_and_a_reset_clears_the_brake() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{i}");
     }
-    // ... but every Root login now waits a little (the soft brake).
-    let expected = root::SOFT_BRAKE_STEP * 5;
-    assert_eq!(env.state.root.soft_brake.delay(), expected);
+    // ... but Root password checks are now queued (the soft brake):
+    // concurrent attempts take one slot each.
+    let spacing = root::SOFT_BRAKE_STEP * 5;
+    assert_eq!(env.state.root.soft_brake.delay(), spacing);
     let started = std::time::Instant::now();
-    let response = login("203.0.113.1".to_owned(), PASSWORD).await.unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert!(started.elapsed() >= expected, "{:?}", started.elapsed());
+    let attempts: Vec<_> = (0..4)
+        .map(|i| login(format!("203.0.113.{i}"), PASSWORD))
+        .collect();
+    for response in futures_util::future::join_all(attempts).await {
+        assert_eq!(response.unwrap().status(), StatusCode::SEE_OTHER);
+    }
+    assert!(started.elapsed() >= spacing * 4, "{:?}", started.elapsed());
 
     // A client that is braked stays braked until the password is reset
     // (`tivio root-password`, another process: the database carries it).

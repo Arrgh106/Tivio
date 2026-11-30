@@ -408,9 +408,14 @@ pub const SOFT_BRAKE_MAX: Duration = Duration::from_secs(5);
 const SOFT_BRAKE_KEEP: usize = 1_000;
 
 /// Slows down guessing the Root password from many clients at once, without
-/// ever refusing an attempt: after [`SOFT_BRAKE_AFTER`] failures in the
-/// window, every Root login waits a little longer before its password is
-/// checked (at most [`SOFT_BRAKE_MAX`]), so the operator always gets in.
+/// ever refusing an attempt. After [`SOFT_BRAKE_AFTER`] failures in the
+/// window, Root password checks get time slots one after the other, spaced
+/// by the current [`SoftBrake::delay`] (100 ms per failure beyond the
+/// threshold, at most [`SOFT_BRAKE_MAX`]): concurrent attempts queue up
+/// instead of all waiting in parallel, which limits the guessing rate, not
+/// only the latency. No request waits longer than [`SOFT_BRAKE_MAX`], so the
+/// operator always gets in; a burst beyond that passes with the maximum
+/// wait (the per-client brakes bound it).
 #[derive(Default)]
 pub struct SoftBrake {
     state: Mutex<SoftBrakeState>,
@@ -421,6 +426,8 @@ struct SoftBrakeState {
     /// Ascending.
     failures: VecDeque<Instant>,
     warned_at: Option<Instant>,
+    /// Start of the next free check slot.
+    next_slot: Option<Instant>,
 }
 
 impl SoftBrakeState {
@@ -448,10 +455,36 @@ impl SoftBrake {
     pub fn delay_at(&self, now: Instant) -> Duration {
         let mut state = self.lock();
         state.prune(now);
+        Self::spacing(&state)
+    }
+
+    fn spacing(state: &SoftBrakeState) -> Duration {
         let over = (state.failures.len() + 1).saturating_sub(SOFT_BRAKE_AFTER);
         SOFT_BRAKE_STEP
             .saturating_mul(u32::try_from(over).unwrap_or(u32::MAX))
             .min(SOFT_BRAKE_MAX)
+    }
+
+    /// Reserves the next check slot and returns how long the caller waits
+    /// for it (zero while the brake is off). Wait before taking the hashing
+    /// permit or any database lock.
+    pub fn reserve(&self) -> Duration {
+        self.reserve_at(Instant::now())
+    }
+
+    pub fn reserve_at(&self, now: Instant) -> Duration {
+        let mut state = self.lock();
+        state.prune(now);
+        let spacing = Self::spacing(&state);
+        if spacing.is_zero() {
+            state.next_slot = None;
+            return Duration::ZERO;
+        }
+        let start = state.next_slot.map_or(now, |next| next.max(now));
+        let end = start + spacing;
+        // The queue never reaches further than the longest wait.
+        state.next_slot = Some(end.min(now + SOFT_BRAKE_MAX));
+        end.saturating_duration_since(now).min(SOFT_BRAKE_MAX)
     }
 
     /// Counts a failed Root login; logs one warning (no names, no
@@ -749,6 +782,31 @@ mod tests {
         assert!(brake.failure_at(later));
         brake.clear();
         assert_eq!(brake.delay_at(later), Duration::ZERO);
+    }
+
+    #[test]
+    fn soft_brake_queues_concurrent_checks() {
+        let brake = SoftBrake::default();
+        let start = Instant::now();
+        assert_eq!(brake.reserve_at(start), Duration::ZERO, "off");
+        for _ in 0..SOFT_BRAKE_AFTER {
+            brake.failure_at(start);
+        }
+        // One step of spacing: ten attempts at once get consecutive slots.
+        let step = SOFT_BRAKE_STEP;
+        for n in 1..=10 {
+            assert_eq!(brake.reserve_at(start), step * n, "{n}");
+        }
+        // Slots in the past do not pile up.
+        let later = start + Duration::from_secs(60);
+        assert_eq!(brake.reserve_at(later), step);
+        // Never more than the maximum, even for a huge burst ...
+        for _ in 0..1_000 {
+            assert!(brake.reserve_at(later) <= SOFT_BRAKE_MAX);
+        }
+        // ... and the queue does not run away: after the maximum it is free.
+        let after = later + SOFT_BRAKE_MAX;
+        assert_eq!(brake.reserve_at(after), step);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
