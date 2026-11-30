@@ -12,8 +12,9 @@
 
 BEGIN;
 
--- Accounts: Anna (super-admin), Ben (a friend with his own Plex), and two
--- accounts Anna grants accesses to. None of them sees the others.
+-- Accounts: Anna (the operator's own account), Ben (a friend with his own
+-- Plex), and two accounts Root grants accesses to. None of them sees the
+-- others.
 INSERT INTO auth.users (id, email, aud, role, email_confirmed_at, created_at) VALUES
     ('00000000-0000-4000-a000-00000000a001', 'anna@example.com', 'authenticated', 'authenticated', now(), now() - interval '120 days'),
     ('00000000-0000-4000-a000-00000000a002', 'grosseltern@example.com', 'authenticated', 'authenticated', now(), now() - interval '64 days'),
@@ -46,12 +47,13 @@ INSERT INTO public.profiles (user_id, profile_index, profile_id, name, avatar_co
     ('00000000-0000-4000-a000-00000000a004', 1, 1, 'Ben', '#FB8C00', 'avatar_linear_man_navy');
 
 -- Sources:
--- - Anna's Jellyfin, accepted (admin-owned). Its internal address lets the
---   source page list the Jellyfin users (mock-gateway.js answers there).
--- - Ben's Plex, submitted to the admin with a pool of three accesses.
+-- - Root's Jellyfin (no owning account), accepted as every source of Root.
+--   Its internal address lets the source page list the Jellyfin users
+--   (mock-gateway.js answers there).
+-- - Ben's Plex, submitted to Root with a pool of three accesses.
 -- - Anna's IPTV (Xtream), accepted; the logins live in the accesses only.
 INSERT INTO tivio.sources (id, owner_user_id, type, name, internal_url, public_url, secret_enc, status, created_at) VALUES
-    ('00000000-0000-4000-b000-00000000b001', '00000000-0000-4000-a000-00000000a001', 'jellyfin', 'Jellyfin',
+    ('00000000-0000-4000-b000-00000000b001', NULL, 'jellyfin', 'Jellyfin',
      'http://localhost:8096', 'https://jellyfin.example.com',
      '\x022ba06e2703bda4156fa79b06c8f8adf545657dfed30ac110a7387426e2b8912b37caa5b1cdc9772edb05a6967d9da5b874e293f977bff494340d5de2bc8cbdd9f209',
      'accepted', now() - interval '100 days'),

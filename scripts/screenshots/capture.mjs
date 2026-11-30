@@ -25,59 +25,76 @@ const { chromium } = loadPlaywright();
 const BASE = (process.env.TIVIO_URL || 'http://localhost:8080').replace(/\/$/, '');
 const OUT = process.env.OUT || '.github/assets/screenshots';
 const ONLY = process.env.ONLY ? process.env.ONLY.split(',') : null;
-const EMAIL = 'anna@example.com';
+// Who takes a picture: Anna (an account), Root (the administration) or
+// nobody (login and setup pages).
+const LOGINS = {
+  anna: { name: 'anna@example.com', password: 'demo-password', home: '/manage' },
+  root: { name: 'root', password: 'demo-root-password', home: '/manage/verwaltung' },
+};
 
 const VIEWPORTS = {
   desktop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 },
   mobile: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
 };
 
-// Page, path and the combinations worth showing (at most 12 images).
+// Page, path, who takes it and the combinations worth showing.
 const SHOTS = [
-  { name: 'overview', path: '/manage', variants: ['desktop-light', 'desktop-dark', 'mobile-light', 'mobile-dark'] },
-  { name: 'sources', path: '/manage/quellen', variants: ['desktop-light', 'desktop-dark', 'mobile-light'] },
+  { name: 'overview', path: '/manage', as: 'anna', variants: ['desktop-light', 'desktop-dark', 'mobile-light', 'mobile-dark'] },
+  { name: 'sources', path: '/manage/quellen', as: 'anna', variants: ['desktop-light', 'desktop-dark', 'mobile-light'] },
   {
     // Status, accesses (mine / distributed / free) and profiles of the owner.
     name: 'source-detail',
-    path: '/manage/quellen/00000000-0000-4000-b000-00000000b001',
+    path: '/manage/quellen/00000000-0000-4000-b000-00000000b003',
+    as: 'anna',
     variants: ['desktop-light', 'desktop-dark'],
     fullPage: true,
   },
-  // Ben's Plex, waiting for the admin.
-  { name: 'admin-submissions', path: '/manage/verwaltung/einreichungen', variants: ['desktop-light'] },
+  // The login page: e-mail of an account, or Root's user name.
+  { name: 'login', path: '/manage/anmelden', as: null, variants: ['desktop-light', 'mobile-dark'] },
+  // Only while no Root exists (see README.md).
+  { name: 'setup', path: '/manage/einrichtung', as: null, variants: ['desktop-light', 'desktop-dark', 'mobile-light'], only: true },
+  // Root's start page.
+  { name: 'admin-overview', path: '/manage/verwaltung', as: 'root', variants: ['desktop-light', 'desktop-dark', 'mobile-light', 'mobile-dark'] },
+  // Root's and the accounts' sources.
+  { name: 'admin-sources', path: '/manage/verwaltung/quellen', as: 'root', variants: ['desktop-light', 'desktop-dark', 'mobile-light'] },
+  // Ben's Plex, waiting for Root.
+  { name: 'admin-submissions', path: '/manage/verwaltung/einreichungen', as: 'root', variants: ['desktop-light'] },
   {
-    // The admin grants accesses of an accepted source to accounts.
+    // Root's Jellyfin: accesses granted to accounts.
     name: 'admin-source',
     path: '/manage/verwaltung/quellen/00000000-0000-4000-b000-00000000b001',
-    variants: ['desktop-light'],
+    as: 'root',
+    variants: ['desktop-light', 'desktop-dark'],
     fullPage: true,
   },
   {
     // The grandparents' account: granted sources and its profiles.
     name: 'admin-account-sources',
     path: '/manage/verwaltung/konten/00000000-0000-4000-a000-00000000a002/quellen',
+    as: 'root',
     variants: ['desktop-light'],
     fullPage: true,
   },
 ];
 
-async function login(page) {
+async function login(page, who) {
+  const { name, password, home } = LOGINS[who];
   await page.goto(`${BASE}/manage/anmelden`);
-  await page.fill('#email', EMAIL);
-  await page.fill('#password', 'demo-password');
-  await Promise.all([page.waitForURL(`${BASE}/manage`), page.click('button[type=submit]')]);
+  await page.fill('#email', name);
+  await page.fill('#password', password);
+  await Promise.all([page.waitForURL(`${BASE}${home}`), page.click('button[type=submit]')]);
 }
 
 mkdirSync(OUT, { recursive: true });
 const browser = await chromium.launch();
 try {
   for (const shot of SHOTS) {
-    if (ONLY && !ONLY.includes(shot.name)) continue;
+    if (ONLY ? !ONLY.includes(shot.name) : shot.only) continue;
     for (const variant of shot.variants) {
       const [device, scheme] = variant.split('-');
       const context = await browser.newContext({ ...VIEWPORTS[device], colorScheme: scheme, locale: 'de-DE' });
       const page = await context.newPage();
-      await login(page);
+      if (shot.as) await login(page, shot.as);
       const response = await page.goto(`${BASE}${shot.path}`, { waitUntil: 'networkidle' });
       if (!response.ok()) throw new Error(`${shot.path}: HTTP ${response.status()}`);
       // Error and warning banners mean the demo setup is incomplete.
