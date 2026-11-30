@@ -40,7 +40,7 @@
     <div class="min-w-0 flex-1">
       <div class="media-head media-head-wide">
         <h2 id="progress-title-{{ loop.index }}" class="media-title">{{ r.card.heading }}</h2>
-        <p class="media-sub">{{ r.type_label }}{% if let Some(label) = r.episode_label %} · <span class="tabular-nums">{{ label }}</span>{% endif %}{% if r.card.has_title %} · <span class="media-id">{{ r.content_id }}</span>{% endif %}</p>
+        <p class="media-sub">{{ r.type_label }}{% if let Some(label) = r.episode_label %} · <strong class="tabular-nums text-fg">{{ label }}</strong>{% endif %}{% if r.card.has_title %} · <span class="media-id">{{ r.content_id }}</span>{% endif %}</p>
       </div>
       {% if !r.card.overview.is_empty() %}
       <p class="media-overview">{{ r.card.overview }}</p>

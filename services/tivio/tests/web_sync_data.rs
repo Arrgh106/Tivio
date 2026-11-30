@@ -283,7 +283,7 @@ async fn progress_list_pulls_latest_entries_and_hides_completed() {
     assert!(!html.contains("sichtbar"), "{html}");
     assert!(html.contains("tt0133093"), "{html}");
     assert!(html.contains("tt0903747"), "{html}");
-    assert!(html.contains("S1 · E2"), "{html}");
+    assert!(html.contains("S01E02"), "{html}");
     // 42 of 136 minutes; positions as h:mm:ss like the Nuvio dashboard.
     assert!(html.contains("42:00 / 2:16:00"), "{html}");
     assert!(html.contains(r#"value="31""#), "{html}");
@@ -365,7 +365,7 @@ async fn progress_shows_tmdb_titles_posters_and_overviews() {
         );
         // Type, episode and id under the title; numbers above the bar.
         assert!(html.contains("tt0903747</span>"), "{html}");
-        assert!(html.contains("S1 · E2"), "{html}");
+        assert!(html.contains("S01E02"), "{html}");
         assert!(html.contains(">42:00 / 2:16:00</span>"), "{html}");
         // The buttons name their entry for screen readers.
         assert!(
@@ -1129,7 +1129,7 @@ async fn watched_lists_a_page_of_fifty_with_navigation() {
     assert!(html.contains("3 Einträge · 2 Titel auf Seite 2"), "{html}");
     assert!(html.contains("Breaking Bad"), "{html}");
     assert!(html.contains("tt0133093"), "{html}");
-    assert!(html.contains("S1 · E2"), "{html}");
+    assert!(html.contains("S01E02"), "{html}");
     // 11:06 UTC in Berlin's winter time.
     assert!(html.contains("18.11.2026, 12:06"), "{html}");
     assert!(!html.contains("UTC"), "{html}");
@@ -1901,7 +1901,7 @@ async fn watched_cards_use_tmdb_and_keep_stored_titles() {
         "{html}"
     );
     assert!(html.contains("Walter White."), "{html}");
-    assert!(html.contains("S1 · E2"), "{html}");
+    assert!(html.contains("S01E02"), "{html}");
     assert!(html.contains("tt0903747</span>"), "{html}");
     // TMDB failed: the id, no poster.
     assert!(

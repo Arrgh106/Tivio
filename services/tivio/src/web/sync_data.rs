@@ -1376,8 +1376,8 @@ fn type_label(t: &'static Texts, content_type: &str) -> String {
 
 fn episode_label(t: &'static Texts, season: Option<i64>, episode: Option<i64>) -> Option<String> {
     match (season, episode) {
-        (Some(s), Some(e)) => Some(format!("{}{s} · {}{e}", t.season_short, t.episode_short)),
-        (Some(s), None) => Some(format!("{}{s}", t.season_short)),
+        (Some(s), Some(e)) => Some(format!("{}{s:02}{}{e:02}", t.season_short, t.episode_short)),
+        (Some(s), None) => Some(format!("{}{s:02}", t.season_short)),
         _ => None,
     }
 }
