@@ -160,7 +160,7 @@ async fn run(kind: &'static ListKind, req: &SyncRequest, api: &UserApi<'_>, op: 
     // list that is checked again before the push is as fresh as possible.
     let mut prepared = None;
     if let Op::Add(form) = &op {
-        prepared = Some(prepare_new(kind, &req.state, &req.account, form, t).await);
+        prepared = Some(prepare_new(kind, &req.state, form, t).await);
     }
     let ctx = match Ctx::load(kind, page).await {
         Ok(ctx) => ctx,
@@ -265,12 +265,12 @@ fn validate_form(
 /// entered one, else the manifest's.
 async fn manifest_name(
     state: &AppState,
-    account: &Account,
     url: &str,
     name: Option<String>,
     t: &'static Texts,
 ) -> Result<Option<String>, &'static str> {
-    let policy = NetPolicy::for_owner(account.actor.is_admin, state.config.allow_private_sources);
+    // The account's own add-ons: never privileged (only Root sources are).
+    let policy = NetPolicy::for_owner(false, state.config.allow_private_sources);
     let fetched = fetch_manifest_name(url, policy)
         .await
         .map_err(|e| match e {
@@ -284,13 +284,12 @@ async fn manifest_name(
 async fn prepare_new(
     kind: &ListKind,
     state: &AppState,
-    account: &Account,
     form: &EntryForm,
     t: &'static Texts,
 ) -> Result<(String, Option<String>), &'static str> {
     let (url, name) = validate_form(kind, form, t)?;
     let name = if kind.manifest {
-        manifest_name(state, account, &url, name, t).await?
+        manifest_name(state, &url, name, t).await?
     } else {
         name
     };
@@ -489,7 +488,7 @@ impl<'a> Ctx<'a> {
                     return self.refuse_form(t.error_sync_duplicate, state_of());
                 }
                 let name = if self.kind.manifest && url != rows[index].url {
-                    match manifest_name(state, self.page.account, &url, name, t).await {
+                    match manifest_name(state, &url, name, t).await {
                         Ok(name) => name,
                         Err(message) => return self.refuse_form(message, state_of()),
                     }
@@ -576,7 +575,7 @@ async fn read_rows(
 ) -> Result<Vec<Row>, SyncError> {
     let query = format!(
         "select=*&user_id=eq.{}&profile_id=eq.{source}&order=sort_order.asc,created_at.asc",
-        account.actor.user_id
+        account.user_id
     );
     api.select(kind.table, &query).await
 }

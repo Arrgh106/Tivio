@@ -11,7 +11,6 @@ use axum::routing::get;
 use axum::{Form, Router};
 use http_body_util::BodyExt;
 use serde_json::json;
-use tivio::db::BootstrapOutcome;
 use tivio::session::{
     self, ClientIp, CsrfToken, CurrentUser, LoginLimiter, SESSION_MAX_AGE_SECS, SessionData, Tokens,
 };
@@ -23,7 +22,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const EXPECTED_COOKIE_FLAGS: &str = "; HttpOnly; Secure; SameSite=Lax; Path=/manage";
 
 async fn whoami(CurrentUser(actor): CurrentUser) -> String {
-    format!("{} admin={}", actor.user_id, actor.is_admin)
+    let user = actor.user_id().map_or("-".to_owned(), |u| u.to_string());
+    format!("{user} root={}", actor.is_root())
 }
 
 async fn echo(
@@ -32,7 +32,7 @@ async fn echo(
 ) -> String {
     format!(
         "{} x={}",
-        actor.user_id,
+        actor.user_id().unwrap(),
         form.get("x").map_or("", String::as_str)
     )
 }
@@ -332,7 +332,7 @@ async fn expired_access_refreshes_silently() {
         .to_owned();
     assert!(set_cookie.starts_with("tivio_session="), "{set_cookie}");
     assert!(set_cookie.ends_with(EXPECTED_COOKIE_FLAGS), "{set_cookie}");
-    assert_eq!(body_text(response).await, format!("{user} admin=false"));
+    assert_eq!(body_text(response).await, format!("{user} root=false"));
 
     // The renewed cookie works without another refresh (mock expects one call).
     let renewed = set_cookie.split(';').next().unwrap();
@@ -596,20 +596,25 @@ async fn healthz_checks_database() {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// A GoTrue session always acts as its user account, never as Root; the old
+/// admin flag is gone (migration 19), so no account gains rights from it.
 #[tokio::test]
-async fn bootstrap_admin_is_idempotent() {
-    let Some(db_url) = common::db_url("bootstrap_admin_is_idempotent") else {
+async fn sessions_act_as_user_never_root() {
+    let Some(db_url) = common::db_url("sessions_act_as_user_never_root") else {
         return;
     };
     let state = common::state(&db_url, "http://127.0.0.1:9").await;
-    let (user, email) = common::create_user(&db_url).await;
-
-    let outcome = db::bootstrap_admin(&state.db, "nobody@tivio.test").await;
-    assert_eq!(outcome.unwrap(), BootstrapOutcome::NotFound);
-    let outcome = db::bootstrap_admin(&state.db, &email.to_uppercase()).await;
-    assert_eq!(outcome.unwrap(), BootstrapOutcome::Promoted);
-    let outcome = db::bootstrap_admin(&state.db, &email).await;
-    assert_eq!(outcome.unwrap(), BootstrapOutcome::Promoted);
+    let (user, _) = common::create_user(&db_url).await;
+    let no_admin_table: bool =
+        sqlx::query_scalar("SELECT to_regclass('tivio.instance_admins') IS NULL")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert!(no_admin_table);
+    assert_eq!(
+        db::load_actor(&state.db, user).await.unwrap(),
+        Some(db::Actor::User(user))
+    );
 
     let app = app(state);
     let valid = session(common::access_token(user, 3600), "rt");
@@ -617,38 +622,7 @@ async fn bootstrap_admin_is_idempotent() {
         .oneshot(get_with_cookie("/manage/test", &cookie(&valid)))
         .await
         .unwrap();
-    assert_eq!(body_text(response).await, format!("{user} admin=true"));
-}
-
-#[tokio::test]
-async fn bootstrap_admin_skips_ineligible_accounts() {
-    let Some(db_url) = common::db_url("bootstrap_admin_skips_ineligible_accounts") else {
-        return;
-    };
-    let state = common::state(&db_url, "http://127.0.0.1:9").await;
-    let is_admin = |user| {
-        let db = state.db.clone();
-        async move {
-            sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM tivio.instance_admins WHERE user_id = $1)",
-            )
-            .bind(user)
-            .fetch_one(&db)
-            .await
-            .unwrap()
-        }
-    };
-
-    let (unconfirmed, email) = common::create_user_with(&db_url, false).await;
-    let outcome = db::bootstrap_admin(&state.db, &email).await.unwrap();
-    assert_eq!(outcome, BootstrapOutcome::NotEligible);
-    assert!(!is_admin(unconfirmed).await);
-
-    let (banned, email) = common::create_user(&db_url).await;
-    common::ban_user(&db_url, banned).await;
-    let outcome = db::bootstrap_admin(&state.db, &email).await.unwrap();
-    assert_eq!(outcome, BootstrapOutcome::NotEligible);
-    assert!(!is_admin(banned).await);
+    assert_eq!(body_text(response).await, format!("{user} root=false"));
 }
 
 /// R38: a token that expires within the margin is renewed before the

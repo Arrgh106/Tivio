@@ -1,6 +1,7 @@
 //! Outbound HTTP to media servers with an SSRF guard.
 //!
-//! Sources of accounts that are not admins may only reach public addresses:
+//! Sources of user accounts may only reach public addresses (only sources of
+//! the Root account may reach the home network):
 //! their clients use [`GuardedResolver`], which drops every non-public
 //! address *after* DNS resolution, so the address that is connected to is the
 //! one that was checked (no DNS rebinding window). IP literals in URLs never
@@ -19,17 +20,20 @@ use reqwest::{Client, Url, redirect};
 /// Which addresses a server-side request may reach.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NetPolicy {
-    /// Public addresses only (sources of non-admin accounts, TMDB).
+    /// Public addresses only (sources of user accounts, TMDB).
     Public,
-    /// Any address (admin-owned sources, or `TIVIO_ALLOW_PRIVATE_SOURCES`).
+    /// Any address (sources of the Root account, or
+    /// `TIVIO_ALLOW_PRIVATE_SOURCES`).
     AllowPrivate,
 }
 
 impl NetPolicy {
-    /// The policy for a source: private addresses only for admin owners,
-    /// unless the instance explicitly allows them for everyone.
-    pub fn for_owner(owner_is_admin: bool, allow_private_sources: bool) -> NetPolicy {
-        if owner_is_admin || allow_private_sources {
+    /// The policy for a source: private addresses only for sources of the
+    /// Root account (`root_source`, i.e. no owning account), unless the
+    /// instance explicitly allows them for everyone. No user account is
+    /// privileged here.
+    pub fn for_owner(root_source: bool, allow_private_sources: bool) -> NetPolicy {
+        if root_source || allow_private_sources {
             NetPolicy::AllowPrivate
         } else {
             NetPolicy::Public
@@ -236,6 +240,13 @@ type ClientEntry = (Option<tokio::runtime::Id>, NetPolicy, Client);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_root_sources_reach_private_addresses() {
+        assert_eq!(NetPolicy::for_owner(true, false), NetPolicy::AllowPrivate);
+        assert_eq!(NetPolicy::for_owner(false, false), NetPolicy::Public);
+        assert_eq!(NetPolicy::for_owner(false, true), NetPolicy::AllowPrivate);
+    }
 
     #[test]
     fn non_public_addresses_are_blocked() {

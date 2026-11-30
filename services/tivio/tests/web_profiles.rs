@@ -122,7 +122,7 @@ async fn assign_plex(pool: &sqlx::PgPool, actor: &Actor, source: uuid::Uuid, tar
     )
     .await
     .unwrap();
-    db::grant_access(pool, actor, access, actor.user_id)
+    db::grant_access(pool, actor, access, actor.user_id().unwrap())
         .await
         .unwrap();
     db::assign_profile(pool, "https://tivio.example", actor, target, access)
@@ -344,15 +344,12 @@ async fn delete_profile_removes_tivio_assignments() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
 
-    let actor = Actor {
-        user_id: user,
-        is_admin: false,
-    };
+    let actor = Actor::User(user);
     let source = db::create_source(
         &state.db,
         &common::SECRET_KEY,
         &actor,
-        user,
+        Some(user),
         NewSource {
             kind: SourceType::Plex,
             name: "Wohnzimmer-Plex".to_owned(),
@@ -421,6 +418,7 @@ async fn delete_profile_removes_tivio_assignments() {
 }
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn pin_reset_clears_pin() {
     let Some((db_url, state)) = setup("pin_reset_clears_pin").await else {
         return;
@@ -440,8 +438,7 @@ async fn pin_reset_clears_pin() {
     let app = app(state.clone());
     // The super-admin resets another account's PIN without knowing it; the
     // owner has no such shortcut (they use the PIN or their password).
-    let (admin, admin_email) = common::create_user(&db_url).await;
-    db::bootstrap_admin(&state.db, &admin_email).await.unwrap();
+    let (admin, _) = common::create_user(&db_url).await;
     let a = browser(admin);
     let base = format!("/manage/konten/{user}/profile");
     let response = app
@@ -498,21 +495,14 @@ async fn overview_shows_profiles() {
     };
     let (user, _) = common::create_user(&db_url).await;
     let (owner, _) = common::create_user(&db_url).await;
-    let (adm, _) = common::create_user(&db_url).await;
     insert_profile(&state.db, user, 2, "Lea").await;
-    let owner_actor = Actor {
-        user_id: owner,
-        is_admin: false,
-    };
-    let admin = Actor {
-        user_id: adm,
-        is_admin: true,
-    };
+    let owner_actor = Actor::User(owner);
+    let admin = Actor::Root;
     let source = db::create_source(
         &state.db,
         &common::SECRET_KEY,
         &owner_actor,
-        owner,
+        Some(owner),
         NewSource {
             kind: SourceType::Plex,
             name: "Fremd-A".to_owned(),
@@ -569,15 +559,12 @@ async fn warns_when_profile_with_sources_uses_primary_addons() {
     let (user, _) = common::create_user(&db_url).await;
     insert_profile(&state.db, user, 2, "Lea").await;
     insert_profile(&state.db, user, 3, "Gast").await;
-    let actor = Actor {
-        user_id: user,
-        is_admin: false,
-    };
+    let actor = Actor::User(user);
     let source = db::create_source(
         &state.db,
         &common::SECRET_KEY,
         &actor,
-        user,
+        Some(user),
         NewSource {
             kind: SourceType::Plex,
             name: "Wohnzimmer-Plex".to_owned(),
@@ -705,47 +692,8 @@ async fn foreign_account_profile_route_404_for_non_admin() {
     assert_eq!(profile_rows(&state.db, other).await.len(), 1);
     assert!(audit_actions(&state.db, user).await.is_empty());
 
-    // An admin manages the other account through the prefix.
-    let (admin, admin_email) = common::create_user(&db_url).await;
-    db::bootstrap_admin(&state.db, &admin_email).await.unwrap();
-    let a = browser(admin);
-    let response = app
-        .clone()
-        .oneshot(a.get(&format!("{base}/profile")))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let html = body_text(response).await;
-    assert!(html.contains("Fremdes Profil"), "{html}");
-    assert!(
-        html.contains(&format!(r#"action="{base}/profile/2/loeschen""#)),
-        "{html}"
-    );
-    let response = app.clone().oneshot(a.get(&base)).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let response = app
-        .clone()
-        .oneshot(a.post(
-            &format!("{base}/profile/2"),
-            &[("name", "Umbenannt"), ("avatar_color", "#00ff00")],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(location(&response), format!("{base}/profile"));
-    assert_eq!(profile_rows(&state.db, other).await[0].1, "Umbenannt");
-    assert_eq!(
-        audit_actions(&state.db, admin).await,
-        vec![("profile.update".to_owned(), format!("profile:{other}:2"))]
-    );
-    // Unknown or malformed account ids: 404 for admins too.
-    for uri in [
-        format!("/manage/konten/{}/profile", uuid::Uuid::new_v4()),
-        "/manage/konten/kein-uuid/profile".to_owned(),
-    ] {
-        let response = app.clone().oneshot(a.get(&uri)).await.unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
-    }
+    // The same for Root on another account ("/manage/konten/{id}/…") needs a
+    // Root session: Task 3.
 }
 
 #[tokio::test]
@@ -1215,82 +1163,8 @@ async fn initials_clear_avatar_id_and_url() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(profile_rows(&s.state.db, s.user).await.len(), 1);
 
-    // Admin on another account: the same semantics in the database.
-    let (other, _) = common::create_user(&s.db_url).await;
-    insert_profile(&s.state.db, other, 2, "Kind").await;
-    sqlx::query(
-        "UPDATE public.profiles SET avatar_id = 'avatar_linear_man_purple' WHERE user_id = $1 AND profile_index = 2",
-    )
-    .bind(other)
-    .execute(&s.state.db)
-    .await
-    .unwrap();
-    let (admin, admin_email) = common::create_user(&s.db_url).await;
-    db::bootstrap_admin(&s.state.db, &admin_email)
-        .await
-        .unwrap();
-    let a = browser(admin);
-    let base = format!("/manage/konten/{other}/profile");
-    let post = |avatar: &'static str, url: &'static str| {
-        a.post(
-            &format!("{base}/2"),
-            &[
-                ("name", "Kind"),
-                ("avatar_color", "#123456"),
-                ("avatar", avatar),
-                ("avatar_url", url),
-            ],
-        )
-    };
-    let response = s.send(post("url", "https://bilder.example/kind.png")).await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    // A URL wins and clears the catalog id.
-    assert_eq!(
-        avatar_columns(&s.state.db, other, 2).await,
-        (None, Some("https://bilder.example/kind.png".to_owned()))
-    );
-    let response = s.send(post("id:avatar_linear_woman_teal", "")).await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(
-        avatar_columns(&s.state.db, other, 2).await,
-        (Some("avatar_linear_woman_teal".to_owned()), None)
-    );
-    let html = body_text(s.send(a.get(&base)).await).await;
-    assert!(html.contains(LIN), "{html}");
-    let response = s.send(post("initials", "")).await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(avatar_columns(&s.state.db, other, 2).await, (None, None));
-    // Admins are held to the catalog and to https as well.
-    for (avatar, url) in [
-        ("id:avatar_gibtsnicht", ""),
-        ("url", "http://bilder.example/x.png"),
-    ] {
-        let response = s.send(post(avatar, url)).await;
-        assert_eq!(
-            response.status(),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{avatar}"
-        );
-    }
-    // A form without the avatar field leaves the avatar alone.
-    sqlx::query(
-        "UPDATE public.profiles SET avatar_id = 'avatar_linear_man_purple' WHERE user_id = $1 AND profile_index = 2",
-    )
-    .bind(other)
-    .execute(&s.state.db)
-    .await
-    .unwrap();
-    let response = s
-        .send(a.post(
-            &format!("{base}/2"),
-            &[("name", "Kind 2"), ("avatar_color", "#123456")],
-        ))
-        .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(
-        avatar_columns(&s.state.db, other, 2).await,
-        (Some("avatar_linear_man_purple".to_owned()), None)
-    );
+    // The same for Root on another account ("/manage/konten/{id}/…") needs a
+    // Root session: Task 3.
 }
 
 async fn shared_flags(pool: &PgPool, user: UserId, index: i32) -> (bool, bool) {
@@ -1322,7 +1196,7 @@ async fn plex_source(pool: &PgPool, actor: &Actor, owner: UserId) -> uuid::Uuid 
         pool,
         &common::SECRET_KEY,
         actor,
-        owner,
+        Some(owner),
         NewSource {
             kind: SourceType::Plex,
             name: "Wohnzimmer-Plex".to_owned(),
@@ -1341,6 +1215,7 @@ async fn plex_source(pool: &PgPool, actor: &Actor, owner: UserId) -> uuid::Uuid 
 /// managed add-on row of profiles 2–6 right: it stays while the switch is on
 /// (the profile page warns), and is there again once the switch is off.
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn shared_setup_switches_keep_the_managed_addon_row() {
     let Some(s) = setup_gateway("shared_setup_switches_keep_the_managed_addon_row").await else {
         return;
@@ -1349,10 +1224,7 @@ async fn shared_setup_switches_keep_the_managed_addon_row() {
     let (other, _) = common::create_user(&s.db_url).await;
     insert_profile(&s.state.db, other, 2, "Lea").await;
     insert_profile(&s.state.db, other, 3, "Gast").await;
-    let owner = Actor {
-        user_id: other,
-        is_admin: false,
-    };
+    let owner = Actor::User(other);
     let source = plex_source(&s.state.db, &owner, other).await;
     assign_plex(
         &s.state.db,
@@ -1367,10 +1239,7 @@ async fn shared_setup_switches_keep_the_managed_addon_row() {
     let row = managed_rows(&s.state.db, other, 2).await;
     assert_eq!(row.len(), 1);
 
-    let (admin, admin_email) = common::create_user(&s.db_url).await;
-    db::bootstrap_admin(&s.state.db, &admin_email)
-        .await
-        .unwrap();
+    let (admin, _) = common::create_user(&s.db_url).await;
     let a = browser(admin);
     let base = format!("/manage/konten/{other}/profile");
     let save = |index: i32, addons: bool, plugins: bool| {
@@ -1426,10 +1295,7 @@ async fn shared_setup_switches_keep_the_managed_addon_row() {
 
     // The owner's switches go through the RPC; when the answer says the
     // profile uses its own add-ons, Tivio checks its managed row.
-    let me = Actor {
-        user_id: s.user,
-        is_admin: false,
-    };
+    let me = Actor::User(s.user);
     insert_profile(&s.state.db, s.user, 2, "Lea").await;
     let source = plex_source(&s.state.db, &me, s.user).await;
     assign_plex(
@@ -1708,6 +1574,7 @@ async fn owner_sets_changes_and_removes_pin_through_rpcs() {
 }
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn admin_edits_avatar_and_switches_but_cannot_set_pin() {
     let Some(s) = setup_gateway("admin_edits_avatar_and_switches_but_cannot_set_pin").await else {
         return;
@@ -1729,10 +1596,7 @@ async fn admin_edits_avatar_and_switches_but_cannot_set_pin() {
         .execute(&s.state.db)
         .await
         .unwrap();
-    let (admin, admin_email) = common::create_user(&s.db_url).await;
-    db::bootstrap_admin(&s.state.db, &admin_email)
-        .await
-        .unwrap();
+    let (admin, _) = common::create_user(&s.db_url).await;
     let a = browser(admin);
     let base = format!("/manage/konten/{other}/profile");
 
@@ -2072,50 +1936,6 @@ async fn app_http_avatar_does_not_block_saving() {
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
 
-    // Admin on another account: the stored URL stays as it is.
-    let (other, _) = common::create_user(&s.db_url).await;
-    insert_profile(&s.state.db, other, 2, "Kind").await;
-    store(other).await;
-    let (admin, admin_email) = common::create_user(&s.db_url).await;
-    db::bootstrap_admin(&s.state.db, &admin_email)
-        .await
-        .unwrap();
-    let a = browser(admin);
-    let base = format!("/manage/konten/{other}/profile");
-    let html = body_text(s.send(a.get(&base)).await).await;
-    assert!(checked_avatar_radios(&html, 2).is_empty(), "{html}");
-    let response = s
-        .send(a.post(
-            &format!("{base}/2"),
-            &[
-                ("name", "Kind neu"),
-                ("avatar_color", "#123456"),
-                ("avatar_url", ""),
-            ],
-        ))
-        .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(profile_rows(&s.state.db, other).await[0].1, "Kind neu");
-    assert_eq!(
-        avatar_columns(&s.state.db, other, 2).await,
-        (
-            Some("avatar_linear_man_purple".to_owned()),
-            Some(http_url.to_owned())
-        )
-    );
-
-    // A shown avatar is still pre-selected.
-    sqlx::query("UPDATE public.profiles SET avatar_url = NULL WHERE user_id = $1")
-        .bind(other)
-        .execute(&s.state.db)
-        .await
-        .unwrap();
-    let html = body_text(s.send(a.get(&base)).await).await;
-    let checked = checked_avatar_radios(&html, 2);
-    assert_eq!(checked.len(), 1, "{html}");
-    assert!(
-        checked[0].contains("id:avatar_linear_man_purple"),
-        "{checked:?}"
-    );
-    assert!(!html.contains("data-avatar-unusable"), "{html}");
+    // The same for Root on another account ("/manage/konten/{id}/…") needs a
+    // Root session: Task 3.
 }

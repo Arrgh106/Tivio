@@ -26,7 +26,8 @@ INSERT INTO tivio.accounts_meta (user_id, display_name, created_by) VALUES
     ('00000000-0000-4000-a000-00000000a003', 'Nachbarn', '00000000-0000-4000-a000-00000000a001'),
     ('00000000-0000-4000-a000-00000000a004', 'Ben', '00000000-0000-4000-a000-00000000a001');
 
-INSERT INTO tivio.instance_admins (user_id) VALUES ('00000000-0000-4000-a000-00000000a001');
+-- No account has administration rights (migration 19); the administration
+-- pages belong to the Root account.
 
 -- Profiles: Anna, Ben and Kinder in Anna's account; Opa and Oma at the
 -- grandparents; one each for the neighbours and for Ben's account.

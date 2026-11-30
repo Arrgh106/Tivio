@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::sync::{self, SyncRequest};
-use super::{Account, admin, invite, layout, origin};
+use super::{Account, invite, layout, origin};
 use crate::AppState;
 use crate::db;
 use crate::gotrue::GoTrueError;
@@ -158,25 +158,13 @@ async fn delete_account(
     if account.email.is_empty() || !form.email.trim().eq_ignore_ascii_case(&account.email) {
         return refuse(StatusCode::UNPROCESSABLE_ENTITY, t.error_delete_email);
     }
-    let user = account.actor.user_id;
-    let _guard = admin::ADMIN_CHANGES.lock().await;
+    let user = account.user_id;
+    // No row locks in this transaction: GoTrue's delete cascades into the
+    // tivio tables and would wait for them.
     let mut tx = match state.db.begin().await {
         Ok(tx) => tx,
         Err(e) => return internal(lang, e),
     };
-    // No row locks in this transaction (only the advisory lock): GoTrue's
-    // delete cascades into the tivio tables and would wait for them.
-    if let Err(e) = db::lock_admin_changes(&mut tx).await {
-        return internal(lang, e);
-    }
-    match db::ensure_other_admin(&mut tx, user).await {
-        Ok(()) => {}
-        Err(db::Error::LastAdmin) => {
-            drop(tx);
-            return refuse(StatusCode::CONFLICT, t.error_delete_last_admin);
-        }
-        Err(e) => return internal(lang, e),
-    }
     // Other accounts' profiles that use this account's sources (through
     // grants) lose them by cascade; their managed add-on rows must follow.
     let foreign = match db::foreign_profiles_of_owner(&mut tx, user).await {
@@ -370,7 +358,7 @@ pub async fn change_password(
         &mut *tx,
         &account.actor,
         "account.password_changed",
-        &db::account_audit_target(account.actor.user_id),
+        &db::account_audit_target(account.user_id),
         json!({}),
     )
     .await

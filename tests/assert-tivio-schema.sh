@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-14) against one database:
+# Checks the tivio schema (migrations 12-19) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -30,20 +30,70 @@ psql_admin() {
 fail() { echo "FAIL $*" >&2; exit 1; }
 ok() { echo "OK   $*"; }
 
-# 1. All seven tables exist; the offers of migration 12 are gone (migration 14).
-count=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio' and table_name in ('instance_admins','accounts_meta','sources','source_accesses','profile_sources','profile_addon_keys','audit_log')")
-[ "$count" = "7" ] || fail "expected 7 tables in schema tivio, got $count"
-offers=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio' and table_name = 'source_offers'")
-[ "$offers" = "0" ] || fail "tivio.source_offers still exists"
+# 1. All six tables exist; the offers of migration 12 are gone (migration 14),
+#    the admin flag too (migration 19, Root account).
+count=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio' and table_name in ('accounts_meta','sources','source_accesses','profile_sources','profile_addon_keys','audit_log')")
+[ "$count" = "6" ] || fail "expected 6 tables in schema tivio, got $count"
+offers=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio' and table_name in ('source_offers','instance_admins')")
+[ "$offers" = "0" ] || fail "tivio.source_offers or tivio.instance_admins still exists"
 credential=$(psql_admin -Atc "select count(*) from information_schema.columns where table_schema = 'tivio' and table_name = 'profile_sources' and column_name = 'credential_enc'")
 [ "$credential" = "0" ] || fail "tivio.profile_sources.credential_enc still exists"
-ok "7 tables in schema tivio, no offers, no per-profile credential"
+ok "6 tables in schema tivio, no offers, no admin flag, no per-profile credential"
+
+# 1b. Root account and sessions (migration 19) in tivio_private.
+root_tables=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio_private' and table_name in ('root_account','root_sessions')")
+[ "$root_tables" = "2" ] || fail "expected tivio_private.root_account and root_sessions, got $root_tables"
+ok "Root account tables in tivio_private"
 
 # 2. tivio is not exposed through PostgREST.
 if grep -E '^PGRST_DB_SCHEMAS=' "$ROOT/aio/defaults.env" | grep -qw tivio; then
     fail "tivio is listed in PGRST_DB_SCHEMAS"
 fi
 ok "tivio not in PGRST_DB_SCHEMAS"
+
+# 2b. Root account: at most one row, a user name without '@'; tivio_app reads
+#     and writes the two Root tables but nothing else in tivio_private.
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+DELETE FROM tivio_private.root_account;
+INSERT INTO tivio_private.root_account (username, password_hash) VALUES ('root', 'h');
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO tivio_private.root_account (username, password_hash) VALUES ('zweiter', 'h');
+    RAISE EXCEPTION 'FAIL a second Root account was accepted';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio_private.root_account (id, username, password_hash) VALUES (false, 'zweiter', 'h');
+    RAISE EXCEPTION 'FAIL a Root account with id false was accepted';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    UPDATE tivio_private.root_account SET username = 'root@example.test';
+    RAISE EXCEPTION 'FAIL a Root user name with @ was accepted';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+END $$;
+SET LOCAL ROLE tivio_app;
+UPDATE tivio_private.root_account SET password_hash = 'h2', password_changed_at = now();
+INSERT INTO tivio_private.root_sessions (token_hash, expires_at) VALUES ('', now() + interval '1 hour');
+DELETE FROM tivio_private.root_sessions;
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM tivio_private.root_account WHERE password_hash = 'h2') <> 1 THEN
+    RAISE EXCEPTION 'FAIL tivio_app could not change the Root account';
+  END IF;
+  BEGIN
+    PERFORM count(*) FROM tivio_private.instance_settings;
+    RAISE EXCEPTION 'FAIL tivio_app can read tivio_private.instance_settings';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+END $$;
+RESET ROLE;
+ROLLBACK;
+SQL
+ok "Root account is a singleton without '@', tivio_app limited to the Root tables"
 
 # 3-6. Behaviour checks inside one rolled-back transaction.
 psql_admin -q >/dev/null <<'SQL'
@@ -53,6 +103,18 @@ INSERT INTO auth.users (id, email) VALUES
   ('00000000-0000-0000-0000-0000000000a2', 'tivio-b@example.test');
 INSERT INTO tivio.sources (id, owner_user_id, type, name, public_url)
   VALUES ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000a1', 'jellyfin', 'S', 'https://x.test');
+-- A source of Root (no owning account) is always accepted.
+INSERT INTO tivio.sources (id, owner_user_id, type, name, public_url, status)
+  VALUES ('00000000-0000-0000-0000-0000000000b9', NULL, 'plex', 'R', 'https://r.test', 'accepted');
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO tivio.sources (owner_user_id, type, name, public_url, status)
+      VALUES (NULL, 'plex', 'R2', 'https://r2.test', 'private');
+    RAISE EXCEPTION 'FAIL a source of Root that is not accepted was accepted';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+END $$;
 -- One access granted to the owner, one granted to account a2.
 INSERT INTO tivio.source_accesses (id, source_id, label, credential_enc, granted_to) VALUES
   ('00000000-0000-0000-0000-0000000000d1', '00000000-0000-0000-0000-0000000000b1', 'eigen', '\x00',
@@ -175,16 +237,19 @@ INSERT INTO tivio.profile_addon_keys (user_id, profile_index, key_hash)
 DELETE FROM auth.users WHERE id = '00000000-0000-0000-0000-0000000000a1';
 DO $$
 BEGIN
-  IF (SELECT count(*) FROM tivio.sources) <> 0
+  IF (SELECT count(*) FROM tivio.sources WHERE owner_user_id IS NOT NULL) <> 0
      OR (SELECT count(*) FROM tivio.source_accesses) <> 0
      OR (SELECT count(*) FROM tivio.profile_sources) <> 0
      OR (SELECT count(*) FROM tivio.profile_addon_keys) <> 0 THEN
     RAISE EXCEPTION 'FAIL deleting auth.users did not cascade';
   END IF;
+  IF (SELECT count(*) FROM tivio.sources WHERE id = '00000000-0000-0000-0000-0000000000b9') <> 1 THEN
+    RAISE EXCEPTION 'FAIL deleting an account removed a source of Root';
+  END IF;
 END $$;
 ROLLBACK;
 SQL
-ok "profile_index CHECK, profile deletion, tivio_app rights, user cascade"
+ok "profile_index CHECK, profile deletion, tivio_app rights, user cascade, Root sources"
 
 # 7. Managed add-on rows survive the app's sync_push_addons (migration 13).
 psql_admin -q >/dev/null <<'SQL'

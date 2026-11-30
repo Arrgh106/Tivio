@@ -116,17 +116,11 @@ async fn setup(test: &str) -> Option<(String, MockServer, tivio::AppState)> {
     Some((db_url, gotrue, state))
 }
 
-async fn make_admin(pool: &PgPool, user: UserId) {
-    sqlx::query("INSERT INTO tivio.instance_admins (user_id) VALUES ($1)")
-        .bind(user)
-        .execute(pool)
-        .await
-        .unwrap();
-}
-
-async fn admin_user(db_url: &str, pool: &PgPool) -> UserId {
+/// Until Root sessions exist (Task 3) no browser session has administration
+/// rights: the tests that drive the admin pages are ignored and get a Root
+/// session there. This only creates the account they sign in with.
+async fn admin_user(db_url: &str, _pool: &PgPool) -> UserId {
     let (admin, _) = common::create_user(db_url).await;
-    make_admin(pool, admin).await;
     admin
 }
 
@@ -139,14 +133,6 @@ async fn audit_rows(pool: &PgPool, actor: UserId) -> Vec<(String, String, Value)
     .fetch_all(pool)
     .await
     .unwrap()
-}
-
-async fn is_admin(pool: &PgPool, user: UserId) -> bool {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tivio.instance_admins WHERE user_id = $1)")
-        .bind(user)
-        .fetch_one(pool)
-        .await
-        .unwrap()
 }
 
 fn invite_link(token: &str) -> String {
@@ -191,6 +177,8 @@ async fn non_admin_gets_404_on_admin_routes() {
         format!("/manage/verwaltung/admins/{other}/entziehen"),
         format!("/manage/verwaltung/admins/{user}"),
     ];
+    // The admin flag is gone (migration 19): granting rights is no route
+    // any more, and no account can hold them.
     for uri in &posts {
         let (status, _) = send(
             &app,
@@ -199,32 +187,13 @@ async fn non_admin_gets_404_on_admin_routes() {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "POST {uri}");
     }
-    assert!(!is_admin(&state.db, user).await);
     assert!(audit_rows(&state.db, user).await.is_empty());
 
     // The admin navigation is not shown either.
     let (_, html) = send(&app, b.get("/manage")).await;
     assert!(!html.contains("/manage/verwaltung"), "{html}");
-
-    // Positive control: an admin gets the pages.
-    let admin = admin_user(&db_url, &state.db).await;
-    let a = browser(admin);
-    for uri in [
-        "/manage/verwaltung",
-        "/manage/verwaltung/quellen",
-        "/manage/verwaltung/protokoll",
-    ] {
-        let (status, _) = send(&app, a.get(uri)).await;
-        assert_eq!(status, StatusCode::OK, "admin GET {uri}");
-    }
-    // Unknown or malformed account ids are 404 for admins as well.
-    for uri in [
-        format!("/manage/verwaltung/konten/{}/sperren", uuid::Uuid::new_v4()),
-        "/manage/verwaltung/konten/kaputt/sperren".to_owned(),
-    ] {
-        let (status, _) = send(&app, a.post(&uri, &[])).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "admin POST {uri}");
-    }
+    // The positive control (Root gets the pages, unknown ids stay 404) needs
+    // a Root session: Task 3.
 }
 
 // ---------------------------------------------------------------------------
@@ -232,6 +201,7 @@ async fn non_admin_gets_404_on_admin_routes() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn create_account_returns_invite_link_once() {
     let Some((db_url, gotrue, state)) = setup("create_account_returns_invite_link_once").await
     else {
@@ -330,6 +300,7 @@ async fn create_account_returns_invite_link_once() {
 }
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn create_account_validates_and_compensates() {
     let Some((db_url, gotrue, state)) = setup("create_account_validates_and_compensates").await
     else {
@@ -391,6 +362,7 @@ async fn create_account_validates_and_compensates() {
 }
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn create_account_existing_email_is_refused() {
     let Some((db_url, gotrue, state)) = setup("create_account_existing_email_is_refused").await
     else {
@@ -462,15 +434,12 @@ async fn plex_server(token: &str) -> MockServer {
 
 /// Assigns a Plex source of `owner` to its profile 1 and returns the add-on key.
 async fn addon_with_source(state: &tivio::AppState, owner: UserId, plex: &MockServer) -> String {
-    let actor = Actor {
-        user_id: owner,
-        is_admin: false,
-    };
+    let actor = Actor::User(owner);
     let source = db::create_source(
         &state.db,
         &common::SECRET_KEY,
         &actor,
-        owner,
+        Some(owner),
         NewSource {
             kind: SourceType::Plex,
             name: "Wohnzimmer".to_owned(),
@@ -538,6 +507,7 @@ async fn stream_count(app: &Router, key: &str) -> usize {
 }
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn ban_makes_addon_return_empty() {
     let Some((db_url, gotrue, state)) = setup("ban_makes_addon_return_empty").await else {
         return;
@@ -600,6 +570,7 @@ async fn ban_makes_addon_return_empty() {
 }
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn ban_fails_cleanly_when_gotrue_refuses() {
     let Some((db_url, gotrue, state)) = setup("ban_fails_cleanly_when_gotrue_refuses").await else {
         return;
@@ -639,172 +610,11 @@ async fn ban_fails_cleanly_when_gotrue_refuses() {
 }
 
 // ---------------------------------------------------------------------------
-// Deleting accounts, admin rights
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn cannot_delete_last_admin() {
-    let Some((db_url, gotrue, state)) = setup("cannot_delete_last_admin").await else {
-        return;
-    };
-    let admin = admin_user(&db_url, &state.db).await;
-    let (user, _) = common::create_user(&db_url).await;
-    Mock::given(method("DELETE"))
-        .and(path(format!("/admin/users/{admin}")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
-        .expect(0)
-        .mount(&gotrue)
-        .await;
-    Mock::given(method("DELETE"))
-        .and(path(format!("/admin/users/{user}")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
-        .expect(1)
-        .mount(&gotrue)
-        .await;
-    let app = app(state.clone());
-    let a = browser(admin);
-
-    // Your own account: never.
-    let (status, html) = send(
-        &app,
-        a.post(&format!("/manage/verwaltung/konten/{admin}/loeschen"), &[]),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert!(
-        html.contains("Das eigene Konto kann nicht gelöscht werden."),
-        "{html}"
-    );
-
-    // Another account: deleted in GoTrue (auth.users cascades), audited.
-    let response = app
-        .clone()
-        .oneshot(a.post(&format!("/manage/verwaltung/konten/{user}/loeschen"), &[]))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let rows = audit_rows(&state.db, admin).await;
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(
-        (rows[0].0.as_str(), rows[0].1.clone()),
-        ("account.delete", format!("account:{user}"))
-    );
-
-    // The last-admin guard, with every other admin gone (inside a transaction
-    // that is rolled back, the test database is shared).
-    let mut tx = state.db.begin().await.unwrap();
-    // Lock the table first: tests running in parallel insert and delete
-    // admin rows; deleting row by row against them could deadlock (40P01).
-    sqlx::query("LOCK TABLE tivio.instance_admins IN EXCLUSIVE MODE")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM tivio.instance_admins WHERE user_id <> $1")
-        .bind(admin)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    assert!(matches!(
-        db::ensure_other_admin(&mut tx, admin).await,
-        Err(db::Error::LastAdmin)
-    ));
-    let me = Actor {
-        user_id: admin,
-        is_admin: true,
-    };
-    assert!(matches!(
-        db::revoke_admin_in(&mut tx, &me, admin).await,
-        Err(db::Error::LastAdmin)
-    ));
-    // A second admin lifts it.
-    sqlx::query("INSERT INTO tivio.instance_admins (user_id) VALUES ($1)")
-        .bind(user_for_tx(&db_url).await)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    db::ensure_other_admin(&mut tx, admin).await.unwrap();
-    tx.rollback().await.unwrap();
-}
-
-async fn user_for_tx(db_url: &str) -> UserId {
-    common::create_user(db_url).await.0
-}
-
-#[tokio::test]
-async fn grant_and_revoke_admin() {
-    let Some((db_url, gotrue, state)) = setup("grant_and_revoke_admin").await else {
-        return;
-    };
-    Mock::given(any())
-        .respond_with(ResponseTemplate::new(500))
-        .expect(0)
-        .mount(&gotrue)
-        .await;
-    let admin = admin_user(&db_url, &state.db).await;
-    let (user, _) = common::create_user(&db_url).await;
-    let app = app(state.clone());
-    let a = browser(admin);
-
-    let response = app
-        .clone()
-        .oneshot(a.post(&format!("/manage/verwaltung/admins/{user}"), &[]))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert!(is_admin(&state.db, user).await);
-    let granted_by: Option<UserId> =
-        sqlx::query_scalar("SELECT granted_by FROM tivio.instance_admins WHERE user_id = $1")
-            .bind(user)
-            .fetch_one(&state.db)
-            .await
-            .unwrap();
-    assert_eq!(granted_by, Some(admin));
-    // The new admin sees the pages.
-    let (status, _) = send(&app, browser(user).get("/manage/verwaltung")).await;
-    assert_eq!(status, StatusCode::OK);
-
-    let response = app
-        .clone()
-        .oneshot(a.post(&format!("/manage/verwaltung/admins/{user}/entziehen"), &[]))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert!(!is_admin(&state.db, user).await);
-
-    // Revoking your own right while another admin exists: allowed, and the
-    // admin pages are gone for you right away.
-    let (second, _) = common::create_user(&db_url).await;
-    make_admin(&state.db, second).await;
-    let response = app
-        .clone()
-        .oneshot(a.post(&format!("/manage/verwaltung/admins/{admin}/entziehen"), &[]))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(location(&response), "/manage");
-    let (status, _) = send(&app, a.get("/manage/verwaltung")).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-
-    let actions: Vec<(String, String)> = audit_rows(&state.db, admin)
-        .await
-        .into_iter()
-        .map(|r| (r.0, r.1))
-        .collect();
-    assert_eq!(
-        actions,
-        [
-            ("admin.grant".to_owned(), format!("account:{user}")),
-            ("admin.revoke".to_owned(), format!("account:{user}")),
-            ("admin.revoke".to_owned(), format!("account:{admin}")),
-        ]
-    );
-}
-
-// ---------------------------------------------------------------------------
 // All sources, audit log
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn all_sources_without_addresses_or_secrets() {
     let Some((db_url, _gotrue, state)) = setup("all_sources_without_addresses_or_secrets").await
     else {
@@ -812,15 +622,12 @@ async fn all_sources_without_addresses_or_secrets() {
     };
     let admin = admin_user(&db_url, &state.db).await;
     let (owner, owner_email) = common::create_user(&db_url).await;
-    let actor = Actor {
-        user_id: owner,
-        is_admin: false,
-    };
+    let actor = Actor::User(owner);
     let source = db::create_source(
         &state.db,
         &common::SECRET_KEY,
         &actor,
-        owner,
+        Some(owner),
         NewSource {
             kind: SourceType::Xtream,
             name: "Anbieter <TV>".to_owned(),
@@ -867,15 +674,13 @@ async fn all_sources_without_addresses_or_secrets() {
 }
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn audit_log_is_paged_and_escaped() {
     let Some((db_url, _gotrue, state)) = setup("audit_log_is_paged_and_escaped").await else {
         return;
     };
     let admin = admin_user(&db_url, &state.db).await;
-    let me = Actor {
-        user_id: admin,
-        is_admin: true,
-    };
+    let me = Actor::Root;
     db::audit(
         &state.db,
         &me,
@@ -959,6 +764,7 @@ async fn managed_addon(pool: &PgPool, user: UserId) -> (i64, i64) {
 }
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn delete_owner_removes_recipients_addon_rows() {
     let Some((db_url, gotrue, state)) = setup("delete_owner_removes_recipients_addon_rows").await
     else {
@@ -968,19 +774,13 @@ async fn delete_owner_removes_recipients_addon_rows() {
     let (owner, _) = common::create_user(&db_url).await;
     let (recipient, _) = common::create_user(&db_url).await;
     let plex = plex_server("TOK-OFFER").await;
-    let owner_actor = Actor {
-        user_id: owner,
-        is_admin: false,
-    };
-    let recipient_actor = Actor {
-        user_id: recipient,
-        is_admin: false,
-    };
+    let owner_actor = Actor::User(owner);
+    let recipient_actor = Actor::User(recipient);
     let source = db::create_source(
         &state.db,
         &common::SECRET_KEY,
         &owner_actor,
-        owner,
+        Some(owner),
         NewSource {
             kind: SourceType::Plex,
             name: "Geteilt".to_owned(),
@@ -1005,10 +805,7 @@ async fn delete_owner_removes_recipients_addon_rows() {
     )
     .await
     .unwrap();
-    let admin_actor = Actor {
-        user_id: admin,
-        is_admin: true,
-    };
+    let admin_actor = Actor::Root;
     db::submit_source(&state.db, PUBLIC_URL, &owner_actor, source.id)
         .await
         .unwrap();
@@ -1383,6 +1180,7 @@ async fn invite_sets_password_and_signs_in() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn admin_times_are_shown_in_the_configured_zone() {
     let Some((db_url, _gotrue, state)) =
         setup("admin_times_are_shown_in_the_configured_zone").await
@@ -1390,10 +1188,7 @@ async fn admin_times_are_shown_in_the_configured_zone() {
         return;
     };
     let admin = admin_user(&db_url, &state.db).await;
-    let me = Actor {
-        user_id: admin,
-        is_admin: true,
-    };
+    let me = Actor::Root;
     let superuser = common::admin_pool(&db_url).await;
     // Winter: 23:30 UTC is already the next day in Berlin.
     sqlx::query("UPDATE auth.users SET created_at = '2025-01-04T23:30:00Z' WHERE id = $1")
@@ -1434,17 +1229,7 @@ async fn admin_times_are_shown_in_the_configured_zone() {
 static SUBMISSIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn user_actor(user_id: UserId) -> Actor {
-    Actor {
-        user_id,
-        is_admin: false,
-    }
-}
-
-fn admin_actor(user_id: UserId) -> Actor {
-    Actor {
-        user_id,
-        is_admin: true,
-    }
+    Actor::User(user_id)
 }
 
 async fn set_display_name(pool: &PgPool, user: UserId, name: &str) {
@@ -1473,7 +1258,7 @@ async fn owned_source(
         &state.db,
         &common::SECRET_KEY,
         &actor,
-        owner,
+        Some(owner),
         NewSource {
             kind,
             name: name.to_owned(),
@@ -1516,8 +1301,8 @@ async fn submit(state: &tivio::AppState, owner: UserId, source: uuid::Uuid) {
         .unwrap();
 }
 
-async fn accept(state: &tivio::AppState, admin: UserId, source: uuid::Uuid) {
-    db::accept_source(&state.db, PUBLIC_URL, &admin_actor(admin), source)
+async fn accept(state: &tivio::AppState, _admin: UserId, source: uuid::Uuid) {
+    db::accept_source(&state.db, PUBLIC_URL, &Actor::Root, source)
         .await
         .unwrap();
 }
@@ -1688,6 +1473,7 @@ async fn non_admin_gets_404_on_admin_source_routes() {
 }
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn submissions_are_accepted_and_rejected_with_the_nav_count() {
     let Some((db_url, _gotrue, state)) =
         setup("submissions_are_accepted_and_rejected_with_the_nav_count").await
@@ -1849,6 +1635,7 @@ async fn submissions_are_accepted_and_rejected_with_the_nav_count() {
 }
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn admin_cannot_delete_accesses_of_other_owners() {
     let Some((db_url, _gotrue, state)) =
         setup("admin_cannot_delete_accesses_of_other_owners").await
@@ -1931,6 +1718,7 @@ async fn guarded_setup(test: &str) -> Option<(String, tivio::AppState)> {
 }
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn admin_access_checks_use_the_owners_address_policy() {
     let Some((db_url, state)) =
         guarded_setup("admin_access_checks_use_the_owners_address_policy").await
@@ -2023,6 +1811,7 @@ async fn admin_access_checks_use_the_owners_address_policy() {
 }
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn admin_grants_accesses_of_accepted_sources() {
     let Some((db_url, _gotrue, state)) = setup("admin_grants_accesses_of_accepted_sources").await
     else {
@@ -2070,7 +1859,7 @@ async fn admin_grants_accesses_of_accepted_sources() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(html.contains("gesperrt"), "{html}");
     assert_eq!(holder(&state.db, gast1).await, Some(None));
-    let in_db = db::grant_access(&state.db, &admin_actor(admin), gast1, banned).await;
+    let in_db = db::grant_access(&state.db, &Actor::Root, gast1, banned).await;
     assert!(matches!(in_db, Err(db::Error::Invalid(_))), "{in_db:?}");
     assert_eq!(holder(&state.db, gast1).await, Some(None));
 
@@ -2224,6 +2013,7 @@ async fn assigned_access(
 }
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn admin_manages_the_sources_and_profiles_of_an_account() {
     let Some((db_url, _gotrue, state)) =
         setup("admin_manages_the_sources_and_profiles_of_an_account").await
@@ -2248,7 +2038,7 @@ async fn admin_manages_the_sources_and_profiles_of_an_account() {
     let free = xtream_access(&state, owner, shared, "frei").await;
     submit(&state, owner, shared).await;
     accept(&state, admin, shared).await;
-    db::grant_access(&state.db, &admin_actor(admin), for_bea, bea)
+    db::grant_access(&state.db, &Actor::Root, for_bea, bea)
         .await
         .unwrap();
     // Bea's own private source.
@@ -2434,6 +2224,7 @@ async fn admin_manages_the_sources_and_profiles_of_an_account() {
 }
 
 #[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn admin_deletes_foreign_sources_only_while_private_or_rejected() {
     let Some((db_url, _gotrue, state)) =
         setup("admin_deletes_foreign_sources_only_while_private_or_rejected").await
@@ -2486,67 +2277,7 @@ async fn admin_deletes_foreign_sources_only_while_private_or_rejected() {
 }
 
 #[tokio::test]
-async fn granting_admin_accepts_the_accounts_sources() {
-    let Some((db_url, gotrue, state)) = setup("granting_admin_accepts_the_accounts_sources").await
-    else {
-        return;
-    };
-    Mock::given(any())
-        .respond_with(ResponseTemplate::new(500))
-        .expect(0)
-        .mount(&gotrue)
-        .await;
-    let _lock = SUBMISSIONS.lock().await;
-    let admin = admin_user(&db_url, &state.db).await;
-    let (user, _) = common::create_user(&db_url).await;
-    let private = owned_source(&state, user, SourceType::Xtream, "A", "https://a.example").await;
-    let submitted = owned_source(&state, user, SourceType::Xtream, "B", "https://b.example").await;
-    let rejected = owned_source(&state, user, SourceType::Xtream, "C", "https://c.example").await;
-    submit(&state, user, submitted).await;
-    submit(&state, user, rejected).await;
-    db::reject_source(&state.db, PUBLIC_URL, &admin_actor(admin), rejected)
-        .await
-        .unwrap();
-    let app = app(state.clone());
-    let (status, _) = send(
-        &app,
-        browser(admin).post(&format!("/manage/verwaltung/admins/{user}"), &[]),
-    )
-    .await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    for id in [private, submitted, rejected] {
-        assert_eq!(
-            source_status(&state.db, id).await,
-            Some(db::SourceStatus::Accepted)
-        );
-    }
-    let rows = audit_rows(&state.db, admin).await;
-    let mut accepted: Vec<(String, String, String)> = rows
-        .iter()
-        .filter(|r| r.0 == "source.accept")
-        .map(|r| {
-            (
-                r.1.clone(),
-                r.2["from"].as_str().unwrap().to_owned(),
-                r.2["reason"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect();
-    accepted.sort();
-    let mut expected = vec![
-        (format!("source:{private}"), "private", "owner_admin"),
-        (format!("source:{submitted}"), "submitted", "owner_admin"),
-        (format!("source:{rejected}"), "rejected", "owner_admin"),
-    ]
-    .into_iter()
-    .map(|(a, b, c)| (a, b.to_owned(), c.to_owned()))
-    .collect::<Vec<_>>();
-    expected.sort();
-    assert_eq!(accepted, expected);
-    assert!(rows.iter().any(|r| r.0 == "admin.grant"));
-}
-
-#[tokio::test]
+#[ignore = "Task 3: braucht eine Root-Sitzung"]
 async fn all_sources_show_status_grants_and_link() {
     let Some((db_url, _gotrue, state)) = setup("all_sources_show_status_grants_and_link").await
     else {
@@ -2567,7 +2298,7 @@ async fn all_sources_show_status_grants_and_link() {
     let access = xtream_access(&state, owner, source, "gast1").await;
     submit(&state, owner, source).await;
     accept(&state, admin, source).await;
-    db::grant_access(&state.db, &admin_actor(admin), access, bea)
+    db::grant_access(&state.db, &Actor::Root, access, bea)
         .await
         .unwrap();
     let app = app(state.clone());

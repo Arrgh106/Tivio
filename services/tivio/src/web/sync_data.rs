@@ -907,7 +907,7 @@ impl<'a> Ctx<'a> {
         // The dashboard's exact count; without it, a full page means "more".
         let query = format!(
             "select=id&user_id=eq.{}&profile_id=eq.{}",
-            self.page.account.actor.user_id,
+            self.page.account.user_id,
             self.profil()
         );
         let total = match self.api().count("watched_items", &query).await {

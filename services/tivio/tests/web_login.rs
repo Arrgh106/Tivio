@@ -9,7 +9,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use serde_json::json;
-use tivio::db::{self, Actor};
+use tivio::db::Actor;
 use tivio::i18n::Lang;
 use tivio::session::{self, SessionData, Tokens};
 use tivio::web::{self, layout};
@@ -462,10 +462,12 @@ async fn static_asset_served_without_session() {
     }
 }
 
-fn actor(is_admin: bool) -> Actor {
-    Actor {
-        user_id: uuid::Uuid::new_v4(),
-        is_admin,
+/// Root (`true`) or a user account (`false`).
+fn actor(root: bool) -> Actor {
+    if root {
+        Actor::Root
+    } else {
+        Actor::User(uuid::Uuid::new_v4())
     }
 }
 
@@ -614,13 +616,13 @@ fn layout_nav_shows_admin_only_for_admins() {
 }
 
 #[tokio::test]
-async fn nav_shows_admin_only_for_admins() {
-    let Some(db_url) = common::db_url("nav_shows_admin_only_for_admins") else {
+async fn nav_shows_no_admin_to_accounts() {
+    let Some(db_url) = common::db_url("nav_shows_no_admin_to_accounts") else {
         return;
     };
     let state = common::state(&db_url, "http://127.0.0.1:9").await;
     let (user, email) = common::create_user(&db_url).await;
-    let app = app(state.clone());
+    let app = app(state);
     let overview = |cookie: String| {
         Request::get("/manage")
             .header(header::COOKIE, cookie)
@@ -652,11 +654,6 @@ async fn nav_shows_admin_only_for_admins() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/manage");
-
-    db::bootstrap_admin(&state.db, &email).await.unwrap();
-    let html = body_text(app.oneshot(overview(cookie(&valid))).await.unwrap()).await;
-    assert!(html.contains(r#"href="/manage/verwaltung""#), "{html}");
-    assert!(html.contains(r#"data-nav-group="admin""#), "{html}");
 }
 
 #[tokio::test]

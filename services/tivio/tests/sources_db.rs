@@ -17,17 +17,7 @@ const INSTANCE: db::Instance = db::Instance {
 };
 
 fn actor(user_id: UserId) -> Actor {
-    Actor {
-        user_id,
-        is_admin: false,
-    }
-}
-
-fn admin(user_id: UserId) -> Actor {
-    Actor {
-        user_id,
-        is_admin: true,
-    }
+    Actor::User(user_id)
 }
 
 fn profile(user_id: UserId, profile_index: i16) -> ProfileRef {
@@ -77,14 +67,6 @@ async fn setup(test: &str) -> Option<(String, PgPool)> {
     Some((url, pool))
 }
 
-async fn make_instance_admin(pool: &PgPool, user: UserId) {
-    sqlx::query("INSERT INTO tivio.instance_admins (user_id) VALUES ($1)")
-        .bind(user)
-        .execute(pool)
-        .await
-        .unwrap();
-}
-
 async fn status(pool: &PgPool, id: uuid::Uuid) -> SourceStatus {
     sqlx::query_scalar("SELECT status FROM tivio.sources WHERE id = $1")
         .bind(id)
@@ -123,16 +105,10 @@ async fn assigned_sources(pool: &PgPool, p: ProfileRef) -> Vec<uuid::Uuid> {
         .collect()
 }
 
-/// A Jellyfin source of `owner` (not an instance admin) that `adm` has
-/// accepted, with one access.
-async fn accepted_source(
-    pool: &PgPool,
-    owner: UserId,
-    adm: UserId,
-    label: &str,
-) -> (db::Source, uuid::Uuid) {
+/// A Jellyfin source of `owner` that Root has accepted, with one access.
+async fn accepted_source(pool: &PgPool, owner: UserId, label: &str) -> (db::Source, uuid::Uuid) {
     let o = actor(owner);
-    let source = db::create_source(pool, &KEY, &o, owner, jellyfin(None))
+    let source = db::create_source(pool, &KEY, &o, Some(owner), jellyfin(None))
         .await
         .unwrap();
     let access = db::create_access(pool, &KEY, &o, source.id, label, &jf_access("tok"))
@@ -141,7 +117,7 @@ async fn accepted_source(
     db::submit_source(pool, PUBLIC_URL, &o, source.id)
         .await
         .unwrap();
-    db::accept_source(pool, PUBLIC_URL, &admin(adm), source.id)
+    db::accept_source(pool, PUBLIC_URL, &Actor::Root, source.id)
         .await
         .unwrap();
     (source, access)
@@ -167,7 +143,7 @@ async fn owner_sees_own_source_other_gets_none() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let source = db::create_source(&pool, &KEY, &actor(a), a, jellyfin(None))
+    let source = db::create_source(&pool, &KEY, &actor(a), Some(a), jellyfin(None))
         .await
         .unwrap();
     assert_eq!(source.status, SourceStatus::Private);
@@ -183,25 +159,24 @@ async fn owner_sees_own_source_other_gets_none() {
 }
 
 #[tokio::test]
-async fn admin_sees_all() {
-    let Some((url, pool)) = setup("admin_sees_all").await else {
+async fn root_sees_all() {
+    let Some((url, pool)) = setup("root_sees_all").await else {
         return;
     };
     let (a, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    // An admin may also create sources for another account; they start
-    // accepted (R8), so the admin can set up and grant accesses at once.
-    let source = db::create_source(&pool, &KEY, &admin(adm), a, jellyfin(Some("k")))
+    // Root may also create sources for an account; they start accepted
+    // (R8), so Root can set up and grant accesses at once.
+    let source = db::create_source(&pool, &KEY, &Actor::Root, Some(a), jellyfin(Some("k")))
         .await
         .unwrap();
-    assert_eq!(source.owner_user_id, a);
+    assert_eq!(source.owner_user_id, Some(a));
     assert_eq!(source.status, SourceStatus::Accepted);
-    let seen = db::get_source_for(&pool, &admin(adm), source.id)
+    let seen = db::get_source_for(&pool, &Actor::Root, source.id)
         .await
         .unwrap();
-    assert_eq!(seen.map(|s| s.owner_user_id), Some(a));
+    assert_eq!(seen.map(|s| s.owner_user_id), Some(Some(a)));
     assert!(
-        db::source_secret(&pool, &KEY, &admin(adm), source.id)
+        db::source_secret(&pool, &KEY, &Actor::Root, source.id)
             .await
             .unwrap()
             .is_some()
@@ -209,25 +184,36 @@ async fn admin_sees_all() {
 }
 
 #[tokio::test]
-async fn admin_source_starts_accepted() {
-    let Some((url, pool)) = setup("admin_source_starts_accepted").await else {
+async fn root_source_starts_accepted() {
+    let Some((url, pool)) = setup("root_source_starts_accepted").await else {
         return;
     };
-    let (adm, _) = common::create_user(&url).await;
-    make_instance_admin(&pool, adm).await;
-    let (other_adm, _) = common::create_user(&url).await;
-    let source = db::create_source(&pool, &KEY, &admin(adm), adm, jellyfin(None))
+    let (a, _) = common::create_user(&url).await;
+    let source = db::create_source(&pool, &KEY, &Actor::Root, None, jellyfin(None))
         .await
         .unwrap();
+    assert_eq!(source.owner_user_id, None);
     assert_eq!(source.status, SourceStatus::Accepted);
-    // Also when another admin creates it for the admin account.
-    let for_admin = db::create_source(&pool, &KEY, &admin(other_adm), adm, plex())
-        .await
-        .unwrap();
-    assert_eq!(for_admin.status, SourceStatus::Accepted);
+    // Only Root owns sources without an account; an account may not create
+    // one (nor one for another account).
+    assert_err!(
+        db::create_source(&pool, &KEY, &actor(a), None, plex()).await,
+        Error::Forbidden
+    );
+    // Root's sources are Root's alone: no account sees or manages them.
+    assert!(
+        db::get_source_for(&pool, &actor(a), source.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_err!(
+        db::source_secret(&pool, &KEY, &actor(a), source.id).await,
+        Error::NotFound
+    );
 
-    // An admin's source stays accepted: no submit, withdraw or reject.
-    let me = admin(adm);
+    // A source of Root stays accepted: no submit, withdraw or reject.
+    let me = Actor::Root;
     assert_err!(
         db::withdraw_source(&pool, PUBLIC_URL, &me, source.id).await,
         Error::Invalid(_)
@@ -237,7 +223,7 @@ async fn admin_source_starts_accepted() {
         Error::Invalid(_)
     );
     assert_err!(
-        db::reject_source(&pool, PUBLIC_URL, &admin(other_adm), source.id).await,
+        db::reject_source(&pool, PUBLIC_URL, &Actor::Root, source.id).await,
         Error::Invalid(_)
     );
     assert_eq!(status(&pool, source.id).await, SourceStatus::Accepted);
@@ -250,9 +236,8 @@ async fn status_transitions() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let (o, x, other) = (actor(a), admin(adm), actor(b));
-    let id = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let (o, x, other) = (actor(a), Actor::Root, actor(b));
+    let id = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap()
         .id;
@@ -355,9 +340,8 @@ async fn submitted_sources_only_for_admins() {
         return;
     };
     let (a, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
     let o = actor(a);
-    let source = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let source = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
     db::create_access(&pool, &KEY, &o, source.id, "gast1", &jf_access("t1"))
@@ -368,12 +352,12 @@ async fn submitted_sources_only_for_admins() {
         .unwrap();
     let listed = |list: &[db::SubmittedSource]| list.iter().any(|s| s.source.id == source.id);
 
-    let before = db::submitted_sources(&pool, &admin(adm)).await.unwrap();
+    let before = db::submitted_sources(&pool, &Actor::Root).await.unwrap();
     assert!(!listed(&before));
     db::submit_source(&pool, PUBLIC_URL, &o, source.id)
         .await
         .unwrap();
-    let after = db::submitted_sources(&pool, &admin(adm)).await.unwrap();
+    let after = db::submitted_sources(&pool, &Actor::Root).await.unwrap();
     let entry = after.iter().find(|s| s.source.id == source.id).unwrap();
     assert_eq!(entry.accesses, 2);
     assert!(entry.owner.contains("@tivio.test"), "{}", entry.owner);
@@ -391,10 +375,10 @@ async fn access_label_unique_per_source() {
     };
     let (a, _) = common::create_user(&url).await;
     let o = actor(a);
-    let first = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let first = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
-    let second = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let second = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
     db::create_access(&pool, &KEY, &o, first.id, "gast2", &jf_access("t"))
@@ -435,9 +419,8 @@ async fn who_may_create_accesses() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
     let o = actor(a);
-    let source = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let source = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
     assert_err!(
@@ -446,20 +429,20 @@ async fn who_may_create_accesses() {
     );
     // The admin creates accesses only at accepted sources.
     assert_err!(
-        db::create_access(&pool, &KEY, &admin(adm), source.id, "x", &jf_access("t")).await,
+        db::create_access(&pool, &KEY, &Actor::Root, source.id, "x", &jf_access("t")).await,
         Error::Forbidden
     );
     db::submit_source(&pool, PUBLIC_URL, &o, source.id)
         .await
         .unwrap();
     assert_err!(
-        db::create_access(&pool, &KEY, &admin(adm), source.id, "x", &jf_access("t")).await,
+        db::create_access(&pool, &KEY, &Actor::Root, source.id, "x", &jf_access("t")).await,
         Error::Forbidden
     );
-    db::accept_source(&pool, PUBLIC_URL, &admin(adm), source.id)
+    db::accept_source(&pool, PUBLIC_URL, &Actor::Root, source.id)
         .await
         .unwrap();
-    db::create_access(&pool, &KEY, &admin(adm), source.id, "x", &jf_access("t"))
+    db::create_access(&pool, &KEY, &Actor::Root, source.id, "x", &jf_access("t"))
         .await
         .unwrap();
 }
@@ -471,9 +454,8 @@ async fn admin_may_not_delete_access_of_submitted_source() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
     let o = actor(a);
-    let source = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let source = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
     let access = db::create_access(&pool, &KEY, &o, source.id, "gast", &jf_access("t"))
@@ -483,14 +465,14 @@ async fn admin_may_not_delete_access_of_submitted_source() {
         .await
         .unwrap();
     assert_err!(
-        db::delete_access(&pool, PUBLIC_URL, &admin(adm), access).await,
+        db::delete_access(&pool, PUBLIC_URL, &Actor::Root, access).await,
         Error::Forbidden
     );
-    db::accept_source(&pool, PUBLIC_URL, &admin(adm), source.id)
+    db::accept_source(&pool, PUBLIC_URL, &Actor::Root, source.id)
         .await
         .unwrap();
     assert_err!(
-        db::delete_access(&pool, PUBLIC_URL, &admin(adm), access).await,
+        db::delete_access(&pool, PUBLIC_URL, &Actor::Root, access).await,
         Error::Forbidden
     );
     assert_err!(
@@ -514,39 +496,38 @@ async fn admin_deletes_foreign_sources_only_while_private_or_rejected() {
         return;
     };
     let (a, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
     let o = actor(a);
-    let private = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let private = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
-    let submitted = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let submitted = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
-    let accepted = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let accepted = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
-    let rejected = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let rejected = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
     for id in [submitted.id, accepted.id, rejected.id] {
         db::submit_source(&pool, PUBLIC_URL, &o, id).await.unwrap();
     }
-    db::accept_source(&pool, PUBLIC_URL, &admin(adm), accepted.id)
+    db::accept_source(&pool, PUBLIC_URL, &Actor::Root, accepted.id)
         .await
         .unwrap();
-    db::reject_source(&pool, PUBLIC_URL, &admin(adm), rejected.id)
+    db::reject_source(&pool, PUBLIC_URL, &Actor::Root, rejected.id)
         .await
         .unwrap();
     // Submitted and accepted: the owner's alone.
     for id in [submitted.id, accepted.id] {
         assert_err!(
-            db::delete_source(&pool, PUBLIC_URL, &admin(adm), id).await,
+            db::delete_source(&pool, PUBLIC_URL, &Actor::Root, id).await,
             Error::Forbidden
         );
     }
     // Private and rejected: the admin may.
     for id in [private.id, rejected.id] {
-        db::delete_source(&pool, PUBLIC_URL, &admin(adm), id)
+        db::delete_source(&pool, PUBLIC_URL, &Actor::Root, id)
             .await
             .unwrap();
     }
@@ -554,11 +535,11 @@ async fn admin_deletes_foreign_sources_only_while_private_or_rejected() {
     for id in [submitted.id, accepted.id] {
         db::delete_source(&pool, PUBLIC_URL, &o, id).await.unwrap();
     }
-    // An admin's own accepted source: its own to delete.
-    let own = db::create_source(&pool, &KEY, &admin(adm), adm, jellyfin(None))
+    // Root's own accepted source: its own to delete.
+    let own = db::create_source(&pool, &KEY, &Actor::Root, None, jellyfin(None))
         .await
         .unwrap();
-    db::delete_source(&pool, PUBLIC_URL, &admin(adm), own.id)
+    db::delete_source(&pool, PUBLIC_URL, &Actor::Root, own.id)
         .await
         .unwrap();
 }
@@ -570,23 +551,23 @@ async fn list_accesses_shows_state_without_recipient() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
+    let (c, _) = common::create_user(&url).await;
     let o = actor(a);
-    let (source, given) = accepted_source(&pool, a, adm, "gast").await;
+    let (source, given) = accepted_source(&pool, a, "gast").await;
     let mine = db::create_access(&pool, &KEY, &o, source.id, "selbst", &jf_access("m"))
         .await
         .unwrap();
     let free = db::create_access(&pool, &KEY, &o, source.id, "frei", &jf_access("f"))
         .await
         .unwrap();
-    let to_admin = db::create_access(&pool, &KEY, &o, source.id, "admin", &jf_access("x"))
+    let to_c = db::create_access(&pool, &KEY, &o, source.id, "admin", &jf_access("x"))
         .await
         .unwrap();
-    db::grant_access(&pool, &admin(adm), given, b)
+    db::grant_access(&pool, &Actor::Root, given, b)
         .await
         .unwrap();
     db::grant_access(&pool, &o, mine, a).await.unwrap();
-    db::grant_access(&pool, &admin(adm), to_admin, adm)
+    db::grant_access(&pool, &Actor::Root, to_c, c)
         .await
         .unwrap();
 
@@ -598,23 +579,21 @@ async fn list_accesses_shows_state_without_recipient() {
     assert_eq!(state(&owner_view, given), (AccessState::Distributed, None));
     assert_eq!(state(&owner_view, mine), (AccessState::Mine, None));
     assert_eq!(state(&owner_view, free), (AccessState::Free, None));
-    assert_eq!(
-        state(&owner_view, to_admin),
-        (AccessState::Distributed, None)
-    );
+    assert_eq!(state(&owner_view, to_c), (AccessState::Distributed, None));
     let labels: Vec<&str> = owner_view.iter().map(|v| v.label.as_str()).collect();
     assert_eq!(labels, ["admin", "frei", "gast", "selbst"]);
 
-    let admin_view = db::list_accesses(&pool, &admin(adm), source.id)
+    let admin_view = db::list_accesses(&pool, &Actor::Root, source.id)
         .await
         .unwrap();
     assert_eq!(
         state(&admin_view, given),
         (AccessState::Distributed, Some(b))
     );
+    // Root holds no access itself: every grant is a distribution.
     assert_eq!(
-        state(&admin_view, to_admin),
-        (AccessState::GrantedToYou, Some(adm))
+        state(&admin_view, to_c),
+        (AccessState::Distributed, Some(c))
     );
     assert_eq!(
         state(&admin_view, mine),
@@ -635,7 +614,7 @@ async fn update_access_credential_reaches_every_profile() {
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
     let o = actor(a);
-    let source = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let source = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
     let access = db::create_access(&pool, &KEY, &o, source.id, "familie", &jf_access("alt"))
@@ -687,9 +666,8 @@ async fn foreign_grant_needs_accepted_source_and_admin() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let (o, x) = (actor(a), admin(adm));
-    let source = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let (o, x) = (actor(a), Actor::Root);
+    let source = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
     let access = db::create_access(&pool, &KEY, &o, source.id, "gast", &jf_access("t"))
@@ -728,7 +706,9 @@ async fn foreign_grant_needs_accepted_source_and_admin() {
     assert_eq!(granted_to(&pool, access).await, Some(b));
 
     // A second, private source: the owner uses it itself.
-    let private = db::create_source(&pool, &KEY, &o, a, plex()).await.unwrap();
+    let private = db::create_source(&pool, &KEY, &o, Some(a), plex())
+        .await
+        .unwrap();
     let own = db::create_access(
         &pool,
         &KEY,
@@ -753,9 +733,8 @@ async fn double_grant_is_rejected() {
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
     let (c, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let x = admin(adm);
-    let (_, access) = accepted_source(&pool, a, adm, "gast2").await;
+    let x = Actor::Root;
+    let (_, access) = accepted_source(&pool, a, "gast2").await;
     db::grant_access(&pool, &x, access, c).await.unwrap();
     db::assign_profile(&pool, PUBLIC_URL, &actor(c), profile(c, 1), access)
         .await
@@ -783,9 +762,8 @@ async fn revoke_grant_removes_assignments_and_addon_row() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let x = admin(adm);
-    let (_, access) = accepted_source(&pool, a, adm, "gast").await;
+    let x = Actor::Root;
+    let (_, access) = accepted_source(&pool, a, "gast").await;
     db::grant_access(&pool, &x, access, b).await.unwrap();
     // The admin assigns for the account (centrally managed).
     db::assign_profile(&pool, PUBLIC_URL, &x, profile(b, 2), access)
@@ -834,9 +812,8 @@ async fn assign_with_foreign_access_is_rejected() {
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
     let (c, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let x = admin(adm);
-    let (source, of_c) = accepted_source(&pool, a, adm, "c").await;
+    let x = Actor::Root;
+    let (source, of_c) = accepted_source(&pool, a, "c").await;
     let of_b = db::create_access(&pool, &KEY, &actor(a), source.id, "b", &jf_access("b"))
         .await
         .unwrap();
@@ -905,7 +882,7 @@ async fn one_access_per_profile_and_source() {
     };
     let (a, _) = common::create_user(&url).await;
     let o = actor(a);
-    let source = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let source = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
     let first = db::create_access(&pool, &KEY, &o, source.id, "eins", &jf_access("1"))
@@ -946,9 +923,8 @@ async fn unassign_only_by_account_or_admin() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let x = admin(adm);
-    let (source, access) = accepted_source(&pool, a, adm, "gast").await;
+    let x = Actor::Root;
+    let (source, access) = accepted_source(&pool, a, "gast").await;
     db::grant_access(&pool, &x, access, b).await.unwrap();
     db::assign_profile(&pool, PUBLIC_URL, &actor(b), profile(b, 1), access)
         .await
@@ -981,9 +957,8 @@ async fn withdraw_and_resubmit_does_not_revive_grants() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let (o, x) = (actor(a), admin(adm));
-    let (source, access) = accepted_source(&pool, a, adm, "gast").await;
+    let (o, x) = (actor(a), Actor::Root);
+    let (source, access) = accepted_source(&pool, a, "gast").await;
     let own = db::create_access(&pool, &KEY, &o, source.id, "selbst", &jf_access("s"))
         .await
         .unwrap();
@@ -1043,9 +1018,8 @@ async fn owner_grants_survive_reject() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let (o, x) = (actor(a), admin(adm));
-    let (source, access) = accepted_source(&pool, a, adm, "gast").await;
+    let (o, x) = (actor(a), Actor::Root);
+    let (source, access) = accepted_source(&pool, a, "gast").await;
     let own = db::create_access(&pool, &KEY, &o, source.id, "selbst", &jf_access("s"))
         .await
         .unwrap();
@@ -1096,9 +1070,8 @@ async fn deleting_granted_access_removes_assignments_and_addon_rows() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let (o, x) = (actor(a), admin(adm));
-    let (source, access) = accepted_source(&pool, a, adm, "gast").await;
+    let (o, x) = (actor(a), Actor::Root);
+    let (source, access) = accepted_source(&pool, a, "gast").await;
     let other = db::create_access(&pool, &KEY, &o, source.id, "zweiter", &jf_access("z"))
         .await
         .unwrap();
@@ -1140,9 +1113,8 @@ async fn delete_source_cascades() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let (o, x) = (actor(a), admin(adm));
-    let (source, access) = accepted_source(&pool, a, adm, "gast").await;
+    let (o, x) = (actor(a), Actor::Root);
+    let (source, access) = accepted_source(&pool, a, "gast").await;
     let own = db::create_access(&pool, &KEY, &o, source.id, "selbst", &jf_access("s"))
         .await
         .unwrap();
@@ -1197,9 +1169,8 @@ async fn deleting_recipient_account_cascades() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let (_, access) = accepted_source(&pool, a, adm, "gast").await;
-    db::grant_access(&pool, &admin(adm), access, b)
+    let (_, access) = accepted_source(&pool, a, "gast").await;
+    db::grant_access(&pool, &Actor::Root, access, b)
         .await
         .unwrap();
     db::assign_profile(&pool, PUBLIC_URL, &actor(b), profile(b, 1), access)
@@ -1226,13 +1197,12 @@ async fn sources_for_account_lists_own_and_granted() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let x = admin(adm);
-    let (source, access) = accepted_source(&pool, a, adm, "gast").await;
+    let x = Actor::Root;
+    let (source, access) = accepted_source(&pool, a, "gast").await;
     let second = db::create_access(&pool, &KEY, &actor(a), source.id, "gast2", &jf_access("2"))
         .await
         .unwrap();
-    let own_b = db::create_source(&pool, &KEY, &actor(b), b, plex())
+    let own_b = db::create_source(&pool, &KEY, &actor(b), Some(b), plex())
         .await
         .unwrap();
 
@@ -1286,12 +1256,14 @@ async fn assignments_decrypt_the_access() {
     };
     let (a, _) = common::create_user(&url).await;
     let o = actor(a);
-    let first = db::create_source(&pool, &KEY, &o, a, jellyfin(Some("admin-key")))
+    let first = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(Some("admin-key")))
         .await
         .unwrap();
     let mut named = plex();
     named.name = "Aaa Plex".to_owned();
-    let second = db::create_source(&pool, &KEY, &o, a, named).await.unwrap();
+    let second = db::create_source(&pool, &KEY, &o, Some(a), named)
+        .await
+        .unwrap();
     let jf = db::create_access(&pool, &KEY, &o, first.id, "ich", &jf_access("tok"))
         .await
         .unwrap();
@@ -1359,10 +1331,10 @@ async fn taken_over_accesses_open_with_their_old_aad() {
     };
     let (a, _) = common::create_user(&url).await;
     let o = actor(a);
-    let source = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let source = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
-    let other = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let other = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
     let access = db::create_access(&pool, &KEY, &o, source.id, "Profil 1", &jf_access("x"))
@@ -1437,9 +1409,8 @@ async fn revoke_waits_for_concurrent_assign() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let (_, access) = accepted_source(&pool, a, adm, "gast").await;
-    db::grant_access(&pool, &admin(adm), access, b)
+    let (_, access) = accepted_source(&pool, a, "gast").await;
+    db::grant_access(&pool, &Actor::Root, access, b)
         .await
         .unwrap();
 
@@ -1453,7 +1424,7 @@ async fn revoke_waits_for_concurrent_assign() {
     // Revoke concurrently: it must block on the access row.
     let revoke_pool = common::pool(&url).await;
     let revoke = tokio::spawn(async move {
-        db::revoke_grant(&revoke_pool, PUBLIC_URL, &admin(adm), access).await
+        db::revoke_grant(&revoke_pool, PUBLIC_URL, &Actor::Root, access).await
     });
     let mut blocked = false;
     for _ in 0..100 {
@@ -1484,7 +1455,7 @@ async fn delete_waits_for_concurrent_assign() {
     };
     let (a, _) = common::create_user(&url).await;
     let o = actor(a);
-    let source = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let source = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
     let access = db::create_access(&pool, &KEY, &o, source.id, "ich", &jf_access("t"))
@@ -1534,7 +1505,7 @@ async fn secrets_not_in_source_struct() {
     let (a, _) = common::create_user(&url).await;
     let oa = actor(a);
     let secret = "very-secret-admin-key-4711";
-    let source = db::create_source(&pool, &KEY, &oa, a, jellyfin(Some(secret)))
+    let source = db::create_source(&pool, &KEY, &oa, Some(a), jellyfin(Some(secret)))
         .await
         .unwrap();
     assert!(!serde_json::to_string(&source).unwrap().contains(secret));
@@ -1571,7 +1542,7 @@ async fn update_source_keeps_or_replaces_secret() {
     };
     let (a, _) = common::create_user(&url).await;
     let oa = actor(a);
-    let source = db::create_source(&pool, &KEY, &oa, a, jellyfin(Some("old")))
+    let source = db::create_source(&pool, &KEY, &oa, Some(a), jellyfin(Some("old")))
         .await
         .unwrap();
     let access = db::create_access(&pool, &KEY, &oa, source.id, "ich", &jf_access("t"))
@@ -1652,7 +1623,7 @@ async fn create_source_rejects_wrong_secret_format() {
     let (a, _) = common::create_user(&url).await;
     let mut wrong = jellyfin(Some("k"));
     wrong.kind = SourceType::Xtream;
-    let err = db::create_source(&pool, &KEY, &actor(a), a, wrong)
+    let err = db::create_source(&pool, &KEY, &actor(a), Some(a), wrong)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err:?}");
@@ -1675,14 +1646,16 @@ async fn xtream_source_keeps_no_login() {
     let mut new = plex();
     new.kind = SourceType::Xtream;
     new.secret = Some(login.clone());
-    let err = db::create_source(&pool, &KEY, &o, a, new)
+    let err = db::create_source(&pool, &KEY, &o, Some(a), new)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err:?}");
 
     let mut new = plex();
     new.kind = SourceType::Xtream;
-    let source = db::create_source(&pool, &KEY, &o, a, new).await.unwrap();
+    let source = db::create_source(&pool, &KEY, &o, Some(a), new)
+        .await
+        .unwrap();
     let change = UpdateSource {
         name: source.name.clone(),
         internal_url: None,
@@ -1729,6 +1702,123 @@ async fn audit_writes_row() {
             .unwrap();
     assert_eq!(action, "source.create");
     assert_eq!(details, json!({"name": "Keller"}));
+}
+
+#[tokio::test]
+async fn root_actions_are_audited_without_account() {
+    let Some((url, pool)) = setup("root_actions_are_audited_without_account").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let target = format!("test:{}", uuid::Uuid::new_v4());
+    db::audit(&pool, &Actor::Root, "source.create", &target, json!({}))
+        .await
+        .unwrap();
+    db::audit(&pool, &actor(a), "source.create", &target, json!({}))
+        .await
+        .unwrap();
+    let rows: Vec<(Option<UserId>, String)> = sqlx::query_as(
+        "SELECT actor_user_id, actor_kind FROM tivio.audit_log WHERE target = $1 ORDER BY id",
+    )
+    .bind(&target)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [(None, "root".to_owned()), (Some(a), "user".to_owned())]
+    );
+    // Root never carries an account id, and the kind is one of the two.
+    let admin = common::admin_pool(&url).await;
+    for (user, kind) in [(Some(a), "root"), (None, "admin")] {
+        let inserted = sqlx::query(
+            "INSERT INTO tivio.audit_log (actor_user_id, actor_kind, action) VALUES ($1, $2, 'x')",
+        )
+        .bind(user)
+        .bind(kind)
+        .execute(&admin)
+        .await;
+        assert!(inserted.is_err(), "{kind} with {user:?} was accepted");
+    }
+    admin.close().await;
+}
+
+/// A source of Root: accepted at once, granted to an account, which sees it
+/// as granted (never as its own) and streams it; the overview names Root.
+#[tokio::test]
+async fn root_source_is_granted_to_accounts() {
+    let Some((url, pool)) = setup("root_source_is_granted_to_accounts").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let (b, _) = common::create_user(&url).await;
+    let root = Actor::Root;
+    let source = db::create_source(&pool, &KEY, &root, None, jellyfin(None))
+        .await
+        .unwrap();
+    assert_eq!(
+        (source.owner_user_id, source.status),
+        (None, SourceStatus::Accepted)
+    );
+    let access = db::create_access(&pool, &KEY, &root, source.id, "gast", &jf_access("tok"))
+        .await
+        .unwrap();
+    // Accounts never manage a source of Root, also not to grant it to
+    // themselves.
+    assert_err!(
+        db::grant_access(&pool, &actor(a), access, a).await,
+        Error::NotFound
+    );
+    db::grant_access(&pool, &root, access, a).await.unwrap();
+    let p = profile(a, 1);
+    db::assign_profile(&pool, PUBLIC_URL, &actor(a), p, access)
+        .await
+        .unwrap();
+    // The account that holds no grant sees nothing.
+    assert_err!(
+        db::assign_profile(&pool, PUBLIC_URL, &actor(b), profile(b, 1), access).await,
+        Error::NotFound
+    );
+
+    let seen = db::sources_for_account(&pool, &actor(a), a).await.unwrap();
+    assert!(seen.own.is_empty());
+    assert_eq!(
+        seen.granted.iter().map(|g| g.id).collect::<Vec<_>>(),
+        [source.id]
+    );
+    let names = db::profile_source_names(&pool, &actor(a), a).await.unwrap();
+    assert_eq!(names.len(), 1);
+    assert!(!names[0].is_own);
+    let assignments = db::assignments_for_profile(&pool, &KEY, p).await.unwrap();
+    assert_eq!(assignments.len(), 1);
+    assert!(assignments[0].root_source);
+    assert_eq!(managed_rows(&pool, p).await, 1);
+
+    let overview = db::all_sources(&pool, &root).await.unwrap();
+    let entry = overview.iter().find(|s| s.id == source.id).unwrap();
+    assert_eq!((entry.owner.as_str(), entry.grants), ("Root", 1));
+    let accesses = db::list_accesses(&pool, &root, source.id).await.unwrap();
+    assert_eq!(
+        (accesses[0].state, accesses[0].granted_to),
+        (AccessState::Distributed, Some(a))
+    );
+
+    // Deleting it drops the grant (audited) and the assignment.
+    db::delete_source(&pool, PUBLIC_URL, &root, source.id)
+        .await
+        .unwrap();
+    assert!(assigned_sources(&pool, p).await.is_empty());
+    assert_eq!(managed_rows(&pool, p).await, 0);
+    let dropped: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tivio.audit_log
+          WHERE action = 'access.grant_dropped' AND actor_kind = 'root'
+            AND target = $1",
+    )
+    .bind(db::access_audit_target(access))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(dropped, 1);
 }
 
 #[test]
@@ -1808,9 +1898,8 @@ async fn dropped_grants_without_assignments_are_audited() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let (o, x) = (actor(a), admin(adm));
-    let (source, access) = accepted_source(&pool, a, adm, "gast").await;
+    let (o, x) = (actor(a), Actor::Root);
+    let (source, access) = accepted_source(&pool, a, "gast").await;
     let holder = b.to_string();
     // No profile uses any of these grants.
     db::grant_access(&pool, &x, access, b).await.unwrap();
@@ -1894,9 +1983,8 @@ async fn owner_change_of_accepted_source_resubmits() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let (o, x) = (actor(a), admin(adm));
-    let (source, access) = accepted_source(&pool, a, adm, "gast").await;
+    let (o, x) = (actor(a), Actor::Root);
+    let (source, access) = accepted_source(&pool, a, "gast").await;
     let own = db::create_access(&pool, &KEY, &o, source.id, "selbst", &jf_access("s"))
         .await
         .unwrap();
@@ -1988,9 +2076,8 @@ async fn admin_distributes_only_at_accepted_sources() {
         return;
     };
     let (a, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let (o, x) = (actor(a), admin(adm));
-    let source = db::create_source(&pool, &KEY, &o, a, jellyfin(None))
+    let (o, x) = (actor(a), Actor::Root);
+    let source = db::create_source(&pool, &KEY, &o, Some(a), jellyfin(None))
         .await
         .unwrap();
     let mine = db::create_access(&pool, &KEY, &o, source.id, "selbst", &jf_access("s"))
@@ -2041,9 +2128,8 @@ async fn admin_distributes_only_at_accepted_sources() {
     db::revoke_grant(&pool, PUBLIC_URL, &x, mine).await.unwrap();
     assert_eq!(granted_to(&pool, mine).await, None);
 
-    // An admin's own source is always accepted: it distributes freely.
-    make_instance_admin(&pool, adm).await;
-    let own = db::create_source(&pool, &KEY, &x, adm, plex())
+    // Root's own source is always accepted: it distributes freely.
+    let own = db::create_source(&pool, &KEY, &x, None, plex())
         .await
         .unwrap();
     let px = db::create_access(

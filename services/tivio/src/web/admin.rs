@@ -1,10 +1,10 @@
-//! Super-admin pages under `/manage/verwaltung`: accounts (create with an
-//! invitation link, reset link, ban, delete, admin rights), all sources and
-//! the audit log. Submissions and the management of single sources and of
-//! an account's sources are in [`super::admin_sources`].
+//! Root's administration pages under `/manage/verwaltung`: accounts (create
+//! with an invitation link, reset link, ban, delete), all sources and the
+//! audit log. Submissions and the management of single sources and of an
+//! account's sources are in [`super::admin_sources`].
 //!
-//! Everything here is for admins only; everyone else gets `404`, like an
-//! unknown page. Invitation and reset links are shown once on the response
+//! Everything here is for Root only; every user account gets `404`, like an
+//! unknown page (user accounts have no administration rights). Invitation and reset links are shown once on the response
 //! page and never stored or logged (not in the audit log either). Changes
 //! that also happen in GoTrue keep their database part and audit entry in a
 //! transaction that is only committed after GoTrue agreed.
@@ -20,10 +20,9 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
-use tokio::sync::Mutex;
 
 use super::profiles::{kind_label, not_found};
-use super::{Account, OVERVIEW_PATH, layout};
+use super::{Account, layout};
 use crate::AppState;
 use crate::db::{self, AccountRow, Actor, UserId};
 use crate::gotrue::GoTrueError;
@@ -38,12 +37,6 @@ pub const AUDIT_PAGE_SIZE: i64 = 200;
 /// Highest page number accepted (keeps the offset far from overflowing).
 const AUDIT_MAX_PAGE: i64 = 1_000_000;
 
-/// Serialises the changes that can affect the number of admins (ban,
-/// delete, grant, revoke): the last-admin check and the change must not
-/// interleave with another admin's. Within the process this mutex; across
-/// processes their transactions also take [`db::lock_admin_changes`].
-pub(super) static ADMIN_CHANGES: Mutex<()> = Mutex::const_new(());
-
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(ACCOUNTS_PATH, get(accounts))
@@ -55,8 +48,6 @@ pub fn routes() -> Router<AppState> {
         .route("/manage/verwaltung/konten/{id}/sperren", post(ban))
         .route("/manage/verwaltung/konten/{id}/entsperren", post(unban))
         .route("/manage/verwaltung/konten/{id}/loeschen", post(delete))
-        .route("/manage/verwaltung/admins/{id}", post(grant))
-        .route("/manage/verwaltung/admins/{id}/entziehen", post(revoke))
         .route("/manage/verwaltung/quellen", get(sources))
         .route("/manage/verwaltung/protokoll", get(audit_log))
 }
@@ -74,7 +65,9 @@ fn back() -> Response {
     Redirect::to(ACCOUNTS_PATH).into_response()
 }
 
-/// The signed-in account, if it is an admin; `404` otherwise.
+/// The signed-in actor, if it is Root; `404` otherwise. A GoTrue session
+/// always belongs to a user account, which never has administration rights,
+/// so until Root sessions exist this lets nobody in.
 pub struct Admin(pub Account);
 
 impl FromRequestParts<AppState> for Admin {
@@ -82,7 +75,7 @@ impl FromRequestParts<AppState> for Admin {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
         let account = Account::from_request_parts(parts, state).await?;
-        if !account.actor.is_admin {
+        if !account.actor.is_root() {
             return Err(not_found());
         }
         Ok(Admin(account))
@@ -116,17 +109,6 @@ impl FromRequestParts<AppState> for Target {
     }
 }
 
-/// Re-checks, under [`ADMIN_CHANGES`], that the actor is still an admin
-/// (another admin may have just revoked or deleted it); the response to
-/// send when it is not.
-async fn lost_admin(state: &AppState, actor: &Actor) -> Option<Response> {
-    match db::load_actor(&state.db, actor.user_id).await {
-        Ok(Some(current)) if current.is_admin => None,
-        Ok(_) => Some(not_found()),
-        Err(e) => Some(internal(Lang::default(), e)),
-    }
-}
-
 /// How an account is named in the admin pages: display name, else e-mail.
 pub(super) fn label(display_name: Option<&str>, email: &str, viewer: &Actor) -> String {
     db::account_label(display_name, Some(email), viewer)
@@ -143,7 +125,6 @@ struct AccountView {
     profiles: i64,
     sources: i64,
     banned: bool,
-    is_admin: bool,
     created: String,
     is_me: bool,
 }
@@ -173,7 +154,7 @@ async fn accounts_page(
         Ok(rows) => rows,
         Err(e) => return internal(lang, e),
     };
-    let me = account.actor.user_id;
+    let me = account.actor.user_id();
     let accounts = rows
         .into_iter()
         .map(|row| AccountView {
@@ -183,12 +164,11 @@ async fn accounts_page(
             profiles: row.profiles,
             sources: row.sources,
             banned: row.banned,
-            is_admin: row.is_admin,
             created: row
                 .created_ms
                 .map(|ms| crate::time::format_date(&state.config.timezone, lang, ms))
                 .unwrap_or_default(),
-            is_me: row.user_id == me,
+            is_me: Some(row.user_id) == me,
         })
         .collect();
     let body = layout::render(&AccountsTemplate {
@@ -456,7 +436,7 @@ async fn set_banned(
     banned: bool,
 ) -> Response {
     let t = lang.texts();
-    if banned && target.user_id == account.actor.user_id {
+    if banned && account.actor.user_id() == Some(target.user_id) {
         return accounts_page(
             &state,
             lang,
@@ -467,19 +447,12 @@ async fn set_banned(
         )
         .await;
     }
-    let _guard = ADMIN_CHANGES.lock().await;
-    if let Some(response) = lost_admin(&state, &account.actor).await {
-        return response;
-    }
     let mut tx = match state.db.begin().await {
         Ok(tx) => tx,
         Err(e) => return internal(lang, e),
     };
-    let disabled = async {
-        db::lock_admin_changes(&mut tx).await?;
-        db::set_account_disabled_in(&mut tx, &account.actor, target.user_id, banned).await
-    }
-    .await;
+    let disabled =
+        db::set_account_disabled_in(&mut tx, &account.actor, target.user_id, banned).await;
     if let Err(e) = disabled {
         return internal(lang, e);
     }
@@ -544,30 +517,15 @@ pub async fn delete(
             .await
         }
     };
-    if target.user_id == account.actor.user_id {
+    if account.actor.user_id() == Some(target.user_id) {
         return refuse(t.error_self_delete).await;
     }
-    let _guard = ADMIN_CHANGES.lock().await;
-    if let Some(response) = lost_admin(&state, &account.actor).await {
-        return response;
-    }
+    // No row locks in this transaction: GoTrue's delete cascades into the
+    // tivio tables and would wait for them.
     let mut tx = match state.db.begin().await {
         Ok(tx) => tx,
         Err(e) => return internal(lang, e),
     };
-    // No row locks in this transaction (only the advisory lock): GoTrue's
-    // delete cascades into the tivio tables and would wait for them.
-    if let Err(e) = db::lock_admin_changes(&mut tx).await {
-        return internal(lang, e);
-    }
-    match db::ensure_other_admin(&mut tx, target.user_id).await {
-        Ok(()) => {}
-        Err(db::Error::LastAdmin) => {
-            drop(tx);
-            return refuse(t.error_last_admin).await;
-        }
-        Err(e) => return internal(lang, e),
-    }
     // Other accounts' profiles that use the target's sources (through
     // grants): the cascade drops their assignments, their managed add-on
     // rows and keys must follow.
@@ -613,73 +571,6 @@ pub async fn delete(
         return internal(lang, e);
     }
     back()
-}
-
-// ---------------------------------------------------------------------------
-// Admin rights
-// ---------------------------------------------------------------------------
-
-pub async fn grant(
-    State(state): State<AppState>,
-    lang: Lang,
-    Admin(account): Admin,
-    Target(target): Target,
-) -> Response {
-    let _guard = ADMIN_CHANGES.lock().await;
-    if let Some(response) = lost_admin(&state, &account.actor).await {
-        return response;
-    }
-    let granted = async {
-        let mut tx = state.db.begin().await?;
-        db::lock_admin_changes(&mut tx).await?;
-        db::grant_admin_in(&mut tx, &account.actor, target.user_id).await?;
-        tx.commit().await?;
-        Ok::<_, db::Error>(())
-    }
-    .await;
-    match granted {
-        Ok(()) => back(),
-        Err(e) => internal(lang, e),
-    }
-}
-
-pub async fn revoke(
-    State(state): State<AppState>,
-    lang: Lang,
-    Admin(account): Admin,
-    Target(target): Target,
-) -> Response {
-    let _guard = ADMIN_CHANGES.lock().await;
-    if let Some(response) = lost_admin(&state, &account.actor).await {
-        return response;
-    }
-    let revoked = async {
-        let mut tx = state.db.begin().await?;
-        db::lock_admin_changes(&mut tx).await?;
-        db::revoke_admin_in(&mut tx, &account.actor, target.user_id).await?;
-        tx.commit().await?;
-        Ok::<_, db::Error>(())
-    }
-    .await;
-    match revoked {
-        // Without the right, the admin pages are gone for yourself.
-        Ok(()) if target.user_id == account.actor.user_id => {
-            Redirect::to(OVERVIEW_PATH).into_response()
-        }
-        Ok(()) => back(),
-        Err(db::Error::LastAdmin) => {
-            accounts_page(
-                &state,
-                lang,
-                &account,
-                StatusCode::CONFLICT,
-                Some(lang.texts().error_last_admin),
-                None,
-            )
-            .await
-        }
-        Err(e) => internal(lang, e),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -795,6 +686,7 @@ pub async fn audit_log(
                 actor,
             );
             let who = match (row.actor_user_id, name.is_empty()) {
+                _ if row.actor_is_root => db::ROOT_LABEL.to_owned(),
                 (_, false) => name,
                 (Some(id), true) => format!("{} ({})", t.audit_actor_deleted, short_id(id)),
                 (None, true) => "–".to_owned(),

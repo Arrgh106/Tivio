@@ -95,7 +95,6 @@ struct Setup {
     app: Router,
     gateway: MockServer,
     gotrue: MockServer,
-    state: tivio::AppState,
     user: UserId,
     b: Browser,
 }
@@ -116,10 +115,9 @@ async fn setup_with(test: &str, allow_private: bool) -> Option<Setup> {
     let (user, _) = common::create_user(&db_url).await;
     let b = browser(user);
     Some(Setup {
-        app: tivio::app(state.clone(), web::routes()),
+        app: tivio::app(state, web::routes()),
         gateway,
         gotrue,
-        state,
         user,
         b,
     })
@@ -1059,19 +1057,12 @@ async fn near_expiry_token_is_refreshed_before_gateway() {
     );
 }
 
-async fn make_admin(state: &tivio::AppState, user: UserId) {
-    sqlx::query("INSERT INTO tivio.instance_admins (user_id) VALUES ($1)")
-        .bind(user)
-        .execute(&state.db)
-        .await
-        .unwrap();
-}
-
-/// SSRF guard: without TIVIO_ALLOW_PRIVATE_SOURCES a non-admin cannot make
-/// the server fetch a loopback address; nothing is requested or pushed.
+/// SSRF guard: without TIVIO_ALLOW_PRIVATE_SOURCES no account (also none
+/// that was a super-admin before the Root account) can make the server fetch
+/// a loopback address; nothing is requested or pushed.
 #[tokio::test]
-async fn manifest_on_private_address_blocked_for_non_admin() {
-    let Some(s) = setup_with("manifest_on_private_address_blocked_for_non_admin", false).await
+async fn manifest_on_private_address_blocked_for_accounts() {
+    let Some(s) = setup_with("manifest_on_private_address_blocked_for_accounts", false).await
     else {
         return;
     };
@@ -1100,13 +1091,18 @@ async fn manifest_on_private_address_blocked_for_non_admin() {
     }
 }
 
-/// Admins may add add-ons on private addresses (their LAN).
+/// Add-ons on private addresses (the LAN) only with
+/// TIVIO_ALLOW_PRIVATE_SOURCES: no account is privileged here.
 #[tokio::test]
-async fn manifest_on_private_address_allowed_for_admin() {
-    let Some(s) = setup_with("manifest_on_private_address_allowed_for_admin", false).await else {
+async fn manifest_on_private_address_allowed_with_the_instance_setting() {
+    let Some(s) = setup_with(
+        "manifest_on_private_address_allowed_with_the_instance_setting",
+        true,
+    )
+    .await
+    else {
         return;
     };
-    make_admin(&s.state, s.user).await;
     let server = addon_server(200, r#"{"id":"lan","name":"LAN-Katalog"}"#).await;
     let url = format!("{}/manifest.json", server.uri());
     s.profiles().await;

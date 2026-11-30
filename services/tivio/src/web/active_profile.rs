@@ -96,9 +96,12 @@ pub struct MenuProfile {
 
 /// The signed-in account's own profiles (never another account's), from the
 /// database; empty when they cannot be loaded (the menu then only lacks the
-/// list, the page still works).
+/// list, the page still works). Root has no profiles.
 pub async fn load(state: &AppState, actor: &Actor, t: &Texts) -> Vec<MenuProfile> {
-    let profiles = match db::list_profiles(&state.db, actor, actor.user_id).await {
+    let Some(user) = actor.user_id() else {
+        return Vec::new();
+    };
+    let profiles = match db::list_profiles(&state.db, actor, user).await {
         Ok(profiles) => profiles,
         Err(e) => {
             tracing::warn!(error = %e, "Profile für das Kontomenü nicht ladbar");

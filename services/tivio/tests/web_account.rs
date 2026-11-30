@@ -130,7 +130,6 @@ impl Browser {
 struct Setup {
     app: Router,
     db: PgPool,
-    db_url: String,
     gateway: MockServer,
     gotrue: MockServer,
     user: UserId,
@@ -150,7 +149,6 @@ async fn setup(test: &str) -> Option<Setup> {
     Some(Setup {
         app: tivio::app(state, web::routes()),
         db,
-        db_url: db_url.clone(),
         gateway,
         gotrue,
         user,
@@ -479,59 +477,6 @@ async fn devices_need_csrf() {
 // Advanced: delete the account
 // ---------------------------------------------------------------------------
 
-/// Serialises the tests of this binary that read or change
-/// `tivio.instance_admins` (account deletion checks the last admin).
-static ADMIN_TABLE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// Puts the admin rows taken away by
-/// [`the_last_admin_cannot_delete_the_account`] back when dropped, also when
-/// the test panics (on a thread of its own: `Drop` cannot await).
-struct AdminRestore {
-    db_url: String,
-    me: UserId,
-    /// `(user_id, granted_at as text, granted_by)`.
-    rows: Vec<(UserId, String, Option<UserId>)>,
-}
-
-impl Drop for AdminRestore {
-    fn drop(&mut self) {
-        let (db_url, me, rows) = (self.db_url.clone(), self.me, std::mem::take(&mut self.rows));
-        let restored = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            runtime.block_on(async move {
-                let pool = common::pool(&db_url).await;
-                let mut tx = pool.begin().await.unwrap();
-                sqlx::query("DELETE FROM tivio.instance_admins WHERE user_id = $1")
-                    .bind(me)
-                    .execute(&mut *tx)
-                    .await
-                    .unwrap();
-                for (user, granted_at, granted_by) in rows {
-                    sqlx::query(
-                        "INSERT INTO tivio.instance_admins (user_id, granted_at, granted_by)
-                         VALUES ($1, $2::timestamptz, $3) ON CONFLICT (user_id) DO NOTHING",
-                    )
-                    .bind(user)
-                    .bind(granted_at)
-                    .bind(granted_by)
-                    .execute(&mut *tx)
-                    .await
-                    .unwrap();
-                }
-                tx.commit().await.unwrap();
-                pool.close().await;
-            });
-        })
-        .join();
-        if restored.is_err() && !std::thread::panicking() {
-            panic!("Administratoren nicht wiederhergestellt");
-        }
-    }
-}
-
 async fn expect_delete_function(s: &Setup, times: u64) {
     Mock::given(method("POST"))
         .and(path("/functions/v1/delete-account"))
@@ -566,7 +511,6 @@ async fn deleting_needs_the_exact_email() {
     let Some(s) = setup("deleting_needs_the_exact_email").await else {
         return;
     };
-    let _admins = ADMIN_TABLE.lock().await;
     expect_delete_function(&s, 0).await;
     for wrong in ["", "falsch@tivio.test", &format!("x{}", s.email), "DELETE"] {
         let response = s
@@ -589,7 +533,6 @@ async fn deleting_calls_the_edge_function_and_says_goodbye() {
     let Some(s) = setup("deleting_calls_the_edge_function_and_says_goodbye").await else {
         return;
     };
-    let _admins = ADMIN_TABLE.lock().await;
     expect_delete_function(&s, 1).await;
     let response = s
         .send(s.b.post(
@@ -618,7 +561,6 @@ async fn a_failed_deletion_keeps_the_account_and_audits_it() {
     let Some(s) = setup("a_failed_deletion_keeps_the_account_and_audits_it").await else {
         return;
     };
-    let _admins = ADMIN_TABLE.lock().await;
     Mock::given(method("POST"))
         .and(path("/functions/v1/delete-account"))
         .respond_with(ResponseTemplate::new(500).set_body_json(json!({"error": "geheim"})))
@@ -637,55 +579,6 @@ async fn a_failed_deletion_keeps_the_account_and_audits_it() {
     assert_eq!(audit.len(), 1, "{audit:?}");
     assert_eq!(audit[0].0, "account.self_delete");
     assert_eq!(audit[0].2["failed"], json!(true), "{audit:?}");
-}
-
-#[tokio::test]
-async fn the_last_admin_cannot_delete_the_account() {
-    let Some(s) = setup("the_last_admin_cannot_delete_the_account").await else {
-        return;
-    };
-    let _admins = ADMIN_TABLE.lock().await;
-    expect_delete_function(&s, 0).await;
-    // The test database is shared: the other admins are taken away for the
-    // request and put back by the guard, even if the test panics. Test
-    // binaries run one at a time; within this one, `ADMIN_TABLE` keeps the
-    // other tests that read admins out.
-    let mut tx = s.db.begin().await.unwrap();
-    sqlx::query("LOCK TABLE tivio.instance_admins IN EXCLUSIVE MODE")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    let rows: Vec<(UserId, String, Option<UserId>)> = sqlx::query_as(
-        "DELETE FROM tivio.instance_admins
-         RETURNING user_id, granted_at::text, granted_by",
-    )
-    .fetch_all(&mut *tx)
-    .await
-    .unwrap();
-    let _restore = AdminRestore {
-        db_url: s.db_url.clone(),
-        me: s.user,
-        rows,
-    };
-    sqlx::query("INSERT INTO tivio.instance_admins (user_id) VALUES ($1)")
-        .bind(s.user)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-
-    let response = s
-        .send(s.b.post("/manage/erweitert/konto-loeschen", &[("email", &s.email)]))
-        .await;
-    let status = response.status();
-    let cleared = clears_session(&response);
-    let html = body_text(response).await;
-    let audit = s.audit().await;
-
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert!(!cleared);
-    assert!(html.contains("letzte Administrator"), "{html}");
-    assert!(audit.is_empty(), "{audit:?}");
 }
 
 // ---------------------------------------------------------------------------

@@ -183,7 +183,10 @@ async fn storage_avatar(
 
 /// Everything a signed-in page needs; redirects to the login page otherwise.
 pub struct Account {
+    /// Always `Actor::User(user_id)`: the session is a GoTrue session.
     pub actor: Actor,
+    /// The signed-in user account.
+    pub user_id: crate::db::UserId,
     pub email: String,
     pub csrf: String,
     /// The account menu: own profiles and the active one.
@@ -270,8 +273,11 @@ impl FromRequestParts<AppState> for Account {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
-        let CurrentAccount { actor, email } =
-            CurrentAccount::from_request_parts(parts, state).await?;
+        let CurrentAccount {
+            actor,
+            user_id,
+            email,
+        } = CurrentAccount::from_request_parts(parts, state).await?;
         let CsrfToken(csrf) = CsrfToken::from_request_parts(parts, state).await?;
         let Ok(lang) = crate::i18n::Lang::from_request_parts(parts, state).await;
         let session_id = crate::session::session_of(&parts.extensions)
@@ -304,6 +310,7 @@ impl FromRequestParts<AppState> for Account {
         };
         Ok(Account {
             actor,
+            user_id,
             email,
             csrf,
             menu,

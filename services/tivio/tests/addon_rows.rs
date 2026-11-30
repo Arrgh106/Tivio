@@ -9,10 +9,7 @@ const KEY: [u8; 32] = common::SECRET_KEY;
 const PUBLIC_URL: &str = "https://tivio.example";
 
 fn actor(user_id: UserId) -> Actor {
-    Actor {
-        user_id,
-        is_admin: false,
-    }
+    Actor::User(user_id)
 }
 
 fn profile(user_id: UserId, profile_index: i16) -> ProfileRef {
@@ -30,13 +27,6 @@ fn jellyfin() -> NewSource {
         public_url: "https://jelly.example".to_owned(),
         config: json!({}),
         secret: None,
-    }
-}
-
-fn admin(user_id: UserId) -> Actor {
-    Actor {
-        user_id,
-        is_admin: true,
     }
 }
 
@@ -149,7 +139,7 @@ async fn first_assignment_creates_row_and_key() {
     let (a, _) = common::create_user(&url).await;
     let p = profile(a, 2);
     create_profile(&pool, p, false).await;
-    let source = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
+    let source = db::create_source(&pool, &KEY, &actor(a), Some(a), jellyfin())
         .await
         .unwrap();
     assert!(managed_rows(&pool, p).await.is_empty());
@@ -179,7 +169,7 @@ async fn first_assignment_creates_row_and_key() {
     assert_eq!(managed_rows(&pool, p).await, rows);
 
     // A second source keeps the same row.
-    let second = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
+    let second = db::create_source(&pool, &KEY, &actor(a), Some(a), jellyfin())
         .await
         .unwrap();
     assign(&pool, a, second.id, p).await;
@@ -201,7 +191,7 @@ async fn sync_returns_key_only_on_creation() {
             .unwrap(),
         None
     );
-    let source = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
+    let source = db::create_source(&pool, &KEY, &actor(a), Some(a), jellyfin())
         .await
         .unwrap();
     let access = own_access(&pool, a, source.id).await;
@@ -237,10 +227,10 @@ async fn last_unassign_removes_row_and_key() {
     let (a, _) = common::create_user(&url).await;
     let p = profile(a, 2);
     create_profile(&pool, p, false).await;
-    let first = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
+    let first = db::create_source(&pool, &KEY, &actor(a), Some(a), jellyfin())
         .await
         .unwrap();
-    let second = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
+    let second = db::create_source(&pool, &KEY, &actor(a), Some(a), jellyfin())
         .await
         .unwrap();
     assign(&pool, a, first.id, p).await;
@@ -295,7 +285,7 @@ async fn uses_primary_addons_is_resolved() {
         .unwrap();
     }
     // Profile 1 has a source too: its managed row must not be copied.
-    let source = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
+    let source = db::create_source(&pool, &KEY, &actor(a), Some(a), jellyfin())
         .await
         .unwrap();
     assign(&pool, a, source.id, p1).await;
@@ -340,13 +330,12 @@ async fn revoke_removes_managed_row() {
     };
     let (a, _) = common::create_user(&url).await;
     let (b, _) = common::create_user(&url).await;
-    let (adm, _) = common::create_user(&url).await;
-    let (oa, ob, x) = (actor(a), actor(b), admin(adm));
+    let (oa, ob, x) = (actor(a), actor(b), Actor::Root);
     let (pb2, pb3, pb4) = (profile(b, 2), profile(b, 3), profile(b, 4));
     for p in [pb2, pb3, pb4] {
         create_profile(&pool, p, false).await;
     }
-    let shared = db::create_source(&pool, &KEY, &oa, a, jellyfin())
+    let shared = db::create_source(&pool, &KEY, &oa, Some(a), jellyfin())
         .await
         .unwrap();
     let access = db::create_access(&pool, &KEY, &oa, shared.id, "gast", &jf_access("tok-b"))
@@ -366,7 +355,7 @@ async fn revoke_removes_managed_row() {
         .await
         .unwrap();
     // Profile 3 also has an own source and keeps its row.
-    let own = db::create_source(&pool, &KEY, &ob, b, jellyfin())
+    let own = db::create_source(&pool, &KEY, &ob, Some(b), jellyfin())
         .await
         .unwrap();
     assign(&pool, b, own.id, pb3).await;
@@ -419,7 +408,7 @@ async fn key_is_stored_hashed() {
     let (a, _) = common::create_user(&url).await;
     let p = profile(a, 4);
     create_profile(&pool, p, false).await;
-    let source = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
+    let source = db::create_source(&pool, &KEY, &actor(a), Some(a), jellyfin())
         .await
         .unwrap();
     assign(&pool, a, source.id, p).await;
@@ -454,7 +443,7 @@ async fn rotate_replaces_key_and_url() {
         .unwrap_err();
     assert!(matches!(err, db::Error::NotFound), "{err:?}");
 
-    let source = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
+    let source = db::create_source(&pool, &KEY, &actor(a), Some(a), jellyfin())
         .await
         .unwrap();
     assign(&pool, a, source.id, p).await;
@@ -502,7 +491,7 @@ async fn profile_without_profiles_row_gets_managed_row() {
             .unwrap();
     assert_eq!(profiles, 0);
     let unmanaged_before = all_rows(&pool, p1).await;
-    let source = db::create_source(&pool, &KEY, &actor(a), a, jellyfin())
+    let source = db::create_source(&pool, &KEY, &actor(a), Some(a), jellyfin())
         .await
         .unwrap();
 

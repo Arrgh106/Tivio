@@ -33,7 +33,8 @@ pub enum SourceType {
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct Source {
     pub id: uuid::Uuid,
-    pub owner_user_id: UserId,
+    /// The owning account; `None` for a source of the Root account.
+    pub owner_user_id: Option<UserId>,
     pub kind: SourceType,
     pub name: String,
     pub internal_url: Option<String>,
@@ -42,26 +43,59 @@ pub struct Source {
     pub status: SourceStatus,
 }
 
-/// Where a source stands (spec, clarification 1). Sources of instance admins
-/// are always `Accepted`.
+/// Where a source stands (spec, clarification 1). Sources of the Root
+/// account are always `Accepted`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, sqlx::Type)]
 #[sqlx(type_name = "tivio.source_status", rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
 pub enum SourceStatus {
     /// Only the owner uses it.
     Private,
-    /// Waits for the admin's decision.
+    /// Waits for Root's decision.
     Submitted,
-    /// The admin may grant its accesses to any account.
+    /// Root may grant its accesses to any account.
     Accepted,
     Rejected,
 }
 
-/// The signed-in account a request acts for.
+/// Who a request acts for: the Root account (the one administration
+/// account, no GoTrue identity, no profiles) or a signed-in user account.
+/// User accounts have no administration rights.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Actor {
-    pub user_id: UserId,
-    pub is_admin: bool,
+pub enum Actor {
+    Root,
+    User(UserId),
+}
+
+impl Actor {
+    /// The Root account: allowed everything an administrator may do.
+    pub fn is_root(&self) -> bool {
+        matches!(self, Actor::Root)
+    }
+
+    /// The account id of a user actor; `None` for Root.
+    pub fn user_id(&self) -> Option<UserId> {
+        match self {
+            Actor::Root => None,
+            Actor::User(user) => Some(*user),
+        }
+    }
+
+    /// Whether the actor owns something owned by `owner` (`None` = Root).
+    pub fn owns(&self, owner: Option<UserId>) -> bool {
+        match self {
+            Actor::Root => owner.is_none(),
+            Actor::User(user) => owner == Some(*user),
+        }
+    }
+
+    /// `actor_kind` of its audit entries.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Actor::Root => "root",
+            Actor::User(_) => "user",
+        }
+    }
 }
 
 pub async fn connect(database_url: &str) -> sqlx::Result<PgPool> {
@@ -74,58 +108,18 @@ pub async fn connect(database_url: &str) -> sqlx::Result<PgPool> {
         .await
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BootstrapOutcome {
-    /// The account is (now) an instance admin.
-    Promoted,
-    NotFound,
-    /// More than one account has this address (case-insensitive).
-    Ambiguous,
-    /// E-mail not confirmed, account deleted or banned.
-    NotEligible,
-}
-
-/// Makes the account with this e-mail address an instance admin (idempotent),
-/// but only if exactly one account has it and that one is confirmed, not
-/// deleted and not banned.
-pub async fn bootstrap_admin(db: &PgPool, email: &str) -> sqlx::Result<BootstrapOutcome> {
-    let rows: Vec<(UserId, bool)> = sqlx::query_as(
-        "SELECT id,
-                email_confirmed_at IS NOT NULL AND deleted_at IS NULL
-                AND (banned_until IS NULL OR banned_until <= now())
-           FROM auth.users WHERE lower(email) = lower($1) LIMIT 2",
-    )
-    .bind(email.trim())
-    .fetch_all(db)
-    .await?;
-    let user = match rows.as_slice() {
-        [] => return Ok(BootstrapOutcome::NotFound),
-        [(user, true)] => *user,
-        [_] => return Ok(BootstrapOutcome::NotEligible),
-        _ => return Ok(BootstrapOutcome::Ambiguous),
-    };
-    sqlx::query(
-        "INSERT INTO tivio.instance_admins (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
-    )
-    .bind(user)
-    .execute(db)
-    .await?;
-    Ok(BootstrapOutcome::Promoted)
-}
-
-/// Loads the actor for a signed-in user; `None` if the account is gone,
-/// deleted, banned or disabled.
+/// Loads the actor for a signed-in user account (always [`Actor::User`]);
+/// `None` if the account is gone, deleted, banned or disabled.
 pub async fn load_actor(db: &PgPool, user_id: UserId) -> sqlx::Result<Option<Actor>> {
     Ok(load_account(db, user_id).await?.map(|(actor, _)| actor))
 }
 
 /// [`load_actor`] plus the account's e-mail address (empty if it has none).
 pub async fn load_account(db: &PgPool, user_id: UserId) -> sqlx::Result<Option<(Actor, String)>> {
-    let row: Option<(bool, bool, Option<String>)> = sqlx::query_as(
+    let row: Option<(bool, Option<String>)> = sqlx::query_as(
         "SELECT coalesce(u.banned_until > now(), false) OR u.deleted_at IS NOT NULL
                 OR EXISTS (SELECT 1 FROM tivio.accounts_meta m
                             WHERE m.user_id = u.id AND m.disabled_at IS NOT NULL),
-                EXISTS (SELECT 1 FROM tivio.instance_admins a WHERE a.user_id = u.id),
                 u.email::text
            FROM auth.users u WHERE u.id = $1",
     )
@@ -133,9 +127,7 @@ pub async fn load_account(db: &PgPool, user_id: UserId) -> sqlx::Result<Option<(
     .fetch_optional(db)
     .await?;
     Ok(match row {
-        Some((false, is_admin, email)) => {
-            Some((Actor { user_id, is_admin }, email.unwrap_or_default()))
-        }
+        Some((false, email)) => Some((Actor::User(user_id), email.unwrap_or_default())),
         _ => None,
     })
 }
@@ -167,9 +159,6 @@ pub enum Error {
     /// The access is already granted to another account.
     #[error("Zugang ist schon vergeben")]
     AlreadyGranted,
-    /// The change would leave the instance without a usable admin.
-    #[error("letzter Administrator")]
-    LastAdmin,
     #[error("gespeicherter Zugang nicht lesbar")]
     Crypto(#[from] crate::crypto::CryptoError),
     #[error(transparent)]
@@ -377,9 +366,9 @@ pub struct Assignment {
     pub source: Source,
     pub access_id: uuid::Uuid,
     pub credential: Credential,
-    /// The source's owner is an instance admin: only then may the source
-    /// reach private addresses (see [`crate::net::NetPolicy::for_owner`]).
-    pub owner_is_admin: bool,
+    /// The source belongs to the Root account: only then may it reach
+    /// private addresses (see [`crate::net::NetPolicy::for_owner`]).
+    pub root_source: bool,
 }
 
 /// A new source; `secret` is the plaintext JSON of a [`SourceSecret`].
@@ -518,46 +507,32 @@ async fn managed_source(
         .ok_or(Error::NotFound)
 }
 
-/// Whether `owner` is an instance admin (its sources are always accepted).
-async fn is_instance_admin(
-    conn: &mut sqlx::PgConnection,
-    actor: &Actor,
-    owner: UserId,
-) -> sqlx::Result<bool> {
-    if actor.is_admin && actor.user_id == owner {
-        return Ok(true);
-    }
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tivio.instance_admins WHERE user_id = $1)")
-        .bind(owner)
-        .fetch_one(conn)
-        .await
-}
-
 /// [`create_source_in`] on its own.
 pub async fn create_source(
     db: &PgPool,
     key: &[u8; 32],
     actor: &Actor,
-    owner: UserId,
+    owner: Option<UserId>,
     new: NewSource,
 ) -> Result<Source, Error> {
     let mut conn = db.acquire().await?;
     create_source_in(&mut conn, key, actor, owner, new).await
 }
 
-/// Creates a source for `owner` (the owner itself or an admin), inside the
+/// Creates a source for `owner` (`None`: the Root account), inside the
 /// caller's transaction, so the web layer can write its audit entry with it.
-/// It starts private, or accepted when the owner is an instance admin or an
-/// admin creates it for another account (R8: the admin then sets up and
-/// grants its accesses without a submission round).
+/// An account creates sources for itself only; they start private. Root
+/// creates its own sources and sources for any account; those start
+/// accepted (R8: Root then sets up and grants their accesses without a
+/// submission round).
 pub async fn create_source_in(
     conn: &mut sqlx::PgConnection,
     key: &[u8; 32],
     actor: &Actor,
-    owner: UserId,
+    owner: Option<UserId>,
     new: NewSource,
 ) -> Result<Source, Error> {
-    if !actor.is_admin && actor.user_id != owner {
+    if !actor.is_root() && !actor.owns(owner) {
         return Err(Error::Forbidden);
     }
     let id = uuid::Uuid::new_v4();
@@ -565,13 +540,11 @@ pub async fn create_source_in(
         Some(plain) => seal_source_secret(key, id, new.kind, plain)?,
         None => None,
     };
-    let created_by_admin_for_other = actor.is_admin && actor.user_id != owner;
-    let status =
-        if created_by_admin_for_other || is_instance_admin(&mut *conn, actor, owner).await? {
-            SourceStatus::Accepted
-        } else {
-            SourceStatus::Private
-        };
+    let status = if actor.is_root() {
+        SourceStatus::Accepted
+    } else {
+        SourceStatus::Private
+    };
     let source = sqlx::query_as::<_, Source>(&format!(
         "INSERT INTO tivio.sources
              (id, owner_user_id, type, name, internal_url, public_url, config, secret_enc, status)
@@ -623,14 +596,14 @@ impl std::fmt::Debug for Instance<'_> {
     }
 }
 
-/// Updates a source the actor manages (its owner or any admin), inside the
+/// Updates a source the actor manages (its owner or Root), inside the
 /// caller's transaction; returns it and every profile (of any account) that
 /// still has it assigned.
 ///
-/// No bait-and-switch (R2): when a non-admin owner changes the addresses,
-/// the config or the source-wide secret of an accepted source, it goes back
-/// to submitted, and grants to other accounts go with their assignments
-/// (audited, add-on rows synced). Renaming keeps the status; admin edits
+/// No bait-and-switch (R2): when an account changes the addresses, the
+/// config or the source-wide secret of its accepted source, it goes back to
+/// submitted, and grants to other accounts go with their assignments
+/// (audited, add-on rows synced). Renaming keeps the status; Root's edits
 /// never change it.
 pub async fn update_source_in(
     conn: &mut sqlx::PgConnection,
@@ -647,7 +620,7 @@ pub async fn update_source_in(
         || before.config != change.config
         || !matches!(change.secret, SecretChange::Keep);
     let resubmit =
-        !actor.is_admin && before.status == SourceStatus::Accepted && reviewed_parts_changed;
+        !actor.is_root() && before.status == SourceStatus::Accepted && reviewed_parts_changed;
     let (replace_secret, secret_enc) = match &change.secret {
         SecretChange::Keep => (false, None),
         SecretChange::Clear => (true, None),
@@ -708,8 +681,8 @@ pub async fn delete_source(
     Ok(affected)
 }
 
-/// Deletes a source the actor manages (an admin at other accounts' sources
-/// only while private or rejected), with its accesses, grants (each
+/// Deletes a source the actor manages (Root at accounts' sources only while
+/// private or rejected), with its accesses, grants (each
 /// audited) and assignments, inside the caller's transaction; returns the
 /// profiles (of any account) that had it assigned.
 pub async fn delete_source_in(
@@ -721,9 +694,9 @@ pub async fn delete_source_in(
     // Lock first: a concurrent assign (holding the source FOR SHARE) either
     // finishes before (and is returned here) or fails on the missing source.
     let source = managed_source(&mut *conn, actor, id, "FOR UPDATE").await?;
-    // R11: an admin deletes its own sources at any status, other accounts'
+    // R11: Root deletes its own sources at any status, accounts' sources
     // only while they are private or rejected (never submitted/accepted).
-    if actor.user_id != source.owner_user_id
+    if !actor.owns(source.owner_user_id)
         && matches!(
             source.status,
             SourceStatus::Submitted | SourceStatus::Accepted
@@ -766,7 +739,7 @@ async fn get_source(db: &PgPool, id: uuid::Uuid) -> sqlx::Result<Option<Source>>
     .await
 }
 
-/// The source, but only for actors that may manage it (admins and the owner).
+/// The source, but only for actors that may manage it (Root and the owner).
 pub async fn get_source_for(
     db: &PgPool,
     actor: &Actor,
@@ -785,13 +758,13 @@ pub async fn source_secret(
     actor: &Actor,
     id: uuid::Uuid,
 ) -> Result<Option<Vec<u8>>, Error> {
-    let row: Option<(UserId, Option<Vec<u8>>)> =
+    let row: Option<(Option<UserId>, Option<Vec<u8>>)> =
         sqlx::query_as("SELECT owner_user_id, secret_enc FROM tivio.sources WHERE id = $1")
             .bind(id)
             .fetch_optional(db)
             .await?;
     let sealed = match row {
-        Some((owner, sealed)) if actor.is_admin || actor.user_id == owner => sealed,
+        Some((owner, sealed)) if actor.is_root() || actor.owns(owner) => sealed,
         _ => return Err(Error::NotFound),
     };
     Ok(match sealed {
@@ -829,11 +802,11 @@ enum Transition {
 
 /// Changes the status of a source (spec, clarification 1):
 /// - private | rejected → submitted (owner),
-/// - submitted → accepted | rejected (admin),
+/// - submitted → accepted | rejected (Root),
 /// - submitted | accepted → private (owner),
-/// - accepted → rejected (admin).
+/// - accepted → rejected (Root).
 ///
-/// Sources of instance admins stay accepted. Going private or rejected
+/// Sources of the Root account stay accepted. Going private or rejected
 /// removes every grant to another account with its assignments (the owner's
 /// own grants stay) and syncs the affected add-on rows; returns those profiles.
 async fn change_status_in(
@@ -848,16 +821,14 @@ async fn change_status_in(
     // finish before (and are removed below) or see the new status.
     let source = managed_source(&mut *conn, actor, id, "FOR UPDATE").await?;
     let allowed = match transition {
-        Transition::Submit | Transition::Withdraw => actor.user_id == source.owner_user_id,
-        Transition::Accept | Transition::Reject => actor.is_admin,
+        Transition::Submit | Transition::Withdraw => actor.owns(source.owner_user_id),
+        Transition::Accept | Transition::Reject => actor.is_root(),
     };
     if !allowed {
         return Err(Error::Forbidden);
     }
-    if is_instance_admin(&mut *conn, actor, source.owner_user_id).await? {
-        return Err(Error::Invalid(
-            "Quellen eines Super-Admins sind immer angenommen",
-        ));
+    if source.owner_user_id.is_none() {
+        return Err(Error::Invalid("Quellen von Root sind immer angenommen"));
     }
     let next = match (transition, source.status) {
         (Transition::Submit, Private | Rejected) => Submitted,
@@ -924,7 +895,8 @@ async fn drop_foreign_grants(
     reason: &str,
 ) -> Result<Vec<ProfileRef>, Error> {
     let rows: Vec<(UserId, i16)> = sqlx::query_as(
-        "DELETE FROM tivio.profile_sources WHERE source_id = $1 AND user_id <> $2
+        "DELETE FROM tivio.profile_sources
+          WHERE source_id = $1 AND user_id IS DISTINCT FROM $2
           RETURNING user_id, profile_index",
     )
     .bind(source.id)
@@ -934,7 +906,8 @@ async fn drop_foreign_grants(
     let dropped: Vec<(uuid::Uuid, UserId)> = sqlx::query_as(
         "WITH old AS (
              SELECT id, granted_to FROM tivio.source_accesses
-              WHERE source_id = $1 AND granted_to <> $2
+              WHERE source_id = $1 AND granted_to IS NOT NULL
+                AND granted_to IS DISTINCT FROM $2
               FOR UPDATE
          )
          UPDATE tivio.source_accesses a
@@ -968,7 +941,7 @@ async fn change_status(
     Ok(affected)
 }
 
-/// The owner submits a private or rejected source to the admin.
+/// The owner submits a private or rejected source to Root.
 pub async fn submit_source(
     db: &PgPool,
     public_url: &str,
@@ -1009,8 +982,8 @@ pub async fn withdraw_source_in(
     change_status_in(conn, public_url, actor, id, Transition::Withdraw).await
 }
 
-/// The admin accepts a submitted source; its accesses may then be granted
-/// to any account.
+/// Root accepts a submitted source; its accesses may then be granted to any
+/// account.
 pub async fn accept_source(
     db: &PgPool,
     public_url: &str,
@@ -1030,8 +1003,8 @@ pub async fn accept_source_in(
     change_status_in(conn, public_url, actor, id, Transition::Accept).await
 }
 
-/// The admin rejects a submitted or accepted source; grants to other
-/// accounts and their assignments go.
+/// Root rejects a submitted or accepted source; grants to other accounts
+/// and their assignments go.
 pub async fn reject_source(
     db: &PgPool,
     public_url: &str,
@@ -1063,17 +1036,17 @@ pub enum AccessState {
     Mine,
     /// Granted to the viewer, who does not own the source.
     GrantedToYou,
-    /// Granted to another account (only admins learn which).
+    /// Granted to another account (only Root learns which).
     Distributed,
 }
 
-/// An access as the source's owner or an admin sees it: never its content.
+/// An access as the source's owner or Root sees it: never its content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessView {
     pub id: uuid::Uuid,
     pub label: String,
     pub state: AccessState,
-    /// The account holding it; only filled in for admins.
+    /// The account holding it; only filled in for Root.
     pub granted_to: Option<UserId>,
 }
 
@@ -1116,14 +1089,14 @@ async fn load_access(
     Ok((source, access))
 }
 
-/// Setting up accesses (create, overwrite): the owner always, an admin at
+/// Setting up accesses (create, overwrite): the owner always, Root at
 /// accepted sources (its own are always accepted).
 fn may_edit_accesses(actor: &Actor, source: &Source) -> Result<(), Error> {
-    if actor.user_id == source.owner_user_id
-        || (actor.is_admin && source.status == SourceStatus::Accepted)
+    if actor.owns(source.owner_user_id)
+        || (actor.is_root() && source.status == SourceStatus::Accepted)
     {
         Ok(())
-    } else if actor.is_admin {
+    } else if actor.is_root() {
         Err(Error::Forbidden)
     } else {
         Err(Error::NotFound)
@@ -1257,7 +1230,7 @@ pub async fn delete_access(
 
 /// Deletes an access with its grant and assignments, inside the caller's
 /// transaction, and syncs the affected add-on rows; returns those profiles.
-/// Only the source's owner may (not an admin acting for it).
+/// Only the source's owner may (not Root acting for an account).
 pub async fn delete_access_in(
     conn: &mut sqlx::PgConnection,
     public_url: &str,
@@ -1268,7 +1241,7 @@ pub async fn delete_access_in(
     if !crate::authz::can_manage_source(actor, &source) {
         return Err(Error::NotFound);
     }
-    if actor.user_id != source.owner_user_id {
+    if !actor.owns(source.owner_user_id) {
         return Err(Error::Forbidden);
     }
     let rows: Vec<(UserId, i16)> = sqlx::query_as(
@@ -1299,9 +1272,9 @@ pub async fn delete_access_in(
     Ok(affected)
 }
 
-/// The access pool of a source (owner and admins), by label, with each
-/// access's state from the viewer's side. Non-admins never learn who holds
-/// a distributed access.
+/// The access pool of a source (owner and Root), by label, with each
+/// access's state from the viewer's side. Accounts never learn who holds a
+/// distributed access.
 pub async fn list_accesses(
     db: &PgPool,
     actor: &Actor,
@@ -1330,17 +1303,19 @@ pub async fn list_accesses_in(
         .map(|(id, label, granted_to)| {
             let state = match granted_to {
                 None => AccessState::Free,
-                Some(user) if user == actor.user_id && user == source.owner_user_id => {
+                Some(user)
+                    if Some(user) == actor.user_id() && Some(user) == source.owner_user_id =>
+                {
                     AccessState::Mine
                 }
-                Some(user) if user == actor.user_id => AccessState::GrantedToYou,
+                Some(user) if Some(user) == actor.user_id() => AccessState::GrantedToYou,
                 Some(_) => AccessState::Distributed,
             };
             AccessView {
                 id,
                 label,
                 state,
-                granted_to: granted_to.filter(|_| actor.is_admin),
+                granted_to: granted_to.filter(|_| actor.is_root()),
             }
         })
         .collect())
@@ -1362,9 +1337,9 @@ pub async fn grant_access(
 }
 
 /// Grants an access to an account, inside the caller's transaction:
-/// - the owner grants to itself, in any status;
-/// - an admin grants to any account (the owner included), but only at
-///   accepted sources (its own are always accepted).
+/// - an owning account grants to itself, in any status;
+/// - Root grants to any account (the owner included), but only at accepted
+///   sources (its own are always accepted).
 ///
 /// An access held by another account is never moved (`AlreadyGranted`);
 /// granting to the holder again changes nothing. A banned, disabled or
@@ -1382,7 +1357,7 @@ pub async fn grant_access_in(
     }
     let owner = source.owner_user_id;
     let allowed =
-        (actor.user_id == owner && to_user == owner) || admin_may_distribute(actor, &source);
+        (actor.owns(owner) && Some(to_user) == owner) || root_may_distribute(actor, &source);
     if !allowed {
         return Err(Error::Forbidden);
     }
@@ -1433,9 +1408,9 @@ pub async fn revoke_grant(
 
 /// Takes a grant back, inside the caller's transaction: the access is free
 /// again, its assignments go, the former holder is audited and the affected
-/// add-on rows are synced; returns those profiles. The owner only for its
-/// own grant (it never learns who else holds an access), an admin only at
-/// accepted sources (or its own).
+/// add-on rows are synced; returns those profiles. An owning account only
+/// for its own grant (it never learns who else holds an access), Root only
+/// at accepted sources (or its own).
 pub async fn revoke_grant_in(
     conn: &mut sqlx::PgConnection,
     public_url: &str,
@@ -1453,7 +1428,7 @@ pub async fn revoke_grant_in(
     };
     let owner = source.owner_user_id;
     let allowed =
-        (actor.user_id == owner && holder == owner) || admin_may_distribute(actor, &source);
+        (actor.owns(owner) && Some(holder) == owner) || root_may_distribute(actor, &source);
     if !allowed {
         return Err(Error::Forbidden);
     }
@@ -1478,11 +1453,10 @@ pub async fn revoke_grant_in(
     Ok(affected)
 }
 
-/// An admin distributes (grants, revokes) only at accepted sources, or at
-/// its own.
-fn admin_may_distribute(actor: &Actor, source: &Source) -> bool {
-    actor.is_admin
-        && (source.status == SourceStatus::Accepted || actor.user_id == source.owner_user_id)
+/// Root distributes (grants, revokes) only at accepted sources, or at its
+/// own.
+fn root_may_distribute(actor: &Actor, source: &Source) -> bool {
+    actor.is_root() && (source.status == SourceStatus::Accepted || actor.owns(source.owner_user_id))
 }
 
 // --- Profile assignments ---------------------------------------------------
@@ -1503,7 +1477,7 @@ pub async fn assign_profile(
 
 /// Connects a profile with an access of a source (replacing another access
 /// of the same source), inside the caller's transaction, and syncs its
-/// add-on row. Allowed for the profile's account and admins, and only with
+/// add-on row. Allowed for the profile's account and Root, and only with
 /// an access granted to the profile's account; anything else is `NotFound`
 /// (access out of the actor's sight) or `Forbidden`. Holds the source and
 /// the access `FOR SHARE` until the transaction ends, so a concurrent
@@ -1518,12 +1492,14 @@ pub async fn assign_profile_in(
     if !(1..=MAX_PROFILES).contains(&profile.profile_index) {
         return Err(Error::Invalid("Profilnummer muss zwischen 1 und 6 liegen"));
     }
-    if !actor.is_admin && actor.user_id != profile.user_id {
+    if !actor.is_root() && actor.user_id() != Some(profile.user_id) {
         return Err(Error::NotFound);
     }
     let (source, access) = load_access(&mut *conn, access_id, "FOR SHARE").await?;
-    let visible =
-        crate::authz::can_manage_source(actor, &source) || access.granted_to == Some(actor.user_id);
+    let visible = crate::authz::can_manage_source(actor, &source)
+        || actor
+            .user_id()
+            .is_some_and(|me| access.granted_to == Some(me));
     if !visible {
         return Err(Error::NotFound);
     }
@@ -1531,7 +1507,7 @@ pub async fn assign_profile_in(
         return Err(Error::Forbidden);
     }
     // Grants to other accounts only exist at accepted sources; checked again.
-    if profile.user_id != source.owner_user_id && source.status != SourceStatus::Accepted {
+    if source.owner_user_id != Some(profile.user_id) && source.status != SourceStatus::Accepted {
         return Err(Error::Forbidden);
     }
     sqlx::query(
@@ -1565,7 +1541,7 @@ pub async fn unassign_profile(
 }
 
 /// Removes a source from a profile, inside the caller's transaction, and
-/// syncs its add-on row: the profile's account or an admin.
+/// syncs its add-on row: the profile's account or Root.
 pub async fn unassign_profile_in(
     conn: &mut sqlx::PgConnection,
     public_url: &str,
@@ -1573,7 +1549,7 @@ pub async fn unassign_profile_in(
     profile: ProfileRef,
     source_id: uuid::Uuid,
 ) -> Result<(), Error> {
-    if !actor.is_admin && actor.user_id != profile.user_id {
+    if !actor.is_root() && actor.user_id() != Some(profile.user_id) {
         return Err(Error::NotFound);
     }
     let deleted = sqlx::query(
@@ -1599,7 +1575,7 @@ struct AssignmentRow {
     access_id: uuid::Uuid,
     credential_enc: Vec<u8>,
     legacy_aad: Option<String>,
-    owner_is_admin: bool,
+    root_source: bool,
 }
 
 /// Enabled sources of a profile in display order, with the decrypted access
@@ -1617,8 +1593,7 @@ pub async fn assignments_for_profile(
         "SELECT s.id, s.owner_user_id, s.type AS kind, s.name, s.internal_url,
                 s.public_url, s.config, s.status,
                 a.id AS access_id, a.credential_enc, a.legacy_aad,
-                EXISTS (SELECT 1 FROM tivio.instance_admins ia
-                         WHERE ia.user_id = s.owner_user_id) AS owner_is_admin
+                s.owner_user_id IS NULL AS root_source
            FROM tivio.profile_sources ps
            JOIN tivio.sources s ON s.id = ps.source_id
            JOIN tivio.source_accesses a ON a.id = ps.access_id
@@ -1639,7 +1614,7 @@ pub async fn assignments_for_profile(
                 source: row.source,
                 access_id: row.access_id,
                 credential: Credential(plain),
-                owner_is_admin: row.owner_is_admin,
+                root_source: row.root_source,
             })
         })
         .collect()
@@ -1647,7 +1622,7 @@ pub async fn assignments_for_profile(
 
 // --- What an account sees --------------------------------------------------
 
-/// A source granted to the account by an admin: what the recipient may see
+/// A source granted to the account by Root: what the recipient may see
 /// (never addresses, owner or accesses).
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct GrantedSource {
@@ -1660,11 +1635,12 @@ pub struct GrantedSource {
 #[derive(Debug, Clone)]
 pub struct AccountSources {
     pub own: Vec<Source>,
-    /// Sources of other accounts with at least one access granted to this one.
+    /// Sources of Root or other accounts with at least one access granted to
+    /// this one.
     pub granted: Vec<GrantedSource>,
 }
 
-/// Own and granted sources of `user`, by name (the account itself or an admin).
+/// Own and granted sources of `user`, by name (the account itself or Root).
 pub async fn sources_for_account(
     db: &PgPool,
     actor: &Actor,
@@ -1675,7 +1651,8 @@ pub async fn sources_for_account(
         "SELECT DISTINCT s.id, s.name, s.type AS kind
            FROM tivio.source_accesses a
            JOIN tivio.sources s ON s.id = a.source_id
-          WHERE a.granted_to = $1 AND s.owner_user_id <> $1 AND s.status = 'accepted'
+          WHERE a.granted_to = $1 AND s.owner_user_id IS DISTINCT FROM $1
+            AND s.status = 'accepted'
           ORDER BY s.name, s.id",
     )
     .bind(user)
@@ -1685,7 +1662,7 @@ pub async fn sources_for_account(
 }
 
 /// Accesses of `source_id` granted to `user`, by label (the account itself
-/// or an admin): the choice when assigning a profile.
+/// or Root): the choice when assigning a profile.
 pub async fn account_accesses(
     db: &PgPool,
     actor: &Actor,
@@ -1707,11 +1684,11 @@ pub async fn account_accesses(
     .await?)
 }
 
-/// A source waiting for the admin's decision.
+/// A source waiting for Root's decision.
 #[derive(Debug, Clone)]
 pub struct SubmittedSource {
     pub source: Source,
-    /// The owner as [`account_label`] names it to an admin.
+    /// The owner as [`account_label`] names it to Root.
     pub owner: String,
     /// Size of the access pool.
     pub accesses: i64,
@@ -1726,9 +1703,9 @@ struct SubmittedRow {
     accesses: i64,
 }
 
-/// Submitted sources of all accounts, oldest change first (admins only).
+/// Submitted sources of all accounts, oldest change first (Root only).
 pub async fn submitted_sources(db: &PgPool, actor: &Actor) -> Result<Vec<SubmittedSource>, Error> {
-    if !actor.is_admin {
+    if !actor.is_root() {
         return Err(Error::Forbidden);
     }
     let rows: Vec<SubmittedRow> = sqlx::query_as(&format!(
@@ -1753,7 +1730,8 @@ pub async fn submitted_sources(db: &PgPool, actor: &Actor) -> Result<Vec<Submitt
         .collect())
 }
 
-/// Appends an audit entry; `details` must not contain secrets.
+/// Appends an audit entry; `details` must not contain secrets. Root acts
+/// without an account id (`actor_kind` `root`).
 /// Takes any executor, so a change and its entry can share a transaction.
 pub async fn audit<'e>(
     db: impl sqlx::PgExecutor<'e>,
@@ -1763,10 +1741,11 @@ pub async fn audit<'e>(
     details: serde_json::Value,
 ) -> Result<(), Error> {
     sqlx::query(
-        "INSERT INTO tivio.audit_log (actor_user_id, action, target, details)
-         VALUES ($1, $2, $3, $4)",
+        "INSERT INTO tivio.audit_log (actor_user_id, actor_kind, action, target, details)
+         VALUES ($1, $2, $3, $4, $5)",
     )
-    .bind(actor.user_id)
+    .bind(actor.user_id())
+    .bind(actor.kind())
     .bind(action)
     .bind(target)
     .bind(details)
@@ -1880,14 +1859,14 @@ pub struct ProfileSourceName {
     pub source_id: uuid::Uuid,
     pub name: String,
     pub kind: SourceType,
-    /// The account owns the source (otherwise an admin granted it an access).
+    /// The account owns the source (otherwise Root granted it an access).
     pub is_own: bool,
 }
 
-/// Profile management is for the account itself and for admins; anyone else
+/// Profile management is for the account itself and for Root; anyone else
 /// gets `NotFound`, so foreign accounts cannot be probed.
 fn ensure_account(actor: &Actor, user: UserId) -> Result<(), Error> {
-    if actor.is_admin || actor.user_id == user {
+    if actor.is_root() || actor.user_id() == Some(user) {
         Ok(())
     } else {
         Err(Error::NotFound)
@@ -2214,7 +2193,7 @@ pub async fn profile_source_names(
     ensure_account(actor, user)?;
     Ok(sqlx::query_as(
         "SELECT ps.profile_index, s.id AS source_id, s.name, s.type AS kind,
-                s.owner_user_id = ps.user_id AS is_own
+                coalesce(s.owner_user_id = ps.user_id, false) AS is_own
            FROM tivio.profile_sources ps
            JOIN tivio.sources s ON s.id = ps.source_id
            JOIN tivio.source_accesses a ON a.id = ps.access_id
@@ -2284,12 +2263,12 @@ const ACCOUNT_NAME_PARTS: &str =
     "nullif(btrim(m.display_name), '') AS display_name, u.email::text AS email";
 
 /// How another account is named to `viewer` (R35): its display name, else
-/// its e-mail address, which only admins see in full; everyone else gets
+/// its e-mail address, which only Root sees in full; everyone else gets
 /// [`mask_email`].
 pub fn account_label(display_name: Option<&str>, email: Option<&str>, viewer: &Actor) -> String {
     match (display_name.map(str::trim).filter(|n| !n.is_empty()), email) {
         (Some(name), _) => name.to_owned(),
-        (None, Some(email)) if viewer.is_admin => email.to_owned(),
+        (None, Some(email)) if viewer.is_root() => email.to_owned(),
         (None, Some(email)) => mask_email(email),
         (None, None) => String::new(),
     }
@@ -2321,20 +2300,14 @@ mod account_name_tests {
     use super::*;
 
     #[test]
-    fn emails_are_masked_for_non_admins() {
+    fn emails_are_masked_for_everyone_but_root() {
         assert_eq!(mask_email("thomas@mailbox.org"), "t***@m***.org");
         assert_eq!(mask_email("a.b@sub.example.co.uk"), "a***@s***.uk");
         assert_eq!(mask_email("x@localhost"), "x***@l***");
         assert_eq!(mask_email("kein-at"), "k***");
         assert_eq!(mask_email(""), "");
-        let user = Actor {
-            user_id: uuid::Uuid::nil(),
-            is_admin: false,
-        };
-        let admin = Actor {
-            is_admin: true,
-            ..user
-        };
+        let user = Actor::User(uuid::Uuid::nil());
+        let admin = Actor::Root;
         let email = Some("thomas@mailbox.org");
         assert_eq!(account_label(Some(" Thomas "), email, &user), "Thomas");
         assert_eq!(account_label(Some("  "), email, &user), "t***@m***.org");

@@ -20,8 +20,17 @@ $$;
 ALTER TABLE tivio.sources
     ADD COLUMN IF NOT EXISTS status tivio.source_status NOT NULL DEFAULT 'private';
 
-UPDATE tivio.sources s SET status = 'accepted'
- WHERE EXISTS (SELECT 1 FROM tivio.instance_admins a WHERE a.user_id = s.owner_user_id);
+-- instance_admins is dropped by migration 19 (Root account); this takeover
+-- only runs while it still exists.
+DO $$
+BEGIN
+    IF to_regclass('tivio.instance_admins') IS NOT NULL THEN
+        EXECUTE 'UPDATE tivio.sources s SET status = ''accepted''
+                  WHERE EXISTS (SELECT 1 FROM tivio.instance_admins a
+                                 WHERE a.user_id = s.owner_user_id)';
+    END IF;
+END
+$$;
 
 CREATE INDEX IF NOT EXISTS idx_tivio_sources_status ON tivio.sources (status);
 

@@ -96,25 +96,7 @@ fn location(response: &Response) -> &str {
 }
 
 fn actor(user_id: UserId) -> Actor {
-    Actor {
-        user_id,
-        is_admin: false,
-    }
-}
-
-fn admin_actor(user_id: UserId) -> Actor {
-    Actor {
-        user_id,
-        is_admin: true,
-    }
-}
-
-async fn make_admin(pool: &PgPool, user: UserId) {
-    sqlx::query("INSERT INTO tivio.instance_admins (user_id) VALUES ($1)")
-        .bind(user)
-        .execute(pool)
-        .await
-        .unwrap();
+    Actor::User(user_id)
 }
 
 async fn set_display_name(pool: &PgPool, user: UserId, name: &str) {
@@ -280,11 +262,10 @@ async fn insert_profile(pool: &PgPool, user: UserId, index: i32, name: &str) {
     .unwrap();
 }
 
-/// The admin accepts `source` of `owner` and grants `access` to `to`.
+/// Root accepts `source` of `owner` and grants `access` to `to`.
 async fn accept_and_grant(
     pool: &PgPool,
     owner: UserId,
-    admin: UserId,
     source: uuid::Uuid,
     access: uuid::Uuid,
     to: UserId,
@@ -292,10 +273,10 @@ async fn accept_and_grant(
     db::submit_source(pool, PUBLIC_URL, &actor(owner), source)
         .await
         .unwrap();
-    db::accept_source(pool, PUBLIC_URL, &admin_actor(admin), source)
+    db::accept_source(pool, PUBLIC_URL, &Actor::Root, source)
         .await
         .unwrap();
-    db::grant_access(pool, &admin_actor(admin), access, to)
+    db::grant_access(pool, &Actor::Root, access, to)
         .await
         .unwrap();
 }
@@ -591,8 +572,7 @@ async fn owner_sees_status_and_access_states_without_recipients() {
     };
     let (a, _) = common::create_user(&db_url).await;
     let (b_user, b_email) = common::create_user(&db_url).await;
-    let (adm, adm_email) = common::create_user(&db_url).await;
-    make_admin(&state.db, adm).await;
+    let (_adm, adm_email) = common::create_user(&db_url).await;
     set_display_name(&state.db, b_user, "Familie Empfänger").await;
     let app = app(state.clone());
     let owner = browser(a);
@@ -604,7 +584,7 @@ async fn owner_sees_status_and_access_states_without_recipients() {
     db::grant_access(&state.db, &actor(a), mine, a)
         .await
         .unwrap();
-    accept_and_grant(&state.db, a, adm, id, given, b_user).await;
+    accept_and_grant(&state.db, a, id, given, b_user).await;
 
     let html = get(&app, &owner, &format!("/manage/quellen/{id}")).await;
     assert!(html.contains(r#"data-status="accepted""#), "{html}");
@@ -644,8 +624,6 @@ async fn grant_to_me_revoke_and_delete_accesses() {
     };
     let (a, _) = common::create_user(&db_url).await;
     let (b_user, b_email) = common::create_user(&db_url).await;
-    let (adm, _) = common::create_user(&db_url).await;
-    make_admin(&state.db, adm).await;
     set_display_name(&state.db, b_user, "Familie Empfänger").await;
     insert_profile(&state.db, b_user, 1, "Ben").await;
     let app = app(state.clone());
@@ -696,7 +674,7 @@ async fn grant_to_me_revoke_and_delete_accesses() {
     // An access the admin gave to another account: "grant to me" is a
     // conflict with a message, never a move, and never names the holder.
     let given = db_access(&state.db, a, id, "zwei", plex_token("t2")).await;
-    accept_and_grant(&state.db, a, adm, id, given, b_user).await;
+    accept_and_grant(&state.db, a, id, given, b_user).await;
     let (status, html) = send(
         &app,
         owner.post(
@@ -711,7 +689,7 @@ async fn grant_to_me_revoke_and_delete_accesses() {
         "{html}"
     );
     assert!(!html.contains(&b_email) && !html.contains("Familie Empfänger"));
-    let views = db::list_accesses(&state.db, &admin_actor(adm), id)
+    let views = db::list_accesses(&state.db, &Actor::Root, id)
         .await
         .unwrap();
     let held = views.iter().find(|v| v.id == given).unwrap();
@@ -795,7 +773,6 @@ async fn submit_and_withdraw_follow_the_status() {
     let (a, _) = common::create_user(&db_url).await;
     let (b_user, _) = common::create_user(&db_url).await;
     let (adm, _) = common::create_user(&db_url).await;
-    make_admin(&state.db, adm).await;
     let app = app(state.clone());
     let owner = browser(a);
     let id = plex_source(&app, &owner, "Plex", "https://plex.example").await;
@@ -838,7 +815,7 @@ async fn submit_and_withdraw_follow_the_status() {
 
     // Accepted with a grant to B: withdrawing drops it (Review Focus 1).
     let access = db_access(&state.db, a, id, "gast", plex_token("t")).await;
-    accept_and_grant(&state.db, a, adm, id, access, b_user).await;
+    accept_and_grant(&state.db, a, id, access, b_user).await;
     let html = get(&app, &owner, &page).await;
     assert!(html.contains(r#"data-status="accepted""#), "{html}");
     assert!(
@@ -857,7 +834,7 @@ async fn submit_and_withdraw_follow_the_status() {
     db::submit_source(&state.db, PUBLIC_URL, &actor(a), id)
         .await
         .unwrap();
-    db::reject_source(&state.db, PUBLIC_URL, &admin_actor(adm), id)
+    db::reject_source(&state.db, PUBLIC_URL, &Actor::Root, id)
         .await
         .unwrap();
     let html = get(&app, &owner, &page).await;
@@ -892,19 +869,19 @@ async fn submit_and_withdraw_follow_the_status() {
         "{actions:?}"
     );
 
-    // Sources of the admin are always accepted: no submit, no withdraw.
-    let admin_browser = browser(adm);
-    let own = plex_source(&app, &admin_browser, "Admin-Plex", "https://p.example").await;
-    let html = get(&app, &admin_browser, &format!("/manage/quellen/{own}")).await;
-    assert!(html.contains(r#"data-status="accepted""#), "{html}");
-    assert!(!html.contains("/einreichen") && !html.contains("/zurueckziehen"));
+    // No account's source is accepted on its own (only Root's are, Task 3):
+    // a new source of any other account starts private and is submitted.
+    let other_browser = browser(adm);
+    let own = plex_source(&app, &other_browser, "Andere-Plex", "https://p.example").await;
+    let html = get(&app, &other_browser, &format!("/manage/quellen/{own}")).await;
+    assert!(html.contains(r#"data-status="private""#), "{html}");
     let (status, _) = send(
         &app,
-        admin_browser.post(&format!("/manage/quellen/{own}/einreichen"), &[]),
+        other_browser.post(&format!("/manage/quellen/{own}/einreichen"), &[]),
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(status_of(&state.db, own).await, SourceStatus::Accepted);
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(status_of(&state.db, own).await, SourceStatus::Submitted);
 }
 
 #[tokio::test]
@@ -1536,7 +1513,7 @@ async fn connection_test_reports_without_secrets() {
 // SSRF guard (R33)
 // ---------------------------------------------------------------------------
 
-/// State with the production default: sources of non-admins may only reach
+/// State with the production default: sources of accounts may only reach
 /// public addresses.
 async fn guarded_setup(test: &str) -> Option<(String, tivio::AppState)> {
     let db_url = common::db_url(test)?;
@@ -1547,9 +1524,9 @@ async fn guarded_setup(test: &str) -> Option<(String, tivio::AppState)> {
 }
 
 #[tokio::test]
-async fn private_addresses_blocked_for_non_admin_sources() {
+async fn private_addresses_blocked_for_account_sources() {
     let Some((db_url, state)) =
-        guarded_setup("private_addresses_blocked_for_non_admin_sources").await
+        guarded_setup("private_addresses_blocked_for_account_sources").await
     else {
         return;
     };
@@ -1568,11 +1545,12 @@ async fn private_addresses_blocked_for_non_admin_sources() {
         .mount(&server)
         .await;
     let (user, _) = common::create_user(&db_url).await;
-    let (admin, _) = common::create_user(&db_url).await;
-    make_admin(&state.db, admin).await;
+    // An account that was a super-admin before migration 19: an ordinary
+    // account now, also for the address rules.
+    let (former_admin, _) = common::create_user(&db_url).await;
     let app = app(state.clone());
     let b = browser(user);
-    let a = browser(admin);
+    let a = browser(former_admin);
     let port = server.address().port();
 
     // Loopback by IP literal and by a name that resolves to it.
@@ -1631,29 +1609,35 @@ async fn private_addresses_blocked_for_non_admin_sources() {
         "a blocked source reached the server"
     );
 
-    // The same address works for a source owned by an admin.
-    let admin_source = xtream_source(&app, &a, &server.uri()).await;
-    let html = test_result(&app, &a, admin_source).await;
-    assert!(html.contains("Server erreichbar"), "{html}");
-    let response = app
-        .clone()
-        .oneshot(a.post(
-            &format!("/manage/quellen/{admin_source}/zugaenge"),
+    // The former admin's source is blocked the same way (only sources of
+    // Root may reach the home network; the web test for those is Task 3,
+    // the add-on side is in tests/addon.rs).
+    let former_source = xtream_source(&app, &a, &server.uri()).await;
+    let html = test_result(&app, &a, former_source).await;
+    assert!(html.contains("Adresse nicht erlaubt"), "{html}");
+    let (status, _) = send(
+        &app,
+        a.post(
+            &format!("/manage/quellen/{former_source}/zugaenge"),
             &[
                 ("label", "x"),
                 ("username", "xt-user"),
                 ("password", "xt-pass"),
             ],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "a blocked source reached the server"
+    );
 
-    // Only admins get, and may set, the internal address.
-    let html = get(&app, &b, "/manage/quellen/neu").await;
-    assert!(!html.contains(r#"name="internal_url""#), "{html}");
-    let html = get(&app, &a, "/manage/quellen/neu").await;
-    assert!(html.contains(r#"name="internal_url""#), "{html}");
+    // No account gets, or may set, the internal address.
+    for browser in [&b, &a] {
+        let html = get(&app, browser, "/manage/quellen/neu").await;
+        assert!(!html.contains(r#"name="internal_url""#), "{html}");
+    }
     let (status, html) = send(
         &app,
         b.post(
@@ -1670,7 +1654,7 @@ async fn private_addresses_blocked_for_non_admin_sources() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(html.contains("nur Administratoren"), "{html}");
 
-    // An internal address an admin set stays when the owner edits the source.
+    // An internal address Root set stays when the owner edits the source.
     sqlx::query("UPDATE tivio.sources SET internal_url = 'http://10.0.0.5:8080' WHERE id = $1")
         .bind(literal)
         .execute(&state.db)
@@ -1711,8 +1695,7 @@ async fn recipient_sees_name_type_and_label_only() {
     let (a, a_email) = common::create_user(&db_url).await;
     let (b_user, _) = common::create_user(&db_url).await;
     let (c, c_email) = common::create_user(&db_url).await;
-    let (adm, adm_email) = common::create_user(&db_url).await;
-    make_admin(&state.db, adm).await;
+    let (_adm, adm_email) = common::create_user(&db_url).await;
     set_display_name(&state.db, a, "Familie A").await;
     let app = app(state.clone());
     let owner = browser(a);
@@ -1746,8 +1729,8 @@ async fn recipient_sees_name_type_and_label_only() {
         },
     )
     .await;
-    accept_and_grant(&state.db, a, adm, plex, plex_access, b_user).await;
-    accept_and_grant(&state.db, c, adm, c_source, c_access, b_user).await;
+    accept_and_grant(&state.db, a, plex, plex_access, b_user).await;
+    accept_and_grant(&state.db, c, c_source, c_access, b_user).await;
 
     let html = get(&app, &recipient, "/manage/quellen").await;
     assert!(html.contains("Plex Familie"), "{html}");
@@ -1951,7 +1934,6 @@ async fn no_foreign_account_on_any_page() {
     let (a, a_email) = common::create_user(&db_url).await;
     let (b_user, b_email) = common::create_user(&db_url).await;
     let (adm, adm_email) = common::create_user(&db_url).await;
-    make_admin(&state.db, adm).await;
     set_display_name(&state.db, a, "Konto Anna").await;
     set_display_name(&state.db, b_user, "Konto Ben").await;
     set_display_name(&state.db, adm, "Konto Admin").await;
@@ -1961,7 +1943,7 @@ async fn no_foreign_account_on_any_page() {
     let recipient = browser(b_user);
     let id = plex_source(&app, &owner, "Plex", "https://plex.example").await;
     let given = db_access(&state.db, a, id, "gast", plex_token("t")).await;
-    accept_and_grant(&state.db, a, adm, id, given, b_user).await;
+    accept_and_grant(&state.db, a, id, given, b_user).await;
     db::assign_profile(
         &state.db,
         PUBLIC_URL,

@@ -20,10 +20,7 @@ const KEY: [u8; 32] = common::SECRET_KEY;
 const PUBLIC_URL: &str = "https://tivio.example";
 
 fn actor(user_id: UserId) -> Actor {
-    Actor {
-        user_id,
-        is_admin: false,
-    }
+    Actor::User(user_id)
 }
 
 fn profile(user_id: UserId, profile_index: i16) -> ProfileRef {
@@ -91,7 +88,7 @@ async fn plex_source(pool: &PgPool, owner: UserId, name: &str, server: &MockServ
         pool,
         &KEY,
         &actor(owner),
-        owner,
+        Some(owner),
         NewSource {
             kind: SourceType::Plex,
             name: name.to_owned(),
@@ -108,7 +105,7 @@ async fn plex_source(pool: &PgPool, owner: UserId, name: &str, server: &MockServ
 /// Gives profile `p` (of the source's owner) its own access with `token`,
 /// at position `sort_order`.
 async fn assign(pool: &PgPool, source: &Source, p: ProfileRef, token: &str, sort_order: i32) {
-    let owner = actor(source.owner_user_id);
+    let owner = owner_of(source);
     let credential = AccessCredential::Plex {
         token: token.to_owned(),
     };
@@ -238,12 +235,12 @@ async fn unknown_key_empty_streams() {
     );
 }
 
-/// Sources of non-admins must not reach private addresses (R33): with the
+/// Sources of accounts must not reach private addresses (R33): with the
 /// production default the stream lookup sends nothing to a loopback server;
-/// once the owner is an admin the same source works.
+/// a source of Root on the same server works.
 #[tokio::test]
-async fn private_source_of_non_admin_is_not_queried() {
-    let Some(url) = common::db_url("private_source_of_non_admin_is_not_queried") else {
+async fn private_source_of_account_is_not_queried() {
+    let Some(url) = common::db_url("private_source_of_account_is_not_queried") else {
         return;
     };
     let pool = common::pool(&url).await;
@@ -273,12 +270,37 @@ async fn private_source_of_non_admin_is_not_queried() {
         "a blocked source reached the server"
     );
 
-    sqlx::query("INSERT INTO tivio.instance_admins (user_id) VALUES ($1)")
-        .bind(a)
-        .execute(&pool)
+    // The same server as a source of Root, granted to the account.
+    let root_source = db::create_source(
+        &pool,
+        &KEY,
+        &Actor::Root,
+        None,
+        NewSource {
+            kind: SourceType::Plex,
+            name: "root".to_owned(),
+            internal_url: Some(server.uri()),
+            public_url: "https://root.example".to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap();
+    let access = plex_access(&pool, &root_source, "gast", "TOK-A").await;
+    db::grant_access(&pool, &Actor::Root, access, a)
         .await
         .unwrap();
-    assert_eq!(streams(&app, &key, "movie", "tt0133093").await.len(), 2);
+    db::assign_profile(&pool, PUBLIC_URL, &actor(a), p, access)
+        .await
+        .unwrap();
+    let list = streams(&app, &key, "movie", "tt0133093").await;
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert!(
+        list.iter()
+            .all(|s| s["title"].as_str().unwrap().starts_with("root · ")),
+        "{list:?}"
+    );
 }
 
 #[tokio::test]
@@ -570,26 +592,19 @@ async fn other_profile_credentials_never_returned() {
     assert!(!text.contains("TOKEN-ONE"));
 }
 
-fn admin(user_id: UserId) -> Actor {
-    Actor {
-        user_id,
-        is_admin: true,
+/// The actor owning `source`: its account, or Root.
+fn owner_of(source: &Source) -> Actor {
+    match source.owner_user_id {
+        Some(user) => actor(user),
+        None => Actor::Root,
     }
-}
-
-async fn make_admin(pool: &PgPool, user: UserId) {
-    sqlx::query("INSERT INTO tivio.instance_admins (user_id) VALUES ($1)")
-        .bind(user)
-        .execute(pool)
-        .await
-        .unwrap();
 }
 
 async fn plex_access(pool: &PgPool, source: &Source, label: &str, token: &str) -> uuid::Uuid {
     db::create_access(
         pool,
         &KEY,
-        &actor(source.owner_user_id),
+        &owner_of(source),
         source.id,
         label,
         &AccessCredential::Plex {
@@ -637,20 +652,20 @@ async fn granted_to_other(
     token: &str,
     server: &MockServer,
 ) -> Shared {
-    let (owner, other, root) = people;
+    let (owner, other, _) = people;
     let source = plex_source(pool, owner, name, server).await;
     let access = plex_access(pool, &source, "zugang-fremd", token).await;
     db::submit_source(pool, PUBLIC_URL, &actor(owner), source.id)
         .await
         .unwrap();
-    db::accept_source(pool, PUBLIC_URL, &admin(root), source.id)
+    db::accept_source(pool, PUBLIC_URL, &Actor::Root, source.id)
         .await
         .unwrap();
-    db::grant_access(pool, &admin(root), access, other)
+    db::grant_access(pool, &Actor::Root, access, other)
         .await
         .unwrap();
     let px = profile(other, 1);
-    db::assign_profile(pool, PUBLIC_URL, &admin(root), px, access)
+    db::assign_profile(pool, PUBLIC_URL, &Actor::Root, px, access)
         .await
         .unwrap();
     let key = addon_key(pool, px).await;
@@ -661,12 +676,11 @@ async fn granted_to_other(
     }
 }
 
-async fn three_users(url: &str, pool: &PgPool) -> (UserId, UserId, UserId) {
+async fn three_users(url: &str) -> (UserId, UserId, UserId) {
     let (owner, _) = common::create_user(url).await;
     let (other, _) = common::create_user(url).await;
-    let (root, _) = common::create_user(url).await;
-    make_admin(pool, root).await;
-    (owner, other, root)
+    let (third, _) = common::create_user(url).await;
+    (owner, other, third)
 }
 
 /// A Plex server that serves The Matrix for each of `tokens`.
@@ -713,7 +727,7 @@ async fn submitted_source_serves_owner_only() {
     let Some((url, pool, app)) = setup("submitted_source_serves_owner_only").await else {
         return;
     };
-    let people = three_users(&url, &pool).await;
+    let people = three_users(&url).await;
     let (owner, other, _) = people;
     let server = plex_for(&["TOK-OWN", "TOK-OTHER"]).await;
     let sh = granted_to_other(&pool, people, "eingereicht", "TOK-OTHER", &server).await;
@@ -750,7 +764,7 @@ async fn withdrawn_source_gives_other_account_nothing() {
     let Some((url, pool, app)) = setup("withdrawn_source_gives_other_account_nothing").await else {
         return;
     };
-    let people = three_users(&url, &pool).await;
+    let people = three_users(&url).await;
     let owner = people.0;
     let server = plex_for(&["TOK-OWN", "TOK-OTHER"]).await;
     let sh = granted_to_other(&pool, people, "zurueck", "TOK-OTHER", &server).await;
@@ -779,7 +793,7 @@ async fn rejected_source_gives_other_accounts_nothing() {
     let Some((url, pool, app)) = setup("rejected_source_gives_other_accounts_nothing").await else {
         return;
     };
-    let people = three_users(&url, &pool).await;
+    let people = three_users(&url).await;
     let owner = people.0;
     let server = plex_for(&["TOK-OWN", "TOK-OTHER"]).await;
     let sh = granted_to_other(&pool, people, "abgelehnt", "TOK-OTHER", &server).await;
@@ -795,7 +809,7 @@ async fn rejected_source_gives_other_accounts_nothing() {
     let list = streams(&app, &sh.key, "movie", MATRIX).await;
     assert_served(&list, "abgelehnt", "TOK-OTHER", &["TOK-OWN"]);
 
-    db::reject_source(&pool, PUBLIC_URL, &admin(people.2), sh.source.id)
+    db::reject_source(&pool, PUBLIC_URL, &Actor::Root, sh.source.id)
         .await
         .unwrap();
     assert!(streams(&app, &sh.key, "movie", MATRIX).await.is_empty());
@@ -813,8 +827,8 @@ async fn revoked_or_deleted_access_stops_streams() {
     let Some((url, pool, app)) = setup("revoked_or_deleted_access_stops_streams").await else {
         return;
     };
-    let people = three_users(&url, &pool).await;
-    let (owner, other, root) = people;
+    let people = three_users(&url).await;
+    let (owner, other, _) = people;
     let server = plex_for(&["TOK-OWN", "TOK-R", "TOK-D"]).await;
     let revoked = granted_to_other(&pool, people, "widerrufen", "TOK-R", &server).await;
     let own = plex_access(&pool, &revoked.source, "eigener", "TOK-OWN").await;
@@ -837,7 +851,7 @@ async fn revoked_or_deleted_access_stops_streams() {
 
     let list = streams(&app, &revoked.key, "movie", MATRIX).await;
     assert_served(&list, "widerrufen", "TOK-R", &["TOK-OWN", "TOK-D"]);
-    db::revoke_grant(&pool, PUBLIC_URL, &admin(root), revoked.access)
+    db::revoke_grant(&pool, PUBLIC_URL, &Actor::Root, revoked.access)
         .await
         .unwrap();
     assert!(
@@ -855,14 +869,14 @@ async fn revoked_or_deleted_access_stops_streams() {
     db::submit_source(&pool, PUBLIC_URL, &actor(owner), s2.id)
         .await
         .unwrap();
-    db::accept_source(&pool, PUBLIC_URL, &admin(root), s2.id)
+    db::accept_source(&pool, PUBLIC_URL, &Actor::Root, s2.id)
         .await
         .unwrap();
-    db::grant_access(&pool, &admin(root), acc, third)
+    db::grant_access(&pool, &Actor::Root, acc, third)
         .await
         .unwrap();
     let p3 = profile(third, 1);
-    db::assign_profile(&pool, PUBLIC_URL, &admin(root), p3, acc)
+    db::assign_profile(&pool, PUBLIC_URL, &Actor::Root, p3, acc)
         .await
         .unwrap();
     let k3 = addon_key(&pool, p3).await;

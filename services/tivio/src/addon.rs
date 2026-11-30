@@ -233,7 +233,7 @@ fn provider_for(
         Some(u) if !u.is_empty() => u.parse().map_err(|_| "url")?,
         _ => public.clone(),
     };
-    let policy = NetPolicy::for_owner(a.owner_is_admin, state.config.allow_private_sources);
+    let policy = NetPolicy::for_owner(a.root_source, state.config.allow_private_sources);
     if net::check_url(&internal, policy).is_err() {
         return Err("blocked");
     }

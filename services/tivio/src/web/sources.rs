@@ -179,7 +179,7 @@ pub(super) async fn own_source(
 ) -> Result<Option<Source>, db::Error> {
     Ok(db::get_source_for(&state.db, actor, id)
         .await?
-        .filter(|source| source.owner_user_id == actor.user_id))
+        .filter(|source| actor.owns(source.owner_user_id)))
 }
 
 /// Where the server itself sends its requests.
@@ -187,16 +187,17 @@ fn query_url(source: &Source) -> Option<Url> {
     Url::parse(source.internal_url.as_deref().unwrap_or(&source.public_url)).ok()
 }
 
-/// Address policy for the signed-in account's own sources: private
-/// addresses only for admins (SSRF guard, see [`crate::net`]).
+/// Address policy for the actor's own sources: private addresses only for
+/// Root's (SSRF guard, see [`crate::net`]); never for a user account.
 fn policy(state: &AppState, actor: &Actor) -> NetPolicy {
-    owner_policy(state, actor.is_admin)
+    owner_policy(state, actor.is_root())
 }
 
-/// Address policy of a source: always its owner's, also when an admin acts
-/// on another account's source (it must not lift the SSRF guard).
-pub(super) fn owner_policy(state: &AppState, owner_is_admin: bool) -> NetPolicy {
-    NetPolicy::for_owner(owner_is_admin, state.config.allow_private_sources)
+/// Address policy of a source: always its owner's, also when Root acts on
+/// an account's source (it must not lift the SSRF guard). `root_source`:
+/// the source has no owning account.
+pub(super) fn owner_policy(state: &AppState, root_source: bool) -> NetPolicy {
+    NetPolicy::for_owner(root_source, state.config.allow_private_sources)
 }
 
 pub(super) async fn stored_secret(
@@ -343,7 +344,7 @@ fn accesses_summary(t: &Texts, accesses: &[AccessView]) -> String {
 pub async fn list(State(state): State<AppState>, lang: Lang, account: Account) -> Response {
     let t = lang.texts();
     let actor = &account.actor;
-    let me = actor.user_id;
+    let me = account.user_id;
     let loaded = async {
         let sources = db::sources_for_account(&state.db, actor, me).await?;
         let mut pools = Vec::with_capacity(sources.own.len());
@@ -467,9 +468,9 @@ pub(super) struct NewTarget<'a> {
     pub(super) action: &'a str,
     pub(super) back: &'a str,
     pub(super) back_label: &'a str,
-    /// The future owner is an admin (internal address allowed).
-    pub(super) owner_is_admin: bool,
-    /// The future owner's name, when an admin creates it for another account.
+    /// The future owner is Root (internal address allowed).
+    pub(super) owner_is_root: bool,
+    /// The future owner's name, when Root creates it for an account.
     pub(super) owner: Option<&'a str>,
     pub(super) nav: layout::Nav,
 }
@@ -480,7 +481,7 @@ impl NewTarget<'static> {
             action: "/manage/quellen/neu",
             back: LIST_PATH,
             back_label: t.back_to_sources,
-            owner_is_admin: actor.is_admin,
+            owner_is_root: actor.is_root(),
             owner: None,
             nav: layout::Nav::Sources,
         }
@@ -528,7 +529,7 @@ pub(super) fn new_source_page(
     let body = layout::render(&NewTemplate {
         t,
         csrf: &account.csrf,
-        admin: target.owner_is_admin,
+        admin: target.owner_is_root,
         values,
         kinds,
         error,
@@ -629,11 +630,11 @@ impl SourceForm {
 
 impl SourceForm {
     /// The new source the form describes, or the status and message to show.
-    /// `owner_is_admin`: whether an internal address is allowed.
+    /// `owner_is_root`: whether an internal address is allowed.
     pub(super) fn new_source(
         &self,
         t: &'static Texts,
-        owner_is_admin: bool,
+        owner_is_root: bool,
     ) -> Result<db::NewSource, (StatusCode, &'static str)> {
         let kind = match self.kind.as_str() {
             "jellyfin" => SourceType::Jellyfin,
@@ -643,7 +644,7 @@ impl SourceForm {
             _ => return Err((StatusCode::BAD_REQUEST, t.error_source_kind)),
         };
         let invalid = |message| (StatusCode::UNPROCESSABLE_ENTITY, message);
-        let common = self.common(t, owner_is_admin).map_err(invalid)?;
+        let common = self.common(t, owner_is_root).map_err(invalid)?;
         // Only Jellyfin keeps a source-wide secret: the optional admin key.
         let secret = match kind {
             SourceType::Jellyfin => self
@@ -663,11 +664,12 @@ impl SourceForm {
     }
 }
 
-/// Creates a source for `owner`, with its audit entry (`source.create`).
+/// Creates a source for `owner` (`None`: Root), with its audit entry
+/// (`source.create`).
 pub(super) async fn store_new_source(
     state: &AppState,
     actor: &Actor,
-    owner: db::UserId,
+    owner: Option<db::UserId>,
     new: db::NewSource,
 ) -> Result<uuid::Uuid, db::Error> {
     let kind = new.kind;
@@ -678,7 +680,7 @@ pub(super) async fn store_new_source(
         "type": kind_value(kind),
         "status": status_value(source.status),
     });
-    if owner != actor.user_id {
+    if let Some(owner) = owner.filter(|owner| actor.user_id() != Some(*owner)) {
         details["owner"] = json!(owner);
     }
     db::audit(
@@ -701,14 +703,14 @@ pub async fn create(
 ) -> Response {
     let t = lang.texts();
     let actor = &account.actor;
-    let new = match form.new_source(t, actor.is_admin) {
+    let new = match form.new_source(t, actor.is_root()) {
         Ok(new) => new,
         Err((status, message)) => {
             let values = Values::from_form(&form);
             return new_page(lang, &account, status, values, Some(message));
         }
     };
-    match store_new_source(&state, actor, actor.user_id, new).await {
+    match store_new_source(&state, actor, Some(account.user_id), new).await {
         Ok(id) => see_other(&edit_path(id)),
         Err(e) => internal(lang, e),
     }
@@ -729,10 +731,10 @@ struct StatusPanel {
 }
 
 impl StatusPanel {
-    fn of(t: &'static Texts, source: &Source, owner_is_admin: bool) -> StatusPanel {
+    fn of(t: &'static Texts, source: &Source, owner_is_root: bool) -> StatusPanel {
         let status = source.status;
         let (text, submit, withdraw) = match status {
-            _ if owner_is_admin => (t.status_admin_text, None, false),
+            _ if owner_is_root => (t.status_admin_text, None, false),
             SourceStatus::Private => (t.status_private_text, Some(t.source_submit), false),
             SourceStatus::Submitted => (t.status_submitted_text, None, true),
             SourceStatus::Accepted => (t.status_accepted_text, None, true),
@@ -896,7 +898,7 @@ pub(super) async fn edit_page(
     } = view;
     let t = lang.texts();
     let actor = &account.actor;
-    let me = actor.user_id;
+    let me = account.user_id;
     let loaded = async {
         Ok::<_, db::Error>((
             db::list_accesses(&state.db, actor, source.id).await?,
@@ -939,7 +941,7 @@ pub(super) async fn edit_page(
         kind: kind_value(source.kind),
         kind_label: kind_label(source.kind),
         // An own source of an admin: the admin owns it.
-        status: StatusPanel::of(t, source, actor.is_admin),
+        status: StatusPanel::of(t, source, source.owner_user_id.is_none()),
         values,
         error,
         accesses: pool.into_iter().map(|a| AccessItem::of(t, a)).collect(),
@@ -948,7 +950,7 @@ pub(super) async fn edit_page(
         jellyfin_users,
         jellyfin_error,
         confirm,
-        admin: actor.is_admin,
+        admin: source.owner_user_id.is_none(),
         label_max: db::ACCESS_LABEL_MAX_CHARS,
     });
     (
@@ -992,7 +994,7 @@ pub async fn update(
         Err(e) => return internal(lang, e),
     };
     let checked = (|| {
-        let common = form.common(t, actor.is_admin)?;
+        let common = form.common(t, source.owner_user_id.is_none())?;
         let secret = match source.kind {
             SourceType::Jellyfin => match form.admin_key(t)? {
                 Some(admin_key) => {
@@ -1019,7 +1021,7 @@ pub async fn update(
     let change = db::UpdateSource {
         name: common.name,
         // Non-admins never see or change the internal address.
-        internal_url: if actor.is_admin {
+        internal_url: if source.owner_user_id.is_none() {
             common.internal_url
         } else {
             source.internal_url.clone()
@@ -1581,7 +1583,7 @@ pub async fn grant_to_me(
     if view.state == AccessState::Mine {
         return see_other(&edit_path(id));
     }
-    match store_grant(&state, actor, id, &view, actor.user_id).await {
+    match store_grant(&state, actor, id, &view, account.user_id).await {
         Ok(()) => see_other(&edit_path(id)),
         // Never moved away from the account the admin gave it to.
         Err(db::Error::AlreadyGranted) => {
@@ -1767,7 +1769,7 @@ pub async fn assign(
 ) -> Response {
     let t = lang.texts();
     let actor = &account.actor;
-    let me = actor.user_id;
+    let me = account.user_id;
     match db::list_profiles(&state.db, actor, me).await {
         Ok(profiles) if profiles.iter().any(|p| p.profile_index == index) => {}
         Ok(_) => return not_found(),

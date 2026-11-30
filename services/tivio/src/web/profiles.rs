@@ -129,14 +129,14 @@ impl FromRequestParts<AppState> for Scope {
         };
         if !pattern.as_str().starts_with(ADMIN_BASE_PATTERN) {
             return Ok(Scope {
-                target: account.actor.user_id,
+                target: account.user_id,
                 email: account.email.clone(),
                 base: "/manage".to_owned(),
                 admin: false,
                 account,
             });
         }
-        if !account.actor.is_admin {
+        if !account.actor.is_root() {
             return Err(not_found());
         }
         let Ok(Path(params)) =

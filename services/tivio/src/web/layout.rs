@@ -70,7 +70,7 @@ struct NavGroup {
     links: Vec<NavLink>,
 }
 
-fn groups(t: &'static Texts, is_admin: bool, active: Nav) -> Vec<NavGroup> {
+fn groups(t: &'static Texts, is_root: bool, active: Nav) -> Vec<NavGroup> {
     let link = |nav, href, label| NavLink {
         href,
         label,
@@ -126,7 +126,7 @@ fn groups(t: &'static Texts, is_admin: bool, active: Nav) -> Vec<NavGroup> {
             links: vec![link(Nav::Sources, "/manage/quellen", t.nav_sources)],
         },
     ];
-    if is_admin {
+    if is_root {
         groups.push(NavGroup {
             id: "admin",
             label: t.group_admin,
@@ -209,7 +209,7 @@ struct AccountMenu {
     profiles: Vec<MenuEntry>,
     /// Hidden field of the switch form (a local `/manage` path).
     return_to: String,
-    is_admin: bool,
+    is_root: bool,
     /// The overview (the "Konto" entry) is the current page.
     account_current: bool,
     /// An administration page is the current page.
@@ -251,7 +251,7 @@ impl AccountMenu {
                 })
                 .collect(),
             return_to,
-            is_admin: viewer.actor.is_admin,
+            is_root: viewer.actor.is_root(),
             account_current: viewer.active == Nav::Overview,
             admin_current: matches!(
                 viewer.active,
@@ -270,7 +270,7 @@ pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -
     let t = lang.texts();
     let groups = viewer
         .as_ref()
-        .map(|v| groups(t, v.actor.is_admin, v.active))
+        .map(|v| groups(t, v.actor.is_root(), v.active))
         .unwrap_or_default();
     let current = groups.iter().flat_map(|g| &g.links).find(|l| l.active);
     let current_label = current.map_or(title, |l| l.label);

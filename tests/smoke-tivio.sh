@@ -63,7 +63,7 @@ backup_dir=$(printf '%s\n' "$backup_output" | sed -n 's/^Backup written to //p' 
 backup_host_dir=$(tivio_host_path "$backup_dir")
 [ -f "$backup_host_dir/database.dump" ] || fail "backup wrote no database dump"
 toc=$(tivio_exec db pg_restore -l < "$backup_host_dir/database.dump")
-for table in sources source_accesses profile_sources profile_addon_keys instance_admins accounts_meta audit_log; do
+for table in sources source_accesses profile_sources profile_addon_keys accounts_meta audit_log; do
     printf '%s\n' "$toc" | grep -Eq "TABLE DATA tivio $table " || fail "backup lacks tivio.$table"
 done
 echo "OK  Backup contains schema tivio"

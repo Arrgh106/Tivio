@@ -62,7 +62,7 @@
           {% if let Some(email) = email %}{% if !email.is_empty() %}<span class="account-menu-email" title="{{ email }}">{{ email }}</span>{% endif %}{% endif %}
         </span>
       </a>
-      {% if menu.is_admin %}
+      {% if menu.is_root %}
       <a href="/manage/verwaltung" class="account-menu-item" data-menu-admin{% if menu.admin_current %} aria-current="page"{% endif %}>
         <span class="account-menu-icon" aria-hidden="true"><svg class="size-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.75 4 5v4.5c0 3.6 2.5 6.6 6 7.75 3.5-1.15 6-4.15 6-7.75V5Z"/><path d="m7.5 10 1.75 1.75L12.75 8"/></svg></span>
         <span class="min-w-0">

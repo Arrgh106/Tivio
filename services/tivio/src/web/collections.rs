@@ -887,10 +887,8 @@ impl<'a> Ctx<'a> {
             Ok(addons) => addons,
             Err(_) => return Vec::new(),
         };
-        let policy = NetPolicy::for_owner(
-            self.page.account.actor.is_admin,
-            self.state.config.allow_private_sources,
-        );
+        // The account's own add-ons: never privileged (only Root sources are).
+        let policy = NetPolicy::for_owner(false, self.state.config.allow_private_sources);
         let enabled: Vec<&InstalledAddon> = addons
             .iter()
             .filter(|a| a.enabled)

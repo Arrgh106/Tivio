@@ -1,6 +1,5 @@
 use anyhow::Context;
 use tivio::config::Config;
-use tivio::db::BootstrapOutcome;
 use tivio::{AppState, db};
 use tracing_subscriber::EnvFilter;
 
@@ -47,22 +46,12 @@ async fn serve() -> anyhow::Result<()> {
         .await
         .context("Datenbankverbindung fehlgeschlagen")?;
 
-    if let Some(email) = &config.bootstrap_admin_email {
-        match db::bootstrap_admin(&pool, email)
-            .await
-            .context("Bootstrap-Admin")?
-        {
-            BootstrapOutcome::Promoted => tracing::info!("Bootstrap-Admin ist eingetragen"),
-            BootstrapOutcome::NotFound => {
-                tracing::warn!("TIVIO_BOOTSTRAP_ADMIN_EMAIL: kein Konto mit dieser Adresse")
-            }
-            BootstrapOutcome::Ambiguous => tracing::warn!(
-                "TIVIO_BOOTSTRAP_ADMIN_EMAIL: mehrere Konten mit dieser Adresse, niemand wird Admin"
-            ),
-            BootstrapOutcome::NotEligible => tracing::warn!(
-                "TIVIO_BOOTSTRAP_ADMIN_EMAIL: Konto unbestätigt, gelöscht oder gesperrt, wird nicht Admin"
-            ),
-        }
+    // User accounts have no administration rights any more (Root account);
+    // the old setting grants nothing.
+    if config.bootstrap_admin_email.is_some() {
+        tracing::warn!(
+            "TIVIO_BOOTSTRAP_ADMIN_EMAIL wird nicht mehr ausgewertet: Konten erhalten keine Verwaltungsrechte"
+        );
     }
 
     let listen = config.listen;

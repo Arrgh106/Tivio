@@ -92,6 +92,15 @@ fn account_path(user: UserId) -> String {
     format!("/manage/verwaltung/konten/{user}/quellen")
 }
 
+/// Where a source's owner is listed: the account's sources, or for a source
+/// of Root the overview of all sources.
+fn owner_path(owner: Option<UserId>) -> String {
+    match owner {
+        Some(user) => account_path(user),
+        None => "/manage/verwaltung/quellen".to_owned(),
+    }
+}
+
 fn internal(lang: Lang, e: impl std::fmt::Display) -> Response {
     super::admin::internal(lang, e)
 }
@@ -263,23 +272,31 @@ impl FromRequestParts<AppState> for AnySource {
 /// The owner of a source as the page needs it.
 struct Owner {
     name: String,
-    is_admin: bool,
+    /// A source of Root (no owning account): the only ones that may reach
+    /// private addresses.
+    root: bool,
 }
 
 async fn owner_of(state: &AppState, actor: &Actor, source: &Source) -> Result<Owner, db::Error> {
-    let row = db::admin_account(&state.db, source.owner_user_id)
+    let Some(user) = source.owner_user_id else {
+        return Ok(Owner {
+            name: db::ROOT_LABEL.to_owned(),
+            root: true,
+        });
+    };
+    let row = db::admin_account(&state.db, user)
         .await?
         .ok_or(db::Error::NotFound)?;
     Ok(Owner {
         name: account_name(&row, actor),
-        is_admin: row.is_admin,
+        root: false,
     })
 }
 
 /// What the admin may do at a source, from its status and owner.
 #[derive(Clone, Copy)]
 struct Rights {
-    /// Accepted (an admin's own sources always are): accesses may be
+    /// Accepted (Root's own sources always are): accesses may be
     /// created, overwritten and granted to any account.
     distribute: bool,
     /// Only the owner deletes accesses.
@@ -291,7 +308,7 @@ struct Rights {
 
 impl Rights {
     fn of(actor: &Actor, source: &Source) -> Rights {
-        let owner = actor.user_id == source.owner_user_id;
+        let owner = actor.owns(source.owner_user_id);
         Rights {
             distribute: source.status == SourceStatus::Accepted || owner,
             owner,
@@ -313,10 +330,11 @@ struct StatusView {
 }
 
 impl StatusView {
-    fn of(t: &'static Texts, source: &Source, owner_is_admin: bool) -> StatusView {
+    fn of(t: &'static Texts, source: &Source) -> StatusView {
         let status = source.status;
+        let root_source = source.owner_user_id.is_none();
         let text = match status {
-            _ if owner_is_admin => t.admin_status_admin_text,
+            _ if root_source => t.admin_status_admin_text,
             SourceStatus::Private => t.admin_status_private_text,
             SourceStatus::Submitted => t.admin_status_submitted_text,
             SourceStatus::Accepted => t.admin_status_accepted_text,
@@ -326,8 +344,8 @@ impl StatusView {
             value: status_value(status),
             label: status_label(t, status),
             text,
-            accept: !owner_is_admin && status == SourceStatus::Submitted,
-            reject: !owner_is_admin
+            accept: !root_source && status == SourceStatus::Submitted,
+            reject: !root_source
                 && matches!(status, SourceStatus::Submitted | SourceStatus::Accepted),
         }
     }
@@ -462,8 +480,8 @@ async fn source_page(
         title: source.name.clone(),
         kind: sources::kind_value(source.kind),
         kind_label: kind_label(source.kind),
-        owner_href: account_path(source.owner_user_id),
-        status: StatusView::of(t, source, owner.is_admin),
+        owner_href: owner_path(source.owner_user_id),
+        status: StatusView::of(t, source),
         owner: owner.name,
         values: view.values,
         error: view.error,
@@ -473,7 +491,7 @@ async fn source_page(
         rights,
         jellyfin_users,
         jellyfin_error,
-        internal_allowed: owner.is_admin,
+        internal_allowed: owner.root,
         label_max: db::ACCESS_LABEL_MAX_CHARS,
     });
     (
@@ -508,11 +526,11 @@ pub async fn update(
 ) -> Response {
     let t = lang.texts();
     let actor = &account.actor;
-    let owner_is_admin = match owner_of(&state, actor, &source).await {
-        Ok(owner) => owner.is_admin,
+    let root_source = match owner_of(&state, actor, &source).await {
+        Ok(owner) => owner.root,
         Err(e) => return refused(lang, e),
     };
-    let common = match form.common(t, owner_is_admin) {
+    let common = match form.common(t, root_source) {
         Ok(common) => common,
         Err(message) => {
             let mut values = Values::from_form(&form);
@@ -526,7 +544,7 @@ pub async fn update(
     };
     let change = db::UpdateSource {
         name: common.name,
-        internal_url: if owner_is_admin {
+        internal_url: if root_source {
             common.internal_url
         } else {
             source.internal_url.clone()
@@ -551,7 +569,7 @@ pub async fn delete(
         return refused(lang, db::Error::Forbidden);
     }
     match sources::store_source_delete(&state, &account.actor, &source).await {
-        Ok(()) => see_other(&account_path(source.owner_user_id)),
+        Ok(()) => see_other(&owner_path(source.owner_user_id)),
         Err(e) => refused(lang, e),
     }
 }
@@ -564,11 +582,11 @@ pub async fn test(
     AnySource(source): AnySource,
 ) -> Response {
     let actor = &account.actor;
-    let owner_is_admin = match owner_of(&state, actor, &source).await {
-        Ok(owner) => owner.is_admin,
+    let root_source = match owner_of(&state, actor, &source).await {
+        Ok(owner) => owner.root,
         Err(e) => return refused(lang, e),
     };
-    let policy = sources::owner_policy(&state, owner_is_admin);
+    let policy = sources::owner_policy(&state, root_source);
     sources::test_response(&state, lang.texts(), actor, &source, policy).await
 }
 
@@ -607,11 +625,11 @@ async fn checked_access(
     label: Option<String>,
 ) -> Checked {
     let t = lang.texts();
-    let owner_is_admin = match owner_of(state, &account.actor, source).await {
-        Ok(owner) => owner.is_admin,
+    let root_source = match owner_of(state, &account.actor, source).await {
+        Ok(owner) => owner.root,
         Err(e) => return Checked::Refused(refused(lang, e)),
     };
-    let policy = sources::owner_policy(state, owner_is_admin);
+    let policy = sources::owner_policy(state, root_source);
     let view = match sources::check_access(t, source, policy, form).await {
         CheckedAccess::Valid(credential) => return Checked::Valid(credential),
         CheckedAccess::Invalid(message) => {
@@ -961,7 +979,6 @@ pub async fn account_sources(
 
 fn new_target<'a>(
     t: &'static Texts,
-    target: &AccountRow,
     action: &'a str,
     back: &'a str,
     owner: &'a str,
@@ -970,7 +987,7 @@ fn new_target<'a>(
         action,
         back,
         back_label: t.admin_account_sources_title,
-        owner_is_admin: target.is_admin,
+        owner_is_root: false,
         owner: Some(owner),
         nav: layout::Nav::AdminAccounts,
     }
@@ -980,7 +997,7 @@ pub async fn new_form(lang: Lang, Admin(account): Admin, Target(target): Target)
     let back = account_path(target.user_id);
     let action = format!("{back}/neu");
     let owner = account_name(&target, &account.actor);
-    let target = new_target(lang.texts(), &target, &action, &back, &owner);
+    let target = new_target(lang.texts(), &action, &back, &owner);
     sources::new_source_page(
         lang,
         &account,
@@ -991,7 +1008,7 @@ pub async fn new_form(lang: Lang, Admin(account): Admin, Target(target): Target)
     )
 }
 
-/// A new source owned by the account (private, or accepted for an admin).
+/// A new source owned by the account; Root creates it accepted.
 pub async fn create(
     State(state): State<AppState>,
     lang: Lang,
@@ -1000,18 +1017,18 @@ pub async fn create(
     Form(form): Form<SourceForm>,
 ) -> Response {
     let t = lang.texts();
-    let new = match form.new_source(t, target.is_admin) {
+    let new = match form.new_source(t, false) {
         Ok(new) => new,
         Err((status, message)) => {
             let back = account_path(target.user_id);
             let action = format!("{back}/neu");
             let owner = account_name(&target, &account.actor);
-            let page = new_target(t, &target, &action, &back, &owner);
+            let page = new_target(t, &action, &back, &owner);
             let values = Values::from_form(&form);
             return sources::new_source_page(lang, &account, &page, status, values, Some(message));
         }
     };
-    match sources::store_new_source(&state, &account.actor, target.user_id, new).await {
+    match sources::store_new_source(&state, &account.actor, Some(target.user_id), new).await {
         Ok(id) => see_other(&source_path(id)),
         Err(e) => refused(lang, e),
     }

@@ -138,10 +138,10 @@ fn open_badge(t: &Texts, count: i64) -> String {
     )
 }
 
-/// Open submissions, for an admin only; `None` for anyone else or on failure.
+/// Open submissions, for Root only; `None` for anyone else or on failure.
 async fn submissions(state: &AppState, user: UserId) -> Option<i64> {
     let actor = match crate::db::load_actor(&state.db, user).await {
-        Ok(Some(actor)) if actor.is_admin => actor,
+        Ok(Some(actor)) if actor.is_root() => actor,
         Ok(_) => return None,
         Err(e) => {
             tracing::warn!(error = %e, "Zahl der Einreichungen nicht ladbar");

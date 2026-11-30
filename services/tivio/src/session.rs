@@ -560,9 +560,12 @@ impl OptionalFromRequestParts<AppState> for CurrentUser {
     }
 }
 
-/// Like [`CurrentUser`], with the account's e-mail address from `auth.users`.
+/// Like [`CurrentUser`], with the account's id and e-mail address from
+/// `auth.users`. A GoTrue session always belongs to a user account, so
+/// `actor` is `Actor::User(user_id)`.
 pub struct CurrentAccount {
     pub actor: Actor,
+    pub user_id: crate::db::UserId,
     pub email: String,
 }
 
@@ -580,7 +583,14 @@ impl FromRequestParts<AppState> for CurrentAccount {
             .await
             .map_err(IntoResponse::into_response)?
         {
-            Some((actor, email)) => Ok(CurrentAccount { actor, email }),
+            Some((actor, email)) => match actor.user_id() {
+                Some(user_id) => Ok(CurrentAccount {
+                    actor,
+                    user_id,
+                    email,
+                }),
+                None => Err(Redirect::to(LOGIN_PATH).into_response()),
+            },
             None => Err(Redirect::to(LOGIN_PATH).into_response()),
         }
     }

@@ -37,7 +37,6 @@
       <div class="flex min-w-0 flex-wrap items-center gap-2">
         <h2 class="min-w-0 truncate text-base font-semibold">{{ a.name }}</h2>
         {% if a.is_me %}<span class="tag">{{ t.tag_you }}</span>{% endif %}
-        {% if a.is_admin %}<span class="tag">{{ t.tag_admin }}</span>{% endif %}
         {% if a.banned %}<span class="tag tag-danger">{{ t.tag_banned }}</span>{% endif %}
       </div>
       <div class="flex flex-wrap gap-2">
@@ -46,10 +45,6 @@
         <form method="post" action="/manage/verwaltung/konten/{{ a.id }}/reset-link" class="contents">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <button type="submit" class="btn">{{ t.admin_reset_link }}</button>
-        </form>
-        <form method="post" action="/manage/verwaltung/admins/{{ a.id }}{% if a.is_admin %}/entziehen{% endif %}" class="contents">
-          <input type="hidden" name="csrf" value="{{ csrf }}">
-          <button type="submit" class="btn">{% if a.is_admin %}{{ t.admin_revoke }}{% else %}{{ t.admin_grant }}{% endif %}</button>
         </form>
         {% if a.banned %}
         <form method="post" action="/manage/verwaltung/konten/{{ a.id }}/entsperren" class="contents">
