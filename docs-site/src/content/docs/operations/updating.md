@@ -61,6 +61,23 @@ by an older image either. To go back:
    `e90faab`) is no longer published; use any `tivio` image with the same
    number of migrations.
 
+If you switch the image back on the same `/config` instead, without a
+restore, run this in the running container first:
+
+```sh
+docker exec tivio tivio prepare-rollback --yes
+```
+
+Auth, the REST API and Storage sign in to the database with their own
+passwords (`AUTH_DB_PASSWORD`, `REST_DB_PASSWORD`, `STORAGE_DB_PASSWORD` in
+`secrets.env`). Images from before these passwords sign them in with
+`POSTGRES_PASSWORD`, so they would not start. The command gives the three
+database roles that password again and stops the services; then stop the
+container and start the older image. To stay on the current version after
+all, restart the container instead: its start gives the roles their own
+passwords again. With a new, empty `/config` (the steps above) this is not
+needed.
+
 ## Time zone rules
 
 The time zone rules for `TIVIO_TIMEZONE` are compiled into the image. When the

@@ -190,10 +190,12 @@ ORDER BY e.extname;
 SQL
 }
 
-# tivio_check_extensions DB_NAME RESTART_COMMAND: every extension at the
-# version of this image. Each start updates them (tivio_update_extensions);
-# one that stays behind (no update path, a failed update) is named, with the
-# restart that tries again and where its warning is.
+# tivio_check_extensions DB_NAME RESTART_COMMAND [warn]: every extension at
+# the version of this image. Each start updates them
+# (tivio_update_extensions); one that is not at that version (no update
+# path, a failed update) is named, with the restart that tries again and
+# where its warning is. That fails the check; with "warn" it is a WARN line
+# only (backup and restore: their work does not depend on it).
 tivio_check_extensions() {
     check_outdated=$(tivio_outdated_extensions "$1") ||
         die "cannot read the extension versions of the database"
@@ -202,7 +204,12 @@ tivio_check_extensions() {
         return 0
     fi
     check_outdated=$(printf '%s\n' "$check_outdated" | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')
-    die "database extensions behind this image: $check_outdated. Every start updates them: restart the container ($2); if one stays behind, its warning (\"extension ...\") is in docker logs"
+    check_message="database extensions not at the version of this image: $check_outdated. Every start updates them: restart the container ($2); if one stays as it is, its warning (\"extension ...\") is in docker logs"
+    if [ "${3-}" = warn ]; then
+        echo "WARN $check_message" >&2
+        return 0
+    fi
+    die "$check_message"
 }
 
 # tivio_configure_instance DB_NAME CATALOG_URL TIVIO_DB_PASSWORD: store the
@@ -237,15 +244,40 @@ SQL
 # replaces it on every start, before the services start.
 TIVIO_SERVICE_ROLES="supabase_auth_admin:AUTH_DB_PASSWORD authenticator:REST_DB_PASSWORD supabase_storage_admin:STORAGE_DB_PASSWORD"
 
+# Login roles of the Supabase initialisation that no service here uses: the
+# initialisation gives them POSTGRES_PASSWORD (aio/db/roles.sql);
+# tivio_set_service_passwords removes it (PASSWORD NULL: no password
+# sign-in at all; what they own and their grants stay).
+TIVIO_UNUSED_ROLES="pgbouncer supabase_functions_admin"
+
 # tivio_set_service_passwords DB_NAME: set the password of every role of
 # TIVIO_SERVICE_ROLES from its secret (the variable of that name, from
-# runtime.env). Idempotent; dies when a secret is missing.
+# runtime.env) and remove the password of TIVIO_UNUSED_ROLES (those that
+# exist). Idempotent; dies when a secret is missing.
 tivio_set_service_passwords() {
     for service_role in $TIVIO_SERVICE_ROLES; do
         service_role_secret=${service_role#*:}
         service_role_value=$(eval "printf '%s' \"\${$service_role_secret-}\"")
         tivio_secret_missing "$service_role_value" && die "$service_role_secret is not configured"
         tivio_set_role_password "$1" "${service_role%%:*}" "$service_role_secret" "$service_role_value"
+    done
+    for unused_role in $TIVIO_UNUSED_ROLES; do
+        tivio_psql -q -v ON_ERROR_STOP=1 -v "role=$unused_role" -U supabase_admin -d "$1" <<'SQL'
+SELECT format('ALTER ROLE %I WITH PASSWORD NULL', rolname)
+FROM pg_roles
+WHERE rolname = :'role'
+\gexec
+SQL
+    done
+}
+
+# tivio_rollback_service_passwords DB_NAME ADMIN_PASSWORD: give the roles of
+# TIVIO_SERVICE_ROLES the administrators' password again, the one images
+# before their own passwords connect with (tool: prepare-rollback). The next
+# start of this image gives them their own ones again.
+tivio_rollback_service_passwords() {
+    for service_role in $TIVIO_SERVICE_ROLES; do
+        tivio_set_role_password "$1" "${service_role%%:*}" POSTGRES_PASSWORD "$2"
     done
 }
 

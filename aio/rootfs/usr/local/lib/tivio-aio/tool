@@ -8,6 +8,8 @@
 #   storage-repair           missing Storage file metadata from the database
 #   credentials             web UI, backend URL, discovery, publishable key
 #   import-account [...]     import from the official Nuvio cloud
+#   prepare-rollback --yes   database roles as images before the services'
+#                            own passwords expect, before going back to one
 #
 # Nothing under /config is sourced or run: the settings come from
 # /run/tivio/runtime.env (written by init, root only), and every file under
@@ -193,7 +195,10 @@ doctor() {
             "docker exec tivio tivio storage-repair"
         echo "OK  Proxy upstream (container port 80)"
     fi
-    tivio_check_extensions "$POSTGRES_DB" "docker restart tivio"
+    # Backup and restore end with doctor; an extension not at the image's
+    # version does not touch their work, so there it is a warning only
+    # (DOCTOR_EXTENSIONS=warn), while tivio doctor itself fails.
+    tivio_check_extensions "$POSTGRES_DB" "docker restart tivio" "${DOCTOR_EXTENSIONS:-fail}"
 
     if [ "$check_public" -eq 1 ]; then
         tivio_check_services "$SUPABASE_PUBLIC_URL" "$SUPABASE_PUBLIC_URL" \
@@ -297,9 +302,11 @@ backup() {
     create_backup
     start_services || die "some services did not start again; see docker logs"
     trap - 0 1 2 15
-    doctor
+    # The result first: the backup is complete here, whatever the checks
+    # afterwards say (scripts take the path from this line).
     echo "Backup written to $LAST_BACKUP_PATH"
     echo "(on the host: the backups folder of the /config mount)"
+    DOCTOR_EXTENSIONS=warn doctor
 }
 
 restore() {
@@ -389,8 +396,8 @@ restore() {
     RESTORE_FAILURE_HINT=""
 
     start_services || die "some services did not start again; see docker logs"
-    doctor
     echo "Restore complete. Safety backup: $LAST_BACKUP_PATH"
+    DOCTOR_EXTENSIONS=warn doctor
 }
 
 # storage_repair: Content-Type and Cache-Control from the database for every
@@ -406,6 +413,34 @@ storage_repair() {
     tivio_repair_storage "$POSTGRES_DB" "$TIVIO_RUN" ||
         die "could not repair the metadata of the Storage files"
     trap - 0 1 2 15
+}
+
+# prepare_rollback --yes: before going back to an image from before the
+# services' own database passwords (AUTH_, REST_, STORAGE_DB_PASSWORD),
+# which connects GoTrue, PostgREST and Storage with POSTGRES_PASSWORD: their
+# roles get that password again (tivio_rollback_service_passwords, through
+# stdin). The services stop first (they could not sign in again anyway);
+# the database keeps running. Starting this image again gives the roles
+# their own passwords again (db-roles).
+prepare_rollback() {
+    prepare_confirmed=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --yes) prepare_confirmed=1 ;;
+            *) die "unknown prepare-rollback option: $1" ;;
+        esac
+        shift
+    done
+    [ "$prepare_confirmed" -eq 1 ] ||
+        die "prepare-rollback stops the services until the container is started again; rerun with: tivio prepare-rollback --yes"
+    load_runtime_env
+    service_ready db || die "the database is not running; wait until the container has started (docker logs)"
+    take_lock
+    stop_writers
+    tivio_rollback_service_passwords "$POSTGRES_DB" "$POSTGRES_PASSWORD"
+    echo "Auth, REST API and Storage sign in to the database with POSTGRES_PASSWORD again, as older images expect."
+    echo "Stop this container and start the older image on the same /config now."
+    echo "To stay on this version instead, restart the container: they get their own passwords again."
 }
 
 import_account() {
@@ -433,6 +468,8 @@ Commands:
                                           also backups of the former Compose variant)
   storage-repair                          Restore missing Storage file metadata (objects served as octet-stream)
   import-account [--email EMAIL] [--yes]  Import an official Nuvio account (needs -it)
+  prepare-rollback --yes                  Before going back to an older image: database roles
+                                          as older images expect (stops the services)
 EOF
 }
 
@@ -445,6 +482,7 @@ case "$command" in
     backup) backup "$@" ;;
     restore) restore "$@" ;;
     storage-repair) storage_repair "$@" ;;
+    prepare-rollback) prepare_rollback "$@" ;;
     import-account) import_account "$@" ;;
     help|-h|--help) usage ;;
     *) usage >&2; exit 1 ;;

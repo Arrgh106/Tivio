@@ -230,6 +230,15 @@ else
     fi
 fi
 
+# The passwords of the services' database roles go into their connection
+# URLs and through psql's \set: letters and digits only (generated ones are
+# hex). Checked here, before anything starts.
+for key in TIVIO_DB_PASSWORD AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD; do
+    case "$(envfile_get "$SECRETS_COPY" "$key")" in
+        *[!0-9A-Za-z]*) die "$key in $SECRETS may only contain letters and digits" ;;
+    esac
+done
+
 # --- 3. Settings -------------------------------------------------------------
 
 # Layers, later ones win: defaults.env < import.env < overrides.env <

@@ -8,8 +8,9 @@
 #  5. /config owned by PUID 99 / PGID 100 (the Unraid default): first start,
 #     restart, backup and restore work, Postgres starts, the owners are right.
 #  6. An extension left behind the image (here pg_trgm created at an old
-#     version): tivio doctor fails and names it with the restart hint; the
-#     restart updates it and doctor passes again.
+#     version): tivio doctor fails and names it with the restart hint;
+#     tivio backup and restore still exit 0, print their result and warn;
+#     the restart updates it and doctor passes again.
 #
 # Case 3 (first start with import.env from an existing installation: tokens
 # and stored credentials stay valid) needs a source installation and is
@@ -71,7 +72,8 @@ wait_healthy() {
 
 # sql NAME QUERY: one query as supabase_admin on the socket of container NAME.
 sql() {
-    docker exec -e PGPASSWORD="$(setting "$1" POSTGRES_PASSWORD)" "$1"         psql -h /var/run/postgresql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -Atqc "$2"
+    PGPASSWORD=$(setting "$1" POSTGRES_PASSWORD) docker exec -e PGPASSWORD "$1" \
+        psql -h /var/run/postgresql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -Atqc "$2"
 }
 
 # setting NAME KEY: a resolved setting of container NAME.
@@ -172,15 +174,30 @@ pass "5: tivio backup with PUID 99 ($backup_name, files 99:100)"
 image_trgm=$(sql "$A" "select default_version from pg_available_extensions where name = 'pg_trgm'")
 [ -n "$image_trgm" ] && [ "$image_trgm" != 1.3 ] || fail "6: unexpected pg_trgm default version: $image_trgm"
 sql "$A" "create extension pg_trgm version '1.3' schema extensions" >/dev/null || fail "6: cannot create pg_trgm 1.3"
+# A function of the 1.4 update script already there: the update on the
+# starts that backup and restore make fails, pg_trgm stays at 1.3.
+sql "$A" "create function extensions.strict_word_similarity(text, text) returns float4 language sql as 'select 0::float4'" >/dev/null ||
+    fail "6: cannot create the blocking function"
 if output=$(docker exec "$A" tivio doctor 2>&1); then
     fail "6: tivio doctor passes with pg_trgm 1.3"
 fi
-printf '%s
-' "$output" | grep -Fq "database extensions behind this image: pg_trgm 1.3 (image $image_trgm)" ||
+printf '%s\n' "$output" | grep -Fq "database extensions not at the version of this image: pg_trgm 1.3 (image $image_trgm)" ||
     fail "6: doctor does not name the extension: $output"
-printf '%s
-' "$output" | grep -Fq "restart the container (docker restart tivio)" || fail "6: doctor gives no restart hint: $output"
+printf '%s\n' "$output" | grep -Fq "restart the container (docker restart tivio)" || fail "6: doctor gives no restart hint: $output"
 pass "6: tivio doctor fails on pg_trgm 1.3 (image $image_trgm) and names the restart"
+# Backup and restore do their work and succeed; the extension is a WARN.
+output=$(docker exec "$A" tivio backup 2>&1) || fail "6: tivio backup fails with pg_trgm 1.3: $output"
+ext_backup=$(printf '%s\n' "$output" | sed -n 's|^Backup written to /config/backups/||p' | tail -n 1)
+[ -n "$ext_backup" ] || fail "6: tivio backup prints no backup path: $output"
+printf '%s\n' "$output" | grep -Fq "WARN database extensions not at the version of this image: pg_trgm 1.3" ||
+    fail "6: tivio backup does not warn about pg_trgm: $output"
+output=$(docker exec "$A" tivio restore "$ext_backup" --yes 2>&1) || fail "6: tivio restore fails with pg_trgm 1.3: $output"
+printf '%s\n' "$output" | grep -q '^Restore complete\. Safety backup: ' || fail "6: tivio restore prints no result: $output"
+printf '%s\n' "$output" | grep -Fq "WARN database extensions not at the version of this image: pg_trgm 1.3" ||
+    fail "6: tivio restore does not warn about pg_trgm: $output"
+[ "$(sql "$A" "select extversion from pg_extension where extname = 'pg_trgm'")" = 1.3 ] || fail "6: pg_trgm is not at 1.3 any more"
+sql "$A" "drop function extensions.strict_word_similarity(text, text)" >/dev/null || fail "6: cannot drop the blocking function"
+pass "6: tivio backup and restore exit 0, print their result and warn about pg_trgm 1.3"
 
 # --- 2. docker stop and the next start ----------------------------------------
 

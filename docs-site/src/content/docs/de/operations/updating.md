@@ -65,6 +65,23 @@ Datenbank einer neueren Version kann ein älteres Image nicht einfach
    `e90faab`) wird nicht mehr veröffentlicht; nimm ein `tivio`-Image mit
    derselben Zahl von Migrationen.
 
+Stellst du das Image stattdessen auf demselben `/config` zurück, ohne
+Wiederherstellung, führ vorher im laufenden Container aus:
+
+```sh
+docker exec tivio tivio prepare-rollback --yes
+```
+
+Auth, REST-API und Storage melden sich mit eigenen Passwörtern an der
+Datenbank an (`AUTH_DB_PASSWORD`, `REST_DB_PASSWORD`, `STORAGE_DB_PASSWORD`
+in `secrets.env`). Images von vor diesen Passwörtern melden sie mit
+`POSTGRES_PASSWORD` an, sie würden also nicht starten. Der Befehl gibt den
+drei Datenbankrollen wieder dieses Passwort und stoppt die Dienste; danach
+stoppst du den Container und startest das ältere Image. Willst du doch bei
+der aktuellen Version bleiben, starte stattdessen den Container neu: Sein
+Start gibt den Rollen wieder ihre eigenen Passwörter. Mit einem neuen,
+leeren `/config` (die Schritte oben) ist das nicht nötig.
+
 ## Zeitzonenregeln
 
 Die Zeitzonenregeln für `TIVIO_TIMEZONE` sind ins Image eingebaut. Ändern

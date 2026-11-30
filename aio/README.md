@@ -73,7 +73,9 @@ init (oneshot) -> db -> imgproxy, gateway
   before those services start, as `supabase_admin` on the socket. The
   Supabase initialisation gave them `POSTGRES_PASSWORD`; only the `db`
   service gets that one now (for `supabase_admin`/`postgres`), and the
-  functions no longer get `SUPABASE_DB_URL`.
+  functions no longer get `SUPABASE_DB_URL`. `pgbouncer` and
+  `supabase_functions_admin`, which no service uses, get `PASSWORD NULL`.
+  Time limit 60 s (`timeout-up`).
 - Longruns start through `service NAME` (`usr/local/lib/tivio-aio/service`)
   with `env -i` and only the variables that service needs
   (`tests/unit-aio-env.expected`), as their own user (`tivio-auth`,
@@ -289,12 +291,13 @@ empty environment (it refuses other users). The settings come from
 
 | Command | What it does |
 |---|---|
-| `doctor [--public]` | s6 state, then `tivio_check_services` through Caddy's port 80 (proxy mode) or the internal listeners plus the HTTPS listener (HTTPS mode); `tivio_check_extensions` (fails on an extension behind the image's version); `--public` also through the public URL; sign-up warning |
+| `doctor [--public]` | s6 state, then `tivio_check_services` through Caddy's port 80 (proxy mode) or the internal listeners plus the HTTPS listener (HTTPS mode); `tivio_check_extensions` (fails on an extension not at the image's version); `--public` also through the public URL; sign-up warning |
 | `credentials` | web UI, backend URL, discovery URL, publishable key |
-| `backup` | stops every service but `db` (`s6-rc -d change`), writes a backup to `/config/backups/tivio-…`, starts them again (`s6-rc -u change user`: `migrate` and `seed-avatars` run again), runs `doctor` |
-| `restore BACKUP --yes` | `BACKUP` is a name in `/config/backups`, a path relative to `/config`, or an absolute path; needs only `db` running (so it also works after a failed restore); checks first, then safety backup, data, start, `doctor` |
+| `backup` | stops every service but `db` (`s6-rc -d change`), writes a backup to `/config/backups/tivio-…`, starts them again (`s6-rc -u change user`: `migrate` and `seed-avatars` run again), prints `Backup written to …`, then runs `doctor` (an extension not at the image's version is only a WARN there) |
+| `restore BACKUP --yes` | `BACKUP` is a name in `/config/backups`, a path relative to `/config`, or an absolute path; needs only `db` running (so it also works after a failed restore); checks first, then safety backup, data, start, `Restore complete …`, `doctor` (extensions only a WARN, as in `backup`) |
 | `storage-repair` | sets the Content-Type/Cache-Control that Storage files lack from `storage.objects` (objects served as `application/octet-stream` with `no-cache` after a restore with an older version; HTTP 500 with Storage 1.60 and older); also runs on every start in the `seed-avatars` oneshot, never fatal there and skipped (with a log line) while a `backup`, `restore` or `storage-repair` holds the tool lock |
 | `import-account [...]` | `aio/lib/import-account.sh` against `http://gateway:8000` (needs `docker exec -it`) |
+| `prepare-rollback --yes` | before switching back to an image from before the services' own database passwords on the same `/config`: stops every service but `db`, gives `supabase_auth_admin`, `authenticator` and `supabase_storage_admin` `POSTGRES_PASSWORD` again (`tivio_rollback_service_passwords`, through stdin); the next start of this image (`db-roles`) undoes it |
 
 Backup and restore use `aio/lib/backup.sh` (also the format of the former
 launcher, so its backups are restored as well). One backup or restore runs

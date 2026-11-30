@@ -37,7 +37,9 @@
 #       signs in with its own password from secrets.env and refuses
 #       POSTGRES_PASSWORD, none of them is in the log; an installation from
 #       before (roles on POSTGRES_PASSWORD, secrets missing) gets them on
-#       the next start.
+#       the next start. pgbouncer and supabase_functions_admin (unused)
+#       have no password. P6: a role password with other characters than
+#       letters and digits stops init.
 # Usage: AIO_IMAGE=tivio:local tests/aio-config-hardening.sh
 # Needs docker and a built image (aio/build.sh --load). Uses alpine:3.20 to
 # remove files owned by the container's users.
@@ -113,6 +115,18 @@ role_logins() {
             printf "%s=%s,%s " "$role" "$own" "$a"
         done'
 }
+# unused_roles: the login roles no service uses, "ROLE=PASSWORD,ADMIN":
+# PASSWORD is NULL without one, ADMIN whether POSTGRES_PASSWORD signs it in.
+unused_roles() {
+    docker exec "$NAME" sh -c '
+        PGPASSWORD=$(grep "^POSTGRES_PASSWORD=" /config/secrets.env | tail -n 1 | cut -d= -f2-) && export PGPASSWORD
+        for role in pgbouncer supabase_functions_admin; do
+            stored=$(psql -h /var/run/postgresql -U supabase_admin -d postgres -Atc "select case when rolpassword is null then '"'"'NULL'"'"' else '"'"'set'"'"' end from pg_authid where rolname = '"'"'$role'"'"'")
+            if psql -w -h 127.0.0.1 -U "$role" -d postgres -Atc "select 1" >/dev/null 2>&1; then a=admin-accepted; else a=admin-refused; fi
+            printf "%s=%s,%s " "$role" "$stored" "$a"
+        done'
+}
+expected_unused="pgbouncer=NULL,admin-refused supabase_functions_admin=NULL,admin-refused "
 expected_logins="supabase_auth_admin=supabase_auth_admin,admin-refused authenticator=authenticator,admin-refused supabase_storage_admin=supabase_storage_admin,admin-refused tivio_app=tivio_app,admin-refused "
 admin_password=$(secret POSTGRES_PASSWORD)
 ok "P1 POSTGRES_PASSWORD is set" "48" "${#admin_password}"
@@ -129,6 +143,7 @@ for service_user in tivio-auth:AUTH_DB_PASSWORD tivio-rest:REST_DB_PASSWORD tivi
         "$([ "$(printf '%s\n' "$processes" | grep -c '^== ')" -gt 0 ] && echo running || echo none)|$(printf '%s\n' "$processes" | grep -cF "$admin_password")|$own"
 done
 ok "P2 each service role signs in with its own password, not with POSTGRES_PASSWORD" "$expected_logins" "$(role_logins)"
+ok "P2 pgbouncer and supabase_functions_admin have no password" "$expected_unused" "$(unused_roles)"
 ok "P3 the database passwords are 48 hex digits and all different" "5|5" "$(for key in POSTGRES_PASSWORD AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD TIVIO_DB_PASSWORD; do secret "$key"; done | grep -cx '[0-9a-f]\{48\}')|$(for key in POSTGRES_PASSWORD AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD TIVIO_DB_PASSWORD; do secret "$key"; done | sort -u | wc -l | tr -d ' ')"
 db_secrets_in_log() {
     log=$(docker logs "$NAME" 2>&1)
@@ -140,7 +155,7 @@ db_secrets_in_log() {
 ok "P4 no database password in the log" "" "$(db_secrets_in_log)"
 docker exec "$NAME" sh -c '
     PGPASSWORD=$(grep "^POSTGRES_PASSWORD=" /config/secrets.env | tail -n 1 | cut -d= -f2-) && export PGPASSWORD
-    printf "%s\n" "\\set pw $PGPASSWORD" "ALTER ROLE supabase_auth_admin PASSWORD :'"'"'pw'"'"';" "ALTER ROLE authenticator PASSWORD :'"'"'pw'"'"';" "ALTER ROLE supabase_storage_admin PASSWORD :'"'"'pw'"'"';" |
+    printf "%s\n" "\\set pw $PGPASSWORD" "ALTER ROLE supabase_auth_admin PASSWORD :'"'"'pw'"'"';" "ALTER ROLE authenticator PASSWORD :'"'"'pw'"'"';" "ALTER ROLE supabase_storage_admin PASSWORD :'"'"'pw'"'"';" "ALTER ROLE pgbouncer PASSWORD :'"'"'pw'"'"';" "ALTER ROLE supabase_functions_admin PASSWORD :'"'"'pw'"'"';" |
         psql -q -h /var/run/postgresql -U supabase_admin -d postgres -v ON_ERROR_STOP=1'
 ok "P5 setup: the roles have POSTGRES_PASSWORD again (as before this version)" "admin-accepted" "$(role_logins | tr ' ' '\n' | grep '^supabase_auth_admin=' | cut -d, -f2)"
 docker stop -t 30 "$NAME" >/dev/null
@@ -156,6 +171,7 @@ ok "restart healthy, still no planted program ran" "running healthy|" "$(docker 
 ok "P5 the missing database passwords were generated (names only in the log)" "1|3" "$(docker logs "$NAME" 2>&1 | grep -c 'generated secrets in /config/secrets.env: AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD$')|$(for key in AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD; do secret "$key"; done | grep -cx '[0-9a-f]\{48\}')"
 ok "P5 GoTrue's role has a new password" "new" "$([ "$(secret AUTH_DB_PASSWORD)" != "$old_auth_password" ] && echo new || echo same)"
 ok "P5 each service role signs in with its own password, not with POSTGRES_PASSWORD" "$expected_logins" "$(role_logins)"
+ok "P5 pgbouncer and supabase_functions_admin have no password again" "$expected_unused" "$(unused_roles)"
 ok "P5 no database password in the log" "" "$(db_secrets_in_log)"
 docker stop -t 30 "$NAME" >/dev/null
 
@@ -432,6 +448,14 @@ ok "L4 a write replaces a link instead of following it" "99:100 600 regular file
 # Secrets added by a newer version are written back through PUID.
 docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "sed -i '/^TIVIO_DB_PASSWORD=/d' /config/secrets.env && chown 99:100 /config/secrets.env"
 ok "L4 a missing secret is generated into secrets.env (PUID's, 0600)" "1|99:100 600" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null 2>&1; printf "%s|%s" "$(grep -c "^TIVIO_DB_PASSWORD=." /config/secrets.env)" "$(stat -c "%u:%g %a" /config/secrets.env)"')"
+
+# P6: a database role password that is not letters and digits (from
+# import.env or a container variable) stops init with its name, before
+# anything starts; secrets.env is left as it was.
+p6_before=$(secret AUTH_DB_PASSWORD)
+docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "sed -i 's/^AUTH_DB_PASSWORD=.*/AUTH_DB_PASSWORD=bad-pass@x/' /config/secrets.env && chown 99:100 /config/secrets.env"
+ok "P6 a non-alphanumeric AUTH_DB_PASSWORD stops init" "1|1" "$(docker run --rm -v "$CFG:/config" -e TIVIO_DOMAIN=tivio.example.test --entrypoint sh "$IMG" -c '/usr/local/lib/tivio-aio/init >/dev/null 2>/tmp/err; rc=$?; printf "%s|%s" "$rc" "$(grep -c "AUTH_DB_PASSWORD in /config/secrets.env may only contain letters and digits" /tmp/err)"')"
+docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "sed -i 's/^AUTH_DB_PASSWORD=.*/AUTH_DB_PASSWORD=$p6_before/' /config/secrets.env && chown 99:100 /config/secrets.env"
 
 # U1: /config/backups keeps files of root and of the services as they are,
 # and PUID can rename such a file into the place of a user file (a rename

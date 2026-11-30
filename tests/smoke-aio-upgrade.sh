@@ -29,6 +29,10 @@
 #     when it has the same migration count, otherwise the restore refuses it
 #     before any change. Afterwards every service role still signs in with
 #     its own password.
+#  5. Rollback on the same /config: tivio prepare-rollback gives the service
+#     roles POSTGRES_PASSWORD again; the image before the services' own
+#     passwords (AIO_ROLLBACK_IMAGE) then starts healthy, and Auth, REST and
+#     Storage work.
 #
 # The previous image is pinned by digest: the manifest index (linux/amd64 and
 # linux/arm64) of ghcr.io/arrgh106/tivio at commit cb16298 (supabase/postgres
@@ -49,6 +53,10 @@ cd "$ROOT"
 
 AIO_IMAGE=${AIO_IMAGE:?set AIO_IMAGE to the All-in-One image to test}
 AIO_PREVIOUS_IMAGE=${AIO_PREVIOUS_IMAGE:-ghcr.io/arrgh106/tivio@sha256:792ff95af1ad0bd035a5b61c845826daaf876b1c00b215f3a23eabb038e3449e}
+# The image of step 5 (rollback): the last image before the services' own
+# database passwords, pinned by digest like AIO_PREVIOUS_IMAGE (commit
+# ba4afdd, supabase/postgres 17.12).
+AIO_ROLLBACK_IMAGE=${AIO_ROLLBACK_IMAGE:-ghcr.io/arrgh106/tivio@sha256:e8734362b766f9354244ccd5f75db656fc66f039265d48dec10720ed594a1864}
 AIO_PORT=${AIO_PORT:-18680}
 AIO_NAME=tivio-aio-upgrade-smoke
 AIO_URL="http://127.0.0.1:$AIO_PORT"
@@ -424,6 +432,38 @@ fi
 
 [ "$(role_logins)" = "$separate_logins" ] || fail "service roles after the restores: $(role_logins)"
 pass "every service role signs in with its own password after the restores"
+
+# --- 5. Back to the image before the services' own passwords ----------------
+
+if docker exec "$AIO_NAME" tivio prepare-rollback >/dev/null 2>&1; then
+    fail "prepare-rollback ran without --yes"
+fi
+output=$(docker exec "$AIO_NAME" tivio prepare-rollback --yes 2>&1) || fail "tivio prepare-rollback: $output"
+printf '%s\n' "$output" | grep -q 'start the older image' || fail "prepare-rollback says what to do next: $output"
+for key in POSTGRES_PASSWORD AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD; do
+    printf '%s' "$output" | grep -qF "$(env_value "$key")" && fail "prepare-rollback prints $key"
+done
+[ "$(role_logins)" = "supabase_auth_admin=refused,admin-accepted authenticator=refused,admin-accepted supabase_storage_admin=refused,admin-accepted " ] ||
+    fail "service roles after prepare-rollback: $(role_logins)"
+docker stop -t 60 "$AIO_NAME" >/dev/null
+docker rm "$AIO_NAME" >/dev/null
+start "$AIO_ROLLBACK_IMAGE"
+wait_healthy
+rollback_email="aio-rollback-$stamp@example.invalid"
+status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+    -H "apikey: $anon_key" -H "Authorization: Bearer $anon_key" -H "Content-Type: application/json" \
+    --data "{\"email\":\"$rollback_email\",\"password\":\"$password\"}" \
+    "$AIO_URL/auth/v1/signup")
+case "$status" in
+    200|201) ;;
+    *) fail "signup after the rollback: HTTP $status" ;;
+esac
+session=$(auth_post "$AIO_URL/auth/v1/token?grant_type=password" "{\"email\":\"$rollback_email\",\"password\":\"$password\"}")
+access_token=$(printf '%s' "$session" | jq -er .access_token) || fail "sign-in after the rollback: $session"
+rpc sync_pull_profiles '{}' >/dev/null || fail "REST API after the rollback"
+catalog_avatar_ok "after the rollback"
+docker exec "$AIO_NAME" tivio doctor >/dev/null || fail "tivio doctor of the older image after the rollback"
+pass "prepare-rollback, then $(docker exec "$AIO_NAME" cat /usr/local/share/tivio/git-commit | cut -c1-7) starts healthy on the same /config: sign-up, sign-in, REST, Storage, doctor"
 
 docker exec "$AIO_NAME" /usr/local/lib/tivio-aio/healthcheck >/dev/null || fail "AIO not healthy after the test"
 echo "OK  upgrade $previous_commit -> $(git rev-parse --short HEAD 2>/dev/null || echo this checkout): data, sign-in, avatars, backup and restore"

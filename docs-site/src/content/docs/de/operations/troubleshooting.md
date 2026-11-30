@@ -31,10 +31,11 @@ Teil. `doctor` prüft standardmäßig über den eigenen Port des Containers; mit
 Reverse Proxy.
 
 `Database extensions` schlägt fehl, wenn eine Erweiterung der Datenbank
-älter ist als die im Image. Jeder Start aktualisiert sie, also starte den
-Container neu (`docker restart tivio`). Schlägt die Prüfung danach noch
+nicht die Version des Images hat. Jeder Start aktualisiert sie, also starte
+den Container neu (`docker restart tivio`). Schlägt die Prüfung danach noch
 fehl, nennt das Log die Erweiterung, die nicht aktualisiert werden konnte
-(eine Zeile mit `extension` und `WARNING`).
+(eine Zeile mit `extension` und `WARNING`). `tivio backup` und
+`tivio restore` warnen nur davor: Ihr Ergebnis hängt nicht davon ab.
 
 ## Das Log
 
