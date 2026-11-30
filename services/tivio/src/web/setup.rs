@@ -4,8 +4,10 @@
 //! The page exists only while no Root exists; until then the session
 //! middleware sends every other page here. The form is reachable without a
 //! session, so it checks the request's origin instead of a CSRF token (like
-//! login and invitation). Wrong codes are braked per client and over all
-//! clients; the database lets exactly one of several concurrent setups win.
+//! login and invitation). Wrong codes are braked per client (a counter over
+//! all clients would buy nothing against 160 bits and let strangers lock the
+//! operator out); the database lets exactly one of several concurrent setups
+//! win. A user session of the browser ends with the setup (also in GoTrue).
 
 use askama::Template;
 use axum::Form;
@@ -17,7 +19,7 @@ use serde::Deserialize;
 use super::{layout, login, origin};
 use crate::AppState;
 use crate::i18n::{Lang, Texts};
-use crate::session::{ClientIp, root};
+use crate::session::{ClientIp, SessionTokens, root};
 
 #[derive(Template)]
 #[template(path = "setup.html")]
@@ -105,6 +107,7 @@ pub async fn submit(
     State(state): State<AppState>,
     lang: Lang,
     ClientIp(ip): ClientIp,
+    SessionTokens(user_tokens): SessionTokens,
     headers: HeaderMap,
     Form(form): Form<SetupForm>,
 ) -> Response {
@@ -171,13 +174,7 @@ pub async fn submit(
         );
     }
     attempt.succeeded();
-    let hash = {
-        let password = form.password.clone();
-        match tokio::task::spawn_blocking(move || root::hash_password(&password)).await {
-            Ok(hash) => hash,
-            Err(e) => return unavailable(lang, e),
-        }
-    };
+    let hash = root::hash_password_async(&form.password).await;
     match root::create(&state.db, &username, &hash).await {
         Ok(true) => {}
         // Another setup won the race.
@@ -190,7 +187,7 @@ pub async fn submit(
     state.root.finish_setup();
     tracing::info!(%ip, username = %username, "Root-Konto eingerichtet");
     match root::create_session(&state.db).await {
-        Ok(token) => login::root_signed_in(&token),
+        Ok(token) => login::sign_in_root(&state, &token, user_tokens).await,
         Err(e) => {
             tracing::error!(error = %e, "Root-Sitzung konnte nicht angelegt werden");
             axum::response::Redirect::to(crate::session::LOGIN_PATH).into_response()

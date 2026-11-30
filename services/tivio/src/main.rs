@@ -72,10 +72,7 @@ async fn root_password(args: Vec<String>) -> anyhow::Result<()> {
             root::PASSWORD_MAX
         );
     }
-    let hash = {
-        let password = password.clone();
-        tokio::task::spawn_blocking(move || root::hash_password(&password)).await?
-    };
+    let hash = root::hash_password_async(&password).await;
     if !root::reset_password(&pool, &hash).await? {
         bail!(
             "Es gibt noch kein Root-Konto: zuerst die Einrichtung unter /manage/einrichtung abschließen"
@@ -84,7 +81,9 @@ async fn root_password(args: Vec<String>) -> anyhow::Result<()> {
     if generate {
         println!("{password}");
     }
-    eprintln!("Root-Passwort geändert; alle Root-Sitzungen sind abgemeldet.");
+    eprintln!(
+        "Root-Passwort geändert; alle Root-Sitzungen sind abgemeldet, die Anmeldebremse für Root ist zurückgesetzt."
+    );
     Ok(())
 }
 

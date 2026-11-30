@@ -414,8 +414,11 @@ async fn setup_with_wrong_and_right_code() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 
-    // A restart with Root removes a leftover code file and makes no new code.
+    // A restart with Root removes a leftover code file (and a temporary copy
+    // of it) and makes no new code.
     std::fs::write(&env.code_file, "alt\n").unwrap();
+    let tmp = PathBuf::from(format!("{}.tmp", env.code_file.display()));
+    std::fs::write(&tmp, "alt\n").unwrap();
     let mut config = common::config("postgres://unused", "http://127.0.0.1:9");
     config.setup_code_file = Some(env.code_file.clone());
     let restarted = AppState::new(config, env.pool.clone());
@@ -423,6 +426,7 @@ async fn setup_with_wrong_and_right_code() {
         .await
         .unwrap();
     assert!(!env.code_file.exists());
+    assert!(!tmp.exists());
 }
 
 #[tokio::test]
@@ -472,19 +476,32 @@ async fn setup_checks_user_name_and_password() {
             .is_err()
     );
     assert!(root_rows(&env.pool).await.is_empty());
-    // Invalid forms do not count against the brake for wrong codes.
+    // Invalid forms do not count against the brake for wrong codes. A user
+    // session of the browser ends with the setup, in GoTrue too.
+    Mock::given(method("POST"))
+        .and(path("/logout"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&env.gotrue)
+        .await;
+    let (user_cookie, _) = user_browser(uuid::Uuid::new_v4());
     let response = env
         .app
         .clone()
-        .oneshot(setup_request(
+        .oneshot(post(
+            session::SETUP_PATH,
             "192.0.2.1",
-            &code,
-            "root",
-            PASSWORD,
-            PASSWORD,
+            Some(&user_cookie),
+            &[
+                ("code", &code),
+                ("username", "root"),
+                ("password", PASSWORD),
+                ("password_confirm", PASSWORD),
+            ],
         ))
         .await
         .unwrap();
+    assert!(clears(&response, "tivio_session"));
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
 }
 
@@ -554,18 +571,20 @@ async fn wrong_setup_codes_are_braked() {
     let response = attempt("192.0.2.1", &code).await.unwrap();
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(body_text(response).await.contains("Zu viele Versuche"));
-    // Over all clients: 20 wrong codes in all.
-    for i in 0..15 {
-        let ip = format!("198.51.100.{i}");
+    // No counter over all clients: many wrong codes from elsewhere do not
+    // lock the operator out (160 bits need no global brake).
+    for i in 0..60 {
+        let ip = format!("198.51.100.{}", i / 4);
         assert_eq!(
             attempt(&ip, &wrong).await.unwrap().status(),
             StatusCode::FORBIDDEN,
             "{ip}"
         );
     }
-    let response = attempt("203.0.113.7", &code).await.unwrap();
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(root_rows(&env.pool).await.is_empty());
+    let response = attempt("203.0.113.7", &code).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(root_rows(&env.pool).await, ["root"]);
 }
 
 #[tokio::test]
@@ -795,6 +814,87 @@ async fn root_login_is_braked() {
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(set_cookies(&response).is_empty());
     assert_eq!(session_count(&env.pool).await, 0);
+}
+
+#[tokio::test]
+async fn strangers_cannot_lock_root_out_and_a_reset_clears_the_brake() {
+    let Some(env) =
+        env_with_root("strangers_cannot_lock_root_out_and_a_reset_clears_the_brake").await
+    else {
+        return;
+    };
+    let login = |ip: String, password: &str| {
+        env.app
+            .clone()
+            .oneshot(login_request(&ip, "admin", password))
+    };
+    // Many wrong passwords for the Root name from many clients (four each,
+    // below the per-client limits): no counter over all clients blocks.
+    for i in 0..100 {
+        let response = login(format!("198.51.100.{}", i / 4), "falsch-aber-lang")
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{i}");
+    }
+    let response = login("203.0.113.1".to_owned(), PASSWORD).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    // A client that is braked stays braked until the password is reset
+    // (`tivio root-password`, another process: the database carries it).
+    for _ in 0..5 {
+        login("192.0.2.9".to_owned(), "falsch-aber-lang")
+            .await
+            .unwrap();
+    }
+    let response = login("192.0.2.9".to_owned(), PASSWORD).await.unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let new_password = root::generate_code();
+    assert!(
+        root::reset_password(&env.pool, &root::hash_password(&new_password))
+            .await
+            .unwrap()
+    );
+    let response = login("192.0.2.9".to_owned(), &new_password).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    root_cookie(&response);
+}
+
+#[tokio::test]
+async fn login_racing_a_reset_gets_no_session() {
+    let Some(env) = env_with_root("login_racing_a_reset_gets_no_session").await else {
+        return;
+    };
+    // The login checked the old password ...
+    let marker = root::check_login(&env.pool, "admin", PASSWORD)
+        .await
+        .unwrap()
+        .expect("right password");
+    // ... then `tivio root-password` commits before the session is created.
+    assert!(
+        root::reset_password(&env.pool, &root::hash_password("ganz-neues-passwort"))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        root::create_session_if_unchanged(&env.pool, &marker)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(session_count(&env.pool).await, 0);
+    // With the current marker it works; too long passwords are not hashed.
+    let marker = root::password_marker(&env.pool).await.unwrap().unwrap();
+    assert!(
+        root::create_session_if_unchanged(&env.pool, &marker)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let long = "x".repeat(root::PASSWORD_MAX + 1);
+    assert_eq!(
+        root::check_login(&env.pool, "admin", &long).await.unwrap(),
+        None
+    );
 }
 
 #[tokio::test]

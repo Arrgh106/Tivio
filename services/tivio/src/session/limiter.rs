@@ -363,6 +363,8 @@ pub struct LoginLimiter {
     state: Mutex<State>,
     max_keys: usize,
     max_emails: usize,
+    /// Whether the per-e-mail counter applies (see [`LoginLimiter::clients_only`]).
+    per_email: bool,
 }
 
 impl Default for LoginLimiter {
@@ -407,12 +409,29 @@ impl LoginLimiter {
         LoginLimiter::default()
     }
 
+    /// A limiter without the per-e-mail counter: only the per-client and
+    /// per-(client, name) limits apply. For the Root account and the setup
+    /// code, where a counter shared by all clients would let anybody lock
+    /// out the one operator.
+    pub fn clients_only() -> LoginLimiter {
+        LoginLimiter {
+            per_email: false,
+            ..LoginLimiter::default()
+        }
+    }
+
     fn with_caps(max_keys: usize, max_emails: usize) -> LoginLimiter {
         LoginLimiter {
             state: Mutex::default(),
             max_keys,
             max_emails,
+            per_email: true,
         }
+    }
+
+    /// Forgets every counted attempt (e.g. after the Root password was reset).
+    pub fn clear(&self) {
+        *self.lock() = State::default();
     }
 
     /// Reserves a login attempt, or `None` when a limit is reached. A full
@@ -441,7 +460,9 @@ impl LoginLimiter {
         for key in keys {
             limited |= clients.check(key, now) == Some(true);
         }
-        if let Some(attempts) = emails.counters.get_mut(&email) {
+        if self.per_email
+            && let Some(attempts) = emails.counters.get_mut(&email)
+        {
             prune(attempts, EMAIL_LIMIT, now);
             limited |= attempts.len() >= EMAIL_LIMIT.0;
         }
@@ -464,10 +485,10 @@ impl LoginLimiter {
                 None
             }
         });
-        let email_counted =
-            emails.counters.contains_key(&email) || emails.counters.len() < self.max_emails;
+        let email_counted = self.per_email
+            && (emails.counters.contains_key(&email) || emails.counters.len() < self.max_emails);
 
-        let overflow = counted.contains(&None) || !email_counted;
+        let overflow = counted.contains(&None) || (self.per_email && !email_counted);
         if overflow {
             let warned = state.last_warning;
             if warned.is_none_or(|t| now.saturating_duration_since(t) >= WARN_INTERVAL) {
@@ -542,6 +563,24 @@ mod tests {
         assert!(limiter.try_begin_at(ip(200), "c@b.de", start).is_some());
         let later = start + Duration::from_secs(15 * 60 + 1);
         assert!(limiter.try_begin_at(ip(200), "a@b.de", later).is_some());
+    }
+
+    #[test]
+    fn clients_only_has_no_shared_counter_and_can_be_cleared() {
+        let limiter = LoginLimiter::clients_only();
+        let start = Instant::now();
+        for i in 0..200 {
+            fail(&limiter, ip((i / 4) as u8), "root", start);
+        }
+        assert!(limiter.try_begin_at(ip(250), "root", start).is_some());
+        assert!(limiter.lock().emails.counters.is_empty());
+        // The per-(client, name) limit still applies.
+        for _ in 0..5 {
+            fail(&limiter, ip(251), "root", start);
+        }
+        assert!(limiter.try_begin_at(ip(251), "root", start).is_none());
+        limiter.clear();
+        assert!(limiter.try_begin_at(ip(251), "root", start).is_some());
     }
 
     #[test]

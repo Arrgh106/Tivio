@@ -87,6 +87,25 @@ pub fn hash_password(password: &str) -> String {
         .to_string()
 }
 
+/// At most this many Argon2 computations run at once (each takes 19 MiB);
+/// more requests wait for a permit.
+const HASH_PERMITS: usize = 4;
+static HASHING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(HASH_PERMITS);
+
+/// Runs Argon2 work off the async workers, within the global limit.
+async fn argon2_work<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let _permit = HASHING.acquire().await.ok()?;
+    tokio::task::spawn_blocking(work).await.ok()
+}
+
+/// [`hash_password`] within the global limit of concurrent Argon2 work.
+pub async fn hash_password_async(password: &str) -> String {
+    let password = password.to_owned();
+    argon2_work(move || hash_password(&password))
+        .await
+        .expect("the semaphore is never closed and hashing does not panic")
+}
+
 /// Whether `password` matches the PHC string `hash`; `false` for an
 /// unreadable hash.
 pub fn verify_password(hash: &str, password: &str) -> bool {
@@ -159,22 +178,44 @@ pub async fn create(pool: &PgPool, username: &str, password_hash: &str) -> sqlx:
 
 /// Checks a Root login. Unknown name, missing Root and wrong password are
 /// indistinguishable: the password is always checked against a hash (the
-/// stand-in one if needed), off the async workers.
-pub async fn check_login(pool: &PgPool, username: &str, password: &str) -> sqlx::Result<bool> {
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT username, password_hash FROM tivio_private.root_account")
-            .fetch_optional(pool)
-            .await?;
+/// stand-in one if needed), off the async workers and within the global
+/// limit of concurrent Argon2 work. A password longer than any valid one is
+/// refused without hashing (that says nothing about the name).
+///
+/// On success: the password marker the password was checked against (see
+/// [`password_marker`]), for [`create_session_if_unchanged`].
+pub async fn check_login(
+    pool: &PgPool,
+    username: &str,
+    password: &str,
+) -> sqlx::Result<Option<String>> {
+    if password.chars().count() > PASSWORD_MAX {
+        return Ok(None);
+    }
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT username, password_hash, password_changed_at::text
+           FROM tivio_private.root_account",
+    )
+    .fetch_optional(pool)
+    .await?;
     let presented = normalize_username(username);
-    let (name_ok, hash) = match row {
-        Some((name, hash)) => (same_digest(&name, &presented), hash),
-        None => (false, DUMMY_HASH.clone()),
+    let (name_ok, hash, marker) = match row {
+        Some((name, hash, marker)) => (same_digest(&name, &presented), hash, Some(marker)),
+        None => (false, DUMMY_HASH.clone(), None),
     };
     let password = password.to_owned();
-    let password_ok = tokio::task::spawn_blocking(move || verify_password(&hash, &password))
+    let password_ok = argon2_work(move || verify_password(&hash, &password))
         .await
         .unwrap_or(false);
-    Ok(name_ok && password_ok)
+    Ok(marker.filter(|_| name_ok && password_ok))
+}
+
+/// When the Root password was last set (as text, compared for equality
+/// only); `None` without Root. Changes with every `tivio root-password`.
+pub async fn password_marker(pool: &PgPool) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT password_changed_at::text FROM tivio_private.root_account")
+        .fetch_optional(pool)
+        .await
 }
 
 /// Compares two strings through their SHA-256 digests (no early exit on
@@ -216,15 +257,50 @@ pub fn token_hash(token: &str) -> [u8; 32] {
 }
 
 /// Starts a Root session and returns its token (for [`cookie`]). Expired
-/// sessions are removed on the way.
+/// sessions are removed on the way. For the setup (and tests); a login uses
+/// [`create_session_if_unchanged`].
 pub async fn create_session(pool: &PgPool) -> sqlx::Result<String> {
+    let mut tx = pool.begin().await?;
+    let token = insert_session(&mut tx).await?;
+    tx.commit().await?;
+    Ok(token)
+}
+
+/// Starts a Root session only if the password is still the one the login
+/// was checked against (`marker` from [`check_login`]); `None` otherwise.
+///
+/// The Root row is locked `FOR SHARE` for the insert: a concurrent
+/// [`reset_password`] either commits first (then the marker differs and no
+/// session starts) or waits until this session exists (then its `DELETE`
+/// removes it). Either way no session survives a reset with the old
+/// password.
+pub async fn create_session_if_unchanged(
+    pool: &PgPool,
+    marker: &str,
+) -> sqlx::Result<Option<String>> {
+    let mut tx = pool.begin().await?;
+    let current: Option<String> = sqlx::query_scalar(
+        "SELECT password_changed_at::text FROM tivio_private.root_account FOR SHARE",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if current.as_deref() != Some(marker) {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    let token = insert_session(&mut tx).await?;
+    tx.commit().await?;
+    Ok(Some(token))
+}
+
+async fn insert_session(tx: &mut sqlx::PgConnection) -> sqlx::Result<String> {
     let token = hex::encode(rand::random::<[u8; 32]>());
     sqlx::query(
         "DELETE FROM tivio_private.root_sessions
           WHERE expires_at <= now() OR last_seen_at <= now() - make_interval(secs => $1)",
     )
     .bind(SESSION_IDLE_SECS as f64)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     sqlx::query(
         "INSERT INTO tivio_private.root_sessions (token_hash, expires_at)
@@ -232,7 +308,7 @@ pub async fn create_session(pool: &PgPool) -> sqlx::Result<String> {
     )
     .bind(token_hash(&token).as_slice())
     .bind(SESSION_MAX_SECS as f64)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     Ok(token)
 }
@@ -320,9 +396,16 @@ pub struct RootState {
     code: Mutex<Option<String>>,
     /// `TIVIO_SETUP_CODE_FILE`.
     code_file: Option<PathBuf>,
-    /// Brake for wrong setup codes: 5 per client in 5 minutes, 20 in
-    /// 15 minutes over all clients (a [`LoginLimiter`] with one fixed key).
+    /// Brake for wrong setup codes: per client only (5 in 5 minutes, 50 in
+    /// 15 minutes). A counter over all clients would buy nothing against a
+    /// 160-bit code and let anybody lock the operator out.
     pub setup_limiter: LoginLimiter,
+    /// Brake for Root logins: per client and per (client, name), no counter
+    /// over all clients, so nobody can keep the one Root locked out. Cleared
+    /// when the password changes (see [`RootState::sync_login_brake`]).
+    pub login_limiter: LoginLimiter,
+    /// The password marker the login brake was last checked against.
+    brake_marker: Mutex<Option<String>>,
 }
 
 /// The fixed "e-mail" of the setup brake (see [`RootState::setup_limiter`]).
@@ -334,8 +417,24 @@ impl RootState {
             exists: AtomicBool::new(false),
             code: Mutex::new(None),
             code_file,
-            setup_limiter: LoginLimiter::new(),
+            setup_limiter: LoginLimiter::clients_only(),
+            login_limiter: LoginLimiter::clients_only(),
+            brake_marker: Mutex::new(None),
         }
+    }
+
+    /// Clears the Root login brake if the password changed since the last
+    /// login (`tivio root-password` runs in another process; the database
+    /// carries the news). Call before reserving a login attempt.
+    pub async fn sync_login_brake(&self, pool: &PgPool) -> sqlx::Result<()> {
+        let current = password_marker(pool).await?;
+        let mut seen = self.brake_marker.lock().expect("brake marker lock");
+        if seen.is_some() && *seen != current {
+            self.login_limiter.clear();
+            tracing::info!("Root-Passwort geändert: Anmeldebremse für Root zurückgesetzt");
+        }
+        *seen = current;
+        Ok(())
     }
 
     /// Records that Root exists: the setup page is gone for good. Tests
@@ -414,9 +513,7 @@ pub async fn prepare_setup(state: &RootState, pool: &PgPool) -> sqlx::Result<()>
 /// Writes the code file with mode 0600 (through a temporary file in the same
 /// directory, so a reader never sees half a code).
 fn write_code_file(path: &Path, code: &str) -> std::io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
+    let tmp = tmp_path(path);
     match std::fs::remove_file(&tmp) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
@@ -425,14 +522,29 @@ fn write_code_file(path: &Path, code: &str) -> std::io::Result<()> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&tmp)?;
-    file.write_all(format!("{code}\n").as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)
+    let result = options.open(&tmp).and_then(|mut file| {
+        file.write_all(format!("{code}\n").as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    });
+    if result.is_err() {
+        // Never leave a half-written copy of the code behind.
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
+/// `<path>.tmp`: where [`write_code_file`] writes before renaming.
+fn tmp_path(path: &Path) -> PathBuf {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    PathBuf::from(tmp)
+}
+
+/// Removes the code file and a leftover temporary copy of it.
 fn remove_code_file(path: &Path) {
+    let _ = std::fs::remove_file(tmp_path(path));
     match std::fs::remove_file(path) {
         Ok(()) => tracing::info!(file = %path.display(), "Einrichtungscode-Datei entfernt"),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

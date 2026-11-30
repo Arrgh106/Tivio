@@ -494,6 +494,9 @@ pub async fn middleware(
                     };
                 }
                 // Root and user sessions exclude each other in one browser.
+                // Only the cookie goes here (both cookies at once means a
+                // crafted request); logins and the setup end the GoTrue
+                // session of a replaced user session as well.
                 if cookie_value(request.headers()).is_some() {
                     set_cookies.push(clear_cookie());
                 }

@@ -71,6 +71,15 @@ pub async fn submit(
     if email.is_empty() || form.password.is_empty() {
         return login_page(lang, StatusCode::OK, email, Some(t.login_failed));
     }
+    if !email.contains('@') {
+        let login = RootLogin {
+            name: email,
+            password: &form.password,
+            user_tokens,
+            headers: &headers,
+        };
+        return root_login(&state, lang, ip, login).await;
+    }
     // Reserve before checking, so parallel guesses cannot pass the limit.
     let Some(attempt) = state.login_limiter.try_begin(ip, email) else {
         return login_page(
@@ -80,15 +89,6 @@ pub async fn submit(
             Some(t.login_rate_limited),
         );
     };
-    if !email.contains('@') {
-        let login = RootLogin {
-            name: email,
-            password: &form.password,
-            user_tokens,
-            headers: &headers,
-        };
-        return root_login(&state, lang, ip, login, attempt).await;
-    }
     match state.gotrue.password_login(email, &form.password).await {
         Ok(tokens) => {
             attempt.succeeded();
@@ -138,12 +138,15 @@ struct RootLogin<'a> {
 /// Login with the Root user name. A wrong name and a wrong password get the
 /// same answer as a failed user login, after the same work (see
 /// [`root::check_login`]).
+///
+/// Root has its own brake (`RootState::login_limiter`): per client and per
+/// (client, name), but no counter over all clients, so strangers cannot keep
+/// the one Root locked out; a password reset clears it.
 async fn root_login(
     state: &AppState,
     lang: Lang,
     ip: std::net::IpAddr,
     login: RootLogin<'_>,
-    attempt: session::LoginAttempt<'_>,
 ) -> Response {
     let t = lang.texts();
     let unavailable = || {
@@ -154,21 +157,43 @@ async fn root_login(
             Some(t.login_unavailable),
         )
     };
-    match root::check_login(&state.db, login.name, login.password).await {
-        Ok(true) => attempt.succeeded(),
-        Ok(false) => {
+    if let Err(e) = state.root.sync_login_brake(&state.db).await {
+        tracing::error!(error = %e, "Root-Anmeldung: Datenbank nicht verfügbar");
+        return unavailable();
+    }
+    // Reserve before checking, so parallel guesses cannot pass the limit.
+    let Some(attempt) = state.root.login_limiter.try_begin(ip, login.name) else {
+        return login_page(
+            lang,
+            StatusCode::TOO_MANY_REQUESTS,
+            login.name,
+            Some(t.login_rate_limited),
+        );
+    };
+    let failed = || login_page(lang, StatusCode::OK, login.name, Some(t.login_failed));
+    let marker = match root::check_login(&state.db, login.name, login.password).await {
+        Ok(Some(marker)) => {
+            attempt.succeeded();
+            marker
+        }
+        Ok(None) => {
             drop(attempt);
             tracing::info!(%ip, "Anmeldung abgelehnt");
-            return login_page(lang, StatusCode::OK, login.name, Some(t.login_failed));
+            return failed();
         }
         Err(e) => {
             attempt.succeeded();
             tracing::error!(error = %e, "Root-Anmeldung: Datenbank nicht verfügbar");
             return unavailable();
         }
-    }
-    let token = match root::create_session(&state.db).await {
-        Ok(token) => token,
+    };
+    let token = match root::create_session_if_unchanged(&state.db, &marker).await {
+        Ok(Some(token)) => token,
+        // The password was reset while this login was being checked.
+        Ok(None) => {
+            tracing::info!(%ip, "Root-Anmeldung: Passwort inzwischen geändert");
+            return failed();
+        }
         Err(e) => {
             tracing::error!(error = %e, "Root-Sitzung konnte nicht angelegt werden");
             return unavailable();
@@ -176,18 +201,27 @@ async fn root_login(
     };
     root::end_browser_session(&state.db, login.headers).await;
     tracing::info!(%ip, "Root angemeldet");
-    // A Root session replaces a user session in this browser.
-    if let Some(tokens) = login.user_tokens
+    sign_in_root(state, &token, login.user_tokens).await
+}
+
+/// Signs Root in (also after the setup): a user session of the browser ends
+/// in GoTrue too (best effort), then [`root_signed_in`].
+pub(super) async fn sign_in_root(
+    state: &AppState,
+    token: &str,
+    user_tokens: Option<session::Tokens>,
+) -> Response {
+    if let Some(tokens) = user_tokens
         && let Err(e) = state.gotrue.logout(&tokens.access_token).await
     {
         tracing::info!(error = %e, "Abmeldung bei GoTrue fehlgeschlagen, Cookie wird trotzdem entfernt");
     }
-    root_signed_in(&token)
+    root_signed_in(token)
 }
 
 /// The answer that signs Root in: Root cookie, user session cookies removed,
-/// on to the administration. Also used by the setup page.
-pub(super) fn root_signed_in(token: &str) -> Response {
+/// on to the administration.
+fn root_signed_in(token: &str) -> Response {
     (
         AppendHeaders([
             (header::SET_COOKIE, root::cookie(token)),
