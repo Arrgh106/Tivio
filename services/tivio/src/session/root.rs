@@ -588,7 +588,9 @@ impl RootState {
         self.exists.store(true, Ordering::Release);
     }
 
-    /// Whether Root exists; asks the database until it does.
+    /// Whether Root exists; asks the database until it does. Without Root,
+    /// makes sure there is a setup code (see [`RootState::ensure_code`]):
+    /// also when the startup could not check yet (database not migrated).
     pub async fn is_set_up(&self, pool: &PgPool) -> sqlx::Result<bool> {
         if self.exists.load(Ordering::Acquire) {
             return Ok(true);
@@ -596,6 +598,8 @@ impl RootState {
         let exists = exists(pool).await?;
         if exists {
             self.finish_setup();
+        } else {
+            self.ensure_code();
         }
         Ok(exists)
     }
@@ -617,10 +621,17 @@ impl RootState {
         }
     }
 
-    /// Sets a new setup code (startup without Root) and writes its file.
-    fn start_setup(&self) -> String {
+    /// Creates the setup code unless there is one: stores it, writes its
+    /// file and logs it in exactly one marked line (the only log entry that
+    /// ever carries a secret, see the spec). Returns the new code, `None` if
+    /// one existed already.
+    fn ensure_code(&self) -> Option<String> {
+        let mut slot = self.code.lock().expect("setup code lock");
+        if slot.is_some() || self.exists.load(Ordering::Acquire) {
+            return None;
+        }
         let code = generate_code();
-        *self.code.lock().expect("setup code lock") = Some(normalize_code(&code));
+        *slot = Some(normalize_code(&code));
         if let Some(path) = &self.code_file {
             match write_code_file(path, &code) {
                 Ok(()) => {
@@ -633,25 +644,19 @@ impl RootState {
                 ),
             }
         }
-        code
+        tracing::warn!(
+            "==== TIVIO EINRICHTUNGSCODE: {code} ==== Noch kein Root-Konto: /manage/einrichtung öffnen und diesen Code eingeben."
+        );
+        Some(code)
     }
 }
 
 /// At startup: with Root, removes a leftover code file; without, creates the
-/// setup code, writes its file and logs it in exactly one marked line (the
-/// only log entry that ever carries a secret, see the spec).
+/// setup code (see [`RootState::ensure_code`]). An error (database not
+/// reachable or not migrated yet) is not final: the first request checks
+/// again (see [`RootState::is_set_up`]).
 pub async fn prepare_setup(state: &RootState, pool: &PgPool) -> sqlx::Result<()> {
-    if state.is_set_up(pool).await? {
-        if let Some(path) = &state.code_file {
-            remove_code_file(path);
-        }
-        return Ok(());
-    }
-    let code = state.start_setup();
-    tracing::warn!(
-        "==== TIVIO EINRICHTUNGSCODE: {code} ==== Noch kein Root-Konto: /manage/einrichtung öffnen und diesen Code eingeben."
-    );
-    Ok(())
+    state.is_set_up(pool).await.map(drop)
 }
 
 /// Writes the code file with mode 0600 (through a temporary file in the same
@@ -747,7 +752,8 @@ mod tests {
     fn setup_code_check() {
         let state = RootState::new(None);
         assert!(!state.check_code(""), "no code yet");
-        let code = state.start_setup();
+        let code = state.ensure_code().expect("new code");
+        assert_eq!(state.ensure_code(), None, "one code until setup");
         assert!(state.check_code(&code));
         assert!(state.check_code(&code.to_lowercase().replace('-', " ")));
         assert!(!state.check_code(""));

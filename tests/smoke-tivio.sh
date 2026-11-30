@@ -30,10 +30,18 @@ response=$(mktemp)
 headers=$(mktemp)
 trap 'rm -f "$response" "$headers"' EXIT
 
-status=$(curl -sS -o "$response" -w '%{http_code}' "$tivio_url/manage/anmelden")
-[ "$status" = "200" ] || fail "/manage/anmelden answered HTTP $status"
-grep -q 'name="password"' "$response" || fail "/manage/anmelden shows no login form"
-echo "OK  Tivio login page"
+status=$(curl -sS -o "$response" -D "$headers" -w '%{http_code}' "$tivio_url/manage/anmelden")
+if [ "$status" = "303" ] && tr -d '\r' < "$headers" | grep -Eqi '^location: (https?://[^/]+)?/manage/einrichtung$'; then
+    # No Root account yet: every page leads to the setup page.
+    status=$(curl -sS -o "$response" -w '%{http_code}' "$tivio_url/manage/einrichtung")
+    [ "$status" = "200" ] || fail "/manage/einrichtung answered HTTP $status"
+    grep -q 'name="code"' "$response" || fail "/manage/einrichtung shows no setup form"
+    echo "OK  Tivio setup page (no Root account yet)"
+else
+    [ "$status" = "200" ] || fail "/manage/anmelden answered HTTP $status"
+    grep -q 'name="password"' "$response" || fail "/manage/anmelden shows no login form"
+    echo "OK  Tivio login page"
+fi
 
 status=$(curl -sS -o "$response" -w '%{http_code}' "$tivio_url/addon/x/manifest.json")
 [ "$status" = "200" ] || fail "add-on manifest answered HTTP $status"

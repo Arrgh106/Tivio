@@ -107,10 +107,16 @@ async fn serve() -> anyhow::Result<()> {
 
     let listen = config.listen;
     let state = AppState::new(config, pool);
-    // Without Root: setup code into the log and the code file.
-    root::prepare_setup(&state.root, &state.db)
-        .await
-        .context("Root-Konto konnte nicht geprüft werden")?;
+    // Without Root: setup code into the log and the code file. Not fatal:
+    // the database may not be migrated yet (the AIO migrates before the
+    // start, but an older schema must not keep the service down); the
+    // first request checks again.
+    if let Err(e) = root::prepare_setup(&state.root, &state.db).await {
+        tracing::warn!(
+            error = %e,
+            "Root-Konto konnte beim Start nicht geprüft werden; erneute Prüfung bei der ersten Anfrage"
+        );
+    }
     tokio::task::spawn_blocking(root::warm_up).await?;
     let app = tivio::app(state, tivio::web::routes());
     let listener = tokio::net::TcpListener::bind(listen)

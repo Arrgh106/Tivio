@@ -51,6 +51,12 @@ impl Drop for Env {
 
 /// A service without Root (setup mode, code written to `code_file`).
 async fn env(test: &str) -> Option<Env> {
+    env_with(test, true).await
+}
+
+/// Like [`env`]; `prepare: false` skips the startup check (as when the
+/// database was not migrated yet at startup).
+async fn env_with(test: &str, prepare: bool) -> Option<Env> {
     let db_url = common::db_url(test)?;
     let guard = LOCK.lock().await;
     let pool = common::pool(&db_url).await;
@@ -67,7 +73,9 @@ async fn env(test: &str) -> Option<Env> {
     let mut config = common::config(&db_url, &gotrue.uri());
     config.setup_code_file = Some(code_file.clone());
     let state = AppState::new(config, pool.clone());
-    root::prepare_setup(&state.root, &state.db).await.unwrap();
+    if prepare {
+        root::prepare_setup(&state.root, &state.db).await.unwrap();
+    }
     let probe = Router::new().route(
         "/manage/root-probe",
         get(|root: RootSession| async move { format!("root {}", root.csrf.len()) }),
@@ -288,6 +296,51 @@ async fn setup_mode_sends_every_page_to_setup() {
         !html.contains(&read_code(&env)),
         "the page never shows the code"
     );
+}
+
+#[tokio::test]
+async fn setup_code_appears_with_the_first_request_if_startup_missed_it() {
+    let Some(env) = env_with(
+        "setup_code_appears_with_the_first_request_if_startup_missed_it",
+        false,
+    )
+    .await
+    else {
+        return;
+    };
+    assert!(!env.code_file.exists(), "no startup check");
+    let response = env
+        .app
+        .clone()
+        .oneshot(get_req("/manage/anmelden", None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), session::SETUP_PATH);
+    let code = read_code(&env);
+    // Further requests keep the same code.
+    for _ in 0..3 {
+        env.app
+            .clone()
+            .oneshot(get_req(session::SETUP_PATH, None))
+            .await
+            .unwrap();
+    }
+    assert_eq!(read_code(&env), code);
+    let response = env
+        .app
+        .clone()
+        .oneshot(setup_request(
+            "192.0.2.1",
+            &code,
+            "root",
+            PASSWORD,
+            PASSWORD,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), web::ROOT_HOME);
 }
 
 #[tokio::test]
