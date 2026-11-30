@@ -211,6 +211,7 @@ COPY aio/rootfs/ /
 RUN set -eu; \
     chmod 0755 /usr/local/lib/tivio-aio/init /usr/local/lib/tivio-aio/service \
         /usr/local/lib/tivio-aio/check /usr/local/lib/tivio-aio/migrate \
+        /usr/local/lib/tivio-aio/db-roles \
         /usr/local/lib/tivio-aio/seed-avatars /usr/local/lib/tivio-aio/healthcheck \
         /usr/local/lib/tivio-aio/tool /usr/local/bin/tivio \
         /etc/s6-overlay/s6-rc.d/*/run; \

@@ -132,8 +132,12 @@ for changed_key in JWT_SECRET ANON_KEY TIVIO_SECRET_KEY; do
     fi
     cp "$WORK/secrets.saved" "$SECRETS"
 done
-envfile_set "$SECRETS" POSTGRES_PASSWORD other-password
-[ "$(tivio_key_fingerprint "$SALT")" = "$expected" ] && pass "fingerprint ignores POSTGRES_PASSWORD (not in the data)" || fail "fingerprint covers POSTGRES_PASSWORD"
+# The database passwords are no data of a backup (roles live outside the
+# dumped schemas): a backup restores into an installation with others.
+for db_password in POSTGRES_PASSWORD TIVIO_DB_PASSWORD AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD; do
+    envfile_set "$SECRETS" "$db_password" other-password
+    [ "$(tivio_key_fingerprint "$SALT")" = "$expected" ] && pass "fingerprint ignores $db_password (not in the data)" || fail "fingerprint covers $db_password"
+done
 
 envfile_set "$SECRETS" TIVIO_SECRET_KEY generate-me
 expect_die "fingerprint refuses a missing secret" "TIVIO_SECRET_KEY is not configured" tivio_key_fingerprint "$SALT"

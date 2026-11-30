@@ -225,27 +225,57 @@ SET value = excluded.value,
 SQL
 
     # Migration 12 creates the role without a password; Tivio logs in with
-    # TIVIO_DB_PASSWORD. The password goes through stdin (printf is a shell
-    # builtin, so it never appears in a process list), is quoted by psql, and
-    # the session keeps the statement out of the server log, pgaudit and
-    # pg_stat_statements (which would otherwise store it in plain text).
-    # log_min_error_statement = panic also keeps a failing ALTER ROLE from
-    # being logged with its statement (supabase_admin is a superuser).
-    case "$tivio_db_password" in
-        *[!0-9A-Za-z]*) die "TIVIO_DB_PASSWORD may only contain letters and digits" ;;
+    # TIVIO_DB_PASSWORD.
+    tivio_set_role_password "$db_name" tivio_app TIVIO_DB_PASSWORD "$tivio_db_password"
+}
+
+# The database roles of the services and the secret that holds each one's
+# password (secrets.env). Each service logs in with its own role and
+# password; supabase_admin and postgres keep POSTGRES_PASSWORD, which no
+# service but the database gets. The Supabase initialisation gives these
+# roles POSTGRES_PASSWORD (aio/db/roles.sql); tivio_set_service_passwords
+# replaces it on every start, before the services start.
+TIVIO_SERVICE_ROLES="supabase_auth_admin:AUTH_DB_PASSWORD authenticator:REST_DB_PASSWORD supabase_storage_admin:STORAGE_DB_PASSWORD"
+
+# tivio_set_service_passwords DB_NAME: set the password of every role of
+# TIVIO_SERVICE_ROLES from its secret (the variable of that name, from
+# runtime.env). Idempotent; dies when a secret is missing.
+tivio_set_service_passwords() {
+    for service_role in $TIVIO_SERVICE_ROLES; do
+        service_role_secret=${service_role#*:}
+        service_role_value=$(eval "printf '%s' \"\${$service_role_secret-}\"")
+        tivio_secret_missing "$service_role_value" && die "$service_role_secret is not configured"
+        tivio_set_role_password "$1" "${service_role%%:*}" "$service_role_secret" "$service_role_value"
+    done
+}
+
+# tivio_set_role_password DB_NAME ROLE SECRET_NAME PASSWORD: set ROLE's
+# password (SECRET_NAME only names it in errors). The password goes through
+# stdin (printf is a shell builtin, so it never appears in a process list),
+# is quoted by psql, and the session keeps the statement out of the server
+# log, pgaudit and pg_stat_statements (which would otherwise store it in
+# plain text). log_min_error_statement = panic also keeps a failing ALTER
+# ROLE from being logged with its statement (supabase_admin is a superuser).
+tivio_set_role_password() {
+    case "$2" in
+        ""|*[!a-z_]*) die "invalid role name: $2" ;;
+    esac
+    case "$4" in
+        ""|*[!0-9A-Za-z]*) die "$3 may only contain letters and digits" ;;
     esac
     {
         printf '%s\n' "SET log_statement = 'none';" \
             "SET pgaudit.log = 'none';" \
             "SET pg_stat_statements.track_utility = off;" \
             "SET log_min_error_statement = panic;"
-        printf '\\set tivio_password %s\n' "$tivio_db_password"
-        printf '%s\n' "ALTER ROLE tivio_app WITH PASSWORD :'tivio_password';"
+        printf '\\set tivio_role %s\n' "$2"
+        printf '\\set tivio_password %s\n' "$4"
+        printf '%s\n' "ALTER ROLE :\"tivio_role\" WITH PASSWORD :'tivio_password';"
     } | tivio_psql \
         -q \
         -v ON_ERROR_STOP=1 \
         -U supabase_admin \
-        -d "$db_name"
+        -d "$1"
 }
 
 # tivio_storage_objects DB_NAME: every Storage object as one JSON line

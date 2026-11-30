@@ -32,6 +32,12 @@
 #       not handed to PUID: the start stops, the file stays as it was.
 #   A1: config-dirs.js removes the ACLs of a service directory after its
 #       owner and before its mode (traced), and none is left.
+#   P1-P5: database passwords: no service process but the database's has
+#       POSTGRES_PASSWORD (environment or command line), each service role
+#       signs in with its own password from secrets.env and refuses
+#       POSTGRES_PASSWORD, none of them is in the log; an installation from
+#       before (roles on POSTGRES_PASSWORD, secrets missing) gets them on
+#       the next start.
 # Usage: AIO_IMAGE=tivio:local tests/aio-config-hardening.sh
 # Needs docker and a built image (aio/build.sh --load). Uses alpine:3.20 to
 # remove files owned by the container's users.
@@ -78,9 +84,79 @@ ok "I1 former Compose keys skipped with a warning each" "3" "$(docker logs "$NAM
 ok "I1 warnings name the keys only" "0" "$(docker logs "$NAME" 2>&1 | grep -c '/config/evil')"
 ok "allowed override still applies (GoTrue)" "GOTRUE_SMTP_SENDER_NAME=OverrideCheck" "$(docker exec -u tivio-auth "$NAME" sh -c 'pid=$(ps -o pid,user | awk "\$2 ~ /^tivio-au/ {print \$1; exit}"); tr "\0" "\n" < /proc/$pid/environ | grep ^GOTRUE_SMTP_SENDER_NAME=')"
 ok "PATH of the migrate script's world unchanged (tivio env)" "PATH=/command:/nix/var/nix/profiles/default/bin:/usr/lib/postgresql/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "$(docker exec -u tivio-tivio "$NAME" sh -c 'pid=$(ps -o pid,user | awk "\$2 ~ /^tivio-ti/ {print \$1; exit}"); tr "\0" "\n" < /proc/$pid/environ | grep ^PATH=')"
-docker stop -t 30 "$NAME" >/dev/null; docker start "$NAME" >/dev/null
+
+# P1-P5: database passwords. POSTGRES_PASSWORD (supabase_admin and postgres,
+# superusers) reaches the database service alone; GoTrue, PostgREST, Storage
+# and Tivio log in with their own roles and passwords from secrets.env.
+# secret KEY: a value of secrets.env (read as root in a helper container).
+secret() { docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "grep '^$1=' /config/secrets.env | tail -n 1 | cut -d= -f2-"; }
+# service_processes USER: the environment and command line of every process
+# of USER (read as that user: root may not read them without
+# CAP_SYS_PTRACE), one "== PID" header each; not the reading shell itself.
+# Not tivio-caddy: Caddy has a file capability (ports 80/443), so its
+# processes are not dumpable and not even their own user reads their
+# environment; tests/unit-aio-env.sh pins what gateway and caddy get.
+service_processes() {
+    docker exec -u "$1" "$NAME" sh -c 'me=$(id -u); for d in /proc/[0-9]*; do [ "${d#/proc/}" != "$$" ] || continue; [ "$(stat -c %u "$d" 2>/dev/null)" = "$me" ] || continue; echo "== ${d#/proc/}"; tr "\0" "\n" < "$d/environ" 2>/dev/null; tr "\0" " " < "$d/cmdline" 2>/dev/null; echo; done'
+}
+# role_logins: for each service role, "ROLE=OWN,ADMIN": OWN is the role's
+# current_user with its own secret, ADMIN whether POSTGRES_PASSWORD signs it
+# in, both over TCP on loopback (where the services connect).
+role_logins() {
+    docker exec "$NAME" sh -c '
+        get() { grep "^$1=" /config/secrets.env | tail -n 1 | cut -d= -f2-; }
+        admin=$(get POSTGRES_PASSWORD)
+        for pair in supabase_auth_admin:AUTH_DB_PASSWORD authenticator:REST_DB_PASSWORD supabase_storage_admin:STORAGE_DB_PASSWORD tivio_app:TIVIO_DB_PASSWORD; do
+            role=${pair%%:*}
+            own=$(PGPASSWORD=$(get "${pair#*:}") psql -w -h 127.0.0.1 -U "$role" -d postgres -Atc "select current_user" 2>/dev/null) || own=refused
+            if PGPASSWORD=$admin psql -w -h 127.0.0.1 -U "$role" -d postgres -Atc "select 1" >/dev/null 2>&1; then a=admin-accepted; else a=admin-refused; fi
+            printf "%s=%s,%s " "$role" "$own" "$a"
+        done'
+}
+expected_logins="supabase_auth_admin=supabase_auth_admin,admin-refused authenticator=authenticator,admin-refused supabase_storage_admin=supabase_storage_admin,admin-refused tivio_app=tivio_app,admin-refused "
+admin_password=$(secret POSTGRES_PASSWORD)
+ok "P1 POSTGRES_PASSWORD is set" "48" "${#admin_password}"
+for service_user in tivio-auth:AUTH_DB_PASSWORD tivio-rest:REST_DB_PASSWORD tivio-storage:STORAGE_DB_PASSWORD tivio-tivio:TIVIO_DB_PASSWORD tivio-functions: tivio-imgproxy:; do
+    processes=$(service_processes "${service_user%%:*}")
+    own_password=""
+    [ -z "${service_user#*:}" ] || own_password=$(secret "${service_user#*:}")
+    own="none"
+    if [ -n "$own_password" ]; then
+        own=$(printf '%s\n' "$processes" | grep -qF "$own_password" && echo own || echo missing)
+    fi
+    ok "P1 ${service_user%%:*}: runs, has no POSTGRES_PASSWORD (environment, command line)${own_password:+, has its own password}" \
+        "running|0|$([ -n "$own_password" ] && echo own || echo none)" \
+        "$([ "$(printf '%s\n' "$processes" | grep -c '^== ')" -gt 0 ] && echo running || echo none)|$(printf '%s\n' "$processes" | grep -cF "$admin_password")|$own"
+done
+ok "P2 each service role signs in with its own password, not with POSTGRES_PASSWORD" "$expected_logins" "$(role_logins)"
+ok "P3 the database passwords are 48 hex digits and all different" "5|5" "$(for key in POSTGRES_PASSWORD AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD TIVIO_DB_PASSWORD; do secret "$key"; done | grep -cx '[0-9a-f]\{48\}')|$(for key in POSTGRES_PASSWORD AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD TIVIO_DB_PASSWORD; do secret "$key"; done | sort -u | wc -l | tr -d ' ')"
+db_secrets_in_log() {
+    log=$(docker logs "$NAME" 2>&1)
+    for key in POSTGRES_PASSWORD AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD TIVIO_DB_PASSWORD; do
+        value=$(secret "$key")
+        [ -n "$value" ] && printf '%s' "$log" | grep -qF "$value" && echo "$key"
+    done
+}
+ok "P4 no database password in the log" "" "$(db_secrets_in_log)"
+docker exec "$NAME" sh -c '
+    PGPASSWORD=$(grep "^POSTGRES_PASSWORD=" /config/secrets.env | tail -n 1 | cut -d= -f2-) && export PGPASSWORD
+    printf "%s\n" "\\set pw $PGPASSWORD" "ALTER ROLE supabase_auth_admin PASSWORD :'"'"'pw'"'"';" "ALTER ROLE authenticator PASSWORD :'"'"'pw'"'"';" "ALTER ROLE supabase_storage_admin PASSWORD :'"'"'pw'"'"';" |
+        psql -q -h /var/run/postgresql -U supabase_admin -d postgres -v ON_ERROR_STOP=1'
+ok "P5 setup: the roles have POSTGRES_PASSWORD again (as before this version)" "admin-accepted" "$(role_logins | tr ' ' '\n' | grep '^supabase_auth_admin=' | cut -d, -f2)"
+docker stop -t 30 "$NAME" >/dev/null
+# P5: an installation from before these secrets: secrets.env without them,
+# the roles still with POSTGRES_PASSWORD (as the first initialisation and
+# every older version left them). The next start generates the secrets and
+# moves the roles to them before the services start.
+old_auth_password=$(secret AUTH_DB_PASSWORD)
+docker run --rm -v "$CFG:/config" alpine:3.20 sh -c "sed -i '/^AUTH_DB_PASSWORD=/d; /^REST_DB_PASSWORD=/d; /^STORAGE_DB_PASSWORD=/d' /config/secrets.env && chown 99:100 /config/secrets.env"
+docker start "$NAME" >/dev/null
 until [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME")" = healthy ] || [ "$(docker inspect -f '{{.State.Status}}' "$NAME")" != running ]; do sleep 2; done
 ok "restart healthy, still no planted program ran" "running healthy|" "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$NAME")|$(ls "$CFG" | grep PWNED)"
+ok "P5 the missing database passwords were generated (names only in the log)" "1|3" "$(docker logs "$NAME" 2>&1 | grep -c 'generated secrets in /config/secrets.env: AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD$')|$(for key in AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD; do secret "$key"; done | grep -cx '[0-9a-f]\{48\}')"
+ok "P5 GoTrue's role has a new password" "new" "$([ "$(secret AUTH_DB_PASSWORD)" != "$old_auth_password" ] && echo new || echo same)"
+ok "P5 each service role signs in with its own password, not with POSTGRES_PASSWORD" "$expected_logins" "$(role_logins)"
+ok "P5 no database password in the log" "" "$(db_secrets_in_log)"
 docker stop -t 30 "$NAME" >/dev/null
 
 # S1: secrets.env belongs to PUID and is untrusted too. Hostile lines next to

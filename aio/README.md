@@ -58,13 +58,22 @@ to the matching service, as in its own container.
 ### s6 services (`aio/rootfs/etc/s6-overlay/s6-rc.d`)
 
 ```
-init (oneshot) -> db -> auth, rest, imgproxy, gateway
-                        rest + imgproxy -> storage
+init (oneshot) -> db -> imgproxy, gateway
+                   db -> db-roles (oneshot) -> auth, rest
+                        rest + imgproxy + db-roles -> storage
                         gateway -> functions
                all of them -> migrate (oneshot) -> tivio -> seed-avatars (oneshot) -> caddy
 ```
 
 - `init`: `/config` layout and owners, secrets, settings, `/etc/hosts`.
+- `db-roles`: `tivio_set_service_passwords` (`aio/lib/instance.sh`): the
+  roles of GoTrue (`supabase_auth_admin`), PostgREST (`authenticator`) and
+  Storage (`supabase_storage_admin`) get their own passwords from
+  `secrets.env` (`AUTH_`, `REST_`, `STORAGE_DB_PASSWORD`) on every start,
+  before those services start, as `supabase_admin` on the socket. The
+  Supabase initialisation gave them `POSTGRES_PASSWORD`; only the `db`
+  service gets that one now (for `supabase_admin`/`postgres`), and the
+  functions no longer get `SUPABASE_DB_URL`.
 - Longruns start through `service NAME` (`usr/local/lib/tivio-aio/service`)
   with `env -i` and only the variables that service needs
   (`tests/unit-aio-env.expected`), as their own user (`tivio-auth`,
@@ -139,7 +148,8 @@ unset. The result is
 `/config/secrets.env` holds the deployment secrets (`aio/lib/secrets.sh`:
 `POSTGRES_PASSWORD`, `JWT_SECRET`, `ANON_KEY`,
 `SERVICE_ROLE_KEY`, `S3_PROTOCOL_ACCESS_KEY_*`, `TIVIO_SECRET_KEY`,
-`TIVIO_DB_PASSWORD`). On the first start they come from container variables
+`TIVIO_DB_PASSWORD`, `AUTH_DB_PASSWORD`, `REST_DB_PASSWORD`,
+`STORAGE_DB_PASSWORD`). On the first start they come from container variables
 or `/config/import.env` (the `secrets.env` of another installation); only
 missing ones are generated
 with the same code (`tivio_fill_secrets`). Present API keys must be signed

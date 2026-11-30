@@ -15,7 +15,10 @@
 #     catalog avatars included), tivio doctor. The database: every extension
 #     at the version of the new image (tivio_update_extensions), the API
 #     roles' settings as before, supabase_admin needs its password on the
-#     Unix socket too.
+#     Unix socket too. The database passwords: the previous version's
+#     services shared POSTGRES_PASSWORD; now secrets.env has a password per
+#     service, each role signs in with its own and no longer with
+#     POSTGRES_PASSWORD, and no service process but the database's has it.
 #  3. The data of the old version: the account signs in with its password,
 #     its access and refresh token and the Tivio session still work (devices
 #     stay signed in), its add-ons and profile, the Storage file, the object
@@ -24,7 +27,8 @@
 #  4. Backup and restore with the new image: a new backup restores the
 #     deleted account and file; the backup of the old version restores too
 #     when it has the same migration count, otherwise the restore refuses it
-#     before any change.
+#     before any change. Afterwards every service role still signs in with
+#     its own password.
 #
 # The previous image is pinned by digest: the manifest index (linux/amd64 and
 # linux/arm64) of ghcr.io/arrgh106/tivio at commit cb16298 (supabase/postgres
@@ -154,6 +158,47 @@ role_settings() {
     aio_sql "select r.rolname || ' ' || array_to_string(s.setconfig, ',') from pg_db_role_setting s join pg_roles r on r.oid = s.setrole where r.rolname in ('authenticator', 'anon', 'authenticated', 'service_role') and s.setdatabase = 0 order by 1"
 }
 
+# role_logins: for each service role, "ROLE=OWN,ADMIN" over TCP on loopback
+# (where the services connect): OWN is current_user with the role's own
+# secret from secrets.env (none: that secret does not exist), ADMIN whether
+# POSTGRES_PASSWORD signs it in.
+role_logins() {
+    docker exec "$AIO_NAME" sh -c '
+        get() { grep "^$1=" /config/secrets.env | tail -n 1 | cut -d= -f2-; }
+        admin=$(get POSTGRES_PASSWORD)
+        for pair in supabase_auth_admin:AUTH_DB_PASSWORD authenticator:REST_DB_PASSWORD supabase_storage_admin:STORAGE_DB_PASSWORD; do
+            role=${pair%%:*}
+            own_password=$(get "${pair#*:}")
+            if [ -z "$own_password" ]; then
+                own=none
+            else
+                own=$(PGPASSWORD=$own_password psql -w -h 127.0.0.1 -U "$role" -d postgres -Atc "select current_user" 2>/dev/null) || own=refused
+            fi
+            if PGPASSWORD=$admin psql -w -h 127.0.0.1 -U "$role" -d postgres -Atc "select 1" >/dev/null 2>&1; then a=admin-accepted; else a=admin-refused; fi
+            printf "%s=%s,%s " "$role" "$own" "$a"
+        done'
+}
+separate_logins="supabase_auth_admin=supabase_auth_admin,admin-refused authenticator=authenticator,admin-refused supabase_storage_admin=supabase_storage_admin,admin-refused "
+
+# admin_password_holders: the service users (not root, not postgres) with a
+# process whose environment or command line holds POSTGRES_PASSWORD; each
+# user reads its own processes (root may not without CAP_SYS_PTRACE), the
+# password is compared here.
+# Not tivio-caddy: Caddy has a file capability (ports 80/443), so its
+# processes are not dumpable and not even their own user reads their
+# environment; tests/unit-aio-env.sh pins what gateway and caddy get.
+admin_password_holders() {
+    holders_password=$(env_value POSTGRES_PASSWORD)
+    [ -n "$holders_password" ] || fail "no POSTGRES_PASSWORD in the resolved settings"
+    for holders_user in tivio-auth tivio-rest tivio-storage tivio-imgproxy tivio-functions tivio-tivio; do
+        holders_processes=$(docker exec -u "$holders_user" "$AIO_NAME" sh -c 'me=$(id -u); for d in /proc/[0-9]*; do [ "${d#/proc/}" != "$$" ] || continue; [ "$(stat -c %u "$d" 2>/dev/null)" = "$me" ] || continue; echo "== ${d#/proc/}"; tr "\0" "\n" < "$d/environ" 2>/dev/null; tr "\0" " " < "$d/cmdline" 2>/dev/null; echo; done')
+        printf '%s\n' "$holders_processes" | grep -q '^== ' || fail "no process of $holders_user"
+        if printf '%s\n' "$holders_processes" | grep -qF "$holders_password"; then
+            printf '%s ' "$holders_user"
+        fi
+    done
+}
+
 # tivio_signed_in COOKIE: the login page sends signed-in sessions on to the
 # overview (303), everyone else gets the form (200).
 tivio_signed_in() {
@@ -211,6 +256,8 @@ printf '%s' "$previous_graphql" | jq -e '.data.__typename == "Query"' >/dev/null
     fail "/graphql/v1 on the previous version: $previous_graphql"
 previous_role_settings=$(role_settings)
 [ -n "$previous_role_settings" ] || fail "no role settings on the previous version"
+[ "$(role_logins)" = "supabase_auth_admin=none,admin-accepted authenticator=none,admin-accepted supabase_storage_admin=none,admin-accepted " ] ||
+    fail "the previous version's service roles do not share POSTGRES_PASSWORD as expected: $(role_logins)"
 
 docker exec -u tivio-storage "$AIO_NAME" sh -c "printf 'upgrade fixture' > /var/lib/storage/$sentinel"
 object_path="avatars/aio-upgrade-$stamp.png"
@@ -278,6 +325,21 @@ if output=$(docker exec -u tivio-storage "$AIO_NAME" psql -w -h /var/run/postgre
 fi
 printf '%s' "$output" | grep -q 'password' || fail "socket sign-in of supabase_admin refused for another reason: $output"
 pass "supabase_admin on the Unix socket only with its password"
+
+for key in AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD; do
+    printf '%s' "$(env_value "$key")" | grep -qx '[0-9a-f]\{48\}' || fail "$key was not generated with the upgrade"
+done
+[ "$(for key in POSTGRES_PASSWORD AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD TIVIO_DB_PASSWORD; do env_value "$key"; done | sort -u | wc -l | tr -d ' ')" = 5 ] ||
+    fail "the database passwords are not all different"
+docker logs "$AIO_NAME" 2>&1 | grep -q 'generated secrets in /config/secrets.env: AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD$' ||
+    fail "the start did not report the generated database passwords"
+for key in POSTGRES_PASSWORD AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD TIVIO_DB_PASSWORD; do
+    docker logs "$AIO_NAME" 2>&1 | grep -qF "$(env_value "$key")" && fail "$key is in the log"
+done
+[ "$(role_logins)" = "$separate_logins" ] || fail "service roles after the upgrade: $(role_logins)"
+holders=$(admin_password_holders)
+[ -z "$holders" ] || fail "service processes with POSTGRES_PASSWORD after the upgrade: $holders"
+pass "own database password per service (generated, not logged); the roles refuse POSTGRES_PASSWORD, no service process has it"
 
 # --- 3. The data of the previous version ----------------------------------------
 
@@ -359,6 +421,9 @@ else
     docker exec "$AIO_NAME" /usr/local/lib/tivio-aio/healthcheck >/dev/null || fail "refused restore stopped the services"
     pass "backup of the previous version ($old_count migrations) refused before any change"
 fi
+
+[ "$(role_logins)" = "$separate_logins" ] || fail "service roles after the restores: $(role_logins)"
+pass "every service role signs in with its own password after the restores"
 
 docker exec "$AIO_NAME" /usr/local/lib/tivio-aio/healthcheck >/dev/null || fail "AIO not healthy after the test"
 echo "OK  upgrade $previous_commit -> $(git rev-parse --short HEAD 2>/dev/null || echo this checkout): data, sign-in, avatars, backup and restore"

@@ -165,6 +165,18 @@ for read_key in $(grep -v '^[[:space:]]*#' "$SERVICE_SCRIPT" | grep -oE '\$\{?[A
     failures=$((failures + 1))
 done
 
+# POSTGRES_PASSWORD (supabase_admin, postgres: superusers) reaches the
+# database service only; every other service has its own role and password.
+admin_leaks=$(grep -v '^[a-z]* [a-z]* db ' "$WORK/actual" | grep 'value-of-POSTGRES_PASSWORD' || true)
+if [ -n "$admin_leaks" ]; then
+    printf '%s\n' "$admin_leaks" | sed 's/^/FAIL POSTGRES_PASSWORD outside the database service: /'
+    failures=$((failures + 1))
+fi
+grep -q '^distinct external db PGPASSWORD=value-of-POSTGRES_PASSWORD$' "$WORK/actual" || {
+    echo "FAIL the database service does not get POSTGRES_PASSWORD"
+    failures=$((failures + 1))
+}
+
 if [ "$update" -eq 1 ]; then
     {
         echo "# Written by ./tests/unit-aio-env.sh --update: SETTINGS MODE SERVICE KEY=value"

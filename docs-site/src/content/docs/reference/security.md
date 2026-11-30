@@ -39,6 +39,9 @@ Please do not open a public issue for security problems.
 All services of the container listen on loopback inside the container; only
 its Caddy is reachable from outside, on port `80` (and `443` in HTTPS mode).
 Each service runs as its own non-root user. Postgres is never published.
+Each service also signs in to the database with its own role and password;
+only the database service knows the administrators' password
+(`POSTGRES_PASSWORD`).
 
 - **Client addresses.** In proxy mode Tivio trusts `X-Forwarded-For` over two
   hops, your proxy and its own Caddy. A client that reaches the container's

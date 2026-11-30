@@ -175,7 +175,8 @@ authoritative: a container variable with a different value stops the start.
 | `JWT_SECRET` | Signs all tokens. |
 | `ANON_KEY` | The publishable key for the apps (`tivio credentials`). Public client configuration. |
 | `SERVICE_ROLE_KEY` | Administrative key. Keep it on the server. |
-| `POSTGRES_PASSWORD` | Password of the database. |
+| `POSTGRES_PASSWORD` | Password of the database administrators (`supabase_admin`, `postgres`). Only the database service gets it. |
+| `AUTH_DB_PASSWORD`, `REST_DB_PASSWORD`, `STORAGE_DB_PASSWORD` | Passwords of the database roles of Auth (`supabase_auth_admin`), the REST API (`authenticator`) and Storage (`supabase_storage_admin`). Each start sets them in the database. |
 | `S3_PROTOCOL_ACCESS_KEY_ID`, `S3_PROTOCOL_ACCESS_KEY_SECRET` | Keys of Storage's S3 protocol. |
 
 Back up `secrets.env` separately from the backups, see

@@ -181,7 +181,8 @@ Datei: Eine Container-Variable mit einem anderen Wert verhindert den Start.
 | `JWT_SECRET` | Signiert alle Tokens. |
 | `ANON_KEY` | Der Publishable Key für die Apps (`tivio credentials`). Öffentliche Client-Konfiguration. |
 | `SERVICE_ROLE_KEY` | Verwaltungsschlüssel. Bleibt auf dem Server. |
-| `POSTGRES_PASSWORD` | Passwort der Datenbank. |
+| `POSTGRES_PASSWORD` | Passwort der Datenbank-Administratoren (`supabase_admin`, `postgres`). Nur der Datenbankdienst bekommt es. |
+| `AUTH_DB_PASSWORD`, `REST_DB_PASSWORD`, `STORAGE_DB_PASSWORD` | Passwörter der Datenbankrollen von Auth (`supabase_auth_admin`), REST-API (`authenticator`) und Storage (`supabase_storage_admin`). Jeder Start setzt sie in der Datenbank. |
 | `S3_PROTOCOL_ACCESS_KEY_ID`, `S3_PROTOCOL_ACCESS_KEY_SECRET` | Schlüssel des S3-Protokolls von Storage. |
 
 Sichere `secrets.env` getrennt von den Sicherungen, siehe

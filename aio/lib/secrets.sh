@@ -10,7 +10,7 @@
 # credentials.
 
 # The deployment secrets, as in aio/defaults.env.
-TIVIO_SECRET_NAMES="POSTGRES_PASSWORD JWT_SECRET ANON_KEY SERVICE_ROLE_KEY S3_PROTOCOL_ACCESS_KEY_ID S3_PROTOCOL_ACCESS_KEY_SECRET TIVIO_SECRET_KEY TIVIO_DB_PASSWORD"
+TIVIO_SECRET_NAMES="POSTGRES_PASSWORD JWT_SECRET ANON_KEY SERVICE_ROLE_KEY S3_PROTOCOL_ACCESS_KEY_ID S3_PROTOCOL_ACCESS_KEY_SECRET TIVIO_SECRET_KEY TIVIO_DB_PASSWORD AUTH_DB_PASSWORD REST_DB_PASSWORD STORAGE_DB_PASSWORD"
 
 # tivio_secret_missing VALUE: true for an empty value or the placeholder.
 tivio_secret_missing() {
@@ -97,7 +97,11 @@ tivio_fill_secrets() {
 
     # Tivio: TIVIO_SECRET_KEY encrypts stored source credentials and session
     # cookies (64 hex), TIVIO_DB_PASSWORD is the tivio_app role's (48 hex).
-    for fill_secret in POSTGRES_PASSWORD:24 S3_PROTOCOL_ACCESS_KEY_ID:16 S3_PROTOCOL_ACCESS_KEY_SECRET:32 TIVIO_SECRET_KEY:32 TIVIO_DB_PASSWORD:24; do
+    # AUTH_DB_PASSWORD, REST_DB_PASSWORD and STORAGE_DB_PASSWORD are the
+    # database roles of GoTrue, PostgREST and Storage (48 hex each,
+    # tivio_set_service_passwords in instance.sh); POSTGRES_PASSWORD stays
+    # supabase_admin's and postgres's, which no service but the database gets.
+    for fill_secret in POSTGRES_PASSWORD:24 S3_PROTOCOL_ACCESS_KEY_ID:16 S3_PROTOCOL_ACCESS_KEY_SECRET:32 TIVIO_SECRET_KEY:32 TIVIO_DB_PASSWORD:24 AUTH_DB_PASSWORD:24 REST_DB_PASSWORD:24 STORAGE_DB_PASSWORD:24; do
         tivio_fill_secret "$fill_file" "${fill_secret%%:*}" "${fill_secret#*:}"
         if [ "$tivio_secret_generated" -eq 1 ]; then
             tivio_generated_secrets="$tivio_generated_secrets ${fill_secret%%:*}"

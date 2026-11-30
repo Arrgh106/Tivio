@@ -42,7 +42,9 @@ Issue.
 Alle Dienste des Containers lauschen im Container auf Loopback; von außen
 erreichbar ist nur sein Caddy, auf Port `80` (und im HTTPS-Modus `443`). Jeder
 Dienst läuft als eigener Benutzer ohne Root-Rechte. Postgres wird nie
-veröffentlicht.
+veröffentlicht. Jeder Dienst meldet sich außerdem mit einer eigenen Rolle und
+einem eigenen Passwort an der Datenbank an; das Passwort der Administratoren
+(`POSTGRES_PASSWORD`) kennt nur der Datenbankdienst.
 
 - **Client-Adressen.** Im Proxy-Modus vertraut Tivio `X-Forwarded-For` über
   zwei Stationen, deinem Proxy und seinem eigenen Caddy. Ein Client, der den

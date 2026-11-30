@@ -1,0 +1,15 @@
+#!/bin/sh
+# s6-rc oneshot "db-roles": the passwords of the services' database roles
+# (aio/lib/instance.sh: tivio_set_service_passwords), as supabase_admin on
+# the Unix socket. Runs once the database is ready and before GoTrue,
+# PostgREST and Storage start, which log in with these roles: each with its
+# own password from secrets.env, none with POSTGRES_PASSWORD. On every
+# start: an installation that still has the shared password (created before
+# these secrets existed, or freshly initialised) gets its own ones here.
+# Secret values are never printed.
+set -eu
+. /usr/local/lib/tivio-aio/common.sh
+load_runtime_env
+
+tivio_set_service_passwords "$POSTGRES_DB"
+info "database roles of the services have their own passwords"
