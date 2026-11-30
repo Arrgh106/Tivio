@@ -442,13 +442,30 @@ impl LoginLimiter {
     }
 
     pub fn try_begin_at(&self, ip: IpAddr, email: &str, now: Instant) -> Option<LoginAttempt<'_>> {
-        let email = email_hash(email);
+        self.begin(ip, Some(email), now)
+    }
+
+    /// Reserves an attempt against the per-client counter only (no
+    /// per-(client, e-mail) and no per-e-mail counter): for logins that have
+    /// their own limiter (Root) but must not get a second client budget.
+    pub fn try_begin_client(&self, ip: IpAddr) -> Option<LoginAttempt<'_>> {
+        self.try_begin_client_at(ip, Instant::now())
+    }
+
+    pub fn try_begin_client_at(&self, ip: IpAddr, now: Instant) -> Option<LoginAttempt<'_>> {
+        self.begin(ip, None, now)
+    }
+
+    fn begin(&self, ip: IpAddr, email: Option<&str>, now: Instant) -> Option<LoginAttempt<'_>> {
+        let email = email.map(email_hash);
+        let per_email = self.per_email && email.is_some();
         // Client counter first: if only one new counter fits, it is the one
         // that also catches spraying across e-mail addresses.
         let keys = [
-            Key::Client(client_group(ip)),
-            Key::Pair(pair_group(ip), email),
+            Some(Key::Client(client_group(ip))),
+            email.map(|email| Key::Pair(pair_group(ip), email)),
         ];
+        let present: Vec<Key> = keys.iter().flatten().copied().collect();
         let mut guard = self.lock();
         let state = &mut *guard;
         let clients = &mut state.clients;
@@ -457,10 +474,11 @@ impl LoginLimiter {
         emails.sweep_if_due(now, self.max_emails);
 
         let mut limited = false;
-        for key in keys {
+        for &key in &present {
             limited |= clients.check(key, now) == Some(true);
         }
-        if self.per_email
+        if per_email
+            && let Some(email) = email
             && let Some(attempts) = emails.counters.get_mut(&email)
         {
             prune(attempts, EMAIL_LIMIT, now);
@@ -470,12 +488,13 @@ impl LoginLimiter {
             return None;
         }
 
-        let missing = keys
+        let missing = present
             .iter()
             .filter(|key| !clients.counters.contains_key(key))
             .count();
-        let mut room = clients.make_room(missing, &keys, now, self.max_keys);
+        let mut room = clients.make_room(missing, &present, now, self.max_keys);
         let counted = keys.map(|key| {
+            let key = key?;
             if clients.counters.contains_key(&key) {
                 Some(key)
             } else if room > 0 {
@@ -485,10 +504,16 @@ impl LoginLimiter {
                 None
             }
         });
-        let email_counted = self.per_email
-            && (emails.counters.contains_key(&email) || emails.counters.len() < self.max_emails);
+        let all_counted = keys
+            .iter()
+            .zip(&counted)
+            .all(|(key, counted)| key.is_none() || counted.is_some());
+        let email_counted = per_email
+            && email.is_some_and(|email| {
+                emails.counters.contains_key(&email) || emails.counters.len() < self.max_emails
+            });
 
-        let overflow = counted.contains(&None) || (self.per_email && !email_counted);
+        let overflow = !all_counted || (per_email && !email_counted);
         if overflow {
             let warned = state.last_warning;
             if warned.is_none_or(|t| now.saturating_duration_since(t) >= WARN_INTERVAL) {
@@ -506,13 +531,14 @@ impl LoginLimiter {
         for key in counted.into_iter().flatten() {
             state.clients.add(key, now);
         }
-        if email_counted {
+        let email = email.filter(|_| email_counted);
+        if let Some(email) = email {
             state.emails.counters.entry(email).or_default().push(now);
         }
         Some(LoginAttempt {
             limiter: self,
             keys: counted,
-            email: email_counted.then_some(email),
+            email,
             overflow,
             at: now,
         })
@@ -581,6 +607,25 @@ mod tests {
         assert!(limiter.try_begin_at(ip(251), "root", start).is_none());
         limiter.clear();
         assert!(limiter.try_begin_at(ip(251), "root", start).is_some());
+    }
+
+    #[test]
+    fn client_only_attempts_share_the_client_budget() {
+        let limiter = LoginLimiter::new();
+        let start = Instant::now();
+        // 25 attempts through the client counter alone, 25 with e-mails.
+        for _ in 0..25 {
+            drop(limiter.try_begin_client_at(ip(7), start).expect("allowed"));
+        }
+        for i in 0..25 {
+            fail(&limiter, ip(7), &format!("u{i}@b.de"), start);
+        }
+        assert!(limiter.try_begin_client_at(ip(7), start).is_none());
+        assert!(limiter.try_begin_at(ip(7), "x@b.de", start).is_none());
+        // No e-mail or pair counter was created by client-only attempts.
+        assert!(limiter.try_begin_client_at(ip(8), start).is_some());
+        let state = limiter.lock();
+        assert_eq!(state.emails.counters.len(), 25);
     }
 
     #[test]

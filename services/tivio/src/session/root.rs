@@ -15,16 +15,19 @@
 //! line; whoever knows it creates Root on `/manage/einrichtung`
 //! (`crate::web::setup`).
 
+use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use axum::http::{HeaderMap, header};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use tokio::sync::Semaphore;
 
 use super::LoginLimiter;
 
@@ -90,12 +93,19 @@ pub fn hash_password(password: &str) -> String {
 /// At most this many Argon2 computations run at once (each takes 19 MiB);
 /// more requests wait for a permit.
 const HASH_PERMITS: usize = 4;
-static HASHING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(HASH_PERMITS);
+static HASHING: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(HASH_PERMITS)));
 
-/// Runs Argon2 work off the async workers, within the global limit.
+/// Runs Argon2 work off the async workers, within the global limit. The
+/// permit moves into the blocking task: a caller that gives up (client gone,
+/// request cancelled) cannot free it while the computation still runs.
 async fn argon2_work<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    let _permit = HASHING.acquire().await.ok()?;
-    tokio::task::spawn_blocking(work).await.ok()
+    let permit = Arc::clone(&HASHING).acquire_owned().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .ok()
 }
 
 /// [`hash_password`] within the global limit of concurrent Argon2 work.
@@ -383,6 +393,102 @@ pub fn csrf_basis(token: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Soft brake over all clients
+// ---------------------------------------------------------------------------
+
+/// Failed Root logins (from any client) in [`SOFT_BRAKE_WINDOW`] before the
+/// soft brake starts.
+pub const SOFT_BRAKE_AFTER: usize = 20;
+pub const SOFT_BRAKE_WINDOW: Duration = Duration::from_secs(15 * 60);
+/// Extra wait per failure beyond [`SOFT_BRAKE_AFTER`] ...
+pub const SOFT_BRAKE_STEP: Duration = Duration::from_millis(100);
+/// ... up to this much.
+pub const SOFT_BRAKE_MAX: Duration = Duration::from_secs(5);
+/// Failures kept at most (the delay is at its maximum long before).
+const SOFT_BRAKE_KEEP: usize = 1_000;
+
+/// Slows down guessing the Root password from many clients at once, without
+/// ever refusing an attempt: after [`SOFT_BRAKE_AFTER`] failures in the
+/// window, every Root login waits a little longer before its password is
+/// checked (at most [`SOFT_BRAKE_MAX`]), so the operator always gets in.
+#[derive(Default)]
+pub struct SoftBrake {
+    state: Mutex<SoftBrakeState>,
+}
+
+#[derive(Default)]
+struct SoftBrakeState {
+    /// Ascending.
+    failures: VecDeque<Instant>,
+    warned_at: Option<Instant>,
+}
+
+impl SoftBrakeState {
+    fn prune(&mut self, now: Instant) {
+        while self
+            .failures
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= SOFT_BRAKE_WINDOW)
+        {
+            self.failures.pop_front();
+        }
+    }
+}
+
+impl SoftBrake {
+    fn lock(&self) -> std::sync::MutexGuard<'_, SoftBrakeState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// How long a Root login waits now before its password is checked.
+    pub fn delay(&self) -> Duration {
+        self.delay_at(Instant::now())
+    }
+
+    pub fn delay_at(&self, now: Instant) -> Duration {
+        let mut state = self.lock();
+        state.prune(now);
+        let over = (state.failures.len() + 1).saturating_sub(SOFT_BRAKE_AFTER);
+        SOFT_BRAKE_STEP
+            .saturating_mul(u32::try_from(over).unwrap_or(u32::MAX))
+            .min(SOFT_BRAKE_MAX)
+    }
+
+    /// Counts a failed Root login; logs one warning (no names, no
+    /// passwords) per window once the brake is on.
+    pub fn failure(&self) {
+        if self.failure_at(Instant::now()) {
+            tracing::warn!(
+                "Viele fehlgeschlagene Root-Anmeldungen: Root-Anmeldungen werden verlangsamt"
+            );
+        }
+    }
+
+    /// Like [`SoftBrake::failure`]; `true` if the warning is due.
+    pub fn failure_at(&self, now: Instant) -> bool {
+        let mut state = self.lock();
+        state.prune(now);
+        state.failures.push_back(now);
+        if state.failures.len() > SOFT_BRAKE_KEEP {
+            state.failures.pop_front();
+        }
+        let due = state.failures.len() >= SOFT_BRAKE_AFTER
+            && state
+                .warned_at
+                .is_none_or(|t| now.saturating_duration_since(t) >= SOFT_BRAKE_WINDOW);
+        if due {
+            state.warned_at = Some(now);
+        }
+        due
+    }
+
+    /// Forgets all failures (the password was reset).
+    pub fn clear(&self) {
+        *self.lock() = SoftBrakeState::default();
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Setup mode
 // ---------------------------------------------------------------------------
 
@@ -404,6 +510,9 @@ pub struct RootState {
     /// over all clients, so nobody can keep the one Root locked out. Cleared
     /// when the password changes (see [`RootState::sync_login_brake`]).
     pub login_limiter: LoginLimiter,
+    /// Slows Root logins down after many failures from all clients together
+    /// (never refuses). Cleared with the login brake.
+    pub soft_brake: SoftBrake,
     /// The password marker the login brake was last checked against.
     brake_marker: Mutex<Option<String>>,
 }
@@ -419,6 +528,7 @@ impl RootState {
             code_file,
             setup_limiter: LoginLimiter::clients_only(),
             login_limiter: LoginLimiter::clients_only(),
+            soft_brake: SoftBrake::default(),
             brake_marker: Mutex::new(None),
         }
     }
@@ -431,6 +541,7 @@ impl RootState {
         let mut seen = self.brake_marker.lock().expect("brake marker lock");
         if seen.is_some() && *seen != current {
             self.login_limiter.clear();
+            self.soft_brake.clear();
             tracing::info!("Root-Passwort geändert: Anmeldebremse für Root zurückgesetzt");
         }
         *seen = current;
@@ -610,6 +721,60 @@ mod tests {
         assert!(!state.check_code(&generate_code()));
         state.finish_setup();
         assert!(!state.check_code(&code), "invalid after setup");
+    }
+
+    #[test]
+    fn soft_brake_slows_down_but_never_refuses() {
+        let brake = SoftBrake::default();
+        let start = Instant::now();
+        for i in 0..SOFT_BRAKE_AFTER - 1 {
+            assert_eq!(brake.delay_at(start), Duration::ZERO, "{i}");
+            assert!(!brake.failure_at(start));
+        }
+        // The 20th failure turns it on, with one warning per window.
+        assert!(brake.failure_at(start));
+        assert_eq!(brake.delay_at(start), SOFT_BRAKE_STEP);
+        assert!(!brake.failure_at(start));
+        assert_eq!(brake.delay_at(start), SOFT_BRAKE_STEP * 2);
+        for _ in 0..2_000 {
+            assert!(!brake.failure_at(start));
+        }
+        assert_eq!(brake.delay_at(start), SOFT_BRAKE_MAX);
+        // A new window warns again; old failures expire.
+        let later = start + SOFT_BRAKE_WINDOW;
+        assert_eq!(brake.delay_at(later), Duration::ZERO);
+        for _ in 0..SOFT_BRAKE_AFTER - 1 {
+            brake.failure_at(later);
+        }
+        assert!(brake.failure_at(later));
+        brake.clear();
+        assert_eq!(brake.delay_at(later), Duration::ZERO);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_hashing_keeps_its_permit() {
+        use std::sync::atomic::AtomicUsize;
+        static RUNNING: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+        fn job() {
+            let now = RUNNING.fetch_add(1, Ordering::SeqCst) + 1;
+            MOST.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            RUNNING.fetch_sub(1, Ordering::SeqCst);
+        }
+        // Callers that give up while their computation runs ...
+        let cancelled = (0..2 * HASH_PERMITS)
+            .map(|_| tokio::time::timeout(Duration::from_millis(50), argon2_work(job)));
+        for result in futures_util::future::join_all(cancelled).await {
+            assert!(result.is_err(), "cancelled");
+        }
+        // ... do not free a permit for new work before it ends.
+        let fresh = (0..2 * HASH_PERMITS).map(|_| argon2_work(job));
+        for result in futures_util::future::join_all(fresh).await {
+            assert!(result.is_some());
+        }
+        assert!(MOST.load(Ordering::SeqCst) <= HASH_PERMITS, "{MOST:?}");
+        assert!(MOST.load(Ordering::SeqCst) >= 1);
     }
 
     #[test]

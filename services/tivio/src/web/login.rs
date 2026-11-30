@@ -141,7 +141,10 @@ struct RootLogin<'a> {
 ///
 /// Root has its own brake (`RootState::login_limiter`): per client and per
 /// (client, name), but no counter over all clients, so strangers cannot keep
-/// the one Root locked out; a password reset clears it.
+/// the one Root locked out; a password reset clears it. Attempts also count
+/// against the client's budget of the user login brake. Against guessing
+/// from many clients at once, `RootState::soft_brake` slows every Root login
+/// down (at most 5 s) instead of refusing it.
 async fn root_login(
     state: &AppState,
     lang: Lang,
@@ -161,28 +164,47 @@ async fn root_login(
         tracing::error!(error = %e, "Root-Anmeldung: Datenbank nicht verfügbar");
         return unavailable();
     }
-    // Reserve before checking, so parallel guesses cannot pass the limit.
-    let Some(attempt) = state.root.login_limiter.try_begin(ip, login.name) else {
-        return login_page(
+    let limited = || {
+        login_page(
             lang,
             StatusCode::TOO_MANY_REQUESTS,
             login.name,
             Some(t.login_rate_limited),
-        );
+        )
     };
+    // Reserve before checking, so parallel guesses cannot pass the limit.
+    // The client's budget of the user login brake counts too, so Root
+    // logins do not give a client a second one.
+    let Some(client) = state.login_limiter.try_begin_client(ip) else {
+        return limited();
+    };
+    let Some(attempt) = state.root.login_limiter.try_begin(ip, login.name) else {
+        client.succeeded();
+        return limited();
+    };
+    // Many failures from all clients together slow every Root login down
+    // (never refused, so the operator always gets in).
+    let delay = state.root.soft_brake.delay();
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
     let failed = || login_page(lang, StatusCode::OK, login.name, Some(t.login_failed));
     let marker = match root::check_login(&state.db, login.name, login.password).await {
         Ok(Some(marker)) => {
             attempt.succeeded();
+            client.succeeded();
             marker
         }
         Ok(None) => {
             drop(attempt);
+            drop(client);
+            state.root.soft_brake.failure();
             tracing::info!(%ip, "Anmeldung abgelehnt");
             return failed();
         }
         Err(e) => {
             attempt.succeeded();
+            client.succeeded();
             tracing::error!(error = %e, "Root-Anmeldung: Datenbank nicht verfügbar");
             return unavailable();
         }

@@ -829,15 +829,21 @@ async fn strangers_cannot_lock_root_out_and_a_reset_clears_the_brake() {
             .oneshot(login_request(&ip, "admin", password))
     };
     // Many wrong passwords for the Root name from many clients (four each,
-    // below the per-client limits): no counter over all clients blocks.
-    for i in 0..100 {
+    // below the per-client limits): no counter over all clients blocks ...
+    let failures = root::SOFT_BRAKE_AFTER + 4;
+    for i in 0..failures {
         let response = login(format!("198.51.100.{}", i / 4), "falsch-aber-lang")
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{i}");
     }
+    // ... but every Root login now waits a little (the soft brake).
+    let expected = root::SOFT_BRAKE_STEP * 5;
+    assert_eq!(env.state.root.soft_brake.delay(), expected);
+    let started = std::time::Instant::now();
     let response = login("203.0.113.1".to_owned(), PASSWORD).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(started.elapsed() >= expected, "{:?}", started.elapsed());
 
     // A client that is braked stays braked until the password is reset
     // (`tivio root-password`, another process: the database carries it).
@@ -857,6 +863,53 @@ async fn strangers_cannot_lock_root_out_and_a_reset_clears_the_brake() {
     let response = login("192.0.2.9".to_owned(), &new_password).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     root_cookie(&response);
+    assert_eq!(
+        env.state.root.soft_brake.delay(),
+        std::time::Duration::ZERO,
+        "the reset clears the soft brake too"
+    );
+}
+
+#[tokio::test]
+async fn root_logins_use_the_client_budget_of_the_login_brake() {
+    let Some(env) = env_with_root("root_logins_use_the_client_budget_of_the_login_brake").await
+    else {
+        return;
+    };
+    // 46 failed user logins (wrong e-mails, below the per-pair limit) and
+    // four failed Root logins exhaust the client's 50 attempts.
+    for i in 0..46 {
+        let attempt = env
+            .state
+            .login_limiter
+            .try_begin("192.0.2.33".parse().unwrap(), &format!("u{i}@b.de"))
+            .expect("allowed");
+        drop(attempt);
+    }
+    for _ in 0..4 {
+        let response = env
+            .app
+            .clone()
+            .oneshot(login_request("192.0.2.33", "admin", "falsch-aber-lang"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let response = env
+        .app
+        .clone()
+        .oneshot(login_request("192.0.2.33", "admin", PASSWORD))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    // Another client is not affected; a success gives its attempt back.
+    let response = env
+        .app
+        .clone()
+        .oneshot(login_request("192.0.2.34", "admin", PASSWORD))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]
