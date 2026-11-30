@@ -329,9 +329,14 @@ async fn logout_calls_gotrue_and_clears_cookie() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/manage/anmelden");
     let cookies = set_cookies(&response);
-    assert_eq!(cookies.len(), 1, "{cookies:?}");
+    assert_eq!(cookies.len(), 2, "{cookies:?}");
     assert!(cookies[0].starts_with("tivio_session=;"), "{cookies:?}");
     assert!(cookies[0].contains("Max-Age=0"), "{cookies:?}");
+    // The active-profile choice goes with the session.
+    assert!(
+        cookies[1].starts_with("tivio_profile=; Max-Age=0;"),
+        "{cookies:?}"
+    );
 }
 
 #[tokio::test]
@@ -365,7 +370,7 @@ async fn logout_after_silent_refresh_still_clears_cookie() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let cookies = set_cookies(&response);
-    assert_eq!(cookies.len(), 1, "{cookies:?}");
+    assert_eq!(cookies.len(), 2, "{cookies:?}");
     assert!(cookies[0].starts_with("tivio_session=;"), "{cookies:?}");
 }
 

@@ -204,7 +204,8 @@ pub struct Menu {
     pub session_id: String,
     /// Where switching the profile returns to (`None`: the current section).
     pub return_to: Option<String>,
-    /// A full page load (`GET` without htmx): only those remember a profile.
+    /// A full page load (`GET` without htmx, not from another site): only
+    /// those remember a profile.
     full_page: bool,
 }
 
@@ -279,8 +280,20 @@ impl FromRequestParts<AppState> for Account {
         let stored = active_profile::read(&parts.headers, &state.config.secret_key, &session_id);
         let profiles = active_profile::load(state, &actor, lang.texts()).await;
         let active = active_profile::resolve(&profiles, stored);
-        let full_page =
-            parts.method == axum::http::Method::GET && !parts.headers.contains_key("hx-request");
+        if let Some(slot) = parts.extensions.get::<active_profile::AddonSourceSlot>() {
+            slot.set(active_profile::addon_source(&profiles, active));
+        }
+        // Only a page the user opened from Tivio itself (or typed in, or a
+        // bookmark) may change the stored choice: a link from another site
+        // shows its `?profil=N` for that page only. Browsers without Fetch
+        // Metadata send no header and are treated like before.
+        let same_site = parts
+            .headers
+            .get("sec-fetch-site")
+            .is_none_or(|v| v == "same-origin" || v == "none");
+        let full_page = parts.method == axum::http::Method::GET
+            && !parts.headers.contains_key("hx-request")
+            && same_site;
         let menu = Menu {
             active,
             stored,

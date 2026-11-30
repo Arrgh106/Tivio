@@ -2206,10 +2206,108 @@ async fn links_with_profil_make_it_the_active_profile() {
     let response = s.send(request).await;
     assert_eq!(profile_cookie(&response), None);
 
+    // A link from another site shows its profile on that page only; the
+    // stored choice stays (Fetch Metadata). Own links and typed URLs keep it.
+    let cross = |site: &str| {
+        Request::get("/manage/fortschritt?profil=3")
+            .header(header::COOKIE, &s.b.with(&pair).cookie)
+            .header("sec-fetch-site", site)
+            .body(Body::empty())
+            .unwrap()
+    };
+    for site in ["cross-site", "same-site"] {
+        let response = s.send(cross(site)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{site}");
+        assert_eq!(profile_cookie(&response), None, "{site}");
+        let html = body_text(response).await;
+        assert_eq!(menu_name(&html), "Gast", "{site}");
+    }
+    for site in ["same-origin", "none"] {
+        let response = s.send(cross(site)).await;
+        let set = profile_cookie(&response).unwrap();
+        assert!(set.starts_with("tivio_profile=3."), "{site}: {set}");
+    }
+
     // An unknown profile in a link stays an error, without a new choice.
     let response = s
         .send(s.b.with(&pair).get("/manage/fortschritt?profil=6"))
         .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(profile_cookie(&response), None);
+}
+
+#[tokio::test]
+async fn logout_clears_the_active_profile() {
+    let Some(s) = setup("logout_clears_the_active_profile").await else {
+        return;
+    };
+    insert_profiles(s.user, &[(2, "Kinder")]).await;
+    let pair = s.switch(&s.b, "2").await;
+    let response = s.send(s.b.with(&pair).post("/manage/abmelden", &[])).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let cleared: Vec<&str> = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    assert!(
+        cleared.iter().any(|v| v.starts_with("tivio_session=;")),
+        "{cleared:?}"
+    );
+    assert!(
+        cleared
+            .iter()
+            .any(|v| v.starts_with("tivio_profile=; Max-Age=0;") && v.contains("Path=/manage")),
+        "{cleared:?}"
+    );
+}
+
+#[tokio::test]
+async fn sidebar_addon_count_follows_the_active_profile() {
+    let Some(s) = setup("sidebar_addon_count_follows_the_active_profile").await else {
+        return;
+    };
+    insert_profiles(s.user, &[(2, "Kinder"), (3, "Gast")]).await;
+    mount_addon_count(&s, 1, 3).await;
+    mount_addon_count(&s, 2, 7).await;
+    let badge = |html: &str, n: u64| html.contains(&format!(r#"data-addon-badge="{n}""#));
+
+    let html = body_text(s.send(s.b.get("/manage/quellen")).await).await;
+    assert!(badge(&html, 3), "{html}");
+    // A page without its own count (sources) counts the active profile's list.
+    let pair = s.switch(&s.b, "2").await;
+    let html = body_text(s.send(s.b.with(&pair).get("/manage/quellen")).await).await;
+    assert!(badge(&html, 7), "{html}");
+    // "Gast" uses profile 1's add-ons.
+    let pool = common::pool(&common::db_url("x").unwrap()).await;
+    sqlx::query(
+        "UPDATE public.profiles SET uses_primary_addons = true
+          WHERE user_id = $1 AND profile_index = 3",
+    )
+    .bind(s.user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let pair = s.switch(&s.b, "3").await;
+    let html = body_text(s.send(s.b.with(&pair).get("/manage/quellen")).await).await;
+    assert!(badge(&html, 3), "{html}");
+}
+
+#[tokio::test]
+async fn overview_with_an_invalid_profil_keeps_the_choice() {
+    let Some(s) = setup("overview_with_an_invalid_profil_keeps_the_choice").await else {
+        return;
+    };
+    mount_overview(&s).await;
+    insert_profiles(s.user, &[(2, "Kinder"), (3, "Gast")]).await;
+    let pair = s.switch(&s.b, "3").await;
+    for uri in ["/manage?profil=abc", "/manage?profil=9", "/manage"] {
+        let response = s.send(s.b.with(&pair).get(uri)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        assert_eq!(profile_cookie(&response), None, "{uri}");
+        let html = body_text(response).await;
+        assert_eq!(menu_name(&html), "Gast", "{uri}");
+        assert!(counter(&html, "Fortschritt", 9), "{uri}: {html}");
+    }
 }

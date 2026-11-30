@@ -119,6 +119,9 @@ fn goodbye(lang: Lang) -> Response {
         .into_response();
     let cookie = HeaderValue::from_str(&session::clear_cookie()).expect("cookie is ASCII");
     response.headers_mut().append(header::SET_COOKIE, cookie);
+    let cookie =
+        HeaderValue::from_str(&super::active_profile::clear_cookie()).expect("cookie is ASCII");
+    response.headers_mut().append(header::SET_COOKIE, cookie);
     response
 }
 

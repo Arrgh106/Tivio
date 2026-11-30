@@ -108,7 +108,10 @@ pub async fn logout(
         tracing::info!(error = %e, "Abmeldung bei GoTrue fehlgeschlagen, Cookie wird trotzdem entfernt");
     }
     (
-        [(header::SET_COOKIE, session::clear_cookie())],
+        axum::response::AppendHeaders([
+            (header::SET_COOKIE, session::clear_cookie()),
+            (header::SET_COOKIE, super::active_profile::clear_cookie()),
+        ]),
         Redirect::to(session::LOGIN_PATH),
     )
         .into_response()

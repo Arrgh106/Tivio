@@ -398,7 +398,9 @@ pub async fn overview(
     let (mut sync, mut sync_error) = (None, None);
     if !scope.admin {
         let tz = &state.config.timezone;
-        let requested = param.or_active(scope.account.menu.active).unwrap_or(1);
+        // An invalid `?profil=` keeps the current choice (it is not a profile).
+        let active = scope.account.menu.active;
+        let requested = param.or_active(active).unwrap_or(active);
         match sync_data::overview_summary(&api, scope.target, lang, tz, requested).await {
             Ok(summary) => sync = Some(summary),
             // Only GoTrue ends the session; a gateway 401 after a successful
