@@ -3,7 +3,8 @@ name: Publish All-in-One image
 # Publishes the All-in-One image as ghcr.io/arrgh106/tivio (the only image of
 # Tivio) for linux/amd64 and linux/arm64, only for a commit on main whose
 # Validate run (Rust checks, and the amd64 image built and tested in its aio
-# job) succeeded. Tags: sha-<commit>, and latest while that commit is the tip
+# job) succeeded; for a commit that already passed Validate on a ci/ branch,
+# Validate on main skips its checks and ends green at once. Tags: sha-<commit>, and latest while that commit is the tip
 # of main. No other workflow pushes to this name.
 on:
   workflow_run:

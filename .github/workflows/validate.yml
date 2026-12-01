@@ -8,7 +8,41 @@ permissions:
   contents: read
 
 jobs:
+  # A push to main of a commit that already passed Validate on another branch
+  # (the usual way: push to ci/<name>, wait for green, fast-forward main)
+  # is not checked a second time: the same commit is the same code, workflow
+  # included. Every other job is skipped, Validate still ends green and
+  # "Publish All-in-One image" starts right away. Only successful push runs
+  # of this workflow for exactly this commit count; when the lookup fails,
+  # everything runs as usual.
+  reuse:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      validated: ${{ steps.lookup.outputs.validated }}
+    steps:
+      - name: Look for a green Validate run of this commit on another branch
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow Validate \
+            --commit "$GITHUB_SHA" --event push --status success \
+            --json headBranch,headSha \
+            --jq "[.[] | select(.headSha == \"$GITHUB_SHA\" and .headBranch != \"main\")] | length")
+          if [ "${runs:-0}" -gt 0 ]; then
+            echo "Validate already succeeded for $GITHUB_SHA on another branch; skipping the checks."
+            echo "validated=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "validated=false" >> "$GITHUB_OUTPUT"
+          fi
+
   static:
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.outputs.validated != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,6 +136,8 @@ jobs:
   # unit and integration tests against a throwaway supabase/postgres with
   # every migration (DB_IMAGE of versions.env, scripts/test-db.sh).
   tivio:
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.outputs.validated != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -155,6 +191,8 @@ jobs:
   # container and the upgrade from the previous published image; plus the
   # configuration hardening and the review focus cases.
   aio:
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.outputs.validated != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
