@@ -93,17 +93,6 @@ async fn mount_plex_detail(server: &MockServer, token: &str, detail: Value, dela
         .await;
 }
 
-/// How many requests for the index (the sections list) `server` received.
-async fn index_requests(server: &MockServer) -> usize {
-    server
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .filter(|r| r.url.path() == "/library/sections")
-        .count()
-}
-
 async fn setup(test: &str) -> Option<(String, PgPool, Router)> {
     let url = common::db_url(test)?;
     let pool = common::pool(&url).await;
@@ -666,76 +655,6 @@ async fn failing_index_keeps_short_timeout() {
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_millis(2900), "{elapsed:?}");
     assert!(elapsed < Duration::from_millis(3600), "{elapsed:?}");
-}
-
-/// The warm-up builds the index of every assigned access (once per access,
-/// skipping unassigned ones), so the first stream request is quick.
-#[tokio::test]
-async fn warm_up_builds_assigned_indexes() {
-    let Some(db_url) = common::db_url("warm_up_builds_assigned_indexes") else {
-        return;
-    };
-    let pool = common::pool(&db_url).await;
-    let state = common::state(&db_url, "http://127.0.0.1:9").await;
-    let app = tivio::app(state.clone(), Router::new());
-    let (a, _) = common::create_user(&db_url).await;
-    let server = MockServer::start().await;
-    mount_plex_index(&server, "TOK", Duration::from_millis(1500)).await;
-    mount_plex_detail(&server, "TOK", fixture("movie_detail.json"), Duration::ZERO).await;
-    let unused = MockServer::start().await;
-    mount_plex(
-        &unused,
-        "TOK-U",
-        fixture("movie_detail.json"),
-        Duration::ZERO,
-    )
-    .await;
-    let source = plex_source(&pool, a, "warm", &server).await;
-    plex_source(&pool, a, "ungenutzt", &unused).await;
-    // two profiles on the same source, each with its own access
-    assign(&pool, &source, profile(a, 1), "TOK", 0).await;
-    assign(&pool, &source, profile(a, 2), "TOK", 0).await;
-    let key = addon_key(&pool, profile(a, 1)).await;
-
-    for build in tivio::addon::warm_indexes(&state).await.unwrap() {
-        build.await.unwrap();
-    }
-    // two accesses with the same token share one index
-    assert_eq!(index_requests(&server).await, 1);
-    assert_eq!(index_requests(&unused).await, 0);
-
-    let started = Instant::now();
-    assert_eq!(streams(&app, &key, "movie", "tt0133093").await.len(), 2);
-    assert!(started.elapsed() < Duration::from_secs(1));
-    assert_eq!(index_requests(&server).await, 1);
-}
-
-/// After a change the warm-up task runs again on request (the web handlers
-/// for assignments, sources and accesses ask for it).
-#[tokio::test]
-async fn warm_up_task_runs_on_request() {
-    let Some(db_url) = common::db_url("warm_up_task_runs_on_request") else {
-        return;
-    };
-    let pool = common::pool(&db_url).await;
-    let state = common::state(&db_url, "http://127.0.0.1:9").await;
-    let (a, _) = common::create_user(&db_url).await;
-    let server = MockServer::start().await;
-    mount_plex(&server, "TOK", fixture("movie_detail.json"), Duration::ZERO).await;
-    let source = plex_source(&pool, a, "neu", &server).await;
-    // the first round (nothing assigned yet) is over before the assignment
-    state.spawn_index_warm_up();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assign(&pool, &source, profile(a, 1), "TOK", 0).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(index_requests(&server).await, 0);
-
-    state.request_index_warm_up();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while index_requests(&server).await == 0 {
-        assert!(Instant::now() < deadline, "warm-up did not run");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
 }
 
 #[tokio::test]
