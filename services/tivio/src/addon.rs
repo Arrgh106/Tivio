@@ -2,6 +2,8 @@
 //!
 //! - `GET /addon/{key}/manifest.json`
 //! - `GET /addon/{key}/stream/{type}/{id}.json`
+//! - `GET`/`HEAD /addon/{key}/play/{blob}` (play links of home network
+//!   accounts, see [`play_link`])
 //!
 //! The add-on key in the path is the only authentication (it is looked up by
 //! its SHA-256 hash). Unknown keys, removed profiles, locked accounts and
@@ -10,14 +12,19 @@
 //! (which carry the profile's credentials) are never logged; logs name the
 //! source id and an error class only.
 
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use axum::extract::{Path, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::Extension;
+use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::future::join_all;
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -30,6 +37,7 @@ use crate::providers::jellyfin::Jellyfin;
 use crate::providers::plex::Plex;
 use crate::providers::xtream::Xtream;
 use crate::providers::{MediaRef, StreamCandidate, StreamProvider, label};
+use crate::session;
 
 /// Hard limit for one source's whole lookup (index build, TMDB mapping,
 /// detail requests). A first index build keeps running in the background.
@@ -47,6 +55,7 @@ pub fn routes() -> Router<AppState> {
             "/addon/{key}/stream/{kind}/{id}",
             get(stream).options(preflight),
         )
+        .route("/addon/{key}/play/{blob}", get(play))
         .route_layer(middleware::from_fn(addon_headers))
 }
 
@@ -134,7 +143,10 @@ fn digits(s: &str) -> Option<u64> {
 }
 
 async fn streams_for_key(state: &AppState, key: &str, media: &MediaRef) -> Vec<Value> {
-    let profile = match profile_for_key(&state.db, key).await {
+    let KeyProfile {
+        profile,
+        home_network,
+    } = match profile_for_key(&state.db, key).await {
         Ok(Some(p)) => p,
         Ok(None) => return Vec::new(),
         Err(_) => {
@@ -162,18 +174,30 @@ async fn streams_for_key(state: &AppState, key: &str, media: &MediaRef) -> Vec<V
         .iter()
         .zip(results)
         .flat_map(|(a, candidates)| {
-            candidates
-                .into_iter()
-                .map(move |c| stream_json(&a.source, c))
+            candidates.into_iter().map(move |mut c| {
+                // Only home network accounts ever get play links; everyone
+                // else keeps the provider's URL unchanged.
+                if home_network && let Some(link) = play_link(state, key, &a.source, &c.url) {
+                    c.url = link;
+                }
+                stream_json(&a.source, c)
+            })
         })
         .collect()
 }
 
+/// The profile behind an add-on key and whether its account is a home
+/// network account (as of the query).
+struct KeyProfile {
+    profile: ProfileRef,
+    home_network: bool,
+}
+
 /// The profile of an add-on key, unless the account is deleted, banned or
 /// disabled.
-async fn profile_for_key(db: &PgPool, key: &str) -> sqlx::Result<Option<ProfileRef>> {
-    let row: Option<(uuid::Uuid, i16)> = sqlx::query_as(
-        "SELECT k.user_id, k.profile_index
+async fn profile_for_key(db: &PgPool, key: &str) -> sqlx::Result<Option<KeyProfile>> {
+    let row: Option<(uuid::Uuid, i16, bool)> = sqlx::query_as(
+        "SELECT k.user_id, k.profile_index, coalesce(m.home_network, false)
            FROM tivio.profile_addon_keys k
            JOIN auth.users u ON u.id = k.user_id
            LEFT JOIN tivio.accounts_meta m ON m.user_id = k.user_id
@@ -185,10 +209,15 @@ async fn profile_for_key(db: &PgPool, key: &str) -> sqlx::Result<Option<ProfileR
     .bind(crate::crypto::hash_addon_key(key))
     .fetch_optional(db)
     .await?;
-    Ok(row.map(|(user_id, profile_index)| ProfileRef {
-        user_id,
-        profile_index,
-    }))
+    Ok(
+        row.map(|(user_id, profile_index, home_network)| KeyProfile {
+            profile: ProfileRef {
+                user_id,
+                profile_index,
+            },
+            home_network,
+        }),
+    )
 }
 
 /// Candidates of one source, highest first; empty on any failure or after
@@ -264,6 +293,208 @@ fn provider_for(
     }))
 }
 
+// --- Play links (home network) ----------------------------------------------
+//
+// For home network accounts, stream URLs of sources with a home address are
+// play links on Tivio: `{TIVIO_PUBLIC_URL}/addon/{key}/play/{blob}`. The blob
+// is a [`PlayTarget`] sealed with the instance key and bound to the add-on key
+// (AAD); it carries the path relative to the source's base, never a host.
+// At play time the endpoint checks everything again against the database and
+// redirects to the home address (device at home) or the public one.
+
+/// How long a play link stays valid.
+const PLAY_MAX_AGE_SECS: i64 = 30 * 24 * 60 * 60;
+/// Accepted clock skew for links issued "in the future" (clock steps back).
+const PLAY_CLOCK_SKEW_SECS: i64 = 5 * 60;
+/// At most one warning about undeterminable device addresses per this time.
+const DEVICE_WARNING_EVERY_SECS: i64 = 60 * 60;
+
+/// The play link for `candidate_url` of `source`, or `None` when the URL
+/// stays as it is: the source has no home address, or the URL does not lie
+/// below the source's public base. Only called for home network accounts.
+pub fn play_link(
+    state: &AppState,
+    key: &str,
+    source: &Source,
+    candidate_url: &str,
+) -> Option<String> {
+    source.home_url.as_deref().filter(|u| !u.is_empty())?;
+    let base = base_url(&source.public_url)?;
+    let rest = candidate_url.strip_prefix(base_prefix(&base))?;
+    if !is_relative_path(rest) {
+        return None;
+    }
+    let blob = seal_play(&state.config.secret_key, key, source.id, rest, unix_now());
+    Some(format!(
+        "{}/addon/{key}/play/{blob}",
+        state.config.public_url.trim_end_matches('/')
+    ))
+}
+
+/// A source address as a base: parsed, without query and fragment.
+fn base_url(raw: &str) -> Option<Url> {
+    let mut url: Url = raw.parse().ok()?;
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url)
+}
+
+/// The base as a string prefix, without trailing `/`.
+fn base_prefix(base: &Url) -> &str {
+    base.as_str().trim_end_matches('/')
+}
+
+/// A path (with query) that can only extend a base: starts with one `/`,
+/// no backslashes (special schemes read them as `/`).
+fn is_relative_path(p: &str) -> bool {
+    p.starts_with('/') && !p.starts_with("//") && !p.contains('\\')
+}
+
+/// `base` + `path`, as long as the result stays on the base's origin and
+/// below its path; `None` otherwise.
+fn redirect_target(base: &str, path: &str) -> Option<HeaderValue> {
+    if !is_relative_path(path) {
+        return None;
+    }
+    let base = base_url(base)?;
+    let prefix = base_prefix(&base);
+    let joined: Url = format!("{prefix}{path}").parse().ok()?;
+    let below = joined
+        .as_str()
+        .strip_prefix(prefix)
+        .is_some_and(|rest| rest.starts_with('/'));
+    if joined.origin() != base.origin() || !below {
+        return None;
+    }
+    HeaderValue::from_str(joined.as_str()).ok()
+}
+
+/// Whether a link issued at `issued_at` is still valid at `now`.
+fn play_link_is_fresh(issued_at: i64, now: i64) -> bool {
+    issued_at <= now.saturating_add(PLAY_CLOCK_SKEW_SECS)
+        && now.saturating_sub(issued_at) <= PLAY_MAX_AGE_SECS
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// `GET`/`HEAD /addon/{key}/play/{blob}`: 302 to the source, 404 without
+/// details for anything invalid. Never cached, never sends a referrer on.
+async fn play(
+    State(state): State<AppState>,
+    Path((key, blob)): Path<(String, String)>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+) -> Response {
+    let peer = connect.map(|Extension(ConnectInfo(peer))| peer);
+    let device = || {
+        let ip = peer.and_then(|p| session::device_ip(&headers, p, state.config.proxy_hops));
+        if ip.is_none() && take_warning_slot(&LAST_DEVICE_WARNING, unix_now()) {
+            tracing::warn!(
+                "Heimnetz-Erkennung: Geräte-Adresse nicht bestimmbar – TIVIO_PROXY_HOPS prüfen"
+            );
+        }
+        ip
+    };
+    let mut response = match play_location(&state, &key, &blob, device).await {
+        Some(location) => (StatusCode::FOUND, [(header::LOCATION, location)]).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    };
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
+}
+
+/// Where a play link leads now; `None` for a broken, foreign or expired
+/// blob, an unknown key or locked account, or a source no longer assigned.
+/// `device` is only asked when the home address is a choice at all.
+async fn play_location(
+    state: &AppState,
+    key: &str,
+    blob: &str,
+    device: impl FnOnce() -> Option<IpAddr>,
+) -> Option<HeaderValue> {
+    let sealed = URL_SAFE_NO_PAD.decode(blob).ok()?;
+    let plain = crate::crypto::open(&state.config.secret_key, &play_aad(key), &sealed).ok()?;
+    let target: PlayTarget = serde_json::from_slice(&plain).ok()?;
+    if !play_link_is_fresh(target.t, unix_now()) {
+        return None;
+    }
+    let account = match profile_for_key(&state.db, key).await {
+        Ok(account) => account?,
+        Err(_) => {
+            tracing::warn!(error = "database", "Add-on: Schlüssel nicht prüfbar");
+            return None;
+        }
+    };
+    let source = match crate::db::assigned_source(&state.db, account.profile, target.s).await {
+        Ok(source) => source?,
+        Err(_) => {
+            tracing::warn!(error = "database", "Add-on: Quelle nicht ladbar");
+            return None;
+        }
+    };
+    let home_url = source
+        .home_url
+        .as_deref()
+        .filter(|u| account.home_network && !u.is_empty());
+    let base = match home_url {
+        Some(home) if state.home.is_home(device()) => home,
+        _ => &source.public_url,
+    };
+    redirect_target(base, &target.p)
+}
+
+/// Unix seconds of the last warning about an undeterminable device address.
+static LAST_DEVICE_WARNING: AtomicI64 = AtomicI64::new(i64::MIN);
+
+/// Whether a warning may be written at `now` (none within the last
+/// [`DEVICE_WARNING_EVERY_SECS`]); claims the slot if so.
+fn take_warning_slot(last: &AtomicI64, now: i64) -> bool {
+    let before = last.load(Ordering::Relaxed);
+    now.saturating_sub(before) >= DEVICE_WARNING_EVERY_SECS
+        && last
+            .compare_exchange(before, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+}
+
+/// What a play link points to: source `s`, path and query `p` relative to
+/// the source's base, issued at `t` (unix seconds).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PlayTarget {
+    s: uuid::Uuid,
+    p: String,
+    t: i64,
+}
+
+/// AAD of a play link: binds it to the add-on key it was issued for.
+fn play_aad(key: &str) -> String {
+    format!("tivio-play:{}", crate::crypto::hash_addon_key(key))
+}
+
+/// The blob of a play link (base64url of the sealed [`PlayTarget`]).
+/// Public so that tests can issue links with another age.
+pub fn seal_play(
+    secret: &[u8; 32],
+    key: &str,
+    source_id: uuid::Uuid,
+    path: &str,
+    issued_at: i64,
+) -> String {
+    let plain = serde_json::to_vec(&PlayTarget {
+        s: source_id,
+        p: path.to_owned(),
+        t: issued_at,
+    })
+    .expect("a play target always serialises");
+    URL_SAFE_NO_PAD.encode(crate::crypto::seal(secret, &play_aad(key), &plain))
+}
+
 fn stream_json(source: &Source, c: StreamCandidate) -> Value {
     let mut hints = json!({
         "notWebReady": true,
@@ -306,6 +537,68 @@ mod tests {
             season,
             episode,
         })
+    }
+
+    #[test]
+    fn play_links_live_thirty_days() {
+        let now = 1_800_000_000;
+        assert!(play_link_is_fresh(now, now));
+        assert!(play_link_is_fresh(now - PLAY_MAX_AGE_SECS, now));
+        assert!(!play_link_is_fresh(now - PLAY_MAX_AGE_SECS - 1, now));
+        assert!(play_link_is_fresh(now + PLAY_CLOCK_SKEW_SECS, now));
+        assert!(!play_link_is_fresh(now + PLAY_CLOCK_SKEW_SECS + 1, now));
+        assert!(!play_link_is_fresh(i64::MIN, now));
+        assert!(!play_link_is_fresh(i64::MAX, now));
+    }
+
+    #[test]
+    fn device_warning_at_most_hourly() {
+        let last = AtomicI64::new(i64::MIN);
+        assert!(take_warning_slot(&last, 1000));
+        assert!(!take_warning_slot(&last, 1000));
+        assert!(!take_warning_slot(
+            &last,
+            1000 + DEVICE_WARNING_EVERY_SECS - 1
+        ));
+        assert!(take_warning_slot(&last, 1000 + DEVICE_WARNING_EVERY_SECS));
+        assert!(!take_warning_slot(
+            &last,
+            1000 + DEVICE_WARNING_EVERY_SECS + 1
+        ));
+    }
+
+    #[test]
+    fn redirects_stay_on_the_base() {
+        let to = |base: &str, path: &str| {
+            redirect_target(base, path).map(|v| v.to_str().unwrap().to_owned())
+        };
+        assert_eq!(
+            to("https://jelly.example", "/Videos/1/stream?api_key=a").as_deref(),
+            Some("https://jelly.example/Videos/1/stream?api_key=a")
+        );
+        assert_eq!(
+            to("http://192.168.3.28:8096/jf/", "/Videos/1").as_deref(),
+            Some("http://192.168.3.28:8096/jf/Videos/1")
+        );
+        for path in [
+            "",
+            "Videos/1",
+            "//evil.example/x",
+            "/\\evil.example/x",
+            "\\\\evil.example/x",
+            "@evil.example/x",
+            ":8443/x",
+            ".evil.example/x",
+            "https://evil.example/x",
+            "?x=1",
+            "#x",
+        ] {
+            assert_eq!(to("https://jelly.example", path), None, "{path:?}");
+            assert_eq!(to("http://192.168.3.28:8096/jf", path), None, "{path:?}");
+        }
+        // `..` cannot climb out of the base path.
+        assert_eq!(to("http://192.168.3.28:8096/jf", "/../admin"), None);
+        assert_eq!(to("not a url", "/x"), None);
     }
 
     #[test]

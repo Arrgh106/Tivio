@@ -2,10 +2,12 @@
 
 mod common;
 
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -930,5 +932,617 @@ fn redact_examples() {
         let r = redact_url(&format!("https://x/a?{q}&b=1"));
         assert!(!r.contains("geheim"), "{r}");
         assert!(r.ends_with("&b=1"), "{r}");
+    }
+}
+
+// --- Heimnetz: Abspiel-Links ------------------------------------------------
+
+const JELLY_PUBLIC: &str = "https://jelly.example";
+const HOME_URL: &str = "http://192.168.3.28:8096";
+const MOVIE_ID: &str = "bbbbbbbb000000000000000000000002";
+const MONTH: i64 = 30 * 24 * 60 * 60;
+
+/// The stream URL of the 4K version for `token`, as the Jellyfin provider
+/// builds it, on `base`.
+fn jelly_stream(base: &str, token: &str) -> String {
+    format!("{base}/Videos/{MOVIE_ID}/stream?static=true&mediaSourceId=ms4k&api_key={token}")
+}
+
+fn jellyfin_fixture(name: &str) -> Value {
+    let p = format!(
+        "{}/tests/fixtures/jellyfin/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+/// A Jellyfin server that knows The Matrix (two versions) for `token`.
+async fn jellyfin_server(token: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("includeItemTypes", "Movie,Series"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(jellyfin_fixture("library_page.json")),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("ids", MOVIE_ID))
+        .and(header_is(
+            "authorization",
+            format!("MediaBrowser Token=\"{token}\"").as_str(),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(jellyfin_fixture("movie_detail.json")),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A service behind two proxies (`TIVIO_PROXY_HOPS=2`), with its state (for
+/// the own public IPs).
+async fn home_setup(test: &str) -> Option<(String, PgPool, tivio::AppState, Router)> {
+    let url = common::db_url(test)?;
+    let pool = common::pool(&url).await;
+    let mut config = common::config(&url, "http://127.0.0.1:9");
+    config.proxy_hops = 2;
+    let state = common::set_up(tivio::AppState::new(config, common::pool(&url).await));
+    let app = tivio::app(state.clone(), Router::new());
+    Some((url, pool, state, app))
+}
+
+async fn root_jellyfin(
+    pool: &PgPool,
+    name: &str,
+    server: &MockServer,
+    home: Option<&str>,
+) -> Source {
+    db::create_source(
+        pool,
+        &KEY,
+        &Actor::Root,
+        None,
+        NewSource {
+            kind: SourceType::Jellyfin,
+            name: name.to_owned(),
+            internal_url: Some(server.uri()),
+            home_url: home.map(str::to_owned),
+            public_url: JELLY_PUBLIC.to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+async fn set_home_url(pool: &PgPool, source: &Source, home: Option<&str>) {
+    db::update_source(
+        pool,
+        db::Instance {
+            key: &KEY,
+            public_url: PUBLIC_URL,
+        },
+        &Actor::Root,
+        source.id,
+        db::UpdateSource {
+            name: source.name.clone(),
+            internal_url: source.internal_url.clone(),
+            home_url: home.map(str::to_owned),
+            public_url: source.public_url.clone(),
+            config: source.config.clone(),
+            secret: db::SecretChange::Keep,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn set_home_network(pool: &PgPool, user: UserId, on: bool) {
+    let mut tx = pool.begin().await.unwrap();
+    db::set_account_home_network_in(&mut tx, &Actor::Root, user, on)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// Gives profile 1 of `user` an access of Root's `source` with `token`;
+/// returns the profile and the access.
+async fn assign_root(
+    pool: &PgPool,
+    source: &Source,
+    user: UserId,
+    token: &str,
+) -> (ProfileRef, uuid::Uuid) {
+    let access = db::create_access(
+        pool,
+        &KEY,
+        &Actor::Root,
+        source.id,
+        &format!("gast-{}", uuid::Uuid::new_v4()),
+        &AccessCredential::Jellyfin {
+            user_id: "u1".to_owned(),
+            token: token.to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    db::grant_access(pool, &Actor::Root, access, user)
+        .await
+        .unwrap();
+    let p = profile(user, 1);
+    db::assign_profile(pool, PUBLIC_URL, &actor(user), p, access)
+        .await
+        .unwrap();
+    (p, access)
+}
+
+/// A new account (home network or public) whose profile 1 uses `source`
+/// with `token`; returns the account, its profile and its add-on key.
+async fn account_for(
+    url: &str,
+    pool: &PgPool,
+    source: &Source,
+    token: &str,
+    home_network: bool,
+) -> (UserId, ProfileRef, String) {
+    let (user, _) = common::create_user(url).await;
+    let (p, _) = assign_root(pool, source, user, token).await;
+    if home_network {
+        set_home_network(pool, user, true).await;
+    }
+    (user, p, addon_key(pool, p).await)
+}
+
+/// A request through both proxies from `device`, i.e. with
+/// `X-Forwarded-For: {device}, 172.17.0.1` (none when `None`); the peer is
+/// the inner proxy on loopback.
+async fn from_device(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    device: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let forwarded = device.map(|d| format!("{d}, 172.17.0.1"));
+    with_forwarded(app, method, uri, forwarded.as_deref()).await
+}
+
+async fn with_forwarded(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    forwarded: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let mut req = Request::builder().method(method).uri(uri);
+    if let Some(f) = forwarded {
+        req = req.header("x-forwarded-for", f);
+    }
+    let mut req = req.body(Body::empty()).unwrap();
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let body = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
+    (status, headers, body)
+}
+
+async fn home_streams(app: &Router, key: &str, device: &str) -> Vec<Value> {
+    let (status, headers, body) = from_device(
+        app,
+        Method::GET,
+        &format!("/addon/{key}/stream/movie/{MATRIX}.json"),
+        Some(device),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_addon_headers(&headers);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    body["streams"].as_array().unwrap().clone()
+}
+
+/// The play link of the 4K version (the first stream), listed from home.
+async fn play_link(app: &Router, key: &str) -> String {
+    let list = home_streams(app, key, "192.168.1.5").await;
+    let link = list[0]["url"].as_str().unwrap().to_owned();
+    assert!(
+        link.starts_with(&format!("{PUBLIC_URL}/addon/{key}/play/")),
+        "{link}"
+    );
+    link
+}
+
+/// Follows a play link (absolute or a path) from `device`: status and
+/// `Location`.
+async fn play(app: &Router, link: &str, device: Option<&str>) -> (StatusCode, Option<String>) {
+    let uri = link.strip_prefix(PUBLIC_URL).unwrap_or(link);
+    let (status, headers, _) = from_device(app, Method::GET, uri, device).await;
+    let location = headers
+        .get(header::LOCATION)
+        .map(|v| v.to_str().unwrap().to_owned());
+    (status, location)
+}
+
+fn found(location: String) -> (StatusCode, Option<String>) {
+    (StatusCode::FOUND, Some(location))
+}
+
+fn not_found() -> (StatusCode, Option<String>) {
+    (StatusCode::NOT_FOUND, None)
+}
+
+#[tokio::test]
+async fn stream_urls_of_home_sources_are_play_links() {
+    let Some((url, pool, _, app)) = home_setup("stream_urls_of_home_sources_are_play_links").await
+    else {
+        return;
+    };
+    let server = jellyfin_server("TOK-H").await;
+    let with_home = root_jellyfin(&pool, "daheim", &server, Some(HOME_URL)).await;
+    let without = root_jellyfin(&pool, "ohne", &server, None).await;
+    let (user, _, key) = account_for(&url, &pool, &with_home, "TOK-H", true).await;
+    assign_root(&pool, &without, user, "TOK-H").await;
+
+    let list = home_streams(&app, &key, "192.168.1.5").await;
+    assert_eq!(list.len(), 4, "{list:?}");
+    for s in &list {
+        let title = s["title"].as_str().unwrap();
+        let u = s["url"].as_str().unwrap();
+        if title.starts_with("daheim · ") {
+            assert!(
+                u.starts_with(&format!("{PUBLIC_URL}/addon/{key}/play/")),
+                "{u}"
+            );
+            for leak in ["api_key=", "TOK-H", "192.168.3.28", "jelly.example"] {
+                assert!(!u.contains(leak), "{u} contains {leak}");
+            }
+        } else {
+            assert!(title.starts_with("ohne · "), "{title}");
+            assert!(u.starts_with(&format!("{JELLY_PUBLIC}/Videos/")), "{u}");
+        }
+    }
+    assert!(
+        list.iter()
+            .any(|s| s["url"] == jelly_stream(JELLY_PUBLIC, "TOK-H")),
+        "{list:?}"
+    );
+}
+
+#[tokio::test]
+async fn play_redirect_follows_the_device_not_the_listing() {
+    let Some((url, pool, state, app)) =
+        home_setup("play_redirect_follows_the_device_not_the_listing").await
+    else {
+        return;
+    };
+    let server = jellyfin_server("TOK-D").await;
+    let source = root_jellyfin(&pool, "daheim", &server, Some(HOME_URL)).await;
+    let (_, _, key) = account_for(&url, &pool, &source, "TOK-D", true).await;
+    let link = play_link(&app, &key).await;
+
+    assert_eq!(
+        play(&app, &link, Some("8.8.8.8")).await,
+        found(jelly_stream(JELLY_PUBLIC, "TOK-D"))
+    );
+    assert_eq!(
+        play(&app, &link, Some("192.168.1.5")).await,
+        found(jelly_stream(HOME_URL, "TOK-D"))
+    );
+    // A device at home coming through the router: the own public IP.
+    assert_eq!(
+        play(&app, &link, Some("203.0.113.7")).await,
+        found(jelly_stream(JELLY_PUBLIC, "TOK-D"))
+    );
+    state.home.set_own_ips(vec!["203.0.113.7".parse().unwrap()]);
+    assert_eq!(
+        play(&app, &link, Some("203.0.113.7")).await,
+        found(jelly_stream(HOME_URL, "TOK-D"))
+    );
+    // HEAD answers like GET.
+    let uri = link.strip_prefix(PUBLIC_URL).unwrap();
+    let (status, headers, _) = from_device(&app, Method::HEAD, uri, Some("8.8.8.8")).await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(
+        headers[header::LOCATION],
+        jelly_stream(JELLY_PUBLIC, "TOK-D").as_str()
+    );
+}
+
+#[tokio::test]
+async fn public_account_never_gets_play_links() {
+    let Some((url, pool, _, app)) = home_setup("public_account_never_gets_play_links").await else {
+        return;
+    };
+    let server = jellyfin_server("TOK-P").await;
+    let source = root_jellyfin(&pool, "daheim", &server, Some(HOME_URL)).await;
+    let (_, _, key) = account_for(&url, &pool, &source, "TOK-P", false).await;
+    let uri = format!("/addon/{key}/stream/movie/{MATRIX}.json");
+
+    let (status, _, with_home) = from_device(&app, Method::GET, &uri, Some("192.168.1.5")).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = String::from_utf8(with_home.clone()).unwrap();
+    assert!(!text.contains("192.168.3.28"), "{text}");
+    assert!(!text.contains("/play/"), "{text}");
+    let body: Value = serde_json::from_slice(&with_home).unwrap();
+    let list = body["streams"].as_array().unwrap();
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert_eq!(list[0]["url"], jelly_stream(JELLY_PUBLIC, "TOK-P"));
+
+    set_home_url(&pool, &source, None).await;
+    let (_, _, without_home) = from_device(&app, Method::GET, &uri, Some("192.168.1.5")).await;
+    assert_eq!(with_home, without_home);
+}
+
+#[tokio::test]
+async fn play_after_account_set_public_goes_public() {
+    let Some((url, pool, _, app)) = home_setup("play_after_account_set_public_goes_public").await
+    else {
+        return;
+    };
+    let server = jellyfin_server("TOK-S").await;
+    let source = root_jellyfin(&pool, "daheim", &server, Some(HOME_URL)).await;
+    let (user, _, key) = account_for(&url, &pool, &source, "TOK-S", true).await;
+    let link = play_link(&app, &key).await;
+    set_home_network(&pool, user, false).await;
+    assert_eq!(
+        play(&app, &link, Some("192.168.1.5")).await,
+        found(jelly_stream(JELLY_PUBLIC, "TOK-S"))
+    );
+}
+
+#[tokio::test]
+async fn play_without_device_ip_goes_public() {
+    let Some((url, pool, _, app)) = home_setup("play_without_device_ip_goes_public").await else {
+        return;
+    };
+    let server = jellyfin_server("TOK-N").await;
+    let source = root_jellyfin(&pool, "daheim", &server, Some(HOME_URL)).await;
+    let (_, _, key) = account_for(&url, &pool, &source, "TOK-N", true).await;
+    let link = play_link(&app, &key).await;
+    // Straight to the LAN port: no proxy entries; the internal peer must not
+    // stand in for the device.
+    assert_eq!(
+        play(&app, &link, None).await,
+        found(jelly_stream(JELLY_PUBLIC, "TOK-N"))
+    );
+    // One entry where two proxies would have written two.
+    let uri = link.strip_prefix(PUBLIC_URL).unwrap();
+    let (status, headers, _) = with_forwarded(&app, Method::GET, uri, Some("192.168.1.5")).await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(
+        headers[header::LOCATION],
+        jelly_stream(JELLY_PUBLIC, "TOK-N").as_str()
+    );
+}
+
+#[tokio::test]
+async fn play_uses_current_home_url() {
+    let Some((url, pool, _, app)) = home_setup("play_uses_current_home_url").await else {
+        return;
+    };
+    let server = jellyfin_server("TOK-C").await;
+    let source = root_jellyfin(&pool, "daheim", &server, Some(HOME_URL)).await;
+    let (_, _, key) = account_for(&url, &pool, &source, "TOK-C", true).await;
+    let link = play_link(&app, &key).await;
+
+    set_home_url(&pool, &source, Some("http://10.0.0.9:8096")).await;
+    assert_eq!(
+        play(&app, &link, Some("192.168.1.5")).await,
+        found(jelly_stream("http://10.0.0.9:8096", "TOK-C"))
+    );
+    set_home_url(&pool, &source, None).await;
+    assert_eq!(
+        play(&app, &link, Some("192.168.1.5")).await,
+        found(jelly_stream(JELLY_PUBLIC, "TOK-C"))
+    );
+}
+
+#[tokio::test]
+async fn play_after_revoked_assignment_is_404() {
+    let Some((url, pool, _, app)) = home_setup("play_after_revoked_assignment_is_404").await else {
+        return;
+    };
+    let server = jellyfin_server("TOK-R").await;
+    let source = root_jellyfin(&pool, "daheim", &server, Some(HOME_URL)).await;
+    let (user, _) = common::create_user(&url).await;
+    let (p, access) = assign_root(&pool, &source, user, "TOK-R").await;
+    // A second source keeps the profile's add-on (and its key) while the
+    // first one is unassigned.
+    let other = root_jellyfin(&pool, "zweit", &server, None).await;
+    assign_root(&pool, &other, user, "TOK-R").await;
+    set_home_network(&pool, user, true).await;
+    let key = addon_key(&pool, p).await;
+    let link = play_link(&app, &key).await;
+
+    db::unassign_profile(&pool, PUBLIC_URL, &actor(user), p, source.id)
+        .await
+        .unwrap();
+    assert_eq!(play(&app, &link, Some("192.168.1.5")).await, not_found());
+    assert_eq!(play(&app, &link, Some("8.8.8.8")).await, not_found());
+
+    // Assigned again: the link works again.
+    db::assign_profile(&pool, PUBLIC_URL, &actor(user), p, access)
+        .await
+        .unwrap();
+    assert_eq!(
+        play(&app, &link, Some("192.168.1.5")).await,
+        found(jelly_stream(HOME_URL, "TOK-R"))
+    );
+
+    let mut tx = pool.begin().await.unwrap();
+    db::set_account_disabled_in(&mut tx, &Actor::Root, user, true)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(play(&app, &link, Some("192.168.1.5")).await, not_found());
+    assert_eq!(play(&app, &link, Some("8.8.8.8")).await, not_found());
+}
+
+#[tokio::test]
+async fn play_link_is_bound_to_key_and_untamperable() {
+    let Some((url, pool, _, app)) = home_setup("play_link_is_bound_to_key_and_untamperable").await
+    else {
+        return;
+    };
+    let server = jellyfin_server("TOK-K").await;
+    let source = root_jellyfin(&pool, "daheim", &server, Some(HOME_URL)).await;
+    let (_, _, key_a) = account_for(&url, &pool, &source, "TOK-K", true).await;
+    // A second home network account with the same source: the assignment
+    // check alone would let A's link through under B's key.
+    let (_, _, key_b) = account_for(&url, &pool, &source, "TOK-K", true).await;
+    let link = play_link(&app, &key_a).await;
+    let blob = link.rsplit('/').next().unwrap().to_owned();
+    let path = format!("/Videos/{MOVIE_ID}/stream?static=true&mediaSourceId=ms4k&api_key=TOK-K");
+
+    assert_eq!(
+        play(
+            &app,
+            &format!("/addon/{key_b}/play/{blob}"),
+            Some("192.168.1.5")
+        )
+        .await,
+        not_found()
+    );
+    assert_eq!(
+        play(
+            &app,
+            &format!("/addon/no-such-key/play/{blob}"),
+            Some("8.8.8.8")
+        )
+        .await,
+        not_found()
+    );
+
+    // One character of the blob changed: in the nonce, the ciphertext, the tag.
+    for i in [0, blob.len() / 2, blob.len() - 2] {
+        let mut bytes = blob.clone().into_bytes();
+        bytes[i] = if bytes[i] == b'A' { b'B' } else { b'A' };
+        let tampered = String::from_utf8(bytes).unwrap();
+        assert_eq!(
+            play(
+                &app,
+                &format!("/addon/{key_a}/play/{tampered}"),
+                Some("192.168.1.5")
+            )
+            .await,
+            not_found(),
+            "position {i}"
+        );
+    }
+    for junk in ["x", "AAAA", "%2F%2Fevil"] {
+        assert_eq!(
+            play(
+                &app,
+                &format!("/addon/{key_a}/play/{junk}"),
+                Some("8.8.8.8")
+            )
+            .await,
+            not_found()
+        );
+    }
+
+    // Age through the sealing hook: 29 days are fine, 31 days are not.
+    let now = common::now();
+    let fresh = tivio::addon::seal_play(&KEY, &key_a, source.id, &path, now - MONTH + 86_400);
+    assert_eq!(
+        play(
+            &app,
+            &format!("/addon/{key_a}/play/{fresh}"),
+            Some("8.8.8.8")
+        )
+        .await,
+        found(jelly_stream(JELLY_PUBLIC, "TOK-K"))
+    );
+    let old = tivio::addon::seal_play(&KEY, &key_a, source.id, &path, now - MONTH - 86_400);
+    assert_eq!(
+        play(
+            &app,
+            &format!("/addon/{key_a}/play/{old}"),
+            Some("192.168.1.5")
+        )
+        .await,
+        not_found()
+    );
+    // Sealed with another instance key.
+    let foreign = tivio::addon::seal_play(&[9u8; 32], &key_a, source.id, &path, now);
+    assert_eq!(
+        play(
+            &app,
+            &format!("/addon/{key_a}/play/{foreign}"),
+            Some("8.8.8.8")
+        )
+        .await,
+        not_found()
+    );
+}
+
+/// Even a correctly sealed path never moves the redirect to another host.
+#[tokio::test]
+async fn play_path_cannot_change_the_host() {
+    let Some((url, pool, _, app)) = home_setup("play_path_cannot_change_the_host").await else {
+        return;
+    };
+    let server = jellyfin_server("TOK-O").await;
+    let source = root_jellyfin(&pool, "daheim", &server, Some(HOME_URL)).await;
+    let (_, _, key) = account_for(&url, &pool, &source, "TOK-O", true).await;
+    let now = common::now();
+    for p in [
+        "//evil.example/x",
+        "@evil.example/x",
+        "https://evil.example/x",
+        "/\\evil.example/x",
+        ".evil.example/x",
+        "",
+    ] {
+        for (device, host) in [
+            ("8.8.8.8", "jelly.example"),
+            ("192.168.1.5", "192.168.3.28"),
+        ] {
+            let blob = tivio::addon::seal_play(&KEY, &key, source.id, p, now);
+            let (status, location) =
+                play(&app, &format!("/addon/{key}/play/{blob}"), Some(device)).await;
+            match location {
+                Some(l) => {
+                    let u: reqwest::Url = l.parse().unwrap();
+                    assert_eq!(u.host_str(), Some(host), "{p} -> {l}");
+                }
+                None => assert_eq!(status, StatusCode::NOT_FOUND, "{p}"),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn play_response_headers() {
+    let Some((url, pool, _, app)) = home_setup("play_response_headers").await else {
+        return;
+    };
+    let server = jellyfin_server("TOK-X").await;
+    let source = root_jellyfin(&pool, "daheim", &server, Some(HOME_URL)).await;
+    let (_, _, key) = account_for(&url, &pool, &source, "TOK-X", true).await;
+    let link = play_link(&app, &key).await;
+    let uri = link.strip_prefix(PUBLIC_URL).unwrap().to_owned();
+    for (uri, device, status) in [
+        (uri.clone(), "192.168.1.5", StatusCode::FOUND),
+        (uri.clone(), "8.8.8.8", StatusCode::FOUND),
+        (format!("{uri}x"), "192.168.1.5", StatusCode::NOT_FOUND),
+    ] {
+        let (s, h, body) = from_device(&app, Method::GET, &uri, Some(device)).await;
+        assert_eq!(s, status, "{uri}");
+        assert_eq!(h[header::CACHE_CONTROL], "no-store");
+        assert_eq!(h["referrer-policy"], "no-referrer");
+        let text = String::from_utf8_lossy(&body);
+        for leak in ["192.168", "jelly.example", "TOK-X"] {
+            assert!(!text.contains(leak), "{text}");
+        }
     }
 }
