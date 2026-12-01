@@ -125,8 +125,7 @@ is not in the list.
 - **Home network** (switch). Marks an account of your own
   household: its devices play Root sources via their home network address at
   home and via the public address elsewhere. Accounts of friends stay public
-  (the default) and always play via the public address. The list shows the
-  **Home network** badge. See
+  (the default) and always play via the public address. See
   [Home network playback](/Tivio/guides/home-network/).
 - **Ban.** Ends its sign-in right away. None of its profiles gets streams any
   more. All data is kept, and **Unban** restores access.

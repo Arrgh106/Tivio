@@ -38,7 +38,6 @@
       <div class="flex min-w-0 flex-wrap items-center gap-2">
         <h2 class="min-w-0 truncate text-base font-semibold">{{ a.name }}</h2>
         {% if a.banned %}<span class="tag tag-danger">{{ t.tag_banned }}</span>{% endif %}
-        {% if a.home_network %}<span class="tag" data-tag="home-network">{{ t.tag_home_network }}</span>{% endif %}
       </div>
       <div class="flex flex-wrap gap-2">
         <a href="/manage/konten/{{ a.id }}/profile" class="btn">{{ t.admin_manage_profiles }}</a>

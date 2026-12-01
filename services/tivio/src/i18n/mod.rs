@@ -371,7 +371,6 @@ pub struct Texts {
     pub admin_col_own_sources: &'static str,
     pub admin_col_created: &'static str,
     pub tag_banned: &'static str,
-    pub tag_home_network: &'static str,
     pub admin_home_network: &'static str,
     pub admin_home_network_hint: &'static str,
     pub home_playback_on: &'static str,

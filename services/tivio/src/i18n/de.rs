@@ -356,7 +356,6 @@ pub const TEXTS: Texts = Texts {
     admin_col_own_sources: "Eigene Quellen",
     admin_col_created: "Angelegt",
     tag_banned: "Gesperrt",
-    tag_home_network: "Heimnetz",
     admin_home_network: "Heimnetz",
     admin_home_network_hint: "Geräte dieses Kontos spielen zu Hause über die Heimnetz-Adressen der Quellen ab, unterwegs über die öffentlichen. Aus: immer öffentlich.",
     home_playback_on: "Heimnetz-Wiedergabe aktiv",

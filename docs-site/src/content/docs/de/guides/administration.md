@@ -131,7 +131,7 @@ nicht in der Liste.
   eigenen Haushalts: Seine Geräte spielen Root-Quellen zu Hause über deren
   Heimnetz-Adresse ab, unterwegs über die öffentliche Adresse. Konten von
   Freunden bleiben öffentlich (Standard) und spielen immer über die
-  öffentliche Adresse ab. Die Liste zeigt das Kennzeichen **Heimnetz**. Siehe
+  öffentliche Adresse ab. Siehe
   [Heimnetz-Wiedergabe](/Tivio/de/guides/home-network/).
 - **Sperren.** Beendet die Anmeldung sofort. Keines seiner Profile bekommt
   dann noch Streams. Alle Daten bleiben erhalten, **Entsperren** gibt den

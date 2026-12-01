@@ -16,8 +16,7 @@ umschalten.
 Root entscheidet, welche Konten zum Haushalt gehören:
 
 - **Heimnetz-Konto.** Schalte unter **Verwaltung → Konten** beim Konto
-  den Schalter **Heimnetz** ein; das Konto trägt dann das
-  Kennzeichen **Heimnetz**. Die Einstellung gilt für alle Profile des Kontos.
+  den Schalter **Heimnetz** ein. Die Einstellung gilt für alle Profile des Kontos.
   Seine Geräte spielen zu Hause über die Heimnetz-Adresse einer Quelle ab,
   sonst über die öffentliche Adresse.
 - **Öffentliches Konto** (Standard). Alle anderen Konten, zum Beispiel die

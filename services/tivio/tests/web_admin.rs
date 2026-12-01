@@ -3388,8 +3388,8 @@ async fn root_marks_account_as_home_network() {
     assert!(home_network_of(&state, user).await);
     let (_, html) = send(&app, a.get("/manage/verwaltung/konten")).await;
     let card = item(&html, &marker);
-    assert!(card.contains(r#"data-tag="home-network""#), "{card}");
-    assert!(card.contains(">Heimnetz</span>"), "{card}");
+    // The switch carries the state; there is no extra badge.
+    assert!(!card.contains(r#"data-tag="home-network""#), "{card}");
     assert!(
         card.contains(r#"role="switch" aria-checked="true""#),
         "{card}"
