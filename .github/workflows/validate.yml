@@ -32,7 +32,8 @@ jobs:
           runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow Validate \
             --commit "$GITHUB_SHA" --event push --status success \
             --json headBranch,headSha \
-            --jq "[.[] | select(.headSha == \"$GITHUB_SHA\" and .headBranch != \"main\")] | length")
+            --jq "[.[] | select(.headSha == \"$GITHUB_SHA\" and .headBranch != \"main\")] | length") \
+            || runs=0  # a failed lookup must not turn Validate red
           if [ "${runs:-0}" -gt 0 ]; then
             echo "Validate already succeeded for $GITHUB_SHA on another branch; skipping the checks."
             echo "validated=true" >> "$GITHUB_OUTPUT"
