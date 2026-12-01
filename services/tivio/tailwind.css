@@ -916,7 +916,7 @@
     @apply max-sm:hidden;
   }
   .media-card-lg .media-id {
-    @apply max-sm:basis-full;
+    @apply max-sm:min-w-0 max-sm:basis-full max-sm:truncate;
   }
   .media-card-lg .media-overview {
     @apply max-sm:hidden;
