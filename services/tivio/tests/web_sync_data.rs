@@ -934,6 +934,11 @@ async fn library_lists_all_items_sixty_per_page() {
     );
     assert!(html.contains("Film 0<"), "{html}");
     assert!(html.contains("tt0001059"), "{html}");
+    // The same large card as "Fortschritt".
+    assert!(
+        html.contains(r#"<li class="media-card media-card-lg">"#),
+        "{html}"
+    );
     assert!(!html.contains("tt0001060"), "{html}");
     assert!(
         html.contains(r#"href="/manage/bibliothek?profil=1&seite=2""#),
@@ -1134,6 +1139,11 @@ async fn watched_lists_a_page_of_fifty_with_navigation() {
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_text(response).await;
     assert!(html.contains("3 Einträge · 2 Titel auf Seite 2"), "{html}");
+    // The same large card as "Fortschritt".
+    assert!(
+        html.contains(r#"<li class="media-card media-card-lg">"#),
+        "{html}"
+    );
     assert!(html.contains("Breaking Bad"), "{html}");
     assert!(html.contains("tt0133093"), "{html}");
     assert!(html.contains("S01E02"), "{html}");

@@ -858,9 +858,9 @@
   .progress-numbers {
     @apply mt-3 flex items-baseline justify-between gap-3 text-xs text-muted;
   }
-  /* "Fortschritt" like Nuvio's "Watch Progress": the poster fills the full
-     height of the card at its left edge; type, spacing and poster about
-     15 % larger than the other lists. */
+  /* Fortschritt, Bibliothek and Gesehen like Nuvio's "Watch Progress": the
+     poster fills the full height of the card at its left edge; type,
+     spacing and poster about 15 % larger than the base card. */
   .media-card-lg {
     @apply gap-0 overflow-hidden p-0 sm:gap-0 sm:p-0;
   }
