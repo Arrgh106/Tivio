@@ -3103,6 +3103,49 @@ async fn root_sets_and_clears_home_url() {
 }
 
 #[tokio::test]
+async fn source_page_shows_home_playback_status() {
+    let Some((_db_url, _gotrue, state)) = setup("source_page_shows_home_playback_status").await
+    else {
+        return;
+    };
+    let admin = root_admin(&state.db).await;
+    let app = app(state.clone());
+    let a = admin.browser();
+    let active = "Heimnetz-Wiedergabe aktiv";
+    let off = "Heimnetz-Wiedergabe aus";
+    let unknown = "Eigene öffentliche Adresse noch nicht erkannt – Geräte zu Hause über die öffentliche Adresse gelten erst danach als im Heimnetz.";
+
+    // With a home address, own public IPs not resolved yet: active plus hint.
+    let response = post_root_jellyfin(&app, a, "Jellyfin Heim", "http://192.168.3.28:8096").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let id = created_id(&response);
+    assert!(!state.home.own_ips_known());
+    let (_, html) = send(&app, a.get(&format!("/manage/verwaltung/quellen/{id}"))).await;
+    assert!(html.contains(active), "{html}");
+    assert!(html.contains(unknown), "{html}");
+    assert!(!html.contains(off), "{html}");
+
+    // Own public IP known: active without the hint, and the IP is not shown.
+    state
+        .home
+        .set_own_ips(vec!["198.51.100.23".parse().unwrap()]);
+    let (_, html) = send(&app, a.get(&format!("/manage/verwaltung/quellen/{id}"))).await;
+    assert!(html.contains(active), "{html}");
+    assert!(!html.contains(unknown), "{html}");
+    assert!(!html.contains("198.51.100.23"), "{html}");
+
+    // Without a home address: off, no hint.
+    let response = post_root_jellyfin(&app, a, "Jellyfin Ohne", "").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let id = created_id(&response);
+    state.home.set_own_ips(Vec::new());
+    let (_, html) = send(&app, a.get(&format!("/manage/verwaltung/quellen/{id}"))).await;
+    assert!(html.contains(off), "{html}");
+    assert!(!html.contains(active), "{html}");
+    assert!(!html.contains(unknown), "{html}");
+}
+
+#[tokio::test]
 async fn home_url_is_validated() {
     let Some((_db_url, _gotrue, state)) = setup("home_url_is_validated").await else {
         return;

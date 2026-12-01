@@ -45,6 +45,20 @@
   </div>
   {% endif %}
 </div>
+{% if let Some(on) = home_playback %}
+<div class="panel mt-3" data-home-playback="{% if on %}on{% else %}off{% endif %}">
+  {% if on %}
+  <p class="text-sm font-semibold">{{ t.home_playback_on }}</p>
+  <p class="mt-1 text-sm text-muted">{{ t.home_playback_on_text }}</p>
+  {% if own_ips_unknown %}
+  <p class="alert-warning mt-3">{{ t.home_playback_own_ip_unknown }}</p>
+  {% endif %}
+  {% else %}
+  <p class="text-sm font-semibold">{{ t.home_playback_off }}</p>
+  <p class="mt-1 text-sm text-muted">{{ t.home_playback_off_text }}</p>
+  {% endif %}
+</div>
+{% endif %}
 {% if status.reject %}
 <div id="source-reject" popover class="dialog">
   <h3 class="dialog-title">{{ t.admin_reject_heading }}</h3>

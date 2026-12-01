@@ -395,6 +395,12 @@ struct SourceTemplate<'a> {
     /// Placeholder of the home network address: the internal address when
     /// its host is a private IP address, else `http://`.
     home_placeholder: String,
+    /// Home network playback: `None` at account sources (no home address),
+    /// else whether the source has a home address.
+    home_playback: Option<bool>,
+    /// The own public IPs are not resolved yet (shown with an active home
+    /// network playback; never the IPs themselves).
+    own_ips_unknown: bool,
     label_max: usize,
 }
 
@@ -504,6 +510,8 @@ async fn source_page(
         internal_allowed: owner.root,
         home_placeholder: sources::home_url_suggestion(source.internal_url.as_deref())
             .unwrap_or_else(|| "http://".to_owned()),
+        home_playback: owner.root.then_some(source.home_url.is_some()),
+        own_ips_unknown: !state.home.own_ips_known(),
         label_max: db::ACCESS_LABEL_MAX_CHARS,
     });
     (
