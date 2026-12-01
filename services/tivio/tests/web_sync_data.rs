@@ -254,7 +254,7 @@ async fn progress_list_pulls_latest_entries_and_hides_completed() {
     assert!(html.contains("tt0133093"), "{html}");
     assert!(!html.contains("tt0903747"), "{html}");
     assert!(
-        html.contains("1 Eintrag sichtbar · 1 abgeschlossen ausgeblendet"),
+        html.contains("1 Eintrag sichtbar · 1 abgeschlossene ausgeblendet"),
         "{html}"
     );
     assert!(html.contains("Abgeschlossene ausblenden"));
@@ -282,7 +282,12 @@ async fn progress_list_pulls_latest_entries_and_hides_completed() {
     assert!(html.contains("tt0903747"), "{html}");
     assert!(html.contains("S01E02"), "{html}");
     // 42 of 136 minutes; positions as h:mm:ss like the Nuvio dashboard.
-    assert!(html.contains("42:00 / 2:16:00"), "{html}");
+    assert!(html.contains("42:00 / 2:16:00 (31 %)"), "{html}");
+    // Nuvio's card: poster at the full height of the card.
+    assert!(
+        html.contains(r#"<li class="media-card media-card-lg">"#),
+        "{html}"
+    );
     assert!(html.contains(r#"value="31""#), "{html}");
     assert!(html.contains(r#"aria-checked="false""#), "{html}");
     assert!(
@@ -363,7 +368,7 @@ async fn progress_shows_tmdb_titles_posters_and_overviews() {
         // Type, episode and id under the title; numbers above the bar.
         assert!(html.contains("tt0903747</span>"), "{html}");
         assert!(html.contains("S01E02"), "{html}");
-        assert!(html.contains(">42:00 / 2:16:00</span>"), "{html}");
+        assert!(html.contains(">42:00 / 2:16:00 (31 %)</span>"), "{html}");
         // The buttons name their entry for screen readers.
         assert!(
             html.contains(r#"popovertarget="progress-edit-1" aria-describedby="progress-title-1""#),
@@ -437,7 +442,12 @@ async fn progress_shows_ids_when_tmdb_fails_or_is_slow() {
         "{html}"
     );
     assert!(!html.contains("<img"), "{html}");
-    assert!(html.contains("42:00 / 2:16:00"), "{html}");
+    assert!(html.contains("42:00 / 2:16:00 (31 %)"), "{html}");
+    // Nuvio's card: poster at the full height of the card.
+    assert!(
+        html.contains(r#"<li class="media-card media-card-lg">"#),
+        "{html}"
+    );
     // The failure is remembered: the next load does not ask TMDB again
     // (the mock expects exactly one request).
     let html = body_text(s.send(s.b.get("/manage/fortschritt")).await).await;

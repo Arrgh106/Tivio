@@ -471,7 +471,7 @@ pub const TEXTS: Texts = Texts {
     progress_latest: "neueste",
     progress_of: "von",
     progress_visible: "sichtbar",
-    progress_completed_hidden: "abgeschlossen ausgeblendet",
+    progress_completed_hidden: "abgeschlossene ausgeblendet",
     progress_hide_completed: "Abgeschlossene ausblenden",
     progress_add: "Fortschritt hinzufügen",
     progress_add_first: "Ersten Eintrag hinzufügen",

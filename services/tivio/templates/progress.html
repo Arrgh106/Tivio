@@ -33,7 +33,7 @@
 {% else %}
 <ul class="media-list mt-6">
   {% for r in rows %}
-  <li class="media-card">
+  <li class="media-card media-card-lg">
     {% include "sync_card_head.html" %}
     <div class="min-w-0 flex-1">
       <div class="media-head media-head-wide">
@@ -44,7 +44,7 @@
       <p class="media-overview">{{ r.card.overview }}</p>
       {% endif %}
       <div class="progress-numbers">
-        <span class="tabular-nums">{{ r.clock }}</span>
+        <span class="tabular-nums">{{ r.clock }} ({{ r.percent }} %)</span>
         <span class="shrink-0 font-semibold tabular-nums">{{ r.percent }} %</span>
       </div>
       <progress class="progress-meter progress-meter-full" max="100" value="{{ r.percent }}">{{ r.percent }} %</progress>
