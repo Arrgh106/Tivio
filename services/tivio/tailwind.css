@@ -902,17 +902,28 @@
   }
 
   /* ---- TV and mobile settings ---- */
+  /* Tabs and search in one row from xl on; compact enough that all tabs of
+     both platforms fit next to the search at 1280px (with the sidebar).
+     The tabs only scroll as a last resort (phones). */
+  /* The heading text wraps before the buttons (and the badge) move down. */
+  .settings-head-text {
+    @apply min-w-0 flex-[1_1_20rem];
+  }
+  .settings-bar {
+    @apply flex flex-col gap-3 pb-2 xl:flex-row xl:items-center xl:justify-between;
+  }
   .settings-search {
-    @apply flex w-full items-center gap-2 xl:w-auto;
+    @apply flex w-full shrink-0 items-center gap-2 xl:w-auto;
   }
   .settings-search-input {
-    @apply min-h-9 rounded-lg px-3 py-2 text-sm xl:w-72;
+    @apply min-h-9 rounded-lg px-3 py-2 text-sm xl:w-48 2xl:w-72;
   }
   .settings-tabs {
-    @apply flex min-w-0 flex-1 gap-2 overflow-x-auto;
+    @apply flex min-w-0 gap-1 overflow-x-auto xl:gap-0.5 2xl:gap-1;
+    scrollbar-width: thin;
   }
   .settings-tab {
-    @apply inline-flex shrink-0 items-center rounded-lg px-3 py-2 text-sm font-semibold text-fg/55 transition-colors hover:bg-fg/5 hover:text-fg;
+    @apply inline-flex shrink-0 items-center rounded-lg px-2.5 py-2 text-sm font-semibold xl:px-2 2xl:px-2.5 text-fg/55 transition-colors hover:bg-fg/5 hover:text-fg;
   }
   .settings-tab-active {
     @apply bg-fg text-bg hover:bg-fg hover:text-bg;
@@ -944,6 +955,46 @@
   }
   .switch-row {
     @apply inline-flex cursor-pointer items-center;
+  }
+  /* "An"/"Aus" left of a switch; pure CSS, so it also follows without script. */
+  .switch-state {
+    @apply mr-3 text-xs font-medium text-muted;
+  }
+  .switch-row:has(.switch:checked) .switch-state-off,
+  .switch-row:has(.switch:not(:checked)) .switch-state-on {
+    @apply hidden;
+  }
+  /* Unsaved changes (settings-form.js): badge next to the header buttons
+     and a floating bar at the bottom. */
+  .unsaved-badge {
+    @apply inline-flex min-h-9 items-center rounded-lg bg-warning-bg px-3 text-xs font-semibold text-warning;
+  }
+  .unsaved-bar {
+    @apply fixed bottom-4 left-1/2 z-30 flex w-[min(46rem,calc(100%-2rem))] -translate-x-1/2 flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-line bg-panel px-4 py-3 sm:flex-nowrap;
+    box-shadow: var(--shadow-stage);
+  }
+  .unsaved-bar-count {
+    @apply grid size-8 shrink-0 place-items-center rounded-full bg-fg text-sm font-semibold tabular-nums text-bg;
+  }
+  /* On phones the buttons move to a second line, together. */
+  .unsaved-bar-text {
+    @apply min-w-0 flex-1 max-sm:basis-[calc(100%-3rem)];
+  }
+  .unsaved-bar-title {
+    @apply text-sm font-semibold;
+  }
+  .unsaved-bar-sub {
+    @apply text-xs text-muted;
+  }
+  .unsaved-bar-reset {
+    @apply ml-auto inline-flex min-h-10 cursor-pointer items-center rounded-lg px-3 text-sm font-semibold text-fg/60 transition-colors hover:bg-fg/5 hover:text-fg;
+  }
+  .unsaved-bar-save {
+    @apply min-h-10 px-4 text-sm;
+  }
+  /* Room for the bar at the end of the page. */
+  .settings-page:has(.unsaved-bar:not([hidden])) {
+    @apply pb-24;
   }
   .switch {
     @apply relative h-8 w-14 shrink-0 cursor-pointer appearance-none rounded-full border border-fg/15 bg-fg/5 transition-colors dark:bg-white/10;

@@ -772,7 +772,10 @@ impl<'a> Ctx<'a> {
                 Platform::Mobile => t.settings_search_mobile,
             },
             query: query.clone().unwrap_or_default(),
+            kategorie: &active.id,
             search_summary,
+            static_prefix: super::STATIC_PREFIX,
+            asset_version: super::asset_version(),
             sections,
             action: self.view_url(&action_view, false),
             reload: self.view_url(&action_view, false),
@@ -1121,8 +1124,13 @@ struct SettingsTemplate<'a> {
     profil: i16,
     search_label: &'static str,
     query: String,
+    /// The category the page was opened on; kept by the search form, so
+    /// clearing the search goes back to it.
+    kategorie: &'a str,
     search_summary: Option<String>,
     sections: Vec<SectionView>,
+    static_prefix: &'static str,
+    asset_version: &'static str,
     action: String,
     reload: String,
     /// The form shows submitted values (refused save).

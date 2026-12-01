@@ -1,11 +1,14 @@
-<div class="space-y-7">
+<div class="settings-page space-y-7" data-settings-page>
 <div class="page-head">
-  <div class="min-w-0">
+  <div class="settings-head-text">
     <h1 class="page-title">{{ title }}</h1>
     <p class="page-subtitle max-w-2xl">{{ subtitle }}</p>
     <p class="page-meta">{{ t.settings_updated }} {{ updated }}</p>
   </div>
-  <div class="page-actions justify-end">
+  <div id="settings-actions" class="page-actions justify-end">
+    {% if !sections.is_empty() %}
+    <span class="unsaved-badge" data-unsaved-badge data-one="{{ t.settings_unsaved_badge_one }}" data-many="{{ t.settings_unsaved_badge_many }}" role="status" hidden></span>
+    {% endif %}
     <a href="{{ reload }}" class="btn">{{ t.sync_refresh }}</a>
     {% if edited %}
     <a href="{{ reload }}" class="btn">{{ t.settings_discard }}</a>
@@ -30,19 +33,25 @@
 <p role="status" class="alert-ok">{{ notice }}</p>
 {% endif %}
 
-<div class="flex flex-col gap-3 pb-2 xl:flex-row xl:items-center xl:justify-between">
-  <nav aria-label="{{ t.settings_categories }}" class="settings-tabs">
+<div class="settings-bar">
+  <nav id="settings-tabs" aria-label="{{ t.settings_categories }}" class="settings-tabs">
     {% for c in categories %}
     <a href="{{ c.href }}" class="settings-tab{% if c.active %} settings-tab-active{% endif %}"{% if c.active %} aria-current="page"{% endif %}>{{ c.label }}</a>
     {% endfor %}
   </nav>
+  {#- Filters while typing (htmx, 200 ms) and keeps the focus: only the
+      results, the tabs and the header buttons are swapped. Enter submits
+      the form, also without script. -#}
   <form method="get" action="{{ base }}" role="search" class="settings-search">
     <input type="hidden" name="profil" value="{{ profil }}">
+    <input type="hidden" name="kategorie" value="{{ kategorie }}">
     <label for="settings-q" class="sr-only">{{ search_label }}</label>
-    <input id="settings-q" name="q" type="search" value="{{ query }}" placeholder="{{ search_label }}" maxlength="100" class="field-input settings-search-input">
-    <button type="submit" class="btn">{{ t.settings_search_submit }}</button>
+    <input id="settings-q" name="q" type="search" value="{{ query }}" placeholder="{{ search_label }}" maxlength="100" autocomplete="off" class="field-input settings-search-input" data-settings-search
+           hx-get="{{ base }}" hx-include="closest form" hx-trigger="input changed delay:200ms, search" hx-sync="this:replace" hx-select="#settings-results" hx-target="#settings-results" hx-swap="outerHTML" hx-select-oob="#settings-actions,#settings-tabs" hx-push-url="true">
   </form>
 </div>
+
+<div id="settings-results" class="space-y-7">
 
 {% if let Some(summary) = search_summary %}
 <p class="flex flex-wrap items-center gap-3 text-[0.8125rem] text-muted"><span>{{ summary }}</span><a href="{{ base }}?profil={{ profil }}" class="text-link underline">{{ t.settings_search_clear }}</a></p>
@@ -84,7 +93,7 @@
           </div>
           <div class="min-w-0">
             {% if f.widget == "toggle" %}
-            <label class="switch-row flex justify-end"><input type="checkbox" class="switch" id="{{ f.id }}" aria-labelledby="{{ f.id }}-label" name="f:{{ f.path }}" value="1"{% if f.checked %} checked{% endif %}></label>
+            <label class="switch-row flex justify-end"><span class="switch-state switch-state-on" aria-hidden="true">{{ t.settings_switch_on }}</span><span class="switch-state switch-state-off" aria-hidden="true">{{ t.settings_switch_off }}</span><input type="checkbox" class="switch" id="{{ f.id }}" aria-labelledby="{{ f.id }}-label" name="f:{{ f.path }}" value="1"{% if f.checked %} checked{% endif %}></label>
             {% else if f.widget == "tiles" || f.widget == "swatches" %}
             <div role="radiogroup" aria-labelledby="{{ f.id }}-label" class="tile-grid">
               {% for o in f.options %}
@@ -139,5 +148,16 @@
     <button type="submit" class="btn-primary">{{ t.save }}</button>
   </div>
 </form>
+<div class="unsaved-bar" data-unsaved-bar hidden>
+  <span class="unsaved-bar-count" data-unsaved-count aria-hidden="true"></span>
+  <div class="unsaved-bar-text">
+    <p class="unsaved-bar-title">{{ t.settings_unsaved_title }}</p>
+    <p class="unsaved-bar-sub" data-unsaved-text data-one="{{ t.settings_unsaved_count_one }}" data-many="{{ t.settings_unsaved_count_many }}"></p>
+  </div>
+  <button type="button" class="unsaved-bar-reset" data-unsaved-reset>{{ t.settings_unsaved_reset }}</button>
+  <button type="submit" form="settings-form" class="btn-primary unsaved-bar-save">{{ t.settings_unsaved_save }}</button>
+</div>
 {% endif %}
 </div>
+</div>
+<script src="{{ static_prefix }}/settings-form.js?v={{ asset_version }}" defer></script>

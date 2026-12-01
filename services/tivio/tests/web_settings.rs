@@ -536,6 +536,78 @@ async fn search_filters_fields_across_categories() {
     );
 }
 
+/// Live search (htmx swaps results, tabs and header buttons; Enter still
+/// submits the form), the unsaved-changes badge and bar, and "An"/"Aus"
+/// next to the switches.
+#[tokio::test]
+async fn search_is_live_and_unsaved_changes_are_marked() {
+    let Some(s) = setup("search_is_live_and_unsaved_changes_are_marked").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob())).await;
+
+    let html = body_text(s.send(s.b.get(&format!("{TV}?kategorie=wiedergabe"))).await).await;
+    let search = &html[html.find(r#"role="search""#).unwrap()..];
+    let search = &search[..search.find("</form>").unwrap()];
+    assert!(!search.contains("<button"), "{search}");
+    assert!(!html.contains(">Suchen<"), "{html}");
+    for attr in [
+        r#"hx-trigger="input changed delay:200ms, search""#,
+        r##"hx-select="#settings-results""##,
+        r##"hx-target="#settings-results""##,
+        r##"hx-select-oob="#settings-actions,#settings-tabs""##,
+        r#"hx-push-url="true""#,
+        r#"name="kategorie" value="wiedergabe""#,
+    ] {
+        assert!(search.contains(attr), "{attr}: {search}");
+    }
+    for id in [
+        r#"id="settings-results""#,
+        r#"id="settings-actions""#,
+        r#"id="settings-tabs""#,
+    ] {
+        assert!(html.contains(id), "{id}");
+    }
+    assert!(
+        html.contains(
+            r#"data-one="1 ungespeicherte Änderung" data-many="{n} ungespeicherte Änderungen""#
+        ),
+        "{html}"
+    );
+    let bar = &html[html.find("data-unsaved-bar").unwrap()..];
+    assert!(bar.contains("Ungespeicherte Einstellungen"), "{bar}");
+    assert!(
+        bar.contains(r#"data-one="1 Änderung" data-many="{n} Änderungen""#),
+        "{bar}"
+    );
+    assert!(bar.contains(">Zurücksetzen</button>"), "{bar}");
+    assert!(
+        bar.contains(r#"<button type="submit" form="settings-form" class="btn-primary unsaved-bar-save">Änderungen speichern</button>"#),
+        "{bar}"
+    );
+    assert!(html.contains("/settings-form.js?v="), "{html}");
+    assert!(
+        html.contains(r#"<span class="switch-state switch-state-on" aria-hidden="true">An</span><span class="switch-state switch-state-off" aria-hidden="true">Aus</span><input type="checkbox" class="switch""#),
+        "{html}"
+    );
+
+    // Clearing the search goes back to the category it started from.
+    let html = body_text(
+        s.send(s.b.get(&format!("{TV}?kategorie=wiedergabe&q=")))
+            .await,
+    )
+    .await;
+    assert!(
+        html.contains(r#"kategorie=wiedergabe" class="settings-tab settings-tab-active""#),
+        "{html}"
+    );
+    // Nothing found: no form, so no badge and no bar.
+    let html = body_text(s.send(s.b.get(&format!("{TV}?q=gibtesnicht"))).await).await;
+    assert!(!html.contains("data-unsaved-badge"), "{html}");
+    assert!(!html.contains("data-unsaved-bar"), "{html}");
+}
+
 // ---------------------------------------------------------------------------
 // Speichern
 // ---------------------------------------------------------------------------

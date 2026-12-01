@@ -668,7 +668,17 @@ pub struct Texts {
     pub settings_categories: &'static str,
     pub settings_search_tv: &'static str,
     pub settings_search_mobile: &'static str,
-    pub settings_search_submit: &'static str,
+    /// Badge and floating bar of unsaved changes (`{n}`: the count).
+    pub settings_unsaved_badge_one: &'static str,
+    pub settings_unsaved_badge_many: &'static str,
+    pub settings_unsaved_title: &'static str,
+    pub settings_unsaved_count_one: &'static str,
+    pub settings_unsaved_count_many: &'static str,
+    pub settings_unsaved_reset: &'static str,
+    pub settings_unsaved_save: &'static str,
+    /// State next to a switch of a setting.
+    pub settings_switch_on: &'static str,
+    pub settings_switch_off: &'static str,
     pub settings_search_clear: &'static str,
     pub settings_search_results: &'static str,
     pub settings_search_result_one: &'static str,
