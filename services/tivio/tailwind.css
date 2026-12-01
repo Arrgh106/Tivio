@@ -1008,8 +1008,10 @@
   .unsaved-badge {
     @apply inline-flex min-h-9 items-center rounded-lg bg-warning-bg px-3 text-xs font-semibold text-warning;
   }
+  /* Centred on the content column: from xl the sidebar (15rem) is in the
+     flow, so the column's centre is 7.5rem right of the viewport's. */
   .unsaved-bar {
-    @apply fixed bottom-4 left-1/2 z-30 flex w-[min(46rem,calc(100%-2rem))] -translate-x-1/2 flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-line bg-panel px-4 py-3 sm:flex-nowrap;
+    @apply fixed bottom-4 left-1/2 z-30 flex w-[min(46rem,calc(100%-2rem))] -translate-x-1/2 flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-line bg-panel px-4 py-3 sm:flex-nowrap xl:left-[calc(50%+7.5rem)] xl:w-[min(46rem,calc(100%-17rem))];
     box-shadow: var(--shadow-stage);
   }
   .unsaved-bar-count {

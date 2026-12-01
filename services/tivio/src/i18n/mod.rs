@@ -668,6 +668,10 @@ pub struct Texts {
     pub settings_categories: &'static str,
     pub settings_search_tv: &'static str,
     pub settings_search_mobile: &'static str,
+    /// Short placeholder of the search field (the full text is its label).
+    pub settings_search_placeholder: &'static str,
+    /// Shown while unsaved changes hold the live search back.
+    pub settings_search_blocked: &'static str,
     /// Badge and floating bar of unsaved changes (`{n}`: the count).
     pub settings_unsaved_badge_one: &'static str,
     pub settings_unsaved_badge_many: &'static str,

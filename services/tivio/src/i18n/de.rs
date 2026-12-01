@@ -653,6 +653,8 @@ pub const TEXTS: Texts = Texts {
     settings_categories: "Kategorien",
     settings_search_tv: "TV-Einstellungen durchsuchen",
     settings_search_mobile: "Mobile-Einstellungen durchsuchen",
+    settings_search_placeholder: "Suchen…",
+    settings_search_blocked: "Erst speichern oder zurücksetzen, dann suchen.",
     settings_unsaved_badge_one: "1 ungespeicherte Änderung",
     settings_unsaved_badge_many: "{n} ungespeicherte Änderungen",
     settings_unsaved_title: "Ungespeicherte Einstellungen",

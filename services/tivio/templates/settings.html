@@ -11,7 +11,7 @@
     {% endif %}
     <a href="{{ reload }}" class="btn">{{ t.sync_refresh }}</a>
     {% if edited %}
-    <a href="{{ reload }}" class="btn">{{ t.settings_discard }}</a>
+    <a href="{{ reload }}" class="btn" data-unsaved-discard>{{ t.settings_discard }}</a>
     {% else if !sections.is_empty() %}
     <button type="reset" form="settings-form" class="btn">{{ t.settings_discard }}</button>
     {% endif %}
@@ -39,22 +39,23 @@
     <a href="{{ c.href }}" class="settings-tab{% if c.active %} settings-tab-active{% endif %}"{% if c.active %} aria-current="page"{% endif %}>{{ c.label }}</a>
     {% endfor %}
   </nav>
-  {#- Filters while typing (htmx, 200 ms) and keeps the focus: only the
-      results, the tabs and the header buttons are swapped. Enter submits
-      the form, also without script. -#}
-  <form method="get" action="{{ base }}" role="search" class="settings-search">
+  {#- Filters while typing (htmx, 200 ms) and on Enter, keeping the focus:
+      only the results, the tabs and the header buttons are swapped.
+      Without script Enter submits the form as a normal GET. -#}
+  <form method="get" action="{{ base }}" role="search" class="settings-search" data-settings-search
+        hx-get="{{ base }}" hx-trigger="submit, input changed delay:200ms from:#settings-q" hx-sync="this:replace" hx-select="#settings-results" hx-target="#settings-results" hx-swap="outerHTML" hx-select-oob="#settings-actions,#settings-tabs" hx-push-url="true">
     <input type="hidden" name="profil" value="{{ profil }}">
     <input type="hidden" name="kategorie" value="{{ kategorie }}">
     <label for="settings-q" class="sr-only">{{ search_label }}</label>
-    <input id="settings-q" name="q" type="search" value="{{ query }}" placeholder="{{ search_label }}" maxlength="100" autocomplete="off" class="field-input settings-search-input" data-settings-search
-           hx-get="{{ base }}" hx-include="closest form" hx-trigger="input changed delay:200ms, search" hx-sync="this:replace" hx-select="#settings-results" hx-target="#settings-results" hx-swap="outerHTML" hx-select-oob="#settings-actions,#settings-tabs" hx-push-url="true">
+    <input id="settings-q" name="q" type="search" value="{{ query }}" placeholder="{{ t.settings_search_placeholder }}" maxlength="100" autocomplete="off" class="field-input settings-search-input">
   </form>
 </div>
+<p class="text-[0.8125rem] font-medium text-warning" role="status" data-search-blocked hidden>{{ t.settings_search_blocked }}</p>
 
 <div id="settings-results" class="space-y-7">
 
 {% if let Some(summary) = search_summary %}
-<p class="flex flex-wrap items-center gap-3 text-[0.8125rem] text-muted"><span>{{ summary }}</span><a href="{{ base }}?profil={{ profil }}" class="text-link underline">{{ t.settings_search_clear }}</a></p>
+<p class="flex flex-wrap items-center gap-3 text-[0.8125rem] text-muted"><span>{{ summary }}</span><a href="{{ base }}?profil={{ profil }}&kategorie={{ kategorie }}" class="text-link underline">{{ t.settings_search_clear }}</a></p>
 {% endif %}
 
 {% if sections.is_empty() %}
@@ -62,7 +63,7 @@
   <p class="text-sm text-quiet">{{ t.settings_search_empty }}</p>
 </div>
 {% else %}
-<form id="settings-form" method="post" action="{{ action }}" class="space-y-8">
+<form id="settings-form" method="post" action="{{ action }}" class="space-y-8"{% if edited %} data-unsaved-initial="1"{% endif %}>
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="stand" value="{{ stand }}">
   {% for section in sections %}
@@ -154,7 +155,7 @@
     <p class="unsaved-bar-title">{{ t.settings_unsaved_title }}</p>
     <p class="unsaved-bar-sub" data-unsaved-text data-one="{{ t.settings_unsaved_count_one }}" data-many="{{ t.settings_unsaved_count_many }}"></p>
   </div>
-  <button type="button" class="unsaved-bar-reset" data-unsaved-reset>{{ t.settings_unsaved_reset }}</button>
+  <button type="button" class="unsaved-bar-reset" data-unsaved-reset{% if edited %} data-reload="{{ reload }}"{% endif %}>{{ t.settings_unsaved_reset }}</button>
   <button type="submit" form="settings-form" class="btn-primary unsaved-bar-save">{{ t.settings_unsaved_save }}</button>
 </div>
 {% endif %}

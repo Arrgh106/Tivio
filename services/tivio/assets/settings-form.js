@@ -4,12 +4,22 @@
 // speichern"). Without this script the page works as before. The loaded
 // values are the HTML defaults (defaultValue, defaultChecked,
 // defaultSelected), which is also what form.reset() restores.
-// While changes are unsaved, the live search does not replace the form and
-// leaving the page asks first. A static file, because the
-// Content-Security-Policy allows no inline scripts.
+// After a refused save the form shows the submitted values as its defaults;
+// data-unsaved-initial then counts as (at least) one change until the page
+// is saved or reloaded. While changes are unsaved, the live search does not
+// replace the form (a hint says so; it runs after a reset), and leaving the
+// page asks first. A static file, because the Content-Security-Policy allows
+// no inline scripts.
 (function () {
   var dirty = 0;
   var submitting = false;
+  var blocked = false;
+  // The query the results on the page belong to.
+  var shownQuery = null;
+
+  function searchInput() {
+    return document.getElementById("settings-q");
+  }
 
   function changed(el) {
     if (el.type === "hidden" || el.type === "submit" || el.type === "button") return false;
@@ -36,6 +46,7 @@
         }
       }
     }
+    if (form.hasAttribute("data-unsaved-initial")) n = Math.max(n, 1);
     return n;
   }
 
@@ -52,6 +63,16 @@
       badge.hidden = dirty === 0;
       if (dirty) badge.textContent = text(badge, dirty);
     }
+    var hint = document.querySelector("[data-search-blocked]");
+    if (!dirty && blocked) {
+      blocked = false;
+      var input = searchInput();
+      var search = document.querySelector("[data-settings-search]");
+      if (input && search && window.htmx && input.value !== shownQuery) {
+        window.htmx.trigger(search, "submit");
+      }
+    }
+    if (hint) hint.hidden = !blocked;
     if (bar) {
       bar.hidden = dirty === 0;
       if (dirty) {
@@ -73,7 +94,18 @@
     if (event.target.id === "settings-form") setTimeout(update, 0);
   });
   document.addEventListener("click", function (event) {
-    if (!event.target.closest || !event.target.closest("[data-unsaved-reset]")) return;
+    if (!event.target.closest) return;
+    // "Verwerfen" after a refused save: leaving is what the user asked for.
+    if (event.target.closest("[data-unsaved-discard]")) submitting = true;
+    if (!event.target.closest("[data-unsaved-reset]")) return;
+    var reload = event.target.closest("[data-unsaved-reset]").getAttribute("data-reload");
+    if (reload) {
+      // After a refused save the defaults are the refused values: go back to
+      // the stored ones, like "Verwerfen".
+      submitting = true;
+      window.location.href = reload;
+      return;
+    }
     var form = document.getElementById("settings-form");
     if (form) form.reset();
   });
@@ -82,9 +114,15 @@
   });
   // The live search would replace the form and drop the changes.
   document.addEventListener("htmx:confirm", function (event) {
-    if (dirty && event.target.matches && event.target.matches("[data-settings-search]")) {
+    if (!event.target.matches || !event.target.matches("[data-settings-search]")) return;
+    if (dirty) {
       event.preventDefault();
+      blocked = true;
+      update();
+      return;
     }
+    var input = searchInput();
+    if (input) shownQuery = input.value;
   });
   document.addEventListener("htmx:afterSettle", update);
   window.addEventListener("beforeunload", function (event) {
@@ -98,6 +136,11 @@
     update();
   });
 
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", update);
-  else update();
+  function start() {
+    var input = searchInput();
+    if (input) shownQuery = input.defaultValue;
+    update();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  else start();
 })();

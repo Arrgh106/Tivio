@@ -552,8 +552,23 @@ async fn search_is_live_and_unsaved_changes_are_marked() {
     let search = &search[..search.find("</form>").unwrap()];
     assert!(!search.contains("<button"), "{search}");
     assert!(!html.contains(">Suchen<"), "{html}");
+    // Short placeholder, the full text stays the label.
+    assert!(search.contains(r#"placeholder="Suchen…""#), "{search}");
+    assert!(
+        search.contains(
+            r#"<label for="settings-q" class="sr-only">TV-Einstellungen durchsuchen</label>"#
+        ),
+        "{search}"
+    );
+    assert!(
+        html.contains("Erst speichern oder zurücksetzen, dann suchen."),
+        "{html}"
+    );
+    // No snapshots (CSRF token, form state) in the htmx history cache.
+    assert!(html.contains(r#""historyCacheSize": 0"#), "{html}");
     for attr in [
-        r#"hx-trigger="input changed delay:200ms, search""#,
+        r#"data-settings-search"#,
+        r##"hx-trigger="submit, input changed delay:200ms from:#settings-q""##,
         r##"hx-select="#settings-results""##,
         r##"hx-target="#settings-results""##,
         r##"hx-select-oob="#settings-actions,#settings-tabs""##,
@@ -600,6 +615,18 @@ async fn search_is_live_and_unsaved_changes_are_marked() {
     .await;
     assert!(
         html.contains(r#"kategorie=wiedergabe" class="settings-tab settings-tab-active""#),
+        "{html}"
+    );
+    // "Suche beenden" keeps the category too.
+    let html = body_text(
+        s.send(s.b.get(&format!("{TV}?kategorie=wiedergabe&q=Trailer")))
+            .await,
+    )
+    .await;
+    assert!(
+        html.contains(&format!(
+            r#"href="{TV}?profil=1&kategorie=wiedergabe" class="text-link underline">Suche beenden"#
+        )),
         "{html}"
     );
     // Nothing found: no form, so no badge and no bar.
@@ -851,6 +878,12 @@ async fn conflict_keeps_the_edits() {
         !html.contains("Settings changed on another device"),
         "{html}"
     );
+    // The refused values are still unsaved: the script counts them.
+    assert!(
+        html.contains(r#"class="space-y-8" data-unsaved-initial="1">"#),
+        "{html}"
+    );
+    assert!(html.contains("data-unsaved-reset data-reload="), "{html}");
 }
 
 #[tokio::test]
