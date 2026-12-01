@@ -141,6 +141,14 @@
     background-color: var(--color-bg);
     font-feature-settings: "cv11", "ss03";
   }
+  /* Inter's contextual alternates ("calt") place "@" higher until a
+     lowercase letter follows, so it jumps by ~2px while an e-mail address
+     is typed. Off in form fields; elsewhere text is static. */
+  input,
+  textarea,
+  select {
+    font-feature-settings: "cv11", "ss03", "calt" 0;
+  }
   :focus-visible {
     outline: 2px solid var(--color-fg);
     outline-offset: 3px;
