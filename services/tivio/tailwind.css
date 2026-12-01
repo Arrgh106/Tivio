@@ -897,6 +897,33 @@
   .media-card-lg .media-actions .btn {
     @apply min-h-10 px-3 text-[0.8125rem];
   }
+  /* Phones, like Nuvio's app list: a wide poster at the full height of the
+     card (at least 2:3), the type is a chip, the id gets its own line, no overview, the
+     buttons sit at the bottom. From sm on everything stays as above. */
+  .media-card-lg > .media-poster {
+    @apply max-sm:min-h-[11.25rem] max-sm:w-[7.5rem];
+  }
+  .media-card-lg > .media-poster + div {
+    @apply max-sm:flex max-sm:min-h-[11.25rem] max-sm:flex-col;
+  }
+  .media-card-lg .media-sub {
+    @apply max-sm:mt-1.5 max-sm:flex max-sm:flex-wrap max-sm:items-center max-sm:gap-x-2 max-sm:gap-y-1;
+  }
+  .media-card-lg .media-type {
+    @apply max-sm:rounded max-sm:bg-fg/[0.06] max-sm:px-2 max-sm:py-0.5 max-sm:text-xs max-sm:font-medium max-sm:tracking-wide max-sm:uppercase dark:max-sm:bg-white/[0.08];
+  }
+  .media-card-lg .media-sep {
+    @apply max-sm:hidden;
+  }
+  .media-card-lg .media-id {
+    @apply max-sm:basis-full;
+  }
+  .media-card-lg .media-overview {
+    @apply max-sm:hidden;
+  }
+  .media-card-lg .media-actions {
+    @apply max-sm:mt-auto max-sm:pt-3;
+  }
   /* "Abgeschlossene ausblenden": a link that looks like a checkbox. */
   .check-toggle {
     @apply inline-flex min-h-9 items-center gap-2 rounded-lg border border-fg/8 px-3 py-1.5 text-xs text-fg/60 hover:text-fg;

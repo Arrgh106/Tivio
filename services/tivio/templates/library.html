@@ -29,7 +29,7 @@
     <div class="min-w-0 flex-1">
       <div class="media-head">
         <h2 id="library-title-{{ loop.index }}" class="media-title">{{ r.card.heading }}</h2>
-        <p class="media-sub">{{ r.type_label }}{% if r.card.has_title %} · <span class="media-id">{{ r.content_id }}</span>{% endif %}</p>
+        <p class="media-sub"><span class="media-type">{{ r.type_label }}</span>{% if r.card.has_title %}<span class="media-sep"> · </span><span class="media-id">{{ r.content_id }}</span>{% endif %}</p>
       </div>
       {% if !r.card.overview.is_empty() %}
       <p class="media-overview">{{ r.card.overview }}</p>
