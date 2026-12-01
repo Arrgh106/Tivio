@@ -697,7 +697,9 @@ async fn warm_up_builds_assigned_indexes() {
     assign(&pool, &source, profile(a, 2), "TOK", 0).await;
     let key = addon_key(&pool, profile(a, 1)).await;
 
-    tivio::addon::warm_indexes(&state).await;
+    for build in tivio::addon::warm_indexes(&state).await.unwrap() {
+        build.await.unwrap();
+    }
     // two accesses with the same token share one index
     assert_eq!(index_requests(&server).await, 1);
     assert_eq!(index_requests(&unused).await, 0);
@@ -717,12 +719,16 @@ async fn warm_up_task_runs_on_request() {
     };
     let pool = common::pool(&db_url).await;
     let state = common::state(&db_url, "http://127.0.0.1:9").await;
-    state.spawn_index_warm_up();
     let (a, _) = common::create_user(&db_url).await;
     let server = MockServer::start().await;
     mount_plex(&server, "TOK", fixture("movie_detail.json"), Duration::ZERO).await;
     let source = plex_source(&pool, a, "neu", &server).await;
+    // the first round (nothing assigned yet) is over before the assignment
+    state.spawn_index_warm_up();
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assign(&pool, &source, profile(a, 1), "TOK", 0).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(index_requests(&server).await, 0);
 
     state.request_index_warm_up();
     let deadline = Instant::now() + Duration::from_secs(5);

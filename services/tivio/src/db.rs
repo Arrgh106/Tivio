@@ -1645,7 +1645,9 @@ pub async fn assignments_for_profile(
 
 /// Every access some profile currently streams through, once each, under
 /// the rules of [`assignments_for_profile`] (enabled, access granted to the
-/// account, another account's source only while accepted).
+/// account, another account's source only while accepted), for accounts the
+/// add-on serves (not deleted, banned or disabled). An access that cannot be
+/// decrypted is skipped (logged with its id), not the whole list.
 ///
 /// No actor: this serves the index warm-up ([`crate::addon::warm_indexes`]),
 /// which only builds library indexes and hands nothing out.
@@ -1659,16 +1661,29 @@ pub async fn active_assignments(db: &PgPool, key: &[u8; 32]) -> Result<Vec<Assig
            FROM tivio.profile_sources ps
            JOIN tivio.sources s ON s.id = ps.source_id
            JOIN tivio.source_accesses a ON a.id = ps.access_id
+           JOIN auth.users u ON u.id = ps.user_id
+           LEFT JOIN tivio.accounts_meta m ON m.user_id = ps.user_id
           WHERE ps.enabled
             AND a.granted_to = ps.user_id
             AND (s.owner_user_id = ps.user_id OR s.status = 'accepted')
+            AND u.deleted_at IS NULL
+            AND (u.banned_until IS NULL OR u.banned_until <= now())
+            AND m.disabled_at IS NULL
           ORDER BY a.id",
     )
     .fetch_all(db)
     .await?;
-    rows.into_iter()
-        .map(|row| open_assignment(key, row))
-        .collect()
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let access_id = row.access_id;
+            open_assignment(key, row)
+                .inspect_err(|_| {
+                    tracing::warn!(%access_id, "Zugang nicht lesbar; Index nicht vorab aufgebaut");
+                })
+                .ok()
+        })
+        .collect())
 }
 
 /// Decrypts the credential of an assignment row.

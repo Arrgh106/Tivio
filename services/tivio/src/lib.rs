@@ -95,13 +95,31 @@ impl AppState {
 
     /// Starts the index warm-up task: builds the library indexes of all
     /// assigned sources now and again after every
-    /// [`AppState::request_index_warm_up`].
+    /// [`AppState::request_index_warm_up`]. When the assignments cannot be
+    /// read (database not ready yet) it tries again after 30 s; a round that
+    /// fails in any other way does not end the task.
     pub fn spawn_index_warm_up(&self) {
         let state = self.clone();
         tokio::spawn(async move {
             loop {
-                addon::warm_indexes(&state).await;
-                state.index_warm_up.notified().await;
+                let round = state.clone();
+                match tokio::spawn(async move { addon::warm_indexes(&round).await }).await {
+                    Ok(Ok(_started)) => state.index_warm_up.notified().await,
+                    Ok(Err(e)) => {
+                        tracing::warn!(
+                            error = %e,
+                            "Add-on: Indizes konnten nicht vorab aufgebaut werden; neuer Versuch in 30 s"
+                        );
+                        tokio::select! {
+                            () = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
+                            () = state.index_warm_up.notified() => {}
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!(error = %e, "Add-on: Vorab-Aufbau der Indizes abgebrochen");
+                        state.index_warm_up.notified().await;
+                    }
+                }
             }
         });
     }

@@ -17,15 +17,20 @@ type SlotKey = (String, [u8; 32]);
 
 /// How long a failed first build counts as failing (see [`Warmth::Failing`]).
 const FAILING_FOR: Duration = Duration::from_secs(5 * 60);
+/// A first build running longer than this counts as failing too: a hanging
+/// or very slow server costs the long wait once, not on every request.
+pub const COLD_FOR: Duration = Duration::from_secs(10);
 
 /// State of one index, for how long a stream request may wait for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Warmth {
     /// Built; a stale one is served while it refreshes.
     Ready,
-    /// Not built yet (or its first build is running).
+    /// Not built yet, or its first build has been running for less than
+    /// [`COLD_FOR`].
     Cold,
-    /// Not built, and its last first build failed less than five minutes ago.
+    /// Not built, and its first build has been running for longer than
+    /// [`COLD_FOR`] or its last one failed less than five minutes ago.
     Failing,
 }
 
@@ -43,6 +48,8 @@ struct Slot<I> {
     refreshing: AtomicBool,
     /// When the last first build failed; cleared by a successful one.
     failed_at: Mutex<Option<Instant>>,
+    /// When the running first build started; `None` while none runs.
+    building_since: Mutex<Option<Instant>>,
 }
 
 impl<I> Slot<I> {
@@ -53,6 +60,8 @@ impl<I> Slot<I> {
 
 pub struct IndexCache<I> {
     ttl: Duration,
+    /// [`COLD_FOR`]; shorter in tests.
+    cold_for: Duration,
     slots: Mutex<HashMap<SlotKey, Arc<Slot<I>>>>,
 }
 
@@ -66,6 +75,7 @@ impl<I: Send + Sync + 'static> IndexCache<I> {
     pub fn with_ttl(ttl: Duration) -> Self {
         Self {
             ttl,
+            cold_for: COLD_FOR,
             slots: Mutex::new(HashMap::new()),
         }
     }
@@ -83,6 +93,14 @@ impl<I: Send + Sync + 'static> IndexCache<I> {
         };
         if slot.current().is_some() {
             return Warmth::Ready;
+        }
+        if slot
+            .building_since
+            .lock()
+            .unwrap()
+            .is_some_and(|since| since.elapsed() >= self.cold_for)
+        {
+            return Warmth::Failing;
         }
         match *slot.failed_at.lock().unwrap() {
             Some(at) if at.elapsed() < FAILING_FOR => Warmth::Failing,
@@ -116,6 +134,7 @@ impl<I: Send + Sync + 'static> IndexCache<I> {
                     building: tokio::sync::Mutex::new(()),
                     refreshing: AtomicBool::new(false),
                     failed_at: Mutex::new(None),
+                    building_since: Mutex::new(None),
                 })
             })
             .clone();
@@ -141,7 +160,10 @@ impl<I: Send + Sync + 'static> IndexCache<I> {
             if let Some((_, idx)) = slot.current() {
                 return Ok(idx);
             }
-            match fut.await {
+            *slot.building_since.lock().unwrap() = Some(Instant::now());
+            let built = fut.await;
+            *slot.building_since.lock().unwrap() = None;
+            match built {
                 Ok(index) => {
                     let idx = Arc::new(index);
                     *slot.current.write().unwrap() = Some((Instant::now(), idx.clone()));
@@ -224,6 +246,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(*idx, 7);
+        assert_eq!(cache.warmth(&url(), "tok"), Warmth::Ready);
+    }
+
+    #[tokio::test]
+    async fn long_first_build_stops_counting_as_cold() {
+        let cache: Arc<IndexCache<u32>> = Arc::new(IndexCache {
+            cold_for: Duration::from_millis(300),
+            ..IndexCache::default()
+        });
+        let building = cache.clone();
+        let build = tokio::spawn(async move {
+            building
+                .get("Test", &url(), "tok", |_, _| async {
+                    tokio::time::sleep(Duration::from_millis(900)).await;
+                    Ok(1)
+                })
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(cache.warmth(&url(), "tok"), Warmth::Cold);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(cache.warmth(&url(), "tok"), Warmth::Failing);
+        build.await.unwrap().unwrap();
         assert_eq!(cache.warmth(&url(), "tok"), Warmth::Ready);
     }
 }

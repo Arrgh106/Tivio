@@ -45,9 +45,9 @@ use crate::session;
 pub const SOURCE_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long one source may take while its library index is still being built
 /// for the first time (right after a start or a new assignment, see
-/// [`warm_indexes`]); a source whose first build just failed keeps
-/// [`SOURCE_TIMEOUT`].
-pub const COLD_SOURCE_TIMEOUT: Duration = Duration::from_secs(10);
+/// [`warm_indexes`]); a source whose first build just failed or has been
+/// running for longer keeps [`SOURCE_TIMEOUT`].
+pub const COLD_SOURCE_TIMEOUT: Duration = crate::providers::index_cache::COLD_FOR;
 
 /// The add-on routes, with `Cache-Control: no-store` and open CORS on every
 /// answer. Not behind the session/CSRF middleware.
@@ -261,35 +261,35 @@ async fn lookup(state: &AppState, a: &Assignment, media: &MediaRef) -> Vec<Strea
     }
 }
 
-/// Builds the library indexes of every access some profile streams through,
-/// all at once, so the first stream request does not wait for them. Indexes
-/// that exist are left alone (they refresh on use). Failures are logged per
-/// source, without address or credential.
-pub async fn warm_indexes(state: &AppState) {
-    let assignments = match crate::db::active_assignments(&state.db, &state.config.secret_key).await
-    {
-        Ok(a) => a,
-        Err(e) => {
-            tracing::warn!(error = %e, "Add-on: Indizes konnten nicht vorab aufgebaut werden");
-            return;
-        }
-    };
-    let warm_ups = assignments.iter().filter_map(|a| {
-        let source_id = a.source.id;
-        match provider_for(state, a) {
-            Ok(Some(provider)) => Some(async move {
-                if provider.warm().await.is_err() {
-                    tracing::warn!(%source_id, "Add-on: Index konnte nicht vorab aufgebaut werden");
+/// Starts building the library indexes of every access some profile streams
+/// through, each in its own task, so the first stream request does not wait
+/// for them; returns once they are started, with their handles (a slow
+/// source holds up nothing). Indexes that exist are left alone (they refresh
+/// on use); a build already running is joined, not repeated. Failures are
+/// logged per source, without address or credential. `Err` when the
+/// assignments could not be read.
+pub async fn warm_indexes(
+    state: &AppState,
+) -> Result<Vec<tokio::task::JoinHandle<()>>, crate::db::Error> {
+    let assignments = crate::db::active_assignments(&state.db, &state.config.secret_key).await?;
+    Ok(assignments
+        .iter()
+        .filter_map(|a| {
+            let source_id = a.source.id;
+            match provider_for(state, a) {
+                Ok(Some(provider)) => Some(tokio::spawn(async move {
+                    if provider.warm().await.is_err() {
+                        tracing::warn!(%source_id, "Add-on: Index konnte nicht vorab aufgebaut werden");
+                    }
+                })),
+                Ok(None) => None,
+                Err(class) => {
+                    tracing::warn!(%source_id, error = class, "Add-on: Index nicht vorab aufgebaut");
+                    None
                 }
-            }),
-            Ok(None) => None,
-            Err(class) => {
-                tracing::warn!(%source_id, error = class, "Add-on: Index nicht vorab aufgebaut");
-                None
             }
-        }
-    });
-    join_all(warm_ups).await;
+        })
+        .collect())
 }
 
 /// The provider for an assignment (with the access it points to): `Ok(None)`
