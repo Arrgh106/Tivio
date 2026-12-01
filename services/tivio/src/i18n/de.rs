@@ -30,7 +30,6 @@ pub const TEXTS: Texts = Texts {
     admin_overview_all_log: "Ganzes Protokoll",
     admin_source_new: "Neue Quelle",
     admin_source_new_root_hint: "Sie gehört Root, ist sofort angenommen und darf auch Adressen im Heimnetz ansprechen. Danach legst du ihre Zugänge an und vergibst sie an Konten; deren Profilen weist du sie unter „Konten“ → „Quellen verwalten“ zu.",
-    nav_login: "Anmelden",
     nav_logout: "Abmelden",
     theme_toggle: "Hell/Dunkel umschalten",
     menu_open: "Kontomenü",

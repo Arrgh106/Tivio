@@ -167,12 +167,17 @@
   .nav-wordmark svg {
     @apply h-7 w-auto py-0.5;
   }
-  /* Only in the shrink-wrapped pill; in the full-width one the gap separates. */
-  .nav-divider {
-    @apply mx-1 hidden h-4 w-px shrink-0 bg-white/10 sm:block;
+  /* Anonymous pages (login, setup, invitation): the pill is as wide as the
+     form column below it (.auth-shell), wordmark left, the rest right. */
+  .nav-pill-auth {
+    @apply sm:w-full sm:max-w-md;
   }
-  .nav-current {
-    @apply shrink-0 whitespace-nowrap rounded-pill bg-white px-5 py-2 text-sm font-medium text-[#121212] transition-colors hover:bg-white/90;
+  .nav-pill-auth .nav-wordmark {
+    @apply sm:mr-auto;
+  }
+  /* GitHub in that pill, like the entry of the account menu. */
+  .nav-github {
+    @apply inline-flex shrink-0 items-center gap-2 rounded-xl py-0.5 pl-0.5 pr-2.5 text-sm font-medium text-white transition-colors hover:bg-white/8;
   }
   /* The account menu button at the right end of the pill: the active
      profile's avatar and name (Nuvio's profile switcher). */

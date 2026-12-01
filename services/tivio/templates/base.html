@@ -18,11 +18,10 @@
 <a href="#main" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-full focus:bg-fg focus:px-4 focus:py-2 focus:text-bg">{{ t.skip_to_content }}</a>
 
 <header class="nav-header">
-  <nav aria-label="{{ t.nav_label }}" class="nav-pill">
+  <nav aria-label="{{ t.nav_label }}" class="nav-pill{% if email.is_none() %} nav-pill-auth{% endif %}">
     <a href="{{ home }}" class="nav-wordmark" aria-label="{{ t.nav_home }}">{{ wordmark|safe }}</a>
-    {% if login_link && menu.is_none() && root_menu.is_none() %}
-    <span class="nav-divider" aria-hidden="true"></span>
-    <a href="/manage/anmelden" class="nav-current" aria-current="page">{{ t.nav_login }}</a>
+    {% if email.is_none() %}
+    {% call parts::github_pill(t) %}
     {% endif %}
     <button type="button" class="nav-icon" data-theme-toggle aria-label="{{ t.theme_toggle }}" title="{{ t.theme_toggle }}">
       <svg class="size-5 dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.1A8.5 8.5 0 0 1 9.9 3.5a8.5 8.5 0 1 0 10.6 10.6Z"/></svg>

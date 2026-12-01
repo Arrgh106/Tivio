@@ -44,7 +44,6 @@ pub struct Texts {
     pub admin_overview_all_log: &'static str,
     pub admin_source_new: &'static str,
     pub admin_source_new_root_hint: &'static str,
-    pub nav_login: &'static str,
     pub nav_logout: &'static str,
     pub theme_toggle: &'static str,
     pub menu_open: &'static str,

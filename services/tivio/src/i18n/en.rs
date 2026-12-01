@@ -30,7 +30,6 @@ pub const TEXTS: Texts = Texts {
     admin_overview_all_log: "Full audit log",
     admin_source_new: "New source",
     admin_source_new_root_hint: "It belongs to Root, is accepted right away and may also reach addresses in the home network. Then add its accesses and grant them to accounts; you assign it to their profiles under “Accounts” → “Manage sources”.",
-    nav_login: "Log in",
     nav_logout: "Log out",
     theme_toggle: "Toggle light/dark mode",
     menu_open: "Account menu",

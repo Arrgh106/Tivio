@@ -115,6 +115,34 @@ async fn login_page_has_no_signup_link() {
     assert!(!lower.contains("nuvio"), "{html}");
 }
 
+/// The pill of the login page: as wide as the form, no "Anmelden" pill,
+/// the GitHub link like in the account menu.
+#[tokio::test]
+async fn login_pill_has_github_instead_of_login() {
+    let app = app(common::lazy_state("http://127.0.0.1:9"));
+    let response = app
+        .oneshot(
+            Request::get("/manage/anmelden")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let html = body_text(response).await;
+    let nav = &html[html.find("<nav").unwrap()..];
+    let nav = &nav[..nav.find("</nav>").unwrap()];
+    assert!(nav.contains(r#"class="nav-pill nav-pill-auth""#), "{nav}");
+    assert!(!nav.contains("/manage/anmelden"), "{nav}");
+    assert!(!nav.contains("nav-current"), "{nav}");
+    let github = &nav[nav.find("data-nav-github").unwrap()..];
+    assert!(
+        nav.contains(r#"<a href="https://github.com/Arrgh106/Tivio" class="nav-github" target="_blank" rel="noopener noreferrer""#),
+        "{nav}"
+    );
+    assert!(github.contains("<span>GitHub</span>"), "{github}");
+    assert!(github.contains("(öffnet in neuem Tab)"), "{github}");
+}
+
 #[tokio::test]
 async fn root_redirects_to_manage() {
     let app = app(common::lazy_state("http://127.0.0.1:9"));
@@ -693,7 +721,8 @@ fn layout_frames_of_accounts_and_root() {
     assert!(!anonymous.contains("Abmelden"));
     assert!(!anonymous.contains("/manage/quellen"));
     assert!(!anonymous.contains("data-account-menu"));
-    assert!(anonymous.contains(r#"href="/manage/anmelden""#));
+    assert!(!anonymous.contains(r#"href="/manage/anmelden""#));
+    assert!(anonymous.contains("data-nav-github"));
 }
 
 #[tokio::test]
