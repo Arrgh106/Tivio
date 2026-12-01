@@ -122,7 +122,7 @@ is not in the list.
   accesses are granted to it. Tick its profiles there; nothing is
   preselected. **Add source** creates a source that belongs to the account
   and is accepted right away.
-- **Home network account (own household).** Marks an account of your own
+- **Home network** (switch). Marks an account of your own
   household: its devices play Root sources via their home network address at
   home and via the public address elsewhere. Accounts of friends stay public
   (the default) and always play via the public address. The list shows the

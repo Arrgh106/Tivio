@@ -3369,7 +3369,13 @@ async fn root_marks_account_as_home_network() {
     let (_, html) = send(&app, a.get("/manage/verwaltung/konten")).await;
     let card = item(&html, &marker);
     assert!(!card.contains(r#"data-tag="home-network""#), "{card}");
-    assert!(card.contains("Heimnetz-Konto (eigener Haushalt)"), "{card}");
+    assert!(!card.contains("eigener Haushalt"), "{card}");
+    let switch = &card[card.find("data-home-network-switch").unwrap()..];
+    assert!(switch.contains(">Heimnetz</button>"), "{switch}");
+    assert!(
+        card.contains(r#"class="pill-switch" role="switch" aria-checked="false""#),
+        "{card}"
+    );
     assert!(card.contains(&format!(r#"action="{uri}""#)), "{card}");
 
     let response = app
@@ -3384,6 +3390,10 @@ async fn root_marks_account_as_home_network() {
     let card = item(&html, &marker);
     assert!(card.contains(r#"data-tag="home-network""#), "{card}");
     assert!(card.contains(">Heimnetz</span>"), "{card}");
+    assert!(
+        card.contains(r#"role="switch" aria-checked="true""#),
+        "{card}"
+    );
 
     let response = app
         .clone()

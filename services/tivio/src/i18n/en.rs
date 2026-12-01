@@ -358,7 +358,7 @@ pub const TEXTS: Texts = Texts {
     admin_col_created: "Created",
     tag_banned: "Banned",
     tag_home_network: "Home network",
-    admin_home_network: "Home network account (own household)",
+    admin_home_network: "Home network",
     admin_home_network_hint: "Devices of this account play via the sources' home network addresses at home and via the public ones elsewhere. Off: always public.",
     home_playback_on: "Home network playback on",
     home_playback_on_text: "Home network accounts play via the home network address at home and via the public one elsewhere. All other accounts always play via the public address.",

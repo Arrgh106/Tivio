@@ -15,7 +15,7 @@ be switched in the app.
 
 Root decides which accounts belong to the household:
 
-- **Home network account.** Turn on **Home network account (own household)**
+- **Home network account.** Turn on the **Home network** switch
   for the account under **Administration → Accounts**; the account then shows
   the **Home network** badge. The setting applies to all profiles of the
   account. Its devices play via the home network address of a source at

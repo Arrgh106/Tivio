@@ -127,7 +127,7 @@ nicht in der Liste.
   Quellen, deren Zugänge ihm vergeben sind. Dort hakst du seine Profile an;
   vorausgewählt ist nichts. **Quelle hinzufügen** legt eine Quelle an, die dem
   Konto gehört und sofort angenommen ist.
-- **Heimnetz-Konto (eigener Haushalt).** Kennzeichnet ein Konto deines
+- **Heimnetz** (Schalter). Kennzeichnet ein Konto deines
   eigenen Haushalts: Seine Geräte spielen Root-Quellen zu Hause über deren
   Heimnetz-Adresse ab, unterwegs über die öffentliche Adresse. Konten von
   Freunden bleiben öffentlich (Standard) und spielen immer über die

@@ -358,7 +358,7 @@ pub const TEXTS: Texts = Texts {
     admin_col_created: "Angelegt",
     tag_banned: "Gesperrt",
     tag_home_network: "Heimnetz",
-    admin_home_network: "Heimnetz-Konto (eigener Haushalt)",
+    admin_home_network: "Heimnetz",
     admin_home_network_hint: "Geräte dieses Kontos spielen zu Hause über die Heimnetz-Adressen der Quellen ab, unterwegs über die öffentlichen. Aus: immer öffentlich.",
     home_playback_on: "Heimnetz-Wiedergabe aktiv",
     home_playback_on_text: "Heimnetz-Konten spielen zu Hause über die Heimnetz-Adresse ab, unterwegs über die öffentliche. Alle anderen Konten spielen immer über die öffentliche Adresse ab.",

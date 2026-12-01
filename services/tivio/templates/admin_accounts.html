@@ -50,7 +50,7 @@
         <form method="post" action="/manage/verwaltung/konten/{{ a.id }}/heimnetz" class="contents">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="on" value="{% if a.home_network %}0{% else %}1{% endif %}">
-          <button type="submit" class="btn check-toggle" role="switch" aria-checked="{% if a.home_network %}true{% else %}false{% endif %}" title="{{ t.admin_home_network_hint }}"><span class="check-box" aria-hidden="true"></span>{{ t.admin_home_network }}</button>
+          <button type="submit" class="pill-switch" role="switch" aria-checked="{% if a.home_network %}true{% else %}false{% endif %}" title="{{ t.admin_home_network_hint }}" data-home-network-switch><span class="pill-switch-track" aria-hidden="true"></span>{{ t.admin_home_network }}</button>
         </form>
         {% if a.banned %}
         <form method="post" action="/manage/verwaltung/konten/{{ a.id }}/entsperren" class="contents">
