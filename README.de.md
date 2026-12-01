@@ -68,6 +68,10 @@ dem Fernseher oder Handy musst du nichts einrichten.
 - **Ein verwaltetes Add-on pro Profil.** Tivio installiert in jedes Profil ein
   Add-on nach dem Stremio-Protokoll. Es findet Titel über ihre IMDb- oder
   TMDB-ID und liefert direkte Stream-Adressen auf deinen eigenen Servern.
+- **Heimnetz-Wiedergabe.** Geräte deines eigenen Haushalts spielen
+  Root-Quellen zu Hause direkt im Heimnetz ab und unterwegs über die
+  öffentliche Adresse, bei jedem Abspielen neu entschieden; siehe
+  [Heimnetz-Wiedergabe](https://arrgh106.github.io/Tivio/de/guides/home-network/).
 - **Kein Debrid, keine Torrents, kein Usenet.** Streams gehen direkt vom
   Medienserver zur App, nicht über Tivio.
 

@@ -127,6 +127,12 @@ nicht in der Liste.
   Quellen, deren Zugänge ihm vergeben sind. Dort hakst du seine Profile an;
   vorausgewählt ist nichts. **Quelle hinzufügen** legt eine Quelle an, die dem
   Konto gehört und sofort angenommen ist.
+- **Heimnetz-Konto (eigener Haushalt).** Kennzeichnet ein Konto deines
+  eigenen Haushalts: Seine Geräte spielen Root-Quellen zu Hause über deren
+  Heimnetz-Adresse ab, unterwegs über die öffentliche Adresse. Konten von
+  Freunden bleiben öffentlich (Standard) und spielen immer über die
+  öffentliche Adresse ab. Die Liste zeigt das Kennzeichen **Heimnetz**. Siehe
+  [Heimnetz-Wiedergabe](/Tivio/de/guides/home-network/).
 - **Sperren.** Beendet die Anmeldung sofort. Keines seiner Profile bekommt
   dann noch Streams. Alle Daten bleiben erhalten, **Entsperren** gibt den
   Zugang zurück.
@@ -150,6 +156,11 @@ Quelle** an.
   **Quellen → Dir vergebene Quellen** an. Vorausgewählt ist nichts.
 - Bei Jellyfin kann Root den Admin-API-Schlüssel einer Root-Quelle auf ihrer
   Seite ersetzen; angezeigt wird er nie.
+- **Adresse im Heimnetz (für Geräte, optional).** Geräte von Heimnetz-Konten
+  spielen zu Hause über diese Adresse ab, zum Beispiel
+  `http://192.168.1.10:8096`. Die Seite der Quelle zeigt unter **Status**, ob
+  die Heimnetz-Wiedergabe aktiv ist. Siehe
+  [Heimnetz-Wiedergabe](/Tivio/de/guides/home-network/).
 
 ## Einreichungen
 

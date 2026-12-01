@@ -65,6 +65,10 @@ the TV or the phone.
 - **A managed add-on per profile.** Tivio installs a Stremio-protocol add-on
   into each profile. It resolves titles by IMDb or TMDB id to direct stream
   URLs on your own servers.
+- **Home network playback.** Devices of your own household play Root
+  sources directly in the home network at home and via the public address
+  elsewhere, decided on every play; see
+  [Home network playback](https://arrgh106.github.io/Tivio/guides/home-network/).
 - **No debrid, torrents or usenet.** Streams go straight from your media
   server to the app, not through Tivio.
 

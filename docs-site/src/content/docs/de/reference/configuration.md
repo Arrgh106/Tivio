@@ -98,6 +98,18 @@ Nur Root-Quellen dürfen private Adressen (LAN) erreichen. Der Container hat
 keine Einstellung, die das für alle Konten aufhebt, siehe
 [Welche Adressen Tivio erreichen darf](/Tivio/de/guides/sources/#welche-adressen-tivio-erreichen-darf).
 
+## Heimnetz-Wiedergabe
+
+| Variable | Standard | Bedeutung |
+| --- | --- | --- |
+| `TIVIO_HOME_NETWORKS` | leer | Weitere Netze, die als Heimnetz gelten, in CIDR-Schreibweise und durch Kommas getrennt, zum Beispiel `2001:db8:1234::/48` (ein IPv6-Präfix) oder `2001:db8:1234::/48, 203.0.113.0/29`. Optional. Unter Unraid: das Feld **Home networks (optional)** unter **Weitere Einstellungen anzeigen**. |
+
+Private Adressen und die eigene öffentliche IP (die DNS-Antwort für den Host
+von `TIVIO_PUBLIC_URL`) gelten immer als Heimnetz; `TIVIO_HOME_NETWORKS`
+ergänzt sie und schränkt sie nie ein. Ein Eintrag, der kein Netz in
+CIDR-Schreibweise ist, verhindert den Start. Siehe
+[Heimnetz-Wiedergabe](/Tivio/de/guides/home-network/#wie-tivio-das-heimnetz-erkennt).
+
 ## Übernahme aus der Nuvio Cloud
 
 | Variable | Standard | Bedeutung |

@@ -48,6 +48,7 @@ export default defineConfig({
 						'guides/sources',
 						'guides/sharing',
 						'guides/administration',
+						'guides/home-network',
 						'guides/connect-apps',
 					],
 				},

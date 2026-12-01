@@ -122,6 +122,12 @@ is not in the list.
   accesses are granted to it. Tick its profiles there; nothing is
   preselected. **Add source** creates a source that belongs to the account
   and is accepted right away.
+- **Home network account (own household).** Marks an account of your own
+  household: its devices play Root sources via their home network address at
+  home and via the public address elsewhere. Accounts of friends stay public
+  (the default) and always play via the public address. The list shows the
+  **Home network** badge. See
+  [Home network playback](/Tivio/guides/home-network/).
 - **Ban.** Ends its sign-in right away. None of its profiles gets streams any
   more. All data is kept, and **Unban** restores access.
 - **Delete.** Deletes the account for good, with all its profiles, sources,
@@ -142,6 +148,11 @@ Create one under **Administration → All sources → New source**.
   **Sources → Sources granted to you**. Nothing is preselected.
 - For Jellyfin, the admin API key of a Root source can be replaced on its
   page; it is never shown.
+- **Home network address (for devices, optional).** Devices of home network
+  accounts play via this address at home, for example
+  `http://192.168.1.10:8096`. The source's page shows under **Status**
+  whether home network playback is on. See
+  [Home network playback](/Tivio/guides/home-network/).
 
 ## Submissions
 

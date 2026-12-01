@@ -93,6 +93,18 @@ Only Root sources may reach private (LAN) addresses. The container has no
 setting that lifts this for all accounts, see
 [Which addresses Tivio may reach](/Tivio/guides/sources/#which-addresses-tivio-may-reach).
 
+## Home network playback
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TIVIO_HOME_NETWORKS` | empty | Further networks that count as the home network, in CIDR notation and comma-separated, for example `2001:db8:1234::/48` (an IPv6 prefix) or `2001:db8:1234::/48, 203.0.113.0/29`. Optional. On Unraid: the field **Home networks (optional)** under **Show more settings**. |
+
+Private addresses and the own public IP (the DNS answer for the host of
+`TIVIO_PUBLIC_URL`) always count as the home network; `TIVIO_HOME_NETWORKS`
+adds to them and never narrows them. An entry that is not a network in CIDR
+notation stops the start. See
+[Home network playback](/Tivio/guides/home-network/#how-tivio-recognises-the-home-network).
+
 ## Nuvio Cloud import
 
 | Variable | Default | Meaning |
