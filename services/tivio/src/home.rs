@@ -51,13 +51,20 @@ impl HomeNet {
                 .contains(&ip)
     }
 
-    /// Replaces the own public IPs.
+    /// Replaces the own public IPs. Loopback, link-local and unspecified
+    /// addresses are dropped (e.g. `localhost` as the public host): they
+    /// never count as home.
     pub fn set_own_ips(&self, ips: Vec<IpAddr>) {
-        let ips = ips.into_iter().map(|ip| ip.to_canonical()).collect();
+        let ips = ips
+            .into_iter()
+            .map(|ip| ip.to_canonical())
+            .filter(|ip| !ip.is_loopback() && !ip.is_unspecified() && !is_link_local(*ip))
+            .collect();
         *self.own_ips.write().unwrap_or_else(PoisonError::into_inner) = ips;
     }
 
-    /// Whether the own public IPs are known (resolved at least once).
+    /// Whether own public IPs are known: the list is not empty (a resolution
+    /// gave at least one usable address).
     pub fn own_ips_known(&self) -> bool {
         !self
             .own_ips
@@ -94,6 +101,13 @@ impl HomeNet {
                 self.refresh_once(&host, |_| answer);
             }
         });
+    }
+}
+
+fn is_link_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_unicast_link_local(),
     }
 }
 
@@ -160,6 +174,36 @@ mod tests {
         assert!(home.own_ips_known());
         assert!(home.is_home(ip("84.158.78.217")));
         assert!(!home.is_home(ip("84.158.78.218")));
+    }
+
+    #[test]
+    fn own_ips_skip_loopback_link_local_and_unspecified() {
+        let home = HomeNet::new(Vec::new());
+        home.set_own_ips(
+            [
+                "127.0.0.1",
+                "::1",
+                "169.254.1.1",
+                "0.0.0.0",
+                "84.158.78.217",
+            ]
+            .iter()
+            .map(|a| a.parse().unwrap())
+            .collect(),
+        );
+        assert!(home.own_ips_known());
+        assert!(home.is_home(ip("84.158.78.217")));
+        for addr in ["127.0.0.1", "::1", "169.254.1.1", "0.0.0.0"] {
+            assert!(!home.is_home(ip(addr)), "{addr}");
+        }
+        home.set_own_ips(
+            ["127.0.0.1", "::1", "fe80::1", "::"]
+                .iter()
+                .map(|a| a.parse().unwrap())
+                .collect(),
+        );
+        assert!(!home.own_ips_known());
+        assert!(!home.is_home(ip("127.0.0.1")));
     }
 
     #[test]
