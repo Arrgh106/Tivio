@@ -20,9 +20,11 @@ Each source has two addresses:
 - **Public address.** The devices get this address in the stream URLs, for
   example `https://jellyfin.example.com`. It must be reachable from wherever
   the apps play.
-- **Internal address (optional).** Only the Tivio server uses it for its own
-  lookups, for example `http://192.168.1.10:8096`. If it is empty, Tivio uses
-  the public address.
+- **Internal address (optional, under “Advanced”).** Only the Tivio server
+  uses it for its own lookups, for example `http://jellyfin:8096`. If it is
+  empty, Tivio uses the home network address (Root sources only, see
+  [Home network playback](/Tivio/guides/home-network/)), else the public
+  address.
 
 ### Which addresses Tivio may reach
 

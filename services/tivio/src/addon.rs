@@ -260,10 +260,8 @@ fn provider_for(
     let credential =
         AccessCredential::parse(a.source.kind, &a.credential.0).map_err(|_| "credential")?;
     let public: Url = a.source.public_url.parse().map_err(|_| "url")?;
-    let internal: Url = match &a.source.internal_url {
-        Some(u) if !u.is_empty() => u.parse().map_err(|_| "url")?,
-        _ => public.clone(),
-    };
+    // Internal, else home network, else public address.
+    let internal: Url = a.source.query_base().parse().map_err(|_| "url")?;
     let policy = NetPolicy::for_owner(a.root_source, state.config.allow_private_sources);
     if net::check_url(&internal, policy).is_err() {
         return Err("blocked");

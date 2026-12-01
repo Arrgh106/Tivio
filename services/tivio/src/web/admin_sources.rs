@@ -392,9 +392,6 @@ struct SourceTemplate<'a> {
     jellyfin_error: Option<&'static str>,
     /// The owner is an admin: the internal address may be set.
     internal_allowed: bool,
-    /// Placeholder of the home network address: the internal address when
-    /// its host is a private IP address, else `http://`.
-    home_placeholder: String,
     /// Home network playback: `None` at account sources (no home address),
     /// else whether the source has a home address.
     home_playback: Option<bool>,
@@ -508,8 +505,6 @@ async fn source_page(
         jellyfin_users,
         jellyfin_error,
         internal_allowed: owner.root,
-        home_placeholder: sources::home_url_suggestion(source.internal_url.as_deref())
-            .unwrap_or_else(|| "http://".to_owned()),
         home_playback: owner.root.then_some(source.home_url.is_some()),
         own_ips_unknown: !state.home.own_ips_known(),
         label_max: db::ACCESS_LABEL_MAX_CHARS,

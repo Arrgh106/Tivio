@@ -20,9 +20,11 @@ Jede Quelle hat zwei Adressen:
 - **Öffentliche Adresse.** Diese Adresse bekommen die Geräte in den
   Stream-Adressen, zum Beispiel `https://jellyfin.example.com`. Sie muss von
   überall erreichbar sein, wo die Apps abspielen.
-- **Interne Adresse (optional).** Nur der Tivio-Server nutzt sie für seine
-  eigenen Abfragen, zum Beispiel `http://192.168.1.10:8096`. Ist sie leer,
-  nimmt Tivio die öffentliche Adresse.
+- **Interne Adresse (optional, unter „Erweitert“).** Nur der Tivio-Server
+  nutzt sie für seine eigenen Abfragen, zum Beispiel `http://jellyfin:8096`.
+  Ist sie leer, nimmt Tivio die Adresse im Heimnetz (nur Root-Quellen, siehe
+  [Heimnetz-Wiedergabe](/Tivio/de/guides/home-network/)), sonst die
+  öffentliche Adresse.
 
 ### Welche Adressen Tivio erreichen darf
 

@@ -31,20 +31,20 @@ before go to the public address from then on.
 ## Set it up
 
 1. As Root, open the source under **Administration → All sources** and enter
-   **Home network address (for devices, optional)**, for example
-   `http://192.168.1.10:8096`. Devices use this address, not Tivio, so it has
-   to be reachable from the devices at home, and it may differ from the
-   internal address that Tivio itself uses (for example a Docker container
-   name). When the internal address is a private IP, the field suggests it.
-   Leave the field empty to turn home network playback off for this source.
-   Only Root sources have the field.
+   **Home network address (optional)**, for example
+   `http://192.168.1.10:8096`. It has to be reachable from the devices at
+   home. Tivio also uses it for its own requests as long as there is no
+   internal address under **Advanced** (only needed when the Tivio server
+   reaches the media server differently from the devices, for example via a
+   Docker container name). Leave the field empty to turn home network
+   playback off for this source. Only Root sources have the field.
 2. Mark the accounts of your household as **Home network account**, see
    [above](#home-network-accounts-and-public-accounts).
 3. Check the status on the source's page under **Status**: **Home network
    playback on** or **Home network playback off**.
 
-Tivio never calls the home network address itself. It only hands it to the
-devices of home network accounts that are at home.
+Tivio hands the home network address only to devices of home network
+accounts that are at home.
 
 ## What Tivio does
 

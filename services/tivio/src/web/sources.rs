@@ -182,9 +182,10 @@ pub(super) async fn own_source(
         .filter(|source| actor.owns(source.owner_user_id)))
 }
 
-/// Where the server itself sends its requests.
+/// Where the server itself sends its requests (internal, else home network,
+/// else public address).
 fn query_url(source: &Source) -> Option<Url> {
-    Url::parse(source.internal_url.as_deref().unwrap_or(&source.public_url)).ok()
+    Url::parse(source.query_base()).ok()
 }
 
 /// Address policy of `source`, from its owner: private addresses only for
@@ -257,6 +258,9 @@ pub(super) struct Values {
     pub(super) name: String,
     pub(super) public_url: String,
     pub(super) internal_url: String,
+    /// An internal address was entered or is stored (also an invalid one,
+    /// which is not shown again): the "Advanced" section starts open.
+    pub(super) internal_open: bool,
     /// Only shown for sources of Root.
     pub(super) home_url: String,
 }
@@ -274,6 +278,7 @@ impl Values {
             name: form.name.trim().to_owned(),
             public_url: echo_url(&form.public_url),
             internal_url: echo_url(&form.internal_url),
+            internal_open: !form.internal_url.trim().is_empty(),
             home_url: match parse_home_url(&form.home_url) {
                 Ok(Some(url)) => home_url_text(&url),
                 _ => String::new(),
@@ -287,6 +292,10 @@ impl Values {
             name: source.name.clone(),
             public_url: source.public_url.clone(),
             internal_url: source.internal_url.clone().unwrap_or_default(),
+            internal_open: source
+                .internal_url
+                .as_deref()
+                .is_some_and(|u| !u.trim().is_empty()),
             home_url: source.home_url.clone().unwrap_or_default(),
         }
     }
@@ -602,8 +611,9 @@ pub enum HomeUrlError {
 
 /// A home network address as entered: empty is `Ok(None)` (always public);
 /// otherwise `http`/`https` with a host, without credentials, query or
-/// fragment. A path is allowed; trailing slashes are dropped from it. Tivio
-/// never calls this address, so no address policy applies.
+/// fragment. A path is allowed; trailing slashes are dropped from it. Only
+/// sources of Root have one; when the server queries it (no internal
+/// address), the owner's address policy is checked at that point.
 pub fn parse_home_url(raw: &str) -> Result<Option<Url>, HomeUrlError> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -639,20 +649,6 @@ pub fn parse_home_url(raw: &str) -> Result<Option<Url>, HomeUrlError> {
 /// slash of an empty path.
 pub(super) fn home_url_text(url: &Url) -> String {
     url.as_str().trim_end_matches('/').to_owned()
-}
-
-/// The internal address of a source of Root as the placeholder of its home
-/// network address, when its host is a private IP address (RFC 1918 or an
-/// IPv6 unique local address); `None` otherwise (a host name like
-/// `jellyfin` only resolves inside Docker).
-pub(super) fn home_url_suggestion(internal_url: Option<&str>) -> Option<String> {
-    let url = Url::parse(internal_url?).ok()?;
-    let private = match url.host()? {
-        url::Host::Ipv4(ip) => ip.is_private(),
-        url::Host::Ipv6(ip) => (ip.segments()[0] & 0xfe00) == 0xfc00,
-        url::Host::Domain(_) => false,
-    };
-    private.then(|| home_url_text(&url))
 }
 
 /// An http(s) address with a host and without credentials, query or fragment.
@@ -1994,10 +1990,7 @@ pub(super) async fn store_unassignment(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        HOME_URL_MAX_LEN, HomeUrlError, home_url_suggestion, home_url_text, parse_home_url,
-        valid_url,
-    };
+    use super::{HOME_URL_MAX_LEN, HomeUrlError, home_url_text, parse_home_url, valid_url};
 
     #[test]
     fn home_urls_are_http_with_host_without_credentials() {
@@ -2039,32 +2032,6 @@ mod tests {
             "ä".repeat((HOME_URL_MAX_LEN - prefix.len()) / 6)
         );
         assert!(text(&fits).unwrap().unwrap().chars().count() <= HOME_URL_MAX_LEN);
-    }
-
-    #[test]
-    fn only_private_ip_internal_urls_are_suggested() {
-        for (internal, suggestion) in [
-            (
-                Some("http://192.168.3.28:8096"),
-                Some("http://192.168.3.28:8096"),
-            ),
-            (
-                Some("http://10.0.0.5:32400/"),
-                Some("http://10.0.0.5:32400"),
-            ),
-            (Some("http://[fd12::5]:8096"), Some("http://[fd12::5]:8096")),
-            (Some("http://jellyfin:8096"), None),
-            (Some("http://127.0.0.1:8096"), None),
-            (Some("https://jelly.example"), None),
-            (Some("kaputt"), None),
-            (None, None),
-        ] {
-            assert_eq!(
-                home_url_suggestion(internal).as_deref(),
-                suggestion,
-                "{internal:?}"
-            );
-        }
     }
 
     #[test]

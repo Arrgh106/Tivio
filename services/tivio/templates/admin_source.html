@@ -198,15 +198,18 @@
     </div>
     {% if internal_allowed %}
     <div>
-      <label for="source-internal" class="field-label">{{ t.field_internal_url }}</label>
-      <input id="source-internal" name="internal_url" type="url" maxlength="500" value="{{ values.internal_url }}" placeholder="http://" class="field-input">
-      <p class="field-hint">{{ t.field_internal_url_hint }}</p>
-    </div>
-    <div class="md:col-span-2">
       <label for="source-home" class="field-label">{{ t.field_home_url }}</label>
-      <input id="source-home" name="home_url" type="url" maxlength="2048" value="{{ values.home_url }}" placeholder="{{ home_placeholder }}" class="field-input">
+      <input id="source-home" name="home_url" type="url" maxlength="2048" value="{{ values.home_url }}" placeholder="http://" class="field-input">
       <p class="field-hint">{{ t.field_home_url_hint }}</p>
     </div>
+    <details class="source-advanced md:col-span-2"{% if values.internal_open %} open{% endif %} data-source-advanced>
+      <summary>{{ t.source_advanced }}</summary>
+      <div class="mt-4">
+        <label for="source-internal" class="field-label">{{ t.field_internal_url }}</label>
+        <input id="source-internal" name="internal_url" type="url" maxlength="500" value="{{ values.internal_url }}" placeholder="http://" class="field-input">
+        <p class="field-hint">{{ t.field_internal_url_hint }}</p>
+      </div>
+    </details>
     {% if kind == "jellyfin" %}
     <div class="md:col-span-2">
       <label for="source-admin-key" class="field-label">{{ t.field_admin_key }}</label>

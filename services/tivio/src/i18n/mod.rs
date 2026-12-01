@@ -267,6 +267,7 @@ pub struct Texts {
     pub field_public_url_hint: &'static str,
     pub field_internal_url: &'static str,
     pub field_internal_url_hint: &'static str,
+    pub source_advanced: &'static str,
     pub field_home_url: &'static str,
     pub field_home_url_hint: &'static str,
     pub field_admin_key: &'static str,

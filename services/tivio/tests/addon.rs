@@ -307,6 +307,61 @@ async fn private_source_of_account_is_not_queried() {
     );
 }
 
+/// Without an internal address the server queries a Root source over its
+/// home network address (not the public one); the devices of a public
+/// account still get public stream URLs.
+#[tokio::test]
+async fn root_source_without_internal_url_is_queried_at_home_url() {
+    let Some((url, pool, app)) =
+        setup("root_source_without_internal_url_is_queried_at_home_url").await
+    else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let server = MockServer::start().await;
+    mount_plex(
+        &server,
+        "TOK-A",
+        fixture("movie_detail.json"),
+        Duration::ZERO,
+    )
+    .await;
+    let source = db::create_source(
+        &pool,
+        &KEY,
+        &Actor::Root,
+        None,
+        NewSource {
+            kind: SourceType::Plex,
+            name: "heim".to_owned(),
+            internal_url: None,
+            home_url: Some(server.uri()),
+            // Unresolvable: a query here would fail and give no streams.
+            public_url: "https://heim.invalid".to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap();
+    let access = plex_access(&pool, &source, "gast", "TOK-A").await;
+    db::grant_access(&pool, &Actor::Root, access, a)
+        .await
+        .unwrap();
+    let p = profile(a, 1);
+    db::assign_profile(&pool, PUBLIC_URL, &actor(a), p, access)
+        .await
+        .unwrap();
+    let key = addon_key(&pool, p).await;
+
+    let list = streams(&app, &key, "movie", "tt0133093").await;
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert!(!server.received_requests().await.unwrap().is_empty());
+    for url in urls(&list) {
+        assert!(url.starts_with("https://heim.invalid/"), "{url}");
+    }
+}
+
 #[tokio::test]
 async fn stream_object_shape() {
     let Some((url, pool, app)) = setup("stream_object_shape").await else {

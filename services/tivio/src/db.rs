@@ -39,11 +39,30 @@ pub struct Source {
     pub name: String,
     pub internal_url: Option<String>,
     /// Address in the home network for devices of home network accounts;
-    /// only sources of Root have one (migration 20). Tivio never calls it.
+    /// only sources of Root have one (migration 20). Without an internal
+    /// address the server's own requests go here too (see
+    /// [`Source::query_base`]).
     pub home_url: Option<String>,
     pub public_url: String,
     pub config: serde_json::Value,
     pub status: SourceStatus,
+}
+
+impl Source {
+    /// Where the Tivio server sends its own requests: the internal address
+    /// if set, else the home network address, else the public one. Only
+    /// sources of Root have internal or home addresses (form and database);
+    /// a home address on any other source is ignored here as a second guard.
+    /// Callers still check the result against the owner's
+    /// [`crate::net::NetPolicy`].
+    pub fn query_base(&self) -> &str {
+        fn set(u: &Option<String>) -> Option<&str> {
+            u.as_deref().filter(|u| !u.trim().is_empty())
+        }
+        set(&self.internal_url)
+            .or_else(|| set(&self.home_url).filter(|_| self.owner_user_id.is_none()))
+            .unwrap_or(&self.public_url)
+    }
 }
 
 /// Where a source stands (spec, clarification 1). Sources of the Root
@@ -2356,5 +2375,43 @@ mod account_name_tests {
         assert_eq!(account_label(Some("  "), email, &user), "t***@m***.org");
         assert_eq!(account_label(None, email, &admin), "thomas@mailbox.org");
         assert_eq!(account_label(None, None, &user), "");
+    }
+}
+
+#[cfg(test)]
+mod query_base_tests {
+    use super::*;
+
+    fn source(owner: Option<UserId>, internal: Option<&str>, home: Option<&str>) -> Source {
+        Source {
+            id: uuid::Uuid::nil(),
+            owner_user_id: owner,
+            kind: SourceType::Jellyfin,
+            name: "Jellyfin".to_owned(),
+            internal_url: internal.map(str::to_owned),
+            home_url: home.map(str::to_owned),
+            public_url: "https://jelly.example".to_owned(),
+            config: serde_json::json!({}),
+            status: SourceStatus::Accepted,
+        }
+    }
+
+    #[test]
+    fn internal_then_home_then_public() {
+        let internal = Some("http://jellyfin:8096");
+        let home = Some("http://192.168.3.28:8096");
+        let base = |i, h| source(None, i, h).query_base().to_owned();
+        assert_eq!(base(internal, home), "http://jellyfin:8096");
+        assert_eq!(base(None, home), "http://192.168.3.28:8096");
+        assert_eq!(base(Some(""), home), "http://192.168.3.28:8096");
+        assert_eq!(base(None, None), "https://jelly.example");
+        assert_eq!(base(None, Some(" ")), "https://jelly.example");
+    }
+
+    #[test]
+    fn home_url_of_an_account_source_is_never_queried() {
+        let owner = Some(uuid::Uuid::from_u128(1));
+        let s = source(owner, None, Some("http://192.168.3.28:8096"));
+        assert_eq!(s.query_base(), "https://jelly.example");
     }
 }

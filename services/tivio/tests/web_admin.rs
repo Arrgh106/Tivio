@@ -3045,10 +3045,7 @@ async fn root_sets_and_clears_home_url() {
     // The create form of a Root source offers the field.
     let (_, html) = send(&app, a.get("/manage/verwaltung/quellen/neu")).await;
     assert!(html.contains(r#"name="home_url""#), "{html}");
-    assert!(
-        html.contains("Adresse im Heimnetz (für Geräte, optional)"),
-        "{html}"
-    );
+    assert!(html.contains("Adresse im Heimnetz (optional)"), "{html}");
 
     let response = post_root_jellyfin(&app, a, "Jellyfin Heim", home).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -3208,18 +3205,64 @@ async fn home_url_is_validated() {
     );
 }
 
+/// The `<details>` tag of the "Advanced" section (internal address).
+fn advanced_tag(html: &str) -> &str {
+    let at = html
+        .find("data-source-advanced")
+        .unwrap_or_else(|| panic!("advanced section: {html}"));
+    let start = html[..at].rfind("<details").unwrap();
+    let end = at + html[at..].find('>').unwrap();
+    &html[start..=end]
+}
+
 #[tokio::test]
-async fn home_url_suggested_from_private_internal_url() {
+async fn root_source_form_puts_internal_url_under_advanced() {
     let Some((db_url, _gotrue, state)) =
-        setup("home_url_suggested_from_private_internal_url").await
+        setup("root_source_form_puts_internal_url_under_advanced").await
     else {
         return;
     };
     let admin = root_admin(&state.db).await;
     let app = app(state.clone());
     let a = admin.browser();
+
+    // New form: public and home address visible, the internal one in a
+    // closed "Advanced" section.
+    let (_, html) = send(&app, a.get("/manage/verwaltung/quellen/neu")).await;
+    assert!(!advanced_tag(&html).contains(" open"), "{html}");
+    let advanced = &html[html.find("data-source-advanced").unwrap()..];
+    assert!(advanced.contains(r#"name="internal_url""#), "{html}");
+    assert!(!html[..html.find("data-source-advanced").unwrap()].contains(r#"name="internal_url""#));
+    assert!(html.contains("<summary>Erweitert</summary>"), "{html}");
+    assert!(
+        html.contains("Für Tivio und für die Geräte von Heimnetz-Konten zu Hause"),
+        "{html}"
+    );
+    assert!(
+        html.contains("Leer: die Adresse im Heimnetz, sonst die öffentliche."),
+        "{html}"
+    );
+
+    // A validation error keeps an entered internal address open, also an
+    // invalid one (which is not shown again).
+    let (status, html) = send(
+        &app,
+        a.post(
+            "/manage/verwaltung/quellen/neu",
+            &[
+                ("kind", "jellyfin"),
+                ("name", ""),
+                ("public_url", "https://jelly.example"),
+                ("internal_url", "kaputt"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(advanced_tag(&html).contains(" open"), "{html}");
+
     let mut ids = Vec::new();
-    for internal in ["http://192.168.3.28:8096", "http://jellyfin:8096"] {
+    for internal in [Some("http://jellyfin:8096"), None] {
         let source = db::create_source(
             &state.db,
             &common::SECRET_KEY,
@@ -3228,7 +3271,7 @@ async fn home_url_suggested_from_private_internal_url() {
             NewSource {
                 kind: SourceType::Jellyfin,
                 name: "Jellyfin".to_owned(),
-                internal_url: Some(internal.to_owned()),
+                internal_url: internal.map(str::to_owned),
                 home_url: None,
                 public_url: "https://jelly.example".to_owned(),
                 config: json!({}),
@@ -3240,30 +3283,28 @@ async fn home_url_suggested_from_private_internal_url() {
         ids.push(source.id);
     }
 
+    // Edit page: open with a stored internal address, closed without; no
+    // suggestion in the home address any more.
     let (_, html) = send(
         &app,
         a.get(&format!("/manage/verwaltung/quellen/{}", ids[0])),
     )
     .await;
-    let input = input_tag(&html, "home_url");
+    assert!(advanced_tag(&html).contains(" open"), "{html}");
     assert!(
-        input.contains(r#"placeholder="http://192.168.3.28:8096""#),
-        "{input}"
-    );
-    assert!(input.contains(r#"value="""#), "{input}");
-    assert!(
-        html.contains("Tivio selbst ruft sie nie auf. Leer: immer öffentlich."),
+        input_tag(&html, "internal_url").contains(r#"value="http://jellyfin:8096""#),
         "{html}"
     );
+    let input = input_tag(&html, "home_url");
+    assert!(input.contains(r#"placeholder="http://""#), "{input}");
+    assert!(input.contains(r#"value="""#), "{input}");
 
     let (_, html) = send(
         &app,
         a.get(&format!("/manage/verwaltung/quellen/{}", ids[1])),
     )
     .await;
-    let input = input_tag(&html, "home_url");
-    assert!(!input.contains("http://jellyfin:8096"), "{input}");
-    assert!(input.contains(r#"value="""#), "{input}");
+    assert!(!advanced_tag(&html).contains(" open"), "{html}");
 
     // A source of an account: no field on Root's page, a posted value is
     // ignored.
@@ -3282,6 +3323,7 @@ async fn home_url_suggested_from_private_internal_url() {
     )
     .await;
     assert!(!html.contains(r#"name="home_url""#), "{html}");
+    assert!(!html.contains("data-source-advanced"), "{html}");
     let (status, _) = send(
         &app,
         a.post(

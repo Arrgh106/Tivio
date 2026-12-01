@@ -32,20 +32,20 @@ Abspiel-Links führen ab dann zur öffentlichen Adresse.
 ## Einrichten
 
 1. Öffne als Root die Quelle unter **Verwaltung → Alle Quellen** und trage
-   **Adresse im Heimnetz (für Geräte, optional)** ein, zum Beispiel
-   `http://192.168.1.10:8096`. Diese Adresse nutzen die Geräte, nicht Tivio.
-   Sie muss also von den Geräten zu Hause erreichbar sein und darf von der
-   internen Adresse abweichen, die Tivio selbst nutzt (zum Beispiel ein
-   Docker-Containername). Ist die interne Adresse eine private IP, schlägt
-   das Feld sie vor. Leer lassen schaltet die Heimnetz-Wiedergabe für diese
-   Quelle aus. Nur Root-Quellen haben das Feld.
+   **Adresse im Heimnetz (optional)** ein, zum Beispiel
+   `http://192.168.1.10:8096`. Sie muss von den Geräten zu Hause erreichbar
+   sein. Tivio nutzt sie auch für seine eigenen Abfragen, solange unter
+   **Erweitert** keine interne Adresse steht (die braucht es nur, wenn der
+   Tivio-Server den Medienserver anders erreicht als die Geräte, zum Beispiel
+   über einen Docker-Containernamen). Leer lassen schaltet die
+   Heimnetz-Wiedergabe für diese Quelle aus. Nur Root-Quellen haben das Feld.
 2. Kennzeichne die Konten deines Haushalts als **Heimnetz-Konto**, siehe
    [oben](#heimnetz-konten-und-öffentliche-konten).
 3. Prüfe den Stand auf der Seite der Quelle unter **Status**:
    **Heimnetz-Wiedergabe aktiv** oder **Heimnetz-Wiedergabe aus**.
 
-Tivio ruft die Heimnetz-Adresse nie selbst auf. Es gibt sie nur an Geräte von
-Heimnetz-Konten weiter, die gerade zu Hause sind.
+An Geräte gibt Tivio die Heimnetz-Adresse nur weiter, wenn sie zu einem
+Heimnetz-Konto gehören und gerade zu Hause sind.
 
 ## Was Tivio macht
 
