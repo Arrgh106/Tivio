@@ -2140,3 +2140,56 @@ async fn every_post_needs_csrf_and_same_origin() {
     assert_eq!(views[0].state, AccessState::Free);
     assert_eq!(audit_actions(&state.db, a).await, ["source.create"]);
 }
+
+#[tokio::test]
+async fn user_form_has_no_home_url_field() {
+    let Some((db_url, state)) = setup("user_form_has_no_home_url_field").await else {
+        return;
+    };
+    let (user, _) = common::create_user(&db_url).await;
+    let app = app(state.clone());
+    let b = browser(user);
+
+    // Neither the create form nor the edit form of an own source offers it.
+    let html = get(&app, &b, "/manage/quellen/neu").await;
+    assert!(!html.contains(r#"name="home_url""#), "{html}");
+
+    // A posted home_url is ignored, on create and on update.
+    let id = create(
+        &app,
+        &b,
+        &[
+            ("kind", "plex"),
+            ("name", "Plex"),
+            ("public_url", "https://plex.example"),
+            ("home_url", "http://192.168.3.28:32400"),
+        ],
+    )
+    .await;
+    let html = get(&app, &b, &format!("/manage/quellen/{id}")).await;
+    assert!(!html.contains(r#"name="home_url""#), "{html}");
+    let stored = db::get_source_for(&state.db, &actor(user), id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.home_url, None);
+
+    let (status, _) = send(
+        &app,
+        b.post(
+            &format!("/manage/quellen/{id}"),
+            &[
+                ("name", "Plex"),
+                ("public_url", "https://plex.example"),
+                ("home_url", "http://192.168.3.28:32400"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let stored = db::get_source_for(&state.db, &actor(user), id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.home_url, None);
+}

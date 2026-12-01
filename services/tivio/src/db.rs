@@ -38,6 +38,9 @@ pub struct Source {
     pub kind: SourceType,
     pub name: String,
     pub internal_url: Option<String>,
+    /// Address in the home network for devices of home network accounts;
+    /// only sources of Root have one (migration 20). Tivio never calls it.
+    pub home_url: Option<String>,
     pub public_url: String,
     pub config: serde_json::Value,
     pub status: SourceStatus,
@@ -376,6 +379,8 @@ pub struct NewSource {
     pub kind: SourceType,
     pub name: String,
     pub internal_url: Option<String>,
+    /// Only for sources of Root (the database refuses it otherwise).
+    pub home_url: Option<String>,
     pub public_url: String,
     pub config: serde_json::Value,
     pub secret: Option<Vec<u8>>,
@@ -387,6 +392,7 @@ impl std::fmt::Debug for NewSource {
             .field("kind", &self.kind)
             .field("name", &self.name)
             .field("internal_url", &self.internal_url)
+            .field("home_url", &self.home_url)
             .field("public_url", &self.public_url)
             .field("config", &self.config)
             .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
@@ -417,13 +423,15 @@ impl std::fmt::Debug for SecretChange {
 pub struct UpdateSource {
     pub name: String,
     pub internal_url: Option<String>,
+    /// Only for sources of Root (the database refuses it otherwise).
+    pub home_url: Option<String>,
     pub public_url: String,
     pub config: serde_json::Value,
     pub secret: SecretChange,
 }
 
 const SOURCE_COLUMNS: &str =
-    "id, owner_user_id, type AS kind, name, internal_url, public_url, config, status";
+    "id, owner_user_id, type AS kind, name, internal_url, home_url, public_url, config, status";
 
 /// Longest label of an access.
 pub const ACCESS_LABEL_MAX_CHARS: usize = 60;
@@ -547,8 +555,9 @@ pub async fn create_source_in(
     };
     let source = sqlx::query_as::<_, Source>(&format!(
         "INSERT INTO tivio.sources
-             (id, owner_user_id, type, name, internal_url, public_url, config, secret_enc, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             (id, owner_user_id, type, name, internal_url, home_url, public_url, config,
+              secret_enc, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING {SOURCE_COLUMNS}"
     ))
     .bind(id)
@@ -556,6 +565,7 @@ pub async fn create_source_in(
     .bind(new.kind)
     .bind(&new.name)
     .bind(&new.internal_url)
+    .bind(&new.home_url)
     .bind(&new.public_url)
     .bind(&new.config)
     .bind(secret_enc)
@@ -617,6 +627,7 @@ pub async fn update_source_in(
     let kind = before.kind;
     let reviewed_parts_changed = before.public_url != change.public_url
         || before.internal_url != change.internal_url
+        || before.home_url != change.home_url
         || before.config != change.config
         || !matches!(change.secret, SecretChange::Keep);
     let resubmit =
@@ -630,6 +641,7 @@ pub async fn update_source_in(
         "UPDATE tivio.sources
             SET name = $2, internal_url = $3, public_url = $4, config = $5,
                 secret_enc = CASE WHEN $6 THEN $7 ELSE secret_enc END,
+                home_url = $8,
                 updated_at = now()
           WHERE id = $1
           RETURNING {SOURCE_COLUMNS}"
@@ -641,6 +653,7 @@ pub async fn update_source_in(
     .bind(&change.config)
     .bind(replace_secret)
     .bind(secret_enc)
+    .bind(&change.home_url)
     .fetch_one(&mut *conn)
     .await?;
     let source = if resubmit {
@@ -1591,7 +1604,7 @@ pub async fn assignments_for_profile(
 ) -> Result<Vec<Assignment>, Error> {
     let rows: Vec<AssignmentRow> = sqlx::query_as(
         "SELECT s.id, s.owner_user_id, s.type AS kind, s.name, s.internal_url,
-                s.public_url, s.config, s.status,
+                s.home_url, s.public_url, s.config, s.status,
                 a.id AS access_id, a.credential_enc, a.legacy_aad,
                 s.owner_user_id IS NULL AS root_source
            FROM tivio.profile_sources ps

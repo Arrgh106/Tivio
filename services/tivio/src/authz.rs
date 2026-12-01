@@ -25,6 +25,7 @@ mod tests {
             kind: SourceType::Plex,
             name: "Plex".to_owned(),
             internal_url: None,
+            home_url: None,
             public_url: "https://plex.example".to_owned(),
             config: serde_json::json!({}),
             status: if owner.is_none() {

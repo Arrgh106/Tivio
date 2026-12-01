@@ -518,6 +518,7 @@ async fn addon_with_source(state: &tivio::AppState, owner: UserId, plex: &MockSe
             kind: SourceType::Plex,
             name: "Wohnzimmer".to_owned(),
             internal_url: Some(plex.uri()),
+            home_url: None,
             public_url: "https://plex.example".to_owned(),
             config: json!({}),
             secret: None,
@@ -708,6 +709,7 @@ async fn all_sources_without_addresses_or_secrets() {
             kind: SourceType::Xtream,
             name: "Anbieter <TV>".to_owned(),
             internal_url: Some("http://10.1.2.3:8080".to_owned()),
+            home_url: None,
             public_url: "https://xtream.geheim.example".to_owned(),
             config: json!({}),
             secret: None,
@@ -859,6 +861,7 @@ async fn delete_owner_removes_recipients_addon_rows() {
             kind: SourceType::Plex,
             name: "Geteilt".to_owned(),
             internal_url: Some(plex.uri()),
+            home_url: None,
             public_url: "https://plex.example".to_owned(),
             config: json!({}),
             secret: None,
@@ -1343,6 +1346,7 @@ async fn owned_source(
             kind,
             name: name.to_owned(),
             internal_url: None,
+            home_url: None,
             public_url: url.to_owned(),
             config: json!({}),
             secret: None,
@@ -1369,6 +1373,7 @@ async fn root_source(
             kind,
             name: name.to_owned(),
             internal_url: None,
+            home_url: None,
             public_url: url.to_owned(),
             config: json!({}),
             secret: None,
@@ -2843,6 +2848,7 @@ async fn jellyfin_with_key(
             kind: SourceType::Jellyfin,
             name: "Jellyfin".to_owned(),
             internal_url: None,
+            home_url: None,
             public_url: url.to_owned(),
             config: json!({}),
             secret: Some(
@@ -2977,4 +2983,398 @@ async fn root_replaces_the_admin_key_of_its_own_jellyfin_only() {
             assert!(!text.contains(key), "{text}");
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Home network: addresses of Root's sources, home network accounts
+// ---------------------------------------------------------------------------
+
+/// The `<input>` tag of the field `name`.
+fn input_tag<'a>(html: &'a str, name: &str) -> &'a str {
+    let marker = format!(r#"name="{name}""#);
+    let at = html
+        .find(&marker)
+        .unwrap_or_else(|| panic!("{name}: {html}"));
+    let start = html[..at].rfind("<input").unwrap();
+    let end = at + html[at..].find('>').unwrap();
+    &html[start..=end]
+}
+
+async fn stored_home_url(pool: &PgPool, source: uuid::Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT home_url FROM tivio.sources WHERE id = $1")
+        .bind(source)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Creates a Root Jellyfin through the form; returns the response.
+async fn post_root_jellyfin(app: &Router, a: &Browser, name: &str, home_url: &str) -> Response {
+    app.clone()
+        .oneshot(a.post(
+            "/manage/verwaltung/quellen/neu",
+            &[
+                ("kind", "jellyfin"),
+                ("name", name),
+                ("public_url", "https://jelly.example"),
+                ("internal_url", "http://192.168.3.28:8096"),
+                ("home_url", home_url),
+            ],
+        ))
+        .await
+        .unwrap()
+}
+
+fn created_id(response: &Response) -> uuid::Uuid {
+    let id = location(response)
+        .strip_prefix("/manage/verwaltung/quellen/")
+        .expect("redirect to the source page");
+    uuid::Uuid::parse_str(id).unwrap()
+}
+
+#[tokio::test]
+async fn root_sets_and_clears_home_url() {
+    let Some((_db_url, _gotrue, state)) = setup("root_sets_and_clears_home_url").await else {
+        return;
+    };
+    let admin = root_admin(&state.db).await;
+    let app = app(state.clone());
+    let a = admin.browser();
+    let home = "http://192.168.3.28:8096";
+
+    // The create form of a Root source offers the field.
+    let (_, html) = send(&app, a.get("/manage/verwaltung/quellen/neu")).await;
+    assert!(html.contains(r#"name="home_url""#), "{html}");
+    assert!(
+        html.contains("Adresse im Heimnetz (für Geräte, optional)"),
+        "{html}"
+    );
+
+    let response = post_root_jellyfin(&app, a, "Jellyfin Heim", home).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let id = created_id(&response);
+    assert_eq!(stored_home_url(&state.db, id).await.as_deref(), Some(home));
+
+    // The page shows it in the field.
+    let (_, html) = send(&app, a.get(&format!("/manage/verwaltung/quellen/{id}"))).await;
+    assert!(
+        input_tag(&html, "home_url").contains(&format!(r#"value="{home}""#)),
+        "{html}"
+    );
+
+    // Saving with an empty field clears it.
+    let fields = [
+        ("name", "Jellyfin Heim"),
+        ("public_url", "https://jelly.example"),
+        ("internal_url", "http://192.168.3.28:8096"),
+        ("home_url", ""),
+    ];
+    let response = app
+        .clone()
+        .oneshot(a.post(&format!("/manage/verwaltung/quellen/{id}"), &fields))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(stored_home_url(&state.db, id).await, None);
+
+    // The audit says that it changed, never the address.
+    let rows = admin.audit(&state.db).await;
+    let update = rows
+        .iter()
+        .find(|r| r.0 == "source.update")
+        .expect("source.update");
+    assert_eq!(update.2["home_url_changed"], json!(true), "{rows:?}");
+    for row in &rows {
+        let text = row.2.to_string();
+        assert!(!text.contains("192.168.3.28"), "{text}");
+    }
+
+    // Saving again without a change: no home_url_changed.
+    let response = app
+        .clone()
+        .oneshot(a.post(&format!("/manage/verwaltung/quellen/{id}"), &fields))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let rows = admin.audit(&state.db).await;
+    let last = rows.last().unwrap();
+    assert_eq!(last.0, "source.update");
+    assert!(last.2.get("home_url_changed").is_none(), "{last:?}");
+}
+
+#[tokio::test]
+async fn home_url_is_validated() {
+    let Some((_db_url, _gotrue, state)) = setup("home_url_is_validated").await else {
+        return;
+    };
+    let admin = root_admin(&state.db).await;
+    let app = app(state.clone());
+    let a = admin.browser();
+    let message = "Die Heimnetz-Adresse";
+
+    for bad in [
+        "ftp://x",
+        "http://",
+        "http://user:pw@host",
+        "javascript:alert(1)",
+        "https://jelly.lan/#x",
+    ] {
+        let name = format!("Jellyfin {}", uuid::Uuid::new_v4().simple());
+        let response = post_root_jellyfin(&app, a, &name, bad).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        let html = body_text(response).await;
+        assert!(html.contains(message), "{bad}: {html}");
+        // An invalid address is not shown again.
+        assert!(!html.contains(&format!(r#"value="{bad}""#)), "{html}");
+        let exists: bool =
+            sqlx::query_scalar("SELECT exists(SELECT 1 FROM tivio.sources WHERE name = $1)")
+                .bind(&name)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert!(!exists, "{bad}");
+    }
+
+    // A path is allowed, a trailing slash is dropped.
+    let response = post_root_jellyfin(&app, a, "Jellyfin Pfad", "https://jelly.lan/base/").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let id = created_id(&response);
+    assert_eq!(
+        stored_home_url(&state.db, id).await.as_deref(),
+        Some("https://jelly.lan/base")
+    );
+
+    // Editing checks it as well and keeps the stored one.
+    let (status, html) = send(
+        &app,
+        a.post(
+            &format!("/manage/verwaltung/quellen/{id}"),
+            &[
+                ("name", "Jellyfin Pfad"),
+                ("public_url", "https://jelly.example"),
+                ("home_url", "ftp://x"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains(message), "{html}");
+    assert_eq!(
+        stored_home_url(&state.db, id).await.as_deref(),
+        Some("https://jelly.lan/base")
+    );
+}
+
+#[tokio::test]
+async fn home_url_suggested_from_private_internal_url() {
+    let Some((db_url, _gotrue, state)) =
+        setup("home_url_suggested_from_private_internal_url").await
+    else {
+        return;
+    };
+    let admin = root_admin(&state.db).await;
+    let app = app(state.clone());
+    let a = admin.browser();
+    let mut ids = Vec::new();
+    for internal in ["http://192.168.3.28:8096", "http://jellyfin:8096"] {
+        let source = db::create_source(
+            &state.db,
+            &common::SECRET_KEY,
+            &Actor::Root,
+            None,
+            NewSource {
+                kind: SourceType::Jellyfin,
+                name: "Jellyfin".to_owned(),
+                internal_url: Some(internal.to_owned()),
+                home_url: None,
+                public_url: "https://jelly.example".to_owned(),
+                config: json!({}),
+                secret: None,
+            },
+        )
+        .await
+        .unwrap();
+        ids.push(source.id);
+    }
+
+    let (_, html) = send(
+        &app,
+        a.get(&format!("/manage/verwaltung/quellen/{}", ids[0])),
+    )
+    .await;
+    let input = input_tag(&html, "home_url");
+    assert!(
+        input.contains(r#"placeholder="http://192.168.3.28:8096""#),
+        "{input}"
+    );
+    assert!(input.contains(r#"value="""#), "{input}");
+    assert!(
+        html.contains("Tivio selbst ruft sie nie auf. Leer: immer öffentlich."),
+        "{html}"
+    );
+
+    let (_, html) = send(
+        &app,
+        a.get(&format!("/manage/verwaltung/quellen/{}", ids[1])),
+    )
+    .await;
+    let input = input_tag(&html, "home_url");
+    assert!(!input.contains("http://jellyfin:8096"), "{input}");
+    assert!(input.contains(r#"value="""#), "{input}");
+
+    // A source of an account: no field on Root's page, a posted value is
+    // ignored.
+    let (owner, _) = common::create_user(&db_url).await;
+    let foreign = owned_source(
+        &state,
+        owner,
+        SourceType::Plex,
+        "Plex Konto",
+        "https://plex.example",
+    )
+    .await;
+    let (_, html) = send(
+        &app,
+        a.get(&format!("/manage/verwaltung/quellen/{foreign}")),
+    )
+    .await;
+    assert!(!html.contains(r#"name="home_url""#), "{html}");
+    let (status, _) = send(
+        &app,
+        a.post(
+            &format!("/manage/verwaltung/quellen/{foreign}"),
+            &[
+                ("name", "Plex Konto"),
+                ("public_url", "https://plex.example"),
+                ("home_url", "http://192.168.3.28:32400"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(stored_home_url(&state.db, foreign).await, None);
+}
+
+async fn home_network_of(state: &tivio::AppState, user: UserId) -> bool {
+    db::admin_account(&state.db, user)
+        .await
+        .unwrap()
+        .unwrap()
+        .home_network
+}
+
+#[tokio::test]
+async fn root_marks_account_as_home_network() {
+    let Some((db_url, _gotrue, state)) = setup("root_marks_account_as_home_network").await else {
+        return;
+    };
+    let admin = root_admin(&state.db).await;
+    let (user, _) = common::create_user(&db_url).await;
+    // No metadata row at all: the account counts as public.
+    sqlx::query("DELETE FROM tivio.accounts_meta WHERE user_id = $1")
+        .bind(user)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let app = app(state.clone());
+    let a = admin.browser();
+    assert!(!home_network_of(&state, user).await);
+    let marker = format!(r#"data-account="{user}""#);
+    let uri = format!("/manage/verwaltung/konten/{user}/heimnetz");
+    let (_, html) = send(&app, a.get("/manage/verwaltung/konten")).await;
+    let card = item(&html, &marker);
+    assert!(!card.contains(r#"data-tag="home-network""#), "{card}");
+    assert!(card.contains("Heimnetz-Konto (eigener Haushalt)"), "{card}");
+    assert!(card.contains(&format!(r#"action="{uri}""#)), "{card}");
+
+    let response = app
+        .clone()
+        .oneshot(a.post(&uri, &[("on", "1")]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage/verwaltung/konten");
+    assert!(home_network_of(&state, user).await);
+    let (_, html) = send(&app, a.get("/manage/verwaltung/konten")).await;
+    let card = item(&html, &marker);
+    assert!(card.contains(r#"data-tag="home-network""#), "{card}");
+    assert!(card.contains(">Heimnetz</span>"), "{card}");
+
+    let response = app
+        .clone()
+        .oneshot(a.post(&uri, &[("on", "0")]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(!home_network_of(&state, user).await);
+
+    // Anything else is refused and changes nothing.
+    let (status, _) = send(&app, a.post(&uri, &[("on", "vielleicht")])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!home_network_of(&state, user).await);
+
+    let target = format!("account:{user}");
+    let rows: Vec<(String, String, Value)> = admin
+        .audit(&state.db)
+        .await
+        .into_iter()
+        .filter(|r| r.0 == "account.home_network")
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                "account.home_network".to_owned(),
+                target.clone(),
+                json!({ "on": true })
+            ),
+            (
+                "account.home_network".to_owned(),
+                target,
+                json!({ "on": false })
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn only_root_sets_home_network() {
+    let Some((db_url, _gotrue, state)) = setup("only_root_sets_home_network").await else {
+        return;
+    };
+    let (user, _) = common::create_user(&db_url).await;
+    let (other, _) = common::create_user(&db_url).await;
+    let app = app(state.clone());
+    let uri = format!("/manage/verwaltung/konten/{other}/heimnetz");
+
+    // A user session: 404, like every administration route.
+    let b = browser(user);
+    let (status, _) = send(&app, b.post(&uri, &[("on", "1")])).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let own = format!("/manage/verwaltung/konten/{user}/heimnetz");
+    let (status, _) = send(&app, b.post(&own, &[("on", "1")])).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!home_network_of(&state, other).await);
+    assert!(!home_network_of(&state, user).await);
+    assert!(audit_rows(&state.db, user).await.is_empty());
+
+    // Root without the CSRF token: refused.
+    let admin = root_admin(&state.db).await;
+    let request = Request::post(&uri)
+        .header(header::COOKIE, &admin.browser().cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form(&[("on", "1")])))
+        .unwrap();
+    let (status, _) = send(&app, request).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!home_network_of(&state, other).await);
+    assert!(admin.audit(&state.db).await.is_empty());
+
+    // Unknown account: 404 for Root as well.
+    let unknown = format!(
+        "/manage/verwaltung/konten/{}/heimnetz",
+        uuid::Uuid::new_v4()
+    );
+    let (status, _) = send(&app, admin.browser().post(&unknown, &[("on", "1")])).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

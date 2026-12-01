@@ -53,6 +53,10 @@ pub fn routes() -> Router<AppState> {
         .route("/manage/verwaltung/konten/{id}/sperren", post(ban))
         .route("/manage/verwaltung/konten/{id}/entsperren", post(unban))
         .route("/manage/verwaltung/konten/{id}/loeschen", post(delete))
+        .route(
+            "/manage/verwaltung/konten/{id}/heimnetz",
+            post(home_network),
+        )
         .route("/manage/verwaltung/quellen", get(sources))
         .route("/manage/verwaltung/protokoll", get(audit_log))
 }
@@ -222,6 +226,7 @@ struct AccountView {
     profiles: i64,
     sources: i64,
     banned: bool,
+    home_network: bool,
     created: String,
 }
 
@@ -259,6 +264,7 @@ async fn accounts_page(
             profiles: row.profiles,
             sources: row.sources,
             banned: row.banned,
+            home_network: row.home_network,
             created: row
                 .created_ms
                 .map(|ms| crate::time::format_date(&state.config.timezone, lang, ms))
@@ -621,6 +627,44 @@ pub async fn delete(
         return internal(lang, e);
     }
     back()
+}
+
+// ---------------------------------------------------------------------------
+// Home network account
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct HomeNetworkForm {
+    #[serde(default)]
+    on: String,
+}
+
+/// Marks the account as a home network account (`on=1`) or public again
+/// (`on=0`); anything else is `400`. Only a database change: GoTrue is not
+/// involved.
+pub async fn home_network(
+    State(state): State<AppState>,
+    lang: Lang,
+    Admin(root): Admin,
+    Target(target): Target,
+    Form(form): Form<HomeNetworkForm>,
+) -> Response {
+    let on = match form.on.as_str() {
+        "1" => true,
+        "0" => false,
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    let stored = async {
+        let mut tx = state.db.begin().await?;
+        db::set_account_home_network_in(&mut tx, &root.actor, target.user_id, on).await?;
+        tx.commit().await?;
+        Ok::<_, db::Error>(())
+    }
+    .await;
+    match stored {
+        Ok(()) => back(),
+        Err(e) => internal(lang, e),
+    }
 }
 
 // ---------------------------------------------------------------------------

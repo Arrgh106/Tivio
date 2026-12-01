@@ -67,6 +67,9 @@ pub struct AccountRow {
     pub sources: i64,
     /// Banned in GoTrue or disabled in Tivio.
     pub banned: bool,
+    /// Marked by Root as an account of the own household (migration 20);
+    /// `false` (public) without a metadata row.
+    pub home_network: bool,
     /// Milliseconds since the epoch; `None` when GoTrue has no date. Shown
     /// in the configured zone (see [`crate::time`]).
     pub created_ms: Option<i64>,
@@ -82,6 +85,7 @@ pub async fn admin_accounts(db: &PgPool) -> Result<Vec<AccountRow>, Error> {
                       WHERE p.user_id = u.id AND p.profile_index BETWEEN 2 AND 6) AS profiles,
                 (SELECT count(*) FROM tivio.sources s WHERE s.owner_user_id = u.id) AS sources,
                 coalesce(u.banned_until > now(), false) OR m.disabled_at IS NOT NULL AS banned,
+                coalesce(m.home_network, false) AS home_network,
                 (extract(epoch FROM u.created_at) * 1000)::bigint AS created_ms
            FROM auth.users u
            LEFT JOIN tivio.accounts_meta m ON m.user_id = u.id
@@ -102,6 +106,7 @@ pub async fn admin_account(db: &PgPool, user: UserId) -> Result<Option<AccountRo
                 0::int8 AS profiles,
                 0::int8 AS sources,
                 coalesce(u.banned_until > now(), false) OR m.disabled_at IS NOT NULL AS banned,
+                coalesce(m.home_network, false) AS home_network,
                 NULL::int8 AS created_ms
            FROM auth.users u
            LEFT JOIN tivio.accounts_meta m ON m.user_id = u.id
@@ -172,6 +177,38 @@ pub async fn set_account_disabled_in(
         action,
         &account_audit_target(user),
         serde_json::json!({}),
+    )
+    .await
+}
+
+/// Marks an account as a home network account (`on`) or public again, with
+/// its audit entry (`account.home_network`, `{"on": …}`), inside the
+/// caller's transaction (Root only). An account without a metadata row gets
+/// one.
+pub async fn set_account_home_network_in(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    user: UserId,
+    on: bool,
+) -> Result<(), Error> {
+    if !actor.is_root() {
+        return Err(Error::Forbidden);
+    }
+    sqlx::query(
+        "INSERT INTO tivio.accounts_meta (user_id, home_network)
+         VALUES ($1, $2)
+         ON CONFLICT (user_id) DO UPDATE SET home_network = excluded.home_network",
+    )
+    .bind(user)
+    .bind(on)
+    .execute(&mut *conn)
+    .await?;
+    audit(
+        &mut *conn,
+        actor,
+        "account.home_network",
+        &account_audit_target(user),
+        serde_json::json!({ "on": on }),
     )
     .await
 }

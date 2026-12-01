@@ -257,6 +257,8 @@ pub(super) struct Values {
     pub(super) name: String,
     pub(super) public_url: String,
     pub(super) internal_url: String,
+    /// Only shown for sources of Root.
+    pub(super) home_url: String,
 }
 
 /// An entered address is shown again only when it is valid (and so carries
@@ -272,6 +274,10 @@ impl Values {
             name: form.name.trim().to_owned(),
             public_url: echo_url(&form.public_url),
             internal_url: echo_url(&form.internal_url),
+            home_url: match parse_home_url(&form.home_url) {
+                Ok(Some(url)) => home_url_text(&url),
+                _ => String::new(),
+            },
         }
     }
 
@@ -281,6 +287,7 @@ impl Values {
             name: source.name.clone(),
             public_url: source.public_url.clone(),
             internal_url: source.internal_url.clone().unwrap_or_default(),
+            home_url: source.home_url.clone().unwrap_or_default(),
         }
     }
 }
@@ -566,8 +573,81 @@ pub struct SourceForm {
     public_url: String,
     #[serde(default)]
     internal_url: String,
+    /// Only read for sources of Root; ignored for every other source.
+    #[serde(default)]
+    home_url: String,
     #[serde(default)]
     admin_key: String,
+}
+
+/// Longest home network address (the CHECK of migration 20).
+pub const HOME_URL_MAX_LEN: usize = 2048;
+
+/// Why a home network address is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeUrlError {
+    /// Longer than [`HOME_URL_MAX_LEN`].
+    TooLong,
+    /// Not an absolute URL.
+    Unparsable,
+    /// Neither `http` nor `https`.
+    Scheme,
+    /// No host.
+    Host,
+    /// User name or password in the address.
+    Credentials,
+    /// A query or a fragment.
+    QueryOrFragment,
+}
+
+/// A home network address as entered: empty is `Ok(None)` (always public);
+/// otherwise `http`/`https` with a host, without credentials, query or
+/// fragment. A path is allowed; trailing slashes are dropped from it. Tivio
+/// never calls this address, so no address policy applies.
+pub fn parse_home_url(raw: &str) -> Result<Option<Url>, HomeUrlError> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if raw.len() > HOME_URL_MAX_LEN {
+        return Err(HomeUrlError::TooLong);
+    }
+    let mut url = Url::parse(raw).map_err(|_| HomeUrlError::Unparsable)?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(HomeUrlError::Scheme);
+    }
+    if !url.host_str().is_some_and(|h| !h.is_empty()) {
+        return Err(HomeUrlError::Host);
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(HomeUrlError::Credentials);
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(HomeUrlError::QueryOrFragment);
+    }
+    let path = url.path().trim_end_matches('/').to_owned();
+    url.set_path(&path);
+    Ok(Some(url))
+}
+
+/// How a home network address is stored and shown: without the trailing
+/// slash of an empty path.
+pub(super) fn home_url_text(url: &Url) -> String {
+    url.as_str().trim_end_matches('/').to_owned()
+}
+
+/// The internal address of a source of Root as the placeholder of its home
+/// network address, when its host is a private IP address (RFC 1918 or an
+/// IPv6 unique local address); `None` otherwise (a host name like
+/// `jellyfin` only resolves inside Docker).
+pub(super) fn home_url_suggestion(internal_url: Option<&str>) -> Option<String> {
+    let url = Url::parse(internal_url?).ok()?;
+    let private = match url.host()? {
+        url::Host::Ipv4(ip) => ip.is_private(),
+        url::Host::Ipv6(ip) => (ip.segments()[0] & 0xfe00) == 0xfc00,
+        url::Host::Domain(_) => false,
+    };
+    private.then(|| home_url_text(&url))
 }
 
 /// An http(s) address with a host and without credentials, query or fragment.
@@ -595,11 +675,14 @@ pub(super) struct Common {
     pub(super) name: String,
     pub(super) public_url: String,
     pub(super) internal_url: Option<String>,
+    /// Always `None` unless the source is Root's.
+    pub(super) home_url: Option<String>,
 }
 
 impl SourceForm {
     /// Name and addresses; only sources of Root may have an internal
-    /// address (it usually points into the private network).
+    /// address (it usually points into the private network) and a home
+    /// network address (for any other source the field is ignored).
     pub(super) fn common(&self, t: &'static Texts, admin: bool) -> Result<Common, &'static str> {
         let name = self.name.trim();
         if name.is_empty()
@@ -614,10 +697,18 @@ impl SourceForm {
             _ if !admin => return Err(t.error_internal_url_admin),
             value => Some(valid_url(value).ok_or(t.error_source_url)?),
         };
+        let home_url = if admin {
+            parse_home_url(&self.home_url)
+                .map_err(|_| t.error_home_url)?
+                .map(|url| home_url_text(&url))
+        } else {
+            None
+        };
         Ok(Common {
             name: name.to_owned(),
             public_url,
             internal_url,
+            home_url,
         })
     }
 
@@ -660,6 +751,7 @@ impl SourceForm {
             kind,
             name: common.name,
             internal_url: common.internal_url,
+            home_url: common.home_url,
             public_url: common.public_url,
             config: json!({}),
             secret: secret.map(|s| s.to_json()),
@@ -676,6 +768,7 @@ pub(super) async fn store_new_source(
     new: db::NewSource,
 ) -> Result<uuid::Uuid, db::Error> {
     let kind = new.kind;
+    let home_url_set = new.home_url.is_some();
     let mut tx = state.db.begin().await?;
     let source = db::create_source_in(&mut tx, &state.config.secret_key, actor, owner, new).await?;
     let mut details = json!({
@@ -685,6 +778,10 @@ pub(super) async fn store_new_source(
     });
     if let Some(owner) = owner.filter(|owner| actor.user_id() != Some(*owner)) {
         details["owner"] = json!(owner);
+    }
+    // Whether it has one, never the address.
+    if home_url_set {
+        details["home_url_changed"] = json!(true);
     }
     db::audit(
         &mut *tx,
@@ -1028,39 +1125,42 @@ pub async fn update(
         // Accounts never see or change the internal address (Root sets it
         // in the administration).
         internal_url: source.internal_url.clone(),
+        // Sources of accounts never have one.
+        home_url: source.home_url.clone(),
         public_url: common.public_url,
         config: source.config.clone(),
         secret,
     };
-    match store_source_update(&state, actor, id, change).await {
+    match store_source_update(&state, actor, &source, change).await {
         Ok(()) => see_other(&edit_path(id)),
         Err(db::Error::NotFound | db::Error::Forbidden) => not_found(),
         Err(e) => internal(lang, e),
     }
 }
 
-/// Saves a changed source with its audit entry (`source.update`).
+/// Saves a changed source with its audit entry (`source.update`): whether
+/// the secret changed and, only when it did, that the home network address
+/// changed (never the address).
 pub(super) async fn store_source_update(
     state: &AppState,
     actor: &Actor,
-    id: uuid::Uuid,
+    before: &Source,
     change: db::UpdateSource,
 ) -> Result<(), db::Error> {
+    let id = before.id;
     let secret_changed = matches!(change.secret, SecretChange::Set(_));
+    let home_url_changed = before.home_url != change.home_url;
     let instance = db::Instance {
         key: &state.config.secret_key,
         public_url: &state.config.public_url,
     };
     let mut tx = state.db.begin().await?;
     let (source, _) = db::update_source_in(&mut tx, instance, actor, id, change).await?;
-    db::audit(
-        &mut *tx,
-        actor,
-        "source.update",
-        &audit_target(id),
-        json!({ "name": source.name, "secret_changed": secret_changed }),
-    )
-    .await?;
+    let mut details = json!({ "name": source.name, "secret_changed": secret_changed });
+    if home_url_changed {
+        details["home_url_changed"] = json!(true);
+    }
+    db::audit(&mut *tx, actor, "source.update", &audit_target(id), details).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1889,7 +1989,64 @@ pub(super) async fn store_unassignment(
 
 #[cfg(test)]
 mod tests {
-    use super::valid_url;
+    use super::{HomeUrlError, home_url_suggestion, home_url_text, parse_home_url, valid_url};
+
+    #[test]
+    fn home_urls_are_http_with_host_without_credentials() {
+        let text = |raw: &str| parse_home_url(raw).map(|url| url.map(|u| home_url_text(&u)));
+        assert_eq!(text(""), Ok(None));
+        assert_eq!(text("   "), Ok(None));
+        for (raw, stored) in [
+            ("http://192.168.3.28:8096", "http://192.168.3.28:8096"),
+            ("http://192.168.3.28:8096/", "http://192.168.3.28:8096"),
+            (" https://jelly.lan/base/ ", "https://jelly.lan/base"),
+            ("https://jelly.lan/base//", "https://jelly.lan/base"),
+            ("http://[fd00::1]:8096", "http://[fd00::1]:8096"),
+        ] {
+            assert_eq!(text(raw), Ok(Some(stored.to_owned())), "{raw}");
+        }
+        for (raw, error) in [
+            ("ftp://x", HomeUrlError::Scheme),
+            ("javascript:alert(1)", HomeUrlError::Scheme),
+            ("http://", HomeUrlError::Unparsable),
+            ("jelly.lan", HomeUrlError::Unparsable),
+            ("http://user:pw@host", HomeUrlError::Credentials),
+            ("http://user@host", HomeUrlError::Credentials),
+            ("http://host/?a=1", HomeUrlError::QueryOrFragment),
+            ("http://host/#x", HomeUrlError::QueryOrFragment),
+        ] {
+            assert_eq!(text(raw), Err(error), "{raw}");
+        }
+        let long = format!("http://host/{}", "a".repeat(2048));
+        assert_eq!(text(&long), Err(HomeUrlError::TooLong));
+    }
+
+    #[test]
+    fn only_private_ip_internal_urls_are_suggested() {
+        for (internal, suggestion) in [
+            (
+                Some("http://192.168.3.28:8096"),
+                Some("http://192.168.3.28:8096"),
+            ),
+            (
+                Some("http://10.0.0.5:32400/"),
+                Some("http://10.0.0.5:32400"),
+            ),
+            (Some("http://[fd12::5]:8096"), Some("http://[fd12::5]:8096")),
+            (Some("http://jellyfin:8096"), None),
+            (Some("http://127.0.0.1:8096"), None),
+            (Some("https://jelly.example"), None),
+            (Some("kaputt"), None),
+            (None, None),
+        ] {
+            assert_eq!(
+                home_url_suggestion(internal).as_deref(),
+                suggestion,
+                "{internal:?}"
+            );
+        }
+    }
+
     #[test]
     fn urls_are_http_without_credentials() {
         for good in [

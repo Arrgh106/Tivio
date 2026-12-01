@@ -24,6 +24,7 @@ fn jellyfin() -> NewSource {
         kind: SourceType::Jellyfin,
         name: "Jellyfin Keller".to_owned(),
         internal_url: None,
+        home_url: None,
         public_url: "https://jelly.example".to_owned(),
         config: json!({}),
         secret: None,

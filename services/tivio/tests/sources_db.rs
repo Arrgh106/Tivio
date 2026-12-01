@@ -32,6 +32,7 @@ fn jellyfin(secret: Option<&str>) -> NewSource {
         kind: SourceType::Jellyfin,
         name: "Jellyfin Keller".to_owned(),
         internal_url: Some("http://192.168.3.28:8096".to_owned()),
+        home_url: None,
         public_url: "https://jelly.example".to_owned(),
         config: json!({}),
         secret: secret.map(|admin_key| {
@@ -48,6 +49,7 @@ fn plex() -> NewSource {
         kind: SourceType::Plex,
         name: "Plex".to_owned(),
         internal_url: None,
+        home_url: None,
         public_url: "https://plex.example".to_owned(),
         config: json!({}),
         secret: None,
@@ -1555,6 +1557,7 @@ async fn update_source_keeps_or_replaces_secret() {
     let change = |secret| UpdateSource {
         name: "Neu".to_owned(),
         internal_url: None,
+        home_url: None,
         public_url: "https://neu.example".to_owned(),
         config: json!({"x": 1}),
         secret,
@@ -1659,6 +1662,7 @@ async fn xtream_source_keeps_no_login() {
     let change = UpdateSource {
         name: source.name.clone(),
         internal_url: None,
+        home_url: None,
         public_url: source.public_url.clone(),
         config: json!({}),
         secret: SecretChange::Set(login),
@@ -1970,6 +1974,7 @@ fn source_change(public_url: &str, name: &str) -> UpdateSource {
     UpdateSource {
         name: name.to_owned(),
         internal_url: Some("http://192.168.3.28:8096".to_owned()),
+        home_url: None,
         public_url: public_url.to_owned(),
         config: json!({}),
         secret: SecretChange::Keep,
@@ -2146,4 +2151,99 @@ async fn admin_distributes_only_at_accepted_sources() {
     .unwrap();
     db::grant_access(&pool, &x, px, a).await.unwrap();
     db::revoke_grant(&pool, PUBLIC_URL, &x, px).await.unwrap();
+}
+
+#[tokio::test]
+async fn home_url_only_on_root_sources() {
+    let Some((url, pool)) = setup("home_url_only_on_root_sources").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let home = "http://192.168.3.28:8096";
+
+    // A source of an account never has a home network address: the CHECK
+    // of migration 20 refuses it, on insert and on update.
+    let err = db::create_source(
+        &pool,
+        &KEY,
+        &actor(a),
+        Some(a),
+        NewSource {
+            home_url: Some(home.to_owned()),
+            ..plex()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, Error::Db(_)), "{err:?}");
+    let own = db::create_source(&pool, &KEY, &actor(a), Some(a), plex())
+        .await
+        .unwrap();
+    assert_eq!(own.home_url, None);
+    let err = db::update_source(
+        &pool,
+        INSTANCE,
+        &actor(a),
+        own.id,
+        UpdateSource {
+            name: own.name.clone(),
+            internal_url: None,
+            home_url: Some(home.to_owned()),
+            public_url: own.public_url.clone(),
+            config: json!({}),
+            secret: SecretChange::Keep,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, Error::Db(_)), "{err:?}");
+
+    // A source of Root may have one; it is read back with the source.
+    let root = db::create_source(
+        &pool,
+        &KEY,
+        &Actor::Root,
+        None,
+        NewSource {
+            home_url: Some(home.to_owned()),
+            ..jellyfin(None)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(root.home_url.as_deref(), Some(home));
+    let loaded = db::get_source_for(&pool, &Actor::Root, root.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.home_url.as_deref(), Some(home));
+    let (cleared, _) = db::update_source(
+        &pool,
+        INSTANCE,
+        &Actor::Root,
+        root.id,
+        UpdateSource {
+            home_url: None,
+            ..source_change(&root.public_url, &root.name)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(cleared.home_url, None);
+
+    // Longer than 2048 characters: refused as well.
+    let long = format!("http://jelly.lan/{}", "a".repeat(2048));
+    let err = db::create_source(
+        &pool,
+        &KEY,
+        &Actor::Root,
+        None,
+        NewSource {
+            home_url: Some(long),
+            ..plex()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, Error::Db(_)), "{err:?}");
 }
