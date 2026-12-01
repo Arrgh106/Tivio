@@ -2037,7 +2037,9 @@ pub async fn ensure_primary_profile(db: &PgPool, actor: &Actor, user: UserId) ->
 
 /// Creates a profile at the lowest free index 2..=6 (profile 1 always counts
 /// as taken); `None` when all six exist. The apps' insert trigger adds the
-/// default add-ons.
+/// default add-ons. Profile 1 gets its row first when it has none: the apps
+/// create it only for an account without profiles, so otherwise they would
+/// list just the new one.
 pub async fn create_profile(
     db: &PgPool,
     actor: &Actor,
@@ -2050,6 +2052,14 @@ pub async fn create_profile(
     // row and the next round picks another one.
     for _ in 0..MAX_PROFILES {
         let mut tx = db.begin().await?;
+        sqlx::query(
+            "INSERT INTO public.profiles (user_id, profile_index, profile_id)
+             VALUES ($1, 1, 1)
+             ON CONFLICT (user_id, profile_index) DO NOTHING",
+        )
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
         let created: Option<i16> = sqlx::query_scalar(
             "INSERT INTO public.profiles (user_id, profile_index, profile_id, name, avatar_color_hex)
              SELECT $1, i, i, $2, $3

@@ -161,7 +161,8 @@ async fn seventh_profile_rejected() {
     let app = app(state.clone());
     let b = browser(user);
 
-    // Profile 1 counts as present even without a public.profiles row.
+    // Profile 1 counts as present even without a public.profiles row; the
+    // first create stores it too, so the apps list it next to the new one.
     for n in 2..=6 {
         let name = format!("Kind {n}");
         let response = app
@@ -177,9 +178,10 @@ async fn seventh_profile_rejected() {
     }
     let rows = profile_rows(&state.db, user).await;
     let indices: Vec<i32> = rows.iter().map(|r| r.0).collect();
-    assert_eq!(indices, vec![2, 3, 4, 5, 6]);
-    assert_eq!(rows[0].1, "Kind 2");
-    assert_eq!(rows[0].2, "#FF8800");
+    assert_eq!(indices, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(rows[0].1, "");
+    assert_eq!(rows[1].1, "Kind 2");
+    assert_eq!(rows[1].2, "#FF8800");
 
     let response = app
         .clone()
@@ -195,7 +197,7 @@ async fn seventh_profile_rejected() {
         html.contains("Es sind bereits 6 Profile angelegt."),
         "{html}"
     );
-    assert_eq!(profile_rows(&state.db, user).await.len(), 5);
+    assert_eq!(profile_rows(&state.db, user).await.len(), 6);
 
     let actions = audit_actions(&state.db, user).await;
     assert_eq!(actions.len(), 5, "{actions:?}");
@@ -422,7 +424,8 @@ async fn delete_profile_removes_tivio_assignments() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/manage/profile");
-    assert!(profile_rows(&state.db, user).await.is_empty());
+    let rows = profile_rows(&state.db, user).await;
+    assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), vec![1]);
     assert_eq!(count(assignments).await, 0);
     assert_eq!(count(keys).await, 0);
     assert_eq!(count(managed).await, 0);
