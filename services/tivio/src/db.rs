@@ -1634,7 +1634,7 @@ pub async fn assignments_for_profile(
 }
 
 /// The source `source_id` as of now, if it is one of the profile's enabled
-/// assignments under the same rules as [`assignments_for_profile`] (access
+/// assignments, through access `access_id`, under the same rules as [`assignments_for_profile`] (access
 /// granted to the account, another account's source only while accepted);
 /// `None` otherwise. Serves the add-on's play links, which check this at
 /// play time.
@@ -1642,6 +1642,7 @@ pub async fn assigned_source(
     db: &PgPool,
     profile: ProfileRef,
     source_id: uuid::Uuid,
+    access_id: uuid::Uuid,
 ) -> Result<Option<Source>, Error> {
     Ok(sqlx::query_as(
         "SELECT s.id, s.owner_user_id, s.type AS kind, s.name, s.internal_url,
@@ -1650,13 +1651,14 @@ pub async fn assigned_source(
            JOIN tivio.sources s ON s.id = ps.source_id
            JOIN tivio.source_accesses a ON a.id = ps.access_id
           WHERE ps.user_id = $1 AND ps.profile_index = $2 AND ps.source_id = $3
-            AND ps.enabled
+            AND ps.access_id = $4 AND ps.enabled
             AND a.granted_to = ps.user_id
             AND (s.owner_user_id = ps.user_id OR s.status = 'accepted')",
     )
     .bind(profile.user_id)
     .bind(profile.profile_index)
     .bind(source_id)
+    .bind(access_id)
     .fetch_optional(db)
     .await?)
 }

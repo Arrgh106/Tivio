@@ -177,7 +177,9 @@ async fn streams_for_key(state: &AppState, key: &str, media: &MediaRef) -> Vec<V
             candidates.into_iter().map(move |mut c| {
                 // Only home network accounts ever get play links; everyone
                 // else keeps the provider's URL unchanged.
-                if home_network && let Some(link) = play_link(state, key, &a.source, &c.url) {
+                if home_network
+                    && let Some(link) = play_link(state, key, &a.source, a.access_id, &c.url)
+                {
                     c.url = link;
                 }
                 stream_json(&a.source, c)
@@ -298,7 +300,8 @@ fn provider_for(
 // For home network accounts, stream URLs of sources with a home address are
 // play links on Tivio: `{TIVIO_PUBLIC_URL}/addon/{key}/play/{blob}`. The blob
 // is a [`PlayTarget`] sealed with the instance key and bound to the add-on key
-// (AAD); it carries the path relative to the source's base, never a host.
+// (AAD); it names source and access and carries the path relative to the
+// source's base, never a host.
 // At play time the endpoint checks everything again against the database and
 // redirects to the home address (device at home) or the public one.
 
@@ -309,13 +312,15 @@ const PLAY_CLOCK_SKEW_SECS: i64 = 5 * 60;
 /// At most one warning about undeterminable device addresses per this time.
 const DEVICE_WARNING_EVERY_SECS: i64 = 60 * 60;
 
-/// The play link for `candidate_url` of `source`, or `None` when the URL
-/// stays as it is: the source has no home address, or the URL does not lie
-/// below the source's public base. Only called for home network accounts.
+/// The play link for `candidate_url` of `source` (served through
+/// `access_id`), or `None` when the URL stays as it is: the source has no
+/// home address, or the URL does not lie below the source's public base.
+/// Only called for home network accounts.
 pub fn play_link(
     state: &AppState,
     key: &str,
     source: &Source,
+    access_id: uuid::Uuid,
     candidate_url: &str,
 ) -> Option<String> {
     source.home_url.as_deref().filter(|u| !u.is_empty())?;
@@ -324,7 +329,14 @@ pub fn play_link(
     if !is_relative_path(rest) {
         return None;
     }
-    let blob = seal_play(&state.config.secret_key, key, source.id, rest, unix_now());
+    let blob = seal_play(
+        &state.config.secret_key,
+        key,
+        source.id,
+        access_id,
+        rest,
+        unix_now(),
+    );
     Some(format!(
         "{}/addon/{key}/play/{blob}",
         state.config.public_url.trim_end_matches('/')
@@ -411,7 +423,8 @@ async fn play(
 }
 
 /// Where a play link leads now; `None` for a broken, foreign or expired
-/// blob, an unknown key or locked account, or a source no longer assigned.
+/// blob, an unknown key or locked account, or a source no longer assigned
+/// to the profile through the access the link names.
 /// `device` is only asked when the home address is a choice at all.
 async fn play_location(
     state: &AppState,
@@ -432,13 +445,14 @@ async fn play_location(
             return None;
         }
     };
-    let source = match crate::db::assigned_source(&state.db, account.profile, target.s).await {
-        Ok(source) => source?,
-        Err(_) => {
-            tracing::warn!(error = "database", "Add-on: Quelle nicht ladbar");
-            return None;
-        }
-    };
+    let source =
+        match crate::db::assigned_source(&state.db, account.profile, target.s, target.a).await {
+            Ok(source) => source?,
+            Err(_) => {
+                tracing::warn!(error = "database", "Add-on: Quelle nicht ladbar");
+                return None;
+            }
+        };
     let home_url = source
         .home_url
         .as_deref()
@@ -463,11 +477,12 @@ fn take_warning_slot(last: &AtomicI64, now: i64) -> bool {
             .is_ok()
 }
 
-/// What a play link points to: source `s`, path and query `p` relative to
-/// the source's base, issued at `t` (unix seconds).
+/// What a play link points to: source `s` through access `a`, path and
+/// query `p` relative to the source's base, issued at `t` (unix seconds).
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PlayTarget {
     s: uuid::Uuid,
+    a: uuid::Uuid,
     p: String,
     t: i64,
 }
@@ -483,11 +498,13 @@ pub fn seal_play(
     secret: &[u8; 32],
     key: &str,
     source_id: uuid::Uuid,
+    access_id: uuid::Uuid,
     path: &str,
     issued_at: i64,
 ) -> String {
     let plain = serde_json::to_vec(&PlayTarget {
         s: source_id,
+        a: access_id,
         p: path.to_owned(),
         t: issued_at,
     })

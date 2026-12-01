@@ -1080,6 +1080,20 @@ async fn assign_root(
     (p, access)
 }
 
+/// The access profile `p` uses for `source`.
+async fn access_of(pool: &PgPool, p: ProfileRef, source: &Source) -> uuid::Uuid {
+    sqlx::query_scalar(
+        "SELECT access_id FROM tivio.profile_sources
+          WHERE source_id = $1 AND user_id = $2 AND profile_index = $3",
+    )
+    .bind(source.id)
+    .bind(p.user_id)
+    .bind(p.profile_index)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 /// A new account (home network or public) whose profile 1 uses `source`
 /// with `token`; returns the account, its profile and its add-on key.
 async fn account_for(
@@ -1378,6 +1392,43 @@ async fn play_after_revoked_assignment_is_404() {
         found(jelly_stream(HOME_URL, "TOK-R"))
     );
 
+    // Assigned to another access of the same source: the link named the
+    // old access and stops working; the new listing works.
+    let second = db::create_access(
+        &pool,
+        &KEY,
+        &Actor::Root,
+        source.id,
+        "zweiter-zugang",
+        &AccessCredential::Jellyfin {
+            user_id: "u2".to_owned(),
+            token: "TOK-R".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    db::grant_access(&pool, &Actor::Root, second, user)
+        .await
+        .unwrap();
+    db::assign_profile(&pool, PUBLIC_URL, &actor(user), p, second)
+        .await
+        .unwrap();
+    assert_eq!(play(&app, &link, Some("192.168.1.5")).await, not_found());
+    assert_eq!(play(&app, &link, Some("8.8.8.8")).await, not_found());
+    let new_link = play_link(&app, &key).await;
+    assert_eq!(
+        play(&app, &new_link, Some("192.168.1.5")).await,
+        found(jelly_stream(HOME_URL, "TOK-R"))
+    );
+    // Back to the first access: the old link works again.
+    db::assign_profile(&pool, PUBLIC_URL, &actor(user), p, access)
+        .await
+        .unwrap();
+    assert_eq!(
+        play(&app, &link, Some("8.8.8.8")).await,
+        found(jelly_stream(JELLY_PUBLIC, "TOK-R"))
+    );
+
     let mut tx = pool.begin().await.unwrap();
     db::set_account_disabled_in(&mut tx, &Actor::Root, user, true)
         .await
@@ -1395,7 +1446,8 @@ async fn play_link_is_bound_to_key_and_untamperable() {
     };
     let server = jellyfin_server("TOK-K").await;
     let source = root_jellyfin(&pool, "daheim", &server, Some(HOME_URL)).await;
-    let (_, _, key_a) = account_for(&url, &pool, &source, "TOK-K", true).await;
+    let (_, p_a, key_a) = account_for(&url, &pool, &source, "TOK-K", true).await;
+    let access_a = access_of(&pool, p_a, &source).await;
     // A second home network account with the same source: the assignment
     // check alone would let A's link through under B's key.
     let (_, _, key_b) = account_for(&url, &pool, &source, "TOK-K", true).await;
@@ -1452,7 +1504,14 @@ async fn play_link_is_bound_to_key_and_untamperable() {
 
     // Age through the sealing hook: 29 days are fine, 31 days are not.
     let now = common::now();
-    let fresh = tivio::addon::seal_play(&KEY, &key_a, source.id, &path, now - MONTH + 86_400);
+    let fresh = tivio::addon::seal_play(
+        &KEY,
+        &key_a,
+        source.id,
+        access_a,
+        &path,
+        now - MONTH + 86_400,
+    );
     assert_eq!(
         play(
             &app,
@@ -1462,7 +1521,14 @@ async fn play_link_is_bound_to_key_and_untamperable() {
         .await,
         found(jelly_stream(JELLY_PUBLIC, "TOK-K"))
     );
-    let old = tivio::addon::seal_play(&KEY, &key_a, source.id, &path, now - MONTH - 86_400);
+    let old = tivio::addon::seal_play(
+        &KEY,
+        &key_a,
+        source.id,
+        access_a,
+        &path,
+        now - MONTH - 86_400,
+    );
     assert_eq!(
         play(
             &app,
@@ -1473,7 +1539,7 @@ async fn play_link_is_bound_to_key_and_untamperable() {
         not_found()
     );
     // Sealed with another instance key.
-    let foreign = tivio::addon::seal_play(&[9u8; 32], &key_a, source.id, &path, now);
+    let foreign = tivio::addon::seal_play(&[9u8; 32], &key_a, source.id, access_a, &path, now);
     assert_eq!(
         play(
             &app,
@@ -1493,7 +1559,8 @@ async fn play_path_cannot_change_the_host() {
     };
     let server = jellyfin_server("TOK-O").await;
     let source = root_jellyfin(&pool, "daheim", &server, Some(HOME_URL)).await;
-    let (_, _, key) = account_for(&url, &pool, &source, "TOK-O", true).await;
+    let (_, p, key) = account_for(&url, &pool, &source, "TOK-O", true).await;
+    let access = access_of(&pool, p, &source).await;
     let now = common::now();
     for p in [
         "//evil.example/x",
@@ -1507,7 +1574,7 @@ async fn play_path_cannot_change_the_host() {
             ("8.8.8.8", "jelly.example"),
             ("192.168.1.5", "192.168.3.28"),
         ] {
-            let blob = tivio::addon::seal_play(&KEY, &key, source.id, p, now);
+            let blob = tivio::addon::seal_play(&KEY, &key, source.id, access, p, now);
             let (status, location) =
                 play(&app, &format!("/addon/{key}/play/{blob}"), Some(device)).await;
             match location {

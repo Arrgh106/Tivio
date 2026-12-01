@@ -627,6 +627,11 @@ pub fn parse_home_url(raw: &str) -> Result<Option<Url>, HomeUrlError> {
     }
     let path = url.path().trim_end_matches('/').to_owned();
     url.set_path(&path);
+    // Percent-encoding and IDNA can make the stored text longer than the
+    // input; the database refuses more than the limit.
+    if home_url_text(&url).chars().count() > HOME_URL_MAX_LEN {
+        return Err(HomeUrlError::TooLong);
+    }
     Ok(Some(url))
 }
 
@@ -1989,7 +1994,10 @@ pub(super) async fn store_unassignment(
 
 #[cfg(test)]
 mod tests {
-    use super::{HomeUrlError, home_url_suggestion, home_url_text, parse_home_url, valid_url};
+    use super::{
+        HOME_URL_MAX_LEN, HomeUrlError, home_url_suggestion, home_url_text, parse_home_url,
+        valid_url,
+    };
 
     #[test]
     fn home_urls_are_http_with_host_without_credentials() {
@@ -2019,6 +2027,18 @@ mod tests {
         }
         let long = format!("http://host/{}", "a".repeat(2048));
         assert_eq!(text(&long), Err(HomeUrlError::TooLong));
+        // Short input whose stored (percent-encoded) text is too long:
+        // 400 × `ä` are 800 bytes, stored as 2400 characters `%C3%A4`.
+        let expands = format!("http://host/{}", "ä".repeat(400));
+        assert!(expands.len() < HOME_URL_MAX_LEN);
+        assert_eq!(text(&expands), Err(HomeUrlError::TooLong));
+        // Right at the limit after encoding is still fine.
+        let prefix = "http://host/";
+        let fits = format!(
+            "{prefix}{}",
+            "ä".repeat((HOME_URL_MAX_LEN - prefix.len()) / 6)
+        );
+        assert!(text(&fits).unwrap().unwrap().chars().count() <= HOME_URL_MAX_LEN);
     }
 
     #[test]
