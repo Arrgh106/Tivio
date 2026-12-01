@@ -10,6 +10,7 @@ pub mod crypto;
 pub mod db;
 pub mod gotrue;
 pub mod healthcheck;
+pub mod home;
 pub mod i18n;
 pub mod net;
 pub mod providers;
@@ -58,6 +59,8 @@ pub struct AppState {
     pub tmdb: Arc<Tmdb>,
     /// The avatar catalog (`get_avatar_catalog`), cached.
     pub avatar_catalog: Arc<avatars::CatalogCache>,
+    /// Home network detection (private, own public IPs, `TIVIO_HOME_NETWORKS`).
+    pub home: Arc<home::HomeNet>,
 }
 
 impl AppState {
@@ -70,6 +73,7 @@ impl AppState {
         let tmdb = Arc::new(Tmdb::new(config.tmdb_api_key.clone()));
         let sync_api = SyncClient::new(&config.gateway_url, &config.anon_key);
         let root = Arc::new(RootState::new(config.setup_code_file.clone()));
+        let home = Arc::new(home::HomeNet::new(config.home_networks.clone()));
         AppState {
             config: Arc::new(config),
             db,
@@ -82,6 +86,7 @@ impl AppState {
             xtream_index: Arc::default(),
             tmdb,
             avatar_catalog: Arc::default(),
+            home,
         }
     }
 }

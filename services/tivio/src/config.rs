@@ -41,6 +41,10 @@ pub struct Config {
     /// Zone every time in the UI is shown and entered in (`TIVIO_TIMEZONE`,
     /// IANA name, default `Europe/Berlin`); stored and sent as UTC (R40).
     pub timezone: jiff::tz::TimeZone,
+    /// Further networks that count as the home network
+    /// (`TIVIO_HOME_NETWORKS`, CIDR, comma-separated), e.g. an IPv6 prefix;
+    /// empty when unset. See [`crate::home`].
+    pub home_networks: Vec<ipnet::IpNet>,
 }
 
 impl Config {
@@ -107,8 +111,27 @@ impl Config {
                     )
                 })?
             },
+            home_networks: parse_home_networks(optional("TIVIO_HOME_NETWORKS").as_deref())?,
         })
     }
+}
+
+/// `TIVIO_HOME_NETWORKS`: CIDR networks, comma-separated (empty entries
+/// are skipped); unset: none.
+fn parse_home_networks(value: Option<&str>) -> anyhow::Result<Vec<ipnet::IpNet>> {
+    value
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            entry.parse().map_err(|_| {
+                anyhow!(
+                    "TIVIO_HOME_NETWORKS: {entry:?} ist kein Netz in CIDR-Schreibweise (z. B. 2a02:8070::/32)"
+                )
+            })
+        })
+        .collect()
 }
 
 fn parse_secret_key(hex_key: &str) -> anyhow::Result<[u8; 32]> {
@@ -137,6 +160,7 @@ impl fmt::Debug for Config {
             .field("proxy_hops", &self.proxy_hops)
             .field("allow_private_sources", &self.allow_private_sources)
             .field("timezone", &self.timezone.iana_name())
+            .field("home_networks", &self.home_networks)
             .finish_non_exhaustive()
     }
 }
@@ -209,6 +233,23 @@ mod tests {
         for bad in ["-1", "zwei", "300"] {
             let err = load(&env(&[("TIVIO_PROXY_HOPS", bad)])).unwrap_err();
             assert!(err.to_string().contains("TIVIO_PROXY_HOPS"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn home_networks_parse() {
+        assert!(load(&env(&[])).unwrap().home_networks.is_empty());
+        let config = load(&env(&[("TIVIO_HOME_NETWORKS", "192.168.0.0/16, fd00::/8")])).unwrap();
+        assert_eq!(
+            config.home_networks,
+            vec![
+                "192.168.0.0/16".parse::<ipnet::IpNet>().unwrap(),
+                "fd00::/8".parse().unwrap()
+            ]
+        );
+        for bad in ["kaputt", "192.168.0.0/16, x", "10.0.0.1", "2a02:8070::/200"] {
+            let err = load(&env(&[("TIVIO_HOME_NETWORKS", bad)])).unwrap_err();
+            assert!(err.to_string().contains("TIVIO_HOME_NETWORKS"), "{bad}");
         }
     }
 

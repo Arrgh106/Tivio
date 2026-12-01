@@ -107,6 +107,16 @@ async fn serve() -> anyhow::Result<()> {
 
     let listen = config.listen;
     let state = AppState::new(config, pool);
+    // Own public IPs (home network): resolved now and every 5 minutes.
+    match tivio::home::public_host(&state.config.public_url) {
+        Some(host) => state
+            .home
+            .clone()
+            .spawn_refresh(host, std::time::Duration::from_secs(300)),
+        None => tracing::warn!(
+            "TIVIO_PUBLIC_URL hat keinen Host; die eigene öffentliche Adresse zählt nicht als Heimnetz"
+        ),
+    }
     // Without Root: setup code into the log and the code file. Not fatal:
     // the database may not be migrated yet (the AIO migrates before the
     // start, but an older schema must not keep the service down); the

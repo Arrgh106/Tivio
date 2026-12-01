@@ -176,12 +176,23 @@ pub fn verify_csrf(key: &[u8; 32], session_id: &str, presented: &str) -> bool {
 /// (loopback, private or link-local: where Caddy runs). Without proxies, from
 /// any other peer, or when that entry is missing or malformed: the peer.
 pub fn client_ip(headers: &HeaderMap, peer: SocketAddr, hops: u8) -> IpAddr {
+    device_ip(headers, peer, hops).unwrap_or_else(|| peer.ip().to_canonical())
+}
+
+/// The device address of a request, strictly: like [`client_ip`], but `None`
+/// when the peer is internal, `hops > 0` and the entry at position
+/// `hops - 1` from the right of `X-Forwarded-For` is missing or malformed
+/// (the request did not come through the expected proxies, e.g. straight to
+/// the LAN port). Used where the address decides something in the client's
+/// favour (home network): there the internal peer must never stand in for
+/// the client.
+pub fn device_ip(headers: &HeaderMap, peer: SocketAddr, hops: u8) -> Option<IpAddr> {
     let peer = peer.ip().to_canonical();
     if !is_internal(peer) {
-        return peer;
+        return Some(peer);
     }
     let Some(from_right) = usize::from(hops).checked_sub(1) else {
-        return peer;
+        return Some(peer);
     };
     let entries: Vec<&str> = headers
         .get_all("x-forwarded-for")
@@ -194,7 +205,7 @@ pub fn client_ip(headers: &HeaderMap, peer: SocketAddr, hops: u8) -> IpAddr {
         .rev()
         .nth(from_right)
         .and_then(|entry| entry.trim().parse::<IpAddr>().ok())
-        .map_or(peer, |ip| ip.to_canonical())
+        .map(|ip| ip.to_canonical())
 }
 
 fn is_internal(ip: IpAddr) -> bool {
@@ -841,5 +852,55 @@ impl OptionalFromRequestParts<AppState> for RootSession {
             .extensions
             .get::<RootAuth>()
             .map(|root| RootSession::of(state, root)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn forwarded(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", value.parse().unwrap());
+        headers
+    }
+
+    fn sock(addr: &str) -> SocketAddr {
+        SocketAddr::new(addr.parse().unwrap(), 5000)
+    }
+
+    fn ip(addr: &str) -> Option<IpAddr> {
+        Some(addr.parse().unwrap())
+    }
+
+    #[test]
+    fn forged_leading_forwarded_for_is_ignored() {
+        // NPM -> AIO Caddy -> tivio: the client forged 192.168.1.5 in front.
+        let headers = forwarded("192.168.1.5, 84.1.2.3, 172.17.0.1");
+        assert_eq!(device_ip(&headers, sock("172.17.0.5"), 2), ip("84.1.2.3"));
+    }
+
+    #[test]
+    fn missing_forwarded_entry_is_not_home() {
+        // Only Caddy's entry: the request bypassed the outer proxy.
+        let headers = forwarded("172.17.0.1");
+        assert_eq!(device_ip(&headers, sock("172.17.0.5"), 2), None);
+        assert_eq!(device_ip(&HeaderMap::new(), sock("172.17.0.5"), 2), None);
+        // A malformed entry at the client's position is no address either.
+        let headers = forwarded("unsinn, 172.17.0.1");
+        assert_eq!(device_ip(&headers, sock("172.17.0.5"), 2), None);
+        // A public peer is the device itself, whatever it claims.
+        let headers = forwarded("192.168.1.5, 172.17.0.1");
+        assert_eq!(device_ip(&headers, sock("8.8.8.8"), 2), ip("8.8.8.8"));
+        // Without proxies the peer is the device.
+        assert_eq!(
+            device_ip(&HeaderMap::new(), sock("192.168.1.20"), 0),
+            ip("192.168.1.20")
+        );
+        // client_ip keeps falling back to the peer.
+        assert_eq!(
+            client_ip(&HeaderMap::new(), sock("172.17.0.5"), 2),
+            "172.17.0.5".parse::<IpAddr>().unwrap()
+        );
     }
 }

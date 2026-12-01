@@ -234,6 +234,7 @@ case "$name" in
         export TIVIO_PUBLIC_URL="$SUPABASE_PUBLIC_URL"
         export TIVIO_PROXY_HOPS="${TIVIO_PROXY_HOPS:-1}"
         export TIVIO_TIMEZONE="${TIVIO_TIMEZONE:-Europe/Berlin}"
+        export TIVIO_HOME_NETWORKS="${TIVIO_HOME_NETWORKS:-}"
         export TMDB_API_KEY="${TMDB_API_KEY:-}"
         # Until Root is set up: the setup code (also in docker logs), read by
         # "tivio setup-code". In tivio-tivio's own tree, outside the backups

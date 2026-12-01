@@ -59,6 +59,7 @@ pub fn config(db_url: &str, gotrue_url: &str) -> Config {
         // this off again (see `web_sources.rs`).
         allow_private_sources: true,
         timezone: tivio::time::zone("Europe/Berlin").unwrap(),
+        home_networks: Vec::new(),
     }
 }
 
