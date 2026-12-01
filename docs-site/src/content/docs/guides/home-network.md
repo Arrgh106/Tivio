@@ -70,8 +70,11 @@ is
 
 - a **private address** (IPv4 `10.0.0.0/8`, `172.16.0.0/12`,
   `192.168.0.0/16`, IPv6 `fc00::/7`), that is, the device reaches Tivio
-  directly in the home network or through a home network DNS entry, see
-  [below](#tivio-itself-and-other-services-home-network-dns);
+  through your reverse proxy with a home network DNS entry (for example an
+  AdGuard Home rewrite), see
+  [below](#tivio-itself-and-other-services-home-network-dns). A request
+  straight to Tivio's port in the LAN, past the proxy, counts as away when
+  `TIVIO_PROXY_HOPS` is above 0;
 - one of your **own public IP addresses**: a device at home that uses the
   public address of Tivio goes out through your router and comes back with
   your connection's public IP. Tivio finds this IP by resolving the host
@@ -85,7 +88,11 @@ When Tivio cannot tell the device's address for sure, the device counts as
 away and gets the public address. Behind reverse proxies, Tivio reads the
 address from `X-Forwarded-For`, so
 [`TIVIO_PROXY_HOPS`](/Tivio/reference/configuration/#tivio_proxy_hops) has to
-be right; forged entries in front of the real ones are ignored. If Tivio
+be right; forged entries in front of the real ones are ignored. A value that
+is too low (for example with an extra proxy layer such as cloudflared in
+front of Nginx Proxy Manager) makes Tivio read the address of an internal
+proxy, so every device of a home network account counts as at home: devices
+away then get the home network address and playback fails. If Tivio
 repeatedly cannot tell, it writes a warning to the log at most once an hour.
 
 Until the own public IP is known (shortly after the start, or when the
@@ -120,9 +127,13 @@ affected.
 ## Apps have to allow `http://` in the local network
 
 Media servers at home often run without HTTPS (`http://192.168.1.10:8096`).
-The app then has to allow plain-text connections in the local network. If
-playback fails at home but works away, check this setting of the app, or give
-the media server an HTTPS address in the home network.
+The app then has to allow plain-text connections in the local network. On top
+of that, the play link is HTTPS and redirects to the HTTP home network
+address (an HTTPS → HTTP redirect). Some players refuse such cross-protocol
+redirects, for example Android Media3/ExoPlayer by default. If playback fails
+at home but works away, give the media server an HTTPS address in the home
+network, or use a player that allows plain text in the local network and
+cross-protocol redirects.
 
 ## Tivio itself and other services: home network DNS
 

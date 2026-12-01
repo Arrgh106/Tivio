@@ -69,9 +69,12 @@ nicht mehr erreichbar ist). Das nächste Abspielen entscheidet neu.
 Ein Gerät gilt als im Heimnetz, wenn seine Adresse, so wie Tivio sie sieht,
 
 - eine **private Adresse** ist (IPv4 `10.0.0.0/8`, `172.16.0.0/12`,
-  `192.168.0.0/16`, IPv6 `fc00::/7`), das Gerät Tivio also direkt im Heimnetz
-  oder über einen Heimnetz-DNS-Eintrag erreicht, siehe
-  [unten](#tivio-selbst-und-andere-dienste-heimnetz-dns);
+  `192.168.0.0/16`, IPv6 `fc00::/7`), das Gerät Tivio also über deinen
+  Reverse Proxy mit einem Heimnetz-DNS-Eintrag erreicht (zum Beispiel einer
+  Umschreibung in AdGuard Home), siehe
+  [unten](#tivio-selbst-und-andere-dienste-heimnetz-dns). Eine Anfrage direkt
+  an Tivios Port im LAN, am Proxy vorbei, gilt als unterwegs, wenn
+  `TIVIO_PROXY_HOPS` größer als 0 ist;
 - eine deiner **eigenen öffentlichen IP-Adressen** ist: Ein Gerät zu Hause,
   das die öffentliche Adresse von Tivio nutzt, geht über deinen Router hinaus
   und kommt mit der öffentlichen IP deines Anschlusses zurück. Diese IP
@@ -85,7 +88,11 @@ Kann Tivio die Adresse des Geräts nicht sicher bestimmen, gilt das Gerät als
 unterwegs und bekommt die öffentliche Adresse. Hinter Reverse Proxys liest
 Tivio die Adresse aus `X-Forwarded-For`, deshalb muss
 [`TIVIO_PROXY_HOPS`](/Tivio/de/reference/configuration/#tivio_proxy_hops)
-stimmen; gefälschte Einträge vor den echten werden ignoriert. Gelingt die
+stimmen; gefälschte Einträge vor den echten werden ignoriert. Ist der Wert
+zu niedrig (zum Beispiel bei einer zusätzlichen Proxy-Schicht wie cloudflared
+vor Nginx Proxy Manager), liest Tivio die Adresse eines internen Proxys, und
+jedes Gerät eines Heimnetz-Kontos gilt als zu Hause: Geräte unterwegs
+bekommen dann die Heimnetz-Adresse, und die Wiedergabe scheitert. Gelingt die
 Bestimmung wiederholt nicht, schreibt Tivio höchstens einmal pro Stunde eine
 Warnung ins Log.
 
@@ -122,9 +129,14 @@ Konto ist davon nicht betroffen.
 ## Apps müssen `http://` im lokalen Netz erlauben
 
 Medienserver zu Hause laufen oft ohne HTTPS (`http://192.168.1.10:8096`). Die
-App muss dann unverschlüsselte Verbindungen im lokalen Netz zulassen. Klappt
-die Wiedergabe unterwegs, aber nicht zu Hause, prüfe diese Einstellung der
-App oder gib dem Medienserver eine HTTPS-Adresse im Heimnetz.
+App muss dann unverschlüsselte Verbindungen im lokalen Netz zulassen. Dazu
+kommt: Der Abspiel-Link ist HTTPS und leitet auf die HTTP-Heimnetz-Adresse
+weiter (Weiterleitung von HTTPS auf HTTP). Manche Player lehnen solche
+Weiterleitungen zwischen Protokollen ab, zum Beispiel Android
+Media3/ExoPlayer in der Standardeinstellung. Klappt die Wiedergabe unterwegs,
+aber nicht zu Hause, gib dem Medienserver eine HTTPS-Adresse im Heimnetz oder
+nutze einen Player, der unverschlüsselte Verbindungen im lokalen Netz und
+Weiterleitungen zwischen Protokollen erlaubt.
 
 ## Tivio selbst und andere Dienste: Heimnetz-DNS
 

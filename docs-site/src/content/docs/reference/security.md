@@ -115,6 +115,13 @@ assigned to its own profile, never the owner's admin key or another account's
 access. Use restricted users for every access, and only grant accesses to
 accounts you trust with them.
 
+Devices of home network accounts get the home network address instead while
+they are at home: the add-on lists a sealed play link on Tivio, bound to the
+add-on key and valid for 30 days, and Tivio answers it with a redirect (302)
+to the home network or the public address, checking account, assignment and
+access again on every play. See
+[Home network playback](/Tivio/guides/home-network/).
+
 ## E-mail authentication
 
 By default, the backend confirms new e-mail addresses automatically. To send

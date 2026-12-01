@@ -123,6 +123,13 @@ Admin-Schlüssel des Inhabers oder den Zugang eines anderen Kontos. Nutze für
 jeden Zugang einen eingeschränkten Benutzer und vergib Zugänge nur an Konten,
 denen du sie anvertraust.
 
+Geräte von Heimnetz-Konten bekommen zu Hause stattdessen die
+Heimnetz-Adresse: Das Add-on listet einen versiegelten Abspiel-Link auf
+Tivio, der an den Add-on-Schlüssel gebunden und 30 Tage gültig ist, und Tivio
+beantwortet ihn mit einer Weiterleitung (302) zur Heimnetz- oder zur
+öffentlichen Adresse; Konto, Zuweisung und Zugang prüft Tivio bei jeder
+Wiedergabe neu. Siehe [Heimnetz-Wiedergabe](/Tivio/de/guides/home-network/).
+
 ## Anmeldung per E-Mail
 
 Standardmäßig bestätigt das Backend neue E-Mail-Adressen automatisch. Um
