@@ -1163,6 +1163,7 @@ pub(super) async fn store_source_update(
     }
     db::audit(&mut *tx, actor, "source.update", &audit_target(id), details).await?;
     tx.commit().await?;
+    state.request_index_warm_up();
     Ok(())
 }
 
@@ -1267,6 +1268,7 @@ pub(super) async fn store_status(
     )
     .await?;
     tx.commit().await?;
+    state.request_index_warm_up();
     Ok(())
 }
 
@@ -1799,6 +1801,7 @@ pub(super) async fn store_credential(
     )
     .await?;
     tx.commit().await?;
+    state.request_index_warm_up();
     Ok(())
 }
 
@@ -1821,6 +1824,7 @@ pub(super) async fn store_grant(
     )
     .await?;
     tx.commit().await?;
+    state.request_index_warm_up();
     Ok(())
 }
 
@@ -1964,6 +1968,7 @@ pub(super) async fn store_assignment(
     )
     .await?;
     tx.commit().await?;
+    state.request_index_warm_up();
     Ok(())
 }
 

@@ -128,6 +128,9 @@ async fn serve() -> anyhow::Result<()> {
         );
     }
     tokio::task::spawn_blocking(root::warm_up).await?;
+    // Library indexes of all assigned sources, so the first stream request
+    // after the start does not wait for them.
+    state.spawn_index_warm_up();
     let app = tivio::app(state, tivio::web::routes());
     let listener = tokio::net::TcpListener::bind(listen)
         .await

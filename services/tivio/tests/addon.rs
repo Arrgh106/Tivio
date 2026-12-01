@@ -57,6 +57,13 @@ fn plex_api(p: &str, token: &str) -> wiremock::MockBuilder {
 /// A Plex server that knows "The Matrix" (tt0133093 / tmdb 603) as ratingKey
 /// 501 for `token`; `delay` slows down every answer.
 async fn mount_plex(server: &MockServer, token: &str, detail: Value, delay: Duration) {
+    mount_plex_index(server, token, delay).await;
+    mount_plex_detail(server, token, detail, delay).await;
+}
+
+/// The three answers the library index of `token` is built from (sections,
+/// movies, shows), each `delay` late.
+async fn mount_plex_index(server: &MockServer, token: &str, delay: Duration) {
     let ok = |v: Value| ResponseTemplate::new(200).set_body_json(v).set_delay(delay);
     plex_api("/library/sections", token)
         .respond_with(ok(fixture("sections.json")))
@@ -72,10 +79,29 @@ async fn mount_plex(server: &MockServer, token: &str, detail: Value, delay: Dura
         .respond_with(ok(fixture("shows_section.json")))
         .mount(server)
         .await;
+}
+
+/// The detail of ratingKey 501, `delay` late.
+async fn mount_plex_detail(server: &MockServer, token: &str, detail: Value, delay: Duration) {
     plex_api("/library/metadata/501", token)
-        .respond_with(ok(detail))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(detail)
+                .set_delay(delay),
+        )
         .mount(server)
         .await;
+}
+
+/// How many requests for the index (the sections list) `server` received.
+async fn index_requests(server: &MockServer) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/library/sections")
+        .count()
 }
 
 async fn setup(test: &str) -> Option<(String, PgPool, Router)> {
@@ -543,8 +569,10 @@ async fn slow_source_does_not_block() {
         return;
     };
     let (a, _) = common::create_user(&url).await;
+    // The index is quick, the title itself is slow: the 3 s cap applies.
     let slow = MockServer::start().await;
-    mount_plex(
+    mount_plex_index(&slow, "TOK-S", Duration::ZERO).await;
+    mount_plex_detail(
         &slow,
         "TOK-S",
         fixture("movie_detail.json"),
@@ -559,6 +587,8 @@ async fn slow_source_does_not_block() {
     assign(&pool, &s_slow, p, "TOK-S", 0).await;
     assign(&pool, &s_fast, p, "TOK-F", 1).await;
     let key = addon_key(&pool, p).await;
+    // An unknown title builds both indexes without asking for a detail.
+    assert!(streams(&app, &key, "movie", "tt0000001").await.is_empty());
 
     let started = Instant::now();
     let list = streams(&app, &key, "movie", "tt0133093").await;
@@ -573,6 +603,133 @@ async fn slow_source_does_not_block() {
             .iter()
             .all(|u| u.starts_with("https://schnell.example/"))
     );
+}
+
+/// Right after a start or a new assignment the index may still be building;
+/// the first request then waits for it instead of giving up after 3 s.
+#[tokio::test]
+async fn cold_index_is_awaited() {
+    let Some((url, pool, app)) = setup("cold_index_is_awaited").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let server = MockServer::start().await;
+    // three index answers of 1.5 s each: 4.5 s in all
+    mount_plex_index(&server, "TOK", Duration::from_millis(1500)).await;
+    mount_plex_detail(&server, "TOK", fixture("movie_detail.json"), Duration::ZERO).await;
+    let source = plex_source(&pool, a, "kalt", &server).await;
+    let p = profile(a, 1);
+    assign(&pool, &source, p, "TOK", 0).await;
+    let key = addon_key(&pool, p).await;
+
+    let started = Instant::now();
+    let list = streams(&app, &key, "movie", "tt0133093").await;
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(4400), "{elapsed:?}");
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert!(
+        urls(&list)
+            .iter()
+            .all(|u| u.starts_with("https://kalt.example/"))
+    );
+    // now warm: the next request is quick
+    let started = Instant::now();
+    assert_eq!(streams(&app, &key, "movie", "tt0133093").await.len(), 2);
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+/// A source whose first index build just failed keeps the 3 s cap: an
+/// unreachable server must not slow every request down to 10 s.
+#[tokio::test]
+async fn failing_index_keeps_short_timeout() {
+    let Some((url, pool, app)) = setup("failing_index_keeps_short_timeout").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let server = MockServer::start().await;
+    plex_api("/library/sections", "TOK")
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    mount_plex_index(&server, "TOK", Duration::from_secs(10)).await;
+    let source = plex_source(&pool, a, "kaputt", &server).await;
+    let p = profile(a, 1);
+    assign(&pool, &source, p, "TOK", 0).await;
+    let key = addon_key(&pool, p).await;
+
+    // first build fails at once
+    assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
+    let started = Instant::now();
+    assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(2900), "{elapsed:?}");
+    assert!(elapsed < Duration::from_millis(3600), "{elapsed:?}");
+}
+
+/// The warm-up builds the index of every assigned access (once per access,
+/// skipping unassigned ones), so the first stream request is quick.
+#[tokio::test]
+async fn warm_up_builds_assigned_indexes() {
+    let Some(db_url) = common::db_url("warm_up_builds_assigned_indexes") else {
+        return;
+    };
+    let pool = common::pool(&db_url).await;
+    let state = common::state(&db_url, "http://127.0.0.1:9").await;
+    let app = tivio::app(state.clone(), Router::new());
+    let (a, _) = common::create_user(&db_url).await;
+    let server = MockServer::start().await;
+    mount_plex_index(&server, "TOK", Duration::from_millis(1500)).await;
+    mount_plex_detail(&server, "TOK", fixture("movie_detail.json"), Duration::ZERO).await;
+    let unused = MockServer::start().await;
+    mount_plex(
+        &unused,
+        "TOK-U",
+        fixture("movie_detail.json"),
+        Duration::ZERO,
+    )
+    .await;
+    let source = plex_source(&pool, a, "warm", &server).await;
+    plex_source(&pool, a, "ungenutzt", &unused).await;
+    // two profiles on the same source, each with its own access
+    assign(&pool, &source, profile(a, 1), "TOK", 0).await;
+    assign(&pool, &source, profile(a, 2), "TOK", 0).await;
+    let key = addon_key(&pool, profile(a, 1)).await;
+
+    tivio::addon::warm_indexes(&state).await;
+    // two accesses with the same token share one index
+    assert_eq!(index_requests(&server).await, 1);
+    assert_eq!(index_requests(&unused).await, 0);
+
+    let started = Instant::now();
+    assert_eq!(streams(&app, &key, "movie", "tt0133093").await.len(), 2);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(index_requests(&server).await, 1);
+}
+
+/// After a change the warm-up task runs again on request (the web handlers
+/// for assignments, sources and accesses ask for it).
+#[tokio::test]
+async fn warm_up_task_runs_on_request() {
+    let Some(db_url) = common::db_url("warm_up_task_runs_on_request") else {
+        return;
+    };
+    let pool = common::pool(&db_url).await;
+    let state = common::state(&db_url, "http://127.0.0.1:9").await;
+    state.spawn_index_warm_up();
+    let (a, _) = common::create_user(&db_url).await;
+    let server = MockServer::start().await;
+    mount_plex(&server, "TOK", fixture("movie_detail.json"), Duration::ZERO).await;
+    let source = plex_source(&pool, a, "neu", &server).await;
+    assign(&pool, &source, profile(a, 1), "TOK", 0).await;
+
+    state.request_index_warm_up();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while index_requests(&server).await == 0 {
+        assert!(Instant::now() < deadline, "warm-up did not run");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test]

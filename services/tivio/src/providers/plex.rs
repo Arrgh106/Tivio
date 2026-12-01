@@ -29,7 +29,7 @@ use anyhow::{Context, bail};
 use reqwest::{Client, Url};
 use serde::Deserialize;
 
-use super::index_cache::{IndexCache, KindIndex};
+use super::index_cache::{IndexCache, KindIndex, Warmth};
 use super::jellyfin::{endpoint, lang};
 use super::{MediaRef, StreamCandidate, StreamProvider};
 use crate::net::{self, NetPolicy};
@@ -61,6 +61,10 @@ pub struct PlexIndexCache(IndexCache<Index>);
 impl PlexIndexCache {
     pub fn with_ttl(ttl: Duration) -> Self {
         Self(IndexCache::with_ttl(ttl))
+    }
+
+    fn warmth(&self, internal: &Url, token: &str) -> Warmth {
+        self.0.warmth(internal, token)
     }
 
     async fn index(
@@ -370,6 +374,17 @@ fn hdr(v: &Stream) -> Option<&'static str> {
 
 #[async_trait::async_trait]
 impl StreamProvider for Plex {
+    async fn warm(&self) -> anyhow::Result<()> {
+        self.cache
+            .index(&self.internal, &self.token, self.policy)
+            .await
+            .map(|_| ())
+    }
+
+    fn warmth(&self) -> Warmth {
+        self.cache.warmth(&self.internal, &self.token)
+    }
+
     async fn streams(&self, m: &MediaRef) -> anyhow::Result<Vec<StreamCandidate>> {
         match m {
             MediaRef::Movie { imdb, tmdb } => {

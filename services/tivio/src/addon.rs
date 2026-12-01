@@ -33,6 +33,7 @@ use sqlx::PgPool;
 use crate::AppState;
 use crate::db::{AccessCredential, Assignment, ProfileRef, Source};
 use crate::net::{self, NetPolicy};
+use crate::providers::index_cache::Warmth;
 use crate::providers::jellyfin::Jellyfin;
 use crate::providers::plex::Plex;
 use crate::providers::xtream::Xtream;
@@ -42,6 +43,11 @@ use crate::session;
 /// Hard limit for one source's whole lookup (index build, TMDB mapping,
 /// detail requests). A first index build keeps running in the background.
 pub const SOURCE_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long one source may take while its library index is still being built
+/// for the first time (right after a start or a new assignment, see
+/// [`warm_indexes`]); a source whose first build just failed keeps
+/// [`SOURCE_TIMEOUT`].
+pub const COLD_SOURCE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The add-on routes, with `Cache-Control: no-store` and open CORS on every
 /// answer. Not behind the session/CSRF middleware.
@@ -223,7 +229,7 @@ async fn profile_for_key(db: &PgPool, key: &str) -> sqlx::Result<Option<KeyProfi
 }
 
 /// Candidates of one source, highest first; empty on any failure or after
-/// [`SOURCE_TIMEOUT`].
+/// [`SOURCE_TIMEOUT`] ([`COLD_SOURCE_TIMEOUT`] while its index is cold).
 async fn lookup(state: &AppState, a: &Assignment, media: &MediaRef) -> Vec<StreamCandidate> {
     let source_id = a.source.id;
     let provider = match provider_for(state, a) {
@@ -234,7 +240,11 @@ async fn lookup(state: &AppState, a: &Assignment, media: &MediaRef) -> Vec<Strea
             return Vec::new();
         }
     };
-    match tokio::time::timeout(SOURCE_TIMEOUT, provider.streams(media)).await {
+    let limit = match provider.warmth() {
+        Warmth::Cold => COLD_SOURCE_TIMEOUT,
+        Warmth::Ready | Warmth::Failing => SOURCE_TIMEOUT,
+    };
+    match tokio::time::timeout(limit, provider.streams(media)).await {
         Ok(Ok(mut candidates)) => {
             // Stable; `Reverse(None)` sorts after every `Reverse(Some(_))`.
             candidates.sort_by_key(|c| std::cmp::Reverse(c.height));
@@ -249,6 +259,37 @@ async fn lookup(state: &AppState, a: &Assignment, media: &MediaRef) -> Vec<Strea
             Vec::new()
         }
     }
+}
+
+/// Builds the library indexes of every access some profile streams through,
+/// all at once, so the first stream request does not wait for them. Indexes
+/// that exist are left alone (they refresh on use). Failures are logged per
+/// source, without address or credential.
+pub async fn warm_indexes(state: &AppState) {
+    let assignments = match crate::db::active_assignments(&state.db, &state.config.secret_key).await
+    {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::warn!(error = %e, "Add-on: Indizes konnten nicht vorab aufgebaut werden");
+            return;
+        }
+    };
+    let warm_ups = assignments.iter().filter_map(|a| {
+        let source_id = a.source.id;
+        match provider_for(state, a) {
+            Ok(Some(provider)) => Some(async move {
+                if provider.warm().await.is_err() {
+                    tracing::warn!(%source_id, "Add-on: Index konnte nicht vorab aufgebaut werden");
+                }
+            }),
+            Ok(None) => None,
+            Err(class) => {
+                tracing::warn!(%source_id, error = class, "Add-on: Index nicht vorab aufgebaut");
+                None
+            }
+        }
+    });
+    join_all(warm_ups).await;
 }
 
 /// The provider for an assignment (with the access it points to): `Ok(None)`

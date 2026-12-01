@@ -1639,17 +1639,48 @@ pub async fn assignments_for_profile(
     .fetch_all(db)
     .await?;
     rows.into_iter()
-        .map(|row| {
-            let aad = row.legacy_aad.unwrap_or_else(|| access_aad(row.access_id));
-            let plain = crate::crypto::open(key, &aad, &row.credential_enc)?;
-            Ok(Assignment {
-                source: row.source,
-                access_id: row.access_id,
-                credential: Credential(plain),
-                root_source: row.root_source,
-            })
-        })
+        .map(|row| open_assignment(key, row))
         .collect()
+}
+
+/// Every access some profile currently streams through, once each, under
+/// the rules of [`assignments_for_profile`] (enabled, access granted to the
+/// account, another account's source only while accepted).
+///
+/// No actor: this serves the index warm-up ([`crate::addon::warm_indexes`]),
+/// which only builds library indexes and hands nothing out.
+pub async fn active_assignments(db: &PgPool, key: &[u8; 32]) -> Result<Vec<Assignment>, Error> {
+    let rows: Vec<AssignmentRow> = sqlx::query_as(
+        "SELECT DISTINCT ON (a.id)
+                s.id, s.owner_user_id, s.type AS kind, s.name, s.internal_url,
+                s.home_url, s.public_url, s.config, s.status,
+                a.id AS access_id, a.credential_enc, a.legacy_aad,
+                s.owner_user_id IS NULL AS root_source
+           FROM tivio.profile_sources ps
+           JOIN tivio.sources s ON s.id = ps.source_id
+           JOIN tivio.source_accesses a ON a.id = ps.access_id
+          WHERE ps.enabled
+            AND a.granted_to = ps.user_id
+            AND (s.owner_user_id = ps.user_id OR s.status = 'accepted')
+          ORDER BY a.id",
+    )
+    .fetch_all(db)
+    .await?;
+    rows.into_iter()
+        .map(|row| open_assignment(key, row))
+        .collect()
+}
+
+/// Decrypts the credential of an assignment row.
+fn open_assignment(key: &[u8; 32], row: AssignmentRow) -> Result<Assignment, Error> {
+    let aad = row.legacy_aad.unwrap_or_else(|| access_aad(row.access_id));
+    let plain = crate::crypto::open(key, &aad, &row.credential_enc)?;
+    Ok(Assignment {
+        source: row.source,
+        access_id: row.access_id,
+        credential: Credential(plain),
+        root_source: row.root_source,
+    })
 }
 
 /// The source `source_id` as of now, if it is one of the profile's enabled

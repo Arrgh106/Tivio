@@ -15,11 +15,34 @@ use tokio::time::Instant;
 /// (internal URL, sha256 of the token); the clear token is never a key.
 type SlotKey = (String, [u8; 32]);
 
+/// How long a failed first build counts as failing (see [`Warmth::Failing`]).
+const FAILING_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// State of one index, for how long a stream request may wait for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Warmth {
+    /// Built; a stale one is served while it refreshes.
+    Ready,
+    /// Not built yet (or its first build is running).
+    Cold,
+    /// Not built, and its last first build failed less than five minutes ago.
+    Failing,
+}
+
+fn slot_key(internal: &Url, token: &str) -> SlotKey {
+    (
+        internal.to_string(),
+        <[u8; 32]>::from(Sha256::digest(token)),
+    )
+}
+
 struct Slot<I> {
     current: RwLock<Option<(Instant, Arc<I>)>>,
     /// Single-flight guard for the first (synchronous) build.
     building: tokio::sync::Mutex<()>,
     refreshing: AtomicBool,
+    /// When the last first build failed; cleared by a successful one.
+    failed_at: Mutex<Option<Instant>>,
 }
 
 impl<I> Slot<I> {
@@ -47,6 +70,26 @@ impl<I: Send + Sync + 'static> IndexCache<I> {
         }
     }
 
+    /// The state of the index for (`internal`, `token`); never starts a build.
+    pub fn warmth(&self, internal: &Url, token: &str) -> Warmth {
+        let slot = self
+            .slots
+            .lock()
+            .unwrap()
+            .get(&slot_key(internal, token))
+            .cloned();
+        let Some(slot) = slot else {
+            return Warmth::Cold;
+        };
+        if slot.current().is_some() {
+            return Warmth::Ready;
+        }
+        match *slot.failed_at.lock().unwrap() {
+            Some(at) if at.elapsed() < FAILING_FOR => Warmth::Failing,
+            _ => Warmth::Cold,
+        }
+    }
+
     /// Fresh index; a stale one is served while a background refresh runs. The
     /// first build runs in its own task so a caller timeout does not abort it.
     /// `build` receives owned copies of the URL and token.
@@ -61,10 +104,7 @@ impl<I: Send + Sync + 'static> IndexCache<I> {
         F: FnOnce(Url, String) -> Fut,
         Fut: Future<Output = anyhow::Result<I>> + Send + 'static,
     {
-        let key = (
-            internal.to_string(),
-            <[u8; 32]>::from(Sha256::digest(token)),
-        );
+        let key = slot_key(internal, token);
         let slot = self
             .slots
             .lock()
@@ -75,6 +115,7 @@ impl<I: Send + Sync + 'static> IndexCache<I> {
                     current: RwLock::new(None),
                     building: tokio::sync::Mutex::new(()),
                     refreshing: AtomicBool::new(false),
+                    failed_at: Mutex::new(None),
                 })
             })
             .clone();
@@ -100,9 +141,18 @@ impl<I: Send + Sync + 'static> IndexCache<I> {
             if let Some((_, idx)) = slot.current() {
                 return Ok(idx);
             }
-            let idx = Arc::new(fut.await?);
-            *slot.current.write().unwrap() = Some((Instant::now(), idx.clone()));
-            Ok(idx)
+            match fut.await {
+                Ok(index) => {
+                    let idx = Arc::new(index);
+                    *slot.current.write().unwrap() = Some((Instant::now(), idx.clone()));
+                    *slot.failed_at.lock().unwrap() = None;
+                    Ok(idx)
+                }
+                Err(e) => {
+                    *slot.failed_at.lock().unwrap() = Some(Instant::now());
+                    Err(e)
+                }
+            }
         })
         .await
         .with_context(|| format!("{what}-Index abgebrochen"))?
@@ -145,5 +195,35 @@ impl KindIndex {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url() -> Url {
+        "http://media.example:8096/".parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn warmth_follows_first_build() {
+        let cache: IndexCache<u32> = IndexCache::default();
+        assert_eq!(cache.warmth(&url(), "tok"), Warmth::Cold);
+        let failed = cache
+            .get("Test", &url(), "tok", |_, _| async {
+                anyhow::bail!("kaputt")
+            })
+            .await;
+        assert!(failed.is_err());
+        assert_eq!(cache.warmth(&url(), "tok"), Warmth::Failing);
+        // another token is another index
+        assert_eq!(cache.warmth(&url(), "anders"), Warmth::Cold);
+        let idx = cache
+            .get("Test", &url(), "tok", |_, _| async { Ok(7) })
+            .await
+            .unwrap();
+        assert_eq!(*idx, 7);
+        assert_eq!(cache.warmth(&url(), "tok"), Warmth::Ready);
     }
 }

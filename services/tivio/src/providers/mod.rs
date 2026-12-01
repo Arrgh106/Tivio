@@ -144,6 +144,11 @@ fn redact_path(base: &str) -> String {
 #[async_trait]
 pub trait StreamProvider: Send + Sync {
     async fn streams(&self, m: &MediaRef) -> anyhow::Result<Vec<StreamCandidate>>;
+    /// Builds the library index of this access now unless it exists (warm-up
+    /// before the first stream request).
+    async fn warm(&self) -> anyhow::Result<()>;
+    /// The state of the library index of this access; never starts a build.
+    fn warmth(&self) -> index_cache::Warmth;
 }
 
 /// `"<Quelle> · <2160p|1080p|720p|SD> <HDR|DV> · <DE, EN>"`; empty parts are omitted.

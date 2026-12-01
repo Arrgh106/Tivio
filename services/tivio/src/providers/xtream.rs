@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::index_cache::IndexCache;
+use super::index_cache::{IndexCache, Warmth};
 use super::jellyfin::endpoint;
 use super::{MediaRef, StreamCandidate, StreamProvider};
 use crate::net::{self, NetPolicy};
@@ -68,8 +68,12 @@ impl XtreamIndexCache {
         Self(IndexCache::with_ttl(ttl))
     }
 
+    fn warmth(&self, x: &Xtream) -> Warmth {
+        self.0.warmth(&x.internal, &cache_token(x))
+    }
+
     async fn index(&self, x: &Xtream) -> anyhow::Result<Arc<XtreamIndex>> {
-        let creds = format!("{}:{}", x.user, x.pass);
+        let creds = cache_token(x);
         let (user, pass, policy) = (x.user.clone(), x.pass.clone(), x.policy);
         self.0
             .get(
@@ -82,6 +86,11 @@ impl XtreamIndexCache {
             )
             .await
     }
+}
+
+/// The cache key part of an Xtream account (hashed by the cache).
+fn cache_token(x: &Xtream) -> String {
+    format!("{}:{}", x.user, x.pass)
 }
 
 impl XtreamIndex {
@@ -258,6 +267,14 @@ impl Xtream {
 
 #[async_trait::async_trait]
 impl StreamProvider for Xtream {
+    async fn warm(&self) -> anyhow::Result<()> {
+        self.cache.index(self).await.map(|_| ())
+    }
+
+    fn warmth(&self) -> Warmth {
+        self.cache.warmth(self)
+    }
+
     async fn streams(&self, m: &MediaRef) -> anyhow::Result<Vec<StreamCandidate>> {
         // "." and ".." as path segments are collapsed by every URL parser (even
         // as %2e), so such credentials cannot form a stream URL.

@@ -61,6 +61,8 @@ pub struct AppState {
     pub avatar_catalog: Arc<avatars::CatalogCache>,
     /// Home network detection (private, own public IPs, `TIVIO_HOME_NETWORKS`).
     pub home: Arc<home::HomeNet>,
+    /// Wakes the index warm-up task (see [`AppState::request_index_warm_up`]).
+    pub index_warm_up: Arc<tokio::sync::Notify>,
 }
 
 impl AppState {
@@ -87,7 +89,28 @@ impl AppState {
             tmdb,
             avatar_catalog: Arc::default(),
             home,
+            index_warm_up: Arc::default(),
         }
+    }
+
+    /// Starts the index warm-up task: builds the library indexes of all
+    /// assigned sources now and again after every
+    /// [`AppState::request_index_warm_up`].
+    pub fn spawn_index_warm_up(&self) {
+        let state = self.clone();
+        tokio::spawn(async move {
+            loop {
+                addon::warm_indexes(&state).await;
+                state.index_warm_up.notified().await;
+            }
+        });
+    }
+
+    /// Asks the warm-up task for another round, after a change to
+    /// assignments, sources or accesses. Requests during a round add up to
+    /// one more round; without the task (tests) nothing happens.
+    pub fn request_index_warm_up(&self) {
+        self.index_warm_up.notify_one();
     }
 }
 
