@@ -28,10 +28,12 @@
 //!   never shown, nor serialized;
 //! - path segments: only identifiers ([`identifier`]); any other key (an
 //!   add-on URL as object key …) becomes `[…]`, labelled „Eintrag“, and is
-//!   not resolved further: its row summarizes the value.
+//!   not resolved further: its row summarizes the value, a value that
+//!   would be shown as is shows „hinterlegt“.
 //!
 //! Settings that name a secret (access keys mirrored in the snapshot,
-//! `credentials`, a segment like `api_key` per [`looks_secret`]) show
+//! `credentials`, a raw key like `api_key` or `x-api-key` on the way per
+//! [`looks_secret`], also one shown as `[…]`) show
 //! „hinterlegt“ instead, also when the value would be harmless.
 //!
 //! At most [`MAX_ROWS`] values are listed (the rest is counted). A feature
@@ -90,6 +92,9 @@ struct Leaf<'b> {
     setting: String,
     path: String,
     value: &'b Value,
+    /// A raw key on the way (also one shown as [`OPAQUE`]) or the setting
+    /// looks like it names a secret ([`looks_secret`]).
+    secret: bool,
 }
 
 /// The diagnosis of a snapshot: the first [`MAX_ROWS`] values by path and
@@ -257,17 +262,38 @@ fn flatten<'b>(
     depth: usize,
     out: &mut Vec<Leaf<'b>>,
 ) {
+    let secret = setting.split('.').any(looks_secret);
+    walk(setting, path, value, depth, secret, out);
+}
+
+/// [`flatten`], `secret` when a raw key above looks like a secret.
+fn walk<'b>(
+    setting: &str,
+    path: String,
+    value: &'b Value,
+    depth: usize,
+    secret: bool,
+    out: &mut Vec<Leaf<'b>>,
+) {
     match value {
         Value::Object(map) if !map.is_empty() && depth < MAX_DEPTH && !path.ends_with(OPAQUE) => {
             for (key, inner) in map {
                 let path = format!("{path}.{}", segment(key));
-                flatten(setting, path, inner, depth + 1, out);
+                walk(
+                    setting,
+                    path,
+                    inner,
+                    depth + 1,
+                    secret || looks_secret(key),
+                    out,
+                );
             }
         }
         _ => out.push(Leaf {
             setting: setting.to_owned(),
             path,
             value,
+            secret,
         }),
     }
 }
@@ -311,7 +337,11 @@ fn entry(platform: Platform, schema: &Schema, leaf: &Leaf<'_>, t: &Texts, lang: 
             .credentials
             .iter()
             .any(|c| c.paths().any(|p| p == leaf.setting))
+        || leaf.secret
         || leaf.path.split('.').any(looks_secret);
+    // Below a key that is not shown, a value is not shown either: only a
+    // summary, or „hinterlegt“.
+    let opaque = leaf.path.split('.').any(|s| s == OPAQUE);
     let (value, summary) = if secret {
         let empty = match leaf.value {
             Value::Null => true,
@@ -321,7 +351,10 @@ fn entry(platform: Platform, schema: &Schema, leaf: &Leaf<'_>, t: &Texts, lang: 
         let text = if empty { "–" } else { t.settings_diag_stored };
         (text.to_owned(), false)
     } else {
-        value_text(leaf.value, t, lang)
+        match value_text(leaf.value, t, lang) {
+            (text, false) if opaque && text != "–" => (t.settings_diag_stored.to_owned(), false),
+            shown => shown,
+        }
     };
     DiagEntry {
         label,
@@ -742,9 +775,44 @@ mod tests {
             find(&e, "nested.deep.[…]").unwrap().value,
             "Objekt (1 Feld)"
         );
-        assert_eq!(find(&e, "[…]").unwrap().value, "x");
-        assert_eq!(find(&e, "future_settings_payload.[…]").unwrap().value, "1");
+        // Short values below such a key: not shown either.
+        assert_eq!(find(&e, "[…]").unwrap().value, "hinterlegt");
+        assert_eq!(
+            find(&e, "future_settings_payload.[…]").unwrap().value,
+            "hinterlegt"
+        );
         assert_eq!(find(&e, "addon_states.ok_name").unwrap().value, "WHITE");
+    }
+
+    #[test]
+    fn raw_keys_decide_secrets_and_opaque_keys_hide_values() {
+        let blob = json!({"features": {"unknown_feature": {
+            "api-key": "abc123defg",
+            "https://x/y": "short",
+            "outer": {"x-api-key": {"v": "abc123defg"}, "Auth-Header": 7},
+            "plain": "abc123defg"
+        }}});
+        let e = entries(Platform::Tv, &blob, de(), Lang::De).entries;
+        let text = format!("{e:?}");
+        // Only the value under the plain identifier is shown.
+        assert_eq!(text.matches("abc123defg").count(), 1, "{text}");
+        assert!(!text.contains("short"), "{text}");
+        assert!(!text.contains("x/y"), "{text}");
+        let values = |path: &str| -> Vec<&str> {
+            e.iter()
+                .filter(|e| e.path == path)
+                .map(|e| e.value.as_str())
+                .collect()
+        };
+        assert_eq!(values("unknown_feature.[…]"), ["hinterlegt", "hinterlegt"]);
+        assert_eq!(
+            values("unknown_feature.outer.[…]"),
+            ["hinterlegt", "hinterlegt"]
+        );
+        assert_eq!(
+            find(&e, "unknown_feature.plain").unwrap().value,
+            "abc123defg"
+        );
     }
 
     #[test]
