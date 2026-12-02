@@ -10,7 +10,9 @@ BEGIN;
 
 -------------------------------------------------------------------------------
 -- The TMDB key of one profile: its own (trimmed, blank counts as none), else
--- the one of profile 1, else NULL.
+-- the one of profile 1, else NULL. Trimmed of every Unicode White_Space
+-- character, like str::trim in Tivio (tmdb.rs, usable()): a key of only
+-- tabs or line breaks counts as none here too.
 -------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION tivio.profile_tmdb_key(p_user_id uuid, p_profile_id integer) RETURNS text
     LANGUAGE sql STABLE SECURITY DEFINER
@@ -19,7 +21,12 @@ CREATE OR REPLACE FUNCTION tivio.profile_tmdb_key(p_user_id uuid, p_profile_id i
     select k.api_key
     from (
         select
-            nullif(btrim(pc.credential_json->>'api_key'), '') as api_key,
+            nullif(btrim(
+                pc.credential_json->>'api_key',
+                E'\t\n\u000B\f\r \u0085      '
+                || E'         '
+                || E'  　'
+            ), '') as api_key,
             pc.profile_id
         from public.provider_credentials as pc
         where pc.user_id = p_user_id

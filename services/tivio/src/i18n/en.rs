@@ -684,6 +684,8 @@ pub const TEXTS: Texts = Texts {
     services_device_tv: "TV",
     services_device_mobile: "phone",
     services_devices_both: "phone and TV",
+    services_partial_failure: "{reason} Not saved for {missing}; saved for {saved}. Your input is still below. Please enter access keys again.",
+    services_nothing_saved: "Nothing saved: no device with a synced state has these settings. Your input is still below.",
     settings_saved: "Saved. The apps pick up the settings on their next sync.",
     settings_conflict: "Changed in the meantime, please reload. An app saved the settings after this page was loaded. Your input is still shown below; “Apply my changes to the new state” takes over only what you changed. Please enter access keys again.",
     settings_invalid: "Please check the marked settings.",

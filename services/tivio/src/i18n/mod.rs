@@ -707,6 +707,11 @@ pub struct Texts {
     pub services_device_tv: &'static str,
     pub services_device_mobile: &'static str,
     pub services_devices_both: &'static str,
+    /// A failure on one device after the other was written: `{reason}`,
+    /// `{missing}`, `{saved}`.
+    pub services_partial_failure: &'static str,
+    /// Settings changed, but no device with a snapshot takes them.
+    pub services_nothing_saved: &'static str,
     pub settings_saved: &'static str,
     pub settings_conflict: &'static str,
     pub settings_invalid: &'static str,

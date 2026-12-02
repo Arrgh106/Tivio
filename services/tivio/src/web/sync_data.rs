@@ -33,8 +33,9 @@
 //! these pages look the metadata up at TMDB (`tt…` and `tmdb:…` ids, with the
 //! TMDB key of the profile, cached in memory by [`crate::tmdb::Tmdb`]);
 //! library rows carry name, poster and description themselves and are looked
-//! up only when name or poster is missing. A page waits at most [`META_WAIT`] for TMDB; an entry without
-//! metadata (no API key, TMDB unreachable, unknown id) shows its id.
+//! up only when name or poster is missing. A page waits at most
+//! [`META_WAIT`] for TMDB; an entry without metadata (no API key, TMDB
+//! unreachable, unknown id) shows its id.
 //!
 //! The progress list hides completed entries (≥ 85 %) by default like the
 //! dashboard; `?ausblenden=0` shows them.

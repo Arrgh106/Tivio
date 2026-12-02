@@ -1136,3 +1136,181 @@ async fn removing_a_mirrored_key_cleans_the_snapshot() {
     assert!(row.contains("Nicht gesetzt"), "{row}");
     assert!(!row.contains(r#"name="entfernen""#), "{row}");
 }
+
+// ---------------------------------------------------------------------------
+// Nacharbeiten aus der Gesamtprüfung
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn refused_mirror_cleanup_does_not_block_keys() {
+    let Some(s) = setup("services_refused_mirror_cleanup_does_not_block_keys").await else {
+        return;
+    };
+    // An older TV app still mirrors the MDBList key; meanwhile the TV app
+    // wrote its snapshot, so the cleanup push is refused.
+    let mut tv = tv_blob();
+    tv["features"]["mdblist_settings"] =
+        json!({"mdblist_api_key": {"type": "string", "value": "md-alt-1"}});
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv), TV_STAND).await;
+    s.blob("mobile", 1, Some(mobile_blob()), MOBILE_STAND).await;
+    s.credentials(json!([])).await;
+    s.push_answers("tv", 409).await;
+    s.forbid_rpc(SEED_CREDENTIALS).await;
+    // The key itself is saved anyway.
+    s.expect_rpc(
+        PUSH_CREDENTIALS,
+        json!({
+            "p_profile_id": 1,
+            "p_credentials": [{"provider": "mdblist", "credential_json": {"api_key": "md-neu-3"}}],
+            "p_origin_client_id": "tivio"
+        }),
+        1,
+    )
+    .await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "mdblist"),
+                ("k:mdblist", "md-neu-3"),
+            ],
+        ))
+        .await;
+    // Not reported as a settings conflict: no TV setting was changed.
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        "/manage/services?profil=1&kategorie=integrationen&gespeichert=1"
+    );
+    let pushes = s.pushes().await;
+    assert_eq!(pushes.len(), 1, "{pushes:?}");
+    assert_eq!(pushes[0]["p_platform"], "tv");
+    s.gateway.verify().await;
+}
+
+#[tokio::test]
+async fn failure_after_one_device_names_the_missing_one() {
+    let Some(s) = setup("services_failure_after_one_device_names_the_missing_one").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+    s.push_answers("mobile", 200).await;
+    s.push_answers("tv", 503).await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb_enabled"),
+                ("o:tmdb_enabled", ""),
+                ("f:tmdb_enabled", "1"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let html = body_text(response).await;
+    assert!(
+        html.contains("Die Synchronisationsdaten sind gerade nicht erreichbar."),
+        "{html}"
+    );
+    assert!(
+        html.contains("Für TV nicht gespeichert, für Handy schon."),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"name="f:tmdb_enabled" value="1" checked"#),
+        "{html}"
+    );
+    let pushes = s.pushes().await;
+    assert_eq!(pushes.len(), 2, "{pushes:?}");
+    assert_eq!(pushes[0]["p_platform"], "mobile");
+    assert_eq!(pushes[1]["p_platform"], "tv");
+}
+
+#[tokio::test]
+async fn failure_on_the_first_device_names_none() {
+    let Some(s) = setup("services_failure_on_the_first_device_names_none").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+    s.push_answers("mobile", 503).await;
+    s.push_answers("tv", 200).await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb_enabled"),
+                ("o:tmdb_enabled", ""),
+                ("f:tmdb_enabled", "1"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let html = body_text(response).await;
+    assert!(
+        html.contains("Die Synchronisationsdaten sind gerade nicht erreichbar."),
+        "{html}"
+    );
+    assert!(!html.contains("nicht gespeichert, für"), "{html}");
+    let pushes = s.pushes().await;
+    assert_eq!(pushes.len(), 1, "{pushes:?}");
+    assert_eq!(pushes[0]["p_platform"], "mobile");
+}
+
+#[tokio::test]
+async fn nothing_written_is_not_reported_saved() {
+    let Some(s) = setup("services_nothing_written_is_not_reported_saved").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, None, "").await;
+    s.blob("mobile", 1, None, "").await;
+    s.credentials(json!([])).await;
+    s.forbid_rpc(PUSH_BLOB).await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", ""),
+                ("stand_mobile", ""),
+                ("feld", "tmdb_enabled"),
+                ("o:tmdb_enabled", ""),
+                ("f:tmdb_enabled", "1"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(response).await;
+    assert!(html.contains("Nichts gespeichert"), "{html}");
+    assert!(
+        html.contains("Für TV wurde noch nichts synchronisiert"),
+        "{html}"
+    );
+    assert!(
+        html.contains("Für Handy wurde noch nichts synchronisiert"),
+        "{html}"
+    );
+    assert!(!html.contains("Gespeichert."), "{html}");
+    assert!(
+        html.contains(r#"name="f:tmdb_enabled" value="1" checked"#),
+        "{html}"
+    );
+    s.gateway.verify().await;
+}

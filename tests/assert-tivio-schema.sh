@@ -376,8 +376,8 @@ SQL
 ok "Tivio-Addon fest an erster Stelle"
 
 # 9. TMDB-Schlüssel des Profils (migration 22): the profile's own key, else
-#    the one of profile 1, else NULL; a blank key counts as none. Only
-#    tivio_app may call the function.
+#    the one of profile 1, else NULL; a blank key (spaces, tabs, line
+#    breaks) counts as none. Only tivio_app may call the function.
 psql_admin -q >/dev/null <<'SQL'
 BEGIN;
 INSERT INTO auth.users (id, email) VALUES
@@ -404,6 +404,24 @@ DO $$
 BEGIN
   IF tivio.profile_tmdb_key('00000000-0000-0000-0000-0000000000d2', 3) IS DISTINCT FROM 'k1' THEN
     RAISE EXCEPTION 'FAIL a blank key in profile 3 does not fall back to profile 1';
+  END IF;
+END $$;
+UPDATE public.provider_credentials
+   SET credential_json = jsonb_build_object('api_key', E'\t\n \r')
+ WHERE user_id = '00000000-0000-0000-0000-0000000000d2' AND profile_id = 3;
+DO $$
+BEGIN
+  IF tivio.profile_tmdb_key('00000000-0000-0000-0000-0000000000d2', 3) IS DISTINCT FROM 'k1' THEN
+    RAISE EXCEPTION 'FAIL a key of tabs and line breaks in profile 3 does not fall back to profile 1';
+  END IF;
+END $$;
+UPDATE public.provider_credentials
+   SET credential_json = jsonb_build_object('api_key', E'\tk3\n')
+ WHERE user_id = '00000000-0000-0000-0000-0000000000d2' AND profile_id = 3;
+DO $$
+BEGIN
+  IF tivio.profile_tmdb_key('00000000-0000-0000-0000-0000000000d2', 3) IS DISTINCT FROM 'k3' THEN
+    RAISE EXCEPTION 'FAIL a key between a tab and a line break is not trimmed';
   END IF;
 END $$;
 DELETE FROM public.provider_credentials WHERE user_id = '00000000-0000-0000-0000-0000000000d2';

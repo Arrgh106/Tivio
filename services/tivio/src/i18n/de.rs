@@ -684,6 +684,8 @@ pub const TEXTS: Texts = Texts {
     services_device_tv: "TV",
     services_device_mobile: "Handy",
     services_devices_both: "Handy und TV",
+    services_partial_failure: "{reason} Für {missing} nicht gespeichert, für {saved} schon. Deine Eingaben stehen noch unten. Zugangsschlüssel bitte neu eingeben.",
+    services_nothing_saved: "Nichts gespeichert: Kein Gerät mit synchronisiertem Stand kennt diese Einstellungen. Deine Eingaben stehen noch unten.",
     settings_saved: "Gespeichert. Die Apps übernehmen die Einstellungen bei ihrer nächsten Synchronisierung.",
     settings_conflict: "Inzwischen geändert, bitte neu laden. Eine App hat die Einstellungen gespeichert, seit diese Seite geladen wurde. Deine Eingaben stehen noch unten; „Meine Änderungen auf den neuen Stand anwenden“ übernimmt nur das, was du geändert hast. Zugangsschlüssel bitte neu eingeben.",
     settings_invalid: "Bitte die markierten Einstellungen prüfen.",

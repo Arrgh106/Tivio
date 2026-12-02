@@ -332,6 +332,9 @@ impl<'a> Ctx<'a> {
         let mut errors = HashMap::new();
         // The user changed a setting (even one every device already holds).
         let mut user_changes = false;
+        // A changed setting reaches at least one device with a snapshot
+        // (written there or already held).
+        let mut landed = false;
         for name in &submitted.fields {
             if let Some(k) = key(name) {
                 let (credential, _) = key_definition(k);
@@ -388,7 +391,11 @@ impl<'a> Ctx<'a> {
                 ) else {
                     continue;
                 };
-                if !target.readonly && !schema::same(target, &new, &stored) {
+                if target.readonly {
+                    continue;
+                }
+                landed = true;
+                if !schema::same(target, &new, &stored) {
                     changes[i].push((target, new));
                 }
             }
@@ -410,10 +417,28 @@ impl<'a> Ctx<'a> {
         if !user_changes && keys.is_empty() {
             return Redirect::to(&self.view_url(section, false)).into_response();
         }
+        if !landed && keys.is_empty() {
+            // Changed, but no device with a snapshot takes it (none has
+            // one yet, or only the other knows the setting): nothing is
+            // saved; the page shows which device has no snapshot.
+            let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
+            return self
+                .render(
+                    view,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    &shown,
+                    &stands,
+                    None,
+                    Some(t.services_nothing_saved),
+                )
+                .await;
+        }
         let api = self.page.api;
         let profil = self.page.profil;
         let touched: Vec<&str> = keys.iter().map(|(c, _)| c.provider.as_str()).collect();
         let mut conflicts = Vec::new();
+        // Devices whose setting changes are written.
+        let mut written = Vec::new();
         for (i, platform) in DEVICES.into_iter().enumerate() {
             let snapshot = self.snapshot(platform);
             // With changed keys, keys an older app still mirrors in a
@@ -421,12 +446,14 @@ impl<'a> Ctx<'a> {
             let mirrored = !keys.is_empty()
                 && snapshot.present
                 && schema::has_credentials(platform.schema(), &snapshot.blob);
-            if changes[i].is_empty() && !mirrored {
+            // Only moving mirrored keys out, no setting of this device.
+            let strip_only = changes[i].is_empty();
+            if strip_only && !mirrored {
                 continue;
             }
             // The form was rendered from an older state: like a refused push.
             // (Only moving mirrored keys out writes nothing the user saw.)
-            if !changes[i].is_empty() && stands.get(platform) != snapshot.stand {
+            if !strip_only && stands.get(platform) != snapshot.stand {
                 conflicts.push(platform);
                 continue;
             }
@@ -434,15 +461,26 @@ impl<'a> Ctx<'a> {
                 .write(api, profil, platform, &changes[i], &touched)
                 .await
             {
-                Ok(()) => {}
+                Ok(()) if strip_only => {}
+                Ok(()) => written.push(platform),
+                // An app wrote the snapshot meanwhile: its mirror stays
+                // for now; the keys themselves are still saved.
+                Err(SyncError::Rejected(409)) if strip_only => {}
                 Err(SyncError::Rejected(409)) => conflicts.push(platform),
-                Err(e) => return self.failed(view, submitted, &stands, e).await,
+                Err(e) => {
+                    // After another device was written: say which one is
+                    // missing and which one is saved.
+                    let partial = match written.first() {
+                        Some(saved) if !strip_only => Some((platform, *saved)),
+                        _ => None,
+                    };
+                    return self.failed(view, submitted, &stands, e, partial).await;
+                }
             }
         }
         if !conflicts.is_empty() {
             let devices = match conflicts.as_slice() {
-                [Platform::Tv] => t.services_device_tv,
-                [Platform::Mobile] => t.services_device_mobile,
+                [one] => device_name(t, *one),
                 _ => t.services_devices_both,
             };
             let error = t.services_conflict.replace("{devices}", devices);
@@ -460,24 +498,36 @@ impl<'a> Ctx<'a> {
         }
         match push_keys(api, profil, &keys).await {
             Ok(()) => Redirect::to(&self.view_url(section, true)).into_response(),
-            Err(e) => self.failed(view, submitted, &stands, e).await,
+            Err(e) => self.failed(view, submitted, &stands, e, None).await,
         }
     }
 
     /// A write failed (not a conflict): the form again with the message.
+    /// `partial` is (missing, saved) when another device was already
+    /// written.
     async fn failed(
         &self,
         view: &View,
         submitted: Submitted,
         stands: &Stands,
         error: SyncError,
+        partial: Option<(Platform, Platform)>,
     ) -> Response {
         if matches!(error, SyncError::Unauthorized) && self.page.api.session_ended() {
             return sync::session_rejected();
         }
-        let (status, message) = sync::failure_parts(self.t(), error);
+        let t = self.t();
+        let (status, reason) = sync::failure_parts(t, error);
+        let message = match partial {
+            Some((missing, saved)) => t
+                .services_partial_failure
+                .replace("{reason}", reason)
+                .replace("{missing}", device_name(t, missing))
+                .replace("{saved}", device_name(t, saved)),
+            None => reason.to_owned(),
+        };
         let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
-        self.render(view, status, &shown, stands, None, Some(message))
+        self.render(view, status, &shown, stands, None, Some(&message))
             .await
     }
 
@@ -583,6 +633,14 @@ impl<'a> Ctx<'a> {
             error,
         });
         self.page.frame(status, body)
+    }
+}
+
+/// The device's name in messages.
+fn device_name(t: &'static Texts, platform: Platform) -> &'static str {
+    match platform {
+        Platform::Tv => t.services_device_tv,
+        Platform::Mobile => t.services_device_mobile,
     }
 }
 
