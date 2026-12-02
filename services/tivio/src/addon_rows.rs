@@ -38,6 +38,8 @@ pub async fn sync_profile_addon(
 ///   pointed at the new key; a profile that used profile 1's add-ons
 ///   (`uses_primary_addons`) first gets a copy of profile 1's unmanaged
 ///   add-ons and the switch turned off;
+/// - in both cases the managed row ends up enabled at `sort_order` 0, ahead of
+///   the profile's other add-ons, which are renumbered after it;
 /// - no assignments: row and key are removed.
 ///
 /// Returns the plaintext key only when a new one was made. Whether a
@@ -93,6 +95,7 @@ pub async fn sync_profile_addon_in(
     .fetch_one(&mut *conn)
     .await?;
     if has_key && has_row {
+        order_rows(conn, p).await?;
         return Ok(None);
     }
     // The plaintext of an existing key is not kept, so a missing row can only
@@ -110,7 +113,19 @@ pub async fn sync_profile_addon_in(
     .execute(&mut *conn)
     .await?;
     write_row(conn, public_url, p, &key).await?;
+    order_rows(conn, p).await?;
     Ok(Some(key))
+}
+
+/// Puts the managed row first and enabled, the other rows after it in their
+/// previous order (`tivio.order_profile_addons`).
+async fn order_rows(conn: &mut PgConnection, p: ProfileRef) -> Result<(), Error> {
+    sqlx::query("SELECT tivio.order_profile_addons($1, $2)")
+        .bind(p.user_id)
+        .bind(i32::from(p.profile_index))
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
 }
 
 /// Replaces the add-on key of `p` and points its managed row at the new one;

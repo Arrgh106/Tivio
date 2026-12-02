@@ -254,6 +254,66 @@ async fn last_unassign_removes_row_and_key() {
 }
 
 #[tokio::test]
+async fn managed_row_goes_first_and_others_shift() {
+    let Some((url, pool)) = setup("managed_row_goes_first_and_others_shift").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let p = profile(a, 2);
+    create_profile(&pool, p, false).await;
+    // Drop the add-ons a new user starts with.
+    sqlx::query("DELETE FROM public.addons WHERE user_id = $1")
+        .bind(a)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (addon_url, name, order) in [
+        ("https://a.example/manifest.json", "A", 0),
+        ("https://b.example/manifest.json", "B", 1),
+    ] {
+        sqlx::query(
+            "INSERT INTO public.addons (user_id, profile_id, url, name, enabled, sort_order)
+             VALUES ($1, 2, $2, $3, true, $4)",
+        )
+        .bind(a)
+        .bind(addon_url)
+        .bind(name)
+        .bind(order)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let source = db::create_source(&pool, &KEY, &actor(a), Some(a), jellyfin())
+        .await
+        .unwrap();
+    assign(&pool, a, source.id, p).await;
+
+    let mut rows = all_rows(&pool, p).await;
+    rows.sort_by_key(|r| r.2);
+    let summary: Vec<(Option<String>, i32, Option<String>)> = rows
+        .iter()
+        .map(|(_, name, order, managed)| (name.clone(), *order, managed.clone()))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (Some("Tivio".to_owned()), 0, Some("tivio".to_owned())),
+            (Some("A".to_owned()), 1, None),
+            (Some("B".to_owned()), 2, None),
+        ]
+    );
+    let enabled: bool = sqlx::query_scalar(
+        "SELECT enabled FROM public.addons
+          WHERE user_id = $1 AND profile_id = 2 AND managed_by = 'tivio'",
+    )
+    .bind(a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(enabled);
+}
+
+#[tokio::test]
 async fn uses_primary_addons_is_resolved() {
     let Some((url, pool)) = setup("uses_primary_addons_is_resolved").await else {
         return;
@@ -303,8 +363,8 @@ async fn uses_primary_addons_is_resolved() {
         summary,
         vec![
             (Some("Tivio".to_owned()), 0, Some("tivio".to_owned())),
-            (Some("X".to_owned()), 0, None),
-            (Some("Y".to_owned()), 1, None),
+            (Some("X".to_owned()), 1, None),
+            (Some("Y".to_owned()), 2, None),
         ]
     );
     assert_eq!(rows[1].0, "https://x.example/manifest.json");
@@ -510,5 +570,15 @@ async fn profile_without_profiles_row_gets_managed_row() {
         .unwrap();
     assert!(managed_rows(&pool, p1).await.is_empty());
     assert!(key_hash(&pool, p1).await.is_none());
-    assert_eq!(all_rows(&pool, p1).await, unmanaged_before);
+    // Assigning shifted the other rows by one; removing the managed row leaves
+    // that gap, so compare everything but the order.
+    let without_order = |rows: Vec<(String, Option<String>, i32, Option<String>)>| {
+        rows.into_iter()
+            .map(|(url, name, _, managed)| (url, name, managed))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        without_order(all_rows(&pool, p1).await),
+        without_order(unmanaged_before)
+    );
 }
