@@ -30,16 +30,16 @@
           "label_de": "MDBList",
           "label_en": "MDBList",
           "items": [
-            { "key": "mdblist" },
-            { "id": "mdblist_enabled", "tv": "mdblist_settings.mdblist_enabled", "mobile": "mdblist_settings.mdblist_enabled" },
-            { "id": "mdblist_trakt", "tv": "mdblist_settings.mdblist_show_trakt", "mobile": "mdblist_settings.mdblist_use_trakt" },
-            { "id": "mdblist_imdb", "tv": "mdblist_settings.mdblist_show_imdb", "mobile": "mdblist_settings.mdblist_use_imdb" },
-            { "id": "mdblist_tmdb", "tv": "mdblist_settings.mdblist_show_tmdb", "mobile": "mdblist_settings.mdblist_use_tmdb" },
-            { "id": "mdblist_letterboxd", "tv": "mdblist_settings.mdblist_show_letterboxd", "mobile": "mdblist_settings.mdblist_use_letterboxd" },
-            { "id": "mdblist_tomatoes", "tv": "mdblist_settings.mdblist_show_tomatoes", "mobile": "mdblist_settings.mdblist_use_tomatoes" },
-            { "id": "mdblist_audience", "tv": "mdblist_settings.mdblist_show_audience", "mobile": "mdblist_settings.mdblist_use_audience" },
-            { "id": "mdblist_metacritic", "tv": "mdblist_settings.mdblist_show_metacritic", "mobile": "mdblist_settings.mdblist_use_metacritic" },
-            { "id": "mdblist_mal", "tv": "mdblist_settings.mdblist_show_mal", "mobile": "mdblist_settings.mdblist_use_mal" }
+            { "key": "mdblist", "subheading_de": "Zugang", "subheading_en": "Access" },
+            { "id": "mdblist_enabled", "tv": "mdblist_settings.mdblist_enabled", "mobile": "mdblist_settings.mdblist_enabled", "subheading_de": "Allgemein", "subheading_en": "General" },
+            { "id": "mdblist_trakt", "tv": "mdblist_settings.mdblist_show_trakt", "mobile": "mdblist_settings.mdblist_use_trakt", "subheading_de": "Welche Bewertungen", "subheading_en": "Which ratings", "display": "compact", "visible_when": [{ "id": "mdblist_enabled", "op": "truthy" }] },
+            { "id": "mdblist_imdb", "tv": "mdblist_settings.mdblist_show_imdb", "mobile": "mdblist_settings.mdblist_use_imdb", "display": "compact", "visible_when": [{ "id": "mdblist_enabled", "op": "truthy" }] },
+            { "id": "mdblist_tmdb", "tv": "mdblist_settings.mdblist_show_tmdb", "mobile": "mdblist_settings.mdblist_use_tmdb", "display": "compact", "visible_when": [{ "id": "mdblist_enabled", "op": "truthy" }] },
+            { "id": "mdblist_letterboxd", "tv": "mdblist_settings.mdblist_show_letterboxd", "mobile": "mdblist_settings.mdblist_use_letterboxd", "display": "compact", "visible_when": [{ "id": "mdblist_enabled", "op": "truthy" }] },
+            { "id": "mdblist_tomatoes", "tv": "mdblist_settings.mdblist_show_tomatoes", "mobile": "mdblist_settings.mdblist_use_tomatoes", "display": "compact", "visible_when": [{ "id": "mdblist_enabled", "op": "truthy" }] },
+            { "id": "mdblist_audience", "tv": "mdblist_settings.mdblist_show_audience", "mobile": "mdblist_settings.mdblist_use_audience", "display": "compact", "visible_when": [{ "id": "mdblist_enabled", "op": "truthy" }] },
+            { "id": "mdblist_metacritic", "tv": "mdblist_settings.mdblist_show_metacritic", "mobile": "mdblist_settings.mdblist_use_metacritic", "display": "compact", "visible_when": [{ "id": "mdblist_enabled", "op": "truthy" }] },
+            { "id": "mdblist_mal", "tv": "mdblist_settings.mdblist_show_mal", "mobile": "mdblist_settings.mdblist_use_mal", "display": "compact", "visible_when": [{ "id": "mdblist_enabled", "op": "truthy" }] }
           ]
         },
         {

@@ -461,10 +461,11 @@ async fn tmdb_is_divided_and_its_tiles_follow_the_switch() {
             "{tag}"
         );
     }
-    // Eleven tiles in a grid, hidden with TMDB off, each its own field.
+    // Eleven tiles in a grid, hidden with TMDB off, each its own field
+    // (and eight more for MDBList, see `mdblist_ratings_are_tiles`).
     assert_eq!(
         html.matches(r#"<label class="setting-tile tile""#).count(),
-        11,
+        19,
         "{html}"
     );
     let grid = at(r#"<div class="settings-tiles">"#);
@@ -558,6 +559,89 @@ async fn tmdb_is_divided_and_its_tiles_follow_the_switch() {
         )),
         "{html}"
     );
+}
+
+/// MDBList like TMDB: access, general, then the rating sources as tick
+/// tiles, shown only while MDBList ratings are on.
+#[tokio::test]
+async fn mdblist_ratings_are_tiles() {
+    let Some(s) = setup("services_mdblist_ratings_are_tiles").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+    let url = format!("{SERVICES}?profil=1&kategorie=integrationen");
+    let html = body_text(s.send(s.b.get(&url)).await).await;
+    let mdblist = &html[html.find(">MDBList</h3>").expect("MDBList group")..];
+    let mdblist = &mdblist[..mdblist.find(r#"<div class="settings-group""#).unwrap()];
+    let at = |needle: &str| {
+        mdblist
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle} missing: {mdblist}"))
+    };
+    let access = at(&part("Zugang"));
+    let key = at(r#"name="feld" value="mdblist">"#);
+    let general = at(&part("Allgemein"));
+    let switch = at(r#"name="feld" value="mdblist_enabled">"#);
+    let ratings = at(&part("Welche Bewertungen"));
+    assert!(access < key && key < general && general < switch && switch < ratings);
+    let sources = [
+        "mdblist_trakt",
+        "mdblist_imdb",
+        "mdblist_tmdb",
+        "mdblist_letterboxd",
+        "mdblist_tomatoes",
+        "mdblist_audience",
+        "mdblist_metacritic",
+        "mdblist_mal",
+    ];
+    assert_eq!(
+        mdblist
+            .matches(r#"<label class="setting-tile tile""#)
+            .count(),
+        8,
+        "{mdblist}"
+    );
+    for id in sources {
+        assert!(
+            ratings < at(&format!(r#"name="feld" value="{id}">"#)),
+            "{id}"
+        );
+        let tag = common::row_of(mdblist, id);
+        assert!(
+            tag.starts_with(r#"<label class="setting-tile tile""#),
+            "{tag}"
+        );
+        // MDBList ratings are off (not stored).
+        assert!(tag.contains(" hidden>"), "{tag}");
+        assert!(
+            tag.contains("&#34;name&#34;:&#34;mdblist_enabled&#34;"),
+            "{tag}"
+        );
+    }
+    let switch_row = common::row_of(mdblist, "mdblist_enabled");
+    assert!(!switch_row.contains("hidden"), "{switch_row}");
+
+    // English headings; with MDBList on, the tiles are shown.
+    s.gateway.reset().await;
+    s.profiles().await;
+    let mut mobile = mobile_blob();
+    mobile["features"]["mdblist_settings"] =
+        json!({"mdblist_enabled": {"type": "boolean", "value": true}});
+    s.blob("tv", 1, Some(tv_blob()), TV_STAND).await;
+    s.blob("mobile", 1, Some(mobile), MOBILE_STAND).await;
+    s.credentials(json!([])).await;
+    let mut request = s.b.get(&url);
+    request
+        .headers_mut()
+        .insert(header::ACCEPT_LANGUAGE, "en".parse().unwrap());
+    let html = body_text(s.send(request).await).await;
+    assert!(html.contains(&part("Which ratings")), "{html}");
+    for id in sources {
+        let tag = common::row_of(&html, id);
+        assert!(!tag.contains(" hidden>"), "{tag}");
+    }
 }
 
 /// Turning TMDB on in the form as rendered (the hidden tiles go along

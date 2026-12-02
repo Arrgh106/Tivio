@@ -636,8 +636,32 @@ mod tests {
             .filter(|s| s.look.compact)
             .map(|s| s.id)
             .collect();
-        assert_eq!(compact.len(), 11);
-        assert!(compact.iter().all(|id| id.starts_with("tmdb_use_")));
+        assert_eq!(compact.len(), 19);
+        assert_eq!(
+            compact
+                .iter()
+                .filter(|id| id.starts_with("tmdb_use_"))
+                .count(),
+            11
+        );
+        // The MDBList rating sources, behind the MDBList switch.
+        for s in settings().filter(|s| s.id.starts_with("mdblist_") && s.id != "mdblist_enabled") {
+            assert!(s.look.compact, "{}", s.id);
+            assert!(
+                s.visible_when
+                    .iter()
+                    .any(|c| c.id == "mdblist_enabled" && c.op == CondOp::Truthy),
+                "{}",
+                s.id
+            );
+        }
+        let mdblist = &groups[1];
+        let headings: Vec<&str> = mdblist
+            .items
+            .iter()
+            .filter_map(|i| i.look().subheading(Lang::En))
+            .collect();
+        assert_eq!(headings, ["Access", "General", "Which ratings"]);
         assert!(!compact.contains(&"tmdb_use_season_posters"));
         for s in settings() {
             let on_tmdb = s
