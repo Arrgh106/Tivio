@@ -1981,6 +1981,41 @@ async fn library_without_tmdb_shows_the_stored_values() {
     );
 }
 
+/// The profile's language setting is read only when TMDB is on and the
+/// page has cards to look up.
+#[tokio::test]
+async fn tmdb_language_is_read_only_when_needed() {
+    // TMDB off: never read.
+    let Some(s) = setup("tmdb_language_is_read_only_when_needed").await else {
+        return;
+    };
+    s.profiles().await;
+    s.forbid_rpc("sync_pull_profile_settings_blob").await;
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 1, "p_limit": 50}),
+        progress_rows(),
+    )
+    .await;
+    let html = body_text(s.send(s.b.get("/manage/fortschritt?ausblenden=0")).await).await;
+    assert!(html.contains("tt0133093"), "{html}");
+
+    // TMDB on, but nothing to look up: not read either.
+    let Some(s) = setup_with_tmdb("tmdb_language_is_read_only_when_needed").await else {
+        return;
+    };
+    s.profiles().await;
+    s.forbid_rpc("sync_pull_profile_settings_blob").await;
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 1, "p_limit": 50}),
+        json!([]),
+    )
+    .await;
+    let response = s.send(s.b.get("/manage/fortschritt")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
 /// The profile's TMDB language setting decides the language of TMDB's
 /// data (mobile before TV); without one the UI language.
 #[tokio::test]

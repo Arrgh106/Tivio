@@ -32,8 +32,9 @@
 //! TMDB (`tt…` and `tmdb:…` ids, with the TMDB key of the profile, cached
 //! in memory by [`crate::tmdb::Tmdb`] per language) like the apps do. The
 //! language is the profile's TMDB setting (`tmdb_settings.tmdb_language`,
-//! „Sprache“ on Services: the mobile snapshot's, else the TV one's; both
-//! read once per page, alongside the TMDB key), otherwise the UI language.
+//! „Sprache“ on Services: the first valid one of the mobile and the TV
+//! snapshot, read only when TMDB is on and the page has cards to look
+//! up), otherwise the UI language.
 //! Progress and watched rows only carry ids (watched rows sometimes a
 //! title, which wins over TMDB's). Library rows carry name, poster and
 //! description from the add-on; TMDB's title, poster and overview are shown
@@ -205,19 +206,18 @@ async fn run(section: Section, req: &SyncRequest, api: &UserApi<'_>, op: Op) -> 
         Ok(page) => page,
         Err(response) => return *response,
     };
-    // Once per page load: the TMDB key and language of the shown profile.
-    let (tmdb, language) = tokio::join!(
-        req.state
-            .tmdb
-            .for_profile(&req.state.db, req.account.user_id, page.profil),
-        profile_language(api, page.profil),
-    );
+    // Once per page load: the TMDB key of the shown profile.
+    let tmdb = req
+        .state
+        .tmdb
+        .for_profile(&req.state.db, req.account.user_id, page.profil)
+        .await;
     let ctx = Ctx {
         section,
         page,
         tz: &req.state.config.timezone,
         tmdb,
-        language: language.unwrap_or_else(|| tmdb_language(req.lang)),
+        language: tokio::sync::OnceCell::new(),
     };
     match op {
         Op::Show(view) => {
@@ -413,8 +413,9 @@ struct Ctx<'a> {
     tz: &'a TimeZone,
     /// TMDB with the key of the shown profile.
     tmdb: ScopedTmdb,
-    /// TMDB's `language` for this page (see [`profile_language`]).
-    language: &'static str,
+    /// TMDB's `language` for this page (see [`profile_language`]), read
+    /// only when cards are looked up.
+    language: tokio::sync::OnceCell<&'static str>,
 }
 
 /// Why "delete all" did not finish.
@@ -981,7 +982,15 @@ impl<'a> Ctx<'a> {
             return;
         }
         let wanted = cards.iter().filter_map(|c| c.lookup.clone()).collect();
-        let metas = lookup_meta(&self.tmdb, wanted, self.language, META_WAIT).await;
+        let language = *self
+            .language
+            .get_or_init(|| async {
+                profile_language(self.api(), self.profil())
+                    .await
+                    .unwrap_or_else(|| tmdb_language(self.lang()))
+            })
+            .await;
+        let metas = lookup_meta(&self.tmdb, wanted, language, META_WAIT).await;
         for card in &mut cards {
             if let Some(meta) = card.lookup.as_ref().and_then(|key| metas.get(key)) {
                 card.apply(meta);
@@ -1426,57 +1435,103 @@ async fn profile_language(api: &UserApi<'_>, profil: i16) -> Option<&'static str
     )
 }
 
-/// The TMDB language of the snapshots (mobile first).
+/// The TMDB language of the snapshots: the first valid one, mobile before
+/// TV ([`normal_language`]).
 fn stored_language(mobile: Option<&Value>, tv: Option<&Value>) -> Option<&'static str> {
-    let stored = [(Platform::Mobile, mobile), (Platform::Tv, tv)]
+    [(Platform::Mobile, mobile), (Platform::Tv, tv)]
         .into_iter()
         .find_map(|(platform, blob)| {
             match schema::stored(platform.schema(), TMDB_LANGUAGE_PATH, blob?)? {
-                Value::String(s) if !s.trim().is_empty() => Some(s),
+                Value::String(s) => normal_language(&s),
                 _ => None,
             }
-        })?;
-    normal_language(&stored)
+        })
 }
 
-/// `value` as TMDB expects it (`de`, `pt-BR`), if it is a language the apps
-/// offer: two letters, optionally `-` (or `_`) and a two-letter region.
+/// Most `xx-YY` forms kept beyond the apps' list (each is kept for good).
+const EXTRA_LANGUAGES_MAX: usize = 256;
+
+/// `value` as TMDB expects it, if its language is one the apps offer:
+/// `xx`, `xx-YY` (`pt_br` → `pt-BR`), or a numeric region (`es-419`, Latin
+/// America) mapped to a region TMDB has (`es-MX`), else to `xx`.
 fn normal_language(value: &str) -> Option<&'static str> {
     static KNOWN: std::sync::OnceLock<HashMap<String, &'static str>> = std::sync::OnceLock::new();
+    static EXTRA: std::sync::Mutex<Option<HashMap<String, &'static str>>> =
+        std::sync::Mutex::new(None);
     let known = KNOWN.get_or_init(|| {
         [Platform::Mobile, Platform::Tv]
             .into_iter()
             .filter_map(|p| p.schema().field(TMDB_LANGUAGE_PATH))
             .flat_map(|field| &field.options)
-            .filter_map(|c| language_form(c.value.as_str()?))
+            .filter_map(|c| match language_form(c.value.as_str()?)? {
+                LanguageForm::Plain(form) => Some(form),
+                LanguageForm::Numeric(..) => None,
+            })
             .map(|form| (form.to_ascii_lowercase(), form))
             .collect::<HashMap<_, _>>()
             .into_iter()
             .map(|(key, form)| (key, &*Box::leak(form.into_boxed_str())))
             .collect()
     });
-    known
-        .get(&language_form(value)?.to_ascii_lowercase())
-        .copied()
+    let base = |language: &str| known.get(language).copied();
+    match language_form(value)? {
+        LanguageForm::Numeric(language, region) => match (language.as_str(), region.as_str()) {
+            ("es", "419") => Some("es-MX"),
+            _ => base(&language),
+        },
+        LanguageForm::Plain(form) => {
+            let key = form.to_ascii_lowercase();
+            if let Some(known) = known.get(&key) {
+                return Some(known);
+            }
+            // A region the apps do not list, of a language they do.
+            let language = base(key.split('-').next()?)?;
+            let mut extra = EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+            let extra = extra.get_or_insert_with(HashMap::new);
+            if let Some(kept) = extra.get(&key) {
+                return Some(kept);
+            }
+            if extra.len() >= EXTRA_LANGUAGES_MAX {
+                return Some(language);
+            }
+            let kept: &'static str = Box::leak(form.into_boxed_str());
+            extra.insert(key, kept);
+            Some(kept)
+        }
+    }
 }
 
-/// `xx` or `xx-YY` from two letters with an optional two-letter region.
-fn language_form(value: &str) -> Option<String> {
+/// A language setting in TMDB's form.
+enum LanguageForm {
+    /// `xx` or `xx-YY`.
+    Plain(String),
+    /// `xx` and a numeric region (`419`).
+    Numeric(String, String),
+}
+
+/// Two letters, optionally `-` (or `_`) and a region of two letters or
+/// three digits.
+fn language_form(value: &str) -> Option<LanguageForm> {
     let value = value.trim();
     let (language, region) = match value.split_once(['-', '_']) {
         Some((language, region)) => (language, Some(region)),
         None => (value, None),
     };
     let letters = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic());
-    if !letters(language) || !region.is_none_or(letters) {
+    let digits = |s: &str| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit());
+    if !letters(language) {
         return None;
     }
-    let mut form = language.to_ascii_lowercase();
-    if let Some(region) = region {
-        form.push('-');
-        form.push_str(&region.to_ascii_uppercase());
+    let language = language.to_ascii_lowercase();
+    match region {
+        None => Some(LanguageForm::Plain(language)),
+        Some(r) if letters(r) => Some(LanguageForm::Plain(format!(
+            "{language}-{}",
+            r.to_ascii_uppercase()
+        ))),
+        Some(r) if digits(r) => Some(LanguageForm::Numeric(language, r.to_owned())),
+        Some(_) => None,
     }
-    Some(form)
 }
 
 /// What a content type is looked up as; other types are not looked up.
@@ -2064,11 +2119,21 @@ mod tests {
             stored_language(Some(&typed(" EN-gb ")), None),
             Some("en-GB")
         );
-        // Not valid: the caller falls back to the UI language.
-        // Empty counts as not set.
-        assert_eq!(stored_language(Some(&typed(" ")), Some(&en)), Some("en"));
-        for bad in ["deu", "de-DEU", "es-419", "xx", "de-", "d1"] {
-            assert_eq!(stored_language(Some(&typed(bad)), Some(&en)), None, "{bad}");
+        // Latin American Spanish: TMDB knows it as es-MX.
+        assert_eq!(stored_language(Some(&typed("es-419")), None), Some("es-MX"));
+        // Another numeric region: the language.
+        assert_eq!(stored_language(Some(&typed("fr-150")), None), Some("fr"));
+        // A region the apps do not list, of a listed language.
+        assert_eq!(stored_language(Some(&typed("fr-fr")), None), Some("fr-FR"));
+        // The first valid one: mobile invalid or empty, TV used.
+        let fr = typed("fr-FR");
+        for bad in [" ", "deu", "de-DEU", "xx", "de-", "d1", "es-41"] {
+            assert_eq!(
+                stored_language(Some(&typed(bad)), Some(&fr)),
+                Some("fr-FR"),
+                "{bad}"
+            );
+            assert_eq!(stored_language(Some(&typed(bad)), None), None, "{bad}");
         }
     }
 
