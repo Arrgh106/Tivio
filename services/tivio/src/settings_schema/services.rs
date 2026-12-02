@@ -4,6 +4,13 @@
 //!
 //! These settings, and everything about Debrid, are no longer shown on the
 //! TV and mobile settings pages ([`moved`], [`hidden_category`]).
+//!
+//! Presentation, per item: `subheading_de`/`subheading_en` starts a
+//! subsection of the group with that heading; `"display": "compact"` shows
+//! an on/off setting as a tick tile (several sit side by side);
+//! `visible_when` (`[{id, op, value}]`, on other settings of the page by
+//! their `id`) shows it only while those settings match, like the
+//! conditions of `tv.json` / `mobile.json`, which apply as well.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -11,7 +18,7 @@ use std::sync::LazyLock;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Choice, Credential, Field, Kind, Platform, coerce, scalar_text};
+use super::{Choice, CondOp, Credential, Field, Kind, Platform, Widget, coerce, scalar_text};
 use crate::i18n::Lang;
 
 /// A category of the Services page.
@@ -38,6 +45,9 @@ pub struct ServiceSetting {
     pub tv: Option<&'static Field>,
     pub mobile: Option<&'static Field>,
     pub values: Vec<(Value, Value)>,
+    pub look: Look,
+    /// Shown only while these other settings of the page match.
+    pub visible_when: Vec<ServiceCondition>,
 }
 
 /// An access key (provider credential).
@@ -45,6 +55,27 @@ pub struct ServiceSetting {
 pub struct ServiceKey {
     pub provider: &'static str,
     pub tmdb_note: bool,
+    pub look: Look,
+}
+
+/// How an item is presented.
+#[derive(Debug, Default)]
+pub struct Look {
+    /// Starts a subsection with this heading (German, English).
+    pub subheading: Option<(&'static str, &'static str)>,
+    /// A tick tile instead of a row (on/off settings only).
+    pub compact: bool,
+}
+
+/// A condition on another setting of the Services page (its `id`), in the
+/// form of its [`ServiceSetting::shown_field`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceCondition {
+    pub id: String,
+    pub op: CondOp,
+    #[serde(default)]
+    pub value: Option<String>,
 }
 
 #[derive(Debug)]
@@ -58,6 +89,24 @@ pub struct ServiceGroup {
     pub label_de: &'static str,
     pub label_en: &'static str,
     pub items: Vec<Item>,
+}
+
+impl Item {
+    pub fn look(&self) -> &Look {
+        match self {
+            Item::Setting(s) => &s.look,
+            Item::Key(k) => &k.look,
+        }
+    }
+}
+
+impl Look {
+    pub fn subheading(&self, lang: Lang) -> Option<&'static str> {
+        self.subheading.map(|(de, en)| match lang {
+            Lang::De => de,
+            Lang::En => en,
+        })
+    }
 }
 
 impl ServiceSetting {
@@ -163,6 +212,10 @@ struct RawKey<'a> {
     key: &'a str,
     #[serde(default)]
     tmdb_note: bool,
+    #[serde(borrow, default)]
+    subheading_de: Option<&'a str>,
+    #[serde(borrow, default)]
+    subheading_en: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -176,6 +229,27 @@ struct RawSetting<'a> {
     /// `[tv value, mobile value]` where the devices differ.
     #[serde(default)]
     values: Vec<(Value, Value)>,
+    #[serde(borrow, default)]
+    subheading_de: Option<&'a str>,
+    #[serde(borrow, default)]
+    subheading_en: Option<&'a str>,
+    /// `"compact"`: a tick tile.
+    #[serde(borrow, default)]
+    display: Option<&'a str>,
+    #[serde(default)]
+    visible_when: Vec<ServiceCondition>,
+}
+
+/// Both texts of a subheading or none.
+fn subheading(
+    de: Option<&'static str>,
+    en: Option<&'static str>,
+) -> Option<(&'static str, &'static str)> {
+    match (de, en) {
+        (Some(de), Some(en)) => Some((de, en)),
+        (None, None) => None,
+        _ => panic!("services.json: a subheading needs subheading_de and subheading_en"),
+    }
 }
 
 static SECTIONS: LazyLock<Vec<(Section, Vec<ServiceGroup>)>> =
@@ -193,7 +267,8 @@ fn load(source: &'static str) -> Vec<(Section, Vec<ServiceGroup>)> {
                 .unwrap_or_else(|| panic!("services.json: unknown {platform:?} path {path}"))
         })
     };
-    raw.sections
+    let sections: Vec<(Section, Vec<ServiceGroup>)> = raw
+        .sections
         .into_iter()
         .map(|section| {
             let id = match section.id {
@@ -215,6 +290,13 @@ fn load(source: &'static str) -> Vec<(Section, Vec<ServiceGroup>)> {
                                 let item = ServiceKey {
                                     provider: key.key,
                                     tmdb_note: key.tmdb_note,
+                                    look: Look {
+                                        subheading: subheading(
+                                            key.subheading_de,
+                                            key.subheading_en,
+                                        ),
+                                        compact: false,
+                                    },
                                 };
                                 assert!(
                                     item.credential(Platform::Tv).is_some()
@@ -230,12 +312,36 @@ fn load(source: &'static str) -> Vec<(Section, Vec<ServiceGroup>)> {
                                     "services.json: {} has no field",
                                     setting.id
                                 );
-                                Item::Setting(ServiceSetting {
+                                let compact = match setting.display {
+                                    None => false,
+                                    Some("compact") => true,
+                                    Some(other) => {
+                                        panic!("services.json: unknown display {other}")
+                                    }
+                                };
+                                let s = ServiceSetting {
                                     id: setting.id,
                                     tv: field(Platform::Tv, setting.tv),
                                     mobile: field(Platform::Mobile, setting.mobile),
                                     values: setting.values,
-                                })
+                                    look: Look {
+                                        subheading: subheading(
+                                            setting.subheading_de,
+                                            setting.subheading_en,
+                                        ),
+                                        compact,
+                                    },
+                                    visible_when: setting.visible_when,
+                                };
+                                assert!(
+                                    !compact
+                                        || [s.tv, s.mobile].into_iter().flatten().all(|f| {
+                                            f.kind == Kind::Bool && f.widget == Widget::Toggle
+                                        }),
+                                    "services.json: {} is compact but no switch",
+                                    s.id
+                                );
+                                Item::Setting(s)
                             }
                         })
                         .collect(),
@@ -243,7 +349,30 @@ fn load(source: &'static str) -> Vec<(Section, Vec<ServiceGroup>)> {
                 .collect();
             (id, groups)
         })
-        .collect()
+        .collect();
+    // Conditions name other settings of the same page.
+    for (_, groups) in &sections {
+        let items = || groups.iter().flat_map(|g| g.items.iter());
+        let ids: Vec<&str> = items()
+            .filter_map(|i| match i {
+                Item::Setting(s) => Some(s.id),
+                Item::Key(_) => None,
+            })
+            .collect();
+        for item in items() {
+            if let Item::Setting(s) = item {
+                for c in &s.visible_when {
+                    assert!(
+                        ids.contains(&c.id.as_str()) && c.id != s.id,
+                        "services.json: {} depends on unknown {}",
+                        s.id,
+                        c.id
+                    );
+                }
+            }
+        }
+    }
+    sections
 }
 
 /// The Services page's categories with their groups, in page order.
@@ -483,6 +612,51 @@ mod tests {
         assert_eq!(to_platform(s, Platform::Tv, &json!(0)), Some(json!(0)));
         assert_eq!(to_platform(s, Platform::Tv, &json!(90)), Some(json!(90)));
         assert_eq!(to_platform(s, Platform::Mobile, &json!(0)), Some(json!(0)));
+    }
+
+    #[test]
+    fn tmdb_is_presented_in_parts() {
+        let (_, groups) = &sections()[0];
+        let tmdb = &groups[0];
+        let headings: Vec<&str> = tmdb
+            .items
+            .iter()
+            .filter_map(|i| i.look().subheading(Lang::De))
+            .collect();
+        assert_eq!(
+            headings,
+            [
+                "Zugang",
+                "Allgemein",
+                "Was TMDB liefert",
+                "Nur auf einem Gerät"
+            ]
+        );
+        let compact: Vec<&str> = settings()
+            .filter(|s| s.look.compact)
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(compact.len(), 11);
+        assert!(compact.iter().all(|id| id.starts_with("tmdb_use_")));
+        assert!(!compact.contains(&"tmdb_use_season_posters"));
+        for s in settings() {
+            let on_tmdb = s
+                .visible_when
+                .iter()
+                .any(|c| c.id == "tmdb_enabled" && c.op == CondOp::Truthy);
+            assert_eq!(on_tmdb, s.look.compact, "{}", s.id);
+        }
+        // Every subheading has both languages.
+        for item in sections()
+            .iter()
+            .flat_map(|(_, g)| g.iter())
+            .flat_map(|g| g.items.iter())
+        {
+            assert_eq!(
+                item.look().subheading(Lang::De).is_some(),
+                item.look().subheading(Lang::En).is_some()
+            );
+        }
     }
 
     #[test]

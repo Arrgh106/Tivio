@@ -8,7 +8,14 @@
 // data-unsaved-initial then counts as (at least) one change until the page
 // is saved or reloaded. While changes are unsaved, the live search does not
 // replace the form (a hint says so; it runs after a reset), and leaving the
-// page asks first. A static file, because the Content-Security-Policy allows
+// page asks first.
+// Settings shown only while others match carry their conditions
+// (data-show-if: any of the alternatives, all conditions of one, on the
+// fields f:<name> of the form); they are shown or hidden as the form
+// changes. Hidden settings stay in the form: unchanged they change nothing.
+// Groups and parts whose settings are all hidden are hidden too
+// (data-hide-empty). Without script the page shows the state it was
+// rendered with. A static file, because the Content-Security-Policy allows
 // no inline scripts.
 (function () {
   var dirty = 0;
@@ -33,10 +40,64 @@
     return el.value !== el.defaultValue;
   }
 
-  // One change per setting row, however many inputs it has.
+  // The value the form shows for the field f:<name>: a switch or tick tile
+  // as true/false, the chosen option, or the text; null when not in the form.
+  function fieldValue(form, name) {
+    var inputs = [];
+    for (var i = 0; i < form.elements.length; i++) {
+      if (form.elements[i].name === "f:" + name) inputs.push(form.elements[i]);
+    }
+    if (!inputs.length) return null;
+    var first = inputs[0];
+    if (first.type === "checkbox" && inputs.length === 1) return first.checked;
+    if (first.type === "radio" || first.type === "checkbox") {
+      for (var j = 0; j < inputs.length; j++) {
+        if (inputs[j].checked) return inputs[j].value;
+      }
+      return "";
+    }
+    return first.value;
+  }
+
+  // As on the server: JavaScript truthiness, compared as text.
+  function holds(condition, value) {
+    if (condition.op === "truthy") return value !== null && value !== false && value !== "";
+    var text = value === null ? "" : String(value);
+    if (condition.op === "eq") return text === condition.value;
+    if (condition.op === "ne") return text !== condition.value;
+    return true;
+  }
+
+  function showIf(form, row) {
+    var rule;
+    try {
+      rule = JSON.parse(row.getAttribute("data-show-if"));
+    } catch (e) {
+      return !row.hidden;
+    }
+    for (var a = 0; a < rule.length; a++) {
+      var all = true;
+      for (var c = 0; c < rule[a].length && all; c++) {
+        all = holds(rule[a][c], fieldValue(form, rule[a][c].name));
+      }
+      if (all) return true;
+    }
+    return false;
+  }
+
+  function applyVisibility(form) {
+    var rows = form.querySelectorAll("[data-show-if]");
+    for (var i = 0; i < rows.length; i++) rows[i].hidden = !showIf(form, rows[i]);
+    var boxes = form.querySelectorAll("[data-hide-empty]");
+    for (var j = 0; j < boxes.length; j++) {
+      boxes[j].hidden = !boxes[j].querySelector("[data-setting]:not([hidden])");
+    }
+  }
+
+  // One change per setting, however many inputs it has.
   function count(form) {
     var n = 0;
-    var rows = form.querySelectorAll(".setting-row");
+    var rows = form.querySelectorAll("[data-setting]");
     for (var r = 0; r < rows.length; r++) {
       var inputs = rows[r].querySelectorAll("input, select, textarea");
       for (var i = 0; i < inputs.length; i++) {
@@ -56,6 +117,7 @@
 
   function update() {
     var form = document.getElementById("settings-form");
+    if (form) applyVisibility(form);
     dirty = form ? count(form) : 0;
     var badge = document.querySelector("[data-unsaved-badge]");
     var bar = document.querySelector("[data-unsaved-bar]");

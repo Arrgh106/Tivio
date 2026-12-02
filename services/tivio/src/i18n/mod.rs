@@ -689,8 +689,6 @@ pub struct Texts {
     pub settings_search_results: &'static str,
     pub settings_search_result_one: &'static str,
     pub settings_search_empty: &'static str,
-    /// Hint on the TV/mobile settings pages, linking to Services.
-    pub settings_moved_to_services: &'static str,
     /// Services page: subtitle (`{name}`: profile), tabs, marks beside a
     /// setting, the TMDB key note, a device without snapshot, a conflict
     /// (`{devices}`: the devices not saved).

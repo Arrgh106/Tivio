@@ -926,6 +926,18 @@ async fn edit_page_shows_folders_and_sources() {
         "{html}"
     );
     assert!(html.contains(&stand()), "{html}");
+    // Moving folders: a joined pair of arrow buttons, named by label and
+    // tooltip; the first folder cannot move up.
+    assert!(html.contains(r#"<div class="move-pair">"#), "{html}");
+    assert!(
+        html.contains(r#"aria-label="Nach oben verschieben" title="Hoch" disabled><svg "#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"aria-label="Nach unten verschieben" title="Runter"><svg "#),
+        "{html}"
+    );
+    assert!(!html.contains(">Hoch</button>"), "{html}");
 
     let response = s
         .send(s.b.get("/manage/sammlungen/unbekannt?profil=1"))

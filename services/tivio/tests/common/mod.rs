@@ -197,3 +197,94 @@ pub fn access_token(user: UserId, exp_in: i64) -> String {
     )
     .unwrap()
 }
+
+/// The opening tag of the setting row (or tile) of `name`, up to its first
+/// input, to look at its attributes.
+pub fn row_of<'a>(html: &'a str, name: &str) -> &'a str {
+    let feld = format!(r#"<input type="hidden" name="feld" value="{name}">"#);
+    let end = html
+        .find(&feld)
+        .unwrap_or_else(|| panic!("{name} missing: {html}"));
+    let start = html[..end].rfind("<div class=\"setting-row").unwrap_or(0);
+    let start = start.max(
+        html[..end]
+            .rfind("<label class=\"setting-tile")
+            .unwrap_or(0),
+    );
+    &html[start..end]
+}
+
+/// The fields a browser submits for the form `settings-form` in `html`:
+/// hidden and text inputs, ticked checkboxes and radio buttons, selected
+/// options and text areas (in document order).
+pub fn browser_form(html: &str) -> Vec<(String, String)> {
+    let start = html
+        .find(r#"<form id="settings-form""#)
+        .expect("settings form");
+    let form = &html[start..start + html[start..].find("</form>").unwrap()];
+    let attr = |tag: &str, name: &str| -> Option<String> {
+        let needle = format!(" {name}=\"");
+        let i = tag.find(&needle)? + needle.len();
+        let end = tag[i..].find('"')?;
+        Some(unescape(&tag[i..i + end]))
+    };
+    let has = |tag: &str, name: &str| {
+        tag.contains(&format!(" {name}>"))
+            || tag.contains(&format!(" {name} "))
+            || tag.ends_with(&format!(" {name}"))
+    };
+    let mut out = Vec::new();
+    let mut rest = form;
+    while let Some(i) = rest.find('<') {
+        rest = &rest[i..];
+        let end = rest.find('>').unwrap() + 1;
+        let tag = &rest[..end];
+        if tag.starts_with("<input ") {
+            if let Some(name) = attr(tag, "name") {
+                let value = attr(tag, "value").unwrap_or_default();
+                match attr(tag, "type").as_deref() {
+                    Some("checkbox" | "radio") => {
+                        if has(tag, "checked") {
+                            out.push((name, value));
+                        }
+                    }
+                    Some("submit" | "button") => {}
+                    _ => out.push((name, value)),
+                }
+            }
+        } else if tag.starts_with("<select ") {
+            let name = attr(tag, "name").unwrap();
+            let close = rest.find("</select>").unwrap();
+            let options = &rest[..close];
+            let chosen = options
+                .split("<option ")
+                .skip(1)
+                .find(|o| o.contains(" selected>"))
+                .or_else(|| options.split("<option ").nth(1))
+                .map(|o| attr(&format!(" {o}"), "value").unwrap_or_default())
+                .unwrap_or_default();
+            out.push((name, chosen));
+        } else if tag.starts_with("<textarea ") {
+            let name = attr(tag, "name").unwrap();
+            let close = rest.find("</textarea>").unwrap();
+            let text = rest[end..close]
+                .strip_prefix('\n')
+                .unwrap_or(&rest[end..close]);
+            out.push((name, unescape(text)));
+        }
+        rest = &rest[end..];
+    }
+    out
+}
+
+fn unescape(text: &str) -> String {
+    text.replace("&#34;", "\"")
+        .replace("&#38;", "&")
+        .replace("&#39;", "'")
+        .replace("&#60;", "<")
+        .replace("&#62;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}

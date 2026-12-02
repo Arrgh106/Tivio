@@ -19,9 +19,15 @@
 //! ([`services::moved`]) and the categories made only of them
 //! ([`services::hidden_category`]) are neither shown, nor found by the
 //! search, nor saved here. An old link to such a category shows the first
-//! one; a hint at the top of the page points to Services.
+//! one.
 //! Everything works without JavaScript: option tiles are radio buttons,
 //! switches are checkboxes, one form per page.
+//!
+//! A setting shown only while others match (`visible_when`) is always part
+//! of the form; while its conditions do not hold, its row is `hidden` and
+//! carries them (`data-show-if`), so `settings-form.js` shows it as soon as
+//! they hold. Submitted unchanged it changes nothing (see
+//! [`submitted_change`]).
 //!
 //! Access keys (ruling R42) live in the profile's provider credentials, as
 //! on the dashboard: `sync_pull_provider_credentials {p_profile_id}`,
@@ -41,7 +47,7 @@
 //! anwenden" puts only the settings that differ from those onto the current
 //! snapshot and shows the result for review.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use askama::Template;
 use axum::extract::Query;
@@ -58,8 +64,8 @@ use super::sync_list;
 use crate::AppState;
 use crate::i18n::{Lang, Texts};
 use crate::settings_schema::{
-    self as schema, Choice, Credential, Field, InputError, Kind, Platform, RuntimeOptions, Schema,
-    Widget, number_text, services,
+    self as schema, Choice, CondOp, Credential, Field, InputError, Kind, Platform, RuntimeOptions,
+    Schema, Widget, number_text, services,
 };
 use crate::sync_api::SyncError;
 use crate::time;
@@ -493,20 +499,27 @@ impl<'a> Ctx<'a> {
             .and_then(|id| self.category(id))
             .or_else(|| self.categories().next())
             .expect("a settings page keeps at least one category");
-        let visible = |field: &Field| {
-            self.offers(field)
-                && schema::visible(field, &|c| self.condition_value(shown, c))
-                && lowered.as_deref().is_none_or(|q| field.matches(lang, q))
+        // Part of the form: offered and found. Whether it is shown follows
+        // from its conditions (`visible_when`).
+        let rendered = |field: &Field| {
+            self.offers(field) && lowered.as_deref().is_none_or(|q| field.matches(lang, q))
         };
         let categories: Vec<&schema::Category> = match &lowered {
             Some(_) => self.categories().collect(),
             None => vec![active],
         };
+        let in_form: HashSet<&str> = categories
+            .iter()
+            .flat_map(|c| c.groups.iter())
+            .flat_map(|g| g.fields.iter())
+            .filter(|f| rendered(f))
+            .map(|f| f.path.as_str())
+            .collect();
         let needs_runtime = categories
             .iter()
             .flat_map(|c| c.groups.iter())
             .flat_map(|g| g.fields.iter())
-            .any(|f| f.runtime_options.is_some() && visible(f));
+            .any(|f| f.runtime_options.is_some() && rendered(f));
         let runtime = if needs_runtime {
             self.runtime_names().await
         } else {
@@ -520,26 +533,52 @@ impl<'a> Ctx<'a> {
                 let fields: Vec<FieldView> = group
                     .fields
                     .iter()
-                    .filter(|f| visible(f))
-                    .map(|f| self.field_view(f, shown, &runtime))
+                    .filter(|f| rendered(f))
+                    .map(|f| {
+                        let mut view = self.field_view(f, shown, &runtime);
+                        let conditions = f
+                            .visible_when
+                            .iter()
+                            .map(|c| {
+                                let value = self.condition_value(shown, c);
+                                if in_form.contains(c.path.as_str()) {
+                                    Cond::Live {
+                                        name: c.path.clone(),
+                                        op: c.op,
+                                        value: c.value.clone(),
+                                        shown: value,
+                                    }
+                                } else {
+                                    Cond::Fixed(schema::holds(c.op, c.value.as_deref(), &value))
+                                }
+                            })
+                            .collect();
+                        view.set_visibility(vec![conditions]);
+                        view
+                    })
                     .collect();
                 if fields.is_empty() {
                     continue;
                 }
-                hits += fields.len();
-                groups.push(GroupView {
-                    label: group.label(lang),
-                    help: group.help(lang),
-                    fields,
-                });
+                hits += fields.iter().filter(|f| !f.hidden).count();
+                groups.push(GroupView::new(
+                    group.label(lang),
+                    group.help(lang),
+                    vec![PartView::new(None, false, fields)],
+                ));
             }
             if !groups.is_empty() {
                 sections.push(SectionView {
                     label: category.label(lang),
                     help: category.help(lang),
+                    hidden: groups.iter().all(|g| g.hidden),
                     groups,
                 });
             }
+        }
+        // A search finding only settings that are hidden finds nothing.
+        if query.is_some() && hits == 0 {
+            sections.clear();
         }
         let base = base(self.platform);
         let profil = self.page.profil;
@@ -880,6 +919,73 @@ pub(super) struct Row<'a> {
     pub(super) all_checked: bool,
 }
 
+/// One condition of a row's visibility as the page can evaluate it.
+#[derive(Clone)]
+pub(super) enum Cond {
+    /// On a setting that is not part of the form: fixed.
+    Fixed(bool),
+    /// On the form field `name` (`f:<name>`), which shows `shown` now.
+    Live {
+        name: String,
+        op: CondOp,
+        value: Option<String>,
+        shown: Value,
+    },
+}
+
+impl Cond {
+    fn holds(&self) -> bool {
+        match self {
+            Cond::Fixed(holds) => *holds,
+            Cond::Live {
+                op, value, shown, ..
+            } => schema::holds(*op, value.as_deref(), shown),
+        }
+    }
+}
+
+/// Whether a row with these conditions (any alternative, all conditions of
+/// it) is shown, and the rule `settings-form.js` re-evaluates when the form
+/// changes (`data-show-if`: the alternatives that still depend on a field
+/// of the form, `[[{name, op, value}]]`; `None` when nothing in the form can
+/// change the outcome).
+pub(super) fn visibility(alternatives: &[Vec<Cond>]) -> (bool, Option<String>) {
+    let shown = alternatives.iter().any(|a| a.iter().all(Cond::holds));
+    let mut live = Vec::new();
+    for alternative in alternatives {
+        if alternative.iter().any(|c| matches!(c, Cond::Fixed(false))) {
+            continue;
+        }
+        let rule: Vec<Value> = alternative
+            .iter()
+            .filter_map(|c| match c {
+                Cond::Live {
+                    name, op, value, ..
+                } => Some(json!({
+                    "name": name,
+                    "op": match op {
+                        CondOp::Truthy => "truthy",
+                        CondOp::Eq => "eq",
+                        CondOp::Ne => "ne",
+                    },
+                    "value": value,
+                })),
+                Cond::Fixed(_) => None,
+            })
+            .collect();
+        // Holds whatever the form shows: always visible.
+        if rule.is_empty() {
+            return (true, None);
+        }
+        let rule = Value::Array(rule);
+        if !live.contains(&rule) {
+            live.push(rule);
+        }
+    }
+    let rule = (!live.is_empty()).then(|| Value::Array(live).to_string());
+    (shown, rule)
+}
+
 /// The view of one setting row; with the submitted values and messages when
 /// the form is shown again.
 pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: Lang) -> FieldView {
@@ -989,6 +1095,14 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
         Some(RuntimeOptions::Plugins) => Some(t.settings_no_plugins),
         None => None,
     };
+    // Long option lists and text areas take the full width below the label.
+    let wide = match field.widget {
+        Widget::Checkboxes | Widget::Textarea => true,
+        Widget::Tiles | Widget::Swatches => {
+            options.len() > 4 || options.iter().any(|o| o.help.is_some())
+        }
+        _ => false,
+    };
     FieldView {
         name: name.to_owned(),
         id,
@@ -1011,6 +1125,10 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
         advanced: field.advanced,
         empty_hint,
         originals,
+        wide,
+        compact: false,
+        hidden: false,
+        show_if: None,
     }
 }
 
@@ -1192,12 +1310,56 @@ struct SectionView {
     label: &'static str,
     help: Option<&'static str>,
     groups: Vec<GroupView>,
+    /// Every setting in it is hidden.
+    hidden: bool,
 }
 
+/// A group of settings, shown as a card.
 pub(super) struct GroupView {
     pub(super) label: &'static str,
     pub(super) help: Option<&'static str>,
+    pub(super) parts: Vec<PartView>,
+    /// Every setting in it is hidden.
+    pub(super) hidden: bool,
+}
+
+impl GroupView {
+    pub(super) fn new(
+        label: &'static str,
+        help: Option<&'static str>,
+        parts: Vec<PartView>,
+    ) -> GroupView {
+        GroupView {
+            hidden: parts.iter().all(|p| p.hidden),
+            label,
+            help,
+            parts,
+        }
+    }
+}
+
+/// A subsection of a group: rows, or tick tiles side by side (`compact`).
+pub(super) struct PartView {
+    pub(super) label: Option<&'static str>,
+    pub(super) compact: bool,
     pub(super) fields: Vec<FieldView>,
+    /// Every setting in it is hidden.
+    pub(super) hidden: bool,
+}
+
+impl PartView {
+    pub(super) fn new(
+        label: Option<&'static str>,
+        compact: bool,
+        fields: Vec<FieldView>,
+    ) -> PartView {
+        PartView {
+            hidden: fields.iter().all(|f| f.hidden),
+            label,
+            compact,
+            fields,
+        }
+    }
 }
 
 pub(super) struct OptionView {
@@ -1232,6 +1394,23 @@ pub(super) struct FieldView {
     pub(super) empty_hint: Option<&'static str>,
     /// The value(s) shown when the form was first rendered (`o:<name>`).
     pub(super) originals: Vec<String>,
+    /// The control sits below the label (long option lists, text areas).
+    pub(super) wide: bool,
+    /// A tick tile instead of a row (on/off settings).
+    pub(super) compact: bool,
+    /// Its conditions do not hold now.
+    pub(super) hidden: bool,
+    /// The conditions for `settings-form.js` (see [`visibility`]).
+    pub(super) show_if: Option<String>,
+}
+
+impl FieldView {
+    /// Sets `hidden` and `show_if` from the conditions.
+    pub(super) fn set_visibility(&mut self, alternatives: Vec<Vec<Cond>>) {
+        let (shown, rule) = visibility(&alternatives);
+        self.hidden = !shown;
+        self.show_if = rule;
+    }
 }
 
 #[derive(Template)]
@@ -1263,4 +1442,72 @@ struct SettingsTemplate<'a> {
     stand: &'a str,
     notice: Option<&'a str>,
     error: Option<&'a str>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn live(name: &str, op: CondOp, value: Option<&str>, shown: Value) -> Cond {
+        Cond::Live {
+            name: name.to_owned(),
+            op,
+            value: value.map(str::to_owned),
+            shown,
+        }
+    }
+
+    #[test]
+    fn visibility_of_conditions() {
+        // No conditions: shown, nothing to follow.
+        assert_eq!(visibility(&[vec![]]), (true, None));
+        // Fixed only.
+        assert_eq!(visibility(&[vec![Cond::Fixed(false)]]), (false, None));
+        assert_eq!(visibility(&[vec![Cond::Fixed(true)]]), (true, None));
+        // A field of the form: its current value decides, the rule follows.
+        let (shown, rule) = visibility(&[vec![live("a", CondOp::Truthy, None, json!(false))]]);
+        assert!(!shown);
+        assert_eq!(
+            rule.as_deref(),
+            Some(r#"[[{"name":"a","op":"truthy","value":null}]]"#)
+        );
+        let (shown, rule) = visibility(&[vec![
+            Cond::Fixed(true),
+            live("m", CondOp::Eq, Some("X"), json!("X")),
+        ]]);
+        assert!(shown);
+        assert_eq!(
+            rule.as_deref(),
+            Some(r#"[[{"name":"m","op":"eq","value":"X"}]]"#)
+        );
+        // An alternative that can never hold is left out of the rule.
+        let (shown, rule) = visibility(&[
+            vec![
+                Cond::Fixed(false),
+                live("a", CondOp::Truthy, None, json!(true)),
+            ],
+            vec![live("b", CondOp::Ne, Some("Y"), json!("Y"))],
+        ]);
+        assert!(!shown);
+        assert_eq!(
+            rule.as_deref(),
+            Some(r#"[[{"name":"b","op":"ne","value":"Y"}]]"#)
+        );
+        // One alternative that always holds: always shown.
+        assert_eq!(
+            visibility(&[
+                vec![live("a", CondOp::Truthy, None, json!(false))],
+                vec![Cond::Fixed(true)],
+            ]),
+            (true, None)
+        );
+        // The same alternative twice (both devices) is listed once.
+        let same = || vec![live("a", CondOp::Truthy, None, json!(true))];
+        let (shown, rule) = visibility(&[same(), same()]);
+        assert!(shown);
+        assert_eq!(
+            rule.as_deref(),
+            Some(r#"[[{"name":"a","op":"truthy","value":null}]]"#)
+        );
+    }
 }

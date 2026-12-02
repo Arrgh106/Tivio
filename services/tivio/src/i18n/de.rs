@@ -670,7 +670,6 @@ pub const TEXTS: Texts = Texts {
     settings_search_results: "{n} Treffer für „{q}“",
     settings_search_result_one: "1 Treffer für „{q}“",
     settings_search_empty: "Keine Einstellung passt zur Suche.",
-    settings_moved_to_services: "Integrationen und Tracking findest du unter Services.",
     services_subtitle: "{name} – Integrationen und Tracking, gemeinsam für TV und Handy.",
     services_integrations: "Integrationen",
     services_tracking: "Tracking",

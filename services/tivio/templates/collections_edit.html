@@ -60,16 +60,18 @@
     </div>
     <div class="flex shrink-0 flex-wrap items-center gap-2">
       <button type="button" class="btn btn-sm" popovertarget="folder-edit-{{ f.index }}">{{ t.sync_edit }}</button>
-      <form method="post" action="{{ base }}/ordner/{{ f.index }}/hoch?profil={{ profil }}" class="contents">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <input type="hidden" name="stand" value="{{ stand }}">
-        <button type="submit" class="btn btn-sm" aria-label="{{ t.sync_move_up_label }}"{% if f.first %} disabled{% endif %}>{{ t.sync_move_up }}</button>
-      </form>
-      <form method="post" action="{{ base }}/ordner/{{ f.index }}/runter?profil={{ profil }}" class="contents">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <input type="hidden" name="stand" value="{{ stand }}">
-        <button type="submit" class="btn btn-sm" aria-label="{{ t.sync_move_down_label }}"{% if f.last %} disabled{% endif %}>{{ t.sync_move_down }}</button>
-      </form>
+      <div class="move-pair">
+        <form method="post" action="{{ base }}/ordner/{{ f.index }}/hoch?profil={{ profil }}" class="contents">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="stand" value="{{ stand }}">
+          <button type="submit" class="btn btn-sm move-btn move-btn-up" aria-label="{{ t.sync_move_up_label }}" title="{{ t.sync_move_up }}"{% if f.first %} disabled{% endif %}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
+        </form>
+        <form method="post" action="{{ base }}/ordner/{{ f.index }}/runter?profil={{ profil }}" class="contents">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="stand" value="{{ stand }}">
+          <button type="submit" class="btn btn-sm move-btn move-btn-down" aria-label="{{ t.sync_move_down_label }}" title="{{ t.sync_move_down }}"{% if f.last %} disabled{% endif %}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M3.5 8.5 8 13l4.5-4.5"/></svg></button>
+        </form>
+      </div>
       <button type="button" class="btn btn-sm btn-danger" popovertarget="folder-delete-{{ f.index }}">{{ t.sync_delete }}</button>
     </div>
   </div>

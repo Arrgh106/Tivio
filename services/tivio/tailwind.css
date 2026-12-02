@@ -685,6 +685,22 @@
   .btn-danger {
     @apply text-danger hover:text-danger dark:text-danger;
   }
+  /* "Hoch"/"Runter" as a joined pair of arrow buttons. */
+  .move-pair {
+    @apply inline-flex shrink-0;
+  }
+  .move-btn {
+    @apply px-2;
+  }
+  .move-btn svg {
+    @apply size-4;
+  }
+  .move-btn-up {
+    @apply rounded-r-none;
+  }
+  .move-btn-down {
+    @apply -ml-px rounded-l-none;
+  }
   .btn-solid,
   .btn-primary {
     @apply inline-flex min-h-9 cursor-pointer items-center justify-center gap-[0.45rem] whitespace-nowrap rounded-lg border border-fg bg-fg px-[0.65rem] py-[0.32rem] text-xs font-semibold leading-none text-bg transition-colors hover:bg-[color-mix(in_srgb,var(--color-fg)_88%,var(--color-bg))] hover:text-bg disabled:cursor-not-allowed disabled:opacity-30 dark:border-white/60;
@@ -1009,8 +1025,64 @@
   .settings-tab-active {
     @apply bg-fg text-bg hover:bg-fg hover:text-bg;
   }
+  /* The form of a settings page: narrow enough that a setting's name and
+     its control stay close together on wide screens. */
+  .settings-form {
+    @apply max-w-[56rem] space-y-6;
+  }
+  .settings-section {
+    @apply space-y-4;
+  }
+  /* A group as a calm card, like .device-panel; rows divided by hairlines. */
   .settings-group {
-    @apply space-y-1;
+    @apply overflow-hidden rounded-2xl bg-surface;
+  }
+  .settings-group-head {
+    @apply px-4 pt-4 pb-1 sm:px-5;
+  }
+  .settings-group-title {
+    @apply text-xs font-semibold uppercase tracking-wide text-quiet;
+  }
+  .settings-group-help {
+    @apply mt-1 max-w-2xl text-xs leading-relaxed text-muted;
+  }
+  .settings-part + .settings-part {
+    @apply border-t border-line-soft;
+  }
+  .settings-part-title {
+    @apply px-4 pt-4 pb-1 text-sm font-semibold text-fg sm:px-5;
+  }
+  /* A hairline above every shown row that follows a shown row (hidden rows
+     of dependent settings leave no double or dangling lines). */
+  .settings-rows > [data-setting]:not([hidden]) ~ [data-setting]:not([hidden]) {
+    @apply border-t border-line-soft;
+  }
+  /* Tick tiles (compact on/off settings) side by side. */
+  .settings-tiles {
+    @apply grid grid-cols-1 gap-2 px-4 pt-2 pb-4 sm:grid-cols-2 sm:px-5 lg:grid-cols-3;
+  }
+  .setting-tile {
+    @apply min-w-0 gap-1;
+  }
+  .setting-tile-error {
+    @apply border-danger;
+  }
+  .tile-check {
+    @apply grid size-4 shrink-0 place-items-center rounded border border-current/40;
+  }
+  .tile-check svg {
+    @apply size-3 opacity-0;
+  }
+  /* A ticked tile stays light (many sit side by side): outlined, with a
+     filled tick box. */
+  .settings-tiles .setting-tile:has(.tile-input:checked) {
+    @apply border-fg/60 bg-panel text-fg dark:bg-black/20;
+  }
+  .settings-tiles .setting-tile:has(.tile-input:checked) .tile-check {
+    @apply border-fg bg-fg text-bg;
+  }
+  .tile:has(.tile-input:checked) .tile-check svg {
+    @apply opacity-100;
   }
   /* Inputs of a setting row: the dashboard's compact field. */
   .setting-row .field-input {
@@ -1020,10 +1092,18 @@
     @apply font-mono text-[0.8125rem];
   }
   .setting-row {
-    @apply grid min-w-0 gap-4 py-5 lg:grid-cols-[minmax(0,1fr)_minmax(280px,430px)] lg:items-start;
+    @apply grid min-w-0 gap-x-6 gap-y-3 px-4 py-3.5 sm:px-5 md:grid-cols-[minmax(0,1fr)_minmax(13rem,18rem)] md:items-center;
+  }
+  /* Access keys: a tall control, the label stays at the top. */
+  .setting-row:has(.settings-secret) {
+    @apply md:items-start;
+  }
+  /* Long option lists and text areas: the control below the label. */
+  .setting-row-wide {
+    @apply md:grid-cols-1;
   }
   .setting-row-error {
-    @apply -mx-3 rounded-lg bg-danger-bg px-3;
+    @apply bg-danger-bg;
   }
   .setting-label {
     @apply block text-sm font-semibold text-fg;

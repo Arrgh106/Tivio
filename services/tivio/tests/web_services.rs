@@ -389,6 +389,215 @@ async fn shows_each_setting_once_with_device_hints() {
     assert!(html.contains(">Integrations</a>"), "{html}");
 }
 
+/// The eleven "what TMDB provides" settings, in page order.
+const TMDB_USE: [&str; 11] = [
+    "tmdb_use_trailers",
+    "tmdb_use_artwork",
+    "tmdb_use_basic_info",
+    "tmdb_use_details",
+    "tmdb_use_credits",
+    "tmdb_use_productions",
+    "tmdb_use_networks",
+    "tmdb_use_episodes",
+    "tmdb_use_more_like_this",
+    "tmdb_use_collections",
+    "tmdb_use_release_dates",
+];
+
+/// The heading of a subsection.
+fn part(title: &str) -> String {
+    format!(r#"<h4 class="settings-part-title">{title}</h4>"#)
+}
+
+/// TMDB in subsections; what TMDB provides as tick tiles (same form fields
+/// as the switches), shown only while TMDB is on.
+#[tokio::test]
+async fn tmdb_is_divided_and_its_tiles_follow_the_switch() {
+    let Some(s) = setup("services_tmdb_is_divided").await else {
+        return;
+    };
+    s.profiles().await;
+    // TMDB off on both; TV without trailers.
+    let mut tv = tv_blob();
+    tv["features"]["tmdb_settings"]["tmdb_use_trailers"] =
+        json!({"type": "boolean", "value": false});
+    s.blob("tv", 1, Some(tv.clone()), TV_STAND).await;
+    s.blob("mobile", 1, Some(mobile_blob()), MOBILE_STAND).await;
+    s.credentials(json!([])).await;
+
+    let html = body_text(
+        s.send(s.b.get(&format!("{SERVICES}?profil=1&kategorie=integrationen")))
+            .await,
+    )
+    .await;
+    let at = |needle: &str| {
+        html.find(needle)
+            .unwrap_or_else(|| panic!("{needle} missing: {html}"))
+    };
+    let access = at(&part("Zugang"));
+    let general = at(&part("Allgemein"));
+    let provided = at(&part("Was TMDB liefert"));
+    let one_device = at(&part("Nur auf einem Gerät"));
+    assert!(access < general && general < provided && provided < one_device);
+    let key = at(r#"name="feld" value="tmdb">"#);
+    assert!(access < key && key < general, "key under Zugang");
+    for id in ["tmdb_enabled", "tmdb_language"] {
+        let row = at(&format!(r#"name="feld" value="{id}">"#));
+        assert!(general < row && row < provided, "{id} under Allgemein");
+    }
+    for id in [
+        "tmdb_modern_home",
+        "tmdb_enrich_continue_watching",
+        "tmdb_use_season_posters",
+    ] {
+        let row = at(&format!(r#"name="feld" value="{id}">"#));
+        assert!(one_device < row, "{id} under Nur auf einem Gerät");
+        let tag = common::row_of(&html, id);
+        assert!(tag.starts_with(r#"<div class="setting-row"#), "{tag}");
+        assert!(!tag.contains(" hidden>"), "{tag}");
+    }
+    // Eleven tiles in a grid, hidden with TMDB off, each its own field.
+    assert_eq!(
+        html.matches(r#"<label class="setting-tile tile""#).count(),
+        11,
+        "{html}"
+    );
+    let grid = at(r#"<div class="settings-tiles">"#);
+    assert!(provided < grid && grid < one_device);
+    for id in TMDB_USE {
+        let row = at(&format!(r#"name="feld" value="{id}">"#));
+        assert!(provided < row && row < one_device, "{id}");
+        let tag = common::row_of(&html, id);
+        assert!(
+            tag.starts_with(r#"<label class="setting-tile tile" for="s-"#),
+            "{tag}"
+        );
+        assert!(tag.contains(" hidden>"), "{tag}");
+        assert!(
+            tag.contains(
+                r#"data-show-if="[[{&#34;name&#34;:&#34;tmdb_enabled&#34;,&#34;op&#34;:&#34;truthy&#34;,&#34;value&#34;:null}]]""#
+            ),
+            "{tag}"
+        );
+        assert!(
+            html.contains(&format!(
+                r#"<input type="checkbox" class="tile-input" id="s-{}" name="f:{id}" value="1" checked"#,
+                id.replace('_', "-")
+            )),
+            "{id}: {html}"
+        );
+    }
+    // The subsection itself is hidden too.
+    let head = &html[..provided];
+    let open = head.rfind(r#"<div class="settings-part""#).unwrap();
+    assert!(
+        head[open..].starts_with(r#"<div class="settings-part" data-hide-empty hidden>"#),
+        "{}",
+        &head[open..]
+    );
+    // Marks stay visible in a tile.
+    let trailers = after(&html, r#"value="tmdb_use_trailers">"#, 2000);
+    let trailers = &trailers[..trailers.find("</label>").unwrap()];
+    assert!(trailers.contains("TV weicht ab"), "{trailers}");
+    // The switch itself and the language are always shown.
+    for id in ["tmdb_enabled", "tmdb_language"] {
+        let tag = common::row_of(&html, id);
+        assert!(!tag.contains("hidden"), "{tag}");
+        assert!(!tag.contains("data-show-if"), "{tag}");
+    }
+
+    // English.
+    let mut request =
+        s.b.get(&format!("{SERVICES}?profil=1&kategorie=integrationen"));
+    request
+        .headers_mut()
+        .insert(header::ACCEPT_LANGUAGE, "en".parse().unwrap());
+    let html = body_text(s.send(request).await).await;
+    for title in [
+        "Access",
+        "General",
+        "Provided by TMDB",
+        "Only on one device",
+    ] {
+        assert!(html.contains(&part(title)), "{title}: {html}");
+    }
+    assert!(html.contains("TV differs"), "{html}");
+
+    // TMDB on (mobile, the shown device): the tiles are shown.
+    s.gateway.reset().await;
+    s.profiles().await;
+    let mut mobile = mobile_blob();
+    mobile["features"]["tmdb_settings"]["tmdb_enabled"]["value"] = json!(true);
+    s.blob("tv", 1, Some(tv), TV_STAND).await;
+    s.blob("mobile", 1, Some(mobile), MOBILE_STAND).await;
+    s.credentials(json!([])).await;
+    let html = body_text(
+        s.send(s.b.get(&format!("{SERVICES}?profil=1&kategorie=integrationen")))
+            .await,
+    )
+    .await;
+    for id in TMDB_USE {
+        let tag = common::row_of(&html, id);
+        assert!(!tag.contains(" hidden>"), "{tag}");
+        assert!(tag.contains("data-show-if"), "{tag}");
+    }
+    assert!(
+        html.contains(&format!(
+            r#"<div class="settings-part" data-hide-empty>
+    {}"#,
+            part("Was TMDB liefert")
+        )),
+        "{html}"
+    );
+}
+
+/// Turning TMDB on in the form as rendered (the hidden tiles go along
+/// unchanged) writes only `tmdb_enabled`, on both devices.
+#[tokio::test]
+async fn hidden_tiles_are_submitted_but_change_nothing() {
+    let Some(s) = setup("services_hidden_tiles_change_nothing").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+    s.push_answers("mobile", 200).await;
+    s.push_answers("tv", 200).await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
+    s.forbid_rpc(SEED_CREDENTIALS).await;
+
+    let url = format!("{SERVICES}?profil=1&kategorie=integrationen");
+    let html = body_text(s.send(s.b.get(&url)).await).await;
+    let mut form = common::browser_form(&html);
+    for id in TMDB_USE {
+        assert!(
+            form.contains(&(format!("f:{id}"), "1".to_owned())),
+            "{id}: {form:?}"
+        );
+    }
+    form.push(("f:tmdb_enabled".to_owned(), "1".to_owned()));
+    let fields: Vec<(&str, &str)> = form
+        .iter()
+        .filter(|(k, _)| k != "csrf")
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let response = s.send(s.b.post(&url, &fields)).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        "/manage/services?profil=1&kategorie=integrationen&gespeichert=1"
+    );
+
+    let pushes = s.pushes().await;
+    assert_eq!(pushes.len(), 2, "{pushes:?}");
+    let mut expected_mobile = mobile_blob();
+    expected_mobile["features"]["tmdb_settings"]["tmdb_enabled"]["value"] = json!(true);
+    assert_eq!(pushes[0]["p_settings_json"], expected_mobile);
+    let mut expected_tv = tv_blob();
+    expected_tv["features"]["tmdb_settings"]["tmdb_enabled"]["value"] = json!(true);
+    assert_eq!(pushes[1]["p_settings_json"], expected_tv);
+}
+
 #[tokio::test]
 async fn tracking_tab() {
     let Some(s) = setup("services_tracking_tab").await else {

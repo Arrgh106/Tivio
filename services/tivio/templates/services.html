@@ -39,21 +39,12 @@
   </nav>
 </div>
 
-<form id="settings-form" method="post" action="{{ action }}" class="space-y-8"{% if edited %} data-unsaved-initial="1"{% endif %}>
+<form id="settings-form" method="post" action="{{ action }}" class="settings-form"{% if edited %} data-unsaved-initial="1"{% endif %}>
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="stand_tv" value="{{ stand_tv }}">
   <input type="hidden" name="stand_mobile" value="{{ stand_mobile }}">
   {% for group in groups %}
-  <div class="settings-group">
-    <div class="pb-2">
-      <h3 class="section-label">{{ group.label }}</h3>
-    </div>
-    <div>
-      {% for f in group.fields %}
-      {% include "setting_row.html" %}
-      {% endfor %}
-    </div>
-  </div>
+  {% include "settings_group.html" %}
   {% endfor %}
   <div class="flex justify-end">
     <button type="submit" class="btn-primary">{{ t.save }}</button>

@@ -21,8 +21,19 @@
 //! profile of the account afterwards; without input it copies the key stored
 //! in this profile. Only the credential rows of the other profiles change,
 //! not their snapshots.
+//!
+//! A setting is shown only while its conditions hold: those of
+//! `services.json` (on other settings of the page) and those of the
+//! devices' definitions (`visible_when` in `tv.json` / `mobile.json`, on a
+//! device path). A device condition on a setting of this page is read from
+//! that setting as the form shows it, so it follows the form live; one on a
+//! setting edited elsewhere is read from that device's snapshot. A setting
+//! both devices know is shown while the conditions of either device hold:
+//! it is written to both, so hiding it because one device would hide it
+//! would leave the other device's value out of reach. Hidden settings stay
+//! in the form, unchanged they change nothing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use askama::Template;
 use axum::extract::Query;
@@ -35,15 +46,17 @@ use serde_json::{Value, json};
 
 use super::layout::{self, Nav};
 use super::settings::{
-    CategoryTab, CredentialRows, FieldView, GroupView, KeyChange, Row, Shown, ShownOption,
-    Snapshot, Submitted, credential_rows, field_view, key_change, message, push_keys, reapplied,
-    submitted_change, user_changed,
+    CategoryTab, Cond, CredentialRows, FieldView, GroupView, KeyChange, PartView, Row, Shown,
+    ShownOption, Snapshot, Submitted, credential_rows, field_view, key_change, message, push_keys,
+    reapplied, submitted_change, user_changed,
 };
 use super::sync::{self, SyncPage, SyncRequest, UserApi};
 use crate::AppState;
 use crate::i18n::{Lang, Texts};
-use crate::settings_schema::services::{self, Item, Section, ServiceKey, ServiceSetting};
-use crate::settings_schema::{self as schema, Credential, Field, Platform};
+use crate::settings_schema::services::{
+    self, Item, Section, ServiceGroup, ServiceKey, ServiceSetting,
+};
+use crate::settings_schema::{self as schema, CondOp, Credential, Field, Kind, Platform};
 use crate::sync_api::SyncError;
 
 const BASE: &str = "/manage/services";
@@ -117,6 +130,14 @@ fn items() -> impl Iterator<Item = &'static Item> {
 fn setting(id: &str) -> Option<&'static ServiceSetting> {
     items().find_map(|i| match i {
         Item::Setting(s) if s.id == id => Some(s),
+        _ => None,
+    })
+}
+
+/// The setting whose field on `platform` has `path`.
+fn setting_at(platform: Platform, path: &str) -> Option<&'static ServiceSetting> {
+    items().find_map(|i| match i {
+        Item::Setting(s) if s.field(platform).is_some_and(|f| f.path == path) => Some(s),
         _ => None,
     })
 }
@@ -294,6 +315,123 @@ impl<'a> Ctx<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The value the form shows for `s`: the submitted one when the form
+    /// had it, otherwise [`Self::shown_value`].
+    fn form_value(&self, s: &ServiceSetting, shown: &Shown) -> Value {
+        if let Shown::Submitted(submitted, _) = shown
+            && submitted.has(s.id)
+        {
+            let inputs = submitted.inputs(s.id);
+            return match s.shown_field().kind {
+                Kind::Bool => json!(inputs.contains(&"1")),
+                _ => json!(inputs.last().copied().unwrap_or("")),
+            };
+        }
+        self.shown_value(s)
+    }
+
+    /// The conditions of `item`, one alternative per device that knows it
+    /// (see the module documentation); `in_form`: the settings in the form.
+    fn conditions(&self, item: &Item, shown: &Shown, in_form: &HashSet<&str>) -> Vec<Vec<Cond>> {
+        let on = |s: &ServiceSetting, op: CondOp, value: Option<String>| {
+            let current = self.form_value(s, shown);
+            if in_form.contains(s.id) {
+                Cond::Live {
+                    name: s.id.to_owned(),
+                    op,
+                    value,
+                    shown: current,
+                }
+            } else {
+                Cond::Fixed(schema::holds(op, value.as_deref(), &current))
+            }
+        };
+        let own: Vec<Cond> = match item {
+            Item::Setting(s) => s
+                .visible_when
+                .iter()
+                .filter_map(|c| setting(&c.id).map(|t| on(t, c.op, c.value.clone())))
+                .collect(),
+            Item::Key(_) => Vec::new(),
+        };
+        let fields = DEVICES.iter().filter_map(|p| {
+            let field = match item {
+                Item::Setting(s) => s.field(*p),
+                Item::Key(k) => k.credential(*p).and_then(|c| p.schema().field(&c.path)),
+            };
+            field.map(|f| (*p, f))
+        });
+        fields
+            .map(|(p, field)| {
+                let mut all = own.clone();
+                for c in &field.visible_when {
+                    all.push(match setting_at(p, &c.path) {
+                        Some(t) => {
+                            // The form shows `t` as its shown field: compare
+                            // with the value in that form.
+                            let value = match &c.value {
+                                Some(v) if p != t.shown_platform() => Some(
+                                    services::to_platform(t, t.shown_platform(), &json!(v))
+                                        .map_or_else(|| v.clone(), |x| schema::scalar_text(&x)),
+                                ),
+                                other => other.clone(),
+                            };
+                            on(t, c.op, value)
+                        }
+                        None => {
+                            let blob = &self.snapshot(p).blob;
+                            let value = match p.schema().field(&c.path) {
+                                Some(f) => schema::current(p.schema(), f, blob),
+                                None => schema::stored(p.schema(), &c.path, blob)
+                                    .unwrap_or_else(|| c.default.clone()),
+                            };
+                            Cond::Fixed(schema::holds(c.op, c.value.as_deref(), &value))
+                        }
+                    });
+                }
+                all
+            })
+            .collect()
+    }
+
+    /// A group as a card: subsections start at an item with a subheading
+    /// and where tick tiles begin or end.
+    fn group_view(
+        &self,
+        group: &'static ServiceGroup,
+        shown: &Shown,
+        keys: &CredentialRows,
+        in_form: &HashSet<&str>,
+    ) -> GroupView {
+        let lang = self.lang();
+        let mut parts = Vec::new();
+        let mut part: Option<(Option<&'static str>, bool, Vec<FieldView>)> = None;
+        for item in &group.items {
+            let look = item.look();
+            let mut view = self.row(item, shown, keys);
+            view.compact = look.compact;
+            view.set_visibility(self.conditions(item, shown, in_form));
+            let heading = look.subheading(lang);
+            let continues = heading.is_none()
+                && part
+                    .as_ref()
+                    .is_some_and(|(_, compact, _)| *compact == look.compact);
+            match &mut part {
+                Some((_, _, fields)) if continues => fields.push(view),
+                _ => {
+                    if let Some((label, compact, fields)) = part.take() {
+                        parts.push(PartView::new(label, compact, fields));
+                    }
+                    part = Some((heading, look.compact, vec![view]));
+                }
+            }
+        }
+        if let Some((label, compact, fields)) = part {
+            parts.push(PartView::new(label, compact, fields));
+        }
+        GroupView::new(group.label(lang), None, parts)
     }
 
     fn row(&self, item: &'static Item, shown: &Shown, keys: &CredentialRows) -> FieldView {
@@ -711,7 +849,7 @@ impl<'a> Ctx<'a> {
         notice: Option<&str>,
         error: Option<&str>,
     ) -> Response {
-        let (t, lang) = (self.t(), self.lang());
+        let t = self.t();
         let (active, groups) = view.section();
         let needs_keys = groups
             .iter()
@@ -729,13 +867,17 @@ impl<'a> Ctx<'a> {
         } else {
             CredentialRows::default()
         };
+        let in_form: HashSet<&str> = groups
+            .iter()
+            .flat_map(|g| g.items.iter())
+            .filter_map(|i| match i {
+                Item::Setting(s) => Some(s.id),
+                Item::Key(_) => None,
+            })
+            .collect();
         let groups = groups
             .iter()
-            .map(|g| GroupView {
-                label: g.label(lang),
-                help: None,
-                fields: g.items.iter().map(|i| self.row(i, shown, &keys)).collect(),
-            })
+            .map(|g| self.group_view(g, shown, &keys, &in_form))
             .collect();
         let profil = self.page.profil;
         let categories = services::sections()

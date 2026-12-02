@@ -21,8 +21,6 @@
   </div>
 </div>
 
-<p class="text-sm text-muted"><a href="/manage/services?profil={{ profil }}" class="text-link underline">{{ t.settings_moved_to_services }}</a></p>
-
 {% if let Some(error) = error %}
 <div role="alert" class="alert-danger">
   <p>{{ error }}</p>
@@ -65,27 +63,17 @@
   <p class="text-sm text-quiet">{{ t.settings_search_empty }}</p>
 </div>
 {% else %}
-<form id="settings-form" method="post" action="{{ action }}" class="space-y-8"{% if edited %} data-unsaved-initial="1"{% endif %}>
+<form id="settings-form" method="post" action="{{ action }}" class="settings-form"{% if edited %} data-unsaved-initial="1"{% endif %}>
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="stand" value="{{ stand }}">
   {% for section in sections %}
-  <section class="space-y-8">
+  <section class="settings-section" data-hide-empty{% if section.hidden %} hidden{% endif %}>
     <header>
       <h2 class="text-xl font-semibold">{{ section.label }}</h2>
       {% if let Some(help) = section.help %}<p class="mt-1 text-sm text-muted">{{ help }}</p>{% endif %}
     </header>
     {% for group in section.groups %}
-    <div class="settings-group">
-      <div class="pb-2">
-        <h3 class="section-label">{{ group.label }}</h3>
-        {% if let Some(help) = group.help %}<p class="mt-1 text-sm text-muted">{{ help }}</p>{% endif %}
-      </div>
-      <div>
-        {% for f in group.fields %}
-        {% include "setting_row.html" %}
-        {% endfor %}
-      </div>
-    </div>
+    {% include "settings_group.html" %}
     {% endfor %}
   </section>
   {% endfor %}

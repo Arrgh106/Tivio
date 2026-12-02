@@ -552,6 +552,25 @@ async fn move_up_and_down_swap_neighbours() {
     let after = &html[html.find(down_last).expect("down form of the last row")..];
     let button = &after[..after.find("</button>").unwrap()];
     assert!(button.contains("disabled"), "{button}");
+    // Arrow icons as a joined pair; the names stay as label and tooltip.
+    let pair = &html[html.find(r#"<div class="move-pair">"#).expect("pair")..];
+    let pair = &pair[..pair.find("</div>").unwrap()];
+    assert!(
+        pair.contains(r#"class="btn btn-sm move-btn move-btn-up" aria-label="Nach oben verschieben" title="Hoch""#),
+        "{pair}"
+    );
+    assert!(
+        pair.contains(r#"class="btn btn-sm move-btn move-btn-down" aria-label="Nach unten verschieben" title="Runter""#),
+        "{pair}"
+    );
+    assert_eq!(pair.matches("<svg ").count(), 2, "{pair}");
+    assert!(!html.contains(">Hoch</button>"), "{html}");
+    assert!(!html.contains(">Runter</button>"), "{html}");
+    // The last row still moves up.
+    let up_last = "/manage/addons/33333333-3333-3333-3333-333333333333/hoch?profil=1";
+    let after = &html[html.find(up_last).expect("up form of the last row")..];
+    let button = &after[..after.find("</button>").unwrap()];
+    assert!(!button.contains("disabled"), "{button}");
 
     // "Up" on the first and "down" on the last row change nothing.
     for (id, action) in [

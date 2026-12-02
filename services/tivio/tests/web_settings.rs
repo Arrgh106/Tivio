@@ -327,11 +327,20 @@ async fn tv_page_shows_categories_and_stored_values() {
             && html.contains(r#"<option value="INTER" selected>"#),
         "{html}"
     );
-    // Only while AMOLED is on (as on the dashboard).
+    // Only while AMOLED is on (as on the dashboard): in the form, hidden,
+    // with the condition for the script.
+    let surfaces = common::row_of(&html, "theme_settings.amoled_surfaces_mode");
+    assert!(surfaces.contains(" hidden>"), "{surfaces}");
     assert!(
-        !html.contains("theme_settings.amoled_surfaces_mode"),
-        "{html}"
+        surfaces.contains(
+            r#"data-show-if="[[{&#34;name&#34;:&#34;theme_settings.amoled_mode&#34;,&#34;op&#34;:&#34;truthy&#34;,&#34;value&#34;:null}]]""#
+        ),
+        "{surfaces}"
     );
+    // Settings without conditions carry none.
+    let theme = common::row_of(&html, "theme_settings.selected_theme");
+    assert!(!theme.contains("data-show-if"), "{theme}");
+    assert!(!theme.contains(" hidden>"), "{theme}");
     assert!(html.contains(r#"name="stand" value="2026-11-27T19:17:38.512345+00:00""#));
     assert!(
         html.contains("Neu laden") && html.contains("Verwerfen"),
@@ -485,6 +494,7 @@ async fn playback_offers_the_profiles_addons() {
 // Services: Integrationen und Tracking sind umgezogen
 // ---------------------------------------------------------------------------
 
+/// The former hint at the top of the page, removed.
 const MOVED_HINT: &str = "Integrationen und Tracking findest du unter Services.";
 
 #[tokio::test]
@@ -515,9 +525,9 @@ async fn tv_page_has_no_integrations() {
         ] {
             assert!(!html.contains(gone), "{category}: {gone}");
         }
-        assert!(html.contains(MOVED_HINT), "{html}");
+        assert!(!html.contains(MOVED_HINT), "{html}");
         assert!(
-            html.contains(r#"href="/manage/services?profil=1""#),
+            !html.contains(r#"href="/manage/services?profil=1" class="text-link"#),
             "{html}"
         );
     }
@@ -535,11 +545,7 @@ async fn mobile_page_has_no_trakt_and_no_animeskip() {
     let html = body_text(s.send(s.b.get(MOBILE)).await).await;
     assert!(!html.contains("kategorie=integrationen"), "{html}");
     assert!(!html.contains("kategorie=trakt"), "{html}");
-    assert!(html.contains(MOVED_HINT), "{html}");
-    assert!(
-        html.contains(r#"href="/manage/services?profil=1""#),
-        "{html}"
-    );
+    assert!(!html.contains(MOVED_HINT), "{html}");
 
     let html = body_text(
         s.send(s.b.get(&format!("{MOBILE}?kategorie=wiedergabe")))
@@ -552,7 +558,7 @@ async fn mobile_page_has_no_trakt_and_no_animeskip() {
         html.contains("f:player_settings.skip_intro_enabled"),
         "{html}"
     );
-    assert!(html.contains(MOVED_HINT), "{html}");
+    assert!(!html.contains(MOVED_HINT), "{html}");
 }
 
 #[tokio::test]
@@ -595,7 +601,7 @@ async fn old_category_link_shows_first_category_with_hint() {
             )),
             "{html}"
         );
-        assert!(html.contains(MOVED_HINT), "{html}");
+        assert!(!html.contains(MOVED_HINT), "{html}");
         // The form and the search stay on the first category, not the
         // hidden one.
         assert!(
@@ -830,6 +836,126 @@ async fn search_is_live_and_unsaved_changes_are_marked() {
 // ---------------------------------------------------------------------------
 // Speichern
 // ---------------------------------------------------------------------------
+
+/// A dependent setting (`visible_when`) whose condition does not hold is
+/// part of the form, hidden; the browser submits it as rendered, and that
+/// changes nothing: only what the user changed is written.
+#[tokio::test]
+async fn hidden_dependent_setting_is_submitted_but_changes_nothing() {
+    let Some(s) = setup("hidden_dependent_setting_is_submitted_but_changes_nothing").await else {
+        return;
+    };
+    s.profiles().await;
+    // AMOLED off, but "Reinschwarze Flächen" stored as on.
+    let mut blob = tv_blob();
+    blob["features"]["theme_settings"]["amoled_surfaces_mode"] =
+        json!({"type": "boolean", "value": true});
+    s.blob("tv", 1, Some(blob.clone())).await;
+    let mut expected = blob;
+    expected["features"]["player_settings"]["subtitle_size"]["value"] = json!(130);
+    s.expect_push(json!({
+        "p_profile_id": 1,
+        "p_settings_json": expected,
+        "p_platform": "tv",
+        "p_expected_updated_at": UPDATED
+    }))
+    .await;
+
+    let html = body_text(
+        s.send(s.b.get(&format!("{TV}?kategorie=darstellung")))
+            .await,
+    )
+    .await;
+    let surfaces = common::row_of(&html, "theme_settings.amoled_surfaces_mode");
+    assert!(surfaces.contains(" hidden>"), "{surfaces}");
+    assert!(
+        html.contains(r#"name="f:theme_settings.amoled_surfaces_mode" value="1" checked"#),
+        "{html}"
+    );
+    let form = common::browser_form(&html);
+    assert!(
+        form.contains(&(
+            "f:theme_settings.amoled_surfaces_mode".to_owned(),
+            "1".to_owned()
+        )),
+        "{form:?}"
+    );
+    // Submitted unchanged: nothing to save, no push.
+    let fields: Vec<(&str, &str)> = form
+        .iter()
+        .filter(|(k, _)| k != "csrf")
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let response = s
+        .send(s.b.post(&format!("{TV}?profil=1&kategorie=darstellung"), &fields))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(!location(&response).contains("gespeichert"));
+
+    // Wiedergabe: the threshold in minutes is hidden (mode: percentage) and
+    // stored outside its range; submitted as rendered it is neither refused
+    // nor changed, only the subtitle size is written.
+    s.no_lists().await;
+    let html = body_text(s.send(s.b.get(&format!("{TV}?kategorie=wiedergabe"))).await).await;
+    let minutes = common::row_of(
+        &html,
+        "player_settings.next_episode_threshold_minutes_before_end_v2",
+    );
+    assert!(minutes.contains(" hidden>"), "{minutes}");
+    assert!(
+        minutes.contains("&#34;op&#34;:&#34;eq&#34;,&#34;value&#34;:&#34;MINUTES_BEFORE_END&#34;"),
+        "{minutes}"
+    );
+    let mut form = common::browser_form(&html);
+    for (k, v) in &mut form {
+        if k == "f:player_settings.subtitle_size" {
+            *v = "130".to_owned();
+        }
+    }
+    let fields: Vec<(&str, &str)> = form
+        .iter()
+        .filter(|(k, _)| k != "csrf")
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    assert!(
+        fields.contains(&(
+            "feld",
+            "player_settings.next_episode_threshold_minutes_before_end_v2"
+        )),
+        "{fields:?}"
+    );
+    let response = s
+        .send(s.b.post(&format!("{TV}?profil=1&kategorie=wiedergabe"), &fields))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        "/manage/tv-einstellungen?profil=1&kategorie=wiedergabe&gespeichert=1"
+    );
+}
+
+/// A search that finds only hidden settings finds nothing.
+#[tokio::test]
+async fn search_finding_only_hidden_settings_finds_nothing() {
+    let Some(s) = setup("search_finding_only_hidden_settings_finds_nothing").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob())).await;
+
+    let html = body_text(s.send(s.b.get(&format!("{TV}?q=Kantenabdeckung"))).await).await;
+    assert!(
+        html.contains("Keine Einstellung passt zur Suche."),
+        "{html}"
+    );
+    // Found together with AMOLED, the dependent setting is in the form and
+    // follows it live.
+    let html = body_text(s.send(s.b.get(&format!("{TV}?q=reinschwarz"))).await).await;
+    assert!(html.contains("f:theme_settings.amoled_mode"), "{html}");
+    let surfaces = common::row_of(&html, "theme_settings.amoled_surfaces_mode");
+    assert!(surfaces.contains("data-show-if"), "{surfaces}");
+    assert!(surfaces.contains(" hidden>"), "{surfaces}");
+}
 
 #[tokio::test]
 async fn save_sends_the_whole_snapshot_with_only_the_change() {
@@ -1072,7 +1198,7 @@ async fn conflict_keeps_the_edits() {
     );
     // The refused values are still unsaved: the script counts them.
     assert!(
-        html.contains(r#"class="space-y-8" data-unsaved-initial="1">"#),
+        html.contains(r#"class="settings-form" data-unsaved-initial="1">"#),
         "{html}"
     );
     assert!(html.contains("data-unsaved-reset data-reload="), "{html}");

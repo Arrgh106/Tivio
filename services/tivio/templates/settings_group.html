@@ -1,0 +1,27 @@
+{#- A group of settings as a card (`group`: GroupView) on the TV, mobile and
+    Services pages. Parts, groups and sections whose settings are all hidden
+    are hidden too (data-hide-empty, kept up to date by settings-form.js). -#}
+<div class="settings-group" data-hide-empty{% if group.hidden %} hidden{% endif %}>
+  <div class="settings-group-head">
+    <h3 class="settings-group-title">{{ group.label }}</h3>
+    {% if let Some(help) = group.help %}<p class="settings-group-help">{{ help }}</p>{% endif %}
+  </div>
+  {% for part in group.parts %}
+  <div class="settings-part" data-hide-empty{% if part.hidden %} hidden{% endif %}>
+    {% if let Some(label) = part.label %}<h4 class="settings-part-title">{{ label }}</h4>{% endif %}
+    {% if part.compact %}
+    <div class="settings-tiles">
+      {% for f in part.fields %}
+      {% include "setting_row.html" %}
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="settings-rows">
+      {% for f in part.fields %}
+      {% include "setting_row.html" %}
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>

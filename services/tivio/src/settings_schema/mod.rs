@@ -740,14 +740,20 @@ pub fn same_text(field: &Field, a: &str, b: &str) -> bool {
 
 /// Whether `field` is shown, given the values of the other settings.
 pub fn visible(field: &Field, value_of: &dyn Fn(&Condition) -> Value) -> bool {
-    field.visible_when.iter().all(|c| {
-        let value = value_of(c);
-        match c.op {
-            CondOp::Truthy => truthy(&value),
-            CondOp::Eq => Some(scalar_text(&value)) == c.value,
-            CondOp::Ne => Some(scalar_text(&value)) != c.value,
-        }
-    })
+    field
+        .visible_when
+        .iter()
+        .all(|c| holds(c.op, c.value.as_deref(), &value_of(c)))
+}
+
+/// Whether a setting with `value` meets the condition `op` (`expected`:
+/// the value compared with for [`CondOp::Eq`] and [`CondOp::Ne`]).
+pub fn holds(op: CondOp, expected: Option<&str>, value: &Value) -> bool {
+    match op {
+        CondOp::Truthy => truthy(value),
+        CondOp::Eq => Some(scalar_text(value).as_str()) == expected,
+        CondOp::Ne => Some(scalar_text(value).as_str()) != expected,
+    }
 }
 
 /// Why an input was refused.
