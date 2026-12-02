@@ -30,17 +30,16 @@
 //!
 //! Entries are shown as cards with poster, title and overview. Progress
 //! and watched rows only carry ids (watched rows sometimes a title), so
-//! these pages look the metadata up at TMDB (`tt…` and `tmdb:…` ids, cached
-//! in memory by [`crate::tmdb::Tmdb`]); library rows carry name, poster and
-//! description themselves and are looked up only when name or poster is
-//! missing. A page waits at most [`META_WAIT`] for TMDB; an entry without
+//! these pages look the metadata up at TMDB (`tt…` and `tmdb:…` ids, with the
+//! TMDB key of the profile, cached in memory by [`crate::tmdb::Tmdb`]);
+//! library rows carry name, poster and description themselves and are looked
+//! up only when name or poster is missing. A page waits at most [`META_WAIT`] for TMDB; an entry without
 //! metadata (no API key, TMDB unreachable, unknown id) shows its id.
 //!
 //! The progress list hides completed entries (≥ 85 %) by default like the
 //! dashboard; `?ausblenden=0` shows them.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use askama::Template;
@@ -59,7 +58,7 @@ use crate::AppState;
 use crate::i18n::{Lang, Texts};
 use crate::sync_api::SyncError;
 use crate::time::{self, LocalTimeError};
-use crate::tmdb::{MediaKind, TitleId, TitleMeta, Tmdb};
+use crate::tmdb::{MediaKind, ScopedTmdb, TitleId, TitleMeta};
 
 /// The dashboard lists the latest 50 progress entries.
 const PROGRESS_LIMIT: usize = 50;
@@ -198,11 +197,17 @@ async fn run(section: Section, req: &SyncRequest, api: &UserApi<'_>, op: Op) -> 
         Ok(page) => page,
         Err(response) => return *response,
     };
+    // Once per page load: the TMDB key of the shown profile.
+    let tmdb = req
+        .state
+        .tmdb
+        .for_profile(&req.state.db, req.account.user_id, page.profil)
+        .await;
     let ctx = Ctx {
         section,
         page,
         tz: &req.state.config.timezone,
-        tmdb: &req.state.tmdb,
+        tmdb,
     };
     match op {
         Op::Show(view) => {
@@ -396,7 +401,8 @@ struct Ctx<'a> {
     page: SyncPage<'a>,
     /// Zone of the UI (`TIVIO_TIMEZONE`).
     tz: &'a TimeZone,
-    tmdb: &'a Arc<Tmdb>,
+    /// TMDB with the key of the shown profile.
+    tmdb: ScopedTmdb,
 }
 
 /// Why "delete all" did not finish.
@@ -963,7 +969,7 @@ impl<'a> Ctx<'a> {
             return;
         }
         let wanted = cards.iter().filter_map(|c| c.lookup.clone()).collect();
-        let metas = lookup_meta(self.tmdb, wanted, tmdb_language(self.lang()), META_WAIT).await;
+        let metas = lookup_meta(&self.tmdb, wanted, tmdb_language(self.lang()), META_WAIT).await;
         for card in &mut cards {
             if let Some(meta) = card.lookup.as_ref().and_then(|key| metas.get(key)) {
                 card.apply(meta);
@@ -1405,7 +1411,7 @@ fn media_kind(content_type: &str) -> Option<MediaKind> {
 /// running when the wait ends completes in the background and fills the
 /// cache for the next load. Without an API key nothing is looked up.
 async fn lookup_meta(
-    tmdb: &Arc<Tmdb>,
+    tmdb: &ScopedTmdb,
     wanted: Vec<(TitleId, MediaKind)>,
     language: &'static str,
     wait: Duration,
@@ -1426,7 +1432,7 @@ async fn lookup_meta(
             }
             Some(None) => {}
             None => {
-                let tmdb = Arc::clone(tmdb);
+                let tmdb = tmdb.clone();
                 tasks.spawn(async move {
                     let meta = tmdb.meta(&id, kind, language).await;
                     ((id, kind), meta)

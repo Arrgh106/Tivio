@@ -167,10 +167,11 @@ In der Add-on-Liste der Weboberfläche ist das Add-on ausgeblendet, weil Tivio
 es selbst verwaltet. In den Apps kannst du es verschieben oder deaktivieren,
 die Synchronisation löscht es aber nicht.
 
-Die Apps fragen Titel über ihre IMDb- oder TMDB-ID an. Setz `TMDB_API_KEY`
-(einen API-Schlüssel für TMDB v3), damit Tivio IMDb-IDs in TMDB-IDs umrechnen
-kann. Ohne ihn werden Titel, die per IMDb-ID angefragt werden, nur in Quellen
-gefunden, die diese IMDb-ID selbst kennen.
+Die Apps fragen Titel über ihre IMDb- oder TMDB-ID an. Um IMDb-IDs in TMDB-IDs
+umzurechnen, nimmt Tivio den TMDB-Schlüssel (v3) des Profils unter Services,
+sonst den von Profil 1, sonst `TMDB_API_KEY`. Ohne Schlüssel werden Titel, die
+per IMDb-ID angefragt werden, nur in Quellen gefunden, die diese IMDb-ID selbst
+kennen.
 
 ### Wann neue Titel erscheinen
 

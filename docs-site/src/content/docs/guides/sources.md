@@ -159,9 +159,10 @@ The add-on is hidden from the add-on list in the web UI, because Tivio manages
 it automatically. In the apps you can reorder or disable it, but sync does not
 delete it.
 
-The apps ask for titles by IMDb or TMDB id. Set `TMDB_API_KEY` (a TMDB v3 API
-key) so that Tivio can map IMDb ids to TMDB ids. Without it, titles requested
-by IMDb id are only found in sources that know that IMDb id themselves.
+The apps ask for titles by IMDb or TMDB id. To map IMDb ids to TMDB ids, Tivio
+uses the TMDB key (v3) of the profile under Services, else the one of profile 1,
+else `TMDB_API_KEY`. Without any key, titles requested by IMDb id are only found
+in sources that know that IMDb id themselves.
 
 ### When new titles show up
 

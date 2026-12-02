@@ -29,7 +29,7 @@ use super::index_cache::{IndexCache, Warmth};
 use super::jellyfin::endpoint;
 use super::{MediaRef, StreamCandidate, StreamProvider};
 use crate::net::{self, NetPolicy};
-use crate::tmdb::{MediaKind, Tmdb};
+use crate::tmdb::{MediaKind, ScopedTmdb};
 
 /// Refresh interval of the catalogue index.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 3600);
@@ -39,7 +39,8 @@ pub struct Xtream {
     pub public: Url,
     pub user: String,
     pub pass: String,
-    pub tmdb: Arc<Tmdb>,
+    /// TMDB with the key of the requesting profile (IMDb ids to TMDB ids).
+    pub tmdb: ScopedTmdb,
     pub cache: Arc<XtreamIndexCache>,
     /// Which addresses `internal` may resolve to (see [`crate::net`]).
     pub policy: NetPolicy,

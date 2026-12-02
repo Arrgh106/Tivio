@@ -2325,6 +2325,21 @@ pub async fn profile_source_names(
     .await?)
 }
 
+/// The TMDB key the apps synced for a profile (`provider_credentials`,
+/// provider `tmdb`), else the one of profile 1; `None` when neither has one.
+/// The caller falls back to `TMDB_API_KEY` ([`crate::tmdb::Tmdb::scoped`]).
+pub async fn profile_tmdb_key(
+    db: &PgPool,
+    user_id: UserId,
+    profile_index: i16,
+) -> Result<Option<String>, Error> {
+    Ok(sqlx::query_scalar("SELECT tivio.profile_tmdb_key($1, $2)")
+        .bind(user_id)
+        .bind(i32::from(profile_index))
+        .fetch_one(db)
+        .await?)
+}
+
 // ---------------------------------------------------------------------------
 // Source pages
 // ---------------------------------------------------------------------------

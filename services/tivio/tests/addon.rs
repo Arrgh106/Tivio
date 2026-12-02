@@ -1057,6 +1057,89 @@ async fn two_profiles_share_one_access() {
     }
 }
 
+/// An Xtream source finds a title by IMDb id through TMDB, with the TMDB key
+/// of the profile behind the add-on key (no `TMDB_API_KEY`).
+#[tokio::test]
+async fn xtream_lookup_uses_the_profiles_tmdb_key() {
+    let Some(url) = common::db_url("xtream_lookup_uses_the_profiles_tmdb_key") else {
+        return;
+    };
+    let pool = common::pool(&url).await;
+    let tmdb = MockServer::start().await;
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    state.tmdb = std::sync::Arc::new(tivio::tmdb::Tmdb::with_base_url(
+        None,
+        tmdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    let app = tivio::app(state, Router::new());
+    let (a, _) = common::create_user(&url).await;
+    common::set_tmdb_key(&url, a, 1, "key-profil-1").await;
+    common::set_tmdb_key(&url, a, 2, "key-profil-2").await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0133093"))
+        .and(query_param("external_source", "imdb_id"))
+        .and(query_param("api_key", "key-profil-2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "movie_results": [{"id": 603, "title": "The Matrix"}]
+        })))
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+
+    let xtream = MockServer::start().await;
+    for (action, list) in [
+        (
+            "get_vod_streams",
+            json!([{"stream_id": 11, "name": "Matrix", "tmdb": "603", "container_extension": "mkv"}]),
+        ),
+        ("get_series", json!([])),
+    ] {
+        Mock::given(method("GET"))
+            .and(path("/player_api.php"))
+            .and(query_param("action", action))
+            .respond_with(ResponseTemplate::new(200).set_body_json(list))
+            .mount(&xtream)
+            .await;
+    }
+    let source = db::create_source(
+        &pool,
+        &KEY,
+        &actor(a),
+        Some(a),
+        NewSource {
+            kind: SourceType::Xtream,
+            name: "iptv".to_owned(),
+            internal_url: Some(xtream.uri()),
+            home_url: None,
+            public_url: "https://iptv.example".to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap();
+    let credential = AccessCredential::Xtream {
+        username: "uschi".to_owned(),
+        password: "p4ss".to_owned(),
+    };
+    let access = db::create_access(&pool, &KEY, &actor(a), source.id, "Profil 2", &credential)
+        .await
+        .unwrap();
+    db::grant_access(&pool, &actor(a), access, a).await.unwrap();
+    let p = profile(a, 2);
+    db::assign_profile(&pool, PUBLIC_URL, &actor(a), p, access)
+        .await
+        .unwrap();
+    let key = addon_key(&pool, p).await;
+
+    let list = streams(&app, &key, "movie", "tt0133093").await;
+    assert_eq!(
+        urls(&list),
+        ["https://iptv.example/movie/uschi/p4ss/11.mkv"]
+    );
+}
+
 #[test]
 fn redact_examples() {
     let r = redact_url("https://x/Videos/1/stream?static=true&api_key=abc");

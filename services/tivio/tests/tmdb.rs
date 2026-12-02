@@ -1,19 +1,28 @@
 //! TMDB metadata lookups (title, poster, overview) against a wiremock TMDB:
 //! the mapping of `/find`, `/movie/{id}` and `/tv/{id}`, the cache, and
-//! that failures and unknown ids yield `None` without asking again at once.
+//! that failures and unknown ids yield `None` without asking again at once;
+//! the profile's key against the `TMDB_API_KEY` fallback.
+
+use std::sync::Arc;
 
 use serde_json::json;
 use tivio::net::NetPolicy;
-use tivio::tmdb::{MediaKind, TitleId, TitleMeta, Tmdb};
+use tivio::tmdb::{MediaKind, ScopedTmdb, TitleId, TitleMeta, Tmdb};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn tmdb(server: &MockServer, key: Option<&str>) -> Tmdb {
-    Tmdb::with_base_url(
-        key.map(str::to_owned),
+/// TMDB at the mock with `fallback` as `TMDB_API_KEY`.
+fn shared(server: &MockServer, fallback: Option<&str>) -> Arc<Tmdb> {
+    Arc::new(Tmdb::with_base_url(
+        fallback.map(str::to_owned),
         server.uri().parse().unwrap(),
         NetPolicy::AllowPrivate,
-    )
+    ))
+}
+
+/// A profile without its own key: only the fallback `key`.
+fn tmdb(server: &MockServer, key: Option<&str>) -> ScopedTmdb {
+    shared(server, key).scoped(None)
 }
 
 fn imdb(id: &str) -> TitleId {
@@ -174,10 +183,10 @@ async fn concurrent_lookups_of_one_title_ask_once() {
         .expect(1)
         .mount(&server)
         .await;
-    let t = std::sync::Arc::new(tmdb(&server, Some("k")));
+    let t = tmdb(&server, Some("k"));
     let mut tasks = Vec::new();
     for _ in 0..12 {
-        let t = std::sync::Arc::clone(&t);
+        let t = t.clone();
         tasks.push(tokio::spawn(async move {
             t.meta(&imdb("tt0133093"), MediaKind::Movie, "de-DE").await
         }));
@@ -185,4 +194,72 @@ async fn concurrent_lookups_of_one_title_ask_once() {
     for task in tasks {
         assert_eq!(task.await.unwrap().unwrap().title, "Matrix");
     }
+}
+
+/// `/find` of `imdb` with `api_key=key` answers one movie, exactly once.
+async fn find_with_key(server: &MockServer, imdb: &str, key: &str, title: &str) {
+    Mock::given(method("GET"))
+        .and(path(format!("/3/find/{imdb}")))
+        .and(query_param("api_key", key))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"movie_results": [{"id": 603, "title": title}]})),
+        )
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn scoped_key_wins_over_fallback() {
+    let server = MockServer::start().await;
+    find_with_key(&server, "tt1", "k", "Profil").await;
+    find_with_key(&server, "tt2", "fb", "Rückfall").await;
+    let shared = shared(&server, Some("fb"));
+    let own = shared.scoped(Some("k".to_owned()));
+    assert!(own.enabled());
+    let meta = own.meta(&imdb("tt1"), MediaKind::Movie, "de-DE").await;
+    assert_eq!(meta.unwrap().title, "Profil");
+    let fallback = shared.scoped(None);
+    let meta = fallback.meta(&imdb("tt2"), MediaKind::Movie, "de-DE").await;
+    assert_eq!(meta.unwrap().title, "Rückfall");
+    // A blank profile key counts as none.
+    let blank = shared.scoped(Some("  ".to_owned()));
+    let meta = blank.meta(&imdb("tt2"), MediaKind::Movie, "de-DE").await;
+    assert_eq!(meta.unwrap().title, "Rückfall");
+}
+
+#[tokio::test]
+async fn scoped_without_any_key_is_disabled() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let t = shared(&server, None).scoped(None);
+    assert!(!t.enabled());
+    assert_eq!(t.meta(&imdb("tt1"), MediaKind::Movie, "de-DE").await, None);
+    assert_eq!(t.imdb_to_tmdb("tt1", MediaKind::Movie).await, None);
+}
+
+#[tokio::test]
+async fn unauthorized_is_not_cached() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0133093"))
+        .and(query_param("api_key", "wrong"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(1)
+        .mount(&server)
+        .await;
+    find_with_key(&server, "tt0133093", "right", "Matrix").await;
+    let shared = shared(&server, None);
+    let id = imdb("tt0133093");
+    let wrong = shared.scoped(Some("wrong".to_owned()));
+    assert_eq!(wrong.meta(&id, MediaKind::Movie, "de-DE").await, None);
+    assert_eq!(wrong.cached_meta(&id, MediaKind::Movie, "de-DE"), None);
+    let right = shared.scoped(Some("right".to_owned()));
+    let meta = right.meta(&id, MediaKind::Movie, "de-DE").await;
+    assert_eq!(meta.unwrap().title, "Matrix");
 }

@@ -80,7 +80,7 @@ without the proxy, so keep that port closed to them, see
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `TIVIO_TIMEZONE` | `Europe/Berlin` (or `TZ`) | IANA zone in which the web UI shows and accepts all times. Stored and sent as UTC. An unknown name stops the start. |
-| `TMDB_API_KEY` | empty | TMDB v3 API key. Maps the IMDb ids the apps send to TMDB ids when looking up titles. Optional. |
+| `TMDB_API_KEY` | empty | TMDB v3 API key. Maps the IMDb ids the apps send to TMDB ids when looking up titles. Optional; fallback when the profile has no TMDB key under Services. |
 | `DEFAULT_CATALOG_URL` | `https://catalog.nuvio.tv/manifest.json` | Default catalog of the installation. |
 
 The Root account needs no setting: it is set up in the web UI with the setup

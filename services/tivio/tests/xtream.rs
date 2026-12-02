@@ -4,17 +4,17 @@ use serde_json::json;
 use tivio::net::NetPolicy;
 use tivio::providers::xtream::{Xtream, XtreamIndexCache};
 use tivio::providers::{MediaRef, StreamCandidate, StreamProvider};
-use tivio::tmdb::{MediaKind, Tmdb};
+use tivio::tmdb::{MediaKind, ScopedTmdb, Tmdb};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn provider(server: &MockServer, tmdb: Tmdb) -> Xtream {
+fn provider(server: &MockServer, tmdb: ScopedTmdb) -> Xtream {
     Xtream {
         internal: server.uri().parse().unwrap(),
         public: "https://tv.example.org/".parse().unwrap(),
         user: "uschi".into(),
         pass: "p4ss".into(),
-        tmdb: Arc::new(tmdb),
+        tmdb,
         cache: Arc::new(XtreamIndexCache::default()),
         policy: NetPolicy::AllowPrivate,
     }
@@ -63,19 +63,26 @@ fn urls(v: &[StreamCandidate]) -> Vec<&str> {
     v.iter().map(|c| c.url.as_str()).collect()
 }
 
-fn tmdb_at(server: &MockServer, key: Option<&str>) -> Tmdb {
-    Tmdb::with_base_url(
+/// TMDB at the mock with `key` as fallback (`TMDB_API_KEY`).
+fn tmdb_at(server: &MockServer, key: Option<&str>) -> ScopedTmdb {
+    Arc::new(Tmdb::with_base_url(
         key.map(str::to_string),
         server.uri().parse().unwrap(),
         NetPolicy::AllowPrivate,
-    )
+    ))
+    .scoped(None)
+}
+
+/// No TMDB key at all.
+fn no_tmdb() -> ScopedTmdb {
+    Arc::new(Tmdb::new(None)).scoped(None)
 }
 
 #[tokio::test]
 async fn movie_by_tmdb() {
     let server = MockServer::start().await;
     mount_lists(&server).await;
-    let p = provider(&server, Tmdb::new(None));
+    let p = provider(&server, no_tmdb());
     let r = p.streams(&movie(603)).await.unwrap();
     assert_eq!(urls(&r), ["https://tv.example.org/movie/uschi/p4ss/11.mkv"]);
     let r = p.streams(&movie(604)).await.unwrap();
@@ -87,7 +94,7 @@ async fn movie_by_tmdb() {
 async fn items_without_tmdb_are_skipped() {
     let server = MockServer::start().await;
     mount_lists(&server).await;
-    let p = provider(&server, Tmdb::new(None));
+    let p = provider(&server, no_tmdb());
     // 0 and 1 are what the invalid ids could have been coerced to.
     for t in [0, 1, 5] {
         assert!(p.streams(&movie(t)).await.unwrap().is_empty(), "{t}");
@@ -115,7 +122,7 @@ async fn index_is_cached_between_requests() {
         .expect(1)
         .mount(&server)
         .await;
-    let p = provider(&server, Tmdb::new(None));
+    let p = provider(&server, no_tmdb());
     p.streams(&movie(1)).await.unwrap();
     p.streams(&movie(2)).await.unwrap();
 }
@@ -202,13 +209,17 @@ async fn no_tmdb_key_means_no_imdb_mapping() {
 
 #[tokio::test]
 async fn tmdb_failure_is_none_and_key_not_in_debug() {
-    let t = Tmdb::with_base_url(
+    let shared = Arc::new(Tmdb::with_base_url(
         Some("SECRETKEY".into()),
         "http://127.0.0.1:1/".parse().unwrap(),
         NetPolicy::AllowPrivate,
-    );
+    ));
+    let t = shared.scoped(None);
     assert_eq!(t.imdb_to_tmdb("tt1", MediaKind::Movie).await, None);
+    assert!(!format!("{shared:?}").contains("SECRETKEY"));
     assert!(!format!("{t:?}").contains("SECRETKEY"));
+    let own = shared.scoped(Some("PROFILEKEY".into()));
+    assert!(!format!("{own:?}").contains("PROFILEKEY"));
 }
 
 #[tokio::test]
@@ -249,7 +260,7 @@ async fn episode_url() {
         })))
         .mount(&server)
         .await;
-    let p = provider(&server, Tmdb::new(None));
+    let p = provider(&server, no_tmdb());
     let ep = |season, episode| MediaRef::Episode {
         imdb: None,
         tmdb: Some(1396),
@@ -286,7 +297,7 @@ async fn errors_do_not_leak_credentials() {
         public: "https://tv.example.org/".parse().unwrap(),
         user: "SECRETUSER".into(),
         pass: "SECRETPASS".into(),
-        tmdb: Arc::new(Tmdb::new(None)),
+        tmdb: no_tmdb(),
         cache: Arc::default(),
         policy: NetPolicy::AllowPrivate,
     };
@@ -301,7 +312,7 @@ async fn http_error_and_garbage_do_not_leak_credentials() {
         .respond_with(ResponseTemplate::new(503))
         .mount(&server)
         .await;
-    let p = provider(&server, Tmdb::new(None));
+    let p = provider(&server, no_tmdb());
     let e = p.streams(&movie(1)).await.unwrap_err();
     no_secrets(&e, &["uschi", "p4ss"]);
 
@@ -310,7 +321,7 @@ async fn http_error_and_garbage_do_not_leak_credentials() {
         .respond_with(ResponseTemplate::new(200).set_body_string("<html>nope"))
         .mount(&server)
         .await;
-    let p = provider(&server, Tmdb::new(None));
+    let p = provider(&server, no_tmdb());
     let e = p.streams(&movie(1)).await.unwrap_err();
     no_secrets(&e, &["uschi", "p4ss"]);
 }
@@ -323,7 +334,7 @@ async fn series_info_error_is_skipped() {
         .respond_with(ResponseTemplate::new(500))
         .mount(&server)
         .await;
-    let p = provider(&server, Tmdb::new(None));
+    let p = provider(&server, no_tmdb());
     let ep = MediaRef::Episode {
         imdb: None,
         tmdb: Some(1396),
@@ -349,7 +360,7 @@ async fn redirects_are_not_followed() {
         ))
         .mount(&server)
         .await;
-    let p = provider(&server, Tmdb::new(None));
+    let p = provider(&server, no_tmdb());
     let e = p.streams(&movie(1)).await.unwrap_err();
     no_secrets(&e, &["uschi", "p4ss"]);
     assert!(
@@ -380,7 +391,7 @@ fn creds_provider(server: &MockServer, user: &str, pass: &str) -> Xtream {
     Xtream {
         user: user.into(),
         pass: pass.into(),
-        ..provider(server, Tmdb::new(None))
+        ..provider(server, no_tmdb())
     }
 }
 
@@ -482,7 +493,7 @@ async fn tmdb_id_is_an_alias_of_tmdb() {
         })))
         .mount(&server)
         .await;
-    let p = provider(&server, Tmdb::new(None));
+    let p = provider(&server, no_tmdb());
     let r = p.streams(&movie(700)).await.unwrap();
     assert_eq!(urls(&r), ["https://tv.example.org/movie/uschi/p4ss/21.mp4"]);
     let r = p.streams(&movie(701)).await.unwrap();
@@ -522,7 +533,7 @@ async fn one_failing_series_info_keeps_the_other_episodes() {
         })))
         .mount(&server)
         .await;
-    let p = provider(&server, Tmdb::new(None));
+    let p = provider(&server, no_tmdb());
     let ep = MediaRef::Episode {
         imdb: None,
         tmdb: Some(1396),

@@ -84,6 +84,7 @@ struct Setup {
     gotrue: MockServer,
     /// TMDB; only asked when the setup has an API key ([`setup_with_tmdb`]).
     tmdb: MockServer,
+    db_url: String,
     user: UserId,
     b: Browser,
 }
@@ -116,6 +117,7 @@ async fn setup_with(test: &str, tmdb_key: Option<&str>) -> Option<Setup> {
         gateway,
         gotrue,
         tmdb,
+        db_url,
         user,
         b: browser(user),
     })
@@ -480,6 +482,58 @@ async fn progress_without_tmdb_key_shows_ids_and_asks_nobody() {
         "{html}"
     );
     assert!(!html.contains("<img"), "{html}");
+}
+
+/// Without `TMDB_API_KEY`, profile 2 uses the TMDB key stored in profile 1.
+#[tokio::test]
+async fn progress_uses_the_profiles_tmdb_key() {
+    let Some(s) = setup("progress_uses_the_profiles_tmdb_key").await else {
+        return;
+    };
+    common::set_tmdb_key(&s.db_url, s.user, 1, "profil-1-key").await;
+    s.profiles().await;
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 2, "p_limit": 50}),
+        progress_rows(),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0133093"))
+        .and(query_param("api_key", "profil-1-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "movie_results": [{"id": 603, "title": "Matrix", "poster_path": "/matrix.jpg"}]
+        })))
+        .expect(1)
+        .mount(&s.tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0903747"))
+        .and(query_param("api_key", "profil-1-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "tv_results": [{"id": 1396, "name": "Breaking Bad"}]
+        })))
+        .expect(1)
+        .mount(&s.tmdb)
+        .await;
+    let html = body_text(
+        s.send(s.b.get("/manage/fortschritt?profil=2&ausblenden=0"))
+            .await,
+    )
+    .await;
+    assert!(
+        html.contains(r#"class="media-title">Matrix</h2>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains("https://image.tmdb.org/t/p/w185/matrix.jpg"),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"class="media-title">Breaking Bad</h2>"#),
+        "{html}"
+    );
+    assert!(!html.contains("profil-1-key"), "{html}");
 }
 
 #[tokio::test]

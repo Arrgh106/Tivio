@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-21) against one database:
+# Checks the tivio schema (migrations 12-22) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -374,5 +374,54 @@ SELECT pg_temp.expect_order(0, 2, 1, 'push without the managed row');
 ROLLBACK;
 SQL
 ok "Tivio-Addon fest an erster Stelle"
+
+# 9. TMDB-Schlüssel des Profils (migration 22): the profile's own key, else
+#    the one of profile 1, else NULL; a blank key counts as none. Only
+#    tivio_app may call the function.
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-0000000000d2', 'tivio-d2@example.test');
+INSERT INTO public.provider_credentials (user_id, profile_id, provider, credential_json) VALUES
+  ('00000000-0000-0000-0000-0000000000d2', 1, 'tmdb', '{"api_key":"k1"}');
+DO $$
+BEGIN
+  IF tivio.profile_tmdb_key('00000000-0000-0000-0000-0000000000d2', 3) IS DISTINCT FROM 'k1' THEN
+    RAISE EXCEPTION 'FAIL profile 3 without a key does not get the key of profile 1';
+  END IF;
+END $$;
+INSERT INTO public.provider_credentials (user_id, profile_id, provider, credential_json) VALUES
+  ('00000000-0000-0000-0000-0000000000d2', 3, 'tmdb', '{"api_key":"k3"}');
+DO $$
+BEGIN
+  IF tivio.profile_tmdb_key('00000000-0000-0000-0000-0000000000d2', 3) IS DISTINCT FROM 'k3' THEN
+    RAISE EXCEPTION 'FAIL profile 3 does not get its own key';
+  END IF;
+END $$;
+UPDATE public.provider_credentials SET credential_json = '{"api_key":"  "}'
+ WHERE user_id = '00000000-0000-0000-0000-0000000000d2' AND profile_id = 3;
+DO $$
+BEGIN
+  IF tivio.profile_tmdb_key('00000000-0000-0000-0000-0000000000d2', 3) IS DISTINCT FROM 'k1' THEN
+    RAISE EXCEPTION 'FAIL a blank key in profile 3 does not fall back to profile 1';
+  END IF;
+END $$;
+DELETE FROM public.provider_credentials WHERE user_id = '00000000-0000-0000-0000-0000000000d2';
+DO $$
+BEGIN
+  IF tivio.profile_tmdb_key('00000000-0000-0000-0000-0000000000d2', 3) IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL an account without TMDB rows gets a key';
+  END IF;
+  IF has_function_privilege('authenticated', 'tivio.profile_tmdb_key(uuid,integer)', 'EXECUTE')
+     OR has_function_privilege('anon', 'tivio.profile_tmdb_key(uuid,integer)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL authenticated or anon may call tivio.profile_tmdb_key';
+  END IF;
+  IF NOT has_function_privilege('tivio_app', 'tivio.profile_tmdb_key(uuid,integer)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL tivio_app may not call tivio.profile_tmdb_key';
+  END IF;
+END $$;
+ROLLBACK;
+SQL
+ok "TMDB-Schlüssel des Profils"
 
 echo "tivio schema checks passed"

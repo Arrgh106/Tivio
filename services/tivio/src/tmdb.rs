@@ -3,6 +3,11 @@
 //! series (`/3/find` for IMDb ids, `/3/movie/{id}` or `/3/tv/{id}` for TMDB
 //! ids, for the web UI). Without an API key every lookup yields `None`.
 //!
+//! Lookups go through a [`ScopedTmdb`]: the TMDB key of the profile (the apps
+//! sync it, see `tivio.profile_tmdb_key`), else `TMDB_API_KEY` as fallback.
+//! The caches hang on the title only, not on the key. An answer 401/403 (key
+//! not accepted) is not cached at all, so the next lookup asks again.
+//!
 //! The API key (v3 form, `api_key` query parameter) is part of the request URL,
 //! so request errors are stripped of the URL and the key never reaches logs.
 
@@ -74,8 +79,19 @@ pub struct TitleMeta {
 
 type MetaKey = (TitleId, MediaKind, &'static str);
 
+/// How a TMDB request ended when it brought no usable answer.
+enum Failure {
+    /// 401/403: the key is not accepted. Never cached.
+    Unauthorized,
+    /// Unreachable, another error status or an unreadable body.
+    Failed,
+}
+
+/// The shared TMDB client with its caches; lookups go through
+/// [`Tmdb::scoped`].
 pub struct Tmdb {
-    key: Option<String>,
+    /// `TMDB_API_KEY`, used when the profile has no key.
+    fallback: Option<String>,
     base: Url,
     client: Client,
     cache: Mutex<TtlCache<(String, MediaKind), Option<u64>>>,
@@ -89,38 +105,34 @@ pub struct Tmdb {
 impl std::fmt::Debug for Tmdb {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Tmdb")
-            .field("key", &self.key.as_ref().map(|_| "***"))
+            .field("fallback", &self.fallback.as_ref().map(|_| "***"))
             .field("base", &self.base.as_str())
             .finish()
     }
 }
 
-impl Tmdb {
-    pub fn new(key: Option<String>) -> Self {
-        Self::with_base_url(
-            key,
-            "https://api.themoviedb.org/"
-                .parse()
-                .expect("static TMDB URL"),
-            NetPolicy::Public,
-        )
-    }
+/// The trimmed key, `None` when blank.
+fn usable(key: Option<String>) -> Option<String> {
+    key.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty())
+}
 
-    /// TMDB at another base URL; production always uses [`Tmdb::new`] with
-    /// the public-only policy, tests pass a local mock with `AllowPrivate`.
-    pub fn with_base_url(key: Option<String>, base: Url, policy: NetPolicy) -> Self {
-        Self {
-            key: key.filter(|k| !k.is_empty()),
-            base,
-            client: crate::net::client(policy, Duration::from_secs(5)),
-            cache: Mutex::new(TtlCache::new(MAX_ENTRIES)),
-            meta_cache: Mutex::new(TtlCache::new(MAX_ENTRIES)),
-            in_flight: Mutex::new(HashMap::new()),
-            permits: tokio::sync::Semaphore::new(MAX_CONCURRENT),
-        }
-    }
+/// [`Tmdb`] with the key of one request: the profile's, else the fallback.
+#[derive(Clone)]
+pub struct ScopedTmdb {
+    tmdb: Arc<Tmdb>,
+    key: Option<String>,
+}
 
-    /// Whether lookups can find anything (an API key is set).
+impl std::fmt::Debug for ScopedTmdb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScopedTmdb")
+            .field("key", &self.key.as_ref().map(|_| "***"))
+            .finish()
+    }
+}
+
+impl ScopedTmdb {
+    /// Whether lookups can find anything (a key is set).
     pub fn enabled(&self) -> bool {
         self.key.is_some()
     }
@@ -134,13 +146,13 @@ impl Tmdb {
         kind: MediaKind,
         language: &'static str,
     ) -> Option<Option<TitleMeta>> {
-        let key = (id.clone(), kind, language);
-        self.meta_cache.lock().unwrap().get(&key, Instant::now())
+        self.tmdb.cached_meta(id, kind, language)
     }
 
     /// Title, poster and overview of a movie or series in `language`
     /// (`de-DE`, `en-US`). `None` without API key, for unknown ids and on
-    /// failure; failures are remembered for [`FAILURE_TTL`].
+    /// failure; failures are remembered for [`FAILURE_TTL`], a key TMDB does
+    /// not accept is not.
     pub async fn meta(
         &self,
         id: &TitleId,
@@ -148,6 +160,90 @@ impl Tmdb {
         language: &'static str,
     ) -> Option<TitleMeta> {
         let api_key = self.key.as_deref()?;
+        self.tmdb.meta(api_key, id, kind, language).await
+    }
+
+    /// TMDB id of the movie/series with this IMDb id. `None` without API key,
+    /// for unknown ids and on any failure (failures are not cached).
+    pub async fn imdb_to_tmdb(&self, imdb: &str, kind: MediaKind) -> Option<u64> {
+        let api_key = self.key.as_deref()?;
+        self.tmdb.imdb_to_tmdb(api_key, imdb, kind).await
+    }
+}
+
+impl Tmdb {
+    /// `fallback` is `TMDB_API_KEY`: used when a profile has no key.
+    pub fn new(fallback: Option<String>) -> Self {
+        Self::with_base_url(
+            fallback,
+            "https://api.themoviedb.org/"
+                .parse()
+                .expect("static TMDB URL"),
+            NetPolicy::Public,
+        )
+    }
+
+    /// TMDB at another base URL; production always uses [`Tmdb::new`] with
+    /// the public-only policy, tests pass a local mock with `AllowPrivate`.
+    pub fn with_base_url(fallback: Option<String>, base: Url, policy: NetPolicy) -> Self {
+        Self {
+            fallback: usable(fallback),
+            base,
+            client: crate::net::client(policy, Duration::from_secs(5)),
+            cache: Mutex::new(TtlCache::new(MAX_ENTRIES)),
+            meta_cache: Mutex::new(TtlCache::new(MAX_ENTRIES)),
+            in_flight: Mutex::new(HashMap::new()),
+            permits: tokio::sync::Semaphore::new(MAX_CONCURRENT),
+        }
+    }
+
+    /// Lookups with `key` (the profile's TMDB key), else the fallback.
+    pub fn scoped(self: &Arc<Self>, key: Option<String>) -> ScopedTmdb {
+        ScopedTmdb {
+            tmdb: Arc::clone(self),
+            key: usable(key).or_else(|| self.fallback.clone()),
+        }
+    }
+
+    /// [`Tmdb::scoped`] with the key of a profile
+    /// ([`crate::db::profile_tmdb_key`]). A database error counts as "no
+    /// key" and is logged without it.
+    pub async fn for_profile(
+        self: &Arc<Self>,
+        db: &sqlx::PgPool,
+        user_id: crate::db::UserId,
+        profile_index: i16,
+    ) -> ScopedTmdb {
+        let key = match crate::db::profile_tmdb_key(db, user_id, profile_index).await {
+            Ok(key) => key,
+            Err(_) => {
+                tracing::warn!(
+                    error = "database",
+                    "TMDB-Schlüssel des Profils nicht lesbar"
+                );
+                None
+            }
+        };
+        self.scoped(key)
+    }
+
+    fn cached_meta(
+        &self,
+        id: &TitleId,
+        kind: MediaKind,
+        language: &'static str,
+    ) -> Option<Option<TitleMeta>> {
+        let key = (id.clone(), kind, language);
+        self.meta_cache.lock().unwrap().get(&key, Instant::now())
+    }
+
+    async fn meta(
+        &self,
+        api_key: &str,
+        id: &TitleId,
+        kind: MediaKind,
+        language: &'static str,
+    ) -> Option<TitleMeta> {
         if let Some(hit) = self.cached_meta(id, kind, language) {
             return hit;
         }
@@ -167,18 +263,22 @@ impl Tmdb {
             } else {
                 let _permit = self.permits.acquire().await.ok()?;
                 let (value, ttl) = match self.fetch_meta(api_key, id, kind, language).await {
-                    Some(Some(meta)) => (Some(meta), POSITIVE_TTL),
-                    Some(None) => (None, NEGATIVE_TTL),
-                    None => (None, FAILURE_TTL),
+                    Ok(Some(meta)) => (Some(meta), Some(POSITIVE_TTL)),
+                    Ok(None) => (None, Some(NEGATIVE_TTL)),
+                    Err(Failure::Failed) => (None, Some(FAILURE_TTL)),
+                    // Another key may work: nothing is remembered.
+                    Err(Failure::Unauthorized) => (None, None),
                 };
                 // Written while the slot and the title lock are held, so no
                 // waiter can miss it.
-                self.meta_cache.lock().unwrap().insert(
-                    key.clone(),
-                    value.clone(),
-                    ttl,
-                    Instant::now(),
-                );
+                if let Some(ttl) = ttl {
+                    self.meta_cache.lock().unwrap().insert(
+                        key.clone(),
+                        value.clone(),
+                        ttl,
+                        Instant::now(),
+                    );
+                }
                 value
             }
         };
@@ -193,14 +293,14 @@ impl Tmdb {
         value
     }
 
-    /// `Some(result)` when TMDB answered (a 404 is "unknown"), `None` on failure.
+    /// `Ok(result)` when TMDB answered (a 404 is "unknown").
     async fn fetch_meta(
         &self,
         api_key: &str,
         id: &TitleId,
         kind: MediaKind,
         language: &'static str,
-    ) -> Option<Option<TitleMeta>> {
+    ) -> Result<Option<TitleMeta>, Failure> {
         match id {
             TitleId::Imdb(imdb) => {
                 let body: FindResponse = self
@@ -225,7 +325,7 @@ impl Tmdb {
                         Instant::now(),
                     );
                 }
-                Some(found.and_then(FindResult::into_meta))
+                Ok(found.and_then(FindResult::into_meta))
             }
             TitleId::Tmdb(tmdb) => {
                 let kind_segment = match kind {
@@ -240,24 +340,24 @@ impl Tmdb {
                         api_key,
                     )
                     .await?;
-                Some(body.and_then(FindResult::into_meta))
+                Ok(body.and_then(FindResult::into_meta))
             }
         }
     }
 
-    /// GET `segments` with `query` and the API key: `Some(Some(body))` on
-    /// success, `Some(None)` on 404, `None` on any other failure (logged
-    /// without the URL, which carries the key).
+    /// GET `segments` with `query` and the API key: `Ok(Some(body))` on
+    /// success, `Ok(None)` on 404, otherwise the failure (logged without the
+    /// URL, which carries the key).
     async fn get_json<T: serde::de::DeserializeOwned>(
         &self,
         segments: &[&str],
         query: &[(&str, &str)],
         api_key: &str,
-    ) -> Option<Option<T>> {
+    ) -> Result<Option<T>, Failure> {
         let mut url = self.base.clone();
         url.set_query(None);
         url.path_segments_mut()
-            .ok()?
+            .map_err(|()| Failure::Failed)?
             .pop_if_empty()
             .extend(segments);
         {
@@ -271,34 +371,36 @@ impl Tmdb {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!(error = %e.without_url(), "TMDB nicht erreichbar");
-                return None;
+                return Err(Failure::Failed);
             }
         };
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Some(None);
-        }
-        if !resp.status().is_success() {
-            tracing::warn!(status = %resp.status(), "TMDB-Abfrage fehlgeschlagen");
-            return None;
+        match resp.status() {
+            reqwest::StatusCode::NOT_FOUND => return Ok(None),
+            status @ (reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN) => {
+                tracing::warn!(%status, "TMDB-Schlüssel nicht akzeptiert");
+                return Err(Failure::Unauthorized);
+            }
+            status if !status.is_success() => {
+                tracing::warn!(%status, "TMDB-Abfrage fehlgeschlagen");
+                return Err(Failure::Failed);
+            }
+            _ => {}
         }
         match resp.json().await {
-            Ok(body) => Some(Some(body)),
+            Ok(body) => Ok(Some(body)),
             Err(e) => {
                 tracing::warn!(error = %e.without_url(), "TMDB-Antwort nicht lesbar");
-                None
+                Err(Failure::Failed)
             }
         }
     }
 
-    /// TMDB id of the movie/series with this IMDb id. `None` without API key,
-    /// for unknown ids and on any failure (failures are not cached).
-    pub async fn imdb_to_tmdb(&self, imdb: &str, kind: MediaKind) -> Option<u64> {
-        let key = self.key.as_deref()?;
+    async fn imdb_to_tmdb(&self, key: &str, imdb: &str, kind: MediaKind) -> Option<u64> {
         let cache_key = (imdb.to_ascii_lowercase(), kind);
         if let Some(hit) = self.cache.lock().unwrap().get(&cache_key, Instant::now()) {
             return hit;
         }
-        let found = self.find(key, imdb, kind).await?;
+        let found = self.find(key, imdb, kind).await.ok()?;
         let ttl = if found.is_some() {
             POSITIVE_TTL
         } else {
@@ -311,8 +413,8 @@ impl Tmdb {
         Some(found).flatten()
     }
 
-    /// `Some(result)` when TMDB answered, `None` on failure.
-    async fn find(&self, key: &str, imdb: &str, kind: MediaKind) -> Option<Option<u64>> {
+    /// `Ok(result)` when TMDB answered.
+    async fn find(&self, key: &str, imdb: &str, kind: MediaKind) -> Result<Option<u64>, Failure> {
         let body: FindResponse = self
             .get_json(&["3", "find", imdb], &[("external_source", "imdb_id")], key)
             .await?
@@ -321,7 +423,7 @@ impl Tmdb {
             MediaKind::Movie => body.movie_results,
             MediaKind::Series => body.tv_results,
         };
-        Some(results.first().map(|r| r.id).filter(|id| *id > 0))
+        Ok(results.first().map(|r| r.id).filter(|id| *id > 0))
     }
 }
 

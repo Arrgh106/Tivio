@@ -39,6 +39,7 @@ use crate::providers::plex::Plex;
 use crate::providers::xtream::Xtream;
 use crate::providers::{MediaRef, StreamCandidate, StreamProvider, label};
 use crate::session;
+use crate::tmdb::ScopedTmdb;
 
 /// Hard limit for one source's whole lookup (index build, TMDB mapping,
 /// detail requests). A first index build keeps running in the background.
@@ -173,7 +174,12 @@ async fn streams_for_key(state: &AppState, key: &str, media: &MediaRef) -> Vec<V
             return Vec::new();
         }
     };
-    let lookups = assignments.iter().map(|a| lookup(state, a, media));
+    // Once per request: the profile's TMDB key (Xtream maps IMDb ids with it).
+    let tmdb = state
+        .tmdb
+        .for_profile(&state.db, profile.user_id, profile.profile_index)
+        .await;
+    let lookups = assignments.iter().map(|a| lookup(state, a, &tmdb, media));
     let results = join_all(lookups).await;
     // Assignments come in profile order; within a source, best quality first.
     assignments
@@ -230,9 +236,14 @@ async fn profile_for_key(db: &PgPool, key: &str) -> sqlx::Result<Option<KeyProfi
 
 /// Candidates of one source, highest first; empty on any failure or after
 /// [`SOURCE_TIMEOUT`] ([`COLD_SOURCE_TIMEOUT`] while its index is cold).
-async fn lookup(state: &AppState, a: &Assignment, media: &MediaRef) -> Vec<StreamCandidate> {
+async fn lookup(
+    state: &AppState,
+    a: &Assignment,
+    tmdb: &ScopedTmdb,
+    media: &MediaRef,
+) -> Vec<StreamCandidate> {
     let source_id = a.source.id;
-    let provider = match provider_for(state, a) {
+    let provider = match provider_for(state, a, tmdb.clone()) {
         Ok(Some(p)) => p,
         Ok(None) => return Vec::new(),
         Err(class) => {
@@ -276,7 +287,8 @@ pub async fn warm_indexes(
         .iter()
         .filter_map(|a| {
             let source_id = a.source.id;
-            match provider_for(state, a) {
+            // Building an index needs no IMDb mapping, so no profile key.
+            match provider_for(state, a, state.tmdb.scoped(None)) {
                 Ok(Some(provider)) => Some(tokio::spawn(async move {
                     if provider.warm().await.is_err() {
                         tracing::warn!(%source_id, "Add-on: Index konnte nicht vorab aufgebaut werden");
@@ -294,9 +306,11 @@ pub async fn warm_indexes(
 
 /// The provider for an assignment (with the access it points to): `Ok(None)`
 /// when the type has no provider; `Err(class)` for unusable stored data.
+/// `tmdb` carries the key of the requesting profile.
 fn provider_for(
     state: &AppState,
     a: &Assignment,
+    tmdb: ScopedTmdb,
 ) -> Result<Option<Box<dyn StreamProvider>>, &'static str> {
     let credential =
         AccessCredential::parse(a.source.kind, &a.credential.0).map_err(|_| "credential")?;
@@ -327,7 +341,7 @@ fn provider_for(
             public,
             user: username,
             pass: password,
-            tmdb: state.tmdb.clone(),
+            tmdb,
             cache: state.xtream_index.clone(),
             policy,
         }),

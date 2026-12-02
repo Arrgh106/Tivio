@@ -145,6 +145,23 @@ pub async fn admin_pool(db_url: &str) -> PgPool {
     pool(&admin_url(db_url)).await
 }
 
+/// Stores `key` as the TMDB key of profile `profile` of `user`, the way the
+/// apps sync it (`provider_credentials`, provider `tmdb`).
+pub async fn set_tmdb_key(db_url: &str, user: UserId, profile: i32, key: &str) {
+    let admin = pool(&admin_url(db_url)).await;
+    sqlx::query(
+        "INSERT INTO public.provider_credentials (user_id, profile_id, provider, credential_json)
+         VALUES ($1, $2, 'tmdb', jsonb_build_object('api_key', $3::text))",
+    )
+    .bind(user)
+    .bind(profile)
+    .bind(key)
+    .execute(&admin)
+    .await
+    .expect("insert TMDB key");
+    admin.close().await;
+}
+
 /// Bans a user in `auth.users` for good (100 years): a shorter ban expires
 /// while the account stays in the shared test database and would show up
 /// as active in later runs.
