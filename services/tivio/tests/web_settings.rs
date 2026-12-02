@@ -348,6 +348,24 @@ async fn tv_page_shows_categories_and_stored_values() {
     );
     assert!(html.contains(">Speichern<"), "{html}");
     assert!(!html.contains("profile-chip"), "{html}");
+    // The cards in two columns (side by side on wide screens), in order:
+    // every card in one of them, the first column not empty.
+    let form = &html[html.find(r#"<form id="settings-form""#).unwrap()..];
+    let form = &form[..form.find("</form>").unwrap()];
+    assert!(!form.contains("max-w-"), "{form}");
+    let columns = &form[form.find(r#"<div class="settings-columns">"#).unwrap()..];
+    let second = columns
+        .match_indices(r#"<div class="settings-column">"#)
+        .nth(1)
+        .unwrap()
+        .0;
+    let (first, second) = columns.split_at(second);
+    assert!(first.contains(r#"<div class="settings-group""#), "{first}");
+    assert_eq!(
+        form.matches(r#"<div class="settings-group""#).count(),
+        first.matches(r#"<div class="settings-group""#).count()
+            + second.matches(r#"<div class="settings-group""#).count()
+    );
 }
 
 #[tokio::test]

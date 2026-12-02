@@ -10,7 +10,9 @@
 <script>{{ theme_script|safe }}</script>
 <link rel="preload" href="{{ static_prefix }}/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="{{ static_prefix }}/app.css?v={{ asset_version }}">
-<link rel="icon" type="image/svg+xml" href="{{ static_prefix }}/tivio-wordmark.svg?v={{ asset_version }}">
+<link rel="icon" type="image/png" sizes="512x512" href="{{ static_prefix }}/tivio-icon.png?v={{ asset_version }}">
+<link rel="icon" type="image/svg+xml" href="{{ static_prefix }}/tivio-icon.svg?v={{ asset_version }}">
+<link rel="apple-touch-icon" href="{{ static_prefix }}/tivio-icon.png?v={{ asset_version }}">
 <script src="{{ static_prefix }}/htmx.min.js?v={{ asset_version }}" defer></script>
 <script src="{{ static_prefix }}/account-menu.js?v={{ asset_version }}" defer></script>
 </head>
@@ -18,7 +20,7 @@
 <a href="#main" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-full focus:bg-fg focus:px-4 focus:py-2 focus:text-bg">{{ t.skip_to_content }}</a>
 
 <header class="nav-header">
-  <nav aria-label="{{ t.nav_label }}" class="nav-pill{% if email.is_none() %} nav-pill-auth{% endif %}">
+  <nav aria-label="{{ t.nav_label }}" class="nav-pill">
     <a href="{{ home }}" class="nav-wordmark" aria-label="{{ t.nav_home }}">{{ wordmark|safe }}</a>
     {% if email.is_none() %}
     {% call parts::github_pill(t) %}

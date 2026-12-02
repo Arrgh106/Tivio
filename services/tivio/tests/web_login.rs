@@ -131,7 +131,7 @@ async fn login_pill_has_github_instead_of_login() {
     let html = body_text(response).await;
     let nav = &html[html.find("<nav").unwrap()..];
     let nav = &nav[..nav.find("</nav>").unwrap()];
-    assert!(nav.contains(r#"class="nav-pill nav-pill-auth""#), "{nav}");
+    assert!(nav.contains(r#"class="nav-pill">"#), "{nav}");
     assert!(!nav.contains("/manage/anmelden"), "{nav}");
     assert!(!nav.contains("nav-current"), "{nav}");
     let github = &nav[nav.find("data-nav-github").unwrap()..];
@@ -466,7 +466,8 @@ async fn static_asset_served_without_session() {
     for (file, content_type) in [
         ("app.css", "text/css"),
         ("htmx.min.js", "text/javascript"),
-        ("tivio-wordmark.svg", "image/svg+xml"),
+        ("tivio-icon.svg", "image/svg+xml"),
+        ("tivio-icon.png", "image/png"),
         ("fonts/InterVariable.woff2", "font/woff2"),
     ] {
         let response = app
@@ -725,6 +726,42 @@ fn layout_frames_of_accounts_and_root() {
     assert!(!anonymous.contains("data-account-menu"));
     assert!(!anonymous.contains(r#"href="/manage/anmelden""#));
     assert!(anonymous.contains("data-nav-github"));
+
+    // The pill is as wide as on the login page for everyone: the same class
+    // (no extra class for anonymous pages), and the width is part of it.
+    for html in [&user, &root, &anonymous] {
+        assert!(
+            html.contains(r#"<nav aria-label="Hauptnavigation" class="nav-pill">"#),
+            "{html}"
+        );
+    }
+    let css = include_str!("../tailwind.css");
+    let pill = &css[css.find("  .nav-pill {").unwrap()..];
+    let pill = &pill[..pill.find('}').unwrap()];
+    assert!(pill.contains(" w-full "), "{pill}");
+    assert!(pill.contains(" sm:max-w-md;"), "{pill}");
+    assert!(!pill.contains("sm:w-auto"), "{pill}");
+    assert!(!css.contains("nav-pill-auth"));
+
+    // Favicon: the container's icon, SVG with a PNG fallback and the PNG as
+    // the home-screen icon on every page (all pages use base.html).
+    let version = web::asset_version();
+    for html in [&user, &root, &anonymous] {
+        for link in [
+            format!(
+                r#"<link rel="icon" type="image/png" sizes="512x512" href="/manage/static/{VERSION}/tivio-icon.png?v={version}">"#
+            ),
+            format!(
+                r#"<link rel="icon" type="image/svg+xml" href="/manage/static/{VERSION}/tivio-icon.svg?v={version}">"#
+            ),
+            format!(
+                r#"<link rel="apple-touch-icon" href="/manage/static/{VERSION}/tivio-icon.png?v={version}">"#
+            ),
+        ] {
+            assert!(html.contains(&link), "{link}: {html}");
+        }
+        assert!(!html.contains("tivio-wordmark.svg"), "{html}");
+    }
 }
 
 #[tokio::test]

@@ -320,6 +320,15 @@ async fn shows_each_setting_once_with_device_hints() {
     let response = s.send(s.b.get(&format!("{SERVICES}?profil=1"))).await;
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_text(response).await;
+    // The service cards in the two columns of wide screens, TMDB first.
+    let columns = &html[html.find(r#"<div class="settings-columns">"#).unwrap()..];
+    let second = columns
+        .match_indices(r#"<div class="settings-column">"#)
+        .nth(1)
+        .unwrap()
+        .0;
+    assert!(columns[..second].contains(r#"name="feld" value="tmdb_enabled""#));
+    assert!(columns[second..].contains(r#"<div class="settings-group""#));
     for id in [
         "tmdb_enabled",
         "tmdb_language",

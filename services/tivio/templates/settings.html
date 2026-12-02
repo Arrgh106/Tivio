@@ -72,9 +72,18 @@
       <h2 class="text-xl font-semibold">{{ section.label }}</h2>
       {% if let Some(help) = section.help %}<p class="mt-1 text-sm text-muted">{{ help }}</p>{% endif %}
     </header>
-    {% for group in section.groups %}
-    {% include "settings_group.html" %}
-    {% endfor %}
+    <div class="settings-columns">
+      <div class="settings-column">
+        {% for group in section.groups %}{% if loop.index0 < section.split %}
+        {% include "settings_group.html" %}
+        {% endif %}{% endfor %}
+      </div>
+      <div class="settings-column">
+        {% for group in section.groups %}{% if loop.index0 >= section.split %}
+        {% include "settings_group.html" %}
+        {% endif %}{% endfor %}
+      </div>
+    </div>
   </section>
   {% endfor %}
   <div class="flex justify-end">

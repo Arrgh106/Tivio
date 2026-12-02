@@ -830,7 +830,7 @@ async fn asset_links_carry_content_hash() {
     .await;
     let version = web::asset_version();
     assert_eq!(version.len(), 12);
-    for file in ["app.css", "htmx.min.js", "tivio-wordmark.svg"] {
+    for file in ["app.css", "htmx.min.js", "tivio-icon.svg", "tivio-icon.png"] {
         assert!(
             html.contains(&format!("/{file}?v={version}\"")),
             "{file}: {html}"

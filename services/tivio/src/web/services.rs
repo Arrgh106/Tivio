@@ -47,8 +47,8 @@ use serde_json::{Value, json};
 use super::layout::{self, Nav};
 use super::settings::{
     CategoryTab, Cond, CredentialRows, FieldView, GroupView, KeyChange, PartView, Row, Shown,
-    ShownOption, Snapshot, Submitted, credential_rows, field_view, key_change, message, push_keys,
-    reapplied, submitted_change, user_changed,
+    ShownOption, Snapshot, Submitted, column_split, credential_rows, field_view, key_change,
+    message, push_keys, reapplied, submitted_change, user_changed,
 };
 use super::sync::{self, SyncPage, SyncRequest, UserApi};
 use crate::AppState;
@@ -875,10 +875,11 @@ impl<'a> Ctx<'a> {
                 Item::Key(_) => None,
             })
             .collect();
-        let groups = groups
+        let groups: Vec<GroupView> = groups
             .iter()
             .map(|g| self.group_view(g, shown, &keys, &in_form))
             .collect();
+        let split = column_split(&groups);
         let profil = self.page.profil;
         let categories = services::sections()
             .iter()
@@ -909,6 +910,7 @@ impl<'a> Ctx<'a> {
                 .replace("{name}", &self.page.profile().name),
             categories,
             groups,
+            split,
             missing,
             static_prefix: super::STATIC_PREFIX,
             asset_version: super::asset_version(),
@@ -942,6 +944,8 @@ struct ServicesTemplate<'a> {
     subtitle: String,
     categories: Vec<CategoryTab>,
     groups: Vec<GroupView>,
+    /// The first `split` groups form the first column on wide screens.
+    split: usize,
     /// Hints for devices without a snapshot.
     missing: Vec<&'static str>,
     static_prefix: &'static str,

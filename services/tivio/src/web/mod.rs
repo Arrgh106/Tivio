@@ -113,9 +113,14 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../assets/htmx.min.js"),
     ),
     (
-        "tivio-wordmark.svg",
+        "tivio-icon.svg",
         "image/svg+xml",
-        include_bytes!("../../assets/tivio-wordmark.svg"),
+        include_bytes!("../../assets/tivio-icon.svg"),
+    ),
+    (
+        "tivio-icon.png",
+        "image/png",
+        include_bytes!("../../assets/tivio-icon.png"),
     ),
     (
         "fonts/InterVariable.woff2",

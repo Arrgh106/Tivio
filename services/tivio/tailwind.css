@@ -161,27 +161,19 @@
     @apply pointer-events-none fixed inset-x-0 top-0 z-40 flex justify-center px-4 py-4 sm:px-6;
   }
   .nav-pill {
-    @apply pointer-events-auto relative flex w-full min-w-0 items-center gap-1 rounded-pill border border-nav-border bg-nav p-2 text-nav-fg sm:w-auto;
+    @apply pointer-events-auto relative flex w-full min-w-0 items-center gap-1 rounded-pill border border-nav-border bg-nav p-2 text-nav-fg sm:max-w-md;
     box-shadow: var(--shadow-nav);
     backdrop-filter: blur(18px);
   }
-  /* Below `sm` the pill spans the width: the wordmark stays left and pushes
-     everything after it into one group at the right end. From `sm` on the
-     pill is shrink-wrapped and centred, so the auto margin has no effect. */
+  /* The pill spans the width below `sm`, from `sm` on it is centred and as
+     wide as the login form (.auth-shell), on every page: the wordmark stays
+     left and pushes everything after it into one group at the right end. */
   .nav-wordmark {
-    @apply mr-auto flex shrink-0 items-center rounded-pill px-2 py-1 transition-colors hover:bg-white/5 sm:mr-0;
+    @apply mr-auto flex shrink-0 items-center rounded-pill px-2 py-1 transition-colors hover:bg-white/5;
   }
   /* Height of the Nuvio wordmark's letters, not of its icon. */
   .nav-wordmark svg {
     @apply h-7 w-auto py-0.5;
-  }
-  /* Anonymous pages (login, setup, invitation): the pill is as wide as the
-     form column below it (.auth-shell), wordmark left, the rest right. */
-  .nav-pill-auth {
-    @apply sm:w-full sm:max-w-md;
-  }
-  .nav-pill-auth .nav-wordmark {
-    @apply sm:mr-auto;
   }
   /* GitHub in that pill, like the entry of the account menu. */
   .nav-github {
@@ -1025,17 +1017,33 @@
   .settings-tab-active {
     @apply bg-fg text-bg hover:bg-fg hover:text-bg;
   }
-  /* The form of a settings page: narrow enough that a setting's name and
-     its control stay close together on wide screens. */
+  /* The form of a settings page spans the content column, flush with the
+     page head and the tabs. */
   .settings-form {
-    @apply max-w-[56rem] space-y-6;
+    @apply space-y-6;
+  }
+  /* The cards in two columns on wide screens (from 2xl the content column is
+     72rem), one below that. The server splits them (column_split): the
+     first column is read top to bottom, then the second, and a card whose
+     rows are shown or hidden while editing never moves to the other column
+     (CSS columns would rebalance). An empty column takes no room. */
+  .settings-columns {
+    @apply grid items-start gap-6 2xl:grid-cols-2;
+  }
+  .settings-column {
+    @apply grid min-w-0 gap-6;
+  }
+  .settings-column:not(:has(> .settings-group:not([hidden]))) {
+    @apply hidden;
   }
   .settings-section {
     @apply space-y-4;
   }
-  /* A group as a calm card, like .device-panel; rows divided by hairlines. */
+  /* A group as a calm card, like .device-panel; rows divided by hairlines.
+     A size container: rows, tick tiles and option grids follow the card's
+     width (one or two columns), not the viewport's. */
   .settings-group {
-    @apply overflow-hidden rounded-2xl bg-surface;
+    @apply @container overflow-hidden rounded-2xl bg-surface;
   }
   .settings-group-head {
     @apply px-4 pt-4 pb-1 sm:px-5;
@@ -1059,7 +1067,7 @@
   }
   /* Tick tiles (compact on/off settings) side by side. */
   .settings-tiles {
-    @apply grid grid-cols-1 gap-2 px-4 pt-2 pb-4 sm:grid-cols-2 sm:px-5 lg:grid-cols-3;
+    @apply grid grid-cols-1 gap-2 px-4 pt-2 pb-4 sm:px-5 @md:grid-cols-2 @3xl:grid-cols-3;
   }
   .setting-tile {
     @apply min-w-0 gap-1;
@@ -1092,15 +1100,15 @@
     @apply font-mono text-[0.8125rem];
   }
   .setting-row {
-    @apply grid min-w-0 gap-x-6 gap-y-3 px-4 py-3.5 sm:px-5 md:grid-cols-[minmax(0,1fr)_minmax(13rem,18rem)] md:items-center;
+    @apply grid min-w-0 gap-x-6 gap-y-3 px-4 py-3.5 sm:px-5 @lg:grid-cols-[minmax(0,1fr)_minmax(13rem,18rem)] @lg:items-center;
   }
   /* Access keys: a tall control, the label stays at the top. */
   .setting-row:has(.settings-secret) {
-    @apply md:items-start;
+    @apply @lg:items-start;
   }
   /* Long option lists and text areas: the control below the label. */
   .setting-row-wide {
-    @apply md:grid-cols-1;
+    @apply @lg:grid-cols-1;
   }
   .setting-row-error {
     @apply bg-danger-bg;
@@ -1206,7 +1214,7 @@
   }
   /* Options with a description sit in two columns. */
   .tile-grid:has(.tile-help) {
-    @apply grid grid-cols-1 sm:grid-cols-2;
+    @apply grid grid-cols-1 @md:grid-cols-2;
   }
   .tile {
     @apply relative flex min-w-28 cursor-pointer flex-col gap-0.5 rounded-lg border border-fg/10 bg-panel/70 px-3 py-2 text-left text-sm font-semibold text-fg/70 transition-colors hover:border-fg/30 hover:text-fg dark:bg-black/20;

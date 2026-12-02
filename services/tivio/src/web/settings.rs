@@ -572,6 +572,7 @@ impl<'a> Ctx<'a> {
                     label: category.label(lang),
                     help: category.help(lang),
                     hidden: groups.iter().all(|g| g.hidden),
+                    split: column_split(&groups),
                     groups,
                 });
             }
@@ -1353,6 +1354,8 @@ struct SectionView {
     label: &'static str,
     help: Option<&'static str>,
     groups: Vec<GroupView>,
+    /// The first `split` groups form the first column on wide screens.
+    split: usize,
     /// Every setting in it is hidden.
     hidden: bool,
 }
@@ -1379,6 +1382,53 @@ impl GroupView {
             parts,
         }
     }
+}
+
+impl GroupView {
+    /// Rough height of the card as shown now, in rows: the head counts as
+    /// one, a text area or a wide option list as three, two tick tiles as
+    /// one. Hidden settings count nothing.
+    fn weight(&self) -> usize {
+        if self.hidden {
+            return 0;
+        }
+        let parts: usize = self
+            .parts
+            .iter()
+            .filter(|p| !p.hidden)
+            .map(|p| {
+                let shown = p.fields.iter().filter(|f| !f.hidden);
+                let rows = if p.compact {
+                    shown.count().div_ceil(2)
+                } else {
+                    shown.map(|f| if f.wide { 3 } else { 1 }).sum()
+                };
+                rows + usize::from(p.label.is_some())
+            })
+            .sum();
+        1 + parts
+    }
+}
+
+/// Where the cards of a page or section are split into two columns on wide
+/// screens: the first column takes the first groups, so the reading order
+/// stays top to bottom, then the second column. Chosen so that the taller
+/// column is as short as possible (ties: the first column the longer one).
+/// Fixed when the page is rendered, so showing or hiding settings while
+/// editing never moves a card to the other column.
+pub(super) fn column_split(groups: &[GroupView]) -> usize {
+    let weights: Vec<usize> = groups.iter().map(GroupView::weight).collect();
+    let total: usize = weights.iter().sum();
+    let mut best = (usize::MAX, groups.len());
+    let mut left = 0;
+    for (i, w) in weights.iter().enumerate() {
+        left += w;
+        let taller = left.max(total - left);
+        if taller <= best.0 {
+            best = (taller, i + 1);
+        }
+    }
+    best.1
 }
 
 /// A subsection of a group: rows, or tick tiles side by side (`compact`).
@@ -1559,5 +1609,69 @@ mod tests {
             rule.as_deref(),
             Some(r#"[[{"name":"a","op":"truthy","value":null}]]"#)
         );
+    }
+
+    fn field(wide: bool, hidden: bool) -> FieldView {
+        FieldView {
+            name: String::new(),
+            id: String::new(),
+            label: "",
+            help: None,
+            note: None,
+            badge: None,
+            widget: "toggle",
+            checked: false,
+            value: String::new(),
+            options: Vec::new(),
+            error: None,
+            unit: "",
+            range: None,
+            maxlen: 0,
+            secret_stored: false,
+            all_profiles: false,
+            all_checked: false,
+            advanced: false,
+            empty_hint: None,
+            originals: Vec::new(),
+            wide,
+            compact: false,
+            hidden,
+            show_if: None,
+        }
+    }
+
+    /// A card with `rows` shown rows (and `hidden` hidden ones).
+    fn group(rows: usize, hidden: usize) -> GroupView {
+        let fields = (0..rows)
+            .map(|_| field(false, false))
+            .chain((0..hidden).map(|_| field(false, true)))
+            .collect();
+        GroupView::new("", None, vec![PartView::new(None, false, fields)])
+    }
+
+    #[test]
+    fn cards_are_split_into_two_even_columns_in_order() {
+        assert_eq!(column_split(&[]), 0);
+        // One card: the first column, the second stays empty.
+        assert_eq!(column_split(&[group(5, 0)]), 1);
+        // 4+1 | 3+1 is better than 4+1+3+1 | 2+1.
+        assert_eq!(column_split(&[group(4, 0), group(3, 0), group(2, 0)]), 1);
+        // A tall first card stands alone, the rest go right.
+        assert_eq!(
+            column_split(&[group(9, 0), group(2, 0), group(2, 0), group(3, 0)]),
+            1
+        );
+        // Even: the first column takes the extra card.
+        assert_eq!(column_split(&[group(1, 0), group(2, 0), group(1, 0)]), 2);
+        // Hidden settings count nothing: as shown now.
+        assert_eq!(column_split(&[group(1, 8), group(2, 0), group(1, 0)]), 2);
+        assert_eq!(column_split(&[group(0, 8), group(3, 0), group(3, 0)]), 2);
+        // A wide row (text area, long option list) counts as three.
+        let wide = GroupView::new(
+            "",
+            None,
+            vec![PartView::new(None, false, vec![field(true, false)])],
+        );
+        assert_eq!(column_split(&[wide, group(1, 0), group(1, 0)]), 1);
     }
 }
