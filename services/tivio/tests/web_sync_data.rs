@@ -1837,37 +1837,46 @@ async fn delete_all_sends_stored_keys_and_reports_leftovers() {
 
 /// Library rows show their own poster and description; TMDB is asked only
 /// for a row without name or poster, and only fills what is missing.
+fn library_meta_rows() -> Value {
+    json!([
+        {"content_id": "tt27419420", "content_type": "movie", "name": "Street Fighter (Addon)",
+         "poster": "https://images.example.org/sf.jpg", "description": "English add-on text.",
+         "added_at": 1_795_000_000_000_i64},
+        {"content_id": "tt0903747", "content_type": "series", "name": "",
+         "poster": null, "description": null, "added_at": 1_794_000_000_000_i64},
+        {"content_id": "tt0816692", "content_type": "movie", "name": "Interstellar",
+         "poster": "javascript:alert(1)", "description": "Eigene Beschreibung.",
+         "added_at": 1_793_000_000_000_i64},
+        {"content_id": "tt0133093", "content_type": "movie", "name": "Matrix (Addon)",
+         "poster": "https://images.example.org/matrix.jpg", "description": "Vom Add-on.",
+         "added_at": 1_792_500_000_000_i64},
+        {"content_id": "kitsu:1", "content_type": "series", "name": "",
+         "poster": "http://insecure.example.org/p.jpg", "added_at": 1_792_000_000_000_i64}
+    ])
+}
+
+/// Library cards show TMDB's title, poster and overview like progress and
+/// watched; the add-on's stored values only where TMDB has nothing.
 #[tokio::test]
-async fn library_cards_use_stored_metadata_and_tmdb_only_for_gaps() {
-    let Some(s) = setup_with_tmdb("library_cards_use_stored_metadata_and_tmdb_only_for_gaps").await
-    else {
+async fn library_cards_show_tmdb_metadata_over_stored() {
+    let Some(s) = setup_with_tmdb("library_cards_show_tmdb_metadata_over_stored").await else {
         return;
     };
     s.profiles().await;
     s.rpc(
         "sync_pull_library",
         json!({"p_limit": 500, "p_offset": 0, "p_profile_id": 1}),
-        json!([
-            {"content_id": "tt0133093", "content_type": "movie", "name": "Matrix (Addon)",
-             "poster": "https://images.example.org/matrix.jpg", "description": "Vom Add-on.",
-             "added_at": 1_795_000_000_000_i64},
-            {"content_id": "tt0903747", "content_type": "series", "name": "",
-             "poster": null, "description": null, "added_at": 1_794_000_000_000_i64},
-            {"content_id": "tt0816692", "content_type": "movie", "name": "Interstellar",
-             "poster": "javascript:alert(1)", "description": "Eigene Beschreibung.",
-             "added_at": 1_793_000_000_000_i64},
-            {"content_id": "kitsu:1", "content_type": "series", "name": "",
-             "poster": "http://insecure.example.org/p.jpg", "added_at": 1_792_000_000_000_i64}
-        ]),
+        library_meta_rows(),
     )
     .await;
-    // Complete row: never asked.
-    Mock::given(method("GET"))
-        .and(path("/3/find/tt0133093"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(0)
-        .mount(&s.tmdb)
-        .await;
+    tmdb_find(
+        &s,
+        "tt27419420",
+        "movie_results",
+        json!({"id": 1, "title": "Street Fighter", "poster_path": "/sf.jpg",
+               "overview": "Deutsche Beschreibung."}),
+    )
+    .await;
     tmdb_find(
         &s,
         "tt0903747",
@@ -1875,54 +1884,172 @@ async fn library_cards_use_stored_metadata_and_tmdb_only_for_gaps() {
         json!({"id": 1396, "name": "Breaking Bad", "poster_path": "/bb.jpg", "overview": "Von TMDB."}),
     )
     .await;
+    // TMDB knows the title, but has no poster or overview in the language.
     tmdb_find(
         &s,
-        "tt0816692",
+        "tt0133093",
         "movie_results",
-        json!({"id": 157336, "title": "Interstellar (TMDB)", "poster_path": "/i.jpg",
-               "overview": "TMDB-Beschreibung."}),
+        json!({"id": 603, "title": "Matrix", "poster_path": null, "overview": ""}),
     )
     .await;
+    // TMDB fails: the stored values.
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0816692"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&s.tmdb)
+        .await;
+    s.forbid_rpc("sync_push_library_items").await;
 
     let html = body_text(s.send(s.b.get("/manage/bibliothek")).await).await;
+    // TMDB wins over the add-on's name, poster and English text.
     assert!(
-        html.contains(r#"class="media-title">Matrix (Addon)</h2>"#),
+        html.contains(r#"class="media-title">Street Fighter</h2>"#),
         "{html}"
     );
     assert!(
-        html.contains(r#"src="https://images.example.org/matrix.jpg" alt="""#),
+        html.contains("https://image.tmdb.org/t/p/w185/sf.jpg"),
         "{html}"
     );
-    assert!(html.contains("Vom Add-on."), "{html}");
-    // No name: TMDB title, poster and overview.
+    assert!(html.contains("Deutsche Beschreibung."), "{html}");
+    assert!(!html.contains("Street Fighter (Addon)"), "{html}");
+    assert!(!html.contains("images.example.org/sf.jpg"), "{html}");
+    assert!(!html.contains("English add-on text."), "{html}");
+    // No name stored: TMDB as before.
     assert!(
         html.contains(r#"class="media-title">Breaking Bad</h2>"#),
         "{html}"
     );
+    assert!(html.contains("Von TMDB."), "{html}");
+    // TMDB without poster and overview: those stay the stored ones.
     assert!(
-        html.contains("https://image.tmdb.org/t/p/w185/bb.jpg"),
+        html.contains(r#"class="media-title">Matrix</h2>"#),
         "{html}"
     );
-    assert!(html.contains("Von TMDB."), "{html}");
-    // Unusable poster: TMDB's; the stored name and description win.
+    assert!(
+        html.contains(r#"src="https://images.example.org/matrix.jpg""#),
+        "{html}"
+    );
+    assert!(html.contains("Vom Add-on."), "{html}");
+    // TMDB failed: stored name and description, the unusable poster not.
     assert!(!html.contains("javascript:"), "{html}");
     assert!(
         html.contains(r#"class="media-title">Interstellar</h2>"#),
         "{html}"
     );
-    assert!(
-        html.contains("https://image.tmdb.org/t/p/w185/i.jpg"),
-        "{html}"
-    );
     assert!(html.contains("Eigene Beschreibung."), "{html}");
-    assert!(!html.contains("TMDB-Beschreibung."), "{html}");
-    // Not a TMDB id, http poster refused: the id and the type box.
+    // Not a TMDB id: the id.
     assert!(!html.contains("insecure.example.org"), "{html}");
     assert!(
         html.contains(r#"class="media-title">kitsu:1</h2>"#),
         "{html}"
     );
     assert!(html.contains("Hinzugefügt: "), "{html}");
+}
+
+/// Without a TMDB key the library shows the stored values and asks nobody.
+#[tokio::test]
+async fn library_without_tmdb_shows_the_stored_values() {
+    let Some(s) = setup("library_without_tmdb_shows_the_stored_values").await else {
+        return;
+    };
+    s.profiles().await;
+    s.rpc(
+        "sync_pull_library",
+        json!({"p_limit": 500, "p_offset": 0, "p_profile_id": 1}),
+        library_meta_rows(),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&s.tmdb)
+        .await;
+    let html = body_text(s.send(s.b.get("/manage/bibliothek")).await).await;
+    assert!(
+        html.contains(r#"class="media-title">Street Fighter (Addon)</h2>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"src="https://images.example.org/sf.jpg""#),
+        "{html}"
+    );
+    assert!(html.contains("English add-on text."), "{html}");
+    assert!(
+        html.contains(r#"class="media-title">tt0903747</h2>"#),
+        "{html}"
+    );
+}
+
+/// The profile's TMDB language setting decides the language of TMDB's
+/// data (mobile before TV); without one the UI language.
+#[tokio::test]
+async fn tmdb_data_follows_the_profiles_language_setting() {
+    let Some(s) = setup_with_tmdb("tmdb_data_follows_the_profiles_language_setting").await else {
+        return;
+    };
+    s.profiles().await;
+    let typed = |v: &str| json!({"features": {"tmdb_settings": {"tmdb_language": {"type": "string", "value": v}}}});
+    let snapshot = |profil: i16, platform: &str, blob: Option<Value>| {
+        let answer = match blob {
+            Some(blob) => json!([{"settings_json": blob, "updated_at": "2026-12-01T10:00:00Z"}]),
+            None => json!([]),
+        };
+        (
+            json!({"p_platform": platform, "p_profile_id": profil}),
+            answer,
+        )
+    };
+    // Profile 1: mobile „en“, TV „de“ (mobile wins). Profile 2: TV „de“
+    // only. Profile 3: no setting.
+    for (profil, platform, blob) in [
+        (1, "mobile", Some(typed("en"))),
+        (1, "tv", Some(typed("de"))),
+        (2, "mobile", None),
+        (2, "tv", Some(typed("de"))),
+        (3, "mobile", Some(json!({"version": 1}))),
+        (3, "tv", None),
+    ] {
+        let (args, answer) = snapshot(profil, platform, blob);
+        s.rpc("sync_pull_profile_settings_blob", args, answer).await;
+    }
+    for profil in [1, 2, 3] {
+        s.rpc(
+            "sync_pull_watched_items",
+            json!({"p_page": 1, "p_page_size": 50, "p_profile_id": profil}),
+            json!([{"content_id": "tt0133093", "content_type": "movie",
+                    "watched_at": 1_795_000_000_000_i64}]),
+        )
+        .await;
+        mount_watched_count(&s, profil as u8, 1).await;
+    }
+    for (language, overview) in [
+        ("en", "Neo wakes up."),
+        ("de", "Neo erwacht."),
+        ("de-DE", "Neo erwacht (UI)."),
+    ] {
+        Mock::given(method("GET"))
+            .and(path("/3/find/tt0133093"))
+            .and(query_param("language", language))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "movie_results": [{"id": 603, "title": "Matrix", "overview": overview}]
+            })))
+            .expect(1)
+            .mount(&s.tmdb)
+            .await;
+    }
+    for (profil, overview) in [
+        (1, "Neo wakes up."),
+        (2, "Neo erwacht."),
+        (3, "Neo erwacht (UI)."),
+    ] {
+        let html = body_text(
+            s.send(s.b.get(&format!("/manage/gesehen?profil={profil}")))
+                .await,
+        )
+        .await;
+        assert!(html.contains(overview), "{profil}: {html}");
+    }
 }
 
 /// Watched cards: TMDB poster and overview; a stored title wins; without

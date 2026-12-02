@@ -28,14 +28,19 @@
 //! finds nothing; a round that brings no key not already deleted, or too
 //! many rounds, is reported as incomplete instead of succeeding silently.
 //!
-//! Entries are shown as cards with poster, title and overview. Progress
-//! and watched rows only carry ids (watched rows sometimes a title), so
-//! these pages look the metadata up at TMDB (`tt…` and `tmdb:…` ids, with the
-//! TMDB key of the profile, cached in memory by [`crate::tmdb::Tmdb`]);
-//! library rows carry name, poster and description themselves and are looked
-//! up only when name or poster is missing. A page waits at most
-//! [`META_WAIT`] for TMDB; an entry without metadata (no API key, TMDB
-//! unreachable, unknown id) shows its id.
+//! Entries are shown as cards with poster, title and overview, looked up at
+//! TMDB (`tt…` and `tmdb:…` ids, with the TMDB key of the profile, cached
+//! in memory by [`crate::tmdb::Tmdb`] per language) like the apps do. The
+//! language is the profile's TMDB setting (`tmdb_settings.tmdb_language`,
+//! „Sprache“ on Services: the mobile snapshot's, else the TV one's; both
+//! read once per page, alongside the TMDB key), otherwise the UI language.
+//! Progress and watched rows only carry ids (watched rows sometimes a
+//! title, which wins over TMDB's). Library rows carry name, poster and
+//! description from the add-on; TMDB's title, poster and overview are shown
+//! instead, the stored ones only when TMDB has none (no API key, no answer
+//! in time, unknown id, not a TMDB id). Only the display changes: stored
+//! library rows are never rewritten. A page waits at most [`META_WAIT`] for
+//! TMDB; an entry without any metadata shows its id.
 //!
 //! The progress list hides completed entries (≥ 85 %) by default like the
 //! dashboard; `?ausblenden=0` shows them.
@@ -54,9 +59,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::layout;
+use super::settings::Snapshot;
 use super::sync::{self, SyncPage, SyncRequest, UserApi};
 use crate::AppState;
 use crate::i18n::{Lang, Texts};
+use crate::settings_schema::{self as schema, Platform};
 use crate::sync_api::SyncError;
 use crate::time::{self, LocalTimeError};
 use crate::tmdb::{MediaKind, ScopedTmdb, TitleId, TitleMeta};
@@ -198,17 +205,19 @@ async fn run(section: Section, req: &SyncRequest, api: &UserApi<'_>, op: Op) -> 
         Ok(page) => page,
         Err(response) => return *response,
     };
-    // Once per page load: the TMDB key of the shown profile.
-    let tmdb = req
-        .state
-        .tmdb
-        .for_profile(&req.state.db, req.account.user_id, page.profil)
-        .await;
+    // Once per page load: the TMDB key and language of the shown profile.
+    let (tmdb, language) = tokio::join!(
+        req.state
+            .tmdb
+            .for_profile(&req.state.db, req.account.user_id, page.profil),
+        profile_language(api, page.profil),
+    );
     let ctx = Ctx {
         section,
         page,
         tz: &req.state.config.timezone,
         tmdb,
+        language: language.unwrap_or_else(|| tmdb_language(req.lang)),
     };
     match op {
         Op::Show(view) => {
@@ -404,6 +413,8 @@ struct Ctx<'a> {
     tz: &'a TimeZone,
     /// TMDB with the key of the shown profile.
     tmdb: ScopedTmdb,
+    /// TMDB's `language` for this page (see [`profile_language`]).
+    language: &'static str,
 }
 
 /// Why "delete all" did not finish.
@@ -970,7 +981,7 @@ impl<'a> Ctx<'a> {
             return;
         }
         let wanted = cards.iter().filter_map(|c| c.lookup.clone()).collect();
-        let metas = lookup_meta(&self.tmdb, wanted, tmdb_language(self.lang()), META_WAIT).await;
+        let metas = lookup_meta(&self.tmdb, wanted, self.language, META_WAIT).await;
         for card in &mut cards {
             if let Some(meta) = card.lookup.as_ref().and_then(|key| metas.get(key)) {
                 card.apply(meta);
@@ -1398,6 +1409,76 @@ fn tmdb_language(lang: Lang) -> &'static str {
     }
 }
 
+/// Where the apps store the TMDB language (TV and mobile alike).
+const TMDB_LANGUAGE_PATH: &str = "tmdb_settings.tmdb_language";
+
+/// The profile's TMDB language: the one stored in the mobile snapshot, else
+/// in the TV one ([`normal_language`]); `None` when neither stores one, it
+/// is not valid or the snapshots cannot be read.
+async fn profile_language(api: &UserApi<'_>, profil: i16) -> Option<&'static str> {
+    let (mobile, tv) = tokio::join!(
+        Snapshot::pull(api, Platform::Mobile, profil),
+        Snapshot::pull(api, Platform::Tv, profil),
+    );
+    stored_language(
+        mobile.ok().map(|s| s.blob).as_ref(),
+        tv.ok().map(|s| s.blob).as_ref(),
+    )
+}
+
+/// The TMDB language of the snapshots (mobile first).
+fn stored_language(mobile: Option<&Value>, tv: Option<&Value>) -> Option<&'static str> {
+    let stored = [(Platform::Mobile, mobile), (Platform::Tv, tv)]
+        .into_iter()
+        .find_map(|(platform, blob)| {
+            match schema::stored(platform.schema(), TMDB_LANGUAGE_PATH, blob?)? {
+                Value::String(s) if !s.trim().is_empty() => Some(s),
+                _ => None,
+            }
+        })?;
+    normal_language(&stored)
+}
+
+/// `value` as TMDB expects it (`de`, `pt-BR`), if it is a language the apps
+/// offer: two letters, optionally `-` (or `_`) and a two-letter region.
+fn normal_language(value: &str) -> Option<&'static str> {
+    static KNOWN: std::sync::OnceLock<HashMap<String, &'static str>> = std::sync::OnceLock::new();
+    let known = KNOWN.get_or_init(|| {
+        [Platform::Mobile, Platform::Tv]
+            .into_iter()
+            .filter_map(|p| p.schema().field(TMDB_LANGUAGE_PATH))
+            .flat_map(|field| &field.options)
+            .filter_map(|c| language_form(c.value.as_str()?))
+            .map(|form| (form.to_ascii_lowercase(), form))
+            .collect::<HashMap<_, _>>()
+            .into_iter()
+            .map(|(key, form)| (key, &*Box::leak(form.into_boxed_str())))
+            .collect()
+    });
+    known
+        .get(&language_form(value)?.to_ascii_lowercase())
+        .copied()
+}
+
+/// `xx` or `xx-YY` from two letters with an optional two-letter region.
+fn language_form(value: &str) -> Option<String> {
+    let value = value.trim();
+    let (language, region) = match value.split_once(['-', '_']) {
+        Some((language, region)) => (language, Some(region)),
+        None => (value, None),
+    };
+    let letters = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic());
+    if !letters(language) || !region.is_none_or(letters) {
+        return None;
+    }
+    let mut form = language.to_ascii_lowercase();
+    if let Some(region) = region {
+        form.push('-');
+        form.push_str(&region.to_ascii_uppercase());
+    }
+    Some(form)
+}
+
 /// What a content type is looked up as; other types are not looked up.
 fn media_kind(content_type: &str) -> Option<MediaKind> {
     match content_type.trim().to_ascii_lowercase().as_str() {
@@ -1469,6 +1550,8 @@ struct Card {
     overview: String,
     /// The TMDB lookup this card wants, if any.
     lookup: Option<(TitleId, MediaKind)>,
+    /// TMDB's title, poster and overview win over the stored ones.
+    tmdb_first: bool,
 }
 
 impl Card {
@@ -1499,11 +1582,33 @@ impl Card {
             poster,
             overview,
             lookup,
+            tmdb_first: false,
         }
     }
 
-    /// Fills what the row does not have from TMDB; stored values win.
+    /// Shows TMDB's metadata instead of the stored one, as far as TMDB has
+    /// it.
+    fn tmdb_first(mut self) -> Card {
+        self.tmdb_first = true;
+        self
+    }
+
+    /// Fills what the row does not have from TMDB (stored values win), or
+    /// with [`Card::tmdb_first`] replaces what TMDB has.
     fn apply(&mut self, meta: &TitleMeta) {
+        if self.tmdb_first {
+            if !meta.title.trim().is_empty() {
+                self.heading = meta.title.clone();
+                self.has_title = true;
+            }
+            if meta.poster.is_some() {
+                self.poster = meta.poster.clone();
+            }
+            if !meta.overview.trim().is_empty() {
+                self.overview = meta.overview.clone();
+            }
+            return;
+        }
         if !self.has_title {
             self.heading = meta.title.clone();
             self.has_title = true;
@@ -1604,8 +1709,6 @@ impl LibraryView {
     fn new(row: &LibraryRow, lang: Lang, tz: &TimeZone) -> LibraryView {
         let name = row.name.as_deref().unwrap_or("").trim();
         let poster = stored_poster(row.poster.as_deref());
-        // The row usually has it all; TMDB only fills a missing name or poster.
-        let look_up = name.is_empty() || poster.is_none();
         LibraryView {
             content_id: row.content_id.clone(),
             content_type: row.content_type.clone(),
@@ -1617,8 +1720,11 @@ impl LibraryView {
                 name,
                 poster,
                 stored_text(row.description.as_deref(), DESCRIPTION_MAX_CHARS),
-                look_up,
-            ),
+                true,
+            )
+            // Like progress and watched: what the apps show, in the
+            // profile's language; the add-on's data only as a fallback.
+            .tmdb_first(),
         }
     }
 }
@@ -1943,6 +2049,27 @@ mod tests {
         assert_eq!(entry["progress_key"], "tt1_s1e0");
         assert_eq!(entry["position"], 0);
         assert_eq!(entry["last_watched"], 7);
+    }
+
+    #[test]
+    fn tmdb_language_from_the_snapshots() {
+        let typed = |v: &str| json!({"features": {"tmdb_settings": {"tmdb_language": {"type": "string", "value": v}}}});
+        let (de, en) = (typed("de"), typed("en"));
+        assert_eq!(stored_language(Some(&de), Some(&en)), Some("de"));
+        assert_eq!(stored_language(Some(&json!({})), Some(&en)), Some("en"));
+        assert_eq!(stored_language(None, Some(&en)), Some("en"));
+        assert_eq!(stored_language(Some(&json!({})), None), None);
+        assert_eq!(stored_language(Some(&typed("pt_br")), None), Some("pt-BR"));
+        assert_eq!(
+            stored_language(Some(&typed(" EN-gb ")), None),
+            Some("en-GB")
+        );
+        // Not valid: the caller falls back to the UI language.
+        // Empty counts as not set.
+        assert_eq!(stored_language(Some(&typed(" ")), Some(&en)), Some("en"));
+        for bad in ["deu", "de-DEU", "es-419", "xx", "de-", "d1"] {
+            assert_eq!(stored_language(Some(&typed(bad)), Some(&en)), None, "{bad}");
+        }
     }
 
     #[test]
