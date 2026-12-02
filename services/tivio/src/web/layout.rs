@@ -34,6 +34,7 @@ pub enum Nav {
     Watched,
     TvSettings,
     MobileSettings,
+    Services,
     Sources,
     AdminOverview,
     AdminAccounts,
@@ -136,6 +137,7 @@ fn groups(t: &'static Texts, is_root: bool, active: Nav) -> Vec<NavGroup> {
                     "/manage/mobil-einstellungen",
                     t.nav_mobile_settings,
                 ),
+                link(Nav::Services, "/manage/services", t.nav_services),
             ],
         },
         NavGroup {

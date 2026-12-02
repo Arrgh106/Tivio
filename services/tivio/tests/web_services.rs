@@ -1,0 +1,930 @@
+//! The "Services" page: integrations and tracking for TV and mobile at once,
+//! and the profile's access keys (write-only). wiremock plays the gateway
+//! with both settings snapshots and the provider credentials, and checks the
+//! token and the exact payloads.
+
+mod common;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use axum::response::Response;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tivio::session::{self, SessionData, Tokens};
+use tivio::{UserId, web};
+use tower::ServiceExt;
+use wiremock::matchers::{body_json, body_partial_json, header as has_header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const TV_STAND: &str = "2026-11-27T19:17:38.512345+00:00";
+const MOBILE_STAND: &str = "2026-11-28T07:01:02.000001+00:00";
+const SERVICES: &str = "/manage/services";
+const PUSH_BLOB: &str = "sync_push_profile_settings_blob_guarded";
+const PUSH_CREDENTIALS: &str = "sync_push_provider_credentials";
+const DELETE_CREDENTIALS: &str = "sync_delete_provider_credentials";
+const SEED_CREDENTIALS: &str = "sync_seed_provider_credentials";
+
+async fn body_text(response: Response) -> String {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn location(response: &Response) -> &str {
+    response.headers()[header::LOCATION].to_str().unwrap()
+}
+
+struct Browser {
+    cookie: String,
+    csrf: String,
+    token: String,
+}
+
+fn browser(user: UserId) -> Browser {
+    let token = common::access_token(user, 3600);
+    let session = SessionData::new(Tokens {
+        access_token: token.clone(),
+        refresh_token: "rt".to_owned(),
+        expires_at: 0,
+    });
+    let set_cookie = session::session_cookie(&common::SECRET_KEY, &session);
+    Browser {
+        cookie: set_cookie.split(';').next().unwrap().to_owned(),
+        csrf: session::csrf_token(&common::SECRET_KEY, &session.session_id),
+        token,
+    }
+}
+
+impl Browser {
+    fn get(&self, uri: &str) -> Request<Body> {
+        Request::get(uri)
+            .header(header::COOKIE, &self.cookie)
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn post_raw(&self, uri: &str, csrf: Option<&str>, fields: &[(&str, &str)]) -> Request<Body> {
+        let mut form = form_urlencoded::Serializer::new(String::new());
+        if let Some(csrf) = csrf {
+            form.append_pair("csrf", csrf);
+        }
+        for (name, value) in fields {
+            form.append_pair(name, value);
+        }
+        Request::post(uri)
+            .header(header::COOKIE, &self.cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form.finish()))
+            .unwrap()
+    }
+
+    fn post(&self, uri: &str, fields: &[(&str, &str)]) -> Request<Body> {
+        self.post_raw(uri, Some(&self.csrf), fields)
+    }
+
+    fn bearer(&self) -> String {
+        format!("Bearer {}", self.token)
+    }
+}
+
+struct Setup {
+    app: Router,
+    gateway: MockServer,
+    b: Browser,
+}
+
+async fn setup(test: &str) -> Option<Setup> {
+    let db_url = common::db_url(test)?;
+    let gateway = MockServer::start().await;
+    let gotrue = MockServer::start().await;
+    let mut config = common::config(&db_url, &gotrue.uri());
+    config.gateway_url = gateway.uri();
+    let state = common::set_up(tivio::AppState::new(config, common::pool(&db_url).await));
+    let (user, _) = common::create_user(&db_url).await;
+    Some(Setup {
+        app: tivio::app(state, web::routes()),
+        gateway,
+        b: browser(user),
+    })
+}
+
+/// A TV snapshot: TMDB off in German, Trakt library from Trakt, and
+/// settings that are not Services' business.
+fn tv_blob() -> Value {
+    json!({
+        "version": 1,
+        "features": {
+            "tmdb_settings": {
+                "tmdb_enabled": {"type": "boolean", "value": false},
+                "tmdb_language": {"type": "string", "value": "de"},
+                "tmdb_modern_home_enabled": {"type": "boolean", "value": true}
+            },
+            "trakt_settings": {
+                "library_source_mode": {"type": "string", "value": "TRAKT"}
+            },
+            "theme_settings": {"amoled_mode": {"type": "boolean", "value": false}},
+            "unknown_feature": {"x": {"type": "int", "value": 5}}
+        }
+    })
+}
+
+/// A mobile snapshot: TMDB off in English; Trakt as payload JSON text with a
+/// key Tivio does not know.
+fn mobile_blob() -> Value {
+    json!({
+        "version": 4,
+        "features": {
+            "tmdb_settings": {
+                "tmdb_enabled": {"type": "boolean", "value": false},
+                "tmdb_language": {"type": "string", "value": "en"}
+            },
+            "trakt_settings_payload":
+                "{\"librarySourceMode\":\"TRAKT\",\"futureTraktKey\":\"bleibt\"}",
+            "theme_settings": {"amoled_enabled": {"type": "boolean", "value": true}}
+        }
+    })
+}
+
+impl Setup {
+    async fn profiles(&self) {
+        Mock::given(method("POST"))
+            .and(path("/rest/v1/rpc/sync_pull_profiles"))
+            .and(has_header("apikey", "anon-key"))
+            .and(has_header("authorization", self.b.bearer().as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"profile_index": 2, "name": "Kinder"}
+            ])))
+            .mount(&self.gateway)
+            .await;
+    }
+
+    /// `sync_pull_profile_settings_blob` of `platform` and `profile`
+    /// answers `blob` with `stand` (no row when `None`).
+    async fn blob(&self, platform: &str, profile: i16, blob: Option<Value>, stand: &str) {
+        let answer = match blob {
+            Some(b) => json!([{"profile_id": profile, "settings_json": b, "updated_at": stand}]),
+            None => json!([]),
+        };
+        Mock::given(method("POST"))
+            .and(path("/rest/v1/rpc/sync_pull_profile_settings_blob"))
+            .and(has_header("apikey", "anon-key"))
+            .and(has_header("authorization", self.b.bearer().as_str()))
+            .and(body_json(
+                json!({"p_platform": platform, "p_profile_id": profile}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .mount(&self.gateway)
+            .await;
+    }
+
+    /// Both snapshots of profile 1 as in [`tv_blob`] and [`mobile_blob`].
+    async fn both(&self) {
+        self.blob("tv", 1, Some(tv_blob()), TV_STAND).await;
+        self.blob("mobile", 1, Some(mobile_blob()), MOBILE_STAND)
+            .await;
+    }
+
+    /// Every guarded push of `platform` answers `status`.
+    async fn push_answers(&self, platform: &str, status: u16) {
+        let template = if status == 409 {
+            ResponseTemplate::new(409).set_body_json(json!({
+                "code": "PT409",
+                "message": "Settings changed on another device. Reload and try again."
+            }))
+        } else {
+            ResponseTemplate::new(status).set_body_json(json!("2026-11-29T08:00:00+00:00"))
+        };
+        Mock::given(method("POST"))
+            .and(path(format!("/rest/v1/rpc/{PUSH_BLOB}")))
+            .and(has_header("authorization", self.b.bearer().as_str()))
+            .and(body_partial_json(json!({"p_platform": platform})))
+            .respond_with(template)
+            .mount(&self.gateway)
+            .await;
+    }
+
+    /// `sync_pull_provider_credentials` of profile 1 answers `rows`.
+    async fn credentials(&self, rows: Value) {
+        Mock::given(method("POST"))
+            .and(path("/rest/v1/rpc/sync_pull_provider_credentials"))
+            .and(has_header("apikey", "anon-key"))
+            .and(has_header("authorization", self.b.bearer().as_str()))
+            .and(body_json(json!({"p_profile_id": 1})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(rows))
+            .mount(&self.gateway)
+            .await;
+    }
+
+    /// Exactly `times` calls of the RPC `name` with `args`.
+    async fn expect_rpc(&self, name: &str, args: Value, times: u64) {
+        Mock::given(method("POST"))
+            .and(path(format!("/rest/v1/rpc/{name}")))
+            .and(has_header("apikey", "anon-key"))
+            .and(has_header("authorization", self.b.bearer().as_str()))
+            .and(body_json(args))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(times)
+            .mount(&self.gateway)
+            .await;
+    }
+
+    /// No call of the RPC `name` at all.
+    async fn forbid_rpc(&self, name: &str) {
+        Mock::given(method("POST"))
+            .and(path(format!("/rest/v1/rpc/{name}")))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(0)
+            .mount(&self.gateway)
+            .await;
+    }
+
+    /// The bodies of the guarded pushes, in the order they were sent.
+    async fn pushes(&self) -> Vec<Value> {
+        self.gateway
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.url.path() == format!("/rest/v1/rpc/{PUSH_BLOB}"))
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect()
+    }
+
+    async fn send(&self, request: Request<Body>) -> Response {
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+}
+
+/// The text after `needle` (up to `len` bytes), to look at one row.
+fn after<'a>(html: &'a str, needle: &str, len: usize) -> &'a str {
+    let start = html
+        .find(needle)
+        .unwrap_or_else(|| panic!("{needle} missing: {html}"));
+    let end = (start + len).min(html.len());
+    let end = (end..html.len())
+        .find(|i| html.is_char_boundary(*i))
+        .unwrap_or(html.len());
+    &html[start..end]
+}
+
+// ---------------------------------------------------------------------------
+// Anzeige
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn menu_has_services() {
+    let Some(s) = setup("services_menu_has_services").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+
+    for page in [
+        "/manage/tv-einstellungen?profil=1",
+        "/manage/mobil-einstellungen?profil=1",
+        "/manage/services?profil=1",
+    ] {
+        let response = s.send(s.b.get(page)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{page}");
+        let html = body_text(response).await;
+        let system = after(&html, r#"data-nav-group="system""#, 2000);
+        let system = &system[..system[1..]
+            .find("data-nav-group=")
+            .map_or(system.len(), |i| i + 1)];
+        assert!(system.contains(r#"href="/manage/services""#), "{system}");
+        assert!(system.contains(">Services</a>"), "{system}");
+        let tv = system.find("/manage/tv-einstellungen").unwrap();
+        let mobile = system.find("/manage/mobil-einstellungen").unwrap();
+        let services = system.find("/manage/services").unwrap();
+        assert!(tv < mobile && mobile < services, "{system}");
+    }
+    let html = body_text(s.send(s.b.get("/manage/services?profil=1")).await).await;
+    assert!(
+        html.contains(
+            r#"href="/manage/services" class="side-link side-link-active" aria-current="page""#
+        ),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn shows_each_setting_once_with_device_hints() {
+    let Some(s) = setup("services_shows_each_setting_once").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+
+    let response = s.send(s.b.get(&format!("{SERVICES}?profil=1"))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    for id in [
+        "tmdb_enabled",
+        "tmdb_language",
+        "mdblist_imdb",
+        "animeskip_enabled",
+    ] {
+        let feld = format!(r#"name="feld" value="{id}""#);
+        assert_eq!(html.matches(&feld).count(), 1, "{id}: {html}");
+    }
+    // Tabs: Integrationen (active) and Tracking.
+    assert!(html.contains(">Integrationen</a>"), "{html}");
+    assert!(html.contains(">Tracking</a>"), "{html}");
+    // The mobile value wins; TV is marked as different.
+    let language = after(&html, r#"value="tmdb_language""#, 30000);
+    assert!(
+        language.contains(r#"<option value="en" selected>"#),
+        "{language}"
+    );
+    assert!(
+        !language.contains(r#"<option value="de" selected>"#),
+        "{language}"
+    );
+    let row = after(&html, r#"value="tmdb_language""#, 800);
+    assert!(row.contains("TV weicht ab"), "{row}");
+    // TMDB enabled is the same on both: no hint.
+    let row = after(&html, r#"value="tmdb_enabled""#, 800);
+    assert!(!row.contains("TV weicht ab"), "{row}");
+    assert!(!row.contains("nur TV"), "{row}");
+    // Only one device knows these.
+    let row = after(&html, "Auf der modernen Startseite", 300);
+    assert!(row.contains("nur TV"), "{row}");
+    assert!(
+        html.contains(r#"name="f:tmdb_modern_home" value="1" checked"#),
+        "{html}"
+    );
+    let row = after(&html, "Staffelposter", 300);
+    assert!(row.contains("nur Handy"), "{row}");
+    // No Trakt on this tab, and nothing Debrid anywhere.
+    assert!(!html.contains("trakt_library_source"), "{html}");
+    assert!(!html.to_lowercase().contains("debrid"), "{html}");
+    assert!(
+        !html.contains("Für TV wurde noch nichts synchronisiert"),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(r#"name="stand_tv" value="{TV_STAND}""#)),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(r#"name="stand_mobile" value="{MOBILE_STAND}""#)),
+        "{html}"
+    );
+
+    // English labels.
+    let mut request = s.b.get(&format!("{SERVICES}?profil=1"));
+    request
+        .headers_mut()
+        .insert(header::ACCEPT_LANGUAGE, "en".parse().unwrap());
+    let html = body_text(s.send(request).await).await;
+    assert!(html.contains("TV differs"), "{html}");
+    assert!(html.contains("TV only"), "{html}");
+    assert!(html.contains("Phone only"), "{html}");
+    assert!(
+        html.contains("Applies to all devices and to Tivio."),
+        "{html}"
+    );
+    assert!(html.contains(">Integrations</a>"), "{html}");
+}
+
+#[tokio::test]
+async fn tracking_tab() {
+    let Some(s) = setup("services_tracking_tab").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+
+    let response = s
+        .send(s.b.get(&format!("{SERVICES}?profil=1&kategorie=tracking")))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(
+        html.contains(r#"name="feld" value="trakt_library_source""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"name="feld" value="trakt_days_cap""#),
+        "{html}"
+    );
+    assert!(!html.contains(r#"value="tmdb_enabled""#), "{html}");
+    assert!(!html.contains(r#"name="k:"#), "{html}");
+    assert!(
+        html.contains(r#"aria-current="page">Tracking</a>"#),
+        "{html}"
+    );
+    // Mobile "TRAKT" is shown, TV agrees.
+    let row = after(&html, r#"value="trakt_library_source""#, 3000);
+    assert!(row.contains(r#"value="TRAKT" checked"#), "{row}");
+    assert!(!row.contains("TV weicht ab"), "{row}");
+    let action = format!(r#"action="{SERVICES}?profil=1&#38;kategorie=tracking""#);
+    assert!(html.contains(&action), "{html}");
+}
+
+#[tokio::test]
+async fn keys_are_write_only_and_shared() {
+    let Some(s) = setup("services_keys_are_write_only_and_shared").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([
+        {"provider": "tmdb", "credential_json": {"api_key": "tmdb-geheim-1"}},
+        {"provider": "mdblist", "credential_json": {"api_key": "md-geheim-9"}}
+    ]))
+    .await;
+    s.expect_rpc(
+        PUSH_CREDENTIALS,
+        json!({
+            "p_profile_id": 1,
+            "p_credentials": [
+                {"provider": "tmdb", "credential_json": {"api_key": "tmdb-neu-2"}}
+            ],
+            "p_origin_client_id": "tivio"
+        }),
+        1,
+    )
+    .await;
+    s.forbid_rpc(PUSH_BLOB).await;
+    s.forbid_rpc(DELETE_CREDENTIALS).await;
+
+    let html = body_text(s.send(s.b.get(&format!("{SERVICES}?profil=1"))).await).await;
+    assert!(!html.contains("tmdb-geheim-1"), "{html}");
+    assert!(!html.contains("md-geheim-9"), "{html}");
+    let tmdb = after(&html, r#"name="feld" value="tmdb""#, 2500);
+    assert!(tmdb.contains("hinterlegt"), "{tmdb}");
+    assert!(
+        tmdb.contains("Gilt für alle Geräte und für Tivio."),
+        "{tmdb}"
+    );
+    assert!(tmdb.contains(r#"name="k:tmdb" value="""#), "{tmdb}");
+    assert!(tmdb.contains(r#"name="entfernen" value="tmdb""#), "{tmdb}");
+    // IntroDB has no key yet; only mobile uses it.
+    let introdb = after(&html, r#"name="feld" value="introdb""#, 2500);
+    assert!(introdb.contains("Nicht gesetzt"), "{introdb}");
+    assert!(!introdb.contains(r#"name="entfernen""#), "{introdb}");
+    assert_eq!(
+        html.matches("Gilt für alle Geräte und für Tivio.").count(),
+        1,
+        "{html}"
+    );
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb"),
+                ("k:tmdb", "  tmdb-neu-2 "),
+                ("feld", "mdblist"),
+                ("k:mdblist", ""),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        "/manage/services?profil=1&kategorie=integrationen&gespeichert=1"
+    );
+}
+
+#[tokio::test]
+async fn removing_a_key_pushes_an_empty_value() {
+    let Some(s) = setup("services_removing_a_key_pushes_an_empty_value").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([
+        {"provider": "mdblist", "credential_json": {"api_key": "md-geheim-9"}}
+    ]))
+    .await;
+    // Exactly as the dashboard clears a key; never the delete RPC.
+    s.expect_rpc(
+        PUSH_CREDENTIALS,
+        json!({
+            "p_profile_id": 1,
+            "p_credentials": [{"provider": "mdblist", "credential_json": {"api_key": ""}}],
+            "p_origin_client_id": "tivio"
+        }),
+        1,
+    )
+    .await;
+    s.forbid_rpc(DELETE_CREDENTIALS).await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "mdblist"),
+                ("k:mdblist", ""),
+                ("entfernen", "mdblist"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn refused_keys_are_not_echoed() {
+    let Some(s) = setup("services_refused_keys_are_not_echoed").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb"),
+                ("k:tmdb", "geheim\u{7}wert"),
+                ("feld", "tmdb_enabled"),
+                ("f:tmdb_enabled", "1"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(response).await;
+    assert!(html.contains("Steuerzeichen sind nicht erlaubt."), "{html}");
+    assert!(!html.contains("geheim"), "{html}");
+    assert!(!html.contains("wert\""), "{html}");
+    // The other input is kept.
+    assert!(
+        html.contains(r#"name="f:tmdb_enabled" value="1" checked"#),
+        "{html}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Speichern
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn save_writes_both_devices() {
+    let Some(s) = setup("services_save_writes_both_devices").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.push_answers("mobile", 200).await;
+    s.push_answers("tv", 200).await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
+    s.forbid_rpc(SEED_CREDENTIALS).await;
+
+    let response = s
+        .send(s.b.post(
+            &format!("{SERVICES}?profil=1&kategorie=integrationen"),
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb_enabled"),
+                ("f:tmdb_enabled", "1"),
+                ("feld", "trakt_library_source"),
+                ("f:trakt_library_source", "LOCAL"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        "/manage/services?profil=1&kategorie=integrationen&gespeichert=1"
+    );
+
+    let pushes = s.pushes().await;
+    assert_eq!(pushes.len(), 2, "{pushes:?}");
+    // Mobile first, then TV, each with its own state.
+    let mobile = &pushes[0];
+    let tv = &pushes[1];
+    assert_eq!(mobile["p_platform"], "mobile");
+    assert_eq!(mobile["p_profile_id"], 1);
+    assert_eq!(mobile["p_expected_updated_at"], MOBILE_STAND);
+    assert_eq!(tv["p_platform"], "tv");
+    assert_eq!(tv["p_profile_id"], 1);
+    assert_eq!(tv["p_expected_updated_at"], TV_STAND);
+
+    let mut expected_tv = tv_blob();
+    expected_tv["features"]["tmdb_settings"]["tmdb_enabled"]["value"] = json!(true);
+    expected_tv["features"]["trakt_settings"]["library_source_mode"]["value"] = json!("NUVIO");
+    assert_eq!(tv["p_settings_json"], expected_tv);
+
+    let pushed = &mobile["p_settings_json"];
+    let payload: Value = serde_json::from_str(
+        pushed["features"]["trakt_settings_payload"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(payload["librarySourceMode"], "LOCAL");
+    assert_eq!(payload["futureTraktKey"], "bleibt");
+    let mut rest = pushed.clone();
+    rest["features"]
+        .as_object_mut()
+        .unwrap()
+        .remove("trakt_settings_payload");
+    let mut expected_mobile = mobile_blob();
+    expected_mobile["features"]
+        .as_object_mut()
+        .unwrap()
+        .remove("trakt_settings_payload");
+    expected_mobile["features"]["tmdb_settings"]["tmdb_enabled"]["value"] = json!(true);
+    assert_eq!(rest, expected_mobile);
+}
+
+#[tokio::test]
+async fn device_without_snapshot_is_skipped() {
+    let Some(s) = setup("services_device_without_snapshot_is_skipped").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, None, "").await;
+    s.blob("mobile", 1, Some(mobile_blob()), MOBILE_STAND).await;
+    s.credentials(json!([])).await;
+    s.push_answers("mobile", 200).await;
+    s.push_answers("tv", 200).await;
+
+    let html = body_text(s.send(s.b.get(&format!("{SERVICES}?profil=1"))).await).await;
+    assert!(
+        html.contains("Für TV wurde noch nichts synchronisiert; die Einstellungen gelten dort erst, wenn die TV-App einmal angemeldet war."),
+        "{html}"
+    );
+    assert!(!html.contains("Für Handy wurde noch nichts"), "{html}");
+    // No state, no comparison.
+    assert!(!html.contains("TV weicht ab"), "{html}");
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", ""),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb_enabled"),
+                ("f:tmdb_enabled", "1"),
+                // TV only: nowhere to write it.
+                ("feld", "tmdb_modern_home"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(
+        location(&response).ends_with("&gespeichert=1"),
+        "{}",
+        location(&response)
+    );
+    let pushes = s.pushes().await;
+    assert_eq!(pushes.len(), 1, "{pushes:?}");
+    assert_eq!(pushes[0]["p_platform"], "mobile");
+    assert_eq!(
+        pushes[0]["p_settings_json"]["features"]["tmdb_settings"]["tmdb_enabled"]["value"],
+        true
+    );
+}
+
+#[tokio::test]
+async fn conflict_on_tv_keeps_input() {
+    let Some(s) = setup("services_conflict_on_tv_keeps_input").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+    s.push_answers("mobile", 200).await;
+    s.push_answers("tv", 409).await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb_enabled"),
+                ("o:tmdb_enabled", ""),
+                ("f:tmdb_enabled", "1"),
+                ("feld", "tmdb"),
+                ("k:tmdb", "tmdb-neu-2"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let html = body_text(response).await;
+    assert!(html.contains("Für TV nicht gespeichert"), "{html}");
+    assert!(!html.contains("Für Handy nicht gespeichert"), "{html}");
+    assert!(!html.contains("Für Handy und TV"), "{html}");
+    assert!(
+        html.contains(r#"name="f:tmdb_enabled" value="1" checked"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"name="aktion" value="uebernehmen""#),
+        "{html}"
+    );
+    assert!(
+        html.contains("Meine Änderungen auf den neuen Stand anwenden"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("Settings changed on another device"),
+        "{html}"
+    );
+    assert!(!html.contains("tmdb-neu-2"), "{html}");
+    let pushes = s.pushes().await;
+    assert_eq!(pushes.len(), 2, "{pushes:?}");
+    assert_eq!(pushes[0]["p_platform"], "mobile");
+    assert_eq!(pushes[1]["p_platform"], "tv");
+}
+
+#[tokio::test]
+async fn reapply_puts_changes_on_the_new_states() {
+    let Some(s) = setup("services_reapply_puts_changes_on_the_new_states").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("aktion", "uebernehmen"),
+                ("stand_tv", "2026-11-01T00:00:00+00:00"),
+                ("stand_mobile", "2026-11-01T00:00:00+00:00"),
+                ("feld", "tmdb_enabled"),
+                ("o:tmdb_enabled", ""),
+                ("f:tmdb_enabled", "1"),
+                // Unchanged by the user: shows the current value.
+                ("feld", "tmdb_language"),
+                ("o:tmdb_language", "fr"),
+                ("f:tmdb_language", "fr"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(
+        html.contains(&format!(r#"name="stand_tv" value="{TV_STAND}""#)),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(r#"name="stand_mobile" value="{MOBILE_STAND}""#)),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"name="f:tmdb_enabled" value="1" checked"#),
+        "{html}"
+    );
+    let language = after(&html, r#"value="tmdb_language""#, 30000);
+    assert!(
+        language.contains(r#"<option value="en" selected>"#),
+        "{language}"
+    );
+}
+
+#[tokio::test]
+async fn language_unknown_to_tv_leaves_tv() {
+    let Some(s) = setup("services_language_unknown_to_tv_leaves_tv").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.push_answers("mobile", 200).await;
+    s.push_answers("tv", 200).await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb_language"),
+                ("f:tmdb_language", "none"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let pushes = s.pushes().await;
+    assert_eq!(pushes.len(), 1, "{pushes:?}");
+    assert_eq!(pushes[0]["p_platform"], "mobile");
+    assert_eq!(
+        pushes[0]["p_settings_json"]["features"]["tmdb_settings"]["tmdb_language"]["value"],
+        "none"
+    );
+
+    // en-GB: TV takes it as is, mobile as "en" (unchanged there).
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb_language"),
+                ("f:tmdb_language", "en-GB"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let pushes = s.pushes().await;
+    assert_eq!(pushes.len(), 2, "{pushes:?}");
+    assert_eq!(pushes[1]["p_platform"], "tv");
+    assert_eq!(
+        pushes[1]["p_settings_json"]["features"]["tmdb_settings"]["tmdb_language"]["value"],
+        "en-GB"
+    );
+}
+
+#[tokio::test]
+async fn nothing_changed_pushes_nothing() {
+    let Some(s) = setup("services_nothing_changed_pushes_nothing").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.forbid_rpc(PUSH_BLOB).await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
+    s.forbid_rpc(SEED_CREDENTIALS).await;
+
+    // The shown (mobile) language is unchanged: TV keeps its own value.
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb_enabled"),
+                ("feld", "tmdb_language"),
+                ("f:tmdb_language", "en"),
+                ("feld", "tmdb_modern_home"),
+                ("f:tmdb_modern_home", "1"),
+                ("feld", "tmdb"),
+                ("k:tmdb", "   "),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        "/manage/services?profil=1&kategorie=integrationen"
+    );
+}
+
+#[tokio::test]
+async fn profile_switch_and_csrf() {
+    let Some(s) = setup("services_profile_switch_and_csrf").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 2, Some(tv_blob()), TV_STAND).await;
+    s.blob("mobile", 2, Some(mobile_blob()), MOBILE_STAND).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_provider_credentials"))
+        .and(body_json(json!({"p_profile_id": 2})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&s.gateway)
+        .await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    let response = s.send(s.b.get(&format!("{SERVICES}?profil=2"))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("Kinder"), "{html}");
+    assert!(
+        html.contains(&format!(
+            r#"href="{SERVICES}?profil=2&#38;kategorie=tracking""#
+        )),
+        "{html}"
+    );
+
+    let response = s.send(s.b.get(&format!("{SERVICES}?profil=3"))).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = s.send(s.b.get(&format!("{SERVICES}?profil=abc"))).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let response = s
+        .send(s.b.post_raw(
+            &format!("{SERVICES}?profil=2"),
+            None,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb_enabled"),
+                ("f:tmdb_enabled", "1"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}

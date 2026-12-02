@@ -1,0 +1,579 @@
+//! `/manage/services`: integrations (TMDB, MDBList, Anime Skip, IntroDB) and
+//! tracking (Trakt) of a profile, for TV and mobile at once
+//! ([`crate::settings_schema::services`]).
+//!
+//! Both settings snapshots are read; each setting shows the mobile value (the
+//! TV one when mobile does not know the setting or has no snapshot), marked
+//! "nur TV" / "nur Handy" when only one device knows it and "TV weicht ab"
+//! when TV stores something else. Saving writes a changed setting to every
+//! device with a snapshot, translated with [`services::to_platform`] (a value
+//! a device does not know leaves that device unchanged): one guarded push
+//! per device with changes, mobile first, then TV, each with its own
+//! `updated_at` (`stand_mobile`, `stand_tv`). A device without a snapshot is
+//! left out and the page says so. A conflict on one device names it; the
+//! other may already be written.
+//!
+//! Access keys are the profile's provider credentials, shared by all devices
+//! (and TMDB's by Tivio itself): write-only, pushed once after the snapshots,
+//! exactly as on the settings pages ([`super::settings`], whose form reading,
+//! rows, key handling and writing this page shares).
+
+use std::collections::HashMap;
+
+use askama::Template;
+use axum::extract::Query;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::get;
+use axum::{Form, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::layout::{self, Nav};
+use super::settings::{
+    CategoryTab, CredentialRows, FieldView, GroupView, KeyChange, Row, Shown, ShownOption,
+    Snapshot, Submitted, credential_rows, field_view, key_change, message, push_keys, reapplied,
+    submitted_change,
+};
+use super::sync::{self, SyncPage, SyncRequest, UserApi};
+use crate::AppState;
+use crate::i18n::{Lang, Texts};
+use crate::settings_schema::services::{self, Item, Section, ServiceKey, ServiceSetting};
+use crate::settings_schema::{self as schema, Credential, Field, Platform};
+use crate::sync_api::SyncError;
+
+const BASE: &str = "/manage/services";
+/// Write order: mobile first, then TV.
+const DEVICES: [Platform; 2] = [Platform::Mobile, Platform::Tv];
+
+pub fn routes() -> Router<AppState> {
+    Router::new().route(
+        BASE,
+        get(|req, Query(view)| show(req, view))
+            .post(|req, Query(view), Form(form)| save(req, view, form)),
+    )
+}
+
+/// What the URL selects besides the profile.
+#[derive(Debug, Default, Deserialize)]
+struct View {
+    #[serde(default)]
+    kategorie: Option<String>,
+    #[serde(default)]
+    gespeichert: Option<String>,
+}
+
+impl View {
+    /// The selected category; an unknown one shows the first.
+    fn section(&self) -> &'static (Section, Vec<services::ServiceGroup>) {
+        let sections = services::sections();
+        sections
+            .iter()
+            .find(|(s, _)| Some(s.id()) == self.kategorie.as_deref())
+            .unwrap_or(&sections[0])
+    }
+}
+
+/// The `updated_at` of both snapshots a form was rendered from.
+struct Stands {
+    tv: String,
+    mobile: String,
+}
+
+impl Stands {
+    fn read(form: &[(String, String)]) -> Stands {
+        let field = |name: &str| {
+            form.iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.trim().to_owned())
+                .unwrap_or_default()
+        };
+        Stands {
+            tv: field("stand_tv"),
+            mobile: field("stand_mobile"),
+        }
+    }
+
+    fn get(&self, platform: Platform) -> &str {
+        match platform {
+            Platform::Tv => &self.tv,
+            Platform::Mobile => &self.mobile,
+        }
+    }
+}
+
+fn items() -> impl Iterator<Item = &'static Item> {
+    services::sections()
+        .iter()
+        .flat_map(|(_, groups)| groups.iter())
+        .flat_map(|g| g.items.iter())
+}
+
+/// The setting shown under the form name `id`.
+fn setting(id: &str) -> Option<&'static ServiceSetting> {
+    items().find_map(|i| match i {
+        Item::Setting(s) if s.id == id => Some(s),
+        _ => None,
+    })
+}
+
+/// The access key shown under the form name `provider`.
+fn key(provider: &str) -> Option<&'static ServiceKey> {
+    items().find_map(|i| match i {
+        Item::Key(k) if k.provider == provider => Some(k),
+        _ => None,
+    })
+}
+
+/// The credential of `key` and the field its input is shown as: mobile's
+/// definition, TV's when mobile has none.
+fn key_definition(key: &ServiceKey) -> (&'static Credential, &'static Field) {
+    DEVICES
+        .iter()
+        .find_map(|p| {
+            let credential = key.credential(*p)?;
+            Some((credential, p.schema().field(&credential.path)?))
+        })
+        .expect("services.json: every key has a field on one device")
+}
+
+async fn show(req: SyncRequest, view: View) -> Response {
+    let api = req.api();
+    let response = match Ctx::load(&req, &api).await {
+        Ok(ctx) => {
+            let notice = view.gespeichert.is_some().then_some(ctx.t().settings_saved);
+            let stands = ctx.stands();
+            ctx.render(&view, StatusCode::OK, &Shown::Stored, &stands, notice, None)
+                .await
+        }
+        Err(response) => *response,
+    };
+    api.finish(response)
+}
+
+async fn save(req: SyncRequest, view: View, form: Vec<(String, String)>) -> Response {
+    let api = req.api();
+    let response = match Ctx::load(&req, &api).await {
+        Ok(ctx) => {
+            let stands = Stands::read(&form);
+            ctx.save(&view, Submitted::read(form), stands).await
+        }
+        Err(response) => *response,
+    };
+    api.finish(response)
+}
+
+/// The page frame and both snapshots as read right now.
+struct Ctx<'a> {
+    page: SyncPage<'a>,
+    tv: Snapshot,
+    mobile: Snapshot,
+}
+
+impl<'a> Ctx<'a> {
+    async fn load(req: &'a SyncRequest, api: &'a UserApi<'a>) -> Result<Ctx<'a>, Box<Response>> {
+        let t = req.lang.texts();
+        let page = SyncPage::load(req, api, Nav::Services, t.nav_services).await?;
+        let (tv, mobile) = tokio::join!(
+            Snapshot::pull(api, Platform::Tv, page.profil),
+            Snapshot::pull(api, Platform::Mobile, page.profil),
+        );
+        let fail = |e| Box::new(page.fail(e));
+        let tv = tv.map_err(fail)?;
+        let mobile = mobile.map_err(fail)?;
+        Ok(Ctx { page, tv, mobile })
+    }
+
+    fn t(&self) -> &'static Texts {
+        self.page.t()
+    }
+
+    fn lang(&self) -> Lang {
+        self.page.lang
+    }
+
+    fn snapshot(&self, platform: Platform) -> &Snapshot {
+        match platform {
+            Platform::Tv => &self.tv,
+            Platform::Mobile => &self.mobile,
+        }
+    }
+
+    fn stands(&self) -> Stands {
+        Stands {
+            tv: self.tv.stand.clone(),
+            mobile: self.mobile.stand.clone(),
+        }
+    }
+
+    fn view_url(&self, section: Section, saved: bool) -> String {
+        let mut url = format!(
+            "{BASE}?profil={}&kategorie={}",
+            self.page.profil,
+            section.id()
+        );
+        if saved {
+            url.push_str("&gespeichert=1");
+        }
+        url
+    }
+
+    /// The stored value of `s` on `platform` (default when not stored).
+    fn stored(&self, s: &ServiceSetting, platform: Platform) -> Option<Value> {
+        let field = s.field(platform)?;
+        Some(schema::current(
+            platform.schema(),
+            field,
+            &self.snapshot(platform).blob,
+        ))
+    }
+
+    /// The value shown for `s`, in the form of [`ServiceSetting::shown_field`]:
+    /// the mobile one; the TV one (translated) when mobile does not know the
+    /// setting or has no snapshot while TV has one.
+    fn shown_value(&self, s: &ServiceSetting) -> Value {
+        let from_tv =
+            s.tv.is_some() && (s.mobile.is_none() || (!self.mobile.present && self.tv.present));
+        if !from_tv {
+            return self
+                .stored(s, Platform::Mobile)
+                .expect("a setting not read from TV has a mobile field");
+        }
+        let tv = self
+            .stored(s, Platform::Tv)
+            .expect("checked: TV field exists");
+        match s.mobile {
+            Some(_) => services::to_platform(s, Platform::Mobile, &tv).unwrap_or(tv),
+            None => tv,
+        }
+    }
+
+    /// "nur TV", "nur Handy" or "TV weicht ab".
+    fn badge(&self, s: &ServiceSetting) -> Option<&'static str> {
+        let t = self.t();
+        match (s.tv, s.mobile) {
+            (Some(_), None) => Some(t.services_tv_only),
+            (None, Some(_)) => Some(t.services_phone_only),
+            (Some(tv), Some(_)) if self.tv.present && self.mobile.present => {
+                let mobile = self.stored(s, Platform::Mobile)?;
+                let stored_tv = self.stored(s, Platform::Tv)?;
+                let differs = match services::to_platform(s, Platform::Tv, &mobile) {
+                    Some(v) => !schema::same(tv, &v, &stored_tv),
+                    None => true,
+                };
+                differs.then_some(t.services_tv_differs)
+            }
+            _ => None,
+        }
+    }
+
+    fn row(&self, item: &'static Item, shown: &Shown, keys: &CredentialRows) -> FieldView {
+        let (t, lang) = (self.t(), self.lang());
+        let row = match item {
+            Item::Setting(s) => {
+                let field = s.shown_field();
+                Row {
+                    field,
+                    name: s.id,
+                    current: self.shown_value(s),
+                    options: s
+                        .choices()
+                        .into_iter()
+                        .map(|choice| ShownOption {
+                            label: choice.label(lang).to_owned(),
+                            choice,
+                        })
+                        .collect(),
+                    secret_stored: false,
+                    note: field.note(lang),
+                    badge: self.badge(s),
+                }
+            }
+            Item::Key(k) => {
+                let (_, field) = key_definition(k);
+                // A credential row or a key still mirrored in a snapshot.
+                let stored = DEVICES.iter().any(|p| {
+                    k.credential(*p).is_some_and(|c| {
+                        keys.has(c)
+                            || schema::mirrored_credential(c, &self.snapshot(*p).blob).is_some()
+                    })
+                });
+                Row {
+                    field,
+                    name: k.provider,
+                    current: json!(""),
+                    options: Vec::new(),
+                    secret_stored: stored,
+                    note: if k.tmdb_note {
+                        Some(t.services_tmdb_note)
+                    } else {
+                        field.note(lang)
+                    },
+                    badge: None,
+                }
+            }
+        };
+        field_view(row, shown, t, lang)
+    }
+
+    async fn save(self, view: &View, submitted: Submitted, stands: Stands) -> Response {
+        let (t, lang) = (self.t(), self.lang());
+        if submitted.action == "uebernehmen" {
+            return self.reapply(view, submitted).await;
+        }
+        // Per device in `DEVICES` order.
+        let mut changes: [Vec<(&Field, Value)>; 2] = [Vec::new(), Vec::new()];
+        let mut keys: Vec<(&Credential, KeyChange)> = Vec::new();
+        let mut errors = HashMap::new();
+        for name in &submitted.fields {
+            if let Some(k) = key(name) {
+                let (credential, _) = key_definition(k);
+                if !credential.editable {
+                    continue;
+                }
+                match key_change(&submitted, name) {
+                    Ok(Some(change)) => keys.push((credential, change)),
+                    Ok(None) => {}
+                    Err(e) => {
+                        errors.insert(name.clone(), message(t, lang, &e));
+                    }
+                }
+                continue;
+            }
+            let Some(s) = setting(name) else {
+                continue;
+            };
+            let field = s.shown_field();
+            if field.readonly {
+                continue;
+            }
+            let current = self.shown_value(s);
+            let inputs = submitted.inputs(name);
+            let value = match submitted_change(field, &inputs, &current, lang, || s.choices()) {
+                Ok(Some(value)) => value,
+                Ok(None) => continue,
+                Err(e) => {
+                    errors.insert(name.clone(), message(t, lang, &e));
+                    continue;
+                }
+            };
+            for (i, platform) in DEVICES.into_iter().enumerate() {
+                if !self.snapshot(platform).present {
+                    continue;
+                }
+                let (Some(target), Some(new), Some(stored)) = (
+                    s.field(platform),
+                    services::to_platform(s, platform, &value),
+                    self.stored(s, platform),
+                ) else {
+                    continue;
+                };
+                if !target.readonly && !schema::same(target, &new, &stored) {
+                    changes[i].push((target, new));
+                }
+            }
+        }
+        let section = view.section().0;
+        if !errors.is_empty() {
+            let shown = Shown::Submitted(Box::new(submitted), errors);
+            return self
+                .render(
+                    view,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    &shown,
+                    &stands,
+                    None,
+                    Some(t.settings_invalid),
+                )
+                .await;
+        }
+        if changes.iter().all(Vec::is_empty) && keys.is_empty() {
+            return Redirect::to(&self.view_url(section, false)).into_response();
+        }
+        let api = self.page.api;
+        let profil = self.page.profil;
+        let touched: Vec<&str> = keys.iter().map(|(c, _)| c.provider.as_str()).collect();
+        let mut conflicts = Vec::new();
+        for (i, platform) in DEVICES.into_iter().enumerate() {
+            if changes[i].is_empty() {
+                continue;
+            }
+            let snapshot = self.snapshot(platform);
+            // The form was rendered from an older state: like a refused push.
+            if stands.get(platform) != snapshot.stand {
+                conflicts.push(platform);
+                continue;
+            }
+            match snapshot
+                .write(api, profil, platform, &changes[i], &touched)
+                .await
+            {
+                Ok(()) => {}
+                Err(SyncError::Rejected(409)) => conflicts.push(platform),
+                Err(e) => return self.failed(view, submitted, &stands, e).await,
+            }
+        }
+        if !conflicts.is_empty() {
+            let devices = match conflicts.as_slice() {
+                [Platform::Tv] => t.services_device_tv,
+                [Platform::Mobile] => t.services_device_mobile,
+                _ => t.services_devices_both,
+            };
+            let error = t.services_conflict.replace("{devices}", devices);
+            let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
+            return self
+                .render(
+                    view,
+                    StatusCode::CONFLICT,
+                    &shown,
+                    &stands,
+                    None,
+                    Some(&error),
+                )
+                .await;
+        }
+        match push_keys(api, profil, &keys).await {
+            Ok(()) => Redirect::to(&self.view_url(section, true)).into_response(),
+            Err(e) => self.failed(view, submitted, &stands, e).await,
+        }
+    }
+
+    /// A write failed (not a conflict): the form again with the message.
+    async fn failed(
+        &self,
+        view: &View,
+        submitted: Submitted,
+        stands: &Stands,
+        error: SyncError,
+    ) -> Response {
+        if matches!(error, SyncError::Unauthorized) && self.page.api.session_ended() {
+            return sync::session_rejected();
+        }
+        let (status, message) = sync::failure_parts(self.t(), error);
+        let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
+        self.render(view, status, &shown, stands, None, Some(message))
+            .await
+    }
+
+    /// After a conflict: the user's changes on the current states, for
+    /// review; nothing is saved, access keys must be entered again.
+    async fn reapply(self, view: &View, submitted: Submitted) -> Response {
+        let fresh = reapplied(&submitted, |name| setting(name).map(|s| s.shown_field()));
+        let shown = Shown::Submitted(Box::new(fresh), HashMap::new());
+        let stands = self.stands();
+        self.render(
+            view,
+            StatusCode::OK,
+            &shown,
+            &stands,
+            Some(self.t().settings_reapplied),
+            None,
+        )
+        .await
+    }
+
+    async fn render(
+        &self,
+        view: &View,
+        status: StatusCode,
+        shown: &Shown,
+        stands: &Stands,
+        notice: Option<&str>,
+        error: Option<&str>,
+    ) -> Response {
+        let (t, lang) = (self.t(), self.lang());
+        let (active, groups) = view.section();
+        let needs_keys = groups
+            .iter()
+            .flat_map(|g| g.items.iter())
+            .any(|i| matches!(i, Item::Key(_)));
+        let keys = if needs_keys {
+            // Only for "hinterlegt"/"Nicht gesetzt": a failure shows what
+            // the snapshots mirror.
+            credential_rows(self.page.api, self.page.profil)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!(error = %e, "Zugangsschlüssel nicht lesbar");
+                    CredentialRows::default()
+                })
+        } else {
+            CredentialRows::default()
+        };
+        let groups = groups
+            .iter()
+            .map(|g| GroupView {
+                label: g.label(lang),
+                help: None,
+                fields: g.items.iter().map(|i| self.row(i, shown, &keys)).collect(),
+            })
+            .collect();
+        let profil = self.page.profil;
+        let categories = services::sections()
+            .iter()
+            .map(|(s, _)| CategoryTab {
+                href: format!("{BASE}?profil={profil}&kategorie={}", s.id()),
+                label: match s {
+                    Section::Integrations => t.services_integrations,
+                    Section::Tracking => t.services_tracking,
+                },
+                active: s == active,
+            })
+            .collect();
+        let missing = DEVICES
+            .iter()
+            .filter(|p| !self.snapshot(**p).present)
+            .map(|p| match p {
+                Platform::Tv => t.services_no_snapshot_tv,
+                Platform::Mobile => t.services_no_snapshot_mobile,
+            })
+            .collect();
+        let reload = self.view_url(*active, false);
+        let body = layout::render(&ServicesTemplate {
+            t,
+            csrf: &self.page.account.csrf,
+            title: self.page.title,
+            subtitle: t
+                .services_subtitle
+                .replace("{name}", &self.page.profile().name),
+            categories,
+            groups,
+            missing,
+            static_prefix: super::STATIC_PREFIX,
+            asset_version: super::asset_version(),
+            action: reload.clone(),
+            reload,
+            edited: matches!(shown, Shown::Submitted(..)),
+            conflict: status == StatusCode::CONFLICT,
+            stand_tv: &stands.tv,
+            stand_mobile: &stands.mobile,
+            notice,
+            error,
+        });
+        self.page.frame(status, body)
+    }
+}
+
+#[derive(Template)]
+#[template(path = "services.html")]
+struct ServicesTemplate<'a> {
+    t: &'static Texts,
+    csrf: &'a str,
+    title: &'a str,
+    subtitle: String,
+    categories: Vec<CategoryTab>,
+    groups: Vec<GroupView>,
+    /// Hints for devices without a snapshot.
+    missing: Vec<&'static str>,
+    static_prefix: &'static str,
+    asset_version: &'static str,
+    action: String,
+    reload: String,
+    /// The form shows submitted values (refused save).
+    edited: bool,
+    /// A conflict: offer to apply the changes onto the new state.
+    conflict: bool,
+    stand_tv: &'a str,
+    stand_mobile: &'a str,
+    notice: Option<&'a str>,
+    error: Option<&'a str>,
+}

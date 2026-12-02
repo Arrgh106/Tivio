@@ -691,6 +691,22 @@ pub struct Texts {
     pub settings_search_empty: &'static str,
     /// Hint on the TV/mobile settings pages, linking to Services.
     pub settings_moved_to_services: &'static str,
+    /// Services page: subtitle (`{name}`: profile), tabs, marks beside a
+    /// setting, the TMDB key note, a device without snapshot, a conflict
+    /// (`{devices}`: the devices not saved).
+    pub services_subtitle: &'static str,
+    pub services_integrations: &'static str,
+    pub services_tracking: &'static str,
+    pub services_tv_only: &'static str,
+    pub services_phone_only: &'static str,
+    pub services_tv_differs: &'static str,
+    pub services_tmdb_note: &'static str,
+    pub services_no_snapshot_tv: &'static str,
+    pub services_no_snapshot_mobile: &'static str,
+    pub services_conflict: &'static str,
+    pub services_device_tv: &'static str,
+    pub services_device_mobile: &'static str,
+    pub services_devices_both: &'static str,
     pub settings_saved: &'static str,
     pub settings_conflict: &'static str,
     pub settings_invalid: &'static str,

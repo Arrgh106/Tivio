@@ -82,65 +82,7 @@
       </div>
       <div>
         {% for f in group.fields %}
-        <div class="setting-row{% if f.error.is_some() %} setting-row-error{% endif %}">
-          <input type="hidden" name="feld" value="{{ f.path }}">
-          {% for o in f.originals %}<input type="hidden" name="o:{{ f.path }}" value="{{ o }}">{% endfor %}
-          <div class="min-w-0">
-            {% if f.widget == "toggle" || f.widget == "tiles" || f.widget == "swatches" || f.widget == "checkboxes" || f.widget == "secret" %}
-            <p class="setting-label" id="{{ f.id }}-label">{{ f.label }}{% if f.advanced %} <span class="tag ml-1">{{ t.settings_advanced }}</span>{% endif %}</p>
-            {% else %}
-            <label class="setting-label" for="{{ f.id }}" id="{{ f.id }}-label">{{ f.label }}{% if f.advanced %} <span class="tag ml-1">{{ t.settings_advanced }}</span>{% endif %}</label>
-            {% endif %}
-            {% if let Some(help) = f.help %}<p class="setting-help">{{ help }}</p>{% endif %}
-            {% if let Some(note) = f.note %}<p class="setting-help">{{ note }}</p>{% endif %}
-          </div>
-          <div class="min-w-0">
-            {% if f.widget == "toggle" %}
-            <label class="switch-row flex justify-end"><span class="switch-state switch-state-on" aria-hidden="true">{{ t.settings_switch_on }}</span><span class="switch-state switch-state-off" aria-hidden="true">{{ t.settings_switch_off }}</span><input type="checkbox" class="switch" id="{{ f.id }}" aria-labelledby="{{ f.id }}-label" name="f:{{ f.path }}" value="1"{% if f.checked %} checked{% endif %}></label>
-            {% else if f.widget == "tiles" || f.widget == "swatches" %}
-            <div role="radiogroup" aria-labelledby="{{ f.id }}-label" class="tile-grid">
-              {% for o in f.options %}
-              <label class="tile" for="{{ o.id }}"><input type="radio" class="tile-input" id="{{ o.id }}" name="f:{{ f.path }}" value="{{ o.value }}"{% if o.checked %} checked{% endif %}><span class="tile-title">{% if let Some(color) = o.color %}<svg class="tile-swatch" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="{{ color }}" stroke="currentColor" stroke-opacity="0.2"/></svg>{% endif %}{{ o.label }}</span>{% if let Some(help) = o.help %}<span class="tile-help">{{ help }}</span>{% endif %}</label>
-              {% endfor %}
-            </div>
-            {% else if f.widget == "checkboxes" %}
-            {% if let Some(hint) = f.empty_hint %}<p class="setting-help">{{ hint }}</p>{% endif %}
-            <div role="group" aria-labelledby="{{ f.id }}-label" class="tile-grid">
-              {% for o in f.options %}
-              <label class="tile" for="{{ o.id }}"><input type="checkbox" class="tile-input" id="{{ o.id }}" name="f:{{ f.path }}" value="{{ o.value }}"{% if o.checked %} checked{% endif %}><span class="tile-title">{{ o.label }}</span>{% if let Some(help) = o.help %}<span class="tile-help">{{ help }}</span>{% endif %}</label>
-              {% endfor %}
-            </div>
-            {% else if f.widget == "select" %}
-            <select class="field-input field-select" id="{{ f.id }}" name="f:{{ f.path }}">
-              {% for o in f.options %}
-              <option value="{{ o.value }}"{% if o.checked %} selected{% endif %}>{{ o.label }}</option>
-              {% endfor %}
-            </select>
-            {% else if f.widget == "number" %}
-            <div class="flex items-center gap-2">
-              <input class="field-input settings-number" type="text" inputmode="decimal" id="{{ f.id }}" name="f:{{ f.path }}" value="{{ f.value }}" autocomplete="off"{% if f.error.is_some() %} aria-invalid="true" aria-describedby="{{ f.id }}-error"{% endif %}>
-              {% if !f.unit.is_empty() %}<span class="text-[0.8125rem] text-muted">{{ f.unit }}</span>{% endif %}
-            </div>
-            {% if let Some(range) = f.range %}<p class="field-hint">{{ range }}</p>{% endif %}
-            {% else if f.widget == "text" %}
-            <input class="field-input" type="text" id="{{ f.id }}" name="f:{{ f.path }}" value="{{ f.value }}" maxlength="{{ f.maxlen }}" autocomplete="off" spellcheck="false"{% if f.error.is_some() %} aria-invalid="true" aria-describedby="{{ f.id }}-error"{% endif %}>
-            {% else if f.widget == "textarea" %}
-            <textarea class="field-input settings-textarea" id="{{ f.id }}" name="f:{{ f.path }}" maxlength="{{ f.maxlen }}" rows="6" spellcheck="false"{% if f.error.is_some() %} aria-invalid="true" aria-describedby="{{ f.id }}-error"{% endif %}>
-{{ f.value }}</textarea>
-            {% else if f.widget == "color" %}
-            <input class="field-input settings-color font-mono" type="text" id="{{ f.id }}" name="f:{{ f.path }}" value="{{ f.value }}" maxlength="9" autocomplete="off" spellcheck="false"{% if f.error.is_some() %} aria-invalid="true" aria-describedby="{{ f.id }}-error"{% endif %}>
-            <p class="field-hint">{{ t.settings_color_hint }}</p>
-            {% else if f.widget == "secret" %}
-            <p class="text-sm font-semibold" id="{{ f.id }}-status">{% if f.secret_stored %}{{ t.settings_secret_stored }}{% else %}{{ t.settings_secret_missing }}{% endif %}</p>
-            <input class="field-input settings-secret mt-2" type="password" id="{{ f.id }}" name="k:{{ f.path }}" value="" autocomplete="off" spellcheck="false" maxlength="8192" placeholder="{{ t.settings_secret_placeholder }}" aria-labelledby="{{ f.id }}-label" aria-describedby="{{ f.id }}-status {{ f.id }}-hint"{% if f.error.is_some() %} aria-invalid="true"{% endif %}>
-            <p class="field-hint" id="{{ f.id }}-hint">{{ t.settings_secret_hint }}</p>
-            {% if f.secret_stored %}
-            <label class="checkbox-row mt-3"><input type="checkbox" class="checkbox" name="entfernen" value="{{ f.path }}"><span>{{ t.settings_secret_remove }}</span></label>
-            {% endif %}
-            {% endif %}
-            {% if let Some(error) = f.error %}<p class="setting-error" id="{{ f.id }}-error">{{ error }}</p>{% endif %}
-          </div>
-        </div>
+        {% include "setting_row.html" %}
         {% endfor %}
       </div>
     </div>
