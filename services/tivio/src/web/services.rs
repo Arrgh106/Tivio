@@ -54,7 +54,7 @@ use super::sync::{self, SyncPage, SyncRequest, UserApi};
 use crate::AppState;
 use crate::i18n::{Lang, Texts};
 use crate::settings_schema::services::{
-    self, Item, Section, ServiceGroup, ServiceKey, ServiceSetting,
+    self, Item, Mark, Section, ServiceGroup, ServiceKey, ServiceSetting,
 };
 use crate::settings_schema::{self as schema, CondOp, Credential, Field, Kind, Platform};
 use crate::sync_api::SyncError;
@@ -431,7 +431,12 @@ impl<'a> Ctx<'a> {
         if let Some((label, compact, fields)) = part {
             parts.push(PartView::new(label, compact, fields));
         }
-        GroupView::new(group.label(lang), None, parts)
+        let mut view = GroupView::new(group.label(lang), None, parts);
+        match group.mark {
+            Mark::Logo(svg) => view.logo = Some(svg),
+            Mark::Monogram(letters) => view.monogram = Some(letters),
+        }
+        view
     }
 
     fn row(&self, item: &'static Item, shown: &Shown, keys: &CredentialRows) -> FieldView {

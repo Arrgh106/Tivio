@@ -11,6 +11,12 @@
 //! `visible_when` (`[{id, op, value}]`, on other settings of the page by
 //! their `id`) shows it only while those settings match, like the
 //! conditions of `tv.json` / `mobile.json`, which apply as well.
+//!
+//! Per group: `logo` names the provider's official logo in `assets/logos`
+//! (shown instead of the name, which stays for screen readers; origin and
+//! terms in the repository's NOTICE), or `monogram` gives the letters of a
+//! neutral badge shown before the name, for providers whose logo may not be
+//! used. One of the two is required.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -88,7 +94,28 @@ pub enum Item {
 pub struct ServiceGroup {
     pub label_de: &'static str,
     pub label_en: &'static str,
+    pub mark: Mark,
     pub items: Vec<Item>,
+}
+
+/// How a group's card shows its provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// The official logo: inline SVG markup (`aria-hidden`, colours either
+    /// fixed or `currentColor`).
+    Logo(&'static str),
+    /// A neutral badge with these letters, before the name.
+    Monogram(&'static str),
+}
+
+/// The logos in `assets/logos`, inlined so they follow the text colour and
+/// nothing is loaded from the provider at runtime.
+fn logo(name: &str) -> &'static str {
+    match name {
+        "tmdb" => include_str!("../../assets/logos/tmdb.svg"),
+        "trakt" => include_str!("../../assets/logos/trakt.svg"),
+        other => panic!("services.json: unknown logo {other}"),
+    }
 }
 
 impl Item {
@@ -195,6 +222,10 @@ struct RawSection<'a> {
 struct RawGroup<'a> {
     label_de: &'a str,
     label_en: &'a str,
+    #[serde(borrow, default)]
+    logo: Option<&'a str>,
+    #[serde(borrow, default)]
+    monogram: Option<&'a str>,
     #[serde(borrow)]
     items: Vec<RawItem<'a>>,
 }
@@ -282,6 +313,14 @@ fn load(source: &'static str) -> Vec<(Section, Vec<ServiceGroup>)> {
                 .map(|group| ServiceGroup {
                     label_de: group.label_de,
                     label_en: group.label_en,
+                    mark: match (group.logo, group.monogram) {
+                        (Some(name), None) => Mark::Logo(logo(name).trim_end()),
+                        (None, Some(letters)) => Mark::Monogram(letters),
+                        _ => panic!(
+                            "services.json: group {} needs a logo or a monogram",
+                            group.label_en
+                        ),
+                    },
                     items: group
                         .items
                         .into_iter()
@@ -503,6 +542,46 @@ mod tests {
 
     fn setting(id: &str) -> &'static ServiceSetting {
         settings().find(|s| s.id == id).expect(id)
+    }
+
+    #[test]
+    fn every_group_shows_its_provider() {
+        let marks: Vec<(&str, Mark)> = sections()
+            .iter()
+            .flat_map(|(_, groups)| groups.iter())
+            .map(|g| (g.label_en, g.mark))
+            .collect();
+        let names: Vec<(&str, &str)> = marks
+            .iter()
+            .map(|(label, mark)| match mark {
+                Mark::Logo(_) => (*label, "logo"),
+                Mark::Monogram(letters) => (*label, *letters),
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("TMDB", "logo"),
+                ("MDBList", "MD"),
+                ("Anime Skip", "AS"),
+                ("IntroDB", "ID"),
+                ("Trakt", "logo"),
+            ]
+        );
+        // Inline in the page: decorative (the name is read instead), and
+        // nothing the Content-Security-Policy blocks or that loads anything.
+        for (label, mark) in marks {
+            if let Mark::Logo(svg) = mark {
+                assert!(
+                    svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" class="service-logo" aria-hidden="true" focusable="false" "#),
+                    "{label}"
+                );
+                assert!(svg.ends_with("</svg>"), "{label}");
+                for forbidden in ["<style", "<script", "href", "<title", "<image", "url(http"] {
+                    assert!(!svg.contains(forbidden), "{label}: {forbidden}");
+                }
+            }
+        }
     }
 
     #[test]

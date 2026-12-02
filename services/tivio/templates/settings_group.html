@@ -1,9 +1,16 @@
 {#- A group of settings as a card (`group`: GroupView) on the TV, mobile and
-    Services pages. Parts, groups and sections whose settings are all hidden
-    are hidden too (data-hide-empty, kept up to date by settings-form.js). -#}
+    Services pages (there headed by the provider's logo or monogram). Parts,
+    groups and sections whose settings are all hidden are hidden too
+    (data-hide-empty, kept up to date by settings-form.js). -#}
 <div class="settings-group" data-hide-empty{% if group.hidden %} hidden{% endif %}>
   <div class="settings-group-head">
+    {%- if let Some(logo) = group.logo %}
+    <h3 class="settings-group-title settings-group-brand"><span class="sr-only">{{ group.label }}</span>{{ logo|safe }}</h3>
+    {%- else if let Some(letters) = group.monogram %}
+    <h3 class="settings-group-title settings-group-brand"><span class="service-monogram" aria-hidden="true">{{ letters }}</span>{{ group.label }}</h3>
+    {%- else %}
     <h3 class="settings-group-title">{{ group.label }}</h3>
+    {%- endif %}
     {% if let Some(help) = group.help %}<p class="settings-group-help">{{ help }}</p>{% endif %}
   </div>
   {% for part in group.parts %}

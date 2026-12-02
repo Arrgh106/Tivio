@@ -1365,6 +1365,11 @@ pub(super) struct GroupView {
     pub(super) label: &'static str,
     pub(super) help: Option<&'static str>,
     pub(super) parts: Vec<PartView>,
+    /// The provider's logo (inline SVG) shown instead of the label, which
+    /// stays for screen readers (Services page).
+    pub(super) logo: Option<&'static str>,
+    /// Letters of a neutral badge before the label (Services page).
+    pub(super) monogram: Option<&'static str>,
     /// Every setting in it is hidden.
     pub(super) hidden: bool,
 }
@@ -1380,6 +1385,8 @@ impl GroupView {
             label,
             help,
             parts,
+            logo: None,
+            monogram: None,
         }
     }
 }

@@ -329,6 +329,25 @@ async fn shows_each_setting_once_with_device_hints() {
         .0;
     assert!(columns[..second].contains(r#"name="feld" value="tmdb_enabled""#));
     assert!(columns[second..].contains(r#"<div class="settings-group""#));
+    // Each card is headed by the provider: TMDB's official logo (inline,
+    // hidden from screen readers, which read the name instead), the others
+    // a neutral monogram before the visible name.
+    assert!(
+        html.contains(r#"<h3 class="settings-group-title settings-group-brand"><span class="sr-only">TMDB</span><svg xmlns="http://www.w3.org/2000/svg" class="service-logo" aria-hidden="true" focusable="false" viewBox="0 0 273.42 35.52">"#),
+        "{html}"
+    );
+    for (letters, name) in [("MD", "MDBList"), ("AS", "Anime Skip"), ("ID", "IntroDB")] {
+        let head = format!(
+            r#"<h3 class="settings-group-title settings-group-brand"><span class="service-monogram" aria-hidden="true">{letters}</span>{name}</h3>"#
+        );
+        assert!(html.contains(&head), "{head}: {html}");
+    }
+    assert!(
+        !html.contains(r#"<h3 class="settings-group-title">"#),
+        "{html}"
+    );
+    // Nothing is loaded from the providers.
+    assert!(!html.contains("themoviedb.org/assets"), "{html}");
     for id in [
         "tmdb_enabled",
         "tmdb_language",
@@ -724,6 +743,18 @@ async fn tracking_tab() {
     );
     assert!(!html.contains(r#"value="tmdb_enabled""#), "{html}");
     assert!(!html.contains(r#"name="k:"#), "{html}");
+    // Trakt's official logo in the text colour, the name for screen readers.
+    let head = &html[html.find(r#"<h3 class="settings-group-title settings-group-brand"><span class="sr-only">Trakt</span><svg"#).expect(&html)..];
+    let logo = &head[..head.find("</h3>").unwrap()];
+    assert!(
+        logo.contains(r#"class="service-logo" aria-hidden="true""#),
+        "{logo}"
+    );
+    assert!(logo.contains(r#"stroke="currentColor""#), "{logo}");
+    assert!(
+        !logo.contains("<script") && !logo.contains("href"),
+        "{logo}"
+    );
     assert!(
         html.contains(r#"aria-current="page">Tracking</a>"#),
         "{html}"

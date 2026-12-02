@@ -1051,6 +1051,17 @@
   .settings-group-title {
     @apply text-xs font-semibold uppercase tracking-wide text-quiet;
   }
+  /* Services page: the provider's logo instead of its name (the name stays
+     for screen readers), or a neutral monogram badge before the name. */
+  .settings-group-brand {
+    @apply flex min-h-6 items-center gap-2;
+  }
+  .service-logo {
+    @apply h-5 w-auto max-w-full text-fg;
+  }
+  .service-monogram {
+    @apply grid h-6 min-w-6 place-items-center rounded-md bg-fg/8 px-1 text-[0.625rem] font-bold tracking-wide text-fg/70;
+  }
   .settings-group-help {
     @apply mt-1 max-w-2xl text-xs leading-relaxed text-muted;
   }

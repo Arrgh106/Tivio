@@ -11,6 +11,23 @@ Copyright 2026 Nuvio Media
 The bundled avatar images (assets/avatars) are the neutral "Linear" set from
 the upstream Nuvio project; its character avatars were removed from Tivio.
 
+Provider logos (services/tivio/assets/logos), shown on the Services page to
+identify the integrations; they are trademarks of their owners, are not
+covered by the Apache License of this project, and their use does not imply
+endorsement by or affiliation with these providers:
+- tmdb.svg: TMDB logo ("Alt short", blue), from
+  https://www.themoviedb.org/about/logos-attribution, provided by TMDB for
+  attributing TMDB as the data source. This product uses the TMDB API but is
+  not endorsed or certified by TMDB. Only the SVG markup was adapted for
+  inline use (style element as attribute, id renamed); the artwork is
+  unchanged.
+- trakt.svg: Trakt logo, from the official brand page
+  https://app.trakt.tv/branding, used to refer to the Trakt service in
+  accordance with its guidelines; artwork unchanged, drawn in the text
+  colour (currentColor) as on that page.
+MDBList, Anime Skip and IntroDB are shown with a neutral letter badge, as no
+licence or brand guideline permitting the use of their logos was found.
+
 This distribution includes modified configuration derived from the Supabase
 self-hosted Docker distribution.
 Copyright 2024 Supabase
