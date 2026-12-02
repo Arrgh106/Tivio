@@ -195,42 +195,43 @@ pub fn strip_credentials(schema: &Schema, blob: &mut Value) -> bool {
     removed
 }
 
-/// Replaces what `blob` mirrors for `credential` by what `from` mirrors
-/// for it (the entries as stored, at the same paths); without an entry in
-/// `from` the path is removed from `blob`.
-pub fn replace_credential(credential: &Credential, blob: &mut Value, from: &Value) {
+/// The first entry `blob` mirrors for `credential` (as stored, any value),
+/// with its path.
+pub fn mirrored_entry<'c>(credential: &'c Credential, blob: &Value) -> Option<(&'c str, Value)> {
+    credential.paths().find_map(|path| {
+        let (feature, key) = split(path);
+        let entry = features(blob)?.get(feature)?.as_object()?.get(key)?;
+        Some((path, entry.clone()))
+    })
+}
+
+/// Removes every path of `credential` from the snapshot.
+pub fn remove_credential(credential: &Credential, blob: &mut Value) {
+    let Some(features) = blob.get_mut("features").and_then(Value::as_object_mut) else {
+        return;
+    };
     for path in credential.paths() {
         let (feature, key) = split(path);
-        let entry = features(from)
-            .and_then(|f| f.get(feature))
-            .and_then(Value::as_object)
-            .and_then(|o| o.get(key))
-            .cloned();
-        let Some(root) = blob.as_object_mut() else {
-            return;
-        };
-        match entry {
-            Some(entry) => {
-                let object = root
-                    .entry("features")
-                    .or_insert_with(|| json!({}))
-                    .as_object_mut()
-                    .map(|f| f.entry(feature).or_insert_with(|| json!({})))
-                    .and_then(Value::as_object_mut);
-                if let Some(object) = object {
-                    object.insert(key.to_owned(), entry);
-                }
-            }
-            None => {
-                if let Some(object) = root
-                    .get_mut("features")
-                    .and_then(|f| f.get_mut(feature))
-                    .and_then(Value::as_object_mut)
-                {
-                    object.remove(key);
-                }
-            }
+        if let Some(object) = features.get_mut(feature).and_then(Value::as_object_mut) {
+            object.remove(key);
         }
+    }
+}
+
+/// Puts `entry` at `path` (`feature.key`) of the snapshot.
+pub fn put_entry(blob: &mut Value, path: &str, entry: Value) {
+    let (feature, key) = split(path);
+    let Some(root) = blob.as_object_mut() else {
+        return;
+    };
+    let object = root
+        .entry("features")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .map(|f| f.entry(feature).or_insert_with(|| json!({})))
+        .and_then(Value::as_object_mut);
+    if let Some(object) = object {
+        object.insert(key.to_owned(), entry);
     }
 }
 

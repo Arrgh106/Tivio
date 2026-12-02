@@ -21,9 +21,9 @@ use std::collections::HashMap;
 use askama::Template;
 use axum::Form;
 use axum::Router;
-use axum::extract::{FromRequestParts, MatchedPath, Path, Query, State};
-use axum::http::StatusCode;
+use axum::extract::{FromRequestParts, MatchedPath, Path, State};
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
@@ -31,7 +31,7 @@ use serde_json::json;
 
 use super::avatar::Avatar;
 use super::nav_count::AddonBadge;
-use super::profile_copy::{CopyQuery, Outcome};
+use super::profile_copy::{self, Flash};
 use super::sync::{self, ProfileParam, UserApi};
 use super::sync_data::{self, SyncSummary};
 use super::{Account, OVERVIEW_PATH, ROOT_HOME, Root, STATIC_PREFIX, layout};
@@ -157,7 +157,7 @@ impl Scope {
     }
 
     /// The signed-in user account; `None` for Root.
-    fn account(&self) -> Option<&Account> {
+    pub(super) fn account(&self) -> Option<&Account> {
         match &self.who {
             Who::User(account) => Some(account),
             Who::Root(_) => None,
@@ -566,20 +566,13 @@ pub(super) async fn profiles_page(
     scope: &Scope,
     status: StatusCode,
     error: Option<&str>,
-    copied: Option<&Outcome>,
+    notice: Option<&str>,
 ) -> Response {
     let t = lang.texts();
     let (profiles, catalog) = match load_views(state, scope, t, true).await {
         Ok(loaded) => loaded,
         Err(e) => return internal(lang, e),
     };
-    let name = |index: i16| {
-        profiles
-            .iter()
-            .find(|p| p.index == index)
-            .map(|p| p.name.as_str())
-    };
-    let notice = copied.and_then(|c| Some(c.message(t, name(c.from)?, name(c.to)?, true)));
     let body = layout::render(&ProfilesTemplate {
         t,
         csrf: scope.csrf(),
@@ -589,7 +582,7 @@ pub(super) async fn profiles_page(
         can_add: profiles.len() < usize::from(MAX_PROFILES.unsigned_abs()),
         can_copy: !scope.admin && profiles.len() > 1,
         error,
-        notice,
+        notice: notice.map(str::to_owned),
         profiles,
         groups: avatar_groups(t, &catalog),
         static_prefix: STATIC_PREFIX,
@@ -611,10 +604,24 @@ pub async fn list(
     State(state): State<AppState>,
     lang: Lang,
     scope: Scope,
-    Query(copied): Query<CopyQuery>,
+    headers: HeaderMap,
 ) -> Response {
-    let copied = Outcome::from_query(&copied);
-    profiles_page(&state, lang, &scope, StatusCode::OK, None, copied.as_ref()).await
+    // The one-time message of "Einstellungen kopieren": shown once, then
+    // removed (a forged or stale one only gets removed).
+    let flash = scope.account().and_then(|account| {
+        profile_copy::read_flash(&headers, &state.config.secret_key, &account.menu.session_id)
+    });
+    let (error, notice) = match &flash {
+        Some(Flash::Done(text)) => (None, Some(text.as_str())),
+        Some(Flash::Failed(text)) => (Some(text.as_str()), None),
+        None => (None, None),
+    };
+    let mut response = profiles_page(&state, lang, &scope, StatusCode::OK, error, notice).await;
+    if profile_copy::has_flash(&headers) {
+        let clear = HeaderValue::from_str(&profile_copy::clear_flash()).expect("cookie is ASCII");
+        response.headers_mut().append(header::SET_COOKIE, clear);
+    }
+    response
 }
 
 #[derive(Deserialize)]

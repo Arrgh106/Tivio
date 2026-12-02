@@ -210,6 +210,12 @@ impl Setup {
         self.blob("mobile", 2, None, "").await;
     }
 
+    /// Neither profile has a snapshot of `platform`.
+    async fn none(&self, platform: &str) {
+        self.blob(platform, 1, None, "").await;
+        self.blob(platform, 2, None, "").await;
+    }
+
     /// `sync_pull_provider_credentials` of `profile` answers `rows`.
     async fn credentials(&self, profile: i16, rows: Value) {
         Mock::given(method("POST"))
@@ -280,12 +286,50 @@ impl Setup {
             .collect()
     }
 
+    /// The profile page a copy redirected to, with its one-time message:
+    /// the cookie is sent along once and removed by that page.
+    async fn shown(&self, response: Response) -> String {
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&response), PROFILES);
+        let flash = flash_cookie(&response).expect("one-time message");
+        let request = Request::get(PROFILES)
+            .header(header::COOKIE, format!("{}; {flash}", self.cookie))
+            .body(Body::empty())
+            .unwrap();
+        let page = self.send(request).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        assert!(
+            set_cookies(&page)
+                .iter()
+                .any(|c| c.starts_with("tivio_kopie=;") && c.contains("Max-Age=0")),
+            "message not removed"
+        );
+        body_text(page).await
+    }
+
     /// The profile page after a redirect to `location`.
     async fn page(&self, location: &str) -> String {
         let response = self.send(self.get(location)).await;
         assert_eq!(response.status(), StatusCode::OK);
         body_text(response).await
     }
+}
+
+fn set_cookies(response: &Response) -> Vec<String> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .collect()
+}
+
+/// `name=value` of the one-time message cookie a response sets.
+fn flash_cookie(response: &Response) -> Option<String> {
+    set_cookies(response)
+        .into_iter()
+        .find(|c| c.starts_with("tivio_kopie=") && !c.starts_with("tivio_kopie=;"))
+        .map(|c| c.split(';').next().unwrap().to_owned())
 }
 
 fn notice(html: &str) -> &str {
@@ -408,9 +452,7 @@ async fn copies_tv_and_mobile() {
     let response = s
         .send(s.post(COPY, &[("quelle", "1"), ("tv", "1"), ("handy", "1")]))
         .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let to = location(&response);
-    assert_eq!(to, "/manage/profile?von=1&nach=2&kopiert=tv%2Chandy");
+    let to = s.shown(response).await;
     assert_eq!(
         s.calls(PUSH_BLOB).await,
         [
@@ -429,7 +471,7 @@ async fn copies_tv_and_mobile() {
         ]
     );
     assert_eq!(
-        notice(&s.page(&to).await),
+        notice(&to),
         "TV- und Handy-Einstellungen von Niklas nach Lea kopiert."
     );
 }
@@ -446,8 +488,7 @@ async fn copies_only_tv() {
     s.forbid_rpc(SEED_CREDENTIALS).await;
 
     let response = s.send(s.post(COPY, &[("quelle", "1"), ("tv", "1")])).await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let to = location(&response);
+    let to = s.shown(response).await;
     let pushes = s.calls(PUSH_BLOB).await;
     assert_eq!(pushes.len(), 1);
     assert_eq!(pushes[0]["p_platform"], "tv");
@@ -455,10 +496,7 @@ async fn copies_only_tv() {
     // Mobile was not even read.
     let pulls = s.calls("sync_pull_profile_settings_blob").await;
     assert!(pulls.iter().all(|p| p["p_platform"] == "tv"), "{pulls:?}");
-    assert_eq!(
-        notice(&s.page(&to).await),
-        "TV-Einstellungen von Niklas nach Lea kopiert."
-    );
+    assert_eq!(notice(&to), "TV-Einstellungen von Niklas nach Lea kopiert.");
 }
 
 /// Keys without "überschreiben": only where Lea has none; hers stay.
@@ -467,6 +505,8 @@ async fn keys_without_overwrite_keep_the_targets() {
     let Some(s) = family("copy_keys_without_overwrite").await else {
         return;
     };
+    s.none("tv").await;
+    s.none("mobile").await;
     s.credentials(
         1,
         json!([
@@ -500,14 +540,9 @@ async fn keys_without_overwrite_keep_the_targets() {
     let response = s
         .send(s.post(COPY, &[("quelle", "1"), ("schluessel", "1")]))
         .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let to = location(&response);
+    let to = s.shown(response).await;
     assert_eq!(
-        to,
-        "/manage/profile?von=1&nach=2&kopiert=mdblist&behalten=tmdb"
-    );
-    assert_eq!(
-        notice(&s.page(&to).await),
+        notice(&to),
         "Schlüssel (MDBList) von Niklas nach Lea kopiert. In Lea schon vorhanden und behalten: TMDB."
     );
 }
@@ -520,6 +555,7 @@ async fn keys_with_overwrite_replace_the_targets() {
     let Some(s) = family("copy_keys_with_overwrite").await else {
         return;
     };
+    s.none("mobile").await;
     s.blob("tv", 1, Some(source_tv()), "2026-11-30T08:00:00+00:00")
         .await;
     s.blob("tv", 2, Some(target_tv()), TARGET_TV_STAND).await;
@@ -573,16 +609,18 @@ async fn keys_with_overwrite_replace_the_targets() {
             ],
         ))
         .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let to = location(&response);
+    let to = s.shown(response).await;
     let pushes = s.calls(PUSH_BLOB).await;
     assert_eq!(pushes.len(), 1);
-    // The MDBList mirror of the source stays, Debrid goes.
+    // The MDBList mirror holds the pushed key, Lea's Anime Skip mirror her
+    // own (the source has none); Debrid goes.
     let mut expected = source_tv();
     expected["features"]["debrid_settings"] = json!({});
+    expected["features"]["animeskip_settings"] =
+        target_tv()["features"]["animeskip_settings"].clone();
     assert_eq!(pushes[0]["p_settings_json"], expected);
     assert_eq!(
-        notice(&s.page(&to).await),
+        notice(&to),
         "TV-Einstellungen sowie Schlüssel (TMDB, MDBList) von Niklas nach Lea kopiert."
     );
 }
@@ -594,6 +632,7 @@ async fn keys_without_overwrite_keep_the_targets_mirror() {
     let Some(s) = family("copy_keys_keep_the_targets_mirror").await else {
         return;
     };
+    s.none("mobile").await;
     let mut target = target_tv();
     target["features"]["mdblist_settings"] =
         json!({"mdblist_api_key": {"type": "string", "value": "mdb-ziel"}});
@@ -621,8 +660,7 @@ async fn keys_without_overwrite_keep_the_targets_mirror() {
     let response = s
         .send(s.post(COPY, &[("quelle", "1"), ("tv", "1"), ("schluessel", "1")]))
         .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let to = location(&response);
+    let to = s.shown(response).await;
     let pushes = s.calls(PUSH_BLOB).await;
     let mut expected = source_tv();
     expected["features"]["debrid_settings"] = json!({});
@@ -632,7 +670,7 @@ async fn keys_without_overwrite_keep_the_targets_mirror() {
         target_tv()["features"]["animeskip_settings"].clone();
     assert_eq!(pushes[0]["p_settings_json"], expected);
     assert_eq!(
-        notice(&s.page(&to).await),
+        notice(&to),
         "TV-Einstellungen von Niklas nach Lea kopiert. In Lea schon vorhanden und behalten: MDBList."
     );
 }
@@ -667,13 +705,12 @@ async fn source_without_snapshot_is_named() {
             ],
         ))
         .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let to = location(&response);
+    let to = s.shown(response).await;
     let pushes = s.calls(PUSH_BLOB).await;
     assert_eq!(pushes.len(), 1);
     assert_eq!(pushes[0]["p_platform"], "mobile");
     assert_eq!(
-        notice(&s.page(&to).await),
+        notice(&to),
         "Handy-Einstellungen von Niklas nach Lea kopiert. TV übersprungen: Niklas hat noch keine TV-Einstellungen synchronisiert. Schlüssel: Niklas hat keine hinterlegt."
     );
 }
@@ -750,21 +787,27 @@ async fn expired_session_goes_to_login() {
     assert!(s.calls(PUSH_BLOB).await.is_empty());
 }
 
-/// The snapshots are copied, the keys are not: both are named.
+/// The keys are refused, the snapshot is copied: both are named. The
+/// source's mirror does not reach Lea's snapshot: it holds her own key.
 #[tokio::test]
 async fn failed_key_push_is_named() {
     let Some(s) = family("copy_failed_key_push").await else {
         return;
     };
-    s.blob("tv", 1, Some(source_mobile()), "2026-11-30T08:00:00+00:00")
+    s.blob("tv", 1, Some(source_tv()), "2026-11-30T08:00:00+00:00")
         .await;
     s.blob("tv", 2, None, "").await;
+    s.none("mobile").await;
     s.credentials(
         1,
         json!([{"provider": "tmdb", "credential_json": {"api_key": "tmdb-quelle"}}]),
     )
     .await;
-    s.credentials(2, json!([])).await;
+    s.credentials(
+        2,
+        json!([{"provider": "mdblist", "credential_json": {"api_key": "mdb-ziel"}}]),
+    )
+    .await;
     s.push_answers(200).await;
     Mock::given(method("POST"))
         .and(path(format!("/rest/v1/rpc/{PUSH_CREDENTIALS}")))
@@ -775,15 +818,189 @@ async fn failed_key_push_is_named() {
         .await;
 
     let response = s
-        .send(s.post(COPY, &[("quelle", "1"), ("tv", "1"), ("schluessel", "1")]))
+        .send(s.post(
+            COPY,
+            &[
+                ("quelle", "1"),
+                ("tv", "1"),
+                ("schluessel", "1"),
+                ("ueberschreiben", "1"),
+            ],
+        ))
         .await;
-    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-    let html = body_text(response).await;
+    let html = s.shown(response).await;
     assert_eq!(
         alert(&html),
-        "TV-Einstellungen von Niklas nach Lea kopiert. Nicht kopiert: Schlüssel. Die Synchronisationsdaten sind gerade nicht erreichbar. Bitte später erneut versuchen."
+        "TV-Einstellungen von Niklas nach Lea kopiert. Nicht kopiert – Schlüssel: Die Synchronisationsdaten sind gerade nicht erreichbar. Bitte später erneut versuchen."
     );
-    assert_eq!(s.calls(PUSH_BLOB).await.len(), 1);
+    // Keys first, then the snapshot.
+    let paths: Vec<String> = s
+        .gateway
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.url.path().to_owned())
+        .filter(|p| p.ends_with(PUSH_CREDENTIALS) || p.ends_with(PUSH_BLOB))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            format!("/rest/v1/rpc/{PUSH_CREDENTIALS}"),
+            format!("/rest/v1/rpc/{PUSH_BLOB}")
+        ]
+    );
+    let pushes = s.calls(PUSH_BLOB).await;
+    let mut expected = source_tv();
+    expected["features"]["debrid_settings"] = json!({});
+    expected["features"]["mdblist_settings"]["mdblist_api_key"]["value"] = json!("mdb-ziel");
+    assert_eq!(pushes[0]["p_settings_json"], expected);
+}
+
+/// A mirror left in the copied snapshot holds the key pushed as Lea's row,
+/// not a different one the source still mirrors.
+#[tokio::test]
+async fn mirror_matches_the_pushed_key() {
+    let Some(s) = family("copy_mirror_matches_the_pushed_key").await else {
+        return;
+    };
+    s.blob("tv", 1, Some(source_tv()), "2026-11-30T08:00:00+00:00")
+        .await;
+    s.blob("tv", 2, None, "").await;
+    s.none("mobile").await;
+    s.credentials(
+        1,
+        json!([{"provider": "mdblist", "credential_json": {"api_key": "mdb-zeile"}}]),
+    )
+    .await;
+    s.credentials(2, json!([])).await;
+    s.push_answers(200).await;
+    s.expect_rpc(
+        PUSH_CREDENTIALS,
+        json!({
+            "p_profile_id": 2,
+            "p_credentials": [{"provider": "mdblist", "credential_json": {"api_key": "mdb-zeile"}}],
+            "p_origin_client_id": "tivio",
+        }),
+        1,
+    )
+    .await;
+
+    let response = s
+        .send(s.post(COPY, &[("quelle", "1"), ("tv", "1"), ("schluessel", "1")]))
+        .await;
+    let html = s.shown(response).await;
+    let mut expected = source_tv();
+    expected["features"]["debrid_settings"] = json!({});
+    expected["features"]["mdblist_settings"]["mdblist_api_key"]["value"] = json!("mdb-zeile");
+    assert_eq!(s.calls(PUSH_BLOB).await[0]["p_settings_json"], expected);
+    assert_eq!(
+        notice(&html),
+        "TV-Einstellungen sowie Schlüssel (MDBList) von Niklas nach Lea kopiert."
+    );
+}
+
+/// Only keys: a key Lea only mirrors in her phone snapshot counts as hers.
+#[tokio::test]
+async fn key_mirrored_in_the_other_device_is_kept() {
+    let Some(s) = family("copy_key_mirrored_in_the_other_device").await else {
+        return;
+    };
+    s.none("tv").await;
+    s.blob("mobile", 1, None, "").await;
+    s.blob(
+        "mobile",
+        2,
+        Some(json!({
+            "version": 4,
+            "features": {"tmdb_settings": {"tmdb_api_key": {"type": "string", "value": "tmdb-ziel"}}}
+        })),
+        "2026-12-01T11:00:00+00:00",
+    )
+    .await;
+    s.credentials(
+        1,
+        json!([{"provider": "tmdb", "credential_json": {"api_key": "tmdb-quelle"}}]),
+    )
+    .await;
+    s.credentials(2, json!([])).await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    let response = s
+        .send(s.post(COPY, &[("quelle", "1"), ("schluessel", "1")]))
+        .await;
+    let html = s.shown(response).await;
+    assert_eq!(
+        notice(&html),
+        "Nichts kopiert. In Lea schon vorhanden und behalten: TMDB."
+    );
+}
+
+/// Only keys: a key the source only mirrors in a snapshot is copied.
+#[tokio::test]
+async fn key_only_mirrored_in_the_source_is_copied() {
+    let Some(s) = family("copy_key_only_mirrored_in_the_source").await else {
+        return;
+    };
+    s.blob("tv", 1, Some(source_tv()), "2026-11-30T08:00:00+00:00")
+        .await;
+    s.blob("tv", 2, None, "").await;
+    s.none("mobile").await;
+    s.credentials(1, json!([])).await;
+    s.credentials(2, json!([])).await;
+    s.expect_rpc(
+        PUSH_CREDENTIALS,
+        json!({
+            "p_profile_id": 2,
+            "p_credentials": [{"provider": "mdblist", "credential_json": {"api_key": "mdb-quelle"}}],
+            "p_origin_client_id": "tivio",
+        }),
+        1,
+    )
+    .await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    let response = s
+        .send(s.post(COPY, &[("quelle", "1"), ("schluessel", "1")]))
+        .await;
+    let html = s.shown(response).await;
+    assert_eq!(
+        notice(&html),
+        "Schlüssel (MDBList) von Niklas nach Lea kopiert."
+    );
+}
+
+/// Every failed part is named with its own reason.
+#[tokio::test]
+async fn each_failure_has_its_reason() {
+    let Some(s) = family("copy_each_failure_has_its_reason").await else {
+        return;
+    };
+    s.blob("tv", 1, Some(source_mobile()), "2026-11-30T08:00:00+00:00")
+        .await;
+    s.blob("tv", 2, None, "").await;
+    s.none("mobile").await;
+    s.credentials(
+        1,
+        json!([{"provider": "tmdb", "credential_json": {"api_key": "tmdb-quelle"}}]),
+    )
+    .await;
+    s.credentials(2, json!([])).await;
+    s.push_answers(409).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/rest/v1/rpc/{PUSH_CREDENTIALS}")))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&s.gateway)
+        .await;
+
+    let response = s
+        .send(s.post(COPY, &[("quelle", "1"), ("tv", "1"), ("schluessel", "1")]))
+        .await;
+    assert_eq!(
+        alert(&s.shown(response).await),
+        "Nicht kopiert – Schlüssel: Die Synchronisationsdaten sind gerade nicht erreichbar. Bitte später erneut versuchen. TV-Einstellungen: Eine App hat die Einstellungen dort gerade geändert. Bitte noch einmal kopieren."
+    );
 }
 
 /// The target changed meanwhile: the guarded push refuses, the page says so.
@@ -798,11 +1015,55 @@ async fn conflict_is_named() {
     s.push_answers(409).await;
 
     let response = s.send(s.post(COPY, &[("quelle", "1"), ("tv", "1")])).await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
     assert_eq!(
-        alert(&body_text(response).await),
-        "Nicht kopiert: TV-Einstellungen. Eine App hat die Einstellungen dort gerade geändert. Bitte noch einmal kopieren."
+        alert(&s.shown(response).await),
+        "Nicht kopiert – TV-Einstellungen: Eine App hat die Einstellungen dort gerade geändert. Bitte noch einmal kopieren."
     );
+}
+
+/// The message is shown once: a reload shows none and copies nothing; a
+/// link or a forged cookie shows none either.
+#[tokio::test]
+async fn message_is_shown_once_and_cannot_be_forged() {
+    let Some(s) = family("copy_message_is_shown_once").await else {
+        return;
+    };
+    s.blob("tv", 1, Some(source_mobile()), "2026-11-30T08:00:00+00:00")
+        .await;
+    s.blob("tv", 2, None, "").await;
+    s.push_answers(200).await;
+    let response = s.send(s.post(COPY, &[("quelle", "1"), ("tv", "1")])).await;
+    let html = s.shown(response).await;
+    assert!(html.contains("data-copy-notice"), "{html}");
+    // Reload (the browser has dropped the cookie): nothing shown or copied.
+    let html = s.page(PROFILES).await;
+    assert!(!html.contains("data-copy-notice"), "{html}");
+    assert_eq!(s.calls(PUSH_BLOB).await.len(), 1);
+    // The old query link shows nothing.
+    let html = s
+        .page("/manage/profile?von=1&nach=2&kopiert=tv%2Chandy")
+        .await;
+    assert!(!html.contains("data-copy-notice"), "{html}");
+    // A forged cookie is ignored and removed.
+    let request = Request::get(PROFILES)
+        .header(
+            header::COOKIE,
+            format!(
+                "{}; tivio_kopie=eyJhcnQiOiJvayIsInRleHQiOiJ4In0.00",
+                s.cookie
+            ),
+        )
+        .body(Body::empty())
+        .unwrap();
+    let response = s.send(request).await;
+    assert!(
+        set_cookies(&response)
+            .iter()
+            .any(|c| c.starts_with("tivio_kopie=;"))
+    );
+    let html = body_text(response).await;
+    assert!(!html.contains("data-copy-notice"), "{html}");
+    assert!(!html.contains("alert-danger"), "{html}");
 }
 
 #[tokio::test]

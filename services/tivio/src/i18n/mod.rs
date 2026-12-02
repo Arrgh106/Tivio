@@ -181,7 +181,7 @@ pub struct Texts {
     pub profile_delete_text: &'static str,
     pub profile_delete_confirm: &'static str,
     /// "Einstellungen kopieren" on the profile page (`{name}`: target;
-    /// messages: `{what}`, `{from}`, `{to}`, `{keys}`, `{reason}`).
+    /// messages: `{what}`, `{from}`, `{to}`, `{keys}`, `{reason}`, `{parts}`).
     pub profile_copy: &'static str,
     pub copy_heading: &'static str,
     pub copy_source: &'static str,
@@ -204,6 +204,7 @@ pub struct Texts {
     pub copy_keys_kept: &'static str,
     pub copy_keys_none: &'static str,
     pub copy_failed: &'static str,
+    pub copy_failed_part: &'static str,
     pub copy_failed_keys: &'static str,
     pub copy_conflict: &'static str,
     pub error_copy_nothing: &'static str,

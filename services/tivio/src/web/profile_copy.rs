@@ -2,49 +2,64 @@
 //! `POST /manage/profile/{index}/kopieren` copies settings of another
 //! profile of the own account into profile `index` (the target).
 //!
-//! - TV / Handy: the source's settings snapshot of that device
+//! - Schlüssel: the access keys of the Services page (TMDB, MDBList, Anime
+//!   Skip, IntroDB; never Trakt or other sign-ins) go from the source to the
+//!   target's credential rows (`sync_push_provider_credentials`); without
+//!   "überschreiben" only where the target has none. A key counts as present
+//!   when it is a credential row or mirrored in either device's snapshot
+//!   (both are read for that). Keys only the target has always stay. The
+//!   keys are pushed first.
+//! - TV / Handy: then the source's settings snapshot of that device
 //!   (`sync_pull_profile_settings_blob`) is written to the target as a
 //!   whole, guarded against the target's current `updated_at` (created when
 //!   the target has none). A device the source has no snapshot for is
 //!   skipped and named.
-//! - Schlüssel: the access keys of the Services page (TMDB, MDBList, Anime
-//!   Skip, IntroDB; never Trakt or other sign-ins) go from the source's
-//!   credential rows (else a key its snapshots still mirror) to the target's
-//!   rows (`sync_push_provider_credentials`); without "überschreiben" only
-//!   where the target has none. Keys only the target has always stay.
 //!
 //! Keys older apps mirror in a snapshot: without "Schlüssel" the copied
-//! snapshot carries none; with it the same rule as for the rows decides
-//! whether the source's mirror or the target's stays. Before its snapshot
-//! is replaced, keys the target mirrors become credential rows where it has
-//! none ([`Snapshot::replace`]), so none of the target's keys is lost.
+//! snapshot carries none. With it, a mirror (where the source or the target
+//! had one) holds exactly the key that is the target's row afterwards: the
+//! pushed one, or the target's own when it was kept or the push failed.
+//! Before its snapshot is replaced, keys the target mirrors become
+//! credential rows where it has none ([`Snapshot::replace`]), so none of the
+//! target's keys is lost.
 //!
 //! Everything runs through the gateway with the signed-in user's token, so
 //! only the own account's profiles can be read or written. The super-admin
-//! has no such session: the route is `404` for it. The result goes back to
-//! the profile page (`?von=…&nach=…&kopiert=…`), failures are shown there
-//! with what was and was not copied.
+//! has no such session: the route is `404` for it. Refused input is shown
+//! at once (`400`/`422`); a copy that ran redirects to the profile page and
+//! leaves its message in a one-time cookie ([`FLASH_COOKIE`]), signed for
+//! the session and removed when shown: a reload neither copies again nor
+//! shows the message again, and a link cannot forge one.
 
 use axum::Form;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::Sha256;
 
 use super::profiles::{self, ProfileIndex, Scope};
 use super::services::{key_definition, stored_key};
-use super::settings::{KeyChange, Snapshot, credential_rows, push_keys};
+use super::settings::{KeyChange, Snapshot, push_keys};
 use super::sync::{self, UserApi};
 use crate::AppState;
 use crate::i18n::{Lang, Texts};
-use crate::session::UserSession;
+use crate::session::{self, UserSession};
 use crate::settings_schema::services::{self as service_schema, ServiceKey};
 use crate::settings_schema::{self as schema, Credential, Platform};
 use crate::sync_api::SyncError;
 
 /// Copy order and the order in messages.
 const DEVICES: [Platform; 2] = [Platform::Tv, Platform::Mobile];
+
+/// The one-time message of a copy.
+pub const FLASH_COOKIE: &str = "tivio_kopie";
+/// Long enough for the redirect, short enough to never show up later.
+const FLASH_MAX_AGE_SECS: i64 = 120;
 
 /// The dialog's form.
 #[derive(Deserialize)]
@@ -61,54 +76,90 @@ pub struct CopyForm {
     ueberschreiben: Option<String>,
 }
 
-/// The result of a copy as the profile page reads it back.
-#[derive(Debug, Default, Deserialize)]
-pub struct CopyQuery {
-    #[serde(default)]
-    von: Option<String>,
-    #[serde(default)]
-    nach: Option<String>,
-    /// Copied devices (`tv`, `handy`) and key providers.
-    #[serde(default)]
-    kopiert: Option<String>,
-    /// Devices skipped: the source has no snapshot.
-    #[serde(default)]
-    fehlt: Option<String>,
-    /// Key providers kept in the target.
-    #[serde(default)]
-    behalten: Option<String>,
-    /// Keys were asked for, the source has none.
-    #[serde(default)]
-    keine: Option<String>,
+// ---------------------------------------------------------------------------
+// One-time message
+// ---------------------------------------------------------------------------
+
+/// The message of a copy for the profile page.
+#[derive(Debug, PartialEq)]
+pub enum Flash {
+    Done(String),
+    Failed(String),
 }
+
+fn flash_mac(key: &[u8; 32], session_id: &str, payload: &str) -> Hmac<Sha256> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(b"copy-flash\0");
+    mac.update(session_id.as_bytes());
+    mac.update(b"\0");
+    mac.update(payload.as_bytes());
+    mac
+}
+
+/// `Set-Cookie` value carrying `flash` for the session `session_id`.
+fn flash_cookie(key: &[u8; 32], session_id: &str, flash: &Flash) -> String {
+    let (kind, text) = match flash {
+        Flash::Done(text) => ("ok", text),
+        Flash::Failed(text) => ("fehler", text),
+    };
+    let payload = URL_SAFE_NO_PAD.encode(json!({"art": kind, "text": text}).to_string());
+    let tag = hex::encode(flash_mac(key, session_id, &payload).finalize().into_bytes());
+    format!(
+        "{FLASH_COOKIE}={payload}.{tag}; Max-Age={FLASH_MAX_AGE_SECS}; {}",
+        session::COOKIE_FLAGS
+    )
+}
+
+/// `Set-Cookie` value removing the message.
+pub fn clear_flash() -> String {
+    format!("{FLASH_COOKIE}=; Max-Age=0; {}", session::COOKIE_FLAGS)
+}
+
+/// Whether the request carries the message cookie at all (then the answer
+/// removes it, valid or not).
+pub fn has_flash(headers: &HeaderMap) -> bool {
+    flash_value(headers).is_some()
+}
+
+fn flash_value(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|pair| pair.trim().strip_prefix(FLASH_COOKIE)?.strip_prefix('='))
+        .filter(|v| !v.is_empty())
+}
+
+/// The message of a valid cookie of the session `session_id`; `None`
+/// without one, or for a forged one or one of another session.
+pub fn read_flash(headers: &HeaderMap, key: &[u8; 32], session_id: &str) -> Option<Flash> {
+    let (payload, tag) = flash_value(headers)?.split_once('.')?;
+    let tag = hex::decode(tag).ok()?;
+    flash_mac(key, session_id, payload)
+        .verify_slice(&tag)
+        .ok()?;
+    let json: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
+    let text = json.get("text")?.as_str()?.to_owned();
+    match json.get("art")?.as_str()? {
+        "ok" => Some(Flash::Done(text)),
+        "fehler" => Some(Flash::Failed(text)),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------
 
 /// What a copy did.
 #[derive(Debug, Default, PartialEq)]
 pub struct Outcome {
-    pub from: i16,
-    pub to: i16,
     devices: Vec<Platform>,
     skipped: Vec<Platform>,
     keys: Vec<&'static str>,
     kept: Vec<&'static str>,
     no_keys: bool,
-}
-
-fn device_token(platform: Platform) -> &'static str {
-    match platform {
-        Platform::Tv => "tv",
-        Platform::Mobile => "handy",
-    }
-}
-
-fn device_of(token: &str) -> Option<Platform> {
-    DEVICES.into_iter().find(|p| device_token(*p) == token)
-}
-
-fn provider_of(token: &str) -> Option<&'static str> {
-    service_schema::keys()
-        .map(|k| k.provider)
-        .find(|p| *p == token)
 }
 
 /// The provider as named in messages.
@@ -130,79 +181,7 @@ fn key_labels(providers: &[&str]) -> String {
         .join(", ")
 }
 
-fn tokens(value: Option<&str>) -> impl Iterator<Item = &str> {
-    value
-        .unwrap_or("")
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
 impl Outcome {
-    /// The query of the profile page showing this result.
-    fn query(&self) -> String {
-        let mut q = form_urlencoded::Serializer::new(String::new());
-        q.append_pair("von", &self.from.to_string());
-        q.append_pair("nach", &self.to.to_string());
-        let copied: Vec<&str> = self
-            .devices
-            .iter()
-            .map(|p| device_token(*p))
-            .chain(self.keys.iter().copied())
-            .collect();
-        if !copied.is_empty() {
-            q.append_pair("kopiert", &copied.join(","));
-        }
-        if !self.skipped.is_empty() {
-            let skipped: Vec<&str> = self.skipped.iter().map(|p| device_token(*p)).collect();
-            q.append_pair("fehlt", &skipped.join(","));
-        }
-        if !self.kept.is_empty() {
-            q.append_pair("behalten", &self.kept.join(","));
-        }
-        if self.no_keys {
-            q.append_pair("keine", "1");
-        }
-        q.finish()
-    }
-
-    /// The result named by `query`; `None` without one. Unknown parts are
-    /// ignored, so a changed link can only show a shorter message.
-    pub fn from_query(query: &CopyQuery) -> Option<Outcome> {
-        let index = |v: &Option<String>| v.as_deref()?.trim().parse::<i16>().ok();
-        let (from, to) = (index(&query.von)?, index(&query.nach)?);
-        let mut out = Outcome {
-            from,
-            to,
-            no_keys: query.keine.is_some(),
-            ..Outcome::default()
-        };
-        for token in tokens(query.kopiert.as_deref()) {
-            if let Some(p) = device_of(token) {
-                if !out.devices.contains(&p) {
-                    out.devices.push(p);
-                }
-            } else if let Some(p) = provider_of(token)
-                && !out.keys.contains(&p)
-            {
-                out.keys.push(p);
-            }
-        }
-        for p in tokens(query.fehlt.as_deref()).filter_map(device_of) {
-            if !out.skipped.contains(&p) {
-                out.skipped.push(p);
-            }
-        }
-        for p in tokens(query.behalten.as_deref()).filter_map(provider_of) {
-            if !out.kept.contains(&p) {
-                out.kept.push(p);
-            }
-        }
-        out.devices.sort_by_key(|p| device_token(*p) != "tv");
-        out.skipped.sort_by_key(|p| device_token(*p) != "tv");
-        Some(out)
-    }
-
     /// The message: what was copied (or "nothing" when `nothing` and
     /// nothing was), then what was skipped or kept.
     pub fn message(&self, t: &Texts, from: &str, to: &str, nothing: bool) -> String {
@@ -251,6 +230,10 @@ impl Outcome {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Copying
+// ---------------------------------------------------------------------------
+
 /// What the form asks for.
 struct Plan {
     from: i16,
@@ -269,7 +252,9 @@ pub async fn copy(
     Form(form): Form<CopyForm>,
 ) -> Response {
     // The super-admin has no session for the account's gateway data.
-    let (false, Some(UserSession(session))) = (scope.admin(), session) else {
+    let (false, Some(UserSession(session)), Some(account)) =
+        (scope.admin(), session, scope.account())
+    else {
         return profiles::not_found();
     };
     let t = lang.texts();
@@ -324,224 +309,296 @@ pub async fn copy(
             .unwrap_or_default()
     };
     let api = UserApi::new(&state, session);
-    let response = run(&state, lang, &scope, &api, &plan, (name(from), name(to))).await;
+    let response = match run(t, &api, &plan, (name(from), name(to))).await {
+        Ok(flash) => {
+            let cookie = flash_cookie(&state.config.secret_key, &account.menu.session_id, &flash);
+            let mut response = Redirect::to(&scope.profiles_url()).into_response();
+            let value = HeaderValue::from_str(&cookie).expect("cookie is ASCII");
+            response.headers_mut().append(header::SET_COOKIE, value);
+            response
+        }
+        Err(RunError::SessionEnded) => sync::session_rejected(),
+        Err(RunError::Read(e)) => profiles::rpc_failure(&state, lang, &scope, &api, e, None).await,
+    };
     api.finish(response)
+}
+
+/// One device's snapshots.
+struct Device {
+    platform: Platform,
+    source: Snapshot,
+    target: Snapshot,
+    /// Chosen in the form (otherwise only read for the keys).
+    copy: bool,
 }
 
 /// The snapshots and credential rows a copy reads before writing anything.
 struct Read {
-    /// Per device of the plan: (source, target).
-    snapshots: Vec<(Platform, Snapshot, Snapshot)>,
-    /// The source's credential rows (keys never leave this value).
+    devices: Vec<Device>,
+    /// Both profiles' credential rows (keys never leave these values).
     source_rows: Value,
-    target_rows: super::settings::CredentialRows,
+    target_rows: Value,
 }
 
 async fn read(api: &UserApi<'_>, plan: &Plan) -> Result<Read, SyncError> {
-    let mut snapshots = Vec::new();
-    for platform in &plan.devices {
+    let mut devices = Vec::new();
+    for platform in DEVICES {
+        let copy = plan.devices.contains(&platform);
+        // With keys both devices are read: a mirrored key counts too.
+        if !copy && !plan.keys {
+            continue;
+        }
         let (source, target) = tokio::join!(
-            Snapshot::pull(api, *platform, plan.from),
-            Snapshot::pull(api, *platform, plan.to),
+            Snapshot::pull(api, platform, plan.from),
+            Snapshot::pull(api, platform, plan.to),
         );
-        snapshots.push((*platform, source?, target?));
+        devices.push(Device {
+            platform,
+            source: source?,
+            target: target?,
+            copy,
+        });
     }
     let (source_rows, target_rows) = if plan.keys {
-        let (source, target) = tokio::join!(
+        let pull = |profile: i16| {
             api.rpc::<Value>(
                 "sync_pull_provider_credentials",
-                json!({"p_profile_id": plan.from}),
-            ),
-            credential_rows(api, plan.to),
-        );
+                json!({"p_profile_id": profile}),
+            )
+        };
+        let (source, target) = tokio::join!(pull(plan.from), pull(plan.to));
         (source?, target?)
     } else {
-        (Value::Null, Default::default())
+        (Value::Null, Value::Null)
     };
     Ok(Read {
-        snapshots,
+        devices,
         source_rows,
         target_rows,
     })
 }
 
 impl Read {
-    /// Whether the target has `key`: a credential row or a key one of the
-    /// read target snapshots still mirrors.
-    fn target_has(&self, key: &ServiceKey) -> bool {
-        DEVICES.into_iter().any(|p| {
-            key.credential(p).is_some_and(|c| {
-                self.target_rows.has(c)
-                    || self.snapshots.iter().any(|(sp, _, target)| {
-                        *sp == p && schema::mirrored_credential(c, &target.blob).is_some()
-                    })
+    /// The value of `key` in a profile: its credential row, else a key one
+    /// of its snapshots still mirrors.
+    fn value(
+        &self,
+        key: &ServiceKey,
+        rows: &Value,
+        snapshot: impl Fn(&Device) -> &Snapshot,
+    ) -> Option<String> {
+        let (credential, _) = key_definition(key);
+        stored_key(rows, &credential.provider, &credential.field).or_else(|| {
+            self.devices.iter().find_map(|d| {
+                let c = key.credential(d.platform)?;
+                schema::mirrored_credential(c, &snapshot(d).blob)
             })
         })
     }
 
-    /// The source's value of `key`: its credential row, else a key one of
-    /// the read source snapshots still mirrors.
-    fn source_value(&self, key: &ServiceKey, credential: &Credential) -> Option<String> {
-        stored_key(&self.source_rows, &credential.provider, &credential.field).or_else(|| {
-            self.snapshots.iter().find_map(|(p, source, _)| {
-                let c = key.credential(*p)?;
-                schema::mirrored_credential(c, &source.blob)
-            })
-        })
+    fn source_value(&self, key: &ServiceKey) -> Option<String> {
+        self.value(key, &self.source_rows, |d| &d.source)
     }
 
-    /// The snapshot to write for the target: the source's, with mirrored
-    /// keys as the plan says (see the module documentation).
-    fn blob(&self, plan: &Plan, platform: Platform, source: &Value, target: &Value) -> Value {
-        let mut blob = source.clone();
-        let none = json!({});
-        for credential in &platform.schema().credentials {
-            let key = service_schema::keys().find(|k| k.provider == credential.provider);
-            let from = match key {
-                // The source's mirror stays.
-                Some(k) if plan.keys && (plan.overwrite || !self.target_has(k)) => continue,
-                // The target keeps its own.
-                Some(_) if plan.keys => target,
-                // Not copied, or a key Tivio no longer offers (Debrid).
-                _ => &none,
-            };
-            schema::replace_credential(credential, &mut blob, from);
-        }
-        blob
+    fn target_value(&self, key: &ServiceKey) -> Option<String> {
+        self.value(key, &self.target_rows, |d| &d.target)
     }
 }
 
+/// The snapshot to write for the target: the source's; mirrored keys only
+/// with "Schlüssel", each holding `effective` (the target's row afterwards)
+/// where the source or the target mirrored it.
+fn blob(plan: &Plan, device: &Device, effective: &dyn Fn(&ServiceKey) -> Option<String>) -> Value {
+    let mut blob = device.source.blob.clone();
+    for credential in &device.platform.schema().credentials {
+        let template = schema::mirrored_entry(credential, &device.source.blob)
+            .or_else(|| schema::mirrored_entry(credential, &device.target.blob));
+        schema::remove_credential(credential, &mut blob);
+        // Debrid is no longer offered: never mirrored.
+        let Some(key) = service_schema::keys().find(|k| k.provider == credential.provider) else {
+            continue;
+        };
+        if !plan.keys {
+            continue;
+        }
+        if let (Some((path, mut entry)), Some(value)) = (template, effective(key)) {
+            match entry.as_object_mut() {
+                Some(object) if object.contains_key("value") => {
+                    object.insert("value".to_owned(), json!(value));
+                }
+                _ => entry = json!({"type": "string", "value": value}),
+            }
+            schema::put_entry(&mut blob, path, entry);
+        }
+    }
+    blob
+}
+
+enum RunError {
+    /// Reading failed: nothing was written.
+    Read(SyncError),
+    SessionEnded,
+}
+
+/// Copies and returns the message; keys first, then the snapshots.
 async fn run(
-    state: &AppState,
-    lang: Lang,
-    scope: &Scope,
+    t: &'static Texts,
     api: &UserApi<'_>,
     plan: &Plan,
     (from_name, to_name): (&str, &str),
-) -> Response {
-    let t = lang.texts();
-    let read = match read(api, plan).await {
-        Ok(read) => read,
-        Err(e) => return profiles::rpc_failure(state, lang, scope, api, e, None).await,
+) -> Result<Flash, RunError> {
+    let read = read(api, plan).await.map_err(|e| match e {
+        SyncError::Unauthorized if api.session_ended() => RunError::SessionEnded,
+        e => RunError::Read(e),
+    })?;
+    let mut outcome = Outcome::default();
+    let mut failed: Vec<(&'static str, &'static str)> = Vec::new();
+    let mut fail = |what: &'static str, e: SyncError| {
+        let reason = match e {
+            SyncError::Rejected(409) => t.copy_conflict,
+            e => sync::failure_parts(t, e).1,
+        };
+        failed.push((what, reason));
     };
-    let mut outcome = Outcome {
-        from: plan.from,
-        to: plan.to,
-        ..Outcome::default()
-    };
-    // The keys to push, decided before any snapshot changes.
+
+    // Keys: what to push, then the push.
     let mut push: Vec<(&Credential, KeyChange)> = Vec::new();
-    let mut pushed: Vec<&'static str> = Vec::new();
+    let mut pushing: Vec<&'static ServiceKey> = Vec::new();
     if plan.keys {
         for key in service_schema::keys() {
-            let (credential, _) = key_definition(key);
-            let Some(value) = read.source_value(key, credential) else {
+            let Some(value) = read.source_value(key) else {
                 continue;
             };
-            if !plan.overwrite && read.target_has(key) {
+            if !plan.overwrite && read.target_value(key).is_some() {
                 outcome.kept.push(key.provider);
             } else {
-                push.push((credential, KeyChange::Set(value)));
-                pushed.push(key.provider);
+                push.push((key_definition(key).0, KeyChange::Set(value)));
+                pushing.push(key);
             }
         }
         outcome.no_keys = push.is_empty() && outcome.kept.is_empty();
     }
-    let mut failed: Vec<(&'static str, SyncError)> = Vec::new();
-    for (platform, source, target) in &read.snapshots {
-        if !source.present {
-            outcome.skipped.push(*platform);
+    let pushed = match push_keys(api, plan.to, &push).await {
+        Ok(()) => true,
+        Err(SyncError::Unauthorized) if api.session_ended() => {
+            return Err(RunError::SessionEnded);
+        }
+        Err(e) => {
+            tracing::warn!(profile = plan.to, error = %e, "Schlüssel nicht kopiert");
+            fail(t.copy_failed_keys, e);
+            false
+        }
+    };
+    if pushed {
+        outcome.keys = pushing.iter().map(|k| k.provider).collect();
+    }
+    // The target's row of a key afterwards.
+    let effective = |key: &ServiceKey| {
+        if pushed && pushing.iter().any(|k| k.provider == key.provider) {
+            read.source_value(key)
+        } else {
+            read.target_value(key)
+        }
+    };
+
+    for device in read.devices.iter().filter(|d| d.copy) {
+        if !device.source.present {
+            outcome.skipped.push(device.platform);
             continue;
         }
-        let blob = read.blob(plan, *platform, &source.blob, &target.blob);
-        match target.replace(api, plan.to, *platform, blob).await {
-            Ok(()) => outcome.devices.push(*platform),
+        let blob = blob(plan, device, &effective);
+        match device
+            .target
+            .replace(api, plan.to, device.platform, blob)
+            .await
+        {
+            Ok(()) => outcome.devices.push(device.platform),
             Err(SyncError::Unauthorized) if api.session_ended() => {
-                return sync::session_rejected();
+                return Err(RunError::SessionEnded);
             }
             Err(e) => {
-                tracing::warn!(profile = plan.to, device = platform.rpc_name(), error = %e, "Einstellungen nicht kopiert");
-                let what = match platform {
+                tracing::warn!(profile = plan.to, device = device.platform.rpc_name(), error = %e, "Einstellungen nicht kopiert");
+                let what = match device.platform {
                     Platform::Tv => t.copy_what_tv,
                     Platform::Mobile => t.copy_what_mobile,
                 };
-                failed.push((what, e));
+                fail(what, e);
             }
         }
     }
-    match push_keys(api, plan.to, &push).await {
-        Ok(()) => outcome.keys = pushed,
-        Err(SyncError::Unauthorized) if api.session_ended() => return sync::session_rejected(),
-        Err(e) => {
-            tracing::warn!(profile = plan.to, error = %e, "Schlüssel nicht kopiert");
-            failed.push((t.copy_failed_keys, e));
-        }
-    }
     if failed.is_empty() {
-        let url = format!("{}?{}", scope.profiles_url(), outcome.query());
-        return Redirect::to(&url).into_response();
+        return Ok(Flash::Done(outcome.message(t, from_name, to_name, true)));
     }
-    // What failed is named, together with what was copied anyway.
-    let what: Vec<&str> = failed.iter().map(|(w, _)| *w).collect();
-    let (_, first) = failed.swap_remove(0);
-    let (status, reason) = match first {
-        SyncError::Rejected(409) => (StatusCode::CONFLICT, t.copy_conflict),
-        e => sync::failure_parts(t, e),
-    };
+    // Each failed part with its reason, together with what was copied.
     let mut message = outcome.message(t, from_name, to_name, false);
     if !message.is_empty() {
         message.push(' ');
     }
-    message.push_str(
-        &t.copy_failed
-            .replace("{what}", &what.join(", "))
-            .replace("{reason}", reason),
-    );
-    profiles::profiles_page(state, lang, scope, status, Some(&message), None).await
+    let parts: Vec<String> = failed
+        .iter()
+        .map(|(what, reason)| {
+            t.copy_failed_part
+                .replace("{what}", what)
+                .replace("{reason}", reason)
+        })
+        .collect();
+    message.push_str(&t.copy_failed.replace("{parts}", &parts.join(" ")));
+    Ok(Flash::Failed(message))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn outcome_survives_the_query() {
-        let outcome = Outcome {
-            from: 1,
-            to: 3,
-            devices: vec![Platform::Tv],
-            skipped: vec![Platform::Mobile],
-            keys: vec!["tmdb", "introdb"],
-            kept: vec!["mdblist"],
-            no_keys: false,
-        };
-        let query: CopyQuery = parse_query(&outcome.query());
-        assert_eq!(Outcome::from_query(&query), Some(outcome));
+    const KEY: [u8; 32] = [3; 32];
+
+    fn request_with(cookie: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        let pair = cookie.split(';').next().unwrap();
+        headers.insert(header::COOKIE, HeaderValue::from_str(pair).unwrap());
+        headers
     }
 
     #[test]
-    fn unknown_parts_are_ignored() {
-        let query = CopyQuery {
-            von: Some("2".into()),
-            nach: Some("1".into()),
-            kopiert: Some("handy,tv,trakt,<b>,tmdb,tmdb".into()),
-            fehlt: Some("pc".into()),
-            behalten: Some("debrid:torbox".into()),
-            keine: None,
-        };
-        let outcome = Outcome::from_query(&query).unwrap();
-        assert_eq!(outcome.devices, [Platform::Tv, Platform::Mobile]);
-        assert_eq!(outcome.keys, ["tmdb"]);
-        assert!(outcome.skipped.is_empty() && outcome.kept.is_empty());
-        assert_eq!(Outcome::from_query(&CopyQuery::default()), None);
+    fn flash_is_bound_to_the_session() {
+        let flash = Flash::Done("TV-Einstellungen von Niklas nach Lea kopiert.".to_owned());
+        let cookie = flash_cookie(&KEY, "sitzung-a", &flash);
+        assert!(cookie.contains("HttpOnly"), "{cookie}");
+        let headers = request_with(&cookie);
+        assert_eq!(read_flash(&headers, &KEY, "sitzung-a"), Some(flash));
+        assert_eq!(read_flash(&headers, &KEY, "sitzung-b"), None);
+        assert_eq!(read_flash(&headers, &[4; 32], "sitzung-a"), None);
+        assert!(has_flash(&headers));
+    }
+
+    #[test]
+    fn forged_flash_is_ignored() {
+        let cookie = flash_cookie(&KEY, "s", &Flash::Failed("x".to_owned()));
+        let value = cookie.split(';').next().unwrap();
+        let (payload, tag) = value
+            .strip_prefix("tivio_kopie=")
+            .unwrap()
+            .split_once('.')
+            .unwrap();
+        let other =
+            URL_SAFE_NO_PAD.encode(json!({"art": "ok", "text": "Alles kopiert"}).to_string());
+        for forged in [
+            format!("tivio_kopie={other}.{tag}"),
+            format!("tivio_kopie={payload}"),
+            "tivio_kopie=kaputt.zz".to_owned(),
+        ] {
+            assert_eq!(
+                read_flash(&request_with(&forged), &KEY, "s"),
+                None,
+                "{forged}"
+            );
+        }
     }
 
     #[test]
     fn messages_name_what_was_copied() {
         let t = Lang::De.texts();
         let outcome = Outcome {
-            from: 1,
-            to: 2,
             devices: vec![Platform::Tv, Platform::Mobile],
             ..Outcome::default()
         };
@@ -558,21 +615,5 @@ mod tests {
                 .message(t, "Niklas", "Lea", true)
                 .starts_with(t.copy_nothing)
         );
-    }
-
-    fn parse_query(query: &str) -> CopyQuery {
-        let pairs: std::collections::HashMap<String, String> =
-            form_urlencoded::parse(query.as_bytes())
-                .into_owned()
-                .collect();
-        let get = |k: &str| pairs.get(k).cloned();
-        CopyQuery {
-            von: get("von"),
-            nach: get("nach"),
-            kopiert: get("kopiert"),
-            fehlt: get("fehlt"),
-            behalten: get("behalten"),
-            keine: get("keine"),
-        }
     }
 }
