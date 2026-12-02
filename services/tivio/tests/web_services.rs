@@ -342,26 +342,34 @@ async fn shows_each_setting_once_with_device_hints() {
     let mdblist = &mdblist[..mdblist.find("</h3>").unwrap()];
     assert!(mdblist.ends_with("</svg>MDBList"), "{mdblist}");
     assert!(mdblist.contains(r#"fill="currentColor""#), "{mdblist}");
-    for (letters, name) in [("AS", "Anime Skip"), ("ID", "IntroDB")] {
+    // Anime Skip and IntroDB: their logo files (served here, unchanged)
+    // before the visible name, decorative for screen readers.
+    for (file, name) in [("animeskip.svg", "Anime Skip"), ("introdb.png", "IntroDB")] {
         let head = format!(
-            r#"<h3 class="settings-group-title settings-group-brand"><span class="service-monogram" aria-hidden="true">{letters}</span>{name}</h3>"#
+            r#"<h3 class="settings-group-title settings-group-brand"><img src="/manage/static/{}/logos/{file}?v="#,
+            env!("CARGO_PKG_VERSION")
         );
-        assert!(html.contains(&head), "{head}: {html}");
+        let at = html.find(&head).unwrap_or_else(|| panic!("{head}: {html}"));
+        let head = &html[at..at + html[at..].find("</h3>").unwrap()];
+        assert!(
+            head.ends_with(&format!(r#"" alt="" class="service-image">{name}"#)),
+            "{head}"
+        );
+        let src = &head[head.find("src=\"").unwrap() + 5..head.find("\" alt").unwrap()];
+        let response = s.send(Request::get(src).body(Body::empty()).unwrap()).await;
+        assert_eq!(response.status(), StatusCode::OK, "{src}");
     }
+    assert!(!html.contains("service-monogram"), "{html}");
     assert!(
         !html.contains(r#"<h3 class="settings-group-title">"#),
         "{html}"
     );
     // Nothing is loaded from the providers.
     assert!(!html.contains("themoviedb.org/assets"), "{html}");
-    // TMDB's required attribution, quietly below its logo.
-    let tmdb = &html[html.find(r#"<span class="sr-only">TMDB</span>"#).unwrap()..];
-    let tmdb = &tmdb[..tmdb.find("</div>").unwrap()];
-    assert!(
-        tmdb.contains(r#"<p class="settings-group-help">Dieses Produkt nutzt die TMDB-API, ist aber nicht von TMDB unterstützt oder zertifiziert.</p>"#),
-        "{tmdb}"
-    );
-    assert_eq!(html.matches("nicht von TMDB unterstützt").count(), 1);
+    // TMDB's attribution is in the README and NOTICE, not on the page;
+    // neither are the logos' origins.
+    assert!(!html.contains("nicht von TMDB unterstützt"), "{html}");
+    assert!(!html.contains("settings-group-help"), "{html}");
     for id in [
         "tmdb_enabled",
         "tmdb_language",

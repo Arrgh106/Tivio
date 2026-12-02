@@ -7,8 +7,6 @@
           "label_de": "TMDB",
           "label_en": "TMDB",
           "logo": "tmdb",
-          "help_de": "Dieses Produkt nutzt die TMDB-API, ist aber nicht von TMDB unterstützt oder zertifiziert.",
-          "help_en": "This product uses the TMDB API but is not endorsed or certified by TMDB.",
           "items": [
             { "key": "tmdb", "tmdb_note": true, "subheading_de": "Zugang", "subheading_en": "Access" },
             { "id": "tmdb_enabled", "tv": "tmdb_settings.tmdb_enabled", "mobile": "tmdb_settings.tmdb_enabled", "subheading_de": "Allgemein", "subheading_en": "General" },
@@ -49,7 +47,7 @@
         {
           "label_de": "Anime Skip",
           "label_en": "Anime Skip",
-          "monogram": "AS",
+          "image": "animeskip.svg",
           "items": [
             { "key": "animeskip" },
             { "id": "animeskip_enabled", "tv": "animeskip_settings.animeskip_enabled", "mobile": "player_settings.animeskip_enabled" }
@@ -58,7 +56,7 @@
         {
           "label_de": "IntroDB",
           "label_en": "IntroDB",
-          "monogram": "ID",
+          "image": "introdb.png",
           "items": [
             { "key": "introdb" }
           ]

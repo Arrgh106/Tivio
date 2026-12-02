@@ -1377,6 +1377,8 @@ pub(super) struct GroupView {
     pub(super) logo: Option<&'static str>,
     /// A symbol (inline SVG) before the label (Services page).
     pub(super) icon: Option<&'static str>,
+    /// URL of a logo file shown before the label (Services page).
+    pub(super) image: Option<String>,
     /// Letters of a neutral badge before the label (Services page).
     pub(super) monogram: Option<&'static str>,
     /// Every setting in it is hidden.
@@ -1396,6 +1398,7 @@ impl GroupView {
             parts,
             logo: None,
             icon: None,
+            image: None,
             monogram: None,
         }
     }

@@ -124,6 +124,16 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../assets/tivio-icon.png"),
     ),
     (
+        "logos/animeskip.svg",
+        "image/svg+xml",
+        include_bytes!("../../assets/logos/animeskip.svg"),
+    ),
+    (
+        "logos/introdb.png",
+        "image/png",
+        include_bytes!("../../assets/logos/introdb.png"),
+    ),
+    (
         "fonts/InterVariable.woff2",
         "font/woff2",
         include_bytes!("../../assets/fonts/InterVariable.woff2"),
@@ -371,5 +381,41 @@ impl FromRequestParts<AppState> for Account {
             csrf,
             menu,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ASSETS;
+    use crate::settings_schema::services::{Mark, sections};
+
+    /// Every logo file of the Services page is served as an asset, as an
+    /// image type.
+    #[test]
+    fn service_images_are_assets() {
+        let files: Vec<&str> = sections()
+            .iter()
+            .flat_map(|(_, groups)| groups.iter())
+            .filter_map(|g| match g.mark {
+                Mark::Image(file) => Some(file),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(files, ["animeskip.svg", "introdb.png"]);
+        for file in files {
+            let name = format!("logos/{file}");
+            let (_, content_type, bytes) = ASSETS
+                .iter()
+                .find(|(n, _, _)| *n == name)
+                .unwrap_or_else(|| panic!("{name}"));
+            assert!(content_type.starts_with("image/"), "{name}");
+            assert!(!bytes.is_empty(), "{name}");
+        }
+        // The SVG carries nothing the Content-Security-Policy would block
+        // or that loads anything.
+        let svg = std::str::from_utf8(include_bytes!("../../assets/logos/animeskip.svg")).unwrap();
+        for forbidden in ["<style", "style=", "<script", "href", "<image", "url(http"] {
+            assert!(!svg.contains(forbidden), "{forbidden}");
+        }
     }
 }

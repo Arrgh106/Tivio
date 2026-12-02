@@ -14,11 +14,14 @@
 //!
 //! Per group: `logo` names the provider's official logo in `assets/logos`
 //! (shown instead of the name, which stays for screen readers), `icon` a
-//! small symbol there shown before the name (Simple Icons, CC0), or
-//! `monogram` gives the letters of a neutral badge before the name, for
-//! providers without a logo that may be used. Exactly one is required;
-//! origin and terms of the files in the repository's NOTICE. `help_de`/`help_en`: a quiet line
-//! below the heading (TMDB's required attribution).
+//! small symbol there shown before the name (Simple Icons, CC0), `image` a
+//! logo file there served as is and shown before the name (as an `<img>`,
+//! so the artwork stays unchanged), or `monogram` gives the letters of a
+//! neutral badge before the name, for providers without a logo that may be
+//! used. Exactly one is required; origin and terms of the files in the
+//! repository's NOTICE (not in the UI). `help_de`/`help_en`: a quiet line
+//! below the heading (none at present; TMDB's attribution is in the README
+//! and NOTICE).
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -110,6 +113,9 @@ pub enum Mark {
     Logo(&'static str),
     /// A symbol before the name: inline SVG markup in `currentColor`.
     Icon(&'static str),
+    /// A logo file in `assets/logos` (served as a static asset, shown as a
+    /// decorative `<img>` before the name).
+    Image(&'static str),
     /// A neutral badge with these letters, before the name.
     Monogram(&'static str),
 }
@@ -245,6 +251,8 @@ struct RawGroup<'a> {
     #[serde(borrow, default)]
     icon: Option<&'a str>,
     #[serde(borrow, default)]
+    image: Option<&'a str>,
+    #[serde(borrow, default)]
     monogram: Option<&'a str>,
     #[serde(borrow)]
     items: Vec<RawItem<'a>>,
@@ -338,12 +346,13 @@ fn load(source: &'static str) -> Vec<(Section, Vec<ServiceGroup>)> {
                         (None, None) => None,
                         _ => panic!("services.json: a help needs help_de and help_en"),
                     },
-                    mark: match (group.logo, group.icon, group.monogram) {
-                        (Some(name), None, None) => Mark::Logo(logo(name).trim_end()),
-                        (None, Some(name), None) => Mark::Icon(logo(name).trim_end()),
-                        (None, None, Some(letters)) => Mark::Monogram(letters),
+                    mark: match (group.logo, group.icon, group.image, group.monogram) {
+                        (Some(name), None, None, None) => Mark::Logo(logo(name).trim_end()),
+                        (None, Some(name), None, None) => Mark::Icon(logo(name).trim_end()),
+                        (None, None, Some(file), None) => Mark::Image(file),
+                        (None, None, None, Some(letters)) => Mark::Monogram(letters),
                         _ => panic!(
-                            "services.json: group {} needs one of logo, icon, monogram",
+                            "services.json: group {} needs one of logo, icon, image, monogram",
                             group.label_en
                         ),
                     },
@@ -594,6 +603,7 @@ mod tests {
             .map(|(label, mark)| match mark {
                 Mark::Logo(_) => (*label, "logo"),
                 Mark::Icon(_) => (*label, "icon"),
+                Mark::Image(file) => (*label, *file),
                 Mark::Monogram(letters) => (*label, *letters),
             })
             .collect();
@@ -602,8 +612,8 @@ mod tests {
             [
                 ("TMDB", "logo"),
                 ("MDBList", "icon"),
-                ("Anime Skip", "AS"),
-                ("IntroDB", "ID"),
+                ("Anime Skip", "animeskip.svg"),
+                ("IntroDB", "introdb.png"),
                 ("Trakt", "logo"),
             ]
         );
@@ -613,7 +623,7 @@ mod tests {
             let (svg, class) = match mark {
                 Mark::Logo(svg) => (svg, "service-logo"),
                 Mark::Icon(svg) => (svg, "service-icon"),
-                Mark::Monogram(_) => continue,
+                Mark::Image(_) | Mark::Monogram(_) => continue,
             };
             {
                 let start = format!(
@@ -628,22 +638,11 @@ mod tests {
         }
     }
 
+    /// TMDB's attribution is in the README and NOTICE, not on the page.
     #[test]
-    fn tmdb_card_carries_the_attribution() {
-        let tmdb = &sections()[0].1[0];
-        assert_eq!(tmdb.label_en, "TMDB");
-        assert_eq!(
-            tmdb.help(Lang::En),
-            Some("This product uses the TMDB API but is not endorsed or certified by TMDB.")
-        );
-        assert_eq!(
-            tmdb.help(Lang::De),
-            Some(
-                "Dieses Produkt nutzt die TMDB-API, ist aber nicht von TMDB unterstützt oder zertifiziert."
-            )
-        );
-        let others = sections().iter().flat_map(|(_, g)| g.iter()).skip(1);
-        assert!(others.into_iter().all(|g| g.help.is_none()));
+    fn no_card_carries_a_help_line() {
+        let groups = sections().iter().flat_map(|(_, g)| g.iter());
+        assert!(groups.into_iter().all(|g| g.help.is_none()));
     }
 
     #[test]

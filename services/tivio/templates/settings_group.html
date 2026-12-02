@@ -1,5 +1,5 @@
 {#- A group of settings as a card (`group`: GroupView) on the TV, mobile and
-    Services pages (there headed by the provider's logo or monogram). Parts,
+    Services pages (there headed by the provider's logo, symbol or monogram). Parts,
     groups and sections whose settings are all hidden are hidden too
     (data-hide-empty, kept up to date by settings-form.js). -#}
 <div class="settings-group" data-hide-empty{% if group.hidden %} hidden{% endif %}>
@@ -8,6 +8,8 @@
     <h3 class="settings-group-title settings-group-brand"><span class="sr-only">{{ group.label }}</span>{{ logo|safe }}</h3>
     {%- else if let Some(icon) = group.icon %}
     <h3 class="settings-group-title settings-group-brand">{{ icon|safe }}{{ group.label }}</h3>
+    {%- else if let Some(image) = group.image %}
+    <h3 class="settings-group-title settings-group-brand"><img src="{{ image }}" alt="" class="service-image">{{ group.label }}</h3>
     {%- else if let Some(letters) = group.monogram %}
     <h3 class="settings-group-title settings-group-brand"><span class="service-monogram" aria-hidden="true">{{ letters }}</span>{{ group.label }}</h3>
     {%- else %}

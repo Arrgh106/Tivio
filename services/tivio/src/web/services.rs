@@ -435,6 +435,13 @@ impl<'a> Ctx<'a> {
         match group.mark {
             Mark::Logo(svg) => view.logo = Some(svg),
             Mark::Icon(svg) => view.icon = Some(svg),
+            Mark::Image(file) => {
+                view.image = Some(format!(
+                    "{}/logos/{file}?v={}",
+                    super::STATIC_PREFIX,
+                    super::asset_version()
+                ));
+            }
             Mark::Monogram(letters) => view.monogram = Some(letters),
         }
         view

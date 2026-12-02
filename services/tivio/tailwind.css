@@ -1069,6 +1069,10 @@
   .service-icon {
     @apply size-5 shrink-0 text-fg;
   }
+  /* A logo file (unchanged artwork, its own colours) before the name. */
+  .service-image {
+    @apply h-5 w-auto max-w-12 shrink-0;
+  }
   .service-monogram {
     @apply grid h-6 min-w-6 place-items-center rounded-md bg-fg/8 px-1 text-[0.625rem] font-bold tracking-wide text-fg/70;
   }
