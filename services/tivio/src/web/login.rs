@@ -93,19 +93,22 @@ pub async fn submit(
         Ok(tokens) => {
             attempt.succeeded();
             // The new session appears as this browser on the devices page.
-            super::browser_device::register_login(&state, &tokens.access_token, &headers).await;
+            let device =
+                super::browser_device::register_login(&state, &tokens.access_token, &headers).await;
             // A user session replaces a Root session in this browser.
             root::end_browser_session(&state.db, &headers).await;
             let cookie =
                 session::session_cookie(&state.config.secret_key, &SessionData::new(tokens));
-            (
+            let mut response = (
                 AppendHeaders([
                     (header::SET_COOKIE, cookie),
                     (header::SET_COOKIE, root::clear_cookie()),
                 ]),
                 Redirect::to(OVERVIEW_PATH),
             )
-                .into_response()
+                .into_response();
+            super::browser_device::append_cookie(&mut response, device);
+            response
         }
         Err(GoTrueError::Rejected(status)) => {
             // Dropping the reservation counts it as a failed attempt.

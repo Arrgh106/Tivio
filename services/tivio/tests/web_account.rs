@@ -21,7 +21,9 @@ use sqlx::PgPool;
 use tivio::session::{self, SessionData, Tokens};
 use tivio::{UserId, web};
 use tower::ServiceExt;
-use wiremock::matchers::{body_json, header as has_header, method, path, query_param};
+use wiremock::matchers::{
+    body_json, body_partial_json, header as has_header, method, path, query_param,
+};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const DEVICES: &str = "/manage/geraete";
@@ -265,7 +267,7 @@ async fn devices_lists_the_sessions_like_the_dashboard() {
     // Tivio's own browser session is no registered Nuvio client.
     assert!(!html.contains("Dieses Gerät<"), "{html}");
     assert!(
-        html.contains("Diese Tivio-Sitzung erscheint nicht"),
+        html.contains("Diese Tivio-Sitzung erscheint gerade nicht"),
         "{html}"
     );
     // Tokens never end up in the page.
@@ -298,7 +300,7 @@ async fn the_current_session_is_marked_and_comes_first() {
     let tv = html.find("Wohnzimmer-Shield").unwrap();
     assert!(current < tv, "the current device comes first");
     assert!(
-        !html.contains("Diese Tivio-Sitzung erscheint nicht"),
+        !html.contains("Diese Tivio-Sitzung erscheint gerade nicht"),
         "{html}"
     );
 }
@@ -336,6 +338,8 @@ async fn gateway_failures_are_framed_not_echoed() {
 
 const FIREFOX_WINDOWS: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0";
+/// The browser's id in `tivio_device`.
+const DEVICE_ID: &str = "Abcdefghijklmnopqrstu-";
 
 /// The own session as `list_my_sessions` returns it once registered.
 fn own_tivio_row() -> Value {
@@ -366,14 +370,15 @@ impl Setup {
             .await;
     }
 
-    /// `register_current_session` answers `response` and expects `times`
-    /// calls with this browser's token and the Firefox/Windows arguments.
+    /// `register_current_device` answers `response` and expects `times`
+    /// calls with this browser's token, id and the Firefox/Windows arguments.
     async fn registration(&self, response: ResponseTemplate, times: u64) {
         Mock::given(method("POST"))
-            .and(path("/rest/v1/rpc/register_current_session"))
+            .and(path("/rest/v1/rpc/register_current_device"))
             .and(has_header("apikey", "anon-key"))
             .and(has_header("authorization", self.b.bearer().as_str()))
             .and(body_json(json!({
+                "p_installation_id": format!("tivio-web-{DEVICE_ID}"),
                 "p_client_name": "Tivio Web",
                 "p_client_version": env!("CARGO_PKG_VERSION"),
                 "p_platform": "Windows",
@@ -385,11 +390,13 @@ impl Setup {
             .await;
     }
 
+    /// A page request of Firefox on Windows with its browser id.
     fn get_with_firefox(&self, uri: &str) -> Request<Body> {
         let mut request = self.b.get(uri);
-        request
-            .headers_mut()
-            .insert(header::USER_AGENT, FIREFOX_WINDOWS.parse().unwrap());
+        let cookie = format!("{}; tivio_device={DEVICE_ID}", self.b.cookie);
+        let headers = request.headers_mut();
+        headers.insert(header::COOKIE, cookie.parse().unwrap());
+        headers.insert(header::USER_AGENT, FIREFOX_WINDOWS.parse().unwrap());
         request
     }
 }
@@ -424,9 +431,52 @@ async fn a_missing_own_session_is_registered_and_marked() {
     let tv = html.find("Wohnzimmer-Shield").unwrap();
     assert!(own < tv, "the current device comes first");
     assert!(
-        !html.contains("Diese Tivio-Sitzung erscheint nicht"),
+        !html.contains("Diese Tivio-Sitzung erscheint gerade nicht"),
         "{html}"
     );
+}
+
+#[tokio::test]
+async fn a_browser_without_id_gets_one_with_the_page() {
+    let Some(s) = setup("a_browser_without_id_gets_one_with_the_page").await else {
+        return;
+    };
+    s.sessions_times(session_rows(), 1).await;
+    let mut rows = session_rows();
+    rows.as_array_mut().unwrap().insert(0, own_tivio_row());
+    s.sessions_times(rows, 1).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/register_current_device"))
+        .and(body_partial_json(json!({ "p_client_name": "Tivio Web" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!(true)))
+        .expect(1)
+        .mount(&s.gateway)
+        .await;
+    let response = s.send(s.b.get(DEVICES)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let id = set_cookies(&response)
+        .iter()
+        .find_map(|c| {
+            Some(
+                c.strip_prefix("tivio_device=")?
+                    .split(';')
+                    .next()?
+                    .to_owned(),
+            )
+        })
+        .expect("browser id cookie");
+    let sent: Vec<Value> = s
+        .gateway
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/rest/v1/rpc/register_current_device")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["p_installation_id"], format!("tivio-web-{id}"));
+    assert!(body_text(response).await.contains("Dieses Gerät<"));
 }
 
 #[tokio::test]
@@ -450,7 +500,7 @@ async fn a_failed_registration_is_not_repeated() {
     assert!(html.contains("2 Geräte"), "{html}");
     assert!(!html.contains("Dieses Gerät<"), "{html}");
     assert!(
-        html.contains("Diese Tivio-Sitzung erscheint nicht"),
+        html.contains("Diese Tivio-Sitzung erscheint gerade nicht"),
         "{html}"
     );
 }
@@ -469,7 +519,7 @@ async fn a_registration_that_does_not_show_is_tried_once() {
     let html = body_text(response).await;
     assert!(html.contains("2 Geräte"), "{html}");
     assert!(
-        html.contains("Diese Tivio-Sitzung erscheint nicht"),
+        html.contains("Diese Tivio-Sitzung erscheint gerade nicht"),
         "{html}"
     );
 }

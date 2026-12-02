@@ -17,7 +17,9 @@ use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, SourceType
 use tivio::session::{self, SessionData, Tokens};
 use tivio::{UserId, web};
 use tower::ServiceExt;
-use wiremock::matchers::{any, body_json, header as header_is, method, path, query_param};
+use wiremock::matchers::{
+    any, body_json, body_partial_json, header as header_is, method, path, query_param,
+};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const PUBLIC_URL: &str = "https://tivio.example";
@@ -1286,12 +1288,12 @@ async fn invite_registers_the_new_session_as_tivio_web() {
         .mount(&gotrue)
         .await;
     Mock::given(method("POST"))
-        .and(path("/rest/v1/rpc/register_current_session"))
+        .and(path("/rest/v1/rpc/register_current_device"))
         .and(header_is(
             "authorization",
             format!("Bearer {access}").as_str(),
         ))
-        .and(body_json(json!({
+        .and(body_partial_json(json!({
             "p_client_name": "Tivio Web",
             "p_client_version": env!("CARGO_PKG_VERSION"),
             "p_platform": "macOS",
@@ -1307,13 +1309,34 @@ async fn invite_registers_the_new_session_as_tivio_web() {
     let mut request = invite_post(Some(&invite), Some(PUBLIC_URL), peer(), &passwords());
     request.headers_mut().insert(
         header::USER_AGENT,
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15          (KHTML, like Gecko) Version/18.1 Safari/605.1.15"
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15"
             .parse()
             .unwrap(),
     );
     let response = app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/manage");
+    // A new browser id: set as cookie, used as installation id.
+    let id = set_cookies(&response)
+        .iter()
+        .find_map(|c| {
+            Some(
+                c.strip_prefix("tivio_device=")?
+                    .split(';')
+                    .next()?
+                    .to_owned(),
+            )
+        })
+        .expect("browser id cookie");
+    let sent: Vec<Value> = gateway
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["p_installation_id"], format!("tivio-web-{id}"));
 }
 
 // ---------------------------------------------------------------------------

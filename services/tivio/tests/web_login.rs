@@ -247,7 +247,9 @@ async fn successful_login_sets_cookie_and_redirects_to_overview() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/manage");
     let cookies = set_cookies(&response);
-    assert_eq!(cookies.len(), 2, "{cookies:?}");
+    // Session, Root cleared, and the new browser id (devices page).
+    assert_eq!(cookies.len(), 3, "{cookies:?}");
+    assert!(cookies[2].starts_with("tivio_device="), "{cookies:?}");
     assert!(cookies[0].starts_with("tivio_session="), "{cookies:?}");
     assert!(!cookies[0].contains("Max-Age=0"), "{cookies:?}");
     assert!(cookies[0].contains("HttpOnly"), "{cookies:?}");
@@ -930,6 +932,31 @@ async fn pages_send_security_headers() {
 
 const FIREFOX_WINDOWS: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0";
+/// A browser id as Tivio sets it in `tivio_device`.
+const DEVICE_ID: &str = "Abcdefghijklmnopqrstu-";
+
+/// The `tivio_device` value a response sets, if any.
+fn device_cookie(response: &Response) -> Option<String> {
+    set_cookies(response).iter().find_map(|c| {
+        let value = c.strip_prefix("tivio_device=")?.split(';').next()?;
+        Some(value.to_owned())
+    })
+}
+
+/// The `p_installation_id` of every registration the gateway received.
+async fn installation_ids(gateway: &MockServer) -> Vec<String> {
+    gateway
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/rest/v1/rpc/register_current_device")
+        .map(|r| {
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            body["p_installation_id"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
 
 /// GoTrue accepts the login with the access token `at`.
 async fn gotrue_accepting() -> MockServer {
@@ -961,10 +988,11 @@ async fn login_registers_the_session_as_tivio_web() {
     let gotrue = gotrue_accepting().await;
     let gateway = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/rest/v1/rpc/register_current_session"))
+        .and(path("/rest/v1/rpc/register_current_device"))
         .and(has_header("apikey", "anon-key"))
         .and(has_header("authorization", "Bearer at"))
         .and(body_json(json!({
+            "p_installation_id": format!("tivio-web-{DEVICE_ID}"),
             "p_client_name": "Tivio Web",
             "p_client_version": VERSION,
             "p_platform": "Windows",
@@ -979,12 +1007,84 @@ async fn login_registers_the_session_as_tivio_web() {
         &gateway.uri(),
     ));
     let request = with_header(
-        login_request("anna@tivio.test", "richtig"),
-        header::USER_AGENT,
-        FIREFOX_WINDOWS,
+        with_header(
+            login_request("anna@tivio.test", "richtig"),
+            header::USER_AGENT,
+            FIREFOX_WINDOWS,
+        ),
+        header::COOKIE,
+        &format!("tivio_device={DEVICE_ID}"),
     );
     let response = app.oneshot(request).await.unwrap();
     assert_signed_in(&response);
+    // The browser keeps its id; nothing new is set.
+    assert_eq!(device_cookie(&response), None);
+}
+
+#[tokio::test]
+async fn logins_of_one_browser_share_its_id_and_others_get_their_own() {
+    let gotrue = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(token_body("at")))
+        .expect(3)
+        .mount(&gotrue)
+        .await;
+    let gateway = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/register_current_device"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!(true)))
+        .expect(3)
+        .mount(&gateway)
+        .await;
+    let app = app(common::lazy_state_with_gateway(
+        &gotrue.uri(),
+        &gateway.uri(),
+    ));
+    // First login without an id: a new one, set as long-lived cookie.
+    let first = app
+        .clone()
+        .oneshot(login_request("anna@tivio.test", "richtig"))
+        .await
+        .unwrap();
+    assert_signed_in(&first);
+    let id = device_cookie(&first).expect("new browser id");
+    let set = set_cookies(&first)
+        .into_iter()
+        .find(|c| c.starts_with("tivio_device="))
+        .unwrap();
+    assert!(set.contains("Max-Age=34560000"), "{set}");
+    assert!(
+        set.contains("HttpOnly; Secure; SameSite=Lax; Path=/manage"),
+        "{set}"
+    );
+    // Second login in the same browser: the same installation id.
+    let second = app
+        .clone()
+        .oneshot(with_header(
+            login_request("anna@tivio.test", "richtig"),
+            header::COOKIE,
+            &format!("tivio_device={id}"),
+        ))
+        .await
+        .unwrap();
+    assert_signed_in(&second);
+    assert_eq!(device_cookie(&second), None);
+    // Another browser: its own id.
+    let other = app
+        .oneshot(login_request("anna@tivio.test", "richtig"))
+        .await
+        .unwrap();
+    let other_id = device_cookie(&other).expect("new browser id");
+    assert_ne!(other_id, id);
+    assert_eq!(
+        installation_ids(&gateway).await,
+        [
+            format!("tivio-web-{id}"),
+            format!("tivio-web-{id}"),
+            format!("tivio-web-{other_id}"),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -992,8 +1092,9 @@ async fn login_without_user_agent_registers_no_browser_or_system() {
     let gotrue = gotrue_accepting().await;
     let gateway = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/rest/v1/rpc/register_current_session"))
+        .and(path("/rest/v1/rpc/register_current_device"))
         .and(body_json(json!({
+            "p_installation_id": format!("tivio-web-{DEVICE_ID}"),
             "p_client_name": "Tivio Web",
             "p_client_version": VERSION,
             "p_platform": null,
@@ -1008,7 +1109,11 @@ async fn login_without_user_agent_registers_no_browser_or_system() {
         &gateway.uri(),
     ));
     let response = app
-        .oneshot(login_request("anna@tivio.test", "richtig"))
+        .oneshot(with_header(
+            login_request("anna@tivio.test", "richtig"),
+            header::COOKIE,
+            &format!("tivio_device={DEVICE_ID}"),
+        ))
         .await
         .unwrap();
     assert_signed_in(&response);
@@ -1026,7 +1131,7 @@ async fn login_succeeds_when_the_registration_fails() {
         let gotrue = gotrue_accepting().await;
         let gateway = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/rest/v1/rpc/register_current_session"))
+            .and(path("/rest/v1/rpc/register_current_device"))
             .respond_with(answer)
             .expect(1)
             .mount(&gateway)
@@ -1050,7 +1155,7 @@ async fn login_does_not_wait_for_a_slow_registration() {
     let gotrue = gotrue_accepting().await;
     let gateway = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/rest/v1/rpc/register_current_session"))
+        .and(path("/rest/v1/rpc/register_current_device"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(json!(true))
@@ -1085,7 +1190,7 @@ async fn a_refused_login_registers_nothing() {
         .await;
     let gateway = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/rest/v1/rpc/register_current_session"))
+        .and(path("/rest/v1/rpc/register_current_device"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!(true)))
         .expect(0)
         .mount(&gateway)

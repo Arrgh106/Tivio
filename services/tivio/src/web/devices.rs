@@ -9,7 +9,8 @@
 //! `POST /logout?scope=others`. `list_my_sessions` marks the session of the
 //! calling token (`session_id` claim) as `is_current`. Tivio's own browser
 //! session registers itself as "Tivio Web" at login
-//! ([`super::browser_device`]); a session from before that update (or whose
+//! ([`super::browser_device`], one row per browser through its
+//! `tivio_device` cookie); a session from before that update (or whose
 //! registration failed) is registered here once per page view, then the list
 //! is loaded again. `revoke_my_session` refuses the caller's own session:
 //! signing that one out is a local GoTrue logout and ends the Tivio session.
@@ -243,8 +244,7 @@ pub async fn page(
     req: SyncRequest,
 ) -> Response {
     let api = req.api();
-    let user_agent = super::browser_device::user_agent(&headers);
-    let response = render(&req, &api, &query, user_agent).await;
+    let response = render(&req, &api, &query, &headers).await;
     api.finish(response)
 }
 
@@ -267,7 +267,7 @@ async fn render(
     req: &SyncRequest,
     api: &UserApi<'_>,
     query: &HashMap<String, String>,
-    user_agent: &str,
+    headers: &HeaderMap,
 ) -> Response {
     let (state, lang, account) = (&req.state, req.lang, &req.account);
     let t = lang.texts();
@@ -277,19 +277,22 @@ async fn render(
     };
     let own = own_session(state, api);
     // A session from before the login registration (or whose registration
-    // failed): register it now, once, and load the list again.
+    // failed): register it now, once, and load the list again. A new browser
+    // id goes to the browser with the page.
+    let mut device_cookie = None;
     if let Some(id) = own
         && !listed(&rows, id)
-        && super::browser_device::register(api.rpc(
-            super::browser_device::RPC,
-            super::browser_device::args(user_agent),
-        ))
-        .await
     {
-        match list_sessions(api).await {
-            Ok(again) => rows = again,
-            Err(e) => {
-                tracing::warn!(error = %e, "Geräteliste nach dem Nachmelden nicht geladen");
+        let browser = super::browser_device::BrowserId::from_headers(headers);
+        device_cookie = browser.set_cookie();
+        let args =
+            super::browser_device::args(&browser, super::browser_device::user_agent(headers));
+        if super::browser_device::register(api.rpc(super::browser_device::RPC, args)).await {
+            match list_sessions(api).await {
+                Ok(again) => rows = again,
+                Err(e) => {
+                    tracing::warn!(error = %e, "Geräteliste nach dem Nachmelden nicht geladen");
+                }
             }
         }
     }
@@ -328,13 +331,15 @@ async fn render(
         has_current: devices.iter().any(|d| d.current),
         devices,
     });
-    layout::page(
+    let mut response = layout::page(
         lang,
         t.nav_devices,
         Some(account.viewer(layout::Nav::Devices)),
         body,
     )
-    .into_response()
+    .into_response();
+    super::browser_device::append_cookie(&mut response, device_cookie);
+    response
 }
 
 #[derive(Deserialize)]

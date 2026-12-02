@@ -445,6 +445,9 @@ ok "TMDB-Schlüssel des Profils"
 # 10. Tivio-Clients auf der Geräteseite (migration 23): register_current_session
 #     (through register_current_device) accepts 'Tivio Web' and 'Tivio TV',
 #     still refuses other names, and list_my_sessions lists the Tivio rows.
+#     Tivio's browser id (installation 'tivio-web-<id>'): a new login of the
+#     same browser takes over its row and ends the older GoTrue session; a
+#     second browser gets a row of its own.
 #     The test database stands in for GoTrue's auth.sessions with only an id
 #     and has no auth.jwt(): both are completed inside the rolled-back
 #     transaction (no-ops against a real GoTrue schema).
@@ -470,7 +473,10 @@ INSERT INTO auth.users (id, email) VALUES
 INSERT INTO auth.sessions (id, user_id) VALUES
   ('00000000-0000-0000-0000-0000000000f1', '00000000-0000-0000-0000-0000000000e2'),
   ('00000000-0000-0000-0000-0000000000f2', '00000000-0000-0000-0000-0000000000e2'),
-  ('00000000-0000-0000-0000-0000000000f3', '00000000-0000-0000-0000-0000000000e2');
+  ('00000000-0000-0000-0000-0000000000f3', '00000000-0000-0000-0000-0000000000e2'),
+  ('00000000-0000-0000-0000-0000000000f4', '00000000-0000-0000-0000-0000000000e2'),
+  ('00000000-0000-0000-0000-0000000000f5', '00000000-0000-0000-0000-0000000000e2'),
+  ('00000000-0000-0000-0000-0000000000f6', '00000000-0000-0000-0000-0000000000e2');
 
 -- Each call below runs with the claims of a GoTrue access token of one session.
 SET LOCAL ROLE authenticated;
@@ -504,12 +510,34 @@ BEGIN
     RAISE EXCEPTION 'FAIL list_my_sessions lists %', listed;
   END IF;
 END $$;
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000e2', true),
+       set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-0000000000e2","role":"authenticated","session_id":"00000000-0000-0000-0000-0000000000f4"}', true);
+SELECT public.register_current_device('tivio-web-Browser1aaaaaaaaaaaaaa', 'Tivio Web', '0.1.0', 'Windows', 'Firefox');
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000e2', true),
+       set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-0000000000e2","role":"authenticated","session_id":"00000000-0000-0000-0000-0000000000f5"}', true);
+SELECT public.register_current_device('tivio-web-Browser1aaaaaaaaaaaaaa', 'Tivio Web', '0.1.0', 'Windows', 'Firefox');
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000e2', true),
+       set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-0000000000e2","role":"authenticated","session_id":"00000000-0000-0000-0000-0000000000f6"}', true);
+SELECT public.register_current_device('tivio-web-Browser2bbbbbbbbbbbbbb', 'Tivio Web', '0.1.0', 'macOS', 'Safari');
 RESET ROLE;
 DO $$
 BEGIN
   IF (SELECT count(*) FROM public.user_session_devices
-       WHERE user_id = '00000000-0000-0000-0000-0000000000e2') <> 2 THEN
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e2'
+         AND installation_id NOT LIKE 'tivio-web-%') <> 2 THEN
     RAISE EXCEPTION 'FAIL the foreign client left a row in user_session_devices';
+  END IF;
+  IF (SELECT string_agg(installation_id || '|' || session_id::text, ',' ORDER BY installation_id)
+        FROM public.user_session_devices
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e2'
+         AND installation_id LIKE 'tivio-web-%')
+     IS DISTINCT FROM
+       'tivio-web-Browser1aaaaaaaaaaaaaa|00000000-0000-0000-0000-0000000000f5,'
+       || 'tivio-web-Browser2bbbbbbbbbbbbbb|00000000-0000-0000-0000-0000000000f6' THEN
+    RAISE EXCEPTION 'FAIL a browser id does not keep exactly one row per browser';
+  END IF;
+  IF EXISTS (SELECT 1 FROM auth.sessions WHERE id = '00000000-0000-0000-0000-0000000000f4') THEN
+    RAISE EXCEPTION 'FAIL the older session of the same browser was not ended';
   END IF;
   IF has_function_privilege('anon', 'public.register_current_device(text,text,text,text,text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.list_my_sessions()', 'EXECUTE') THEN
