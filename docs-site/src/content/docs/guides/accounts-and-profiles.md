@@ -70,9 +70,7 @@ Advanced**; both ask for the current password. Changing the password signs out
 all other devices and browsers of that account. A new sign-in email ("Change
 email") applies at once, also for signing in to the apps; signed-in devices
 stay signed in. As Tivio sends no mail, there is no confirmation mail to the
-new address; the current password is the only safeguard. If you run GoTrue
-with mail delivery, a confirmation step would be the better choice, so a typo
-in the address cannot lock anyone out.
+new address; the current password is the only safeguard.
 
 ## Profiles
 

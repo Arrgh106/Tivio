@@ -1448,56 +1448,37 @@ fn stored_language(mobile: Option<&Value>, tv: Option<&Value>) -> Option<&'stati
         })
 }
 
-/// Most `xx-YY` forms kept beyond the apps' list (each is kept for good).
-const EXTRA_LANGUAGES_MAX: usize = 256;
+/// The TMDB languages a profile setting may ask for, in TMDB's form: the
+/// languages and regions the apps offer (`languages` and `languages_tmdb`
+/// of the settings schema, normalized), and `es-MX` for Latin American
+/// Spanish (`es-419`), which TMDB does not have as such. A test keeps this
+/// in step with the schema.
+const TMDB_LANGUAGES: &[&str] = &[
+    "af", "am", "ar", "az", "be", "bg", "bn", "bs", "ca", "cs", "cy", "da", "de", "el", "en",
+    "en-AU", "en-CA", "en-GB", "es", "es-MX", "et", "eu", "fa", "fi", "fr", "ga", "gl", "gu", "he",
+    "hi", "hr", "hu", "hy", "id", "is", "it", "ja", "ka", "kk", "km", "kn", "ko", "lo", "lt", "lv",
+    "mk", "ml", "mn", "mr", "ms", "mt", "my", "ne", "nl", "no", "pa", "pl", "pt", "pt-BR", "ro",
+    "ru", "si", "sk", "sl", "sq", "sr", "sv", "sw", "ta", "te", "th", "tl", "tr", "uk", "ur", "uz",
+    "vi", "zh", "zh-CN", "zh-TW", "zu",
+];
 
-/// `value` as TMDB expects it, if its language is one the apps offer:
-/// `xx`, `xx-YY` (`pt_br` → `pt-BR`), or a numeric region (`es-419`, Latin
-/// America) mapped to a region TMDB has (`es-MX`), else to `xx`.
+/// `value` as TMDB expects it, if its language is one of
+/// [`TMDB_LANGUAGES`]: `xx`, `xx-YY` (`pt_br` → `pt-BR`; a region not in
+/// the list → `xx`), or a numeric region (`es-419` → `es-MX`, others →
+/// `xx`).
 fn normal_language(value: &str) -> Option<&'static str> {
-    static KNOWN: std::sync::OnceLock<HashMap<String, &'static str>> = std::sync::OnceLock::new();
-    static EXTRA: std::sync::Mutex<Option<HashMap<String, &'static str>>> =
-        std::sync::Mutex::new(None);
-    let known = KNOWN.get_or_init(|| {
-        [Platform::Mobile, Platform::Tv]
-            .into_iter()
-            .filter_map(|p| p.schema().field(TMDB_LANGUAGE_PATH))
-            .flat_map(|field| &field.options)
-            .filter_map(|c| match language_form(c.value.as_str()?)? {
-                LanguageForm::Plain(form) => Some(form),
-                LanguageForm::Numeric(..) => None,
-            })
-            .map(|form| (form.to_ascii_lowercase(), form))
-            .collect::<HashMap<_, _>>()
-            .into_iter()
-            .map(|(key, form)| (key, &*Box::leak(form.into_boxed_str())))
-            .collect()
-    });
-    let base = |language: &str| known.get(language).copied();
+    let known = |form: &str| {
+        TMDB_LANGUAGES
+            .iter()
+            .copied()
+            .find(|l| l.eq_ignore_ascii_case(form))
+    };
     match language_form(value)? {
         LanguageForm::Numeric(language, region) => match (language.as_str(), region.as_str()) {
             ("es", "419") => Some("es-MX"),
-            _ => base(&language),
+            _ => known(&language),
         },
-        LanguageForm::Plain(form) => {
-            let key = form.to_ascii_lowercase();
-            if let Some(known) = known.get(&key) {
-                return Some(known);
-            }
-            // A region the apps do not list, of a language they do.
-            let language = base(key.split('-').next()?)?;
-            let mut extra = EXTRA.lock().unwrap_or_else(|e| e.into_inner());
-            let extra = extra.get_or_insert_with(HashMap::new);
-            if let Some(kept) = extra.get(&key) {
-                return Some(kept);
-            }
-            if extra.len() >= EXTRA_LANGUAGES_MAX {
-                return Some(language);
-            }
-            let kept: &'static str = Box::leak(form.into_boxed_str());
-            extra.insert(key, kept);
-            Some(kept)
-        }
+        LanguageForm::Plain(form) => known(&form).or_else(|| known(form.split('-').next()?)),
     }
 }
 
@@ -2123,17 +2104,37 @@ mod tests {
         assert_eq!(stored_language(Some(&typed("es-419")), None), Some("es-MX"));
         // Another numeric region: the language.
         assert_eq!(stored_language(Some(&typed("fr-150")), None), Some("fr"));
-        // A region the apps do not list, of a listed language.
-        assert_eq!(stored_language(Some(&typed("fr-fr")), None), Some("fr-FR"));
+        // A region the list does not have: the language.
+        assert_eq!(stored_language(Some(&typed("fr-fr")), None), Some("fr"));
         // The first valid one: mobile invalid or empty, TV used.
-        let fr = typed("fr-FR");
-        for bad in [" ", "deu", "de-DEU", "xx", "de-", "d1", "es-41"] {
+        let gb = typed("en-GB");
+        for bad in [" ", "deu", "de-DEU", "xx", "de-", "d1", "es-41", "xx-XX"] {
             assert_eq!(
-                stored_language(Some(&typed(bad)), Some(&fr)),
-                Some("fr-FR"),
+                stored_language(Some(&typed(bad)), Some(&gb)),
+                Some("en-GB"),
                 "{bad}"
             );
             assert_eq!(stored_language(Some(&typed(bad)), None), None, "{bad}");
+        }
+    }
+
+    /// Every language the apps offer has its TMDB form in the list.
+    #[test]
+    fn tmdb_languages_cover_the_apps_choices() {
+        for platform in [Platform::Mobile, Platform::Tv] {
+            let field = platform.schema().field(TMDB_LANGUAGE_PATH).unwrap();
+            for choice in &field.options {
+                let value = choice.value.as_str().unwrap();
+                if value == "none" || value.is_empty() {
+                    continue;
+                }
+                let normal = normal_language(value).unwrap_or_else(|| panic!("{value}"));
+                assert!(
+                    normal.eq_ignore_ascii_case(&value.replace('_', "-"))
+                        || (value == "es-419" && normal == "es-MX"),
+                    "{value} → {normal}"
+                );
+            }
         }
     }
 

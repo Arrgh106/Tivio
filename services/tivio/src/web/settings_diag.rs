@@ -61,25 +61,33 @@ const MAX_DEPTH: usize = 6;
 /// Most values listed.
 pub(super) const MAX_ROWS: usize = 500;
 /// Parts of a name (lower case, separators removed) that mark a secret
-/// wherever they occur: long enough not to hit ordinary words.
+/// wherever they occur. Masking too much is fine (`keyboard`, `author`).
 const SECRET_PARTS: &[&str] = &[
+    "key",
+    "auth",
     "token",
     "secret",
     "password",
     "passwd",
     "passphrase",
+    "passcode",
+    "pincode",
     "credential",
+    "creds",
     "cookie",
     "signature",
     "session",
-    "apikey",
+    "bearer",
+    "salt",
+    "nonce",
     "clientid",
 ];
-/// Words of a name (split at `_`, `-`, `.` and camelCase, lower case) that
-/// mark a secret as a whole word or at its end (`apikey`, `oauth`): short,
-/// so `pin` does not hit `tone_mapping`.
+/// Short marks checked per word (split at `_`, `-`, `.` and camelCase,
+/// lower case, trailing digits removed): a word starting or ending with
+/// one (`pin1`, `user_pw`, `jwtToken`). Whole names would hit too much
+/// (`tone_mapping` has `pin`).
 const SECRET_WORDS: &[&str] = &[
-    "key", "keys", "auth", "pin", "pins", "pass", "pwd", "sid", "sig", "otp", "hash", "login",
+    "pin", "pw", "pwd", "pass", "sid", "sig", "otp", "mfa", "jwt", "hash", "login",
 ];
 
 /// One value of the diagnosis.
@@ -388,9 +396,9 @@ fn entry(platform: Platform, schema: &Schema, leaf: &Leaf<'_>, t: &Texts, lang: 
 
 /// Whether a name looks like it names a secret: one of [`SECRET_PARTS`]
 /// anywhere in it (case and separators ignored: `access_token`,
-/// `clientId`), or a word ending in one of [`SECRET_WORDS`] (`apiKey`,
-/// `parental_pin`, `oauth`). A secret's value is never shown, also not a
-/// number or on/off.
+/// `clientId`, `apiKey`), or a word starting or ending with one of
+/// [`SECRET_WORDS`] (`parental_pin`, `user_pw`, `pin1`). A secret's value
+/// is never shown, also not a number or on/off.
 pub(super) fn looks_secret(segment: &str) -> bool {
     let normal: String = segment
         .chars()
@@ -398,9 +406,12 @@ pub(super) fn looks_secret(segment: &str) -> bool {
         .map(|c| c.to_ascii_lowercase())
         .collect();
     SECRET_PARTS.iter().any(|part| normal.contains(part))
-        || name_words(segment)
-            .iter()
-            .any(|word| SECRET_WORDS.iter().any(|w| word.ends_with(w)))
+        || name_words(segment).iter().any(|word| {
+            let word = word.trim_end_matches(|c: char| c.is_ascii_digit());
+            SECRET_WORDS
+                .iter()
+                .any(|w| word.starts_with(w) || word.ends_with(w))
+        })
 }
 
 /// The words of a name, lower case: split at anything but ASCII letters
@@ -567,7 +578,7 @@ mod tests {
             "player_settings",
             "tone_mapping_mode",
             "keep_playing",
-            "spinner_style",
+            "mapping",
         ] {
             assert!(!looks_secret(s), "{s}");
         }
@@ -590,6 +601,47 @@ mod tests {
             "accountPin",
         ] {
             assert!(looks_secret(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn short_and_compound_secret_names_hide_numbers_and_switches() {
+        let names = [
+            "authorization",
+            "authHeader",
+            "keyfile",
+            "keyring",
+            "passcode",
+            "pincode",
+            "user_pw",
+            "creds",
+            "bearer",
+            "jwt",
+            "key2",
+            "pin1",
+        ];
+        let mut values = serde_json::Map::new();
+        for (i, name) in names.iter().enumerate() {
+            values.insert((*name).to_owned(), json!(4711 + i));
+            values.insert(format!("{name}_on"), json!(true));
+        }
+        for name in ["tone_mapping_mode", "keep_playing", "mapping"] {
+            values.insert(name.to_owned(), json!(7));
+        }
+        let blob = json!({"features": {"unknown_feature": Value::Object(values)}});
+        let e = entries(Platform::Tv, &blob, de(), Lang::De).entries;
+        let value = |key: &str| {
+            find(&e, &format!("unknown_feature.{key}"))
+                .unwrap_or_else(|| panic!("{key}: {e:?}"))
+                .value
+                .clone()
+        };
+        for name in names {
+            assert_eq!(value(name), "hinterlegt", "{name}");
+            assert_eq!(value(&format!("{name}_on")), "hinterlegt", "{name}_on");
+        }
+        for name in ["tone_mapping_mode", "keep_playing", "mapping"] {
+            assert_eq!(value(name), "7", "{name}");
         }
     }
 

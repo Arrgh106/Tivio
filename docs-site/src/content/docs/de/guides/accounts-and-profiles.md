@@ -72,9 +72,7 @@ meldet alle anderen Geräte und Browser dieses Kontos ab. Eine neue
 Anmelde-E-Mail („E-Mail ändern“) gilt sofort, auch für die Anmeldung in den
 Apps; angemeldete Geräte bleiben angemeldet. Weil Tivio keine E-Mails
 verschickt, gibt es keine Bestätigungsmail an die neue Adresse; das aktuelle
-Passwort ist die einzige Absicherung. Wer GoTrue mit Mailversand betreibt,
-sollte stattdessen einen Bestätigungsweg vorziehen, damit Tippfehler in der
-Adresse nicht zum Aussperren führen.
+Passwort ist die einzige Absicherung.
 
 ## Profile
 
