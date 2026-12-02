@@ -19,6 +19,9 @@
 //! keys. Nested objects become dot paths down to the values; lists (and
 //! objects nested too deep) are shown as compact JSON, shortened.
 //!
+//! Values: on/off as „An“/„Aus“, text as is, `null` and empty text as
+//! „–“.
+//!
 //! Secrets are never shown: access keys mirrored in the snapshot
 //! (`credentials`) and every value whose path has a segment that looks like
 //! one ([`looks_secret`]) show only „hinterlegt“.
@@ -270,6 +273,7 @@ fn value_text(value: &Value, t: &Texts, lang: Lang) -> (String, bool) {
             };
             (text, false)
         }
+        Value::String(s) if s.trim().is_empty() => ("–".to_owned(), false),
         Value::String(s) => (shorten(s), false),
         other => (shorten(&other.to_string()), true),
     }
@@ -526,7 +530,8 @@ mod tests {
                 .value,
             "hinterlegt"
         );
-        assert_eq!(find(&e, "custom_poster_url_pattern").unwrap().value, "");
+        // Empty text like a missing value.
+        assert_eq!(find(&e, "custom_poster_url_pattern").unwrap().value, "–");
         assert!(!format!("{e:?}").contains("geheim"));
     }
 
