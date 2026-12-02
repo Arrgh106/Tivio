@@ -717,6 +717,12 @@ pub struct Texts {
     pub settings_search_results: &'static str,
     pub settings_search_result_one: &'static str,
     pub settings_search_empty: &'static str,
+    /// Sync diagnosis below the settings: heading, count sentence (`{n}`),
+    /// a secret's value.
+    pub settings_diag_title: &'static str,
+    pub settings_diag_count_one: &'static str,
+    pub settings_diag_count_many: &'static str,
+    pub settings_diag_stored: &'static str,
     /// Services page: subtitle (`{name}`: profile), tabs, marks beside a
     /// setting, the TMDB key note, a device without snapshot, a conflict
     /// (`{devices}`: the devices not saved).

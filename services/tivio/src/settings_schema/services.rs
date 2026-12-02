@@ -508,11 +508,15 @@ pub fn to_platform(s: &ServiceSetting, p: Platform, shown: &Value) -> Option<Val
     })
 }
 
-/// The snapshot paths the TV/mobile page of `platform` no longer offers.
-static MOVED: LazyLock<[HashSet<&'static str>; 2]> =
-    LazyLock::new(|| [moved_paths(Platform::Tv), moved_paths(Platform::Mobile)]);
+/// The snapshot paths of `platform` the Services page edits.
+static ON_SERVICES: LazyLock<[HashSet<&'static str>; 2]> = LazyLock::new(|| {
+    [
+        services_paths(Platform::Tv),
+        services_paths(Platform::Mobile),
+    ]
+});
 
-fn moved_paths(platform: Platform) -> HashSet<&'static str> {
+fn services_paths(platform: Platform) -> HashSet<&'static str> {
     let mut out = HashSet::new();
     for item in items() {
         match item {
@@ -520,22 +524,30 @@ fn moved_paths(platform: Platform) -> HashSet<&'static str> {
             Item::Key(k) => out.extend(k.credential(platform).into_iter().flat_map(|c| c.paths())),
         }
     }
-    for credential in &platform.schema().credentials {
-        if credential.provider.starts_with("debrid:") {
-            out.extend(credential.paths());
-        }
-    }
     out
+}
+
+fn index(p: Platform) -> usize {
+    match p {
+        Platform::Tv => 0,
+        Platform::Mobile => 1,
+    }
+}
+
+/// Whether `path` of `p`'s snapshot is edited on the Services page.
+pub fn on_services(p: Platform, path: &str) -> bool {
+    ON_SERVICES[index(p)].contains(path)
 }
 
 /// Whether `path` is edited under Services (or is Debrid, which Tivio no
 /// longer offers) and must not appear on the TV/mobile page of `p`.
 pub fn moved(p: Platform, path: &str) -> bool {
-    let index = match p {
-        Platform::Tv => 0,
-        Platform::Mobile => 1,
-    };
-    path.starts_with("debrid_settings.") || MOVED[index].contains(path)
+    path.starts_with("debrid_settings.")
+        || on_services(p, path)
+        || p.schema()
+            .credentials
+            .iter()
+            .any(|c| c.provider.starts_with("debrid:") && c.paths().any(|q| q == path))
 }
 
 /// Whether the category `id` of `p`'s page is left out: every setting in

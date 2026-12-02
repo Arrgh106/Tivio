@@ -20,6 +20,9 @@
 //! ([`services::hidden_category`]) are neither shown, nor found by the
 //! search, nor saved here. An old link to such a category shows the first
 //! one.
+//! Below the cards a closed „Sync-Diagnose“ lists, read-only, the values of
+//! the device's snapshot that neither this page nor Services edits (see
+//! [`settings_diag`]).
 //! Everything works without JavaScript: option tiles are radio buttons,
 //! switches are checkboxes, one form per page.
 //!
@@ -59,6 +62,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::layout::{self, Nav};
+use super::settings_diag::{self, DiagEntry};
 use super::sync::{self, SyncPage, SyncRequest, UserApi};
 use super::sync_list;
 use crate::AppState;
@@ -614,6 +618,7 @@ impl<'a> Ctx<'a> {
             q: query.clone(),
             gespeichert: None,
         };
+        let diagnostics = settings_diag::entries(self.platform, &self.snapshot.blob, t, lang);
         let body = layout::render(&SettingsTemplate {
             t,
             csrf: &self.page.account.csrf,
@@ -645,6 +650,8 @@ impl<'a> Ctx<'a> {
             },
             notice,
             error,
+            diagnostics_summary: settings_diag::summary(t, diagnostics.len()),
+            diagnostics,
         });
         self.page.frame(status, body)
     }
@@ -1613,6 +1620,10 @@ struct SettingsTemplate<'a> {
     stand: &'a str,
     notice: Option<&'a str>,
     error: Option<&'a str>,
+    /// Snapshot values outside this editor (see [`settings_diag`]); the
+    /// section is left out when empty.
+    diagnostics: Vec<DiagEntry>,
+    diagnostics_summary: String,
 }
 
 #[cfg(test)]

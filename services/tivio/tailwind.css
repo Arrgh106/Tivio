@@ -1086,6 +1086,55 @@
   .settings-rows > [data-setting]:not([hidden]) ~ [data-setting]:not([hidden]) {
     @apply border-t border-line-soft;
   }
+  /* Sync diagnosis below the cards: closed by default, a calm card like
+     .settings-group; per row name and path left, the value right (below
+     on narrow screens). */
+  .sync-diag {
+    @apply overflow-hidden rounded-2xl bg-surface;
+  }
+  .sync-diag-summary {
+    @apply flex cursor-pointer list-none items-center gap-2 px-4 py-3.5 text-sm font-semibold text-soft select-none hover:text-fg sm:px-5;
+  }
+  .sync-diag-summary::-webkit-details-marker {
+    display: none;
+  }
+  .sync-diag-summary::before {
+    content: "";
+    @apply size-1.5 -rotate-45 border-r-[1.5px] border-b-[1.5px] border-current transition-transform;
+  }
+  .sync-diag[open] > .sync-diag-summary::before {
+    @apply rotate-45;
+  }
+  .sync-diag-count {
+    @apply rounded-full bg-fg/8 px-2 py-0.5 text-[0.6875rem] font-semibold text-fg/70 tabular-nums;
+  }
+  .sync-diag-text {
+    @apply px-4 pb-3 text-[0.8125rem] text-muted sm:px-5;
+  }
+  .sync-diag-list {
+    @apply border-t border-line-soft;
+  }
+  .sync-diag-row {
+    @apply flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-6 sm:px-5;
+  }
+  .sync-diag-row + .sync-diag-row {
+    @apply border-t border-line-soft;
+  }
+  .sync-diag-name {
+    @apply flex min-w-0 flex-col gap-0.5;
+  }
+  .sync-diag-label {
+    @apply text-sm font-medium text-fg;
+  }
+  .sync-diag-path {
+    @apply font-mono text-xs break-all text-quiet;
+  }
+  .sync-diag-value {
+    @apply min-w-0 text-sm break-words text-soft sm:max-w-[50%] sm:text-right;
+  }
+  .sync-diag-json {
+    @apply font-mono text-xs break-all;
+  }
   /* Tick tiles (compact on/off settings) side by side. */
   .settings-tiles {
     @apply grid grid-cols-1 gap-2 px-4 pt-2 pb-4 sm:px-5 @md:grid-cols-2 @3xl:grid-cols-3;

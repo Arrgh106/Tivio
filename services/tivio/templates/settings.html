@@ -101,5 +101,25 @@
 </div>
 {% endif %}
 </div>
+{#- The whole device's snapshot, not only this tab or search: outside the
+    results the live search swaps, so it stays (and stays open) while
+    searching. -#}
+{% if !diagnostics.is_empty() %}
+<details class="sync-diag" data-sync-diag>
+  <summary class="sync-diag-summary">{{ t.settings_diag_title }}<span class="sync-diag-count">{{ diagnostics.len() }}</span></summary>
+  <p class="sync-diag-text">{{ diagnostics_summary }}</p>
+  <ul class="sync-diag-list">
+    {% for e in diagnostics %}
+    <li class="sync-diag-row">
+      <div class="sync-diag-name">
+        <span class="sync-diag-label">{{ e.label }}</span>
+        <code class="sync-diag-path">{{ e.path }}</code>
+      </div>
+      <span class="sync-diag-value{% if e.code %} sync-diag-json{% endif %}">{{ e.value }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
 </div>
 <script src="{{ static_prefix }}/settings-form.js?v={{ asset_version }}" defer></script>

@@ -19,6 +19,7 @@ mod profile_copy;
 pub mod profiles;
 pub mod services;
 pub mod settings;
+mod settings_diag;
 pub mod setup;
 pub mod sources;
 pub mod sync;

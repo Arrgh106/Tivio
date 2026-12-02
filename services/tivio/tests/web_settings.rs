@@ -471,6 +471,182 @@ async fn values_outside_the_schema_are_shown_as_unknown() {
     );
 }
 
+/// `html` without the sync diagnosis section.
+fn without_diagnosis(html: &str) -> String {
+    match html.find(r#"<details class="sync-diag""#) {
+        Some(start) => {
+            let end = start + html[start..].find("</details>").unwrap() + "</details>".len();
+            format!("{}{}", &html[..start], &html[end..])
+        }
+        None => html.to_owned(),
+    }
+}
+
+/// The sync diagnosis section of `html`.
+fn diagnosis(html: &str) -> &str {
+    let start = html
+        .find(r#"<details class="sync-diag""#)
+        .unwrap_or_else(|| panic!("no diagnosis: {html}"));
+    let end = start + html[start..].find("</details>").unwrap();
+    &html[start..end]
+}
+
+/// The diagnosis row of `path`.
+fn diag_row<'a>(section: &'a str, path: &str) -> &'a str {
+    let marker = format!(r#"<code class="sync-diag-path">{path}</code>"#);
+    let at = section
+        .find(&marker)
+        .unwrap_or_else(|| panic!("{path} missing: {section}"));
+    let start = section[..at].rfind("<li").unwrap();
+    let end = at + section[at..].find("</li>").unwrap();
+    &section[start..end]
+}
+
+#[tokio::test]
+async fn tv_diagnosis_lists_values_outside_the_editor() {
+    let Some(s) = setup("tv_diagnosis_lists_values_outside_the_editor").await else {
+        return;
+    };
+    s.profiles().await;
+    let mut blob = tv_blob_with_key();
+    blob["features"]["mdblist_settings"] = json!({"mdblist_api_key": {"type": "string", "value": "md-geheim-9"},
+               "mdblist_enabled": {"type": "boolean", "value": true}});
+    blob["features"]["theme_settings"]["future_access_token"] =
+        json!({"type": "string", "value": "zugang-geheim"});
+    s.blob("tv", 1, Some(blob)).await;
+    s.no_lists().await;
+
+    for q in ["", "&kategorie=wiedergabe", "&q=Thema"] {
+        let html = body_text(s.send(s.b.get(&format!("{TV}?profil=1{q}"))).await).await;
+        let section = diagnosis(&html);
+        // Closed by default, outside the results the live search swaps.
+        assert!(
+            section.starts_with(r#"<details class="sync-diag" data-sync-diag>"#),
+            "{section}"
+        );
+        let results_end = html.find(r#"<details class="sync-diag""#).unwrap();
+        assert!(html[..results_end].contains(r#"<div id="settings-results""#));
+        assert!(section.contains("Sync-Diagnose"), "{section}");
+        assert!(
+            section.contains(
+                "5 synchronisierte Einstellungen bleiben außerhalb dieses Editors erhalten."
+            ),
+            "{section}"
+        );
+        // Unknown keys with path and value.
+        let unknown = diag_row(section, "theme_settings.future_theme_key");
+        assert!(unknown.contains("Future theme key"), "{unknown}");
+        // A name that looks like a key is masked.
+        assert!(unknown.contains(">hinterlegt<"), "{unknown}");
+        let x = diag_row(section, "unknown_feature.x");
+        assert!(
+            x.contains(r#"<span class="sync-diag-value">5</span>"#),
+            "{x}"
+        );
+        // Debrid: hidden, but kept – the setting and the mirrored key.
+        let debrid = diag_row(section, "debrid_settings.stream_max_results");
+        assert!(debrid.contains(">50<"), "{debrid}");
+        let key = diag_row(section, "debrid_settings.torbox_api_key");
+        assert!(key.contains(">hinterlegt<"), "{key}");
+        assert!(diag_row(section, "theme_settings.future_access_token").contains(">hinterlegt<"));
+        // Edited here or on Services: not listed.
+        for gone in [
+            "theme_settings.selected_theme",
+            "theme_settings.amoled_mode",
+            "player_settings.subtitle_size",
+            "mdblist_settings",
+            ">version<",
+        ] {
+            assert!(!section.contains(gone), "{gone}: {section}");
+        }
+        assert!(!html.contains("tb-geheim-123"), "{html}");
+        assert!(!html.contains("md-geheim-9"), "{html}");
+        assert!(!html.contains("zugang-geheim"), "{html}");
+    }
+}
+
+#[tokio::test]
+async fn mobile_diagnosis_reads_payloads() {
+    let Some(s) = setup("mobile_diagnosis_reads_payloads").await else {
+        return;
+    };
+    s.profiles().await;
+    let mut blob = mobile_blob();
+    blob["features"]["player_settings"] = json!({
+        "introdb_api_key": {"type": "string", "value": "intro-geheim"},
+        "future_player_mode": {"type": "string", "value": "WHITE"}
+    });
+    s.blob("mobile", 1, Some(blob)).await;
+
+    let html = body_text(s.send(s.b.get(MOBILE)).await).await;
+    let section = diagnosis(&html);
+    assert!(
+        section.contains("3 synchronisierte Einstellungen bleiben"),
+        "{section}"
+    );
+    assert!(
+        diag_row(
+            section,
+            "poster_card_style_settings_payload.futurePosterKey"
+        )
+        .contains(">hinterlegt<")
+    );
+    let mode = diag_row(section, "player_settings.future_player_mode");
+    assert!(
+        mode.contains("Future player mode") && mode.contains(">WHITE<"),
+        "{mode}"
+    );
+    diag_row(section, "custom_poster_url_pattern");
+    for gone in [
+        "widthDp",
+        "heightDp",
+        "cornerRadiusDp",
+        "amoled_enabled",
+        "episode_release_alerts_enabled",
+        "introdb",
+    ] {
+        assert!(!section.contains(gone), "{gone}: {section}");
+    }
+    assert!(!html.contains("intro-geheim"), "{html}");
+
+    // English.
+    let request = Request::get(MOBILE)
+        .header(header::COOKIE, &s.b.cookie)
+        .header(header::ACCEPT_LANGUAGE, "en")
+        .body(Body::empty())
+        .unwrap();
+    let html = body_text(s.send(request).await).await;
+    let section = diagnosis(&html);
+    assert!(section.contains("Sync diagnostics"), "{section}");
+    assert!(
+        section.contains("3 synced settings are preserved outside this editor."),
+        "{section}"
+    );
+    assert!(section.contains(">stored<"), "{section}");
+}
+
+#[tokio::test]
+async fn without_values_outside_the_editor_no_diagnosis() {
+    let Some(s) = setup("without_values_outside_the_editor_no_diagnosis").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob(
+        "tv",
+        1,
+        Some(json!({"version": 1, "features": {"theme_settings": {
+            "selected_theme": {"type": "string", "value": "OCEAN"}}}})),
+    )
+    .await;
+    s.blob("mobile", 1, None).await;
+
+    for base in [TV, MOBILE] {
+        let html = body_text(s.send(s.b.get(base)).await).await;
+        assert!(!html.contains("sync-diag"), "{html}");
+        assert!(!html.contains("Sync-Diagnose"), "{html}");
+    }
+}
+
 #[tokio::test]
 async fn playback_offers_the_profiles_addons() {
     let Some(s) = setup("playback_offers_the_profiles_addons").await else {
@@ -532,6 +708,8 @@ async fn tv_page_has_no_integrations() {
         "erweitert",
     ] {
         let html = body_text(s.send(s.b.get(&format!("{TV}?kategorie={category}"))).await).await;
+        // The sync diagnosis lists Debrid values (read-only, keys masked).
+        let html = without_diagnosis(&html);
         assert!(!html.contains("kategorie=integrationen"), "{html}");
         assert!(!html.contains(">Integrationen</a>"), "{html}");
         for gone in [
