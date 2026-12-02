@@ -285,7 +285,7 @@ async fn progress_list_pulls_latest_entries_and_hides_completed() {
     assert!(html.contains("S01E02"), "{html}");
     // 42 of 136 minutes; positions as h:mm:ss like the Nuvio dashboard.
     assert!(html.contains("42:00 / 2:16:00 (31 %)"), "{html}");
-    // Nuvio's card: poster at the full height of the card.
+    // Nuvio's card: the poster at its top left edge.
     assert!(
         html.contains(r#"<li class="media-card media-card-lg">"#),
         "{html}"
@@ -445,7 +445,7 @@ async fn progress_shows_ids_when_tmdb_fails_or_is_slow() {
     );
     assert!(!html.contains("<img"), "{html}");
     assert!(html.contains("42:00 / 2:16:00 (31 %)"), "{html}");
-    // Nuvio's card: poster at the full height of the card.
+    // Nuvio's card: the poster at its top left edge.
     assert!(
         html.contains(r#"<li class="media-card media-card-lg">"#),
         "{html}"

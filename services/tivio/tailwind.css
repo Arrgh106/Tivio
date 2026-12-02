@@ -874,13 +874,18 @@
     @apply mt-3 flex items-baseline justify-between gap-3 text-xs text-muted;
   }
   /* Fortschritt, Bibliothek and Gesehen like Nuvio's "Watch Progress": the
-     poster fills the full height of the card at its left edge; type,
-     spacing and poster about 15 % larger than the base card. */
+     poster at the card's top left edge, always 2:3 (never cropped at the
+     sides; its height follows its width, below it the card's surface on
+     taller cards). A normal card (overview, progress) is about as high as
+     the poster. Type, spacing and poster larger than the base card. */
   .media-card-lg {
     @apply gap-0 overflow-hidden p-0 sm:gap-0 sm:p-0;
   }
   .media-card-lg > .media-poster {
-    @apply aspect-auto min-h-[7.875rem] w-[5.25rem] self-stretch rounded-none sm:min-h-[10.5rem] sm:w-28;
+    @apply w-[7.5rem] rounded-none rounded-br-lg sm:w-[8.5rem];
+  }
+  .media-card-lg > .media-poster img {
+    @apply object-top;
   }
   .media-card-lg > .media-poster + div {
     @apply p-4 sm:p-[1.15rem] sm:pl-5;
@@ -912,12 +917,9 @@
   .media-card-lg .media-actions .btn {
     @apply min-h-10 px-3 text-[0.8125rem];
   }
-  /* Phones, like Nuvio's app list: a wide poster at the full height of the
-     card (at least 2:3), the type is a chip, the id gets its own line, no overview, the
-     buttons sit at the bottom. From sm on everything stays as above. */
-  .media-card-lg > .media-poster {
-    @apply max-sm:min-h-[11.25rem] max-sm:w-[7.5rem];
-  }
+  /* Phones, like Nuvio's app list: a wide poster (2:3, see above), the
+     type is a chip, the id gets its own line, no overview, the buttons sit
+     at the bottom. From sm on everything stays as above. */
   .media-card-lg > .media-poster + div {
     @apply max-sm:flex max-sm:min-h-[11.25rem] max-sm:flex-col;
   }
