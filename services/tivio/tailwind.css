@@ -173,11 +173,12 @@
   }
   /* Height of the Nuvio wordmark's letters, not of its icon. */
   .nav-wordmark svg {
-    @apply h-7 w-auto py-0.5;
+    @apply h-7 w-auto shrink-0 overflow-visible py-0.5;
   }
-  /* GitHub in that pill, like the entry of the account menu. */
-  .nav-github {
-    @apply inline-flex shrink-0 items-center gap-2 rounded-xl py-0.5 pl-0.5 pr-2.5 text-sm font-medium text-white transition-colors hover:bg-white/8;
+  /* GitHub in that pill: only the logo, an icon button like the theme
+     toggle (.nav-icon). */
+  .nav-github svg {
+    @apply size-[1.125rem];
   }
   /* The account menu button at the right end of the pill: the active
      profile's avatar and name (Nuvio's profile switcher). */

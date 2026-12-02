@@ -404,3 +404,22 @@ pub async fn security_headers(mut response: Response) -> Response {
     headers.append(header::VARY, HeaderValue::from_static("Accept-Language"));
     response
 }
+
+#[cfg(test)]
+mod tests {
+    use super::WORDMARK;
+
+    /// The strokes of the wordmark stay inside its box with room to spare:
+    /// the „o“ (centre 55.5, radius 6.5, stroke 4) ends at 64, the box at
+    /// 65; the bar of the „t“ starts at 0, the box at -1. Touching the edge
+    /// clipped the „o“ at fractional widths.
+    #[test]
+    fn wordmark_keeps_a_margin() {
+        assert!(
+            WORDMARK.contains(r#"viewBox="-1 0 66 28" width="66" height="28""#),
+            "{WORDMARK}"
+        );
+        assert!(WORDMARK.contains(r#"<circle cx="55.5" cy="17.5" r="6.5"/>"#));
+        assert!(WORDMARK.contains(r#"stroke-width="4""#));
+    }
+}

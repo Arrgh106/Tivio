@@ -116,7 +116,7 @@ async fn login_page_has_no_signup_link() {
 }
 
 /// The pill of the login page: as wide as the form, no "Anmelden" pill,
-/// the GitHub link like in the account menu.
+/// GitHub only as its logo (an icon link like the theme toggle).
 #[tokio::test]
 async fn login_pill_has_github_instead_of_login() {
     let app = app(common::lazy_state("http://127.0.0.1:9"));
@@ -134,13 +134,20 @@ async fn login_pill_has_github_instead_of_login() {
     assert!(nav.contains(r#"class="nav-pill">"#), "{nav}");
     assert!(!nav.contains("/manage/anmelden"), "{nav}");
     assert!(!nav.contains("nav-current"), "{nav}");
-    let github = &nav[nav.find("data-nav-github").unwrap()..];
+    let start = nav
+        .find(r#"<a href="https://github.com/Arrgh106/Tivio""#)
+        .unwrap();
+    let github = &nav[start..start + nav[start..].find("</a>").unwrap()];
     assert!(
-        nav.contains(r#"<a href="https://github.com/Arrgh106/Tivio" class="nav-github" target="_blank" rel="noopener noreferrer""#),
-        "{nav}"
+        github.starts_with(r#"<a href="https://github.com/Arrgh106/Tivio" class="nav-icon nav-github" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub" data-nav-github>"#),
+        "{github}"
     );
-    assert!(github.contains("<span>GitHub</span>"), "{github}");
-    assert!(github.contains("(öffnet in neuem Tab)"), "{github}");
+    // Only the logo: no visible text, no "external" arrow.
+    assert!(github.contains("<svg"), "{github}");
+    assert_eq!(github.matches("<svg").count(), 1, "{github}");
+    assert!(!github.contains("<span"), "{github}");
+    // The wordmark does not shrink and is not clipped.
+    assert!(nav.contains(r#"class="nav-wordmark""#), "{nav}");
 }
 
 #[tokio::test]
