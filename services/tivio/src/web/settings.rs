@@ -1405,8 +1405,15 @@ pub(super) struct FieldView {
 }
 
 impl FieldView {
-    /// Sets `hidden` and `show_if` from the conditions.
+    /// Sets `hidden` and `show_if` from the conditions. A setting with a
+    /// message is always shown (and not hidden by the script): its refused
+    /// input blocks saving and must stay in sight to be corrected.
     pub(super) fn set_visibility(&mut self, alternatives: Vec<Vec<Cond>>) {
+        if self.error.is_some() {
+            self.hidden = false;
+            self.show_if = None;
+            return;
+        }
         let (shown, rule) = visibility(&alternatives);
         self.hidden = !shown;
         self.show_if = rule;

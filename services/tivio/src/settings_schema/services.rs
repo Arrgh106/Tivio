@@ -644,7 +644,11 @@ mod tests {
                 .visible_when
                 .iter()
                 .any(|c| c.id == "tmdb_enabled" && c.op == CondOp::Truthy);
-            assert_eq!(on_tmdb, s.look.compact, "{}", s.id);
+            // What TMDB provides and the single-device TMDB settings follow
+            // the TMDB switch.
+            let tmdb_detail =
+                s.id.starts_with("tmdb_") && !["tmdb_enabled", "tmdb_language"].contains(&s.id);
+            assert_eq!(on_tmdb, tmdb_detail, "{}", s.id);
         }
         // Every subheading has both languages.
         for item in sections()

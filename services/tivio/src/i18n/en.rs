@@ -58,8 +58,6 @@ pub const TEXTS: Texts = Texts {
     sync_delete: "Delete",
     sync_move_up: "Up",
     sync_move_down: "Down",
-    sync_move_up_label: "Move up",
-    sync_move_down_label: "Move down",
     sync_enabled: "Enabled",
     sync_state_on: "Active",
     sync_state_off: "Disabled",

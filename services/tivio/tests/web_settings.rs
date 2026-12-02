@@ -934,6 +934,59 @@ async fn hidden_dependent_setting_is_submitted_but_changes_nothing() {
     );
 }
 
+/// A refused input in a setting the user then hid (minutes "abc", then the
+/// mode back to percentage) stays in sight with its message: it blocks
+/// saving and must be correctable.
+#[tokio::test]
+async fn refused_input_in_a_hidden_setting_stays_shown() {
+    let Some(s) = setup("refused_input_in_a_hidden_setting_stays_shown").await else {
+        return;
+    };
+    s.profiles().await;
+    let mut blob = tv_blob();
+    blob["features"]["player_settings"]["next_episode_threshold_mode"] =
+        json!({"type": "string", "value": "MINUTES_BEFORE_END"});
+    s.blob("tv", 1, Some(blob)).await;
+    s.no_lists().await;
+    s.forbid_push().await;
+
+    let html = body_text(s.send(s.b.get(&format!("{TV}?kategorie=wiedergabe"))).await).await;
+    let minutes = "player_settings.next_episode_threshold_minutes_before_end_v2";
+    let row = common::row_of(&html, minutes);
+    assert!(!row.contains(" hidden>"), "{row}");
+    let mut form = common::browser_form(&html);
+    for (k, v) in &mut form {
+        if k == &format!("f:{minutes}") {
+            *v = "abc".to_owned();
+        }
+        if k == "f:player_settings.next_episode_threshold_mode" {
+            *v = "PERCENTAGE".to_owned();
+        }
+    }
+    let fields: Vec<(&str, &str)> = form
+        .iter()
+        .filter(|(k, _)| k != "csrf")
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let response = s
+        .send(s.b.post(&format!("{TV}?profil=1&kategorie=wiedergabe"), &fields))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(response).await;
+    let row = common::row_of(&html, minutes);
+    assert!(row.contains("setting-row-error"), "{row}");
+    assert!(!row.contains(" hidden>"), "{row}");
+    // Not hidden by the script either.
+    assert!(!row.contains("data-show-if"), "{row}");
+    assert!(
+        html.contains(r#"value="abc" autocomplete="off" aria-invalid="true""#),
+        "{html}"
+    );
+    // The percentage, now chosen, is shown as usual.
+    let percent = common::row_of(&html, "player_settings.next_episode_threshold_percent_v2");
+    assert!(!percent.contains(" hidden>"), "{percent}");
+}
+
 /// A search that finds only hidden settings finds nothing.
 #[tokio::test]
 async fn search_finding_only_hidden_settings_finds_nothing() {

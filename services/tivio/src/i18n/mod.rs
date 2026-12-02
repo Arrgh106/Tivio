@@ -72,8 +72,6 @@ pub struct Texts {
     pub sync_delete: &'static str,
     pub sync_move_up: &'static str,
     pub sync_move_down: &'static str,
-    pub sync_move_up_label: &'static str,
-    pub sync_move_down_label: &'static str,
     pub sync_enabled: &'static str,
     pub sync_state_on: &'static str,
     pub sync_state_off: &'static str,

@@ -1,16 +1,19 @@
 {#- One setting of the TV, mobile and Services pages (`f`: FieldView): a
     row, or a tick tile (`compact`, on/off settings; same form fields as the
     switch: ticked = on). `data-show-if` holds the conditions settings-form.js
-    shows or hides it by; `hidden` is the state they have now. -#}
+    shows or hides it by; `hidden` is the state they have now. In a tile the
+    help text is part of the label (the whole tile is the <label>); the
+    message is read once, through aria-describedby (aria-hidden keeps it out
+    of the label). -#}
 {% if f.compact %}
 <label class="setting-tile tile{% if f.error.is_some() %} setting-tile-error{% endif %}" for="{{ f.id }}" data-setting{% if let Some(rule) = f.show_if %} data-show-if="{{ rule }}"{% endif %}{% if f.hidden %} hidden{% endif %}>
   <input type="hidden" name="feld" value="{{ f.name }}">
   {% for o in f.originals %}<input type="hidden" name="o:{{ f.name }}" value="{{ o }}">{% endfor %}
-  <input type="checkbox" class="tile-input" id="{{ f.id }}" name="f:{{ f.name }}" value="1"{% if f.checked %} checked{% endif %}{% if f.help.is_some() %} aria-describedby="{{ f.id }}-help"{% endif %}>
+  <input type="checkbox" class="tile-input" id="{{ f.id }}" name="f:{{ f.name }}" value="1"{% if f.checked %} checked{% endif %}{% if f.error.is_some() %} aria-invalid="true" aria-describedby="{{ f.id }}-error"{% endif %}>
   <span class="tile-title"><span class="tile-check" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-7"/></svg></span><span class="min-w-0">{{ f.label }}</span></span>
   {% if let Some(badge) = f.badge %}<span class="fixed-badge self-start">{{ badge }}</span>{% endif %}
-  {% if let Some(help) = f.help %}<span class="tile-help" id="{{ f.id }}-help">{{ help }}</span>{% endif %}
-  {% if let Some(error) = f.error %}<span class="setting-error" id="{{ f.id }}-error">{{ error }}</span>{% endif %}
+  {% if let Some(help) = f.help %}<span class="tile-help">{{ help }}</span>{% endif %}
+  {% if let Some(error) = f.error %}<span class="setting-error" id="{{ f.id }}-error" aria-hidden="true">{{ error }}</span>{% endif %}
 </label>
 {% else %}
 <div class="setting-row{% if f.wide %} setting-row-wide{% endif %}{% if f.error.is_some() %} setting-row-error{% endif %}" data-setting{% if let Some(rule) = f.show_if %} data-show-if="{{ rule }}"{% endif %}{% if f.hidden %} hidden{% endif %}>

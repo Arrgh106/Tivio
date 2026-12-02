@@ -21,9 +21,9 @@
             { "id": "tmdb_use_more_like_this", "tv": "tmdb_settings.tmdb_use_more_like_this", "mobile": "tmdb_settings.tmdb_use_more_like_this", "display": "compact", "visible_when": [{ "id": "tmdb_enabled", "op": "truthy" }] },
             { "id": "tmdb_use_collections", "tv": "tmdb_settings.tmdb_use_collections", "mobile": "tmdb_settings.tmdb_use_collections", "display": "compact", "visible_when": [{ "id": "tmdb_enabled", "op": "truthy" }] },
             { "id": "tmdb_use_release_dates", "tv": "tmdb_settings.tmdb_use_release_dates", "mobile": "tmdb_settings.tmdb_use_release_dates", "display": "compact", "visible_when": [{ "id": "tmdb_enabled", "op": "truthy" }] },
-            { "id": "tmdb_modern_home", "tv": "tmdb_settings.tmdb_modern_home_enabled", "subheading_de": "Nur auf einem Gerät", "subheading_en": "Only on one device" },
-            { "id": "tmdb_enrich_continue_watching", "tv": "tmdb_settings.tmdb_enrich_continue_watching" },
-            { "id": "tmdb_use_season_posters", "mobile": "tmdb_settings.tmdb_use_season_posters" }
+            { "id": "tmdb_modern_home", "tv": "tmdb_settings.tmdb_modern_home_enabled", "subheading_de": "Nur auf einem Gerät", "subheading_en": "Only on one device", "visible_when": [{ "id": "tmdb_enabled", "op": "truthy" }] },
+            { "id": "tmdb_enrich_continue_watching", "tv": "tmdb_settings.tmdb_enrich_continue_watching", "visible_when": [{ "id": "tmdb_enabled", "op": "truthy" }] },
+            { "id": "tmdb_use_season_posters", "mobile": "tmdb_settings.tmdb_use_season_posters", "visible_when": [{ "id": "tmdb_enabled", "op": "truthy" }] }
           ]
         },
         {

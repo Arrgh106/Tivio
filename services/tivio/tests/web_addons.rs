@@ -556,11 +556,13 @@ async fn move_up_and_down_swap_neighbours() {
     let pair = &html[html.find(r#"<div class="move-pair">"#).expect("pair")..];
     let pair = &pair[..pair.find("</div>").unwrap()];
     assert!(
-        pair.contains(r#"class="btn btn-sm move-btn move-btn-up" aria-label="Nach oben verschieben" title="Hoch""#),
+        pair.contains(r#"class="btn btn-sm move-btn move-btn-up" aria-label="Hoch" title="Hoch""#),
         "{pair}"
     );
     assert!(
-        pair.contains(r#"class="btn btn-sm move-btn move-btn-down" aria-label="Nach unten verschieben" title="Runter""#),
+        pair.contains(
+            r#"class="btn btn-sm move-btn move-btn-down" aria-label="Runter" title="Runter""#
+        ),
         "{pair}"
     );
     assert_eq!(pair.matches("<svg ").count(), 2, "{pair}");

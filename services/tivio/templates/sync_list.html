@@ -65,11 +65,11 @@
       <div class="move-pair">
         <form method="post" action="{{ base }}/{{ r.id }}/hoch?profil={{ profil }}" class="contents">
           <input type="hidden" name="csrf" value="{{ csrf }}">
-          <button type="submit" class="btn btn-sm move-btn move-btn-up" aria-label="{{ t.sync_move_up_label }}" title="{{ t.sync_move_up }}"{% if r.first %} disabled{% endif %}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
+          <button type="submit" class="btn btn-sm move-btn move-btn-up" aria-label="{{ t.sync_move_up }}" title="{{ t.sync_move_up }}"{% if r.first %} disabled{% endif %}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
         </form>
         <form method="post" action="{{ base }}/{{ r.id }}/runter?profil={{ profil }}" class="contents">
           <input type="hidden" name="csrf" value="{{ csrf }}">
-          <button type="submit" class="btn btn-sm move-btn move-btn-down" aria-label="{{ t.sync_move_down_label }}" title="{{ t.sync_move_down }}"{% if r.last %} disabled{% endif %}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M3.5 8.5 8 13l4.5-4.5"/></svg></button>
+          <button type="submit" class="btn btn-sm move-btn move-btn-down" aria-label="{{ t.sync_move_down }}" title="{{ t.sync_move_down }}"{% if r.last %} disabled{% endif %}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M3.5 8.5 8 13l4.5-4.5"/></svg></button>
         </form>
       </div>
     </div>

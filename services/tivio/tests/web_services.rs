@@ -452,9 +452,14 @@ async fn tmdb_is_divided_and_its_tiles_follow_the_switch() {
     ] {
         let row = at(&format!(r#"name="feld" value="{id}">"#));
         assert!(one_device < row, "{id} under Nur auf einem Gerät");
+        // Rows (with their marks), shown only while TMDB is on.
         let tag = common::row_of(&html, id);
         assert!(tag.starts_with(r#"<div class="setting-row"#), "{tag}");
-        assert!(!tag.contains(" hidden>"), "{tag}");
+        assert!(tag.contains(" hidden>"), "{tag}");
+        assert!(
+            tag.contains("&#34;name&#34;:&#34;tmdb_enabled&#34;"),
+            "{tag}"
+        );
     }
     // Eleven tiles in a grid, hidden with TMDB off, each its own field.
     assert_eq!(
@@ -536,7 +541,11 @@ async fn tmdb_is_divided_and_its_tiles_follow_the_switch() {
             .await,
     )
     .await;
-    for id in TMDB_USE {
+    for id in TMDB_USE.into_iter().chain([
+        "tmdb_modern_home",
+        "tmdb_enrich_continue_watching",
+        "tmdb_use_season_posters",
+    ]) {
         let tag = common::row_of(&html, id);
         assert!(!tag.contains(" hidden>"), "{tag}");
         assert!(tag.contains("data-show-if"), "{tag}");

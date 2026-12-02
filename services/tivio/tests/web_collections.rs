@@ -930,11 +930,11 @@ async fn edit_page_shows_folders_and_sources() {
     // tooltip; the first folder cannot move up.
     assert!(html.contains(r#"<div class="move-pair">"#), "{html}");
     assert!(
-        html.contains(r#"aria-label="Nach oben verschieben" title="Hoch" disabled><svg "#),
+        html.contains(r#"aria-label="Hoch" title="Hoch" disabled><svg "#),
         "{html}"
     );
     assert!(
-        html.contains(r#"aria-label="Nach unten verschieben" title="Runter"><svg "#),
+        html.contains(r#"aria-label="Runter" title="Runter"><svg "#),
         "{html}"
     );
     assert!(!html.contains(">Hoch</button>"), "{html}");
