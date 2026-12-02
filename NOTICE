@@ -25,8 +25,13 @@ endorsement by or affiliation with these providers:
   https://app.trakt.tv/branding, used to refer to the Trakt service in
   accordance with its guidelines; artwork unchanged, drawn in the text
   colour (currentColor) as on that page.
-MDBList, Anime Skip and IntroDB are shown with a neutral letter badge, as no
-licence or brand guideline permitting the use of their logos was found.
+- mdblist.svg: MDBList symbol from Simple Icons
+  (https://github.com/simple-icons/simple-icons, icons/mdblist.svg), whose
+  SVG data is released under CC0 1.0; path unchanged, drawn in the text
+  colour (currentColor). The MDBList mark belongs to its owner.
+Anime Skip and IntroDB are shown with a neutral letter badge, as no licence
+or brand guideline permitting the use of their logos was found (Simple Icons
+has neither).
 
 This distribution includes modified configuration derived from the Supabase
 self-hosted Docker distribution.

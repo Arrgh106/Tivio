@@ -7,6 +7,8 @@
           "label_de": "TMDB",
           "label_en": "TMDB",
           "logo": "tmdb",
+          "help_de": "Dieses Produkt nutzt die TMDB-API, ist aber nicht von TMDB unterstützt oder zertifiziert.",
+          "help_en": "This product uses the TMDB API but is not endorsed or certified by TMDB.",
           "items": [
             { "key": "tmdb", "tmdb_note": true, "subheading_de": "Zugang", "subheading_en": "Access" },
             { "id": "tmdb_enabled", "tv": "tmdb_settings.tmdb_enabled", "mobile": "tmdb_settings.tmdb_enabled", "subheading_de": "Allgemein", "subheading_en": "General" },
@@ -30,7 +32,7 @@
         {
           "label_de": "MDBList",
           "label_en": "MDBList",
-          "monogram": "MD",
+          "icon": "mdblist",
           "items": [
             { "key": "mdblist", "subheading_de": "Zugang", "subheading_en": "Access" },
             { "id": "mdblist_enabled", "tv": "mdblist_settings.mdblist_enabled", "mobile": "mdblist_settings.mdblist_enabled", "subheading_de": "Allgemein", "subheading_en": "General" },

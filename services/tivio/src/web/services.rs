@@ -431,9 +431,10 @@ impl<'a> Ctx<'a> {
         if let Some((label, compact, fields)) = part {
             parts.push(PartView::new(label, compact, fields));
         }
-        let mut view = GroupView::new(group.label(lang), None, parts);
+        let mut view = GroupView::new(group.label(lang), group.help(lang), parts);
         match group.mark {
             Mark::Logo(svg) => view.logo = Some(svg),
+            Mark::Icon(svg) => view.icon = Some(svg),
             Mark::Monogram(letters) => view.monogram = Some(letters),
         }
         view

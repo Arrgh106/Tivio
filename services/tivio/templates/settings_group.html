@@ -6,6 +6,8 @@
   <div class="settings-group-head">
     {%- if let Some(logo) = group.logo %}
     <h3 class="settings-group-title settings-group-brand"><span class="sr-only">{{ group.label }}</span>{{ logo|safe }}</h3>
+    {%- else if let Some(icon) = group.icon %}
+    <h3 class="settings-group-title settings-group-brand">{{ icon|safe }}{{ group.label }}</h3>
     {%- else if let Some(letters) = group.monogram %}
     <h3 class="settings-group-title settings-group-brand"><span class="service-monogram" aria-hidden="true">{{ letters }}</span>{{ group.label }}</h3>
     {%- else %}

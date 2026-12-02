@@ -1368,6 +1368,8 @@ pub(super) struct GroupView {
     /// The provider's logo (inline SVG) shown instead of the label, which
     /// stays for screen readers (Services page).
     pub(super) logo: Option<&'static str>,
+    /// A symbol (inline SVG) before the label (Services page).
+    pub(super) icon: Option<&'static str>,
     /// Letters of a neutral badge before the label (Services page).
     pub(super) monogram: Option<&'static str>,
     /// Every setting in it is hidden.
@@ -1386,16 +1388,67 @@ impl GroupView {
             help,
             parts,
             logo: None,
+            icon: None,
             monogram: None,
         }
     }
 }
 
+/// Below this ratio of the shorter to the longer column the cards stay in
+/// one column at full width: a long column next to a much shorter one
+/// leaves a large empty area and looks lopsided.
+const MIN_COLUMN_BALANCE: f32 = 0.7;
+
+/// Rough heights in pixels, for a card in one of the two columns (about
+/// 35rem wide, the control column 18rem): enough to balance the columns.
+const CHARS_PER_HELP_LINE: usize = 40;
+
+fn lines(text: Option<&str>) -> usize {
+    text.map_or(0, |t| t.chars().count().div_ceil(CHARS_PER_HELP_LINE))
+}
+
+impl FieldView {
+    /// Rough height of the setting as shown when the page is loaded.
+    fn height(&self) -> usize {
+        if self.hidden {
+            return 0;
+        }
+        let label = 20 + 18 * (lines(self.help) + lines(self.note));
+        if self.compact {
+            // A tick tile, two side by side (counted per tile, halved).
+            return (44 + 16 * lines(self.help)) / 2;
+        }
+        let control = match self.widget {
+            "textarea" => 150,
+            "secret" => 170,
+            "tiles" | "swatches" | "checkboxes" => {
+                let shown = self.options.iter().filter(|o| !o.hidden).count();
+                let described = self.options.iter().any(|o| o.help.is_some());
+                // Options with a description: two columns of taller tiles;
+                // short ones wrap, about four in a row below the label,
+                // two beside it.
+                let (per_row, row) = match (described, self.wide) {
+                    (true, _) => (2, 66),
+                    (false, true) => (4, 46),
+                    (false, false) => (2, 46),
+                };
+                shown.div_ceil(per_row) * row
+            }
+            _ => 36,
+        };
+        let body = if self.wide {
+            label + 12 + control
+        } else {
+            label.max(control)
+        };
+        28 + body
+    }
+}
+
 impl GroupView {
-    /// Rough height of the card as shown now, in rows: the head counts as
-    /// one, a text area or a wide option list as three, two tick tiles as
-    /// one. Hidden settings count nothing.
-    fn weight(&self) -> usize {
+    /// Rough height of the card as shown when the page is loaded, with the
+    /// gap below it. Hidden settings count nothing.
+    fn height(&self) -> usize {
         if self.hidden {
             return 0;
         }
@@ -1404,38 +1457,49 @@ impl GroupView {
             .iter()
             .filter(|p| !p.hidden)
             .map(|p| {
-                let shown = p.fields.iter().filter(|f| !f.hidden);
-                let rows = if p.compact {
-                    shown.count().div_ceil(2)
-                } else {
-                    shown.map(|f| if f.wide { 3 } else { 1 }).sum()
-                };
-                rows + usize::from(p.label.is_some())
+                let fields: usize = p.fields.iter().map(FieldView::height).sum();
+                let label = if p.label.is_some() { 36 } else { 0 };
+                let tiles = if p.compact { 24 } else { 0 };
+                label + fields + tiles
             })
             .sum();
-        1 + parts
+        24 + 36 + 18 * lines(self.help) + parts + 24
     }
 }
 
 /// Where the cards of a page or section are split into two columns on wide
-/// screens: the first column takes the first groups, so the reading order
-/// stays top to bottom, then the second column. Chosen so that the taller
-/// column is as short as possible (ties: the first column the longer one).
-/// Fixed when the page is rendered, so showing or hiding settings while
-/// editing never moves a card to the other column.
+/// screens: the first column takes the first cards, so the reading order
+/// stays top to bottom, then the second column. Chosen by the smallest
+/// difference of the estimated heights (ties: the earlier split). Fixed
+/// when the page is rendered, so showing or hiding settings while editing
+/// never moves a card to the other column.
+///
+/// One card, or a best split that is still lopsided (the shorter column
+/// under [`MIN_COLUMN_BALANCE`] of the longer), gives `groups.len()`: all
+/// cards in the first column, and the page shows one column at full width
+/// (the empty second column takes no room, see `.settings-columns`).
 pub(super) fn column_split(groups: &[GroupView]) -> usize {
-    let weights: Vec<usize> = groups.iter().map(GroupView::weight).collect();
-    let total: usize = weights.iter().sum();
-    let mut best = (usize::MAX, groups.len());
+    let heights: Vec<usize> = groups.iter().map(GroupView::height).collect();
+    let total: usize = heights.iter().sum();
+    let mut best: Option<(usize, usize)> = None;
     let mut left = 0;
-    for (i, w) in weights.iter().enumerate() {
-        left += w;
-        let taller = left.max(total - left);
-        if taller <= best.0 {
-            best = (taller, i + 1);
+    for (i, h) in heights.iter().enumerate() {
+        left += h;
+        let diff = left.abs_diff(total - left);
+        if best.is_none_or(|(d, _)| diff < d) {
+            best = Some((diff, i + 1));
         }
     }
-    best.1
+    let Some((_, split)) = best else {
+        return 0;
+    };
+    let left: usize = heights[..split].iter().sum();
+    let right = total - left;
+    let (shorter, longer) = (left.min(right), left.max(right));
+    if shorter == 0 || (shorter as f32) < MIN_COLUMN_BALANCE * longer as f32 {
+        return groups.len();
+    }
+    split
 }
 
 /// A subsection of a group: rows, or tick tiles side by side (`compact`).
@@ -1657,28 +1721,40 @@ mod tests {
     }
 
     #[test]
-    fn cards_are_split_into_two_even_columns_in_order() {
+    fn cards_are_split_into_two_balanced_columns_in_order() {
         assert_eq!(column_split(&[]), 0);
-        // One card: the first column, the second stays empty.
-        assert_eq!(column_split(&[group(5, 0)]), 1);
-        // 4+1 | 3+1 is better than 4+1+3+1 | 2+1.
-        assert_eq!(column_split(&[group(4, 0), group(3, 0), group(2, 0)]), 1);
+        // Two equal cards: one each.
+        assert_eq!(column_split(&[group(4, 0), group(4, 0)]), 1);
+        // 2+2 | 4 is the smallest difference; order stays.
+        assert_eq!(column_split(&[group(2, 0), group(2, 0), group(4, 0)]), 2);
+        assert_eq!(column_split(&[group(4, 0), group(2, 0), group(2, 0)]), 1);
         // A tall first card stands alone, the rest go right.
         assert_eq!(
-            column_split(&[group(9, 0), group(2, 0), group(2, 0), group(3, 0)]),
+            column_split(&[group(9, 0), group(3, 0), group(3, 0), group(3, 0)]),
             1
         );
-        // Even: the first column takes the extra card.
-        assert_eq!(column_split(&[group(1, 0), group(2, 0), group(1, 0)]), 2);
-        // Hidden settings count nothing: as shown now.
-        assert_eq!(column_split(&[group(1, 8), group(2, 0), group(1, 0)]), 2);
-        assert_eq!(column_split(&[group(0, 8), group(3, 0), group(3, 0)]), 2);
-        // A wide row (text area, long option list) counts as three.
+        // Settings hidden when the page is loaded count nothing.
+        assert_eq!(column_split(&[group(0, 8), group(4, 0), group(4, 0)]), 2);
+        assert_eq!(column_split(&[group(2, 8), group(2, 0), group(4, 0)]), 2);
+        // A text area weighs more than a plain row.
         let wide = GroupView::new(
             "",
             None,
             vec![PartView::new(None, false, vec![field(true, false)])],
         );
-        assert_eq!(column_split(&[wide, group(1, 0), group(1, 0)]), 1);
+        assert!(wide.height() > group(1, 0).height());
+    }
+
+    #[test]
+    fn lopsided_or_single_cards_stay_in_one_column() {
+        // One card: all in the first column, shown at full width.
+        assert_eq!(column_split(&[group(5, 0)]), 1);
+        // The best split is still far from even: one column.
+        assert_eq!(column_split(&[group(10, 0), group(2, 0)]), 2);
+        assert_eq!(column_split(&[group(1, 0), group(12, 0), group(1, 0)]), 3);
+        // Only one card shown (the other's settings are hidden).
+        assert_eq!(column_split(&[group(4, 0), group(0, 6)]), 2);
+        // Just within the bound: two columns.
+        assert_eq!(column_split(&[group(4, 0), group(3, 0)]), 1);
     }
 }

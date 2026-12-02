@@ -13,10 +13,12 @@
 //! conditions of `tv.json` / `mobile.json`, which apply as well.
 //!
 //! Per group: `logo` names the provider's official logo in `assets/logos`
-//! (shown instead of the name, which stays for screen readers; origin and
-//! terms in the repository's NOTICE), or `monogram` gives the letters of a
-//! neutral badge shown before the name, for providers whose logo may not be
-//! used. One of the two is required.
+//! (shown instead of the name, which stays for screen readers), `icon` a
+//! small symbol there shown before the name (Simple Icons, CC0), or
+//! `monogram` gives the letters of a neutral badge before the name, for
+//! providers without a logo that may be used. Exactly one is required;
+//! origin and terms of the files in the repository's NOTICE. `help_de`/`help_en`: a quiet line
+//! below the heading (TMDB's required attribution).
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -94,6 +96,8 @@ pub enum Item {
 pub struct ServiceGroup {
     pub label_de: &'static str,
     pub label_en: &'static str,
+    /// A quiet line below the heading, both languages or none.
+    pub help: Option<(&'static str, &'static str)>,
     pub mark: Mark,
     pub items: Vec<Item>,
 }
@@ -104,6 +108,8 @@ pub enum Mark {
     /// The official logo: inline SVG markup (`aria-hidden`, colours either
     /// fixed or `currentColor`).
     Logo(&'static str),
+    /// A symbol before the name: inline SVG markup in `currentColor`.
+    Icon(&'static str),
     /// A neutral badge with these letters, before the name.
     Monogram(&'static str),
 }
@@ -114,6 +120,7 @@ fn logo(name: &str) -> &'static str {
     match name {
         "tmdb" => include_str!("../../assets/logos/tmdb.svg"),
         "trakt" => include_str!("../../assets/logos/trakt.svg"),
+        "mdblist" => include_str!("../../assets/logos/mdblist.svg"),
         other => panic!("services.json: unknown logo {other}"),
     }
 }
@@ -199,6 +206,13 @@ impl ServiceGroup {
             Lang::En => self.label_en,
         }
     }
+
+    pub fn help(&self, lang: Lang) -> Option<&'static str> {
+        self.help.map(|(de, en)| match lang {
+            Lang::De => de,
+            Lang::En => en,
+        })
+    }
 }
 
 /// `services.json` as written.
@@ -223,7 +237,13 @@ struct RawGroup<'a> {
     label_de: &'a str,
     label_en: &'a str,
     #[serde(borrow, default)]
+    help_de: Option<&'a str>,
+    #[serde(borrow, default)]
+    help_en: Option<&'a str>,
+    #[serde(borrow, default)]
     logo: Option<&'a str>,
+    #[serde(borrow, default)]
+    icon: Option<&'a str>,
     #[serde(borrow, default)]
     monogram: Option<&'a str>,
     #[serde(borrow)]
@@ -313,11 +333,17 @@ fn load(source: &'static str) -> Vec<(Section, Vec<ServiceGroup>)> {
                 .map(|group| ServiceGroup {
                     label_de: group.label_de,
                     label_en: group.label_en,
-                    mark: match (group.logo, group.monogram) {
-                        (Some(name), None) => Mark::Logo(logo(name).trim_end()),
-                        (None, Some(letters)) => Mark::Monogram(letters),
+                    help: match (group.help_de, group.help_en) {
+                        (Some(de), Some(en)) => Some((de, en)),
+                        (None, None) => None,
+                        _ => panic!("services.json: a help needs help_de and help_en"),
+                    },
+                    mark: match (group.logo, group.icon, group.monogram) {
+                        (Some(name), None, None) => Mark::Logo(logo(name).trim_end()),
+                        (None, Some(name), None) => Mark::Icon(logo(name).trim_end()),
+                        (None, None, Some(letters)) => Mark::Monogram(letters),
                         _ => panic!(
-                            "services.json: group {} needs a logo or a monogram",
+                            "services.json: group {} needs one of logo, icon, monogram",
                             group.label_en
                         ),
                     },
@@ -555,6 +581,7 @@ mod tests {
             .iter()
             .map(|(label, mark)| match mark {
                 Mark::Logo(_) => (*label, "logo"),
+                Mark::Icon(_) => (*label, "icon"),
                 Mark::Monogram(letters) => (*label, *letters),
             })
             .collect();
@@ -562,7 +589,7 @@ mod tests {
             names,
             [
                 ("TMDB", "logo"),
-                ("MDBList", "MD"),
+                ("MDBList", "icon"),
                 ("Anime Skip", "AS"),
                 ("IntroDB", "ID"),
                 ("Trakt", "logo"),
@@ -571,17 +598,40 @@ mod tests {
         // Inline in the page: decorative (the name is read instead), and
         // nothing the Content-Security-Policy blocks or that loads anything.
         for (label, mark) in marks {
-            if let Mark::Logo(svg) = mark {
-                assert!(
-                    svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" class="service-logo" aria-hidden="true" focusable="false" "#),
-                    "{label}"
+            let (svg, class) = match mark {
+                Mark::Logo(svg) => (svg, "service-logo"),
+                Mark::Icon(svg) => (svg, "service-icon"),
+                Mark::Monogram(_) => continue,
+            };
+            {
+                let start = format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" class="{class}" aria-hidden="true" focusable="false" "#
                 );
+                assert!(svg.starts_with(&start), "{label}");
                 assert!(svg.ends_with("</svg>"), "{label}");
                 for forbidden in ["<style", "<script", "href", "<title", "<image", "url(http"] {
                     assert!(!svg.contains(forbidden), "{label}: {forbidden}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn tmdb_card_carries_the_attribution() {
+        let tmdb = &sections()[0].1[0];
+        assert_eq!(tmdb.label_en, "TMDB");
+        assert_eq!(
+            tmdb.help(Lang::En),
+            Some("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+        );
+        assert_eq!(
+            tmdb.help(Lang::De),
+            Some(
+                "Dieses Produkt nutzt die TMDB-API, ist aber nicht von TMDB unterstützt oder zertifiziert."
+            )
+        );
+        let others = sections().iter().flat_map(|(_, g)| g.iter()).skip(1);
+        assert!(others.into_iter().all(|g| g.help.is_none()));
     }
 
     #[test]

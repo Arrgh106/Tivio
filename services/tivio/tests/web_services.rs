@@ -320,7 +320,8 @@ async fn shows_each_setting_once_with_device_hints() {
     let response = s.send(s.b.get(&format!("{SERVICES}?profil=1"))).await;
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_text(response).await;
-    // The service cards in the two columns of wide screens, TMDB first.
+    // The service cards in the columns of wide screens (one or two, as
+    // balanced; see column_split), all four, TMDB first.
     let columns = &html[html.find(r#"<div class="settings-columns">"#).unwrap()..];
     let second = columns
         .match_indices(r#"<div class="settings-column">"#)
@@ -328,7 +329,7 @@ async fn shows_each_setting_once_with_device_hints() {
         .unwrap()
         .0;
     assert!(columns[..second].contains(r#"name="feld" value="tmdb_enabled""#));
-    assert!(columns[second..].contains(r#"<div class="settings-group""#));
+    assert_eq!(columns.matches(r#"<div class="settings-group""#).count(), 4);
     // Each card is headed by the provider: TMDB's official logo (inline,
     // hidden from screen readers, which read the name instead), the others
     // a neutral monogram before the visible name.
@@ -336,7 +337,12 @@ async fn shows_each_setting_once_with_device_hints() {
         html.contains(r#"<h3 class="settings-group-title settings-group-brand"><span class="sr-only">TMDB</span><svg xmlns="http://www.w3.org/2000/svg" class="service-logo" aria-hidden="true" focusable="false" viewBox="0 0 273.42 35.52">"#),
         "{html}"
     );
-    for (letters, name) in [("MD", "MDBList"), ("AS", "Anime Skip"), ("ID", "IntroDB")] {
+    // MDBList: the Simple Icons symbol in the text colour, the name visible.
+    let mdblist = &html[html.find(r#"<h3 class="settings-group-title settings-group-brand"><svg xmlns="http://www.w3.org/2000/svg" class="service-icon" aria-hidden="true""#).expect(&html)..];
+    let mdblist = &mdblist[..mdblist.find("</h3>").unwrap()];
+    assert!(mdblist.ends_with("</svg>MDBList"), "{mdblist}");
+    assert!(mdblist.contains(r#"fill="currentColor""#), "{mdblist}");
+    for (letters, name) in [("AS", "Anime Skip"), ("ID", "IntroDB")] {
         let head = format!(
             r#"<h3 class="settings-group-title settings-group-brand"><span class="service-monogram" aria-hidden="true">{letters}</span>{name}</h3>"#
         );
@@ -348,6 +354,14 @@ async fn shows_each_setting_once_with_device_hints() {
     );
     // Nothing is loaded from the providers.
     assert!(!html.contains("themoviedb.org/assets"), "{html}");
+    // TMDB's required attribution, quietly below its logo.
+    let tmdb = &html[html.find(r#"<span class="sr-only">TMDB</span>"#).unwrap()..];
+    let tmdb = &tmdb[..tmdb.find("</div>").unwrap()];
+    assert!(
+        tmdb.contains(r#"<p class="settings-group-help">Dieses Produkt nutzt die TMDB-API, ist aber nicht von TMDB unterstützt oder zertifiziert.</p>"#),
+        "{tmdb}"
+    );
+    assert_eq!(html.matches("nicht von TMDB unterstützt").count(), 1);
     for id in [
         "tmdb_enabled",
         "tmdb_language",
@@ -754,6 +768,22 @@ async fn tracking_tab() {
     assert!(
         !logo.contains("<script") && !logo.contains("href"),
         "{logo}"
+    );
+    // The only card stands in the first column; the second stays empty, so
+    // the page shows one column at full width (the rule in app.css).
+    let columns = &html[html.find(r#"<div class="settings-columns">"#).unwrap()..];
+    let second = columns
+        .match_indices(r#"<div class="settings-column">"#)
+        .nth(1)
+        .unwrap()
+        .0;
+    assert!(columns[..second].contains(r#"<div class="settings-group""#));
+    let second = &columns[second..columns.find("</form>").unwrap()];
+    assert!(!second.contains("settings-group"), "{second}");
+    let css = include_str!("../assets/app.css");
+    assert!(
+        css.contains(".settings-columns:has(>.settings-column:not(:has(>.settings-group:not([hidden])))){grid-template-columns:repeat(1,minmax(0,1fr))}"),
+        "rule for an empty column missing"
     );
     assert!(
         html.contains(r#"aria-current="page">Tracking</a>"#),

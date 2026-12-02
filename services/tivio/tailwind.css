@@ -1033,6 +1033,11 @@
   .settings-column {
     @apply grid min-w-0 gap-6;
   }
+  /* A column left empty (one card, or all of a column's cards hidden):
+     the other one takes the full width. */
+  .settings-columns:has(> .settings-column:not(:has(> .settings-group:not([hidden])))) {
+    @apply 2xl:grid-cols-1;
+  }
   .settings-column:not(:has(> .settings-group:not([hidden]))) {
     @apply hidden;
   }
@@ -1052,12 +1057,15 @@
     @apply text-xs font-semibold uppercase tracking-wide text-quiet;
   }
   /* Services page: the provider's logo instead of its name (the name stays
-     for screen readers), or a neutral monogram badge before the name. */
+     for screen readers), or a symbol or neutral monogram badge before it. */
   .settings-group-brand {
     @apply flex min-h-6 items-center gap-2;
   }
   .service-logo {
     @apply h-5 w-auto max-w-full text-fg;
+  }
+  .service-icon {
+    @apply size-5 shrink-0 text-fg;
   }
   .service-monogram {
     @apply grid h-6 min-w-6 place-items-center rounded-md bg-fg/8 px-1 text-[0.625rem] font-bold tracking-wide text-fg/70;
