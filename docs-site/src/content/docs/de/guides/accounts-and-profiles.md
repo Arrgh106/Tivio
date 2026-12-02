@@ -69,8 +69,12 @@ Apps dasselbe verlangen. Bestehende Installationen behalten ihren Wert.
 Passwort und Anmelde-E-Mail ändert jede Person selbst unter **Konto →
 Erweitert**; beides verlangt das aktuelle Passwort. Eine Passwortänderung
 meldet alle anderen Geräte und Browser dieses Kontos ab. Eine neue
-Anmelde-E-Mail gilt sofort, ohne Bestätigungsmail, auch für die Anmeldung in
-den Apps; angemeldete Geräte bleiben angemeldet.
+Anmelde-E-Mail („E-Mail ändern“) gilt sofort, auch für die Anmeldung in den
+Apps; angemeldete Geräte bleiben angemeldet. Weil Tivio keine E-Mails
+verschickt, gibt es keine Bestätigungsmail an die neue Adresse; das aktuelle
+Passwort ist die einzige Absicherung. Wer GoTrue mit Mailversand betreibt,
+sollte stattdessen einen Bestätigungsweg vorziehen, damit Tippfehler in der
+Adresse nicht zum Aussperren führen.
 
 ## Profile
 
