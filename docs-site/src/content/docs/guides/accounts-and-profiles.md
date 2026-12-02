@@ -65,8 +65,11 @@ Passwords set in Tivio need at least 10 characters. New installations also set
 `PASSWORD_MIN_LENGTH=10` for GoTrue, so the apps enforce the same. Existing
 installations keep their value.
 
-Changing the password on the **Account** page signs out all other devices and
-browsers of that account.
+Everyone changes their own password and sign-in email under **Account →
+Advanced**; both ask for the current password. Changing the password signs out
+all other devices and browsers of that account. A new sign-in email applies at
+once, without a confirmation mail, also for signing in to the apps; signed-in
+devices stay signed in.
 
 ## Profiles
 

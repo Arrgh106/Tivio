@@ -1374,8 +1374,47 @@
   .btn-revoke-lg {
     @apply rounded-xl px-4 py-2.5 text-sm;
   }
+  /* „Erweitert“ (Nuvio's account cards): one card per action, its form
+     unfolding inside (<details>; the button hides while it is open). */
+  .account-cards {
+    @apply flex max-w-2xl flex-col gap-4;
+  }
+  .account-card {
+    @apply rounded-2xl bg-surface p-5 sm:p-6;
+  }
+  .account-card-title {
+    @apply text-base font-semibold text-fg;
+  }
+  .account-card-text {
+    @apply mt-1 text-sm leading-relaxed text-muted;
+  }
+  .account-fold {
+    @apply mt-4;
+  }
+  .account-fold-toggle {
+    @apply list-none;
+  }
+  .account-fold-toggle::-webkit-details-marker {
+    display: none;
+  }
+  .account-fold[open] > .account-fold-toggle {
+    @apply hidden;
+  }
+  .account-form {
+    @apply space-y-5 border-t border-line-soft pt-5;
+  }
+  .account-form-actions {
+    @apply flex flex-wrap justify-end gap-2 pt-1;
+  }
+  .field-error {
+    @apply mt-1.5 text-[0.8125rem] font-medium text-danger;
+  }
+  .account-form .field-input[aria-invalid="true"] {
+    @apply border-danger;
+  }
+  /* Reddish like Nuvio's danger zone, from the theme's danger colours. */
   .danger-zone {
-    @apply rounded-card bg-red-500/[0.06] p-6;
+    @apply border border-danger/20 bg-danger-bg;
   }
 }
 

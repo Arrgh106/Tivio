@@ -4,15 +4,85 @@
   <p class="page-subtitle max-w-2xl">{{ t.advanced_subtitle }}</p>
 </div>
 
-{% if let Some(error) = error %}
-<p role="alert" class="alert-danger mt-6">{{ error }}</p>
-{% endif %}
+<div class="account-cards mt-7">
+<section id="email" class="account-card" aria-labelledby="email-heading">
+  <h2 id="email-heading" class="account-card-title">{{ t.email_heading }}</h2>
+  <p class="account-card-text">{{ t.email_current_before }} <strong class="break-all font-semibold text-fg">{{ email }}</strong>{{ t.email_current_after }}</p>
+  {% if s.notice == Some(t.email_changed) %}
+  <p role="status" class="alert-ok mt-4">{{ t.email_changed }}</p>
+  {% endif %}
+  <details class="account-fold" data-account-fold{% if s.email_open %} open{% endif %}>
+    <summary class="btn account-fold-toggle">{{ t.email_change }}</summary>
+    <form method="post" action="{{ email_path }}" class="account-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="email" name="username" autocomplete="username" value="{{ email }}" hidden>
+      {% if let Some(alert) = s.email_alert %}
+      <p role="alert" class="alert-danger">{{ alert }}</p>
+      {% endif %}
+      <div>
+        <label for="email-new" class="field-label">{{ t.field_new_email }}</label>
+        <input id="email-new" name="email" type="email" required maxlength="254" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="{{ t.email_placeholder }}" value="{{ s.new_email }}" class="field-input"{% if s.email_error.is_some() %} aria-invalid="true" aria-describedby="email-new-error"{% endif %}>
+        {% if let Some(error) = s.email_error %}<p id="email-new-error" class="field-error">{{ error }}</p>{% endif %}
+      </div>
+      <div>
+        <label for="email-password" class="field-label">{{ t.field_current_password }}</label>
+        <input id="email-password" name="current_password" type="password" required autocomplete="current-password" class="field-input"{% if s.email_password_error.is_some() %} aria-invalid="true" aria-describedby="email-password-error"{% endif %}>
+        {% if let Some(error) = s.email_password_error %}<p id="email-password-error" class="field-error">{{ error }}</p>{% endif %}
+      </div>
+      <p class="field-hint">{{ t.email_hint }}</p>
+      <div class="account-form-actions">
+        <a href="/manage/erweitert#email" class="btn" data-fold-cancel>{{ t.cancel }}</a>
+        <button type="submit" class="btn-primary">{{ t.email_change }}</button>
+      </div>
+    </form>
+  </details>
+</section>
 
-<section class="danger-zone mt-6">
-  <h2 class="text-lg font-bold text-danger">{{ t.danger_zone }}</h2>
-  <p class="mt-1 text-sm text-muted">{{ t.danger_zone_text }}</p>
+<section id="passwort" class="account-card" aria-labelledby="password-heading">
+  <h2 id="password-heading" class="account-card-title">{{ t.password_heading }}</h2>
+  <p class="account-card-text">{{ t.password_card_text }}</p>
+  {% if s.notice == Some(t.password_changed) %}
+  <p role="status" class="alert-ok mt-4">{{ t.password_changed }}</p>
+  {% endif %}
+  <details class="account-fold" data-account-fold{% if s.password_open %} open{% endif %}>
+    <summary class="btn account-fold-toggle">{{ t.password_submit }}</summary>
+    <form method="post" action="{{ password_path }}" class="account-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="email" name="username" autocomplete="username" value="{{ email }}" hidden>
+      {% if let Some(error) = s.password_error %}
+      <p role="alert" class="alert-danger">{{ error }}</p>
+      {% endif %}
+      <div>
+        <label for="pw-current" class="field-label">{{ t.field_current_password }}</label>
+        <input id="pw-current" name="current_password" type="password" required autocomplete="current-password" class="field-input">
+      </div>
+      <div>
+        <label for="pw-new" class="field-label">{{ t.field_new_password }}</label>
+        <input id="pw-new" name="password" type="password" required minlength="10" autocomplete="new-password" class="field-input">
+        <p class="field-hint">{{ t.invite_password_hint }}</p>
+      </div>
+      <div>
+        <label for="pw-confirm" class="field-label">{{ t.field_password_confirm }}</label>
+        <input id="pw-confirm" name="password_confirm" type="password" required minlength="10" autocomplete="new-password" class="field-input">
+      </div>
+      <p role="note" class="alert-warning">{{ t.password_warning }}</p>
+      <div class="account-form-actions">
+        <a href="/manage/erweitert#passwort" class="btn" data-fold-cancel>{{ t.cancel }}</a>
+        <button type="submit" class="btn-primary">{{ t.password_submit }}</button>
+      </div>
+    </form>
+  </details>
+</section>
+
+<section id="gefahrenbereich" class="account-card danger-zone" aria-labelledby="danger-heading">
+  <h2 id="danger-heading" class="account-card-title text-danger">{{ t.danger_zone }}</h2>
+  <p class="account-card-text">{{ t.danger_zone_text }}</p>
+  {% if let Some(error) = s.delete_error %}
+  <p role="alert" class="alert-danger mt-4">{{ error }}</p>
+  {% endif %}
   <button type="button" class="btn btn-danger-solid mt-4" popovertarget="konto-loeschen">{{ t.delete_account }}</button>
 </section>
+</div>
 
 <div id="konto-loeschen" popover class="dialog">
   <h3 class="dialog-title">{{ t.delete_account_heading }}</h3>
@@ -29,3 +99,4 @@
     </div>
   </form>
 </div>
+<script src="{{ static_prefix }}/account-forms.js?v={{ asset_version }}" defer></script>

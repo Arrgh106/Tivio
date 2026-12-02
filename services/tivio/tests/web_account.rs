@@ -1,9 +1,11 @@
-//! Devices, advanced and password (Nuvio dashboard sections "Devices" and
-//! "Advanced", plus "Passwort ändern"): the session list through
-//! `list_my_sessions` / `revoke_my_session` and GoTrue's
-//! `/logout?scope=others`, the `delete-account` edge function, and the
+//! Devices and advanced (Nuvio dashboard sections "Devices" and
+//! "Advanced": sign-in e-mail, password, danger zone): the session list
+//! through `list_my_sessions` / `revoke_my_session` and GoTrue's
+//! `/logout?scope=others`, the `delete-account` edge function and the
 //! password change through a GoTrue login and `PUT /user` — all with the
-//! signed-in user's own access token. wiremock plays gateway and GoTrue.
+//! signed-in user's own access token —, and the e-mail change through a
+//! GoTrue login and the admin API (`PUT /admin/users/{id}`). wiremock plays
+//! gateway and GoTrue.
 
 mod common;
 
@@ -28,7 +30,9 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const DEVICES: &str = "/manage/geraete";
 const ADVANCED: &str = "/manage/erweitert";
+/// The former password page; the form still posts here.
 const PASSWORD: &str = "/manage/konto/passwort";
+const EMAIL: &str = "/manage/erweitert/email";
 const OWN_SESSION: &str = "0b6f1c2e-6a41-4c55-9d2a-3f0a1b2c3d4e";
 const TV_SESSION: &str = "7d3e5a10-2b4c-4d6e-8f01-23456789abcd";
 const PHONE_SESSION: &str = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
@@ -701,7 +705,15 @@ async fn advanced_shows_the_danger_zone() {
     let response = s.send(s.b.get(ADVANCED)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_text(response).await;
-    assert!(html.contains("Gefahrenzone"), "{html}");
+    assert!(
+        html.contains("Deine Anmelde-E-Mail und Kontoaktionen"),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<section id="gefahrenbereich" class="account-card danger-zone""#),
+        "{html}"
+    );
+    assert!(html.contains("Gefahrenbereich"), "{html}");
     assert!(html.contains("Konto endgültig löschen"), "{html}");
     assert!(html.contains("popovertarget=\"konto-loeschen\""), "{html}");
     assert!(html.contains(&s.email), "{html}");
@@ -800,31 +812,116 @@ fn token_body(access_token: &str) -> Value {
     })
 }
 
+/// The `<details>` of a card (`email` or `passwort`) and whether it is open.
+fn fold<'a>(html: &'a str, card: &str) -> (&'a str, bool) {
+    let start = html
+        .find(&format!(r#"<section id="{card}""#))
+        .unwrap_or_else(|| panic!("no card {card}: {html}"));
+    let section = &html[start..start + html[start..].find("</section>").unwrap()];
+    let at = section.find("<details").unwrap();
+    let tag = &section[at..at + section[at..].find('>').unwrap()];
+    (section, tag.contains(" open"))
+}
+
 #[tokio::test]
-async fn password_page_has_the_form() {
-    let Some(s) = setup("password_page_has_the_form").await else {
+async fn advanced_has_the_email_and_password_cards() {
+    let Some(s) = setup("advanced_has_the_email_and_password_cards").await else {
         return;
     };
+    let html = body_text(s.send(s.b.get(ADVANCED)).await).await;
+    let (email, open) = fold(&html, "email");
+    assert!(!open, "{email}");
+    assert!(email.contains("Anmelde-E-Mail"), "{email}");
+    assert!(
+        email.contains(&format!(
+            "Du meldest dich mit <strong class=\"break-all font-semibold text-fg\">{}</strong> an.",
+            s.email
+        )),
+        "{email}"
+    );
+    assert!(
+        email.contains(r#"<summary class="btn account-fold-toggle">E-Mail ändern</summary>"#),
+        "{email}"
+    );
+    assert!(
+        email.contains(r#"action="/manage/erweitert/email""#),
+        "{email}"
+    );
+    assert!(email.contains(r#"name="email" type="email""#), "{email}");
+    assert!(email.contains(r#"placeholder="du@beispiel.de""#), "{email}");
+    assert!(
+        email.contains(r#"name="current_password" type="password""#),
+        "{email}"
+    );
+    assert!(
+        email.contains("Die Änderung gilt sofort – auch für die Anmeldung in den Apps."),
+        "{email}"
+    );
+    assert!(email.contains(">Abbrechen</a>"), "{email}");
+    let (password, open) = fold(&html, "passwort");
+    assert!(!open, "{password}");
+    assert!(
+        password.contains("Ändere das Passwort für die Anmeldung im Web und in den Apps."),
+        "{password}"
+    );
+    assert!(html.contains("account-forms.js"), "{html}");
+    // `?aendern=…` unfolds one form.
+    let html = body_text(s.send(s.b.get(&format!("{ADVANCED}?aendern=email"))).await).await;
+    assert!(fold(&html, "email").1 && !fold(&html, "passwort").1);
+}
+
+#[tokio::test]
+async fn password_card_has_the_form() {
+    let Some(s) = setup("password_card_has_the_form").await else {
+        return;
+    };
+    // The former page leads to the card, unfolded.
     let response = s.send(s.b.get(PASSWORD)).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        "/manage/erweitert?aendern=passwort#passwort"
+    );
+    let response = s.send(s.b.get(&format!("{PASSWORD}?geaendert=1"))).await;
+    assert_eq!(
+        location(&response),
+        "/manage/erweitert?geaendert=passwort#passwort"
+    );
+
+    let response = s
+        .send(s.b.get(&format!("{ADVANCED}?aendern=passwort")))
+        .await;
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_text(response).await;
-    assert!(html.contains("Passwort ändern"), "{html}");
+    let (card, open) = fold(&html, "passwort");
+    assert!(open, "{card}");
+    assert!(!fold(&html, "email").1);
+    assert!(card.contains("Passwort ändern"), "{card}");
+    assert!(
+        card.contains(r#"action="/manage/konto/passwort""#),
+        "{card}"
+    );
     for field in ["current_password", "password", "password_confirm"] {
         assert!(
-            html.contains(&format!("name=\"{field}\"")),
-            "{field}: {html}"
+            card.contains(&format!("name=\"{field}\"")),
+            "{field}: {card}"
         );
     }
-    assert!(html.contains("autocomplete=\"current-password\""), "{html}");
-    assert!(html.contains("autocomplete=\"new-password\""), "{html}");
+    assert!(card.contains("autocomplete=\"current-password\""), "{card}");
+    assert!(card.contains("autocomplete=\"new-password\""), "{card}");
     // Changing it signs out the apps; the page says so before submitting.
     assert!(
-        html.contains("alle anderen Geräte abgemeldet, auch die Nuvio-Apps"),
-        "{html}"
+        card.contains("alle anderen Geräte abgemeldet, auch die Nuvio-Apps"),
+        "{card}"
     );
-    assert!(html.contains("Diese Sitzung bleibt angemeldet."), "{html}");
-    // The sidebar links it under "Konto".
-    assert!(html.contains("href=\"/manage/konto/passwort\""), "{html}");
+    assert!(card.contains("Diese Sitzung bleibt angemeldet."), "{card}");
+    // The sidebar has no entry of its own any more.
+    let start = html.find(r#"data-nav-group="account""#).unwrap();
+    let group = &html[start..start + html[start..].find("</div>").unwrap()];
+    assert!(group.contains(r#"href="/manage/erweitert""#), "{group}");
+    assert!(!group.contains("/manage/konto/passwort"), "{group}");
+    assert!(!group.contains("Passwort ändern"), "{group}");
+    assert!(!html.contains(r#"href="/manage/konto/passwort""#), "{html}");
 }
 
 #[tokio::test]
@@ -970,7 +1067,10 @@ async fn changing_the_password_keeps_the_session() {
         ))
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(location(&response), "/manage/konto/passwort?geaendert=1");
+    assert_eq!(
+        location(&response),
+        "/manage/erweitert?geaendert=passwort#passwort"
+    );
     assert!(!clears_session(&response));
 
     let audit = s.audit().await;
@@ -980,7 +1080,11 @@ async fn changing_the_password_keeps_the_session() {
     let details = audit[0].2.to_string();
     assert!(!details.contains("passwort"), "{details}");
 
-    let html = body_text(s.send(s.b.get("/manage/konto/passwort?geaendert=1")).await).await;
+    let html = body_text(
+        s.send(s.b.get("/manage/erweitert?geaendert=passwort"))
+            .await,
+    )
+    .await;
     assert!(html.contains("Passwort geändert."), "{html}");
 }
 
@@ -1065,4 +1169,332 @@ async fn password_change_from_a_foreign_page_is_refused() {
         .insert(header::ORIGIN, "https://evil.example".parse().unwrap());
     let response = s.send(request).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+// ---------------------------------------------------------------------------
+// Sign-in e-mail address
+// ---------------------------------------------------------------------------
+
+/// The check of the current password: a login with the current address
+/// answers `status`, expected `times` times.
+async fn expect_login(s: &Setup, password: &str, status: u16, check_token: &str, times: u64) {
+    let response = if status == 200 {
+        ResponseTemplate::new(200).set_body_json(token_body(check_token))
+    } else {
+        ResponseTemplate::new(status).set_body_json(json!({"error": "invalid_grant"}))
+    };
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(query_param("grant_type", "password"))
+        .and(has_header("apikey", "anon-key"))
+        .and(body_json(json!({"email": s.email, "password": password})))
+        .respond_with(response)
+        .expect(times)
+        .mount(&s.gotrue)
+        .await;
+}
+
+/// The admin API sets `email` confirmed, answering `status`.
+async fn expect_admin_email(s: &Setup, email: &str, status: u16, times: u64) {
+    Mock::given(method("PUT"))
+        .and(path(format!("/admin/users/{}", s.user)))
+        .and(has_header("apikey", "service-key"))
+        .and(has_header("authorization", "Bearer service-key"))
+        .and(body_json(json!({"email": email, "email_confirm": true})))
+        .respond_with(ResponseTemplate::new(status).set_body_json(json!({"id": s.user})))
+        .expect(times)
+        .mount(&s.gotrue)
+        .await;
+}
+
+/// Sets the address in `auth.users` like GoTrue would.
+async fn set_auth_email(s: &Setup, email: &str) {
+    let admin = common::admin_pool(&common::db_url("x").unwrap()).await;
+    sqlx::query("UPDATE auth.users SET email = $1 WHERE id = $2")
+        .bind(email)
+        .bind(s.user)
+        .execute(&admin)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn changing_the_email_checks_the_password_and_uses_the_admin_api() {
+    let Some(s) = setup("changing_the_email_checks_the_password_and_uses_the_admin_api").await
+    else {
+        return;
+    };
+    // Unique: the test database keeps the address of earlier runs.
+    let new = format!("neu-{}@tivio.test", s.user);
+    let check_token = token_with_session(s.user, "99999999-8888-4777-8666-555555555555");
+    expect_login(&s, "aktuelles-pw", 200, &check_token, 1).await;
+    // The session of the check is ended right away.
+    Mock::given(method("POST"))
+        .and(path("/logout"))
+        .and(query_param("scope", "local"))
+        .and(has_header(
+            "authorization",
+            format!("Bearer {check_token}").as_str(),
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&s.gotrue)
+        .await;
+    expect_admin_email(&s, &new, 200, 1).await;
+    // No other session is ended, no mail flow through `PUT /user`.
+    Mock::given(method("PUT"))
+        .and(path("/user"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&s.gotrue)
+        .await;
+    let response = s
+        .send(s.b.post(
+            EMAIL,
+            &[
+                ("email", &format!("  {new} ")),
+                ("current_password", "aktuelles-pw"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        "/manage/erweitert?geaendert=email#email"
+    );
+    assert!(!clears_session(&response));
+    assert!(
+        set_cookies(&response).is_empty(),
+        "{:?}",
+        set_cookies(&response)
+    );
+
+    let audit = s.audit().await;
+    assert_eq!(audit.len(), 1, "{audit:?}");
+    assert_eq!(audit[0].0, "account.email_changed");
+    assert_eq!(audit[0].1, format!("account:{}", s.user));
+    assert_eq!(audit[0].2, json!({"from": s.email, "to": new}));
+    assert!(!audit[0].2.to_string().contains("aktuelles-pw"));
+
+    // The page and the frame read the address from `auth.users`: the same
+    // session shows the new one once GoTrue has it.
+    set_auth_email(&s, &new).await;
+    let html = body_text(s.send(s.b.get("/manage/erweitert?geaendert=email")).await).await;
+    assert!(html.contains("Anmelde-E-Mail geändert."), "{html}");
+    assert!(
+        html.contains(&format!(
+            "<strong class=\"break-all font-semibold text-fg\">{new}</strong>"
+        )),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(r#"<p class="sidebar-email" title="{new}">"#)),
+        "{html}"
+    );
+    assert!(!html.contains(&s.email), "{html}");
+}
+
+#[tokio::test]
+async fn a_wrong_password_does_not_change_the_email() {
+    let Some(s) = setup("a_wrong_password_does_not_change_the_email").await else {
+        return;
+    };
+    expect_login(&s, "falsch-falsch", 400, "", 1).await;
+    expect_admin_email(&s, "neu@tivio.test", 200, 0).await;
+    let response = s
+        .send(s.b.post(
+            EMAIL,
+            &[
+                ("email", "neu@tivio.test"),
+                ("current_password", "falsch-falsch"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(response).await;
+    let (card, open) = fold(&html, "email");
+    assert!(open, "{card}");
+    // A field error below the password, the address kept, the password not.
+    assert!(
+        card.contains(r#"<p id="email-password-error" class="field-error">Das aktuelle Passwort stimmt nicht.</p>"#),
+        "{card}"
+    );
+    assert!(card.contains(r#"value="neu@tivio.test""#), "{card}");
+    assert!(!html.contains("falsch-falsch"), "{html}");
+    assert!(s.audit().await.is_empty());
+}
+
+#[tokio::test]
+async fn invalid_or_unchanged_addresses_ask_nobody() {
+    let Some(s) = setup("invalid_or_unchanged_addresses_ask_nobody").await else {
+        return;
+    };
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(token_body("x")))
+        .expect(0)
+        .mount(&s.gotrue)
+        .await;
+    expect_admin_email(&s, "x", 200, 0).await;
+    let same = format!(" {} ", s.email.to_uppercase());
+    let long = format!("{}@tivio.test", "a".repeat(250));
+    for (email, message) in [
+        ("", "Bitte eine gültige E-Mail-Adresse angeben."),
+        (
+            "keine-adresse",
+            "Bitte eine gültige E-Mail-Adresse angeben.",
+        ),
+        (
+            "a b@tivio.test",
+            "Bitte eine gültige E-Mail-Adresse angeben.",
+        ),
+        ("@tivio.test", "Bitte eine gültige E-Mail-Adresse angeben."),
+        (long.as_str(), "Bitte eine gültige E-Mail-Adresse angeben."),
+        (
+            same.as_str(),
+            "Mit dieser Adresse meldest du dich bereits an.",
+        ),
+    ] {
+        let response = s
+            .send(s.b.post(EMAIL, &[("email", email), ("current_password", "pw")]))
+            .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{email}"
+        );
+        let html = body_text(response).await;
+        let (card, open) = fold(&html, "email");
+        assert!(open, "{card}");
+        assert!(
+            card.contains(&format!(
+                r#"<p id="email-new-error" class="field-error">{message}</p>"#
+            )),
+            "{email}: {card}"
+        );
+        assert!(
+            card.contains(r#"aria-invalid="true" aria-describedby="email-new-error""#),
+            "{card}"
+        );
+    }
+    // Without the current password: no GoTrue call either.
+    let response = s
+        .send(s.b.post(
+            EMAIL,
+            &[("email", "neu@tivio.test"), ("current_password", "")],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(s.audit().await.is_empty());
+}
+
+#[tokio::test]
+async fn an_address_of_another_account_is_refused() {
+    let Some(s) = setup("an_address_of_another_account_is_refused").await else {
+        return;
+    };
+    let db_url = common::db_url("x").unwrap();
+    let (_, other) = common::create_user(&db_url).await;
+    expect_login(&s, "aktuelles-pw", 200, "check", 2).await;
+    Mock::given(method("POST"))
+        .and(path("/logout"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&s.gotrue)
+        .await;
+    // Known to Tivio: refused before GoTrue's admin API is asked.
+    expect_admin_email(&s, &other.to_uppercase(), 200, 0).await;
+    let response = s
+        .send(s.b.post(
+            EMAIL,
+            &[
+                ("email", &other.to_uppercase()),
+                ("current_password", "aktuelles-pw"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let html = body_text(response).await;
+    assert!(
+        html.contains("Diese E-Mail-Adresse gehört bereits zu einem anderen Konto."),
+        "{html}"
+    );
+    // GoTrue refuses it (422 email_exists): the same kind of field error.
+    Mock::given(method("PUT"))
+        .and(path(format!("/admin/users/{}", s.user)))
+        .respond_with(ResponseTemplate::new(422).set_body_json(
+            json!({"code": 422, "error_code": "email_exists", "msg": "A user with this email address has already been registered"}),
+        ))
+        .expect(1)
+        .mount(&s.gotrue)
+        .await;
+    let response = s
+        .send(s.b.post(
+            EMAIL,
+            &[
+                ("email", "vergeben@tivio.test"),
+                ("current_password", "aktuelles-pw"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let html = body_text(response).await;
+    assert!(
+        html.contains(r#"<p id="email-new-error" class="field-error">Diese E-Mail-Adresse ist schon vergeben oder wurde nicht angenommen.</p>"#),
+        "{html}"
+    );
+    assert!(!html.contains("already been registered"), "{html}");
+    // Nothing changed, nothing audited.
+    assert!(s.audit().await.is_empty());
+}
+
+#[tokio::test]
+async fn email_checks_are_rate_limited() {
+    let Some(s) = setup("email_checks_are_rate_limited").await else {
+        return;
+    };
+    expect_login(&s, "falsch-falsch", 400, "", 5).await;
+    let fields = [
+        ("email", "neu@tivio.test"),
+        ("current_password", "falsch-falsch"),
+    ];
+    for _ in 0..5 {
+        let response = s.send(s.b.post(EMAIL, &fields)).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let response = s.send(s.b.post(EMAIL, &fields)).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let html = body_text(response).await;
+    assert!(fold(&html, "email").0.contains(r#"role="alert""#), "{html}");
+}
+
+#[tokio::test]
+async fn email_change_needs_csrf_and_the_own_origin() {
+    let Some(s) = setup("email_change_needs_csrf_and_the_own_origin").await else {
+        return;
+    };
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(token_body("x")))
+        .expect(0)
+        .mount(&s.gotrue)
+        .await;
+    expect_admin_email(&s, "neu@tivio.test", 200, 0).await;
+    // Without the form token.
+    let mut request = Request::post(EMAIL)
+        .header(header::COOKIE, &s.b.cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("email=neu%40tivio.test&current_password=pw"))
+        .unwrap();
+    request.extensions_mut().insert(ConnectInfo(peer()));
+    assert_eq!(s.send(request).await.status(), StatusCode::FORBIDDEN);
+    // From another site.
+    let mut request = s.b.post(
+        EMAIL,
+        &[("email", "neu@tivio.test"), ("current_password", "pw")],
+    );
+    request
+        .headers_mut()
+        .insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+    assert_eq!(s.send(request).await.status(), StatusCode::FORBIDDEN);
+    assert!(s.audit().await.is_empty());
 }

@@ -66,8 +66,11 @@ In Tivio gesetzte Passwörter brauchen mindestens 10 Zeichen. Neue
 Installationen setzen außerdem `PASSWORD_MIN_LENGTH=10` für GoTrue, damit die
 Apps dasselbe verlangen. Bestehende Installationen behalten ihren Wert.
 
-Eine Passwortänderung auf der Seite **Konto** meldet alle anderen Geräte und
-Browser dieses Kontos ab.
+Passwort und Anmelde-E-Mail ändert jede Person selbst unter **Konto →
+Erweitert**; beides verlangt das aktuelle Passwort. Eine Passwortänderung
+meldet alle anderen Geräte und Browser dieses Kontos ab. Eine neue
+Anmelde-E-Mail gilt sofort, ohne Bestätigungsmail, auch für die Anmeldung in
+den Apps; angemeldete Geräte bleiben angemeldet.
 
 ## Profile
 

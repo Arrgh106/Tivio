@@ -352,6 +352,17 @@ pub fn invite_url(public_url: &str, token: &str) -> String {
     )
 }
 
+/// Whether `email` (trimmed) can be an account's address: at most
+/// [`EMAIL_MAX_LEN`] bytes, no blanks or control characters, something on
+/// both sides of the last `@`. GoTrue checks the rest.
+pub(super) fn valid_email(email: &str) -> bool {
+    email.len() <= EMAIL_MAX_LEN
+        && !email.chars().any(|c| c.is_whitespace() || c.is_control())
+        && email
+            .rsplit_once('@')
+            .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty())
+}
+
 #[derive(Deserialize)]
 pub struct CreateForm {
     #[serde(default)]
@@ -364,12 +375,7 @@ impl CreateForm {
     /// Trimmed e-mail address and display name, or the message to show.
     fn validate(&self, t: &'static Texts) -> Result<(String, String), &'static str> {
         let email = self.email.trim();
-        let valid_email = email.len() <= EMAIL_MAX_LEN
-            && !email.chars().any(|c| c.is_whitespace() || c.is_control())
-            && email
-                .rsplit_once('@')
-                .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty());
-        if !valid_email {
+        if !valid_email(email) {
             return Err(t.error_account_email);
         }
         let name = self.display_name.trim();

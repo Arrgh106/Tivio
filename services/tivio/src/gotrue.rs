@@ -166,6 +166,16 @@ impl GoTrue {
         send(request).await.map(drop)
     }
 
+    /// Sets the account's address, confirmed: no mail is sent, the user
+    /// signs in with it at once. GoTrue answers 422 when another account
+    /// has it.
+    pub async fn admin_set_email(&self, id: UserId, email: &str) -> Result<()> {
+        let request = self
+            .admin(Method::PUT, &format!("/admin/users/{id}"))
+            .json(&json!({ "email": email, "email_confirm": true }));
+        send(request).await.map(drop)
+    }
+
     pub async fn admin_delete(&self, id: UserId) -> Result<()> {
         send(self.admin(Method::DELETE, &format!("/admin/users/{id}")))
             .await
@@ -390,6 +400,16 @@ mod tests {
             .mount(&server)
             .await;
         admin()
+            .and(method("PUT"))
+            .and(path(format!("/admin/users/{id}")))
+            .and(body_json(
+                json!({ "email": "neu@b.de", "email_confirm": true }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": id })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        admin()
             .and(method("DELETE"))
             .and(path(format!("/admin/users/{id}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
@@ -401,6 +421,7 @@ mod tests {
         assert_eq!(gotrue.admin_create_user("a@b.de").await.unwrap(), id);
         gotrue.admin_ban(id, true).await.unwrap();
         gotrue.admin_ban(id, false).await.unwrap();
+        gotrue.admin_set_email(id, "neu@b.de").await.unwrap();
         gotrue.admin_delete(id).await.unwrap();
     }
 

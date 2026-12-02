@@ -94,6 +94,11 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../assets/copy.js"),
     ),
     (
+        "account-forms.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../assets/account-forms.js"),
+    ),
+    (
         "account-menu.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../../assets/account-menu.js"),
