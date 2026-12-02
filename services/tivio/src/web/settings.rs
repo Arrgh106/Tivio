@@ -130,6 +130,8 @@ pub(super) struct Submitted {
     pub(super) originals: HashMap<String, Vec<String>>,
     pub(super) keys: HashMap<String, String>,
     pub(super) remove: Vec<String>,
+    /// `alle`: access keys to apply to every profile (Services page).
+    pub(super) all_profiles: Vec<String>,
     /// `uebernehmen`: apply the changes onto the current state for review.
     pub(super) action: String,
 }
@@ -158,6 +160,8 @@ impl Submitted {
                 }
             } else if name == "entfernen" {
                 out.remove.push(value);
+            } else if name == "alle" {
+                out.all_profiles.push(value);
             } else if let Some(path) = name.strip_prefix("f:") {
                 out.values.entry(path.to_owned()).or_default().push(value);
             } else if let Some(path) = name.strip_prefix("o:") {
@@ -616,6 +620,7 @@ impl<'a> Ctx<'a> {
             secret_stored: false,
             note: field.note(self.lang()),
             badge: None,
+            all_profiles: false,
         };
         field_view(row, shown, self.t(), self.lang())
     }
@@ -735,6 +740,7 @@ impl Snapshot {
 }
 
 /// What happens to an access key.
+#[derive(Clone)]
 pub(super) enum KeyChange {
     Set(String),
     Remove,
@@ -867,6 +873,8 @@ pub(super) struct Row<'a> {
     pub(super) note: Option<&'static str>,
     /// A small mark beside the label.
     pub(super) badge: Option<&'static str>,
+    /// An access key that can be applied to every profile (Services page).
+    pub(super) all_profiles: bool,
 }
 
 /// The view of one setting row; with the submitted values and messages when
@@ -880,6 +888,7 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
         secret_stored,
         note,
         badge,
+        all_profiles,
     } = row;
     let (submitted, error) = match shown {
         Shown::Submitted(s, errors) if s.has(name) => {
@@ -993,6 +1002,7 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
         maxlen: field.maxlen.unwrap_or(500),
         // The key itself never reaches the page.
         secret_stored: field.kind == Kind::Secret && secret_stored,
+        all_profiles: field.kind == Kind::Secret && all_profiles,
         advanced: field.advanced,
         empty_hint,
         originals,
@@ -1211,6 +1221,7 @@ pub(super) struct FieldView {
     pub(super) range: Option<String>,
     pub(super) maxlen: usize,
     pub(super) secret_stored: bool,
+    pub(super) all_profiles: bool,
     pub(super) advanced: bool,
     pub(super) empty_hint: Option<&'static str>,
     /// The value(s) shown when the form was first rendered (`o:<name>`).

@@ -1314,3 +1314,170 @@ async fn nothing_written_is_not_reported_saved() {
     );
     s.gateway.verify().await;
 }
+
+/// The credential push of `profile` setting the TMDB key to `value`.
+fn tmdb_push(profile: i16, value: &str) -> Value {
+    json!({
+        "p_profile_id": profile,
+        "p_credentials": [{"provider": "tmdb", "credential_json": {"api_key": value}}],
+        "p_origin_client_id": "tivio"
+    })
+}
+
+#[tokio::test]
+async fn key_applies_to_all_profiles() {
+    let Some(s) = setup("services_key_applies_to_all_profiles").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+    s.expect_rpc(PUSH_CREDENTIALS, tmdb_push(1, "tmdb-neu-2"), 1)
+        .await;
+    s.expect_rpc(PUSH_CREDENTIALS, tmdb_push(2, "tmdb-neu-2"), 1)
+        .await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    // Offered under every key, since the account has two profiles.
+    let html = body_text(s.send(s.b.get(&format!("{SERVICES}?profil=1"))).await).await;
+    let tmdb = after(&html, r#"name="feld" value="tmdb""#, 3500);
+    assert!(tmdb.contains(r#"name="alle" value="tmdb""#), "{tmdb}");
+    assert!(tmdb.contains("Für alle Profile übernehmen"), "{tmdb}");
+    assert!(html.contains(r#"name="alle" value="mdblist""#), "{html}");
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb"),
+                ("k:tmdb", "tmdb-neu-2"),
+                ("alle", "tmdb"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(location(&response).ends_with("gespeichert=1"));
+}
+
+#[tokio::test]
+async fn stored_key_is_copied_to_all_profiles() {
+    let Some(s) = setup("services_stored_key_is_copied").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([
+        {"provider": "tmdb", "credential_json": {"api_key": "tmdb-geheim-1"}}
+    ]))
+    .await;
+    // Nothing changes in profile 1; profile 2 gets the stored key.
+    s.expect_rpc(PUSH_CREDENTIALS, tmdb_push(1, "tmdb-geheim-1"), 0)
+        .await;
+    s.expect_rpc(PUSH_CREDENTIALS, tmdb_push(2, "tmdb-geheim-1"), 1)
+        .await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb"),
+                ("k:tmdb", ""),
+                ("alle", "tmdb"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(location(&response).ends_with("gespeichert=1"));
+}
+
+#[tokio::test]
+async fn removing_applies_to_all_profiles() {
+    let Some(s) = setup("services_removing_applies_to_all").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([
+        {"provider": "tmdb", "credential_json": {"api_key": "tmdb-geheim-1"}}
+    ]))
+    .await;
+    s.expect_rpc(PUSH_CREDENTIALS, tmdb_push(1, ""), 1).await;
+    s.expect_rpc(PUSH_CREDENTIALS, tmdb_push(2, ""), 1).await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb"),
+                ("k:tmdb", ""),
+                ("entfernen", "tmdb"),
+                ("alle", "tmdb"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn other_profile_failing_is_named() {
+    let Some(s) = setup("services_other_profile_failing").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+    s.expect_rpc(PUSH_CREDENTIALS, tmdb_push(1, "tmdb-neu-2"), 1)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/rest/v1/rpc/{PUSH_CREDENTIALS}")))
+        .and(body_partial_json(json!({"p_profile_id": 2})))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({"message": "kaputt"})))
+        .expect(1)
+        .mount(&s.gateway)
+        .await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb"),
+                ("k:tmdb", "tmdb-neu-2"),
+                ("alle", "tmdb"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let html = body_text(response).await;
+    assert!(
+        html.contains("In diesem Profil gespeichert, aber nicht übernommen für: Kinder."),
+        "{html}"
+    );
+    assert!(!html.contains("tmdb-neu-2"), "{html}");
+}
+
+#[tokio::test]
+async fn single_profile_has_no_all_option() {
+    let Some(s) = setup("services_single_profile_no_all").await else {
+        return;
+    };
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_profiles"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&s.gateway)
+        .await;
+    s.both().await;
+    s.credentials(json!([])).await;
+    let html = body_text(s.send(s.b.get(&format!("{SERVICES}?profil=1"))).await).await;
+    assert!(html.contains(r#"name="k:tmdb""#), "{html}");
+    assert!(!html.contains(r#"name="alle""#), "{html}");
+}

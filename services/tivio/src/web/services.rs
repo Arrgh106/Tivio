@@ -16,7 +16,11 @@
 //! Access keys are the profile's provider credentials, shared by all devices
 //! (and TMDB's by Tivio itself): write-only, pushed once after the snapshots,
 //! exactly as on the settings pages ([`super::settings`], whose form reading,
-//! rows, key handling and writing this page shares).
+//! rows, key handling and writing this page shares). "Für alle Profile
+//! übernehmen" (`alle=<provider>`) pushes the same key change to every other
+//! profile of the account afterwards; without input it copies the key stored
+//! in this profile. Only the credential rows of the other profiles change,
+//! not their snapshots.
 
 use std::collections::HashMap;
 
@@ -127,6 +131,31 @@ fn key(provider: &str) -> Option<&'static ServiceKey> {
 
 /// The credential of `key` and the field its input is shown as: mobile's
 /// definition, TV's when mobile has none.
+/// An access key to apply to every other profile ("Für alle Profile
+/// übernehmen"): the change made in this form, or the key stored here.
+enum AllProfiles {
+    Change(&'static Credential, KeyChange),
+    Stored(&'static Credential, &'static ServiceKey),
+}
+
+/// The non-empty value of `field` in the credential row of `provider`
+/// (`sync_pull_provider_credentials` rows). Never logged.
+fn stored_key(rows: &Value, provider: &str, field: &str) -> Option<String> {
+    rows.as_array()?
+        .iter()
+        .find(|row| {
+            row.get("provider")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case(provider))
+        })?
+        .get("credential_json")?
+        .get(field)?
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
 fn key_definition(key: &ServiceKey) -> (&'static Credential, &'static Field) {
     DEVICES
         .iter()
@@ -287,6 +316,7 @@ impl<'a> Ctx<'a> {
                     secret_stored: false,
                     note: field.note(lang),
                     badge: self.badge(s),
+                    all_profiles: false,
                 }
             }
             Item::Key(k) => {
@@ -315,6 +345,8 @@ impl<'a> Ctx<'a> {
                         (false, None) => Some(t.services_phone_only),
                         _ => None,
                     },
+                    // Only offered when the account has other profiles.
+                    all_profiles: self.page.profiles.len() > 1,
                 }
             }
         };
@@ -329,6 +361,8 @@ impl<'a> Ctx<'a> {
         // Per device in `DEVICES` order.
         let mut changes: [Vec<(&Field, Value)>; 2] = [Vec::new(), Vec::new()];
         let mut keys: Vec<(&Credential, KeyChange)> = Vec::new();
+        // Keys to apply to every other profile of the account too.
+        let mut all_profiles: Vec<AllProfiles> = Vec::new();
         let mut errors = HashMap::new();
         // The user changed a setting (even one every device already holds).
         let mut user_changes = false;
@@ -341,8 +375,16 @@ impl<'a> Ctx<'a> {
                 if !credential.editable {
                     continue;
                 }
+                let everywhere = submitted.all_profiles.iter().any(|a| a == name);
                 match key_change(&submitted, name) {
-                    Ok(Some(change)) => keys.push((credential, change)),
+                    Ok(Some(change)) => {
+                        if everywhere {
+                            all_profiles.push(AllProfiles::Change(credential, change.clone()));
+                        }
+                        keys.push((credential, change));
+                    }
+                    // Nothing entered: the stored key goes to all profiles.
+                    Ok(None) if everywhere => all_profiles.push(AllProfiles::Stored(credential, k)),
                     Ok(None) => {}
                     Err(e) => {
                         errors.insert(name.clone(), message(t, lang, &e));
@@ -414,10 +456,10 @@ impl<'a> Ctx<'a> {
                 )
                 .await;
         }
-        if !user_changes && keys.is_empty() {
+        if !user_changes && keys.is_empty() && all_profiles.is_empty() {
             return Redirect::to(&self.view_url(section, false)).into_response();
         }
-        if !landed && keys.is_empty() {
+        if !landed && keys.is_empty() && all_profiles.is_empty() {
             // Changed, but no device with a snapshot takes it (none has
             // one yet, or only the other knows the setting): nothing is
             // saved; the page shows which device has no snapshot.
@@ -496,10 +538,89 @@ impl<'a> Ctx<'a> {
                 )
                 .await;
         }
-        match push_keys(api, profil, &keys).await {
-            Ok(()) => Redirect::to(&self.view_url(section, true)).into_response(),
-            Err(e) => self.failed(view, submitted, &stands, e, None).await,
+        // The stored keys to copy are read before the key push below (which
+        // may change one in this profile).
+        let elsewhere = match self.keys_for_all_profiles(all_profiles).await {
+            Ok(elsewhere) => elsewhere,
+            Err(e) => return self.failed(view, submitted, &stands, e, None).await,
+        };
+        if let Err(e) = push_keys(api, profil, &keys).await {
+            return self.failed(view, submitted, &stands, e, None).await;
         }
+        if !elsewhere.is_empty() {
+            let mut missed = Vec::new();
+            for other in self.page.profiles.iter().filter(|p| p.index != profil) {
+                match push_keys(api, other.index, &elsewhere).await {
+                    Ok(()) => {}
+                    Err(SyncError::Unauthorized) if api.session_ended() => {
+                        return sync::session_rejected();
+                    }
+                    Err(e) => {
+                        tracing::warn!(profile = other.index, error = %e, "Services: Schlüssel nicht in alle Profile übernommen");
+                        missed.push(other.name.as_str());
+                    }
+                }
+            }
+            if !missed.is_empty() {
+                let error = t
+                    .services_keys_all_failed
+                    .replace("{profiles}", &missed.join(", "));
+                return self
+                    .render(
+                        view,
+                        StatusCode::BAD_GATEWAY,
+                        &Shown::Stored,
+                        &stands,
+                        None,
+                        Some(&error),
+                    )
+                    .await;
+            }
+        }
+        Redirect::to(&self.view_url(section, true)).into_response()
+    }
+
+    /// The key changes for the other profiles: a change made here as it is,
+    /// "the stored key" as its current value in this profile (credential
+    /// row, else a key an older app still mirrors in a snapshot). A key
+    /// that is stored nowhere is left out.
+    async fn keys_for_all_profiles(
+        &self,
+        requested: Vec<AllProfiles>,
+    ) -> Result<Vec<(&'static Credential, KeyChange)>, SyncError> {
+        let mut out = Vec::new();
+        let mut rows: Option<Value> = None;
+        for request in requested {
+            match request {
+                AllProfiles::Change(credential, change) => out.push((credential, change)),
+                AllProfiles::Stored(credential, key) => {
+                    if rows.is_none() {
+                        rows = Some(
+                            self.page
+                                .api
+                                .rpc(
+                                    "sync_pull_provider_credentials",
+                                    json!({"p_profile_id": self.page.profil}),
+                                )
+                                .await?,
+                        );
+                    }
+                    let from_row = rows
+                        .as_ref()
+                        .and_then(|rows| stored_key(rows, &credential.provider, &credential.field));
+                    let from_snapshot = || {
+                        DEVICES.iter().find_map(|p| {
+                            let c = key.credential(*p)?;
+                            schema::mirrored_credential(c, &self.snapshot(*p).blob)
+                        })
+                    };
+                    if let Some(value) = from_row.or_else(from_snapshot) {
+                        out.push((credential, KeyChange::Set(value)));
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// A write failed (not a conflict): the form again with the message.
