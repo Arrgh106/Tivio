@@ -39,3 +39,11 @@ regexes = ['''^0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef$
 paths = [
   '''^tests/unit-backup\.sh$''',
 ]
+
+[[allowlists]]
+description = "Made-up key in a test of the sync diagnosis (masking of keys that are no identifiers)"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^a1B2c3D4e5F6g7H8$''']
+paths = ['''^services/tivio/src/web/settings_diag\.rs$''']
