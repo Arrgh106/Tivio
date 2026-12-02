@@ -678,7 +678,7 @@ pub const TEXTS: Texts = Texts {
     services_phone_only: "Phone only",
     services_key_all_profiles: "Apply to all profiles",
     services_key_all_profiles_hint: "Saves the entered key – or, without input, the stored one – in every profile of this account; with “Remove” it is removed everywhere.",
-    services_keys_all_failed: "Saved in this profile, but not applied to: {profiles}. Please do it there under Services.",
+    services_keys_all_failed: "Saved in this profile, but not applied to: {profiles}. Please repeat it in that profile under Services.",
     services_key_nothing_stored: "No key is stored in this profile that could be applied. Please enter a key.",
     services_tv_differs: "TV differs",
     services_tmdb_note: "Applies to all devices and to Tivio.",
