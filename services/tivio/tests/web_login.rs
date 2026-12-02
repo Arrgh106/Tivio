@@ -743,6 +743,28 @@ fn layout_frames_of_accounts_and_root() {
     assert!(!pill.contains("sm:w-auto"), "{pill}");
     assert!(!css.contains("nav-pill-auth"));
 
+    // From 1280px the sidebar stays put while the page scrolls: sticky at
+    // the top, one viewport high, scrolling in itself; in the source and in
+    // the compiled stylesheet.
+    let sidebar = &css[css
+        .find(
+            "  @media (min-width: 80rem) {
+    .sidebar,",
+        )
+        .unwrap()..];
+    let sidebar = &sidebar[..sidebar.find('}').unwrap()];
+    for part in [" sticky ", " top-0 ", " h-dvh ", " overflow-y-auto "] {
+        assert!(sidebar.contains(part), "{part}: {sidebar}");
+    }
+    let app = include_str!("../assets/app.css");
+    let rule = &app[app
+        .find(".sidebar:popover-open{top:calc(var(--spacing)*0)")
+        .unwrap()..];
+    let rule = &rule[..rule.find('}').unwrap()];
+    for part in ["position:sticky", "height:100dvh", "overflow-y:auto"] {
+        assert!(rule.contains(part), "{part}: {rule}");
+    }
+
     // Favicon: the container's icon, SVG with a PNG fallback and the PNG as
     // the home-screen icon on every page (all pages use base.html).
     let version = web::asset_version();
