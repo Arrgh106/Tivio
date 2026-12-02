@@ -54,7 +54,7 @@ use std::collections::{HashMap, HashSet};
 
 use askama::Template;
 use axum::extract::Query;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::{Form, Router};
@@ -672,13 +672,23 @@ impl<'a> Ctx<'a> {
             notice,
             error,
             diagnostics_summary: settings_diag::summary(t, diagnosis.total),
+            diagnostics_total: diagnosis.total,
             diagnostics_more: match diagnosis.more() {
                 0 => None,
                 n => Some(t.settings_diag_more.replace("{n}", &n.to_string())),
             },
             diagnostics: diagnosis.entries,
         });
-        self.page.frame(status, body)
+        let mut response = self.page.frame(status, body);
+        // The live search gets less than the full page: a cache must keep
+        // them apart. The page shows the account's settings: not stored.
+        let headers = response.headers_mut();
+        headers.append(
+            header::VARY,
+            HeaderValue::from_static("HX-Request, HX-History-Restore-Request"),
+        );
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
     }
 
     fn field_view(&self, field: &'static Field, shown: &Shown, runtime: &Runtime) -> FieldView {
@@ -1652,6 +1662,8 @@ struct SettingsTemplate<'a> {
     /// section is left out when empty.
     diagnostics: Vec<DiagEntry>,
     diagnostics_summary: String,
+    /// All values outside the editor, also those not listed.
+    diagnostics_total: usize,
     /// „… und N weitere“ beyond [`settings_diag::MAX_ROWS`].
     diagnostics_more: Option<String>,
 }

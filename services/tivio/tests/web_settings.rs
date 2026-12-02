@@ -659,6 +659,52 @@ async fn live_search_skips_the_diagnosis() {
     diagnosis(&html);
 }
 
+/// The badge counts every value outside the editor, also those beyond the
+/// listed ones; URLs used as keys are not shown. The pages vary by the
+/// htmx headers and are not stored.
+#[tokio::test]
+async fn diagnosis_badge_counts_all_and_pages_vary() {
+    let Some(s) = setup("diagnosis_badge_counts_all_and_pages_vary").await else {
+        return;
+    };
+    s.profiles().await;
+    let mut blob = tv_blob();
+    let mut many = serde_json::Map::new();
+    for i in 0..503 {
+        many.insert(format!("k{i:04}"), json!(i));
+    }
+    many.insert(
+        "https://addon.example/geheim-schluessel-1234567890/manifest.json".to_owned(),
+        json!({"enabled": true}),
+    );
+    blob["features"]["unknown_feature"] = Value::Object(many);
+    s.blob("tv", 1, Some(blob)).await;
+    s.no_lists().await;
+
+    let response = s.send(s.b.get(&format!("{TV}?profil=1"))).await;
+    let vary: Vec<String> = response
+        .headers()
+        .get_all(header::VARY)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        vary.iter()
+            .any(|v| v.contains("HX-Request") && v.contains("HX-History-Restore-Request")),
+        "{vary:?}"
+    );
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let html = body_text(response).await;
+    let section = diagnosis(&html);
+    assert!(
+        section.contains(r#"<span class="sync-diag-count">506</span>"#),
+        "{section}"
+    );
+    assert!(section.contains("und 6 weitere"), "{section}");
+    assert!(!html.contains("addon.example"), "{html}");
+    assert!(!html.contains("geheim-schluessel"), "{html}");
+}
+
 #[tokio::test]
 async fn without_values_outside_the_editor_no_diagnosis() {
     let Some(s) = setup("without_values_outside_the_editor_no_diagnosis").await else {

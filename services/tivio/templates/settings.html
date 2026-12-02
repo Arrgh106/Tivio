@@ -106,7 +106,7 @@
     searching. -#}
 {% if !diagnostics.is_empty() %}
 <details class="sync-diag" data-sync-diag>
-  <summary class="sync-diag-summary">{{ t.settings_diag_title }}<span class="sync-diag-count">{{ diagnostics.len() }}</span></summary>
+  <summary class="sync-diag-summary">{{ t.settings_diag_title }}<span class="sync-diag-count">{{ diagnostics_total }}</span></summary>
   <p class="sync-diag-text">{{ diagnostics_summary }}</p>
   <ul class="sync-diag-list">
     {% for e in diagnostics %}
@@ -115,7 +115,7 @@
         <span class="sync-diag-label">{{ e.label }}</span>
         <code class="sync-diag-path">{{ e.path }}</code>
       </div>
-      <span class="sync-diag-value{% if e.code %} sync-diag-json{% endif %}">{{ e.value }}</span>
+      <span class="sync-diag-value{% if e.summary %} sync-diag-summarized{% endif %}">{{ e.value }}</span>
     </li>
     {% endfor %}
     {% if let Some(more) = diagnostics_more %}

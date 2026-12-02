@@ -1148,8 +1148,8 @@
   .sync-diag-more {
     @apply text-[0.8125rem] text-muted;
   }
-  .sync-diag-json {
-    @apply font-mono text-xs break-all;
+  .sync-diag-summarized {
+    @apply text-muted italic;
   }
   /* Tick tiles (compact on/off settings) side by side. */
   .settings-tiles {

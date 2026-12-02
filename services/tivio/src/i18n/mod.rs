@@ -723,6 +723,15 @@ pub struct Texts {
     pub settings_diag_count_one: &'static str,
     pub settings_diag_count_many: &'static str,
     pub settings_diag_stored: &'static str,
+    /// A key that is not shown (no identifier), and value summaries
+    /// (`{n}`): text length, list items, object fields.
+    pub settings_diag_entry: &'static str,
+    pub settings_diag_text_one: &'static str,
+    pub settings_diag_text_many: &'static str,
+    pub settings_diag_list_one: &'static str,
+    pub settings_diag_list_many: &'static str,
+    pub settings_diag_object_one: &'static str,
+    pub settings_diag_object_many: &'static str,
     /// Values beyond the listed ones (`{n}`).
     pub settings_diag_more: &'static str,
     /// Services page: subtitle (`{name}`: profile), tabs, marks beside a

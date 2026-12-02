@@ -17,17 +17,22 @@
 //! The snapshot's storage forms are read as in [`crate::settings_schema`]:
 //! typed entries show their `value`, payload features (JSON text) their
 //! keys. Nested objects become dot paths down to the values; lists (and
-//! objects nested too deep) are shown as compact JSON, shortened.
+//! objects nested too deep) are summarized.
 //!
-//! Values: on/off as „An“/„Aus“, text as is, `null` and empty text as
-//! „–“.
+//! What is shown is decided by an allowlist alone, never by guessing
+//! whether something looks secret:
+//! - values: on/off as „An“/„Aus“, numbers, `null` and empty text as „–“,
+//!   and short harmless text ([`harmless`]: enums, language codes, colors
+//!   like `#FFFFFFFF`). Any other text, list or object is summarized
+//!   („Text (N Zeichen)“, „Liste (N Einträge)“, „Objekt (N Felder)“),
+//!   never shown, nor serialized;
+//! - path segments: only identifiers ([`identifier`]); any other key (an
+//!   add-on URL as object key …) becomes `[…]`, labelled „Eintrag“, and is
+//!   not resolved further: its row summarizes the value.
 //!
-//! Secrets are never shown, only „hinterlegt“: access keys mirrored in the
-//! snapshot (`credentials`), every value whose path has a segment that
-//! looks like one ([`looks_secret`]), lists and objects holding such a key,
-//! and text that looks like access data ([`text_secret`]: JSON text with
-//! such a key, `token=`, `Bearer `, `user:pass@` in URLs, long random
-//! strings in URLs …). When in doubt it is masked.
+//! Settings that name a secret (access keys mirrored in the snapshot,
+//! `credentials`, a segment like `api_key` per [`looks_secret`]) show
+//! „hinterlegt“ instead, also when the value would be harmless.
 //!
 //! At most [`MAX_ROWS`] values are listed (the rest is counted). A feature
 //! the schema does not store as payload but whose value is the text of a
@@ -40,29 +45,19 @@ use serde_json::Value;
 use crate::i18n::{Lang, Texts};
 use crate::settings_schema::{Kind, Platform, Schema, Storage, number_text, services};
 
-/// Longest value shown (characters), longer ones end in „…“.
-const VALUE_MAX_CHARS: usize = 120;
-/// Nesting below a setting shown as dot paths; deeper objects as JSON.
+/// Longest text shown as is (characters).
+const TEXT_MAX_CHARS: usize = 40;
+/// Shortest run without blanks mixing letters and digits taken for a key
+/// (in a text; in a key between `_`).
+const KEY_RUN_MIN_CHARS: usize = 12;
+/// Longest identifier shown as a path segment.
+const SEGMENT_MAX_CHARS: usize = 64;
+/// A key that is no identifier, in paths.
+const OPAQUE: &str = "[…]";
+/// Nesting below a setting shown as dot paths; deeper objects summarized.
 const MAX_DEPTH: usize = 6;
 /// Most values listed.
 pub(super) const MAX_ROWS: usize = 500;
-/// Shortest run of letters and digits in a URL (or a whole text without
-/// spaces) taken for a random key.
-const RANDOM_MIN_CHARS: usize = 20;
-/// Parts of a text (lower case) that mark access data.
-const SECRET_TEXT: &[&str] = &[
-    "token=",
-    "key=",
-    "apikey",
-    "access_token",
-    "refresh_token",
-    "bearer ",
-    "secret=",
-    "password=",
-    "passwd=",
-    "auth=",
-    "authorization",
-];
 /// Parts of a path segment (lower case, without `_`/`-`) that mark a
 /// secret.
 const SECRET_PARTS: &[&str] = &[
@@ -85,8 +80,8 @@ pub(super) struct DiagEntry {
     /// Dot path in the snapshot (`feature.key[.sub…]`).
     pub(super) path: String,
     pub(super) value: String,
-    /// The value is JSON (shown in monospace).
-    pub(super) code: bool,
+    /// The value is a summary („Text (N Zeichen)“ …), not the value itself.
+    pub(super) summary: bool,
 }
 
 /// A value of the snapshot with its path and the setting it belongs to
@@ -123,6 +118,10 @@ pub(super) fn entries(platform: Platform, blob: &Value, t: &Texts, lang: Lang) -
                 ("version", _) => {}
                 ("features", Value::Object(features)) => {
                     for (feature, value) in features {
+                        if !identifier(feature) {
+                            flatten(feature, OPAQUE.to_owned(), value, 0, &mut leaves);
+                            continue;
+                        }
                         match schema.storage_of(feature) {
                             Storage::Payload => match payload_object(value) {
                                 Some(object) => parsed.push((feature.as_str(), object)),
@@ -140,7 +139,7 @@ pub(super) fn entries(platform: Platform, blob: &Value, t: &Texts, lang: Lang) -
                         }
                     }
                 }
-                _ => flatten(key, key.clone(), value, 0, &mut leaves),
+                _ => flatten(key, segment(key).to_owned(), value, 0, &mut leaves),
             }
         }
     }
@@ -148,7 +147,8 @@ pub(super) fn entries(platform: Platform, blob: &Value, t: &Texts, lang: Lang) -
         if let Value::Object(map) = object {
             for (key, value) in map {
                 let setting = format!("{feature}.{key}");
-                flatten(&setting, setting.clone(), value, 0, &mut leaves);
+                let path = format!("{feature}.{}", segment(key));
+                flatten(&setting, path, value, 0, &mut leaves);
             }
         }
     }
@@ -198,6 +198,7 @@ fn feature_leaves<'b>(storage: Storage, feature: &str, value: &'b Value, out: &m
     };
     for (key, entry) in map {
         let setting = format!("{feature}.{key}");
+        let path = format!("{feature}.{}", segment(key));
         let value = match entry {
             Value::Object(o)
                 if storage == Storage::Typed
@@ -208,11 +209,47 @@ fn feature_leaves<'b>(storage: Storage, feature: &str, value: &'b Value, out: &m
             }
             other => other,
         };
-        flatten(&setting, setting.clone(), value, 0, out);
+        flatten(&setting, path, value, 0, out);
     }
 }
 
-/// Non-empty objects become dot paths down to their values.
+/// Whether `key` is shown as a path segment: an ASCII letter, then ASCII
+/// letters, digits and `_`, at most [`SEGMENT_MAX_CHARS`] in all, and no
+/// part (between `_`) that looks like a key ([`key_run`]).
+fn identifier(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && key.len() <= SEGMENT_MAX_CHARS
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !key.split('_').any(key_run)
+}
+
+/// `key` as a path segment: itself if it is an identifier, else [`OPAQUE`].
+fn segment(key: &str) -> &str {
+    if identifier(key) { key } else { OPAQUE }
+}
+
+/// Whether `run` is at least [`KEY_RUN_MIN_CHARS`] long and mixes letters
+/// and digits.
+fn key_run(run: &str) -> bool {
+    run.chars().count() >= KEY_RUN_MIN_CHARS
+        && run.chars().any(|c| c.is_ascii_digit())
+        && run.chars().any(char::is_alphabetic)
+}
+
+/// Whether a text is shown as is: at most [`TEXT_MAX_CHARS`] characters,
+/// only ASCII letters, digits, blanks and `_.,:+#()-` (so no `/`, `@` or
+/// `://`), and no word that looks like a key ([`key_run`]).
+pub(super) fn harmless(text: &str) -> bool {
+    text.chars().count() <= TEXT_MAX_CHARS
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || " _.,:+#()-".contains(c))
+        && !text.split(' ').any(key_run)
+}
+
+/// Non-empty objects become dot paths down to their values; a key that is
+/// no identifier ends the path in [`OPAQUE`].
 fn flatten<'b>(
     setting: &str,
     path: String,
@@ -221,9 +258,10 @@ fn flatten<'b>(
     out: &mut Vec<Leaf<'b>>,
 ) {
     match value {
-        Value::Object(map) if !map.is_empty() && depth < MAX_DEPTH => {
+        Value::Object(map) if !map.is_empty() && depth < MAX_DEPTH && !path.ends_with(OPAQUE) => {
             for (key, inner) in map {
-                flatten(setting, format!("{path}.{key}"), inner, depth + 1, out);
+                let path = format!("{path}.{}", segment(key));
+                flatten(setting, path, inner, depth + 1, out);
             }
         }
         _ => out.push(Leaf {
@@ -261,9 +299,11 @@ fn covered(platform: Platform, schema: &Schema, written: &HashSet<&str>, setting
 
 fn entry(platform: Platform, schema: &Schema, leaf: &Leaf<'_>, t: &Texts, lang: Lang) -> DiagEntry {
     let field = schema.field(&leaf.setting);
+    let last = leaf.path.rsplit('.').next().unwrap_or(&leaf.path);
     let label = match field {
         Some(f) if leaf.path == leaf.setting => f.label(lang).to_owned(),
-        _ => humanize(leaf.path.rsplit('.').next().unwrap_or(&leaf.path)),
+        _ if last == OPAQUE => t.settings_diag_entry.to_owned(),
+        _ => humanize(last),
     };
     let secret = field.is_some_and(|f| f.kind == Kind::Secret)
         || platform
@@ -271,9 +311,8 @@ fn entry(platform: Platform, schema: &Schema, leaf: &Leaf<'_>, t: &Texts, lang: 
             .credentials
             .iter()
             .any(|c| c.paths().any(|p| p == leaf.setting))
-        || leaf.path.split('.').any(looks_secret)
-        || holds_secret(leaf.value);
-    let (value, code) = if secret {
+        || leaf.path.split('.').any(looks_secret);
+    let (value, summary) = if secret {
         let empty = match leaf.value {
             Value::Null => true,
             Value::String(s) => s.trim().is_empty(),
@@ -288,7 +327,7 @@ fn entry(platform: Platform, schema: &Schema, leaf: &Leaf<'_>, t: &Texts, lang: 
         label,
         path: leaf.path.clone(),
         value,
-        code,
+        summary,
     }
 }
 
@@ -303,96 +342,12 @@ pub(super) fn looks_secret(segment: &str) -> bool {
     SECRET_PARTS.iter().any(|part| normal.contains(part))
 }
 
-/// Whether a value holds a secret: a list or object with a key that looks
-/// like one, or text (also inside) that looks like access data.
-fn holds_secret(value: &Value) -> bool {
-    match value {
-        Value::Object(map) => map.iter().any(|(k, v)| looks_secret(k) || holds_secret(v)),
-        Value::Array(items) => items.iter().any(holds_secret),
-        Value::String(text) => text_secret(text),
-        _ => false,
-    }
-}
-
-/// Whether a text looks like access data: JSON text holding a secret (or,
-/// not parseable, naming one), credentials in a query or header, a URL with
-/// `user:pass@` or with a long random part (add-on URLs carry keys in their
-/// path), or a long random string by itself.
-pub(super) fn text_secret(text: &str) -> bool {
-    let text = text.trim();
-    if text.starts_with('{') || text.starts_with('[') {
-        match serde_json::from_str::<Value>(text) {
-            Ok(value @ (Value::Object(_) | Value::Array(_))) => {
-                if holds_secret(&value) {
-                    return true;
-                }
-            }
-            Ok(_) => {}
-            Err(_) => {
-                if looks_secret(text) {
-                    return true;
-                }
-            }
-        }
-    }
-    let lower = text.to_lowercase();
-    if SECRET_TEXT.iter().any(|part| lower.contains(part)) {
-        return true;
-    }
-    for (at, _) in text.match_indices("://") {
-        let rest = &text[at + 3..];
-        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        let url = &rest[..end];
-        let host_end = url.find(['/', '?', '#']).unwrap_or(url.len());
-        if url[..host_end].contains('@') || random_run(&url[host_end..]) {
-            return true;
-        }
-    }
-    !text.contains(char::is_whitespace) && random_run(text)
-}
-
-/// Whether `text` has a run of at least [`RANDOM_MIN_CHARS`] letters,
-/// digits, `-` and `_` with both letters and digits (a key, a token, an id).
-fn random_run(text: &str) -> bool {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-        .any(|run| {
-            run.len() >= RANDOM_MIN_CHARS
-                && run.chars().any(|c| c.is_ascii_digit())
-                && run.chars().any(|c| c.is_ascii_alphabetic())
-        })
-}
-
-/// Compact JSON of `value`, shortened, without serializing more than is
-/// shown.
-fn compact_json(value: &Value) -> String {
-    struct Capped(Vec<u8>);
-    impl std::io::Write for Capped {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let room = (VALUE_MAX_CHARS * 4 + 4).saturating_sub(self.0.len());
-            if room == 0 {
-                return Err(std::io::Error::other("full"));
-            }
-            let n = room.min(bytes.len());
-            self.0.extend_from_slice(&bytes[..n]);
-            Ok(n)
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut out = Capped(Vec::new());
-    let complete = serde_json::to_writer(&mut out, value).is_ok();
-    let text = String::from_utf8_lossy(&out.0);
-    if complete {
-        shorten(&text)
-    } else {
-        let mut cut: String = text.chars().take(VALUE_MAX_CHARS - 1).collect();
-        cut.push('…');
-        cut
-    }
-}
-
+/// The value as shown, and whether that is a summary.
 fn value_text(value: &Value, t: &Texts, lang: Lang) -> (String, bool) {
+    let count = |one: &str, many: &str, n: usize| {
+        let text = if n == 1 { one } else { many };
+        (text.replace("{n}", &n.to_string()), true)
+    };
     match value {
         Value::Null => ("–".to_owned(), false),
         Value::Bool(true) => (t.settings_switch_on.to_owned(), false),
@@ -407,19 +362,23 @@ fn value_text(value: &Value, t: &Texts, lang: Lang) -> (String, bool) {
             (text, false)
         }
         Value::String(s) if s.trim().is_empty() => ("–".to_owned(), false),
-        Value::String(s) => (shorten(s), false),
-        other => (compact_json(other), true),
+        Value::String(s) if harmless(s) => (s.clone(), false),
+        Value::String(s) => count(
+            t.settings_diag_text_one,
+            t.settings_diag_text_many,
+            s.chars().count(),
+        ),
+        Value::Array(items) => count(
+            t.settings_diag_list_one,
+            t.settings_diag_list_many,
+            items.len(),
+        ),
+        Value::Object(map) => count(
+            t.settings_diag_object_one,
+            t.settings_diag_object_many,
+            map.len(),
+        ),
     }
-}
-
-/// At most [`VALUE_MAX_CHARS`] characters, ending in „…“ when shortened.
-fn shorten(text: &str) -> String {
-    if text.chars().count() <= VALUE_MAX_CHARS {
-        return text.to_owned();
-    }
-    let mut out: String = text.chars().take(VALUE_MAX_CHARS - 1).collect();
-    out.push('…');
-    out
 }
 
 /// A key made readable: `snake_case`, `kebab-case` and `camelCase` become
@@ -577,20 +536,21 @@ mod tests {
                 .value,
             "hinterlegt"
         );
+        // Lists are summarized, never shown.
         assert_eq!(
             find(&e, "unknown_feature.accounts").unwrap().value,
-            "hinterlegt"
+            "Liste (1 Eintrag)"
         );
         let text = format!("{e:?}");
         assert!(!text.contains("geheim"), "{text}");
         let list = find(&e, "unknown_feature.list").unwrap();
-        assert_eq!(list.value, r#"["a","b"]"#);
-        assert!(list.code);
+        assert_eq!(list.value, "Liste (2 Einträge)");
+        assert!(list.summary);
         assert_eq!(find(&e, "unknown_feature.ratio").unwrap().value, "1,5");
         assert_eq!(find(&e, "unknown_feature.nothing").unwrap().value, "–");
-        let long = &find(&e, "unknown_feature.long").unwrap().value;
-        assert_eq!(long.chars().count(), VALUE_MAX_CHARS);
-        assert!(long.ends_with('…'));
+        let long = find(&e, "unknown_feature.long").unwrap();
+        assert_eq!(long.value, "Text (300 Zeichen)");
+        assert!(long.summary);
         // Sorted by path.
         let mut sorted = paths.clone();
         sorted.sort_unstable();
@@ -669,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn json_text_with_secrets_is_masked() {
+    fn json_text_is_summarized_or_masked() {
         let blob = json!({
             "version": 4,
             "features": {
@@ -693,49 +653,161 @@ mod tests {
             "hinterlegt"
         );
         assert_eq!(find(&e, "xyz_settings_payload.mode").unwrap().value, "fast");
-        assert_eq!(
-            find(&e, "trakt_settings_payload").unwrap().value,
-            "hinterlegt"
-        );
-        assert_eq!(
-            find(&e, "player_settings.future_blob").unwrap().value,
-            "hinterlegt"
-        );
-        assert_eq!(
-            find(&e, "player_settings.future_broken").unwrap().value,
-            "hinterlegt"
-        );
-        assert_eq!(
-            find(&e, "player_settings.future_plain").unwrap().value,
-            "{\"mode\":\"none\"}"
-        );
+        // JSON text that is no object: never shown, only its length.
+        for (path, value) in [
+            ("trakt_settings_payload", "Text (52 Zeichen)"),
+            ("player_settings.future_blob", "Text (32 Zeichen)"),
+            ("player_settings.future_broken", "Text (14 Zeichen)"),
+            ("player_settings.future_plain", "Text (15 Zeichen)"),
+        ] {
+            assert_eq!(find(&e, path).unwrap().value, value, "{path}");
+        }
         assert!(!format!("{e:?}").contains("geheim"), "{e:?}");
     }
 
     #[test]
-    fn access_data_in_text_is_masked() {
-        for secret in [
-            "https://api.example.com/list?token=abc",
-            "https://example.com/x?api_key=1",
-            "Bearer abc.def",
-            "https://user:pass@media.example.com/feed",
-            "https://torrentio.strem.fun/realdebrid=AB12CD34EF56GH78IJ90/manifest.json",
-            "https://addon.example.com/3f2a9c1e-7b4d-4e8a-9f00-123456789abc/manifest.json",
-            "x1y2z3a4b5c6d7e8f9g0h1i2",
-            "[{\"url\":\"https://a.example/k/0123456789abcdefghij/manifest.json\"}]",
-        ] {
-            assert!(text_secret(secret), "{secret}");
-        }
-        for plain in [
+    fn only_harmless_text_is_shown() {
+        for shown in [
             "WHITE",
+            "PERCENTAGE",
             "none",
-            "https://v3-cinemeta.strem.io/manifest.json",
-            "Ein ganz normaler Satz mit Wörtern.",
-            "{\"mode\":\"none\"}",
+            "de-DE",
+            "pt-BR",
+            "#FFFFFFFF",
+            "#80FF0000",
             "2160p",
+            "1.5x",
+            "Ein ganz normaler Satz (kurz)",
+            "HEVC, AV1 + H264",
         ] {
-            assert!(!text_secret(plain), "{plain}");
+            assert!(harmless(shown), "{shown}");
         }
+        for hidden in [
+            // URLs, also nested, with the key behind a second `://`.
+            "https://v3-cinemeta.strem.io/manifest.json",
+            "a://b://c/0123456789abcdefghij",
+            "x://y",
+            "user@example.com",
+            "a/b",
+            // Keys: base64, 16 random characters, hex, UUID.
+            "dGhpcyBpcyBhIGtleQ==",
+            "Zm9vYmFyYmF6cXV4MTIz",
+            "a1B2c3D4e5F6g7H8",
+            "3f2a9c1e7b4d4e8a",
+            "3f2a9c1e-7b4d-4e8a-9f00-123456789abc",
+            "token=abc",
+            // Too long, or not ASCII.
+            &"a".repeat(41),
+            "Wörter",
+            "{\"mode\":\"none\"}",
+        ] {
+            assert!(!harmless(hidden), "{hidden}");
+        }
+    }
+
+    #[test]
+    fn keys_that_are_no_identifiers_are_not_shown() {
+        let key = "a1B2c3D4e5F6g7H8";
+        let blob = json!({
+            "version": 4,
+            "features": {
+                "addon_states": {
+                    // An add-on URL with a key as object key.
+                    "https://a.example/0123456789abcdefghij/manifest.json": {"enabled": true},
+                    // A 16-character key as object key.
+                    key: {"enabled": false},
+                    "ok_name": "WHITE"
+                },
+                "https://b.example/geheim-xyz/manifest.json": "x",
+                "future_settings_payload": "{\"https://c.example/c0ffee1234567890/m.json\":1}"
+            },
+            "nested": {"deep": {"https://d.example/geheim-2": {"x": "geheim-3"}}}
+        });
+        let e = entries(Platform::Mobile, &blob, de(), Lang::De).entries;
+        let text = format!("{e:?}");
+        for hidden in ["example", "geheim", key, "0123456789", "c0ffee"] {
+            assert!(!text.contains(hidden), "{hidden}: {text}");
+        }
+        let opaque: Vec<&DiagEntry> = e.iter().filter(|e| e.path.ends_with("[…]")).collect();
+        assert_eq!(opaque.len(), 5, "{e:?}");
+        assert!(opaque.iter().all(|e| e.label == "Eintrag"), "{e:?}");
+        // Not resolved further: the row summarizes the value.
+        let states: Vec<&str> = opaque
+            .iter()
+            .filter(|e| e.path == "addon_states.[…]")
+            .map(|e| e.value.as_str())
+            .collect();
+        assert_eq!(states, ["Objekt (1 Feld)", "Objekt (1 Feld)"]);
+        assert_eq!(
+            find(&e, "nested.deep.[…]").unwrap().value,
+            "Objekt (1 Feld)"
+        );
+        assert_eq!(find(&e, "[…]").unwrap().value, "x");
+        assert_eq!(find(&e, "future_settings_payload.[…]").unwrap().value, "1");
+        assert_eq!(find(&e, "addon_states.ok_name").unwrap().value, "WHITE");
+    }
+
+    #[test]
+    fn hidden_values_and_harmless_ones() {
+        let blob = json!({
+            "features": {
+                "unknown_feature": {
+                    "b64": "dGhpcyBpcyBhIGtleSBmb3IgdGVzdHM=",
+                    "short_value": "a1B2c3D4e5F6g7H8",
+                    "nested_url": "https://a.example/x://b.example/0123456789abcdefghij",
+                    "mode": "PERCENTAGE",
+                    "color": "#FFFFFFFF",
+                    "lang": "de",
+                    "size": 42,
+                    "scale": 1.25,
+                    "on": true,
+                    "items": [1, 2, 3],
+                    "obj_list": [{"url": "https://a.example/k"}]
+                }
+            }
+        });
+        let e = entries(Platform::Tv, &blob, de(), Lang::De).entries;
+        let value = |key: &str| {
+            find(&e, &format!("unknown_feature.{key}"))
+                .unwrap()
+                .value
+                .clone()
+        };
+        assert_eq!(value("b64"), "Text (32 Zeichen)");
+        assert_eq!(value("short_value"), "Text (16 Zeichen)");
+        assert_eq!(value("nested_url"), "Text (52 Zeichen)");
+        assert_eq!(value("mode"), "PERCENTAGE");
+        assert_eq!(value("color"), "#FFFFFFFF");
+        assert_eq!(value("lang"), "de");
+        assert_eq!(value("size"), "42");
+        assert_eq!(value("scale"), "1,25");
+        assert_eq!(value("on"), "An");
+        assert_eq!(value("items"), "Liste (3 Einträge)");
+        assert_eq!(value("obj_list"), "Liste (1 Eintrag)");
+        let text = format!("{e:?}");
+        assert!(!text.contains("example"), "{text}");
+        let en = entries(Platform::Tv, &blob, Lang::En.texts(), Lang::En).entries;
+        assert_eq!(
+            find(&en, "unknown_feature.items").unwrap().value,
+            "List (3 items)"
+        );
+    }
+
+    #[test]
+    fn huge_texts_are_summarized_quickly() {
+        let start = std::time::Instant::now();
+        let huge = "a://".repeat(500_000);
+        let blob = json!({"features": {"unknown_feature": {
+            "huge": huge,
+            "huge_json": format!("[{}]", "\"x\",".repeat(200_000) + "1"),
+        }}});
+        let e = entries(Platform::Tv, &blob, de(), Lang::De).entries;
+        assert_eq!(
+            find(&e, "unknown_feature.huge").unwrap().value,
+            "Text (2000000 Zeichen)"
+        );
+        assert!(find(&e, "unknown_feature.huge_json").unwrap().summary);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]
@@ -753,8 +825,7 @@ mod tests {
         assert_eq!(d.more(), 8);
         let list = &d.entries[0];
         assert_eq!(list.path, "unknown_feature.a_list");
-        assert_eq!(list.value.chars().count(), VALUE_MAX_CHARS);
-        assert!(list.value.starts_with("[\"eintrag0\",") && list.value.ends_with('…'));
+        assert_eq!(list.value, "Liste (100000 Einträge)");
     }
 
     #[test]
