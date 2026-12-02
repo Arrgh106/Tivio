@@ -159,7 +159,7 @@ enum AllProfiles {
 
 /// The non-empty value of `field` in the credential row of `provider`
 /// (`sync_pull_provider_credentials` rows). Never logged.
-fn stored_key(rows: &Value, provider: &str, field: &str) -> Option<String> {
+pub(super) fn stored_key(rows: &Value, provider: &str, field: &str) -> Option<String> {
     rows.as_array()?
         .iter()
         .find(|row| {
@@ -177,7 +177,7 @@ fn stored_key(rows: &Value, provider: &str, field: &str) -> Option<String> {
 
 /// The credential of `key` and the field its input is shown as: mobile's
 /// definition, TV's when mobile has none.
-fn key_definition(key: &ServiceKey) -> (&'static Credential, &'static Field) {
+pub(super) fn key_definition(key: &ServiceKey) -> (&'static Credential, &'static Field) {
     DEVICES
         .iter()
         .find_map(|p| {

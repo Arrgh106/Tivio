@@ -733,33 +733,76 @@ impl Snapshot {
         if changes.is_empty() && !mirrored {
             return Ok(());
         }
-        if mirrored {
-            let rows = credential_rows(api, profil).await?;
-            let seed: Vec<Value> = schema
-                .credentials
-                .iter()
-                .filter(|c| !touched.contains(&c.provider.as_str()))
-                .filter(|c| !rows.has(c))
-                .filter_map(|c| {
-                    schema::mirrored_credential(c, &self.blob)
-                        .map(|v| json!({"provider": c.provider, "credential_json": {&c.field: v}}))
-                })
-                .collect();
-            if !seed.is_empty() {
-                api.rpc::<Value>(
-                    "sync_seed_provider_credentials",
-                    json!({
-                        "p_profile_id": profil,
-                        "p_credentials": seed,
-                        "p_origin_client_id": ORIGIN_CLIENT_ID,
-                    }),
-                )
-                .await?;
-            }
-        }
+        self.seed_mirrored(api, profil, platform, touched).await?;
         let mut blob = self.blob.clone();
         schema::apply(schema, &mut blob, changes);
         schema::strip_credentials(schema, &mut blob);
+        self.push(api, profil, platform, blob).await
+    }
+
+    /// Replaces this snapshot by `blob` as a whole (guarded against this
+    /// snapshot's `updated_at`; created when none is stored). Keys this
+    /// snapshot still mirrors first become credential rows where none is
+    /// stored, so they survive whatever `blob` mirrors.
+    pub(super) async fn replace(
+        &self,
+        api: &UserApi<'_>,
+        profil: i16,
+        platform: Platform,
+        blob: Value,
+    ) -> Result<(), SyncError> {
+        self.seed_mirrored(api, profil, platform, &[]).await?;
+        self.push(api, profil, platform, blob).await
+    }
+
+    /// Like the dashboard: access keys mirrored in this snapshot become
+    /// credential rows where the profile has none (providers in `touched`
+    /// are left out). Nothing is sent without a mirrored key.
+    async fn seed_mirrored(
+        &self,
+        api: &UserApi<'_>,
+        profil: i16,
+        platform: Platform,
+        touched: &[&str],
+    ) -> Result<(), SyncError> {
+        let schema = platform.schema();
+        if !schema::has_credentials(schema, &self.blob) {
+            return Ok(());
+        }
+        let rows = credential_rows(api, profil).await?;
+        let seed: Vec<Value> = schema
+            .credentials
+            .iter()
+            .filter(|c| !touched.contains(&c.provider.as_str()))
+            .filter(|c| !rows.has(c))
+            .filter_map(|c| {
+                schema::mirrored_credential(c, &self.blob)
+                    .map(|v| json!({"provider": c.provider, "credential_json": {&c.field: v}}))
+            })
+            .collect();
+        if !seed.is_empty() {
+            api.rpc::<Value>(
+                "sync_seed_provider_credentials",
+                json!({
+                    "p_profile_id": profil,
+                    "p_credentials": seed,
+                    "p_origin_client_id": ORIGIN_CLIENT_ID,
+                }),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// `sync_push_profile_settings_blob_guarded` of `blob`, expecting this
+    /// snapshot's `updated_at` (`null` without a stored snapshot).
+    async fn push(
+        &self,
+        api: &UserApi<'_>,
+        profil: i16,
+        platform: Platform,
+        blob: Value,
+    ) -> Result<(), SyncError> {
         let expected = if self.stand.is_empty() {
             Value::Null
         } else {

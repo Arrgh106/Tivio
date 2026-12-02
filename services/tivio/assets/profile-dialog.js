@@ -57,3 +57,25 @@
     if (f) update(f);
   });
 })();
+
+// "Einstellungen kopieren": "überschreiben" only counts with "Schlüssel",
+// and copying needs at least one part. Without script the server checks
+// both.
+(function () {
+  function sync(f) {
+    var keys = f.querySelector("[data-copy-keys]");
+    var overwrite = f.querySelector("[data-copy-overwrite]");
+    if (keys && overwrite) {
+      overwrite.disabled = !keys.checked;
+      if (!keys.checked) overwrite.checked = false;
+    }
+    var submit = f.querySelector("[data-copy-submit]");
+    if (submit) submit.disabled = !f.querySelector("[data-copy-part]:checked");
+  }
+
+  document.querySelectorAll("[data-copy-form]").forEach(sync);
+  document.addEventListener("change", function (event) {
+    var f = event.target.closest ? event.target.closest("[data-copy-form]") : null;
+    if (f) sync(f);
+  });
+})();

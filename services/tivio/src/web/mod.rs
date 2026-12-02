@@ -15,6 +15,7 @@ pub mod login;
 pub mod nav_count;
 pub mod origin;
 pub mod plugins;
+mod profile_copy;
 pub mod profiles;
 pub mod services;
 pub mod settings;

@@ -195,6 +195,45 @@ pub fn strip_credentials(schema: &Schema, blob: &mut Value) -> bool {
     removed
 }
 
+/// Replaces what `blob` mirrors for `credential` by what `from` mirrors
+/// for it (the entries as stored, at the same paths); without an entry in
+/// `from` the path is removed from `blob`.
+pub fn replace_credential(credential: &Credential, blob: &mut Value, from: &Value) {
+    for path in credential.paths() {
+        let (feature, key) = split(path);
+        let entry = features(from)
+            .and_then(|f| f.get(feature))
+            .and_then(Value::as_object)
+            .and_then(|o| o.get(key))
+            .cloned();
+        let Some(root) = blob.as_object_mut() else {
+            return;
+        };
+        match entry {
+            Some(entry) => {
+                let object = root
+                    .entry("features")
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .map(|f| f.entry(feature).or_insert_with(|| json!({})))
+                    .and_then(Value::as_object_mut);
+                if let Some(object) = object {
+                    object.insert(key.to_owned(), entry);
+                }
+            }
+            None => {
+                if let Some(object) = root
+                    .get_mut("features")
+                    .and_then(|f| f.get_mut(feature))
+                    .and_then(Value::as_object_mut)
+                {
+                    object.remove(key);
+                }
+            }
+        }
+    }
+}
+
 /// Whether the snapshot mirrors any access key (even an empty one).
 pub fn has_credentials(schema: &Schema, blob: &Value) -> bool {
     let mut copy = blob.clone();

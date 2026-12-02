@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use askama::Template;
 use axum::Form;
 use axum::Router;
-use axum::extract::{FromRequestParts, MatchedPath, Path, State};
+use axum::extract::{FromRequestParts, MatchedPath, Path, Query, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Redirect, Response};
@@ -31,6 +31,7 @@ use serde_json::json;
 
 use super::avatar::Avatar;
 use super::nav_count::AddonBadge;
+use super::profile_copy::{CopyQuery, Outcome};
 use super::sync::{self, ProfileParam, UserApi};
 use super::sync_data::{self, SyncSummary};
 use super::{Account, OVERVIEW_PATH, ROOT_HOME, Root, STATIC_PREFIX, layout};
@@ -72,6 +73,10 @@ pub fn routes() -> Router<AppState> {
             router
                 .route(&format!("{base}/profile/{{index}}/pin"), post(set_pin))
                 .route(
+                    &format!("{base}/profile/{{index}}/kopieren"),
+                    post(super::profile_copy::copy),
+                )
+                .route(
                     &format!("{base}/profile/{{index}}/pin-entfernen"),
                     post(clear_pin),
                 )
@@ -84,7 +89,7 @@ pub(super) fn not_found() -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
 
-fn internal(lang: Lang, e: impl std::fmt::Display) -> Response {
+pub(super) fn internal(lang: Lang, e: impl std::fmt::Display) -> Response {
     tracing::error!(error = %e, "Profilverwaltung: Datenbankfehler");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -113,8 +118,13 @@ pub struct Scope {
 }
 
 impl Scope {
-    fn profiles_url(&self) -> String {
+    pub(super) fn profiles_url(&self) -> String {
         format!("{}/profile", self.base)
+    }
+
+    /// Root working on another account.
+    pub(super) fn admin(&self) -> bool {
+        self.admin
     }
 
     fn nav(&self, own: layout::Nav) -> layout::Nav {
@@ -257,6 +267,13 @@ struct ProfileView {
     /// Has Tivio sources but uses profile 1's add-ons in the app: its
     /// managed add-on, and so its streams, do not reach the app.
     primary_addons_warning: bool,
+    /// The source preselected in "Einstellungen kopieren": profile 1, for
+    /// profile 1 the first other one.
+    copy_default: i16,
+    /// The copy dialog's heading, overwrite switch and hint for this target.
+    copy_heading: String,
+    copy_overwrite: String,
+    copy_hint: String,
 }
 
 /// Catalog figures of one category, for the avatar grid.
@@ -309,6 +326,11 @@ fn views(
     sources: Vec<ProfileSourceName>,
     catalog: &Catalog,
 ) -> Vec<ProfileView> {
+    let first_other = profiles
+        .iter()
+        .map(|p| p.profile_index)
+        .find(|i| *i != 1)
+        .unwrap_or(1);
     profiles
         .into_iter()
         .map(|p| {
@@ -366,6 +388,10 @@ fn views(
                 uses_primary_addons: p.uses_primary_addons,
                 uses_primary_plugins: p.uses_primary_plugins,
                 primary_addons_warning: p.uses_primary_addons && !sources.is_empty(),
+                copy_default: if p.profile_index == 1 { first_other } else { 1 },
+                copy_heading: t.copy_heading.replace("{name}", &name),
+                copy_overwrite: t.copy_overwrite.replace("{name}", &name),
+                copy_hint: t.copy_hint.replace("{name}", &name),
                 sources,
                 name,
                 raw_name,
@@ -391,6 +417,20 @@ async fn load_views(
         avatars::catalog_for(state, &profiles).await
     };
     Ok((views(t, profiles, sources, &catalog), catalog))
+}
+
+/// The account's profiles as (index, display name), for "Einstellungen
+/// kopieren".
+pub(super) async fn profile_names(
+    state: &AppState,
+    scope: &Scope,
+    t: &Texts,
+) -> Result<Vec<(i16, String)>, db::Error> {
+    let profiles = db::list_profiles(&state.db, scope.actor(), scope.target).await?;
+    Ok(views(t, profiles, Vec::new(), &Catalog::default())
+        .into_iter()
+        .map(|p| (p.index, p.name))
+        .collect())
 }
 
 /// `#RRGGBB` (any case) normalised to upper case, like the apps store it.
@@ -508,7 +548,11 @@ struct ProfilesTemplate<'a> {
     admin: bool,
     profiles_url: String,
     can_add: bool,
+    /// "Einstellungen kopieren" is offered (own account, > 1 profile).
+    can_copy: bool,
     error: Option<&'a str>,
+    /// The result of "Einstellungen kopieren".
+    notice: Option<String>,
     profiles: Vec<ProfileView>,
     /// The avatar catalog by category (empty without the gateway).
     groups: Vec<AvatarGroup>,
@@ -516,18 +560,26 @@ struct ProfilesTemplate<'a> {
     asset_version: &'static str,
 }
 
-async fn profiles_page(
+pub(super) async fn profiles_page(
     state: &AppState,
     lang: Lang,
     scope: &Scope,
     status: StatusCode,
     error: Option<&str>,
+    copied: Option<&Outcome>,
 ) -> Response {
     let t = lang.texts();
     let (profiles, catalog) = match load_views(state, scope, t, true).await {
         Ok(loaded) => loaded,
         Err(e) => return internal(lang, e),
     };
+    let name = |index: i16| {
+        profiles
+            .iter()
+            .find(|p| p.index == index)
+            .map(|p| p.name.as_str())
+    };
+    let notice = copied.and_then(|c| Some(c.message(t, name(c.from)?, name(c.to)?, true)));
     let body = layout::render(&ProfilesTemplate {
         t,
         csrf: scope.csrf(),
@@ -535,7 +587,9 @@ async fn profiles_page(
         admin: scope.admin,
         profiles_url: scope.profiles_url(),
         can_add: profiles.len() < usize::from(MAX_PROFILES.unsigned_abs()),
+        can_copy: !scope.admin && profiles.len() > 1,
         error,
+        notice,
         profiles,
         groups: avatar_groups(t, &catalog),
         static_prefix: STATIC_PREFIX,
@@ -553,8 +607,14 @@ async fn profiles_page(
         .into_response()
 }
 
-pub async fn list(State(state): State<AppState>, lang: Lang, scope: Scope) -> Response {
-    profiles_page(&state, lang, &scope, StatusCode::OK, None).await
+pub async fn list(
+    State(state): State<AppState>,
+    lang: Lang,
+    scope: Scope,
+    Query(copied): Query<CopyQuery>,
+) -> Response {
+    let copied = Outcome::from_query(&copied);
+    profiles_page(&state, lang, &scope, StatusCode::OK, None, copied.as_ref()).await
 }
 
 #[derive(Deserialize)]
@@ -647,6 +707,7 @@ pub async fn create(
                 &scope,
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Some(message),
+                None,
             )
             .await;
         }
@@ -660,6 +721,7 @@ pub async fn create(
                 &scope,
                 StatusCode::CONFLICT,
                 Some(t.error_profiles_full),
+                None,
             )
             .await
         }
@@ -685,6 +747,7 @@ pub async fn update(
                 &scope,
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Some(message),
+                None,
             )
             .await;
         }
@@ -716,7 +779,12 @@ pub async fn update(
 
 /// Makes sure the own profile `index` exists for the RPCs: `404` for a
 /// missing profile 2–6, profile 1 gets its row like the apps create it.
-async fn prepare_own(state: &AppState, lang: Lang, scope: &Scope, index: i16) -> Option<Response> {
+pub(super) async fn prepare_own(
+    state: &AppState,
+    lang: Lang,
+    scope: &Scope,
+    index: i16,
+) -> Option<Response> {
     let actor = scope.actor();
     match db::profile_exists(&state.db, actor, scope.target, index).await {
         Ok(true) => {}
@@ -733,7 +801,7 @@ async fn prepare_own(state: &AppState, lang: Lang, scope: &Scope, index: i16) ->
 
 /// The answer to a failed RPC of the profile page; `rejected` replaces the
 /// generic message for a refusal (never the upstream text).
-async fn rpc_failure(
+pub(super) async fn rpc_failure(
     state: &AppState,
     lang: Lang,
     scope: &Scope,
@@ -752,12 +820,13 @@ async fn rpc_failure(
                 scope,
                 StatusCode::UNPROCESSABLE_ENTITY,
                 rejected,
+                None,
             )
             .await
         }
         e => {
             let (status, message) = sync::failure_parts(t, e);
-            profiles_page(state, lang, scope, status, Some(message)).await
+            profiles_page(state, lang, scope, status, Some(message), None).await
         }
     }
 }
@@ -938,6 +1007,7 @@ pub async fn set_pin(
             &scope,
             StatusCode::UNPROCESSABLE_ENTITY,
             Some(t.error_pin_format),
+            None,
         )
         .await;
     }
@@ -991,6 +1061,7 @@ pub async fn clear_pin(
             &scope,
             StatusCode::UNPROCESSABLE_ENTITY,
             Some(message),
+            None,
         )
         .await;
     };
@@ -1022,7 +1093,15 @@ pub async fn delete(
 ) -> Response {
     if index == 1 {
         let message = lang.texts().error_primary_delete;
-        return profiles_page(&state, lang, &scope, StatusCode::CONFLICT, Some(message)).await;
+        return profiles_page(
+            &state,
+            lang,
+            &scope,
+            StatusCode::CONFLICT,
+            Some(message),
+            None,
+        )
+        .await;
     }
     match db::delete_profile(&state.db, scope.actor(), scope.target, index).await {
         Ok(()) => back(&scope),

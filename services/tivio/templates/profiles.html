@@ -12,6 +12,9 @@
 {% if let Some(error) = error %}
 <p role="alert" class="alert-danger mt-6">{{ error }}</p>
 {% endif %}
+{% if let Some(notice) = notice %}
+<p role="status" class="alert-ok mt-6" data-copy-notice>{{ notice }}</p>
+{% endif %}
 
 <ul class="mt-6 space-y-3">
   {% for p in profiles %}
@@ -24,6 +27,9 @@
       </div>
       <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0">
         <button type="button" class="btn" popovertarget="profile-edit-{{ p.index }}">{{ t.profile_edit }}</button>
+        {% if can_copy %}
+        <button type="button" class="btn" popovertarget="profile-copy-{{ p.index }}">{{ t.profile_copy }}</button>
+        {% endif %}
         {% if admin %}
         {% if p.pin_enabled %}
         <form method="post" action="{{ profiles_url }}/{{ p.index }}/pin-zuruecksetzen" class="contents">
@@ -181,6 +187,35 @@
       </form>
     </div>
     {% endif %}
+    {% endif %}
+
+    {% if can_copy %}
+    <div id="profile-copy-{{ p.index }}" popover class="dialog">
+      <h3 class="dialog-title">{{ p.copy_heading }}</h3>
+      <form method="post" action="{{ profiles_url }}/{{ p.index }}/kopieren" class="mt-5 space-y-4" data-copy-form>
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div>
+          <label for="copy-source-{{ p.index }}" class="field-label">{{ t.copy_source }}</label>
+          <select id="copy-source-{{ p.index }}" name="quelle" required class="field-input field-select">
+            {% for o in profiles %}{% if o.index != p.index %}
+            <option value="{{ o.index }}"{% if o.index == p.copy_default %} selected{% endif %}>{{ o.name }}</option>
+            {% endif %}{% endfor %}
+          </select>
+        </div>
+        <fieldset class="space-y-2.5">
+          <legend class="field-label">{{ t.copy_parts }}</legend>
+          <label class="checkbox-row"><input type="checkbox" class="checkbox" name="tv" value="1" checked data-copy-part><span>{{ t.copy_tv }}</span></label>
+          <label class="checkbox-row"><input type="checkbox" class="checkbox" name="handy" value="1" checked data-copy-part><span>{{ t.copy_mobile }}</span></label>
+          <label class="checkbox-row"><input type="checkbox" class="checkbox" name="schluessel" value="1" data-copy-part data-copy-keys><span>{{ t.copy_keys }}</span></label>
+          <label class="checkbox-row pl-6"><input type="checkbox" class="checkbox" name="ueberschreiben" value="1" data-copy-overwrite><span>{{ p.copy_overwrite }}</span></label>
+        </fieldset>
+        <p class="alert-warning">{{ p.copy_hint }}</p>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="btn" popovertarget="profile-copy-{{ p.index }}" popovertargetaction="hide">{{ t.cancel }}</button>
+          <button type="submit" class="btn-primary" data-copy-submit>{{ t.copy_submit }}</button>
+        </div>
+      </form>
+    </div>
     {% endif %}
 
     {% if p.index != 1 %}

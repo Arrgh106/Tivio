@@ -387,6 +387,15 @@ fn items() -> impl Iterator<Item = &'static Item> {
         .flat_map(|g| g.items.iter())
 }
 
+/// The access keys of the page (TMDB, MDBList, Anime Skip, IntroDB), in
+/// page order.
+pub fn keys() -> impl Iterator<Item = &'static ServiceKey> {
+    items().filter_map(|i| match i {
+        Item::Key(k) => Some(k),
+        Item::Setting(_) => None,
+    })
+}
+
 /// A field offering one of the language lists (`languages.json`).
 fn is_language(field: &Field) -> bool {
     field.options_ref.is_some()
@@ -489,17 +498,6 @@ mod tests {
             .filter_map(|i| match i {
                 Item::Setting(s) => Some(s),
                 Item::Key(_) => None,
-            })
-    }
-
-    fn keys() -> impl Iterator<Item = &'static ServiceKey> {
-        sections()
-            .iter()
-            .flat_map(|(_, groups)| groups.iter())
-            .flat_map(|g| g.items.iter())
-            .filter_map(|i| match i {
-                Item::Key(k) => Some(k),
-                Item::Setting(_) => None,
             })
     }
 
