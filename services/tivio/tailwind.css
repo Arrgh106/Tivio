@@ -1033,9 +1033,11 @@
   .settings-column {
     @apply grid min-w-0 gap-6;
   }
-  /* A column left empty (one card, or all of a column's cards hidden):
-     the other one takes the full width. */
-  .settings-columns:has(> .settings-column:not(:has(> .settings-group:not([hidden])))) {
+  /* A column left empty (one card, a lopsided page, or all of a column's
+     cards hidden): the other one takes the full width. (:has() cannot be
+     nested, so each column is checked from the grid.) */
+  .settings-columns:not(:has(> .settings-column:first-child > .settings-group:not([hidden]))),
+  .settings-columns:not(:has(> .settings-column:last-child > .settings-group:not([hidden]))) {
     @apply 2xl:grid-cols-1;
   }
   .settings-column:not(:has(> .settings-group:not([hidden]))) {

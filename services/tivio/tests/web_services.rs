@@ -782,9 +782,20 @@ async fn tracking_tab() {
     assert!(!second.contains("settings-group"), "{second}");
     let css = include_str!("../assets/app.css");
     assert!(
-        css.contains(".settings-columns:has(>.settings-column:not(:has(>.settings-group:not([hidden])))){grid-template-columns:repeat(1,minmax(0,1fr))}"),
+        css.contains(".settings-columns:not(:has(>.settings-column:first-child>.settings-group:not([hidden]))),.settings-columns:not(:has(>.settings-column:last-child>.settings-group:not([hidden]))){grid-template-columns:repeat(1,minmax(0,1fr))}"),
         "rule for an empty column missing"
     );
+    // :has() cannot be nested: a browser drops such a rule entirely.
+    for (i, _) in css.match_indices(":has(") {
+        let inner = &css[i + 5..];
+        let end = inner.find('{').unwrap();
+        let close = inner[..end].find(')').unwrap();
+        assert!(
+            !inner[..close].contains(":has("),
+            "{}",
+            &css[i..i + 5 + end]
+        );
+    }
     assert!(
         html.contains(r#"aria-current="page">Tracking</a>"#),
         "{html}"
