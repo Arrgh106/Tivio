@@ -56,7 +56,7 @@
         {
           "label_de": "IntroDB",
           "label_en": "IntroDB",
-          "image": "introdb.png",
+          "monogram": "ID",
           "items": [
             { "key": "introdb" }
           ]

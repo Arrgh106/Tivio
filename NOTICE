@@ -32,9 +32,7 @@ endorsement by or affiliation with these providers:
 - animeskip.svg: Anime Skip logo, provided by the operator of this project;
   file unchanged, shown as an image before the name. The Anime Skip mark
   belongs to its owner.
-- introdb.png: IntroDB logo, provided by the operator of this project; file
-  unchanged, shown as an image before the name. The IntroDB mark belongs to
-  its owner.
+IntroDB is shown with a neutral letter badge.
 
 This distribution includes modified configuration derived from the Supabase
 self-hosted Docker distribution.

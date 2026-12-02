@@ -342,9 +342,9 @@ async fn shows_each_setting_once_with_device_hints() {
     let mdblist = &mdblist[..mdblist.find("</h3>").unwrap()];
     assert!(mdblist.ends_with("</svg>MDBList"), "{mdblist}");
     assert!(mdblist.contains(r#"fill="currentColor""#), "{mdblist}");
-    // Anime Skip and IntroDB: their logo files (served here, unchanged)
+    // Anime Skip: its logo file (served here, unchanged)
     // before the visible name, decorative for screen readers.
-    for (file, name) in [("animeskip.svg", "Anime Skip"), ("introdb.png", "IntroDB")] {
+    for (file, name) in [("animeskip.svg", "Anime Skip")] {
         let head = format!(
             r#"<h3 class="settings-group-title settings-group-brand"><img src="/manage/static/{}/logos/{file}?v="#,
             env!("CARGO_PKG_VERSION")
@@ -359,7 +359,11 @@ async fn shows_each_setting_once_with_device_hints() {
         let response = s.send(Request::get(src).body(Body::empty()).unwrap()).await;
         assert_eq!(response.status(), StatusCode::OK, "{src}");
     }
-    assert!(!html.contains("service-monogram"), "{html}");
+    // IntroDB: a neutral monogram before the visible name.
+    assert!(
+        html.contains(r#"<h3 class="settings-group-title settings-group-brand"><span class="service-monogram" aria-hidden="true">ID</span>IntroDB</h3>"#),
+        "{html}"
+    );
     assert!(
         !html.contains(r#"<h3 class="settings-group-title">"#),
         "{html}"

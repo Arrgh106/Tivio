@@ -613,7 +613,7 @@ mod tests {
                 ("TMDB", "logo"),
                 ("MDBList", "icon"),
                 ("Anime Skip", "animeskip.svg"),
-                ("IntroDB", "introdb.png"),
+                ("IntroDB", "ID"),
                 ("Trakt", "logo"),
             ]
         );

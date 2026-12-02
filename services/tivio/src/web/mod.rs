@@ -129,11 +129,6 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../assets/logos/animeskip.svg"),
     ),
     (
-        "logos/introdb.png",
-        "image/png",
-        include_bytes!("../../assets/logos/introdb.png"),
-    ),
-    (
         "fonts/InterVariable.woff2",
         "font/woff2",
         include_bytes!("../../assets/fonts/InterVariable.woff2"),
@@ -401,7 +396,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(files, ["animeskip.svg", "introdb.png"]);
+        assert_eq!(files, ["animeskip.svg"]);
         for file in files {
             let name = format!("logos/{file}");
             let (_, content_type, bytes) = ASSETS
