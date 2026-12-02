@@ -1145,6 +1145,9 @@
   .sync-diag-value {
     @apply min-w-0 text-sm break-words text-soft sm:max-w-[50%] sm:text-right;
   }
+  .sync-diag-more {
+    @apply text-[0.8125rem] text-muted;
+  }
   .sync-diag-json {
     @apply font-mono text-xs break-all;
   }

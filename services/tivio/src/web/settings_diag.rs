@@ -22,9 +22,16 @@
 //! Values: on/off as „An“/„Aus“, text as is, `null` and empty text as
 //! „–“.
 //!
-//! Secrets are never shown: access keys mirrored in the snapshot
-//! (`credentials`) and every value whose path has a segment that looks like
-//! one ([`looks_secret`]) show only „hinterlegt“.
+//! Secrets are never shown, only „hinterlegt“: access keys mirrored in the
+//! snapshot (`credentials`), every value whose path has a segment that
+//! looks like one ([`looks_secret`]), lists and objects holding such a key,
+//! and text that looks like access data ([`text_secret`]: JSON text with
+//! such a key, `token=`, `Bearer `, `user:pass@` in URLs, long random
+//! strings in URLs …). When in doubt it is masked.
+//!
+//! At most [`MAX_ROWS`] values are listed (the rest is counted). A feature
+//! the schema does not store as payload but whose value is the text of a
+//! JSON object is read like a payload.
 
 use std::collections::HashSet;
 
@@ -37,6 +44,25 @@ use crate::settings_schema::{Kind, Platform, Schema, Storage, number_text, servi
 const VALUE_MAX_CHARS: usize = 120;
 /// Nesting below a setting shown as dot paths; deeper objects as JSON.
 const MAX_DEPTH: usize = 6;
+/// Most values listed.
+pub(super) const MAX_ROWS: usize = 500;
+/// Shortest run of letters and digits in a URL (or a whole text without
+/// spaces) taken for a random key.
+const RANDOM_MIN_CHARS: usize = 20;
+/// Parts of a text (lower case) that mark access data.
+const SECRET_TEXT: &[&str] = &[
+    "token=",
+    "key=",
+    "apikey",
+    "access_token",
+    "refresh_token",
+    "bearer ",
+    "secret=",
+    "password=",
+    "passwd=",
+    "auth=",
+    "authorization",
+];
 /// Parts of a path segment (lower case, without `_`/`-`) that mark a
 /// secret.
 const SECRET_PARTS: &[&str] = &[
@@ -71,8 +97,23 @@ struct Leaf<'b> {
     value: &'b Value,
 }
 
+/// The diagnosis of a snapshot: the first [`MAX_ROWS`] values by path and
+/// how many there are in all.
+#[derive(Debug, Default)]
+pub(super) struct Diagnosis {
+    pub(super) entries: Vec<DiagEntry>,
+    pub(super) total: usize,
+}
+
+impl Diagnosis {
+    /// Values not listed.
+    pub(super) fn more(&self) -> usize {
+        self.total - self.entries.len()
+    }
+}
+
 /// The diagnosis of `blob`, `platform`'s snapshot, sorted by path.
-pub(super) fn entries(platform: Platform, blob: &Value, t: &Texts, lang: Lang) -> Vec<DiagEntry> {
+pub(super) fn entries(platform: Platform, blob: &Value, t: &Texts, lang: Lang) -> Diagnosis {
     let schema = platform.schema();
     let mut leaves = Vec::new();
     let mut parsed = Vec::new();
@@ -87,7 +128,15 @@ pub(super) fn entries(platform: Platform, blob: &Value, t: &Texts, lang: Lang) -
                                 Some(object) => parsed.push((feature.as_str(), object)),
                                 None => flatten(feature, feature.clone(), value, 0, &mut leaves),
                             },
-                            storage => feature_leaves(storage, feature, value, &mut leaves),
+                            storage => match value {
+                                Value::String(_) => match payload_object(value) {
+                                    Some(object) => parsed.push((feature.as_str(), object)),
+                                    None => {
+                                        flatten(feature, feature.clone(), value, 0, &mut leaves)
+                                    }
+                                },
+                                _ => feature_leaves(storage, feature, value, &mut leaves),
+                            },
                         }
                     }
                 }
@@ -104,13 +153,19 @@ pub(super) fn entries(platform: Platform, blob: &Value, t: &Texts, lang: Lang) -
         }
     }
     let written = written_along(platform, schema);
-    let mut out: Vec<DiagEntry> = leaves
+    let mut shown: Vec<Leaf<'_>> = leaves
         .into_iter()
         .filter(|leaf| !covered(platform, schema, &written, &leaf.setting))
-        .map(|leaf| entry(platform, schema, &leaf, t, lang))
         .collect();
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    out
+    shown.sort_by(|a, b| a.path.cmp(&b.path));
+    Diagnosis {
+        total: shown.len(),
+        entries: shown
+            .iter()
+            .take(MAX_ROWS)
+            .map(|leaf| entry(platform, schema, leaf, t, lang))
+            .collect(),
+    }
 }
 
 /// The count sentence („{n} synchronisierte Einstellungen …“).
@@ -217,7 +272,7 @@ fn entry(platform: Platform, schema: &Schema, leaf: &Leaf<'_>, t: &Texts, lang: 
             .iter()
             .any(|c| c.paths().any(|p| p == leaf.setting))
         || leaf.path.split('.').any(looks_secret)
-        || has_secret_key(leaf.value);
+        || holds_secret(leaf.value);
     let (value, code) = if secret {
         let empty = match leaf.value {
             Value::Null => true,
@@ -248,14 +303,92 @@ pub(super) fn looks_secret(segment: &str) -> bool {
     SECRET_PARTS.iter().any(|part| normal.contains(part))
 }
 
-/// Whether a list or object holds a key that looks like a secret.
-fn has_secret_key(value: &Value) -> bool {
+/// Whether a value holds a secret: a list or object with a key that looks
+/// like one, or text (also inside) that looks like access data.
+fn holds_secret(value: &Value) -> bool {
     match value {
-        Value::Object(map) => map
-            .iter()
-            .any(|(k, v)| looks_secret(k) || has_secret_key(v)),
-        Value::Array(items) => items.iter().any(has_secret_key),
+        Value::Object(map) => map.iter().any(|(k, v)| looks_secret(k) || holds_secret(v)),
+        Value::Array(items) => items.iter().any(holds_secret),
+        Value::String(text) => text_secret(text),
         _ => false,
+    }
+}
+
+/// Whether a text looks like access data: JSON text holding a secret (or,
+/// not parseable, naming one), credentials in a query or header, a URL with
+/// `user:pass@` or with a long random part (add-on URLs carry keys in their
+/// path), or a long random string by itself.
+pub(super) fn text_secret(text: &str) -> bool {
+    let text = text.trim();
+    if text.starts_with('{') || text.starts_with('[') {
+        match serde_json::from_str::<Value>(text) {
+            Ok(value @ (Value::Object(_) | Value::Array(_))) => {
+                if holds_secret(&value) {
+                    return true;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => {
+                if looks_secret(text) {
+                    return true;
+                }
+            }
+        }
+    }
+    let lower = text.to_lowercase();
+    if SECRET_TEXT.iter().any(|part| lower.contains(part)) {
+        return true;
+    }
+    for (at, _) in text.match_indices("://") {
+        let rest = &text[at + 3..];
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let url = &rest[..end];
+        let host_end = url.find(['/', '?', '#']).unwrap_or(url.len());
+        if url[..host_end].contains('@') || random_run(&url[host_end..]) {
+            return true;
+        }
+    }
+    !text.contains(char::is_whitespace) && random_run(text)
+}
+
+/// Whether `text` has a run of at least [`RANDOM_MIN_CHARS`] letters,
+/// digits, `-` and `_` with both letters and digits (a key, a token, an id).
+fn random_run(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .any(|run| {
+            run.len() >= RANDOM_MIN_CHARS
+                && run.chars().any(|c| c.is_ascii_digit())
+                && run.chars().any(|c| c.is_ascii_alphabetic())
+        })
+}
+
+/// Compact JSON of `value`, shortened, without serializing more than is
+/// shown.
+fn compact_json(value: &Value) -> String {
+    struct Capped(Vec<u8>);
+    impl std::io::Write for Capped {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let room = (VALUE_MAX_CHARS * 4 + 4).saturating_sub(self.0.len());
+            if room == 0 {
+                return Err(std::io::Error::other("full"));
+            }
+            let n = room.min(bytes.len());
+            self.0.extend_from_slice(&bytes[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut out = Capped(Vec::new());
+    let complete = serde_json::to_writer(&mut out, value).is_ok();
+    let text = String::from_utf8_lossy(&out.0);
+    if complete {
+        shorten(&text)
+    } else {
+        let mut cut: String = text.chars().take(VALUE_MAX_CHARS - 1).collect();
+        cut.push('…');
+        cut
     }
 }
 
@@ -275,7 +408,7 @@ fn value_text(value: &Value, t: &Texts, lang: Lang) -> (String, bool) {
         }
         Value::String(s) if s.trim().is_empty() => ("–".to_owned(), false),
         Value::String(s) => (shorten(s), false),
-        other => (shorten(&other.to_string()), true),
+        other => (compact_json(other), true),
     }
 }
 
@@ -412,7 +545,7 @@ mod tests {
                 }
             }
         });
-        let e = entries(Platform::Tv, &blob, de(), Lang::De);
+        let e = entries(Platform::Tv, &blob, de(), Lang::De).entries;
         let paths: Vec<&str> = e.iter().map(|e| e.path.as_str()).collect();
         // Edited here, written along, or on Services: not listed.
         for gone in [
@@ -486,7 +619,7 @@ mod tests {
                 "custom_poster_url_pattern": ""
             }
         });
-        let e = entries(Platform::Mobile, &blob, de(), Lang::De);
+        let e = entries(Platform::Mobile, &blob, de(), Lang::De).entries;
         let paths: Vec<&str> = e.iter().map(|e| e.path.as_str()).collect();
         for gone in [
             "poster_card_style_settings_payload.widthDp",
@@ -536,13 +669,106 @@ mod tests {
     }
 
     #[test]
+    fn json_text_with_secrets_is_masked() {
+        let blob = json!({
+            "version": 4,
+            "features": {
+                // (A) An unknown feature holding JSON text: read like a
+                // payload, the token masked, the rest shown.
+                "xyz_settings_payload": "{\"accessToken\":\"tok-geheim\",\"mode\":\"fast\"}",
+                // (B) A known payload feature that is no JSON object.
+                "trakt_settings_payload": "[{\"refresh\":\"rt-geheim\",\"access_token\":\"at-geheim\"}]",
+                "player_settings": {
+                    // (C) A typed value with JSON text holding a token.
+                    "future_blob": {"type": "string", "value": "{\"session\":{\"token\":\"t-geheim\"}}"},
+                    // Not JSON, but starts like it and names a secret.
+                    "future_broken": {"type": "string", "value": "{token: geheim"},
+                    "future_plain": {"type": "string", "value": "{\"mode\":\"none\"}"}
+                }
+            }
+        });
+        let e = entries(Platform::Mobile, &blob, de(), Lang::De).entries;
+        assert_eq!(
+            find(&e, "xyz_settings_payload.accessToken").unwrap().value,
+            "hinterlegt"
+        );
+        assert_eq!(find(&e, "xyz_settings_payload.mode").unwrap().value, "fast");
+        assert_eq!(
+            find(&e, "trakt_settings_payload").unwrap().value,
+            "hinterlegt"
+        );
+        assert_eq!(
+            find(&e, "player_settings.future_blob").unwrap().value,
+            "hinterlegt"
+        );
+        assert_eq!(
+            find(&e, "player_settings.future_broken").unwrap().value,
+            "hinterlegt"
+        );
+        assert_eq!(
+            find(&e, "player_settings.future_plain").unwrap().value,
+            "{\"mode\":\"none\"}"
+        );
+        assert!(!format!("{e:?}").contains("geheim"), "{e:?}");
+    }
+
+    #[test]
+    fn access_data_in_text_is_masked() {
+        for secret in [
+            "https://api.example.com/list?token=abc",
+            "https://example.com/x?api_key=1",
+            "Bearer abc.def",
+            "https://user:pass@media.example.com/feed",
+            "https://torrentio.strem.fun/realdebrid=AB12CD34EF56GH78IJ90/manifest.json",
+            "https://addon.example.com/3f2a9c1e-7b4d-4e8a-9f00-123456789abc/manifest.json",
+            "x1y2z3a4b5c6d7e8f9g0h1i2",
+            "[{\"url\":\"https://a.example/k/0123456789abcdefghij/manifest.json\"}]",
+        ] {
+            assert!(text_secret(secret), "{secret}");
+        }
+        for plain in [
+            "WHITE",
+            "none",
+            "https://v3-cinemeta.strem.io/manifest.json",
+            "Ein ganz normaler Satz mit Wörtern.",
+            "{\"mode\":\"none\"}",
+            "2160p",
+        ] {
+            assert!(!text_secret(plain), "{plain}");
+        }
+    }
+
+    #[test]
+    fn many_values_are_capped_and_lists_shortened() {
+        let mut many = serde_json::Map::new();
+        for i in 0..(MAX_ROWS + 7) {
+            many.insert(format!("k{i:04}"), json!(i));
+        }
+        let big: Vec<Value> = (0..100_000).map(|i| json!(format!("eintrag{i}"))).collect();
+        many.insert("a_list".to_owned(), Value::Array(big));
+        let blob = json!({"features": {"unknown_feature": Value::Object(many)}});
+        let d = entries(Platform::Tv, &blob, de(), Lang::De);
+        assert_eq!(d.total, MAX_ROWS + 8);
+        assert_eq!(d.entries.len(), MAX_ROWS);
+        assert_eq!(d.more(), 8);
+        let list = &d.entries[0];
+        assert_eq!(list.path, "unknown_feature.a_list");
+        assert_eq!(list.value.chars().count(), VALUE_MAX_CHARS);
+        assert!(list.value.starts_with("[\"eintrag0\",") && list.value.ends_with('…'));
+    }
+
+    #[test]
     fn nothing_outside_the_editor_lists_nothing() {
         let blob = json!({
             "version": 1,
             "features": {"theme_settings": {"selected_theme": {"type": "string", "value": "OCEAN"}}}
         });
-        assert!(entries(Platform::Tv, &blob, de(), Lang::De).is_empty());
-        assert!(entries(Platform::Tv, &json!({}), de(), Lang::De).is_empty());
+        assert!(
+            entries(Platform::Tv, &blob, de(), Lang::De)
+                .entries
+                .is_empty()
+        );
+        assert!(entries(Platform::Tv, &json!({}), de(), Lang::De).total == 0);
         assert_eq!(
             summary(de(), 1),
             "1 synchronisierte Einstellung bleibt außerhalb dieses Editors erhalten."

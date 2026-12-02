@@ -118,6 +118,9 @@
       <span class="sync-diag-value{% if e.code %} sync-diag-json{% endif %}">{{ e.value }}</span>
     </li>
     {% endfor %}
+    {% if let Some(more) = diagnostics_more %}
+    <li class="sync-diag-row sync-diag-more">{{ more }}</li>
+    {% endif %}
   </ul>
 </details>
 {% endif %}

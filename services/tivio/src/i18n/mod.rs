@@ -723,6 +723,8 @@ pub struct Texts {
     pub settings_diag_count_one: &'static str,
     pub settings_diag_count_many: &'static str,
     pub settings_diag_stored: &'static str,
+    /// Values beyond the listed ones (`{n}`).
+    pub settings_diag_more: &'static str,
     /// Services page: subtitle (`{name}`: profile), tabs, marks beside a
     /// setting, the TMDB key note, a device without snapshot, a conflict
     /// (`{devices}`: the devices not saved).

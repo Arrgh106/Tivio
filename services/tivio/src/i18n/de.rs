@@ -700,6 +700,7 @@ pub const TEXTS: Texts = Texts {
     settings_diag_count_one: "1 synchronisierte Einstellung bleibt außerhalb dieses Editors erhalten.",
     settings_diag_count_many: "{n} synchronisierte Einstellungen bleiben außerhalb dieses Editors erhalten.",
     settings_diag_stored: "hinterlegt",
+    settings_diag_more: "… und {n} weitere",
     services_subtitle: "{name} – Integrationen und Tracking, gemeinsam für TV und Handy.",
     services_integrations: "Integrationen",
     services_tracking: "Tracking",

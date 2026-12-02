@@ -700,6 +700,7 @@ pub const TEXTS: Texts = Texts {
     settings_diag_count_one: "1 synced setting is preserved outside this editor.",
     settings_diag_count_many: "{n} synced settings are preserved outside this editor.",
     settings_diag_stored: "stored",
+    settings_diag_more: "… and {n} more",
     services_subtitle: "{name} – integrations and tracking, shared by TV and phone.",
     services_integrations: "Integrations",
     services_tracking: "Tracking",

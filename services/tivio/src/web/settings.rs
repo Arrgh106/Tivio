@@ -73,6 +73,7 @@ use crate::settings_schema::{
 };
 use crate::sync_api::SyncError;
 use crate::time;
+use axum::http::HeaderMap;
 
 const TV_BASE: &str = "/manage/tv-einstellungen";
 const MOBILE_BASE: &str = "/manage/mobil-einstellungen";
@@ -83,14 +84,26 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
             TV_BASE,
-            get(|req, Query(view)| show(req, Platform::Tv, view))
-                .post(|req, Query(view), Form(form)| save(req, Platform::Tv, view, form)),
+            get(|req, headers: HeaderMap, Query(view)| {
+                show(req, Platform::Tv, view, swapped(&headers))
+            })
+            .post(|req, Query(view), Form(form)| save(req, Platform::Tv, view, form)),
         )
         .route(
             MOBILE_BASE,
-            get(|req, Query(view)| show(req, Platform::Mobile, view))
-                .post(|req, Query(view), Form(form)| save(req, Platform::Mobile, view, form)),
+            get(|req, headers: HeaderMap, Query(view)| {
+                show(req, Platform::Mobile, view, swapped(&headers))
+            })
+            .post(|req, Query(view), Form(form)| save(req, Platform::Mobile, view, form)),
         )
+}
+
+/// A request of the live search (htmx): the response only replaces the
+/// results, tabs and header buttons (`hx-select`), so the diagnosis below
+/// them is not needed. A history restore (`HX-History-Restore-Request`)
+/// shows the whole page.
+fn swapped(headers: &HeaderMap) -> bool {
+    headers.contains_key("hx-request") && !headers.contains_key("hx-history-restore-request")
 }
 
 fn base(platform: Platform) -> &'static str {
@@ -204,10 +217,11 @@ impl Submitted {
     }
 }
 
-async fn show(req: SyncRequest, platform: Platform, view: View) -> Response {
+async fn show(req: SyncRequest, platform: Platform, view: View, swapped: bool) -> Response {
     let api = req.api();
     let response = match Ctx::load(&req, &api, platform).await {
-        Ok(ctx) => {
+        Ok(mut ctx) => {
+            ctx.diagnose = !swapped;
             let notice = view.gespeichert.is_some().then_some(ctx.t().settings_saved);
             ctx.render(&view, StatusCode::OK, &Shown::Stored, notice, None)
                 .await
@@ -246,6 +260,8 @@ struct Ctx<'a> {
     platform: Platform,
     schema: &'static Schema,
     snapshot: Snapshot,
+    /// Render the sync diagnosis (not for the live search).
+    diagnose: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -269,6 +285,7 @@ impl<'a> Ctx<'a> {
             platform,
             schema: platform.schema(),
             snapshot,
+            diagnose: true,
         })
     }
 
@@ -618,7 +635,11 @@ impl<'a> Ctx<'a> {
             q: query.clone(),
             gespeichert: None,
         };
-        let diagnostics = settings_diag::entries(self.platform, &self.snapshot.blob, t, lang);
+        let diagnosis = if self.diagnose {
+            settings_diag::entries(self.platform, &self.snapshot.blob, t, lang)
+        } else {
+            settings_diag::Diagnosis::default()
+        };
         let body = layout::render(&SettingsTemplate {
             t,
             csrf: &self.page.account.csrf,
@@ -650,8 +671,12 @@ impl<'a> Ctx<'a> {
             },
             notice,
             error,
-            diagnostics_summary: settings_diag::summary(t, diagnostics.len()),
-            diagnostics,
+            diagnostics_summary: settings_diag::summary(t, diagnosis.total),
+            diagnostics_more: match diagnosis.more() {
+                0 => None,
+                n => Some(t.settings_diag_more.replace("{n}", &n.to_string())),
+            },
+            diagnostics: diagnosis.entries,
         });
         self.page.frame(status, body)
     }
@@ -1627,6 +1652,8 @@ struct SettingsTemplate<'a> {
     /// section is left out when empty.
     diagnostics: Vec<DiagEntry>,
     diagnostics_summary: String,
+    /// „… und N weitere“ beyond [`settings_diag::MAX_ROWS`].
+    diagnostics_more: Option<String>,
 }
 
 #[cfg(test)]

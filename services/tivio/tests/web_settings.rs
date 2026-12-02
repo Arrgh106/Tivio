@@ -625,6 +625,40 @@ async fn mobile_diagnosis_reads_payloads() {
     assert!(section.contains(">stored<"), "{section}");
 }
 
+/// The live search (htmx) swaps only the results: no diagnosis is
+/// computed for it; a history restore gets the whole page.
+#[tokio::test]
+async fn live_search_skips_the_diagnosis() {
+    let Some(s) = setup("live_search_skips_the_diagnosis").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob())).await;
+
+    let get = |headers: &[(&str, &str)]| {
+        let mut request =
+            Request::get(format!("{TV}?profil=1&q=Thema")).header(header::COOKIE, &s.b.cookie);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.body(Body::empty()).unwrap()
+    };
+    let html = body_text(s.send(get(&[("hx-request", "true")])).await).await;
+    assert!(html.contains(r#"<div id="settings-results""#), "{html}");
+    assert!(!html.contains("sync-diag"), "{html}");
+    let html = body_text(
+        s.send(get(&[
+            ("hx-request", "true"),
+            ("hx-history-restore-request", "true"),
+        ]))
+        .await,
+    )
+    .await;
+    diagnosis(&html);
+    let html = body_text(s.send(get(&[])).await).await;
+    diagnosis(&html);
+}
+
 #[tokio::test]
 async fn without_values_outside_the_editor_no_diagnosis() {
     let Some(s) = setup("without_values_outside_the_editor_no_diagnosis").await else {
