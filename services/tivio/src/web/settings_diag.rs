@@ -22,8 +22,8 @@
 //! What is shown is decided by an allowlist alone, never by guessing
 //! whether something looks secret:
 //! - values: on/off as „An“/„Aus“, numbers, `null` and empty text as „–“,
-//!   and short harmless text ([`harmless`]: enums, language codes, colors
-//!   like `#FFFFFFFF`). Any other text, list or object is summarized
+//!   and short harmless text ([`harmless`]: enums, language codes, times
+//!   like `12:30`, colors like `#FFFFFFFF`). Any other text, list or object is summarized
 //!   („Text (N Zeichen)“, „Liste (N Einträge)“, „Objekt (N Felder)“),
 //!   never shown, nor serialized;
 //! - path segments: only identifiers ([`identifier`]); any other key (an
@@ -60,18 +60,26 @@ const OPAQUE: &str = "[…]";
 const MAX_DEPTH: usize = 6;
 /// Most values listed.
 pub(super) const MAX_ROWS: usize = 500;
-/// Parts of a path segment (lower case, without `_`/`-`) that mark a
-/// secret.
+/// Parts of a name (lower case, separators removed) that mark a secret
+/// wherever they occur: long enough not to hit ordinary words.
 const SECRET_PARTS: &[&str] = &[
-    "key",
     "token",
     "secret",
     "password",
     "passwd",
-    "clientid",
-    "auth",
+    "passphrase",
     "credential",
     "cookie",
+    "signature",
+    "session",
+    "apikey",
+    "clientid",
+];
+/// Words of a name (split at `_`, `-`, `.` and camelCase, lower case) that
+/// mark a secret as a whole word or at its end (`apikey`, `oauth`): short,
+/// so `pin` does not hit `tone_mapping`.
+const SECRET_WORDS: &[&str] = &[
+    "key", "keys", "auth", "pin", "pins", "pass", "pwd", "sid", "sig", "otp", "hash", "login",
 ];
 
 /// One value of the diagnosis.
@@ -242,15 +250,29 @@ fn key_run(run: &str) -> bool {
         && run.chars().any(char::is_alphabetic)
 }
 
-/// Whether a text is shown as is: at most [`TEXT_MAX_CHARS`] characters,
-/// only ASCII letters, digits, blanks and `_.,:+#()-` (so no `/`, `@` or
-/// `://`), and no word that looks like a key ([`key_run`]).
+/// Whether a text is shown as is: a time like `12:30`, or at most
+/// [`TEXT_MAX_CHARS`] characters, only ASCII letters, digits, blanks and
+/// `_.,+#()-` (so no `/`, `@`, `:` or `://`), and no word that looks like a
+/// key ([`key_run`]).
 pub(super) fn harmless(text: &str) -> bool {
-    text.chars().count() <= TEXT_MAX_CHARS
-        && text
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || " _.,:+#()-".contains(c))
-        && !text.split(' ').any(key_run)
+    clock_time(text)
+        || (text.chars().count() <= TEXT_MAX_CHARS
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || " _.,+#()-".contains(c))
+            && !text.split(' ').any(key_run))
+}
+
+/// `H:MM`, `HH:MM` or `HH:MM:SS`.
+fn clock_time(text: &str) -> bool {
+    let mut parts = text.split(':');
+    let Some(hours) = parts.next() else {
+        return false;
+    };
+    let digits =
+        |s: &str, min: usize| (min..=2).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    let rest: Vec<&str> = parts.collect();
+    digits(hours, 1) && (1..=2).contains(&rest.len()) && rest.iter().all(|p| digits(p, 2))
 }
 
 /// Non-empty objects become dot paths down to their values; a key that is
@@ -364,15 +386,52 @@ fn entry(platform: Platform, schema: &Schema, leaf: &Leaf<'_>, t: &Texts, lang: 
     }
 }
 
-/// Whether a path segment looks like it names a secret (case-insensitive,
-/// `_`/`-` ignored, as part of the segment: `apiKey`, `access_token` …).
+/// Whether a name looks like it names a secret: one of [`SECRET_PARTS`]
+/// anywhere in it (case and separators ignored: `access_token`,
+/// `clientId`), or a word ending in one of [`SECRET_WORDS`] (`apiKey`,
+/// `parental_pin`, `oauth`). A secret's value is never shown, also not a
+/// number or on/off.
 pub(super) fn looks_secret(segment: &str) -> bool {
     let normal: String = segment
         .chars()
-        .filter(|c| *c != '_' && *c != '-')
-        .flat_map(char::to_lowercase)
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
         .collect();
     SECRET_PARTS.iter().any(|part| normal.contains(part))
+        || name_words(segment)
+            .iter()
+            .any(|word| SECRET_WORDS.iter().any(|w| word.ends_with(w)))
+}
+
+/// The words of a name, lower case: split at anything but ASCII letters
+/// and digits and at camelCase (`tmdbAPIKey` → tmdb, api, key).
+fn name_words(name: &str) -> Vec<String> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut words = Vec::new();
+    let mut word = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if !c.is_ascii_alphanumeric() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            continue;
+        }
+        if c.is_ascii_uppercase() && !word.is_empty() {
+            let prev = chars[i - 1];
+            let next_lower = chars.get(i + 1).is_some_and(char::is_ascii_lowercase);
+            if prev.is_ascii_lowercase()
+                || prev.is_ascii_digit()
+                || (prev.is_ascii_uppercase() && next_lower)
+            {
+                words.push(std::mem::take(&mut word));
+            }
+        }
+        word.push(c.to_ascii_lowercase());
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
 }
 
 /// The value as shown, and whether that is a summary.
@@ -502,8 +561,68 @@ mod tests {
         ] {
             assert!(looks_secret(s), "{s}");
         }
-        for s in ["subtitle_size", "selected_theme", "player_settings"] {
+        for s in [
+            "subtitle_size",
+            "selected_theme",
+            "player_settings",
+            "tone_mapping_mode",
+            "keep_playing",
+            "spinner_style",
+        ] {
             assert!(!looks_secret(s), "{s}");
+        }
+        for s in [
+            "pin",
+            "parental_pin",
+            "pwd",
+            "pass",
+            "login",
+            "sid",
+            "sig",
+            "signature",
+            "hash",
+            "otp",
+            "session_id",
+            "credentials",
+            "cookie",
+            "tmdbAPIKey",
+            "x-api-key",
+            "accountPin",
+        ] {
+            assert!(looks_secret(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn secret_names_hide_any_value() {
+        let blob = json!({"features": {"unknown_feature": {
+            "pin": "1234",
+            "parental_pin": 4711,
+            "pwd": "hunter2",
+            "login": "admin:Geheim1",
+            "sid": "abcdefghijklmnop",
+            "otp_enabled": true,
+            "tone_mapping_mode": "HDR",
+            "quiet_from": "22:30",
+            "label": "a:b"
+        }}});
+        let e = entries(Platform::Tv, &blob, de(), Lang::De).entries;
+        let value = |key: &str| {
+            find(&e, &format!("unknown_feature.{key}"))
+                .unwrap()
+                .value
+                .clone()
+        };
+        for key in ["pin", "parental_pin", "pwd", "login", "sid", "otp_enabled"] {
+            assert_eq!(value(key), "hinterlegt", "{key}");
+        }
+        assert_eq!(value("tone_mapping_mode"), "HDR");
+        assert_eq!(value("quiet_from"), "22:30");
+        // A colon outside a time: not shown.
+        assert_eq!(value("label"), "Text (3 Zeichen)");
+        let text = format!("{e:?}");
+        for secret in ["1234", "4711", "hunter2", "Geheim1", "abcdefghijklmnop"] {
+            assert!(!text.contains(secret), "{secret}: {text}");
         }
     }
 
@@ -712,6 +831,8 @@ mod tests {
             "1.5x",
             "Ein ganz normaler Satz (kurz)",
             "HEVC, AV1 + H264",
+            "7:05",
+            "22:30:00",
         ] {
             assert!(harmless(shown), "{shown}");
         }
@@ -729,6 +850,8 @@ mod tests {
             "3f2a9c1e7b4d4e8a",
             "3f2a9c1e-7b4d-4e8a-9f00-123456789abc",
             "token=abc",
+            "admin:Geheim1",
+            "12:345",
             // Too long, or not ASCII.
             &"a".repeat(41),
             "Wörter",
