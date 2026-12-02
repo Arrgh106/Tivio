@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-19) against one database:
+# Checks the tivio schema (migrations 12-21) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -278,13 +278,13 @@ BEGIN
   END IF;
 END $$;
 
--- A push naming the managed URL changes only enabled and sort_order.
+-- A push naming the managed URL changes nothing of the managed row (migration 21).
 SELECT public.sync_push_addons('[{"url":"https://m/manifest.json","name":"x","enabled":false,"sort_order":9}]'::jsonb, 2);
 DO $$
 BEGIN
   IF (SELECT count(*) FROM public.addons WHERE profile_id = 2 AND url = 'https://m/manifest.json'
-        AND enabled = false AND sort_order = 9 AND name = 'Managed' AND managed_by = 'tivio') <> 1 THEN
-    RAISE EXCEPTION 'FAIL managed add-on row was overwritten beyond enabled/sort_order';
+        AND enabled = true AND sort_order = 0 AND name = 'Managed' AND managed_by = 'tivio') <> 1 THEN
+    RAISE EXCEPTION 'FAIL managed add-on row followed the app push';
   END IF;
   IF (SELECT count(*) FROM public.addons WHERE profile_id = 2 AND url = 'https://a/manifest.json') <> 0 THEN
     RAISE EXCEPTION 'FAIL unmanaged add-on not in the push survived the second push';
@@ -294,5 +294,85 @@ RESET ROLE;
 ROLLBACK;
 SQL
 ok "managed add-on rows protected from sync_push_addons"
+
+# 8. Tivio-Addon fest an erster Stelle (migration 21): the managed row is
+#    always enabled at sort_order 0, the other rows of the profile follow
+#    from 1 without gaps, whatever the app pushes.
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-0000000000c2', 'tivio-c2@example.test');
+INSERT INTO public.addons (user_id, profile_id, url, name, enabled, sort_order, managed_by) VALUES
+  ('00000000-0000-0000-0000-0000000000c2', 2, 'https://m/manifest.json', 'Managed', true, 1, 'tivio'),
+  ('00000000-0000-0000-0000-0000000000c2', 2, 'https://cat/manifest.json', 'Cat', true, 0, NULL),
+  ('00000000-0000-0000-0000-0000000000c2', 2, 'https://subs/manifest.json', 'Subs', true, 2, NULL);
+
+CREATE FUNCTION pg_temp.expect_order(p_m integer, p_cat integer, p_subs integer, p_step text) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF (SELECT count(*) FROM public.addons
+       WHERE user_id = '00000000-0000-0000-0000-0000000000c2' AND profile_id = 2
+         AND url = 'https://m/manifest.json' AND managed_by = 'tivio'
+         AND enabled = true AND sort_order = p_m AND name = 'Managed') <> 1
+     OR (SELECT sort_order FROM public.addons
+          WHERE user_id = '00000000-0000-0000-0000-0000000000c2' AND profile_id = 2
+            AND url = 'https://cat/manifest.json') IS DISTINCT FROM p_cat
+     OR (SELECT sort_order FROM public.addons
+          WHERE user_id = '00000000-0000-0000-0000-0000000000c2' AND profile_id = 2
+            AND url = 'https://subs/manifest.json') IS DISTINCT FROM p_subs THEN
+    RAISE EXCEPTION 'FAIL %: expected managed %/true, cat %, subs %', p_step, p_m, p_cat, p_subs;
+  END IF;
+END $$;
+
+CREATE FUNCTION pg_temp.audit_rows() RETURNS integer
+LANGUAGE sql AS $$
+  SELECT count(*)::integer FROM public.sync_push_audit_logs
+   WHERE user_id = '00000000-0000-0000-0000-0000000000c2'
+$$;
+
+-- Existing data with the managed row behind another one.
+SELECT tivio.order_profile_addons('00000000-0000-0000-0000-0000000000c2', 2);
+SELECT pg_temp.expect_order(0, 1, 2, 'order_profile_addons');
+
+-- The app sends the managed row second and switched off, with another name.
+SELECT set_config('tivio.audit_before', pg_temp.audit_rows()::text, true);
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000c2', true);
+SET LOCAL ROLE authenticated;
+SELECT public.sync_push_addons('[{"url":"https://cat/manifest.json","name":"Katalog","sort_order":0},
+  {"url":"https://m/manifest.json","name":"x","enabled":false,"sort_order":1},
+  {"url":"https://subs/manifest.json","name":"Subs","sort_order":2}]'::jsonb, 2);
+RESET ROLE;
+SELECT pg_temp.expect_order(0, 1, 2, 'first push with the managed row second');
+DO $$
+BEGIN
+  IF pg_temp.audit_rows() <= current_setting('tivio.audit_before')::integer THEN
+    RAISE EXCEPTION 'FAIL the first push changed a name but wrote no audit row';
+  END IF;
+  PERFORM set_config('tivio.audit_before', pg_temp.audit_rows()::text, true);
+END $$;
+
+-- The same push again is an identical retry: no audit row.
+SET LOCAL ROLE authenticated;
+SELECT public.sync_push_addons('[{"url":"https://cat/manifest.json","name":"Katalog","sort_order":0},
+  {"url":"https://m/manifest.json","name":"x","enabled":false,"sort_order":1},
+  {"url":"https://subs/manifest.json","name":"Subs","sort_order":2}]'::jsonb, 2);
+RESET ROLE;
+SELECT pg_temp.expect_order(0, 1, 2, 'repeated push');
+DO $$
+BEGIN
+  IF pg_temp.audit_rows() <> current_setting('tivio.audit_before')::integer THEN
+    RAISE EXCEPTION 'FAIL the repeated identical push wrote an audit row';
+  END IF;
+END $$;
+
+-- A push without the managed row; equal sort_order keeps the array order.
+SET LOCAL ROLE authenticated;
+SELECT public.sync_push_addons('[{"url":"https://subs/manifest.json","name":"Subs","sort_order":0},
+  {"url":"https://cat/manifest.json","name":"Katalog","sort_order":0}]'::jsonb, 2);
+RESET ROLE;
+SELECT pg_temp.expect_order(0, 2, 1, 'push without the managed row');
+ROLLBACK;
+SQL
+ok "Tivio-Addon fest an erster Stelle"
 
 echo "tivio schema checks passed"
