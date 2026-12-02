@@ -1055,7 +1055,7 @@ pub(super) fn reapplied<'f>(
 }
 
 /// Whether the user changed `field` in a form that showed `originals`.
-fn user_changed(field: &Field, inputs: &[&str], originals: &[&str]) -> bool {
+pub(super) fn user_changed(field: &Field, inputs: &[&str], originals: &[&str]) -> bool {
     match field.kind {
         Kind::Bool => inputs.contains(&"1") != originals.contains(&"1"),
         Kind::Multi => {
@@ -1237,7 +1237,7 @@ struct SettingsTemplate<'a> {
     sections: Vec<SectionView>,
     static_prefix: &'static str,
     asset_version: &'static str,
-    pub(super) action: String,
+    action: String,
     reload: String,
     /// The form shows submitted values (refused save).
     edited: bool,

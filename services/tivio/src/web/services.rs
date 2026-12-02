@@ -33,7 +33,7 @@ use super::layout::{self, Nav};
 use super::settings::{
     CategoryTab, CredentialRows, FieldView, GroupView, KeyChange, Row, Shown, ShownOption,
     Snapshot, Submitted, credential_rows, field_view, key_change, message, push_keys, reapplied,
-    submitted_change,
+    submitted_change, user_changed,
 };
 use super::sync::{self, SyncPage, SyncRequest, UserApi};
 use crate::AppState;
@@ -309,7 +309,12 @@ impl<'a> Ctx<'a> {
                     } else {
                         field.note(lang)
                     },
-                    badge: None,
+                    // TMDB's key has its own note; IntroDB's only the
+                    // phone uses.
+                    badge: match (k.tmdb_note, k.credential(Platform::Tv)) {
+                        (false, None) => Some(t.services_phone_only),
+                        _ => None,
+                    },
                 }
             }
         };
@@ -325,6 +330,8 @@ impl<'a> Ctx<'a> {
         let mut changes: [Vec<(&Field, Value)>; 2] = [Vec::new(), Vec::new()];
         let mut keys: Vec<(&Credential, KeyChange)> = Vec::new();
         let mut errors = HashMap::new();
+        // The user changed a setting (even one every device already holds).
+        let mut user_changes = false;
         for name in &submitted.fields {
             if let Some(k) = key(name) {
                 let (credential, _) = key_definition(k);
@@ -347,9 +354,21 @@ impl<'a> Ctx<'a> {
             if field.readonly {
                 continue;
             }
-            let current = self.shown_value(s);
             let inputs = submitted.inputs(name);
-            let value = match submitted_change(field, &inputs, &current, lang, || s.choices()) {
+            // What the user changed in the form counts, not only what differs
+            // from the shown value: after a partial write (one device saved,
+            // the other refused) the shown value may already be the new one
+            // while the other device still needs it. Without the values the
+            // form was rendered with, compare with the shown value.
+            let parsed = match submitted.originals(name) {
+                Some(originals) if !user_changed(field, &inputs, &originals) => Ok(None),
+                Some(_) => schema::parse(field, &s.choices(), &inputs).map(Some),
+                None => {
+                    let current = self.shown_value(s);
+                    submitted_change(field, &inputs, &current, lang, || s.choices())
+                }
+            };
+            let value = match parsed {
                 Ok(Some(value)) => value,
                 Ok(None) => continue,
                 Err(e) => {
@@ -357,6 +376,7 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
             };
+            user_changes = true;
             for (i, platform) in DEVICES.into_iter().enumerate() {
                 if !self.snapshot(platform).present {
                     continue;
@@ -387,7 +407,7 @@ impl<'a> Ctx<'a> {
                 )
                 .await;
         }
-        if changes.iter().all(Vec::is_empty) && keys.is_empty() {
+        if !user_changes && keys.is_empty() {
             return Redirect::to(&self.view_url(section, false)).into_response();
         }
         let api = self.page.api;
@@ -395,12 +415,18 @@ impl<'a> Ctx<'a> {
         let touched: Vec<&str> = keys.iter().map(|(c, _)| c.provider.as_str()).collect();
         let mut conflicts = Vec::new();
         for (i, platform) in DEVICES.into_iter().enumerate() {
-            if changes[i].is_empty() {
+            let snapshot = self.snapshot(platform);
+            // With changed keys, keys an older app still mirrors in a
+            // snapshot are moved out of it, as the dashboard does on save.
+            let mirrored = !keys.is_empty()
+                && snapshot.present
+                && schema::has_credentials(platform.schema(), &snapshot.blob);
+            if changes[i].is_empty() && !mirrored {
                 continue;
             }
-            let snapshot = self.snapshot(platform);
             // The form was rendered from an older state: like a refused push.
-            if stands.get(platform) != snapshot.stand {
+            // (Only moving mirrored keys out writes nothing the user saw.)
+            if !changes[i].is_empty() && stands.get(platform) != snapshot.stand {
                 conflicts.push(platform);
                 continue;
             }
@@ -456,9 +482,16 @@ impl<'a> Ctx<'a> {
     }
 
     /// After a conflict: the user's changes on the current states, for
-    /// review; nothing is saved, access keys must be entered again.
+    /// review; nothing is saved, access keys must be entered again. The
+    /// changed settings keep the values the old form showed (`o:`): one
+    /// device may already hold the new value, the other still needs it.
     async fn reapply(self, view: &View, submitted: Submitted) -> Response {
-        let fresh = reapplied(&submitted, |name| setting(name).map(|s| s.shown_field()));
+        let mut fresh = reapplied(&submitted, |name| setting(name).map(|s| s.shown_field()));
+        for name in &fresh.fields {
+            if let Some(originals) = submitted.originals.get(name) {
+                fresh.originals.insert(name.clone(), originals.clone());
+            }
+        }
         let shown = Shown::Submitted(Box::new(fresh), HashMap::new());
         let stands = self.stands();
         self.render(

@@ -467,6 +467,10 @@ async fn keys_are_write_only_and_shared() {
     let introdb = after(&html, r#"name="feld" value="introdb""#, 2500);
     assert!(introdb.contains("Nicht gesetzt"), "{introdb}");
     assert!(!introdb.contains(r#"name="entfernen""#), "{introdb}");
+    // Only the phone uses IntroDB; TMDB's key has its note instead of a mark.
+    assert!(introdb.contains("nur Handy"), "{introdb}");
+    let tmdb_label = after(&html, r#"name="feld" value="tmdb""#, 900);
+    assert!(!tmdb_label.contains("nur Handy"), "{tmdb_label}");
     assert_eq!(
         html.matches("Gilt für alle Geräte und für Tivio.").count(),
         1,
@@ -927,4 +931,208 @@ async fn profile_switch_and_csrf() {
         ))
         .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+// ---------------------------------------------------------------------------
+// Fix-Runde 1: Teilerfolg nachschreiben, gespiegelte Schlüssel
+// ---------------------------------------------------------------------------
+
+const NEW_MOBILE_STAND: &str = "2026-11-29T08:00:00+00:00";
+
+/// [`mobile_blob`] after a save that turned TMDB on.
+fn mobile_blob_enabled() -> Value {
+    let mut blob = mobile_blob();
+    blob["features"]["tmdb_settings"]["tmdb_enabled"]["value"] = json!(true);
+    blob
+}
+
+#[tokio::test]
+async fn partial_write_is_completed_after_reapply() {
+    let Some(s) = setup("services_partial_write_is_completed_after_reapply").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+    s.push_answers("mobile", 200).await;
+    s.push_answers("tv", 409).await;
+    let form = |aktion: Option<&'static str>, stand_mobile: &'static str| {
+        let mut fields = vec![
+            ("stand_tv", TV_STAND),
+            ("stand_mobile", stand_mobile),
+            ("feld", "tmdb_enabled"),
+            ("o:tmdb_enabled", ""),
+            ("f:tmdb_enabled", "1"),
+        ];
+        if let Some(aktion) = aktion {
+            fields.push(("aktion", aktion));
+        }
+        fields
+    };
+    let response = s.send(s.b.post(SERVICES, &form(None, MOBILE_STAND))).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+
+    // Mobile now holds the change; TV does not.
+    s.gateway.reset().await;
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob()), TV_STAND).await;
+    s.blob("mobile", 1, Some(mobile_blob_enabled()), NEW_MOBILE_STAND)
+        .await;
+    s.credentials(json!([])).await;
+    s.push_answers("mobile", 200).await;
+    s.push_answers("tv", 200).await;
+
+    let response = s
+        .send(s.b.post(SERVICES, &form(Some("uebernehmen"), MOBILE_STAND)))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    // The old form's value travels on, so the change still counts.
+    assert!(html.contains(r#"name="o:tmdb_enabled" value="""#), "{html}");
+    assert!(
+        html.contains(r#"name="f:tmdb_enabled" value="1" checked"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(
+            r#"name="stand_mobile" value="{NEW_MOBILE_STAND}""#
+        )),
+        "{html}"
+    );
+    assert!(s.pushes().await.is_empty());
+
+    let response = s
+        .send(s.b.post(SERVICES, &form(None, NEW_MOBILE_STAND)))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(
+        location(&response).ends_with("&gespeichert=1"),
+        "{}",
+        location(&response)
+    );
+    let pushes = s.pushes().await;
+    assert_eq!(pushes.len(), 1, "{pushes:?}");
+    assert_eq!(pushes[0]["p_platform"], "tv");
+    assert_eq!(pushes[0]["p_expected_updated_at"], TV_STAND);
+    let mut expected = tv_blob();
+    expected["features"]["tmdb_settings"]["tmdb_enabled"]["value"] = json!(true);
+    assert_eq!(pushes[0]["p_settings_json"], expected);
+}
+
+#[tokio::test]
+async fn change_every_device_holds_is_reported_saved() {
+    let Some(s) = setup("services_change_every_device_holds_is_reported_saved").await else {
+        return;
+    };
+    s.profiles().await;
+    let mut tv = tv_blob();
+    tv["features"]["tmdb_settings"]["tmdb_enabled"]["value"] = json!(true);
+    s.blob("tv", 1, Some(tv), TV_STAND).await;
+    s.blob("mobile", 1, Some(mobile_blob_enabled()), MOBILE_STAND)
+        .await;
+    s.forbid_rpc(PUSH_BLOB).await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb_enabled"),
+                ("o:tmdb_enabled", ""),
+                ("f:tmdb_enabled", "1"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        "/manage/services?profil=1&kategorie=integrationen&gespeichert=1"
+    );
+}
+
+#[tokio::test]
+async fn removing_a_mirrored_key_cleans_the_snapshot() {
+    let Some(s) = setup("services_removing_a_mirrored_key_cleans_the_snapshot").await else {
+        return;
+    };
+    // An older TV app still mirrors the MDBList key in the snapshot.
+    let mut tv = tv_blob();
+    tv["features"]["mdblist_settings"] =
+        json!({"mdblist_api_key": {"type": "string", "value": "md-alt-1"}});
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv), TV_STAND).await;
+    s.blob("mobile", 1, Some(mobile_blob()), MOBILE_STAND).await;
+    s.credentials(json!([])).await;
+
+    let html = body_text(s.send(s.b.get(&format!("{SERVICES}?profil=1"))).await).await;
+    let row = after(&html, r#"name="feld" value="mdblist""#, 2500);
+    assert!(row.contains("Schlüssel hinterlegt"), "{row}");
+    assert!(!html.contains("md-alt-1"), "{html}");
+
+    // The key being removed is not seeded; the snapshot is written without
+    // it (guarded, nothing else changed); mobile mirrors nothing.
+    let mut stripped = tv_blob();
+    stripped["features"]["mdblist_settings"] = json!({});
+    Mock::given(method("POST"))
+        .and(path(format!("/rest/v1/rpc/{PUSH_BLOB}")))
+        .and(body_json(json!({
+            "p_profile_id": 1,
+            "p_settings_json": stripped,
+            "p_platform": "tv",
+            "p_expected_updated_at": TV_STAND
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!(TV_STAND)))
+        .expect(1)
+        .mount(&s.gateway)
+        .await;
+    s.forbid_rpc(SEED_CREDENTIALS).await;
+    s.expect_rpc(
+        PUSH_CREDENTIALS,
+        json!({
+            "p_profile_id": 1,
+            "p_credentials": [{"provider": "mdblist", "credential_json": {"api_key": ""}}],
+            "p_origin_client_id": "tivio"
+        }),
+        1,
+    )
+    .await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "mdblist"),
+                ("k:mdblist", ""),
+                ("entfernen", "mdblist"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let pushes = s.pushes().await;
+    assert_eq!(pushes.len(), 1, "{pushes:?}");
+    s.gateway.verify().await;
+
+    // As stored now: no row, no mirror.
+    s.gateway.reset().await;
+    s.profiles().await;
+    s.blob(
+        "tv",
+        1,
+        Some(pushes[0]["p_settings_json"].clone()),
+        TV_STAND,
+    )
+    .await;
+    s.blob("mobile", 1, Some(mobile_blob()), MOBILE_STAND).await;
+    s.credentials(json!([
+        {"provider": "mdblist", "credential_json": {"api_key": ""}}
+    ]))
+    .await;
+    let html = body_text(s.send(s.b.get(&format!("{SERVICES}?profil=1"))).await).await;
+    let row = after(&html, r#"name="feld" value="mdblist""#, 2500);
+    assert!(row.contains("Nicht gesetzt"), "{row}");
+    assert!(!row.contains(r#"name="entfernen""#), "{row}");
 }
