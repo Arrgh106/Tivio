@@ -63,6 +63,7 @@ pub struct Texts {
     pub nav_watched: &'static str,
     pub nav_tv_settings: &'static str,
     pub nav_mobile_settings: &'static str,
+    pub nav_services: &'static str,
     pub nav_devices: &'static str,
     pub nav_advanced: &'static str,
     pub sync_refresh: &'static str,
@@ -688,6 +689,8 @@ pub struct Texts {
     pub settings_search_results: &'static str,
     pub settings_search_result_one: &'static str,
     pub settings_search_empty: &'static str,
+    /// Hint on the TV/mobile settings pages, linking to Services.
+    pub settings_moved_to_services: &'static str,
     pub settings_saved: &'static str,
     pub settings_conflict: &'static str,
     pub settings_invalid: &'static str,

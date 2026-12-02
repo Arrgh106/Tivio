@@ -1,0 +1,529 @@
+//! Which settings the "Services" page edits for TV and mobile at once
+//! (`services.json`): access keys and settings by path in `tv.json` /
+//! `mobile.json`, grouped under "Integrationen" and "Tracking".
+//!
+//! These settings, and everything about Debrid, are no longer shown on the
+//! TV and mobile settings pages ([`moved`], [`hidden_category`]).
+
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::{Choice, Credential, Field, Kind, Platform, coerce, scalar_text};
+use crate::i18n::Lang;
+
+/// A category of the Services page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Integrations,
+    Tracking,
+}
+
+impl Section {
+    /// URL value (`?kategorie=`).
+    pub fn id(self) -> &'static str {
+        match self {
+            Section::Integrations => "integrationen",
+            Section::Tracking => "tracking",
+        }
+    }
+}
+
+/// A setting kept in step on both devices.
+#[derive(Debug)]
+pub struct ServiceSetting {
+    pub id: &'static str,
+    pub tv: Option<&'static Field>,
+    pub mobile: Option<&'static Field>,
+    pub values: Vec<(Value, Value)>,
+}
+
+/// An access key (provider credential).
+#[derive(Debug)]
+pub struct ServiceKey {
+    pub provider: &'static str,
+    pub tmdb_note: bool,
+}
+
+#[derive(Debug)]
+pub enum Item {
+    Setting(ServiceSetting),
+    Key(ServiceKey),
+}
+
+#[derive(Debug)]
+pub struct ServiceGroup {
+    pub label_de: &'static str,
+    pub label_en: &'static str,
+    pub items: Vec<Item>,
+}
+
+impl ServiceSetting {
+    /// The field on `platform` (`None`: that device does not know it).
+    pub fn field(&self, platform: Platform) -> Option<&'static Field> {
+        match platform {
+            Platform::Tv => self.tv,
+            Platform::Mobile => self.mobile,
+        }
+    }
+
+    /// The field whose value, label and choices are shown: the mobile one,
+    /// or the TV one when mobile does not know the setting.
+    pub fn shown_field(&self) -> &'static Field {
+        self.mobile
+            .or(self.tv)
+            .expect("a service setting has at least one field")
+    }
+
+    /// The device the shown value is read from (see [`Self::shown_field`]).
+    pub fn shown_platform(&self) -> Platform {
+        if self.mobile.is_some() {
+            Platform::Mobile
+        } else {
+            Platform::Tv
+        }
+    }
+
+    /// The choices offered: those of [`Self::shown_field`]; for a language
+    /// list the union of both devices' lists (mobile order first).
+    pub fn choices(&self) -> Vec<Choice> {
+        let shown = self.shown_field();
+        let mut out = shown.options.clone();
+        if let (Some(tv), Some(_)) = (self.tv, self.mobile)
+            && is_language(shown)
+        {
+            for choice in &tv.options {
+                if !out.iter().any(|o| o.form_value() == choice.form_value()) {
+                    out.push(choice.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
+impl ServiceKey {
+    /// The credential definition on `platform` (`None`: that device has no
+    /// such key, e.g. IntroDB on TV).
+    pub fn credential(&self, platform: Platform) -> Option<&'static Credential> {
+        platform
+            .schema()
+            .credentials
+            .iter()
+            .find(|c| c.provider == self.provider)
+    }
+}
+
+impl ServiceGroup {
+    pub fn label(&self, lang: Lang) -> &'static str {
+        match lang {
+            Lang::De => self.label_de,
+            Lang::En => self.label_en,
+        }
+    }
+}
+
+/// `services.json` as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFile<'a> {
+    #[serde(borrow)]
+    sections: Vec<RawSection<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSection<'a> {
+    id: &'a str,
+    #[serde(borrow)]
+    groups: Vec<RawGroup<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGroup<'a> {
+    label_de: &'a str,
+    label_en: &'a str,
+    #[serde(borrow)]
+    items: Vec<RawItem<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawItem<'a> {
+    Key(#[serde(borrow)] RawKey<'a>),
+    Setting(#[serde(borrow)] RawSetting<'a>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKey<'a> {
+    key: &'a str,
+    #[serde(default)]
+    tmdb_note: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSetting<'a> {
+    id: &'a str,
+    #[serde(borrow, default)]
+    tv: Option<&'a str>,
+    #[serde(borrow, default)]
+    mobile: Option<&'a str>,
+    /// `[tv value, mobile value]` where the devices differ.
+    #[serde(default)]
+    values: Vec<(Value, Value)>,
+}
+
+static SECTIONS: LazyLock<Vec<(Section, Vec<ServiceGroup>)>> =
+    LazyLock::new(|| load(include_str!("services.json")));
+
+/// Reads `services.json`; a path or provider the schemas do not know is a
+/// programming error.
+fn load(source: &'static str) -> Vec<(Section, Vec<ServiceGroup>)> {
+    let raw: RawFile<'static> = serde_json::from_str(source).expect("services.json is valid");
+    let field = |platform: Platform, path: Option<&'static str>| {
+        path.map(|path| {
+            platform
+                .schema()
+                .field(path)
+                .unwrap_or_else(|| panic!("services.json: unknown {platform:?} path {path}"))
+        })
+    };
+    raw.sections
+        .into_iter()
+        .map(|section| {
+            let id = match section.id {
+                "integrationen" => Section::Integrations,
+                "tracking" => Section::Tracking,
+                other => panic!("services.json: unknown section {other}"),
+            };
+            let groups = section
+                .groups
+                .into_iter()
+                .map(|group| ServiceGroup {
+                    label_de: group.label_de,
+                    label_en: group.label_en,
+                    items: group
+                        .items
+                        .into_iter()
+                        .map(|item| match item {
+                            RawItem::Key(key) => {
+                                let item = ServiceKey {
+                                    provider: key.key,
+                                    tmdb_note: key.tmdb_note,
+                                };
+                                assert!(
+                                    item.credential(Platform::Tv).is_some()
+                                        || item.credential(Platform::Mobile).is_some(),
+                                    "services.json: unknown provider {}",
+                                    key.key
+                                );
+                                Item::Key(item)
+                            }
+                            RawItem::Setting(setting) => {
+                                assert!(
+                                    setting.tv.is_some() || setting.mobile.is_some(),
+                                    "services.json: {} has no field",
+                                    setting.id
+                                );
+                                Item::Setting(ServiceSetting {
+                                    id: setting.id,
+                                    tv: field(Platform::Tv, setting.tv),
+                                    mobile: field(Platform::Mobile, setting.mobile),
+                                    values: setting.values,
+                                })
+                            }
+                        })
+                        .collect(),
+                })
+                .collect();
+            (id, groups)
+        })
+        .collect()
+}
+
+/// The Services page's categories with their groups, in page order.
+pub fn sections() -> &'static [(Section, Vec<ServiceGroup>)] {
+    &SECTIONS
+}
+
+fn items() -> impl Iterator<Item = &'static Item> {
+    sections()
+        .iter()
+        .flat_map(|(_, groups)| groups.iter())
+        .flat_map(|g| g.items.iter())
+}
+
+/// A field offering one of the language lists (`languages.json`).
+fn is_language(field: &Field) -> bool {
+    field.options_ref.is_some()
+}
+
+/// The value to write on `platform` for `shown` (a value of
+/// [`ServiceSetting::shown_field`], or of the other device's field), mapped
+/// through `values` and put into the form of that device's field.
+/// `None`: leave that device unchanged (it does not know the setting, or not
+/// the value).
+///
+/// Choices must be offered on the device. For a language a value it does
+/// not offer is shortened to the part before `-` when that is offered
+/// (`en-GB` → `en`).
+pub fn to_platform(s: &ServiceSetting, p: Platform, shown: &Value) -> Option<Value> {
+    let target = s.field(p)?;
+    let shown_text = scalar_text(shown);
+    let value = s
+        .values
+        .iter()
+        .find_map(|(tv, mobile)| {
+            let (from, to) = match p {
+                Platform::Tv => (mobile, tv),
+                Platform::Mobile => (tv, mobile),
+            };
+            (scalar_text(from) == shown_text).then(|| to.clone())
+        })
+        .unwrap_or_else(|| shown.clone());
+    if target.kind != Kind::Choice {
+        return Some(coerce(target, &value));
+    }
+    let offered = |text: &str| {
+        target
+            .options
+            .iter()
+            .find(|o| o.form_value() == text)
+            .map(|o| o.value.clone())
+    };
+    let text = scalar_text(&value);
+    offered(&text).or_else(|| {
+        is_language(target)
+            .then(|| text.split_once('-'))
+            .flatten()
+            .and_then(|(base, _)| offered(base))
+    })
+}
+
+/// The snapshot paths the TV/mobile page of `platform` no longer offers.
+static MOVED: LazyLock<[HashSet<&'static str>; 2]> =
+    LazyLock::new(|| [moved_paths(Platform::Tv), moved_paths(Platform::Mobile)]);
+
+fn moved_paths(platform: Platform) -> HashSet<&'static str> {
+    let mut out = HashSet::new();
+    for item in items() {
+        match item {
+            Item::Setting(s) => out.extend(s.field(platform).map(|f| f.path.as_str())),
+            Item::Key(k) => out.extend(k.credential(platform).into_iter().flat_map(|c| c.paths())),
+        }
+    }
+    for credential in &platform.schema().credentials {
+        if credential.provider.starts_with("debrid:") {
+            out.extend(credential.paths());
+        }
+    }
+    out
+}
+
+/// Whether `path` is edited under Services (or is Debrid, which Tivio no
+/// longer offers) and must not appear on the TV/mobile page of `p`.
+pub fn moved(p: Platform, path: &str) -> bool {
+    let index = match p {
+        Platform::Tv => 0,
+        Platform::Mobile => 1,
+    };
+    path.starts_with("debrid_settings.") || MOVED[index].contains(path)
+}
+
+/// Whether the category `id` of `p`'s page is left out: every setting in
+/// it has moved (TV „Integrationen“; mobile „Integrationen“ and „Trakt“).
+pub fn hidden_category(p: Platform, id: &str) -> bool {
+    p.schema().category(id).is_some_and(|c| {
+        let mut fields = c.groups.iter().flat_map(|g| g.fields.iter()).peekable();
+        fields.peek().is_some() && fields.all(|f| moved(p, &f.path))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn settings() -> impl Iterator<Item = &'static ServiceSetting> {
+        sections()
+            .iter()
+            .flat_map(|(_, groups)| groups.iter())
+            .flat_map(|g| g.items.iter())
+            .filter_map(|i| match i {
+                Item::Setting(s) => Some(s),
+                Item::Key(_) => None,
+            })
+    }
+
+    fn keys() -> impl Iterator<Item = &'static ServiceKey> {
+        sections()
+            .iter()
+            .flat_map(|(_, groups)| groups.iter())
+            .flat_map(|g| g.items.iter())
+            .filter_map(|i| match i {
+                Item::Key(k) => Some(k),
+                Item::Setting(_) => None,
+            })
+    }
+
+    fn setting(id: &str) -> &'static ServiceSetting {
+        settings().find(|s| s.id == id).expect(id)
+    }
+
+    #[test]
+    fn every_path_exists() {
+        let ids: Vec<Section> = sections().iter().map(|(s, _)| *s).collect();
+        assert_eq!(ids, [Section::Integrations, Section::Tracking]);
+        for s in settings() {
+            assert!(s.tv.is_some() || s.mobile.is_some(), "{}", s.id);
+            if let Some(f) = s.tv {
+                assert!(Platform::Tv.schema().field(&f.path).is_some(), "{}", s.id);
+            }
+            if let Some(f) = s.mobile {
+                assert!(
+                    Platform::Mobile.schema().field(&f.path).is_some(),
+                    "{}",
+                    s.id
+                );
+            }
+        }
+        for k in keys() {
+            assert!(
+                [Platform::Tv, Platform::Mobile].iter().any(|p| p
+                    .schema()
+                    .credentials
+                    .iter()
+                    .any(|c| c.provider == k.provider)),
+                "{}",
+                k.provider
+            );
+        }
+        let providers: Vec<&str> = keys().map(|k| k.provider).collect();
+        assert_eq!(providers, ["tmdb", "mdblist", "animeskip", "introdb"]);
+        assert!(keys().all(|k| k.tmdb_note == (k.provider == "tmdb")));
+        assert_eq!(settings().count(), 34);
+    }
+
+    #[test]
+    fn nothing_is_listed_twice() {
+        let mut ids = HashSet::new();
+        let mut tv = HashSet::new();
+        let mut mobile = HashSet::new();
+        for s in settings() {
+            assert!(ids.insert(s.id), "{}", s.id);
+            if let Some(f) = s.tv {
+                assert!(tv.insert(f.path.as_str()), "{}", f.path);
+            }
+            if let Some(f) = s.mobile {
+                assert!(mobile.insert(f.path.as_str()), "{}", f.path);
+            }
+        }
+        let mut providers = HashSet::new();
+        assert!(keys().all(|k| providers.insert(k.provider)));
+    }
+
+    #[test]
+    fn values_map_both_ways() {
+        let s = setting("trakt_library_source");
+        assert_eq!(s.values, [(json!("NUVIO"), json!("LOCAL"))]);
+        assert_eq!(
+            to_platform(s, Platform::Tv, &json!("LOCAL")),
+            Some(json!("NUVIO"))
+        );
+        assert_eq!(
+            to_platform(s, Platform::Mobile, &json!("LOCAL")),
+            Some(json!("LOCAL"))
+        );
+        assert_eq!(
+            to_platform(s, Platform::Tv, &json!("TRAKT")),
+            Some(json!("TRAKT"))
+        );
+        let comments = setting("trakt_comments");
+        assert_eq!(
+            to_platform(comments, Platform::Tv, &json!(true)),
+            Some(json!(true))
+        );
+        let unaired = setting("trakt_show_unaired_next_up");
+        assert_eq!(to_platform(unaired, Platform::Mobile, &json!(true)), None);
+        assert_eq!(
+            to_platform(unaired, Platform::Tv, &json!(false)),
+            Some(json!(false))
+        );
+    }
+
+    #[test]
+    fn language_rule() {
+        let s = setting("tmdb_language");
+        let to = |p, v: &str| to_platform(s, p, &json!(v));
+        assert_eq!(to(Platform::Tv, "en-GB"), Some(json!("en-GB")));
+        assert_eq!(to(Platform::Mobile, "en-GB"), Some(json!("en")));
+        assert_eq!(to(Platform::Mobile, "none"), Some(json!("none")));
+        assert_eq!(to(Platform::Tv, "none"), None);
+        assert_eq!(to(Platform::Tv, "de"), Some(json!("de")));
+        assert_eq!(to(Platform::Mobile, "de"), Some(json!("de")));
+        let offered: Vec<String> = s.choices().iter().map(|c| c.form_value()).collect();
+        assert_eq!(offered.first().map(String::as_str), Some("none"));
+        assert!(offered.iter().any(|v| v == "en-GB"));
+        let unique: HashSet<&String> = offered.iter().collect();
+        assert_eq!(unique.len(), offered.len());
+        assert_eq!(setting("trakt_days_cap").choices().len(), 7);
+    }
+
+    #[test]
+    fn days_cap_to_tv() {
+        let s = setting("trakt_days_cap");
+        assert_eq!(to_platform(s, Platform::Tv, &json!(0)), Some(json!(0)));
+        assert_eq!(to_platform(s, Platform::Tv, &json!(90)), Some(json!(90)));
+        assert_eq!(to_platform(s, Platform::Mobile, &json!(0)), Some(json!(0)));
+    }
+
+    #[test]
+    fn moved_covers_categories() {
+        use Platform::{Mobile, Tv};
+        assert!(moved(Tv, "debrid_settings.torbox_api_key"));
+        assert!(moved(Tv, "debrid_settings.stream_max_results"));
+        assert!(moved(Tv, "animeskip_settings.animeskip_client_id"));
+        assert!(moved(Tv, "tmdb_settings.tmdb_modern_home_enabled"));
+        assert!(moved(Mobile, "player_settings.animeskip_enabled"));
+        assert!(moved(Mobile, "player_settings.animeskip_client_id"));
+        assert!(moved(Mobile, "player_settings.introdb_api_key"));
+        assert!(moved(Mobile, "tmdb_settings.tmdb_api_key"));
+        assert!(!moved(Mobile, "player_settings.skip_intro_enabled"));
+        assert!(!moved(Tv, "player_settings.skip_intro_enabled"));
+        // Only the device's own paths count.
+        assert!(!moved(Mobile, "tmdb_settings.tmdb_modern_home_enabled"));
+        assert!(hidden_category(Tv, "integrationen"));
+        assert!(hidden_category(Mobile, "integrationen"));
+        assert!(hidden_category(Mobile, "trakt"));
+        let hidden = |p: Platform| {
+            p.schema()
+                .categories
+                .iter()
+                .filter(|c| hidden_category(p, &c.id))
+                .count()
+        };
+        assert_eq!(hidden(Tv), 1);
+        assert_eq!(hidden(Mobile), 2);
+        // Every field of a hidden category has moved.
+        for p in [Tv, Mobile] {
+            for c in p
+                .schema()
+                .categories
+                .iter()
+                .filter(|c| hidden_category(p, &c.id))
+            {
+                for g in &c.groups {
+                    assert!(g.fields.iter().all(|f| moved(p, &f.path)), "{}", c.id);
+                }
+            }
+        }
+    }
+}

@@ -29,6 +29,8 @@ use serde_json::{Map, Value, json};
 
 use crate::i18n::Lang;
 
+pub mod services;
+
 /// Which snapshot: the Android TV app's or the mobile apps'.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {

@@ -305,7 +305,6 @@ async fn tv_page_shows_categories_and_stored_values() {
         ("erlebnis", "Erlebnis"),
         ("layout", "Layout"),
         ("wiedergabe", "Wiedergabe"),
-        ("integrationen", "Integrationen"),
         ("erweitert", "Erweitert"),
     ] {
         let tab = format!(r#"href="{TV}?profil=1&#38;kategorie={id}""#);
@@ -364,8 +363,6 @@ async fn mobile_page_reads_the_mobile_snapshot() {
         "wiedergabe",
         "streams",
         "inhalte",
-        "integrationen",
-        "trakt",
         "benachrichtigungen",
     ] {
         let tab = format!(r#"href="{MOBILE}?profil=2&#38;kategorie={id}""#);
@@ -400,6 +397,8 @@ async fn without_a_snapshot_defaults_and_never_are_shown() {
     assert!(html.contains(r#"name="stand" value="""#), "{html}");
 }
 
+/// All access keys are under Services now (or Debrid, which Tivio no longer
+/// offers): neither page shows a key, a key input or a stored key.
 #[tokio::test]
 async fn access_keys_are_never_shown() {
     let Some(s) = setup("access_keys_are_never_shown").await else {
@@ -407,49 +406,24 @@ async fn access_keys_are_never_shown() {
     };
     s.profiles().await;
     s.blob("tv", 1, Some(tv_blob_with_key())).await;
+    s.blob("mobile", 1, Some(mobile_blob())).await;
     s.credentials(json!([
         {"provider": "mdblist", "credential_json": {"api_key": "md-geheim-9"},
          "updated_at": UPDATED}
     ]))
     .await;
+    s.no_lists().await;
 
-    let html = body_text(
-        s.send(s.b.get(&format!("{TV}?kategorie=integrationen")))
-            .await,
-    )
-    .await;
-    assert!(html.contains("Torbox"), "{html}");
-    assert!(!html.contains("tb-geheim-123"), "{html}");
-    assert!(!html.contains("md-geheim-9"), "{html}");
-    // Torbox (only in the snapshot) and MDBList (credential row) are stored,
-    // Premiumize is not.
-    assert!(
-        html.contains(r#"id="s-debrid-settings-torbox-api-key-status">Gespeichert<"#),
-        "{html}"
-    );
-    assert!(
-        html.contains(r#"id="s-mdblist-settings-mdblist-api-key-status">Gespeichert<"#),
-        "{html}"
-    );
-    assert!(
-        html.contains(r#"id="s-debrid-settings-premiumize-api-key-status">Nicht gesetzt<"#),
-        "{html}"
-    );
-    // Write-only inputs, never pre-filled.
-    assert!(
-        html.contains(
-            r#"type="password" id="s-debrid-settings-premiumize-api-key" name="k:debrid_settings.premiumize_api_key" value="" autocomplete="off""#
-        ),
-        "{html}"
-    );
-    assert!(
-        html.contains(r#"name="entfernen" value="mdblist_settings.mdblist_api_key""#),
-        "{html}"
-    );
-    assert!(
-        !html.contains(r#"name="entfernen" value="debrid_settings.premiumize_api_key""#),
-        "{html}"
-    );
+    for base in [TV, MOBILE] {
+        for q in ["", "&q=api", "&q=Torbox", "&q=Schl%C3%BCssel"] {
+            let html = body_text(s.send(s.b.get(&format!("{base}?profil=1{q}"))).await).await;
+            assert!(!html.contains("tb-geheim-123"), "{html}");
+            assert!(!html.contains("md-geheim-9"), "{html}");
+            assert!(!html.contains(r#"type="password""#), "{html}");
+            assert!(!html.contains(r#"name="k:"#), "{html}");
+            assert!(!html.contains(r#"name="entfernen""#), "{html}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -508,6 +482,220 @@ async fn playback_offers_the_profiles_addons() {
 }
 
 // ---------------------------------------------------------------------------
+// Services: Integrationen und Tracking sind umgezogen
+// ---------------------------------------------------------------------------
+
+const MOVED_HINT: &str = "Integrationen und Tracking findest du unter Services.";
+
+#[tokio::test]
+async fn tv_page_has_no_integrations() {
+    let Some(s) = setup("tv_page_has_no_integrations").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob_with_key())).await;
+    s.no_lists().await;
+
+    for category in [
+        "darstellung",
+        "erlebnis",
+        "layout",
+        "wiedergabe",
+        "erweitert",
+    ] {
+        let html = body_text(s.send(s.b.get(&format!("{TV}?kategorie={category}"))).await).await;
+        assert!(!html.contains("kategorie=integrationen"), "{html}");
+        assert!(!html.contains(">Integrationen</a>"), "{html}");
+        for gone in [
+            "tmdb_settings",
+            "debrid",
+            "trakt_settings",
+            "mdblist",
+            "animeskip",
+        ] {
+            assert!(!html.contains(gone), "{category}: {gone}");
+        }
+        assert!(html.contains(MOVED_HINT), "{html}");
+        assert!(
+            html.contains(r#"href="/manage/services?profil=1""#),
+            "{html}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mobile_page_has_no_trakt_and_no_animeskip() {
+    let Some(s) = setup("mobile_page_has_no_trakt_and_no_animeskip").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("mobile", 1, Some(mobile_blob())).await;
+    s.no_lists().await;
+
+    let html = body_text(s.send(s.b.get(MOBILE)).await).await;
+    assert!(!html.contains("kategorie=integrationen"), "{html}");
+    assert!(!html.contains("kategorie=trakt"), "{html}");
+    assert!(html.contains(MOVED_HINT), "{html}");
+    assert!(
+        html.contains(r#"href="/manage/services?profil=1""#),
+        "{html}"
+    );
+
+    let html = body_text(
+        s.send(s.b.get(&format!("{MOBILE}?kategorie=wiedergabe")))
+            .await,
+    )
+    .await;
+    assert!(!html.contains("animeskip"), "{html}");
+    assert!(!html.contains("introdb"), "{html}");
+    assert!(
+        html.contains("f:player_settings.skip_intro_enabled"),
+        "{html}"
+    );
+    assert!(html.contains(MOVED_HINT), "{html}");
+}
+
+#[tokio::test]
+async fn old_category_link_shows_first_category_with_hint() {
+    let Some(s) = setup("old_category_link_shows_first_category_with_hint").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob())).await;
+    s.blob("mobile", 1, Some(mobile_blob())).await;
+
+    for (base, id, first, field) in [
+        (
+            TV,
+            "integrationen",
+            "darstellung",
+            "f:theme_settings.selected_theme",
+        ),
+        (
+            MOBILE,
+            "integrationen",
+            "layout",
+            "f:theme_settings.amoled_enabled",
+        ),
+        (MOBILE, "trakt", "layout", "f:theme_settings.amoled_enabled"),
+        (
+            TV,
+            "gibtesnicht",
+            "darstellung",
+            "f:theme_settings.selected_theme",
+        ),
+    ] {
+        let response = s.send(s.b.get(&format!("{base}?kategorie={id}"))).await;
+        assert_eq!(response.status(), StatusCode::OK, "{base} {id}");
+        let html = body_text(response).await;
+        assert!(html.contains(field), "{html}");
+        assert!(
+            html.contains(&format!(
+                r#"kategorie={first}" class="settings-tab settings-tab-active""#
+            )),
+            "{html}"
+        );
+        assert!(html.contains(MOVED_HINT), "{html}");
+        // The form and the search stay on the first category, not the
+        // hidden one.
+        assert!(
+            html.contains(&format!(
+                r#"action="{base}?profil=1&#38;kategorie={first}""#
+            )),
+            "{html}"
+        );
+        assert!(
+            html.contains(&format!(r#"name="kategorie" value="{first}""#)),
+            "{html}"
+        );
+        assert!(!html.contains(&format!("&#38;kategorie={id}")), "{html}");
+    }
+}
+
+#[tokio::test]
+async fn search_does_not_find_moved_settings() {
+    let Some(s) = setup("search_does_not_find_moved_settings").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob())).await;
+    s.blob("mobile", 1, Some(mobile_blob())).await;
+    s.no_lists().await;
+
+    for base in [TV, MOBILE] {
+        for q in ["tmdb", "mdblist", "debrid", "anime skip"] {
+            let url = format!("{base}?q={}", q.replace(' ', "+"));
+            let html = body_text(s.send(s.b.get(&url)).await).await;
+            assert!(
+                html.contains("Keine Einstellung passt zur Suche."),
+                "{base} {q}: {html}"
+            );
+            assert!(!html.contains(r#"name="feld""#), "{base} {q}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn moved_settings_cannot_be_saved_here() {
+    let Some(s) = setup("moved_settings_cannot_be_saved_here").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob())).await;
+    s.blob("mobile", 1, Some(mobile_blob())).await;
+    // Only the AMOLED change is written, not the moved settings.
+    let mut expected = tv_blob();
+    expected["features"]["theme_settings"]["amoled_mode"]["value"] = json!(true);
+    s.expect_push(json!({
+        "p_profile_id": 1,
+        "p_settings_json": expected,
+        "p_platform": "tv",
+        "p_expected_updated_at": UPDATED
+    }))
+    .await;
+
+    let mut form = appearance_form(UPDATED, true);
+    for (name, value) in [
+        ("feld", "tmdb_settings.tmdb_enabled"),
+        ("f:tmdb_settings.tmdb_enabled", "1"),
+        ("feld", "trakt_settings.library_source_mode"),
+        ("f:trakt_settings.library_source_mode", "NUVIO"),
+        ("feld", "debrid_settings.stream_max_results"),
+        ("f:debrid_settings.stream_max_results", "abc"),
+    ] {
+        form.push((name, value.to_owned()));
+    }
+    let response = s.send(s.b.post(TV, &pairs(&form))).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+
+    // Only moved settings: nothing to write.
+    let response = s
+        .send(s.b.post(
+            MOBILE,
+            &[
+                ("stand", UPDATED),
+                ("feld", "tmdb_settings.tmdb_enabled"),
+                ("f:tmdb_settings.tmdb_enabled", "1"),
+                ("feld", "player_settings.animeskip_enabled"),
+                ("f:player_settings.animeskip_enabled", "1"),
+                ("feld", "trakt_settings_payload.librarySourceMode"),
+                ("f:trakt_settings_payload.librarySourceMode", "LOCAL"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let pushes = s
+        .gateway
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.url.path() == "/rest/v1/rpc/sync_push_profile_settings_blob_guarded")
+        .count();
+    assert_eq!(pushes, 1);
+}
+
+// ---------------------------------------------------------------------------
 // Suche
 // ---------------------------------------------------------------------------
 
@@ -520,12 +708,16 @@ async fn search_filters_fields_across_categories() {
     s.blob("tv", 1, Some(tv_blob())).await;
 
     let html = body_text(s.send(s.b.get(&format!("{TV}?q=Trailer"))).await).await;
-    // Layout and Integrationen both have trailer settings.
+    // Trailer settings of the other categories; the TMDB one is under
+    // Services now.
     assert!(
         html.contains("f:trailer_settings.trailer_enabled"),
         "{html}"
     );
-    assert!(html.contains("f:tmdb_settings.tmdb_use_trailers"), "{html}");
+    assert!(
+        !html.contains("f:tmdb_settings.tmdb_use_trailers"),
+        "{html}"
+    );
     assert!(!html.contains("f:theme_settings.amoled_mode"), "{html}");
     assert!(html.contains(r#"value="Trailer""#), "{html}");
 
@@ -971,26 +1163,18 @@ const DELETE_CREDENTIALS: &str = "sync_delete_provider_credentials";
 const SEED_CREDENTIALS: &str = "sync_seed_provider_credentials";
 const PUSH_BLOB: &str = "sync_push_profile_settings_blob_guarded";
 
+/// Keys are set under Services: a submitted key (even one for a provider
+/// the page once offered) is ignored here.
 #[tokio::test]
-async fn setting_a_credential_pushes_only_it() {
-    let Some(s) = setup("setting_a_credential_pushes_only_it").await else {
+async fn credentials_cannot_be_set_here() {
+    let Some(s) = setup("credentials_cannot_be_set_here").await else {
         return;
     };
     s.profiles().await;
     s.blob("tv", 1, Some(tv_blob())).await;
+    s.blob("mobile", 1, Some(mobile_blob())).await;
     s.credentials(json!([])).await;
-    s.expect_rpc(
-        PUSH_CREDENTIALS,
-        json!({
-            "p_profile_id": 1,
-            "p_credentials": [
-                {"provider": "debrid:premiumize", "credential_json": {"api_key": "pm-neu-1"}}
-            ],
-            "p_origin_client_id": "tivio"
-        }),
-        1,
-    )
-    .await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
     s.forbid_rpc(PUSH_BLOB).await;
     s.forbid_rpc(DELETE_CREDENTIALS).await;
 
@@ -1000,9 +1184,24 @@ async fn setting_a_credential_pushes_only_it() {
             &[
                 ("stand", UPDATED),
                 ("feld", "debrid_settings.premiumize_api_key"),
-                ("k:debrid_settings.premiumize_api_key", "  pm-neu-1 "),
+                ("k:debrid_settings.premiumize_api_key", "pm-neu-1"),
                 ("feld", "mdblist_settings.mdblist_api_key"),
-                ("k:mdblist_settings.mdblist_api_key", ""),
+                ("k:mdblist_settings.mdblist_api_key", "md-neu-1"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let response = s
+        .send(s.b.post(
+            MOBILE,
+            &[
+                ("stand", UPDATED),
+                ("feld", "tmdb_settings.tmdb_api_key"),
+                ("k:tmdb_settings.tmdb_api_key", "tmdb-neu-1"),
+                ("feld", "player_settings.introdb_api_key"),
+                ("k:player_settings.introdb_api_key", "intro-neu-1"),
+                ("feld", "player_settings.animeskip_client_id"),
+                ("k:player_settings.animeskip_client_id", "as-neu-1"),
             ],
         ))
         .await;
@@ -1036,8 +1235,8 @@ async fn empty_credential_inputs_change_nothing() {
 }
 
 #[tokio::test]
-async fn removing_a_credential_pushes_an_empty_key() {
-    let Some(s) = setup("removing_a_credential_pushes_an_empty_key").await else {
+async fn credentials_cannot_be_removed_here() {
+    let Some(s) = setup("credentials_cannot_be_removed_here").await else {
         return;
     };
     s.profiles().await;
@@ -1046,18 +1245,7 @@ async fn removing_a_credential_pushes_an_empty_key() {
         {"provider": "mdblist", "credential_json": {"api_key": "md-geheim-9"}}
     ]))
     .await;
-    // R43: exactly as the dashboard clears a key (an empty value), never the
-    // delete RPC.
-    s.expect_rpc(
-        PUSH_CREDENTIALS,
-        json!({
-            "p_profile_id": 1,
-            "p_credentials": [{"provider": "mdblist", "credential_json": {"api_key": ""}}],
-            "p_origin_client_id": "tivio"
-        }),
-        1,
-    )
-    .await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
     s.forbid_rpc(DELETE_CREDENTIALS).await;
     s.forbid_rpc(PUSH_BLOB).await;
 
@@ -1113,21 +1301,25 @@ async fn saving_moves_mirrored_keys_out_of_the_snapshot() {
 }
 
 #[tokio::test]
-async fn refused_credentials_are_not_echoed() {
-    let Some(s) = setup("refused_credentials_are_not_echoed").await else {
+async fn submitted_credentials_are_not_echoed() {
+    let Some(s) = setup("submitted_credentials_are_not_echoed").await else {
         return;
     };
     s.profiles().await;
     s.blob("tv", 1, Some(tv_blob())).await;
     s.credentials(json!([])).await;
+    s.no_lists().await;
     s.forbid_rpc(PUSH_CREDENTIALS).await;
     s.forbid_rpc(PUSH_BLOB).await;
 
+    // A refused setting shows the form again; the key is not in it.
     let response = s
         .send(s.b.post(
-            &format!("{TV}?kategorie=integrationen"),
+            &format!("{TV}?kategorie=wiedergabe"),
             &[
                 ("stand", UPDATED),
+                ("feld", "player_settings.subtitle_size"),
+                ("f:player_settings.subtitle_size", "300"),
                 ("feld", "debrid_settings.premiumize_api_key"),
                 ("k:debrid_settings.premiumize_api_key", "geheim\u{7}wert"),
             ],
@@ -1135,9 +1327,12 @@ async fn refused_credentials_are_not_echoed() {
         .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let html = body_text(response).await;
-    assert!(html.contains("Steuerzeichen sind nicht erlaubt."), "{html}");
-    assert!(!html.contains("geheim\u{7}wert"), "{html}");
-    assert!(!html.contains("wert\""), "{html}");
+    assert!(
+        html.contains("Erlaubt sind Werte von 50 bis 200."),
+        "{html}"
+    );
+    assert!(!html.contains("geheim"), "{html}");
+    assert!(!html.contains("Steuerzeichen"), "{html}");
 }
 
 // ---------------------------------------------------------------------------

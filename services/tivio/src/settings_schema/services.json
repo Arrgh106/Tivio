@@ -1,0 +1,82 @@
+{
+  "sections": [
+    {
+      "id": "integrationen",
+      "groups": [
+        {
+          "label_de": "TMDB",
+          "label_en": "TMDB",
+          "items": [
+            { "key": "tmdb", "tmdb_note": true },
+            { "id": "tmdb_enabled", "tv": "tmdb_settings.tmdb_enabled", "mobile": "tmdb_settings.tmdb_enabled" },
+            { "id": "tmdb_language", "tv": "tmdb_settings.tmdb_language", "mobile": "tmdb_settings.tmdb_language" },
+            { "id": "tmdb_use_trailers", "tv": "tmdb_settings.tmdb_use_trailers", "mobile": "tmdb_settings.tmdb_use_trailers" },
+            { "id": "tmdb_use_artwork", "tv": "tmdb_settings.tmdb_use_artwork", "mobile": "tmdb_settings.tmdb_use_artwork" },
+            { "id": "tmdb_use_basic_info", "tv": "tmdb_settings.tmdb_use_basic_info", "mobile": "tmdb_settings.tmdb_use_basic_info" },
+            { "id": "tmdb_use_details", "tv": "tmdb_settings.tmdb_use_details", "mobile": "tmdb_settings.tmdb_use_details" },
+            { "id": "tmdb_use_credits", "tv": "tmdb_settings.tmdb_use_credits", "mobile": "tmdb_settings.tmdb_use_credits" },
+            { "id": "tmdb_use_productions", "tv": "tmdb_settings.tmdb_use_productions", "mobile": "tmdb_settings.tmdb_use_productions" },
+            { "id": "tmdb_use_networks", "tv": "tmdb_settings.tmdb_use_networks", "mobile": "tmdb_settings.tmdb_use_networks" },
+            { "id": "tmdb_use_episodes", "tv": "tmdb_settings.tmdb_use_episodes", "mobile": "tmdb_settings.tmdb_use_episodes" },
+            { "id": "tmdb_use_more_like_this", "tv": "tmdb_settings.tmdb_use_more_like_this", "mobile": "tmdb_settings.tmdb_use_more_like_this" },
+            { "id": "tmdb_use_collections", "tv": "tmdb_settings.tmdb_use_collections", "mobile": "tmdb_settings.tmdb_use_collections" },
+            { "id": "tmdb_use_release_dates", "tv": "tmdb_settings.tmdb_use_release_dates", "mobile": "tmdb_settings.tmdb_use_release_dates" },
+            { "id": "tmdb_modern_home", "tv": "tmdb_settings.tmdb_modern_home_enabled" },
+            { "id": "tmdb_enrich_continue_watching", "tv": "tmdb_settings.tmdb_enrich_continue_watching" },
+            { "id": "tmdb_use_season_posters", "mobile": "tmdb_settings.tmdb_use_season_posters" }
+          ]
+        },
+        {
+          "label_de": "MDBList",
+          "label_en": "MDBList",
+          "items": [
+            { "key": "mdblist" },
+            { "id": "mdblist_enabled", "tv": "mdblist_settings.mdblist_enabled", "mobile": "mdblist_settings.mdblist_enabled" },
+            { "id": "mdblist_trakt", "tv": "mdblist_settings.mdblist_show_trakt", "mobile": "mdblist_settings.mdblist_use_trakt" },
+            { "id": "mdblist_imdb", "tv": "mdblist_settings.mdblist_show_imdb", "mobile": "mdblist_settings.mdblist_use_imdb" },
+            { "id": "mdblist_tmdb", "tv": "mdblist_settings.mdblist_show_tmdb", "mobile": "mdblist_settings.mdblist_use_tmdb" },
+            { "id": "mdblist_letterboxd", "tv": "mdblist_settings.mdblist_show_letterboxd", "mobile": "mdblist_settings.mdblist_use_letterboxd" },
+            { "id": "mdblist_tomatoes", "tv": "mdblist_settings.mdblist_show_tomatoes", "mobile": "mdblist_settings.mdblist_use_tomatoes" },
+            { "id": "mdblist_audience", "tv": "mdblist_settings.mdblist_show_audience", "mobile": "mdblist_settings.mdblist_use_audience" },
+            { "id": "mdblist_metacritic", "tv": "mdblist_settings.mdblist_show_metacritic", "mobile": "mdblist_settings.mdblist_use_metacritic" },
+            { "id": "mdblist_mal", "tv": "mdblist_settings.mdblist_show_mal", "mobile": "mdblist_settings.mdblist_use_mal" }
+          ]
+        },
+        {
+          "label_de": "Anime Skip",
+          "label_en": "Anime Skip",
+          "items": [
+            { "key": "animeskip" },
+            { "id": "animeskip_enabled", "tv": "animeskip_settings.animeskip_enabled", "mobile": "player_settings.animeskip_enabled" }
+          ]
+        },
+        {
+          "label_de": "IntroDB",
+          "label_en": "IntroDB",
+          "items": [
+            { "key": "introdb" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tracking",
+      "groups": [
+        {
+          "label_de": "Trakt",
+          "label_en": "Trakt",
+          "items": [
+            { "id": "trakt_library_source", "tv": "trakt_settings.library_source_mode", "mobile": "trakt_settings_payload.librarySourceMode", "values": [["NUVIO", "LOCAL"]] },
+            { "id": "trakt_watch_progress_source", "tv": "trakt_settings.watch_progress_source", "mobile": "trakt_settings_payload.watchProgressSource" },
+            { "id": "trakt_days_cap", "tv": "trakt_settings.continue_watching_days_cap", "mobile": "trakt_settings_payload.continueWatchingDaysCap" },
+            { "id": "trakt_comments", "tv": "trakt_settings.show_meta_comments", "mobile": "trakt_comments_settings.comments_enabled" },
+            { "id": "trakt_more_like_this_source", "tv": "trakt_settings.more_like_this_source", "mobile": "trakt_settings_payload.moreLikeThisSource" },
+            { "id": "trakt_simkl_anime_id", "tv": "trakt_settings.simkl_anime_id_preference", "mobile": "trakt_settings_payload.simklAnimeIdPreference" },
+            { "id": "trakt_show_unaired_next_up", "tv": "trakt_settings.show_unaired_next_up" },
+            { "id": "trakt_next_up_from_furthest_episode", "tv": "trakt_settings.next_up_from_furthest_episode" }
+          ]
+        }
+      ]
+    }
+  ]
+}

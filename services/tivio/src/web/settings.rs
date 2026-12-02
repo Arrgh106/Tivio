@@ -14,6 +14,12 @@
 //! stored value and writes only the changed ones into it (see
 //! [`crate::settings_schema::apply`]); all other content stays as stored.
 //! The settings and their definitions are in [`crate::settings_schema`].
+//! Integrations and tracking are edited under Services for both devices at
+//! once, and Debrid is no longer offered: those settings
+//! ([`services::moved`]) and the categories made only of them
+//! ([`services::hidden_category`]) are neither shown, nor found by the
+//! search, nor saved here. An old link to such a category shows the first
+//! one; a hint at the top of the page points to Services.
 //! Everything works without JavaScript: option tiles are radio buttons,
 //! switches are checkboxes, one form per page.
 //!
@@ -51,7 +57,7 @@ use crate::AppState;
 use crate::i18n::{Lang, Texts};
 use crate::settings_schema::{
     self as schema, Choice, Credential, Field, InputError, Kind, Platform, RuntimeOptions, Schema,
-    Widget, number_text,
+    Widget, number_text, services,
 };
 use crate::sync_api::SyncError;
 use crate::time;
@@ -279,6 +285,25 @@ impl<'a> Ctx<'a> {
         self.page.lang
     }
 
+    /// Whether this page offers `field` (it has not moved to Services).
+    fn offers(&self, field: &Field) -> bool {
+        !services::moved(self.platform, &field.path)
+    }
+
+    /// The categories this page shows.
+    fn categories(&self) -> impl Iterator<Item = &'static schema::Category> + use<> {
+        let platform = self.platform;
+        self.schema
+            .categories
+            .iter()
+            .filter(move |c| !services::hidden_category(platform, &c.id))
+    }
+
+    /// The category `id` when this page shows it.
+    fn category(&self, id: &str) -> Option<&'static schema::Category> {
+        self.categories().find(|c| c.id == id)
+    }
+
     /// The URL of the page showing `view`'s category or search.
     fn view_url(&self, view: &View, saved: bool) -> String {
         let mut url = format!("{}?profil={}", base(self.platform), self.page.profil);
@@ -288,7 +313,7 @@ impl<'a> Ctx<'a> {
         } else if let Some(id) = view
             .kategorie
             .as_deref()
-            .filter(|id| self.schema.category(id).is_some())
+            .filter(|id| self.category(id).is_some())
         {
             url.push_str("&kategorie=");
             url.push_str(id);
@@ -319,7 +344,7 @@ impl<'a> Ctx<'a> {
         let needs_runtime = submitted.fields.iter().any(|p| {
             self.schema
                 .field(p)
-                .is_some_and(|f| f.runtime_options.is_some())
+                .is_some_and(|f| f.runtime_options.is_some() && self.offers(f))
         });
         let runtime = if needs_runtime {
             self.runtime_names().await
@@ -330,7 +355,8 @@ impl<'a> Ctx<'a> {
         let mut keys: Vec<(&Credential, KeyChange)> = Vec::new();
         let mut errors = HashMap::new();
         for path in &submitted.fields {
-            let Some(field) = self.schema.field(path) else {
+            // Settings under Services are not saved here.
+            let Some(field) = self.schema.field(path).filter(|f| self.offers(f)) else {
                 continue;
             };
             if field.kind == Kind::Secret {
@@ -515,7 +541,7 @@ impl<'a> Ctx<'a> {
             ..Submitted::default()
         };
         for path in &submitted.fields {
-            let Some(field) = self.schema.field(path) else {
+            let Some(field) = self.schema.field(path).filter(|f| self.offers(f)) else {
                 continue;
             };
             if field.readonly || field.kind == Kind::Secret {
@@ -656,17 +682,21 @@ impl<'a> Ctx<'a> {
         let lang = self.lang();
         let query = view.query();
         let lowered = query.as_deref().map(str::to_lowercase);
+        // An unknown or hidden category (an old link to one that moved to
+        // Services) shows the first one.
         let active = view
             .kategorie
             .as_deref()
-            .and_then(|id| self.schema.category(id))
-            .unwrap_or(&self.schema.categories[0]);
+            .and_then(|id| self.category(id))
+            .or_else(|| self.categories().next())
+            .expect("a settings page keeps at least one category");
         let visible = |field: &Field| {
-            schema::visible(field, &|c| self.condition_value(shown, c))
+            self.offers(field)
+                && schema::visible(field, &|c| self.condition_value(shown, c))
                 && lowered.as_deref().is_none_or(|q| field.matches(lang, q))
         };
         let categories: Vec<&schema::Category> = match &lowered {
-            Some(_) => self.schema.categories.iter().collect(),
+            Some(_) => self.categories().collect(),
             None => vec![active],
         };
         let needs_runtime = categories
@@ -726,9 +756,7 @@ impl<'a> Ctx<'a> {
         let base = base(self.platform);
         let profil = self.page.profil;
         let categories_nav = self
-            .schema
-            .categories
-            .iter()
+            .categories()
             .map(|c| CategoryTab {
                 href: format!("{base}?profil={profil}&kategorie={}", c.id),
                 label: c.label(lang),
