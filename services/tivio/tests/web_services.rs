@@ -1359,6 +1359,7 @@ async fn key_applies_to_all_profiles() {
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert!(location(&response).ends_with("gespeichert=1"));
+    s.gateway.verify().await;
 }
 
 #[tokio::test]
@@ -1424,6 +1425,8 @@ async fn removing_applies_to_all_profiles() {
         ))
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(location(&response).ends_with("gespeichert=1"));
+    s.gateway.verify().await;
 }
 
 #[tokio::test]
@@ -1459,7 +1462,7 @@ async fn other_profile_failing_is_named() {
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let html = body_text(response).await;
     assert!(
-        html.contains("In diesem Profil gespeichert, aber nicht übernommen für: Kinder."),
+        html.contains("In diesem Profil gespeichert, aber nicht übernommen für: Kinder. Bitte dort unter Services nachholen."),
         "{html}"
     );
     assert!(!html.contains("tmdb-neu-2"), "{html}");
@@ -1480,4 +1483,125 @@ async fn single_profile_has_no_all_option() {
     let html = body_text(s.send(s.b.get(&format!("{SERVICES}?profil=1"))).await).await;
     assert!(html.contains(r#"name="k:tmdb""#), "{html}");
     assert!(!html.contains(r#"name="alle""#), "{html}");
+}
+
+#[tokio::test]
+async fn copying_without_a_stored_key_is_refused() {
+    let Some(s) = setup("services_copy_without_stored_key").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+    s.forbid_rpc(PUSH_CREDENTIALS).await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb"),
+                ("k:tmdb", ""),
+                ("alle", "tmdb"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = body_text(response).await;
+    let row = after(&html, r#"name="feld" value="tmdb""#, 3500);
+    assert!(
+        row.contains("In diesem Profil ist kein Schlüssel hinterlegt"),
+        "{row}"
+    );
+    // The box stays ticked for the next try.
+    assert!(row.contains(r#"name="alle" value="tmdb" checked"#), "{row}");
+    s.gateway.verify().await;
+}
+
+#[tokio::test]
+async fn mirrored_key_is_copied_to_all_profiles() {
+    let Some(s) = setup("services_mirrored_key_is_copied").await else {
+        return;
+    };
+    // Only an older TV app still holds the MDBList key, in its snapshot.
+    let mut tv = tv_blob();
+    tv["features"]["mdblist_settings"] =
+        json!({"mdblist_api_key": {"type": "string", "value": "md-alt-1"}});
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv), TV_STAND).await;
+    s.blob("mobile", 1, Some(mobile_blob()), MOBILE_STAND).await;
+    s.credentials(json!([])).await;
+    s.expect_rpc(
+        PUSH_CREDENTIALS,
+        json!({
+            "p_profile_id": 2,
+            "p_credentials": [{"provider": "mdblist", "credential_json": {"api_key": "md-alt-1"}}],
+            "p_origin_client_id": "tivio"
+        }),
+        1,
+    )
+    .await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "mdblist"),
+                ("k:mdblist", ""),
+                ("alle", "mdblist"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(location(&response).ends_with("gespeichert=1"));
+    s.gateway.verify().await;
+}
+
+#[tokio::test]
+async fn only_ticked_keys_go_to_other_profiles() {
+    let Some(s) = setup("services_only_ticked_keys").await else {
+        return;
+    };
+    s.profiles().await;
+    s.both().await;
+    s.credentials(json!([])).await;
+    // Profile 1 gets both keys, profile 2 only the ticked TMDB key.
+    s.expect_rpc(
+        PUSH_CREDENTIALS,
+        json!({
+            "p_profile_id": 1,
+            "p_credentials": [
+                {"provider": "tmdb", "credential_json": {"api_key": "tmdb-neu-2"}},
+                {"provider": "mdblist", "credential_json": {"api_key": "md-neu-3"}}
+            ],
+            "p_origin_client_id": "tivio"
+        }),
+        1,
+    )
+    .await;
+    s.expect_rpc(PUSH_CREDENTIALS, tmdb_push(2, "tmdb-neu-2"), 1)
+        .await;
+    s.forbid_rpc(PUSH_BLOB).await;
+
+    let response = s
+        .send(s.b.post(
+            SERVICES,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", MOBILE_STAND),
+                ("feld", "tmdb"),
+                ("k:tmdb", "tmdb-neu-2"),
+                ("alle", "tmdb"),
+                ("feld", "mdblist"),
+                ("k:mdblist", "md-neu-3"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    s.gateway.verify().await;
 }

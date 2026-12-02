@@ -129,8 +129,6 @@ fn key(provider: &str) -> Option<&'static ServiceKey> {
     })
 }
 
-/// The credential of `key` and the field its input is shown as: mobile's
-/// definition, TV's when mobile has none.
 /// An access key to apply to every other profile ("Für alle Profile
 /// übernehmen"): the change made in this form, or the key stored here.
 enum AllProfiles {
@@ -156,6 +154,8 @@ fn stored_key(rows: &Value, provider: &str, field: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The credential of `key` and the field its input is shown as: mobile's
+/// definition, TV's when mobile has none.
 fn key_definition(key: &ServiceKey) -> (&'static Credential, &'static Field) {
     DEVICES
         .iter()
@@ -317,6 +317,7 @@ impl<'a> Ctx<'a> {
                     note: field.note(lang),
                     badge: self.badge(s),
                     all_profiles: false,
+                    all_checked: false,
                 }
             }
             Item::Key(k) => {
@@ -347,6 +348,8 @@ impl<'a> Ctx<'a> {
                     },
                     // Only offered when the account has other profiles.
                     all_profiles: self.page.profiles.len() > 1,
+                    all_checked: matches!(shown, Shown::Submitted(s, _)
+                        if s.all_profiles.iter().any(|a| a == k.provider)),
                 }
             }
         };
@@ -459,7 +462,7 @@ impl<'a> Ctx<'a> {
         if !user_changes && keys.is_empty() && all_profiles.is_empty() {
             return Redirect::to(&self.view_url(section, false)).into_response();
         }
-        if !landed && keys.is_empty() && all_profiles.is_empty() {
+        if !landed && user_changes && keys.is_empty() {
             // Changed, but no device with a snapshot takes it (none has
             // one yet, or only the other knows the setting): nothing is
             // saved; the page shows which device has no snapshot.
@@ -475,6 +478,29 @@ impl<'a> Ctx<'a> {
                 )
                 .await;
         }
+        // The keys for the other profiles, before anything is written: a copy
+        // of the key stored here needs one to be stored.
+        let elsewhere = match self.keys_for_all_profiles(all_profiles).await {
+            Ok(Ok(elsewhere)) => elsewhere,
+            Ok(Err(missing)) => {
+                let errors = missing
+                    .into_iter()
+                    .map(|name| (name.to_owned(), t.services_key_nothing_stored.to_owned()))
+                    .collect();
+                let shown = Shown::Submitted(Box::new(submitted), errors);
+                return self
+                    .render(
+                        view,
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        &shown,
+                        &stands,
+                        None,
+                        Some(t.settings_invalid),
+                    )
+                    .await;
+            }
+            Err(e) => return self.failed(view, submitted, &stands, e, None).await,
+        };
         let api = self.page.api;
         let profil = self.page.profil;
         let touched: Vec<&str> = keys.iter().map(|(c, _)| c.provider.as_str()).collect();
@@ -538,12 +564,6 @@ impl<'a> Ctx<'a> {
                 )
                 .await;
         }
-        // The stored keys to copy are read before the key push below (which
-        // may change one in this profile).
-        let elsewhere = match self.keys_for_all_profiles(all_profiles).await {
-            Ok(elsewhere) => elsewhere,
-            Err(e) => return self.failed(view, submitted, &stands, e, None).await,
-        };
         if let Err(e) = push_keys(api, profil, &keys).await {
             return self.failed(view, submitted, &stands, e, None).await;
         }
@@ -582,13 +602,14 @@ impl<'a> Ctx<'a> {
 
     /// The key changes for the other profiles: a change made here as it is,
     /// "the stored key" as its current value in this profile (credential
-    /// row, else a key an older app still mirrors in a snapshot). A key
-    /// that is stored nowhere is left out.
+    /// row, else a key an older app still mirrors in a snapshot). `Err`
+    /// names the keys to copy that are stored nowhere here.
     async fn keys_for_all_profiles(
         &self,
         requested: Vec<AllProfiles>,
-    ) -> Result<Vec<(&'static Credential, KeyChange)>, SyncError> {
+    ) -> Result<Result<Vec<(&'static Credential, KeyChange)>, Vec<&'static str>>, SyncError> {
         let mut out = Vec::new();
+        let mut missing = Vec::new();
         let mut rows: Option<Value> = None;
         for request in requested {
             match request {
@@ -614,13 +635,18 @@ impl<'a> Ctx<'a> {
                             schema::mirrored_credential(c, &self.snapshot(*p).blob)
                         })
                     };
-                    if let Some(value) = from_row.or_else(from_snapshot) {
-                        out.push((credential, KeyChange::Set(value)));
+                    match from_row.or_else(from_snapshot) {
+                        Some(value) => out.push((credential, KeyChange::Set(value))),
+                        None => missing.push(key.provider),
                     }
                 }
             }
         }
-        Ok(out)
+        Ok(if missing.is_empty() {
+            Ok(out)
+        } else {
+            Err(missing)
+        })
     }
 
     /// A write failed (not a conflict): the form again with the message.

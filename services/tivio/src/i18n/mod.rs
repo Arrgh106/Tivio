@@ -702,6 +702,7 @@ pub struct Texts {
     pub services_key_all_profiles: &'static str,
     pub services_key_all_profiles_hint: &'static str,
     pub services_keys_all_failed: &'static str,
+    pub services_key_nothing_stored: &'static str,
     pub services_tv_differs: &'static str,
     pub services_tmdb_note: &'static str,
     pub services_no_snapshot_tv: &'static str,

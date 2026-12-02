@@ -621,6 +621,7 @@ impl<'a> Ctx<'a> {
             note: field.note(self.lang()),
             badge: None,
             all_profiles: false,
+            all_checked: false,
         };
         field_view(row, shown, self.t(), self.lang())
     }
@@ -875,6 +876,8 @@ pub(super) struct Row<'a> {
     pub(super) badge: Option<&'static str>,
     /// An access key that can be applied to every profile (Services page).
     pub(super) all_profiles: bool,
+    /// … and the user ticked that (a form shown again).
+    pub(super) all_checked: bool,
 }
 
 /// The view of one setting row; with the submitted values and messages when
@@ -889,6 +892,7 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
         note,
         badge,
         all_profiles,
+        all_checked,
     } = row;
     let (submitted, error) = match shown {
         Shown::Submitted(s, errors) if s.has(name) => {
@@ -1003,6 +1007,7 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
         // The key itself never reaches the page.
         secret_stored: field.kind == Kind::Secret && secret_stored,
         all_profiles: field.kind == Kind::Secret && all_profiles,
+        all_checked,
         advanced: field.advanced,
         empty_hint,
         originals,
@@ -1222,6 +1227,7 @@ pub(super) struct FieldView {
     pub(super) maxlen: usize,
     pub(super) secret_stored: bool,
     pub(super) all_profiles: bool,
+    pub(super) all_checked: bool,
     pub(super) advanced: bool,
     pub(super) empty_hint: Option<&'static str>,
     /// The value(s) shown when the form was first rendered (`o:<name>`).
