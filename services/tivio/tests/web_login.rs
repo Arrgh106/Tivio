@@ -923,3 +923,180 @@ async fn pages_send_security_headers() {
     assert!(csp.contains(&format!("'sha256-{hash}'")), "{csp}");
     assert!(!html.contains(" style="), "inline styles would be blocked");
 }
+
+// ---------------------------------------------------------------------------
+// The new session registers itself as this browser (devices page)
+// ---------------------------------------------------------------------------
+
+const FIREFOX_WINDOWS: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0";
+
+/// GoTrue accepts the login with the access token `at`.
+async fn gotrue_accepting() -> MockServer {
+    let gotrue = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(query_param("grant_type", "password"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(token_body("at")))
+        .expect(1)
+        .mount(&gotrue)
+        .await;
+    gotrue
+}
+
+fn assert_signed_in(response: &Response) {
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/manage");
+    let cookies = set_cookies(response);
+    assert!(
+        cookies
+            .iter()
+            .any(|c| c.starts_with("tivio_session=") && !c.contains("Max-Age=0")),
+        "{cookies:?}"
+    );
+}
+
+#[tokio::test]
+async fn login_registers_the_session_as_tivio_web() {
+    let gotrue = gotrue_accepting().await;
+    let gateway = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/register_current_session"))
+        .and(has_header("apikey", "anon-key"))
+        .and(has_header("authorization", "Bearer at"))
+        .and(body_json(json!({
+            "p_client_name": "Tivio Web",
+            "p_client_version": VERSION,
+            "p_platform": "Windows",
+            "p_device_name": "Firefox",
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!(true)))
+        .expect(1)
+        .mount(&gateway)
+        .await;
+    let app = app(common::lazy_state_with_gateway(
+        &gotrue.uri(),
+        &gateway.uri(),
+    ));
+    let request = with_header(
+        login_request("anna@tivio.test", "richtig"),
+        header::USER_AGENT,
+        FIREFOX_WINDOWS,
+    );
+    let response = app.oneshot(request).await.unwrap();
+    assert_signed_in(&response);
+}
+
+#[tokio::test]
+async fn login_without_user_agent_registers_no_browser_or_system() {
+    let gotrue = gotrue_accepting().await;
+    let gateway = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/register_current_session"))
+        .and(body_json(json!({
+            "p_client_name": "Tivio Web",
+            "p_client_version": VERSION,
+            "p_platform": null,
+            "p_device_name": null,
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!(true)))
+        .expect(1)
+        .mount(&gateway)
+        .await;
+    let app = app(common::lazy_state_with_gateway(
+        &gotrue.uri(),
+        &gateway.uri(),
+    ));
+    let response = app
+        .oneshot(login_request("anna@tivio.test", "richtig"))
+        .await
+        .unwrap();
+    assert_signed_in(&response);
+}
+
+#[tokio::test]
+async fn login_succeeds_when_the_registration_fails() {
+    // An older database refuses the name (22023 → 400), or the gateway fails.
+    for answer in [
+        ResponseTemplate::new(400).set_body_json(json!({
+            "code": "22023", "message": "Unsupported Nuvio client"
+        })),
+        ResponseTemplate::new(500),
+    ] {
+        let gotrue = gotrue_accepting().await;
+        let gateway = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/rest/v1/rpc/register_current_session"))
+            .respond_with(answer)
+            .expect(1)
+            .mount(&gateway)
+            .await;
+        let app = app(common::lazy_state_with_gateway(
+            &gotrue.uri(),
+            &gateway.uri(),
+        ));
+        let request = with_header(
+            login_request("anna@tivio.test", "richtig"),
+            header::USER_AGENT,
+            FIREFOX_WINDOWS,
+        );
+        let response = app.oneshot(request).await.unwrap();
+        assert_signed_in(&response);
+    }
+}
+
+#[tokio::test]
+async fn login_does_not_wait_for_a_slow_registration() {
+    let gotrue = gotrue_accepting().await;
+    let gateway = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/register_current_session"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!(true))
+                .set_delay(std::time::Duration::from_secs(30)),
+        )
+        .mount(&gateway)
+        .await;
+    let app = app(common::lazy_state_with_gateway(
+        &gotrue.uri(),
+        &gateway.uri(),
+    ));
+    let started = std::time::Instant::now();
+    let response = app
+        .oneshot(login_request("anna@tivio.test", "richtig"))
+        .await
+        .unwrap();
+    assert_signed_in(&response);
+    let waited = started.elapsed();
+    assert!(
+        waited < tivio::web::browser_device::TIMEOUT + std::time::Duration::from_secs(2),
+        "{waited:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_login_registers_nothing() {
+    let gotrue = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({ "error": "invalid_grant" })))
+        .mount(&gotrue)
+        .await;
+    let gateway = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/register_current_session"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!(true)))
+        .expect(0)
+        .mount(&gateway)
+        .await;
+    let app = app(common::lazy_state_with_gateway(
+        &gotrue.uri(),
+        &gateway.uri(),
+    ));
+    let response = app
+        .oneshot(login_request("anna@tivio.test", "falsch"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}

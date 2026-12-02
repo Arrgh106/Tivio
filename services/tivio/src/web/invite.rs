@@ -261,6 +261,8 @@ pub async fn submit(
         append_cookie(&mut response, &clear_cookie());
         return response;
     }
+    // The new session appears as this browser on the devices page.
+    super::browser_device::register_login(&state, &tokens.access_token, &headers).await;
     let session = session::session_cookie(&state.config.secret_key, &SessionData::new(tokens));
     // A user session replaces a Root session in this browser.
     session::root::end_browser_session(&state.db, &headers).await;

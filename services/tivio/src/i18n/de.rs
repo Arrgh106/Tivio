@@ -737,7 +737,7 @@ pub const TEXTS: Texts = Texts {
     devices_empty: "Keine registrierten Geräte gefunden",
     devices_empty_hint: "Öffne eine aktuelle Nuvio-App oder lade diese Seite neu.",
     devices_hint: "Abmelden aus der Ferne entzieht den Zugang zur Erneuerung sofort. Ein Gerät kann aktiv bleiben, bis sein aktuelles, kurzlebiges Zugriffstoken abläuft.",
-    devices_tivio_note: "Diese Tivio-Sitzung erscheint nicht in der Liste, denn dort stehen nur Nuvio-Apps und -Browser, die sich registriert haben. „Alle anderen Geräte abmelden“ lässt sie angemeldet.",
+    devices_tivio_note: "Diese Tivio-Sitzung erscheint nicht in der Liste, weil sie sich gerade nicht als Gerät anmelden ließ. „Alle anderen Geräte abmelden“ lässt sie angemeldet.",
     devices_signed_out: "Gerät abgemeldet.",
     devices_already_signed_out: "Dieses Gerät ist bereits abgemeldet.",
     devices_others_signed_out: "Andere Geräte abgemeldet.",

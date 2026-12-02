@@ -1257,6 +1257,65 @@ async fn invite_sets_password_and_signs_in() {
     assert_eq!(status, StatusCode::OK);
 }
 
+#[tokio::test]
+async fn invite_registers_the_new_session_as_tivio_web() {
+    let Some(db_url) = common::db_url("invite_registers_the_new_session_as_tivio_web") else {
+        return;
+    };
+    let gotrue = MockServer::start().await;
+    let gateway = MockServer::start().await;
+    let mut config = common::config(&db_url, &gotrue.uri());
+    config.gateway_url = gateway.uri();
+    let state = common::set_up(tivio::AppState::new(config, common::pool(&db_url).await));
+    let (user, _) = common::create_user(&db_url).await;
+    let access = common::access_token(user, 3600);
+    Mock::given(method("POST"))
+        .and(path("/verify"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": access,
+            "refresh_token": "rt",
+            "expires_in": 3600,
+        })))
+        .expect(1)
+        .mount(&gotrue)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/user"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": user })))
+        .expect(1)
+        .mount(&gotrue)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/register_current_session"))
+        .and(header_is(
+            "authorization",
+            format!("Bearer {access}").as_str(),
+        ))
+        .and(body_json(json!({
+            "p_client_name": "Tivio Web",
+            "p_client_version": env!("CARGO_PKG_VERSION"),
+            "p_platform": "macOS",
+            "p_device_name": "Safari",
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!(true)))
+        .expect(1)
+        .mount(&gateway)
+        .await;
+    let app = app(state.clone());
+
+    let invite = open_link(&app, "gut").await;
+    let mut request = invite_post(Some(&invite), Some(PUBLIC_URL), peer(), &passwords());
+    request.headers_mut().insert(
+        header::USER_AGENT,
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15          (KHTML, like Gecko) Version/18.1 Safari/605.1.15"
+            .parse()
+            .unwrap(),
+    );
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage");
+}
+
 // ---------------------------------------------------------------------------
 // R40: times in TIVIO_TIMEZONE (tests run with Europe/Berlin)
 // ---------------------------------------------------------------------------

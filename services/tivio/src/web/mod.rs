@@ -6,6 +6,7 @@ pub mod addons;
 pub mod admin;
 pub mod admin_sources;
 pub mod avatar;
+pub mod browser_device;
 pub mod collections;
 pub mod devices;
 pub mod invite;

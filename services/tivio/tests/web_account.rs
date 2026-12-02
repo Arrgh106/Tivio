@@ -334,6 +334,161 @@ async fn gateway_failures_are_framed_not_echoed() {
     assert!(html.contains("Geräte"), "{html}");
 }
 
+const FIREFOX_WINDOWS: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0";
+
+/// The own session as `list_my_sessions` returns it once registered.
+fn own_tivio_row() -> Value {
+    json!({
+        "session_id": OWN_SESSION,
+        "created_at": "2026-11-27T19:35:00+00:00",
+        "last_active_at": "2026-11-27T19:36:00+00:00",
+        "client_name": "Tivio Web",
+        "client_version": env!("CARGO_PKG_VERSION"),
+        "platform": "Windows",
+        "device_name": "Firefox",
+        "user_agent": "Mozilla/5.0",
+        "is_current": true
+    })
+}
+
+impl Setup {
+    /// `list_my_sessions` answers `rows` for at most `times` calls (mocks
+    /// mounted earlier answer first) and expects exactly that many.
+    async fn sessions_times(&self, rows: Value, times: u64) {
+        Mock::given(method("POST"))
+            .and(path("/rest/v1/rpc/list_my_sessions"))
+            .and(has_header("authorization", self.b.bearer().as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(rows))
+            .up_to_n_times(times)
+            .expect(times)
+            .mount(&self.gateway)
+            .await;
+    }
+
+    /// `register_current_session` answers `response` and expects `times`
+    /// calls with this browser's token and the Firefox/Windows arguments.
+    async fn registration(&self, response: ResponseTemplate, times: u64) {
+        Mock::given(method("POST"))
+            .and(path("/rest/v1/rpc/register_current_session"))
+            .and(has_header("apikey", "anon-key"))
+            .and(has_header("authorization", self.b.bearer().as_str()))
+            .and(body_json(json!({
+                "p_client_name": "Tivio Web",
+                "p_client_version": env!("CARGO_PKG_VERSION"),
+                "p_platform": "Windows",
+                "p_device_name": "Firefox",
+            })))
+            .respond_with(response)
+            .expect(times)
+            .mount(&self.gateway)
+            .await;
+    }
+
+    fn get_with_firefox(&self, uri: &str) -> Request<Body> {
+        let mut request = self.b.get(uri);
+        request
+            .headers_mut()
+            .insert(header::USER_AGENT, FIREFOX_WINDOWS.parse().unwrap());
+        request
+    }
+}
+
+#[tokio::test]
+async fn a_missing_own_session_is_registered_and_marked() {
+    let Some(s) = setup("a_missing_own_session_is_registered_and_marked").await else {
+        return;
+    };
+    // First without the own session, after the registration with it.
+    s.sessions_times(session_rows(), 1).await;
+    let mut rows = session_rows();
+    rows.as_array_mut().unwrap().insert(0, own_tivio_row());
+    s.sessions_times(rows, 1).await;
+    s.registration(ResponseTemplate::new(200).set_body_json(json!(true)), 1)
+        .await;
+    let response = s.send(s.get_with_firefox(DEVICES)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("3 Geräte"), "{html}");
+    assert!(html.contains("Dieses Gerät<"), "{html}");
+    assert!(html.contains("Wird gerade verwendet"), "{html}");
+    // Browser as title, then Tivio Web · version · system, with a screen icon.
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(
+        html.contains(&format!("Tivio Web · Version {version} · Windows")),
+        "{html}"
+    );
+    let own = html
+        .find(">Firefox</h3>")
+        .expect("own session titled Firefox");
+    let tv = html.find("Wohnzimmer-Shield").unwrap();
+    assert!(own < tv, "the current device comes first");
+    assert!(
+        !html.contains("Diese Tivio-Sitzung erscheint nicht"),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_registration_is_not_repeated() {
+    let Some(s) = setup("a_failed_registration_is_not_repeated").await else {
+        return;
+    };
+    // The database refuses the name (before migration 23): one attempt, no
+    // second list.
+    s.sessions_times(session_rows(), 1).await;
+    s.registration(
+        ResponseTemplate::new(400).set_body_json(json!({
+            "code": "22023", "message": "Unsupported Nuvio client"
+        })),
+        1,
+    )
+    .await;
+    let response = s.send(s.get_with_firefox(DEVICES)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("2 Geräte"), "{html}");
+    assert!(!html.contains("Dieses Gerät<"), "{html}");
+    assert!(
+        html.contains("Diese Tivio-Sitzung erscheint nicht"),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn a_registration_that_does_not_show_is_tried_once() {
+    let Some(s) = setup("a_registration_that_does_not_show_is_tried_once").await else {
+        return;
+    };
+    // Registered, but the list still lacks the session: no second attempt.
+    s.sessions_times(session_rows(), 2).await;
+    s.registration(ResponseTemplate::new(200).set_body_json(json!(true)), 1)
+        .await;
+    let response = s.send(s.get_with_firefox(DEVICES)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    assert!(html.contains("2 Geräte"), "{html}");
+    assert!(
+        html.contains("Diese Tivio-Sitzung erscheint nicht"),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn a_listed_own_session_is_not_registered_again() {
+    let Some(s) = setup("a_listed_own_session_is_not_registered_again").await else {
+        return;
+    };
+    let mut rows = session_rows();
+    rows.as_array_mut().unwrap().insert(0, own_tivio_row());
+    s.sessions_times(rows, 1).await;
+    s.registration(ResponseTemplate::new(200).set_body_json(json!(true)), 0)
+        .await;
+    let html = body_text(s.send(s.get_with_firefox(DEVICES)).await).await;
+    assert!(html.contains("Dieses Gerät<"), "{html}");
+    assert!(html.contains("3 Geräte"), "{html}");
+}
+
 #[tokio::test]
 async fn signing_out_a_device_revokes_its_session() {
     let Some(s) = setup("signing_out_a_device_revokes_its_session").await else {

@@ -92,6 +92,8 @@ pub async fn submit(
     match state.gotrue.password_login(email, &form.password).await {
         Ok(tokens) => {
             attempt.succeeded();
+            // The new session appears as this browser on the devices page.
+            super::browser_device::register_login(&state, &tokens.access_token, &headers).await;
             // A user session replaces a Root session in this browser.
             root::end_browser_session(&state.db, &headers).await;
             let cookie =

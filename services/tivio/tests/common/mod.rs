@@ -116,6 +116,15 @@ pub fn lazy_state(gotrue_url: &str) -> AppState {
     set_up(AppState::new(config(url, gotrue_url), pool))
 }
 
+/// [`lazy_state`] with the gateway at `gateway_url` (a wiremock server).
+pub fn lazy_state_with_gateway(gotrue_url: &str, gateway_url: &str) -> AppState {
+    let url = "postgres://nobody:nothing@127.0.0.1:9/none";
+    let pool = PgPoolOptions::new().connect_lazy(url).unwrap();
+    let mut config = config(url, gotrue_url);
+    config.gateway_url = gateway_url.to_owned();
+    set_up(AppState::new(config, pool))
+}
+
 /// Creates a confirmed user in `auth.users` and returns its id and e-mail address.
 pub async fn create_user(db_url: &str) -> (UserId, String) {
     create_user_with(db_url, true).await

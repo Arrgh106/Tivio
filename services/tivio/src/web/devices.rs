@@ -3,20 +3,22 @@
 //! all other devices".
 //!
 //! The same interfaces the dashboard uses, with the user's own access token
-//! (ruling R28): `list_my_sessions` (only the official Nuvio clients, as the
-//! dashboard filters them), `revoke_my_session {p_session_id}` and GoTrue's
+//! (ruling R28): `list_my_sessions` (the official Nuvio clients, as the
+//! dashboard filters them, and Tivio's own, migration 23),
+//! `revoke_my_session {p_session_id}` and GoTrue's
 //! `POST /logout?scope=others`. `list_my_sessions` marks the session of the
-//! calling token (`session_id` claim) as `is_current`; Tivio's own browser
-//! session is a GoTrue session too, but it does not register itself as a
-//! device (only Nuvio client names are allowed), so it is normally not in
-//! the list. `revoke_my_session` refuses the caller's own session: signing
-//! that one out is a local GoTrue logout and ends the Tivio session.
+//! calling token (`session_id` claim) as `is_current`. Tivio's own browser
+//! session registers itself as "Tivio Web" at login
+//! ([`super::browser_device`]); a session from before that update (or whose
+//! registration failed) is registered here once per page view, then the list
+//! is loaded again. `revoke_my_session` refuses the caller's own session:
+//! signing that one out is a local GoTrue logout and ends the Tivio session.
 
 use std::collections::HashMap;
 
 use askama::Template;
 use axum::extract::Query;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
@@ -32,8 +34,16 @@ use crate::session;
 use crate::sync_api::SyncError;
 
 const PATH: &str = "/manage/geraete";
-/// The clients the dashboard shows (`eE` in its bundle).
-const APP_CLIENTS: &[&str] = &["Nuvio Web", "Nuvio Mobile", "Nuvio TV", "Nuvio Desktop"];
+/// The clients the dashboard shows (`eE` in its bundle), plus Tivio's own
+/// browser sessions and the Tivio tvOS app (migration 23).
+const APP_CLIENTS: &[&str] = &[
+    "Nuvio Web",
+    "Nuvio Mobile",
+    "Nuvio TV",
+    "Nuvio Desktop",
+    super::browser_device::CLIENT_NAME,
+    "Tivio TV",
+];
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -227,24 +237,62 @@ fn failure(lang: Lang, account: &Account, api: &UserApi<'_>, error: SyncError) -
     )
 }
 
-pub async fn page(Query(query): Query<HashMap<String, String>>, req: SyncRequest) -> Response {
+pub async fn page(
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    req: SyncRequest,
+) -> Response {
     let api = req.api();
-    let response = render(&req, &api, &query).await;
+    let user_agent = super::browser_device::user_agent(&headers);
+    let response = render(&req, &api, &query, user_agent).await;
     api.finish(response)
 }
 
-async fn render(req: &SyncRequest, api: &UserApi<'_>, query: &HashMap<String, String>) -> Response {
+async fn list_sessions(api: &UserApi<'_>) -> Result<Vec<SessionRow>, SyncError> {
+    Ok(api
+        .rpc::<Option<Vec<SessionRow>>>("list_my_sessions", json!({}))
+        .await?
+        .unwrap_or_default())
+}
+
+/// Whether the list shows the session `id` (as one of [`APP_CLIENTS`]).
+fn listed(rows: &[SessionRow], id: uuid::Uuid) -> bool {
+    rows.iter().any(|row| {
+        APP_CLIENTS.contains(&text(&row.client_name))
+            && uuid::Uuid::parse_str(text(&row.session_id)).ok() == Some(id)
+    })
+}
+
+async fn render(
+    req: &SyncRequest,
+    api: &UserApi<'_>,
+    query: &HashMap<String, String>,
+    user_agent: &str,
+) -> Response {
     let (state, lang, account) = (&req.state, req.lang, &req.account);
     let t = lang.texts();
-    let rows = match api
-        .rpc::<Option<Vec<SessionRow>>>("list_my_sessions", json!({}))
-        .await
-    {
-        Ok(Some(rows)) => rows,
-        Ok(None) => Vec::new(),
+    let mut rows = match list_sessions(api).await {
+        Ok(rows) => rows,
         Err(e) => return failure(lang, account, api, e),
     };
     let own = own_session(state, api);
+    // A session from before the login registration (or whose registration
+    // failed): register it now, once, and load the list again.
+    if let Some(id) = own
+        && !listed(&rows, id)
+        && super::browser_device::register(api.rpc(
+            super::browser_device::RPC,
+            super::browser_device::args(user_agent),
+        ))
+        .await
+    {
+        match list_sessions(api).await {
+            Ok(again) => rows = again,
+            Err(e) => {
+                tracing::warn!(error = %e, "Geräteliste nach dem Nachmelden nicht geladen");
+            }
+        }
+    }
     let now = now_ms();
     let mut devices: Vec<DeviceView> = rows
         .iter()
@@ -397,5 +445,7 @@ mod tests {
         assert_eq!(kind("Nuvio Mobile"), "mobile");
         assert_eq!(kind("Nuvio Web"), "screen");
         assert_eq!(kind("Nuvio Desktop"), "screen");
+        assert_eq!(kind("Tivio Web"), "screen");
+        assert_eq!(kind("Tivio TV"), "tv");
     }
 }

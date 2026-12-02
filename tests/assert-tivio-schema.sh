@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-22) against one database:
+# Checks the tivio schema (migrations 12-23) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -441,5 +441,94 @@ END $$;
 ROLLBACK;
 SQL
 ok "TMDB-Schlüssel des Profils"
+
+# 10. Tivio-Clients auf der Geräteseite (migration 23): register_current_session
+#     (through register_current_device) accepts 'Tivio Web' and 'Tivio TV',
+#     still refuses other names, and list_my_sessions lists the Tivio rows.
+#     The test database stands in for GoTrue's auth.sessions with only an id
+#     and has no auth.jwt(): both are completed inside the rolled-back
+#     transaction (no-ops against a real GoTrue schema).
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+ALTER TABLE auth.sessions
+  ADD COLUMN IF NOT EXISTS user_id uuid,
+  ADD COLUMN IF NOT EXISTS created_at timestamptz DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS updated_at timestamptz DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS refreshed_at timestamp,
+  ADD COLUMN IF NOT EXISTS not_after timestamptz,
+  ADD COLUMN IF NOT EXISTS user_agent text;
+DO $$
+BEGIN
+  IF to_regprocedure('auth.jwt()') IS NULL THEN
+    CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE
+      AS $f$ select nullif(current_setting('request.jwt.claims', true), '')::jsonb $f$;
+    GRANT EXECUTE ON FUNCTION auth.jwt() TO PUBLIC;
+  END IF;
+END $$;
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-0000000000e2', 'tivio-e2@example.test');
+INSERT INTO auth.sessions (id, user_id) VALUES
+  ('00000000-0000-0000-0000-0000000000f1', '00000000-0000-0000-0000-0000000000e2'),
+  ('00000000-0000-0000-0000-0000000000f2', '00000000-0000-0000-0000-0000000000e2'),
+  ('00000000-0000-0000-0000-0000000000f3', '00000000-0000-0000-0000-0000000000e2');
+
+-- Each call below runs with the claims of a GoTrue access token of one session.
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000e2', true),
+       set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-0000000000e2","role":"authenticated","session_id":"00000000-0000-0000-0000-0000000000f1"}', true);
+SELECT public.register_current_session('Tivio Web', '0.1.0', 'Windows', 'Edge');
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000e2', true),
+       set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-0000000000e2","role":"authenticated","session_id":"00000000-0000-0000-0000-0000000000f2"}', true);
+SELECT public.register_current_session('Tivio TV', '1.0', 'tvOS 26.1', 'Wohnzimmer');
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000e2', true),
+       set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-0000000000e2","role":"authenticated","session_id":"00000000-0000-0000-0000-0000000000f3"}', true);
+DO $$
+BEGIN
+  BEGIN
+    PERFORM public.register_current_session('Fremder Client', '1', 'Linux', 'x');
+    RAISE EXCEPTION 'FAIL register_current_session accepted a foreign client name';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    NULL;
+  END;
+END $$;
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000e2', true),
+       set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-0000000000e2","role":"authenticated","session_id":"00000000-0000-0000-0000-0000000000f1"}', true);
+DO $$
+DECLARE
+  listed text;
+BEGIN
+  SELECT string_agg(client_name || '|' || coalesce(device_name, '') || '|' || platform
+                    || '|' || is_current::text, ',' ORDER BY client_name)
+    INTO listed FROM public.list_my_sessions();
+  IF listed IS DISTINCT FROM 'Tivio TV|Wohnzimmer|tvOS 26.1|false,Tivio Web|Edge|Windows|true' THEN
+    RAISE EXCEPTION 'FAIL list_my_sessions lists %', listed;
+  END IF;
+END $$;
+RESET ROLE;
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.user_session_devices
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e2') <> 2 THEN
+    RAISE EXCEPTION 'FAIL the foreign client left a row in user_session_devices';
+  END IF;
+  IF has_function_privilege('anon', 'public.register_current_device(text,text,text,text,text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.list_my_sessions()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL anon may call register_current_device or list_my_sessions';
+  END IF;
+  IF NOT has_function_privilege('authenticated', 'public.register_current_device(text,text,text,text,text)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.list_my_sessions()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL authenticated may not call register_current_device or list_my_sessions';
+  END IF;
+  IF (SELECT count(*) FROM pg_proc
+       WHERE oid IN ('public.register_current_device(text,text,text,text,text)'::regprocedure,
+                     'public.list_my_sessions()'::regprocedure)
+         AND prosecdef
+         AND proconfig = ARRAY['search_path=pg_catalog, public, auth, extensions, pg_temp']) <> 2 THEN
+    RAISE EXCEPTION 'FAIL register_current_device or list_my_sessions lost SECURITY DEFINER or its search_path';
+  END IF;
+END $$;
+ROLLBACK;
+SQL
+ok "Tivio-Clients auf der Geräteseite"
 
 echo "tivio schema checks passed"

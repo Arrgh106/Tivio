@@ -737,7 +737,7 @@ pub const TEXTS: Texts = Texts {
     devices_empty: "No registered devices found",
     devices_empty_hint: "Open an updated Nuvio client or refresh this page.",
     devices_hint: "Remote sign-out revokes refresh access immediately. A device can remain active until its current short-lived access token expires.",
-    devices_tivio_note: "This Tivio session is not in the list, which only shows Nuvio apps and browsers that registered themselves. “Sign out all other devices” keeps it signed in.",
+    devices_tivio_note: "This Tivio session is not in the list because it could not register as a device just now. “Sign out all other devices” keeps it signed in.",
     devices_signed_out: "Device signed out.",
     devices_already_signed_out: "This session is already signed out.",
     devices_others_signed_out: "Other devices signed out.",
