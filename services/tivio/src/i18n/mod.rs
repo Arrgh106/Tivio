@@ -110,6 +110,8 @@ pub struct Texts {
     pub addons_delete_text: &'static str,
     pub addons_delete_all_heading: &'static str,
     pub addons_delete_all_text: &'static str,
+    pub addons_fixed_badge: &'static str,
+    pub addons_fixed_text: &'static str,
     pub plugins_title: &'static str,
     pub plugins_count_one: &'static str,
     pub plugins_count_many: &'static str,

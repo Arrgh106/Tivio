@@ -9,11 +9,12 @@
 //! list is read again; if it changed since it was loaded (an app synced in
 //! between), nothing is written (`409`).
 //!
-//! The managed Tivio add-on row (`managed_by = 'tivio'`) keeps its place
-//! and travels along unchanged; `sync_push_addons` keeps it in any case.
-//! It cannot be changed here, so the page does not list it at all (nor do
-//! the counts); its URL carries the profile's add-on key, so it is never
-//! shown, put into a form or logged.
+//! The managed Tivio add-on row (`managed_by = 'tivio'`) always comes
+//! first and is always enabled: the list is sorted that way when loaded and
+//! pushed (`sync_push_addons` enforces the same). It cannot be changed here:
+//! the page shows it as a fixed card on top, with its name only, without
+//! URL, id or actions, and it is not counted. Its URL carries the profile's
+//! add-on key, so it is never shown, put into a form or logged.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -309,9 +310,10 @@ impl<'a> Ctx<'a> {
     async fn load(kind: &'static ListKind, page: SyncPage<'a>) -> Result<Ctx<'a>, Box<Response>> {
         let read_only = (kind.uses_primary)(page.profile());
         let source = if read_only { 1 } else { page.profil };
-        let rows = read_rows(kind, page.api, page.account, source)
+        let mut rows = read_rows(kind, page.api, page.account, source)
             .await
             .map_err(|e| Box::new(page.fail(e)))?;
+        managed_first(&mut rows);
         Ok(Ctx {
             kind,
             page,
@@ -341,8 +343,13 @@ impl<'a> Ctx<'a> {
         form: &FormState,
     ) -> Response {
         let (t, lt) = self.texts();
-        // Only the visible (not managed) rows are listed and counted; `i`
-        // stays the index in the full list, as the move actions use it.
+        // The managed add-on is the fixed card on top (name only).
+        let fixed = (self.kind.table == "addons")
+            .then(|| list.iter().find(|r| r.managed()))
+            .flatten()
+            .map(FixedView::new);
+        // Only the other rows are listed and counted; `i` stays the index in
+        // the full list, as the move actions use it.
         let movable: Vec<usize> = movable_positions(list);
         let rows: Vec<RowView> = list
             .iter()
@@ -373,6 +380,7 @@ impl<'a> Ctx<'a> {
             new_url: if form.row.is_none() { &form.url } else { "" },
             new_name: if form.row.is_none() { &form.name } else { "" },
             new_enabled: !new_form || form.enabled,
+            fixed,
             rows,
             lt,
         });
@@ -458,12 +466,11 @@ impl<'a> Ctx<'a> {
                 rows.remove(index);
             }
             Action::Up | Action::Down => {
-                // Reorder rule: moves act on the visible list. A visible row
-                // swaps with its visible neighbour; hidden managed rows keep
-                // their index in the full list (neighbours skip over them),
-                // so they are never lost or duplicated. `push` sends the full
-                // list with `sort_order` renumbered 0..n in this order, as
-                // the apps push it.
+                // Reorder rule: moves act on the listed rows. A listed row
+                // swaps with its listed neighbour; managed rows stay first
+                // (neighbours skip over them), so they are never lost or
+                // duplicated. `push` sends the full list with `sort_order`
+                // renumbered 0..n in this order, as the apps push it.
                 let movable = movable_positions(&rows);
                 let k = movable
                     .iter()
@@ -504,9 +511,10 @@ impl<'a> Ctx<'a> {
         self.push(rows).await
     }
 
-    /// Replaces the profile's list with `rows` (in this order) through
-    /// `sync_push_{table}` – unless the list changed since it was loaded.
-    async fn push(&self, rows: Vec<Row>) -> Response {
+    /// Replaces the profile's list with `rows` (in this order, managed rows
+    /// first and enabled) through `sync_push_{table}` – unless the list
+    /// changed since it was loaded.
+    async fn push(&self, mut rows: Vec<Row>) -> Response {
         let t = self.page.t();
         if self.read_only {
             return self.refuse(StatusCode::CONFLICT, t.error_sync_primary);
@@ -519,7 +527,7 @@ impl<'a> Ctx<'a> {
                 self.refuse(status, message)
             }
         };
-        let current = match read_rows(
+        let mut current = match read_rows(
             self.kind,
             self.page.api,
             self.page.account,
@@ -530,6 +538,8 @@ impl<'a> Ctx<'a> {
             Ok(current) => current,
             Err(e) => return fail(e),
         };
+        // Compared (and shown) in the order `load` gives the list.
+        managed_first(&mut current);
         if fingerprint(&current) != fingerprint(&self.rows) {
             return self.page(
                 StatusCode::CONFLICT,
@@ -537,6 +547,10 @@ impl<'a> Ctx<'a> {
                 &current,
                 &FormState::default(),
             );
+        }
+        managed_first(&mut rows);
+        for row in rows.iter_mut().filter(|r| r.managed()) {
+            row.enabled = true;
         }
         let items: Vec<Value> = rows
             .iter()
@@ -644,6 +658,11 @@ pub(super) async fn enabled_names(
         .filter_map(|row| row.name.map(|n| n.trim().to_owned()))
         .filter(|n| !n.is_empty())
         .collect())
+}
+
+/// Puts the managed rows first, keeping the order within both groups.
+fn managed_first(rows: &mut [Row]) {
+    rows.sort_by_key(|r| !r.managed());
 }
 
 /// Indices of the rows that can be moved (all but the managed ones), in order.
@@ -826,6 +845,23 @@ impl RowView {
     }
 }
 
+/// The managed add-on as the fixed card shows it: never its URL or id (the
+/// URL carries the profile's add-on key).
+struct FixedView {
+    name: String,
+    enabled: bool,
+}
+
+impl FixedView {
+    fn new(row: &Row) -> FixedView {
+        let name = row.name.as_deref().unwrap_or("").trim();
+        FixedView {
+            name: if name.is_empty() { "Tivio" } else { name }.to_owned(),
+            enabled: row.enabled,
+        }
+    }
+}
+
 /// The host without `www.`, as the Nuvio dashboard shows unnamed add-ons.
 fn host_label(url: &str) -> Option<String> {
     let url = Url::parse(url).ok()?;
@@ -850,6 +886,8 @@ struct ListTemplate<'a> {
     new_url: &'a str,
     new_name: &'a str,
     new_enabled: bool,
+    /// The managed add-on, shown fixed on top (add-ons only).
+    fixed: Option<FixedView>,
     rows: Vec<RowView>,
 }
 

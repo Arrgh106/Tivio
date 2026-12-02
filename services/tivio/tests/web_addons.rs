@@ -17,6 +17,9 @@ use wiremock::matchers::{body_json, header as has_header, method, path, query_pa
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const MANAGED_URL: &str = "https://tivio.example/addon/GEHEIMERSCHLUESSEL123/manifest.json";
+const MANAGED_ID: &str = "22222222-2222-2222-2222-222222222222";
+const FIXED_TEXT: &str =
+    "Liefert die Streams aus deinen Quellen. Kann nicht entfernt oder verschoben werden.";
 
 async fn body_text(response: Response) -> String {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
@@ -242,8 +245,8 @@ async fn addon_server(status: u16, body: &str) -> MockServer {
 }
 
 #[tokio::test]
-async fn addon_list_renders_and_hides_managed_row() {
-    let Some(s) = setup("addon_list_renders_and_hides_managed_row").await else {
+async fn addon_list_shows_tivio_fixed_on_top() {
+    let Some(s) = setup("addon_list_shows_tivio_fixed_on_top").await else {
         return;
     };
     s.profiles().await;
@@ -256,7 +259,12 @@ async fn addon_list_renders_and_hides_managed_row() {
     assert!(html.contains("https://cinemeta.example/manifest.json"));
     // Without a stored name the host stands in.
     assert!(html.contains("subs.example"));
-    // The managed Tivio row is not listed and not counted.
+    // The managed Tivio row is a fixed card on top: without URL, id or
+    // actions, and not counted.
+    assert!(html.contains("Standard"), "{html}");
+    assert!(html.contains(FIXED_TEXT), "{html}");
+    let fixed = html.find("data-fixed-addon").expect("fixed card");
+    assert!(fixed < html.find("Cinemeta").unwrap(), "{html}");
     assert!(html.contains("2 Add-ons installiert"), "{html}");
     assert!(!html.contains("Von Tivio verwaltet"));
     assert!(!html.contains("tivio.example"), "{html}");
@@ -300,13 +308,13 @@ async fn add_pushes_extended_list_with_user_token() {
         "addons",
         2,
         json!([
+            pushed(MANAGED_URL, json!("Tivio"), true, 0),
             pushed(
                 "https://cinemeta.example/manifest.json",
                 json!("Cinemeta"),
                 true,
-                0
+                1
             ),
-            pushed(MANAGED_URL, json!("Tivio"), true, 1),
             pushed("https://subs.example/manifest.json", Value::Null, false, 2),
             pushed(&url, json!("Neues Add-on"), true, 3),
         ]),
@@ -504,14 +512,14 @@ async fn move_up_and_down_swap_neighbours() {
     };
     s.profiles().await;
     s.rows("addons", 1, addon_rows()).await;
-    // R39: the managed row keeps its place. "Up" on the third row skips
-    // over it and swaps with the first; "down" on the first does the same.
+    // The managed row is always first; "up" on the last row swaps it with
+    // Cinemeta, "down" on Cinemeta does the same.
     s.expect_push_n(
         "addons",
         1,
         json!([
-            pushed("https://subs.example/manifest.json", Value::Null, false, 0),
-            pushed(MANAGED_URL, json!("Tivio"), true, 1),
+            pushed(MANAGED_URL, json!("Tivio"), true, 0),
+            pushed("https://subs.example/manifest.json", Value::Null, false, 1),
             pushed(
                 "https://cinemeta.example/manifest.json",
                 json!("Cinemeta"),
@@ -531,13 +539,11 @@ async fn move_up_and_down_swap_neighbours() {
             .await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER, "{action}");
     }
-    // The buttons: the first visible row has "up" disabled, the last
-    // "down"; the hidden managed row in between is not listed.
+    // The buttons: the first movable row has "up" disabled, the last
+    // "down"; the fixed card carries no id (and no buttons).
     let html = body_text(s.send(s.b.get("/manage/addons")).await).await;
-    assert!(
-        !html.contains("22222222-2222-2222-2222-222222222222"),
-        "{html}"
-    );
+    assert!(html.contains("data-fixed-addon"), "{html}");
+    assert!(!html.contains(MANAGED_ID), "{html}");
     let up_first = "/manage/addons/11111111-1111-1111-1111-111111111111/hoch?profil=1";
     let after = &html[html.find(up_first).expect("up form of the first row")..];
     let button = &after[..after.find("</button>").unwrap()];
@@ -570,13 +576,13 @@ async fn edit_changes_name_and_enabled() {
         "addons",
         1,
         json!([
+            pushed(MANAGED_URL, json!("Tivio"), true, 0),
             pushed(
                 "https://cinemeta.example/manifest.json",
                 json!("Filme"),
                 false,
-                0
+                1
             ),
-            pushed(MANAGED_URL, json!("Tivio"), true, 1),
             pushed("https://subs.example/manifest.json", Value::Null, false, 2),
         ]),
     )
@@ -588,6 +594,58 @@ async fn edit_changes_name_and_enabled() {
             &[
                 ("url", "https://cinemeta.example/manifest.json"),
                 ("name", "Filme"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+/// The managed row is pushed first and enabled, whatever the stored list
+/// says (an app may have pushed it switched off and further down).
+#[tokio::test]
+async fn managed_row_switched_off_is_pushed_on() {
+    let Some(s) = setup("managed_row_switched_off_is_pushed_on").await else {
+        return;
+    };
+    s.profiles().await;
+    s.rows(
+        "addons",
+        1,
+        json!([
+            {"id": "11111111-1111-1111-1111-111111111111", "url": "https://cinemeta.example/manifest.json",
+             "name": "Cinemeta", "enabled": true, "sort_order": 0, "managed_by": null, "profile_id": 1},
+            {"id": MANAGED_ID, "url": MANAGED_URL,
+             "name": "Tivio", "enabled": false, "sort_order": 1, "managed_by": "tivio", "profile_id": 1}
+        ]),
+    )
+    .await;
+    s.expect_push(
+        "addons",
+        1,
+        json!([
+            pushed(MANAGED_URL, json!("Tivio"), true, 0),
+            pushed(
+                "https://cinemeta.example/manifest.json",
+                json!("C"),
+                true,
+                1
+            ),
+        ]),
+    )
+    .await;
+    // Cinemeta is the last movable row: "down" changes nothing.
+    let id = "11111111-1111-1111-1111-111111111111";
+    let response = s
+        .send(s.b.post(&format!("/manage/addons/{id}/runter"), &[]))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let response = s
+        .send(s.b.post(
+            &format!("/manage/addons/{id}/bearbeiten"),
+            &[
+                ("url", "https://cinemeta.example/manifest.json"),
+                ("name", "C"),
+                ("enabled", "on"),
             ],
         ))
         .await;
@@ -630,7 +688,10 @@ async fn only_managed_row_shows_the_empty_state() {
     .await;
     let html = body_text(s.send(s.b.get("/manage/addons")).await).await;
     assert!(html.contains("0 Add-ons installiert"), "{html}");
+    assert!(html.contains("data-fixed-addon"), "{html}");
     assert!(html.contains("empty-state"), "{html}");
+    assert!(html.contains("Noch keine Add-ons installiert."), "{html}");
+    assert!(!html.contains("GEHEIMERSCHLUESSEL123"), "{html}");
     assert!(!html.contains("data-entry="), "{html}");
     // Nothing the user could delete: no "Alle löschen".
     assert!(!html.contains("/manage/addons/alle-loeschen"), "{html}");
@@ -684,6 +745,10 @@ async fn profile_using_primary_addons_is_read_only() {
     let html = body_text(response).await;
     assert!(html.contains("Cinemeta"));
     assert!(html.contains("nutzt die Add-ons von Profil 1"), "{html}");
+    assert!(html.contains("data-fixed-addon"), "{html}");
+    assert!(html.contains(FIXED_TEXT), "{html}");
+    assert!(!html.contains("GEHEIMERSCHLUESSEL123"), "{html}");
+    assert!(!html.contains(MANAGED_ID), "{html}");
     assert!(!html.contains("popovertarget=\"addon-new\""), "{html}");
     assert!(!html.contains("addon-delete-"));
 

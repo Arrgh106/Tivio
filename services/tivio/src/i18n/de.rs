@@ -96,6 +96,8 @@ pub const TEXTS: Texts = Texts {
     addons_delete_text: "Das Add-on wird aus diesem Profil entfernt, auf allen Geräten.",
     addons_delete_all_heading: "Alle Add-ons löschen?",
     addons_delete_all_text: "Entfernt alle Add-ons dieses Profils auf allen Geräten. Das von Tivio verwaltete Add-on bleibt erhalten.",
+    addons_fixed_badge: "Standard",
+    addons_fixed_text: "Liefert die Streams aus deinen Quellen. Kann nicht entfernt oder verschoben werden.",
     plugins_title: "Plugins",
     plugins_count_one: "Plugin eingerichtet",
     plugins_count_many: "Plugins eingerichtet",

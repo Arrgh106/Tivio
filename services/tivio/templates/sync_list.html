@@ -25,15 +25,29 @@
 <p role="alert" class="alert-danger mt-6">{{ error }}</p>
 {% endif %}
 
+{% if let Some(f) = fixed %}
+<div class="sync-row sync-row-fixed mt-6" data-fixed-addon>
+  <div class="min-w-0 sm:flex-1">
+    <div class="flex min-w-0 items-center gap-2">
+      <span class="status-dot{% if f.enabled %} status-dot-on{% endif %}" title="{% if f.enabled %}{{ t.sync_state_on }}{% else %}{{ t.sync_state_off }}{% endif %}"></span>
+      <span class="sr-only">{% if f.enabled %}{{ t.sync_state_on }}{% else %}{{ t.sync_state_off }}{% endif %}:</span>
+      <p class="min-w-0 break-words text-sm font-medium sm:truncate">{{ f.name }}</p>
+      <span class="fixed-badge"><svg aria-hidden="true" viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>{{ t.addons_fixed_badge }}</span>
+    </div>
+    <p class="mt-0.5 pl-3.5 text-xs text-quiet">{{ t.addons_fixed_text }}</p>
+  </div>
+</div>
+{% endif %}
+
 {% if rows.is_empty() %}
-<div class="empty-state mt-6">
+<div class="empty-state {% if fixed.is_some() %}mt-3{% else %}mt-6{% endif %}">
   <p class="text-sm text-muted">{{ lt.empty }}</p>
   {% if !read_only %}
   <button type="button" class="btn mt-4" popovertarget="{{ id_prefix }}-new">{{ lt.add_first }}</button>
   {% endif %}
 </div>
 {% else %}
-<ul class="sync-list mt-6">
+<ul class="sync-list {% if fixed.is_some() %}mt-3{% else %}mt-6{% endif %}">
   {% for r in rows %}
   <li class="sync-row" data-entry="{{ r.id }}">
     <div class="min-w-0 sm:flex-1">

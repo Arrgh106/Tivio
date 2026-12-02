@@ -793,6 +793,13 @@
   .status-dot-on {
     @apply bg-ok-dot;
   }
+  /* The managed Tivio add-on: a card of its own above the list. */
+  .sync-row-fixed {
+    @apply rounded-card bg-surface;
+  }
+  .fixed-badge {
+    @apply inline-flex shrink-0 items-center gap-1 rounded bg-fg/[0.04] px-2 py-0.5 text-xs font-medium text-muted;
+  }
 
   /* Progress, library and watched rows. */
   .entry-id {
