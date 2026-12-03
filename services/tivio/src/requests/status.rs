@@ -17,11 +17,8 @@ use crate::db::requests::RequestService;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestStatus {
-    /// Not there (or the series or season is not monitored). `whole_series`: the
-    /// "whole series" entry is offered too (only relevant for series).
-    Requestable {
-        whole_series: bool,
-    },
+    /// Not there (or the series, season or episode is not monitored).
+    Requestable,
     /// Monitored, nothing loaded yet: the service searches.
     Requested,
     /// In the queue. `time_left`: the remaining time as the service
@@ -100,9 +97,7 @@ impl StatusCache {
 /// The state of a movie Radarr has (or not), with its queue entries.
 pub fn movie_status(movie: Option<&Movie>, queue: &[QueueItem]) -> RequestStatus {
     let Some(m) = movie else {
-        return RequestStatus::Requestable {
-            whole_series: false,
-        };
+        return RequestStatus::Requestable;
     };
     if let Some(item) = queue.first() {
         return queued(item);
@@ -121,9 +116,7 @@ pub fn movie_status(movie: Option<&Movie>, queue: &[QueueItem]) -> RequestStatus
     if m.monitored {
         RequestStatus::Requested
     } else {
-        RequestStatus::Requestable {
-            whole_series: false,
-        }
+        RequestStatus::Requestable
     }
 }
 
@@ -136,21 +129,16 @@ pub fn episode_status(
     queue: &[QueueItem],
     now: jiff::Timestamp,
 ) -> RequestStatus {
+    let not_requested = RequestStatus::Requestable;
     let Some(s) = series else {
-        return RequestStatus::Requestable { whole_series: true };
+        return not_requested;
     };
     // An unmonitored series is not searched, whatever its seasons say:
     // it can be requested like an unmonitored season.
     let season_monitored = s.seasons.iter().any(|(n, on)| *n == season && *on);
     if !s.monitored || !season_monitored {
-        let all_regular_monitored = s.seasons.iter().filter(|(n, _)| *n != 0).all(|(_, on)| *on);
-        return RequestStatus::Requestable {
-            whole_series: !all_regular_monitored,
-        };
+        return not_requested;
     }
-    let not_requested = RequestStatus::Requestable {
-        whole_series: false,
-    };
     let Some(ep) = episode else {
         return not_requested;
     };
@@ -197,9 +185,8 @@ fn queued(item: &QueueItem) -> RequestStatus {
 }
 
 /// The state of `title` in `svc`: from the cache, else asked within
-/// [`STATUS_TIMEOUT`]. Failures and timeouts give
-/// `Requestable { whole_series: true }` (not cached); only the error class
-/// is logged.
+/// [`STATUS_TIMEOUT`]. Failures and timeouts give `Requestable` (not
+/// cached); only the error class is logged.
 pub async fn current_status(
     state: &AppState,
     svc: &RequestService,
@@ -210,7 +197,7 @@ pub async fn current_status(
     if let Some(hit) = cache.get(&key, Instant::now()) {
         return hit;
     }
-    let fallback = RequestStatus::Requestable { whole_series: true };
+    let fallback = RequestStatus::Requestable;
     match tokio::time::timeout(STATUS_TIMEOUT, fetch(svc, title)).await {
         Ok(Ok(status)) => {
             cache.put(key, status.clone(), Instant::now());
@@ -289,7 +276,7 @@ pub(crate) fn arr_error_class(e: &ArrError) -> &'static str {
 /// The `state` of the app contract.
 pub fn state_name(s: &RequestStatus) -> &'static str {
     match s {
-        RequestStatus::Requestable { .. } => "requestable",
+        RequestStatus::Requestable => "requestable",
         RequestStatus::Requested => "requested",
         RequestStatus::Downloading { .. } => "downloading",
         RequestStatus::Importing => "importing",
@@ -372,13 +359,13 @@ mod tests {
     const PAST: Option<&str> = Some("2020-01-01T02:00:00Z");
     const FUTURE: Option<&str> = Some("2027-01-15T02:00:00Z");
 
-    fn requestable(whole_series: bool) -> RequestStatus {
-        RequestStatus::Requestable { whole_series }
+    fn requestable() -> RequestStatus {
+        RequestStatus::Requestable
     }
 
     #[test]
     fn movie_not_in_radarr_is_requestable() {
-        assert_eq!(movie_status(None, &[]), requestable(false));
+        assert_eq!(movie_status(None, &[]), requestable());
     }
 
     #[test]
@@ -428,22 +415,22 @@ mod tests {
         );
         assert_eq!(
             movie_status(Some(&movie(false, false, true)), &[]),
-            requestable(false)
+            requestable()
         );
     }
 
     #[test]
-    fn series_not_in_sonarr_offers_whole_series() {
-        assert_eq!(episode_status(None, 1, None, &[], now()), requestable(true));
+    fn series_not_in_sonarr_is_requestable() {
+        assert_eq!(episode_status(None, 1, None, &[], now()), requestable());
     }
 
     #[test]
-    fn unmonitored_season_is_requestable_with_whole_series() {
+    fn unmonitored_season_is_requestable() {
         let s = series(false, true);
         let ep = episode(false, false, PAST);
         assert_eq!(
             episode_status(Some(&s), 1, Some(&ep), &[], now()),
-            requestable(true)
+            requestable()
         );
     }
 
@@ -456,33 +443,15 @@ mod tests {
         let ep = episode(false, true, PAST);
         assert_eq!(
             episode_status(Some(&s), 1, Some(&ep), &[], now()),
-            requestable(true)
-        );
-        // All regular seasons monitored: only the season entry.
-        let mut s = series(true, true);
-        s.monitored = false;
-        assert_eq!(
-            episode_status(Some(&s), 1, Some(&ep), &[], now()),
-            requestable(false)
+            requestable()
         );
     }
 
     #[test]
-    fn all_seasons_monitored_drops_whole_series() {
-        // Season 0 is off, but the specials do not count.
-        let mut s = series(true, true);
-        s.seasons.push((3, true));
-        assert_eq!(
-            episode_status(Some(&s), 0, None, &[], now()),
-            requestable(false)
-        );
-    }
-
-    #[test]
-    fn unknown_episode_is_requestable_without_whole_series() {
+    fn unknown_episode_is_requestable() {
         assert_eq!(
             episode_status(Some(&series(true, false)), 1, None, &[], now()),
-            requestable(false)
+            requestable()
         );
     }
 
@@ -563,7 +532,7 @@ mod tests {
                 &[],
                 now()
             ),
-            requestable(false)
+            requestable()
         );
     }
 
@@ -577,11 +546,11 @@ mod tests {
     }
 
     #[test]
-    fn season_monitored_episode_not_is_requestable_without_whole_series() {
+    fn season_monitored_episode_not_is_requestable() {
         let s = series(true, false);
         assert_eq!(
             episode_status(Some(&s), 1, Some(&episode(false, false, PAST)), &[], now()),
-            requestable(false)
+            requestable()
         );
     }
 
@@ -653,7 +622,7 @@ mod tests {
             json!({"state": "waiting_release", "label": "L", "availableFrom": "2027-01-15"})
         );
         assert_eq!(
-            status_json(&requestable(true), "L"),
+            status_json(&requestable(), "L"),
             json!({"state": "requestable", "label": "L"})
         );
         for (s, name) in [

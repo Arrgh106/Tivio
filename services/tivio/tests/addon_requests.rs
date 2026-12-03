@@ -404,8 +404,10 @@ async fn radarr_never_adding() -> MockServer {
     server
 }
 
-/// Sonarr without the series, adding it `adds` times.
-async fn sonarr_without_series(server: &MockServer, adds: u64) {
+/// Sonarr without the series, adding it (as series 3) `adds` times, each
+/// after `delay`. Once added, season 1 has the unmonitored episodes 1 and 2
+/// without files; monitoring, the queue (empty) and searches are accepted.
+async fn sonarr_without_series(server: &MockServer, adds: u64, delay: Duration) {
     api(ServiceKind::Sonarr, "GET", "series")
         .and(query_param("tvdbId", SERIES_TVDB.to_string()))
         .respond_with(ok(json!([])))
@@ -421,10 +423,50 @@ async fn sonarr_without_series(server: &MockServer, adds: u64) {
         .mount(server)
         .await;
     api(ServiceKind::Sonarr, "POST", "series")
-        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 3})))
+        .respond_with(
+            ResponseTemplate::new(201)
+                .set_body_json(json!({"id": 3}))
+                .set_delay(delay),
+        )
         .expect(adds)
         .mount(server)
         .await;
+    api(ServiceKind::Sonarr, "GET", "episode")
+        .and(query_param("seriesId", "3"))
+        .and(query_param("seasonNumber", "1"))
+        .respond_with(ok(json!([
+            {"id": 10, "seasonNumber": 1, "episodeNumber": 1, "hasFile": false,
+             "monitored": false, "airDateUtc": "2011-04-17T01:00:00Z"},
+            {"id": 11, "seasonNumber": 1, "episodeNumber": 2, "hasFile": false,
+             "monitored": false, "airDateUtc": "2011-04-24T01:00:00Z"}
+        ])))
+        .mount(server)
+        .await;
+    api(ServiceKind::Sonarr, "PUT", "episode/monitor")
+        .respond_with(ResponseTemplate::new(202))
+        .mount(server)
+        .await;
+    api(ServiceKind::Sonarr, "GET", "queue/details")
+        .and(query_param("seriesId", "3"))
+        .respond_with(ok(json!([])))
+        .mount(server)
+        .await;
+    api(ServiceKind::Sonarr, "POST", "command")
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 9})))
+        .mount(server)
+        .await;
+}
+
+/// The bodies of the commands Sonarr received.
+async fn sonarr_commands(server: &MockServer) -> Vec<Value> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "POST" && r.url.path().ends_with("/api/v3/command"))
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect()
 }
 
 async fn set_right(pool: &PgPool, p: ProfileRef, on: bool) {
@@ -883,6 +925,7 @@ async fn foreign_expired_or_revoked_links_are_404() {
         i: format!("movie/{UNKNOWN}"),
         m: Some(MOVIE_TMDB),
         s: None,
+        e: None,
         u: p.user_id,
         p: p.profile_index,
         l: "en".to_owned(),
@@ -994,31 +1037,40 @@ async fn downloading_movie_shows_progress() {
 }
 
 #[tokio::test]
-async fn series_episode_offers_season_and_whole_series() {
-    let Some((url, pool, app, _tmdb)) =
-        setup("series_episode_offers_season_and_whole_series").await
+async fn series_episode_offers_episode_and_season() {
+    let Some((url, pool, app, _tmdb)) = setup("series_episode_offers_episode_and_season").await
     else {
         return;
     };
     let _turn = SERVICE_LOCK.lock().await;
     let sonarr = MockServer::start().await;
-    sonarr_without_series(&sonarr, 1).await;
+    sonarr_without_series(&sonarr, 1, Duration::ZERO).await;
     only_sonarr(&pool, &sonarr).await;
     let (p, key) = requesting_profile(&url, &pool).await;
 
     let list = streams(&app, &key, "series", &format!("{UNKNOWN}:1:2")).await;
     assert_eq!(list.len(), 2, "{list:?}");
-    assert_eq!(list[0]["title"], "Request season 1\nGame of Thrones");
-    assert_eq!(list[1]["title"], "Request whole series\nGame of Thrones");
-    assert_eq!(marker(&list[0])["kind"], "season");
-    assert_eq!(marker(&list[1])["kind"], "series");
+    assert_eq!(list[0]["title"], "Request episode 2\nGame of Thrones");
+    assert_eq!(list[1]["title"], "Request season 1\nGame of Thrones");
+    let status_url = marker(&list[0])["statusUrl"].clone();
+    assert_eq!(
+        marker_fields(&list[0]),
+        json!({"version": 1, "kind": "episode", "state": "requestable", "label": "Request episode 2"})
+    );
+    assert_eq!(marker(&list[1])["kind"], "season");
+    assert_eq!(marker(&list[1])["statusUrl"], status_url);
     for entry in &list {
         assert!(entry["behaviorHints"].get("bingeGroup").is_none());
     }
-    let season = target_of(&list[0], &key);
+    let episode = target_of(&list[0], &key);
     assert_eq!(
-        (season.k, season.m, season.s),
-        (RequestKind::Season, Some(SERIES_TMDB), Some(1))
+        (episode.k, episode.m, episode.s, episode.e),
+        (RequestKind::Episode, Some(SERIES_TMDB), Some(1), Some(2))
+    );
+    let season = target_of(&list[1], &key);
+    assert_eq!(
+        (season.k, season.m, season.s, season.e),
+        (RequestKind::Season, Some(SERIES_TMDB), Some(1), None)
     );
     // Only Sonarr: no movie entries.
     assert_eq!(
@@ -1026,19 +1078,23 @@ async fn series_episode_offers_season_and_whole_series() {
         Vec::<Value>::new()
     );
 
-    // Requesting the season adds the series once.
+    // Requesting the episode adds the series once and searches only it.
     tokio::time::sleep(AUTOPLAY_GUARD + Duration::from_millis(200)).await;
     let (_, _, body) = request(&app, Method::GET, &link_path(&list[0]), &[]).await;
     assert_eq!(body, clips::bytes(Clip::Requested, Lang::En));
     let audits = request_audits(&pool, p).await;
     assert_eq!(audits.len(), 1);
-    assert_eq!(audits[0].0, "request.season");
+    assert_eq!(audits[0].0, "request.episode");
     assert_eq!(
         audits[0].2,
         json!({
             "service": "sonarr", "tmdb_id": SERIES_TMDB, "title": "Game of Thrones",
-            "scope": "season 1", "result": "requested",
+            "scope": "episode S1E2", "result": "requested",
         })
+    );
+    assert_eq!(
+        sonarr_commands(&sonarr).await,
+        vec![json!({"name": "EpisodeSearch", "episodeIds": [11]})]
     );
 }
 
@@ -1255,9 +1311,8 @@ async fn slow_tmdb_keeps_the_list_fast() {
 }
 
 #[tokio::test]
-async fn whole_series_request_searches_the_series() {
-    let Some((url, pool, app, _tmdb)) = setup("whole_series_request_searches_the_series").await
-    else {
+async fn season_request_searches_the_season() {
+    let Some((url, pool, app, _tmdb)) = setup("season_request_searches_the_season").await else {
         return;
     };
     let _turn = SERVICE_LOCK.lock().await;
@@ -1287,16 +1342,21 @@ async fn whole_series_request_searches_the_series() {
         .await;
     tags(ServiceKind::Sonarr, &sonarr).await;
     api(ServiceKind::Sonarr, "PUT", "series")
-        .and(body_partial_json(
-            json!({"id": 3, "monitored": true, "tags": [5]}),
-        ))
+        .and(body_partial_json(json!({
+            "id": 3, "monitored": true, "tags": [5],
+            "seasons": [
+                {"seasonNumber": 0, "monitored": false},
+                {"seasonNumber": 1, "monitored": true},
+                {"seasonNumber": 2, "monitored": true}
+            ]
+        })))
         .respond_with(ok(json!({"id": 3})))
         .expect(1)
         .mount(&sonarr)
         .await;
     api(ServiceKind::Sonarr, "POST", "command")
         .and(body_partial_json(
-            json!({"name": "SeriesSearch", "seriesId": 3}),
+            json!({"name": "SeasonSearch", "seriesId": 3, "seasonNumber": 2}),
         ))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 9})))
         .expect(1)
@@ -1312,22 +1372,22 @@ async fn whole_series_request_searches_the_series() {
 
     let list = streams(&app, &key, "series", &format!("{UNKNOWN}:2:1")).await;
     assert_eq!(list.len(), 2, "{list:?}");
-    assert_eq!(list[0]["title"], "Request season 2\nGame of Thrones");
-    assert_eq!(list[1]["title"], "Request whole series\nGame of Thrones");
-    let series = target_of(&list[1], &key);
-    assert_eq!((series.k, series.s), (RequestKind::Series, None));
+    assert_eq!(list[0]["title"], "Request episode 1\nGame of Thrones");
+    assert_eq!(list[1]["title"], "Request season 2\nGame of Thrones");
+    let season = target_of(&list[1], &key);
+    assert_eq!((season.k, season.s), (RequestKind::Season, Some(2)));
 
     tokio::time::sleep(AUTOPLAY_GUARD + Duration::from_millis(200)).await;
     let (_, _, body) = request(&app, Method::GET, &link_path(&list[1]), &[]).await;
     assert_eq!(body, clips::bytes(Clip::Requested, Lang::En));
     let audits = request_audits(&pool, p).await;
     assert_eq!(audits.len(), 1);
-    assert_eq!(audits[0].0, "request.series");
+    assert_eq!(audits[0].0, "request.season");
     assert_eq!(
         audits[0].2,
         json!({
             "service": "sonarr", "tmdb_id": SERIES_TMDB, "title": "Game of Thrones",
-            "scope": "series", "result": "requested",
+            "scope": "season 2", "result": "requested",
         })
     );
 }
@@ -1546,6 +1606,7 @@ async fn post_rate_limited_after_twenty() {
             i: format!("movie/tmdb:{tmdb}"),
             m: Some(tmdb),
             s: None,
+            e: None,
             u: p.user_id,
             p: p.profile_index,
             l: "en".to_owned(),
@@ -1748,6 +1809,46 @@ async fn running_request_reports_requested_not_requestable() {
     assert_eq!(get_json(&app, &status_url).await, requested);
 }
 
+/// An episode request that still runs (Sonarr adds slowly) makes the page
+/// report `requested`, in the stream list and at `statusUrl`.
+#[tokio::test]
+async fn running_episode_request_reports_requested() {
+    let Some((url, pool, app, _tmdb)) = setup("running_episode_request_reports_requested").await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let sonarr = MockServer::start().await;
+    sonarr_without_series(&sonarr, 1, Duration::from_secs(7)).await;
+    only_sonarr(&pool, &sonarr).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+    let id = format!("{UNKNOWN}:1:2");
+    let list = streams(&app, &key, "series", &id).await;
+    assert_eq!(marker(&list[0])["kind"], "episode");
+    let request_url = url_path(&marker(&list[0])["requestUrl"]);
+    let status_url = url_path(&marker(&list[0])["statusUrl"]);
+
+    let start = tokio::time::Instant::now();
+    let requested = json!({"state": "requested", "label": "Requested – searching"});
+    assert_eq!(post_json(&app, &request_url).await, requested);
+    assert!(request_audits(&pool, p).await.is_empty());
+    assert_eq!(get_json(&app, &status_url).await, requested);
+    let list = streams(&app, &key, "series", &id).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(marker(&list[0])["state"], "requested");
+    assert!(marker(&list[0]).get("requestUrl").is_none());
+    // Another episode of the season is not covered by it.
+    let other = streams(&app, &key, "series", &format!("{UNKNOWN}:1:1")).await;
+    assert_eq!(other.len(), 2, "{other:?}");
+    assert_eq!(marker(&other[0])["state"], "requestable");
+
+    tokio::time::sleep_until(start + Duration::from_secs(8)).await;
+    let audits = request_audits(&pool, p).await;
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].0, "request.episode");
+    assert_eq!(audits[0].2["result"], "requested");
+}
+
 // --- Sonarr series that exist ---
 
 /// A Sonarr that keeps series 3 ([`SERIES_TVDB`]) and its tags as the last
@@ -1817,6 +1918,7 @@ fn season_request_path(p: ProfileRef, key: &str, season: u32) -> String {
         i: format!("series/{UNKNOWN}:{season}:1"),
         m: Some(SERIES_TMDB),
         s: Some(season),
+        e: None,
         u: p.user_id,
         p: p.profile_index,
         l: "en".to_owned(),
@@ -1864,8 +1966,8 @@ async fn unmonitored_series_offers_request_entries() {
 
     let list = streams(&app, &key, "series", &format!("{UNKNOWN}:1:2")).await;
     assert_eq!(list.len(), 2, "{list:?}");
-    assert_eq!(list[0]["title"], "Request season 1\nGame of Thrones");
-    assert_eq!(list[1]["title"], "Request whole series\nGame of Thrones");
+    assert_eq!(list[0]["title"], "Request episode 2\nGame of Thrones");
+    assert_eq!(list[1]["title"], "Request season 1\nGame of Thrones");
     assert_eq!(marker(&list[0])["state"], "requestable");
 
     let requested = json!({"state": "requested", "label": "Requested – searching"});
@@ -2137,6 +2239,7 @@ async fn status_url_refreshes_the_index() {
         i: format!("movie/tmdb:{MOVIE_TMDB}"),
         m: Some(MOVIE_TMDB),
         s: None,
+        e: None,
         u: p.user_id,
         p: p.profile_index,
         l: "en".to_owned(),

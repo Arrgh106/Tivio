@@ -179,9 +179,9 @@ profiles may request missing titles in the apps. See
 **Administration → Audit log** shows all changes, newest first, with time,
 actor (an account or Root), action, target and details.
 
-Requests add these actions: `request.movie`, `request.season` and
-`request.series` (a carried-out request, with profile, service, title and
-result), `request_service.update` and `request_service.delete` (Radarr or
+Requests add these actions: `request.movie`, `request.episode` and
+`request.season` (a carried-out request, with profile, service, title and
+result; older entries may also be `request.series`), `request_service.update` and `request_service.delete` (Radarr or
 Sonarr changed or removed), and `profile.request_right` (the right of a
 profile switched).
 

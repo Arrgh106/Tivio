@@ -879,10 +879,10 @@ pub struct Texts {
     pub requests_key_unusable: &'static str,
     pub requests_key_new_address: &'static str,
     /// Request and status entries in the add-on's stream list
-    /// (`{n}` season, `{p}` percent, `{eta}` remaining time, `{date}` day).
+    /// (`{n}` season or episode, `{p}` percent, `{eta}` remaining time, `{date}` day).
     pub request_movie: &'static str,
+    pub request_episode: &'static str,
     pub request_season: &'static str,
-    pub request_series: &'static str,
     pub request_downloading: &'static str,
     pub request_eta: &'static str,
     pub request_importing: &'static str,

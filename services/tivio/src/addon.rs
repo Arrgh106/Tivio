@@ -314,9 +314,10 @@ async fn request_entries(
     let status = match status {
         Ok(Some(status)) => status,
         Ok(None) => return (Vec::new(), None),
-        Err(_) => RequestStatus::Requestable { whole_series: true },
+        Err(_) => RequestStatus::Requestable,
     };
-    let status = crate::requests::web::unless_requesting(state, profile, tmdb, season, status);
+    let status =
+        crate::requests::web::unless_requesting(state, profile, tmdb, season, episode, status);
     let name = name.ok().flatten().map(|meta| meta.title);
     let ctx = EntryContext {
         public_url: &state.config.public_url,
@@ -327,6 +328,7 @@ async fn request_entries(
         stremio_id: title,
         tmdb,
         season,
+        episode,
         title_name: name.as_deref(),
         now: unix_now(),
     };

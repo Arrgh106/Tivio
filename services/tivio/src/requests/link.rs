@@ -7,6 +7,9 @@
 //! to the add-on key (AAD `tivio-request:{hash}`), like the play links
 //! ([`crate::addon::seal_play`]). It names what the opened page shows and
 //! for which profile and language the entry was made; it lives a day.
+//!
+//! Links of the former "whole series" request (`k: "series"`) no longer
+//! open (404): that entry is not offered anymore and its links lived a day.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -17,10 +20,10 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum RequestKind {
     Movie,
+    /// The opened episode alone.
+    Episode,
     /// The season of the opened episode.
     Season,
-    /// The whole series (without specials).
-    Series,
     /// A status entry: never acts.
     Status,
 }
@@ -36,6 +39,10 @@ pub struct RequestTarget {
     pub m: Option<u64>,
     /// Season.
     pub s: Option<u32>,
+    /// Episode (only in episode requests; links issued before it existed
+    /// lack it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e: Option<u32>,
     /// Account and profile the entry was listed for.
     pub u: uuid::Uuid,
     pub p: i16,
@@ -52,24 +59,29 @@ const CLOCK_SKEW_SECS: i64 = 5 * 60;
 
 impl RequestTarget {
     /// What one request is about, for the lock and the last clip:
-    /// `movie:{m}`, `season:{m}:{s}`, `series:{m}`, `status:{i}`.
+    /// `movie:{m}`, `episode:{m}:{s}:{e}`, `season:{m}:{s}`, `status:{i}`.
     pub fn scope(&self) -> String {
         let m = self.m.unwrap_or(0);
+        let s = self.s.unwrap_or(0);
         match self.k {
             RequestKind::Movie => format!("movie:{m}"),
-            RequestKind::Season => format!("season:{m}:{}", self.s.unwrap_or(0)),
-            RequestKind::Series => format!("series:{m}"),
+            RequestKind::Episode => format!("episode:{m}:{s}:{}", self.e.unwrap_or(0)),
+            RequestKind::Season => format!("season:{m}:{s}"),
             RequestKind::Status => format!("status:{}", self.i),
         }
     }
 }
 
 /// The request scopes ([`RequestTarget::scope`]) that cover a page: a
-/// movie's, or for an episode its season's and the whole series'.
-pub fn page_scopes(tmdb: u64, season: Option<u32>) -> Vec<String> {
-    match season {
-        None => vec![format!("movie:{tmdb}")],
-        Some(s) => vec![format!("season:{tmdb}:{s}"), format!("series:{tmdb}")],
+/// movie's, or for an episode its own and its season's.
+pub fn page_scopes(tmdb: u64, season: Option<u32>, episode: Option<u32>) -> Vec<String> {
+    match (season, episode) {
+        (None, _) => vec![format!("movie:{tmdb}")],
+        (Some(s), Some(e)) => vec![
+            format!("episode:{tmdb}:{s}:{e}"),
+            format!("season:{tmdb}:{s}"),
+        ],
+        (Some(s), None) => vec![format!("season:{tmdb}:{s}")],
     }
 }
 
@@ -129,6 +141,7 @@ mod tests {
             i: "series/tmdb:1399:1:2".to_owned(),
             m: Some(1399),
             s: Some(1),
+            e: (k == RequestKind::Episode).then_some(2),
             u: uuid::Uuid::from_u128(42),
             p: 2,
             l: "de".to_owned(),
@@ -176,14 +189,47 @@ mod tests {
     fn scope_forms() {
         let scope = |k| target(k, NOW).scope();
         assert_eq!(scope(RequestKind::Movie), "movie:1399");
+        assert_eq!(scope(RequestKind::Episode), "episode:1399:1:2");
         assert_eq!(scope(RequestKind::Season), "season:1399:1");
-        assert_eq!(scope(RequestKind::Series), "series:1399");
         assert_eq!(scope(RequestKind::Status), "status:series/tmdb:1399:1:2");
         assert_eq!(
-            page_scopes(1399, Some(1)),
-            vec![scope(RequestKind::Season), scope(RequestKind::Series)]
+            page_scopes(1399, Some(1), Some(2)),
+            vec![scope(RequestKind::Episode), scope(RequestKind::Season)]
         );
-        assert_eq!(page_scopes(1399, None), vec![scope(RequestKind::Movie)]);
+        assert_eq!(
+            page_scopes(1399, None, None),
+            vec![scope(RequestKind::Movie)]
+        );
+    }
+
+    #[test]
+    fn old_links_without_episode_open_and_series_links_do_not() {
+        // A season link as issued before episode requests (no `e`).
+        let plain = |k: &str| {
+            serde_json::json!({
+                "k": k, "i": "series/tmdb:1399:1:2", "m": 1399, "s": 1,
+                "u": uuid::Uuid::from_u128(42), "p": 2, "l": "de", "t": NOW,
+            })
+        };
+        let seal = |v: serde_json::Value| {
+            URL_SAFE_NO_PAD.encode(crate::crypto::seal(
+                &SECRET,
+                &request_aad("k"),
+                v.to_string().as_bytes(),
+            ))
+        };
+        let season = open_request(&SECRET, "k", &seal(plain("season")), NOW).unwrap();
+        assert_eq!((season.k, season.e), (RequestKind::Season, None));
+        assert_eq!(
+            open_request(&SECRET, "k", &seal(plain("series")), NOW),
+            None
+        );
+        // A season link carries no `e`.
+        let blob = seal_request(&SECRET, "k", &target(RequestKind::Season, NOW));
+        let sealed = URL_SAFE_NO_PAD.decode(blob).unwrap();
+        let plain = crate::crypto::open(&SECRET, &request_aad("k"), &sealed).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+        assert!(v.get("e").is_none(), "{v}");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Carrying out a request (movie, season, whole series) in Radarr/Sonarr.
+//! Carrying out a request (movie, episode, season) in Radarr/Sonarr.
 //!
 //! The action runs in its own task: a player that hangs up does not cancel
 //! it, and nobody acts twice, because the task owns the lock's sender until
@@ -9,7 +9,7 @@
 //!
 //! Actions on the same title in the same service run one after the other
 //! ([`TitleLocks`]): two requests of one series (two seasons, or a season
-//! and the whole series, from one profile or two) each read the series and
+//! and an episode, from one profile or two) each read the series and
 //! write it back whole, so running at once one would undo the other.
 
 use std::collections::HashMap;
@@ -24,7 +24,6 @@ use super::arr::{RequestResult, ServiceKind, profile_tag};
 use super::guard::Outcome;
 use super::lang::{lang_from_code, tmdb_code};
 use super::link::{RequestKind, RequestTarget};
-use super::sonarr::SeasonScope;
 use super::status::arr_error_class;
 use super::web::{service_for, service_kind};
 use super::{radarr, sonarr};
@@ -153,15 +152,18 @@ async fn request(
     let svc = service_for(state, profile, kind).await.ok_or("service")?;
     let arr = svc.arr().ok_or("url")?;
     let tag = profile_tag(profile.user_id, profile.profile_index);
-    let scope = match target.k {
-        RequestKind::Movie => {
-            return radarr::request_movie(&arr, &svc, tmdb, &tag)
-                .await
-                .map_err(|e| arr_error_class(&e));
-        }
-        RequestKind::Season => SeasonScope::One(target.s.ok_or("season")?),
-        RequestKind::Series => SeasonScope::AllRegular,
-        RequestKind::Status => return Err("status"),
+    if target.k == RequestKind::Movie {
+        return radarr::request_movie(&arr, &svc, tmdb, &tag)
+            .await
+            .map_err(|e| arr_error_class(&e));
+    }
+    if target.k == RequestKind::Status {
+        return Err("status");
+    }
+    let season = target.s.ok_or("season")?;
+    let episode = match target.k {
+        RequestKind::Episode => Some(target.e.ok_or("episode")?),
+        _ => None,
     };
     let tvdb = state
         .tmdb
@@ -170,9 +172,11 @@ async fn request(
         .tvdb_id(tmdb)
         .await
         .ok_or("tvdb")?;
-    sonarr::request_seasons(&arr, &svc, tvdb, scope, &tag)
-        .await
-        .map_err(|e| arr_error_class(&e))
+    let result = match episode {
+        Some(number) => sonarr::request_episode(&arr, &svc, tvdb, season, number, &tag).await,
+        None => sonarr::request_season(&arr, &svc, tvdb, season, &tag).await,
+    };
+    result.map_err(|e| arr_error_class(&e))
 }
 
 /// The audit entry of one carried out request (also a failed one).
@@ -185,11 +189,18 @@ async fn audit(
 ) {
     let (action, scope) = match target.k {
         RequestKind::Movie => ("request.movie", "movie".to_owned()),
+        RequestKind::Episode => (
+            "request.episode",
+            format!(
+                "episode S{}E{}",
+                target.s.unwrap_or(0),
+                target.e.unwrap_or(0)
+            ),
+        ),
         RequestKind::Season => (
             "request.season",
             format!("season {}", target.s.unwrap_or(0)),
         ),
-        RequestKind::Series => ("request.series", "series".to_owned()),
         RequestKind::Status => return,
     };
     let mut details = json!({

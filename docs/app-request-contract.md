@@ -11,8 +11,8 @@ Tivio add-on can offer to request it in Radarr (movies) or Sonarr (series).
 The offer comes as extra entries in the add-on's normal stream list
 (`GET /addon/{key}/stream/{type}/{id}.json`):
 
-- **Request entries** ("Request movie", "Request season 1", "Request whole
-  series") while the title can be requested.
+- **Request entries** ("Request movie"; for an episode "Request episode 2"
+  and "Request season 1") while the title can be requested.
 - **One status entry** ("Downloading – 45 % · 12 min left", "Requested –
   searching", …) once it is requested.
 
@@ -69,7 +69,7 @@ may be used to recognise it.
 | Field | Type | Present | Meaning |
 |---|---|---|---|
 | `version` | integer | always | Contract version, currently `1`. |
-| `kind` | string | always | `movie`, `season` or `series`: what this entry requests. A status entry of a movie is `movie`, of an episode `season`. |
+| `kind` | string | always | `movie`, `episode` or `season`: what this entry requests. A status entry of a movie is `movie`, of an episode `season`. Earlier backends also sent `series` (the whole series); this backend no longer offers it, but apps must keep accepting it (and any other unknown `kind`) and treat it like the others. |
 | `state` | string | always | The state, see [States](#states). |
 | `label` | string | always | Ready-made display text in the profile's language (German or English). Show it as is. |
 | `progress` | integer 0–100 | `state` = `downloading` | Downloaded share in percent. |
@@ -78,17 +78,17 @@ may be used to recognise it.
 | `requestUrl` | string (URL) | only when `state` = `requestable` | `POST` requests what this entry offers. |
 | `statusUrl` | string (URL) | always | `GET` returns the current state. All entries of one page share it. |
 
-A series page in state `requestable` has two request entries (`kind`
-`season` and `kind` `series`), each with its own `requestUrl` and the same
-`statusUrl`; the `series` entry is left out when every regular season is
-already monitored. A movie page has one entry. A page in any other state has
-exactly one status entry, without `requestUrl`.
+An episode page in state `requestable` has two request entries, in this
+order: `kind` `episode` (only the opened episode) and `kind` `season` (its
+whole season), each with its own `requestUrl` and the same `statusUrl`. A
+movie page has one entry. A page in any other state has exactly one status
+entry, without `requestUrl`.
 
 ## States
 
 | `state` | Meaning | Extra fields | Label (English / German) |
 |---|---|---|---|
-| `requestable` | Not in Radarr/Sonarr, or the season (episode) or the series itself is not monitored. | `requestUrl` (marker only) | `Request movie` / `Film anfragen`; `Request season {n}` / `Staffel {n} anfragen`; `Request whole series` / `Ganze Serie anfragen` |
+| `requestable` | Not in Radarr/Sonarr, or the episode, its season or the series itself is not monitored. | `requestUrl` (marker only) | `Request movie` / `Film anfragen`; `Request episode {n}` / `Folge {n} anfragen`; `Request season {n}` / `Staffel {n} anfragen` |
 | `requested` | Requested, Radarr/Sonarr is searching. | – | `Requested – searching` / `Angefragt – wird gesucht` |
 | `downloading` | In the download queue. | `progress`, `eta`? | `Downloading – 45 %` / `Wird geladen – 45 %`, plus ` · 12 min left` / ` · noch 12 min` when the remaining time is known |
 | `importing` | Download finished, Radarr/Sonarr moves it into the library. | – | `Importing` / `Wird übernommen` |
@@ -107,8 +107,8 @@ Apps must still accept every state in both places (see
 ## Rules for apps
 
 1. **Show the entry as a button or status row**, with `label`. A
-   `requestable` entry is a button ("Request movie", "Request season 1",
-   "Request whole series"); any other state is a non-tappable status
+   `requestable` entry is a button ("Request movie", "Request episode 2",
+   "Request season 1"); any other state is a non-tappable status
    (progress bar for `downloading` is fine).
 2. **Never play the entry's `url`**, never prefetch it, never pass it to a
    player, never open it in a browser. It is only for apps without this
@@ -155,10 +155,11 @@ POST https://tivio.example/addon/KEY/anfrage/BLOB_MOVIE
   the URL as a secret like the add-on URL; never log it.
 - The URL may also be sent with the `.mp4` ending of the entry's `url`; it
   is the same request. Send it as given in `requestUrl`.
-- Carries out the request in Radarr/Sonarr (movie: add and search; season:
-  monitor and search that season; whole series: monitor and search all
-  regular seasons). Existing settings in Radarr/Sonarr are never replaced.
-- One request per profile and scope (movie, season, whole series) is
+- Carries out the request in Radarr/Sonarr (movie: add and search; episode:
+  monitor and search only that episode, a series Sonarr does not have yet
+  is added with every season unmonitored; season: monitor and search that
+  season). Existing settings in Radarr/Sonarr are never replaced.
+- One request per profile and scope (movie, episode, season) is
   carried out at most once in 10 minutes: further `POST`s (or taps on the
   fallback clip) in that window get the result of the first one without a
   second request. After a failure the next `POST` tries again.
@@ -190,8 +191,9 @@ and `statusUrl`: `state`, `label`, and when they apply `progress`, `eta`,
 
 **`404` with an empty body** when the link is invalid, expired (24 h),
 issued for another key or profile, the profile may no longer request, the
-service is not set up (any more), or the URL is a `statusUrl` blob (status
-entries cannot request). Other methods on the path: `405`.
+service is not set up (any more), the URL is a `statusUrl` blob (status
+entries cannot request), or it is the `requestUrl` of a `series` entry from
+an earlier backend (whole-series requests are no longer carried out). Other methods on the path: `405`.
 
 ## `GET statusUrl`
 
@@ -206,8 +208,8 @@ GET https://tivio.example/addon/KEY/anfrage-stand/BLOB_STATUS
   A failing source does not change the answer; the state then comes from
   Radarr/Sonarr. If Radarr/Sonarr does not answer within 2 seconds the
   answer is `requestable`.
-- While a request of this profile for the page (the movie, the episode's
-  season or the whole series) is running, or was answered `requested` (or
+- While a request of this profile for the page (the movie, the episode or
+  its season) is running, or was answered `requested` (or
   already downloading) within the last 10 minutes, the answer is
   `requested` instead of `requestable`. The stream list does the same.
 - `200` with `Content-Type: application/json` and
@@ -263,20 +265,21 @@ Marker (movie):
 }
 ```
 
-Markers (episode S01E02 of a series; two entries, German profile):
+Markers (episode S01E02 of a series; two entries in this order, German
+profile):
 
 ```json
 {
-  "version": 1, "kind": "season", "state": "requestable", "label": "Staffel 1 anfragen",
-  "requestUrl": "https://tivio.example/addon/KEY/anfrage/BLOB_SEASON",
+  "version": 1, "kind": "episode", "state": "requestable", "label": "Folge 2 anfragen",
+  "requestUrl": "https://tivio.example/addon/KEY/anfrage/BLOB_EPISODE",
   "statusUrl": "https://tivio.example/addon/KEY/anfrage-stand/BLOB_STATUS"
 }
 ```
 
 ```json
 {
-  "version": 1, "kind": "series", "state": "requestable", "label": "Ganze Serie anfragen",
-  "requestUrl": "https://tivio.example/addon/KEY/anfrage/BLOB_SERIES",
+  "version": 1, "kind": "season", "state": "requestable", "label": "Staffel 1 anfragen",
+  "requestUrl": "https://tivio.example/addon/KEY/anfrage/BLOB_SEASON",
   "statusUrl": "https://tivio.example/addon/KEY/anfrage-stand/BLOB_STATUS"
 }
 ```

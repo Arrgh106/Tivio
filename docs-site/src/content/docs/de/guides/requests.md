@@ -1,6 +1,6 @@
 ---
 title: Anfragen
-description: Profile können fehlende Filme und Staffeln aus den Apps anfragen. Radarr und Sonarr anbinden, festlegen, wer anfragen darf, und wie die Anfrage-Einträge aussehen.
+description: Profile können fehlende Filme, Folgen und Staffeln aus den Apps anfragen. Radarr und Sonarr anbinden, festlegen, wer anfragen darf, und wie die Anfrage-Einträge aussehen.
 ---
 
 Fehlt ein Film oder eine Folge in allen Quellen eines Profils, kann Tivio
@@ -89,7 +89,7 @@ dem Namen „Tivio“, aber nur, wenn alles Folgende zutrifft:
 | Lage | Eintrag (Deutsch / Englisch) |
 | --- | --- |
 | Film nicht in Radarr | **Film anfragen** / Request movie |
-| Folge einer Serie, Staffel oder Serie nicht überwacht | **Staffel N anfragen** / Request season N und **Ganze Serie anfragen** / Request whole series |
+| Folge einer Serie, Folge, Staffel oder Serie nicht überwacht | **Folge N anfragen** / Request episode N und **Staffel N anfragen** / Request season N |
 | In der Warteschlange | **Wird geladen – 45 %**, mit Restzeit, wenn bekannt |
 | Download fertig, wird übernommen | **Wird übernommen** |
 | Angefragt, wird gesucht | **Angefragt – wird gesucht** |
@@ -103,14 +103,17 @@ hat, erscheint der Titel meist innerhalb etwa einer Minute.
 
 Die Texte folgen der Sprache des Profils (Deutsch oder Englisch, andere
 Sprachen bekommen Englisch). Bei einer Serie zeigt der Stand die **geöffnete
-Folge**: Ist diese Folge oder ihre Staffel schon überwacht, siehst du den
-Stand statt der Anfrage-Einträge. Ist die Serie selbst in Sonarr nicht
-überwacht, sucht Sonarr nichts; dann gibt es wieder Anfrage-Einträge, und die
-Anfrage schaltet die Überwachung der Serie ein.
+Folge**: Ist diese Folge (in einer überwachten Staffel) schon überwacht,
+siehst du den Stand statt der Anfrage-Einträge. Ist die Serie selbst in
+Sonarr nicht überwacht, sucht Sonarr nichts; dann gibt es wieder
+Anfrage-Einträge, und die Anfrage schaltet die Überwachung der Serie ein.
 
-„Ganze Serie anfragen“ entfällt, wenn schon alle regulären Staffeln überwacht
-sind. Es überspringt Staffel 0 (Specials) und lässt Sonarr die ganze Serie
-suchen.
+**Folge N anfragen** lässt Sonarr nur diese eine Folge überwachen und suchen.
+Kennt Sonarr die Serie noch nicht, legt Tivio sie mit lauter nicht
+überwachten Staffeln an und schaltet danach nur die Folge ein; an den
+Staffeln einer schon vorhandenen Serie ändert es nichts. **Staffel N
+anfragen** überwacht und sucht die ganze Staffel der geöffneten Folge. Eine
+ganze Serie lässt sich nicht mehr auf einmal anfragen.
 
 Eine Anfrage, die im Hintergrund noch läuft, meldet **Angefragt – wird
 gesucht**, damit der Eintrag nicht wieder zum Knopf wird.
@@ -151,8 +154,8 @@ den Anfrage-Eintrag **bitte auswählen** sollst. Tippe ihn danach bewusst an.
 
 ## Grenzen
 
-- Die **Staffel** ist die kleinste Einheit. Einzelne Folgen lassen sich nicht
-  anfragen.
+- Angefragt wird eine einzelne **Folge** oder eine **Staffel**, nie die
+  ganze Serie auf einmal.
 - Es gibt keinen Anime-Typ: Serien werden als Standardserien angelegt.
 - Es gibt keine Freigabe. Jedes Profil mit dem Recht fragt sofort an. Je
   Profil sind 20 Anfragen pro Stunde erlaubt; danach sagen Clip und Apps „Zu
@@ -174,7 +177,7 @@ den Anfrage-Eintrag **bitte auswählen** sollst. Tippe ihn danach bewusst an.
 - Die API-Schlüssel werden mit dem Server-Geheimnis verschlüsselt gespeichert
   und tauchen nie in Seiten, Logs, Links oder Fehlermeldungen auf.
 - Ein Anfrage-Link gilt 24 Stunden und ist an den Add-on-Schlüssel des Profils
-  gebunden. Er enthält nur Art, Titel-ID, Staffel und Profil und führt daher
+  gebunden. Er enthält nur Art, Titel-ID, Staffel, Folge und Profil und führt daher
   nicht zu anderen Endpunkten von Radarr oder Sonarr. Bei jedem Aufruf wird neu
   geprüft: Recht und Einrichtung müssen noch bestehen.
 - Jede ausgeführte Anfrage bekommt in Radarr bzw. Sonarr einen Tag, der das

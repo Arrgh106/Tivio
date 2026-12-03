@@ -1,9 +1,10 @@
-//! Series in Sonarr: state and request of one season or the whole series.
+//! Series in Sonarr: state and request of one season or one episode.
 //!
 //! A series that is already there goes back whole (`PUT /series` with the
-//! object as read): only the requested seasons are switched on, the profile
-//! tag is added and the series itself is monitored. Its quality profile,
-//! folder and other seasons stay as they are.
+//! object as read): the profile tag is added, the series itself is
+//! monitored and, for a season request, that season is switched on. Its
+//! quality profile, folder and other seasons stay as they are. An episode
+//! request switches on that one episode only (`PUT /episode/monitor`).
 
 use std::time::Duration;
 
@@ -85,22 +86,10 @@ impl Episode {
     }
 }
 
-/// What is requested: one season (also 0, the specials, when that episode
-/// was opened) or the whole series without specials.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SeasonScope {
-    One(u32),
-    AllRegular,
-}
-
-impl SeasonScope {
-    fn contains(self, season: u32) -> bool {
-        match self {
-            SeasonScope::One(n) => season == n,
-            SeasonScope::AllRegular => season != 0,
-        }
-    }
-}
+/// How often, and how far apart, the episodes of a series just added are
+/// looked for: Sonarr fills them in the background after the add.
+const EPISODE_WAIT_TRIES: u32 = 20;
+const EPISODE_WAIT_STEP: Duration = Duration::from_millis(1500);
 
 /// The series with this TVDB id, if Sonarr has it.
 pub async fn series(arr: &Arr, tvdb: u64, timeout: Duration) -> Result<Option<Series>, ArrError> {
@@ -146,21 +135,69 @@ pub async fn queue(
     .await
 }
 
-/// Requests the seasons of `scope`: adds the series, or switches them on in
-/// the series that is there and adds `tag`.
-pub async fn request_seasons(
+/// Requests `season`: adds the series with only that season monitored and
+/// searched, or switches it on in the series that is there and adds `tag`.
+pub async fn request_season(
     arr: &Arr,
     svc: &RequestService,
     tvdb: u64,
-    scope: SeasonScope,
+    season: u32,
     tag: &str,
 ) -> Result<RequestResult, ArrError> {
     let tag_id = arr.ensure_tag(tag).await?;
     // Read right before it is written back whole (requests of one title run
     // one at a time, see `execute::TitleLocks`).
     if let Some(s) = series(arr, tvdb, READ_TIMEOUT).await? {
-        return request_existing(arr, s, scope, tag_id).await;
+        return season_existing(arr, s, season, tag_id).await;
     }
+    match add_series(arr, svc, tvdb, tag_id, Some(season)).await? {
+        Added::New(_) => Ok(RequestResult::Requested),
+        Added::Exists(s) => season_existing(arr, s, season, tag_id).await,
+    }
+}
+
+/// Requests episode `number` of `season` alone: adds the series with every
+/// season off and no search, waits for its episodes and switches on and
+/// searches only that one; in a series that is there, leaves the seasons
+/// as they are. Adds `tag` either way.
+pub async fn request_episode(
+    arr: &Arr,
+    svc: &RequestService,
+    tvdb: u64,
+    season: u32,
+    number: u32,
+    tag: &str,
+) -> Result<RequestResult, ArrError> {
+    let tag_id = arr.ensure_tag(tag).await?;
+    if let Some(s) = series(arr, tvdb, READ_TIMEOUT).await? {
+        return episode_existing(arr, s, season, number, tag_id).await;
+    }
+    match add_series(arr, svc, tvdb, tag_id, None).await? {
+        Added::New(id) => {
+            let ep = wait_for_episode(arr, id, season, number).await?;
+            episode_request(arr, id, &ep).await
+        }
+        Added::Exists(s) => episode_existing(arr, s, season, number, tag_id).await,
+    }
+}
+
+/// What [`add_series`] did.
+enum Added {
+    /// Added; the new series' id.
+    New(i64),
+    /// Added at the same moment by someone else: the series as it is now.
+    Exists(Series),
+}
+
+/// Adds the series with only `season` monitored and its missing episodes
+/// searched; with `None` every season stays off and nothing is searched.
+async fn add_series(
+    arr: &Arr,
+    svc: &RequestService,
+    tvdb: u64,
+    tag_id: i32,
+    season: Option<u32>,
+) -> Result<Added, ArrError> {
     // Only complete services take requests (`RequestService::is_complete`).
     let (Some(profile), Some(root)) = (svc.quality_profile_id, svc.root_folder_path.as_deref())
     else {
@@ -178,7 +215,7 @@ pub async fn request_seasons(
     };
     let seasons: Vec<Value> = season_list(&body)
         .into_iter()
-        .map(|(n, _)| json!({"seasonNumber": n, "monitored": scope.contains(n)}))
+        .map(|(n, _)| json!({"seasonNumber": n, "monitored": season == Some(n)}))
         .collect();
     let Some(fields) = body.as_object_mut() else {
         return Err(ArrError::Unexpected);
@@ -190,16 +227,20 @@ pub async fn request_seasons(
     fields.insert("seasonFolder".into(), json!(true));
     fields.insert("seriesType".into(), json!("standard"));
     fields.insert("tags".into(), json!([tag_id]));
-    // No `monitor` here: it would switch off the seasons chosen above.
+    // No `monitor` here: it would override the seasons chosen above.
     fields.insert(
         "addOptions".into(),
-        json!({"ignoreEpisodesWithFiles": true, "searchForMissingEpisodes": true}),
+        json!({"ignoreEpisodesWithFiles": true, "searchForMissingEpisodes": season.is_some()}),
     );
     match arr
-        .send_ignoring_body(Method::POST, "series", &body, WRITE_TIMEOUT)
+        .send::<Value>(Method::POST, "series", &body, WRITE_TIMEOUT)
         .await
     {
-        Ok(()) => Ok(RequestResult::Requested),
+        Ok(created) => created
+            .get("id")
+            .and_then(Value::as_i64)
+            .map(Added::New)
+            .ok_or(ArrError::Unexpected),
         // Added at the same moment by someone else: go on as with one that is there.
         Err(ArrError::Validation(failures))
             if failures
@@ -207,7 +248,7 @@ pub async fn request_seasons(
                 .any(|f| f.error_code.as_deref() == Some("SeriesExistsValidator")) =>
         {
             match series(arr, tvdb, READ_TIMEOUT).await? {
-                Some(s) => request_existing(arr, s, scope, tag_id).await,
+                Some(s) => Ok(Added::Exists(s)),
                 None => Err(ArrError::Unexpected),
             }
         }
@@ -215,22 +256,20 @@ pub async fn request_seasons(
     }
 }
 
-async fn request_existing(
+/// Writes the series back whole: monitored, with `tag_id` added to its tags
+/// and, if given, `season` switched on. Nothing else changes.
+async fn put_series(
     arr: &Arr,
-    s: Series,
-    scope: SeasonScope,
+    mut raw: Value,
     tag_id: i32,
-) -> Result<RequestResult, ArrError> {
-    let mut raw = s.raw;
+    season: Option<u32>,
+) -> Result<(), ArrError> {
     raw["monitored"] = json!(true);
     if let Some(seasons) = raw.get_mut("seasons").and_then(Value::as_array_mut) {
-        for season in seasons {
-            let number = season.get("seasonNumber").and_then(Value::as_u64);
-            if number
-                .and_then(|n| u32::try_from(n).ok())
-                .is_some_and(|n| scope.contains(n))
-            {
-                season["monitored"] = json!(true);
+        for s in seasons {
+            let number = s.get("seasonNumber").and_then(Value::as_u64);
+            if season.is_some_and(|n| number == Some(u64::from(n))) {
+                s["monitored"] = json!(true);
             }
         }
     }
@@ -244,13 +283,22 @@ async fn request_existing(
     }
     raw["tags"] = Value::Array(tags);
     arr.send_ignoring_body(Method::PUT, "series", &raw, WRITE_TIMEOUT)
-        .await?;
+        .await
+}
+
+async fn season_existing(
+    arr: &Arr,
+    s: Series,
+    season: u32,
+    tag_id: i32,
+) -> Result<RequestResult, ArrError> {
+    put_series(arr, s.raw, tag_id, Some(season)).await?;
 
     let now = Timestamp::now();
     let mut aired = 0usize;
     let mut aired_missing = 0usize;
-    for (season, _) in s.seasons.iter().filter(|(n, _)| scope.contains(*n)) {
-        let eps = episodes(arr, s.id, *season, READ_TIMEOUT).await?;
+    if s.seasons.iter().any(|(n, _)| *n == season) {
+        let eps = episodes(arr, s.id, season, READ_TIMEOUT).await?;
         let unmonitored: Vec<i64> = eps.iter().filter(|e| !e.monitored).map(|e| e.id).collect();
         if !unmonitored.is_empty() {
             arr.send_ignoring_body(
@@ -269,13 +317,8 @@ async fn request_existing(
         }
     }
 
-    let search = match scope {
-        SeasonScope::One(n) => json!({"name": "SeasonSearch", "seriesId": s.id, "seasonNumber": n}),
-        // Only this series (its monitored episodes); `MissingEpisodeSearch`
-        // would search the whole library.
-        SeasonScope::AllRegular => json!({"name": "SeriesSearch", "seriesId": s.id}),
-    };
-    arr.command(search).await?;
+    arr.command(json!({"name": "SeasonSearch", "seriesId": s.id, "seasonNumber": season}))
+        .await?;
 
     if aired > 0 && aired_missing == 0 {
         return Ok(RequestResult::AlreadyAvailable);
@@ -283,10 +326,77 @@ async fn request_existing(
     let downloading = queue(arr, s.id, READ_TIMEOUT)
         .await?
         .iter()
-        .any(|q| q.season_number.is_some_and(|n| scope.contains(n)));
+        .any(|q| q.season_number == Some(season));
     Ok(if downloading {
         RequestResult::AlreadyDownloading
     } else {
         RequestResult::Requested
     })
+}
+
+async fn episode_existing(
+    arr: &Arr,
+    s: Series,
+    season: u32,
+    number: u32,
+    tag_id: i32,
+) -> Result<RequestResult, ArrError> {
+    put_series(arr, s.raw, tag_id, None).await?;
+    let ep = episodes(arr, s.id, season, READ_TIMEOUT)
+        .await?
+        .into_iter()
+        .find(|e| e.number == number)
+        .ok_or(ArrError::Unexpected)?;
+    episode_request(arr, s.id, &ep).await
+}
+
+/// The episode of a series just added, once Sonarr has filled its episodes
+/// (at most [`EPISODE_WAIT_TRIES`] reads, [`EPISODE_WAIT_STEP`] apart).
+async fn wait_for_episode(
+    arr: &Arr,
+    series_id: i64,
+    season: u32,
+    number: u32,
+) -> Result<Episode, ArrError> {
+    for attempt in 0..EPISODE_WAIT_TRIES {
+        if attempt > 0 {
+            tokio::time::sleep(EPISODE_WAIT_STEP).await;
+        }
+        let eps = episodes(arr, series_id, season, READ_TIMEOUT).await?;
+        if let Some(ep) = eps.into_iter().find(|e| e.number == number) {
+            return Ok(ep);
+        }
+    }
+    Err(ArrError::Timeout)
+}
+
+/// Switches on and searches the one episode `ep` (nothing when it has its
+/// file; no search while it is in the queue).
+async fn episode_request(
+    arr: &Arr,
+    series_id: i64,
+    ep: &Episode,
+) -> Result<RequestResult, ArrError> {
+    if ep.has_file {
+        return Ok(RequestResult::AlreadyAvailable);
+    }
+    if !ep.monitored {
+        arr.send_ignoring_body(
+            Method::PUT,
+            "episode/monitor",
+            &json!({"episodeIds": [ep.id], "monitored": true}),
+            WRITE_TIMEOUT,
+        )
+        .await?;
+    }
+    let downloading = queue(arr, series_id, READ_TIMEOUT)
+        .await?
+        .iter()
+        .any(|q| q.episode_id == Some(ep.id));
+    if downloading {
+        return Ok(RequestResult::AlreadyDownloading);
+    }
+    arr.command(json!({"name": "EpisodeSearch", "episodeIds": [ep.id]}))
+        .await?;
+    Ok(RequestResult::Requested)
 }

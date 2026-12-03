@@ -188,9 +188,9 @@ Profile fehlende Titel in den Apps anfragen dürfen. Siehe
 **Verwaltung → Protokoll** zeigt alle Änderungen, die neuesten zuerst, mit
 Zeit, Wer (ein Konto oder Root), Aktion, Ziel und Details.
 
-Anfragen bringen diese Aktionen dazu: `request.movie`, `request.season` und
-`request.series` (eine ausgeführte Anfrage, mit Profil, Dienst, Titel und
-Ergebnis), `request_service.update` und `request_service.delete` (Radarr oder
+Anfragen bringen diese Aktionen dazu: `request.movie`, `request.episode` und
+`request.season` (eine ausgeführte Anfrage, mit Profil, Dienst, Titel und
+Ergebnis; ältere Einträge können auch `request.series` heißen), `request_service.update` und `request_service.delete` (Radarr oder
 Sonarr geändert oder entfernt) und `profile.request_right` (das Recht eines
 Profils umgeschaltet).
 

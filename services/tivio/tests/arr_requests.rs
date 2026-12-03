@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use tivio::db::requests::RequestService;
 use tivio::requests::arr::{Arr, ArrError, QueueItem, RequestResult, ServiceKind, profile_tag};
 use tivio::requests::radarr::{self, Movie};
-use tivio::requests::sonarr::{self, SeasonScope};
+use tivio::requests::sonarr;
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -302,7 +302,7 @@ fn lookup_series() -> Value {
                    {"seasonNumber":2,"monitored":true}]}])
 }
 
-async fn add_new_series(scope: SeasonScope, seasons: Value) {
+async fn add_new_series(season: u32, seasons: Value) {
     let server = MockServer::start().await;
     get("series")
         .and(query_param("tvdbId", "334824"))
@@ -328,7 +328,7 @@ async fn add_new_series(scope: SeasonScope, seasons: Value) {
         .mount(&server)
         .await;
     let a = arr(ServiceKind::Sonarr, &server.uri());
-    let r = sonarr::request_seasons(&a, &sonarr_svc(&server.uri()), 334824, scope, TAG)
+    let r = sonarr::request_season(&a, &sonarr_svc(&server.uri()), 334824, season, TAG)
         .await
         .unwrap();
     assert_eq!(r, RequestResult::Requested);
@@ -347,18 +347,8 @@ async fn add_new_series(scope: SeasonScope, seasons: Value) {
 #[tokio::test]
 async fn sonarr_adds_new_series_with_one_season() {
     add_new_series(
-        SeasonScope::One(2),
+        2,
         json!([{"seasonNumber":0,"monitored":false},{"seasonNumber":1,"monitored":false},
-               {"seasonNumber":2,"monitored":true}]),
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn sonarr_whole_series_skips_specials() {
-    add_new_series(
-        SeasonScope::AllRegular,
-        json!([{"seasonNumber":0,"monitored":false},{"seasonNumber":1,"monitored":true},
                {"seasonNumber":2,"monitored":true}]),
     )
     .await;
@@ -367,7 +357,7 @@ async fn sonarr_whole_series_skips_specials() {
 #[tokio::test]
 async fn sonarr_specials_only_when_asked() {
     add_new_series(
-        SeasonScope::One(0),
+        0,
         json!([{"seasonNumber":0,"monitored":true},{"seasonNumber":1,"monitored":false},
                {"seasonNumber":2,"monitored":false}]),
     )
@@ -449,15 +439,9 @@ async fn sonarr_existing_series_adds_season_without_touching_others() {
         .mount(&server)
         .await;
     let a = arr(ServiceKind::Sonarr, &server.uri());
-    let r = sonarr::request_seasons(
-        &a,
-        &sonarr_svc(&server.uri()),
-        334824,
-        SeasonScope::One(2),
-        TAG,
-    )
-    .await
-    .unwrap();
+    let r = sonarr::request_season(&a, &sonarr_svc(&server.uri()), 334824, 2, TAG)
+        .await
+        .unwrap();
     assert_eq!(r, RequestResult::Requested);
 
     // The whole object went back: nothing but monitoring and tags changed.
@@ -505,15 +489,9 @@ async fn sonarr_exists_race_continues_as_existing() {
         .await;
     mount_existing_flow(&server).await;
     let a = arr(ServiceKind::Sonarr, &server.uri());
-    let r = sonarr::request_seasons(
-        &a,
-        &sonarr_svc(&server.uri()),
-        334824,
-        SeasonScope::One(2),
-        TAG,
-    )
-    .await
-    .unwrap();
+    let r = sonarr::request_season(&a, &sonarr_svc(&server.uri()), 334824, 2, TAG)
+        .await
+        .unwrap();
     assert_eq!(r, RequestResult::Requested);
 }
 
@@ -562,12 +540,12 @@ async fn sonarr_existing_available_and_downloading() {
         .await;
     let a = arr(ServiceKind::Sonarr, &server.uri());
     let svc = sonarr_svc(&server.uri());
-    let r = sonarr::request_seasons(&a, &svc, 334824, SeasonScope::One(1), TAG)
+    let r = sonarr::request_season(&a, &svc, 334824, 1, TAG)
         .await
         .unwrap();
     assert_eq!(r, RequestResult::AlreadyAvailable);
     // Season 2 is missing files but in the queue → already downloading.
-    let r = sonarr::request_seasons(&a, &svc, 334824, SeasonScope::One(2), TAG)
+    let r = sonarr::request_season(&a, &svc, 334824, 2, TAG)
         .await
         .unwrap();
     assert_eq!(r, RequestResult::AlreadyDownloading);
@@ -609,8 +587,157 @@ async fn errors_carry_no_secrets() {
     }
 }
 
+/// The bodies of the requests `verb p` the server received.
+async fn bodies(server: &MockServer, verb: &str, p: &str) -> Vec<Value> {
+    let full = format!("/api/v3/{p}");
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == verb && r.url.path() == full)
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect()
+}
+
+/// Episode monitoring, the queue and commands are accepted.
+async fn mount_episode_writes(server: &MockServer, queue: Value) {
+    write("PUT", "episode/monitor")
+        .respond_with(ResponseTemplate::new(202))
+        .mount(server)
+        .await;
+    get("queue/details")
+        .and(query_param("seriesId", "3"))
+        .respond_with(ok(queue))
+        .mount(server)
+        .await;
+    write("POST", "command")
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":1})))
+        .mount(server)
+        .await;
+}
+
 #[tokio::test]
-async fn sonarr_existing_whole_series_searches_only_this_series() {
+async fn sonarr_episode_of_new_series_monitors_only_that_episode() {
+    let server = MockServer::start().await;
+    get("series")
+        .and(query_param("tvdbId", "334824"))
+        .respond_with(ok(json!([])))
+        .mount(&server)
+        .await;
+    mount_new_tag(&server).await;
+    get("series/lookup")
+        .and(query_param("term", "tvdb:334824"))
+        .respond_with(ok(lookup_series()))
+        .mount(&server)
+        .await;
+    write("POST", "series")
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":3})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    write("PUT", "series")
+        .respond_with(ResponseTemplate::new(202))
+        .expect(0)
+        .mount(&server)
+        .await;
+    // Sonarr fills the episodes after the add: the first read finds none.
+    get("episode")
+        .and(query_param("seriesId", "3"))
+        .and(query_param("seasonNumber", "2"))
+        .respond_with(ok(json!([])))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    get("episode")
+        .and(query_param("seriesId", "3"))
+        .and(query_param("seasonNumber", "2"))
+        .respond_with(ok(season_two_episodes()))
+        .mount(&server)
+        .await;
+    mount_episode_writes(&server, json!([])).await;
+    let a = arr(ServiceKind::Sonarr, &server.uri());
+    let r = sonarr::request_episode(&a, &sonarr_svc(&server.uri()), 334824, 2, 2, TAG)
+        .await
+        .unwrap();
+    assert_eq!(r, RequestResult::Requested);
+
+    let posted = bodies(&server, "POST", "series").await;
+    let body = &posted[0];
+    assert_eq!(
+        (&body["title"], &body["monitored"], &body["tags"]),
+        (&json!("Dark"), &json!(true), &json!([7]))
+    );
+    assert_eq!(
+        body["seasons"],
+        json!([{"seasonNumber":0,"monitored":false},{"seasonNumber":1,"monitored":false},
+               {"seasonNumber":2,"monitored":false}])
+    );
+    let add = body["addOptions"].as_object().unwrap();
+    assert!(!add.contains_key("monitor"), "{add:?}");
+    assert_eq!(add["searchForMissingEpisodes"], false);
+    assert_eq!(
+        bodies(&server, "PUT", "episode/monitor").await,
+        vec![json!({"episodeIds":[21],"monitored":true})]
+    );
+    // Only this episode is searched: no season or series search.
+    assert_eq!(
+        bodies(&server, "POST", "command").await,
+        vec![json!({"name":"EpisodeSearch","episodeIds":[21]})]
+    );
+}
+
+#[tokio::test]
+async fn sonarr_episode_of_existing_series_keeps_its_seasons() {
+    let server = MockServer::start().await;
+    get("series")
+        .and(query_param("tvdbId", "334824"))
+        .respond_with(ok(json!([existing_series()])))
+        .mount(&server)
+        .await;
+    mount_new_tag(&server).await;
+    write("PUT", "series")
+        .respond_with(ResponseTemplate::new(202).set_body_json(existing_series()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    write("POST", "series")
+        .respond_with(ResponseTemplate::new(201))
+        .expect(0)
+        .mount(&server)
+        .await;
+    get("episode")
+        .and(query_param("seriesId", "3"))
+        .and(query_param("seasonNumber", "2"))
+        .respond_with(ok(season_two_episodes()))
+        .mount(&server)
+        .await;
+    mount_episode_writes(&server, json!([])).await;
+    let a = arr(ServiceKind::Sonarr, &server.uri());
+    let r = sonarr::request_episode(&a, &sonarr_svc(&server.uri()), 334824, 2, 2, TAG)
+        .await
+        .unwrap();
+    assert_eq!(r, RequestResult::Requested);
+
+    // The whole object went back: monitored and the tag added, the seasons
+    // exactly as they were (season 2 stays off).
+    let mut expected = existing_series();
+    expected["monitored"] = json!(true);
+    expected["tags"] = json!([5, 7]);
+    assert_eq!(bodies(&server, "PUT", "series").await, vec![expected]);
+    assert_eq!(
+        bodies(&server, "PUT", "episode/monitor").await,
+        vec![json!({"episodeIds":[21],"monitored":true})]
+    );
+    assert_eq!(
+        bodies(&server, "POST", "command").await,
+        vec![json!({"name":"EpisodeSearch","episodeIds":[21]})]
+    );
+}
+
+#[tokio::test]
+async fn sonarr_episode_available_or_downloading_is_not_searched() {
     let server = MockServer::start().await;
     get("series")
         .respond_with(ok(json!([existing_series()])))
@@ -622,43 +749,35 @@ async fn sonarr_existing_whole_series_searches_only_this_series() {
         .await;
     write("PUT", "series")
         .respond_with(ResponseTemplate::new(202).set_body_json(existing_series()))
-        .expect(1)
         .mount(&server)
         .await;
     get("episode")
-        .respond_with(ok(json!([])))
+        .and(query_param("seasonNumber", "2"))
+        .respond_with(ok(season_two_episodes()))
         .mount(&server)
         .await;
-    write("POST", "command")
-        .and(body_partial_json(
-            json!({"name":"SeriesSearch","seriesId":3}),
-        ))
-        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":1})))
-        .expect(1)
-        .mount(&server)
-        .await;
-    get("queue/details")
-        .respond_with(ok(json!([])))
-        .mount(&server)
-        .await;
-    let a = arr(ServiceKind::Sonarr, &server.uri());
-    let r = sonarr::request_seasons(
-        &a,
-        &sonarr_svc(&server.uri()),
-        334824,
-        SeasonScope::AllRegular,
-        TAG,
+    mount_episode_writes(
+        &server,
+        json!([{"size":100,"sizeleft":50,"seasonNumber":2,"episodeId":20}]),
     )
-    .await
-    .unwrap();
-    assert_eq!(r, RequestResult::Requested);
-    // Never the library-wide search.
-    let requests = server.received_requests().await.unwrap();
-    for r in requests
-        .iter()
-        .filter(|r| r.url.path() == "/api/v3/command")
-    {
-        let body: Value = serde_json::from_slice(&r.body).unwrap();
-        assert_ne!(body["name"], "MissingEpisodeSearch", "{body}");
-    }
+    .await;
+    let a = arr(ServiceKind::Sonarr, &server.uri());
+    let svc = sonarr_svc(&server.uri());
+    // Episode 3 has its file: nothing is monitored or searched.
+    let r = sonarr::request_episode(&a, &svc, 334824, 2, 3, TAG)
+        .await
+        .unwrap();
+    assert_eq!(r, RequestResult::AlreadyAvailable);
+    assert!(bodies(&server, "PUT", "episode/monitor").await.is_empty());
+    // Episode 1 (monitored) is in the queue: no search.
+    let r = sonarr::request_episode(&a, &svc, 334824, 2, 1, TAG)
+        .await
+        .unwrap();
+    assert_eq!(r, RequestResult::AlreadyDownloading);
+    assert!(bodies(&server, "POST", "command").await.is_empty());
+    // An episode Sonarr does not know fails.
+    let e = sonarr::request_episode(&a, &svc, 334824, 2, 9, TAG)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, ArrError::Unexpected), "{e:?}");
 }

@@ -1,6 +1,6 @@
 ---
 title: Requests
-description: Let profiles request missing movies and seasons from the apps. Connect Radarr and Sonarr, choose who may request, and see what the request entries look like.
+description: Let profiles request missing movies, episodes and seasons from the apps. Connect Radarr and Sonarr, choose who may request, and see what the request entries look like.
 ---
 
 When a movie or an episode is missing in all sources of a profile, Tivio can
@@ -84,7 +84,7 @@ name “Tivio”, only when all of the following hold:
 | Situation | Entry (English / German) |
 | --- | --- |
 | Movie not in Radarr | **Request movie** / Film anfragen |
-| Episode of a series, season or series not monitored | **Request season N** / Staffel N anfragen, and **Request whole series** / Ganze Serie anfragen |
+| Episode of a series, episode, season or series not monitored | **Request episode N** / Folge N anfragen, and **Request season N** / Staffel N anfragen |
 | In the download queue | **Downloading – 45 %**, with the remaining time when known |
 | Download finished, being imported | **Importing** |
 | Requested, being searched | **Requested – searching** |
@@ -98,14 +98,17 @@ shows up within about a minute.
 
 The texts follow the profile's language (German or English; other languages
 get English). The status shown for a series is the one of the **episode that
-is open**: if that episode is already monitored, or its season is, you see
-the status instead of the request entries. If the series itself is not
+is open**: if that episode is already monitored (in a monitored season), you
+see the status instead of the request entries. If the series itself is not
 monitored in Sonarr, Sonarr searches nothing; then you get the request
 entries again, and the request turns on monitoring for the series.
 
-“Request whole series” is left out when every regular season is already
-monitored. It skips season 0 (Specials) and has Sonarr search the whole
-series.
+**Request episode N** has Sonarr monitor and search only that one episode.
+If Sonarr does not have the series yet, Tivio adds it with every season
+unmonitored and then turns on just that episode; the seasons of a series
+already there stay as they are. **Request season N** monitors and searches
+the whole season of the open episode. A whole series can no longer be
+requested in one go.
 
 A request that is still being processed in the background reports
 **Requested – searching**, so the entry does not turn back into a button.
@@ -145,7 +148,8 @@ the request entry deliberately. Tap it again after that.
 
 ## Limits
 
-- The **season** is the smallest unit. You cannot request a single episode.
+- You request a single **episode** or a **season**, never the whole series
+  at once.
 - There is no anime type: series are added as standard series.
 - There is no approval step. Every profile with the right requests
   immediately. There is a limit of 20 requests per profile and hour; after
@@ -166,8 +170,8 @@ the request entry deliberately. Tap it again after that.
 - The API keys are stored encrypted with the server secret and never appear
   in pages, logs, links or error messages.
 - A request link lives 24 hours and is bound to the add-on key of the
-  profile. It contains only the kind, the title id, the season and the
-  profile, so it cannot be used to reach other endpoints of Radarr or
+  profile. It contains only the kind, the title id, the season, the
+  episode and the profile, so it cannot be used to reach other endpoints of Radarr or
   Sonarr. It is checked again on every call: the right and the setup must
   still be there.
 - Every carried-out request gets a tag in Radarr or Sonarr that identifies

@@ -2,7 +2,7 @@
 //!
 //! - `GET`/`HEAD /addon/{key}/anfrage/{blob}.mp4` ([`trigger`]): the
 //!   fallback for players that do not know the marker. Opening it requests
-//!   the movie, season or series in Radarr/Sonarr ([`super::execute`]) and
+//!   the movie, episode or season in Radarr/Sonarr ([`super::execute`]) and
 //!   answers with a short clip saying what happened; a status link never
 //!   acts and plays the status clip.
 //! - `POST /addon/{key}/anfrage/{blob}` ([`request_now`], the app contract's
@@ -245,7 +245,7 @@ async fn arr_status(
     target: &RequestTarget,
     media: &MediaRef,
 ) -> RequestStatus {
-    let unknown = RequestStatus::Requestable { whole_series: true };
+    let unknown = RequestStatus::Requestable;
     let Some(tmdb) = target.m else {
         return unknown;
     };
@@ -279,7 +279,7 @@ async fn arr_status(
         Ok(Some(status)) => status,
         _ => unknown,
     };
-    unless_requesting(state, profile, tmdb, season, status)
+    unless_requesting(state, profile, tmdb, season, episode, status)
 }
 
 /// `status`, but `Requested` instead of requestable while `profile` has a
@@ -290,13 +290,14 @@ pub(crate) fn unless_requesting(
     profile: ProfileRef,
     tmdb: u64,
     season: Option<u32>,
+    episode: Option<u32>,
     status: RequestStatus,
 ) -> RequestStatus {
-    if !matches!(status, RequestStatus::Requestable { .. }) {
+    if status != RequestStatus::Requestable {
         return status;
     }
     let now = Instant::now();
-    let requesting = page_scopes(tmdb, season)
+    let requesting = page_scopes(tmdb, season, episode)
         .iter()
         .any(|scope| state.requests.guard.is_requesting(profile, scope, now));
     if requesting {
@@ -309,7 +310,13 @@ pub(crate) fn unless_requesting(
 /// The contract's JSON answer: `status` with the label in the link's
 /// language.
 fn contract_answer(target: &RequestTarget, status: &RequestStatus) -> Response {
-    let text = label(lang_from_code(&target.l), target.k, status, target.s);
+    let text = label(
+        lang_from_code(&target.l),
+        target.k,
+        status,
+        target.s,
+        target.e,
+    );
     Json(status_json(status, &text)).into_response()
 }
 
@@ -324,11 +331,11 @@ fn clip_of(outcome: Outcome) -> Clip {
 }
 
 /// The service a link of `target` goes to: Radarr for movies, Sonarr for
-/// seasons and series (a status link by its page).
+/// episodes and seasons (a status link by its page).
 pub(crate) fn service_kind(target: &RequestTarget) -> ServiceKind {
     match target.k {
         RequestKind::Movie => ServiceKind::Radarr,
-        RequestKind::Season | RequestKind::Series => ServiceKind::Sonarr,
+        RequestKind::Episode | RequestKind::Season => ServiceKind::Sonarr,
         RequestKind::Status if target.i.starts_with("series/") => ServiceKind::Sonarr,
         RequestKind::Status => ServiceKind::Radarr,
     }
