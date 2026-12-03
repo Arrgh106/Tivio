@@ -289,6 +289,10 @@ async fn addon_list_shows_tivio_fixed_on_top() {
             "{group}"
         );
     }
+    // Floating menu button (below 1280px) opens the same drawer.
+    let at = html.find("data-menu-fab").expect("menu fab");
+    let tag = &html[html[..at].rfind('<').unwrap()..at + html[at..].find('>').unwrap()];
+    assert!(tag.contains(r#"popovertarget="sidebar""#), "{tag}");
 }
 
 #[tokio::test]
