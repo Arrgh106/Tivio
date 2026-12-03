@@ -147,6 +147,7 @@ async fn serve() -> anyhow::Result<()> {
     // Library indexes of all assigned sources, so the first stream request
     // after the start does not wait for them.
     state.spawn_index_warm_up();
+    let requests = state.requests.clone();
     let app = tivio::app(state, tivio::web::routes());
     let listener = tokio::net::TcpListener::bind(listen)
         .await
@@ -156,7 +157,11 @@ async fn serve() -> anyhow::Result<()> {
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown())
+    .with_graceful_shutdown(async move {
+        shutdown().await;
+        // Open live status connections would hold the shutdown for minutes.
+        requests.live.shutdown();
+    })
     .await?;
     Ok(())
 }

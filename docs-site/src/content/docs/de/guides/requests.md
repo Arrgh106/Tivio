@@ -135,6 +135,15 @@ als
 [`docs/app-request-contract.md`](https://github.com/arrgh106/Tivio/blob/main/docs/app-request-contract.md)
 im Repository.
 
+Für die Live-Anzeige halten die Apps, solange die Seite offen ist, eine
+Verbindung offen (Server-Sent Events): Der Fortschritt erscheint innerhalb
+von Sekunden, ohne dass die App ständig neu fragt; ohne diese Verbindung
+fragt sie alle 10–30 Sekunden. Läuft Tivio hinter einem eigenen
+Reverse-Proxy, muss er solche Datenströme ungepuffert durchlassen: Nginx
+Proxy Manager tut das von selbst, weil Tivio `X-Accel-Buffering: no`
+mitschickt. Ein Proxy, der puffert oder lange Verbindungen kappt, macht die
+Anzeige nur träger; Anfragen funktionieren weiter.
+
 ### In anderen Apps
 
 Apps, die die Markierung nicht kennen (die originalen Nuvio-Apps), zeigen

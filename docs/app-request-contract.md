@@ -49,7 +49,8 @@ may be used to recognise it.
       "state": "requestable",
       "label": "Request movie",
       "requestUrl": "https://tivio.example/addon/KEY/anfrage/BLOB_MOVIE",
-      "statusUrl": "https://tivio.example/addon/KEY/anfrage-stand/BLOB_STATUS"
+      "statusUrl": "https://tivio.example/addon/KEY/anfrage-stand/BLOB_STATUS",
+      "live": true
     }
   }
 }
@@ -77,6 +78,7 @@ may be used to recognise it.
 | `availableFrom` | string, `YYYY-MM-DD` | `waiting_release`, when the date is known | Day the title is released (movie: digital/physical release or cinema start, after Radarr's setting; episode: air date). |
 | `requestUrl` | string (URL) | only when `state` = `requestable` | `POST` requests what this entry offers. |
 | `statusUrl` | string (URL) | always | `GET` returns the current state. All entries of one page share it. |
+| `live` | boolean | when `statusUrl` can answer live | `true`: `statusUrl` also sends the state as Server-Sent Events, see [Live status](#live-status-server-sent-events). Missing (older backends): poll only. |
 
 An episode page in state `requestable` has two request entries, in this
 order: `kind` `episode` (only the opened episode) and `kind` `season` (its
@@ -119,13 +121,24 @@ Apps must still accept every state in both places (see
 4. **Request on a deliberate tap only:** `POST requestUrl` (see below) when
    the user taps a `requestable` entry. Never on page load, never on focus,
    never as a retry loop. Show the answer's `label` and `state` right away.
-5. **Poll `statusUrl` every 10–30 seconds while the page is open** (and the
-   app is in the foreground); stop when the page closes. Do not poll faster
-   than every 10 seconds: each call also searches the profile's sources.
-   Start polling when the page shows a marked entry or after a `POST`.
-   While the state is `downloading`, apps may poll at the lower bound
-   (every 10 seconds); otherwise every 10–30 seconds as before.
-6. **On `available`:** stop polling, reload the stream list
+5. **Follow `statusUrl` while the page is open** (and the app is in the
+   foreground); stop when the page closes or the app goes to the
+   background. Start when the page shows a marked entry or after a `POST`.
+   - **Marker with `"live": true`:** open the live status (see
+     [Live status](#live-status-server-sent-events)) and keep it open while
+     the page is open and the app is in the foreground; close it when the
+     page closes or the app goes to the background. When the connection
+     drops (network, server restart, the server's 10-minute limit), connect
+     again after 2 seconds, then with growing waits (for example doubling)
+     up to at most 30 seconds; in between, poll `GET statusUrl` as below.
+     A successful connection starts the waits from 2 seconds again.
+   - **Without `live`, or when the live status answers `429`:** poll
+     `statusUrl` every 10–30 seconds. Do not poll faster than every 10
+     seconds: each call also searches the profile's sources. While the
+     state is `downloading`, apps may poll at the lower bound (every 10
+     seconds). After a `429`, keep polling for this page; try live again
+     the next time the page opens.
+6. **On `available`:** stop polling (the live status ends by itself), reload the stream list
    (`GET /addon/{key}/stream/…`); the marked entries are gone and the real
    streams are there. If the user asked to play (or the app's autoplay is
    on), start the first real stream.
@@ -141,7 +154,7 @@ Apps must still accept every state in both places (see
 10. **When `statusUrl` reports `requestable` and the app holds no
     `requestUrl`** (the page was a status entry before), reload the stream
     list to get fresh request entries.
-11. **On 404** from either URL, reload the stream list: the link expired
+11. **On 404** from either URL (also when opening the live status), reload the stream list: the link expired
     (links live 24 hours from the stream list that issued them), the profile
     lost the right, or the service was removed. The reloaded list shows what
     is possible now (possibly no entries).
@@ -149,7 +162,7 @@ Apps must still accept every state in both places (see
     display from `progress` and `eta` instead of showing `label` as is (in
     the app's language), and may carry progress and remaining time forward
     between two polls, estimated from `eta` or from the change between
-    answers. It must never show more than 99 % before the backend reports
+    answers (or events). It must never show more than 99 % before the backend reports
     another state, and never move backwards. For every other state,
     `label` is shown as is.
 
@@ -214,6 +227,9 @@ GET https://tivio.example/addon/KEY/anfrage-stand/BLOB_STATUS
 ```
 
 - Never requests anything.
+- With `Accept: text/event-stream` (when the marker has `"live": true`):
+  the live status instead, see
+  [Live status](#live-status-server-sent-events).
 - First searches the profile's sources exactly like the stream list. If one
   has the title: `available`. Otherwise the state in Radarr/Sonarr (Tivio
   keeps it for 15 seconds, 5 seconds while a download runs, so many apps
@@ -231,6 +247,87 @@ GET https://tivio.example/addon/KEY/anfrage-stand/BLOB_STATUS
 - `404` with an empty body in the same cases as for `POST` (invalid,
   expired, right revoked, service removed).
 
+## Live status (Server-Sent Events)
+
+Available when the marker has `"live": true` (Tivio from the image built
+with the commit that introduced it). Apps rely on the field, never on a
+backend version: without it, poll.
+
+```
+GET https://tivio.example/addon/KEY/anfrage-stand/BLOB_STATUS
+Accept: text/event-stream
+```
+
+- The same URL as `statusUrl`; only the `Accept` header differs. Without
+  `Accept: text/event-stream` the answer is the one-time JSON as before.
+- Never requests anything, like `GET statusUrl`.
+- **Answer:** `200` with `Content-Type: text/event-stream`,
+  `Cache-Control: no-store`, `X-Accel-Buffering: no` and the CORS headers
+  below; the connection stays open.
+- **Events:** every event is `event: status` with one `data:` line, a JSON
+  object with the fields of the `GET statusUrl` answer (`state`, `label`,
+  and when they apply `progress`, `eta`, `availableFrom`).
+  - The first event comes at once (as soon as the state is known, usually
+    within a few seconds) with the current state.
+  - After that, an event whenever `state`, `progress` (whole percent),
+    `eta` or `label` changes; never twice the same.
+  - The backend looks about every 2.5 seconds while a download runs,
+    otherwise about every 7.5 seconds; the profile's sources are searched
+    at most every 10 seconds (and once more when the state turns
+    `available_soon`). All connections on one page share this one lookup.
+- **Pings:** a comment line `: ping` at least every 15 seconds. Ignore it
+  (it keeps proxies from closing an idle connection).
+- **End:** after the `available` event the server closes the connection.
+  It also closes it after 10 minutes, when the profile loses the right
+  (or the service or key goes), and when the service shuts down: connect
+  again as rule 5 says (a revoked right then answers 404).
+- **Errors (no stream):** `404` with an empty body in the same cases as
+  `GET statusUrl`; `429` with an empty body when the profile already has 5
+  live connections open (poll instead).
+- Proxies in front of Tivio must pass the stream on unbuffered. Nginx
+  (and Nginx Proxy Manager) honour `X-Accel-Buffering: no`; the
+  all-in-one image's own proxy passes event streams on at once and does
+  not compress them.
+
+A complete live status of a movie request (`data` as sent, one line each;
+the blank lines end the events):
+
+```
+event: status
+data: {"state":"requested","label":"Requested – searching"}
+
+: ping
+
+event: status
+data: {"state":"downloading","progress":3,"eta":"2026-12-03T12:40:00Z","label":"Downloading – 3 % · 40 min left"}
+
+event: status
+data: {"state":"downloading","progress":4,"eta":"2026-12-03T12:40:00Z","label":"Downloading – 4 % · 40 min left"}
+
+event: status
+data: {"state":"downloading","progress":45,"eta":"2026-12-03T12:12:00Z","label":"Downloading – 45 % · 12 min left"}
+
+: ping
+
+event: status
+data: {"state":"downloading","progress":99,"eta":"2026-12-03T12:00:12Z","label":"Downloading – 99 % · 1 min left"}
+
+event: status
+data: {"state":"importing","label":"Importing"}
+
+event: status
+data: {"state":"available_soon","label":"Available – shows up shortly"}
+
+: ping
+
+event: status
+data: {"state":"available","label":"Available now"}
+
+```
+
+After the last event the server closes the connection; the app reloads
+the stream list.
+
 ## HTTP details and CORS
 
 Every answer under `/addon/{key}/…` carries:
@@ -243,7 +340,9 @@ Access-Control-Allow-Headers: *
 ```
 
 `OPTIONS` (CORS preflight) on `requestUrl` and `statusUrl` answers `204`
-with these headers, so web apps may `POST` from any origin.
+with these headers, so web apps may `POST` from any origin. The live status
+answers with these headers too (and `Content-Type: text/event-stream`,
+`X-Accel-Buffering: no`).
 
 ## Compatibility
 
@@ -261,7 +360,8 @@ with these headers, so web apps may `POST` from any origin.
 ## Examples per state
 
 `KEY` is the add-on key, `BLOB_…` are sealed link blobs (opaque,
-URL-safe base64). Marker examples show `behaviorHints.tivioRequest`; the
+URL-safe base64). Every marker of this backend also carries `"live": true`;
+the examples below leave it out. Marker examples show `behaviorHints.tivioRequest`; the
 whole entry looks like the one under [Recognising an entry](#recognising-an-entry),
 with `title` = label + newline + title name and `url` = the entry's clip
 link (for status entries `…/anfrage/BLOB_STATUS.mp4`). Answers are what
@@ -450,11 +550,13 @@ Answer (`POST requestUrl`, German profile):
 
 1. App loads `GET /addon/KEY/stream/movie/tt0133093.json`; the list has one
    entry with `tivioRequest.state` = `requestable`.
-2. App shows a "Request movie" button (not a playable stream) and starts
-   polling `statusUrl` every 15 s.
+2. App shows a "Request movie" button (not a playable stream) and opens
+   the live status (`"live": true`; without it: polls `statusUrl` every
+   15 s).
 3. User taps: app sends `POST requestUrl`, gets
    `{"state":"requested","label":"Requested – searching"}` and shows it.
-4. Polls return `requested`, then `downloading` with `progress`, then
-   `importing`, `available_soon`, finally `available`.
-5. App stops polling, reloads the stream list, which now has the real
-   stream, and plays it if the user is waiting for it.
+4. Events (or polls) bring `requested`, then `downloading` with
+   `progress`, then `importing`, `available_soon`, finally `available`.
+5. The live status ends (the app stops polling), the app reloads the
+   stream list, which now has the real stream, and plays it if the user is
+   waiting for it.

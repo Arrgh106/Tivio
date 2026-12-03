@@ -104,6 +104,8 @@ fn entry(
         marker["requestUrl"] = json!(request_url(ctx.public_url, ctx.key, &blob));
     }
     marker["statusUrl"] = json!(status_url);
+    // `statusUrl` also answers as Server-Sent Events (`super::live`).
+    marker["live"] = json!(true);
     json!({
         "name": "Tivio",
         "title": title,
@@ -263,7 +265,7 @@ mod tests {
             list[0]["behaviorHints"],
             json!({"tivioRequest": {
                 "version": 1, "kind": "movie", "state": "requestable", "label": "Request movie",
-                "requestUrl": request_url, "statusUrl": status_url
+                "requestUrl": request_url, "statusUrl": status_url, "live": true
             }})
         );
         let status = open_request(
@@ -350,7 +352,7 @@ mod tests {
             &json!({
                 "version": 1, "kind": "movie", "state": "downloading", "progress": 45,
                 "eta": "2026-12-03T12:12:00Z", "label": "Wird geladen – 45 % · noch 12 min",
-                "statusUrl": status_url
+                "statusUrl": status_url, "live": true
             })
         );
         // The entry plays its status link; no request URL.

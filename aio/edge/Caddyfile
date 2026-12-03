@@ -6,7 +6,11 @@
 }
 
 {$TIVIO_CADDY_ADDRESS} {
-	encode zstd gzip
+	# Not for live status streams (Server-Sent Events, the add-on's
+	# statusUrl with Accept: text/event-stream): each event must reach the
+	# app at once, uncompressed. Caddy flushes event streams right away.
+	@compress not header Accept *text/event-stream*
+	encode @compress zstd gzip
 
 	@health path /health /healthz
 	handle @health {

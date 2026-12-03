@@ -194,9 +194,29 @@ pub async fn current_status(
     svc: &RequestService,
     title: &TitleRef,
 ) -> RequestStatus {
+    ask(state, svc, title, true).await
+}
+
+/// [`current_status`] without the cache: always asks the service (and
+/// keeps the answer for the others). For the live status, whose pace is
+/// shorter than the cache's.
+pub async fn fresh_status(
+    state: &AppState,
+    svc: &RequestService,
+    title: &TitleRef,
+) -> RequestStatus {
+    ask(state, svc, title, false).await
+}
+
+async fn ask(
+    state: &AppState,
+    svc: &RequestService,
+    title: &TitleRef,
+    cached: bool,
+) -> RequestStatus {
     let cache = &state.requests.status;
     let key = (svc.kind, title.tmdb, title.season, title.episode);
-    if let Some(hit) = cache.get(&key, Instant::now()) {
+    if cached && let Some(hit) = cache.get(&key, Instant::now()) {
         return hit;
     }
     let fallback = RequestStatus::Requestable;

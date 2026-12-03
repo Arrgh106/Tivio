@@ -5,6 +5,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -23,6 +24,7 @@ use tivio::requests::arr::ServiceKind;
 use tivio::requests::clips::{self, Clip};
 use tivio::requests::guard::{AUTOPLAY_GUARD, Guard};
 use tivio::requests::link::{RequestKind, RequestTarget, open_request, seal_request};
+use tivio::requests::live::{Live, LiveTiming};
 use tivio::tmdb::Tmdb;
 use tower::ServiceExt;
 use wiremock::matchers::{any, body_partial_json, header as header_is, method, path, query_param};
@@ -276,12 +278,14 @@ fn marker(entry: &Value) -> &Value {
     &entry["behaviorHints"]["tivioRequest"]
 }
 
-/// The marker without its links (`requestUrl`, `statusUrl`).
+/// The marker without its links (`requestUrl`, `statusUrl`) and without
+/// `live` (always `true`).
 fn marker_fields(entry: &Value) -> Value {
     let mut m = marker(entry).clone();
     let fields = m.as_object_mut().unwrap();
     fields.remove("requestUrl");
     fields.remove("statusUrl");
+    assert_eq!(fields.remove("live"), Some(json!(true)), "{entry}");
     m
 }
 
@@ -1550,6 +1554,9 @@ async fn markers_carry_request_and_status_urls() {
     assert_eq!(m["state"], "requested");
     assert!(m.get("requestUrl").is_none(), "{m}");
     assert_eq!(target_of_url(&m["statusUrl"], &key).k, RequestKind::Status);
+    // `statusUrl` can answer live.
+    assert_eq!(m["live"], true);
+    assert_eq!(m["version"], 1);
 }
 
 #[tokio::test]
@@ -2276,4 +2283,476 @@ async fn status_url_refreshes_the_index() {
     }
     assert_eq!(state, "available");
     assert_eq!(index_builds(&jellyfin).await, 2);
+}
+
+// --- Live status: `statusUrl` with `Accept: text/event-stream` ---
+
+/// Short times for the live tests: a poll every 100 ms, pings and the
+/// maximum duration far off.
+fn quick_live() -> LiveTiming {
+    LiveTiming {
+        tick_downloading: Duration::from_millis(100),
+        tick: Duration::from_millis(100),
+        search_every: Duration::from_millis(100),
+        ping: Duration::from_secs(600),
+        max_duration: Duration::from_secs(600),
+        per_profile: 5,
+    }
+}
+
+/// [`setup`] with the live status timed by `timing`; also the app's request
+/// state.
+async fn setup_live(
+    test: &str,
+    timing: LiveTiming,
+) -> Option<(String, PgPool, Router, MockServer, Arc<Requests>)> {
+    let tmdb = MockServer::start().await;
+    mount_tmdb(&tmdb).await;
+    // The page of the movie the Plex fixture knows.
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0133093"))
+        .respond_with(ok(
+            json!({"movie_results": [{"id": MOVIE_TMDB, "title": "The Matrix"}]}),
+        ))
+        .mount(&tmdb)
+        .await;
+    let url = common::db_url(test)?;
+    let pool = common::pool(&url).await;
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    state.tmdb = Arc::new(Tmdb::with_base_url(
+        None,
+        tmdb.uri().parse().unwrap(),
+        NetPolicy::AllowPrivate,
+    ));
+    let requests = Arc::new(Requests {
+        live: Live::with_timing(timing),
+        ..Requests::default()
+    });
+    state.requests = requests.clone();
+    Some((url, pool, tivio::app(state, Router::new()), tmdb, requests))
+}
+
+/// How long a test waits for something the live status must send.
+const LIVE_WAIT: Duration = Duration::from_secs(5);
+
+/// An open live connection: its blocks (events and comments), one at a time.
+struct LiveStream {
+    body: Body,
+    buf: String,
+}
+
+impl LiveStream {
+    /// The next block (without its blank line); `Ok(None)` when the stream
+    /// ended, `Err` when nothing came within `wait`.
+    async fn block(&mut self, wait: Duration) -> Result<Option<String>, ()> {
+        let until = tokio::time::Instant::now() + wait;
+        loop {
+            if let Some(end) = self.buf.find("\n\n") {
+                let block = self.buf[..end].to_owned();
+                self.buf.drain(..end + 2);
+                return Ok(Some(block));
+            }
+            match tokio::time::timeout_at(until, self.body.frame()).await {
+                Err(_) => return Err(()),
+                Ok(None) => return Ok(None),
+                Ok(Some(frame)) => {
+                    if let Ok(data) = frame.unwrap().into_data() {
+                        self.buf.push_str(std::str::from_utf8(&data).unwrap());
+                    }
+                }
+            }
+        }
+    }
+
+    /// The next `status` event's data, skipping pings; `None` when the
+    /// stream ended. Fails when nothing comes within [`LIVE_WAIT`].
+    async fn event(&mut self) -> Option<Value> {
+        loop {
+            let block = self.block(LIVE_WAIT).await.expect("no event in time")?;
+            if block == ": ping" {
+                continue;
+            }
+            let data = block
+                .strip_prefix("event: status\ndata: ")
+                .unwrap_or_else(|| panic!("not a status event: {block:?}"));
+            return Some(serde_json::from_str(data).unwrap());
+        }
+    }
+
+    /// Asserts the stream ends (no more event) within [`LIVE_WAIT`].
+    async fn ends(&mut self) {
+        loop {
+            match self.block(LIVE_WAIT).await.expect("the stream did not end") {
+                None => return,
+                Some(block) if block == ": ping" => {}
+                Some(block) => panic!("unexpected block {block:?}"),
+            }
+        }
+    }
+
+    /// Asserts nothing but pings comes within `wait`.
+    async fn quiet(&mut self, wait: Duration) {
+        let until = tokio::time::Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(tokio::time::Instant::now());
+            match self.block(left).await {
+                Err(()) => return,
+                Ok(Some(block)) if block == ": ping" => {}
+                other => panic!("expected nothing, got {other:?}"),
+            }
+        }
+    }
+}
+
+/// `GET uri` with `Accept: text/event-stream`: the status and headers, and
+/// the stream when it is one.
+async fn open_live(app: &Router, uri: &str) -> (StatusCode, HeaderMap, Option<LiveStream>) {
+    let req = Request::builder()
+        .uri(uri)
+        .header(header::ACCEPT, "text/event-stream")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    if status != StatusCode::OK {
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.is_empty(), "{uri}: {body:?}");
+        return (status, headers, None);
+    }
+    let stream = LiveStream {
+        body: resp.into_body(),
+        buf: String::new(),
+    };
+    (status, headers, Some(stream))
+}
+
+/// A live connection that must open.
+async fn live(app: &Router, uri: &str) -> LiveStream {
+    let (status, headers, stream) = open_live(app, uri).await;
+    assert_eq!(status, StatusCode::OK, "{uri}");
+    assert_eq!(headers[header::CONTENT_TYPE], "text/event-stream");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(headers["x-accel-buffering"], "no");
+    assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    stream.unwrap()
+}
+
+/// A Radarr whose movie [`MOVIE_TMDB`] (id 7) downloads with the
+/// `sizeleft` of 1000 that `left` holds (changeable while it runs) and 12
+/// minutes to go.
+async fn radarr_downloading_left(server: &MockServer, left: Arc<AtomicU64>) {
+    struct Queue(Arc<AtomicU64>);
+    impl wiremock::Respond for Queue {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            ok(json!([{
+                "size": 1000.0, "sizeleft": self.0.load(Ordering::SeqCst) as f64,
+                "timeleft": "00:12:00",
+                "estimatedCompletionTime": "2026-12-03T12:12:00Z",
+                "trackedDownloadState": "downloading"
+            }]))
+        }
+    }
+    api(ServiceKind::Radarr, "GET", "movie")
+        .and(query_param("tmdbId", MOVIE_TMDB.to_string()))
+        .respond_with(ok(json!([{
+            "id": 7, "title": "The Matrix", "hasFile": false, "monitored": true,
+            "isAvailable": true, "minimumAvailability": "released"
+        }])))
+        .mount(server)
+        .await;
+    api(ServiceKind::Radarr, "GET", "queue/details")
+        .and(query_param("movieId", "7"))
+        .respond_with(Queue(left))
+        .mount(server)
+        .await;
+}
+
+/// How often Radarr was asked for the movie.
+async fn radarr_movie_lookups(server: &MockServer) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "GET" && r.url.path() == "/api/v3/movie")
+        .count()
+}
+
+/// The status URL (path) of the page `id` for `key`.
+async fn live_status_url(app: &Router, key: &str, id: &str) -> String {
+    let entry = streams(app, key, "movie", id).await.remove(0);
+    assert_eq!(marker(&entry)["live"], true);
+    url_path(&marker(&entry)["statusUrl"])
+}
+
+#[tokio::test]
+async fn live_status_follows_the_download_until_available() {
+    let Some((url, pool, app, _tmdb, _requests)) = setup_live(
+        "live_status_follows_the_download_until_available",
+        quick_live(),
+    )
+    .await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = MockServer::start().await;
+    let left = Arc::new(AtomicU64::new(550));
+    radarr_downloading_left(&radarr, left.clone()).await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+    let status_url = live_status_url(&app, &key, "tt0133093").await;
+
+    // Without the header: the JSON answer as before.
+    assert_eq!(get_json(&app, &status_url).await["progress"], 45);
+
+    let mut stream = live(&app, &status_url).await;
+    // The current state at once.
+    assert_eq!(
+        stream.event().await,
+        Some(json!({
+            "state": "downloading", "progress": 45, "eta": "2026-12-03T12:12:00Z",
+            "label": "Downloading – 45 % · 12 min left"
+        }))
+    );
+    // Many polls, no change: no event.
+    stream.quiet(Duration::from_millis(600)).await;
+    assert!(radarr_movie_lookups(&radarr).await >= 4);
+
+    // Progress moves: an event (fresh past the 5-s cache).
+    left.store(400, Ordering::SeqCst);
+    assert_eq!(
+        stream.event().await,
+        Some(json!({
+            "state": "downloading", "progress": 60, "eta": "2026-12-03T12:12:00Z",
+            "label": "Downloading – 60 % · 12 min left"
+        }))
+    );
+
+    // A source of the profile has it now: `available`, then the end.
+    let plex = MockServer::start().await;
+    mount_plex(&plex, "TOK").await;
+    let source = plex_source(&pool, p.user_id, "live-da", &plex).await;
+    assign(&pool, &source, p, "TOK").await;
+    assert_eq!(
+        stream.event().await,
+        Some(json!({"state": "available", "label": "Available now"}))
+    );
+    stream.ends().await;
+}
+
+#[tokio::test]
+async fn live_status_available_soon_refreshes_the_index() {
+    let Some((url, pool, app, _tmdb, _requests)) = setup_live(
+        "live_status_available_soon_refreshes_the_index",
+        quick_live(),
+    )
+    .await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_with_files().await;
+    only_radarr(&pool, &radarr, true).await;
+    let jellyfin = jellyfin_importing_later().await;
+    let (p, key) = profile_with_jellyfin(&url, &pool, "jelly-live", &jellyfin).await;
+    let target = RequestTarget {
+        k: RequestKind::Status,
+        i: format!("movie/tmdb:{MOVIE_TMDB}"),
+        m: Some(MOVIE_TMDB),
+        s: None,
+        e: None,
+        u: p.user_id,
+        p: p.profile_index,
+        l: "en".to_owned(),
+        t: common::now(),
+    };
+    let status_url = format!(
+        "/addon/{key}/anfrage-stand/{}",
+        seal_request(&KEY, &key, &target)
+    );
+
+    let mut stream = live(&app, &status_url).await;
+    assert_eq!(stream.event().await.unwrap()["state"], "available_soon");
+    assert_eq!(stream.event().await.unwrap()["state"], "available");
+    stream.ends().await;
+    assert_eq!(index_builds(&jellyfin).await, 2);
+}
+
+#[tokio::test]
+async fn live_status_pings() {
+    let timing = LiveTiming {
+        ping: Duration::from_millis(200),
+        tick: Duration::from_secs(3600),
+        ..quick_live()
+    };
+    let Some((url, pool, app, _tmdb, _requests)) = setup_live("live_status_pings", timing).await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (_, key) = requesting_profile(&url, &pool).await;
+    let status_url = live_status_url(&app, &key, UNKNOWN).await;
+
+    let mut stream = live(&app, &status_url).await;
+    assert_eq!(
+        stream.event().await,
+        Some(json!({"state": "requestable", "label": "Request movie"}))
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            stream.block(LIVE_WAIT).await.unwrap().as_deref(),
+            Some(": ping")
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_status_is_404_for_bad_links_and_429_past_five() {
+    let Some((url, pool, app, _tmdb, requests)) = setup_live(
+        "live_status_is_404_for_bad_links_and_429_past_five",
+        quick_live(),
+    )
+    .await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+    let status_url = live_status_url(&app, &key, UNKNOWN).await;
+
+    // An invalid link: 404, no stream.
+    let (status, _, _) = open_live(&app, &format!("/addon/{key}/anfrage-stand/AAAA")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let mut open = Vec::new();
+    for _ in 0..5 {
+        let mut stream = live(&app, &status_url).await;
+        assert_eq!(stream.event().await.unwrap()["state"], "requestable");
+        open.push(stream);
+    }
+    assert_eq!(requests.live.open_connections(p), 5);
+    // The sixth: 429 without a stream; plain polling still answers.
+    let (status, headers, _) = open_live(&app, &status_url).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    assert_eq!(get_json(&app, &status_url).await["state"], "requestable");
+
+    // One closes: room for another.
+    drop(open.pop());
+    assert_eq!(requests.live.open_connections(p), 4);
+    let mut stream = live(&app, &status_url).await;
+    assert_eq!(stream.event().await.unwrap()["state"], "requestable");
+    drop(stream);
+    drop(open);
+    assert_eq!(requests.live.open_connections(p), 0);
+
+    // The poller ends with its last listener.
+    for _ in 0..50 {
+        if requests.live.pollers() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(requests.live.pollers(), 0);
+}
+
+#[tokio::test]
+async fn live_connections_on_one_page_share_one_poller() {
+    // One poll only (the next would be in an hour).
+    let timing = LiveTiming {
+        tick: Duration::from_secs(3600),
+        tick_downloading: Duration::from_secs(3600),
+        ..quick_live()
+    };
+    let Some((url, pool, app, _tmdb, requests)) =
+        setup_live("live_connections_on_one_page_share_one_poller", timing).await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = MockServer::start().await;
+    let left = Arc::new(AtomicU64::new(550));
+    radarr_downloading_left(&radarr, left.clone()).await;
+    only_radarr(&pool, &radarr, true).await;
+    let (_, key) = requesting_profile(&url, &pool).await;
+    let status_url = live_status_url(&app, &key, "tt0133093").await;
+    let before = radarr_movie_lookups(&radarr).await;
+
+    let mut first = live(&app, &status_url).await;
+    let mut second = live(&app, &status_url).await;
+    let a = first.event().await.unwrap();
+    let b = second.event().await.unwrap();
+    assert_eq!(a["progress"], 45);
+    assert_eq!(a, b);
+    assert_eq!(radarr_movie_lookups(&radarr).await, before + 1);
+    assert_eq!(requests.live.pollers(), 1);
+}
+
+#[tokio::test]
+async fn live_status_ends_after_its_maximum_duration() {
+    let timing = LiveTiming {
+        max_duration: Duration::from_millis(500),
+        ..quick_live()
+    };
+    let Some((url, pool, app, _tmdb, _requests)) =
+        setup_live("live_status_ends_after_its_maximum_duration", timing).await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (_, key) = requesting_profile(&url, &pool).await;
+    let status_url = live_status_url(&app, &key, UNKNOWN).await;
+
+    let mut stream = live(&app, &status_url).await;
+    assert_eq!(stream.event().await.unwrap()["state"], "requestable");
+    stream.ends().await;
+}
+
+#[tokio::test]
+async fn live_status_ends_when_the_right_goes() {
+    let Some((url, pool, app, _tmdb, _requests)) =
+        setup_live("live_status_ends_when_the_right_goes", quick_live()).await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+    let status_url = live_status_url(&app, &key, UNKNOWN).await;
+
+    let mut stream = live(&app, &status_url).await;
+    assert_eq!(stream.event().await.unwrap()["state"], "requestable");
+    set_right(&pool, p, false).await;
+    stream.ends().await;
+    // A new connection: 404.
+    let (status, _, _) = open_live(&app, &status_url).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn live_status_ends_on_shutdown() {
+    let Some((url, pool, app, _tmdb, requests)) =
+        setup_live("live_status_ends_on_shutdown", quick_live()).await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (_, key) = requesting_profile(&url, &pool).await;
+    let status_url = live_status_url(&app, &key, UNKNOWN).await;
+
+    let mut stream = live(&app, &status_url).await;
+    assert_eq!(stream.event().await.unwrap()["state"], "requestable");
+    requests.live.shutdown();
+    stream.ends().await;
 }

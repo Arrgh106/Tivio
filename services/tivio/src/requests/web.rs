@@ -9,7 +9,9 @@
 //!   `requestUrl`, `.mp4` optional): the same request for the Tivio apps,
 //!   answered with the state as JSON.
 //! - `GET /addon/{key}/anfrage-stand/{blob}` ([`status_now`], the contract's
-//!   `statusUrl`): the current state as JSON.
+//!   `statusUrl`): the current state as JSON, or with `Accept:
+//!   text/event-stream` as Server-Sent Events while it changes
+//!   ([`super::live`]).
 //!
 //! The contract is described in `docs/app-request-contract.md`.
 //!
@@ -37,7 +39,9 @@ use super::entries::label;
 use super::guard::{self, Claim, Outcome};
 use super::lang::lang_from_code;
 use super::link::{RequestKind, RequestTarget, open_request, page_scopes};
-use super::status::{RequestStatus, STATUS_TIMEOUT, TitleRef, current_status, status_json};
+use super::status::{
+    RequestStatus, STATUS_TIMEOUT, TitleRef, current_status, fresh_status, status_json,
+};
 use crate::AppState;
 use crate::addon::{SourceSearch, parse_id, profile_for_key, search_sources, unix_now};
 use crate::db::ProfileRef;
@@ -45,10 +49,10 @@ use crate::db::requests::RequestService;
 use crate::providers::MediaRef;
 
 /// A valid link: its key's profile, its target and the service it goes to.
-struct Authorized {
-    profile: ProfileRef,
-    target: RequestTarget,
-    svc: RequestService,
+pub(super) struct Authorized {
+    pub profile: ProfileRef,
+    pub target: RequestTarget,
+    pub svc: RequestService,
 }
 
 /// Opens `blob` for `key` and checks, as of now, that the key is valid, the
@@ -56,6 +60,23 @@ struct Authorized {
 /// a complete service. `None`: answer 404.
 async fn authorize(state: &AppState, key: &str, blob: &str) -> Option<Authorized> {
     let target = open_request(&state.config.secret_key, key, blob, unix_now())?;
+    let (profile, svc) = still_allowed(state, key, &target).await?;
+    Some(Authorized {
+        profile,
+        target,
+        svc,
+    })
+}
+
+/// The access checks of [`authorize`] for an opened `target`: the key is
+/// valid, `target` was issued for its profile, and the profile may still
+/// request from a complete service. The live status repeats them while it
+/// runs.
+pub(super) async fn still_allowed(
+    state: &AppState,
+    key: &str,
+    target: &RequestTarget,
+) -> Option<(ProfileRef, RequestService)> {
     let profile = match profile_for_key(&state.db, key).await {
         Ok(found) => found?.profile,
         Err(_) => {
@@ -66,12 +87,8 @@ async fn authorize(state: &AppState, key: &str, blob: &str) -> Option<Authorized
     if profile.user_id != target.u || profile.profile_index != target.p {
         return None;
     }
-    let svc = service_for(state, profile, service_kind(&target)).await?;
-    Some(Authorized {
-        profile,
-        target,
-        svc,
-    })
+    let svc = service_for(state, profile, service_kind(target)).await?;
+    Some((profile, svc))
 }
 
 pub async fn trigger(
@@ -153,7 +170,7 @@ pub async fn request_now(
                 state.requests.status.forget(svc.kind, tmdb);
             }
             match page_media(&target) {
-                Some(media) => arr_status(&state, profile, &svc, &target, &media).await,
+                Some(media) => arr_status(&state, profile, &svc, &target, &media, false).await,
                 None => RequestStatus::Requested,
             }
         }
@@ -171,21 +188,28 @@ pub async fn request_now(
 /// not change that: the state comes from Radarr/Sonarr. Never requests;
 /// `available_soon` starts refreshing the sources' indexes
 /// ([`SourceSearch::refresh_indexes`]).
+///
+/// With `Accept: text/event-stream` the answer is the live status instead
+/// ([`super::live`]): the state as Server-Sent Events while it changes.
 pub async fn status_now(
     State(state): State<AppState>,
     Path((key, blob)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
-    let Some(Authorized {
+    let Some(authorized) = authorize(&state, &key, &blob).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(media) = page_media(&authorized.target) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if super::live::wants_live(&headers) {
+        return super::live::serve(&state, &key, authorized);
+    }
+    let Authorized {
         profile,
         target,
         svc,
-    }) = authorize(&state, &key, &blob).await
-    else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let Some(media) = page_media(&target) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
+    } = authorized;
     let search = match search_sources(&state, profile, &media).await {
         Ok(search) => Some(search),
         Err(_) => {
@@ -196,7 +220,7 @@ pub async fn status_now(
     if search.as_ref().is_some_and(SourceSearch::found) {
         return contract_answer(&target, &RequestStatus::Available);
     }
-    let status = arr_status(&state, profile, &svc, &target, &media).await;
+    let status = arr_status(&state, profile, &svc, &target, &media, false).await;
     // Radarr/Sonarr has the file, the sources' indexes do not know it yet.
     if status == RequestStatus::AvailableSoon
         && let Some(search) = &search
@@ -230,20 +254,21 @@ async fn act(
 }
 
 /// The page a link was issued on (its Stremio type and id).
-fn page_media(target: &RequestTarget) -> Option<MediaRef> {
+pub(super) fn page_media(target: &RequestTarget) -> Option<MediaRef> {
     let (kind, id) = target.i.split_once('/')?;
     parse_id(kind, id)
 }
 
 /// The state of the link's title in Radarr/Sonarr, like the stream list asks
 /// it (TVDB id and state within [`STATUS_TIMEOUT`]); requestable when it
-/// cannot be told.
-async fn arr_status(
+/// cannot be told. `fresh`: past the state cache ([`fresh_status`]).
+pub(super) async fn arr_status(
     state: &AppState,
     profile: ProfileRef,
     svc: &RequestService,
     target: &RequestTarget,
     media: &MediaRef,
+    fresh: bool,
 ) -> RequestStatus {
     let unknown = RequestStatus::Requestable;
     let Some(tmdb) = target.m else {
@@ -273,7 +298,11 @@ async fn arr_status(
             season,
             episode,
         };
-        Some(current_status(state, svc, &title).await)
+        Some(if fresh {
+            fresh_status(state, svc, &title).await
+        } else {
+            current_status(state, svc, &title).await
+        })
     };
     let status = match tokio::time::timeout(STATUS_TIMEOUT, status).await {
         Ok(Some(status)) => status,
@@ -310,6 +339,12 @@ pub(crate) fn unless_requesting(
 /// The contract's JSON answer: `status` with the label in the link's
 /// language.
 fn contract_answer(target: &RequestTarget, status: &RequestStatus) -> Response {
+    Json(contract_json(target, status)).into_response()
+}
+
+/// The contract's fields of `status` (`state`, `label`, …) with the label in
+/// the link's language.
+pub(super) fn contract_json(target: &RequestTarget, status: &RequestStatus) -> serde_json::Value {
     let text = label(
         lang_from_code(&target.l),
         target.k,
@@ -317,7 +352,7 @@ fn contract_answer(target: &RequestTarget, status: &RequestStatus) -> Response {
         target.s,
         target.e,
     );
-    Json(status_json(status, &text)).into_response()
+    status_json(status, &text)
 }
 
 fn clip_of(outcome: Outcome) -> Clip {

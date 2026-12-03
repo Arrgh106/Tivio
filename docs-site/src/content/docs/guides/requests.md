@@ -128,6 +128,14 @@ title. The technical contract for app developers is in
 [`docs/app-request-contract.md`](https://github.com/arrgh106/Tivio/blob/main/docs/app-request-contract.md)
 in the repository.
 
+The apps keep a connection open for the live status while the page is open
+(Server-Sent Events), so progress shows up within seconds without the app
+asking again and again; without it they ask every 10–30 seconds. If Tivio
+runs behind your own reverse proxy, it must pass such streams on
+unbuffered: Nginx Proxy Manager does so by itself, because Tivio sends
+`X-Accel-Buffering: no`. A proxy that buffers or cuts long connections
+only makes the display lag; requests keep working.
+
 ### In other apps
 
 Apps that do not know the marker (the original Nuvio apps) show the same

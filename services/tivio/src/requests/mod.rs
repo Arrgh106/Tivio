@@ -7,6 +7,7 @@ pub mod execute;
 pub mod guard;
 pub mod lang;
 pub mod link;
+pub mod live;
 pub mod radarr;
 pub mod sonarr;
 pub mod status;
@@ -20,4 +21,6 @@ pub struct Requests {
     pub status: status::StatusCache,
     /// Requests of one title are carried out one at a time.
     pub titles: execute::TitleLocks,
+    /// Live status connections and their pollers.
+    pub live: live::Live,
 }
