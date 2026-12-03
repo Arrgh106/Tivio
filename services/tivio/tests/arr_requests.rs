@@ -320,7 +320,7 @@ async fn add_new_series(season: u32, seasons: Value) {
             "title":"Dark","tvdbId":334824,
             "seasons": seasons,
             "monitored":true,"qualityProfileId":6,"rootFolderPath":"/tv",
-            "seasonFolder":true,"seriesType":"standard","tags":[7],
+            "seasonFolder":true,"seriesType":"standard","tags":[7],"monitorNewItems":"none",
             "addOptions":{"ignoreEpisodesWithFiles":true,"searchForMissingEpisodes":true}
         })))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":3})))
@@ -342,6 +342,7 @@ async fn add_new_series(season: u32, seasons: Value) {
     let add = body["addOptions"].as_object().unwrap();
     assert!(!add.contains_key("monitor"), "{add:?}");
     assert_eq!(body["seasons"], seasons);
+    assert_eq!(body["monitorNewItems"], "none");
 }
 
 #[tokio::test]
@@ -366,6 +367,7 @@ async fn sonarr_specials_only_when_asked() {
 
 fn existing_series() -> Value {
     json!({"id":3,"title":"Dark","tvdbId":334824,"monitored":false,"qualityProfileId":9,
+        "monitorNewItems":"all",
         "path":"/elsewhere/Dark","seasonFolder":false,"seriesType":"anime","tags":[5],
         "seasons":[{"seasonNumber":1,"monitored":true,"statistics":{"episodeCount":10}},
                    {"seasonNumber":2,"monitored":false,"statistics":{"episodeCount":8}}]})
@@ -677,6 +679,7 @@ async fn sonarr_episode_of_new_series_monitors_only_that_episode() {
     let add = body["addOptions"].as_object().unwrap();
     assert!(!add.contains_key("monitor"), "{add:?}");
     assert_eq!(add["searchForMissingEpisodes"], false);
+    assert_eq!(body["monitorNewItems"], "none");
     assert_eq!(
         bodies(&server, "PUT", "episode/monitor").await,
         vec![json!({"episodeIds":[21],"monitored":true})]

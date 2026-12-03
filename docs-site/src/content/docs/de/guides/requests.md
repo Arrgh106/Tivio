@@ -113,7 +113,9 @@ Kennt Sonarr die Serie noch nicht, legt Tivio sie mit lauter nicht
 überwachten Staffeln an und schaltet danach nur die Folge ein; an den
 Staffeln einer schon vorhandenen Serie ändert es nichts. **Staffel N
 anfragen** überwacht und sucht die ganze Staffel der geöffneten Folge. Eine
-ganze Serie lässt sich nicht mehr auf einmal anfragen.
+ganze Serie lässt sich nicht mehr auf einmal anfragen. Eine von Tivio neu
+angelegte Serie überwacht spätere neue Staffeln nicht von selbst; bei einer
+schon vorhandenen Serie bleibt diese Einstellung, wie sie ist.
 
 Eine Anfrage, die im Hintergrund noch läuft, meldet **Angefragt – wird
 gesucht**, damit der Eintrag nicht wieder zum Knopf wird.

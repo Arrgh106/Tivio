@@ -227,6 +227,8 @@ async fn add_series(
     fields.insert("seasonFolder".into(), json!(true));
     fields.insert("seriesType".into(), json!("standard"));
     fields.insert("tags".into(), json!([tag_id]));
+    // Later seasons are not taken on by themselves: only what was asked.
+    fields.insert("monitorNewItems".into(), json!("none"));
     // No `monitor` here: it would override the seasons chosen above.
     fields.insert(
         "addOptions".into(),

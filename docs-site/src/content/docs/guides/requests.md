@@ -108,7 +108,8 @@ If Sonarr does not have the series yet, Tivio adds it with every season
 unmonitored and then turns on just that episode; the seasons of a series
 already there stay as they are. **Request season N** monitors and searches
 the whole season of the open episode. A whole series can no longer be
-requested in one go.
+requested in one go. A series Tivio adds does not monitor later new
+seasons by itself; for a series already there that setting stays as it is.
 
 A request that is still being processed in the background reports
 **Requested – searching**, so the entry does not turn back into a button.
