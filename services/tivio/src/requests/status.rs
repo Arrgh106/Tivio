@@ -24,10 +24,12 @@ pub enum RequestStatus {
     },
     /// Monitored, nothing loaded yet: the service searches.
     Requested,
-    /// In the queue. `eta`: the remaining time as the service reports it
-    /// (`timeleft`, `[d.]HH:MM:SS`).
+    /// In the queue. `time_left`: the remaining time as the service
+    /// reports it (`timeleft`, `[d.]HH:MM:SS`, for the label); `eta`: the
+    /// expected end (`estimatedCompletionTime`) as an ISO time.
     Downloading {
         progress: u8,
+        time_left: Option<String>,
         eta: Option<String>,
     },
     /// Downloaded, the service moves it into the library.
@@ -182,7 +184,12 @@ fn queued(item: &QueueItem) -> RequestStatus {
     } else {
         RequestStatus::Downloading {
             progress: item.progress(),
-            eta: item.timeleft.clone(),
+            time_left: item.timeleft.clone(),
+            eta: item
+                .eta
+                .as_deref()
+                .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+                .map(|t| t.to_string()),
         }
     }
 }
@@ -293,13 +300,16 @@ pub fn state_name(s: &RequestStatus) -> &'static str {
 }
 
 /// The state as the app contract carries it: `state`, `label` and, when
-/// known, `progress` and `availableFrom`. The remaining time of a download
-/// is in the label only: the service reports a duration, the contract's
-/// `eta` is a point in time.
+/// known, `progress`, `eta` (ISO time) and `availableFrom` (`YYYY-MM-DD`).
 pub fn status_json(s: &RequestStatus, label: &str) -> Value {
     let mut v = json!({ "state": state_name(s), "label": label });
     match s {
-        RequestStatus::Downloading { progress, .. } => v["progress"] = json!(progress),
+        RequestStatus::Downloading { progress, eta, .. } => {
+            v["progress"] = json!(progress);
+            if let Some(eta) = eta {
+                v["eta"] = json!(eta);
+            }
+        }
         RequestStatus::WaitingRelease {
             available_from: Some(date),
         } => v["availableFrom"] = json!(date),
@@ -324,6 +334,7 @@ mod tests {
     fn queue_item(state: &str, episode_id: Option<i64>) -> QueueItem {
         serde_json::from_value(json!({
             "size": 1000.0, "sizeleft": 550.0, "timeleft": "00:12:00",
+            "estimatedCompletionTime": "2026-12-03T12:12:00Z",
             "trackedDownloadState": state, "episodeId": episode_id
         }))
         .unwrap()
@@ -374,7 +385,8 @@ mod tests {
             movie_status(Some(&m), &[queue_item("downloading", None)]),
             RequestStatus::Downloading {
                 progress: 45,
-                eta: Some("00:12:00".into())
+                time_left: Some("00:12:00".into()),
+                eta: Some("2026-12-03T12:12:00Z".into())
             }
         );
         assert_eq!(
@@ -468,7 +480,8 @@ mod tests {
             ),
             RequestStatus::Downloading {
                 progress: 45,
-                eta: Some("00:12:00".into())
+                time_left: Some("00:12:00".into()),
+                eta: Some("2026-12-03T12:12:00Z".into())
             }
         );
         assert_eq!(
@@ -588,11 +601,24 @@ mod tests {
             status_json(
                 &RequestStatus::Downloading {
                     progress: 45,
-                    eta: Some("00:12:00".into())
+                    time_left: Some("00:12:00".into()),
+                    eta: Some("2026-12-03T12:12:00Z".into())
                 },
                 "L"
             ),
-            json!({"state": "downloading", "label": "L", "progress": 45})
+            json!({"state": "downloading", "label": "L", "progress": 45, "eta": "2026-12-03T12:12:00Z"})
+        );
+        // Without a known end, no `eta`.
+        assert_eq!(
+            status_json(
+                &RequestStatus::Downloading {
+                    progress: 3,
+                    time_left: None,
+                    eta: None
+                },
+                "L"
+            ),
+            json!({"state": "downloading", "label": "L", "progress": 3})
         );
         assert_eq!(
             status_json(

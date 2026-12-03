@@ -3,13 +3,16 @@
 //!
 //! Every entry plays a request link (the fallback for apps that do not know
 //! the marker) and carries the marker `behaviorHints.tivioRequest` for the
-//! Tivio apps. No `bingeGroup`: the player must never pick one by itself
+//! Tivio apps (contract: `docs/app-request-contract.md`): the state, a
+//! `statusUrl` and, while requestable, the entry's `requestUrl`. No `bingeGroup`: the player must never pick one by itself
 //! for the next episode.
 
 use serde_json::{Value, json};
 
 use super::lang::lang_code;
-use super::link::{RequestKind, RequestTarget, request_link, seal_request};
+use super::link::{
+    RequestKind, RequestTarget, request_link, request_url, seal_request, status_link,
+};
 use super::status::{RequestStatus, status_json};
 use crate::db::ProfileRef;
 use crate::i18n::Lang;
@@ -40,6 +43,8 @@ pub struct EntryContext<'a> {
 /// episode: its season and, if offered, the whole series), else one status
 /// entry.
 pub fn entries(ctx: &EntryContext, status: &RequestStatus) -> Vec<Value> {
+    let status_blob = seal_request(ctx.secret, ctx.key, &target(ctx, RequestKind::Status));
+    let status_url = status_link(ctx.public_url, ctx.key, &status_blob);
     let kinds: Vec<RequestKind> = match (status, ctx.season) {
         (RequestStatus::Requestable { .. }, None) => vec![RequestKind::Movie],
         (RequestStatus::Requestable { whole_series }, Some(_)) => {
@@ -51,11 +56,15 @@ pub fn entries(ctx: &EntryContext, status: &RequestStatus) -> Vec<Value> {
         }
         _ => vec![RequestKind::Status],
     };
-    kinds.into_iter().map(|k| entry(ctx, k, status)).collect()
+    kinds
+        .into_iter()
+        .map(|k| entry(ctx, k, status, &status_blob, &status_url))
+        .collect()
 }
 
-fn entry(ctx: &EntryContext, kind: RequestKind, status: &RequestStatus) -> Value {
-    let target = RequestTarget {
+/// The sealed content of the link of an entry of `kind`.
+fn target(ctx: &EntryContext, kind: RequestKind) -> RequestTarget {
+    RequestTarget {
         k: kind,
         i: ctx.stremio_id.to_owned(),
         m: Some(ctx.tmdb),
@@ -67,8 +76,20 @@ fn entry(ctx: &EntryContext, kind: RequestKind, status: &RequestStatus) -> Value
         p: ctx.profile.profile_index,
         l: lang_code(ctx.lang).to_owned(),
         t: ctx.now,
+    }
+}
+
+fn entry(
+    ctx: &EntryContext,
+    kind: RequestKind,
+    status: &RequestStatus,
+    status_blob: &str,
+    status_url: &str,
+) -> Value {
+    let blob = match kind {
+        RequestKind::Status => status_blob.to_owned(),
+        _ => seal_request(ctx.secret, ctx.key, &target(ctx, kind)),
     };
-    let blob = seal_request(ctx.secret, ctx.key, &target);
     let label = label(ctx.lang, kind, status, ctx.season);
     let title = match ctx.title_name {
         Some(name) => format!("{label}\n{name}"),
@@ -77,6 +98,10 @@ fn entry(ctx: &EntryContext, kind: RequestKind, status: &RequestStatus) -> Value
     let mut marker = status_json(status, &label);
     marker["version"] = json!(MARKER_VERSION);
     marker["kind"] = json!(marker_kind(kind, ctx.season));
+    if matches!(status, RequestStatus::Requestable { .. }) {
+        marker["requestUrl"] = json!(request_url(ctx.public_url, ctx.key, &blob));
+    }
+    marker["statusUrl"] = json!(status_url);
     json!({
         "name": "Tivio",
         "title": title,
@@ -116,9 +141,13 @@ pub fn label(lang: Lang, kind: RequestKind, status: &RequestStatus, season: Opti
         | RequestStatus::WaitingRelease {
             available_from: None,
         } => t.request_requested.to_owned(),
-        RequestStatus::Downloading { progress, eta } => {
+        RequestStatus::Downloading {
+            progress,
+            time_left,
+            ..
+        } => {
             let mut text = t.request_downloading.replace("{p}", &progress.to_string());
-            if let Some(left) = eta.as_deref().and_then(remaining) {
+            if let Some(left) = time_left.as_deref().and_then(remaining) {
                 text.push_str(&t.request_eta.replace("{eta}", &left));
             }
             text
@@ -218,11 +247,30 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0]["name"], "Tivio");
         assert_eq!(list[0]["title"], "Request movie\nThe Matrix");
+        let marker = &list[0]["behaviorHints"]["tivioRequest"];
+        let request_url = marker["requestUrl"].as_str().unwrap();
+        let status_url = marker["statusUrl"].as_str().unwrap();
+        assert_eq!(list[0]["url"], format!("{request_url}.mp4"));
         assert_eq!(
             list[0]["behaviorHints"],
             json!({"tivioRequest": {
-                "version": 1, "kind": "movie", "state": "requestable", "label": "Request movie"
+                "version": 1, "kind": "movie", "state": "requestable", "label": "Request movie",
+                "requestUrl": request_url, "statusUrl": status_url
             }})
+        );
+        let status = open_request(
+            &SECRET,
+            "KEY",
+            status_url
+                .strip_prefix("https://tivio.example/addon/KEY/anfrage-stand/")
+                .unwrap(),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(status.k, RequestKind::Status);
+        assert_eq!(
+            (status.i.as_str(), status.m),
+            ("movie/tt0133093", Some(603))
         );
         let target = target_of(&list[0]);
         assert_eq!(target.k, RequestKind::Movie);
@@ -254,6 +302,11 @@ mod tests {
         assert_eq!(series.scope(), "series:1399");
         assert_eq!(season.scope(), "season:1399:1");
 
+        // Both share one status URL; each has its own request URL.
+        let m = |i: usize| &list[i]["behaviorHints"]["tivioRequest"];
+        assert_eq!(m(0)["statusUrl"], m(1)["statusUrl"]);
+        assert_ne!(m(0)["requestUrl"], m(1)["requestUrl"]);
+
         // Without "whole series": only the season.
         let list = entries(
             &ctx(Lang::En, Some(1), None),
@@ -271,7 +324,8 @@ mod tests {
             &ctx(Lang::De, None, Some("The Matrix")),
             &RequestStatus::Downloading {
                 progress: 45,
-                eta: Some("00:12:00".into()),
+                time_left: Some("00:12:00".into()),
+                eta: Some("2026-12-03T12:12:00Z".into()),
             },
         );
         assert_eq!(list.len(), 1);
@@ -279,9 +333,20 @@ mod tests {
             list[0]["title"],
             "Wird geladen – 45 % · noch 12 min\nThe Matrix"
         );
+        let marker = &list[0]["behaviorHints"]["tivioRequest"];
+        let status_url = marker["statusUrl"].as_str().unwrap();
         assert_eq!(
-            list[0]["behaviorHints"]["tivioRequest"],
-            json!({"version":1,"kind":"movie","state":"downloading","progress":45,"label":"Wird geladen – 45 % · noch 12 min"})
+            marker,
+            &json!({
+                "version": 1, "kind": "movie", "state": "downloading", "progress": 45,
+                "eta": "2026-12-03T12:12:00Z", "label": "Wird geladen – 45 % · noch 12 min",
+                "statusUrl": status_url
+            })
+        );
+        // The entry plays its status link; no request URL.
+        assert_eq!(
+            list[0]["url"],
+            format!("{}.mp4", status_url.replace("/anfrage-stand/", "/anfrage/"))
         );
         assert_eq!(target_of(&list[0]).k, RequestKind::Status);
 
@@ -344,7 +409,8 @@ mod tests {
                 Lang::En,
                 RequestStatus::Downloading {
                     progress: 3,
-                    eta: Some("01:05:00".into())
+                    time_left: Some("01:05:00".into()),
+                    eta: None
                 }
             ),
             "Downloading – 3 % · 1 h 05 min left"
@@ -354,6 +420,7 @@ mod tests {
                 Lang::En,
                 RequestStatus::Downloading {
                     progress: 3,
+                    time_left: None,
                     eta: None
                 }
             ),

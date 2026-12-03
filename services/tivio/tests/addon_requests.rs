@@ -262,6 +262,15 @@ fn marker(entry: &Value) -> &Value {
     &entry["behaviorHints"]["tivioRequest"]
 }
 
+/// The marker without its links (`requestUrl`, `statusUrl`).
+fn marker_fields(entry: &Value) -> Value {
+    let mut m = marker(entry).clone();
+    let fields = m.as_object_mut().unwrap();
+    fields.remove("requestUrl");
+    fields.remove("statusUrl");
+    m
+}
+
 /// The services are one row per kind for the whole database: the tests
 /// that change them run one at a time.
 static SERVICE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -476,10 +485,13 @@ async fn movie_not_in_radarr_gives_request_entry() {
     );
     assert!(link.ends_with(".mp4"), "{link}");
     assert_eq!(
-        entry["behaviorHints"],
-        json!({"tivioRequest": {
-            "version": 1, "kind": "movie", "state": "requestable", "label": "Request movie"
-        }})
+        entry["behaviorHints"].as_object().unwrap().len(),
+        1,
+        "only the marker"
+    );
+    assert_eq!(
+        marker_fields(entry),
+        json!({"version": 1, "kind": "movie", "state": "requestable", "label": "Request movie"})
     );
     let target = target_of(entry, &key);
     assert_eq!(target.k, RequestKind::Movie);
@@ -937,10 +949,10 @@ async fn downloading_movie_shows_progress() {
         "Downloading – 45 % · 12 min left\nThe Matrix"
     );
     assert_eq!(
-        marker(&list[0]),
-        &json!({
+        marker_fields(&list[0]),
+        json!({
             "version": 1, "kind": "movie", "state": "downloading", "progress": 45,
-            "label": "Downloading – 45 % · 12 min left"
+            "eta": "2026-12-03T12:12:00Z", "label": "Downloading – 45 % · 12 min left"
         })
     );
     assert_eq!(target_of(&list[0], &key).k, RequestKind::Status);
@@ -1043,8 +1055,8 @@ async fn episode_unaired_shows_release_date() {
         "Requested – releases on 2099-01-15\nGame of Thrones"
     );
     assert_eq!(
-        marker(&list[0]),
-        &json!({
+        marker_fields(&list[0]),
+        json!({
             "version": 1, "kind": "season", "state": "waiting_release",
             "availableFrom": "2099-01-15", "label": "Requested – releases on 2099-01-15"
         })
@@ -1334,4 +1346,337 @@ async fn failed_request_can_be_tried_again() {
     let audits = request_audits(&pool, p).await;
     assert_eq!(audits.len(), 2);
     assert_eq!(audits[1].2["result"], "error");
+}
+
+// --- App contract: `requestUrl` (POST) and `statusUrl` (GET) ---
+
+/// The path of a contract URL (without the host).
+fn url_path(url: &Value) -> String {
+    url.as_str()
+        .unwrap()
+        .strip_prefix(PUBLIC_URL)
+        .unwrap()
+        .to_owned()
+}
+
+/// The target sealed into a contract URL.
+fn target_of_url(url: &Value, key: &str) -> RequestTarget {
+    let blob = url.as_str().unwrap().rsplit('/').next().unwrap();
+    open_request(&KEY, key, blob, common::now()).unwrap()
+}
+
+/// `method` on `uri`, answered with JSON (status, `Cache-Control`, body).
+async fn contract_call(app: &Router, method: Method, uri: &str) -> (StatusCode, String, Value) {
+    let (status, headers, body) = request(app, method, uri, &[]).await;
+    assert_eq!(status, StatusCode::OK, "{uri}");
+    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+    let cache = headers[header::CACHE_CONTROL].to_str().unwrap().to_owned();
+    (status, cache, serde_json::from_slice(&body).unwrap())
+}
+
+async fn post_json(app: &Router, uri: &str) -> Value {
+    contract_call(app, Method::POST, uri).await.2
+}
+
+async fn get_json(app: &Router, uri: &str) -> Value {
+    let (_, cache, body) = contract_call(app, Method::GET, uri).await;
+    assert_eq!(cache, "no-store");
+    body
+}
+
+/// A Radarr whose movie [`MOVIE_TMDB`] (id 7) is downloading at 45 %.
+async fn radarr_downloading(server: &MockServer) {
+    api(ServiceKind::Radarr, "GET", "movie")
+        .and(query_param("tmdbId", MOVIE_TMDB.to_string()))
+        .respond_with(ok(json!([{
+            "id": 7, "title": "The Matrix", "hasFile": false, "monitored": true,
+            "isAvailable": true, "minimumAvailability": "released"
+        }])))
+        .mount(server)
+        .await;
+    api(ServiceKind::Radarr, "GET", "queue/details")
+        .and(query_param("movieId", "7"))
+        .respond_with(ok(json!([{
+            "size": 1000.0, "sizeleft": 550.0, "timeleft": "00:12:00",
+            "estimatedCompletionTime": "2026-12-03T12:12:00Z",
+            "trackedDownloadState": "downloading"
+        }])))
+        .mount(server)
+        .await;
+    radarr_adds(server, Duration::ZERO, 0).await;
+}
+
+#[tokio::test]
+async fn markers_carry_request_and_status_urls() {
+    let Some((url, pool, app, _tmdb)) = setup("markers_carry_request_and_status_urls").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_never_adding().await;
+    // A second movie (604) Radarr searches already.
+    api(ServiceKind::Radarr, "GET", "movie")
+        .and(query_param("tmdbId", "604"))
+        .respond_with(ok(json!([{
+            "id": 8, "title": "The Matrix Reloaded", "hasFile": false, "monitored": true,
+            "isAvailable": true, "minimumAvailability": "released"
+        }])))
+        .mount(&radarr)
+        .await;
+    api(ServiceKind::Radarr, "GET", "queue/details")
+        .and(query_param("movieId", "8"))
+        .respond_with(ok(json!([])))
+        .mount(&radarr)
+        .await;
+    only_radarr(&pool, &radarr, true).await;
+    let (_, key) = requesting_profile(&url, &pool).await;
+
+    let entry = streams(&app, &key, "movie", UNKNOWN).await.remove(0);
+    let m = marker(&entry);
+    let request_url = m["requestUrl"].as_str().unwrap();
+    assert!(
+        request_url.starts_with(&format!("{PUBLIC_URL}/addon/{key}/anfrage/")),
+        "{request_url}"
+    );
+    assert!(!request_url.ends_with(".mp4"), "{request_url}");
+    // The fallback link is the same request, as a clip.
+    assert_eq!(entry["url"], format!("{request_url}.mp4"));
+    assert_eq!(target_of_url(&m["requestUrl"], &key).k, RequestKind::Movie);
+    let status_url = m["statusUrl"].as_str().unwrap();
+    assert!(
+        status_url.starts_with(&format!("{PUBLIC_URL}/addon/{key}/anfrage-stand/")),
+        "{status_url}"
+    );
+    let status_target = target_of_url(&m["statusUrl"], &key);
+    assert_eq!(status_target.k, RequestKind::Status);
+    assert_eq!(status_target.i, format!("movie/{UNKNOWN}"));
+    assert_eq!(status_target.m, Some(MOVIE_TMDB));
+
+    // A status entry: a status URL, no request URL.
+    let entry = streams(&app, &key, "movie", "tmdb:604").await.remove(0);
+    let m = marker(&entry);
+    assert_eq!(m["state"], "requested");
+    assert!(m.get("requestUrl").is_none(), "{m}");
+    assert_eq!(target_of_url(&m["statusUrl"], &key).k, RequestKind::Status);
+}
+
+#[tokio::test]
+async fn post_requests_without_autoplay_guard() {
+    let Some((url, pool, app, _tmdb)) = setup("post_requests_without_autoplay_guard").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_requesting_once().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+    let entry = streams(&app, &key, "movie", UNKNOWN).await.remove(0);
+    let request_url = url_path(&marker(&entry)["requestUrl"]);
+
+    // Right after the list: no autoplay guard for a POST.
+    let requested = json!({"state": "requested", "label": "Requested – searching"});
+    assert_eq!(post_json(&app, &request_url).await, requested);
+    let audits = request_audits(&pool, p).await;
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].2["result"], "requested");
+
+    // Again (also with ".mp4"): the first outcome, no second request.
+    assert_eq!(post_json(&app, &request_url).await, requested);
+    assert_eq!(
+        post_json(&app, &format!("{request_url}.mp4")).await,
+        requested
+    );
+    assert_eq!(request_audits(&pool, p).await.len(), 1);
+}
+
+#[tokio::test]
+async fn post_rate_limited_after_twenty() {
+    let Some((url, pool, app, _tmdb)) = setup("post_rate_limited_after_twenty").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = MockServer::start().await;
+    api(ServiceKind::Radarr, "GET", "movie")
+        .respond_with(ok(json!([])))
+        .mount(&radarr)
+        .await;
+    tags(ServiceKind::Radarr, &radarr).await;
+    api(ServiceKind::Radarr, "GET", "movie/lookup/tmdb")
+        .respond_with(ok(json!({"title": "Some movie", "tmdbId": 1})))
+        .mount(&radarr)
+        .await;
+    api(ServiceKind::Radarr, "POST", "movie")
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 1})))
+        .expect(20)
+        .mount(&radarr)
+        .await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+
+    let mut last = Value::Null;
+    for tmdb in 1..=21u64 {
+        let target = RequestTarget {
+            k: RequestKind::Movie,
+            i: format!("movie/tmdb:{tmdb}"),
+            m: Some(tmdb),
+            s: None,
+            u: p.user_id,
+            p: p.profile_index,
+            l: "en".to_owned(),
+            t: common::now(),
+        };
+        let blob = seal_request(&KEY, &key, &target);
+        last = post_json(&app, &format!("/addon/{key}/anfrage/{blob}")).await;
+        if tmdb <= 20 {
+            assert_eq!(last["state"], "requested", "{tmdb}: {last}");
+        }
+    }
+    assert_eq!(
+        last,
+        json!({"state": "rate_limited", "label": "Too many requests – please try again later"})
+    );
+    assert_eq!(request_audits(&pool, p).await.len(), 20);
+}
+
+#[tokio::test]
+async fn status_reports_downloading_then_available() {
+    let Some((url, pool, app, tmdb)) = setup("status_reports_downloading_then_available").await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    // The page of the movie the Plex fixture knows.
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0133093"))
+        .respond_with(ok(
+            json!({"movie_results": [{"id": MOVIE_TMDB, "title": "The Matrix"}]}),
+        ))
+        .mount(&tmdb)
+        .await;
+    let radarr = MockServer::start().await;
+    radarr_downloading(&radarr).await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+
+    let entry = streams(&app, &key, "movie", "tt0133093").await.remove(0);
+    let status_url = url_path(&marker(&entry)["statusUrl"]);
+    assert_eq!(
+        get_json(&app, &status_url).await,
+        json!({
+            "state": "downloading", "progress": 45, "eta": "2026-12-03T12:12:00Z",
+            "label": "Downloading – 45 % · 12 min left"
+        })
+    );
+
+    // Now a source of the profile has it.
+    let plex = MockServer::start().await;
+    mount_plex(&plex, "TOK").await;
+    let source = plex_source(&pool, p.user_id, "jetzt-da", &plex).await;
+    assign(&pool, &source, p, "TOK").await;
+    assert_eq!(addon_key(&pool, p).await, key);
+    assert_eq!(
+        get_json(&app, &status_url).await,
+        json!({"state": "available", "label": "Available now"})
+    );
+}
+
+#[tokio::test]
+async fn post_on_status_blob_is_404() {
+    let Some((url, pool, app, _tmdb)) = setup("post_on_status_blob_is_404").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = MockServer::start().await;
+    radarr_downloading(&radarr).await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+    let entry = streams(&app, &key, "movie", UNKNOWN).await.remove(0);
+    let status_url = marker(&entry)["statusUrl"].as_str().unwrap().to_owned();
+    let blob = status_url.rsplit('/').next().unwrap();
+
+    for uri in [
+        format!("/addon/{key}/anfrage/{blob}"),
+        format!("/addon/{key}/anfrage/{blob}.mp4"),
+    ] {
+        let (status, _, body) = request(&app, Method::POST, &uri, &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert!(body.is_empty());
+    }
+    assert!(request_audits(&pool, p).await.is_empty());
+}
+
+#[tokio::test]
+async fn revoked_right_is_404_for_post_and_status() {
+    let Some((url, pool, app, _tmdb)) = setup("revoked_right_is_404_for_post_and_status").await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+    let (_, other_key) = requesting_profile(&url, &pool).await;
+    let entry = streams(&app, &key, "movie", UNKNOWN).await.remove(0);
+    let request_url = url_path(&marker(&entry)["requestUrl"]);
+    let status_url = url_path(&marker(&entry)["statusUrl"]);
+    assert_eq!(
+        get_json(&app, &status_url).await,
+        json!({"state": "requestable", "label": "Request movie"})
+    );
+
+    let not_found = |method: Method, uri: String| {
+        let app = app.clone();
+        async move {
+            let (status, _, body) = request(&app, method, &uri, &[]).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+            assert!(body.is_empty(), "{uri}");
+        }
+    };
+    // Another key's path, a broken blob.
+    let blob = status_url.rsplit('/').next().unwrap();
+    not_found(
+        Method::GET,
+        format!("/addon/{other_key}/anfrage-stand/{blob}"),
+    )
+    .await;
+    not_found(Method::GET, format!("/addon/{key}/anfrage-stand/AAAA")).await;
+    not_found(Method::POST, format!("/addon/{key}/anfrage/AAAA")).await;
+
+    set_right(&pool, p, false).await;
+    not_found(Method::POST, request_url).await;
+    not_found(Method::GET, status_url).await;
+    assert!(request_audits(&pool, p).await.is_empty());
+}
+
+#[tokio::test]
+async fn preflight_allows_post() {
+    let app = tivio::app(common::lazy_state("http://127.0.0.1:9"), Router::new());
+    for uri in ["/addon/k/anfrage/blob", "/addon/k/anfrage-stand/blob"] {
+        let (status, headers, _) = request(&app, Method::OPTIONS, uri, &[]).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{uri}");
+        assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        let methods = headers[header::ACCESS_CONTROL_ALLOW_METHODS]
+            .to_str()
+            .unwrap();
+        assert!(methods.contains("POST"), "{methods}");
+    }
+}
+
+#[tokio::test]
+async fn get_on_request_url_still_plays_the_fallback_clip() {
+    let Some((url, pool, app, _tmdb)) =
+        setup("get_on_request_url_still_plays_the_fallback_clip").await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_requesting_once().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (_, key) = requesting_profile(&url, &pool).await;
+    let entry = streams(&app, &key, "movie", UNKNOWN).await.remove(0);
+    tokio::time::sleep(AUTOPLAY_GUARD + Duration::from_millis(200)).await;
+
+    let clip = format!("{}.mp4", url_path(&marker(&entry)["requestUrl"]));
+    let (status, headers, body) = request(&app, Method::GET, &clip, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "video/mp4");
+    assert_eq!(body, clips::bytes(Clip::Requested, Lang::En));
 }

@@ -1,5 +1,7 @@
 //! Request links in the add-on's stream list:
-//! `{TIVIO_PUBLIC_URL}/addon/{key}/anfrage/{blob}.mp4`.
+//! `{TIVIO_PUBLIC_URL}/addon/{key}/anfrage/{blob}.mp4` (the fallback clip),
+//! and the app contract's `requestUrl` (the same path without `.mp4`, for
+//! `POST`) and `statusUrl` (`…/anfrage-stand/{blob}`, for `GET`).
 //!
 //! The blob is a [`RequestTarget`] sealed with the instance key and bound
 //! to the add-on key (AAD `tivio-request:{hash}`), like the play links
@@ -84,10 +86,23 @@ pub fn open_request(secret: &[u8; 32], key: &str, blob: &str, now: i64) -> Optio
     fresh.then_some(target)
 }
 
-/// The URL of a request link.
+/// The URL of a request link (the clip players open).
 pub fn request_link(public_url: &str, key: &str, blob: &str) -> String {
+    format!("{}.mp4", request_url(public_url, key, blob))
+}
+
+/// The app contract's `requestUrl`: `POST` requests.
+pub fn request_url(public_url: &str, key: &str, blob: &str) -> String {
     format!(
-        "{}/addon/{key}/anfrage/{blob}.mp4",
+        "{}/addon/{key}/anfrage/{blob}",
+        public_url.trim_end_matches('/')
+    )
+}
+
+/// The app contract's `statusUrl`: `GET` tells the current state.
+pub fn status_link(public_url: &str, key: &str, blob: &str) -> String {
+    format!(
+        "{}/addon/{key}/anfrage-stand/{blob}",
         public_url.trim_end_matches('/')
     )
 }
@@ -162,6 +177,14 @@ mod tests {
         assert_eq!(
             request_link("https://tivio.example/", "KEY", "BLOB"),
             "https://tivio.example/addon/KEY/anfrage/BLOB.mp4"
+        );
+        assert_eq!(
+            request_url("https://tivio.example/", "KEY", "BLOB"),
+            "https://tivio.example/addon/KEY/anfrage/BLOB"
+        );
+        assert_eq!(
+            status_link("https://tivio.example", "KEY", "BLOB"),
+            "https://tivio.example/addon/KEY/anfrage-stand/BLOB"
         );
     }
 }

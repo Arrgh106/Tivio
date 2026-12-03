@@ -1,32 +1,78 @@
-//! `GET`/`HEAD /addon/{key}/anfrage/{blob}.mp4`: a request link (see
-//! [`super::link`]). Opening it requests the movie, season or series in
-//! Radarr/Sonarr ([`super::execute`]) and answers with a short clip saying
-//! what happened; a status link never acts and plays the status clip.
+//! The request links of the add-on (see [`super::link`]):
 //!
-//! Players open such a link several times: by themselves right after the
+//! - `GET`/`HEAD /addon/{key}/anfrage/{blob}.mp4` ([`trigger`]): the
+//!   fallback for players that do not know the marker. Opening it requests
+//!   the movie, season or series in Radarr/Sonarr ([`super::execute`]) and
+//!   answers with a short clip saying what happened; a status link never
+//!   acts and plays the status clip.
+//! - `POST /addon/{key}/anfrage/{blob}` ([`request_now`], the app contract's
+//!   `requestUrl`, `.mp4` optional): the same request for the Tivio apps,
+//!   answered with the state as JSON.
+//! - `GET /addon/{key}/anfrage-stand/{blob}` ([`status_now`], the contract's
+//!   `statusUrl`): the current state as JSON.
+//!
+//! The contract is described in `docs/app-request-contract.md`.
+//!
+//! Players open a clip link several times: by themselves right after the
 //! list (autoplay: "choose to request" instead of an action), with `HEAD`
 //! and with ranges past the start (never an action, the clip served last).
 //! Every serve of a link inside the autoplay window slides that window, so
 //! a player replaying or re-buffering the clip never acts by itself.
-//! Only a `GET` from the first byte acts, once per [`super::guard::LOCK_WINDOW`];
-//! repeated taps get the first outcome. Anything invalid is a 404 without
-//! details; keys and links are never logged.
+//! Only a `GET` from the first byte or a `POST` acts, once per
+//! [`super::guard::LOCK_WINDOW`]; repeated taps get the first outcome. A
+//! `POST` skips the autoplay guard: players never send one by themselves.
+//! Anything invalid is a 404 without details; keys and links are never
+//! logged.
 
 use std::time::Instant;
 
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 use super::arr::ServiceKind;
 use super::clips::{self, Clip};
+use super::entries::label;
 use super::guard::{self, Claim, Outcome};
 use super::lang::lang_from_code;
 use super::link::{RequestKind, RequestTarget, open_request};
+use super::status::{RequestStatus, STATUS_TIMEOUT, TitleRef, current_status, status_json};
 use crate::AppState;
-use crate::addon::{KeyProfile, profile_for_key, unix_now};
+use crate::addon::{parse_id, profile_for_key, search_sources, unix_now};
 use crate::db::ProfileRef;
 use crate::db::requests::RequestService;
+use crate::providers::MediaRef;
+
+/// A valid link: its key's profile, its target and the service it goes to.
+struct Authorized {
+    profile: ProfileRef,
+    target: RequestTarget,
+    svc: RequestService,
+}
+
+/// Opens `blob` for `key` and checks, as of now, that the key is valid, the
+/// link was issued for its profile, and the profile may still request from
+/// a complete service. `None`: answer 404.
+async fn authorize(state: &AppState, key: &str, blob: &str) -> Option<Authorized> {
+    let target = open_request(&state.config.secret_key, key, blob, unix_now())?;
+    let profile = match profile_for_key(&state.db, key).await {
+        Ok(found) => found?.profile,
+        Err(_) => {
+            tracing::warn!(error = "database", "Anfrage: Schlüssel nicht prüfbar");
+            return None;
+        }
+    };
+    if profile.user_id != target.u || profile.profile_index != target.p {
+        return None;
+    }
+    let svc = service_for(state, profile, service_kind(&target)).await?;
+    Some(Authorized {
+        profile,
+        target,
+        svc,
+    })
+}
 
 pub async fn trigger(
     State(state): State<AppState>,
@@ -37,27 +83,12 @@ pub async fn trigger(
     let Some(blob) = blob.strip_suffix(".mp4") else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(target) = open_request(&state.config.secret_key, &key, blob, unix_now()) else {
+    let Some(Authorized {
+        profile, target, ..
+    }) = authorize(&state, &key, blob).await
+    else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let key_profile = match profile_for_key(&state.db, &key).await {
-        Ok(Some(found)) => found,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(_) => {
-            tracing::warn!(error = "database", "Anfrage: Schlüssel nicht prüfbar");
-            return StatusCode::NOT_FOUND.into_response();
-        }
-    };
-    let profile = key_profile.profile;
-    if profile.user_id != target.u
-        || profile.profile_index != target.p
-        || service_for(&state, profile, service_kind(&target))
-            .await
-            .is_none()
-    {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-
     let lang = lang_from_code(&target.l);
     let head = method == Method::HEAD;
     let range = headers.get(header::RANGE);
@@ -73,41 +104,181 @@ pub async fn trigger(
         let clip = guard.last_clip(profile, &scope).unwrap_or(Clip::Status);
         return clips::respond(clip, lang, head, range);
     }
-    let clip = decide(&state, &key_hash, &key_profile, &target, Instant::now()).await;
+    let now = Instant::now();
+    let clip = if guard.is_autoplay(&key_hash, &target.i, now) {
+        Clip::ChooseToRequest
+    } else {
+        act(&state, profile, &target, now)
+            .await
+            .map_or(Clip::Running, clip_of)
+    };
     guard.set_last_clip(profile, &scope, clip, Instant::now());
     clips::respond(clip, lang, false, range)
 }
 
-/// What a deliberate open of a link does, as the clip to answer with.
-async fn decide(
+/// `POST /addon/{key}/anfrage/{blob}` (the app contract's `requestUrl`;
+/// `.mp4` optional): requests like a tap on the clip link, without the
+/// autoplay guard, and answers with the state as JSON. A status link, or
+/// anything invalid, is a 404.
+pub async fn request_now(
+    State(state): State<AppState>,
+    Path((key, blob)): Path<(String, String)>,
+) -> Response {
+    let blob = blob.strip_suffix(".mp4").unwrap_or(&blob);
+    let Some(Authorized {
+        profile,
+        target,
+        svc,
+    }) = authorize(&state, &key, blob).await
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if target.k == RequestKind::Status {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let now = Instant::now();
+    let outcome = act(&state, profile, &target, now).await;
+    // A later open of the clip link serves what this request did.
+    state.requests.guard.set_last_clip(
+        profile,
+        &target.scope(),
+        outcome.map_or(Clip::Running, clip_of),
+        Instant::now(),
+    );
+    let status = match outcome {
+        // Still running: it finishes in the background.
+        None | Some(Outcome::Requested) => RequestStatus::Requested,
+        Some(Outcome::AlreadyDownloading) => {
+            if let Some(tmdb) = target.m {
+                state.requests.status.forget(svc.kind, tmdb);
+            }
+            match page_media(&target) {
+                Some(media) => arr_status(&state, profile, &svc, &target, &media).await,
+                None => RequestStatus::Requested,
+            }
+        }
+        Some(Outcome::AlreadyAvailable) => RequestStatus::AvailableSoon,
+        Some(Outcome::Failed) => RequestStatus::Error,
+        Some(Outcome::RateLimited) => RequestStatus::RateLimited,
+    };
+    contract_answer(&target, &status)
+}
+
+/// `GET /addon/{key}/anfrage-stand/{blob}` (the app contract's
+/// `statusUrl`): `available` once a source of the profile has the title
+/// (the same search as the stream list), else the state in Radarr/Sonarr
+/// (kept for [`super::status::STATUS_CACHE_TTL`]). A failing source does
+/// not change that: the state comes from Radarr/Sonarr. Never acts.
+pub async fn status_now(
+    State(state): State<AppState>,
+    Path((key, blob)): Path<(String, String)>,
+) -> Response {
+    let Some(Authorized {
+        profile,
+        target,
+        svc,
+    }) = authorize(&state, &key, &blob).await
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(media) = page_media(&target) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let found = match search_sources(&state, profile, &media).await {
+        Ok(search) => search.found(),
+        Err(_) => {
+            tracing::warn!(error = "database", "Anfrage: Quellen nicht ladbar");
+            false
+        }
+    };
+    let status = if found {
+        RequestStatus::Available
+    } else {
+        arr_status(&state, profile, &svc, &target, &media).await
+    };
+    contract_answer(&target, &status)
+}
+
+/// Carries out the request of `target` for `profile`, at most once per lock
+/// window and within the rate limit; `None`: it still runs (it finishes in
+/// the background).
+async fn act(
     state: &AppState,
-    key_hash: &str,
-    key_profile: &KeyProfile,
+    profile: ProfileRef,
     target: &RequestTarget,
     now: Instant,
-) -> Clip {
+) -> Option<Outcome> {
     let guard = &state.requests.guard;
-    let profile = key_profile.profile;
-    if guard.is_autoplay(key_hash, &target.i, now) {
-        return Clip::ChooseToRequest;
-    }
     let scope = target.scope();
     let tx = match guard.claim(profile, &scope, now) {
-        Claim::Existing(rx) => {
-            return guard::await_outcome(rx)
-                .await
-                .map_or(Clip::Running, clip_of);
-        }
+        Claim::Existing(rx) => return guard::await_outcome(rx).await,
         Claim::Fresh(tx) => tx,
     };
     if !guard.take_rate_slot(profile, now) {
         guard.release(profile, &scope);
-        return Clip::RateLimited;
+        return Some(Outcome::RateLimited);
     }
     // The action owns `tx` from here on and frees the lock after a failure.
-    super::execute::run(state, target, tx)
-        .await
-        .map_or(Clip::Running, clip_of)
+    super::execute::run(state, target, tx).await
+}
+
+/// The page a link was issued on (its Stremio type and id).
+fn page_media(target: &RequestTarget) -> Option<MediaRef> {
+    let (kind, id) = target.i.split_once('/')?;
+    parse_id(kind, id)
+}
+
+/// The state of the link's title in Radarr/Sonarr, like the stream list asks
+/// it (TVDB id and state within [`STATUS_TIMEOUT`]); requestable when it
+/// cannot be told.
+async fn arr_status(
+    state: &AppState,
+    profile: ProfileRef,
+    svc: &RequestService,
+    target: &RequestTarget,
+    media: &MediaRef,
+) -> RequestStatus {
+    let unknown = RequestStatus::Requestable { whole_series: true };
+    let Some(tmdb) = target.m else {
+        return unknown;
+    };
+    let (season, episode) = match media {
+        MediaRef::Movie { .. } => (None, None),
+        MediaRef::Episode {
+            season, episode, ..
+        } => (Some(*season), Some(*episode)),
+    };
+    let status = async {
+        let tvdb = match media {
+            MediaRef::Movie { .. } => None,
+            MediaRef::Episode { .. } => Some(
+                state
+                    .tmdb
+                    .for_profile(&state.db, profile.user_id, profile.profile_index)
+                    .await
+                    .tvdb_id(tmdb)
+                    .await?,
+            ),
+        };
+        let title = TitleRef {
+            tmdb,
+            tvdb,
+            season,
+            episode,
+        };
+        Some(current_status(state, svc, &title).await)
+    };
+    match tokio::time::timeout(STATUS_TIMEOUT, status).await {
+        Ok(Some(status)) => status,
+        _ => unknown,
+    }
+}
+
+/// The contract's JSON answer: `status` with the label in the link's
+/// language.
+fn contract_answer(target: &RequestTarget, status: &RequestStatus) -> Response {
+    let text = label(lang_from_code(&target.l), target.k, status, target.s);
+    Json(status_json(status, &text)).into_response()
 }
 
 fn clip_of(outcome: Outcome) -> Clip {

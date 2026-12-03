@@ -4,8 +4,10 @@
 //! - `GET /addon/{key}/stream/{type}/{id}.json`
 //! - `GET`/`HEAD /addon/{key}/play/{blob}` (play links of home network
 //!   accounts, see [`play_link`])
-//! - `GET`/`HEAD /addon/{key}/anfrage/{blob}.mp4` (request links, see
-//!   [`crate::requests::web`])
+//! - `GET`/`HEAD /addon/{key}/anfrage/{blob}.mp4` (request links), `POST
+//!   /addon/{key}/anfrage/{blob}` and `GET /addon/{key}/anfrage-stand/{blob}`
+//!   (the app contract's `requestUrl` and `statusUrl`), see
+//!   [`crate::requests::web`]
 //!
 //! The add-on key in the path is the only authentication (it is looked up by
 //! its SHA-256 hash). Unknown keys, removed profiles, locked accounts and
@@ -72,7 +74,13 @@ pub fn routes() -> Router<AppState> {
         .route("/addon/{key}/play/{blob}", get(play))
         .route(
             "/addon/{key}/anfrage/{blob}",
-            get(crate::requests::web::trigger),
+            get(crate::requests::web::trigger)
+                .post(crate::requests::web::request_now)
+                .options(preflight),
+        )
+        .route(
+            "/addon/{key}/anfrage-stand/{blob}",
+            get(crate::requests::web::status_now).options(preflight),
         )
         .route_layer(middleware::from_fn(addon_headers))
 }
@@ -87,7 +95,7 @@ async fn addon_headers(request: Request, next: Next) -> Response {
     );
     h.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, OPTIONS"),
+        HeaderValue::from_static("GET, POST, OPTIONS"),
     );
     h.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
