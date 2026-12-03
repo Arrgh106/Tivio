@@ -1,4 +1,6 @@
-//! Client for the v3 API of Radarr and Sonarr (connection test, choice lists).
+//! Client for the v3 API of Radarr and Sonarr (connection test, choice
+//! lists, tags, queue, commands). The requests themselves are in
+//! [`super::radarr`] and [`super::sonarr`].
 
 use std::fmt;
 use std::time::Duration;
@@ -8,6 +10,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::db::UserId;
 use crate::net::{self, NetPolicy};
 use crate::providers::Probe;
 
@@ -108,6 +111,63 @@ pub struct RootFolder {
     pub path: String,
 }
 
+/// The tag of a profile: `tivio-{first 8 characters of the account id}-p{index}`.
+/// Stable and without personal data; who is behind it shows the Tivio log.
+pub fn profile_tag(user: UserId, profile_index: i16) -> String {
+    let id = user.simple().to_string();
+    format!("tivio-{}-p{profile_index}", &id[..8])
+}
+
+/// What a request achieved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestResult {
+    /// Added or monitored; the service searches.
+    Requested,
+    /// Already in the queue (or added at the same moment by someone else).
+    AlreadyDownloading,
+    /// Already there (all aired episodes of the scope have a file; a movie
+    /// with a file is left unchanged).
+    AlreadyAvailable,
+}
+
+/// One entry of `queue/details`.
+#[derive(Debug, Deserialize)]
+pub struct QueueItem {
+    pub size: f64,
+    pub sizeleft: f64,
+    pub timeleft: Option<String>,
+    #[serde(rename = "estimatedCompletionTime")]
+    pub eta: Option<String>,
+    #[serde(rename = "trackedDownloadState")]
+    pub state: Option<String>,
+    #[serde(rename = "episodeId")]
+    pub episode_id: Option<i64>,
+    #[serde(rename = "seasonNumber")]
+    pub season_number: Option<u32>,
+}
+
+impl QueueItem {
+    /// Downloaded share in percent, 0..=100 (0 while the size is unknown).
+    pub fn progress(&self) -> u8 {
+        if self.size <= 0.0 {
+            return 0;
+        }
+        let done = (self.size - self.sizeleft) / self.size * 100.0;
+        done.round().clamp(0.0, 100.0) as u8
+    }
+
+    /// Downloaded and being moved into the library.
+    pub fn importing(&self) -> bool {
+        matches!(self.state.as_deref(), Some("importPending" | "importing"))
+    }
+}
+
+#[derive(Deserialize)]
+struct Tag {
+    id: i32,
+    label: String,
+}
+
 fn client() -> reqwest::Client {
     static CLIENTS: net::Clients = net::Clients::new(WRITE_TIMEOUT);
     CLIENTS.get(NetPolicy::AllowPrivate)
@@ -165,6 +225,29 @@ impl Arr {
         self.get("rootfolder", &[], READ_TIMEOUT).await
     }
 
+    /// The id of the tag `label`, created if missing.
+    pub async fn ensure_tag(&self, label: &str) -> Result<i32, ArrError> {
+        let tags: Vec<Tag> = self.get("tag", &[], READ_TIMEOUT).await?;
+        if let Some(tag) = tags.iter().find(|t| t.label.eq_ignore_ascii_case(label)) {
+            return Ok(tag.id);
+        }
+        let created: Tag = self
+            .send(
+                Method::POST,
+                "tag",
+                &serde_json::json!({ "label": label }),
+                WRITE_TIMEOUT,
+            )
+            .await?;
+        Ok(created.id)
+    }
+
+    /// Starts a command (`POST /command`), e.g. a search.
+    pub async fn command(&self, body: Value) -> Result<(), ArrError> {
+        self.send_ignoring_body(Method::POST, "command", &body, WRITE_TIMEOUT)
+            .await
+    }
+
     pub(crate) async fn get<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -175,8 +258,6 @@ impl Arr {
         finish(req.send().await).await
     }
 
-    // Used by the request tasks that follow.
-    #[allow(dead_code)]
     pub(crate) async fn send<T: DeserializeOwned>(
         &self,
         method: Method,
@@ -187,11 +268,38 @@ impl Arr {
         let req = self.request(method, path, timeout).json(body);
         finish(req.send().await).await
     }
+
+    /// Like [`Arr::send`] for answers whose body is not needed (some are
+    /// empty, e.g. `202 Accepted`).
+    pub(crate) async fn send_ignoring_body(
+        &self,
+        method: Method,
+        path: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<(), ArrError> {
+        let req = self.request(method, path, timeout).json(body);
+        checked(req.send().await).await.map(drop)
+    }
 }
 
 async fn finish<T: DeserializeOwned>(
     result: reqwest::Result<reqwest::Response>,
 ) -> Result<T, ArrError> {
+    let resp = checked(result).await?;
+    resp.json::<T>().await.map_err(|e| {
+        if e.is_timeout() {
+            ArrError::Timeout
+        } else {
+            ArrError::Unexpected
+        }
+    })
+}
+
+/// The response if its status is a success.
+async fn checked(
+    result: reqwest::Result<reqwest::Response>,
+) -> Result<reqwest::Response, ArrError> {
     let resp = result.map_err(|e| {
         if net::is_blocked_error(&e) {
             ArrError::Blocked
@@ -217,13 +325,7 @@ async fn finish<T: DeserializeOwned>(
     if !status.is_success() {
         return Err(ArrError::Unexpected);
     }
-    resp.json::<T>().await.map_err(|e| {
-        if e.is_timeout() {
-            ArrError::Timeout
-        } else {
-            ArrError::Unexpected
-        }
-    })
+    Ok(resp)
 }
 
 #[cfg(test)]
