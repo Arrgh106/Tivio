@@ -4,6 +4,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use tivio::addon_rows;
 use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, SourceType, UserId};
+use tivio::requests::arr::ServiceKind;
 
 const KEY: [u8; 32] = common::SECRET_KEY;
 const PUBLIC_URL: &str = "https://tivio.example";
@@ -581,4 +582,109 @@ async fn profile_without_profiles_row_gets_managed_row() {
         without_order(all_rows(&pool, p1).await),
         without_order(unmanaged_before)
     );
+}
+
+// ---------------------------------------------------------------------------
+// Right to request (Radarr/Sonarr)
+// ---------------------------------------------------------------------------
+
+/// The services are one row per kind for the whole database: the tests
+/// that change them run one at a time.
+static SERVICE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Removes both services, then stores Radarr, `complete` or without the
+/// minimum availability.
+async fn only_radarr(pool: &PgPool, complete: bool) {
+    sqlx::query("DELETE FROM tivio.request_services")
+        .execute(pool)
+        .await
+        .unwrap();
+    db::requests::save_request_service(
+        pool,
+        &KEY,
+        PUBLIC_URL,
+        &Actor::Root,
+        ServiceKind::Radarr,
+        db::requests::ServiceUpdate {
+            url: "http://radarr.local:7878".to_owned(),
+            api_key: Some("k".to_owned()),
+            quality_profile_id: Some(4),
+            root_folder_path: Some("/movies".to_owned()),
+            minimum_availability: complete.then(|| "released".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn set_right(pool: &PgPool, p: ProfileRef, on: bool) {
+    db::requests::set_may_request(pool, PUBLIC_URL, &Actor::Root, p, on)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn request_right_with_complete_service_gets_addon_row() {
+    let Some((url, pool)) = setup("request_right_with_complete_service_gets_addon_row").await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    only_radarr(&pool, true).await;
+    let (a, _) = common::create_user(&url).await;
+    // Profile 1 without a public.profiles row and without a source.
+    let p = profile(a, 1);
+    set_right(&pool, p, true).await;
+    let rows = managed_rows(&pool, p).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(key_hash(&pool, p).await.is_some());
+
+    set_right(&pool, p, false).await;
+    assert!(managed_rows(&pool, p).await.is_empty());
+    assert!(key_hash(&pool, p).await.is_none());
+}
+
+#[tokio::test]
+async fn incomplete_service_gives_no_row() {
+    let Some((url, pool)) = setup("incomplete_service_gives_no_row").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    only_radarr(&pool, false).await;
+    let (a, _) = common::create_user(&url).await;
+    let p = profile(a, 1);
+    set_right(&pool, p, true).await;
+    assert!(managed_rows(&pool, p).await.is_empty());
+
+    // Completing the service gives every profile with the right its row.
+    only_radarr(&pool, true).await;
+    assert_eq!(managed_rows(&pool, p).await.len(), 1);
+}
+
+#[tokio::test]
+async fn deleting_the_service_removes_rights_only_rows() {
+    let Some((url, pool)) = setup("deleting_the_service_removes_rights_only_rows").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    only_radarr(&pool, true).await;
+    let (a, _) = common::create_user(&url).await;
+    let rights_only = profile(a, 1);
+    let with_source = profile(a, 2);
+    create_profile(&pool, with_source, false).await;
+    let source = db::create_source(&pool, &KEY, &actor(a), Some(a), jellyfin())
+        .await
+        .unwrap();
+    assign(&pool, a, source.id, with_source).await;
+    set_right(&pool, rights_only, true).await;
+    set_right(&pool, with_source, true).await;
+    assert_eq!(managed_rows(&pool, rights_only).await.len(), 1);
+    let kept = managed_rows(&pool, with_source).await;
+    assert_eq!(kept.len(), 1);
+
+    db::requests::delete_request_service(&pool, PUBLIC_URL, &Actor::Root, ServiceKind::Radarr)
+        .await
+        .unwrap();
+    assert!(managed_rows(&pool, rights_only).await.is_empty());
+    assert_eq!(managed_rows(&pool, with_source).await, kept);
 }

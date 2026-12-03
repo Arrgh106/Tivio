@@ -1,0 +1,582 @@
+//! Root's page "Anfragen" (`/manage/verwaltung/anfragen`): the connections
+//! to Radarr and Sonarr and the right to request per profile.
+
+mod common;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tivio::db::requests::{self as service_db, ServiceUpdate};
+use tivio::db::{Actor, ProfileRef};
+use tivio::requests::arr::ServiceKind;
+use tivio::session::{self, SessionData, Tokens};
+use tivio::{UserId, web};
+use tower::ServiceExt;
+use wiremock::matchers::{any, header as header_is, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const PUBLIC_URL: &str = "https://tivio.example";
+const PAGE: &str = "/manage/verwaltung/anfragen";
+
+fn app(state: tivio::AppState) -> Router {
+    tivio::app(state, web::routes())
+}
+
+struct Browser {
+    cookie: String,
+    csrf: String,
+}
+
+fn user_browser(user: UserId) -> Browser {
+    let session = SessionData::new(Tokens {
+        access_token: common::access_token(user, 3600),
+        refresh_token: "rt".to_owned(),
+        expires_at: 0,
+    });
+    let set_cookie = session::session_cookie(&common::SECRET_KEY, &session);
+    Browser {
+        cookie: set_cookie.split(';').next().unwrap().to_owned(),
+        csrf: session::csrf_token(&common::SECRET_KEY, &session.session_id),
+    }
+}
+
+fn form(fields: &[(&str, &str)]) -> String {
+    let mut form = form_urlencoded::Serializer::new(String::new());
+    for (name, value) in fields {
+        form.append_pair(name, value);
+    }
+    form.finish()
+}
+
+impl Browser {
+    fn get(&self, uri: &str) -> Request<Body> {
+        Request::get(uri)
+            .header(header::COOKIE, &self.cookie)
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn post(&self, uri: &str, fields: &[(&str, &str)]) -> Request<Body> {
+        let mut all = vec![("csrf", self.csrf.as_str())];
+        all.extend_from_slice(fields);
+        Request::post(uri)
+            .header(header::COOKIE, &self.cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form(&all)))
+            .unwrap()
+    }
+}
+
+async fn send(app: &Router, request: Request<Body>) -> (StatusCode, String) {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+/// Root in these tests, one at a time: the services are one row per kind
+/// for the whole database, and Root's audit rows can only be told apart by
+/// where the log stood when the test started (see `web_admin.rs`).
+struct RootAdmin {
+    browser: Browser,
+    since: i64,
+    _turn: tokio::sync::MutexGuard<'static, ()>,
+}
+
+static ROOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn root_admin(pool: &PgPool) -> RootAdmin {
+    let turn = ROOT_LOCK.lock().await;
+    let since: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM tivio.audit_log")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let root = common::root_browser(pool).await;
+    RootAdmin {
+        browser: Browser {
+            cookie: root.cookie,
+            csrf: root.csrf,
+        },
+        since,
+        _turn: turn,
+    }
+}
+
+impl RootAdmin {
+    /// Root's audit rows since the test started: action, target, details.
+    async fn audit(&self, pool: &PgPool) -> Vec<(String, String, Value)> {
+        sqlx::query_as(
+            "SELECT action, target, details FROM tivio.audit_log
+              WHERE actor_kind = 'root' AND actor_user_id IS NULL AND id > $1
+              ORDER BY id",
+        )
+        .bind(self.since)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+}
+
+async fn setup(test: &str) -> Option<(String, MockServer, tivio::AppState)> {
+    let db_url = common::db_url(test)?;
+    let gotrue = MockServer::start().await;
+    let state = common::state(&db_url, &gotrue.uri()).await;
+    Some((db_url, gotrue, state))
+}
+
+/// Removes the stored service of `kind`, if any.
+async fn clear_service(pool: &PgPool, kind: ServiceKind) {
+    sqlx::query("DELETE FROM tivio.request_services WHERE kind = $1")
+        .bind(kind.as_str())
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn store_service(pool: &PgPool, kind: ServiceKind, url: &str, key: &str) {
+    service_db::save_request_service(
+        pool,
+        &common::SECRET_KEY,
+        PUBLIC_URL,
+        &Actor::Root,
+        kind,
+        ServiceUpdate {
+            url: url.to_owned(),
+            api_key: Some(key.to_owned()),
+            quality_profile_id: None,
+            root_folder_path: None,
+            minimum_availability: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn profile(user_id: UserId, profile_index: i16) -> ProfileRef {
+    ProfileRef {
+        user_id,
+        profile_index,
+    }
+}
+
+async fn create_profile(pool: &PgPool, p: ProfileRef) {
+    sqlx::query("INSERT INTO public.profiles (user_id, profile_index, name) VALUES ($1, $2, $3)")
+        .bind(p.user_id)
+        .bind(i32::from(p.profile_index))
+        .bind(format!("Kinder {}", p.profile_index))
+        .execute(pool)
+        .await
+        .expect("insert profile");
+}
+
+#[tokio::test]
+async fn user_sessions_get_404() {
+    let Some((db_url, gotrue, state)) = setup("user_sessions_get_404").await else {
+        return;
+    };
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&gotrue)
+        .await;
+    let (user, _) = common::create_user(&db_url).await;
+    let app = app(state);
+    let b = user_browser(user);
+
+    let (status, _) = send(&app, b.get(PAGE)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "GET {PAGE}");
+    let posts = [
+        format!("{PAGE}/radarr"),
+        format!("{PAGE}/radarr/test"),
+        format!("{PAGE}/sonarr/loeschen"),
+        format!("{PAGE}/recht/{user}/1"),
+    ];
+    for uri in &posts {
+        let (status, _) = send(
+            &app,
+            b.post(
+                uri,
+                &[("url", "http://127.0.0.1:9"), ("api_key", "k"), ("on", "1")],
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "POST {uri}");
+    }
+}
+
+#[tokio::test]
+async fn save_seals_the_key_and_never_shows_it() {
+    let Some((_db_url, _gotrue, state)) = setup("save_seals_the_key_and_never_shows_it").await
+    else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    clear_service(&pool, ServiceKind::Radarr).await;
+    let app = app(state);
+    let uri = format!("{PAGE}/radarr");
+
+    // A new service needs a key.
+    let (status, html) = send(
+        &app,
+        a.browser.post(
+            &uri,
+            &[("url", "http://radarr.local:7878"), ("api_key", "")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("Bitte den API-Schlüssel angeben."), "{html}");
+    // Addresses with credentials are refused.
+    let (status, _) = send(
+        &app,
+        a.browser.post(
+            &uri,
+            &[("url", "http://u:p@radarr.local:7878"), ("api_key", "k")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let fields = [
+        ("url", "http://radarr.local:7878"),
+        ("api_key", "geheim-123"),
+        ("quality_profile_id", "4"),
+        ("root_folder_path", "/movies"),
+        ("minimum_availability", "released"),
+    ];
+    let (status, _) = send(&app, a.browser.post(&uri, &fields)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+
+    let sealed: Vec<u8> =
+        sqlx::query_scalar("SELECT api_key_enc FROM tivio.request_services WHERE kind = 'radarr'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!sealed.windows(10).any(|w| w == b"geheim-123"));
+    let stored = service_db::request_service(&pool, &common::SECRET_KEY, ServiceKind::Radarr)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.api_key, "geheim-123");
+    assert_eq!(stored.url, "http://radarr.local:7878");
+    assert_eq!(stored.quality_profile_id, Some(4));
+    assert_eq!(stored.root_folder_path.as_deref(), Some("/movies"));
+    assert_eq!(stored.minimum_availability.as_deref(), Some("released"));
+    assert!(stored.is_complete());
+    assert!(!format!("{stored:?}").contains("geheim-123"));
+
+    let (status, html) = send(&app, a.browser.get(PAGE)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!html.contains("geheim-123"), "{html}");
+    assert!(html.contains("http://radarr.local:7878"), "{html}");
+    assert!(
+        html.contains(r#"placeholder="gespeichert – leer lassen = unverändert""#),
+        "{html}"
+    );
+    // The stored choices are fixed values, sent again with the form.
+    assert!(
+        html.contains(r#"<input type="hidden" name="quality_profile_id" value="4">"#),
+        "{html}"
+    );
+    assert!(html.contains(r#"value="/movies""#), "{html}");
+
+    // Saved again without a key: the key stays.
+    let mut again = fields;
+    again[1] = ("api_key", "");
+    let (status, _) = send(&app, a.browser.post(&uri, &again)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let stored = service_db::request_service(&pool, &common::SECRET_KEY, ServiceKind::Radarr)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.api_key, "geheim-123");
+
+    let audit = a.audit(&pool).await;
+    assert_eq!(audit.len(), 2, "{audit:?}");
+    for (action, target, details) in &audit {
+        assert_eq!(action, "request_service.update");
+        assert_eq!(target, "request_service:radarr");
+        assert!(!details.to_string().contains("geheim-123"));
+        assert!(!details.to_string().contains("radarr.local"));
+    }
+    assert_eq!(
+        audit[0].2,
+        json!({
+            "kind": "radarr",
+            "url_changed": true,
+            "key_changed": true,
+            "quality_profile_id": 4,
+            "root_folder_path": "/movies",
+            "minimum_availability": "released",
+        })
+    );
+    assert_eq!(audit[1].2["key_changed"], json!(false));
+    assert_eq!(audit[1].2["url_changed"], json!(false));
+}
+
+#[tokio::test]
+async fn test_partial_offers_profiles_and_folders() {
+    let Some((_db_url, _gotrue, state)) = setup("test_partial_offers_profiles_and_folders").await
+    else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    let radarr = MockServer::start().await;
+    let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+    Mock::given(method("GET"))
+        .and(path("/api/v3/system/status"))
+        .and(header_is("X-Api-Key", "richtig"))
+        .respond_with(ok(json!({"appName": "Radarr", "version": "5.0"})))
+        .mount(&radarr)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/qualityprofile"))
+        .and(header_is("X-Api-Key", "richtig"))
+        .respond_with(ok(json!([
+            {"id": 1, "name": "Any"},
+            {"id": 4, "name": "1080p eigen"}
+        ])))
+        .mount(&radarr)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/rootfolder"))
+        .and(header_is("X-Api-Key", "richtig"))
+        .respond_with(ok(json!([{"path": "/movies", "freeSpace": 1}])))
+        .mount(&radarr)
+        .await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(401))
+        .with_priority(10)
+        .mount(&radarr)
+        .await;
+    // Stored with a wrong key.
+    store_service(&pool, ServiceKind::Radarr, &radarr.uri(), "falsch").await;
+    let app = app(state);
+    let uri = format!("{PAGE}/radarr/test");
+
+    // The key in the form wins over the stored one.
+    let (status, html) = send(
+        &app,
+        a.browser
+            .post(&uri, &[("url", &radarr.uri()), ("api_key", "richtig")]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Verbunden"), "{html}");
+    assert!(
+        html.contains(r#"<option value="4">1080p eigen</option>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<option value="/movies">/movies</option>"#),
+        "{html}"
+    );
+    assert!(html.contains(r#"<option value="announced">"#), "{html}");
+    assert!(html.contains(r#"<option value="inCinemas">"#), "{html}");
+    assert!(
+        html.contains(r#"<option value="released" selected>"#),
+        "{html}"
+    );
+    assert!(!html.contains("richtig"), "{html}");
+
+    // The chosen values of the form stay selected.
+    let (_, html) = send(
+        &app,
+        a.browser.post(
+            &uri,
+            &[
+                ("url", &radarr.uri()),
+                ("api_key", "richtig"),
+                ("quality_profile_id", "4"),
+                ("minimum_availability", "inCinemas"),
+            ],
+        ),
+    )
+    .await;
+    assert!(
+        html.contains(r#"<option value="4" selected>1080p eigen</option>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<option value="inCinemas" selected>"#),
+        "{html}"
+    );
+
+    // Without a key in the form the stored (wrong) one is used; the
+    // choices of the form stay as fixed values.
+    let (status, html) = send(
+        &app,
+        a.browser.post(
+            &uri,
+            &[
+                ("url", &radarr.uri()),
+                ("api_key", ""),
+                ("quality_profile_id", "4"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("Anmeldung abgelehnt. Zugangsdaten prüfen."),
+        "{html}"
+    );
+    assert!(!html.contains("<option"), "{html}");
+    assert!(
+        html.contains(r#"<input type="hidden" name="quality_profile_id" value="4">"#),
+        "{html}"
+    );
+    clear_service(&pool, ServiceKind::Radarr).await;
+}
+
+#[tokio::test]
+async fn rights_list_shows_every_profile_and_toggles() {
+    let Some((db_url, _gotrue, state)) = setup("rights_list_shows_every_profile_and_toggles").await
+    else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    let (user, email) = common::create_user(&db_url).await;
+    create_profile(&pool, profile(user, 2)).await;
+    let app = app(state);
+
+    let (status, html) = send(&app, a.browser.get(PAGE)).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows: Vec<&str> = html
+        .split(&format!(r#"data-right="{user}:"#))
+        .skip(1)
+        .collect();
+    assert_eq!(rows.len(), 2, "{html}");
+    assert!(rows[0].starts_with('1') && rows[0].contains("Profil 1"));
+    assert!(rows[0].contains(&email));
+    assert!(rows[1].starts_with('2') && rows[1].contains("Kinder 2"));
+    assert!(rows[1].contains(r#"aria-checked="false""#));
+    // The sidebar marks the page.
+    assert!(
+        html.contains(r#"<a href="/manage/verwaltung/anfragen" class="side-link side-link-active" aria-current="page">"#),
+        "{html}"
+    );
+
+    let p = profile(user, 2);
+    assert!(!service_db::may_request(&pool, p).await.unwrap());
+    let (status, _) = send(
+        &app,
+        a.browser
+            .post(&format!("{PAGE}/recht/{user}/2"), &[("on", "1")]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(service_db::may_request(&pool, p).await.unwrap());
+    let (_, html) = send(&app, a.browser.get(PAGE)).await;
+    let row = html
+        .split(&format!(r#"data-right="{user}:2""#))
+        .nth(1)
+        .unwrap();
+    assert!(row.contains(r#"aria-checked="true""#), "{row}");
+
+    // Profile 3 does not exist; `on` must be 0 or 1.
+    let (status, _) = send(
+        &app,
+        a.browser
+            .post(&format!("{PAGE}/recht/{user}/3"), &[("on", "1")]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send(
+        &app,
+        a.browser
+            .post(&format!("{PAGE}/recht/{user}/2"), &[("on", "ja")]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let audit = a.audit(&pool).await;
+    assert_eq!(
+        audit,
+        vec![(
+            "profile.request_right".to_owned(),
+            format!("profile:{user}:2"),
+            json!({"on": true})
+        )]
+    );
+
+    let (status, _) = send(
+        &app,
+        a.browser
+            .post(&format!("{PAGE}/recht/{user}/2"), &[("on", "0")]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(!service_db::may_request(&pool, p).await.unwrap());
+}
+
+#[tokio::test]
+async fn deleting_a_profile_drops_its_request_right() {
+    let Some(db_url) = common::db_url("deleting_a_profile_drops_its_request_right") else {
+        return;
+    };
+    let pool = common::pool(&db_url).await;
+    // Root's audit rows of this test must not show up in the others.
+    let _a = root_admin(&pool).await;
+    let (user, _) = common::create_user(&db_url).await;
+    let p = profile(user, 2);
+    create_profile(&pool, p).await;
+    service_db::set_may_request(&pool, PUBLIC_URL, &Actor::Root, p, true)
+        .await
+        .unwrap();
+    assert!(service_db::may_request(&pool, p).await.unwrap());
+
+    let admin = common::admin_pool(&db_url).await;
+    sqlx::query("SELECT public.delete_profile_scoped_data($1, 2)")
+        .bind(user)
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    assert!(!service_db::may_request(&pool, p).await.unwrap());
+}
+
+#[tokio::test]
+async fn delete_service_writes_audit() {
+    let Some((_db_url, _gotrue, state)) = setup("delete_service_writes_audit").await else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    store_service(&pool, ServiceKind::Sonarr, "http://sonarr.local:8989", "k").await;
+    let since_store = a.audit(&pool).await.len();
+    let app = app(state);
+
+    let (_, html) = send(&app, a.browser.get(PAGE)).await;
+    assert!(
+        html.contains(r#"action="/manage/verwaltung/anfragen/sonarr/loeschen""#),
+        "{html}"
+    );
+    let (status, _) = send(
+        &app,
+        a.browser.post(&format!("{PAGE}/sonarr/loeschen"), &[]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(
+        service_db::request_service(&pool, &common::SECRET_KEY, ServiceKind::Sonarr)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let audit = a.audit(&pool).await;
+    assert_eq!(
+        audit[since_store..],
+        [(
+            "request_service.delete".to_owned(),
+            "request_service:sonarr".to_owned(),
+            json!({"kind": "sonarr"})
+        )]
+    );
+}

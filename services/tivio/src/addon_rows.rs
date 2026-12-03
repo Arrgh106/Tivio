@@ -1,6 +1,8 @@
 //! The managed add-on row of a profile in `public.addons` (spec 7.4).
 //!
-//! Every profile with at least one assigned source gets one row
+//! Every profile with at least one assigned source, or with the right to
+//! request while Radarr or Sonarr is completely set up
+//! ([`crate::db::requests`]), gets one row
 //! `{public_url}/addon/{key}/manifest.json` with `managed_by = 'tivio'`; the
 //! apps' `sync_push_addons` leaves such rows alone. Only the key's SHA-256
 //! hash is kept in `tivio.profile_addon_keys`. The key travels to the apps in
@@ -32,15 +34,17 @@ pub async fn sync_profile_addon(
     Ok(key)
 }
 
-/// Brings the managed add-on row of `p` in line with its assignments, inside
-/// the caller's transaction:
-/// - assignments, but no row or no key: new key, hash stored, row created or
+/// Brings the managed add-on row of `p` in line with its assignments and its
+/// right to request, inside the caller's transaction. The profile needs a
+/// row if it has an assignment, or the right to request while at least one
+/// request service is complete ("needs a row" below):
+/// - needs a row, but has no row or no key: new key, hash stored, row created or
 ///   pointed at the new key; a profile that used profile 1's add-ons
 ///   (`uses_primary_addons`) first gets a copy of profile 1's unmanaged
 ///   add-ons and the switch turned off;
 /// - in both cases the managed row ends up enabled at `sort_order` 0, ahead of
 ///   the profile's other add-ons, which are renumbered after it;
-/// - no assignments: row and key are removed.
+/// - needs no row: row and key are removed.
 ///
 /// Returns the plaintext key only when a new one was made. Whether a
 /// `public.profiles` row exists does not matter, except for the copy step.
@@ -58,7 +62,8 @@ pub async fn sync_profile_addon_in(
     .bind(p.profile_index)
     .fetch_one(&mut *conn)
     .await?;
-    if !assigned {
+    let needs_row = assigned || may_request_with_service(conn, p).await?;
+    if !needs_row {
         remove(conn, p).await?;
         return Ok(None);
     }
@@ -115,6 +120,20 @@ pub async fn sync_profile_addon_in(
     write_row(conn, public_url, p, &key).await?;
     order_rows(conn, p).await?;
     Ok(Some(key))
+}
+
+/// Whether `p` has the right to request and at least one request service is
+/// complete.
+async fn may_request_with_service(conn: &mut PgConnection, p: ProfileRef) -> Result<bool, Error> {
+    let may_request: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM tivio.profile_request_rights
+                         WHERE user_id = $1 AND profile_index = $2)",
+    )
+    .bind(p.user_id)
+    .bind(p.profile_index)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(may_request && crate::db::requests::any_service_complete(&mut *conn).await?)
 }
 
 /// Puts the managed row first and enabled, the other rows after it in their

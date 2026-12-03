@@ -652,7 +652,7 @@ pub(super) fn home_url_text(url: &Url) -> String {
 }
 
 /// An http(s) address with a host and without credentials, query or fragment.
-fn valid_url(value: &str) -> Option<String> {
+pub(super) fn valid_url(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty() || value.len() > URL_MAX_LEN {
         return None;

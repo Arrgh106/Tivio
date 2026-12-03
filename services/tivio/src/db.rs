@@ -1,6 +1,7 @@
 //! Database pool and shared types.
 
 mod admin;
+pub mod requests;
 
 use std::time::Duration;
 
