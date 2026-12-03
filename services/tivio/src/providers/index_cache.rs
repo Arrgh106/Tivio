@@ -1,5 +1,7 @@
 //! Generic per-(internal URL, token) library index cache shared by the
-//! providers: TTL, stale-while-refresh and single-flight first build.
+//! providers: TTL, stale-while-refresh and single-flight first build. An
+//! index can be marked stale early ([`IndexCache::mark_stale`]), at most once
+//! per [`STALE_EVERY`].
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -20,6 +22,9 @@ const FAILING_FOR: Duration = Duration::from_secs(5 * 60);
 /// A first build running longer than this counts as failing too: a hanging
 /// or very slow server costs the long wait once, not on every request.
 pub const COLD_FOR: Duration = Duration::from_secs(10);
+/// An index is marked stale early ([`IndexCache::mark_stale`]) at most once
+/// per this time, so apps polling a status cannot cause a refresh storm.
+pub const STALE_EVERY: Duration = Duration::from_secs(60);
 
 /// State of one index, for how long a stream request may wait for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +51,10 @@ struct Slot<I> {
     /// Single-flight guard for the first (synchronous) build.
     building: tokio::sync::Mutex<()>,
     refreshing: AtomicBool,
+    /// Marked stale early: the next `get` refreshes regardless of the TTL.
+    stale: AtomicBool,
+    /// When it was last marked stale (see [`STALE_EVERY`]).
+    marked_at: Mutex<Option<Instant>>,
     /// When the last first build failed; cleared by a successful one.
     failed_at: Mutex<Option<Instant>>,
     /// When the running first build started; `None` while none runs.
@@ -62,6 +71,8 @@ pub struct IndexCache<I> {
     ttl: Duration,
     /// [`COLD_FOR`]; shorter in tests.
     cold_for: Duration,
+    /// [`STALE_EVERY`]; shorter in tests.
+    stale_every: Duration,
     slots: Mutex<HashMap<SlotKey, Arc<Slot<I>>>>,
 }
 
@@ -76,19 +87,42 @@ impl<I: Send + Sync + 'static> IndexCache<I> {
         Self {
             ttl,
             cold_for: COLD_FOR,
+            stale_every: STALE_EVERY,
             slots: Mutex::new(HashMap::new()),
         }
     }
 
-    /// The state of the index for (`internal`, `token`); never starts a build.
-    pub fn warmth(&self, internal: &Url, token: &str) -> Warmth {
-        let slot = self
-            .slots
+    fn slot(&self, internal: &Url, token: &str) -> Option<Arc<Slot<I>>> {
+        self.slots
             .lock()
             .unwrap()
             .get(&slot_key(internal, token))
-            .cloned();
-        let Some(slot) = slot else {
+            .cloned()
+    }
+
+    /// Marks the built index for (`internal`, `token`) stale: the next
+    /// [`get`](Self::get) serves it and starts the usual background refresh
+    /// (single-flight). At most once per [`STALE_EVERY`] per index; `false`
+    /// when not marked (no index built yet, or marked too recently).
+    pub fn mark_stale(&self, internal: &Url, token: &str) -> bool {
+        let Some(slot) = self.slot(internal, token) else {
+            return false;
+        };
+        if slot.current().is_none() {
+            return false;
+        }
+        let mut marked_at = slot.marked_at.lock().unwrap();
+        if marked_at.is_some_and(|at| at.elapsed() < self.stale_every) {
+            return false;
+        }
+        *marked_at = Some(Instant::now());
+        slot.stale.store(true, Ordering::Release);
+        true
+    }
+
+    /// The state of the index for (`internal`, `token`); never starts a build.
+    pub fn warmth(&self, internal: &Url, token: &str) -> Warmth {
+        let Some(slot) = self.slot(internal, token) else {
             return Warmth::Cold;
         };
         if slot.current().is_some() {
@@ -133,6 +167,8 @@ impl<I: Send + Sync + 'static> IndexCache<I> {
                     current: RwLock::new(None),
                     building: tokio::sync::Mutex::new(()),
                     refreshing: AtomicBool::new(false),
+                    stale: AtomicBool::new(false),
+                    marked_at: Mutex::new(None),
                     failed_at: Mutex::new(None),
                     building_since: Mutex::new(None),
                 })
@@ -140,7 +176,10 @@ impl<I: Send + Sync + 'static> IndexCache<I> {
             .clone();
         let fut = build(internal.clone(), token.to_string());
         if let Some((built, idx)) = slot.current() {
-            if built.elapsed() >= self.ttl && !slot.refreshing.swap(true, Ordering::AcqRel) {
+            let due = built.elapsed() >= self.ttl || slot.stale.load(Ordering::Acquire);
+            if due && !slot.refreshing.swap(true, Ordering::AcqRel) {
+                // A mark set while this refresh runs triggers the next one.
+                slot.stale.store(false, Ordering::Release);
                 tokio::spawn(async move {
                     match fut.await {
                         Ok(i) => {
@@ -270,5 +309,100 @@ mod tests {
         assert_eq!(cache.warmth(&url(), "tok"), Warmth::Failing);
         build.await.unwrap().unwrap();
         assert_eq!(cache.warmth(&url(), "tok"), Warmth::Ready);
+    }
+
+    /// `get` with a build that counts its runs and yields their number.
+    async fn counted(cache: &IndexCache<u32>, runs: &Arc<std::sync::atomic::AtomicU32>) -> u32 {
+        let runs = runs.clone();
+        *cache
+            .get("Test", &url(), "tok", move |_, _| async move {
+                Ok(runs.fetch_add(1, Ordering::SeqCst) + 1)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// Waits until the background refresh has replaced the index with `want`.
+    async fn wait_for(cache: &IndexCache<u32>, want: u32) {
+        for _ in 0..100 {
+            let current = cache.slot(&url(), "tok").unwrap().current().unwrap().1;
+            if *current == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("Index wurde nicht auf {want} aufgefrischt");
+    }
+
+    #[tokio::test]
+    async fn marked_stale_refreshes_in_background_once_per_window() {
+        let cache: IndexCache<u32> = IndexCache {
+            stale_every: Duration::from_millis(400),
+            ..IndexCache::default()
+        };
+        let runs = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        // Nothing built yet: nothing to mark.
+        assert!(!cache.mark_stale(&url(), "tok"));
+        assert_eq!(counted(&cache, &runs).await, 1);
+        // Fresh within the TTL: no refresh.
+        assert_eq!(counted(&cache, &runs).await, 1);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        assert!(cache.mark_stale(&url(), "tok"));
+        // Throttled: a second mark within the window does nothing.
+        assert!(!cache.mark_stale(&url(), "tok"));
+        // The stale index is served at once; the refresh runs behind it.
+        assert_eq!(counted(&cache, &runs).await, 1);
+        wait_for(&cache, 2).await;
+        assert_eq!(counted(&cache, &runs).await, 2);
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+
+        // Another index (token) has its own window.
+        assert!(!cache.mark_stale(&url(), "anders"));
+
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        assert!(cache.mark_stale(&url(), "tok"));
+        assert_eq!(counted(&cache, &runs).await, 2);
+        wait_for(&cache, 3).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn mark_during_refresh_triggers_one_more() {
+        let cache: Arc<IndexCache<u32>> = Arc::new(IndexCache {
+            stale_every: Duration::ZERO,
+            ..IndexCache::default()
+        });
+        let runs = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let slow = |runs: Arc<std::sync::atomic::AtomicU32>| {
+            move |_: Url, _: String| async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok(runs.fetch_add(1, Ordering::SeqCst) + 1)
+            }
+        };
+        cache
+            .get("Test", &url(), "tok", slow(runs.clone()))
+            .await
+            .unwrap();
+        assert!(cache.mark_stale(&url(), "tok"));
+        // Starts the refresh (single-flight: the second get joins nothing).
+        cache
+            .get("Test", &url(), "tok", slow(runs.clone()))
+            .await
+            .unwrap();
+        assert!(cache.mark_stale(&url(), "tok"));
+        cache
+            .get("Test", &url(), "tok", slow(runs.clone()))
+            .await
+            .unwrap();
+        wait_for(&cache, 2).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        // The mark set during that refresh starts the next one.
+        cache
+            .get("Test", &url(), "tok", slow(runs.clone()))
+            .await
+            .unwrap();
+        wait_for(&cache, 3).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
     }
 }

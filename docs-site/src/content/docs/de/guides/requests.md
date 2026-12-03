@@ -96,6 +96,11 @@ dem Namen „Tivio“, aber nur, wenn alles Folgende zutrifft:
 | Noch nicht erschienen oder ausgestrahlt | **Angefragt – erscheint am …** |
 | Datei vorhanden, noch keine Quelle listet sie | **Vorhanden – erscheint in Kürze** |
 
+Bei **Vorhanden – erscheint in Kürze** frischt Tivio im Hintergrund die
+Bibliotheksübersicht der Quellen des Profils auf (Jellyfin, Plex; je Quelle
+höchstens einmal pro Minute). Sobald der Medienserver die Datei eingelesen
+hat, erscheint der Titel meist innerhalb etwa einer Minute.
+
 Die Texte folgen der Sprache des Profils (Deutsch oder Englisch, andere
 Sprachen bekommen Englisch). Bei einer Serie zeigt der Stand die **geöffnete
 Folge**: Ist diese Folge oder ihre Staffel schon überwacht, siehst du den

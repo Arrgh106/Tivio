@@ -149,6 +149,12 @@ pub trait StreamProvider: Send + Sync {
     async fn warm(&self) -> anyhow::Result<()>;
     /// The state of the library index of this access; never starts a build.
     fn warmth(&self) -> index_cache::Warmth;
+    /// Marks the built library index of this access stale and starts its
+    /// refresh in the background, at most once per
+    /// [`index_cache::STALE_EVERY`]; never waits for the refresh. For a title
+    /// Radarr/Sonarr has but the index does not know yet. Does nothing for
+    /// providers whose library does not come from Radarr/Sonarr.
+    async fn refresh_index(&self) {}
 }
 
 /// `"<Quelle> · <2160p|1080p|720p|SD> <HDR|DV> · <DE, EN>"`; empty parts are omitted.

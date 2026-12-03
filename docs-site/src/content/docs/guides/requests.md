@@ -91,6 +91,11 @@ name “Tivio”, only when all of the following hold:
 | Not released or aired yet | **Requested – releases on …** |
 | File exists, no source lists it yet | **Available – shows up shortly** |
 
+On **Available – shows up shortly**, Tivio refreshes the library overview of
+the profile's sources in the background (Jellyfin, Plex; each at most once a
+minute). Once the media server has picked up the file, the title usually
+shows up within about a minute.
+
 The texts follow the profile's language (German or English; other languages
 get English). The status shown for a series is the one of the **episode that
 is open**: if that episode is already monitored, or its season is, you see

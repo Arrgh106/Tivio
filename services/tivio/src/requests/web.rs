@@ -39,7 +39,7 @@ use super::lang::lang_from_code;
 use super::link::{RequestKind, RequestTarget, open_request, page_scopes};
 use super::status::{RequestStatus, STATUS_TIMEOUT, TitleRef, current_status, status_json};
 use crate::AppState;
-use crate::addon::{parse_id, profile_for_key, search_sources, unix_now};
+use crate::addon::{SourceSearch, parse_id, profile_for_key, search_sources, unix_now};
 use crate::db::ProfileRef;
 use crate::db::requests::RequestService;
 use crate::providers::MediaRef;
@@ -168,7 +168,9 @@ pub async fn request_now(
 /// `statusUrl`): `available` once a source of the profile has the title
 /// (the same search as the stream list), else the state in Radarr/Sonarr
 /// (kept for [`super::status::STATUS_CACHE_TTL`]). A failing source does
-/// not change that: the state comes from Radarr/Sonarr. Never acts.
+/// not change that: the state comes from Radarr/Sonarr. Never requests;
+/// `available_soon` starts refreshing the sources' indexes
+/// ([`SourceSearch::refresh_indexes`]).
 pub async fn status_now(
     State(state): State<AppState>,
     Path((key, blob)): Path<(String, String)>,
@@ -184,18 +186,23 @@ pub async fn status_now(
     let Some(media) = page_media(&target) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let found = match search_sources(&state, profile, &media).await {
-        Ok(search) => search.found(),
+    let search = match search_sources(&state, profile, &media).await {
+        Ok(search) => Some(search),
         Err(_) => {
             tracing::warn!(error = "database", "Anfrage: Quellen nicht ladbar");
-            false
+            None
         }
     };
-    let status = if found {
-        RequestStatus::Available
-    } else {
-        arr_status(&state, profile, &svc, &target, &media).await
-    };
+    if search.as_ref().is_some_and(SourceSearch::found) {
+        return contract_answer(&target, &RequestStatus::Available);
+    }
+    let status = arr_status(&state, profile, &svc, &target, &media).await;
+    // Radarr/Sonarr has the file, the sources' indexes do not know it yet.
+    if status == RequestStatus::AvailableSoon
+        && let Some(search) = &search
+    {
+        search.refresh_indexes(&state).await;
+    }
     contract_answer(&target, &status)
 }
 

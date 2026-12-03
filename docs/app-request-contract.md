@@ -93,7 +93,7 @@ exactly one status entry, without `requestUrl`.
 | `downloading` | In the download queue. | `progress`, `eta`? | `Downloading – 45 %` / `Wird geladen – 45 %`, plus ` · 12 min left` / ` · noch 12 min` when the remaining time is known |
 | `importing` | Download finished, Radarr/Sonarr moves it into the library. | – | `Importing` / `Wird übernommen` |
 | `waiting_release` | Monitored, not released yet. | `availableFrom`? | `Requested – releases on 2027-01-15` / `Angefragt – erscheint am 15.01.2027` (without a date: `Requested – searching`) |
-| `available_soon` | The file is there, but no source (e.g. Jellyfin) lists it yet. | – | `Available – shows up shortly` / `Vorhanden – erscheint in Kürze` |
+| `available_soon` | The file is there, but no source (e.g. Jellyfin) lists it yet. Tivio then refreshes the library indexes of the profile's sources in the background (each at most once a minute), so once the media server has picked up the file, `available` usually follows within about a minute. | – | `Available – shows up shortly` / `Vorhanden – erscheint in Kürze` |
 | `available` | A source of the profile now has the title. | – | `Available now` / `Jetzt verfügbar` |
 | `error` | The request failed (Radarr/Sonarr unreachable, rejected it, …). | – | `Request failed – please try again later` / `Anfrage fehlgeschlagen – bitte später erneut versuchen` |
 | `rate_limited` | The profile made too many requests (20 per hour). | – | `Too many requests – please try again later` / `Zu viele Anfragen – bitte später erneut versuchen` |

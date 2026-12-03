@@ -385,6 +385,16 @@ impl StreamProvider for Plex {
         self.cache.warmth(&self.internal, &self.token)
     }
 
+    async fn refresh_index(&self) {
+        if self.cache.0.mark_stale(&self.internal, &self.token) {
+            // The index exists, so this serves it and only starts the refresh.
+            let _ = self
+                .cache
+                .index(&self.internal, &self.token, self.policy)
+                .await;
+        }
+    }
+
     async fn streams(&self, m: &MediaRef) -> anyhow::Result<Vec<StreamCandidate>> {
         match m {
             MediaRef::Movie { imdb, tmdb } => {

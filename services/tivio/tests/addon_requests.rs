@@ -1932,3 +1932,230 @@ async fn concurrent_requests_of_one_series_keep_both() {
     tags.sort_unstable();
     assert_eq!(tags, [1, 2], "{after}");
 }
+
+// --- Index refresh once Radarr has the file ----------------------------------
+
+/// The Jellyfin item of "The Matrix" ([`MOVIE_TMDB`]) in the fixtures.
+const JELLY_MOVIE: &str = "bbbbbbbb000000000000000000000002";
+/// Another movie Radarr has but no source knows.
+const OTHER_TMDB: u64 = 604;
+
+fn jellyfin_fixture(name: &str) -> Value {
+    let p = format!(
+        "{}/tests/fixtures/jellyfin/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+/// The index pass over the library (`GET /Items` of movies and series).
+fn jellyfin_index() -> wiremock::MockBuilder {
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("includeItemTypes", "Movie,Series"))
+}
+
+/// A Jellyfin whose library is empty for the first index build and knows
+/// "The Matrix" from then on (Radarr imported it in between).
+async fn jellyfin_importing_later() -> MockServer {
+    let server = MockServer::start().await;
+    jellyfin_index()
+        .respond_with(ok(json!({"Items": [], "TotalRecordCount": 0})))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    jellyfin_index()
+        .respond_with(ok(jellyfin_fixture("library_page.json")))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("ids", JELLY_MOVIE))
+        .respond_with(ok(jellyfin_fixture("movie_detail.json")))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// How many index passes `server` has answered.
+async fn index_builds(server: &MockServer) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            r.url.path() == "/Items"
+                && r.url
+                    .query_pairs()
+                    .any(|(k, v)| k == "includeItemTypes" && v == "Movie,Series")
+        })
+        .count()
+}
+
+/// A Radarr that has the files of [`MOVIE_TMDB`] and [`OTHER_TMDB`].
+async fn radarr_with_files() -> MockServer {
+    let server = MockServer::start().await;
+    for (id, tmdb) in [(7, MOVIE_TMDB), (8, OTHER_TMDB)] {
+        api(ServiceKind::Radarr, "GET", "movie")
+            .and(query_param("tmdbId", tmdb.to_string()))
+            .respond_with(ok(json!([{
+                "id": id, "title": "The Matrix", "hasFile": true, "monitored": true,
+                "isAvailable": true, "minimumAvailability": "released"
+            }])))
+            .mount(&server)
+            .await;
+        api(ServiceKind::Radarr, "GET", "queue/details")
+            .and(query_param("movieId", id.to_string()))
+            .respond_with(ok(json!([])))
+            .mount(&server)
+            .await;
+    }
+    radarr_adds(&server, Duration::ZERO, 0).await;
+    server
+}
+
+/// A requesting profile whose only source is a Jellyfin at `server`.
+async fn profile_with_jellyfin(
+    url: &str,
+    pool: &PgPool,
+    name: &str,
+    server: &MockServer,
+) -> (ProfileRef, String) {
+    let (p, key) = requesting_profile(url, pool).await;
+    let owner = Actor::User(p.user_id);
+    let source = db::create_source(
+        pool,
+        &KEY,
+        &owner,
+        Some(p.user_id),
+        NewSource {
+            kind: SourceType::Jellyfin,
+            name: name.to_owned(),
+            internal_url: Some(server.uri()),
+            home_url: None,
+            public_url: format!("https://{name}.example"),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap();
+    let credential = AccessCredential::Jellyfin {
+        user_id: "u1".to_owned(),
+        token: "JTOK".to_owned(),
+    };
+    let access = db::create_access(pool, &KEY, &owner, source.id, "Profil 1", &credential)
+        .await
+        .unwrap();
+    db::grant_access(pool, &owner, access, p.user_id)
+        .await
+        .unwrap();
+    db::assign_profile(pool, PUBLIC_URL, &owner, p, access)
+        .await
+        .unwrap();
+    assert_eq!(addon_key(pool, p).await, key);
+    (p, key)
+}
+
+/// Asks `list` again (every 50 ms, at most 5 s) until it holds no request
+/// entry; returns that answer.
+async fn list_until_found(app: &Router, key: &str, id: &str) -> Vec<Value> {
+    for _ in 0..100 {
+        let list = streams(app, key, "movie", id).await;
+        if !list.is_empty() && list.iter().all(|e| marker(e).is_null()) {
+            return list;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("der Titel erschien nicht nach dem Auffrischen des Index");
+}
+
+/// Radarr has the file, the Jellyfin index is older: the list shows
+/// "available soon" once and refreshes the index in the background; the
+/// next list has the stream. Another "available soon" within the minute
+/// builds no further index.
+#[tokio::test]
+async fn available_soon_refreshes_the_index_once_a_minute() {
+    let Some((url, pool, app, _tmdb)) =
+        setup("available_soon_refreshes_the_index_once_a_minute").await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_with_files().await;
+    only_radarr(&pool, &radarr, true).await;
+    let jellyfin = jellyfin_importing_later().await;
+    let (_, key) = profile_with_jellyfin(&url, &pool, "jelly-neu", &jellyfin).await;
+    let page = format!("tmdb:{MOVIE_TMDB}");
+
+    let list = streams(&app, &key, "movie", &page).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(marker(&list[0])["state"], "available_soon");
+
+    let list = list_until_found(&app, &key, &page).await;
+    assert_eq!(list.len(), 2, "both versions: {list:?}");
+    assert_eq!(
+        list[0]["url"],
+        format!(
+            "https://jelly-neu.example/Videos/{JELLY_MOVIE}/stream?static=true&mediaSourceId=ms4k&api_key=JTOK"
+        )
+    );
+    assert_eq!(
+        index_builds(&jellyfin).await,
+        2,
+        "first build and one refresh"
+    );
+
+    // Another title Radarr has and Jellyfin does not: within the minute,
+    // neither the list nor the status URL builds the index again.
+    let other = format!("tmdb:{OTHER_TMDB}");
+    let list = streams(&app, &key, "movie", &other).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(marker(&list[0])["state"], "available_soon");
+    let status_url = url_path(&marker(&list[0])["statusUrl"]);
+    assert_eq!(get_json(&app, &status_url).await["state"], "available_soon");
+    assert_eq!(streams(&app, &key, "movie", &other).await.len(), 1);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(index_builds(&jellyfin).await, 2, "throttled");
+}
+
+/// The status URL refreshes the index too: "available soon" first, then
+/// "available" once the refresh is through.
+#[tokio::test]
+async fn status_url_refreshes_the_index() {
+    let Some((url, pool, app, _tmdb)) = setup("status_url_refreshes_the_index").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_with_files().await;
+    only_radarr(&pool, &radarr, true).await;
+    let jellyfin = jellyfin_importing_later().await;
+    let (p, key) = profile_with_jellyfin(&url, &pool, "jelly-stand", &jellyfin).await;
+    let target = RequestTarget {
+        k: RequestKind::Status,
+        i: format!("movie/tmdb:{MOVIE_TMDB}"),
+        m: Some(MOVIE_TMDB),
+        s: None,
+        u: p.user_id,
+        p: p.profile_index,
+        l: "en".to_owned(),
+        t: common::now(),
+    };
+    let status_url = format!(
+        "/addon/{key}/anfrage-stand/{}",
+        seal_request(&KEY, &key, &target)
+    );
+
+    assert_eq!(get_json(&app, &status_url).await["state"], "available_soon");
+    let mut state = Value::Null;
+    for _ in 0..100 {
+        state = get_json(&app, &status_url).await["state"].clone();
+        if state == "available" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(state, "available");
+    assert_eq!(index_builds(&jellyfin).await, 2);
+}

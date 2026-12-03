@@ -205,9 +205,9 @@ async fn streams_for_key(
     // Assignments come in profile order; within a source, best quality first.
     let mut streams: Vec<Value> = search
         .hits
-        .into_iter()
+        .iter()
         .flat_map(|(a, candidates)| {
-            candidates.into_iter().map(move |mut c| {
+            candidates.iter().cloned().map(move |mut c| {
                 // Only home network accounts ever get play links; everyone
                 // else keeps the provider's URL unchanged.
                 if home_network
@@ -225,7 +225,12 @@ async fn streams_for_key(
             MediaRef::Episode { .. } => ServiceKind::Sonarr,
         };
         if let Some(svc) = crate::requests::web::service_for(state, profile, kind).await {
-            let entries = request_entries(state, key, profile, title, media, headers, &svc).await;
+            let (entries, status) =
+                request_entries(state, key, profile, title, media, headers, &svc).await;
+            // Radarr/Sonarr has the file, the sources' indexes do not know it yet.
+            if status == Some(RequestStatus::AvailableSoon) {
+                search.refresh_indexes(state).await;
+            }
             if !entries.is_empty() {
                 streams.extend(entries);
                 state.requests.guard.list_served(
@@ -244,7 +249,7 @@ async fn streams_for_key(
 /// series, a TVDB id). Everything TMDB and the service are asked (IMDb
 /// mapping, TVDB id, state, title name) shares one deadline of
 /// [`STATUS_TIMEOUT`]: past it, request entries when the TMDB id is known,
-/// none when it is not.
+/// none when it is not. Also returns the state the entries show, if any.
 async fn request_entries(
     state: &AppState,
     key: &str,
@@ -253,7 +258,7 @@ async fn request_entries(
     media: &MediaRef,
     headers: &HeaderMap,
     svc: &RequestService,
-) -> Vec<Value> {
+) -> (Vec<Value>, Option<RequestStatus>) {
     let (imdb, tmdb, kind, season, episode) = match media {
         MediaRef::Movie { imdb, tmdb } => (imdb, *tmdb, MediaKind::Movie, None, None),
         MediaRef::Episode {
@@ -284,7 +289,7 @@ async fn request_entries(
         (None, None) => None,
     };
     let Some(tmdb) = tmdb else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     // `None`: a series without TVDB id (Sonarr cannot take it).
     let status = async {
@@ -308,7 +313,7 @@ async fn request_entries(
     );
     let status = match status {
         Ok(Some(status)) => status,
-        Ok(None) => return Vec::new(),
+        Ok(None) => return (Vec::new(), None),
         Err(_) => RequestStatus::Requestable { whole_series: true },
     };
     let status = crate::requests::web::unless_requesting(state, profile, tmdb, season, status);
@@ -325,7 +330,7 @@ async fn request_entries(
         title_name: name.as_deref(),
         now: unix_now(),
     };
-    entries(&ctx, &status)
+    (entries(&ctx, &status), Some(status))
 }
 
 /// The answer of one source.
@@ -351,6 +356,25 @@ impl SourceSearch {
         self.hits
             .iter()
             .any(|(_, candidates)| !candidates.is_empty())
+    }
+
+    /// Marks the library indexes of the searched sources stale and starts
+    /// their refresh in the background ([`StreamProvider::refresh_index`]:
+    /// Jellyfin and Plex, each index at most once a minute); never waits
+    /// for it. For a title Radarr/Sonarr has but no source found: the next
+    /// search after the refresh finds it.
+    pub async fn refresh_indexes(&self, state: &AppState) {
+        let providers: Vec<Box<dyn StreamProvider>> = self
+            .hits
+            .iter()
+            // Refreshing an index needs no IMDb mapping, so no profile key.
+            .filter_map(|(a, _)| {
+                provider_for(state, a, state.tmdb.scoped(None))
+                    .ok()
+                    .flatten()
+            })
+            .collect();
+        join_all(providers.iter().map(|p| p.refresh_index())).await;
     }
 }
 
