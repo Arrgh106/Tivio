@@ -24,7 +24,7 @@ use tivio::requests::arr::ServiceKind;
 use tivio::requests::clips::{self, Clip};
 use tivio::requests::guard::{AUTOPLAY_GUARD, Guard};
 use tivio::requests::link::{RequestKind, RequestTarget, open_request, seal_request};
-use tivio::requests::live::{Live, LiveTiming};
+use tivio::requests::live::{self, Live, LiveTiming};
 use tivio::tmdb::Tmdb;
 use tower::ServiceExt;
 use wiremock::matchers::{any, body_partial_json, header as header_is, method, path, query_param};
@@ -2755,4 +2755,91 @@ async fn live_status_ends_on_shutdown() {
     assert_eq!(stream.event().await.unwrap()["state"], "requestable");
     requests.live.shutdown();
     stream.ends().await;
+}
+
+#[tokio::test]
+async fn live_status_keeps_the_last_state_through_short_failures() {
+    let Some((url, pool, app, _tmdb, _requests)) = setup_live(
+        "live_status_keeps_the_last_state_through_short_failures",
+        quick_live(),
+    )
+    .await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    /// The queue at 1000 - `left` of 1000; a 500 while `fail` is set
+    /// (counted in `failed`).
+    struct Flaky {
+        left: Arc<AtomicU64>,
+        fail: Arc<std::sync::atomic::AtomicBool>,
+        failed: Arc<AtomicU64>,
+    }
+    impl wiremock::Respond for Flaky {
+        fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+            if self.fail.load(Ordering::SeqCst) {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                return ResponseTemplate::new(500);
+            }
+            ok(json!([{
+                "size": 1000.0, "sizeleft": self.left.load(Ordering::SeqCst) as f64,
+                "timeleft": "00:12:00",
+                "estimatedCompletionTime": "2026-12-03T12:12:00Z",
+                "trackedDownloadState": "downloading"
+            }]))
+        }
+    }
+    let left = Arc::new(AtomicU64::new(550));
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failed = Arc::new(AtomicU64::new(0));
+    let radarr = MockServer::start().await;
+    api(ServiceKind::Radarr, "GET", "movie")
+        .and(query_param("tmdbId", MOVIE_TMDB.to_string()))
+        .respond_with(ok(json!([{
+            "id": 7, "title": "The Matrix", "hasFile": false, "monitored": true,
+            "isAvailable": true, "minimumAvailability": "released"
+        }])))
+        .mount(&radarr)
+        .await;
+    api(ServiceKind::Radarr, "GET", "queue/details")
+        .and(query_param("movieId", "7"))
+        .respond_with(Flaky {
+            left: left.clone(),
+            fail: fail.clone(),
+            failed: failed.clone(),
+        })
+        .mount(&radarr)
+        .await;
+    only_radarr(&pool, &radarr, true).await;
+    let (_, key) = requesting_profile(&url, &pool).await;
+    let status_url = live_status_url(&app, &key, "tt0133093").await;
+
+    let mut stream = live(&app, &status_url).await;
+    assert_eq!(stream.event().await.unwrap()["progress"], 45);
+
+    // Two failed reads in a row: no event (no "requestable").
+    fail.store(true, Ordering::SeqCst);
+    for _ in 0..100 {
+        if failed.load(Ordering::SeqCst) >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    left.store(400, Ordering::SeqCst);
+    fail.store(false, Ordering::SeqCst);
+    let failures = failed.load(Ordering::SeqCst);
+    assert!(
+        (2..=live::LIVE_FAILURES_KEPT.into()).contains(&failures),
+        "{failures}"
+    );
+    // Good again: the next event is the new progress.
+    assert_eq!(stream.event().await.unwrap()["progress"], 60);
+
+    // Failing for longer: the usual fallback after the kept reads.
+    fail.store(true, Ordering::SeqCst);
+    assert_eq!(
+        stream.event().await,
+        Some(json!({"state": "requestable", "label": "Request movie"}))
+    );
+    assert!(failed.load(Ordering::SeqCst) - failures > live::LIVE_FAILURES_KEPT.into());
 }

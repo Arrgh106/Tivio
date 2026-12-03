@@ -194,17 +194,20 @@ pub async fn current_status(
     svc: &RequestService,
     title: &TitleRef,
 ) -> RequestStatus {
-    ask(state, svc, title, true).await
+    ask(state, svc, title, true)
+        .await
+        .unwrap_or(RequestStatus::Requestable)
 }
 
 /// [`current_status`] without the cache: always asks the service (and
 /// keeps the answer for the others). For the live status, whose pace is
-/// shorter than the cache's.
+/// shorter than the cache's. `None` when the service failed or did not
+/// answer in time (logged like [`current_status`]).
 pub async fn fresh_status(
     state: &AppState,
     svc: &RequestService,
     title: &TitleRef,
-) -> RequestStatus {
+) -> Option<RequestStatus> {
     ask(state, svc, title, false).await
 }
 
@@ -213,17 +216,17 @@ async fn ask(
     svc: &RequestService,
     title: &TitleRef,
     cached: bool,
-) -> RequestStatus {
+) -> Option<RequestStatus> {
     let cache = &state.requests.status;
     let key = (svc.kind, title.tmdb, title.season, title.episode);
     if cached && let Some(hit) = cache.get(&key, Instant::now()) {
-        return hit;
+        return Some(hit);
     }
-    let fallback = RequestStatus::Requestable;
+    let fallback = None;
     match tokio::time::timeout(STATUS_TIMEOUT, fetch(svc, title)).await {
         Ok(Ok(status)) => {
             cache.put(key, status.clone(), Instant::now());
-            status
+            Some(status)
         }
         Ok(Err(e)) => {
             tracing::warn!(

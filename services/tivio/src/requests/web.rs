@@ -270,9 +270,46 @@ pub(super) async fn arr_status(
     media: &MediaRef,
     fresh: bool,
 ) -> RequestStatus {
+    match read_arr_status(state, profile, svc, target, media, fresh).await {
+        Some(status) => status,
+        None => unknown_status(state, profile, target, media),
+    }
+}
+
+/// The state when Radarr/Sonarr (or TMDB for the TVDB id) failed:
+/// requestable, unless the profile is requesting the page.
+pub(super) fn unknown_status(
+    state: &AppState,
+    profile: ProfileRef,
+    target: &RequestTarget,
+    media: &MediaRef,
+) -> RequestStatus {
     let unknown = RequestStatus::Requestable;
     let Some(tmdb) = target.m else {
         return unknown;
+    };
+    let (season, episode) = match media {
+        MediaRef::Movie { .. } => (None, None),
+        MediaRef::Episode {
+            season, episode, ..
+        } => (Some(*season), Some(*episode)),
+    };
+    unless_requesting(state, profile, tmdb, season, episode, unknown)
+}
+
+/// [`arr_status`], but `None` when the state cannot be told (the service
+/// or TMDB failed or did not answer in time), so the live status can keep
+/// its last good state.
+pub(super) async fn read_arr_status(
+    state: &AppState,
+    profile: ProfileRef,
+    svc: &RequestService,
+    target: &RequestTarget,
+    media: &MediaRef,
+    fresh: bool,
+) -> Option<RequestStatus> {
+    let Some(tmdb) = target.m else {
+        return Some(RequestStatus::Requestable);
     };
     let (season, episode) = match media {
         MediaRef::Movie { .. } => (None, None),
@@ -298,17 +335,19 @@ pub(super) async fn arr_status(
             season,
             episode,
         };
-        Some(if fresh {
+        if fresh {
             fresh_status(state, svc, &title).await
         } else {
-            current_status(state, svc, &title).await
-        })
+            Some(current_status(state, svc, &title).await)
+        }
     };
-    let status = match tokio::time::timeout(STATUS_TIMEOUT, status).await {
-        Ok(Some(status)) => status,
-        _ => unknown,
-    };
-    unless_requesting(state, profile, tmdb, season, episode, status)
+    let status = tokio::time::timeout(STATUS_TIMEOUT, status)
+        .await
+        .ok()
+        .flatten()?;
+    Some(unless_requesting(
+        state, profile, tmdb, season, episode, status,
+    ))
 }
 
 /// `status`, but `Requested` instead of requestable while `profile` has a

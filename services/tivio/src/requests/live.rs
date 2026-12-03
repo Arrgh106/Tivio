@@ -30,7 +30,9 @@ use tokio::time::{Instant, MissedTickBehavior};
 use super::Requests;
 use super::link::RequestTarget;
 use super::status::RequestStatus;
-use super::web::{Authorized, arr_status, contract_json, page_media, still_allowed};
+use super::web::{
+    Authorized, contract_json, page_media, read_arr_status, still_allowed, unknown_status,
+};
 use crate::AppState;
 use crate::addon::{SourceSearch, search_sources};
 use crate::db::ProfileRef;
@@ -47,6 +49,10 @@ pub const LIVE_PING: Duration = Duration::from_secs(15);
 pub const LIVE_MAX: Duration = Duration::from_secs(600);
 /// Live connections per profile at once; more get 429.
 pub const LIVE_PER_PROFILE: usize = 5;
+/// Failed Radarr/Sonarr reads in a row that keep the last good state (no
+/// event); the next one falls back to the usual state (requestable). 4 is
+/// about 10 s at the downloading pace.
+pub const LIVE_FAILURES_KEPT: u32 = 4;
 
 /// The times and limits of the live status; tests shorten them
 /// ([`Live::with_timing`]).
@@ -261,8 +267,11 @@ impl Poller {
         let mut shutdown = live.shutdown.subscribe();
         let mut searched: Option<Instant> = None;
         let mut previous: Option<RequestStatus> = None;
+        let mut failures = 0;
         loop {
-            let feed = self.observe(&mut searched, previous.as_ref()).await;
+            let feed = self
+                .observe(&mut searched, previous.as_ref(), &mut failures)
+                .await;
             let end = matches!(feed, Feed::Gone | Feed::Status(RequestStatus::Available));
             let pause = match &feed {
                 Feed::Status(RequestStatus::Downloading { .. }) => timing.tick_downloading,
@@ -309,11 +318,14 @@ impl Poller {
 
     /// The state now: `Gone` when the link no longer opens; `available`
     /// when a source has it (searched when due), else the fresh state in
-    /// Radarr/Sonarr.
+    /// Radarr/Sonarr. A failed read keeps `previous` for up to
+    /// [`LIVE_FAILURES_KEPT`] reads in a row (`failures` counts them); then,
+    /// or without a previous state, the usual fallback.
     async fn observe(
         &self,
         searched: &mut Option<Instant>,
         previous: Option<&RequestStatus>,
+        failures: &mut u32,
     ) -> Feed {
         let state = &self.state;
         let Some((profile, svc)) = still_allowed(state, &self.key, &self.target).await else {
@@ -330,7 +342,21 @@ impl Poller {
                 return Feed::Status(RequestStatus::Available);
             }
         }
-        let status = arr_status(state, profile, &svc, &self.target, &media, true).await;
+        let status = match read_arr_status(state, profile, &svc, &self.target, &media, true).await {
+            Some(status) => {
+                *failures = 0;
+                status
+            }
+            None => {
+                *failures += 1;
+                match previous {
+                    Some(kept) if *failures <= LIVE_FAILURES_KEPT => {
+                        return Feed::Status(kept.clone());
+                    }
+                    _ => unknown_status(state, profile, &self.target, &media),
+                }
+            }
+        };
         if status == RequestStatus::AvailableSoon {
             // Just turned `available_soon`: look again at once.
             if search.is_none() && previous != Some(&RequestStatus::AvailableSoon) {

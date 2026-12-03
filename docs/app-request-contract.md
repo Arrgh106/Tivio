@@ -275,6 +275,11 @@ Accept: text/event-stream
     otherwise about every 7.5 seconds; the profile's sources are searched
     at most every 10 seconds (and once more when the state turns
     `available_soon`). All connections on one page share this one lookup.
+  - When Radarr/Sonarr briefly fails or does not answer, no event is sent:
+    the last state stays (about 10 seconds, 4 lookups in a row). Only
+    longer failures bring the usual answer (`requestable`, see
+    `GET statusUrl`). Only if the very first lookup of a connection
+    fails does its first event carry that answer.
 - **Pings:** a comment line `: ping` at least every 15 seconds. Ignore it
   (it keeps proxies from closing an idle connection).
 - **End:** after the `available` event the server closes the connection.
