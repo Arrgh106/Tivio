@@ -140,8 +140,8 @@ eine Überschrift und eine Zeile darunter:
 | Autoplay (siehe unten) | **Noch nicht angefragt** – Zum Anfragen bitte „… anfragen“ auswählen. | **Not requested yet** – To request it, choose “Request …”. |
 
 Manche Apps starten von selbst den ersten Stream der Liste (Autoplay). Das
-löst bei Tivio keine Anfrage aus: Wird der Eintrag innerhalb von etwa 3
-Sekunden nach dem Ausliefern der Liste geöffnet, sagt der Clip nur, dass du
+löst bei Tivio keine Anfrage aus: Wird der Eintrag innerhalb von etwa einer
+Sekunde nach dem Ausliefern der Liste geöffnet, sagt der Clip nur, dass du
 den Anfrage-Eintrag **bitte auswählen** sollst. Tippe ihn danach bewusst an.
 
 ## Grenzen

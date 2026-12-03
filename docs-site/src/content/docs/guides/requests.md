@@ -134,8 +134,8 @@ below it:
 | Autoplay (see below) | **Not requested yet** – To request it, choose “Request …”. | **Noch nicht angefragt** – Zum Anfragen bitte „… anfragen“ auswählen. |
 
 Some apps start the first stream of the list by themselves (autoplay). Tivio
-does not let that trigger a request: if the entry is opened within about 3
-seconds after the list was delivered, the clip only says to **please select**
+does not let that trigger a request: if the entry is opened within about one
+second after the list was delivered, the clip only says to **please select**
 the request entry deliberately. Tap it again after that.
 
 ## Limits

@@ -733,10 +733,10 @@ async fn replays_inside_the_autoplay_window_stay_choose() {
 
     let (_, _, body) = request(&app, Method::GET, &link, &[]).await;
     assert_eq!(body, choose);
-    tokio::time::sleep_until(start + Duration::from_millis(2000)).await;
+    tokio::time::sleep_until(start + AUTOPLAY_GUARD * 2 / 3).await;
     let (status, _, _) = request(&app, Method::HEAD, &link, &[]).await;
     assert_eq!(status, StatusCode::OK);
-    tokio::time::sleep_until(start + Duration::from_millis(4000)).await;
+    tokio::time::sleep_until(start + AUTOPLAY_GUARD * 4 / 3).await;
     let (_, _, body) = request(&app, Method::GET, &link, &[]).await;
     assert_eq!(body, choose);
     assert!(request_audits(&pool, p).await.is_empty());

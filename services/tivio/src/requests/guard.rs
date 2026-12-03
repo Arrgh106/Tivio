@@ -17,7 +17,7 @@ use crate::db::ProfileRef;
 
 /// A link opened this soon after the stream list (or after the last such
 /// open) is the player starting by itself, not a tap.
-pub const AUTOPLAY_GUARD: Duration = Duration::from_secs(3);
+pub const AUTOPLAY_GUARD: Duration = Duration::from_secs(1);
 /// How long the first outcome of a request answers repeated taps.
 pub const LOCK_WINDOW: Duration = Duration::from_secs(600);
 /// Actions per profile within [`RATE_WINDOW`].
@@ -263,9 +263,9 @@ mod tests {
         let t0 = Instant::now();
         assert!(!g.is_autoplay("h", "movie/tt1", t0));
         g.list_served("h", "movie/tt1", t0);
-        assert!(g.is_autoplay("h", "movie/tt1", t0 + ms(2900)));
-        assert!(g.is_autoplay("h", "movie/tt1", t0 + ms(5800))); // slides with every hit
-        assert!(!g.is_autoplay("h", "movie/tt1", t0 + ms(8900))); // 3.1 s quiet: deliberate tap
+        assert!(g.is_autoplay("h", "movie/tt1", t0 + ms(900)));
+        assert!(g.is_autoplay("h", "movie/tt1", t0 + ms(1800))); // slides with every hit
+        assert!(!g.is_autoplay("h", "movie/tt1", t0 + ms(2900))); // 1.1 s quiet: deliberate tap
         assert!(!g.is_autoplay("h", "movie/tt2", t0)); // other title
         assert!(!g.is_autoplay("x", "movie/tt1", t0)); // other key
     }
