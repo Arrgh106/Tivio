@@ -313,6 +313,19 @@
   .sidebar:popover-open {
     animation: drawer-in 0.2s ease-out;
   }
+  /* While the drawer is open the page behind it stays put: a swipe on the
+     backdrop must not scroll the content (iOS hands it to the page), and a
+     drawer taller than the window scrolls in itself without chaining. */
+  @media (max-width: 79.99rem) {
+    html:has(.sidebar:popover-open),
+    html:has(.sidebar:popover-open) body {
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+    .sidebar:popover-open {
+      @apply overflow-y-auto overscroll-contain;
+    }
+  }
   /* From 1280px it stays put while the page scrolls (like Nuvio's): sticky
      at the top, one viewport high. It starts at the top of the window
      (pulled over the workspace's top padding, which it keeps inside), so
