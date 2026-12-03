@@ -98,10 +98,13 @@ shows up within about a minute.
 
 The texts follow the profile's language (German or English; other languages
 get English). The status shown for a series is the one of the **episode that
-is open**: if that episode is already monitored (in a monitored season), you
-see the status instead of the request entries. If the series itself is not
-monitored in Sonarr, Sonarr searches nothing; then you get the request
-entries again, and the request turns on monitoring for the series.
+is open**: if that episode is already monitored (even in a season that is
+otherwise off), downloading or there, you see the status instead of the
+request entries. If the series itself is not monitored in Sonarr, Sonarr
+searches nothing; then you get the request entries again. **Request season
+N** then turns on monitoring for the series, **Request episode N** does not:
+a paused series stays paused, only the episode is monitored and searched
+once.
 
 **Request episode N** has Sonarr monitor and search only that one episode.
 If Sonarr does not have the series yet, Tivio adds it with every season

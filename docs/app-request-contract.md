@@ -88,7 +88,7 @@ entry, without `requestUrl`.
 
 | `state` | Meaning | Extra fields | Label (English / German) |
 |---|---|---|---|
-| `requestable` | Not in Radarr/Sonarr, or the episode, its season or the series itself is not monitored. | `requestUrl` (marker only) | `Request movie` / `Film anfragen`; `Request episode {n}` / `Folge {n} anfragen`; `Request season {n}` / `Staffel {n} anfragen` |
+| `requestable` | Not in Radarr/Sonarr, or not monitored: the movie, or for an episode the episode itself or its series (an unmonitored season alone does not count: a requested episode stays monitored in a season that is off). An episode already in the queue or with its file shows that state instead, even in an unmonitored series. | `requestUrl` (marker only) | `Request movie` / `Film anfragen`; `Request episode {n}` / `Folge {n} anfragen`; `Request season {n}` / `Staffel {n} anfragen` |
 | `requested` | Requested, Radarr/Sonarr is searching. | – | `Requested – searching` / `Angefragt – wird gesucht` |
 | `downloading` | In the download queue. | `progress`, `eta`? | `Downloading – 45 %` / `Wird geladen – 45 %`, plus ` · 12 min left` / ` · noch 12 min` when the remaining time is known |
 | `importing` | Download finished, Radarr/Sonarr moves it into the library. | – | `Importing` / `Wird übernommen` |
@@ -158,7 +158,10 @@ POST https://tivio.example/addon/KEY/anfrage/BLOB_MOVIE
 - Carries out the request in Radarr/Sonarr (movie: add and search; episode:
   monitor and search only that episode, a series Sonarr does not have yet
   is added with every season unmonitored; season: monitor and search that
-  season). Existing settings in Radarr/Sonarr are never replaced.
+  season). A season request also switches the series itself on; an
+  episode request never does (a paused series stays paused, only the
+  episode is monitored and searched). Otherwise existing settings in
+  Radarr/Sonarr are never replaced.
 - One request per profile and scope (movie, episode, season) is
   carried out at most once in 10 minutes: further `POST`s (or taps on the
   fallback clip) in that window get the result of the first one without a

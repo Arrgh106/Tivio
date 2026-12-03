@@ -120,51 +120,41 @@ pub fn movie_status(movie: Option<&Movie>, queue: &[QueueItem]) -> RequestStatus
     }
 }
 
-/// The state of the opened episode (`episode`, of `season`) of a series
+/// The state of the opened episode (`episode`) of a series
 /// Sonarr has (or not), with the series' queue entries.
 pub fn episode_status(
     series: Option<&Series>,
-    season: u32,
     episode: Option<&Episode>,
     queue: &[QueueItem],
     now: jiff::Timestamp,
 ) -> RequestStatus {
     let not_requested = RequestStatus::Requestable;
-    let Some(s) = series else {
+    let (Some(s), Some(ep)) = (series, episode) else {
         return not_requested;
     };
-    // An unmonitored series is not searched, whatever its seasons say:
-    // it can be requested like an unmonitored season.
-    let season_monitored = s.seasons.iter().any(|(n, on)| *n == season && *on);
-    if !s.monitored || !season_monitored {
-        return not_requested;
-    }
-    let Some(ep) = episode else {
-        return not_requested;
-    };
+    // Loading or there, however it is monitored.
     if let Some(item) = queue.iter().find(|q| q.episode_id == Some(ep.id)) {
         return queued(item);
     }
     if ep.has_file {
         return RequestStatus::AvailableSoon;
     }
-    if !ep.aired(now) {
-        return if ep.monitored {
-            RequestStatus::WaitingRelease {
-                available_from: ep
-                    .air_date_utc
-                    .as_deref()
-                    .and_then(|d| d.get(..10))
-                    .map(str::to_owned),
-            }
-        } else {
-            not_requested
-        };
+    // Sonarr searches a monitored episode of a monitored series, whatever
+    // its season says (an episode request leaves the season off). An
+    // unmonitored series is not searched: it can be requested again.
+    if !s.monitored || !ep.monitored {
+        return not_requested;
     }
-    if ep.monitored {
+    if ep.aired(now) {
         RequestStatus::Requested
     } else {
-        not_requested
+        RequestStatus::WaitingRelease {
+            available_from: ep
+                .air_date_utc
+                .as_deref()
+                .and_then(|d| d.get(..10))
+                .map(str::to_owned),
+        }
     }
 }
 
@@ -237,13 +227,7 @@ async fn fetch(svc: &RequestService, title: &TitleRef) -> Result<RequestStatus, 
                 return Err(ArrError::Unexpected);
             };
             let Some(series) = sonarr::series(&arr, tvdb, STATUS_TIMEOUT).await? else {
-                return Ok(episode_status(
-                    None,
-                    season,
-                    None,
-                    &[],
-                    jiff::Timestamp::now(),
-                ));
+                return Ok(episode_status(None, None, &[], jiff::Timestamp::now()));
             };
             let (episodes, queue) = tokio::try_join!(
                 sonarr::episodes(&arr, series.id, season, STATUS_TIMEOUT),
@@ -252,7 +236,6 @@ async fn fetch(svc: &RequestService, title: &TitleRef) -> Result<RequestStatus, 
             let episode = episodes.iter().find(|e| Some(e.number) == title.episode);
             Ok(episode_status(
                 Some(&series),
-                season,
                 episode,
                 &queue,
                 jiff::Timestamp::now(),
@@ -421,7 +404,7 @@ mod tests {
 
     #[test]
     fn series_not_in_sonarr_is_requestable() {
-        assert_eq!(episode_status(None, 1, None, &[], now()), requestable());
+        assert_eq!(episode_status(None, None, &[], now()), requestable());
     }
 
     #[test]
@@ -429,7 +412,7 @@ mod tests {
         let s = series(false, true);
         let ep = episode(false, false, PAST);
         assert_eq!(
-            episode_status(Some(&s), 1, Some(&ep), &[], now()),
+            episode_status(Some(&s), Some(&ep), &[], now()),
             requestable()
         );
     }
@@ -442,7 +425,7 @@ mod tests {
         s.monitored = false;
         let ep = episode(false, true, PAST);
         assert_eq!(
-            episode_status(Some(&s), 1, Some(&ep), &[], now()),
+            episode_status(Some(&s), Some(&ep), &[], now()),
             requestable()
         );
     }
@@ -450,7 +433,7 @@ mod tests {
     #[test]
     fn unknown_episode_is_requestable() {
         assert_eq!(
-            episode_status(Some(&series(true, false)), 1, None, &[], now()),
+            episode_status(Some(&series(true, false)), None, &[], now()),
             requestable()
         );
     }
@@ -462,7 +445,6 @@ mod tests {
         assert_eq!(
             episode_status(
                 Some(&s),
-                1,
                 Some(&ep),
                 &[
                     queue_item("downloading", Some(10)),
@@ -479,7 +461,6 @@ mod tests {
         assert_eq!(
             episode_status(
                 Some(&s),
-                1,
                 Some(&ep),
                 &[queue_item("importing", Some(11))],
                 now()
@@ -490,7 +471,6 @@ mod tests {
         assert_eq!(
             episode_status(
                 Some(&s),
-                1,
                 Some(&ep),
                 &[queue_item("downloading", Some(10))],
                 now()
@@ -503,7 +483,7 @@ mod tests {
     fn episode_with_file_is_available_soon() {
         let s = series(true, false);
         assert_eq!(
-            episode_status(Some(&s), 1, Some(&episode(true, true, PAST)), &[], now()),
+            episode_status(Some(&s), Some(&episode(true, true, PAST)), &[], now()),
             RequestStatus::AvailableSoon
         );
     }
@@ -512,26 +492,20 @@ mod tests {
     fn episode_unaired_and_monitored_waits() {
         let s = series(true, false);
         assert_eq!(
-            episode_status(Some(&s), 1, Some(&episode(false, true, FUTURE)), &[], now()),
+            episode_status(Some(&s), Some(&episode(false, true, FUTURE)), &[], now()),
             RequestStatus::WaitingRelease {
                 available_from: Some("2027-01-15".into())
             }
         );
         assert_eq!(
-            episode_status(Some(&s), 1, Some(&episode(false, true, None)), &[], now()),
+            episode_status(Some(&s), Some(&episode(false, true, None)), &[], now()),
             RequestStatus::WaitingRelease {
                 available_from: None
             }
         );
         // Unaired and not monitored: request entries.
         assert_eq!(
-            episode_status(
-                Some(&s),
-                1,
-                Some(&episode(false, false, FUTURE)),
-                &[],
-                now()
-            ),
+            episode_status(Some(&s), Some(&episode(false, false, FUTURE)), &[], now()),
             requestable()
         );
     }
@@ -540,7 +514,7 @@ mod tests {
     fn aired_monitored_episode_is_requested() {
         let s = series(true, false);
         assert_eq!(
-            episode_status(Some(&s), 1, Some(&episode(false, true, PAST)), &[], now()),
+            episode_status(Some(&s), Some(&episode(false, true, PAST)), &[], now()),
             RequestStatus::Requested
         );
     }
@@ -549,7 +523,57 @@ mod tests {
     fn season_monitored_episode_not_is_requestable() {
         let s = series(true, false);
         assert_eq!(
-            episode_status(Some(&s), 1, Some(&episode(false, false, PAST)), &[], now()),
+            episode_status(Some(&s), Some(&episode(false, false, PAST)), &[], now()),
+            requestable()
+        );
+    }
+
+    #[test]
+    fn requested_episode_of_an_unmonitored_season_shows_its_state() {
+        // After an episode request: series on, season 1 off, episode on.
+        let s = series(false, false);
+        let ep = episode(false, true, PAST);
+        assert_eq!(
+            episode_status(Some(&s), Some(&ep), &[], now()),
+            RequestStatus::Requested
+        );
+        assert_eq!(
+            episode_status(
+                Some(&s),
+                Some(&ep),
+                &[queue_item("downloading", Some(11))],
+                now()
+            ),
+            RequestStatus::Downloading {
+                progress: 45,
+                time_left: Some("00:12:00".into()),
+                eta: Some("2026-12-03T12:12:00Z".into())
+            }
+        );
+        assert_eq!(
+            episode_status(Some(&s), Some(&episode(true, true, PAST)), &[], now()),
+            RequestStatus::AvailableSoon
+        );
+        assert_eq!(
+            episode_status(Some(&s), Some(&episode(false, true, FUTURE)), &[], now()),
+            RequestStatus::WaitingRelease {
+                available_from: Some("2027-01-15".into())
+            }
+        );
+        // Loading or there counts in a paused series too.
+        let mut paused = series(false, false);
+        paused.monitored = false;
+        assert_eq!(
+            episode_status(
+                Some(&paused),
+                Some(&ep),
+                &[queue_item("importing", Some(11))],
+                now()
+            ),
+            RequestStatus::Importing
+        );
+        assert_eq!(
+            episode_status(Some(&paused), Some(&ep), &[], now()),
             requestable()
         );
     }

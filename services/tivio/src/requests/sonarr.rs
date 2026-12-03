@@ -1,10 +1,11 @@
 //! Series in Sonarr: state and request of one season or one episode.
 //!
 //! A series that is already there goes back whole (`PUT /series` with the
-//! object as read): the profile tag is added, the series itself is
-//! monitored and, for a season request, that season is switched on. Its
-//! quality profile, folder and other seasons stay as they are. An episode
-//! request switches on that one episode only (`PUT /episode/monitor`).
+//! object as read): the profile tag is added and, for a season request, the
+//! series itself and that season are switched on. Its quality profile,
+//! folder and other seasons stay as they are. An episode request switches
+//! on that one episode only (`PUT /episode/monitor`) and never the series:
+//! an unmonitored (paused) series stays paused.
 
 use std::time::Duration;
 
@@ -86,8 +87,9 @@ impl Episode {
     }
 }
 
-/// How often, and how far apart, the episodes of a series just added are
-/// looked for: Sonarr fills them in the background after the add.
+/// How often, and how far apart, a series just added is looked at: Sonarr
+/// refreshes it (fills its episodes, then applies the add options) in a
+/// `RefreshSeries` command in the background after the add.
 const EPISODE_WAIT_TRIES: u32 = 20;
 const EPISODE_WAIT_STEP: Duration = Duration::from_millis(1500);
 
@@ -174,8 +176,11 @@ pub async fn request_episode(
     }
     match add_series(arr, svc, tvdb, tag_id, None).await? {
         Added::New(id) => {
+            // The add options, applied at the end of the refresh, set the
+            // episodes' monitoring: switching one on before would be undone.
+            wait_for_refresh(arr, id).await?;
             let ep = wait_for_episode(arr, id, season, number).await?;
-            episode_request(arr, id, &ep).await
+            episode_request(arr, id, &ep, true).await
         }
         Added::Exists(s) => episode_existing(arr, s, season, number, tag_id).await,
     }
@@ -258,15 +263,26 @@ async fn add_series(
     }
 }
 
-/// Writes the series back whole: monitored, with `tag_id` added to its tags
-/// and, if given, `season` switched on. Nothing else changes.
+/// Writes the series back whole with `tag_id` added to its tags and, if
+/// `season` is given, the series and that season switched on. Nothing else
+/// changes. Without `season` and with the tag already there nothing is
+/// written.
 async fn put_series(
     arr: &Arr,
     mut raw: Value,
     tag_id: i32,
     season: Option<u32>,
 ) -> Result<(), ArrError> {
-    raw["monitored"] = json!(true);
+    let has_tag = raw
+        .get("tags")
+        .and_then(Value::as_array)
+        .is_some_and(|tags| tags.iter().any(|t| t.as_i64() == Some(i64::from(tag_id))));
+    if season.is_none() && has_tag {
+        return Ok(());
+    }
+    if season.is_some() {
+        raw["monitored"] = json!(true);
+    }
     if let Some(seasons) = raw.get_mut("seasons").and_then(Value::as_array_mut) {
         for s in seasons {
             let number = s.get("seasonNumber").and_then(Value::as_u64);
@@ -349,7 +365,50 @@ async fn episode_existing(
         .into_iter()
         .find(|e| e.number == number)
         .ok_or(ArrError::Unexpected)?;
-    episode_request(arr, s.id, &ep).await
+    episode_request(arr, s.id, &ep, false).await
+}
+
+/// Whether `command` (an entry of `GET /command`) is a refresh of series
+/// `series_id` that is waiting or running. Sonarr v3 names one series in
+/// `body.seriesId`, v4 a list in `body.seriesIds`.
+fn refreshing(command: &Value, series_id: i64) -> bool {
+    let name = command.get("name").and_then(Value::as_str);
+    let status = command.get("status").and_then(Value::as_str);
+    let body = command.get("body");
+    let this_series = body.and_then(|b| b.get("seriesId")).and_then(Value::as_i64)
+        == Some(series_id)
+        || body
+            .and_then(|b| b.get("seriesIds"))
+            .and_then(Value::as_array)
+            .is_some_and(|ids| ids.iter().any(|i| i.as_i64() == Some(series_id)));
+    name == Some("RefreshSeries") && matches!(status, Some("queued" | "started")) && this_series
+}
+
+/// Waits until no refresh of the series just added is waiting or running
+/// (at most [`EPISODE_WAIT_TRIES`] reads, [`EPISODE_WAIT_STEP`] apart).
+/// Past that it goes on: the episode is checked again after it is switched
+/// on ([`episode_request`]).
+async fn wait_for_refresh(arr: &Arr, series_id: i64) -> Result<(), ArrError> {
+    for attempt in 0..EPISODE_WAIT_TRIES {
+        if attempt > 0 {
+            tokio::time::sleep(EPISODE_WAIT_STEP).await;
+        }
+        let commands: Vec<Value> = arr.get("command", &[], READ_TIMEOUT).await?;
+        if !commands.iter().any(|c| refreshing(c, series_id)) {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+async fn monitor_episode(arr: &Arr, id: i64) -> Result<(), ArrError> {
+    arr.send_ignoring_body(
+        Method::PUT,
+        "episode/monitor",
+        &json!({"episodeIds": [id], "monitored": true}),
+        WRITE_TIMEOUT,
+    )
+    .await
 }
 
 /// The episode of a series just added, once Sonarr has filled its episodes
@@ -373,23 +432,29 @@ async fn wait_for_episode(
 }
 
 /// Switches on and searches the one episode `ep` (nothing when it has its
-/// file; no search while it is in the queue).
+/// file; no search while it is in the queue). `recheck` (a series just
+/// added): reads the episode again after switching it on and switches it on
+/// once more if Sonarr's add options reset it meanwhile.
 async fn episode_request(
     arr: &Arr,
     series_id: i64,
     ep: &Episode,
+    recheck: bool,
 ) -> Result<RequestResult, ArrError> {
     if ep.has_file {
         return Ok(RequestResult::AlreadyAvailable);
     }
     if !ep.monitored {
-        arr.send_ignoring_body(
-            Method::PUT,
-            "episode/monitor",
-            &json!({"episodeIds": [ep.id], "monitored": true}),
-            WRITE_TIMEOUT,
-        )
-        .await?;
+        monitor_episode(arr, ep.id).await?;
+        if recheck {
+            let reset = episodes(arr, series_id, ep.season, READ_TIMEOUT)
+                .await?
+                .iter()
+                .any(|e| e.id == ep.id && !e.monitored);
+            if reset {
+                monitor_episode(arr, ep.id).await?;
+            }
+        }
     }
     let downloading = queue(arr, series_id, READ_TIMEOUT)
         .await?

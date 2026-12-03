@@ -619,8 +619,58 @@ async fn mount_episode_writes(server: &MockServer, queue: Value) {
         .await;
 }
 
-#[tokio::test]
-async fn sonarr_episode_of_new_series_monitors_only_that_episode() {
+/// Sonarr after adding series 3: its `RefreshSeries` is still running at
+/// the first `GET /command`, then completed. The first read of season 2
+/// finds no episodes yet; then episode 21's monitoring follows `PUT
+/// /episode/monitor`, except that the first `resets` of them are undone
+/// (the add options landing after them).
+async fn mount_new_series_state(server: &MockServer, resets: usize) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    get("command")
+        .respond_with(ok(json!([
+            {"name":"RefreshSeries","status":"started","body":{"seriesId":3}},
+            {"name":"RefreshSeries","status":"started","body":{"seriesId":4}}
+        ])))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(server)
+        .await;
+    get("command")
+        .respond_with(ok(json!([
+            {"name":"RefreshSeries","status":"completed","body":{"seriesIds":[3]}},
+            {"name":"RefreshSeries","status":"started","body":{"seriesIds":[4]}}
+        ])))
+        .mount(server)
+        .await;
+    let reads = Arc::new(AtomicUsize::new(0));
+    let puts = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&puts);
+    get("episode")
+        .and(query_param("seriesId", "3"))
+        .and(query_param("seasonNumber", "2"))
+        .respond_with(move |_: &wiremock::Request| {
+            if reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                return ok(json!([]));
+            }
+            let mut eps = season_two_episodes();
+            eps[1]["monitored"] = json!(seen.load(Ordering::SeqCst) > resets);
+            ok(eps)
+        })
+        .mount(server)
+        .await;
+    write("PUT", "episode/monitor")
+        .respond_with(move |_: &wiremock::Request| {
+            puts.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(202)
+        })
+        .with_priority(1)
+        .mount(server)
+        .await;
+}
+
+/// Requests S02E02 of the new series 3 (see [`mount_new_series_state`]).
+async fn episode_of_new_series(resets: usize) -> MockServer {
     let server = MockServer::start().await;
     get("series")
         .and(query_param("tvdbId", "334824"))
@@ -643,27 +693,53 @@ async fn sonarr_episode_of_new_series_monitors_only_that_episode() {
         .expect(0)
         .mount(&server)
         .await;
-    // Sonarr fills the episodes after the add: the first read finds none.
-    get("episode")
-        .and(query_param("seriesId", "3"))
-        .and(query_param("seasonNumber", "2"))
-        .respond_with(ok(json!([])))
-        .up_to_n_times(1)
-        .with_priority(1)
-        .mount(&server)
-        .await;
-    get("episode")
-        .and(query_param("seriesId", "3"))
-        .and(query_param("seasonNumber", "2"))
-        .respond_with(ok(season_two_episodes()))
-        .mount(&server)
-        .await;
+    mount_new_series_state(&server, resets).await;
     mount_episode_writes(&server, json!([])).await;
     let a = arr(ServiceKind::Sonarr, &server.uri());
     let r = sonarr::request_episode(&a, &sonarr_svc(&server.uri()), 334824, 2, 2, TAG)
         .await
         .unwrap();
     assert_eq!(r, RequestResult::Requested);
+    server
+}
+
+/// Index of the last request `verb p` (`first`: the first one).
+async fn position(server: &MockServer, verb: &str, p: &str, first: bool) -> usize {
+    let full = format!("/api/v3/{p}");
+    let requests = server.received_requests().await.unwrap();
+    let mut hits = requests
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.method.as_str() == verb && r.url.path() == full)
+        .map(|(i, _)| i);
+    if first { hits.next() } else { hits.next_back() }.unwrap()
+}
+
+#[tokio::test]
+async fn sonarr_episode_of_new_series_waits_for_the_refresh_and_re_monitors() {
+    let server = episode_of_new_series(1).await;
+    // Switched on only after the refresh, again after the reset.
+    assert!(
+        position(&server, "GET", "command", false).await
+            < position(&server, "PUT", "episode/monitor", true).await
+    );
+    assert_eq!(
+        bodies(&server, "PUT", "episode/monitor").await,
+        vec![json!({"episodeIds":[21],"monitored":true}); 2]
+    );
+    assert_eq!(
+        bodies(&server, "POST", "command").await,
+        vec![json!({"name":"EpisodeSearch","episodeIds":[21]})]
+    );
+}
+
+#[tokio::test]
+async fn sonarr_episode_of_new_series_monitors_only_that_episode() {
+    let server = episode_of_new_series(0).await;
+    assert!(
+        position(&server, "GET", "command", false).await
+            < position(&server, "PUT", "episode/monitor", true).await
+    );
 
     let posted = bodies(&server, "POST", "series").await;
     let body = &posted[0];
@@ -723,10 +799,9 @@ async fn sonarr_episode_of_existing_series_keeps_its_seasons() {
         .unwrap();
     assert_eq!(r, RequestResult::Requested);
 
-    // The whole object went back: monitored and the tag added, the seasons
-    // exactly as they were (season 2 stays off).
+    // The whole object went back with only the tag added: the paused
+    // series stays paused, the seasons exactly as they were.
     let mut expected = existing_series();
-    expected["monitored"] = json!(true);
     expected["tags"] = json!([5, 7]);
     assert_eq!(bodies(&server, "PUT", "series").await, vec![expected]);
     assert_eq!(
@@ -783,4 +858,43 @@ async fn sonarr_episode_available_or_downloading_is_not_searched() {
         .await
         .unwrap_err();
     assert!(matches!(e, ArrError::Unexpected), "{e:?}");
+}
+
+#[tokio::test]
+async fn sonarr_episode_of_paused_series_with_tag_writes_no_series() {
+    let server = MockServer::start().await;
+    let mut tagged = existing_series();
+    tagged["tags"] = json!([5, 7]);
+    get("series")
+        .respond_with(ok(json!([tagged])))
+        .mount(&server)
+        .await;
+    get("tag")
+        .respond_with(ok(json!([{"id":7,"label":TAG}])))
+        .mount(&server)
+        .await;
+    write("PUT", "series")
+        .respond_with(ResponseTemplate::new(202))
+        .expect(0)
+        .mount(&server)
+        .await;
+    get("episode")
+        .and(query_param("seasonNumber", "2"))
+        .respond_with(ok(season_two_episodes()))
+        .mount(&server)
+        .await;
+    mount_episode_writes(&server, json!([])).await;
+    let a = arr(ServiceKind::Sonarr, &server.uri());
+    let r = sonarr::request_episode(&a, &sonarr_svc(&server.uri()), 334824, 2, 2, TAG)
+        .await
+        .unwrap();
+    assert_eq!(r, RequestResult::Requested);
+    assert_eq!(
+        bodies(&server, "PUT", "episode/monitor").await,
+        vec![json!({"episodeIds":[21],"monitored":true})]
+    );
+    assert_eq!(
+        bodies(&server, "POST", "command").await,
+        vec![json!({"name":"EpisodeSearch","episodeIds":[21]})]
+    );
 }

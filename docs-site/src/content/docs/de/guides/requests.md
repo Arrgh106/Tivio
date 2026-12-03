@@ -103,10 +103,13 @@ hat, erscheint der Titel meist innerhalb etwa einer Minute.
 
 Die Texte folgen der Sprache des Profils (Deutsch oder Englisch, andere
 Sprachen bekommen Englisch). Bei einer Serie zeigt der Stand die **geöffnete
-Folge**: Ist diese Folge (in einer überwachten Staffel) schon überwacht,
-siehst du den Stand statt der Anfrage-Einträge. Ist die Serie selbst in
-Sonarr nicht überwacht, sucht Sonarr nichts; dann gibt es wieder
-Anfrage-Einträge, und die Anfrage schaltet die Überwachung der Serie ein.
+Folge**: Ist diese Folge schon überwacht (auch in einer sonst nicht
+überwachten Staffel), wird sie geladen oder ist sie da, siehst du den Stand
+statt der Anfrage-Einträge. Ist die Serie selbst in Sonarr nicht überwacht,
+sucht Sonarr nichts; dann gibt es wieder Anfrage-Einträge. **Staffel N
+anfragen** schaltet dann die Überwachung der Serie ein, **Folge N anfragen**
+nicht: Eine pausierte Serie bleibt pausiert, nur die Folge wird überwacht
+und einmal gesucht.
 
 **Folge N anfragen** lässt Sonarr nur diese eine Folge überwachen und suchen.
 Kennt Sonarr die Serie noch nicht, legt Tivio sie mit lauter nicht

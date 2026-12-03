@@ -455,6 +455,11 @@ async fn sonarr_without_series(server: &MockServer, adds: u64, delay: Duration) 
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 9})))
         .mount(server)
         .await;
+    // The refresh after the add is done.
+    api(ServiceKind::Sonarr, "GET", "command")
+        .respond_with(ok(json!([])))
+        .mount(server)
+        .await;
 }
 
 /// The bodies of the commands Sonarr received.
@@ -1929,7 +1934,8 @@ fn season_request_path(p: ProfileRef, key: &str, season: u32) -> String {
 
 /// The series is in Sonarr, its season and episode monitored, but the
 /// series itself is not: Sonarr searches nothing, so the page offers the
-/// request (not "requested"), and the request monitors the series.
+/// request (not "requested"). The episode request leaves the series
+/// paused, the season request monitors it.
 #[tokio::test]
 async fn unmonitored_series_offers_request_entries() {
     let Some((url, pool, app, _tmdb)) = setup("unmonitored_series_offers_request_entries").await
@@ -1971,13 +1977,22 @@ async fn unmonitored_series_offers_request_entries() {
     assert_eq!(marker(&list[0])["state"], "requestable");
 
     let requested = json!({"state": "requested", "label": "Requested – searching"});
+    // The episode request leaves the paused series paused (only its tag).
     assert_eq!(
         post_json(&app, &url_path(&marker(&list[0])["requestUrl"])).await,
         requested
     );
-    let series = series.lock().unwrap().clone();
-    assert_eq!(series["monitored"], true, "{series}");
-    assert_eq!(series["seasons"][0]["monitored"], true, "{series}");
+    let after = series.lock().unwrap().clone();
+    assert_eq!(after["monitored"], false, "{after}");
+    assert_eq!(after["tags"], json!([1]), "{after}");
+    // The season request switches it on.
+    assert_eq!(
+        post_json(&app, &url_path(&marker(&list[1])["requestUrl"])).await,
+        requested
+    );
+    let after = series.lock().unwrap().clone();
+    assert_eq!(after["monitored"], true, "{after}");
+    assert_eq!(after["seasons"][0]["monitored"], true, "{after}");
 }
 
 /// Two requests of one series at once (two profiles, two seasons): Sonarr's `GET /series` is slow, so done at
