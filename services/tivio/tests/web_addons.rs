@@ -293,6 +293,8 @@ async fn addon_list_shows_tivio_fixed_on_top() {
     let at = html.find("data-menu-fab").expect("menu fab");
     let tag = &html[html[..at].rfind('<').unwrap()..at + html[at..].find('>').unwrap()];
     assert!(tag.contains(r#"popovertarget="sidebar""#), "{tag}");
+    // It is the only opener: no second menu button next to the page title.
+    assert!(!html.contains(r#"class="menu-button""#), "{html}");
 }
 
 #[tokio::test]
