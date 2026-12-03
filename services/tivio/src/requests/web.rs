@@ -36,7 +36,7 @@ use super::clips::{self, Clip};
 use super::entries::label;
 use super::guard::{self, Claim, Outcome};
 use super::lang::lang_from_code;
-use super::link::{RequestKind, RequestTarget, open_request};
+use super::link::{RequestKind, RequestTarget, open_request, page_scopes};
 use super::status::{RequestStatus, STATUS_TIMEOUT, TitleRef, current_status, status_json};
 use crate::AppState;
 use crate::addon::{parse_id, profile_for_key, search_sources, unix_now};
@@ -268,9 +268,34 @@ async fn arr_status(
         };
         Some(current_status(state, svc, &title).await)
     };
-    match tokio::time::timeout(STATUS_TIMEOUT, status).await {
+    let status = match tokio::time::timeout(STATUS_TIMEOUT, status).await {
         Ok(Some(status)) => status,
         _ => unknown,
+    };
+    unless_requesting(state, profile, tmdb, season, status)
+}
+
+/// `status`, but `Requested` instead of requestable while `profile` has a
+/// request of the page running or done within the lock window (Radarr or
+/// Sonarr may not show it yet).
+pub(crate) fn unless_requesting(
+    state: &AppState,
+    profile: ProfileRef,
+    tmdb: u64,
+    season: Option<u32>,
+    status: RequestStatus,
+) -> RequestStatus {
+    if !matches!(status, RequestStatus::Requestable { .. }) {
+        return status;
+    }
+    let now = Instant::now();
+    let requesting = page_scopes(tmdb, season)
+        .iter()
+        .any(|scope| state.requests.guard.is_requesting(profile, scope, now));
+    if requesting {
+        RequestStatus::Requested
+    } else {
+        status
     }
 }
 

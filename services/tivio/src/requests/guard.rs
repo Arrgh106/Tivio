@@ -126,6 +126,25 @@ impl Guard {
         Claim::Fresh(tx)
     }
 
+    /// Whether `scope` of `profile` is being requested: an action runs, or
+    /// one within [`LOCK_WINDOW`] requested it (outcome `Requested` or
+    /// `AlreadyDownloading`). Read only; a failed or abandoned action does
+    /// not count.
+    pub fn is_requesting(&self, profile: ProfileRef, scope: &str, now: Instant) -> bool {
+        let locks = lock(&self.locks);
+        let Some((since, rx)) = locks.get(&(profile, scope.to_owned())) else {
+            return false;
+        };
+        if expired(*since, now, LOCK_WINDOW) {
+            return false;
+        }
+        match *rx.borrow() {
+            // Running while its sender lives.
+            None => rx.has_changed().is_ok(),
+            Some(outcome) => matches!(outcome, Outcome::Requested | Outcome::AlreadyDownloading),
+        }
+    }
+
     /// Frees the lock of `scope` (the action did not happen).
     pub fn release(&self, profile: ProfileRef, scope: &str) {
         lock(&self.locks).remove(&(profile, scope.to_owned()));
@@ -175,6 +194,37 @@ impl Guard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requesting_while_running_or_requested() {
+        let g = Guard::default();
+        let p = profile(1);
+        let t0 = Instant::now();
+        assert!(!g.is_requesting(p, "movie:1", t0));
+        let Claim::Fresh(tx) = g.claim(p, "movie:1", t0) else {
+            panic!("fresh claim expected");
+        };
+        assert!(g.is_requesting(p, "movie:1", t0));
+        assert!(!g.is_requesting(p, "movie:2", t0));
+        assert!(!g.is_requesting(profile(2), "movie:1", t0));
+        tx.send(Some(Outcome::Requested)).unwrap();
+        assert!(g.is_requesting(p, "movie:1", t0 + ms(1000)));
+        assert!(!g.is_requesting(p, "movie:1", t0 + LOCK_WINDOW));
+        // Failed, already available, abandoned: not requesting.
+        for outcome in [Outcome::Failed, Outcome::AlreadyAvailable] {
+            let Claim::Fresh(tx) = g.claim(p, "movie:3", t0) else {
+                panic!("fresh claim expected");
+            };
+            tx.send(Some(outcome)).unwrap();
+            assert!(!g.is_requesting(p, "movie:3", t0));
+            g.release(p, "movie:3");
+        }
+        let Claim::Fresh(tx) = g.claim(p, "movie:4", t0) else {
+            panic!("fresh claim expected");
+        };
+        drop(tx);
+        assert!(!g.is_requesting(p, "movie:4", t0));
+    }
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)

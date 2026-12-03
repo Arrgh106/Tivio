@@ -311,6 +311,7 @@ async fn request_entries(
         Ok(None) => return Vec::new(),
         Err(_) => RequestStatus::Requestable { whole_series: true },
     };
+    let status = crate::requests::web::unless_requesting(state, profile, tmdb, season, status);
     let name = name.ok().flatten().map(|meta| meta.title);
     let ctx = EntryContext {
         public_url: &state.config.public_url,

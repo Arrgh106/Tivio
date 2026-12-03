@@ -131,10 +131,11 @@ Apps must still accept every state in both places (see
    `POST requestUrl` tries again).
 8. **On `rate_limited`:** show the label; another tap will not help for up
    to an hour.
-9. **Right after a `POST` answered `requested`**, `statusUrl` may still
-   report `requestable` for up to about 30 seconds while Radarr/Sonarr adds
-   the title in the background. Keep showing "requested" in that time
-   instead of switching back to the button.
+9. **After a `POST` answered `requested`**, `statusUrl` (and the stream
+   list) report `requested` even while Radarr/Sonarr is still adding the
+   title in the background, so the button does not come back. Apps may
+   still debounce the button against double taps; a second `POST` is
+   harmless anyway (see below).
 10. **When `statusUrl` reports `requestable` and the app holds no
     `requestUrl`** (the page was a status entry before), reload the stream
     list to get fresh request entries.
@@ -205,6 +206,10 @@ GET https://tivio.example/addon/KEY/anfrage-stand/BLOB_STATUS
   A failing source does not change the answer; the state then comes from
   Radarr/Sonarr. If Radarr/Sonarr does not answer within 2 seconds the
   answer is `requestable`.
+- While a request of this profile for the page (the movie, the episode's
+  season or the whole series) is running, or was answered `requested` (or
+  already downloading) within the last 10 minutes, the answer is
+  `requested` instead of `requestable`. The stream list does the same.
 - `200` with `Content-Type: application/json` and
   `Cache-Control: no-store`; same fields as the `POST` answer.
 - `404` with an empty body in the same cases as for `POST` (invalid,

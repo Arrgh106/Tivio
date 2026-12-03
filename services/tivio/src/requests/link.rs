@@ -64,6 +64,15 @@ impl RequestTarget {
     }
 }
 
+/// The request scopes ([`RequestTarget::scope`]) that cover a page: a
+/// movie's, or for an episode its season's and the whole series'.
+pub fn page_scopes(tmdb: u64, season: Option<u32>) -> Vec<String> {
+    match season {
+        None => vec![format!("movie:{tmdb}")],
+        Some(s) => vec![format!("season:{tmdb}:{s}"), format!("series:{tmdb}")],
+    }
+}
+
 /// AAD of a request link: binds it to the add-on key it was issued for.
 fn request_aad(key: &str) -> String {
     format!("tivio-request:{}", crate::crypto::hash_addon_key(key))
@@ -170,6 +179,11 @@ mod tests {
         assert_eq!(scope(RequestKind::Season), "season:1399:1");
         assert_eq!(scope(RequestKind::Series), "series:1399");
         assert_eq!(scope(RequestKind::Status), "status:series/tmdb:1399:1:2");
+        assert_eq!(
+            page_scopes(1399, Some(1)),
+            vec![scope(RequestKind::Season), scope(RequestKind::Series)]
+        );
+        assert_eq!(page_scopes(1399, None), vec![scope(RequestKind::Movie)]);
     }
 
     #[test]

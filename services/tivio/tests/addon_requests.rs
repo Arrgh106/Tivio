@@ -1680,3 +1680,42 @@ async fn get_on_request_url_still_plays_the_fallback_clip() {
     assert_eq!(headers[header::CONTENT_TYPE], "video/mp4");
     assert_eq!(body, clips::bytes(Clip::Requested, Lang::En));
 }
+
+#[tokio::test]
+async fn running_request_reports_requested_not_requestable() {
+    let Some((url, pool, app, _tmdb)) =
+        setup("running_request_reports_requested_not_requestable").await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = MockServer::start().await;
+    radarr_without_movie(&radarr).await;
+    radarr_adds(&radarr, Duration::from_secs(7), 1).await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+    let entry = streams(&app, &key, "movie", UNKNOWN).await.remove(0);
+    let request_url = url_path(&marker(&entry)["requestUrl"]);
+    let status_url = url_path(&marker(&entry)["statusUrl"]);
+
+    let start = tokio::time::Instant::now();
+    let requested = json!({"state": "requested", "label": "Requested – searching"});
+    assert_eq!(post_json(&app, &request_url).await, requested);
+    assert!(
+        start.elapsed() < Duration::from_millis(6500),
+        "{:?}",
+        start.elapsed()
+    );
+    // Radarr does not have it yet, the request still runs: requested.
+    assert!(request_audits(&pool, p).await.is_empty());
+    assert_eq!(get_json(&app, &status_url).await, requested);
+    let list = streams(&app, &key, "movie", UNKNOWN).await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(marker(&list[0])["state"], "requested");
+    assert!(marker(&list[0]).get("requestUrl").is_none());
+
+    // Done (Radarr's mock still lists nothing): still requested.
+    tokio::time::sleep_until(start + Duration::from_secs(8)).await;
+    assert_eq!(request_audits(&pool, p).await.len(), 1);
+    assert_eq!(get_json(&app, &status_url).await, requested);
+}
