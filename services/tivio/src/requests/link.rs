@@ -14,11 +14,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum RequestKind {
-    /// The test entry: only an audit entry, nothing reaches Radarr/Sonarr.
-    Test,
     Movie,
+    /// The season of the opened episode.
     Season,
+    /// The whole series (without specials).
     Series,
+    /// A status entry: never acts.
     Status,
 }
 
@@ -49,11 +50,10 @@ const CLOCK_SKEW_SECS: i64 = 5 * 60;
 
 impl RequestTarget {
     /// What one request is about, for the lock and the last clip:
-    /// `test:{i}`, `movie:{m}`, `season:{m}:{s}`, `series:{m}`, `status:{i}`.
+    /// `movie:{m}`, `season:{m}:{s}`, `series:{m}`, `status:{i}`.
     pub fn scope(&self) -> String {
         let m = self.m.unwrap_or(0);
         match self.k {
-            RequestKind::Test => format!("test:{}", self.i),
             RequestKind::Movie => format!("movie:{m}"),
             RequestKind::Season => format!("season:{m}:{}", self.s.unwrap_or(0)),
             RequestKind::Series => format!("series:{m}"),
@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn seal_open_roundtrip() {
-        let t = target(RequestKind::Test, NOW);
+        let t = target(RequestKind::Season, NOW);
         let blob = seal_request(&SECRET, "key-a", &t);
         assert!(
             blob.bytes()
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn other_key_cannot_open() {
-        let blob = seal_request(&SECRET, "key-a", &target(RequestKind::Test, NOW));
+        let blob = seal_request(&SECRET, "key-a", &target(RequestKind::Season, NOW));
         assert_eq!(open_request(&SECRET, "key-b", &blob, NOW), None);
         assert_eq!(open_request(&[4u8; 32], "key-a", &blob, NOW), None);
         let mut broken = blob.clone();
@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn expiry() {
         let open_at = |t: i64| {
-            let blob = seal_request(&SECRET, "k", &target(RequestKind::Test, t));
+            let blob = seal_request(&SECRET, "k", &target(RequestKind::Season, t));
             open_request(&SECRET, "k", &blob, NOW)
         };
         assert!(open_at(NOW - REQUEST_MAX_AGE_SECS).is_some());
@@ -151,7 +151,6 @@ mod tests {
     #[test]
     fn scope_forms() {
         let scope = |k| target(k, NOW).scope();
-        assert_eq!(scope(RequestKind::Test), "test:series/tmdb:1399:1:2");
         assert_eq!(scope(RequestKind::Movie), "movie:1399");
         assert_eq!(scope(RequestKind::Season), "season:1399:1");
         assert_eq!(scope(RequestKind::Series), "series:1399");

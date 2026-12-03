@@ -62,6 +62,14 @@ pub fn lang_code(lang: Lang) -> &'static str {
     }
 }
 
+/// TMDB's `language` for the entry's language (title names).
+pub fn tmdb_code(lang: Lang) -> &'static str {
+    match lang {
+        Lang::De => "de-DE",
+        Lang::En => "en-US",
+    }
+}
+
 /// The language of a code from [`lang_code`]; English for anything else.
 pub fn lang_from_code(code: &str) -> Lang {
     match code {

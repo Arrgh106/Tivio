@@ -52,7 +52,7 @@ type Lock = (Instant, watch::Receiver<Option<Outcome>>);
 
 /// The outcome behind [`Claim::Existing`]: at once when there is one, else
 /// as soon as the running action sends it, at most [`CLAIM_WAIT`]; `None`
-/// when it does not come (still running, or the action was cancelled).
+/// when it does not come (still running, or the action died).
 pub async fn await_outcome(mut rx: watch::Receiver<Option<Outcome>>) -> Option<Outcome> {
     if let Ok(Ok(outcome)) = tokio::time::timeout(CLAIM_WAIT, rx.wait_for(Option::is_some)).await {
         return *outcome;
@@ -105,8 +105,10 @@ impl Guard {
         }
     }
 
-    /// Claims the action for `scope` of `profile`; see [`Claim`]. A lock
-    /// whose action ended without an outcome (cancelled) is free again.
+    /// Claims the action for `scope` of `profile`; see [`Claim`]. The action
+    /// owns the sender until it has sent its outcome
+    /// ([`super::execute::run`]); a lock whose sender went without an
+    /// outcome (the action died) is free again.
     pub fn claim(&self, profile: ProfileRef, scope: &str, now: Instant) -> Claim {
         let mut locks = lock(&self.locks);
         let id = (profile, scope.to_owned());
@@ -202,29 +204,29 @@ mod tests {
     fn lock_returns_first_outcome_for_ten_minutes() {
         let g = Guard::default();
         let t0 = Instant::now();
-        let Claim::Fresh(tx) = g.claim(profile(1), "test:movie/tt1", t0) else {
+        let Claim::Fresh(tx) = g.claim(profile(1), "movie:1", t0) else {
             panic!("first claim must be fresh");
         };
         tx.send(Some(Outcome::Requested)).unwrap();
-        match g.claim(profile(1), "test:movie/tt1", t0 + ms(1000)) {
+        match g.claim(profile(1), "movie:1", t0 + ms(1000)) {
             Claim::Existing(rx) => assert_eq!(*rx.borrow(), Some(Outcome::Requested)),
             Claim::Fresh(_) => panic!("second claim must see the first"),
         }
         assert!(matches!(
-            g.claim(profile(1), "test:movie/tt1", t0 + LOCK_WINDOW + ms(1000)),
+            g.claim(profile(1), "movie:1", t0 + LOCK_WINDOW + ms(1000)),
             Claim::Fresh(_)
         ));
         assert!(matches!(
-            g.claim(profile(2), "test:movie/tt1", t0),
+            g.claim(profile(2), "movie:1", t0),
             Claim::Fresh(_)
         ));
         assert!(matches!(
-            g.claim(profile(1), "test:movie/tt2", t0),
+            g.claim(profile(1), "movie:2", t0),
             Claim::Fresh(_)
         ));
-        g.release(profile(1), "test:movie/tt2");
+        g.release(profile(1), "movie:2");
         assert!(matches!(
-            g.claim(profile(1), "test:movie/tt2", t0),
+            g.claim(profile(1), "movie:2", t0),
             Claim::Fresh(_)
         ));
     }
@@ -240,7 +242,7 @@ mod tests {
             Claim::Existing(rx) => assert_eq!(*rx.borrow(), None),
             Claim::Fresh(_) => panic!("in flight"),
         }
-        // An action that ended without an outcome (cancelled) frees the lock.
+        // An action that ended without an outcome (it died) frees the lock.
         drop(tx);
         assert!(matches!(g.claim(profile(1), "s", t0), Claim::Fresh(_)));
     }

@@ -1,30 +1,41 @@
-//! The request entry in the add-on's stream list and its link
-//! (`/addon/{key}/anfrage/{blob}.mp4`); for now the device test: the entry
-//! "Test request" only writes an audit entry.
+//! The request and status entries in the add-on's stream list and their
+//! links (`/addon/{key}/anfrage/{blob}.mp4`), against Radarr, Sonarr and
+//! TMDB as wiremock servers.
 
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, Source, SourceType, UserId};
 use tivio::i18n::Lang;
+use tivio::net::NetPolicy;
 use tivio::requests::arr::ServiceKind;
 use tivio::requests::clips::{self, Clip};
 use tivio::requests::guard::AUTOPLAY_GUARD;
 use tivio::requests::link::{RequestKind, RequestTarget, open_request, seal_request};
+use tivio::tmdb::Tmdb;
 use tower::ServiceExt;
 use wiremock::matchers::{any, header as header_is, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const KEY: [u8; 32] = common::SECRET_KEY;
 const PUBLIC_URL: &str = "https://tivio.example";
+/// No source has it; TMDB knows it as movie 603 and as series 1399.
 const UNKNOWN: &str = "tt999";
+const MOVIE_TMDB: u64 = 603;
+const SERIES_TMDB: u64 = 1399;
+const SERIES_TVDB: u64 = 121361;
+const RADARR_KEY: &str = "radarr-key";
+const SONARR_KEY: &str = "sonarr-key";
 
 fn profile(user_id: UserId, profile_index: i16) -> ProfileRef {
     ProfileRef {
@@ -68,11 +79,48 @@ async fn mount_plex(server: &MockServer, token: &str) {
         .await;
 }
 
-async fn setup(test: &str) -> Option<(String, PgPool, Router)> {
+/// TMDB: [`UNKNOWN`] is the movie "The Matrix" ([`MOVIE_TMDB`]) and the
+/// series "Game of Thrones" ([`SERIES_TMDB`], TVDB [`SERIES_TVDB`]).
+async fn mount_tmdb(server: &MockServer) {
+    let ok = |v: Value| ResponseTemplate::new(200).set_body_json(v);
+    Mock::given(method("GET"))
+        .and(path(format!("/3/find/{UNKNOWN}")))
+        .respond_with(ok(json!({
+            "movie_results": [{"id": MOVIE_TMDB, "title": "The Matrix"}],
+            "tv_results": [{"id": SERIES_TMDB, "name": "Game of Thrones"}],
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/movie/{MOVIE_TMDB}")))
+        .respond_with(ok(json!({"id": MOVIE_TMDB, "title": "The Matrix"})))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/tv/{SERIES_TMDB}")))
+        .respond_with(ok(json!({"id": SERIES_TMDB, "name": "Game of Thrones"})))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/tv/{SERIES_TMDB}/external_ids")))
+        .respond_with(ok(json!({"id": SERIES_TMDB, "tvdb_id": SERIES_TVDB})))
+        .mount(server)
+        .await;
+}
+
+/// Database, pool and app with TMDB at a mock (keep the server alive).
+async fn setup(test: &str) -> Option<(String, PgPool, Router, MockServer)> {
     let url = common::db_url(test)?;
     let pool = common::pool(&url).await;
-    let state = common::state(&url, "http://127.0.0.1:9").await;
-    Some((url, pool, tivio::app(state, Router::new())))
+    let tmdb = MockServer::start().await;
+    mount_tmdb(&tmdb).await;
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    state.tmdb = Arc::new(Tmdb::with_base_url(
+        None,
+        tmdb.uri().parse().unwrap(),
+        NetPolicy::AllowPrivate,
+    ));
+    Some((url, pool, tivio::app(state, Router::new()), tmdb))
 }
 
 async fn plex_source(pool: &PgPool, owner: UserId, name: &str, server: &MockServer) -> Source {
@@ -157,17 +205,27 @@ async fn request(
     (status, headers, body)
 }
 
-async fn streams(app: &Router, key: &str, kind: &str, id: &str) -> Vec<Value> {
+async fn streams_with(
+    app: &Router,
+    key: &str,
+    kind: &str,
+    id: &str,
+    headers: &[(header::HeaderName, &str)],
+) -> Vec<Value> {
     let (status, _, body) = request(
         app,
         Method::GET,
         &format!("/addon/{key}/stream/{kind}/{id}.json"),
-        &[],
+        headers,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let body: Value = serde_json::from_slice(&body).unwrap();
     body["streams"].as_array().unwrap().clone()
+}
+
+async fn streams(app: &Router, key: &str, kind: &str, id: &str) -> Vec<Value> {
+    streams_with(app, key, kind, id, &[]).await
 }
 
 /// The path of a request link (without the host).
@@ -180,35 +238,162 @@ fn link_path(entry: &Value) -> String {
         .to_owned()
 }
 
+/// The target sealed into an entry's link.
+fn target_of(entry: &Value, key: &str) -> RequestTarget {
+    let link = entry["url"].as_str().unwrap();
+    let blob = link
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .strip_suffix(".mp4")
+        .unwrap();
+    open_request(&KEY, key, blob, common::now()).unwrap()
+}
+
+fn marker(entry: &Value) -> &Value {
+    &entry["behaviorHints"]["tivioRequest"]
+}
+
 /// The services are one row per kind for the whole database: the tests
 /// that change them run one at a time.
 static SERVICE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Removes both services, then stores Radarr, `complete` or without the
-/// minimum availability. Nothing listens at its address: the test entry
-/// never calls it.
-async fn only_radarr(pool: &PgPool, complete: bool) {
+async fn clear_services(pool: &PgPool) {
     sqlx::query("DELETE FROM tivio.request_services")
         .execute(pool)
         .await
         .unwrap();
+}
+
+/// Stores the service `kind` at `url`, `complete` or without its quality
+/// profile.
+async fn save_service(pool: &PgPool, kind: ServiceKind, url: &str, complete: bool) {
+    let (api_key, root) = match kind {
+        ServiceKind::Radarr => (RADARR_KEY, "/movies"),
+        ServiceKind::Sonarr => (SONARR_KEY, "/tv"),
+    };
     db::requests::save_request_service(
         pool,
         &KEY,
         PUBLIC_URL,
         &Actor::Root,
-        ServiceKind::Radarr,
+        kind,
         db::requests::ServiceUpdate {
-            url: "http://127.0.0.1:9".to_owned(),
-            api_key: Some("radarr-key".to_owned()),
-            quality_profile_id: Some(4),
+            url: url.to_owned(),
+            api_key: Some(api_key.to_owned()),
+            quality_profile_id: complete.then_some(4),
             quality_profile_name: Some("HD".to_owned()),
-            root_folder_path: Some("/movies".to_owned()),
-            minimum_availability: complete.then(|| "released".to_owned()),
+            root_folder_path: Some(root.to_owned()),
+            minimum_availability: (kind == ServiceKind::Radarr).then(|| "released".to_owned()),
         },
     )
     .await
     .unwrap();
+}
+
+/// Only Radarr, at `server`.
+async fn only_radarr(pool: &PgPool, server: &MockServer, complete: bool) {
+    clear_services(pool).await;
+    save_service(pool, ServiceKind::Radarr, &server.uri(), complete).await;
+}
+
+/// Only Sonarr, at `server`.
+async fn only_sonarr(pool: &PgPool, server: &MockServer) {
+    clear_services(pool).await;
+    save_service(pool, ServiceKind::Sonarr, &server.uri(), true).await;
+}
+
+fn api(kind: ServiceKind, verb: &str, p: &str) -> wiremock::MockBuilder {
+    let key = match kind {
+        ServiceKind::Radarr => RADARR_KEY,
+        ServiceKind::Sonarr => SONARR_KEY,
+    };
+    Mock::given(method(verb))
+        .and(path(format!("/api/v3/{p}")))
+        .and(header_is("x-api-key", key))
+}
+
+fn ok(v: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(v)
+}
+
+async fn tags(kind: ServiceKind, server: &MockServer) {
+    api(kind, "GET", "tag")
+        .respond_with(ok(json!([])))
+        .mount(server)
+        .await;
+    api(kind, "POST", "tag")
+        .respond_with(ok(json!({"id": 5, "label": "tivio"})))
+        .mount(server)
+        .await;
+}
+
+/// Radarr without the movie: the state lookup finds nothing.
+async fn radarr_without_movie(server: &MockServer) {
+    api(ServiceKind::Radarr, "GET", "movie")
+        .and(query_param("tmdbId", MOVIE_TMDB.to_string()))
+        .respond_with(ok(json!([])))
+        .mount(server)
+        .await;
+}
+
+/// What adding the movie needs (tag, lookup); `POST /movie` answers after
+/// `delay` and is expected `times` times.
+async fn radarr_adds(server: &MockServer, delay: Duration, times: u64) {
+    tags(ServiceKind::Radarr, server).await;
+    api(ServiceKind::Radarr, "GET", "movie/lookup/tmdb")
+        .and(query_param("tmdbId", MOVIE_TMDB.to_string()))
+        .respond_with(ok(json!({"title": "The Matrix", "tmdbId": MOVIE_TMDB})))
+        .mount(server)
+        .await;
+    api(ServiceKind::Radarr, "POST", "movie")
+        .respond_with(
+            ResponseTemplate::new(201)
+                .set_body_json(json!({"id": 1}))
+                .set_delay(delay),
+        )
+        .expect(times)
+        .mount(server)
+        .await;
+}
+
+/// A Radarr that has nothing and adds the movie once.
+async fn radarr_requesting_once() -> MockServer {
+    let server = MockServer::start().await;
+    radarr_without_movie(&server).await;
+    radarr_adds(&server, Duration::ZERO, 1).await;
+    server
+}
+
+/// A Radarr that has nothing and must never add.
+async fn radarr_never_adding() -> MockServer {
+    let server = MockServer::start().await;
+    radarr_without_movie(&server).await;
+    radarr_adds(&server, Duration::ZERO, 0).await;
+    server
+}
+
+/// Sonarr without the series, adding it `adds` times.
+async fn sonarr_without_series(server: &MockServer, adds: u64) {
+    api(ServiceKind::Sonarr, "GET", "series")
+        .and(query_param("tvdbId", SERIES_TVDB.to_string()))
+        .respond_with(ok(json!([])))
+        .mount(server)
+        .await;
+    tags(ServiceKind::Sonarr, server).await;
+    api(ServiceKind::Sonarr, "GET", "series/lookup")
+        .and(query_param("term", format!("tvdb:{SERIES_TVDB}")))
+        .respond_with(ok(json!([{
+            "title": "Game of Thrones", "tvdbId": SERIES_TVDB,
+            "seasons": [{"seasonNumber": 0}, {"seasonNumber": 1}, {"seasonNumber": 2}]
+        }])))
+        .mount(server)
+        .await;
+    api(ServiceKind::Sonarr, "POST", "series")
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 3})))
+        .expect(adds)
+        .mount(server)
+        .await;
 }
 
 async fn set_right(pool: &PgPool, p: ProfileRef, on: bool) {
@@ -217,38 +402,42 @@ async fn set_right(pool: &PgPool, p: ProfileRef, on: bool) {
         .unwrap();
 }
 
-/// A new account whose profile 1 may request (no source).
+/// A new account whose profile 1 may request and has a TMDB key (no source).
 async fn requesting_profile(url: &str, pool: &PgPool) -> (ProfileRef, String) {
     let (a, _) = common::create_user(url).await;
     let p = profile(a, 1);
+    common::set_tmdb_key(url, a, 1, "tmdb-key").await;
     set_right(pool, p, true).await;
     let key = addon_key(pool, p).await;
     (p, key)
 }
 
-/// A new account whose profile 1 may request and has a Plex source (which
-/// lacks [`UNKNOWN`]): its add-on key stays when the right or the service
-/// goes. Keep the server alive.
-async fn requesting_profile_with_source(
+/// A new account whose profile 1 has a TMDB key and a Plex source (which
+/// lacks [`UNKNOWN`]), and may request if `right`: its add-on key stays
+/// when the right or the service goes. Keep the server alive.
+async fn profile_with_source(
     url: &str,
     pool: &PgPool,
     name: &str,
+    right: bool,
 ) -> (ProfileRef, String, MockServer) {
     let (a, _) = common::create_user(url).await;
+    common::set_tmdb_key(url, a, 1, "tmdb-key").await;
     let server = MockServer::start().await;
     mount_plex(&server, "TOK").await;
     let source = plex_source(pool, a, name, &server).await;
     let p = profile(a, 1);
     assign(pool, &source, p, "TOK").await;
-    set_right(pool, p, true).await;
+    set_right(pool, p, right).await;
     let key = addon_key(pool, p).await;
     (p, key, server)
 }
 
-async fn test_audits(pool: &PgPool, p: ProfileRef) -> Vec<(String, Value)> {
+/// Audit entries `request.*` of the account of `p`: action, target, details.
+async fn request_audits(pool: &PgPool, p: ProfileRef) -> Vec<(String, String, Value)> {
     sqlx::query_as(
-        "SELECT target, details FROM tivio.audit_log
-          WHERE action = 'request.test' AND actor_user_id = $1 ORDER BY id",
+        "SELECT action, target, details FROM tivio.audit_log
+          WHERE action LIKE 'request.%' AND actor_user_id = $1 ORDER BY id",
     )
     .bind(p.user_id)
     .fetch_all(pool)
@@ -257,77 +446,74 @@ async fn test_audits(pool: &PgPool, p: ProfileRef) -> Vec<(String, Value)> {
 }
 
 #[tokio::test]
-async fn test_entry_only_with_right_and_service_when_nothing_found() {
-    let Some((url, pool, app)) =
-        setup("test_entry_only_with_right_and_service_when_nothing_found").await
+async fn movie_not_in_radarr_gives_request_entry() {
+    let Some((url, pool, app, _tmdb)) = setup("movie_not_in_radarr_gives_request_entry").await
     else {
         return;
     };
     let _turn = SERVICE_LOCK.lock().await;
-    only_radarr(&pool, true).await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
     let (p, key) = requesting_profile(&url, &pool).await;
 
-    for (kind, id) in [("movie", UNKNOWN), ("series", "tt999:1:2")] {
-        let list = streams(&app, &key, kind, id).await;
-        assert_eq!(list.len(), 1, "{kind}/{id}: {list:?}");
-        let entry = &list[0];
-        assert_eq!(entry["name"], "Tivio");
-        assert_eq!(entry["title"], "Test request – tap to try");
-        let link = entry["url"].as_str().unwrap();
-        assert!(
-            link.starts_with(&format!("{PUBLIC_URL}/addon/{key}/anfrage/")),
-            "{link}"
-        );
-        assert!(link.ends_with(".mp4"), "{link}");
-        assert_eq!(entry["behaviorHints"], json!({}));
-        let blob = link
-            .rsplit('/')
-            .next()
-            .unwrap()
-            .strip_suffix(".mp4")
-            .unwrap();
-        let target = open_request(&KEY, &key, blob, common::now()).unwrap();
-        assert_eq!(target.k, RequestKind::Test);
-        assert_eq!(target.i, format!("{kind}/{id}"));
-        assert_eq!((target.u, target.p), (p.user_id, p.profile_index));
-        assert_eq!(target.l, "en");
-    }
-
-    // Without the right: nothing, also with a source that lacks the title.
-    let (b, _) = common::create_user(&url).await;
-    let server = MockServer::start().await;
-    mount_plex(&server, "TOK-B").await;
-    let source = plex_source(&pool, b, "ohne-recht", &server).await;
-    let other = profile(b, 1);
-    assign(&pool, &source, other, "TOK-B").await;
-    let other_key = addon_key(&pool, other).await;
-    assert_eq!(
-        streams(&app, &other_key, "movie", UNKNOWN).await,
-        Vec::<Value>::new()
+    let list = streams(&app, &key, "movie", UNKNOWN).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    let entry = &list[0];
+    assert_eq!(entry["name"], "Tivio");
+    assert_eq!(entry["title"], "Request movie\nThe Matrix");
+    let link = entry["url"].as_str().unwrap();
+    assert!(
+        link.starts_with(&format!("{PUBLIC_URL}/addon/{key}/anfrage/")),
+        "{link}"
     );
+    assert!(link.ends_with(".mp4"), "{link}");
+    assert_eq!(
+        entry["behaviorHints"],
+        json!({"tivioRequest": {
+            "version": 1, "kind": "movie", "state": "requestable", "label": "Request movie"
+        }})
+    );
+    let target = target_of(entry, &key);
+    assert_eq!(target.k, RequestKind::Movie);
+    assert_eq!(target.i, format!("movie/{UNKNOWN}"));
+    assert_eq!((target.m, target.s), (Some(MOVIE_TMDB), None));
+    assert_eq!((target.u, target.p), (p.user_id, p.profile_index));
+    assert_eq!(target.l, "en");
+
+    // A `tmdb:` id needs no mapping.
+    let list = streams(&app, &key, "movie", &format!("tmdb:{MOVIE_TMDB}")).await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["title"], "Request movie\nThe Matrix");
 }
 
 #[tokio::test]
-async fn no_test_entry_without_complete_service() {
-    let Some((url, pool, app)) = setup("no_test_entry_without_complete_service").await else {
+async fn no_entries_without_right() {
+    let Some((url, pool, app, _tmdb)) = setup("no_entries_without_right").await else {
         return;
     };
     let _turn = SERVICE_LOCK.lock().await;
-    only_radarr(&pool, true).await;
-    let (_, key) = requesting_profile(&url, &pool).await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key, _plex) = profile_with_source(&url, &pool, "ohne-recht", false).await;
+    assert_eq!(
+        streams(&app, &key, "movie", UNKNOWN).await,
+        Vec::<Value>::new()
+    );
+    set_right(&pool, p, true).await;
     assert_eq!(streams(&app, &key, "movie", UNKNOWN).await.len(), 1);
+}
 
-    // The profile keeps its key here only because it gets a source; without
-    // one its add-on row goes with the last complete service.
-    only_radarr(&pool, false).await;
-    let unknown_key = streams(&app, &key, "movie", UNKNOWN).await;
-    assert_eq!(unknown_key, Vec::<Value>::new());
-
-    // A profile with a source keeps its key: still no entry.
-    only_radarr(&pool, true).await;
-    let (_, key, _server) = requesting_profile_with_source(&url, &pool, "unvollstaendig").await;
+#[tokio::test]
+async fn no_entries_with_incomplete_service() {
+    let Some((url, pool, app, _tmdb)) = setup("no_entries_with_incomplete_service").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (_, key, _plex) = profile_with_source(&url, &pool, "unvollstaendig", true).await;
     assert_eq!(streams(&app, &key, "movie", UNKNOWN).await.len(), 1);
-    only_radarr(&pool, false).await;
+    only_radarr(&pool, &radarr, false).await;
     assert_eq!(
         streams(&app, &key, "movie", UNKNOWN).await,
         Vec::<Value>::new()
@@ -335,13 +521,31 @@ async fn no_test_entry_without_complete_service() {
 }
 
 #[tokio::test]
-async fn no_test_entry_when_a_source_fails() {
-    let Some((url, pool, app)) = setup("no_test_entry_when_a_source_fails").await else {
+async fn series_needs_sonarr() {
+    let Some((url, pool, app, _tmdb)) = setup("series_needs_sonarr").await else {
         return;
     };
     let _turn = SERVICE_LOCK.lock().await;
-    only_radarr(&pool, true).await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (_, key) = requesting_profile(&url, &pool).await;
+    assert_eq!(
+        streams(&app, &key, "series", &format!("{UNKNOWN}:1:2")).await,
+        Vec::<Value>::new()
+    );
+    assert_eq!(streams(&app, &key, "movie", UNKNOWN).await.len(), 1);
+}
+
+#[tokio::test]
+async fn no_entries_when_a_source_fails() {
+    let Some((url, pool, app, _tmdb)) = setup("no_entries_when_a_source_fails").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
     let (a, _) = common::create_user(&url).await;
+    common::set_tmdb_key(&url, a, 1, "tmdb-key").await;
     let server = MockServer::start().await;
     Mock::given(any())
         .respond_with(ResponseTemplate::new(500))
@@ -359,13 +563,14 @@ async fn no_test_entry_when_a_source_fails() {
 }
 
 #[tokio::test]
-async fn no_test_entry_when_streams_found() {
-    let Some((url, pool, app)) = setup("no_test_entry_when_streams_found").await else {
+async fn no_entries_when_streams_found() {
+    let Some((url, pool, app, _tmdb)) = setup("no_entries_when_streams_found").await else {
         return;
     };
     let _turn = SERVICE_LOCK.lock().await;
-    only_radarr(&pool, true).await;
-    let (_, key, _server) = requesting_profile_with_source(&url, &pool, "voll").await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (_, key, _plex) = profile_with_source(&url, &pool, "voll", true).await;
 
     let list = streams(&app, &key, "movie", "tt0133093").await;
     assert_eq!(list.len(), 2, "{list:?}");
@@ -378,12 +583,40 @@ async fn no_test_entry_when_streams_found() {
 }
 
 #[tokio::test]
-async fn head_and_late_range_never_trigger() {
-    let Some((url, pool, app)) = setup("head_and_late_range_never_trigger").await else {
+async fn old_test_links_are_404() {
+    let Some((url, pool, app, _tmdb)) = setup("old_test_links_are_404").await else {
         return;
     };
     let _turn = SERVICE_LOCK.lock().await;
-    only_radarr(&pool, true).await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+    let plain = json!({
+        "k": "test", "i": format!("movie/{UNKNOWN}"), "m": null, "s": null,
+        "u": p.user_id, "p": p.profile_index, "l": "en", "t": common::now(),
+    });
+    let aad = format!("tivio-request:{}", tivio::crypto::hash_addon_key(&key));
+    let sealed = tivio::crypto::seal(&KEY, &aad, plain.to_string().as_bytes());
+    let link = format!(
+        "/addon/{key}/anfrage/{}.mp4",
+        URL_SAFE_NO_PAD.encode(sealed)
+    );
+    for verb in [Method::GET, Method::HEAD] {
+        assert_eq!(
+            request(&app, verb, &link, &[]).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+}
+
+#[tokio::test]
+async fn head_and_late_range_never_trigger() {
+    let Some((url, pool, app, _tmdb)) = setup("head_and_late_range_never_trigger").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
     let (p, key) = requesting_profile(&url, &pool).await;
     let entry = streams(&app, &key, "movie", UNKNOWN).await.remove(0);
     let link = link_path(&entry);
@@ -402,16 +635,17 @@ async fn head_and_late_range_never_trigger() {
     // Without an action: the status clip.
     assert_eq!(body, &clips::bytes(Clip::Status, Lang::En)[100..]);
 
-    assert!(test_audits(&pool, p).await.is_empty());
+    assert!(request_audits(&pool, p).await.is_empty());
 }
 
 #[tokio::test]
 async fn get_right_after_the_list_is_autoplay() {
-    let Some((url, pool, app)) = setup("get_right_after_the_list_is_autoplay").await else {
+    let Some((url, pool, app, _tmdb)) = setup("get_right_after_the_list_is_autoplay").await else {
         return;
     };
     let _turn = SERVICE_LOCK.lock().await;
-    only_radarr(&pool, true).await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
     let (p, key) = requesting_profile(&url, &pool).await;
     let entry = streams(&app, &key, "movie", UNKNOWN).await.remove(0);
 
@@ -428,7 +662,7 @@ async fn get_right_after_the_list_is_autoplay() {
     .await;
     assert_eq!(status, StatusCode::PARTIAL_CONTENT);
     assert_eq!(body, &clips::bytes(Clip::ChooseToRequest, Lang::En)[1000..]);
-    assert!(test_audits(&pool, p).await.is_empty());
+    assert!(request_audits(&pool, p).await.is_empty());
 }
 
 /// A player that autoplays the clip and then replays or re-buffers it
@@ -436,12 +670,14 @@ async fn get_right_after_the_list_is_autoplay() {
 /// only after quiet.
 #[tokio::test]
 async fn replays_inside_the_autoplay_window_stay_choose() {
-    let Some((url, pool, app)) = setup("replays_inside_the_autoplay_window_stay_choose").await
+    let Some((url, pool, app, _tmdb)) =
+        setup("replays_inside_the_autoplay_window_stay_choose").await
     else {
         return;
     };
     let _turn = SERVICE_LOCK.lock().await;
-    only_radarr(&pool, true).await;
+    let radarr = radarr_requesting_once().await;
+    only_radarr(&pool, &radarr, true).await;
     let (p, key) = requesting_profile(&url, &pool).await;
     let link = link_path(&streams(&app, &key, "movie", UNKNOWN).await.remove(0));
     let choose = clips::bytes(Clip::ChooseToRequest, Lang::En);
@@ -449,27 +685,28 @@ async fn replays_inside_the_autoplay_window_stay_choose() {
 
     let (_, _, body) = request(&app, Method::GET, &link, &[]).await;
     assert_eq!(body, choose);
-    tokio::time::sleep_until(start + Duration::from_millis(2500)).await;
+    tokio::time::sleep_until(start + Duration::from_millis(2000)).await;
     let (status, _, _) = request(&app, Method::HEAD, &link, &[]).await;
     assert_eq!(status, StatusCode::OK);
-    tokio::time::sleep_until(start + Duration::from_millis(5000)).await;
+    tokio::time::sleep_until(start + Duration::from_millis(4000)).await;
     let (_, _, body) = request(&app, Method::GET, &link, &[]).await;
     assert_eq!(body, choose);
-    assert!(test_audits(&pool, p).await.is_empty());
+    assert!(request_audits(&pool, p).await.is_empty());
 
     tokio::time::sleep(AUTOPLAY_GUARD + Duration::from_millis(200)).await;
     let (_, _, body) = request(&app, Method::GET, &link, &[]).await;
     assert_eq!(body, clips::bytes(Clip::Requested, Lang::En));
-    assert_eq!(test_audits(&pool, p).await.len(), 1);
+    assert_eq!(request_audits(&pool, p).await.len(), 1);
 }
 
 #[tokio::test]
-async fn deliberate_get_triggers_once() {
-    let Some((url, pool, app)) = setup("deliberate_get_triggers_once").await else {
+async fn deliberate_get_requests_once() {
+    let Some((url, pool, app, _tmdb)) = setup("deliberate_get_requests_once").await else {
         return;
     };
     let _turn = SERVICE_LOCK.lock().await;
-    only_radarr(&pool, true).await;
+    let radarr = radarr_requesting_once().await;
+    only_radarr(&pool, &radarr, true).await;
     let (p, key) = requesting_profile(&url, &pool).await;
     let entry = streams(&app, &key, "movie", UNKNOWN).await.remove(0);
     tokio::time::sleep(AUTOPLAY_GUARD + Duration::from_millis(200)).await;
@@ -479,16 +716,23 @@ async fn deliberate_get_triggers_once() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CONTENT_TYPE], "video/mp4");
     assert_eq!(body, requested);
-    let audits = test_audits(&pool, p).await;
+    let audits = request_audits(&pool, p).await;
     assert_eq!(audits.len(), 1);
-    let (target, details) = &audits[0];
+    let (action, target, details) = &audits[0];
+    assert_eq!(action, "request.movie");
     assert_eq!(target, &format!("profile:{}:1", p.user_id));
-    assert_eq!(details, &json!({ "title_id": format!("movie/{UNKNOWN}") }));
+    assert_eq!(
+        details,
+        &json!({
+            "service": "radarr", "tmdb_id": MOVIE_TMDB, "title": "The Matrix",
+            "scope": "movie", "result": "requested",
+        })
+    );
     let details = details.to_string();
     assert!(!details.contains(&key) && !details.contains("anfrage"));
 
     // Tapping again (and the player's ranges) within the lock: same clip,
-    // no second entry.
+    // no second request.
     let (_, _, body) = request(&app, Method::GET, &link_path(&entry), &[]).await;
     assert_eq!(body, requested);
     let (status, _, body) = request(
@@ -500,17 +744,59 @@ async fn deliberate_get_triggers_once() {
     .await;
     assert_eq!(status, StatusCode::PARTIAL_CONTENT);
     assert_eq!(body, requested);
-    assert_eq!(test_audits(&pool, p).await.len(), 1);
+    assert_eq!(request_audits(&pool, p).await.len(), 1);
+
+    // The right taken: the link is gone.
+    set_right(&pool, p, false).await;
+    assert_eq!(
+        request(&app, Method::GET, &link_path(&entry), &[]).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn slow_add_finishes_in_background() {
+    let Some((url, pool, app, _tmdb)) = setup("slow_add_finishes_in_background").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = MockServer::start().await;
+    radarr_without_movie(&radarr).await;
+    radarr_adds(&radarr, Duration::from_secs(7), 1).await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+    let link = link_path(&streams(&app, &key, "movie", UNKNOWN).await.remove(0));
+    tokio::time::sleep(AUTOPLAY_GUARD + Duration::from_millis(200)).await;
+
+    let start = tokio::time::Instant::now();
+    let (_, _, body) = request(&app, Method::GET, &link, &[]).await;
+    assert!(
+        start.elapsed() <= Duration::from_millis(5500),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(body, clips::bytes(Clip::Running, Lang::En));
+    // Not done yet: no audit entry.
+    assert!(request_audits(&pool, p).await.is_empty());
+
+    tokio::time::sleep_until(start + Duration::from_secs(8)).await;
+    let (_, _, body) = request(&app, Method::GET, &link, &[]).await;
+    assert_eq!(body, clips::bytes(Clip::Requested, Lang::En));
+    let audits = request_audits(&pool, p).await;
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].2["result"], "requested");
 }
 
 #[tokio::test]
 async fn foreign_expired_or_revoked_links_are_404() {
-    let Some((url, pool, app)) = setup("foreign_expired_or_revoked_links_are_404").await else {
+    let Some((url, pool, app, _tmdb)) = setup("foreign_expired_or_revoked_links_are_404").await
+    else {
         return;
     };
     let _turn = SERVICE_LOCK.lock().await;
-    only_radarr(&pool, true).await;
-    let (p, key, _server) = requesting_profile_with_source(&url, &pool, "widerruf").await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key, _plex) = profile_with_source(&url, &pool, "widerruf", true).await;
     let (_, other_key) = requesting_profile(&url, &pool).await;
     let entry = streams(&app, &key, "movie", UNKNOWN).await.remove(0);
     let link = link_path(&entry);
@@ -545,9 +831,9 @@ async fn foreign_expired_or_revoked_links_are_404() {
     );
     // Issued 25 hours ago.
     let old = RequestTarget {
-        k: RequestKind::Test,
+        k: RequestKind::Movie,
         i: format!("movie/{UNKNOWN}"),
-        m: None,
+        m: Some(MOVIE_TMDB),
         s: None,
         u: p.user_id,
         p: p.profile_index,
@@ -570,8 +856,22 @@ async fn foreign_expired_or_revoked_links_are_404() {
         get(format!("/addon/{key}/anfrage/{wrong_blob}.mp4")).await,
         StatusCode::NOT_FOUND
     );
+    // A season link while only Radarr is set up.
+    let season = RequestTarget {
+        k: RequestKind::Season,
+        i: format!("series/{UNKNOWN}:1:2"),
+        m: Some(SERIES_TMDB),
+        s: Some(1),
+        t: common::now(),
+        ..old.clone()
+    };
+    let season_blob = seal_request(&KEY, &key, &season);
+    assert_eq!(
+        get(format!("/addon/{key}/anfrage/{season_blob}.mp4")).await,
+        StatusCode::NOT_FOUND
+    );
 
-    // Service gone, then back; right taken.
+    // Service gone, incomplete, then back; right taken.
     db::requests::delete_request_service(&pool, PUBLIC_URL, &Actor::Root, ServiceKind::Radarr)
         .await
         .unwrap();
@@ -579,38 +879,218 @@ async fn foreign_expired_or_revoked_links_are_404() {
         request(&app, Method::HEAD, &link, &[]).await.0,
         StatusCode::NOT_FOUND
     );
-    only_radarr(&pool, true).await;
+    only_radarr(&pool, &radarr, false).await;
+    assert_eq!(
+        request(&app, Method::HEAD, &link, &[]).await.0,
+        StatusCode::NOT_FOUND
+    );
+    only_radarr(&pool, &radarr, true).await;
     assert_eq!(
         request(&app, Method::HEAD, &link, &[]).await.0,
         StatusCode::OK
     );
     set_right(&pool, p, false).await;
     assert_eq!(get(link.clone()).await, StatusCode::NOT_FOUND);
-    assert!(test_audits(&pool, p).await.is_empty());
+    assert!(request_audits(&pool, p).await.is_empty());
 }
 
 #[tokio::test]
-async fn test_entry_uses_profile_language() {
-    let Some((url, pool, app)) = setup("test_entry_uses_profile_language").await else {
+async fn downloading_movie_shows_progress() {
+    let Some((url, pool, app, _tmdb)) = setup("downloading_movie_shows_progress").await else {
         return;
     };
     let _turn = SERVICE_LOCK.lock().await;
-    only_radarr(&pool, true).await;
+    let radarr = MockServer::start().await;
+    api(ServiceKind::Radarr, "GET", "movie")
+        .and(query_param("tmdbId", MOVIE_TMDB.to_string()))
+        .respond_with(ok(json!([{
+            "id": 7, "title": "The Matrix", "hasFile": false, "monitored": true,
+            "isAvailable": true, "minimumAvailability": "released"
+        }])))
+        .mount(&radarr)
+        .await;
+    api(ServiceKind::Radarr, "GET", "queue/details")
+        .and(query_param("movieId", "7"))
+        .respond_with(ok(json!([{
+            "size": 1000.0, "sizeleft": 550.0, "timeleft": "00:12:00",
+            "estimatedCompletionTime": "2026-12-03T12:12:00Z",
+            "trackedDownloadState": "downloading"
+        }])))
+        .mount(&radarr)
+        .await;
+    radarr_adds(&radarr, Duration::ZERO, 0).await;
+    only_radarr(&pool, &radarr, true).await;
     let (p, key) = requesting_profile(&url, &pool).await;
 
-    // The device's language without one of the profile.
-    let (_, _, body) = request(
-        &app,
-        Method::GET,
-        &format!("/addon/{key}/stream/movie/{UNKNOWN}.json"),
-        &[(header::ACCEPT_LANGUAGE, "de-DE,en;q=0.5")],
-    )
-    .await;
-    let body: Value = serde_json::from_slice(&body).unwrap();
+    let list = streams(&app, &key, "movie", UNKNOWN).await;
+    assert_eq!(list.len(), 1, "{list:?}");
     assert_eq!(
-        body["streams"][0]["title"],
-        "Test-Anfrage – zum Ausprobieren antippen"
+        list[0]["title"],
+        "Downloading – 45 % · 12 min left\nThe Matrix"
     );
+    assert_eq!(
+        marker(&list[0]),
+        &json!({
+            "version": 1, "kind": "movie", "state": "downloading", "progress": 45,
+            "label": "Downloading – 45 % · 12 min left"
+        })
+    );
+    assert_eq!(target_of(&list[0], &key).k, RequestKind::Status);
+
+    // A status link never acts.
+    tokio::time::sleep(AUTOPLAY_GUARD + Duration::from_millis(200)).await;
+    let (status, _, body) = request(&app, Method::GET, &link_path(&list[0]), &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, clips::bytes(Clip::Status, Lang::En));
+    assert!(request_audits(&pool, p).await.is_empty());
+}
+
+#[tokio::test]
+async fn series_episode_offers_season_and_whole_series() {
+    let Some((url, pool, app, _tmdb)) =
+        setup("series_episode_offers_season_and_whole_series").await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let sonarr = MockServer::start().await;
+    sonarr_without_series(&sonarr, 1).await;
+    only_sonarr(&pool, &sonarr).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+
+    let list = streams(&app, &key, "series", &format!("{UNKNOWN}:1:2")).await;
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert_eq!(list[0]["title"], "Request season 1\nGame of Thrones");
+    assert_eq!(list[1]["title"], "Request whole series\nGame of Thrones");
+    assert_eq!(marker(&list[0])["kind"], "season");
+    assert_eq!(marker(&list[1])["kind"], "series");
+    for entry in &list {
+        assert!(entry["behaviorHints"].get("bingeGroup").is_none());
+    }
+    let season = target_of(&list[0], &key);
+    assert_eq!(
+        (season.k, season.m, season.s),
+        (RequestKind::Season, Some(SERIES_TMDB), Some(1))
+    );
+    // Only Sonarr: no movie entries.
+    assert_eq!(
+        streams(&app, &key, "movie", UNKNOWN).await,
+        Vec::<Value>::new()
+    );
+
+    // Requesting the season adds the series once.
+    tokio::time::sleep(AUTOPLAY_GUARD + Duration::from_millis(200)).await;
+    let (_, _, body) = request(&app, Method::GET, &link_path(&list[0]), &[]).await;
+    assert_eq!(body, clips::bytes(Clip::Requested, Lang::En));
+    let audits = request_audits(&pool, p).await;
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].0, "request.season");
+    assert_eq!(
+        audits[0].2,
+        json!({
+            "service": "sonarr", "tmdb_id": SERIES_TMDB, "title": "Game of Thrones",
+            "scope": "season 1", "result": "requested",
+        })
+    );
+}
+
+#[tokio::test]
+async fn episode_unaired_shows_release_date() {
+    let Some((url, pool, app, _tmdb)) = setup("episode_unaired_shows_release_date").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let sonarr = MockServer::start().await;
+    api(ServiceKind::Sonarr, "GET", "series")
+        .and(query_param("tvdbId", SERIES_TVDB.to_string()))
+        .respond_with(ok(json!([{
+            "id": 3, "title": "Game of Thrones",
+            "seasons": [{"seasonNumber": 1, "monitored": true}, {"seasonNumber": 2, "monitored": false}]
+        }])))
+        .mount(&sonarr)
+        .await;
+    api(ServiceKind::Sonarr, "GET", "episode")
+        .and(query_param("seriesId", "3"))
+        .and(query_param("seasonNumber", "1"))
+        .respond_with(ok(json!([
+            {"id": 10, "seasonNumber": 1, "episodeNumber": 1, "hasFile": true,
+             "monitored": true, "airDateUtc": "2020-01-01T02:00:00Z"},
+            {"id": 11, "seasonNumber": 1, "episodeNumber": 2, "hasFile": false,
+             "monitored": true, "airDateUtc": "2099-01-15T02:00:00Z"}
+        ])))
+        .mount(&sonarr)
+        .await;
+    api(ServiceKind::Sonarr, "GET", "queue/details")
+        .and(query_param("seriesId", "3"))
+        .respond_with(ok(json!([])))
+        .mount(&sonarr)
+        .await;
+    only_sonarr(&pool, &sonarr).await;
+    let (_, key) = requesting_profile(&url, &pool).await;
+
+    let list = streams(&app, &key, "series", &format!("{UNKNOWN}:1:2")).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(
+        list[0]["title"],
+        "Requested – releases on 2099-01-15\nGame of Thrones"
+    );
+    assert_eq!(
+        marker(&list[0]),
+        &json!({
+            "version": 1, "kind": "season", "state": "waiting_release",
+            "availableFrom": "2099-01-15", "label": "Requested – releases on 2099-01-15"
+        })
+    );
+    // The episode before it has its file: the sources will have it soon.
+    let list = streams(&app, &key, "series", &format!("{UNKNOWN}:1:1")).await;
+    assert_eq!(
+        list[0]["title"],
+        "Available – shows up shortly\nGame of Thrones"
+    );
+}
+
+#[tokio::test]
+async fn slow_radarr_keeps_the_list_fast() {
+    let Some((url, pool, app, _tmdb)) = setup("slow_radarr_keeps_the_list_fast").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = MockServer::start().await;
+    api(ServiceKind::Radarr, "GET", "movie")
+        .respond_with(ok(json!([])).set_delay(Duration::from_secs(5)))
+        .mount(&radarr)
+        .await;
+    only_radarr(&pool, &radarr, true).await;
+    let (_, key) = requesting_profile(&url, &pool).await;
+
+    // The first list fills the TMDB caches; the second only waits for Radarr.
+    streams(&app, &key, "movie", UNKNOWN).await;
+    let start = std::time::Instant::now();
+    let list = streams(&app, &key, "movie", UNKNOWN).await;
+    assert!(
+        start.elapsed() < Duration::from_millis(2500),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["title"], "Request movie\nThe Matrix");
+}
+
+#[tokio::test]
+async fn english_profile_gets_english_entries() {
+    let Some((url, pool, app, _tmdb)) = setup("english_profile_gets_english_entries").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = radarr_never_adding().await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+    let german = [(header::ACCEPT_LANGUAGE, "de-DE,en;q=0.5")];
+
+    // The device's language without one of the profile.
+    let list = streams_with(&app, &key, "movie", UNKNOWN, &german).await;
+    assert_eq!(list[0]["title"], "Film anfragen\nThe Matrix");
+    assert_eq!(target_of(&list[0], &key).l, "de");
 
     let admin = common::admin_pool(&url).await;
     sqlx::query(
@@ -619,46 +1099,25 @@ async fn test_entry_uses_profile_language() {
     )
     .bind(p.user_id)
     .bind(json!({"version": 4, "features": {"tmdb_settings": {
-        "tmdb_language": {"type": "string", "value": "de-DE"},
-        "tmdb_api_key": {"type": "string", "value": "secret"}
+        "tmdb_language": {"type": "string", "value": "en-US"}
     }}}))
     .execute(&admin)
     .await
     .unwrap();
     admin.close().await;
 
-    let list = streams(&app, &key, "movie", UNKNOWN).await;
-    assert_eq!(list[0]["title"], "Test-Anfrage – zum Ausprobieren antippen");
-    // The profile's language wins over the device's.
+    // The profile's language wins over the device's, also for the clips.
+    let list = streams_with(&app, &key, "movie", UNKNOWN, &german).await;
+    assert_eq!(list[0]["title"], "Request movie\nThe Matrix");
+    assert_eq!(marker(&list[0])["label"], "Request movie");
+    assert_eq!(target_of(&list[0], &key).l, "en");
+    tokio::time::sleep(AUTOPLAY_GUARD + Duration::from_millis(200)).await;
     let (_, _, body) = request(
         &app,
         Method::GET,
-        &format!("/addon/{key}/stream/movie/{UNKNOWN}.json"),
-        &[(header::ACCEPT_LANGUAGE, "en")],
+        &link_path(&list[0]),
+        &[(header::RANGE, "bytes=10-")],
     )
     .await;
-    let body: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(
-        body["streams"][0]["title"],
-        "Test-Anfrage – zum Ausprobieren antippen"
-    );
-
-    // Its clips are German too.
-    tokio::time::sleep(AUTOPLAY_GUARD + Duration::from_millis(200)).await;
-    let (_, _, body) = request(&app, Method::GET, &link_path(&list[0]), &[]).await;
-    assert_eq!(body, clips::bytes(Clip::Requested, Lang::De));
-
-    // The function hands out the language only.
-    let settings: Vec<Value> =
-        sqlx::query_scalar("SELECT settings FROM tivio.profile_tmdb_language_settings($1, 1)")
-            .bind(p.user_id)
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        settings,
-        vec![json!({"features": {"tmdb_settings": {
-            "tmdb_language": {"type": "string", "value": "de-DE"}
-        }}})]
-    );
+    assert_eq!(body, &clips::bytes(Clip::Status, Lang::En)[10..]);
 }

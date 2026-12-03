@@ -2,15 +2,20 @@
 
 pub mod arr;
 pub mod clips;
+pub mod entries;
+pub mod execute;
 pub mod guard;
 pub mod lang;
 pub mod link;
 pub mod radarr;
 pub mod sonarr;
+pub mod status;
 pub mod web;
 
 /// Request state shared by all add-on requests.
 #[derive(Default)]
 pub struct Requests {
     pub guard: guard::Guard,
+    /// Recent states of titles in Radarr/Sonarr.
+    pub status: status::StatusCache,
 }

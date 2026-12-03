@@ -1,0 +1,375 @@
+//! The request and status entries of the add-on's stream list: what a
+//! profile that may request sees when no source has the title.
+//!
+//! Every entry plays a request link (the fallback for apps that do not know
+//! the marker) and carries the marker `behaviorHints.tivioRequest` for the
+//! Tivio apps. No `bingeGroup`: the player must never pick one by itself
+//! for the next episode.
+
+use serde_json::{Value, json};
+
+use super::lang::lang_code;
+use super::link::{RequestKind, RequestTarget, request_link, seal_request};
+use super::status::{RequestStatus, status_json};
+use crate::db::ProfileRef;
+use crate::i18n::Lang;
+
+/// Version of the marker `behaviorHints.tivioRequest`.
+pub const MARKER_VERSION: u32 = 1;
+
+/// What the entries of one page are made from.
+pub struct EntryContext<'a> {
+    pub public_url: &'a str,
+    /// The add-on key the list was asked with.
+    pub key: &'a str,
+    pub secret: &'a [u8; 32],
+    pub profile: ProfileRef,
+    pub lang: Lang,
+    /// Stremio type and id of the page (`movie/tt123`, `series/tmdb:1399:1:2`).
+    pub stremio_id: &'a str,
+    pub tmdb: u64,
+    /// The opened episode's season; `None` for a movie.
+    pub season: Option<u32>,
+    /// The title's name, if TMDB told it.
+    pub title_name: Option<&'a str>,
+    /// Unix seconds (issue time of the links).
+    pub now: i64,
+}
+
+/// The entries for `status`: request entries while requestable (movie: one;
+/// episode: its season and, if offered, the whole series), else one status
+/// entry.
+pub fn entries(ctx: &EntryContext, status: &RequestStatus) -> Vec<Value> {
+    let kinds: Vec<RequestKind> = match (status, ctx.season) {
+        (RequestStatus::Requestable { .. }, None) => vec![RequestKind::Movie],
+        (RequestStatus::Requestable { whole_series }, Some(_)) => {
+            let mut kinds = vec![RequestKind::Season];
+            if *whole_series {
+                kinds.push(RequestKind::Series);
+            }
+            kinds
+        }
+        _ => vec![RequestKind::Status],
+    };
+    kinds.into_iter().map(|k| entry(ctx, k, status)).collect()
+}
+
+fn entry(ctx: &EntryContext, kind: RequestKind, status: &RequestStatus) -> Value {
+    let target = RequestTarget {
+        k: kind,
+        i: ctx.stremio_id.to_owned(),
+        m: Some(ctx.tmdb),
+        s: match kind {
+            RequestKind::Series | RequestKind::Movie => None,
+            RequestKind::Season | RequestKind::Status => ctx.season,
+        },
+        u: ctx.profile.user_id,
+        p: ctx.profile.profile_index,
+        l: lang_code(ctx.lang).to_owned(),
+        t: ctx.now,
+    };
+    let blob = seal_request(ctx.secret, ctx.key, &target);
+    let label = label(ctx.lang, kind, status, ctx.season);
+    let title = match ctx.title_name {
+        Some(name) => format!("{label}\n{name}"),
+        None => label.clone(),
+    };
+    let mut marker = status_json(status, &label);
+    marker["version"] = json!(MARKER_VERSION);
+    marker["kind"] = json!(marker_kind(kind, ctx.season));
+    json!({
+        "name": "Tivio",
+        "title": title,
+        "url": request_link(ctx.public_url, ctx.key, &blob),
+        "behaviorHints": { "tivioRequest": marker },
+    })
+}
+
+/// The `kind` of the marker: a status entry is about the movie or the
+/// opened episode's season.
+fn marker_kind(kind: RequestKind, season: Option<u32>) -> &'static str {
+    match kind {
+        RequestKind::Movie => "movie",
+        RequestKind::Season => "season",
+        RequestKind::Series => "series",
+        RequestKind::Status if season.is_some() => "season",
+        RequestKind::Status => "movie",
+    }
+}
+
+/// The text of an entry of `kind` in `status` (without the title's name).
+pub fn label(lang: Lang, kind: RequestKind, status: &RequestStatus, season: Option<u32>) -> String {
+    let t = lang.texts();
+    let season_text = |n: Option<u32>| {
+        t.request_season
+            .replace("{n}", &n.map(|n| n.to_string()).unwrap_or_default())
+    };
+    match status {
+        RequestStatus::Requestable { .. } => match kind {
+            RequestKind::Movie => t.request_movie.to_owned(),
+            RequestKind::Season => season_text(season),
+            RequestKind::Series => t.request_series.to_owned(),
+            RequestKind::Status if season.is_some() => season_text(season),
+            RequestKind::Status => t.request_movie.to_owned(),
+        },
+        RequestStatus::Requested
+        | RequestStatus::WaitingRelease {
+            available_from: None,
+        } => t.request_requested.to_owned(),
+        RequestStatus::Downloading { progress, eta } => {
+            let mut text = t.request_downloading.replace("{p}", &progress.to_string());
+            if let Some(left) = eta.as_deref().and_then(remaining) {
+                text.push_str(&t.request_eta.replace("{eta}", &left));
+            }
+            text
+        }
+        RequestStatus::Importing => t.request_importing.to_owned(),
+        RequestStatus::WaitingRelease {
+            available_from: Some(date),
+        } => t
+            .request_waiting
+            .replace("{date}", &release_day(lang, date)),
+        RequestStatus::AvailableSoon => t.request_available_soon.to_owned(),
+        RequestStatus::Available => t.request_available.to_owned(),
+        RequestStatus::Error => t.request_failed.to_owned(),
+        RequestStatus::RateLimited => t.request_rate_limited.to_owned(),
+    }
+}
+
+/// `timeleft` (`HH:MM:SS` or `d.HH:MM:SS`) as text: under an hour
+/// `{m} min`, else `{h} h {mm} min` (started minutes count). `None` when it
+/// does not parse.
+fn remaining(timeleft: &str) -> Option<String> {
+    let (days, clock) = match timeleft.split_once('.') {
+        Some((d, rest)) if !rest.contains('.') && rest.matches(':').count() == 2 => {
+            (d.parse::<u64>().ok()?, rest)
+        }
+        _ => (0, timeleft),
+    };
+    let mut parts = clock.split(':');
+    let mut next = || parts.next()?.trim().parse::<u64>().ok();
+    let (h, m, s) = (next()?, next()?, next()?);
+    let secs = days * 86_400 + h * 3600 + m * 60 + s;
+    let minutes = secs.div_ceil(60);
+    Some(if minutes < 60 {
+        format!("{minutes} min")
+    } else {
+        format!("{} h {:02} min", minutes / 60, minutes % 60)
+    })
+}
+
+/// `YYYY-MM-DD` as the language writes a day (`15.01.2027`, `2027-01-15`);
+/// unchanged if it does not parse.
+fn release_day(lang: Lang, date: &str) -> String {
+    let Ok(day) = date.parse::<jiff::civil::Date>() else {
+        return date.to_owned();
+    };
+    match lang {
+        Lang::De => day.strftime("%d.%m.%Y").to_string(),
+        Lang::En => day.strftime("%Y-%m-%d").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::requests::link::open_request;
+
+    const SECRET: [u8; 32] = [5u8; 32];
+    const NOW: i64 = 1_800_000_000;
+
+    fn ctx<'a>(lang: Lang, season: Option<u32>, title_name: Option<&'a str>) -> EntryContext<'a> {
+        EntryContext {
+            public_url: "https://tivio.example/",
+            key: "KEY",
+            secret: &SECRET,
+            profile: ProfileRef {
+                user_id: uuid::Uuid::from_u128(9),
+                profile_index: 2,
+            },
+            lang,
+            stremio_id: if season.is_some() {
+                "series/tt944947:1:2"
+            } else {
+                "movie/tt0133093"
+            },
+            tmdb: if season.is_some() { 1399 } else { 603 },
+            season,
+            title_name,
+            now: NOW,
+        }
+    }
+
+    fn target_of(entry: &Value) -> RequestTarget {
+        let url = entry["url"].as_str().unwrap();
+        let blob = url
+            .strip_prefix("https://tivio.example/addon/KEY/anfrage/")
+            .and_then(|b| b.strip_suffix(".mp4"))
+            .unwrap();
+        open_request(&SECRET, "KEY", blob, NOW).unwrap()
+    }
+
+    #[test]
+    fn requestable_movie_gives_one_entry() {
+        let list = entries(
+            &ctx(Lang::En, None, Some("The Matrix")),
+            &RequestStatus::Requestable { whole_series: true },
+        );
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["name"], "Tivio");
+        assert_eq!(list[0]["title"], "Request movie\nThe Matrix");
+        assert_eq!(
+            list[0]["behaviorHints"],
+            json!({"tivioRequest": {
+                "version": 1, "kind": "movie", "state": "requestable", "label": "Request movie"
+            }})
+        );
+        let target = target_of(&list[0]);
+        assert_eq!(target.k, RequestKind::Movie);
+        assert_eq!(
+            (target.i.as_str(), target.m, target.s),
+            ("movie/tt0133093", Some(603), None)
+        );
+        assert_eq!((target.p, target.l.as_str(), target.t), (2, "en", NOW));
+    }
+
+    #[test]
+    fn requestable_series_gives_two_entries_without_binge_group() {
+        let list = entries(
+            &ctx(Lang::De, Some(1), None),
+            &RequestStatus::Requestable { whole_series: true },
+        );
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["title"], "Staffel 1 anfragen");
+        assert_eq!(list[1]["title"], "Ganze Serie anfragen");
+        assert_eq!(list[0]["behaviorHints"]["tivioRequest"]["kind"], "season");
+        assert_eq!(list[1]["behaviorHints"]["tivioRequest"]["kind"], "series");
+        for e in &list {
+            let hints = e["behaviorHints"].as_object().unwrap();
+            assert_eq!(hints.keys().collect::<Vec<_>>(), vec!["tivioRequest"]);
+        }
+        let (season, series) = (target_of(&list[0]), target_of(&list[1]));
+        assert_eq!((season.k, season.s), (RequestKind::Season, Some(1)));
+        assert_eq!((series.k, series.s), (RequestKind::Series, None));
+        assert_eq!(series.scope(), "series:1399");
+        assert_eq!(season.scope(), "season:1399:1");
+
+        // Without "whole series": only the season.
+        let list = entries(
+            &ctx(Lang::En, Some(1), None),
+            &RequestStatus::Requestable {
+                whole_series: false,
+            },
+        );
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["title"], "Request season 1");
+    }
+
+    #[test]
+    fn status_entry_has_progress_and_label() {
+        let list = entries(
+            &ctx(Lang::De, None, Some("The Matrix")),
+            &RequestStatus::Downloading {
+                progress: 45,
+                eta: Some("00:12:00".into()),
+            },
+        );
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            list[0]["title"],
+            "Wird geladen – 45 % · noch 12 min\nThe Matrix"
+        );
+        assert_eq!(
+            list[0]["behaviorHints"]["tivioRequest"],
+            json!({"version":1,"kind":"movie","state":"downloading","progress":45,"label":"Wird geladen – 45 % · noch 12 min"})
+        );
+        assert_eq!(target_of(&list[0]).k, RequestKind::Status);
+
+        // An episode's status entry is about its season.
+        let list = entries(&ctx(Lang::En, Some(1), None), &RequestStatus::Requested);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["title"], "Requested – searching");
+        assert_eq!(list[0]["behaviorHints"]["tivioRequest"]["kind"], "season");
+        let target = target_of(&list[0]);
+        assert_eq!((target.k, target.s), (RequestKind::Status, Some(1)));
+    }
+
+    #[test]
+    fn waiting_release_formats_date_per_language() {
+        let waiting = RequestStatus::WaitingRelease {
+            available_from: Some("2027-01-15".into()),
+        };
+        assert_eq!(
+            label(Lang::De, RequestKind::Status, &waiting, None),
+            "Angefragt – erscheint am 15.01.2027"
+        );
+        assert_eq!(
+            label(Lang::En, RequestKind::Status, &waiting, None),
+            "Requested – releases on 2027-01-15"
+        );
+        let list = entries(&ctx(Lang::De, None, None), &waiting);
+        assert_eq!(
+            list[0]["behaviorHints"]["tivioRequest"]["availableFrom"],
+            "2027-01-15"
+        );
+        // Without a date: searching.
+        assert_eq!(
+            label(
+                Lang::De,
+                RequestKind::Status,
+                &RequestStatus::WaitingRelease {
+                    available_from: None
+                },
+                None
+            ),
+            "Angefragt – wird gesucht"
+        );
+    }
+
+    #[test]
+    fn other_labels() {
+        let l = |lang, s: RequestStatus| label(lang, RequestKind::Status, &s, None);
+        assert_eq!(l(Lang::De, RequestStatus::Importing), "Wird übernommen");
+        assert_eq!(l(Lang::En, RequestStatus::Importing), "Importing");
+        assert_eq!(
+            l(Lang::De, RequestStatus::AvailableSoon),
+            "Vorhanden – erscheint in Kürze"
+        );
+        assert_eq!(
+            l(Lang::En, RequestStatus::AvailableSoon),
+            "Available – shows up shortly"
+        );
+        assert_eq!(
+            l(
+                Lang::En,
+                RequestStatus::Downloading {
+                    progress: 3,
+                    eta: Some("01:05:00".into())
+                }
+            ),
+            "Downloading – 3 % · 1 h 05 min left"
+        );
+        assert_eq!(
+            l(
+                Lang::En,
+                RequestStatus::Downloading {
+                    progress: 3,
+                    eta: None
+                }
+            ),
+            "Downloading – 3 %"
+        );
+    }
+
+    #[test]
+    fn remaining_time_forms() {
+        assert_eq!(remaining("00:12:00").as_deref(), Some("12 min"));
+        assert_eq!(remaining("00:11:30").as_deref(), Some("12 min"));
+        assert_eq!(remaining("00:59:59").as_deref(), Some("1 h 00 min"));
+        assert_eq!(remaining("02:03:00").as_deref(), Some("2 h 03 min"));
+        assert_eq!(remaining("1.02:03:00").as_deref(), Some("26 h 03 min"));
+        assert_eq!(remaining("00:00:00").as_deref(), Some("0 min"));
+        assert_eq!(remaining("soon"), None);
+        assert_eq!(remaining("1:2"), None);
+    }
+}

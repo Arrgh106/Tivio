@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::AppState;
+use crate::db::requests::RequestService;
 use crate::db::{AccessCredential, Assignment, ProfileRef, Source};
 use crate::net::{self, NetPolicy};
 use crate::providers::index_cache::Warmth;
@@ -40,10 +41,12 @@ use crate::providers::jellyfin::Jellyfin;
 use crate::providers::plex::Plex;
 use crate::providers::xtream::Xtream;
 use crate::providers::{MediaRef, StreamCandidate, StreamProvider, label};
-use crate::requests::lang::{entry_lang, lang_code};
-use crate::requests::link::{RequestKind, RequestTarget, request_link, seal_request};
+use crate::requests::arr::ServiceKind;
+use crate::requests::entries::{EntryContext, entries};
+use crate::requests::lang::{entry_lang, tmdb_code};
+use crate::requests::status::{RequestStatus, STATUS_TIMEOUT, TitleRef, current_status};
 use crate::session;
-use crate::tmdb::ScopedTmdb;
+use crate::tmdb::{MediaKind, ScopedTmdb, TitleId};
 
 /// Hard limit for one source's whole lookup (index build, TMDB mapping,
 /// detail requests). A first index build keeps running in the background.
@@ -163,7 +166,8 @@ fn digits(s: &str) -> Option<u64> {
 
 /// The streams of `media` for the profile of `key`; `title` is the page's
 /// Stremio type and id (`movie/tt123`). When every source answered and none
-/// has the title, a profile that may request also gets the request entry.
+/// has the title, a profile that may request also gets the request or status
+/// entries ([`request_entries`]).
 async fn streams_for_key(
     state: &AppState,
     key: &str,
@@ -207,48 +211,109 @@ async fn streams_for_key(
             })
         })
         .collect();
-    if nothing_found && crate::requests::web::may_see_entries(state, profile).await {
-        streams.push(test_entry(state, key, profile, title, media, headers).await);
-        state.requests.guard.list_served(
-            &crate::crypto::hash_addon_key(key),
-            title,
-            Instant::now(),
-        );
+    if nothing_found {
+        let kind = match media {
+            MediaRef::Movie { .. } => ServiceKind::Radarr,
+            MediaRef::Episode { .. } => ServiceKind::Sonarr,
+        };
+        if let Some(svc) = crate::requests::web::service_for(state, profile, kind).await {
+            let entries = request_entries(state, key, profile, title, media, headers, &svc).await;
+            if !entries.is_empty() {
+                streams.extend(entries);
+                state.requests.guard.list_served(
+                    &crate::crypto::hash_addon_key(key),
+                    title,
+                    Instant::now(),
+                );
+            }
+        }
     }
     streams
 }
 
-/// The request entry of the device test: its link only writes an audit
-/// entry and plays "✓ Requested".
-async fn test_entry(
+/// The request or status entries of `media` for `profile` (`svc` is the
+/// service that would get the request). None without a TMDB id (and, for a
+/// series, a TVDB id). The state and the title's name are asked at once,
+/// each within [`STATUS_TIMEOUT`].
+async fn request_entries(
     state: &AppState,
     key: &str,
     profile: ProfileRef,
     title: &str,
     media: &MediaRef,
     headers: &HeaderMap,
-) -> Value {
+    svc: &RequestService,
+) -> Vec<Value> {
+    let (imdb, tmdb, kind, season, episode) = match media {
+        MediaRef::Movie { imdb, tmdb } => (imdb, *tmdb, MediaKind::Movie, None, None),
+        MediaRef::Episode {
+            imdb,
+            tmdb,
+            season,
+            episode,
+        } => (
+            imdb,
+            *tmdb,
+            MediaKind::Series,
+            Some(*season),
+            Some(*episode),
+        ),
+    };
     let lang = entry_lang(&state.db, profile, headers).await;
-    let tmdb = match media {
-        MediaRef::Movie { tmdb, .. } | MediaRef::Episode { tmdb, .. } => *tmdb,
+    let scoped = state
+        .tmdb
+        .for_profile(&state.db, profile.user_id, profile.profile_index)
+        .await;
+    let tmdb = match (tmdb, imdb) {
+        (Some(tmdb), _) => Some(tmdb),
+        (None, Some(imdb)) => tokio::time::timeout(STATUS_TIMEOUT, scoped.imdb_to_tmdb(imdb, kind))
+            .await
+            .ok()
+            .flatten(),
+        (None, None) => None,
     };
-    let target = RequestTarget {
-        k: RequestKind::Test,
-        i: title.to_owned(),
-        m: tmdb,
-        s: None,
-        u: profile.user_id,
-        p: profile.profile_index,
-        l: lang_code(lang).to_owned(),
-        t: unix_now(),
+    let Some(tmdb) = tmdb else {
+        return Vec::new();
     };
-    let blob = seal_request(&state.config.secret_key, key, &target);
-    json!({
-        "name": "Tivio",
-        "title": lang.texts().request_test_entry,
-        "url": request_link(&state.config.public_url, key, &blob),
-        "behaviorHints": {},
-    })
+    // `None`: a series without TVDB id (Sonarr cannot take it).
+    let status = async {
+        let tvdb = match kind {
+            MediaKind::Movie => None,
+            MediaKind::Series => Some(scoped.tvdb_id(tmdb).await?),
+        };
+        let title_ref = TitleRef {
+            tmdb,
+            tvdb,
+            season,
+            episode,
+        };
+        Some(current_status(state, svc, &title_ref).await)
+    };
+    let title_id = TitleId::Tmdb(tmdb);
+    let name = scoped.meta(&title_id, kind, tmdb_code(lang));
+    let (status, name) = tokio::join!(
+        tokio::time::timeout(STATUS_TIMEOUT, status),
+        tokio::time::timeout(STATUS_TIMEOUT, name),
+    );
+    let status = match status {
+        Ok(Some(status)) => status,
+        Ok(None) => return Vec::new(),
+        Err(_) => RequestStatus::Requestable { whole_series: true },
+    };
+    let name = name.ok().flatten().map(|meta| meta.title);
+    let ctx = EntryContext {
+        public_url: &state.config.public_url,
+        key,
+        secret: &state.config.secret_key,
+        profile,
+        lang,
+        stremio_id: title,
+        tmdb,
+        season,
+        title_name: name.as_deref(),
+        now: unix_now(),
+    };
+    entries(&ctx, &status)
 }
 
 /// The answer of one source.

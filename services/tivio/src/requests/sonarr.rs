@@ -64,7 +64,7 @@ pub struct Episode {
 }
 
 impl Episode {
-    fn aired(&self, now: Timestamp) -> bool {
+    pub(crate) fn aired(&self, now: Timestamp) -> bool {
         self.air_date_utc
             .as_deref()
             .and_then(|d| d.parse::<Timestamp>().ok())

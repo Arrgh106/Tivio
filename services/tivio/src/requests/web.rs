@@ -1,7 +1,7 @@
 //! `GET`/`HEAD /addon/{key}/anfrage/{blob}.mp4`: a request link (see
-//! [`super::link`]). Opening it acts (for now: the test entry writes the
-//! audit entry `request.test`) and answers with a short clip saying what
-//! happened.
+//! [`super::link`]). Opening it requests the movie, season or series in
+//! Radarr/Sonarr ([`super::execute`]) and answers with a short clip saying
+//! what happened; a status link never acts and plays the status clip.
 //!
 //! Players open such a link several times: by themselves right after the
 //! list (autoplay: "choose to request" instead of an action), with `HEAD`
@@ -17,15 +17,16 @@ use std::time::Instant;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
 
+use super::arr::ServiceKind;
 use super::clips::{self, Clip};
 use super::guard::{self, Claim, Outcome};
 use super::lang::lang_from_code;
 use super::link::{RequestKind, RequestTarget, open_request};
 use crate::AppState;
 use crate::addon::{KeyProfile, profile_for_key, unix_now};
-use crate::db::{Actor, ProfileRef};
+use crate::db::ProfileRef;
+use crate::db::requests::RequestService;
 
 pub async fn trigger(
     State(state): State<AppState>,
@@ -50,15 +51,20 @@ pub async fn trigger(
     let profile = key_profile.profile;
     if profile.user_id != target.u
         || profile.profile_index != target.p
-        || !may_see_entries(&state, profile).await
+        || service_for(&state, profile, service_kind(&target))
+            .await
+            .is_none()
     {
         return StatusCode::NOT_FOUND.into_response();
     }
 
     let lang = lang_from_code(&target.l);
-    let scope = target.scope();
-    let range = headers.get(header::RANGE);
     let head = method == Method::HEAD;
+    let range = headers.get(header::RANGE);
+    if target.k == RequestKind::Status {
+        return clips::respond(Clip::Status, lang, head, range);
+    }
+    let scope = target.scope();
     let guard = &state.requests.guard;
     let key_hash = crate::crypto::hash_addon_key(&key);
     if head || clips::range_start(range).is_some_and(|start| start != 0) {
@@ -98,41 +104,10 @@ async fn decide(
         guard.release(profile, &scope);
         return Clip::RateLimited;
     }
-    let outcome = act(state, profile, target).await;
-    // Nobody may be listening; the lock keeps the value either way.
-    let _ = tx.send(Some(outcome));
-    if outcome == Outcome::Failed {
-        // A failure does not hold the request: the next tap tries again.
-        guard.release(profile, &scope);
-    }
-    clip_of(outcome)
-}
-
-/// The action of a link.
-async fn act(state: &AppState, profile: ProfileRef, target: &RequestTarget) -> Outcome {
-    match target.k {
-        RequestKind::Test => {
-            let written = crate::db::audit(
-                &state.db,
-                &Actor::User(profile.user_id),
-                "request.test",
-                &crate::db::profile_audit_target(profile.user_id, profile.profile_index),
-                json!({ "title_id": target.i }),
-            )
-            .await;
-            match written {
-                Ok(()) => Outcome::Requested,
-                Err(_) => {
-                    tracing::warn!(error = "database", "Anfrage: Test nicht protokolliert");
-                    Outcome::Failed
-                }
-            }
-        }
-        // Not issued yet: requests to Radarr/Sonarr follow.
-        RequestKind::Movie | RequestKind::Season | RequestKind::Series | RequestKind::Status => {
-            Outcome::Failed
-        }
-    }
+    // The action owns `tx` from here on and frees the lock after a failure.
+    super::execute::run(state, target, tx)
+        .await
+        .map_or(Clip::Running, clip_of)
 }
 
 fn clip_of(outcome: Outcome) -> Clip {
@@ -145,20 +120,42 @@ fn clip_of(outcome: Outcome) -> Clip {
     }
 }
 
-/// Whether `profile` gets request entries: it has the right and at least
-/// one service is complete. `false` when the database cannot tell.
-pub(crate) async fn may_see_entries(state: &AppState, profile: ProfileRef) -> bool {
-    let check = async {
-        Ok::<_, crate::db::Error>(
-            crate::db::requests::may_request(&state.db, profile).await?
-                && crate::db::requests::any_service_complete(&state.db).await?,
-        )
-    };
-    match check.await {
-        Ok(may) => may,
+/// The service a link of `target` goes to: Radarr for movies, Sonarr for
+/// seasons and series (a status link by its page).
+pub(crate) fn service_kind(target: &RequestTarget) -> ServiceKind {
+    match target.k {
+        RequestKind::Movie => ServiceKind::Radarr,
+        RequestKind::Season | RequestKind::Series => ServiceKind::Sonarr,
+        RequestKind::Status if target.i.starts_with("series/") => ServiceKind::Sonarr,
+        RequestKind::Status => ServiceKind::Radarr,
+    }
+}
+
+/// The service of `kind` for requests of `profile`: only when the profile
+/// may request and the service is complete. `None` too when the database
+/// cannot tell or the stored key does not open (only the class is logged).
+pub(crate) async fn service_for(
+    state: &AppState,
+    profile: ProfileRef,
+    kind: ServiceKind,
+) -> Option<RequestService> {
+    match crate::db::requests::may_request(&state.db, profile).await {
+        Ok(true) => {}
+        Ok(false) => return None,
         Err(e) => {
             tracing::warn!(error = error_class(&e), "Anfrage: Recht nicht prüfbar");
-            false
+            return None;
+        }
+    }
+    match crate::db::requests::request_service(&state.db, &state.config.secret_key, kind).await {
+        Ok(service) => service.filter(RequestService::is_complete),
+        Err(e) => {
+            tracing::warn!(
+                service = kind.as_str(),
+                error = error_class(&e),
+                "Anfrage: Dienst nicht ladbar"
+            );
+            None
         }
     }
 }

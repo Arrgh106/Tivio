@@ -877,8 +877,20 @@ pub struct Texts {
     pub requests_col_account: &'static str,
     pub requests_key_unusable: &'static str,
     pub requests_key_new_address: &'static str,
-    /// The test entry in the add-on's stream list (device test).
-    pub request_test_entry: &'static str,
+    /// Request and status entries in the add-on's stream list
+    /// (`{n}` season, `{p}` percent, `{eta}` remaining time, `{date}` day).
+    pub request_movie: &'static str,
+    pub request_season: &'static str,
+    pub request_series: &'static str,
+    pub request_downloading: &'static str,
+    pub request_eta: &'static str,
+    pub request_importing: &'static str,
+    pub request_requested: &'static str,
+    pub request_waiting: &'static str,
+    pub request_available_soon: &'static str,
+    pub request_available: &'static str,
+    pub request_failed: &'static str,
+    pub request_rate_limited: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

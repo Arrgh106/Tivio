@@ -172,6 +172,14 @@ impl ScopedTmdb {
         let api_key = self.key.as_deref()?;
         self.tmdb.imdb_to_tmdb(api_key, imdb, kind).await
     }
+
+    /// The TVDB id of the series with this TMDB id (`/3/tv/{id}/external_ids`).
+    /// `None` without API key, when TMDB knows none and on any failure
+    /// (failures are not cached).
+    pub async fn tvdb_id(&self, tmdb: u64) -> Option<u64> {
+        let api_key = self.key.as_deref()?;
+        self.tmdb.tvdb_id(api_key, tmdb).await
+    }
 }
 
 impl Tmdb {
@@ -414,6 +422,34 @@ impl Tmdb {
             .unwrap()
             .insert(cache_key, found, ttl, Instant::now());
         Some(found).flatten()
+    }
+
+    /// Cached in the id cache under `("tvdb:{tmdb}", Series)`.
+    async fn tvdb_id(&self, key: &str, tmdb: u64) -> Option<u64> {
+        #[derive(Deserialize)]
+        struct ExternalIds {
+            tvdb_id: Option<u64>,
+        }
+        let cache_key = (format!("tvdb:{tmdb}"), MediaKind::Series);
+        if let Some(hit) = self.cache.lock().unwrap().get(&cache_key, Instant::now()) {
+            return hit;
+        }
+        let id = tmdb.to_string();
+        let body: Option<ExternalIds> = self
+            .get_json(&["3", "tv", &id, "external_ids"], &[], key)
+            .await
+            .ok()?;
+        let found = body.and_then(|b| b.tvdb_id).filter(|id| *id > 0);
+        let ttl = if found.is_some() {
+            POSITIVE_TTL
+        } else {
+            NEGATIVE_TTL
+        };
+        self.cache
+            .lock()
+            .unwrap()
+            .insert(cache_key, found, ttl, Instant::now());
+        found
     }
 
     /// `Ok(result)` when TMDB answered.

@@ -270,3 +270,39 @@ async fn unauthorized_is_not_cached() {
     let meta = right.meta(&id, MediaKind::Movie, "de-DE").await;
     assert_eq!(meta.unwrap().title, "Matrix");
 }
+
+#[tokio::test]
+async fn tvdb_ids_are_found_and_cached() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/1399/external_ids"))
+        .and(query_param("api_key", "k"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": 1399, "imdb_id": "tt0944947", "tvdb_id": 121361})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/7/external_ids"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 7, "tvdb_id": null})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/8/external_ids"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let t = tmdb(&server, Some("k"));
+    for _ in 0..2 {
+        assert_eq!(t.tvdb_id(1399).await, Some(121361));
+        assert_eq!(t.tvdb_id(7).await, None);
+        // Failures are not cached.
+        assert_eq!(t.tvdb_id(8).await, None);
+    }
+    // Without key: nothing asked.
+    assert_eq!(tmdb(&server, None).tvdb_id(1399).await, None);
+}
