@@ -836,6 +836,7 @@ pub const TEXTS: Texts = Texts {
     requests_incomplete: "Not fully set up – no requests of this type.",
     requests_rights: "Who may request?",
     requests_may_request: "may request",
+    requests_no_tmdb_key: "No TMDB key – no request entries",
     requests_delete: "Remove connection",
     requests_api_key: "API key",
     requests_key_required: "Please enter the API key.",

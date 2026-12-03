@@ -18,9 +18,10 @@ use sqlx::PgPool;
 use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, Source, SourceType, UserId};
 use tivio::i18n::Lang;
 use tivio::net::NetPolicy;
+use tivio::requests::Requests;
 use tivio::requests::arr::ServiceKind;
 use tivio::requests::clips::{self, Clip};
-use tivio::requests::guard::AUTOPLAY_GUARD;
+use tivio::requests::guard::{AUTOPLAY_GUARD, Guard};
 use tivio::requests::link::{RequestKind, RequestTarget, open_request, seal_request};
 use tivio::tmdb::Tmdb;
 use tower::ServiceExt;
@@ -120,6 +121,15 @@ async fn setup_with_tmdb(
     test: &str,
     tmdb: MockServer,
 ) -> Option<(String, PgPool, Router, MockServer)> {
+    setup_with(test, tmdb, Guard::default()).await
+}
+
+/// [`setup`] with TMDB at `tmdb` and the request guard `guard`.
+async fn setup_with(
+    test: &str,
+    tmdb: MockServer,
+    guard: Guard,
+) -> Option<(String, PgPool, Router, MockServer)> {
     let url = common::db_url(test)?;
     let pool = common::pool(&url).await;
     let mut state = common::state(&url, "http://127.0.0.1:9").await;
@@ -128,6 +138,10 @@ async fn setup_with_tmdb(
         tmdb.uri().parse().unwrap(),
         NetPolicy::AllowPrivate,
     ));
+    state.requests = Arc::new(Requests {
+        guard,
+        ..Requests::default()
+    });
     Some((url, pool, tivio::app(state, Router::new()), tmdb))
 }
 
@@ -658,25 +672,39 @@ async fn head_and_late_range_never_trigger() {
     assert!(request_audits(&pool, p).await.is_empty());
 }
 
+/// Right after the list: whatever the machine's load, the open lands in
+/// the window (widened to a minute here, so a slow database cannot push
+/// it past [`AUTOPLAY_GUARD`]; `deliberate_get_requests_once` covers the
+/// end of the real window).
 #[tokio::test]
 async fn get_right_after_the_list_is_autoplay() {
-    let Some((url, pool, app, _tmdb)) = setup("get_right_after_the_list_is_autoplay").await else {
+    let tmdb = MockServer::start().await;
+    mount_tmdb(&tmdb).await;
+    let Some((url, pool, app, _tmdb)) = setup_with(
+        "get_right_after_the_list_is_autoplay",
+        tmdb,
+        Guard::with_autoplay_window(Duration::from_secs(60)),
+    )
+    .await
+    else {
         return;
     };
     let _turn = SERVICE_LOCK.lock().await;
     let radarr = radarr_never_adding().await;
     only_radarr(&pool, &radarr, true).await;
     let (p, key) = requesting_profile(&url, &pool).await;
-    let entry = streams(&app, &key, "movie", UNKNOWN).await.remove(0);
+    let list = streams(&app, &key, "movie", UNKNOWN).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    let entry = &list[0];
 
-    let (status, _, body) = request(&app, Method::GET, &link_path(&entry), &[]).await;
+    let (status, _, body) = request(&app, Method::GET, &link_path(entry), &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, clips::bytes(Clip::ChooseToRequest, Lang::En));
     // The player's follow-up ranges get the same clip.
     let (status, _, body) = request(
         &app,
         Method::GET,
-        &link_path(&entry),
+        &link_path(entry),
         &[(header::RANGE, "bytes=1000-")],
     )
     .await;
@@ -1718,4 +1746,189 @@ async fn running_request_reports_requested_not_requestable() {
     tokio::time::sleep_until(start + Duration::from_secs(8)).await;
     assert_eq!(request_audits(&pool, p).await.len(), 1);
     assert_eq!(get_json(&app, &status_url).await, requested);
+}
+
+// --- Sonarr series that exist ---
+
+/// A Sonarr that keeps series 3 ([`SERIES_TVDB`]) and its tags as the last
+/// write left them: `GET /series` answers after `read_delay`, `PUT
+/// /series` stores the body, `POST /tag` adds a tag. Episodes are none,
+/// the queue is empty and searches are accepted. Returns the series.
+async fn sonarr_keeping(
+    server: &MockServer,
+    series: Value,
+    read_delay: Duration,
+) -> Arc<std::sync::Mutex<Value>> {
+    let stored = Arc::new(std::sync::Mutex::new(series));
+    let tags = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let read = Arc::clone(&stored);
+    api(ServiceKind::Sonarr, "GET", "series")
+        .and(query_param("tvdbId", SERIES_TVDB.to_string()))
+        .respond_with(move |_: &wiremock::Request| {
+            ok(json!([read.lock().unwrap().clone()])).set_delay(read_delay)
+        })
+        .mount(server)
+        .await;
+    let write = Arc::clone(&stored);
+    api(ServiceKind::Sonarr, "PUT", "series")
+        .respond_with(move |req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            *write.lock().unwrap() = body.clone();
+            ResponseTemplate::new(202).set_body_json(body)
+        })
+        .mount(server)
+        .await;
+    let listed = Arc::clone(&tags);
+    api(ServiceKind::Sonarr, "GET", "tag")
+        .respond_with(move |_: &wiremock::Request| ok(json!(*listed.lock().unwrap())))
+        .mount(server)
+        .await;
+    api(ServiceKind::Sonarr, "POST", "tag")
+        .respond_with(move |req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            let mut tags = tags.lock().unwrap();
+            let tag = json!({"id": tags.len() + 1, "label": body["label"]});
+            tags.push(tag.clone());
+            ok(tag)
+        })
+        .mount(server)
+        .await;
+    api(ServiceKind::Sonarr, "GET", "episode")
+        .and(query_param("seriesId", "3"))
+        .respond_with(ok(json!([])))
+        .mount(server)
+        .await;
+    api(ServiceKind::Sonarr, "GET", "queue/details")
+        .and(query_param("seriesId", "3"))
+        .respond_with(ok(json!([])))
+        .mount(server)
+        .await;
+    api(ServiceKind::Sonarr, "POST", "command")
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 9})))
+        .mount(server)
+        .await;
+    stored
+}
+
+/// The `requestUrl` path of a request of `season` by `p`, sealed for `key`.
+fn season_request_path(p: ProfileRef, key: &str, season: u32) -> String {
+    let target = RequestTarget {
+        k: RequestKind::Season,
+        i: format!("series/{UNKNOWN}:{season}:1"),
+        m: Some(SERIES_TMDB),
+        s: Some(season),
+        u: p.user_id,
+        p: p.profile_index,
+        l: "en".to_owned(),
+        t: common::now(),
+    };
+    format!("/addon/{key}/anfrage/{}", seal_request(&KEY, key, &target))
+}
+
+/// The series is in Sonarr, its season and episode monitored, but the
+/// series itself is not: Sonarr searches nothing, so the page offers the
+/// request (not "requested"), and the request monitors the series.
+#[tokio::test]
+async fn unmonitored_series_offers_request_entries() {
+    let Some((url, pool, app, _tmdb)) = setup("unmonitored_series_offers_request_entries").await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let sonarr = MockServer::start().await;
+    let series = sonarr_keeping(
+        &sonarr,
+        json!({
+            "id": 3, "title": "Game of Thrones", "monitored": false, "tags": [],
+            "seasons": [
+                {"seasonNumber": 1, "monitored": true},
+                {"seasonNumber": 2, "monitored": false}
+            ]
+        }),
+        Duration::ZERO,
+    )
+    .await;
+    // The opened episode: aired, monitored, no file (would be "requested").
+    api(ServiceKind::Sonarr, "GET", "episode")
+        .and(query_param("seriesId", "3"))
+        .and(query_param("seasonNumber", "1"))
+        .respond_with(ok(json!([
+            {"id": 11, "seasonNumber": 1, "episodeNumber": 2, "hasFile": false,
+             "monitored": true, "airDateUtc": "2020-01-01T02:00:00Z"}
+        ])))
+        .with_priority(1)
+        .mount(&sonarr)
+        .await;
+    only_sonarr(&pool, &sonarr).await;
+    let (_, key) = requesting_profile(&url, &pool).await;
+
+    let list = streams(&app, &key, "series", &format!("{UNKNOWN}:1:2")).await;
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert_eq!(list[0]["title"], "Request season 1\nGame of Thrones");
+    assert_eq!(list[1]["title"], "Request whole series\nGame of Thrones");
+    assert_eq!(marker(&list[0])["state"], "requestable");
+
+    let requested = json!({"state": "requested", "label": "Requested – searching"});
+    assert_eq!(
+        post_json(&app, &url_path(&marker(&list[0])["requestUrl"])).await,
+        requested
+    );
+    let series = series.lock().unwrap().clone();
+    assert_eq!(series["monitored"], true, "{series}");
+    assert_eq!(series["seasons"][0]["monitored"], true, "{series}");
+}
+
+/// Two requests of one series at once (two profiles, two seasons): Sonarr's `GET /series` is slow, so done at
+/// the same time both would read the old series and the second write would
+/// undo the first. One after the other, both seasons and both tags stay.
+#[tokio::test]
+async fn concurrent_requests_of_one_series_keep_both() {
+    let Some((url, pool, app, _tmdb)) = setup("concurrent_requests_of_one_series_keep_both").await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let sonarr = MockServer::start().await;
+    let series = sonarr_keeping(
+        &sonarr,
+        json!({
+            "id": 3, "title": "Game of Thrones", "monitored": false, "tags": [],
+            "seasons": [
+                {"seasonNumber": 0, "monitored": false},
+                {"seasonNumber": 1, "monitored": false},
+                {"seasonNumber": 2, "monitored": false},
+                {"seasonNumber": 3, "monitored": false}
+            ]
+        }),
+        Duration::from_millis(400),
+    )
+    .await;
+    only_sonarr(&pool, &sonarr).await;
+    let (a, key_a) = requesting_profile(&url, &pool).await;
+    let (b, key_b) = requesting_profile(&url, &pool).await;
+
+    let requested = json!({"state": "requested", "label": "Requested – searching"});
+    let (path_a, path_b) = (
+        season_request_path(a, &key_a, 1),
+        season_request_path(b, &key_b, 2),
+    );
+    let (first, second) = tokio::join!(post_json(&app, &path_a), post_json(&app, &path_b));
+    assert_eq!((first, second), (requested.clone(), requested));
+    let after = series.lock().unwrap().clone();
+    assert_eq!(after["monitored"], true, "{after}");
+    let monitored: Vec<bool> = after["seasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["monitored"].as_bool().unwrap())
+        .collect();
+    assert_eq!(monitored, [false, true, true, false], "{after}");
+    let mut tags: Vec<i64> = after["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_i64().unwrap())
+        .collect();
+    tags.sort_unstable();
+    assert_eq!(tags, [1, 2], "{after}");
 }

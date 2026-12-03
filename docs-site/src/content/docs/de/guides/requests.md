@@ -64,6 +64,10 @@ Anfrage-Einträge; der Schalter gilt sofort.
 Ein Profil mit dem Recht bekommt das verwaltete Tivio-Add-on auch ohne
 zugewiesene Quelle, sofern mindestens ein Dienst eingerichtet ist.
 
+Anfrage-Einträge brauchen einen TMDB-Schlüssel (siehe unten). Hat ein Profil
+mit dem Recht keinen und ist auch kein serverweiter Schlüssel gesetzt, steht
+neben ihm „Kein TMDB-Schlüssel – keine Anfrage-Einträge“.
+
 ## Wie es in den Apps aussieht
 
 Die Einträge erscheinen in der normalen Streamliste des Tivio-Add-ons unter
@@ -76,11 +80,16 @@ dem Namen „Tivio“, aber nur, wenn alles Folgende zutrifft:
   so führt ein Ausfall nicht zu sinnlosen Anfragen.
 - Der Titel ist bei TMDB bekannt, und eine Serie hat auch eine TVDB-ID (Sonarr
   braucht sie). Ohne sie bekommt der Titel keine Einträge.
+- Tivio kann TMDB fragen: Dafür braucht es einen TMDB-Schlüssel, den des
+  Profils (in den Apps unter Services hinterlegt, sonst den von Profil 1 des
+  Kontos) oder den serverweiten Schlüssel
+  [`TMDB_API_KEY`](/Tivio/de/reference/configuration/). Ohne Schlüssel gibt es
+  keine Anfrage-Einträge.
 
 | Lage | Eintrag (Deutsch / Englisch) |
 | --- | --- |
 | Film nicht in Radarr | **Film anfragen** / Request movie |
-| Folge einer Serie, Staffel nicht überwacht | **Staffel N anfragen** / Request season N und **Ganze Serie anfragen** / Request whole series |
+| Folge einer Serie, Staffel oder Serie nicht überwacht | **Staffel N anfragen** / Request season N und **Ganze Serie anfragen** / Request whole series |
 | In der Warteschlange | **Wird geladen – 45 %**, mit Restzeit, wenn bekannt |
 | Download fertig, wird übernommen | **Wird übernommen** |
 | Angefragt, wird gesucht | **Angefragt – wird gesucht** |
@@ -90,7 +99,9 @@ dem Namen „Tivio“, aber nur, wenn alles Folgende zutrifft:
 Die Texte folgen der Sprache des Profils (Deutsch oder Englisch, andere
 Sprachen bekommen Englisch). Bei einer Serie zeigt der Stand die **geöffnete
 Folge**: Ist diese Folge oder ihre Staffel schon überwacht, siehst du den
-Stand statt der Anfrage-Einträge.
+Stand statt der Anfrage-Einträge. Ist die Serie selbst in Sonarr nicht
+überwacht, sucht Sonarr nichts; dann gibt es wieder Anfrage-Einträge, und die
+Anfrage schaltet die Überwachung der Serie ein.
 
 „Ganze Serie anfragen“ entfällt, wenn schon alle regulären Staffeln überwacht
 sind. Es überspringt Staffel 0 (Specials) und lässt Sonarr die ganze Serie
@@ -114,9 +125,19 @@ im Repository.
 Apps, die die Markierung nicht kennen (die originalen Nuvio-Apps), zeigen
 dieselben Einträge als gewöhnliche Streams. Antippen spielt einen **kurzen
 stummen Clip** ab, der die Anfrage ausführt und das Ergebnis nennt, zum
-Beispiel „Angefragt“. Den Clip gibt es in der Sprache des Profils für diese
-Ergebnisse: angefragt, wird schon geladen, schon vorhanden, fehlgeschlagen,
-zu viele Anfragen.
+Beispiel „Angefragt“. Den Clip gibt es in der Sprache des Profils; er zeigt
+eine Überschrift und eine Zeile darunter:
+
+| Fall | Clip (Deutsch) | Clip (Englisch) |
+| --- | --- | --- |
+| Angefragt | **✓ Angefragt** – Erscheint hier, sobald der Titel geladen ist. | **✓ Requested** – It will show up here once it has been downloaded. |
+| Wird schon geladen | **Wird schon geladen** – Erscheint hier, sobald der Titel da ist. | **Already downloading** – It will show up here once it is ready. |
+| Schon vorhanden | **Schon vorhanden** – Erscheint in Kürze. | **Already there** – It will show up shortly. |
+| Fehlgeschlagen | **Anfrage fehlgeschlagen** – Bitte später erneut versuchen. | **Request failed** – Please try again later. |
+| Zu viele Anfragen | **Zu viele Anfragen** – Bitte später erneut versuchen. | **Too many requests** – Please try again later. |
+| Anfrage läuft noch (Ergebnis steht noch aus) | **Anfrage läuft …** – Der Stand steht gleich in der Liste. | **Request in progress …** – Check the list for its status in a moment. |
+| Stand-Eintrag geöffnet (löst nichts aus) | **Noch nicht da** – Der Stand steht in der Liste. | **Not there yet** – The list shows its status. |
+| Autoplay (siehe unten) | **Noch nicht angefragt** – Zum Anfragen bitte „… anfragen“ auswählen. | **Not requested yet** – To request it, choose “Request …”. |
 
 Manche Apps starten von selbst den ersten Stream der Liste (Autoplay). Das
 löst bei Tivio keine Anfrage aus: Wird der Eintrag innerhalb von etwa 3

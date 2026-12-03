@@ -836,3 +836,49 @@ async fn unreadable_key_marks_the_service_unusable() {
         .unwrap();
     clear_service(&pool, ServiceKind::Radarr).await;
 }
+
+/// A profile with the right but no TMDB key to use (none of its own or of
+/// profile 1, none on the server) gets a hint: it would never see request
+/// entries. With `TMDB_API_KEY` set, no profile needs one.
+#[tokio::test]
+async fn rights_list_marks_profiles_without_tmdb_key() {
+    let Some((db_url, _gotrue, state)) = setup("rights_list_marks_profiles_without_tmdb_key").await
+    else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    // Without any key: profile 1 may request, profile 2 not.
+    let (bare, _) = common::create_user(&db_url).await;
+    create_profile(&pool, profile(bare, 2)).await;
+    // Profile 1's key also serves profile 2.
+    let (keyed, _) = common::create_user(&db_url).await;
+    create_profile(&pool, profile(keyed, 2)).await;
+    common::set_tmdb_key(&db_url, keyed, 1, "tmdb-key").await;
+    for p in [profile(bare, 1), profile(keyed, 2)] {
+        service_db::set_may_request(&pool, PUBLIC_URL, &Actor::Root, p, true)
+            .await
+            .unwrap();
+    }
+    let row = |html: &str, user: UserId, index: i16| -> String {
+        html.split(&format!(r#"data-right="{user}:{index}""#))
+            .nth(1)
+            .unwrap()
+            .split("</tr>")
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let hint = "Kein TMDB-Schlüssel – keine Anfrage-Einträge";
+
+    let (_, html) = send(&app(state.clone()), a.browser.get(PAGE)).await;
+    assert!(row(&html, bare, 1).contains(hint), "{html}");
+    assert!(!row(&html, bare, 2).contains(hint), "{html}");
+    assert!(!row(&html, keyed, 1).contains(hint), "{html}");
+    assert!(!row(&html, keyed, 2).contains(hint), "{html}");
+
+    let mut with_server_key = state;
+    with_server_key.tmdb = std::sync::Arc::new(tivio::tmdb::Tmdb::new(Some("server-key".into())));
+    let (_, html) = send(&app(with_server_key), a.browser.get(PAGE)).await;
+    assert!(!html.contains(hint), "{html}");
+}

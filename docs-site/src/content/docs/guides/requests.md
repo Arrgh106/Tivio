@@ -61,6 +61,10 @@ apps; the switch applies at once.
 A profile with the right gets the managed Tivio add-on even if no source is
 assigned to it, as long as at least one service is set up.
 
+Request entries need a TMDB key (see below). If a profile with the right has
+none and no server-wide key is set, it shows “No TMDB key – no request
+entries”.
+
 ## What it looks like in the apps
 
 The entries appear in the normal stream list of the Tivio add-on, under the
@@ -71,12 +75,16 @@ name “Tivio”, only when all of the following hold:
   source is down or too slow, there are no request entries at all, so an
   outage never leads to pointless requests,
 - the title is known to TMDB, and a series also has a TVDB id (Sonarr needs
-  it). Without one, the title gets no entries.
+  it). Without one, the title gets no entries,
+- Tivio can ask TMDB: that takes a TMDB key, the profile's own (set in the
+  apps under Services, else the one of profile 1 of the account) or the
+  server-wide key [`TMDB_API_KEY`](/Tivio/reference/configuration/). Without
+  a key there are no request entries.
 
 | Situation | Entry (English / German) |
 | --- | --- |
 | Movie not in Radarr | **Request movie** / Film anfragen |
-| Episode of a series, season not monitored | **Request season N** / Staffel N anfragen, and **Request whole series** / Ganze Serie anfragen |
+| Episode of a series, season or series not monitored | **Request season N** / Staffel N anfragen, and **Request whole series** / Ganze Serie anfragen |
 | In the download queue | **Downloading – 45 %**, with the remaining time when known |
 | Download finished, being imported | **Importing** |
 | Requested, being searched | **Requested – searching** |
@@ -86,7 +94,9 @@ name “Tivio”, only when all of the following hold:
 The texts follow the profile's language (German or English; other languages
 get English). The status shown for a series is the one of the **episode that
 is open**: if that episode is already monitored, or its season is, you see
-the status instead of the request entries.
+the status instead of the request entries. If the series itself is not
+monitored in Sonarr, Sonarr searches nothing; then you get the request
+entries again, and the request turns on monitoring for the series.
 
 “Request whole series” is left out when every regular season is already
 monitored. It skips season 0 (Specials) and has Sonarr search the whole
@@ -109,9 +119,19 @@ in the repository.
 Apps that do not know the marker (the original Nuvio apps) show the same
 entries as ordinary streams. Tapping one plays a **short silent clip** that
 carries out the request and tells you the result, for example “Requested”.
-The clip has the same text in the profile's language for these results:
-requested, already downloading, already available, failed, too many
-requests.
+The clip is in the profile's language and shows a heading with one line
+below it:
+
+| Case | Clip (English) | Clip (German) |
+| --- | --- | --- |
+| Requested | **✓ Requested** – It will show up here once it has been downloaded. | **✓ Angefragt** – Erscheint hier, sobald der Titel geladen ist. |
+| Already downloading | **Already downloading** – It will show up here once it is ready. | **Wird schon geladen** – Erscheint hier, sobald der Titel da ist. |
+| Already there | **Already there** – It will show up shortly. | **Schon vorhanden** – Erscheint in Kürze. |
+| Failed | **Request failed** – Please try again later. | **Anfrage fehlgeschlagen** – Bitte später erneut versuchen. |
+| Too many requests | **Too many requests** – Please try again later. | **Zu viele Anfragen** – Bitte später erneut versuchen. |
+| Request still running (no result yet) | **Request in progress …** – Check the list for its status in a moment. | **Anfrage läuft …** – Der Stand steht gleich in der Liste. |
+| Status entry opened (triggers nothing) | **Not there yet** – The list shows its status. | **Noch nicht da** – Der Stand steht in der Liste. |
+| Autoplay (see below) | **Not requested yet** – To request it, choose “Request …”. | **Noch nicht angefragt** – Zum Anfragen bitte „… anfragen“ auswählen. |
 
 Some apps start the first stream of the list by themselves (autoplay). Tivio
 does not let that trigger a request: if the entry is opened within about 3

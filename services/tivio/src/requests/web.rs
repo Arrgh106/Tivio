@@ -357,7 +357,7 @@ pub(crate) async fn service_for(
 }
 
 /// The class of a database error, for logs (never its text).
-fn error_class(e: &crate::db::Error) -> &'static str {
+pub fn error_class(e: &crate::db::Error) -> &'static str {
     use crate::db::Error;
     match e {
         Error::Db(_) => "database",

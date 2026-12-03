@@ -452,6 +452,9 @@ pub struct RightRow {
     /// Stored profile name; empty without one (profile 1 often has no row).
     pub profile_name: String,
     pub on: bool,
+    /// The profile (or profile 1 of its account) has a TMDB key
+    /// (`tivio.profile_tmdb_key`); `TMDB_API_KEY` is not looked at here.
+    pub has_tmdb_key: bool,
 }
 
 /// Every profile of every account that is not deleted, by account name and
@@ -465,6 +468,7 @@ pub async fn request_rights(db: &PgPool) -> Result<Vec<RightRow>, Error> {
         profile_index: i16,
         profile_name: String,
         granted: bool,
+        has_tmdb_key: bool,
     }
     let rows: Vec<Row> = sqlx::query_as(
         "WITH profiles AS (
@@ -479,7 +483,8 @@ pub async fn request_rights(db: &PgPool) -> Result<Vec<RightRow>, Error> {
                 u.email::text AS email, x.profile_index,
                 coalesce(btrim(p.name), '') AS profile_name,
                 EXISTS (SELECT 1 FROM tivio.profile_request_rights r
-                         WHERE r.user_id = x.user_id AND r.profile_index = x.profile_index) AS granted
+                         WHERE r.user_id = x.user_id AND r.profile_index = x.profile_index) AS granted,
+                tivio.profile_tmdb_key(x.user_id, x.profile_index) IS NOT NULL AS has_tmdb_key
            FROM profiles x
            JOIN auth.users u ON u.id = x.user_id
            LEFT JOIN tivio.accounts_meta m ON m.user_id = x.user_id
@@ -502,6 +507,7 @@ pub async fn request_rights(db: &PgPool) -> Result<Vec<RightRow>, Error> {
             profile_index: row.profile_index,
             profile_name: row.profile_name,
             on: row.granted,
+            has_tmdb_key: row.has_tmdb_key,
         })
         .collect())
 }

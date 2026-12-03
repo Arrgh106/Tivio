@@ -18,4 +18,6 @@ pub struct Requests {
     pub guard: guard::Guard,
     /// Recent states of titles in Radarr/Sonarr.
     pub status: status::StatusCache,
+    /// Requests of one title are carried out one at a time.
+    pub titles: execute::TitleLocks,
 }

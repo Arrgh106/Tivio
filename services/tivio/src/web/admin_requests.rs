@@ -254,6 +254,9 @@ struct RightView {
     account: String,
     profile: String,
     on: bool,
+    /// Has the right but no TMDB key to use (none of its own, none on the
+    /// server): it never gets request entries.
+    no_tmdb_key: bool,
 }
 
 #[derive(Template)]
@@ -332,6 +335,7 @@ async fn requests_page(
             choice: ChoiceView::fixed(t, kind, choices),
         });
     }
+    let server_tmdb_key = state.tmdb.has_fallback();
     let rights = match service_db::request_rights(&state.db).await {
         Ok(rows) => rows
             .into_iter()
@@ -345,6 +349,7 @@ async fn requests_page(
                     row.profile_name
                 },
                 on: row.on,
+                no_tmdb_key: row.on && !row.has_tmdb_key && !server_tmdb_key,
             })
             .collect(),
         Err(e) => return internal(lang, e),

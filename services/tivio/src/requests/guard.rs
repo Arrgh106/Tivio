@@ -60,8 +60,10 @@ pub async fn await_outcome(mut rx: watch::Receiver<Option<Outcome>>) -> Option<O
     *rx.borrow()
 }
 
-#[derive(Default)]
 pub struct Guard {
+    /// [`AUTOPLAY_GUARD`]; tests that must not depend on the machine's speed
+    /// widen it ([`Guard::with_autoplay_window`]).
+    autoplay_window: Duration,
     /// (add-on key hash, title) → last time the list or a link was served.
     served: Mutex<HashMap<(String, String), Instant>>,
     /// (profile, scope) → start of the action and its outcome.
@@ -81,23 +83,41 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+impl Default for Guard {
+    fn default() -> Self {
+        Self::with_autoplay_window(AUTOPLAY_GUARD)
+    }
+}
+
 impl Guard {
+    /// A guard whose autoplay window is `window` instead of
+    /// [`AUTOPLAY_GUARD`].
+    pub fn with_autoplay_window(window: Duration) -> Self {
+        Guard {
+            autoplay_window: window,
+            served: Mutex::default(),
+            locks: Mutex::default(),
+            rates: Mutex::default(),
+            clips: Mutex::default(),
+        }
+    }
+
     /// The stream list with a request entry for `title` was served.
     pub fn list_served(&self, key_hash: &str, title: &str, now: Instant) {
         let mut served = lock(&self.served);
         if served.len() > PRUNE_ABOVE {
-            served.retain(|_, at| !expired(*at, now, AUTOPLAY_GUARD));
+            served.retain(|_, at| !expired(*at, now, self.autoplay_window));
         }
         served.insert((key_hash.to_owned(), title.to_owned()), now);
     }
 
     /// Whether a link for `title` opened at `now` is autoplay: within
-    /// [`AUTOPLAY_GUARD`] of the list or of the last autoplay open (the
-    /// window slides with every hit).
+    /// [`AUTOPLAY_GUARD`] (the guard's window) of the list or of the last
+    /// autoplay open (the window slides with every hit).
     pub fn is_autoplay(&self, key_hash: &str, title: &str, now: Instant) -> bool {
         let mut served = lock(&self.served);
         match served.get_mut(&(key_hash.to_owned(), title.to_owned())) {
-            Some(at) if !expired(*at, now, AUTOPLAY_GUARD) => {
+            Some(at) if !expired(*at, now, self.autoplay_window) => {
                 *at = now;
                 true
             }
@@ -248,6 +268,15 @@ mod tests {
         assert!(!g.is_autoplay("h", "movie/tt1", t0 + ms(8900))); // 3.1 s quiet: deliberate tap
         assert!(!g.is_autoplay("h", "movie/tt2", t0)); // other title
         assert!(!g.is_autoplay("x", "movie/tt1", t0)); // other key
+    }
+
+    #[test]
+    fn autoplay_window_can_be_widened() {
+        let g = Guard::with_autoplay_window(Duration::from_secs(60));
+        let t0 = Instant::now();
+        g.list_served("h", "movie/tt1", t0);
+        assert!(g.is_autoplay("h", "movie/tt1", t0 + ms(59_000)));
+        assert!(!g.is_autoplay("h", "movie/tt1", t0 + ms(119_000)));
     }
 
     #[test]

@@ -6,7 +6,15 @@
 //! the audit entry, drops the cached states of the title, frees the lock
 //! after a failure and then sends the outcome, in that order: whoever sees
 //! the outcome finds it logged and, after a failure, the lock free.
+//!
+//! Actions on the same title in the same service run one after the other
+//! ([`TitleLocks`]): two requests of one series (two seasons, or a season
+//! and the whole series, from one profile or two) each read the series and
+//! write it back whole, so running at once one would undo the other.
 
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::json;
@@ -44,7 +52,17 @@ pub async fn run(
             profile_index: target.p,
         };
         let kind = service_kind(&target);
-        let result = request(&state, profile, kind, &target).await;
+        let action = request(&state, profile, kind, &target);
+        let result = match target.m {
+            Some(tmdb) => {
+                state
+                    .requests
+                    .titles
+                    .one_at_a_time(kind, tmdb, action)
+                    .await
+            }
+            None => action.await,
+        };
         if let Err(class) = result {
             tracing::warn!(
                 service = kind.as_str(),
@@ -74,6 +92,53 @@ pub async fn run(
         Ok(Ok(outcome)) => *outcome,
         // Still running (or the task died: the lock is free again).
         _ => None,
+    }
+}
+
+/// The lock of each title (service, TMDB id) with a request in flight.
+type TitleMap = HashMap<(ServiceKind, u64), Arc<tokio::sync::Mutex<()>>>;
+
+/// One lock per title (service, TMDB id), held while a request of it is
+/// carried out. Entries go when nobody holds or waits for them.
+#[derive(Default)]
+pub struct TitleLocks {
+    locks: Mutex<TitleMap>,
+}
+
+impl TitleLocks {
+    /// Runs `action` once no other action on `tmdb` in `kind` runs.
+    pub async fn one_at_a_time<T>(
+        &self,
+        kind: ServiceKind,
+        tmdb: u64,
+        action: impl Future<Output = T>,
+    ) -> T {
+        let key = (kind, tmdb);
+        let title = Arc::clone(self.map().entry(key).or_default());
+        let out = {
+            let _turn = title.lock().await;
+            action.await
+        };
+        // The map and `title` are the only holders unless another one waits.
+        let mut locks = self.map();
+        if locks
+            .get(&key)
+            .is_some_and(|l| Arc::ptr_eq(l, &title) && Arc::strong_count(l) <= 2)
+        {
+            locks.remove(&key);
+        }
+        out
+    }
+
+    fn map(&self) -> std::sync::MutexGuard<'_, TitleMap> {
+        self.locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.map().len()
     }
 }
 
@@ -167,4 +232,60 @@ fn known_title(state: &AppState, target: &RequestTarget) -> Option<String> {
         .cached_meta(&TitleId::Tmdb(target.m?), media, language)
         .flatten()
         .map(|meta| meta.title)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn actions_on_one_title_run_one_after_the_other() {
+        let locks = Arc::new(TitleLocks::default());
+        let running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let most = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tasks: Vec<_> = (0..4)
+            .map(|_| {
+                let (locks, running, most) =
+                    (Arc::clone(&locks), Arc::clone(&running), Arc::clone(&most));
+                tokio::spawn(async move {
+                    locks
+                        .one_at_a_time(ServiceKind::Sonarr, 1399, async {
+                            let now = running.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            most.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            running.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                        })
+                        .await;
+                })
+            })
+            .collect();
+        for t in tasks {
+            t.await.unwrap();
+        }
+        assert_eq!(most.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Nobody holds or waits: the entry is gone.
+        assert_eq!(locks.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn other_titles_and_services_do_not_wait() {
+        let locks = TitleLocks::default();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        // Held until the others are done: they would never finish if they waited.
+        let held = locks.one_at_a_time(ServiceKind::Sonarr, 1399, async {
+            rx.await.ok();
+        });
+        let others = async {
+            locks
+                .one_at_a_time(ServiceKind::Sonarr, 1400, async {})
+                .await;
+            locks
+                .one_at_a_time(ServiceKind::Radarr, 1399, async {})
+                .await;
+            tx.send(()).ok();
+        };
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(held, others) })
+            .await
+            .expect("other titles ran");
+    }
 }

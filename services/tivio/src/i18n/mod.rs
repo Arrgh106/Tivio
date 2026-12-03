@@ -870,6 +870,7 @@ pub struct Texts {
     pub requests_incomplete: &'static str,
     pub requests_rights: &'static str,
     pub requests_may_request: &'static str,
+    pub requests_no_tmdb_key: &'static str,
     pub requests_delete: &'static str,
     pub requests_api_key: &'static str,
     pub requests_key_required: &'static str,

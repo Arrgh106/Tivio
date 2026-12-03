@@ -137,7 +137,11 @@ async fn serve() -> anyhow::Result<()> {
     )
     .await
     {
-        tracing::warn!(error = %e, "Anfrage-Dienste konnten beim Start nicht geprüft werden");
+        // Only the error class, like the other request logs.
+        tracing::warn!(
+            error = tivio::requests::web::error_class(&e),
+            "Anfrage-Dienste konnten beim Start nicht geprüft werden"
+        );
     }
     tokio::task::spawn_blocking(root::warm_up).await?;
     // Library indexes of all assigned sources, so the first stream request

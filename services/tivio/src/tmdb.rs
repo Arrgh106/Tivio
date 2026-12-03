@@ -208,6 +208,11 @@ impl Tmdb {
         }
     }
 
+    /// Whether `TMDB_API_KEY` is set (profiles without a key use it).
+    pub fn has_fallback(&self) -> bool {
+        self.fallback.is_some()
+    }
+
     /// Lookups with `key` (the profile's TMDB key), else the fallback.
     pub fn scoped(self: &Arc<Self>, key: Option<String>) -> ScopedTmdb {
         ScopedTmdb {

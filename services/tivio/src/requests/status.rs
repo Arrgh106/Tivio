@@ -17,7 +17,7 @@ use crate::db::requests::RequestService;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestStatus {
-    /// Not there (or the season is not monitored). `whole_series`: the
+    /// Not there (or the series or season is not monitored). `whole_series`: the
     /// "whole series" entry is offered too (only relevant for series).
     Requestable {
         whole_series: bool,
@@ -139,8 +139,10 @@ pub fn episode_status(
     let Some(s) = series else {
         return RequestStatus::Requestable { whole_series: true };
     };
+    // An unmonitored series is not searched, whatever its seasons say:
+    // it can be requested like an unmonitored season.
     let season_monitored = s.seasons.iter().any(|(n, on)| *n == season && *on);
-    if !season_monitored {
+    if !s.monitored || !season_monitored {
         let all_regular_monitored = s.seasons.iter().filter(|(n, _)| *n != 0).all(|(_, on)| *on);
         return RequestStatus::Requestable {
             whole_series: !all_regular_monitored,
@@ -349,6 +351,7 @@ mod tests {
         ]});
         Series {
             id: 3,
+            monitored: true,
             seasons: vec![(0, false), (1, s1), (2, s2)],
             raw,
         }
@@ -441,6 +444,26 @@ mod tests {
         assert_eq!(
             episode_status(Some(&s), 1, Some(&ep), &[], now()),
             requestable(true)
+        );
+    }
+
+    #[test]
+    fn unmonitored_series_is_requestable_like_an_unmonitored_season() {
+        // Season and episode monitored, the series not: Sonarr searches
+        // nothing, so it is not "requested".
+        let mut s = series(true, false);
+        s.monitored = false;
+        let ep = episode(false, true, PAST);
+        assert_eq!(
+            episode_status(Some(&s), 1, Some(&ep), &[], now()),
+            requestable(true)
+        );
+        // All regular seasons monitored: only the season entry.
+        let mut s = series(true, true);
+        s.monitored = false;
+        assert_eq!(
+            episode_status(Some(&s), 1, Some(&ep), &[], now()),
+            requestable(false)
         );
     }
 

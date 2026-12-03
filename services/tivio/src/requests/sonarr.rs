@@ -20,6 +20,10 @@ use crate::db::requests::RequestService;
 pub struct Series {
     pub id: i64,
     pub raw: Value,
+    /// Whether the series itself is monitored (Sonarr searches nothing of
+    /// an unmonitored series, whatever its seasons say). Missing counts as
+    /// monitored.
+    pub monitored: bool,
     /// Season number and whether it is monitored.
     pub seasons: Vec<(u32, bool)>,
 }
@@ -27,8 +31,17 @@ pub struct Series {
 impl Series {
     fn from_raw(raw: Value) -> Option<Series> {
         let id = raw.get("id")?.as_i64()?;
+        let monitored = raw
+            .get("monitored")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let seasons = season_list(&raw);
-        Some(Series { id, raw, seasons })
+        Some(Series {
+            id,
+            raw,
+            monitored,
+            seasons,
+        })
     }
 }
 
@@ -142,8 +155,10 @@ pub async fn request_seasons(
     scope: SeasonScope,
     tag: &str,
 ) -> Result<RequestResult, ArrError> {
+    let tag_id = arr.ensure_tag(tag).await?;
+    // Read right before it is written back whole (requests of one title run
+    // one at a time, see `execute::TitleLocks`).
     if let Some(s) = series(arr, tvdb, READ_TIMEOUT).await? {
-        let tag_id = arr.ensure_tag(tag).await?;
         return request_existing(arr, s, scope, tag_id).await;
     }
     // Only complete services take requests (`RequestService::is_complete`).
@@ -151,7 +166,6 @@ pub async fn request_seasons(
     else {
         return Err(ArrError::Unexpected);
     };
-    let tag_id = arr.ensure_tag(tag).await?;
     let found: Vec<Value> = arr
         .get(
             "series/lookup",

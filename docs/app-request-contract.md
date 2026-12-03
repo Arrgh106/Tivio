@@ -88,7 +88,7 @@ exactly one status entry, without `requestUrl`.
 
 | `state` | Meaning | Extra fields | Label (English / German) |
 |---|---|---|---|
-| `requestable` | Not in Radarr/Sonarr, or the season (episode) is not monitored. | `requestUrl` (marker only) | `Request movie` / `Film anfragen`; `Request season {n}` / `Staffel {n} anfragen`; `Request whole series` / `Ganze Serie anfragen` |
+| `requestable` | Not in Radarr/Sonarr, or the season (episode) or the series itself is not monitored. | `requestUrl` (marker only) | `Request movie` / `Film anfragen`; `Request season {n}` / `Staffel {n} anfragen`; `Request whole series` / `Ganze Serie anfragen` |
 | `requested` | Requested, Radarr/Sonarr is searching. | – | `Requested – searching` / `Angefragt – wird gesucht` |
 | `downloading` | In the download queue. | `progress`, `eta`? | `Downloading – 45 %` / `Wird geladen – 45 %`, plus ` · 12 min left` / ` · noch 12 min` when the remaining time is known |
 | `importing` | Download finished, Radarr/Sonarr moves it into the library. | – | `Importing` / `Wird übernommen` |

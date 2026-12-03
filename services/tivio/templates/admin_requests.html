@@ -70,7 +70,7 @@
       {% for r in rights %}
       <tr data-right="{{ r.user_id }}:{{ r.index }}">
         <td class="min-w-32 max-w-72 break-words align-middle">{{ r.account }}</td>
-        <td class="min-w-24 break-words align-middle">{{ r.profile }}</td>
+        <td class="min-w-24 break-words align-middle">{{ r.profile }}{% if r.no_tmdb_key %}<span class="block text-[0.8125rem] text-muted" data-no-tmdb-key>{{ t.requests_no_tmdb_key }}</span>{% endif %}</td>
         <td class="whitespace-nowrap text-right align-middle">
           <form method="post" action="/manage/verwaltung/anfragen/recht/{{ r.user_id }}/{{ r.index }}" class="contents">
             <input type="hidden" name="csrf" value="{{ csrf }}">
