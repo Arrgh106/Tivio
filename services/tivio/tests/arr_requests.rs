@@ -85,6 +85,8 @@ fn queue_progress() {
     // Download client still unpacking: "downloading", but nothing left.
     let q = item(json!({"size":1000.0,"sizeleft":0.0,"trackedDownloadState":"downloading"}));
     assert!(q.importing());
+    let q = item(json!({"size":1000.0,"sizeleft":0.0,"trackedDownloadState":"importBlocked"}));
+    assert!(!q.importing(), "a stuck import is not shown as importing");
     let q = item(json!({"size":10,"sizeleft":0,"trackedDownloadState":"importPending"}));
     assert_eq!(q.progress(), 100);
     assert!(q.importing());
