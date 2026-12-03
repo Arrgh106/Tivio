@@ -27,37 +27,140 @@
 
 ## Review Focus
 
-- Die App ruft die Streamliste vorab ab (Vorschau/Prefetch) und der Nutzer tippt binnen 3 s: er bekommt den Clip „bitte … anfragen auswählen“ und beim zweiten Tippen die Anfrage – nicht eine Anfrage beim Vorabruf (Task 1: `autoplay_window_slides_and_expires`).
-- Ein Player holt nach dem Autoplay-Clip in Abständen < 3 s weitere Teile/Wiederholungen (Probe-GET, Retry): alle bleiben ohne Aktion (gleitendes Fenster; Task 1 `autoplay_window_slides_and_expires`).
-- Ein Profil wird gelöscht und mit gleicher Nummer neu angelegt: es erbt das Recht „darf anfragen“ nicht (Task 3: `deleting_a_profile_drops_its_request_right`).
+- Die App ruft die Streamliste vorab ab (Vorschau/Prefetch) und der Nutzer tippt binnen 3 s: er bekommt den Clip „bitte … anfragen auswählen“ und beim zweiten Tippen die Anfrage – nicht eine Anfrage beim Vorabruf (Task 3: `autoplay_window_slides_and_expires`, `get_right_after_the_list_is_autoplay`).
+- Ein Player holt nach dem Autoplay-Clip in Abständen < 3 s weitere Teile/Wiederholungen (Probe-GET, Retry): alle bleiben ohne Aktion (gleitendes Fenster; Task 3 `autoplay_window_slides_and_expires`).
+- Ein Profil wird gelöscht und mit gleicher Nummer neu angelegt: es erbt das Recht „darf anfragen“ nicht (Task 2: `deleting_a_profile_drops_its_request_right`).
 - Eine vorhandene Sonarr-Serie ist auf Serienebene nicht überwacht: die angefragte Staffel wird trotzdem gesucht, ohne andere Staffeln, Tags oder Qualitätsprofil anzufassen (Task 4: `sonarr_existing_series_adds_season_without_touching_others`).
 - Radarr/Sonarr antworten langsam oder gar nicht: die Streamliste kommt trotzdem binnen ~2 s und zeigt Anfrage-Einträge; die laufende Anfrage endet im Hintergrund und spätere Aufrufe sehen ihr Ergebnis (Task 5: `slow_radarr_keeps_the_list_fast`, `slow_add_finishes_in_background`).
 
 ---
 
-### Task 1: Gerätetest – Test-Anfrage-Eintrag, Rückfall-Clip, Autoplay-Schutz
-
-Einzeln auslieferbar. Für Konten in `TIVIO_REQUEST_TEST_ACCOUNTS` erscheint bei „alle Quellen haben geantwortet, nichts gefunden“ ein Eintrag „Test-Anfrage“. Antippen schreibt nur einen Audit-Eintrag `request.test` (Zählung im Protokoll) und spielt den Clip „✓ Angefragt“; Autoplay bekommt „bitte auswählen“. Damit prüft der Betreiber Schwelle und Verhalten auf Handy, Apple TV, Android TV.
+### Task 1: Radarr-/Sonarr-Client – Verbindung und Auswahllisten
 
 **Files:**
-- Create: `services/tivio/src/requests/mod.rs` (`pub mod clips; pub mod guard; pub mod lang; pub mod link; pub mod web;`, `pub struct Requests { pub guard: guard::Guard }` mit `Default`)
+- Create: `services/tivio/src/requests/mod.rs` (`pub mod arr;`), `services/tivio/src/requests/arr.rs`
+- Modify: `services/tivio/src/lib.rs` (`pub mod requests;`), `services/tivio/src/providers/mod.rs` (`Probe::from_response` → `pub(crate)`)
+- Test: `services/tivio/tests/arr.rs`
+
+**Interfaces:**
+- Consumes: nichts aus diesem Plan (nur `net::Clients`, `providers::Probe`).
+- Produces:
+  - `#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum ServiceKind { Radarr, Sonarr }` mit `pub fn as_str(self) -> &'static str` (`"radarr"`/`"sonarr"`), `pub fn parse(s: &str) -> Option<ServiceKind>`, `fn app_name(self) -> &'static str` (`"Radarr"`/`"Sonarr"`).
+  - `#[derive(Clone)] pub struct Arr { pub kind: ServiceKind, pub base: Url, pub api_key: String }` – `Debug` mit `api_key: "***"`; Konstruktor `pub fn new(kind, base: Url, api_key: String) -> Arr`.
+  - `#[derive(Debug)] pub enum ArrError { Unreachable, Timeout, AuthFailed, Blocked, Unexpected, Validation(Vec<ValidationFailure>) }` (`Display` ohne URL/Schlüssel); `#[derive(Debug, Deserialize)] pub struct ValidationFailure { #[serde(rename = "errorCode")] pub error_code: Option<String>, #[serde(rename = "propertyName")] pub property_name: Option<String> }`.
+  - `pub struct Choice { pub id: i32, pub name: String }`, `pub struct RootFolder { pub path: String }`
+  - `impl Arr { pub async fn probe(&self) -> Probe; pub async fn quality_profiles(&self) -> Result<Vec<Choice>, ArrError>; pub async fn root_folders(&self) -> Result<Vec<RootFolder>, ArrError>; pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)], timeout: Duration) -> Result<T, ArrError>; pub(crate) async fn send<T: DeserializeOwned>(&self, method: Method, path: &str, body: &Value, timeout: Duration) -> Result<T, ArrError> }`
+  - Konstanten: `pub const READ_TIMEOUT: Duration = Duration::from_secs(10); pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);`
+- Alle Aufrufe: `{base}/api/v3/{path}`, Header `X-Api-Key`, Client `static CLIENTS: net::Clients = net::Clients::new(WRITE_TIMEOUT)` mit `NetPolicy::AllowPrivate`, Timeout je Aufruf über `RequestBuilder::timeout`. 401/403 → `AuthFailed`, 3xx → `Unreachable`, 400 mit JSON-Array → `Validation`, Timeout → `Timeout`.
+
+- [ ] **Step 1: Failing Tests in `tests/arr.rs`** (wiremock, `header("X-Api-Key", "k")`, Pfad-Matcher):
+  - `probe_connected_for_matching_app`: `GET /api/v3/system/status` → `{"appName":"Radarr","version":"7.0.3"}` → `Probe::Connected`; dieselbe Antwort für `ServiceKind::Sonarr` → `Probe::Unexpected`.
+  - `probe_auth_failed_and_redirect`: 401 → `AuthFailed`; 302 → `Unreachable`; nichts lauscht (`http://127.0.0.1:9`) → `Unreachable`.
+  - `lists_quality_profiles_and_root_folders`: `[{"id":4,"name":"1080p eigen"}]` → `Choice{id:4,name:"1080p eigen"}`; `[{"path":"/movies","freeSpace":1}]` → `["/movies"]`.
+  - `validation_errors_are_parsed`: `POST` mit 400 `[{"propertyName":"TmdbId","errorCode":"MovieExistsValidator"}]` → `ArrError::Validation` mit `error_code == Some("MovieExistsValidator")`.
+  - `secrets_never_in_debug_or_errors`: `format!("{arr:?}")` und `format!("{err} {err:?}")` aller Fehlerarten enthalten weder `"geheim-123"` noch die Mock-Adresse.
+- [ ] **Step 2:** Run `cargo test --test arr` – Expected: FAIL (Modul fehlt).
+- [ ] **Step 3:** `arr.rs` implementieren (Signaturen oben; `probe` nutzt `Probe::from_response` mit Prüfung `appName == kind.app_name()`).
+- [ ] **Step 4:** Run `cargo test --test arr` – Expected: PASS.
+- [ ] **Step 5:** `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`, dann
+```bash
+git add services/tivio && git commit -m "feat(requests): Radarr-/Sonarr-Client für Verbindungstest und Auswahllisten"
+```
+
+---
+
+### Task 2: Einrichtung und Rechte (Verwaltung → „Anfragen“)
+
+**Files:**
+- Create: `database/migrations/00000000000024_tivio_requests.sql`
+- Create: `services/tivio/src/db/requests.rs` (in `db.rs`: `pub mod requests;`)
+- Create: `services/tivio/src/web/admin_requests.rs`, `services/tivio/templates/admin_requests.html`, `services/tivio/templates/admin_request_test.html` (htmx-Teil)
+- Modify: `services/tivio/src/web/mod.rs` (Routen mergen), `src/web/layout.rs` (`Nav::AdminRequests`, `admin_links()` → 6 Einträge, nach „Quellen“), `src/i18n/{mod,de,en}.rs`, `src/addon_rows.rs`, `tailwind.css`/`assets/app.css` nur falls neue Klassen nötig (build.rs erzeugt `app.css`, mit einchecken)
+- Test: `services/tivio/tests/web_admin_requests.rs`, `services/tivio/tests/addon_rows.rs` (neue Fälle)
+
+**Interfaces:**
+- Consumes: `requests::arr::{Arr, ServiceKind, Choice, RootFolder}`, `Arr::probe/quality_profiles/root_folders` (Task 1).
+- Produces (`db::requests`):
+  - `pub struct RequestService { pub kind: ServiceKind, pub url: String, pub api_key: String, pub quality_profile_id: Option<i32>, pub root_folder_path: Option<String>, pub minimum_availability: Option<String> }` (`Debug` schwärzt `api_key`), `pub fn is_complete(&self) -> bool` (URL, Profil, Ordner gesetzt; Radarr zusätzlich `minimum_availability`), `pub fn arr(&self) -> Option<Arr>`.
+  - `pub struct ServiceUpdate { pub url: String, pub api_key: Option<String> /* None = unverändert */, pub quality_profile_id: Option<i32>, pub root_folder_path: Option<String>, pub minimum_availability: Option<String> }`
+  - `pub async fn request_service(db: &PgPool, secret: &[u8; 32], kind: ServiceKind) -> Result<Option<RequestService>, Error>`
+  - `pub async fn save_request_service(db: &PgPool, secret: &[u8; 32], public_url: &str, actor: &Actor, kind: ServiceKind, update: ServiceUpdate) -> Result<(), Error>` (Transaktion: speichern, Audit `request_service.update`, Details `{"kind","url_changed","key_changed","quality_profile_id","root_folder_path","minimum_availability"}`, dann Add-on-Zeilen aller Rechte-Inhaber abgleichen). Neuer Dienst ohne Schlüssel → `Error::Invalid`-artiger Fehler (vorhandene Fehlerart aus `db::Error` nutzen).
+  - `pub async fn delete_request_service(db, public_url, actor, kind) -> Result<(), Error>` (Audit `request_service.delete`, Zeilen abgleichen)
+  - `pub async fn may_request(db: &PgPool, p: ProfileRef) -> Result<bool, Error>`
+  - `pub async fn set_may_request(db: &PgPool, public_url: &str, actor: &Actor, p: ProfileRef, on: bool) -> Result<(), Error>` (Audit `profile.request_right`, Ziel `profile_audit_target`, Details `{"on": on}`; `sync_profile_addon_in`)
+  - `pub struct RightRow { pub user_id: UserId, pub account: String /* Anzeigename, sonst E-Mail */, pub profile_index: i16, pub profile_name: String, pub on: bool }`, `pub async fn request_rights(db: &PgPool) -> Result<Vec<RightRow>, Error>` (alle nicht gelöschten Konten; Profil 1 immer, auch ohne `public.profiles`-Zeile, Name dann leer → Seite zeigt „Profil 1“).
+  - `pub async fn any_service_complete<'e>(db: impl sqlx::PgExecutor<'e>) -> Result<bool, Error>` (von `addon_rows` und vom Test-Eintrag in Task 3 genutzt).
+  - AAD des Schlüssels: `request_service:{kind}`.
+- Routen (`web::admin_requests`): `pub const REQUESTS_PATH: &str = "/manage/verwaltung/anfragen";` `GET REQUESTS_PATH`; `POST /manage/verwaltung/anfragen/{kind}` (speichern); `POST /manage/verwaltung/anfragen/{kind}/test` (htmx-Teil); `POST /manage/verwaltung/anfragen/{kind}/loeschen`; `POST /manage/verwaltung/anfragen/recht/{id}/{index}` (Feld `on` = `"1"`/`"0"`, Muster `admin::home_network`). Alle über `Admin` (Benutzer-Sitzung → 404), CSRF wie alle `/manage`-Formulare.
+
+- [ ] **Step 1: Migration schreiben**
+
+```sql
+CREATE TABLE IF NOT EXISTS tivio.request_services (
+    kind text PRIMARY KEY CHECK (kind IN ('radarr', 'sonarr')),
+    url text NOT NULL,
+    api_key_enc bytea NOT NULL,
+    quality_profile_id integer CHECK (quality_profile_id > 0),
+    root_folder_path text,
+    minimum_availability text CHECK (minimum_availability IN ('announced', 'inCinemas', 'released')),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS tivio.profile_request_rights (
+    user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    profile_index smallint NOT NULL CHECK (profile_index BETWEEN 1 AND 6),
+    granted_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, profile_index)
+);
+```
+Dazu `public.delete_profile_scoped_data` neu anlegen: Rumpf aus `00000000000012_tivio.sql` übernehmen, zusätzlich `delete from tivio.profile_request_rights where user_id = p_user_id and profile_index = p_profile_id;`. Grants kommen über die Default-Privilegien des Schemas `tivio` (Migration 12); Eintrag in `schema_migrations`.
+
+- [ ] **Step 2: Failing Tests schreiben** (`tests/web_admin_requests.rs`, Helfer aus `tests/common`: `state`, `root_browser`, `create_user`):
+  - `user_sessions_get_404` auf alle fünf Routen.
+  - `save_seals_the_key_and_never_shows_it`: Speichern mit `api_key=geheim-123` → `api_key_enc` ≠ Klartext, `request_service()` liefert `"geheim-123"`; Seite und Audit-Details enthalten `geheim-123` nicht; erneutes Speichern mit leerem Schlüssel lässt ihn unverändert (`key_changed: false`).
+  - `test_partial_offers_profiles_and_folders`: wiremock-Radarr (`system/status`, `qualityprofile`, `rootfolder`) → Teil enthält `<option value="4">1080p eigen</option>` und `/movies` sowie die drei Werte `announced`/`inCinemas`/`released` mit Vorauswahl `released`; Schlüssel aus dem Formular hat Vorrang vor dem gespeicherten; falscher Schlüssel (401) → Text `test_auth_failed`.
+  - `rights_list_shows_every_profile_and_toggles`: Konto mit Profilen 1 und 2 → zwei Zeilen; Schalten → `may_request` true, Audit `profile.request_right` `{"on":true}`.
+  - `deleting_a_profile_drops_its_request_right`: Recht für Profil 2 setzen, `SELECT public.delete_profile_scoped_data($1, 2)` → `may_request` false.
+  - `delete_service_writes_audit`.
+- In `tests/addon_rows.rs`:
+  - `request_right_with_complete_service_gets_addon_row`: Profil ohne Quelle, Recht an, Radarr vollständig → genau eine `managed_by = 'tivio'`-Zeile; Recht aus → Zeile weg.
+  - `incomplete_service_gives_no_row` (Radarr ohne `minimum_availability`).
+  - `deleting_the_service_removes_rights_only_rows` (Profil mit Quelle behält seine Zeile).
+- [ ] **Step 3:** Run `cargo test --test web_admin_requests --test addon_rows` – Expected: FAIL.
+- [ ] **Step 4: Implementieren.**
+  - `addon_rows::sync_profile_addon_in`: `assigned` wird zu `assigned || (may_request && any_service_complete)` (beides in derselben Transaktion abfragen); Modul-Doku anpassen.
+  - Seite `admin_requests.html` im Stil von `admin_source.html`: je Dienst eine Karte (Adresse, Schlüsselfeld `type=password`, Platzhalter „gespeichert – leer lassen = unverändert“, Knopf „Verbindung testen“ mit `hx-post` auf `…/test`, Ziel = Auswahlbereich; gespeicherte Auswahl wird ohne Test als feste Werte angezeigt), darunter Tabelle der Rechte (Konto, Profil, Schalter). URL-Prüfung: `http`/`https`, parsbar, ohne Benutzer/Passwort.
+  - i18n (de / en): `nav_admin_requests` „Anfragen“/“Requests”; `requests_title` „Anfragen an Radarr und Sonarr“/“Requests to Radarr and Sonarr”; `requests_intro` „Profile mit Recht sehen in den Apps bei fehlenden Titeln Anfrage-Einträge.“/“Profiles with the right see request entries for missing titles in the apps.”; `requests_quality_profile` „Qualitätsprofil“/“Quality profile”; `requests_root_folder` „Ordner“/“Root folder”; `requests_min_availability` „Verfügbar ab“/“Available from”; `requests_avail_announced` „angekündigt“/“announced”; `requests_avail_in_cinemas` „im Kino“/“in cinemas”; `requests_avail_released` „veröffentlicht“/“released”; `requests_key_keep` „gespeichert – leer lassen = unverändert“/“stored – leave empty to keep”; `requests_incomplete` „Nicht vollständig eingerichtet – keine Anfragen dieses Typs.“/“Not fully set up – no requests of this type.”; `requests_rights` „Wer darf anfragen?“/“Who may request?”; `requests_may_request` „darf anfragen“/“may request”; `requests_delete` „Anbindung entfernen“/“Remove connection”. Verbindungstest-Texte: vorhandene `test_*`.
+- [ ] **Step 5:** Run `cargo test --test web_admin_requests --test addon_rows --test web_admin` – Expected: PASS (Navigation in `web_admin` ggf. um den sechsten Link erweitern).
+- [ ] **Step 6:** Seite lokal ansehen (`run`-Skill bzw. lokaler Start mit Test-DB), Hell/Dunkel. Dann `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` und
+```bash
+git add database/migrations/00000000000024_tivio_requests.sql services/tivio
+git commit -m "feat(admin): Seite Anfragen – Radarr-/Sonarr-Anbindung und Recht je Profil"
+```
+
+---
+
+### Task 3: Gerätetest – Test-Anfrage-Eintrag, Rückfall-Clip, Autoplay-Schutz
+
+Einzeln auslieferbar (auf Task 2). Keine neue Umgebungsvariable: Profile mit dem Recht „darf anfragen“ sehen, solange mindestens ein Dienst (Radarr oder Sonarr) vollständig eingerichtet ist, bei „alle Quellen haben geantwortet, nichts gefunden“ einen Eintrag „Test-Anfrage“ (für Filme und Folgen). Antippen löst noch **nichts** in Radarr/Sonarr aus: es schreibt nur einen Audit-Eintrag `request.test` (Zählung im Protokoll) und spielt den Clip „✓ Angefragt“; Autoplay bekommt „bitte auswählen“. Damit prüft der Betreiber Schwelle und Verhalten auf Handy, Apple TV, Android TV (Recht nur dem eigenen Testprofil geben). Task 5 ersetzt den Test-Eintrag durch die echten Einträge.
+
+**Files:**
+- Modify: `services/tivio/src/requests/mod.rs` (`pub mod clips; pub mod guard; pub mod lang; pub mod link; pub mod web;`, `pub struct Requests { pub guard: guard::Guard }` mit `Default`)
 - Create: `services/tivio/src/requests/link.rs`, `guard.rs`, `clips.rs`, `lang.rs`, `web.rs`
 - Create: `services/tivio/scripts/make-request-clips.sh`
 - Create: `services/tivio/assets/clips/{de,en}/{requested,choose,downloading,available,error,rate-limited,running,status}.mp4` (16 Dateien, mit dem Skript erzeugt, eingecheckt)
-- Create: `database/migrations/00000000000024_profile_tmdb_language.sql`
-- Modify: `services/tivio/src/lib.rs` (`pub mod requests;`, `AppState.requests: Arc<requests::Requests>`)
+- Create: `database/migrations/00000000000025_profile_tmdb_language.sql`
+- Modify: `services/tivio/src/lib.rs` (`AppState.requests: Arc<requests::Requests>`)
 - Modify: `services/tivio/src/addon.rs` (`lookup`, `streams_for_key`, `profile_for_key`/`KeyProfile`, `routes`)
-- Modify: `services/tivio/src/config.rs` (`request_test_accounts`), `services/tivio/tests/common/mod.rs::config`
 - Modify: `services/tivio/src/i18n/{mod,de,en}.rs` (`Lang::accepted`, Feld `request_test_entry`)
 - Modify: `services/tivio/src/web/sync_data.rs` (`stored_language` → `pub(crate)`)
-- Modify: `aio/defaults.env`, `aio/rootfs/usr/local/lib/tivio-aio/service` (Variable durchreichen wie `TIVIO_HOME_NETWORKS`)
-- Test: `services/tivio/tests/addon.rs` (neue Tests am Ende), Unit-Tests in den neuen Modulen
+- Test: `services/tivio/tests/addon_requests.rs` (neu; Plex-Helfer `plex_source`/`assign`/`addon_key`/`streams`/`request` aus `tests/addon.rs` übernehmen), Unit-Tests in den neuen Modulen
 
 **Interfaces:**
+- Consumes: `db::requests::{may_request, any_service_complete, save_request_service, set_may_request, ServiceUpdate}` (Task 2), `requests::arr::ServiceKind` (Task 1).
 - Produces (`addon.rs`):
   - `enum SourceAnswer { Streams(Vec<StreamCandidate>), Failed }` – `lookup()` gibt das statt `Vec` zurück; `Failed` bei `provider_for` → `Err`, Provider-Fehler, Timeout. `Ok(None)` aus `provider_for` = `Streams(vec![])`.
   - `pub(crate) struct SourceSearch { pub hits: Vec<(Assignment, Vec<StreamCandidate>)>, pub all_answered: bool }` und `pub(crate) async fn search_sources(state: &AppState, profile: ProfileRef, media: &MediaRef) -> Result<SourceSearch, crate::db::Error>` (Zuordnungen laden, TMDB des Profils, `join_all(lookup)`), von `streams_for_key` genutzt; `SourceSearch::found(&self) -> bool`.
-  - `pub(crate) struct KeyProfile { pub profile: ProfileRef, pub home_network: bool, pub email: String }`, `pub(crate) async fn profile_for_key(db, key) -> sqlx::Result<Option<KeyProfile>>` (Abfrage um `coalesce(u.email, '')` erweitert).
+  - `pub(crate) struct KeyProfile { pub profile: ProfileRef, pub home_network: bool }` und `pub(crate) async fn profile_for_key(db, key) -> sqlx::Result<Option<KeyProfile>>` (nur Sichtbarkeit erweitert, Abfrage unverändert).
 - Produces (`requests::link`):
   - `#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)] #[serde(rename_all = "snake_case")] pub enum RequestKind { Test, Movie, Season, Series, Status }`
   - `pub struct RequestTarget { pub k: RequestKind, pub i: String /* "movie/tt123" bzw. "series/tmdb:1399:1:2", Stremio-Art/-ID der geöffneten Seite */, pub m: Option<u64> /* TMDB */, pub s: Option<u32> /* Staffel */, pub u: uuid::Uuid, pub p: i16, pub l: String /* "de"|"en" */, pub t: i64 }`
@@ -73,7 +176,7 @@ Einzeln auslieferbar. Für Konten in `TIVIO_REQUEST_TEST_ACCOUNTS` erscheint bei
   - `impl Guard { pub fn list_served(&self, key_hash: &str, title: &str, now: Instant); pub fn is_autoplay(&self, key_hash: &str, title: &str, now: Instant) -> bool; pub fn claim(&self, profile: ProfileRef, scope: &str, now: Instant) -> Claim; pub fn release(&self, profile: ProfileRef, scope: &str); pub fn take_rate_slot(&self, profile: ProfileRef, now: Instant) -> bool; pub fn last_clip(&self, profile: ProfileRef, scope: &str) -> Option<Clip>; pub fn set_last_clip(&self, profile: ProfileRef, scope: &str, clip: Clip, now: Instant) }` (letzter Clip lebt `LOCK_WINDOW`)
 - Produces (`requests::clips`): `#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Clip { Requested, ChooseToRequest, AlreadyDownloading, AlreadyAvailable, Failed, RateLimited, Running, Status }`; `pub fn bytes(clip: Clip, lang: Lang) -> &'static [u8]`; `pub fn respond(clip: Clip, lang: Lang, head: bool, range: Option<&HeaderValue>) -> Response`; `pub fn range_start(range: Option<&HeaderValue>) -> Option<u64>` (`None` = kein Range-Header; Suffix-Range `bytes=-n` → `Some(u64::MAX)`).
 - Produces (`requests::lang`): `pub async fn entry_lang(db: &PgPool, profile: ProfileRef, headers: &HeaderMap) -> Lang`; `pub fn lang_code(lang: Lang) -> &'static str` / `pub fn lang_from_code(code: &str) -> Lang`.
-- Produces (`requests::web`): `pub async fn trigger(State, Path((key, blob)), Method, HeaderMap) -> Response` für `GET`/`HEAD /addon/{key}/anfrage/{blob}`; intern `async fn decide(state, key_profile, target, now) -> Clip` (in Task 5 erweitert).
+- Produces (`requests::web`): `pub async fn trigger(State, Path((key, blob)), Method, HeaderMap) -> Response` für `GET`/`HEAD /addon/{key}/anfrage/{blob}`; intern `async fn decide(state, key_profile, target, now) -> Clip` (in Task 5 erweitert); `pub(crate) async fn may_see_entries(state: &AppState, profile: ProfileRef) -> bool` (`may_request` und `any_service_complete`; DB-Fehler → `false`, Log nur Klasse) – in Task 5 je Dienst verfeinert.
 - Produces (`i18n`): `impl Lang { pub fn accepted(value: &str) -> Option<Lang> }` (`from_accept_language` = `accepted(..).unwrap_or(Lang::De)`, Verhalten unverändert).
 
 - [ ] **Step 1: Clips erzeugen**
@@ -146,7 +249,7 @@ Run: `cargo test --lib requests` – Expected: FAIL (Module/Funktionen fehlen).
 
 `link.rs` nach dem Muster `addon::seal_play`/`play_location` (serde-JSON, `crypto::seal/open`). `guard.rs`: drei `std::sync::Mutex<HashMap<…>>`; beim Einfügen abgelaufene Einträge entfernen, wenn mehr als 10 000; `is_autoplay` setzt bei Treffer den Zeitpunkt auf `now`. `clips.rs`: `include_bytes!("../../assets/clips/de/requested.mp4")` usw.; `respond` setzt `Content-Type: video/mp4`, `Accept-Ranges: bytes`, `Content-Length`, ggf. `Content-Range` (`Cache-Control: no-store` kommt aus `addon_headers`). `lang.rs`: Migration-Funktion abfragen (Step 4), Ergebnis mit `web::sync_data::stored_language` auswerten, dann `pick`. `Lang::accepted` aus dem bestehenden Rumpf von `from_accept_language` ziehen.
 
-- [ ] **Step 4: Migration `00000000000024_profile_tmdb_language.sql`**
+- [ ] **Step 4: Migration `00000000000025_profile_tmdb_language.sql`**
 
 Stil wie `00000000000022_profile_tmdb_key.sql` (BEGIN/COMMIT, `SECURITY DEFINER`, gleicher `search_path`, `REVOKE … FROM PUBLIC, anon, authenticated`, `GRANT EXECUTE … TO tivio_app`, Eintrag in `tivio_migrations.schema_migrations`):
 ```sql
@@ -162,142 +265,39 @@ RETURNS TABLE(platform text, settings jsonb) ...
 
 Run: `cargo test --lib requests && cargo test --lib i18n` – Expected: PASS.
 
-- [ ] **Step 6: Failing Integrationstests in `tests/addon.rs` schreiben**
+- [ ] **Step 6: Failing Integrationstests in `tests/addon_requests.rs` schreiben**
 
-Neuer Helfer `setup_with(test, |c: &mut Config| …)` neben `setup`. Testkonto-E-Mail aus `common::create_user` in `request_test_accounts`. Plex-Mock wie in den vorhandenen Tests (`plex_source`, `assign`, `addon_key`, `streams`, `request`):
-- `test_entry_only_for_listed_accounts_when_nothing_found`: Plex kennt `tt999` nicht → gelistetes Konto: genau 1 Eintrag, `name == "Tivio"`, `title` enthält „Test-Anfrage“ (Accept-Language fehlt, Profil ohne Sprache → englisch „Test request“ – Assertion auf den englischen Text), `url` beginnt mit `https://tivio.example/addon/{key}/anfrage/` und endet auf `.mp4`, `behaviorHints` ohne `bingeGroup`/`filename`; nicht gelistetes Konto: `[]`.
-- `no_test_entry_when_a_source_fails` (Plex antwortet 500) und `no_test_entry_when_streams_found`.
+Helfer `setup(test)` wie in `tests/addon.rs`; Dienst über `db::requests::save_request_service` (Radarr vollständig: Adresse `http://127.0.0.1:9`, Schlüssel, Profil 4, `/movies`, `released` – es wird nie aufgerufen), Recht über `db::requests::set_may_request`; Add-on-Schlüssel des Profils wie `addon_key` in `tests/addon.rs`. Plex-Mock wie dort (`plex_source`, `assign`):
+- `test_entry_only_with_right_and_service_when_nothing_found`: Profil mit Recht **ohne** Quelle, `tt999` → genau 1 Eintrag, `name == "Tivio"`, `title` == „Test request – tap to try“ (kein Accept-Language, Profil ohne Sprache → Englisch), `url` beginnt mit `https://tivio.example/addon/{key}/anfrage/` und endet auf `.mp4`, `behaviorHints` ohne `bingeGroup`/`filename`; Serienfolge `tt999:1:2` ebenso 1 Eintrag; Profil ohne Recht (mit Quelle, Plex kennt den Titel nicht): `[]`.
+- `no_test_entry_without_complete_service` (Radarr ohne `minimum_availability`, kein Sonarr) → `[]`.
+- `no_test_entry_when_a_source_fails` (Profil mit Recht und Plex-Quelle, Plex antwortet 500) und `no_test_entry_when_streams_found`.
 - `head_and_late_range_never_trigger`: `HEAD` → 200, `content-type: video/mp4`, leerer Body; `GET` mit `Range: bytes=100-` → 206; danach 0 Audit-Zeilen `action = 'request.test'`.
 - `get_right_after_the_list_is_autoplay`: Liste holen, sofort `GET` → Body == `clips::bytes(Clip::ChooseToRequest, Lang::En)`, 0 Audit-Zeilen.
 - `deliberate_get_triggers_once`: Liste holen, `tokio::time::sleep(AUTOPLAY_GUARD + 200 ms)`, `GET` → Body == `Requested`-Clip, genau 1 Audit-Zeile `request.test` (Ziel `profile:{user}:{index}`, Details ohne Schlüssel/URL); zweites `GET` → gleicher Clip, weiterhin 1 Zeile.
-- `foreign_expired_or_unlisted_links_are_404`: Blob mit Schlüssel A an Pfad von Schlüssel B → 404; `seal_request` mit `t = now - 25 h` → 404; Konto aus `request_test_accounts` entfernt (neuer State) → 404.
+- `foreign_expired_or_revoked_links_are_404`: Blob mit Schlüssel A an Pfad von Schlüssel B → 404; `seal_request` mit `t = now - 25 h` → 404; Recht entzogen → 404; Dienst gelöscht → 404.
 - `test_entry_uses_profile_language`: `profile_settings_blobs` (mobile) mit `tmdb_settings.tmdb_language = "de-DE"` → Titel „Test-Anfrage – zum Ausprobieren antippen“.
 
-Run: `cargo test --test addon test_entry` – Expected: FAIL.
+Run: `cargo test --test addon_requests` – Expected: FAIL.
 
 - [ ] **Step 7: Add-on und Handler implementieren**
 
-`addon.rs`: `lookup` → `SourceAnswer`; `search_sources` herausziehen; `streams_for_key` hängt nach den normalen Streams **nur** bei `all_answered && !found()` und `request_test_accounts` enthält `email` (Vergleich klein geschrieben) den Test-Eintrag an und ruft `guard.list_served(hash_addon_key(key), "{kind}/{id}", now)`. Eintrag:
+`addon.rs`: `lookup` → `SourceAnswer`; `search_sources` herausziehen; `streams_for_key` hängt nach den normalen Streams **nur** bei `all_answered && !found()` und `may_see_entries(profile)` den Test-Eintrag an und ruft `guard.list_served(hash_addon_key(key), "{kind}/{id}", now)`. Eintrag:
 ```json
 {"name":"Tivio","title":"<request_test_entry>","url":"<request_link>","behaviorHints":{}}
 ```
 Texte: de `request_test_entry: "Test-Anfrage – zum Ausprobieren antippen"`, en `"Test request – tap to try"`. Blob: `k: Test, i: "{kind}/{id}", m: media.tmdb, s: None, u/p: Profil, l: lang_code(entry_lang(..))`. Route `.route("/addon/{key}/anfrage/{blob}", get(requests::web::trigger))` in `addon::routes()` (axum beantwortet `HEAD` über `get`).
-`requests::web::trigger`: `.mp4` abschneiden → `open_request` → `profile_for_key` (muss `u`/`p` gleichen) → bei `Test` E-Mail noch gelistet, sonst 404. `head || range_start(..).is_some_and(|s| s != 0)` → `respond(letzter Clip des scope oder Status-Clip)`. Sonst: `is_autoplay` → `ChooseToRequest`; `claim` → `Existing(rx)` → Clip aus `rx.borrow()` (`None` → `Running`); `Fresh(tx)` → `take_rate_slot` (nein → `release`, `RateLimited`) → Aktion: `db::audit(&state.db, &Actor::User(u), "request.test", &profile_audit_target(u, p), json!({"title_id": i}))`, `tx.send(Some(Outcome::Requested))`. Den zuletzt gelieferten Clip je (Profil, scope) im `Guard` merken, damit Folge-Ranges dieselbe Datei bekommen. Mapping `Outcome → Clip`: Requested→Requested, AlreadyDownloading→AlreadyDownloading, AlreadyAvailable→AlreadyAvailable, Failed→Failed, RateLimited→RateLimited.
-`config.rs`: `pub request_test_accounts: Vec<String>` aus `TIVIO_REQUEST_TEST_ACCOUNTS` (kommagetrennt, getrimmt, klein, Leere verworfen); Unit-Test `request_test_accounts_parse` (`" A@x.de, ,b@y.de"` → `["a@x.de","b@y.de"]`, fehlt → leer); `Debug` zeigt nur die Anzahl.
+`requests::web::trigger`: `.mp4` abschneiden → `open_request` → `profile_for_key` (muss `u`/`p` gleichen) → `may_see_entries(profile)`, sonst 404. `head || range_start(..).is_some_and(|s| s != 0)` → `respond(letzter Clip des scope oder Status-Clip)`. Sonst: `is_autoplay` → `ChooseToRequest`; `claim` → `Existing(rx)` → Clip aus `rx.borrow()` (`None` → `Running`); `Fresh(tx)` → `take_rate_slot` (nein → `release`, `RateLimited`) → Aktion: `db::audit(&state.db, &Actor::User(u), "request.test", &profile_audit_target(u, p), json!({"title_id": i}))`, `tx.send(Some(Outcome::Requested))`. Den zuletzt gelieferten Clip je (Profil, scope) im `Guard` merken, damit Folge-Ranges dieselbe Datei bekommen. Mapping `Outcome → Clip`: Requested→Requested, AlreadyDownloading→AlreadyDownloading, AlreadyAvailable→AlreadyAvailable, Failed→Failed, RateLimited→RateLimited.
 
 - [ ] **Step 8: Tests laufen lassen**
 
-Run: `cargo test --test addon && cargo test --lib` – Expected: PASS (alte Add-on-Tests unverändert grün).
+Run: `cargo test --test addon_requests --test addon && cargo test --lib` – Expected: PASS (alte Add-on-Tests unverändert grün).
 
 - [ ] **Step 9: Prüfen und committen**
 
 Run: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` – Expected: alles grün.
 ```bash
-git add services/tivio database/migrations/00000000000024_profile_tmdb_language.sql aio
+git add services/tivio database/migrations/00000000000025_profile_tmdb_language.sql
 git commit -m "feat(addon): Test-Anfrage-Eintrag für den Gerätetest (Rückfall-Clip, Autoplay-Schutz)"
-```
-
----
-
-### Task 2: Radarr-/Sonarr-Client – Verbindung und Auswahllisten
-
-**Files:**
-- Create: `services/tivio/src/requests/arr.rs`
-- Modify: `services/tivio/src/requests/mod.rs` (`pub mod arr;`), `services/tivio/src/providers/mod.rs` (`Probe::from_response` → `pub(crate)`)
-- Test: `services/tivio/tests/arr.rs`
-
-**Interfaces:**
-- Produces:
-  - `#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum ServiceKind { Radarr, Sonarr }` mit `pub fn as_str(self) -> &'static str` (`"radarr"`/`"sonarr"`), `pub fn parse(s: &str) -> Option<ServiceKind>`, `fn app_name(self) -> &'static str` (`"Radarr"`/`"Sonarr"`).
-  - `#[derive(Clone)] pub struct Arr { pub kind: ServiceKind, pub base: Url, pub api_key: String }` – `Debug` mit `api_key: "***"`; Konstruktor `pub fn new(kind, base: Url, api_key: String) -> Arr`.
-  - `#[derive(Debug)] pub enum ArrError { Unreachable, Timeout, AuthFailed, Blocked, Unexpected, Validation(Vec<ValidationFailure>) }` (`Display` ohne URL/Schlüssel); `#[derive(Debug, Deserialize)] pub struct ValidationFailure { #[serde(rename = "errorCode")] pub error_code: Option<String>, #[serde(rename = "propertyName")] pub property_name: Option<String> }`.
-  - `pub struct Choice { pub id: i32, pub name: String }`, `pub struct RootFolder { pub path: String }`
-  - `impl Arr { pub async fn probe(&self) -> Probe; pub async fn quality_profiles(&self) -> Result<Vec<Choice>, ArrError>; pub async fn root_folders(&self) -> Result<Vec<RootFolder>, ArrError>; pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)], timeout: Duration) -> Result<T, ArrError>; pub(crate) async fn send<T: DeserializeOwned>(&self, method: Method, path: &str, body: &Value, timeout: Duration) -> Result<T, ArrError> }`
-  - Konstanten: `pub const READ_TIMEOUT: Duration = Duration::from_secs(10); pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);`
-- Alle Aufrufe: `{base}/api/v3/{path}`, Header `X-Api-Key`, Client `static CLIENTS: net::Clients = net::Clients::new(WRITE_TIMEOUT)` mit `NetPolicy::AllowPrivate`, Timeout je Aufruf über `RequestBuilder::timeout`. 401/403 → `AuthFailed`, 3xx → `Unreachable`, 400 mit JSON-Array → `Validation`, Timeout → `Timeout`.
-
-- [ ] **Step 1: Failing Tests in `tests/arr.rs`** (wiremock, `header("X-Api-Key", "k")`, Pfad-Matcher):
-  - `probe_connected_for_matching_app`: `GET /api/v3/system/status` → `{"appName":"Radarr","version":"7.0.3"}` → `Probe::Connected`; dieselbe Antwort für `ServiceKind::Sonarr` → `Probe::Unexpected`.
-  - `probe_auth_failed_and_redirect`: 401 → `AuthFailed`; 302 → `Unreachable`; nichts lauscht (`http://127.0.0.1:9`) → `Unreachable`.
-  - `lists_quality_profiles_and_root_folders`: `[{"id":4,"name":"1080p eigen"}]` → `Choice{id:4,name:"1080p eigen"}`; `[{"path":"/movies","freeSpace":1}]` → `["/movies"]`.
-  - `validation_errors_are_parsed`: `POST` mit 400 `[{"propertyName":"TmdbId","errorCode":"MovieExistsValidator"}]` → `ArrError::Validation` mit `error_code == Some("MovieExistsValidator")`.
-  - `secrets_never_in_debug_or_errors`: `format!("{arr:?}")` und `format!("{err} {err:?}")` aller Fehlerarten enthalten weder `"geheim-123"` noch die Mock-Adresse.
-- [ ] **Step 2:** Run `cargo test --test arr` – Expected: FAIL (Modul fehlt).
-- [ ] **Step 3:** `arr.rs` implementieren (Signaturen oben; `probe` nutzt `Probe::from_response` mit Prüfung `appName == kind.app_name()`).
-- [ ] **Step 4:** Run `cargo test --test arr` – Expected: PASS.
-- [ ] **Step 5:** `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`, dann
-```bash
-git add services/tivio && git commit -m "feat(requests): Radarr-/Sonarr-Client für Verbindungstest und Auswahllisten"
-```
-
----
-
-### Task 3: Einrichtung und Rechte (Verwaltung → „Anfragen“)
-
-**Files:**
-- Create: `database/migrations/00000000000025_tivio_requests.sql`
-- Create: `services/tivio/src/db/requests.rs` (in `db.rs`: `pub mod requests;`)
-- Create: `services/tivio/src/web/admin_requests.rs`, `services/tivio/templates/admin_requests.html`, `services/tivio/templates/admin_request_test.html` (htmx-Teil)
-- Modify: `services/tivio/src/web/mod.rs` (Routen mergen), `src/web/layout.rs` (`Nav::AdminRequests`, `admin_links()` → 6 Einträge, nach „Quellen“), `src/i18n/{mod,de,en}.rs`, `src/addon_rows.rs`, `tailwind.css`/`assets/app.css` nur falls neue Klassen nötig (build.rs erzeugt `app.css`, mit einchecken)
-- Test: `services/tivio/tests/web_admin_requests.rs`, `services/tivio/tests/addon_rows.rs` (neue Fälle)
-
-**Interfaces:**
-- Consumes: `requests::arr::{Arr, ServiceKind, Choice, RootFolder}`, `Arr::probe/quality_profiles/root_folders` (Task 2).
-- Produces (`db::requests`):
-  - `pub struct RequestService { pub kind: ServiceKind, pub url: String, pub api_key: String, pub quality_profile_id: Option<i32>, pub root_folder_path: Option<String>, pub minimum_availability: Option<String> }` (`Debug` schwärzt `api_key`), `pub fn is_complete(&self) -> bool` (URL, Profil, Ordner gesetzt; Radarr zusätzlich `minimum_availability`), `pub fn arr(&self) -> Option<Arr>`.
-  - `pub struct ServiceUpdate { pub url: String, pub api_key: Option<String> /* None = unverändert */, pub quality_profile_id: Option<i32>, pub root_folder_path: Option<String>, pub minimum_availability: Option<String> }`
-  - `pub async fn request_service(db: &PgPool, secret: &[u8; 32], kind: ServiceKind) -> Result<Option<RequestService>, Error>`
-  - `pub async fn save_request_service(db: &PgPool, secret: &[u8; 32], public_url: &str, actor: &Actor, kind: ServiceKind, update: ServiceUpdate) -> Result<(), Error>` (Transaktion: speichern, Audit `request_service.update`, Details `{"kind","url_changed","key_changed","quality_profile_id","root_folder_path","minimum_availability"}`, dann Add-on-Zeilen aller Rechte-Inhaber abgleichen). Neuer Dienst ohne Schlüssel → `Error::Invalid`-artiger Fehler (vorhandene Fehlerart aus `db::Error` nutzen).
-  - `pub async fn delete_request_service(db, public_url, actor, kind) -> Result<(), Error>` (Audit `request_service.delete`, Zeilen abgleichen)
-  - `pub async fn may_request(db: &PgPool, p: ProfileRef) -> Result<bool, Error>`
-  - `pub async fn set_may_request(db: &PgPool, public_url: &str, actor: &Actor, p: ProfileRef, on: bool) -> Result<(), Error>` (Audit `profile.request_right`, Ziel `profile_audit_target`, Details `{"on": on}`; `sync_profile_addon_in`)
-  - `pub struct RightRow { pub user_id: UserId, pub account: String /* Anzeigename, sonst E-Mail */, pub profile_index: i16, pub profile_name: String, pub on: bool }`, `pub async fn request_rights(db: &PgPool) -> Result<Vec<RightRow>, Error>` (alle nicht gelöschten Konten; Profil 1 immer, auch ohne `public.profiles`-Zeile, Name dann leer → Seite zeigt „Profil 1“).
-  - `pub async fn any_service_complete(conn) -> Result<bool, Error>` (von `addon_rows` genutzt).
-  - AAD des Schlüssels: `request_service:{kind}`.
-- Routen (`web::admin_requests`): `pub const REQUESTS_PATH: &str = "/manage/verwaltung/anfragen";` `GET REQUESTS_PATH`; `POST /manage/verwaltung/anfragen/{kind}` (speichern); `POST /manage/verwaltung/anfragen/{kind}/test` (htmx-Teil); `POST /manage/verwaltung/anfragen/{kind}/loeschen`; `POST /manage/verwaltung/anfragen/recht/{id}/{index}` (Feld `on` = `"1"`/`"0"`, Muster `admin::home_network`). Alle über `Admin` (Benutzer-Sitzung → 404), CSRF wie alle `/manage`-Formulare.
-
-- [ ] **Step 1: Migration schreiben**
-
-```sql
-CREATE TABLE IF NOT EXISTS tivio.request_services (
-    kind text PRIMARY KEY CHECK (kind IN ('radarr', 'sonarr')),
-    url text NOT NULL,
-    api_key_enc bytea NOT NULL,
-    quality_profile_id integer CHECK (quality_profile_id > 0),
-    root_folder_path text,
-    minimum_availability text CHECK (minimum_availability IN ('announced', 'inCinemas', 'released')),
-    updated_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE TABLE IF NOT EXISTS tivio.profile_request_rights (
-    user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-    profile_index smallint NOT NULL CHECK (profile_index BETWEEN 1 AND 6),
-    granted_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (user_id, profile_index)
-);
-```
-Dazu `public.delete_profile_scoped_data` neu anlegen: Rumpf aus `00000000000012_tivio.sql` übernehmen, zusätzlich `delete from tivio.profile_request_rights where user_id = p_user_id and profile_index = p_profile_id;`. Grants kommen über die Default-Privilegien des Schemas `tivio` (Migration 12); Eintrag in `schema_migrations`.
-
-- [ ] **Step 2: Failing Tests schreiben** (`tests/web_admin_requests.rs`, Helfer aus `tests/common`: `state`, `root_browser`, `create_user`):
-  - `user_sessions_get_404` auf alle fünf Routen.
-  - `save_seals_the_key_and_never_shows_it`: Speichern mit `api_key=geheim-123` → `api_key_enc` ≠ Klartext, `request_service()` liefert `"geheim-123"`; Seite und Audit-Details enthalten `geheim-123` nicht; erneutes Speichern mit leerem Schlüssel lässt ihn unverändert (`key_changed: false`).
-  - `test_partial_offers_profiles_and_folders`: wiremock-Radarr (`system/status`, `qualityprofile`, `rootfolder`) → Teil enthält `<option value="4">1080p eigen</option>` und `/movies` sowie die drei Werte `announced`/`inCinemas`/`released` mit Vorauswahl `released`; Schlüssel aus dem Formular hat Vorrang vor dem gespeicherten; falscher Schlüssel (401) → Text `test_auth_failed`.
-  - `rights_list_shows_every_profile_and_toggles`: Konto mit Profilen 1 und 2 → zwei Zeilen; Schalten → `may_request` true, Audit `profile.request_right` `{"on":true}`.
-  - `deleting_a_profile_drops_its_request_right`: Recht für Profil 2 setzen, `SELECT public.delete_profile_scoped_data($1, 2)` → `may_request` false.
-  - `delete_service_writes_audit`.
-- In `tests/addon_rows.rs`:
-  - `request_right_with_complete_service_gets_addon_row`: Profil ohne Quelle, Recht an, Radarr vollständig → genau eine `managed_by = 'tivio'`-Zeile; Recht aus → Zeile weg.
-  - `incomplete_service_gives_no_row` (Radarr ohne `minimum_availability`).
-  - `deleting_the_service_removes_rights_only_rows` (Profil mit Quelle behält seine Zeile).
-- [ ] **Step 3:** Run `cargo test --test web_admin_requests --test addon_rows` – Expected: FAIL.
-- [ ] **Step 4: Implementieren.**
-  - `addon_rows::sync_profile_addon_in`: `assigned` wird zu `assigned || (may_request && any_service_complete)` (beides in derselben Transaktion abfragen); Modul-Doku anpassen.
-  - Seite `admin_requests.html` im Stil von `admin_source.html`: je Dienst eine Karte (Adresse, Schlüsselfeld `type=password`, Platzhalter „gespeichert – leer lassen = unverändert“, Knopf „Verbindung testen“ mit `hx-post` auf `…/test`, Ziel = Auswahlbereich; gespeicherte Auswahl wird ohne Test als feste Werte angezeigt), darunter Tabelle der Rechte (Konto, Profil, Schalter). URL-Prüfung: `http`/`https`, parsbar, ohne Benutzer/Passwort.
-  - i18n (de / en): `nav_admin_requests` „Anfragen“/“Requests”; `requests_title` „Anfragen an Radarr und Sonarr“/“Requests to Radarr and Sonarr”; `requests_intro` „Profile mit Recht sehen in den Apps bei fehlenden Titeln Anfrage-Einträge.“/“Profiles with the right see request entries for missing titles in the apps.”; `requests_quality_profile` „Qualitätsprofil“/“Quality profile”; `requests_root_folder` „Ordner“/“Root folder”; `requests_min_availability` „Verfügbar ab“/“Available from”; `requests_avail_announced` „angekündigt“/“announced”; `requests_avail_in_cinemas` „im Kino“/“in cinemas”; `requests_avail_released` „veröffentlicht“/“released”; `requests_key_keep` „gespeichert – leer lassen = unverändert“/“stored – leave empty to keep”; `requests_incomplete` „Nicht vollständig eingerichtet – keine Anfragen dieses Typs.“/“Not fully set up – no requests of this type.”; `requests_rights` „Wer darf anfragen?“/“Who may request?”; `requests_may_request` „darf anfragen“/“may request”; `requests_delete` „Anbindung entfernen“/“Remove connection”. Verbindungstest-Texte: vorhandene `test_*`.
-- [ ] **Step 5:** Run `cargo test --test web_admin_requests --test addon_rows --test web_admin` – Expected: PASS (Navigation in `web_admin` ggf. um den sechsten Link erweitern).
-- [ ] **Step 6:** Seite lokal ansehen (`run`-Skill bzw. lokaler Start mit Test-DB), Hell/Dunkel. Dann `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` und
-```bash
-git add database/migrations/00000000000025_tivio_requests.sql services/tivio
-git commit -m "feat(admin): Seite Anfragen – Radarr-/Sonarr-Anbindung und Recht je Profil"
 ```
 
 ---
@@ -310,7 +310,7 @@ git commit -m "feat(admin): Seite Anfragen – Radarr-/Sonarr-Anbindung und Rech
 - Test: `services/tivio/tests/arr_requests.rs`
 
 **Interfaces:**
-- Consumes: `Arr`, `ArrError`, `ServiceKind` (Task 2); `RequestService` (Task 3).
+- Consumes: `Arr`, `ArrError`, `ServiceKind`, `Arr::get/send` (Task 1); `RequestService` (Task 2).
 - Produces (`arr.rs`):
   - `pub fn profile_tag(user: UserId, profile_index: i16) -> String` → `tivio-{erste 8 Zeichen der UUID}-p{index}`.
   - `impl Arr { pub async fn ensure_tag(&self, label: &str) -> Result<i32, ArrError> /* GET /tag, sonst POST /tag {"label"} */; pub async fn command(&self, body: Value) -> Result<(), ArrError> /* POST /command */ }`
@@ -361,10 +361,11 @@ git add services/tivio && git commit -m "feat(requests): Radarr-/Sonarr-Anfragen
 **Files:**
 - Create: `services/tivio/src/requests/status.rs`, `services/tivio/src/requests/entries.rs`, `services/tivio/src/requests/execute.rs`
 - Modify: `services/tivio/src/requests/{mod,web,guard}.rs`, `services/tivio/src/addon.rs`, `services/tivio/src/tmdb.rs` (`tvdb_id`), `services/tivio/src/i18n/{mod,de,en}.rs`
-- Test: `services/tivio/tests/addon_requests.rs` (neu, eigene kleine Helfer), Unit-Tests in `status.rs`/`entries.rs`
+- Test: `services/tivio/tests/addon_requests.rs` (Test-Eintrag-Tests aus Task 3 auf die echten Einträge umschreiben, Helfer weiterverwenden), Unit-Tests in `status.rs`/`entries.rs`
 
 **Interfaces:**
-- Consumes: Task 1 (`SourceSearch`, `KeyProfile`, `RequestTarget`, `Guard`, `Clip`, `entry_lang`), Task 3 (`request_service`, `may_request`), Task 4 (`radarr::*`, `sonarr::*`, `profile_tag`, `RequestResult`).
+- Consumes: Task 2 (`request_service`, `may_request`, `RequestService::is_complete/arr`), Task 3 (`SourceSearch`, `search_sources`, `KeyProfile`, `RequestTarget`, `seal_request`, `request_link`, `Guard`, `Outcome`, `Claim`, `Clip`, `entry_lang`, `may_see_entries`), Task 4 (`radarr::*`, `sonarr::*`, `profile_tag`, `RequestResult`).
+- Entfernt: Test-Eintrag aus Task 3 (`RequestKind::Test`, Scope `test:{i}`, Audit `request.test`, i18n-Feld `request_test_entry`); alte Test-Links laufen danach in 404 (Blob lässt sich nicht mehr lesen). `may_see_entries` wird zu `pub(crate) async fn service_for(state: &AppState, profile: ProfileRef, kind: ServiceKind) -> Option<RequestService>` (Recht vorhanden und dieser Dienst `is_complete()`, sonst `None`).
 - Produces:
   - `tmdb.rs`: `impl ScopedTmdb { pub async fn tvdb_id(&self, tmdb: u64) -> Option<u64> }` (`GET /3/tv/{id}/external_ids`, Feld `tvdb_id`; gecacht im vorhandenen Id-Cache unter Schlüssel `("tvdb:{id}", MediaKind::Series)`; Tests in `tests/tmdb.rs`: Treffer, `null` → `None`, zweiter Aufruf ohne Request).
   - `status.rs`:
@@ -394,16 +395,18 @@ git add services/tivio && git commit -m "feat(requests): Radarr-/Sonarr-Anfragen
   - `execute.rs`: `pub const TRIGGER_WAIT: Duration = Duration::from_secs(5);` `pub async fn run(state: &AppState, target: &RequestTarget, tx: watch::Sender<Option<Outcome>>) -> Option<Outcome>` (startet die Anfrage per `tokio::spawn`, wartet höchstens `TRIGGER_WAIT`; `None` = läuft noch; der Task setzt `tx`, schreibt den Audit-Eintrag und leert den Stand-Cache).
 
 Regeln:
-- `streams_for_key`: nach den normalen Streams, nur wenn `all_answered && !found()`, Art `movie`/`series`, `may_request(profile)` und passender Dienst `is_complete()`: TMDB-ID (`media.tmdb` bzw. `imdb_to_tmdb`; ohne → keine Einträge), bei Serien `tvdb_id`; `current_status` und `ScopedTmdb::meta(.., lang-TMDB-Code)` parallel unter `STATUS_TIMEOUT`; `entries(..)` anhängen; `guard.list_served(..)`. Der Test-Eintrag aus Task 1 bleibt (danach angehängt).
+- `streams_for_key`: nach den normalen Streams, nur wenn `all_answered && !found()`, Art `movie`/`series` und `service_for(profile, Radarr|Sonarr)` liefert einen Dienst: TMDB-ID (`media.tmdb` bzw. `imdb_to_tmdb`; ohne → keine Einträge), bei Serien `tvdb_id`; `current_status` und `ScopedTmdb::meta(.., lang-TMDB-Code)` parallel unter `STATUS_TIMEOUT`; `entries(..)` anhängen (an der Stelle des bisherigen Test-Eintrags); `guard.list_served(..)`.
 - Einträge je Stand (Tabelle der Spec): `Requestable` → Film: 1 Eintrag Art `Movie`; Serie: `Season` (geöffnete Staffel) und, wenn `whole_series`, `Series`. Sonst ein Statuseintrag Art `Status`. Jeder Eintrag: `{"name":"Tivio","title":"{label}" + ("\n{title_name}" falls bekannt),"url": request_link(..),"behaviorHints":{"tivioRequest":{…}}}`; Marker in dieser Task: `version: 1`, `kind` (`movie` | `season` | `series`; Statuseintrag einer Folge = `season`), `state`, optional `progress`, `eta`, `availableFrom`, `label` (ohne Titelname). `requestUrl`/`statusUrl` folgen in Task 6.
 - `episode_status`-Reihenfolge: keine Serie → `Requestable{whole_series:true}`; Staffel nicht überwacht → `Requestable{whole_series: !alle Staffeln außer 0 überwacht}`; Warteschlangen-Eintrag mit `episode_id == ep.id` → `Importing`/`Downloading`; `has_file` → `AvailableSoon`; Ausstrahlung fehlt oder in der Zukunft → überwacht: `WaitingRelease{available_from: Datum}`, sonst `Requestable{whole_series:false}`; überwacht → `Requested`; sonst `Requestable{whole_series:false}`; Folge in Sonarr unbekannt → `Requestable{whole_series:false}`.
 - `movie_status`: nicht vorhanden → `Requestable`; Warteschlange → `Importing`/`Downloading{progress, eta}`; `has_file` → `AvailableSoon`; überwacht und `!is_available` → `WaitingRelease{release_date}` (ohne Datum → `Requested`); überwacht → `Requested`; sonst `Requestable`.
 - Texte (i18n, `{n}`/`{p}`/`{date}`/`{eta}` per `replace`): `request_movie` „Film anfragen“/“Request movie”; `request_season` „Staffel {n} anfragen“/“Request season {n}”; `request_series` „Ganze Serie anfragen“/“Request whole series”; `request_downloading` „Wird geladen – {p} %“/“Downloading – {p} %”; `request_eta` „ · noch {eta}“/“ · {eta} left” (`timeleft` „HH:MM:SS“ → unter 1 h „{m} min“, sonst „{h} h {mm} min“); `request_importing` „Wird übernommen“/“Importing”; `request_requested` „Angefragt – wird gesucht“/“Requested – searching”; `request_waiting` „Angefragt – erscheint am {date}“/“Requested – releases on {date}” (de `15.01.2027`, en `2027-01-15`); `request_available_soon` „Vorhanden – erscheint in Kürze“/“Available – shows up shortly”.
-- Auslöser (`requests::web::trigger`) für `Movie`/`Season`/`Series`: zusätzlich `may_request` und Dienst `is_complete()` prüfen (sonst 404), sonst Ablauf aus Task 1; Aktion = `execute::run`. `Status` → nie Aktion, Clip `Status`. Audit je ausgeführter Anfrage: Aktion `request.movie` | `request.season` | `request.series`, Ziel `profile_audit_target`, Details `{"service":"radarr|sonarr","tmdb_id":…,"title":…?,"scope":"movie"|"season N"|"series","result":"requested|already_downloading|already_available|error"}`. Fehler (`ArrError`, keine tvdb-ID) → `Outcome::Failed`, Log nur Klasse.
+- Auslöser (`requests::web::trigger`) für `Movie`/`Season`/`Series`: `service_for` des passenden Dienstes (sonst 404), sonst Ablauf aus Task 3 (HEAD/Range, Autoplay, Sperre, Rate, letzter Clip); Aktion = `execute::run` statt `request.test`. `Status` → nie Aktion, Clip `Status`. Audit je ausgeführter Anfrage: Aktion `request.movie` | `request.season` | `request.series`, Ziel `profile_audit_target`, Details `{"service":"radarr|sonarr","tmdb_id":…,"title":…?,"scope":"movie"|"season N"|"series","result":"requested|already_downloading|already_available|error"}`. Fehler (`ArrError`, keine tvdb-ID) → `Outcome::Failed`, Log nur Klasse.
 
 - [ ] **Step 1: Failing Unit-Tests** in `status.rs` (Tabelle oben, je Zweig ein Fall, u. a. `episode_unaired_and_monitored_waits`, `season_monitored_episode_not_is_requestable_without_whole_series`, `all_seasons_monitored_drops_whole_series`) und `entries.rs` (`requestable_series_gives_two_entries_without_binge_group`, `status_entry_has_progress_and_label` – Titel `"Wird geladen – 45 % · noch 12 min\nThe Matrix"`, Marker `{"version":1,"kind":"movie","state":"downloading","progress":45,"label":"Wird geladen – 45 % · noch 12 min"}`, `waiting_release_formats_date_per_language`).
 - [ ] **Step 2: Failing Integrationstests** in `tests/addon_requests.rs` (Profil mit Recht, **ohne** Quelle; Radarr/Sonarr als wiremock, Dienst per `db::requests::save_request_service` angelegt; TMDB-Mock über `Tmdb::with_base_url` im State und `common::set_tmdb_key`):
-  - `movie_not_in_radarr_gives_request_entry`; `no_entries_without_right`; `no_entries_with_incomplete_service`; `no_entries_when_a_source_fails` (Profil zusätzlich mit Plex-Quelle, die 500 liefert).
+  - `movie_not_in_radarr_gives_request_entry` (genau 1 Eintrag „Request movie“, kein Test-Eintrag mehr); `no_entries_without_right`; `no_entries_with_incomplete_service`; `series_needs_sonarr` (nur Radarr eingerichtet → Folge ohne Einträge); `no_entries_when_a_source_fails` (Profil zusätzlich mit Plex-Quelle, die 500 liefert).
+  - `old_test_links_are_404` (Blob mit `{"k":"test",…}` per `crypto::seal` mit der Link-AAD → 404).
+  - Die HEAD-/Range-/Autoplay-/Fremdschlüssel-Tests aus Task 3 auf einen Film-Link umstellen (Radarr-Mock `.expect(0)` für HEAD, späte Range und Autoplay).
   - `downloading_movie_shows_progress` (Queue size 1000 / sizeleft 550 → „Wird geladen – 45 %“).
   - `series_episode_offers_season_and_whole_series`; `episode_unaired_shows_release_date`.
   - `slow_radarr_keeps_the_list_fast`: Radarr antwortet mit 5 s Verzögerung → Antwort in < 2,5 s, Eintrag „Film anfragen“.
@@ -428,7 +431,7 @@ git add services/tivio && git commit -m "feat(addon): Anfrage- und Statuseinträ
 - Test: `services/tivio/tests/addon_requests.rs` (neue Fälle)
 
 **Interfaces:**
-- Consumes: Task 5 (`execute::run`, `current_status`, `entries`, `RequestStatus`), Task 1 (`search_sources`).
+- Consumes: Task 5 (`execute::run`, `current_status`, `entries`, `RequestStatus`, `status_json`, `service_for`), Task 3 (`search_sources`, `open_request`, `Guard`).
 - Produces:
   - Routen: `POST /addon/{key}/anfrage/{blob}` → `requests::web::request_now` (Blob wie Rückfall-Link, `.mp4`-Endung optional); `GET /addon/{key}/anfrage-stand/{blob}` → `requests::web::status_now`; beide mit `.options(preflight)`. `addon_headers`: `Access-Control-Allow-Methods: GET, POST, OPTIONS`.
   - `pub fn status_link(public_url: &str, key: &str, blob: &str) -> String` → `{public_url}/addon/{key}/anfrage-stand/{blob}`; `requestUrl` = `{public_url}/addon/{key}/anfrage/{blob}` (ohne `.mp4`).
@@ -463,7 +466,7 @@ git commit -m "feat(addon): App-Vertrag für Anfragen (requestUrl, statusUrl, CO
 
 **Files:**
 - Create: `docs-site/src/content/docs/guides/requests.md`, `docs-site/src/content/docs/de/guides/requests.md`
-- Modify: `docs-site/astro.config.mjs` (Sidebar: `'guides/requests'` nach `'guides/sources'`), `docs-site/src/content/docs/{,de/}guides/sources.md` (Abschnitt „How streams appear in the apps“: Hinweis auf Anfrage-Einträge), `docs-site/src/content/docs/{,de/}guides/administration.md` (Root-Rollentabelle + Seite „Anfragen“, Protokoll-Aktionen `request.*`, `request_service.*`, `profile.request_right`; Abschnitt zum verwalteten Add-on: auch Profile mit Recht ohne Quelle), `docs-site/src/content/docs/{,de/}reference/configuration.md` (`TIVIO_REQUEST_TEST_ACCOUNTS`: kommagetrennte E-Mail-Adressen, nur für den Gerätetest), `README.md`, `README.de.md` (Feature-Punkt „Requests to Radarr and Sonarr“)
+- Modify: `docs-site/astro.config.mjs` (Sidebar: `'guides/requests'` nach `'guides/sources'`), `docs-site/src/content/docs/{,de/}guides/sources.md` (Abschnitt „How streams appear in the apps“: Hinweis auf Anfrage-Einträge), `docs-site/src/content/docs/{,de/}guides/administration.md` (Root-Rollentabelle + Seite „Anfragen“, Protokoll-Aktionen `request.*`, `request_service.*`, `profile.request_right`; Abschnitt zum verwalteten Add-on: auch Profile mit Recht ohne Quelle), `README.md`, `README.de.md` (Feature-Punkt „Requests to Radarr and Sonarr“)
 
 - [ ] **Step 1:** Anleitung „Anfragen“/“Requests” schreiben: Einrichtung (Adresse, Schlüssel, Verbindung testen, Profil/Ordner/„Verfügbar ab“), Rechte, wie es in den Apps aussieht (Einträge und Stände aus der Tabelle der Spec, Clip-Rückfall, Autoplay-Hinweis: kurz nach dem Öffnen kommt „bitte auswählen“), Grenzen (Staffel kleinste Einheit, kein Anime-Typ, keine Freigabe, Bestätigungsvideo kann in „Weiterschauen“ auftauchen, Seerr wird nicht gebraucht), Sicherheit (Schlüssel verschlüsselt, Links 24 h, an Add-on-Schlüssel gebunden).
 - [ ] **Step 2:** Run `cd docs-site && npm run build` – Expected: Build ohne Fehler, keine kaputten Links (Starlight-Linkprüfung, falls konfiguriert).
@@ -477,5 +480,5 @@ git commit -m "docs: Anfragen an Radarr und Sonarr"
 
 ## Self-Review (erledigt)
 
-- Spec-Abdeckung: Ziele → Tasks 1, 3, 5, 6; Einrichtung/Rechte → 3; Wann Einträge (alle Quellen geantwortet, Recht, Add-on ohne Quelle, TMDB-/tvdb-ID, Stand, Sprache) → 1, 3, 5; Auslöser (24 h, Neuprüfung, HEAD/Range, Autoplay, Sperre, Rate, 5 s, Clips, Audit) → 1, 5; App-Vertrag + CORS + Doku → 6; Radarr/Sonarr-Ablauf, Profil-Tag → 4; Fehler/Sicherheit → Global Constraints + Tests in 2, 3, 4; Doku → 7; Reihenfolge eingehalten.
+- Spec-Abdeckung: Ziele → Tasks 2, 3, 5, 6; Einrichtung/Rechte → 1, 2; Wann Einträge (alle Quellen geantwortet, Recht, Add-on ohne Quelle, TMDB-/tvdb-ID, Stand, Sprache) → 2, 3, 5; Auslöser (24 h, Neuprüfung, HEAD/Range, Autoplay, Sperre, Rate, 5 s, Clips, Audit) → 3, 5; App-Vertrag + CORS + Doku → 6; Radarr/Sonarr-Ablauf, Profil-Tag → 4; Fehler/Sicherheit → Global Constraints + Tests in 1, 2, 4; Doku → 7. Reihenfolge nach Freigabe: Gerätetest (Task 3) nach der Einrichtung, sichtbar nur über das Recht „darf anfragen“ bei eingerichtetem Dienst, ohne neue Umgebungsvariable.
 - Festlegungen, die die Spec dem Builder überlässt: Seriensuche über `tvdb:` (tvdbId aus TMDB `external_ids`), Stand-Cache 15 s, Routen `/anfrage/{blob}` und `/anfrage-stand/{blob}`, Tabellen `tivio.request_services`/`tivio.profile_request_rights`, Clips per ffmpeg-Skript.
