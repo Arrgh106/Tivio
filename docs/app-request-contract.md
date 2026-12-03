@@ -72,8 +72,8 @@ may be used to recognise it.
 | `kind` | string | always | `movie`, `episode` or `season`: what this entry requests. A status entry of a movie is `movie`, of an episode `season`. Earlier backends also sent `series` (the whole series); this backend no longer offers it, but apps must keep accepting it (and any other unknown `kind`) and treat it like the others. |
 | `state` | string | always | The state, see [States](#states). |
 | `label` | string | always | Ready-made display text in the profile's language (German or English). Show it as is. |
-| `progress` | integer 0–100 | `state` = `downloading` | Downloaded share in percent. |
-| `eta` | string, ISO 8601 time in UTC (`2026-12-03T12:12:00Z`) | `downloading`, when Radarr/Sonarr knows it | Expected end of the download. The label already contains the remaining time. |
+| `progress` | integer 0–100 (whole number) | `state` = `downloading` | Downloaded share in percent. |
+| `eta` | string, ISO 8601 time in UTC, whole seconds (`2026-12-03T12:12:00Z`) | `downloading`, when Radarr/Sonarr knows it | Expected end of the download (absolute time; remaining time = `eta` minus now). `progress` and `eta` always come from the same Radarr/Sonarr reading. The label already contains the remaining time. |
 | `availableFrom` | string, `YYYY-MM-DD` | `waiting_release`, when the date is known | Day the title is released (movie: digital/physical release or cinema start, after Radarr's setting; episode: air date). |
 | `requestUrl` | string (URL) | only when `state` = `requestable` | `POST` requests what this entry offers. |
 | `statusUrl` | string (URL) | always | `GET` returns the current state. All entries of one page share it. |
@@ -123,6 +123,8 @@ Apps must still accept every state in both places (see
    app is in the foreground); stop when the page closes. Do not poll faster
    than every 10 seconds: each call also searches the profile's sources.
    Start polling when the page shows a marked entry or after a `POST`.
+   While the state is `downloading`, apps may poll at the lower bound
+   (every 10 seconds); otherwise every 10–30 seconds as before.
 6. **On `available`:** stop polling, reload the stream list
    (`GET /addon/{key}/stream/…`); the marked entries are gone and the real
    streams are there. If the user asked to play (or the app's autoplay is
@@ -143,6 +145,13 @@ Apps must still accept every state in both places (see
     (links live 24 hours from the stream list that issued them), the profile
     lost the right, or the service was removed. The reloaded list shows what
     is possible now (possibly no entries).
+12. **Showing a download.** For `downloading`, an app may build its own
+    display from `progress` and `eta` instead of showing `label` as is (in
+    the app's language), and may carry progress and remaining time forward
+    between two polls, estimated from `eta` or from the change between
+    answers. It must never show more than 99 % before the backend reports
+    another state, and never move backwards. For every other state,
+    `label` is shown as is.
 
 ## `POST requestUrl`
 
@@ -207,7 +216,9 @@ GET https://tivio.example/addon/KEY/anfrage-stand/BLOB_STATUS
 - Never requests anything.
 - First searches the profile's sources exactly like the stream list. If one
   has the title: `available`. Otherwise the state in Radarr/Sonarr (Tivio
-  keeps it for 15 seconds, so many apps polling do not load the service).
+  keeps it for 15 seconds, 5 seconds while a download runs, so many apps
+  polling do not load the service; `progress` and `eta` of a cached answer
+  still belong together).
   A failing source does not change the answer; the state then comes from
   Radarr/Sonarr. If Radarr/Sonarr does not answer within 2 seconds the
   answer is `requestable`.

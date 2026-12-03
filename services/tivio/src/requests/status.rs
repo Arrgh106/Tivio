@@ -47,6 +47,16 @@ pub enum RequestStatus {
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a state is kept.
 pub const STATUS_CACHE_TTL: Duration = Duration::from_secs(15);
+/// Shorter for a running download, so polling apps get fresh progress.
+pub const DOWNLOADING_CACHE_TTL: Duration = Duration::from_secs(5);
+
+fn ttl(status: &RequestStatus) -> Duration {
+    if matches!(status, RequestStatus::Downloading { .. }) {
+        DOWNLOADING_CACHE_TTL
+    } else {
+        STATUS_CACHE_TTL
+    }
+}
 /// The cache is pruned of expired entries once it holds more than this.
 const PRUNE_ABOVE: usize = 10_000;
 
@@ -76,7 +86,7 @@ impl StatusCache {
     fn get(&self, key: &CacheKey, now: Instant) -> Option<RequestStatus> {
         lock(&self.entries)
             .get(key)
-            .filter(|(at, _)| now.saturating_duration_since(*at) < STATUS_CACHE_TTL)
+            .filter(|(at, status)| now.saturating_duration_since(*at) < ttl(status))
             .map(|(_, status)| status.clone())
     }
 
@@ -169,6 +179,8 @@ fn queued(item: &QueueItem) -> RequestStatus {
                 .eta
                 .as_deref()
                 .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+                // Whole seconds, UTC (`2026-12-03T12:12:00Z`), as the contract says.
+                .and_then(|t| t.round(jiff::Unit::Second).ok())
                 .map(|t| t.to_string()),
         }
     }
@@ -576,6 +588,41 @@ mod tests {
             episode_status(Some(&paused), Some(&ep), &[], now()),
             requestable()
         );
+    }
+
+    #[test]
+    fn running_download_is_cached_only_briefly() {
+        let cache = StatusCache::default();
+        let t0 = Instant::now();
+        let key = (ServiceKind::Radarr, 7, None, None);
+        let downloading = RequestStatus::Downloading {
+            progress: 45,
+            time_left: None,
+            eta: None,
+        };
+        cache.put(key.clone(), downloading.clone(), t0);
+        assert_eq!(
+            cache.get(&key, t0 + Duration::from_secs(4)),
+            Some(downloading)
+        );
+        assert_eq!(cache.get(&key, t0 + DOWNLOADING_CACHE_TTL), None);
+    }
+
+    #[test]
+    fn eta_is_whole_seconds_utc() {
+        let item: QueueItem = serde_json::from_value(serde_json::json!({
+            "size": 1000.0, "sizeleft": 550.0,
+            "estimatedCompletionTime": "2026-12-03T13:12:00.4567+01:00",
+            "trackedDownloadState": "downloading"
+        }))
+        .unwrap();
+        match queued(&item) {
+            RequestStatus::Downloading { progress, eta, .. } => {
+                assert_eq!(progress, 45);
+                assert_eq!(eta.as_deref(), Some("2026-12-03T12:12:00Z"));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
