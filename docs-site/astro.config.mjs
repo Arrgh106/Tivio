@@ -46,6 +46,7 @@ export default defineConfig({
 					items: [
 						'guides/accounts-and-profiles',
 						'guides/sources',
+						'guides/requests',
 						'guides/sharing',
 						'guides/administration',
 						'guides/home-network',

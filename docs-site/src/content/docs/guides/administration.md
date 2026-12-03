@@ -16,7 +16,7 @@ from the container log; see [First setup](#first-setup).
 
 | Role | Can |
 | --- | --- |
-| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Root cannot sign in to the Nuvio apps. |
+| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Connect Radarr and Sonarr and decide which profiles may request titles. Root cannot sign in to the Nuvio apps. |
 | Account owner | Manage their own profiles and sources, add accesses, grant them to themselves and assign them to their profiles, submit a source to Root or withdraw it, and assign sources granted to them to their profiles. |
 | Profile (in the app) | Gets streams only from the accesses assigned to it, through the add-on. |
 
@@ -168,10 +168,22 @@ Addresses and credentials are not shown here. **Open** leads to the source's
 administration page, where you change its name and addresses, accept or
 reject it, and add and grant accesses.
 
+## Requests
+
+**Administration → Requests** connects Radarr and Sonarr and sets which
+profiles may request missing titles in the apps. See
+[Requests](/Tivio/guides/requests/).
+
 ## Audit log
 
 **Administration → Audit log** shows all changes, newest first, with time,
 actor (an account or Root), action, target and details.
+
+Requests add these actions: `request.movie`, `request.season` and
+`request.series` (a carried-out request, with profile, service, title and
+result), `request_service.update` and `request_service.delete` (Radarr or
+Sonarr changed or removed), and `profile.request_right` (the right of a
+profile switched).
 
 ## Upgrading from an older version
 

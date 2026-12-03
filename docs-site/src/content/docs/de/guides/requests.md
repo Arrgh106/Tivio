@@ -1,0 +1,156 @@
+---
+title: Anfragen
+description: Profile können fehlende Filme und Staffeln aus den Apps anfragen. Radarr und Sonarr anbinden, festlegen, wer anfragen darf, und wie die Anfrage-Einträge aussehen.
+---
+
+Fehlt ein Film oder eine Folge in allen Quellen eines Profils, kann Tivio
+anbieten, sie anzufragen. Tivio legt den Titel dann in **Radarr** (Filme)
+bzw. **Sonarr** (Serien) an und startet die Suche. Sobald der Download
+importiert ist und dein Medienserver ihn listet, erscheint der Titel als
+normaler Stream im Tivio-Add-on.
+
+Das erledigt Tivio selbst. Seerr, Overseerr oder ein anderes Anfrage-Programm
+brauchst du dafür nicht.
+
+Einrichten kann das nur **Root**, unter **Verwaltung → Anfragen**. Ohne
+vollständig eingerichteten Dienst und für Profile ohne das Recht ändert sich
+in den Apps nichts.
+
+## Radarr und Sonarr einrichten
+
+Die Seite hat je eine Karte für **Radarr** und **Sonarr**. Jeder Dienst ist
+unabhängig: Du kannst auch nur einen einrichten.
+
+1. Trage die **Adresse (URL)** des Dienstes ein, zum Beispiel
+   `http://radarr:7878` oder `http://sonarr:8989`. Root darf hier eine Adresse
+   im Heimnetz angeben; die hier eingetragene Adresse ist die einzige private
+   Adresse, die Tivio dafür anspricht.
+2. Trage den **API-Schlüssel** ein (in Radarr bzw. Sonarr unter Einstellungen →
+   Allgemein). Er wird verschlüsselt gespeichert und nie wieder angezeigt.
+   Lässt du das Feld bei einem späteren Speichern leer, bleibt der
+   gespeicherte Schlüssel.
+3. Klicke auf **Verbindung testen**. Bei Erfolg liest Tivio die Auswahl aus dem
+   Dienst und bietet sie an.
+4. Wähle das **Qualitätsprofil** und den **Ordner** für neue Titel. Bei Radarr
+   wählst du zusätzlich **Verfügbar ab** (**angekündigt**, **im Kino** oder
+   **veröffentlicht**; Vorgabe **veröffentlicht**): ab wann Radarr einen Film
+   als verfügbar ansieht und nach ihm sucht.
+5. Klicke auf **Speichern**.
+
+Ein Dienst ohne vollständige Einrichtung (Adresse, Schlüssel, Qualitätsprofil
+und Ordner) zeigt den Hinweis „Nicht vollständig eingerichtet – keine
+Anfragen dieses Typs.“ und bietet keine Anfragen an.
+
+Gut zu wissen:
+
+- Der gespeicherte API-Schlüssel wird nur an die gespeicherte Adresse
+  geschickt. Änderst du die Adresse, musst du den Schlüssel neu eingeben;
+  Tivio sagt dir „Für eine geänderte Adresse bitte den API-Schlüssel erneut
+  eingeben.“
+- Lässt sich ein gespeicherter Schlüssel nicht lesen (zum Beispiel nach einem
+  geänderten Server-Geheimnis), zeigt die Karte „Nicht nutzbar – bitte den
+  API-Schlüssel neu eingeben.“ Bis dahin gilt der Dienst als nicht
+  eingerichtet.
+- **Anbindung entfernen** löscht den Dienst aus Tivio. Titel, die schon in
+  Radarr oder Sonarr liegen, bleiben dort.
+
+## Wer darf anfragen
+
+Weiter unten auf derselben Seite listet **Wer darf anfragen?** jedes Profil
+jedes Kontos mit einem Schalter **darf anfragen**. Er ist für alle Profile aus,
+bis du ihn einschaltest. Nur Profile mit dem Recht sehen in den Apps
+Anfrage-Einträge; der Schalter gilt sofort.
+
+Ein Profil mit dem Recht bekommt das verwaltete Tivio-Add-on auch ohne
+zugewiesene Quelle, sofern mindestens ein Dienst eingerichtet ist.
+
+## Wie es in den Apps aussieht
+
+Die Einträge erscheinen in der normalen Streamliste des Tivio-Add-ons unter
+dem Namen „Tivio“, aber nur, wenn alles Folgende zutrifft:
+
+- Das Profil darf anfragen und der passende Dienst ist vollständig
+  eingerichtet.
+- **Alle** Quellen des Profils haben geantwortet und keine hat den Titel. Ist
+  eine Quelle ausgefallen oder zu langsam, gibt es gar keine Anfrage-Einträge;
+  so führt ein Ausfall nicht zu sinnlosen Anfragen.
+- Der Titel ist bei TMDB bekannt, und eine Serie hat auch eine TVDB-ID (Sonarr
+  braucht sie). Ohne sie bekommt der Titel keine Einträge.
+
+| Lage | Eintrag (Deutsch / Englisch) |
+| --- | --- |
+| Film nicht in Radarr | **Film anfragen** / Request movie |
+| Folge einer Serie, Staffel nicht überwacht | **Staffel N anfragen** / Request season N und **Ganze Serie anfragen** / Request whole series |
+| In der Warteschlange | **Wird geladen – 45 %**, mit Restzeit, wenn bekannt |
+| Download fertig, wird übernommen | **Wird übernommen** |
+| Angefragt, wird gesucht | **Angefragt – wird gesucht** |
+| Noch nicht erschienen oder ausgestrahlt | **Angefragt – erscheint am …** |
+| Datei vorhanden, noch keine Quelle listet sie | **Vorhanden – erscheint in Kürze** |
+
+Die Texte folgen der Sprache des Profils (Deutsch oder Englisch, andere
+Sprachen bekommen Englisch). Bei einer Serie zeigt der Stand die **geöffnete
+Folge**: Ist diese Folge oder ihre Staffel schon überwacht, siehst du den
+Stand statt der Anfrage-Einträge.
+
+„Ganze Serie anfragen“ entfällt, wenn schon alle regulären Staffeln überwacht
+sind. Es überspringt Staffel 0 (Specials) und lässt Sonarr die ganze Serie
+suchen.
+
+Eine Anfrage, die im Hintergrund noch läuft, meldet **Angefragt – wird
+gesucht**, damit der Eintrag nicht wieder zum Knopf wird.
+
+### In den Tivio-Apps
+
+Die Tivio-Apps erkennen diese Einträge an einer Markierung. Sie zeigen einen
+Knopf, schicken die Anfrage beim Antippen im Hintergrund ab, zeigen den Stand
+live („Wird geladen – 45 %“ usw.) und starten die Wiedergabe, sobald eine
+Quelle den Titel hat. Den technischen Vertrag für App-Entwickler findest du
+als
+[`docs/app-request-contract.md`](https://github.com/arrgh106/Tivio/blob/main/docs/app-request-contract.md)
+im Repository.
+
+### In anderen Apps
+
+Apps, die die Markierung nicht kennen (die originalen Nuvio-Apps), zeigen
+dieselben Einträge als gewöhnliche Streams. Antippen spielt einen **kurzen
+stummen Clip** ab, der die Anfrage ausführt und das Ergebnis nennt, zum
+Beispiel „Angefragt“. Den Clip gibt es in der Sprache des Profils für diese
+Ergebnisse: angefragt, wird schon geladen, schon vorhanden, fehlgeschlagen,
+zu viele Anfragen.
+
+Manche Apps starten von selbst den ersten Stream der Liste (Autoplay). Das
+löst bei Tivio keine Anfrage aus: Wird der Eintrag innerhalb von etwa 3
+Sekunden nach dem Ausliefern der Liste geöffnet, sagt der Clip nur, dass du
+den Anfrage-Eintrag **bitte auswählen** sollst. Tippe ihn danach bewusst an.
+
+## Grenzen
+
+- Die **Staffel** ist die kleinste Einheit. Einzelne Folgen lassen sich nicht
+  anfragen.
+- Es gibt keinen Anime-Typ: Serien werden als Standardserien angelegt.
+- Es gibt keine Freigabe. Jedes Profil mit dem Recht fragt sofort an. Je
+  Profil sind 20 Anfragen pro Stunde erlaubt; danach sagen Clip und Apps „Zu
+  viele Anfragen“.
+- Dieselbe Anfrage (gleiches Profil, gleicher Titel, gleicher Umfang) wird
+  innerhalb von 10 Minuten nur einmal ausgeführt; wiederholtes Antippen
+  liefert das Ergebnis der ersten.
+- Bestehende Einstellungen in Radarr und Sonarr werden nicht überschrieben:
+  Tivio ergänzt nur seinen Tag und überwacht, was du angefragt hast.
+  Qualitätsprofil und Ordner eines schon vorhandenen Titels bleiben.
+- Der kurze Bestätigungsclip kann in „Weiterschauen“ einer App auftauchen oder
+  an Trakt gemeldet werden. Tivio kann das nicht verhindern.
+- Antworten Radarr oder Sonarr nicht, verzögert das die Streamliste nicht: Die
+  Standabfrage gibt nach 2 Sekunden auf, und es erscheinen die
+  Anfrage-Einträge.
+
+## Sicherheit
+
+- Die API-Schlüssel werden mit dem Server-Geheimnis verschlüsselt gespeichert
+  und tauchen nie in Seiten, Logs, Links oder Fehlermeldungen auf.
+- Ein Anfrage-Link gilt 24 Stunden und ist an den Add-on-Schlüssel des Profils
+  gebunden. Er enthält nur Art, Titel-ID, Staffel und Profil und führt daher
+  nicht zu anderen Endpunkten von Radarr oder Sonarr. Bei jedem Aufruf wird neu
+  geprüft: Recht und Einrichtung müssen noch bestehen.
+- Jede ausgeführte Anfrage bekommt in Radarr bzw. Sonarr einen Tag, der das
+  Profil ohne persönliche Daten kennzeichnet (`tivio-…`). Wer dahinter steht,
+  zeigt das [Protokoll](/Tivio/de/guides/administration/#protokoll) in Tivio.

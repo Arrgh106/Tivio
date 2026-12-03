@@ -18,7 +18,7 @@ Einrichtungscode aus dem Container-Log; siehe
 
 | Rolle | Darf |
 | --- | --- |
-| Root | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen. Eigene Quellen (Root-Quellen) anlegen, ihre Zugänge anlegen und an beliebige Konten vergeben. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Root kann sich nicht in den Nuvio-Apps anmelden. |
+| Root | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen. Eigene Quellen (Root-Quellen) anlegen, ihre Zugänge anlegen und an beliebige Konten vergeben. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Radarr und Sonarr anbinden und festlegen, welche Profile Titel anfragen dürfen. Root kann sich nicht in den Nuvio-Apps anmelden. |
 | Kontoinhaber | Die eigenen Profile und Quellen verwalten, Zugänge anlegen, an sich selbst vergeben und den eigenen Profilen zuweisen, eine Quelle bei Root einreichen oder zurückziehen und ihm vergebene Quellen den eigenen Profilen zuweisen. |
 | Profil (in der App) | Bekommt über das Add-on nur Streams aus den Zugängen, die ihm zugewiesen sind. |
 
@@ -177,10 +177,22 @@ Adressen und Zugangsdaten werden hier nicht angezeigt. **Öffnen** führt zur
 Verwaltungsseite der Quelle. Dort änderst du Name und Adressen, nimmst sie an
 oder lehnst sie ab und legst Zugänge an und vergibst sie.
 
+## Anfragen
+
+**Verwaltung → Anfragen** bindet Radarr und Sonarr an und legt fest, welche
+Profile fehlende Titel in den Apps anfragen dürfen. Siehe
+[Anfragen](/Tivio/de/guides/requests/).
+
 ## Protokoll
 
 **Verwaltung → Protokoll** zeigt alle Änderungen, die neuesten zuerst, mit
 Zeit, Wer (ein Konto oder Root), Aktion, Ziel und Details.
+
+Anfragen bringen diese Aktionen dazu: `request.movie`, `request.season` und
+`request.series` (eine ausgeführte Anfrage, mit Profil, Dienst, Titel und
+Ergebnis), `request_service.update` und `request_service.delete` (Radarr oder
+Sonarr geändert oder entfernt) und `profile.request_right` (das Recht eines
+Profils umgeschaltet).
 
 ## Umstieg von einer älteren Version
 

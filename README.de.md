@@ -72,6 +72,11 @@ dem Fernseher oder Handy musst du nichts einrichten.
   Root-Quellen zu Hause direkt im Heimnetz ab und unterwegs über die
   öffentliche Adresse, bei jedem Abspielen neu entschieden; siehe
   [Heimnetz-Wiedergabe](https://arrgh106.github.io/Tivio/de/guides/home-network/).
+- **Anfragen an Radarr und Sonarr.** Profile, denen Root es erlaubt, können
+  einen fehlenden Film oder eine Staffel direkt in den Apps anfragen. Tivio
+  legt ihn in Radarr oder Sonarr an, zeigt den Fortschritt, und der Titel
+  erscheint als normaler Stream, sobald er fertig ist; siehe
+  [Anfragen](https://arrgh106.github.io/Tivio/de/guides/requests/).
 - **Kein Debrid, keine Torrents, kein Usenet.** Streams gehen direkt vom
   Medienserver zur App, nicht über Tivio.
 

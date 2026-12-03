@@ -69,6 +69,11 @@ the TV or the phone.
   sources directly in the home network at home and via the public address
   elsewhere, decided on every play; see
   [Home network playback](https://arrgh106.github.io/Tivio/guides/home-network/).
+- **Requests to Radarr and Sonarr.** Profiles that Root allows can request a
+  missing movie or season right from the apps. Tivio adds it to Radarr or
+  Sonarr, shows the progress and the title appears as a normal stream when it
+  is ready; see
+  [Requests](https://arrgh106.github.io/Tivio/guides/requests/).
 - **No debrid, torrents or usenet.** Streams go straight from your media
   server to the app, not through Tivio.
 
