@@ -295,6 +295,8 @@ async fn addon_list_shows_tivio_fixed_on_top() {
     assert!(tag.contains(r#"popovertarget="sidebar""#), "{tag}");
     // It is the only opener: no second menu button next to the page title.
     assert!(!html.contains(r#"class="menu-button""#), "{html}");
+    // The page's own heading is the only title: no second one above it.
+    assert!(!html.contains("content-head"), "{html}");
 }
 
 #[tokio::test]

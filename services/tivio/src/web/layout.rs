@@ -228,9 +228,6 @@ struct Base<'a> {
     /// Where the wordmark leads: the overview, for Root the administration.
     home: &'static str,
     groups: Vec<NavGroup>,
-    /// Label of the current section, shown next to the menu button on
-    /// narrow screens (falls back to the page title).
-    current_label: &'a str,
     body: String,
 }
 
@@ -314,7 +311,6 @@ pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -
         .map(|v| groups(t, v.actor.is_root(), v.active))
         .unwrap_or_default();
     let current = groups.iter().flat_map(|g| &g.links).find(|l| l.active);
-    let current_label = current.map_or(title, |l| l.label);
     let is_root = viewer.as_ref().is_some_and(|v| v.actor.is_root());
     let menu = viewer.as_ref().and_then(|v| {
         let menu = v.menu.filter(|_| !is_root)?;
@@ -341,7 +337,6 @@ pub fn page(lang: Lang, title: &str, viewer: Option<Viewer<'_>>, body: String) -
             super::OVERVIEW_PATH
         },
         groups,
-        current_label,
         body,
     };
     Html(render(&base))

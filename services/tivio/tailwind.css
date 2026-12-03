@@ -381,10 +381,6 @@
   .content {
     @apply min-w-0 flex-1 px-5 pb-28 pt-6 sm:px-8 lg:px-12 xl:pb-16;
   }
-  /* Page title bar below 1280px (the drawer opens from the floating button). */
-  .content-head {
-    @apply mb-6 flex items-center gap-3 xl:hidden;
-  }
   /* Floating menu button below 1280px (like Nuvio's): bottom left, within
      thumb reach however far the page is scrolled. Above the content, below
      the open drawer and its backdrop. */
@@ -392,9 +388,6 @@
     @apply fixed left-4 z-40 grid size-14 cursor-pointer place-items-center rounded-full border border-nav-border bg-nav text-nav-fg transition-transform active:scale-95 xl:hidden;
     bottom: calc(1rem + env(safe-area-inset-bottom));
     box-shadow: var(--shadow-nav);
-  }
-  .content-head-title {
-    @apply truncate text-lg font-semibold tracking-[-0.02em];
   }
   .content-inner {
     @apply mx-auto w-full max-w-6xl;
