@@ -127,6 +127,18 @@ async fn serve() -> anyhow::Result<()> {
             "Root-Konto konnte beim Start nicht geprüft werden; erneute Prüfung bei der ersten Anfrage"
         );
     }
+    // A stored Radarr/Sonarr key that no longer opens (changed secret key)
+    // marks its service incomplete before the first request. Not fatal,
+    // like the Root check above.
+    if let Err(e) = db::requests::check_request_keys(
+        &state.db,
+        &state.config.secret_key,
+        &state.config.public_url,
+    )
+    .await
+    {
+        tracing::warn!(error = %e, "Anfrage-Dienste konnten beim Start nicht geprüft werden");
+    }
     tokio::task::spawn_blocking(root::warm_up).await?;
     // Library indexes of all assigned sources, so the first stream request
     // after the start does not wait for them.

@@ -841,4 +841,6 @@ pub const TEXTS: Texts = Texts {
     requests_key_required: "Please enter the API key.",
     requests_choose_after_test: "Test the connection to choose the quality profile and root folder.",
     requests_col_account: "Account",
+    requests_key_unusable: "Not usable – please enter the API key again.",
+    requests_key_new_address: "Please enter the API key again for a changed address.",
 };

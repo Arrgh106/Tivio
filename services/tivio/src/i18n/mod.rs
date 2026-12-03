@@ -875,6 +875,8 @@ pub struct Texts {
     pub requests_key_required: &'static str,
     pub requests_choose_after_test: &'static str,
     pub requests_col_account: &'static str,
+    pub requests_key_unusable: &'static str,
+    pub requests_key_new_address: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

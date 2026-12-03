@@ -9,6 +9,11 @@
 //! the rows of the profiles it touches in the same transaction, after its
 //! audit entry. Neither the key nor the address is ever written to the audit
 //! log.
+//!
+//! A key that no longer opens (e.g. after `TIVIO_SECRET_KEY` changed) marks
+//! its service `key_unreadable`: incomplete until Root enters the key again
+//! (see [`load_request_service`], also run at start by
+//! [`check_request_keys`]).
 
 use std::fmt;
 
@@ -28,6 +33,8 @@ pub struct RequestService {
     pub url: String,
     pub api_key: String,
     pub quality_profile_id: Option<i32>,
+    /// Name of the quality profile when it was chosen (display only).
+    pub quality_profile_name: Option<String>,
     pub root_folder_path: Option<String>,
     /// Radarr only: `announced`, `inCinemas` or `released`.
     pub minimum_availability: Option<String>,
@@ -40,6 +47,7 @@ impl fmt::Debug for RequestService {
             .field("url", &self.url)
             .field("api_key", &"***")
             .field("quality_profile_id", &self.quality_profile_id)
+            .field("quality_profile_name", &self.quality_profile_name)
             .field("root_folder_path", &self.root_folder_path)
             .field("minimum_availability", &self.minimum_availability)
             .finish()
@@ -73,6 +81,8 @@ pub struct ServiceUpdate {
     /// `None`: keep the stored key (a new service needs one).
     pub api_key: Option<String>,
     pub quality_profile_id: Option<i32>,
+    /// Name of the quality profile when it was chosen (display only).
+    pub quality_profile_name: Option<String>,
     pub root_folder_path: Option<String>,
     /// Ignored for Sonarr.
     pub minimum_availability: Option<String>,
@@ -84,6 +94,7 @@ impl fmt::Debug for ServiceUpdate {
             .field("url", &self.url)
             .field("api_key", &self.api_key.as_ref().map(|_| "***"))
             .field("quality_profile_id", &self.quality_profile_id)
+            .field("quality_profile_name", &self.quality_profile_name)
             .field("root_folder_path", &self.root_folder_path)
             .field("minimum_availability", &self.minimum_availability)
             .finish()
@@ -100,40 +111,147 @@ fn service_audit_target(kind: ServiceKind) -> String {
 }
 
 /// SQL condition of a complete service (row alias `s`), see
-/// [`RequestService::is_complete`].
+/// [`RequestService::is_complete`]; a service whose key no longer opens is
+/// never complete.
 const COMPLETE: &str = "btrim(s.url) <> '' AND s.quality_profile_id IS NOT NULL
      AND coalesce(btrim(s.root_folder_path), '') <> ''
-     AND (s.kind = 'sonarr' OR s.minimum_availability IS NOT NULL)";
+     AND (s.kind = 'sonarr' OR s.minimum_availability IS NOT NULL)
+     AND NOT s.key_unreadable";
 
-type ServiceRow = (String, Vec<u8>, Option<i32>, Option<String>, Option<String>);
+/// Whether two addresses as entered name the same service: equal apart from
+/// surrounding blanks and trailing slashes. The stored key is only ever sent
+/// to the stored address.
+pub fn same_address(a: &str, b: &str) -> bool {
+    a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/')
+}
 
-/// The stored service of `kind` with its key opened; `None` if not set up.
+#[derive(sqlx::FromRow)]
+struct ServiceRow {
+    url: String,
+    api_key_enc: Vec<u8>,
+    quality_profile_id: Option<i32>,
+    quality_profile_name: Option<String>,
+    root_folder_path: Option<String>,
+    minimum_availability: Option<String>,
+    key_unreadable: bool,
+}
+
+async fn service_row<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    kind: ServiceKind,
+    lock: &str,
+) -> Result<Option<ServiceRow>, Error> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT url, api_key_enc, quality_profile_id, quality_profile_name, root_folder_path,
+                minimum_availability, key_unreadable
+           FROM tivio.request_services WHERE kind = $1 {lock}"
+    ))
+    .bind(kind.as_str())
+    .fetch_optional(db)
+    .await?)
+}
+
+fn open_key(secret: &[u8; 32], kind: ServiceKind, sealed: &[u8]) -> Result<String, Error> {
+    let plain = crate::crypto::open(secret, &key_aad(kind), sealed)?;
+    Ok(String::from_utf8(plain).map_err(|_| crate::crypto::CryptoError)?)
+}
+
+impl ServiceRow {
+    fn into_service(self, kind: ServiceKind, api_key: String) -> RequestService {
+        RequestService {
+            kind,
+            url: self.url,
+            api_key,
+            quality_profile_id: self.quality_profile_id,
+            quality_profile_name: self.quality_profile_name,
+            root_folder_path: self.root_folder_path,
+            minimum_availability: self.minimum_availability,
+        }
+    }
+}
+
+/// The stored service of `kind` with its key opened; `None` if not set up,
+/// `Crypto` if the key does not open (see [`load_request_service`]).
 pub async fn request_service(
     db: &PgPool,
     secret: &[u8; 32],
     kind: ServiceKind,
 ) -> Result<Option<RequestService>, Error> {
-    let row: Option<ServiceRow> = sqlx::query_as(
-        "SELECT url, api_key_enc, quality_profile_id, root_folder_path, minimum_availability
-           FROM tivio.request_services WHERE kind = $1",
-    )
-    .bind(kind.as_str())
-    .fetch_optional(db)
-    .await?;
-    let Some((url, sealed, quality_profile_id, root_folder_path, minimum_availability)) = row
-    else {
+    let Some(row) = service_row(db, kind, "").await? else {
         return Ok(None);
     };
-    let plain = crate::crypto::open(secret, &key_aad(kind), &sealed)?;
-    let api_key = String::from_utf8(plain).map_err(|_| crate::crypto::CryptoError)?;
-    Ok(Some(RequestService {
-        kind,
-        url,
-        api_key,
-        quality_profile_id,
-        root_folder_path,
-        minimum_availability,
-    }))
+    let api_key = open_key(secret, kind, &row.api_key_enc)?;
+    Ok(Some(row.into_service(kind, api_key)))
+}
+
+/// A stored service as the administration sees it.
+#[derive(Debug)]
+pub enum LoadedService {
+    Missing,
+    Ready(RequestService),
+    /// The key does not open with the secret key; `api_key` is empty.
+    Unreadable(RequestService),
+}
+
+/// Loads the service of `kind` and keeps its `key_unreadable` mark in line
+/// with whether its key opens; when the mark changes, the add-on rows of
+/// every profile with the right are synced. Only the error class is logged.
+pub async fn load_request_service(
+    db: &PgPool,
+    secret: &[u8; 32],
+    public_url: &str,
+    kind: ServiceKind,
+) -> Result<LoadedService, Error> {
+    let Some(row) = service_row(db, kind, "").await? else {
+        return Ok(LoadedService::Missing);
+    };
+    let opened = open_key(secret, kind, &row.api_key_enc);
+    let unreadable = match &opened {
+        Ok(_) => false,
+        Err(Error::Crypto(_)) => true,
+        Err(_) => return Err(opened.unwrap_err()),
+    };
+    if unreadable {
+        tracing::warn!(
+            kind = kind.as_str(),
+            "Anfragen: gespeicherter API-Schlüssel nicht lesbar (CryptoError)"
+        );
+    }
+    if unreadable != row.key_unreadable {
+        let mut tx = db.begin().await?;
+        // Only if the key is still the one just tried (a concurrent save wins).
+        let changed = sqlx::query(
+            "UPDATE tivio.request_services SET key_unreadable = $3
+              WHERE kind = $1 AND api_key_enc = $2",
+        )
+        .bind(kind.as_str())
+        .bind(&row.api_key_enc)
+        .bind(unreadable)
+        .execute(&mut *tx)
+        .await?;
+        if changed.rows_affected() > 0 {
+            let holders = right_holders(&mut tx).await?;
+            sync_addon_rows(&mut tx, public_url, &holders).await?;
+        }
+        tx.commit().await?;
+    }
+    Ok(match opened {
+        Ok(api_key) => LoadedService::Ready(row.into_service(kind, api_key)),
+        Err(_) => LoadedService::Unreadable(row.into_service(kind, String::new())),
+    })
+}
+
+/// [`load_request_service`] for both services, at start: a changed secret
+/// key takes effect before the first request.
+pub async fn check_request_keys(
+    db: &PgPool,
+    secret: &[u8; 32],
+    public_url: &str,
+) -> Result<(), Error> {
+    for kind in [ServiceKind::Radarr, ServiceKind::Sonarr] {
+        load_request_service(db, secret, public_url, kind).await?;
+    }
+    Ok(())
 }
 
 /// Profiles that have the right to request, in a fixed order.
@@ -149,7 +267,9 @@ async fn right_holders(conn: &mut sqlx::PgConnection) -> Result<Vec<ProfileRef>,
 
 /// Saves the service of `kind` (Root only), with its audit entry
 /// `request_service.update`, and syncs the add-on rows of every profile
-/// with the right. A new service without a key is `Invalid`.
+/// with the right. Without a key in `update` the stored one stays; that is
+/// `Invalid` for a new service, a changed address or a stored key that does
+/// not open.
 pub async fn save_request_service(
     db: &PgPool,
     secret: &[u8; 32],
@@ -166,28 +286,36 @@ pub async fn save_request_service(
         ServiceKind::Sonarr => None,
     };
     let mut tx = db.begin().await?;
-    let stored: Option<(String, Vec<u8>)> = sqlx::query_as(
-        "SELECT url, api_key_enc FROM tivio.request_services WHERE kind = $1 FOR UPDATE",
-    )
-    .bind(kind.as_str())
-    .fetch_optional(&mut *tx)
-    .await?;
+    let stored = service_row(&mut *tx, kind, "FOR UPDATE").await?;
+    // Without a new key the stored one is kept, but only for the stored
+    // address and only if it still opens.
     let sealed = match (&update.api_key, &stored) {
         (Some(key), _) => crate::crypto::seal(secret, &key_aad(kind), key.as_bytes()),
-        (None, Some((_, sealed))) => sealed.clone(),
         (None, None) => return Err(Error::Invalid("API-Schlüssel fehlt")),
+        (None, Some(row)) if !same_address(&row.url, &update.url) => {
+            return Err(Error::Invalid("API-Schlüssel für neue Adresse fehlt"));
+        }
+        (None, Some(row)) => match open_key(secret, kind, &row.api_key_enc) {
+            Ok(_) => row.api_key_enc.clone(),
+            Err(Error::Crypto(_)) => {
+                return Err(Error::Invalid("gespeicherter API-Schlüssel nicht lesbar"));
+            }
+            Err(e) => return Err(e),
+        },
     };
-    let url_changed = stored.as_ref().is_none_or(|(url, _)| *url != update.url);
+    let url_changed = stored.as_ref().is_none_or(|row| row.url != update.url);
     sqlx::query(
         "INSERT INTO tivio.request_services
-             (kind, url, api_key_enc, quality_profile_id, root_folder_path, minimum_availability)
-         VALUES ($1, $2, $3, $4, $5, $6)
+             (kind, url, api_key_enc, quality_profile_id, root_folder_path, minimum_availability,
+              quality_profile_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (kind) DO UPDATE
             SET url = EXCLUDED.url, api_key_enc = EXCLUDED.api_key_enc,
                 quality_profile_id = EXCLUDED.quality_profile_id,
+                quality_profile_name = EXCLUDED.quality_profile_name,
                 root_folder_path = EXCLUDED.root_folder_path,
                 minimum_availability = EXCLUDED.minimum_availability,
-                updated_at = now()",
+                key_unreadable = false, updated_at = now()",
     )
     .bind(kind.as_str())
     .bind(&update.url)
@@ -195,6 +323,11 @@ pub async fn save_request_service(
     .bind(update.quality_profile_id)
     .bind(&update.root_folder_path)
     .bind(&minimum_availability)
+    .bind(
+        update
+            .quality_profile_id
+            .and(update.quality_profile_name.as_ref()),
+    )
     .execute(&mut *tx)
     .await?;
     audit(

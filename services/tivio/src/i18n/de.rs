@@ -841,4 +841,6 @@ pub const TEXTS: Texts = Texts {
     requests_key_required: "Bitte den API-Schlüssel angeben.",
     requests_choose_after_test: "Verbindung testen, um Qualitätsprofil und Ordner zu wählen.",
     requests_col_account: "Konto",
+    requests_key_unusable: "Nicht nutzbar – bitte den API-Schlüssel neu eingeben.",
+    requests_key_new_address: "Für eine geänderte Adresse bitte den API-Schlüssel erneut eingeben.",
 };

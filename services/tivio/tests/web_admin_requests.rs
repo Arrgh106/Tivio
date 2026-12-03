@@ -147,6 +147,7 @@ async fn store_service(pool: &PgPool, kind: ServiceKind, url: &str, key: &str) {
             url: url.to_owned(),
             api_key: Some(key.to_owned()),
             quality_profile_id: None,
+            quality_profile_name: None,
             root_folder_path: None,
             minimum_availability: None,
         },
@@ -245,6 +246,7 @@ async fn save_seals_the_key_and_never_shows_it() {
         ("url", "http://radarr.local:7878"),
         ("api_key", "geheim-123"),
         ("quality_profile_id", "4"),
+        ("quality_profile_name", "1080p eigen"),
         ("root_folder_path", "/movies"),
         ("minimum_availability", "released"),
     ];
@@ -264,6 +266,7 @@ async fn save_seals_the_key_and_never_shows_it() {
     assert_eq!(stored.api_key, "geheim-123");
     assert_eq!(stored.url, "http://radarr.local:7878");
     assert_eq!(stored.quality_profile_id, Some(4));
+    assert_eq!(stored.quality_profile_name.as_deref(), Some("1080p eigen"));
     assert_eq!(stored.root_folder_path.as_deref(), Some("/movies"));
     assert_eq!(stored.minimum_availability.as_deref(), Some("released"));
     assert!(stored.is_complete());
@@ -283,6 +286,13 @@ async fn save_seals_the_key_and_never_shows_it() {
         "{html}"
     );
     assert!(html.contains(r#"value="/movies""#), "{html}");
+    // The profile is shown by its name.
+    assert!(
+        html.contains(r#"<input type="hidden" name="quality_profile_name" value="1080p eigen">"#),
+        "{html}"
+    );
+    assert!(html.contains(">1080p eigen</dd>"), "{html}");
+    assert!(!html.contains("#4"), "{html}");
 
     // Saved again without a key: the key stays.
     let mut again = fields;
@@ -383,6 +393,40 @@ async fn test_partial_offers_profiles_and_folders() {
         "{html}"
     );
     assert!(!html.contains("richtig"), "{html}");
+    // The names of the offered profiles go along with the form.
+    let names = r#"{"1":"Any","4":"1080p eigen"}"#;
+    let names_attr = names.replace('"', "&#34;");
+    assert!(
+        html.contains(&format!(
+            r#"name="quality_profile_names" value="{names_attr}""#
+        )) || html.contains(&format!(
+            r#"name="quality_profile_names" value="{}""#,
+            r#"{"4":"1080p eigen","1":"Any"}"#.replace('"', "&#34;")
+        )),
+        "{html}"
+    );
+    // Saving after the test keeps the chosen profile's name.
+    let (status, _) = send(
+        &app,
+        a.browser.post(
+            &format!("{PAGE}/radarr"),
+            &[
+                ("url", &radarr.uri()),
+                ("api_key", "falsch"),
+                ("quality_profile_id", "4"),
+                ("quality_profile_names", names),
+                ("root_folder_path", "/movies"),
+                ("minimum_availability", "released"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let stored = service_db::request_service(&pool, &common::SECRET_KEY, ServiceKind::Radarr)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.quality_profile_name.as_deref(), Some("1080p eigen"));
 
     // The chosen values of the form stay selected.
     let (_, html) = send(
@@ -579,4 +623,216 @@ async fn delete_service_writes_audit() {
             json!({"kind": "sonarr"})
         )]
     );
+}
+
+/// Without a name (e.g. saved before the test listed the profiles) the
+/// profile shows by its id.
+#[tokio::test]
+async fn profile_without_name_shows_its_id() {
+    let Some((_db_url, _gotrue, state)) = setup("profile_without_name_shows_its_id").await else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    clear_service(&pool, ServiceKind::Radarr).await;
+    service_db::save_request_service(
+        &pool,
+        &common::SECRET_KEY,
+        PUBLIC_URL,
+        &Actor::Root,
+        ServiceKind::Radarr,
+        ServiceUpdate {
+            url: "http://radarr.local:7878".to_owned(),
+            api_key: Some("k".to_owned()),
+            quality_profile_id: Some(4),
+            quality_profile_name: None,
+            root_folder_path: Some("/movies".to_owned()),
+            minimum_availability: Some("released".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    let app = app(state);
+    let (_, html) = send(&app, a.browser.get(PAGE)).await;
+    assert!(html.contains(">#4</dd>"), "{html}");
+    clear_service(&pool, ServiceKind::Radarr).await;
+}
+
+/// The stored key only ever goes to the stored address: a changed address
+/// without a typed key asks for the key and sends nothing.
+#[tokio::test]
+async fn stored_key_only_goes_to_the_stored_address() {
+    let Some((_db_url, _gotrue, state)) = setup("stored_key_only_goes_to_the_stored_address").await
+    else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    let old = MockServer::start().await;
+    let new = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"appName": "Radarr"})))
+        .mount(&new)
+        .await;
+    store_service(&pool, ServiceKind::Radarr, &old.uri(), "geheim-alt").await;
+    let app = app(state);
+    let hint = "Für eine geänderte Adresse bitte den API-Schlüssel erneut eingeben.";
+
+    let (status, html) = send(
+        &app,
+        a.browser.post(
+            &format!("{PAGE}/radarr/test"),
+            &[("url", &new.uri()), ("api_key", "")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(hint), "{html}");
+
+    let (status, html) = send(
+        &app,
+        a.browser.post(
+            &format!("{PAGE}/radarr"),
+            &[("url", &new.uri()), ("api_key", "")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains(hint), "{html}");
+    let stored = service_db::request_service(&pool, &common::SECRET_KEY, ServiceKind::Radarr)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.url, old.uri());
+
+    let received = new.received_requests().await.unwrap();
+    assert!(
+        received
+            .iter()
+            .all(|r| r.headers.get("x-api-key").is_none_or(|v| v != "geheim-alt")),
+        "{received:?}"
+    );
+    assert!(received.is_empty(), "{received:?}");
+
+    // The stored address with a trailing slash is the same address.
+    let (status, _) = send(
+        &app,
+        a.browser.post(
+            &format!("{PAGE}/radarr"),
+            &[("url", &format!("{}/", old.uri())), ("api_key", "")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    clear_service(&pool, ServiceKind::Radarr).await;
+}
+
+/// A key that no longer opens: the page still renders and asks for the key
+/// again, the service counts as incomplete (no add-on row for rights only)
+/// until a new key is saved.
+#[tokio::test]
+async fn unreadable_key_marks_the_service_unusable() {
+    let Some((db_url, _gotrue, state)) = setup("unreadable_key_marks_the_service_unusable").await
+    else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    sqlx::query("DELETE FROM tivio.request_services")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let complete = |key: Option<&str>| ServiceUpdate {
+        url: "http://radarr.local:7878".to_owned(),
+        api_key: key.map(str::to_owned),
+        quality_profile_id: Some(4),
+        quality_profile_name: Some("1080p eigen".to_owned()),
+        root_folder_path: Some("/movies".to_owned()),
+        minimum_availability: Some("released".to_owned()),
+    };
+    service_db::save_request_service(
+        &pool,
+        &common::SECRET_KEY,
+        PUBLIC_URL,
+        &Actor::Root,
+        ServiceKind::Radarr,
+        complete(Some("k")),
+    )
+    .await
+    .unwrap();
+    let (user, _) = common::create_user(&db_url).await;
+    let p = profile(user, 1);
+    service_db::set_may_request(&pool, PUBLIC_URL, &Actor::Root, p, true)
+        .await
+        .unwrap();
+    let managed = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM public.addons
+              WHERE user_id = $1 AND profile_id = 1 AND managed_by = 'tivio'",
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(managed().await, 1);
+    assert!(service_db::any_service_complete(&pool).await.unwrap());
+
+    sqlx::query(
+        "UPDATE tivio.request_services SET api_key_enc = '\\x000102030405060708090a0b0c0d0e0f'::bytea
+          WHERE kind = 'radarr'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = app(state);
+    let (status, html) = send(&app, a.browser.get(PAGE)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("Nicht nutzbar – bitte den API-Schlüssel neu eingeben."),
+        "{html}"
+    );
+    assert!(!service_db::any_service_complete(&pool).await.unwrap());
+    assert_eq!(managed().await, 0);
+
+    // Neither the test nor saving uses the broken key.
+    let (_, html) = send(
+        &app,
+        a.browser.post(
+            &format!("{PAGE}/radarr/test"),
+            &[("url", "http://radarr.local:7878"), ("api_key", "")],
+        ),
+    )
+    .await;
+    assert!(
+        html.contains("Nicht nutzbar – bitte den API-Schlüssel neu eingeben."),
+        "{html}"
+    );
+    let (status, _) = send(
+        &app,
+        a.browser.post(
+            &format!("{PAGE}/radarr"),
+            &[("url", "http://radarr.local:7878"), ("api_key", "")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // A new key makes it usable again.
+    service_db::save_request_service(
+        &pool,
+        &common::SECRET_KEY,
+        PUBLIC_URL,
+        &Actor::Root,
+        ServiceKind::Radarr,
+        complete(Some("neu")),
+    )
+    .await
+    .unwrap();
+    assert!(service_db::any_service_complete(&pool).await.unwrap());
+    assert_eq!(managed().await, 1);
+    service_db::set_may_request(&pool, PUBLIC_URL, &Actor::Root, p, false)
+        .await
+        .unwrap();
+    clear_service(&pool, ServiceKind::Radarr).await;
 }

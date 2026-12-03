@@ -28,7 +28,7 @@ use super::profiles::{ProfileIndex, not_found};
 use super::sources::{see_other, valid_secret, valid_url};
 use super::{Root, layout};
 use crate::AppState;
-use crate::db::requests::{self as service_db, RequestService, ServiceUpdate};
+use crate::db::requests::{self as service_db, LoadedService, RequestService, ServiceUpdate};
 use crate::db::{self, ProfileRef, UserId};
 use crate::i18n::{Lang, Texts};
 use crate::providers::Probe;
@@ -41,6 +41,7 @@ const AVAILABILITIES: [&str; 3] = ["announced", "inCinemas", "released"];
 /// Preselected when none is chosen yet.
 const DEFAULT_AVAILABILITY: &str = "released";
 const ROOT_FOLDER_MAX_LEN: usize = 1000;
+const PROFILE_NAME_MAX_CHARS: usize = 200;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -100,6 +101,12 @@ pub struct ServiceForm {
     api_key: String,
     #[serde(default)]
     quality_profile_id: String,
+    /// Name of the chosen profile, sent with the fixed values.
+    #[serde(default)]
+    quality_profile_name: String,
+    /// After a test: the names of all offered profiles, JSON `{"id": "name"}`.
+    #[serde(default)]
+    quality_profile_names: String,
     #[serde(default)]
     root_folder_path: String,
     #[serde(default)]
@@ -109,6 +116,8 @@ pub struct ServiceForm {
 /// The choices of a form; `Err` for values no page offers (`400`).
 struct Choices {
     quality_profile_id: Option<i32>,
+    /// Display only: a missing or odd name is no error.
+    quality_profile_name: Option<String>,
     root_folder_path: Option<String>,
     minimum_availability: Option<String>,
 }
@@ -134,16 +143,32 @@ impl ServiceForm {
             _ => return Err(()),
         };
         Ok(Choices {
+            quality_profile_name: quality_profile_id.and_then(|id| self.profile_name(id)),
             quality_profile_id,
             root_folder_path,
             minimum_availability,
         })
     }
 
+    /// The name of profile `id`: from the offered list after a test, else
+    /// the fixed value; `None` if missing or not a plain line of text.
+    fn profile_name(&self, id: i32) -> Option<String> {
+        let names: HashMap<String, String> =
+            serde_json::from_str(&self.quality_profile_names).unwrap_or_default();
+        let name = names
+            .get(&id.to_string())
+            .map_or(self.quality_profile_name.trim(), |n| n.trim());
+        let plain = !name.is_empty()
+            && name.chars().count() <= PROFILE_NAME_MAX_CHARS
+            && !name.chars().any(char::is_control);
+        plain.then(|| name.to_owned())
+    }
+
     /// The choices as far as they are valid (for showing them again).
     fn lenient_choices(&self, kind: ServiceKind) -> Choices {
         self.choices(kind).unwrap_or(Choices {
             quality_profile_id: None,
+            quality_profile_name: None,
             root_folder_path: None,
             minimum_availability: None,
         })
@@ -163,6 +188,8 @@ struct OptionView {
 /// The lists a successful connection test offers.
 struct Offered {
     profiles: Vec<OptionView>,
+    /// JSON `{"id": "name"}` of `profiles`, sent along so saving keeps the name.
+    profile_names: String,
     folders: Vec<OptionView>,
     /// Empty for Sonarr.
     availabilities: Vec<OptionView>,
@@ -178,6 +205,7 @@ struct ChoiceView {
     result: Option<(bool, &'static str)>,
     offered: Option<Offered>,
     quality_profile_id: Option<i32>,
+    quality_profile_name: Option<String>,
     root_folder_path: Option<String>,
     minimum_availability: Option<String>,
     availability_label: &'static str,
@@ -191,6 +219,7 @@ impl ChoiceView {
             result: None,
             offered: None,
             quality_profile_id: choices.quality_profile_id,
+            quality_profile_name: choices.quality_profile_name,
             availability_label: choices
                 .minimum_availability
                 .as_deref()
@@ -213,6 +242,8 @@ struct CardView {
     url: String,
     /// A service is stored (with a key).
     stored: bool,
+    /// Its stored key does not open any more: it must be entered again.
+    unreadable: bool,
     complete: bool,
     choice: ChoiceView,
 }
@@ -245,6 +276,7 @@ struct ChoiceTemplate {
 fn stored_choices(service: &RequestService) -> Choices {
     Choices {
         quality_profile_id: service.quality_profile_id,
+        quality_profile_name: service.quality_profile_name.clone(),
         root_folder_path: service.root_folder_path.clone(),
         minimum_availability: service.minimum_availability.clone(),
     }
@@ -267,11 +299,22 @@ async fn requests_page(
     let t = lang.texts();
     let mut cards = Vec::new();
     for kind in [ServiceKind::Radarr, ServiceKind::Sonarr] {
-        let stored =
-            match service_db::request_service(&state.db, &state.config.secret_key, kind).await {
-                Ok(stored) => stored,
-                Err(e) => return internal(lang, e),
-            };
+        let loaded = match service_db::load_request_service(
+            &state.db,
+            &state.config.secret_key,
+            &state.config.public_url,
+            kind,
+        )
+        .await
+        {
+            Ok(loaded) => loaded,
+            Err(e) => return internal(lang, e),
+        };
+        let (stored, unreadable) = match loaded {
+            LoadedService::Missing => (None, false),
+            LoadedService::Ready(service) => (Some(service), false),
+            LoadedService::Unreadable(service) => (Some(service), true),
+        };
         let (url, choices) = match (&failed, &stored) {
             (Some(f), _) if f.kind == kind => (f.form.url.trim().to_owned(), {
                 f.form.lenient_choices(kind)
@@ -284,7 +327,8 @@ async fn requests_page(
             name: service_name(kind),
             url,
             stored: stored.is_some(),
-            complete: stored.as_ref().is_some_and(RequestService::is_complete),
+            unreadable,
+            complete: !unreadable && stored.as_ref().is_some_and(RequestService::is_complete),
             choice: ChoiceView::fixed(t, kind, choices),
         });
     }
@@ -365,10 +409,22 @@ pub async fn save(
         )
         .await;
     };
+    if api_key.is_empty() {
+        let missing = match stored_key(&state, kind, &url).await {
+            Ok(Ok(_)) => None,
+            Ok(Err(message)) => Some(message(t)),
+            Err(e) => return internal(lang, e),
+        };
+        if let Some(message) = missing {
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            return requests_page(&state, lang, &root, status, Some(refuse(message))).await;
+        }
+    }
     let update = ServiceUpdate {
         url,
         api_key: (!api_key.is_empty()).then(|| api_key.to_owned()),
         quality_profile_id: choices.quality_profile_id,
+        quality_profile_name: choices.quality_profile_name,
         root_folder_path: choices.root_folder_path,
         minimum_availability: choices.minimum_availability,
     };
@@ -437,6 +493,34 @@ fn arr_error_text(t: &'static Texts, e: &ArrError) -> &'static str {
     }
 }
 
+/// Which text says why no key can be used.
+type KeyMissing = fn(&'static Texts) -> &'static str;
+
+/// The stored key, if it may be sent to `url`: a service is stored, `url`
+/// is its address ([`service_db::same_address`]) and the key opens.
+/// Otherwise the text that asks for the key; nothing is sent then.
+async fn stored_key(
+    state: &AppState,
+    kind: ServiceKind,
+    url: &str,
+) -> Result<Result<String, KeyMissing>, db::Error> {
+    let loaded = service_db::load_request_service(
+        &state.db,
+        &state.config.secret_key,
+        &state.config.public_url,
+        kind,
+    )
+    .await?;
+    Ok(match loaded {
+        LoadedService::Missing => Err(|t| t.requests_key_required),
+        LoadedService::Unreadable(_) => Err(|t| t.requests_key_unusable),
+        LoadedService::Ready(service) if !service_db::same_address(&service.url, url) => {
+            Err(|t| t.requests_key_new_address)
+        }
+        LoadedService::Ready(service) => Ok(service.api_key),
+    })
+}
+
 /// Tests the entered address with the entered key (else the stored one) and
 /// offers the service's quality profiles and root folders. On failure the
 /// choices of the form stay as fixed values, so saving keeps them.
@@ -454,13 +538,15 @@ pub async fn test(
         c.result = Some((false, text));
         Html(layout::render(&ChoiceTemplate { t, c })).into_response()
     };
-    let Some(base) = valid_url(&form.url).and_then(|url| Url::parse(&url).ok()) else {
+    let Some((url, base)) =
+        valid_url(&form.url).and_then(|url| Url::parse(&url).ok().map(|base| (url, base)))
+    else {
         return failed(t.error_source_url, choices);
     };
     let api_key = match form.api_key.trim() {
-        "" => match service_db::request_service(&state.db, &state.config.secret_key, kind).await {
-            Ok(Some(service)) => service.api_key,
-            Ok(None) => return failed(t.test_no_credential, choices),
+        "" => match stored_key(&state, kind, &url).await {
+            Ok(Ok(key)) => key,
+            Ok(Err(message)) => return failed(message(t), choices),
             Err(e) => return internal(lang, e),
         },
         key => key.to_owned(),
@@ -479,7 +565,13 @@ pub async fn test(
         .minimum_availability
         .as_deref()
         .unwrap_or(DEFAULT_AVAILABILITY);
+    let names: HashMap<String, &str> = profiles
+        .iter()
+        .map(|p| (p.id.to_string(), p.name.as_str()))
+        .collect();
+    let profile_names = serde_json::to_string(&names).unwrap_or_default();
     let offered = Offered {
+        profile_names,
         profiles: profiles
             .into_iter()
             .map(|p| OptionView {

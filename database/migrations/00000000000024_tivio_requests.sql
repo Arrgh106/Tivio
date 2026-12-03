@@ -11,8 +11,14 @@ CREATE TABLE IF NOT EXISTS tivio.request_services (
     url text NOT NULL,
     api_key_enc bytea NOT NULL,
     quality_profile_id integer CHECK (quality_profile_id > 0),
+    -- The profile's name as the service listed it when Root chose it (display only).
+    quality_profile_name text,
     root_folder_path text,
     minimum_availability text CHECK (minimum_availability IN ('announced', 'inCinemas', 'released')),
+    -- Set when the key no longer opens with the service's secret key (e.g.
+    -- after TIVIO_SECRET_KEY changed): the service then counts as incomplete
+    -- until Root enters the key again.
+    key_unreadable boolean NOT NULL DEFAULT false,
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS tivio.profile_request_rights (

@@ -14,6 +14,9 @@
     <h2 class="section-label">{{ card.name }}</h2>
     {% if !card.complete %}<span class="tag" data-incomplete>{{ t.requests_incomplete }}</span>{% endif %}
   </div>
+  {% if card.unreadable %}
+  <p role="alert" class="alert-warning mt-3" data-key-unusable>{{ t.requests_key_unusable }}</p>
+  {% endif %}
   <form method="post" action="/manage/verwaltung/anfragen/{{ card.kind }}" class="panel mt-3 space-y-5" autocomplete="off">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="grid gap-5 md:grid-cols-2">
@@ -23,7 +26,7 @@
       </div>
       <div>
         <label for="{{ card.kind }}-key" class="field-label">{{ t.requests_api_key }}</label>
-        <input id="{{ card.kind }}-key" name="api_key" type="password" autocomplete="off" maxlength="1000"{% if card.stored %} placeholder="{{ t.requests_key_keep }}"{% else %} required{% endif %} class="field-input">
+        <input id="{{ card.kind }}-key" name="api_key" type="password" autocomplete="off" maxlength="1000"{% if card.stored && !card.unreadable %} placeholder="{{ t.requests_key_keep }}"{% else %} required{% endif %} class="field-input">
       </div>
     </div>
     <div id="{{ card.kind }}-choice" aria-live="polite">

@@ -609,6 +609,7 @@ async fn only_radarr(pool: &PgPool, complete: bool) {
             url: "http://radarr.local:7878".to_owned(),
             api_key: Some("k".to_owned()),
             quality_profile_id: Some(4),
+            quality_profile_name: Some("1080p eigen".to_owned()),
             root_folder_path: Some("/movies".to_owned()),
             minimum_availability: complete.then(|| "released".to_owned()),
         },

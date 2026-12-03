@@ -3,6 +3,7 @@
 <p class="test-result {% if ok %}test-ok{% else %}test-error{% endif %}" role="status"><span class="test-dot" aria-hidden="true"></span>{{ text }}</p>
 {% endif %}
 {% if let Some(o) = c.offered %}
+<input type="hidden" name="quality_profile_names" value="{{ o.profile_names }}">
 <div class="mt-3 grid gap-5 md:grid-cols-2">
   <div>
     <label for="{{ c.kind }}-profile" class="field-label">{{ t.requests_quality_profile }}</label>
@@ -33,13 +34,14 @@
 </div>
 {% else %}
 {% if let Some(id) = c.quality_profile_id %}<input type="hidden" name="quality_profile_id" value="{{ id }}">{% endif %}
+{% if let Some(name) = c.quality_profile_name %}<input type="hidden" name="quality_profile_name" value="{{ name }}">{% endif %}
 {% if let Some(path) = c.root_folder_path %}<input type="hidden" name="root_folder_path" value="{{ path }}">{% endif %}
 {% if let Some(value) = c.minimum_availability %}<input type="hidden" name="minimum_availability" value="{{ value }}">{% endif %}
 {% if c.has_fixed() %}
 <dl class="mt-3 grid gap-x-8 gap-y-2 text-sm sm:flex sm:flex-wrap" data-fixed-choices>
   <div>
     <dt class="info-label">{{ t.requests_quality_profile }}</dt>
-    <dd class="info-value tabular-nums">{% if let Some(id) = c.quality_profile_id %}#{{ id }}{% else %}–{% endif %}</dd>
+    <dd class="info-value break-words">{% if let Some(name) = c.quality_profile_name %}{{ name }}{% else if let Some(id) = c.quality_profile_id %}#{{ id }}{% else %}–{% endif %}</dd>
   </div>
   <div class="min-w-0">
     <dt class="info-label">{{ t.requests_root_folder }}</dt>
