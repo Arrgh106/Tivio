@@ -961,12 +961,12 @@
     @apply max-sm:mt-auto max-sm:pt-3;
   }
   /* Bibliothek like Nuvio's "Library": tiles in a grid (1 column, 2 from
-     md, 3 from xl; at 1280px next to the sidebar a tile is still about
-     300px wide). The poster (2:3) at the tile's left edge sets its height;
+     md, 3 only from 2xl: next to the sidebar three tiles at 1280px leave
+     the title about 195px and cut most titles). The poster (2:3) at the tile's left edge sets its height;
      beside it title (one line), type chip and year, id, "Löschen" at the
      bottom. The description is only the title's tooltip. */
   .library-grid {
-    @apply grid gap-3 md:grid-cols-2 xl:grid-cols-3;
+    @apply grid gap-3 md:grid-cols-2 2xl:grid-cols-3;
   }
   .library-tile {
     @apply gap-0 overflow-hidden p-0 sm:gap-0 sm:p-0;
