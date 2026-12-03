@@ -431,6 +431,38 @@ async fn get_right_after_the_list_is_autoplay() {
     assert!(test_audits(&pool, p).await.is_empty());
 }
 
+/// A player that autoplays the clip and then replays or re-buffers it
+/// (HEAD, ranges, a new GET from the start) never acts; the window ends
+/// only after quiet.
+#[tokio::test]
+async fn replays_inside_the_autoplay_window_stay_choose() {
+    let Some((url, pool, app)) = setup("replays_inside_the_autoplay_window_stay_choose").await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    only_radarr(&pool, true).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+    let link = link_path(&streams(&app, &key, "movie", UNKNOWN).await.remove(0));
+    let choose = clips::bytes(Clip::ChooseToRequest, Lang::En);
+    let start = tokio::time::Instant::now();
+
+    let (_, _, body) = request(&app, Method::GET, &link, &[]).await;
+    assert_eq!(body, choose);
+    tokio::time::sleep_until(start + Duration::from_millis(2500)).await;
+    let (status, _, _) = request(&app, Method::HEAD, &link, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    tokio::time::sleep_until(start + Duration::from_millis(5000)).await;
+    let (_, _, body) = request(&app, Method::GET, &link, &[]).await;
+    assert_eq!(body, choose);
+    assert!(test_audits(&pool, p).await.is_empty());
+
+    tokio::time::sleep(AUTOPLAY_GUARD + Duration::from_millis(200)).await;
+    let (_, _, body) = request(&app, Method::GET, &link, &[]).await;
+    assert_eq!(body, clips::bytes(Clip::Requested, Lang::En));
+    assert_eq!(test_audits(&pool, p).await.len(), 1);
+}
+
 #[tokio::test]
 async fn deliberate_get_triggers_once() {
     let Some((url, pool, app)) = setup("deliberate_get_triggers_once").await else {

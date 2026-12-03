@@ -23,6 +23,9 @@ pub const LOCK_WINDOW: Duration = Duration::from_secs(600);
 /// Actions per profile within [`RATE_WINDOW`].
 pub const RATE_LIMIT: usize = 20;
 pub const RATE_WINDOW: Duration = Duration::from_secs(3600);
+/// How long a link opened while another open of it acts waits for that
+/// outcome (parallel range requests of one player get the same file).
+pub const CLAIM_WAIT: Duration = Duration::from_secs(2);
 /// Maps are pruned of expired entries once they hold more than this.
 const PRUNE_ABOVE: usize = 10_000;
 
@@ -46,6 +49,16 @@ pub enum Claim {
 }
 
 type Lock = (Instant, watch::Receiver<Option<Outcome>>);
+
+/// The outcome behind [`Claim::Existing`]: at once when there is one, else
+/// as soon as the running action sends it, at most [`CLAIM_WAIT`]; `None`
+/// when it does not come (still running, or the action was cancelled).
+pub async fn await_outcome(mut rx: watch::Receiver<Option<Outcome>>) -> Option<Outcome> {
+    if let Ok(Ok(outcome)) = tokio::time::timeout(CLAIM_WAIT, rx.wait_for(Option::is_some)).await {
+        return *outcome;
+    }
+    *rx.borrow()
+}
 
 #[derive(Default)]
 pub struct Guard {
@@ -230,6 +243,39 @@ mod tests {
         // An action that ended without an outcome (cancelled) frees the lock.
         drop(tx);
         assert!(matches!(g.claim(profile(1), "s", t0), Claim::Fresh(_)));
+    }
+
+    #[tokio::test]
+    async fn existing_claim_waits_for_the_outcome() {
+        // Sent while waiting.
+        let (tx, rx) = watch::channel(None);
+        let send = tokio::spawn(async move {
+            tokio::time::sleep(ms(100)).await;
+            tx.send(Some(Outcome::Requested)).unwrap();
+            tx
+        });
+        let started = Instant::now();
+        assert_eq!(await_outcome(rx).await, Some(Outcome::Requested));
+        assert!(started.elapsed() < CLAIM_WAIT);
+        drop(send.await.unwrap());
+
+        // Already there.
+        let (tx, rx) = watch::channel(Some(Outcome::Failed));
+        assert_eq!(await_outcome(rx).await, Some(Outcome::Failed));
+        drop(tx);
+
+        // Cancelled action: no waiting.
+        let (tx, rx) = watch::channel(None::<Outcome>);
+        drop(tx);
+        let started = Instant::now();
+        assert_eq!(await_outcome(rx).await, None);
+        assert!(started.elapsed() < ms(500));
+
+        // Still running: gives up after CLAIM_WAIT.
+        let (_tx, rx) = watch::channel(None::<Outcome>);
+        let started = Instant::now();
+        assert_eq!(await_outcome(rx).await, None);
+        assert!(started.elapsed() >= CLAIM_WAIT);
     }
 
     #[test]

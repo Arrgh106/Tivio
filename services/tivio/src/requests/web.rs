@@ -6,6 +6,8 @@
 //! Players open such a link several times: by themselves right after the
 //! list (autoplay: "choose to request" instead of an action), with `HEAD`
 //! and with ranges past the start (never an action, the clip served last).
+//! Every serve of a link inside the autoplay window slides that window, so
+//! a player replaying or re-buffering the clip never acts by itself.
 //! Only a `GET` from the first byte acts, once per [`super::guard::LOCK_WINDOW`];
 //! repeated taps get the first outcome. Anything invalid is a 404 without
 //! details; keys and links are never logged.
@@ -18,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 use super::clips::{self, Clip};
-use super::guard::{Claim, Outcome};
+use super::guard::{self, Claim, Outcome};
 use super::lang::lang_from_code;
 use super::link::{RequestKind, RequestTarget, open_request};
 use crate::AppState;
@@ -58,11 +60,13 @@ pub async fn trigger(
     let range = headers.get(header::RANGE);
     let head = method == Method::HEAD;
     let guard = &state.requests.guard;
+    let key_hash = crate::crypto::hash_addon_key(&key);
     if head || clips::range_start(range).is_some_and(|start| start != 0) {
+        // Only slides an open autoplay window; never acts.
+        guard.is_autoplay(&key_hash, &target.i, Instant::now());
         let clip = guard.last_clip(profile, &scope).unwrap_or(Clip::Status);
         return clips::respond(clip, lang, head, range);
     }
-    let key_hash = crate::crypto::hash_addon_key(&key);
     let clip = decide(&state, &key_hash, &key_profile, &target, Instant::now()).await;
     guard.set_last_clip(profile, &scope, clip, Instant::now());
     clips::respond(clip, lang, false, range)
@@ -83,7 +87,11 @@ async fn decide(
     }
     let scope = target.scope();
     let tx = match guard.claim(profile, &scope, now) {
-        Claim::Existing(rx) => return rx.borrow().map_or(Clip::Running, clip_of),
+        Claim::Existing(rx) => {
+            return guard::await_outcome(rx)
+                .await
+                .map_or(Clip::Running, clip_of);
+        }
         Claim::Fresh(tx) => tx,
     };
     if !guard.take_rate_slot(profile, now) {
@@ -148,9 +156,22 @@ pub(crate) async fn may_see_entries(state: &AppState, profile: ProfileRef) -> bo
     };
     match check.await {
         Ok(may) => may,
-        Err(_) => {
-            tracing::warn!(error = "database", "Anfrage: Recht nicht prüfbar");
+        Err(e) => {
+            tracing::warn!(error = error_class(&e), "Anfrage: Recht nicht prüfbar");
             false
         }
+    }
+}
+
+/// The class of a database error, for logs (never its text).
+fn error_class(e: &crate::db::Error) -> &'static str {
+    use crate::db::Error;
+    match e {
+        Error::Db(_) => "database",
+        Error::Crypto(_) => "crypto",
+        Error::Forbidden => "forbidden",
+        Error::NotFound => "not_found",
+        Error::Invalid(_) => "invalid",
+        Error::AlreadyGranted => "already_granted",
     }
 }
