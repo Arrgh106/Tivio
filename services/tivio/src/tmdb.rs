@@ -75,6 +75,9 @@ pub struct TitleMeta {
     pub poster: Option<String>,
     /// Empty when TMDB has none in the language.
     pub overview: String,
+    /// Year of `release_date` (movies) or `first_air_date` (series); `None`
+    /// without a usable date.
+    pub year: Option<u16>,
 }
 
 type MetaKey = (TitleId, MediaKind, &'static str);
@@ -444,6 +447,8 @@ struct FindResult {
     name: Option<String>,
     poster_path: Option<String>,
     overview: Option<String>,
+    release_date: Option<String>,
+    first_air_date: Option<String>,
 }
 
 impl FindResult {
@@ -457,8 +462,23 @@ impl FindResult {
             title,
             poster: self.poster_path.as_deref().and_then(poster_url),
             overview: clean(self.overview.unwrap_or_default(), MAX_OVERVIEW_CHARS),
+            year: self
+                .release_date
+                .as_deref()
+                .or(self.first_air_date.as_deref())
+                .and_then(year_of),
         })
     }
+}
+
+/// The year of a TMDB date (`2024-03-01`): its first four digits; `None`
+/// when it is empty or does not start with a year.
+fn year_of(date: &str) -> Option<u16> {
+    let year = date.trim().get(..4)?;
+    if !year.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    year.parse().ok().filter(|y| *y > 0)
 }
 
 /// Trimmed, without control characters, at most `max` characters.
@@ -552,7 +572,7 @@ mod tests {
     fn results_map_to_meta() {
         let movie: FindResult = serde_json::from_value(serde_json::json!({
             "id": 603, "title": " The Matrix ", "poster_path": "/p.jpg",
-            "overview": "Neo\u{7} wakes up."
+            "overview": "Neo\u{7} wakes up.", "release_date": "1999-03-30"
         }))
         .unwrap();
         assert_eq!(
@@ -561,6 +581,7 @@ mod tests {
                 title: "The Matrix".into(),
                 poster: Some("https://image.tmdb.org/t/p/w185/p.jpg".into()),
                 overview: "Neo wakes up.".into(),
+                year: Some(1999),
             })
         );
         let series: FindResult = serde_json::from_value(serde_json::json!({
@@ -571,9 +592,20 @@ mod tests {
         assert_eq!(meta.title, "Breaking Bad");
         assert_eq!(meta.poster, None);
         assert_eq!(meta.overview, "");
+        assert_eq!(meta.year, None);
         let untitled: FindResult = serde_json::from_value(serde_json::json!({"id": 1})).unwrap();
         assert_eq!(untitled.into_meta(), None);
         assert_eq!(poster_url("/a/../b.jpg"), None);
+        for (date, year) in [
+            ("2008-01-20", Some(2008)),
+            ("2024", Some(2024)),
+            ("", None),
+            ("20x8-01-01", None),
+            ("0000-00-00", None),
+            ("08-1-1", None),
+        ] {
+            assert_eq!(year_of(date), year, "{date}");
+        }
         assert_eq!(poster_url("x.jpg"), None);
         assert_eq!(poster_url("/\"x.jpg"), None);
     }

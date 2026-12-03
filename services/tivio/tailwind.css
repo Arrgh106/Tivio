@@ -960,6 +960,44 @@
   .media-card-lg .media-actions {
     @apply max-sm:mt-auto max-sm:pt-3;
   }
+  /* Bibliothek like Nuvio's "Library": tiles in a grid (1 column, 2 from
+     md, 3 from xl; at 1280px next to the sidebar a tile is still about
+     300px wide). The poster (2:3) at the tile's left edge sets its height;
+     beside it title (one line), type chip and year, id, "Löschen" at the
+     bottom. The description is only the title's tooltip. */
+  .library-grid {
+    @apply grid gap-3 md:grid-cols-2 xl:grid-cols-3;
+  }
+  .library-tile {
+    @apply gap-0 overflow-hidden p-0 sm:gap-0 sm:p-0;
+  }
+  .library-tile > .media-poster {
+    @apply w-28 rounded-none sm:w-28;
+  }
+  .library-tile > .media-poster img {
+    @apply object-top;
+  }
+  .library-tile-body {
+    @apply flex min-w-0 flex-1 flex-col px-4 py-3.5;
+  }
+  .library-tile-title {
+    @apply truncate text-[0.9375rem] leading-snug font-semibold;
+  }
+  .library-tile-meta {
+    @apply mt-1.5 flex min-w-0 items-center gap-2 text-[0.8125rem] text-muted;
+  }
+  .library-tile .media-type {
+    @apply rounded bg-fg/[0.06] px-2 py-0.5 text-xs font-medium tracking-wide uppercase dark:bg-white/[0.08];
+  }
+  .library-tile-year {
+    @apply tabular-nums;
+  }
+  .library-tile-id {
+    @apply mt-1 truncate text-xs text-quiet;
+  }
+  .library-tile-actions {
+    @apply mt-auto flex pt-3;
+  }
   /* "Abgeschlossene ausblenden": a link that looks like a checkbox. */
   .check-toggle {
     @apply inline-flex min-h-9 items-center gap-2 rounded-lg border border-fg/8 px-3 py-1.5 text-xs text-fg/60 hover:text-fg;

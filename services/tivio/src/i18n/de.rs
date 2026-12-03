@@ -521,7 +521,6 @@ pub const TEXTS: Texts = Texts {
     library_add: "Eintrag hinzufügen",
     library_add_first: "Ersten Eintrag hinzufügen",
     library_empty: "Noch nichts in der Bibliothek.",
-    library_added: "Hinzugefügt",
     library_name_hint: "Optional – so erscheint der Titel in den Apps.",
     library_duplicate: "Dieser Titel ist bereits in der Bibliothek.",
     library_delete_heading: "Aus der Bibliothek entfernen?",

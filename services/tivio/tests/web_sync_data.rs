@@ -988,9 +988,16 @@ async fn library_lists_all_items_sixty_per_page() {
     );
     assert!(html.contains("Film 0<"), "{html}");
     assert!(html.contains("tt0001059"), "{html}");
-    // The same large card as "Fortschritt".
+    // Tiles in a grid like Nuvio's "Library", not the progress cards.
+    assert!(html.contains(r#"<ul class="library-grid mt-6">"#), "{html}");
     assert!(
-        html.contains(r#"<li class="media-card media-card-lg">"#),
+        html.contains(r#"<li class="media-card library-tile">"#),
+        "{html}"
+    );
+    assert!(!html.contains("media-card-lg"), "{html}");
+    // The type as a chip; without TMDB no year.
+    assert!(
+        html.contains(r#"<p class="library-tile-meta"><span class="media-type">Film</span></p>"#),
         "{html}"
     );
     assert!(!html.contains("tt0001060"), "{html}");
@@ -1874,14 +1881,15 @@ async fn library_cards_show_tmdb_metadata_over_stored() {
         "tt27419420",
         "movie_results",
         json!({"id": 1, "title": "Street Fighter", "poster_path": "/sf.jpg",
-               "overview": "Deutsche Beschreibung."}),
+               "overview": "Deutsche Beschreibung.", "release_date": "2026-10-16"}),
     )
     .await;
     tmdb_find(
         &s,
         "tt0903747",
         "tv_results",
-        json!({"id": 1396, "name": "Breaking Bad", "poster_path": "/bb.jpg", "overview": "Von TMDB."}),
+        json!({"id": 1396, "name": "Breaking Bad", "poster_path": "/bb.jpg", "overview": "Von TMDB.",
+               "first_air_date": "2008-01-20"}),
     )
     .await;
     // TMDB knows the title, but has no poster or overview in the language.
@@ -1904,7 +1912,9 @@ async fn library_cards_show_tmdb_metadata_over_stored() {
     let html = body_text(s.send(s.b.get("/manage/bibliothek")).await).await;
     // TMDB wins over the add-on's name, poster and English text.
     assert!(
-        html.contains(r#"class="media-title">Street Fighter</h2>"#),
+        html.contains(
+            r#"class="library-tile-title" title="Street Fighter — Deutsche Beschreibung.">Street Fighter</h2>"#
+        ),
         "{html}"
     );
     assert!(
@@ -1917,13 +1927,15 @@ async fn library_cards_show_tmdb_metadata_over_stored() {
     assert!(!html.contains("English add-on text."), "{html}");
     // No name stored: TMDB as before.
     assert!(
-        html.contains(r#"class="media-title">Breaking Bad</h2>"#),
+        html.contains(
+            r#"class="library-tile-title" title="Breaking Bad — Von TMDB.">Breaking Bad</h2>"#
+        ),
         "{html}"
     );
     assert!(html.contains("Von TMDB."), "{html}");
     // TMDB without poster and overview: those stay the stored ones.
     assert!(
-        html.contains(r#"class="media-title">Matrix</h2>"#),
+        html.contains(r#"class="library-tile-title" title="Matrix — Vom Add-on.">Matrix</h2>"#),
         "{html}"
     );
     assert!(
@@ -1934,17 +1946,37 @@ async fn library_cards_show_tmdb_metadata_over_stored() {
     // TMDB failed: stored name and description, the unusable poster not.
     assert!(!html.contains("javascript:"), "{html}");
     assert!(
-        html.contains(r#"class="media-title">Interstellar</h2>"#),
+        html.contains(
+            r#"class="library-tile-title" title="Interstellar — Eigene Beschreibung.">Interstellar</h2>"#
+        ),
         "{html}"
     );
     assert!(html.contains("Eigene Beschreibung."), "{html}");
     // Not a TMDB id: the id.
     assert!(!html.contains("insecure.example.org"), "{html}");
     assert!(
-        html.contains(r#"class="media-title">kitsu:1</h2>"#),
+        html.contains(r#"class="library-tile-title" title="kitsu:1">kitsu:1</h2>"#),
         "{html}"
     );
-    assert!(html.contains("Hinzugefügt: "), "{html}");
+    // TMDB's year beside the type chip; none without a date or TMDB.
+    assert!(
+        html.contains(
+            r#"<span class="media-type">Film</span><span class="library-tile-year">2026</span>"#
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            r#"<span class="media-type">Serie</span><span class="library-tile-year">2008</span>"#
+        ),
+        "{html}"
+    );
+    assert_eq!(html.matches("library-tile-year").count(), 2, "{html}");
+    // The tile shows neither the description nor the date added: the
+    // description is only the title's tooltip.
+    assert!(!html.contains("media-overview"), "{html}");
+    assert!(!html.contains(">Deutsche Beschreibung."), "{html}");
+    assert!(!html.contains("Hinzugefügt"), "{html}");
 }
 
 /// Without a TMDB key the library shows the stored values and asks nobody.
@@ -1967,16 +1999,18 @@ async fn library_without_tmdb_shows_the_stored_values() {
         .await;
     let html = body_text(s.send(s.b.get("/manage/bibliothek")).await).await;
     assert!(
-        html.contains(r#"class="media-title">Street Fighter (Addon)</h2>"#),
+        html.contains(
+            r#"class="library-tile-title" title="Street Fighter (Addon) — English add-on text.">Street Fighter (Addon)</h2>"#
+        ),
         "{html}"
     );
     assert!(
         html.contains(r#"src="https://images.example.org/sf.jpg""#),
         "{html}"
     );
-    assert!(html.contains("English add-on text."), "{html}");
+    assert!(!html.contains("library-tile-year"), "{html}");
     assert!(
-        html.contains(r#"class="media-title">tt0903747</h2>"#),
+        html.contains(r#"class="library-tile-title" title="tt0903747">tt0903747</h2>"#),
         "{html}"
     );
 }

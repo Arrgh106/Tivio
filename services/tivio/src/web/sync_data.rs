@@ -894,7 +894,7 @@ impl<'a> Ctx<'a> {
         }
         let mut views: Vec<LibraryView> = rows[start..end]
             .iter()
-            .map(|r| LibraryView::new(r, self.lang(), self.tz))
+            .map(|r| LibraryView::new(r, self.lang()))
             .collect();
         self.fill_cards(views.iter_mut().map(|v| &mut v.card)).await;
         let (error, _) = split_alert(alert);
@@ -1584,6 +1584,8 @@ struct Card {
     has_title: bool,
     poster: Option<String>,
     overview: String,
+    /// TMDB's year (rows store none); `None` without TMDB or a date.
+    year: Option<u16>,
     /// The TMDB lookup this card wants, if any.
     lookup: Option<(TitleId, MediaKind)>,
     /// TMDB's title, poster and overview win over the stored ones.
@@ -1617,6 +1619,7 @@ impl Card {
             has_title: !title.is_empty(),
             poster,
             overview,
+            year: None,
             lookup,
             tmdb_first: false,
         }
@@ -1632,6 +1635,7 @@ impl Card {
     /// Fills what the row does not have from TMDB (stored values win), or
     /// with [`Card::tmdb_first`] replaces what TMDB has.
     fn apply(&mut self, meta: &TitleMeta) {
+        self.year = meta.year;
         if self.tmdb_first {
             if !meta.title.trim().is_empty() {
                 self.heading = meta.title.clone();
@@ -1737,19 +1741,17 @@ struct LibraryView {
     content_id: String,
     content_type: String,
     type_label: String,
-    added: String,
     card: Card,
 }
 
 impl LibraryView {
-    fn new(row: &LibraryRow, lang: Lang, tz: &TimeZone) -> LibraryView {
+    fn new(row: &LibraryRow, lang: Lang) -> LibraryView {
         let name = row.name.as_deref().unwrap_or("").trim();
         let poster = stored_poster(row.poster.as_deref());
         LibraryView {
             content_id: row.content_id.clone(),
             content_type: row.content_type.clone(),
             type_label: type_label(lang.texts(), &row.content_type),
-            added: format_opt(tz, lang, row.added_at),
             card: Card::new(
                 &row.content_id,
                 &row.content_type,

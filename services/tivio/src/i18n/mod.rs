@@ -538,7 +538,6 @@ pub struct Texts {
     pub library_add: &'static str,
     pub library_add_first: &'static str,
     pub library_empty: &'static str,
-    pub library_added: &'static str,
     pub library_name_hint: &'static str,
     pub library_duplicate: &'static str,
     pub library_delete_heading: &'static str,

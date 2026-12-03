@@ -40,7 +40,7 @@ async fn imdb_ids_are_found_and_cached() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "movie_results": [],
             "tv_results": [{"id": 1396, "name": "Breaking Bad", "poster_path": "/bb.jpg",
-                            "overview": "Ein Chemielehrer …"}]
+                            "overview": "Ein Chemielehrer …", "first_air_date": ""}]
         })))
         .expect(1)
         .mount(&server)
@@ -50,6 +50,8 @@ async fn imdb_ids_are_found_and_cached() {
         title: "Breaking Bad".into(),
         poster: Some("https://image.tmdb.org/t/p/w185/bb.jpg".into()),
         overview: "Ein Chemielehrer …".into(),
+        // An empty date: no year.
+        year: None,
     };
     let id = imdb("Tt0903747");
     assert_eq!(
@@ -79,14 +81,16 @@ async fn tmdb_ids_use_movie_and_tv_details() {
         .and(path("/3/movie/603"))
         .and(query_param("language", "en-US"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 603, "title": "The Matrix", "poster_path": null, "overview": "Neo."
+            "id": 603, "title": "The Matrix", "poster_path": null, "overview": "Neo.",
+            "release_date": "1999-03-30", "first_air_date": "2000-01-01"
         })))
         .mount(&server)
         .await;
     Mock::given(method("GET"))
         .and(path("/3/tv/1399"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 1399, "name": "Game of Thrones", "poster_path": "/got.jpg", "overview": ""
+            "id": 1399, "name": "Game of Thrones", "poster_path": "/got.jpg", "overview": "",
+            "first_air_date": "2011-04-17"
         })))
         .mount(&server)
         .await;
@@ -98,6 +102,8 @@ async fn tmdb_ids_use_movie_and_tv_details() {
     assert_eq!(movie.title, "The Matrix");
     assert_eq!(movie.poster, None);
     assert_eq!(movie.overview, "Neo.");
+    // A movie's year comes from its release date.
+    assert_eq!(movie.year, Some(1999));
     let series = t
         .meta(&imdb("tmdb:1399:2:3"), MediaKind::Series, "en-US")
         .await
@@ -107,6 +113,7 @@ async fn tmdb_ids_use_movie_and_tv_details() {
         series.poster.as_deref(),
         Some("https://image.tmdb.org/t/p/w185/got.jpg")
     );
+    assert_eq!(series.year, Some(2011));
 }
 
 #[tokio::test]
