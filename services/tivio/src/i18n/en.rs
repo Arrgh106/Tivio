@@ -843,4 +843,5 @@ pub const TEXTS: Texts = Texts {
     requests_col_account: "Account",
     requests_key_unusable: "Not usable – please enter the API key again.",
     requests_key_new_address: "Please enter the API key again for a changed address.",
+    request_test_entry: "Test request – tap to try",
 };

@@ -843,4 +843,5 @@ pub const TEXTS: Texts = Texts {
     requests_col_account: "Konto",
     requests_key_unusable: "Nicht nutzbar – bitte den API-Schlüssel neu eingeben.",
     requests_key_new_address: "Für eine geänderte Adresse bitte den API-Schlüssel erneut eingeben.",
+    request_test_entry: "Test-Anfrage – zum Ausprobieren antippen",
 };

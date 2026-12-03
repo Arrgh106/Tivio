@@ -4,6 +4,8 @@
 //! - `GET /addon/{key}/stream/{type}/{id}.json`
 //! - `GET`/`HEAD /addon/{key}/play/{blob}` (play links of home network
 //!   accounts, see [`play_link`])
+//! - `GET`/`HEAD /addon/{key}/anfrage/{blob}.mp4` (request links, see
+//!   [`crate::requests::web`])
 //!
 //! The add-on key in the path is the only authentication (it is looked up by
 //! its SHA-256 hash). Unknown keys, removed profiles, locked accounts and
@@ -14,7 +16,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Extension;
 use axum::extract::{ConnectInfo, Path, Request, State};
@@ -38,6 +40,8 @@ use crate::providers::jellyfin::Jellyfin;
 use crate::providers::plex::Plex;
 use crate::providers::xtream::Xtream;
 use crate::providers::{MediaRef, StreamCandidate, StreamProvider, label};
+use crate::requests::lang::{entry_lang, lang_code};
+use crate::requests::link::{RequestKind, RequestTarget, request_link, seal_request};
 use crate::session;
 use crate::tmdb::ScopedTmdb;
 
@@ -63,6 +67,10 @@ pub fn routes() -> Router<AppState> {
             get(stream).options(preflight),
         )
         .route("/addon/{key}/play/{blob}", get(play))
+        .route(
+            "/addon/{key}/anfrage/{blob}",
+            get(crate::requests::web::trigger),
+        )
         .route_layer(middleware::from_fn(addon_headers))
 }
 
@@ -106,9 +114,13 @@ async fn manifest() -> Json<Value> {
 async fn stream(
     State(state): State<AppState>,
     Path((key, kind, id)): Path<(String, String, String)>,
+    headers: HeaderMap,
 ) -> Json<Value> {
-    let streams = match id.strip_suffix(".json").and_then(|id| parse_id(&kind, id)) {
-        Some(media) => streams_for_key(&state, &key, &media).await,
+    let page = id
+        .strip_suffix(".json")
+        .and_then(|id| Some((format!("{kind}/{id}"), parse_id(&kind, id)?)));
+    let streams = match page {
+        Some((title, media)) => streams_for_key(&state, &key, &title, &media, &headers).await,
         None => Vec::new(),
     };
     Json(json!({ "streams": streams }))
@@ -149,7 +161,16 @@ fn digits(s: &str) -> Option<u64> {
     s.parse().ok()
 }
 
-async fn streams_for_key(state: &AppState, key: &str, media: &MediaRef) -> Vec<Value> {
+/// The streams of `media` for the profile of `key`; `title` is the page's
+/// Stremio type and id (`movie/tt123`). When every source answered and none
+/// has the title, a profile that may request also gets the request entry.
+async fn streams_for_key(
+    state: &AppState,
+    key: &str,
+    title: &str,
+    media: &MediaRef,
+    headers: &HeaderMap,
+) -> Vec<Value> {
     let KeyProfile {
         profile,
         home_network,
@@ -161,30 +182,18 @@ async fn streams_for_key(state: &AppState, key: &str, media: &MediaRef) -> Vec<V
             return Vec::new();
         }
     };
-    let assignments = match crate::db::assignments_for_profile(
-        &state.db,
-        &state.config.secret_key,
-        profile,
-    )
-    .await
-    {
-        Ok(a) => a,
+    let search = match search_sources(state, profile, media).await {
+        Ok(search) => search,
         Err(_) => {
             tracing::warn!(error = "database", "Add-on: Quellen nicht ladbar");
             return Vec::new();
         }
     };
-    // Once per request: the profile's TMDB key (Xtream maps IMDb ids with it).
-    let tmdb = state
-        .tmdb
-        .for_profile(&state.db, profile.user_id, profile.profile_index)
-        .await;
-    let lookups = assignments.iter().map(|a| lookup(state, a, &tmdb, media));
-    let results = join_all(lookups).await;
+    let nothing_found = search.all_answered && !search.found();
     // Assignments come in profile order; within a source, best quality first.
-    assignments
-        .iter()
-        .zip(results)
+    let mut streams: Vec<Value> = search
+        .hits
+        .into_iter()
         .flat_map(|(a, candidates)| {
             candidates.into_iter().map(move |mut c| {
                 // Only home network accounts ever get play links; everyone
@@ -197,19 +206,116 @@ async fn streams_for_key(state: &AppState, key: &str, media: &MediaRef) -> Vec<V
                 stream_json(&a.source, c)
             })
         })
-        .collect()
+        .collect();
+    if nothing_found && crate::requests::web::may_see_entries(state, profile).await {
+        streams.push(test_entry(state, key, profile, title, media, headers).await);
+        state.requests.guard.list_served(
+            &crate::crypto::hash_addon_key(key),
+            title,
+            Instant::now(),
+        );
+    }
+    streams
+}
+
+/// The request entry of the device test: its link only writes an audit
+/// entry and plays "✓ Requested".
+async fn test_entry(
+    state: &AppState,
+    key: &str,
+    profile: ProfileRef,
+    title: &str,
+    media: &MediaRef,
+    headers: &HeaderMap,
+) -> Value {
+    let lang = entry_lang(&state.db, profile, headers).await;
+    let tmdb = match media {
+        MediaRef::Movie { tmdb, .. } | MediaRef::Episode { tmdb, .. } => *tmdb,
+    };
+    let target = RequestTarget {
+        k: RequestKind::Test,
+        i: title.to_owned(),
+        m: tmdb,
+        s: None,
+        u: profile.user_id,
+        p: profile.profile_index,
+        l: lang_code(lang).to_owned(),
+        t: unix_now(),
+    };
+    let blob = seal_request(&state.config.secret_key, key, &target);
+    json!({
+        "name": "Tivio",
+        "title": lang.texts().request_test_entry,
+        "url": request_link(&state.config.public_url, key, &blob),
+        "behaviorHints": {},
+    })
+}
+
+/// The answer of one source.
+pub(crate) enum SourceAnswer {
+    /// Its candidates, highest first (empty: it does not have the title).
+    Streams(Vec<StreamCandidate>),
+    /// Unusable stored data, an error or no answer in time.
+    Failed,
+}
+
+/// Every source of a profile asked for one title.
+pub(crate) struct SourceSearch {
+    /// Per assignment, in profile order: its candidates (empty when it does
+    /// not have the title or failed).
+    pub hits: Vec<(Assignment, Vec<StreamCandidate>)>,
+    /// Every source answered (none failed).
+    pub all_answered: bool,
+}
+
+impl SourceSearch {
+    /// Whether some source has the title.
+    pub fn found(&self) -> bool {
+        self.hits
+            .iter()
+            .any(|(_, candidates)| !candidates.is_empty())
+    }
+}
+
+/// Asks every source assigned to `profile` for `media` at once (with the
+/// profile's TMDB key).
+pub(crate) async fn search_sources(
+    state: &AppState,
+    profile: ProfileRef,
+    media: &MediaRef,
+) -> Result<SourceSearch, crate::db::Error> {
+    let assignments =
+        crate::db::assignments_for_profile(&state.db, &state.config.secret_key, profile).await?;
+    // Once per request: the profile's TMDB key (Xtream maps IMDb ids with it).
+    let tmdb = state
+        .tmdb
+        .for_profile(&state.db, profile.user_id, profile.profile_index)
+        .await;
+    let answers = join_all(assignments.iter().map(|a| lookup(state, a, &tmdb, media))).await;
+    let all_answered = answers
+        .iter()
+        .all(|answer| matches!(answer, SourceAnswer::Streams(_)));
+    let hits = assignments
+        .into_iter()
+        .zip(answers)
+        .map(|(a, answer)| match answer {
+            SourceAnswer::Streams(candidates) => (a, candidates),
+            SourceAnswer::Failed => (a, Vec::new()),
+        })
+        .collect();
+    Ok(SourceSearch { hits, all_answered })
 }
 
 /// The profile behind an add-on key and whether its account is a home
 /// network account (as of the query).
-struct KeyProfile {
-    profile: ProfileRef,
-    home_network: bool,
+pub(crate) struct KeyProfile {
+    pub profile: ProfileRef,
+    pub home_network: bool,
 }
 
 /// The profile of an add-on key, unless the account is deleted, banned or
 /// disabled.
-async fn profile_for_key(db: &PgPool, key: &str) -> sqlx::Result<Option<KeyProfile>> {
+pub(crate) async fn profile_for_key(db: &PgPool, key: &str) -> sqlx::Result<Option<KeyProfile>> {
     let row: Option<(uuid::Uuid, i16, bool)> = sqlx::query_as(
         "SELECT k.user_id, k.profile_index, coalesce(m.home_network, false)
            FROM tivio.profile_addon_keys k
@@ -234,21 +340,22 @@ async fn profile_for_key(db: &PgPool, key: &str) -> sqlx::Result<Option<KeyProfi
     )
 }
 
-/// Candidates of one source, highest first; empty on any failure or after
-/// [`SOURCE_TIMEOUT`] ([`COLD_SOURCE_TIMEOUT`] while its index is cold).
+/// Candidates of one source, highest first; [`SourceAnswer::Failed`] on any
+/// failure or after [`SOURCE_TIMEOUT`] ([`COLD_SOURCE_TIMEOUT`] while its
+/// index is cold).
 async fn lookup(
     state: &AppState,
     a: &Assignment,
     tmdb: &ScopedTmdb,
     media: &MediaRef,
-) -> Vec<StreamCandidate> {
+) -> SourceAnswer {
     let source_id = a.source.id;
     let provider = match provider_for(state, a, tmdb.clone()) {
         Ok(Some(p)) => p,
-        Ok(None) => return Vec::new(),
+        Ok(None) => return SourceAnswer::Streams(Vec::new()),
         Err(class) => {
             tracing::warn!(%source_id, error = class, "Add-on: Quelle übersprungen");
-            return Vec::new();
+            return SourceAnswer::Failed;
         }
     };
     let limit = match provider.warmth() {
@@ -259,15 +366,15 @@ async fn lookup(
         Ok(Ok(mut candidates)) => {
             // Stable; `Reverse(None)` sorts after every `Reverse(Some(_))`.
             candidates.sort_by_key(|c| std::cmp::Reverse(c.height));
-            candidates
+            SourceAnswer::Streams(candidates)
         }
         Ok(Err(_)) => {
             tracing::warn!(%source_id, error = "provider", "Add-on: Quelle übersprungen");
-            Vec::new()
+            SourceAnswer::Failed
         }
         Err(_) => {
             tracing::warn!(%source_id, error = "timeout", "Add-on: Quelle übersprungen");
-            Vec::new()
+            SourceAnswer::Failed
         }
     }
 }
@@ -440,7 +547,7 @@ fn play_link_is_fresh(issued_at: i64, now: i64) -> bool {
         && now.saturating_sub(issued_at) <= PLAY_MAX_AGE_SECS
 }
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))

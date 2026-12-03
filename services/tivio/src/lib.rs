@@ -64,6 +64,8 @@ pub struct AppState {
     pub home: Arc<home::HomeNet>,
     /// Wakes the index warm-up task (see [`AppState::request_index_warm_up`]).
     pub index_warm_up: Arc<tokio::sync::Notify>,
+    /// Protection of the request links (autoplay, lock, rate limit).
+    pub requests: Arc<requests::Requests>,
 }
 
 impl AppState {
@@ -91,6 +93,7 @@ impl AppState {
             avatar_catalog: Arc::default(),
             home,
             index_warm_up: Arc::default(),
+            requests: Arc::default(),
         }
     }
 

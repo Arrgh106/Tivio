@@ -1437,7 +1437,7 @@ async fn profile_language(api: &UserApi<'_>, profil: i16) -> Option<&'static str
 
 /// The TMDB language of the snapshots: the first valid one, mobile before
 /// TV ([`normal_language`]).
-fn stored_language(mobile: Option<&Value>, tv: Option<&Value>) -> Option<&'static str> {
+pub(crate) fn stored_language(mobile: Option<&Value>, tv: Option<&Value>) -> Option<&'static str> {
     [(Platform::Mobile, mobile), (Platform::Tv, tv)]
         .into_iter()
         .find_map(|(platform, blob)| {

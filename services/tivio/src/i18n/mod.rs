@@ -877,6 +877,8 @@ pub struct Texts {
     pub requests_col_account: &'static str,
     pub requests_key_unusable: &'static str,
     pub requests_key_new_address: &'static str,
+    /// The test entry in the add-on's stream list (device test).
+    pub request_test_entry: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -894,9 +896,14 @@ impl Lang {
         }
     }
 
-    /// The supported language the client prefers most (highest `q`, the
-    /// earlier entry on ties); German when none is acceptable.
+    /// [`Lang::accepted`], German when none is acceptable.
     pub fn from_accept_language(value: &str) -> Lang {
+        Lang::accepted(value).unwrap_or(Lang::De)
+    }
+
+    /// The supported language the client prefers most (highest `q`, the
+    /// earlier entry on ties); `None` when none is acceptable.
+    pub fn accepted(value: &str) -> Option<Lang> {
         let mut best: Option<(Lang, f32)> = None;
         for entry in value.split(',') {
             let mut parts = entry.split(';');
@@ -915,7 +922,7 @@ impl Lang {
                 best = Some((lang, q));
             }
         }
-        best.map_or(Lang::De, |(lang, _)| lang)
+        best.map(|(lang, _)| lang)
     }
 }
 
@@ -928,5 +935,19 @@ impl<S: Send + Sync> FromRequestParts<S> for Lang {
             .get(header::ACCEPT_LANGUAGE)
             .and_then(|v| v.to_str().ok())
             .map_or(Lang::De, Lang::from_accept_language))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepted_only_for_supported_languages() {
+        assert_eq!(Lang::accepted("fr"), None);
+        assert_eq!(Lang::accepted(""), None);
+        assert_eq!(Lang::accepted("en-GB,de;q=0.9"), Some(Lang::En));
+        assert_eq!(Lang::accepted("fr,de;q=0.5"), Some(Lang::De));
+        assert_eq!(Lang::from_accept_language("fr"), Lang::De);
     }
 }
