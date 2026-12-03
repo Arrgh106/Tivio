@@ -24,7 +24,7 @@ use tivio::requests::guard::AUTOPLAY_GUARD;
 use tivio::requests::link::{RequestKind, RequestTarget, open_request, seal_request};
 use tivio::tmdb::Tmdb;
 use tower::ServiceExt;
-use wiremock::matchers::{any, header as header_is, method, path, query_param};
+use wiremock::matchers::{any, body_partial_json, header as header_is, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const KEY: [u8; 32] = common::SECRET_KEY;
@@ -110,10 +110,18 @@ async fn mount_tmdb(server: &MockServer) {
 
 /// Database, pool and app with TMDB at a mock (keep the server alive).
 async fn setup(test: &str) -> Option<(String, PgPool, Router, MockServer)> {
-    let url = common::db_url(test)?;
-    let pool = common::pool(&url).await;
     let tmdb = MockServer::start().await;
     mount_tmdb(&tmdb).await;
+    setup_with_tmdb(test, tmdb).await
+}
+
+/// [`setup`] with TMDB at `tmdb`, as the test mounted it.
+async fn setup_with_tmdb(
+    test: &str,
+    tmdb: MockServer,
+) -> Option<(String, PgPool, Router, MockServer)> {
+    let url = common::db_url(test)?;
+    let pool = common::pool(&url).await;
     let mut state = common::state(&url, "http://127.0.0.1:9").await;
     state.tmdb = Arc::new(Tmdb::with_base_url(
         None,
@@ -1120,4 +1128,210 @@ async fn english_profile_gets_english_entries() {
     )
     .await;
     assert_eq!(body, &clips::bytes(Clip::Status, Lang::En)[10..]);
+}
+
+/// One deadline for everything the list asks TMDB and Radarr: a cold TMDB
+/// that does not answer keeps the list as fast as a slow Radarr.
+#[tokio::test]
+async fn slow_tmdb_keeps_the_list_fast() {
+    let tmdb = MockServer::start().await;
+    let slow = || {
+        ResponseTemplate::new(200)
+            .set_body_json(json!({"movie_results": [{"id": 604}], "id": 604, "title": "Late"}))
+            .set_delay(Duration::from_secs(4))
+    };
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt998"))
+        .respond_with(slow())
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/604"))
+        .respond_with(slow())
+        .mount(&tmdb)
+        .await;
+    // Mapped in time, but late enough that Radarr cannot answer after it.
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt997"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"movie_results": [{"id": 605}]}))
+                .set_delay(Duration::from_millis(1200)),
+        )
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/605"))
+        .respond_with(slow())
+        .mount(&tmdb)
+        .await;
+    let Some((url, pool, app, _tmdb)) =
+        setup_with_tmdb("slow_tmdb_keeps_the_list_fast", tmdb).await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = MockServer::start().await;
+    api(ServiceKind::Radarr, "GET", "movie")
+        .respond_with(ok(json!([])).set_delay(Duration::from_millis(1500)))
+        .mount(&radarr)
+        .await;
+    only_radarr(&pool, &radarr, true).await;
+    let (_, key) = requesting_profile(&url, &pool).await;
+
+    // Without the TMDB id in time: no entries.
+    let start = std::time::Instant::now();
+    let list = streams(&app, &key, "movie", "tt998").await;
+    assert!(
+        start.elapsed() < Duration::from_millis(2500),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(list, Vec::<Value>::new());
+
+    // With it: the request entry, without the title's name.
+    let start = std::time::Instant::now();
+    let list = streams(&app, &key, "movie", "tmdb:604").await;
+    assert!(
+        start.elapsed() < Duration::from_millis(2500),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["title"], "Request movie");
+
+    // The mapping's time counts against the same deadline: the state lookup
+    // after it is cut short, the entry falls back to "requestable".
+    let start = std::time::Instant::now();
+    let list = streams(&app, &key, "movie", "tt997").await;
+    assert!(
+        start.elapsed() < Duration::from_millis(2500),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["title"], "Request movie");
+    assert_eq!(target_of(&list[0], &key).m, Some(605));
+}
+
+#[tokio::test]
+async fn whole_series_request_searches_the_series() {
+    let Some((url, pool, app, _tmdb)) = setup("whole_series_request_searches_the_series").await
+    else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let sonarr = MockServer::start().await;
+    // In Sonarr with season 1 only; season 2 is opened.
+    api(ServiceKind::Sonarr, "GET", "series")
+        .and(query_param("tvdbId", SERIES_TVDB.to_string()))
+        .respond_with(ok(json!([{
+            "id": 3, "title": "Game of Thrones", "monitored": true, "tags": [],
+            "seasons": [
+                {"seasonNumber": 0, "monitored": false},
+                {"seasonNumber": 1, "monitored": true},
+                {"seasonNumber": 2, "monitored": false}
+            ]
+        }])))
+        .mount(&sonarr)
+        .await;
+    api(ServiceKind::Sonarr, "GET", "episode")
+        .and(query_param("seriesId", "3"))
+        .respond_with(ok(json!([])))
+        .mount(&sonarr)
+        .await;
+    api(ServiceKind::Sonarr, "GET", "queue/details")
+        .and(query_param("seriesId", "3"))
+        .respond_with(ok(json!([])))
+        .mount(&sonarr)
+        .await;
+    tags(ServiceKind::Sonarr, &sonarr).await;
+    api(ServiceKind::Sonarr, "PUT", "series")
+        .and(body_partial_json(
+            json!({"id": 3, "monitored": true, "tags": [5]}),
+        ))
+        .respond_with(ok(json!({"id": 3})))
+        .expect(1)
+        .mount(&sonarr)
+        .await;
+    api(ServiceKind::Sonarr, "POST", "command")
+        .and(body_partial_json(
+            json!({"name": "SeriesSearch", "seriesId": 3}),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 9})))
+        .expect(1)
+        .mount(&sonarr)
+        .await;
+    api(ServiceKind::Sonarr, "POST", "series")
+        .respond_with(ResponseTemplate::new(201))
+        .expect(0)
+        .mount(&sonarr)
+        .await;
+    only_sonarr(&pool, &sonarr).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+
+    let list = streams(&app, &key, "series", &format!("{UNKNOWN}:2:1")).await;
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert_eq!(list[0]["title"], "Request season 2\nGame of Thrones");
+    assert_eq!(list[1]["title"], "Request whole series\nGame of Thrones");
+    let series = target_of(&list[1], &key);
+    assert_eq!((series.k, series.s), (RequestKind::Series, None));
+
+    tokio::time::sleep(AUTOPLAY_GUARD + Duration::from_millis(200)).await;
+    let (_, _, body) = request(&app, Method::GET, &link_path(&list[1]), &[]).await;
+    assert_eq!(body, clips::bytes(Clip::Requested, Lang::En));
+    let audits = request_audits(&pool, p).await;
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].0, "request.series");
+    assert_eq!(
+        audits[0].2,
+        json!({
+            "service": "sonarr", "tmdb_id": SERIES_TMDB, "title": "Game of Thrones",
+            "scope": "series", "result": "requested",
+        })
+    );
+}
+
+/// A request Radarr refuses plays the error clip, is logged as an error and
+/// does not hold the lock: the next tap asks Radarr again.
+#[tokio::test]
+async fn failed_request_can_be_tried_again() {
+    let Some((url, pool, app, _tmdb)) = setup("failed_request_can_be_tried_again").await else {
+        return;
+    };
+    let _turn = SERVICE_LOCK.lock().await;
+    let radarr = MockServer::start().await;
+    radarr_without_movie(&radarr).await;
+    tags(ServiceKind::Radarr, &radarr).await;
+    api(ServiceKind::Radarr, "GET", "movie/lookup/tmdb")
+        .respond_with(ok(json!({"title": "The Matrix", "tmdbId": MOVIE_TMDB})))
+        .mount(&radarr)
+        .await;
+    api(ServiceKind::Radarr, "POST", "movie")
+        .respond_with(ResponseTemplate::new(500))
+        .expect(2)
+        .mount(&radarr)
+        .await;
+    only_radarr(&pool, &radarr, true).await;
+    let (p, key) = requesting_profile(&url, &pool).await;
+    let link = link_path(&streams(&app, &key, "movie", UNKNOWN).await.remove(0));
+    tokio::time::sleep(AUTOPLAY_GUARD + Duration::from_millis(200)).await;
+
+    let failed = clips::bytes(Clip::Failed, Lang::En);
+    let (status, _, body) = request(&app, Method::GET, &link, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, failed);
+    // The player's follow-up range gets the same clip, without an action.
+    let (_, _, body) = request(&app, Method::GET, &link, &[(header::RANGE, "bytes=10-")]).await;
+    assert_eq!(body, &failed[10..]);
+    let audits = request_audits(&pool, p).await;
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].0, "request.movie");
+    assert_eq!(audits[0].2["result"], "error");
+
+    let (_, _, body) = request(&app, Method::GET, &link, &[]).await;
+    assert_eq!(body, failed);
+    let audits = request_audits(&pool, p).await;
+    assert_eq!(audits.len(), 2);
+    assert_eq!(audits[1].2["result"], "error");
 }

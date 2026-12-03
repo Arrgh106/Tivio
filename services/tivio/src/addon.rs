@@ -233,8 +233,10 @@ async fn streams_for_key(
 
 /// The request or status entries of `media` for `profile` (`svc` is the
 /// service that would get the request). None without a TMDB id (and, for a
-/// series, a TVDB id). The state and the title's name are asked at once,
-/// each within [`STATUS_TIMEOUT`].
+/// series, a TVDB id). Everything TMDB and the service are asked (IMDb
+/// mapping, TVDB id, state, title name) shares one deadline of
+/// [`STATUS_TIMEOUT`]: past it, request entries when the TMDB id is known,
+/// none when it is not.
 async fn request_entries(
     state: &AppState,
     key: &str,
@@ -259,6 +261,7 @@ async fn request_entries(
             Some(*episode),
         ),
     };
+    let deadline = tokio::time::Instant::now() + STATUS_TIMEOUT;
     let lang = entry_lang(&state.db, profile, headers).await;
     let scoped = state
         .tmdb
@@ -266,7 +269,7 @@ async fn request_entries(
         .await;
     let tmdb = match (tmdb, imdb) {
         (Some(tmdb), _) => Some(tmdb),
-        (None, Some(imdb)) => tokio::time::timeout(STATUS_TIMEOUT, scoped.imdb_to_tmdb(imdb, kind))
+        (None, Some(imdb)) => tokio::time::timeout_at(deadline, scoped.imdb_to_tmdb(imdb, kind))
             .await
             .ok()
             .flatten(),
@@ -292,8 +295,8 @@ async fn request_entries(
     let title_id = TitleId::Tmdb(tmdb);
     let name = scoped.meta(&title_id, kind, tmdb_code(lang));
     let (status, name) = tokio::join!(
-        tokio::time::timeout(STATUS_TIMEOUT, status),
-        tokio::time::timeout(STATUS_TIMEOUT, name),
+        tokio::time::timeout_at(deadline, status),
+        tokio::time::timeout_at(deadline, name),
     );
     let status = match status {
         Ok(Some(status)) => status,

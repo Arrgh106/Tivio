@@ -3,8 +3,9 @@
 //! The action runs in its own task: a player that hangs up does not cancel
 //! it, and nobody acts twice, because the task owns the lock's sender until
 //! the outcome is sent (see [`super::guard::Guard::claim`]). The task writes
-//! the audit entry, drops the cached states of the title, sends the outcome
-//! and frees the lock after a failure, in that order.
+//! the audit entry, drops the cached states of the title, frees the lock
+//! after a failure and then sends the outcome, in that order: whoever sees
+//! the outcome finds it logged and, after a failure, the lock free.
 
 use std::time::Duration;
 
@@ -61,12 +62,13 @@ pub async fn run(
             Ok(RequestResult::AlreadyAvailable) => Outcome::AlreadyAvailable,
             Err(_) => Outcome::Failed,
         };
-        // Nobody may be listening; the lock keeps the value either way.
-        let _ = tx.send(Some(outcome));
         if outcome == Outcome::Failed {
             // A failure does not hold the request: the next tap tries again.
+            // Waiters on this action still get the outcome through `tx`.
             state.requests.guard.release(profile, &target.scope());
         }
+        // Nobody may be listening; the lock keeps the value either way.
+        let _ = tx.send(Some(outcome));
     });
     match tokio::time::timeout(TRIGGER_WAIT, rx.wait_for(Option::is_some)).await {
         Ok(Ok(outcome)) => *outcome,
