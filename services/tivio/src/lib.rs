@@ -15,6 +15,7 @@ pub mod i18n;
 pub mod net;
 pub mod providers;
 pub mod redact;
+pub mod requests;
 pub mod session;
 pub mod settings_schema;
 pub mod sync_api;

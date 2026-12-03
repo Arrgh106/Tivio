@@ -27,7 +27,7 @@ pub enum Probe {
 
 impl Probe {
     /// Classifies a response; for a success, `check` decides on the parsed body.
-    async fn from_response<T: serde::de::DeserializeOwned>(
+    pub(crate) async fn from_response<T: serde::de::DeserializeOwned>(
         result: reqwest::Result<reqwest::Response>,
         check: impl FnOnce(T) -> Probe,
     ) -> Probe {
