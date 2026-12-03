@@ -94,7 +94,9 @@ name “Tivio”, only when all of the following hold:
 On **Available – shows up shortly**, Tivio refreshes the library overview of
 the profile's sources in the background (Jellyfin, Plex; each at most once a
 minute). Once the media server has picked up the file, the title usually
-shows up within about a minute.
+shows up within about a minute. A series the media server did not know
+before can take several minutes longer, because it first fetches its
+metadata and scans the whole library.
 
 The texts follow the profile's language (German or English; other languages
 get English). The status shown for a series is the one of the **episode that

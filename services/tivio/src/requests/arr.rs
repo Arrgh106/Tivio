@@ -157,8 +157,12 @@ impl QueueItem {
     }
 
     /// Downloaded and being moved into the library.
+    /// Downloaded and being moved into the library – also while the
+    /// download client still unpacks it: Radarr/Sonarr then still report
+    /// `downloading`, but with nothing left to download.
     pub fn importing(&self) -> bool {
         matches!(self.state.as_deref(), Some("importPending" | "importing"))
+            || (self.size > 0.0 && self.sizeleft <= 0.0)
     }
 }
 

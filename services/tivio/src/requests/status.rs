@@ -600,7 +600,7 @@ mod tests {
             time_left: None,
             eta: None,
         };
-        cache.put(key.clone(), downloading.clone(), t0);
+        cache.put(key, downloading.clone(), t0);
         assert_eq!(
             cache.get(&key, t0 + Duration::from_secs(4)),
             Some(downloading)

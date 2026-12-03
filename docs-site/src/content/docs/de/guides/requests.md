@@ -99,7 +99,9 @@ dem Namen „Tivio“, aber nur, wenn alles Folgende zutrifft:
 Bei **Vorhanden – erscheint in Kürze** frischt Tivio im Hintergrund die
 Bibliotheksübersicht der Quellen des Profils auf (Jellyfin, Plex; je Quelle
 höchstens einmal pro Minute). Sobald der Medienserver die Datei eingelesen
-hat, erscheint der Titel meist innerhalb etwa einer Minute.
+hat, erscheint der Titel meist innerhalb etwa einer Minute. Eine Serie, die
+der Medienserver vorher nicht kannte, kann einige Minuten länger brauchen,
+weil er erst ihre Metadaten holt und die ganze Bibliothek durchsucht.
 
 Die Texte folgen der Sprache des Profils (Deutsch oder Englisch, andere
 Sprachen bekommen Englisch). Bei einer Serie zeigt der Stand die **geöffnete
