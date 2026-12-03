@@ -608,3 +608,57 @@ async fn errors_carry_no_secrets() {
         assert!(!text.contains(KEY) && !text.contains(host), "{text}");
     }
 }
+
+#[tokio::test]
+async fn sonarr_existing_whole_series_searches_only_this_series() {
+    let server = MockServer::start().await;
+    get("series")
+        .respond_with(ok(json!([existing_series()])))
+        .mount(&server)
+        .await;
+    get("tag")
+        .respond_with(ok(json!([{"id":7,"label":TAG}])))
+        .mount(&server)
+        .await;
+    write("PUT", "series")
+        .respond_with(ResponseTemplate::new(202).set_body_json(existing_series()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    get("episode")
+        .respond_with(ok(json!([])))
+        .mount(&server)
+        .await;
+    write("POST", "command")
+        .and(body_partial_json(
+            json!({"name":"SeriesSearch","seriesId":3}),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":1})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    get("queue/details")
+        .respond_with(ok(json!([])))
+        .mount(&server)
+        .await;
+    let a = arr(ServiceKind::Sonarr, &server.uri());
+    let r = sonarr::request_seasons(
+        &a,
+        &sonarr_svc(&server.uri()),
+        334824,
+        SeasonScope::AllRegular,
+        TAG,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r, RequestResult::Requested);
+    // Never the library-wide search.
+    let requests = server.received_requests().await.unwrap();
+    for r in requests
+        .iter()
+        .filter(|r| r.url.path() == "/api/v3/command")
+    {
+        let body: Value = serde_json::from_slice(&r.body).unwrap();
+        assert_ne!(body["name"], "MissingEpisodeSearch", "{body}");
+    }
+}

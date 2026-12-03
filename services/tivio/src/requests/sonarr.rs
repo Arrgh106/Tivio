@@ -257,7 +257,9 @@ async fn request_existing(
 
     let search = match scope {
         SeasonScope::One(n) => json!({"name": "SeasonSearch", "seriesId": s.id, "seasonNumber": n}),
-        SeasonScope::AllRegular => json!({"name": "MissingEpisodeSearch", "seriesId": s.id}),
+        // Only this series (its monitored episodes); `MissingEpisodeSearch`
+        // would search the whole library.
+        SeasonScope::AllRegular => json!({"name": "SeriesSearch", "seriesId": s.id}),
     };
     arr.command(search).await?;
 
