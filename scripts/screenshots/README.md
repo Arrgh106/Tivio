@@ -12,7 +12,7 @@ are taken as Anna, the administration as Root.
 | --- | --- |
 | `seed-demo.sql` | Root, demo accounts and profiles (most with a catalog avatar); Root's Jellyfin and Anna's accepted IPTV with accesses granted to Anna, the grandparents and the neighbours; Ben's Plex, submitted with a pool of accesses (run on an empty database) |
 | `mock-gotrue.js` | GoTrue stand-in on `127.0.0.1:8091`: any password, HS256 tokens, user id by e-mail |
-| `mock-gateway.js` | gateway stand-in on `127.0.0.1:8092` (sync data: profiles, add-ons, plugins, counters, progress, library; the avatar catalog of migration 5 and its images from `assets/avatars`) and a Jellyfin stand-in on `localhost:8096` (user list) |
+| `mock-gateway.js` | gateway stand-in on `127.0.0.1:8092` (sync data: profiles, add-ons, counters, progress, library; the avatar catalog of migration 5 and its images from `assets/avatars`) and a Jellyfin stand-in on `localhost:8096` (user list) |
 | `capture.mjs` | Logs in with Playwright (as Anna or as Root, per picture) and writes the PNGs |
 
 ## Run

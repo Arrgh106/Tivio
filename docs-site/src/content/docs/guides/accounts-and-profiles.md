@@ -95,7 +95,8 @@ Turn on separate add-ons for that profile in the app.
 ## App sync data
 
 Under **Sync data** the web UI shows what the apps store per profile:
-plugins, add-ons, watch progress, library, collections and watched items.
+add-ons, watch progress, library, collections and watched items. Plugins
+of the Nuvio apps are not synced: Tivio does not store them.
 Under **System** you find the TV and mobile settings, and under **Account**
 the devices. You can view and edit these entries.
 

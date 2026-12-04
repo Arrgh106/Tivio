@@ -86,8 +86,8 @@ importer downloads the data that belongs to the authenticated account.
 
 If the same email already exists on the server, the importer asks for
 confirmation before it resets the local password and replaces the app data.
-It transfers profiles, add-ons, plugins, library data, watch progress,
-settings, collections, tracker preferences, avatars, and covers. When the
+It transfers profiles, add-ons, library data, watch progress, settings,
+collections, tracker preferences, avatars, and covers. When the
 import finishes, sign in on each client and reconnect security factors,
 devices, trackers, and providers.
 

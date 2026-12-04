@@ -60,7 +60,7 @@ the TV or the phone.
   account's profiles, sources and grants, and has an audit log. Root has no
   profiles and cannot sign in to the apps; accounts have no administration
   rights. The apps' private sync data stays out of reach.
-- **App sync data.** Add-ons, plugins, watch progress, library, collections,
+- **App sync data.** Add-ons, watch progress, library, collections,
   watched items, TV and mobile settings and devices stay on your server.
 - **A managed add-on per profile.** Tivio installs a Stremio-protocol add-on
   into each profile. It resolves titles by IMDb or TMDB id to direct stream

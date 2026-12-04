@@ -75,8 +75,8 @@ same database rules apply as for the apps. See the user documentation for
 
 ## Database
 
-PostgreSQL stores accounts, profiles, add-ons, plugins, library items, watch
-progress, settings, tracker connections, login sessions, and sync state.
+PostgreSQL stores accounts, profiles, add-ons, library items, watch progress,
+settings, tracker connections, login sessions, and sync state.
 Database access rules separate the data for each account. Tivio's own data
 (sources, accesses, grants, assignments, add-on keys, admins, audit log) lives
 in the schema `tivio`; source credentials are encrypted with

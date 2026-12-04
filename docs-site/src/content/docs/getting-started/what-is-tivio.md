@@ -34,7 +34,7 @@ on the TV or the phone.
   invitation and reset links, adds the servers of your home network as Root
   sources and grants their accesses, manages the profiles, sources, grants
   and profile assignments of every account and reads the audit log. Only the apps' private sync data stays out of reach.
-- **App sync data.** Add-ons, plugins, watch progress, library, collections,
+- **App sync data.** Add-ons, watch progress, library, collections,
   watched items, TV and mobile settings and devices of the Nuvio apps stay on
   your server. You can view and edit them in the web UI.
 

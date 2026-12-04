@@ -39,7 +39,7 @@ nichts einrichten.
   verwaltet Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos und
   liest das Protokoll. Nur die privaten Sync-Daten der Apps bleiben Root
   verschlossen.
-- **Sync-Daten der Apps.** Add-ons, Plugins, Fortschritt, Bibliothek,
+- **Sync-Daten der Apps.** Add-ons, Fortschritt, Bibliothek,
   Sammlungen, Gesehenes, TV- und Mobile-Einstellungen und Geräte der
   Nuvio-Apps bleiben auf deinem Server. Du kannst sie in der Weboberfläche
   ansehen und bearbeiten.

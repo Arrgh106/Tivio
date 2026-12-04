@@ -62,8 +62,8 @@ dem Fernseher oder Handy musst du nichts einrichten.
   der Änderungen. Root hat keine Profile und kann sich nicht in den Apps
   anmelden; Konten haben keine Verwaltungsrechte. Die privaten Sync-Daten der
   Apps bleiben Root verschlossen.
-- **Sync-Daten der Apps.** Add-ons, Plugins, Wiedergabefortschritt,
-  Bibliothek, Sammlungen, Gesehenes, TV- und Handy-Einstellungen und Geräte
+- **Sync-Daten der Apps.** Add-ons, Wiedergabefortschritt, Bibliothek,
+  Sammlungen, Gesehenes, TV- und Handy-Einstellungen und Geräte
   bleiben auf deinem Server.
 - **Ein verwaltetes Add-on pro Profil.** Tivio installiert in jedes Profil ein
   Add-on nach dem Stremio-Protokoll. Es findet Titel über ihre IMDb- oder

@@ -139,8 +139,9 @@ when it exits.
 
 If the same e-mail already exists on the server, the importer asks before it
 resets the local password and replaces the app data. It transfers profiles,
-add-ons, plugins, library data, watch progress, settings, collections,
-tracker preferences, avatars and covers. Afterwards, sign in on each app and
+add-ons, library data, watch progress, settings, collections, tracker
+preferences, avatars and covers. Plugins of the Nuvio apps are not
+transferred: Tivio does not sync them. Afterwards, sign in on each app and
 reconnect security factors, devices, trackers and providers.
 
 ## API access

@@ -1,5 +1,5 @@
 // Gateway stand-in for the screenshots only: answers the Supabase calls of the
-// sync-data pages (overview counters, add-ons, plugins, progress, library)
+// sync-data pages (overview counters, add-ons, progress, library)
 // with demo data, plus a tiny Jellyfin server for the source edit page.
 // Shapes follow the wiremock fixtures in services/tivio/tests/web_*.rs.
 //
@@ -69,18 +69,8 @@ const ADDONS = {
   3: [addon(3, 0, 'Kinderkatalog', 'kids'), addon(3, 1, 'Untertitel', 'subtitles'), managed(3)],
 };
 
-const PLUGINS = {
-  1: [
-    { id: '00000001-0000-4000-d000-000000000000', url: 'https://plugins.example.com/repo.json', name: 'Demo-Plugins', enabled: true, sort_order: 0, managed_by: null, repo_type: 'nuvio', profile_id: 1 },
-    { id: '00000001-0000-4000-d000-000000000001', url: 'https://scrapers.example.com/repo.json', name: 'Beispiel-Repo', enabled: true, sort_order: 1, managed_by: null, repo_type: 'nuvio', profile_id: 1 },
-  ],
-  2: [{ id: '00000002-0000-4000-d000-000000000000', url: 'https://plugins.example.com/repo.json', name: 'Demo-Plugins', enabled: true, sort_order: 0, managed_by: null, repo_type: 'nuvio', profile_id: 2 }],
-  3: [],
-};
-
 const OVERVIEW = {
   addons: { 1: 6, 2: 4, 3: 3 },
-  plugins: { 1: 2, 2: 1, 3: 0 },
   library_items: { 1: 24, 2: 11, 3: 17 },
   watch_progress: { 1: 5, 2: 3, 3: 4 },
   watched_items: { 1: 312, 2: 148, 3: 96 },
@@ -167,7 +157,7 @@ function json(res, status, body, headers = {}) {
 // PostgREST filters as the Tivio client sends them: user_id=eq.…&profile_id=eq.N
 function tableRows(table, params) {
   const profile = Number((params.get('profile_id') || 'eq.1').replace('eq.', ''));
-  let rows = (table === 'addons' ? ADDONS : table === 'plugins' ? PLUGINS : {})[profile] || [];
+  let rows = (table === 'addons' ? ADDONS : {})[profile] || [];
   if (params.get('managed_by') === 'is.null') rows = rows.filter((r) => r.managed_by === null);
   return rows;
 }

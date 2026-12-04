@@ -147,8 +147,9 @@ einem privaten Verzeichnis und entfernt sie beim Beenden.
 
 Gibt es dieselbe E-Mail-Adresse schon auf dem Server, fragt das Importskript
 nach, bevor es das lokale Passwort zurücksetzt und die App-Daten ersetzt. Es
-überträgt Profile, Add-ons, Plugins, Bibliotheksdaten, Fortschritt,
-Einstellungen, Sammlungen, Tracker-Einstellungen, Avatare und Cover. Melde
+überträgt Profile, Add-ons, Bibliotheksdaten, Fortschritt, Einstellungen,
+Sammlungen, Tracker-Einstellungen, Avatare und Cover. Plugins der
+Nuvio-Apps überträgt es nicht, Tivio synchronisiert sie nicht. Melde
 dich danach in jeder App an und verbinde Sicherheitsfaktoren, Geräte, Tracker
 und Anbieter neu.
 

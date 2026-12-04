@@ -99,8 +99,8 @@ der App eigene Add-ons für dieses Profil ein.
 ## Sync-Daten der Apps
 
 Unter **Sync-Daten** zeigt die Weboberfläche, was die Apps pro Profil
-speichern: Plugins, Add-ons, Fortschritt, Bibliothek, Sammlungen und
-Gesehenes. Unter **System** findest du die TV- und Mobile-Einstellungen,
+speichern: Add-ons, Fortschritt, Bibliothek, Sammlungen und Gesehenes.
+Plugins der Nuvio-Apps synchronisiert Tivio nicht, es speichert sie nicht. Unter **System** findest du die TV- und Mobile-Einstellungen,
 unter **Konto** die Geräte. Diese Einträge kannst du ansehen und bearbeiten.
 
 Das von Tivio verwaltete Add-on steht nicht in der Add-on-Liste. Tivio legt

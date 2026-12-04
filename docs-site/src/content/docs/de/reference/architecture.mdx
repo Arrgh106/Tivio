@@ -88,7 +88,7 @@ Alles liegt in `/config`:
 
 | Daten | Wo |
 | --- | --- |
-| Konten, Profile, Add-ons, Plugins, Bibliothek, Fortschritt, Einstellungen, Geräte | Postgres (Schemas `public`, `auth`) |
+| Konten, Profile, Add-ons, Bibliothek, Fortschritt, Einstellungen, Geräte | Postgres (Schemas `public`, `auth`) |
 | Quellen, Zugänge und Vergaben, Profilzuweisungen, Add-on-Schlüssel, Protokoll | Postgres (Schema `tivio`), Zugangsdaten verschlüsselt mit `TIVIO_SECRET_KEY` |
 | Root-Konto (Benutzername, Argon2id-Passwort-Hash) und seine Sitzungen | Postgres (Schema `tivio_private`; die Sitzungen werden nicht gesichert) |
 | Einrichtungscode (nur bis es Root gibt) | `/config/tivio/setup-code` und das Container-Log |
