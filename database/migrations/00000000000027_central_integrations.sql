@@ -251,22 +251,32 @@ $$;
 -------------------------------------------------------------------------------
 
 -- The sha256 hex of every non-blank key field of the profile, never the key.
+-- The value is trimmed of every Unicode White_Space character first (like
+-- profile_tmdb_keys and str::trim in Tivio), so a key stored with
+-- surrounding whitespace hashes like the trimmed key Tivio distributed.
 CREATE OR REPLACE FUNCTION tivio.integration_key_hashes(p_user uuid, p_profile integer)
 RETURNS TABLE(provider text, field text, value_hash text)
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path = pg_catalog, public, auth, extensions, pg_temp
     AS $$
     select pc.provider, f.key as field,
-           encode(extensions.digest(f.value, 'sha256'), 'hex') as value_hash
+           encode(extensions.digest(t.value, 'sha256'), 'hex') as value_hash
       from public.provider_credentials as pc
      cross join lateral jsonb_each_text(
          case when jsonb_typeof(pc.credential_json) = 'object'
               then pc.credential_json else '{}'::jsonb end
      ) as f
+     cross join lateral (
+         select btrim(
+             f.value,
+             E'\t\n\u000B\f\r \u0085        '
+             || E'         　'
+         ) as value
+     ) as t
      where pc.user_id = p_user
        and pc.profile_id = p_profile
        and jsonb_typeof(pc.credential_json -> f.key) = 'string'
-       and btrim(f.value) <> ''
+       and t.value <> ''
      order by pc.provider, f.key;
 $$;
 

@@ -713,6 +713,11 @@ INSERT INTO public.profile_settings_blobs (user_id, profile_id, platform, settin
   ('00000000-0000-0000-0000-0000000000e1', 2, 'mobile', '{"a":3}', '2026-01-01T00:00:00Z');
 INSERT INTO public.provider_credentials (user_id, profile_id, provider, credential_json) VALUES
   ('00000000-0000-0000-0000-0000000000e1', 2, 'mdblist', '{"api_key":"md-e1-plain","other":"o"}');
+-- A key stored with surrounding Unicode whitespace (written outside the app
+-- push): its hash is the one of the trimmed key.
+INSERT INTO public.provider_credentials (user_id, profile_id, provider, credential_json) VALUES
+  ('00000000-0000-0000-0000-0000000000e1', 2, 'introdb',
+   jsonb_build_object('api_key', chr(12288) || ' ik' || chr(9) || chr(10)));
 
 SET LOCAL ROLE tivio_app;
 DO $$
@@ -839,8 +844,10 @@ BEGIN
        OR (k.provider = 'mdblist' AND k.field = 'api_key'
            AND k.value_hash = 'de41ddb1f2940702030f6cf3f22504dd23eb9c2b9e130f1bc6d69b0b67a499a8')  -- sha256 of md-e1-new
        OR (k.provider = 'mdblist' AND k.field = 'other'
-           AND k.value_hash = '65c74c15a686187bb6bbf9958f494fc6b80068034a659a9ad44991b08c58f2d2'));  -- sha256 of o
-  IF v_n <> 3 OR (SELECT count(*) FROM tivio.integration_key_hashes('00000000-0000-0000-0000-0000000000e1', 2)) <> 3 THEN
+           AND k.value_hash = '65c74c15a686187bb6bbf9958f494fc6b80068034a659a9ad44991b08c58f2d2')  -- sha256 of o
+       OR (k.provider = 'introdb' AND k.field = 'api_key'
+           AND k.value_hash = '72a7ab318788b3628e9f10ad3dcb0ee63eeb1dd0ce0f246fdab0740a391f8fae'));  -- sha256 of ik (trimmed)
+  IF v_n <> 4 OR (SELECT count(*) FROM tivio.integration_key_hashes('00000000-0000-0000-0000-0000000000e1', 2)) <> 4 THEN
     RAISE EXCEPTION 'FAIL integration_key_hashes does not return the sha256 hex of each key field';
   END IF;
   IF EXISTS (SELECT 1 FROM tivio.integration_key_hashes('00000000-0000-0000-0000-0000000000e1', 2) AS k
