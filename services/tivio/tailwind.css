@@ -140,6 +140,9 @@
   html {
     background-color: var(--color-bg);
     font-feature-settings: "cv11", "ss03";
+    /* Always reserve the scrollbar's space, so the centred content does
+       not jump sideways between short pages and pages that scroll. */
+    scrollbar-gutter: stable;
   }
   /* Inter's contextual alternates ("calt") place "@" higher until a
      lowercase letter follows, so it jumps by ~2px while an e-mail address
