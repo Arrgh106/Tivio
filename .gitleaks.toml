@@ -47,3 +47,11 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^a1B2c3D4e5F6g7H8$''']
 paths = ['''^services/tivio/src/web/settings_diag\.rs$''']
+
+[[allowlists]]
+description = "Made-up keys in the schema test of the central integrations (fixtures, not secrets)"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^tmdb-e1-plain$''', '''^md-e1-new$''']
+paths = ['''^tests/assert-tivio-schema\.sh$''']
