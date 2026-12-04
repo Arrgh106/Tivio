@@ -2,7 +2,8 @@
 //! profile, for TV and mobile at once (section `tracking` of
 //! [`crate::settings_schema::services`]). The integrations of that schema
 //! and their access keys are Root's ([`super::admin_integrations`]);
-//! `/manage/services`, the page both shared before, redirects here.
+//! `/manage/services`, the page both shared before, redirects here (Root,
+//! which has no account, to its start page).
 //!
 //! Both settings snapshots are read; each setting shows the mobile value (the
 //! TV one when mobile does not know the setting or has no snapshot), marked
@@ -37,6 +38,7 @@ use axum::{Form, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::ROOT_HOME;
 use super::layout::{self, Nav};
 use super::service_cards::{DEVICES, group_card, item_conditions};
 use super::settings::{
@@ -46,6 +48,7 @@ use super::settings::{
 use super::sync::{self, SyncPage, SyncRequest, UserApi};
 use crate::AppState;
 use crate::i18n::{Lang, Texts};
+use crate::session::RootSession;
 use crate::settings_schema::services::{self, Item, Section, ServiceGroup, ServiceSetting};
 use crate::settings_schema::{self as schema, CondOp, Field, Kind, Platform};
 use crate::sync_api::SyncError;
@@ -66,8 +69,12 @@ pub fn routes() -> Router<AppState> {
 
 /// `/manage/services` → `/manage/tracking`, keeping a readable `profil`
 /// (anything else of the old page, like `kategorie`, is dropped; a form
-/// posted there is not saved).
-async fn moved(Query(query): Query<Vec<(String, String)>>) -> Redirect {
+/// posted there is not saved). Root goes to [`ROOT_HOME`]: the tracking
+/// page is an account's.
+async fn moved(root: Option<RootSession>, Query(query): Query<Vec<(String, String)>>) -> Redirect {
+    if root.is_some() {
+        return Redirect::to(ROOT_HOME);
+    }
     let profil = query
         .iter()
         .find(|(name, _)| name == "profil")

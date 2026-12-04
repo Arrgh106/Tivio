@@ -433,6 +433,36 @@ async fn services_redirects_to_tracking() {
     s.gateway.verify().await;
 }
 
+#[tokio::test]
+async fn services_sends_root_to_its_start_page() {
+    let Some(db_url) = common::db_url("tracking_services_sends_root_to_its_start_page") else {
+        return;
+    };
+    // Root has no account: /manage/tracking is not its page.
+    let gateway = MockServer::start().await;
+    let gotrue = MockServer::start().await;
+    let mut config = common::config(&db_url, &gotrue.uri());
+    config.gateway_url = gateway.uri();
+    let state = common::set_up(tivio::AppState::new(config, common::pool(&db_url).await));
+    let root = common::root_browser(&state.db).await;
+    let app = tivio::app(state, web::routes());
+    for request in [
+        Request::get("/manage/services?profil=2")
+            .header(header::COOKIE, &root.cookie)
+            .body(Body::empty())
+            .unwrap(),
+        Request::post("/manage/services")
+            .header(header::COOKIE, &root.cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("csrf={}", root.csrf)))
+            .unwrap(),
+    ] {
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&response), web::ROOT_HOME);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Anzeige
 // ---------------------------------------------------------------------------
