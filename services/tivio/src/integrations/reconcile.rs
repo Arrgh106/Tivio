@@ -17,6 +17,14 @@
 //! provider, its mirrored key counts as its stored key, so an own key only
 //! mirrored there is not replaced by the standard.
 //!
+//! Rounds ([`run_once`], [`reset`]) run one at a time in this process
+//! ([`lock_rounds`]) and read the standards only once they hold the turn:
+//! access keys are not guarded like device states, so a round with
+//! standards read before Root's last change would put an old or removed
+//! key back. Tivio runs as a single instance (one container), so a
+//! process-wide lock suffices; it needs no database connection of its own
+//! and is released when a round is dropped (shutdown).
+//!
 //! Logs carry counts only, never values or keys.
 
 use std::collections::{HashMap, HashSet};
@@ -367,12 +375,24 @@ async fn reconcile_profile(
     Ok(())
 }
 
+/// The turn of the rounds: whoever holds it, no round runs. Rounds take it
+/// before they read the standards.
+static ROUNDS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Waits for the turn of the rounds and holds it until the guard is
+/// dropped: no [`run_once`] or [`reset`] runs meanwhile (a round started
+/// meanwhile waits and then reads the standards as they are then).
+pub async fn lock_rounds() -> tokio::sync::MutexGuard<'static, ()> {
+    ROUNDS.lock().await
+}
+
 async fn run(
     db: &PgPool,
     secret: &[u8; 32],
     only: Option<(Uuid, i16)>,
     force: bool,
 ) -> Result<Report, Error> {
+    let _turn = lock_rounds().await;
     let world = read_world(db, secret).await?;
     let mut tally = Tally::default();
     let mut first_error = None;

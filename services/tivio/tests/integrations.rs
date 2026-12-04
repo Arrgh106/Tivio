@@ -607,3 +607,55 @@ async fn second_run_writes_nothing() {
     assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("de")));
     db.done().await;
 }
+
+#[tokio::test]
+async fn rounds_take_turns_and_read_standards_late() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("rounds_take_turns_and_read_standards_late").await else {
+        return;
+    };
+    let user = db.user().await;
+    db.profile(user, 2, "Kinder").await;
+    db.standard_key("introdb", "api_key", Some("ik-1")).await;
+    db.run().await;
+
+    // A round starts while another holds the turn (e.g. Root's round while
+    // the background round runs): it waits ...
+    let held = reconcile::lock_rounds().await;
+    let (pool, waiting) = (
+        db.pool.clone(),
+        tokio::spawn({
+            let pool = db.pool.clone();
+            async move { reconcile::run_once(&pool, &KEY).await }
+        }),
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished());
+    // ... and reads the standards only once it has the turn: Root's change
+    // made meanwhile is what it distributes, the old key does not come back.
+    store::save_key(&pool, &KEY, "introdb", "api_key", Some("ik-2"))
+        .await
+        .unwrap();
+    drop(held);
+    waiting.await.unwrap().unwrap();
+    for profile in [1, 2] {
+        assert_eq!(
+            db.key(user, profile, "introdb").await,
+            Some(json!({"api_key": "ik-2"}))
+        );
+    }
+
+    // Removed while a round waits: the key goes, it is not put back.
+    let held = reconcile::lock_rounds().await;
+    let waiting = tokio::spawn({
+        let pool = db.pool.clone();
+        async move { reconcile::run_once(&pool, &KEY).await }
+    });
+    db.standard_key("introdb", "api_key", None).await;
+    drop(held);
+    waiting.await.unwrap().unwrap();
+    for profile in [1, 2] {
+        assert_eq!(db.key(user, profile, "introdb").await, None);
+    }
+    db.done().await;
+}
