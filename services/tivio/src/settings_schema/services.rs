@@ -40,16 +40,6 @@ pub enum Section {
     Tracking,
 }
 
-impl Section {
-    /// URL value (`?kategorie=`).
-    pub fn id(self) -> &'static str {
-        match self {
-            Section::Integrations => "integrationen",
-            Section::Tracking => "tracking",
-        }
-    }
-}
-
 /// A setting kept in step on both devices.
 #[derive(Debug)]
 pub struct ServiceSetting {

@@ -125,7 +125,8 @@ pub(super) fn item_conditions(
 /// A group as a card: subsections start at an item with a subheading and
 /// where tick tiles begin or end. `row` gives the view of an item, its
 /// visibility set; with `tiles`, on/off settings marked compact are tick
-/// tiles.
+/// tiles (Root's page passes `false` for now; kept as a parameter because
+/// it may get tiles too).
 pub(super) fn group_card(
     group: &'static ServiceGroup,
     lang: Lang,

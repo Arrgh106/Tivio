@@ -692,8 +692,6 @@ pub const TEXTS: Texts = Texts {
     tracking_subtitle: "{name} – Trakt settings, shared by TV and phone.",
     services_tv_only: "TV only",
     services_phone_only: "Phone only",
-    services_key_all_profiles: "Apply to all profiles",
-    services_key_all_profiles_hint: "Without input the stored key is used; with “Remove” it is removed everywhere.",
     services_tv_differs: "TV differs",
     services_tmdb_note: "Applies to all devices and to Tivio.",
     services_no_snapshot_tv: "Nothing has been synced for TV yet; the settings apply there once the TV app has signed in.",

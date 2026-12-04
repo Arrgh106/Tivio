@@ -584,3 +584,79 @@ async fn menu_has_integrations_after_requests() {
     assert!(link.contains("aria-current=\"page\""), "{link}");
     ctx.done().await;
 }
+
+/// The HTML of setting or key `name` between the previous and the next
+/// item of the form (label, marks and inputs).
+fn item_of<'a>(html: &'a str, name: &str) -> &'a str {
+    let feld = format!(r#"name="feld" value="{name}""#);
+    let at = html
+        .find(&feld)
+        .unwrap_or_else(|| panic!("{name} missing: {html}"));
+    let start = html[..at].rfind(r#"name="feld""#).map_or(0, |i| i + 1);
+    let end = html[at + 1..]
+        .find(r#"name="feld""#)
+        .map_or(html.len(), |i| at + 1 + i);
+    &html[start..end]
+}
+
+/// Each card is headed by its provider's mark; settings and keys only one
+/// device knows say so.
+#[tokio::test]
+async fn shows_brand_headers() {
+    let Some(ctx) = setup("shows_brand_headers").await else {
+        return;
+    };
+    let html = ctx.page().await;
+    // TMDB: the official logo (inline, hidden from screen readers, which
+    // read the name instead).
+    assert!(
+        html.contains(r#"<h3 class="settings-group-title settings-group-brand"><span class="sr-only">TMDB</span><svg xmlns="http://www.w3.org/2000/svg" class="service-logo" aria-hidden="true" focusable="false" viewBox="0 0 273.42 35.52">"#),
+        "{html}"
+    );
+    // MDBList: the Simple Icons symbol in the text colour, the name visible.
+    let mdblist = &html[html.find(r#"<h3 class="settings-group-title settings-group-brand"><svg xmlns="http://www.w3.org/2000/svg" class="service-icon" aria-hidden="true""#).expect(&html)..];
+    let mdblist = &mdblist[..mdblist.find("</h3>").unwrap()];
+    assert!(mdblist.ends_with("</svg>MDBList"), "{mdblist}");
+    assert!(mdblist.contains(r#"fill="currentColor""#), "{mdblist}");
+    // Anime Skip: its logo file (served here, unchanged) before the
+    // visible name, decorative for screen readers.
+    let head = format!(
+        r#"<h3 class="settings-group-title settings-group-brand"><img src="/manage/static/{}/logos/animeskip.svg?v="#,
+        env!("CARGO_PKG_VERSION")
+    );
+    let at = html.find(&head).unwrap_or_else(|| panic!("{head}: {html}"));
+    let head = &html[at..at + html[at..].find("</h3>").unwrap()];
+    assert!(
+        head.ends_with(r#"" alt="" class="service-image">Anime Skip"#),
+        "{head}"
+    );
+    let src = &head[head.find("src=\"").unwrap() + 5..head.find("\" alt").unwrap()];
+    let (status, _, _) = send(&ctx.app, Request::get(src).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{src}");
+    // IntroDB: a neutral monogram before the visible name.
+    assert!(
+        html.contains(r#"<h3 class="settings-group-title settings-group-brand"><span class="service-monogram" aria-hidden="true">ID</span>IntroDB</h3>"#),
+        "{html}"
+    );
+    // No plain headings, nothing loaded from the providers.
+    assert!(
+        !html.contains(r#"<h3 class="settings-group-title">"#),
+        "{html}"
+    );
+    assert!(!html.contains("themoviedb.org/assets"), "{html}");
+
+    // Device marks: TV only, phone only (a setting and IntroDB's key);
+    // settings both devices know have none.
+    let modern_home = item_of(&html, "tmdb_modern_home");
+    assert!(modern_home.contains("nur TV"), "{modern_home}");
+    let season_posters = item_of(&html, "tmdb_use_season_posters");
+    assert!(season_posters.contains("nur Handy"), "{season_posters}");
+    let introdb = item_of(&html, "introdb");
+    assert!(introdb.contains("nur Handy"), "{introdb}");
+    let language = item_of(&html, "tmdb_language");
+    assert!(!language.contains("nur TV"), "{language}");
+    assert!(!language.contains("nur Handy"), "{language}");
+    let tmdb = item_of(&html, "tmdb");
+    assert!(!tmdb.contains("nur Handy"), "{tmdb}");
+    ctx.done().await;
+}

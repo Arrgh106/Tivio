@@ -72,10 +72,6 @@
     {% if f.secret_stored %}
     <label class="checkbox-row mt-3"><input type="checkbox" class="checkbox" name="entfernen" value="{{ f.name }}"><span>{{ t.settings_secret_remove }}</span></label>
     {% endif %}
-    {% if f.all_profiles %}
-    <label class="checkbox-row mt-3"><input type="checkbox" class="checkbox" name="alle" value="{{ f.name }}"{% if f.all_checked %} checked{% endif %} aria-describedby="{{ f.id }}-all-hint"><span>{{ t.services_key_all_profiles }}</span></label>
-    <p class="field-hint" id="{{ f.id }}-all-hint">{{ t.services_key_all_profiles_hint }}</p>
-    {% endif %}
     {% endif %}
     {% if let Some(error) = f.error %}<p class="setting-error" id="{{ f.id }}-error">{{ error }}</p>{% endif %}
   </div>

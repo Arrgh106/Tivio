@@ -692,8 +692,6 @@ pub const TEXTS: Texts = Texts {
     tracking_subtitle: "{name} – Trakt-Einstellungen, gemeinsam für TV und Handy.",
     services_tv_only: "nur TV",
     services_phone_only: "nur Handy",
-    services_key_all_profiles: "Für alle Profile übernehmen",
-    services_key_all_profiles_hint: "Ohne Eingabe wird der hinterlegte Schlüssel übernommen; mit „Entfernen“ wird er überall entfernt.",
     services_tv_differs: "TV weicht ab",
     services_tmdb_note: "Gilt für alle Geräte und für Tivio.",
     services_no_snapshot_tv: "Für TV wurde noch nichts synchronisiert; die Einstellungen gelten dort erst, wenn die TV-App einmal angemeldet war.",

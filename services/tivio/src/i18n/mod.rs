@@ -722,8 +722,6 @@ pub struct Texts {
     pub tracking_subtitle: &'static str,
     pub services_tv_only: &'static str,
     pub services_phone_only: &'static str,
-    pub services_key_all_profiles: &'static str,
-    pub services_key_all_profiles_hint: &'static str,
     pub services_tv_differs: &'static str,
     pub services_tmdb_note: &'static str,
     pub services_no_snapshot_tv: &'static str,

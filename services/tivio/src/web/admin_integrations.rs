@@ -205,8 +205,6 @@ fn blank_row(name: &str, label: &'static str, widget: &'static str) -> FieldView
         maxlen: 500,
         secret_stored: false,
         secret_unreadable: false,
-        all_profiles: false,
-        all_checked: false,
         advanced: false,
         empty_hint: None,
         originals: Vec::new(),

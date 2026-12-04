@@ -156,9 +156,6 @@ pub(super) struct Submitted {
     pub(super) originals: HashMap<String, Vec<String>>,
     pub(super) keys: HashMap<String, String>,
     pub(super) remove: Vec<String>,
-    /// `alle`: access keys to apply to every profile (offered by no page
-    /// since Services was split up).
-    pub(super) all_profiles: Vec<String>,
     /// `uebernehmen`: apply the changes onto the current state for review.
     pub(super) action: String,
 }
@@ -187,8 +184,6 @@ impl Submitted {
                 }
             } else if name == "entfernen" {
                 out.remove.push(value);
-            } else if name == "alle" {
-                out.all_profiles.push(value);
             } else if let Some(path) = name.strip_prefix("f:") {
                 out.values.entry(path.to_owned()).or_default().push(value);
             } else if let Some(path) = name.strip_prefix("o:") {
@@ -701,8 +696,6 @@ impl<'a> Ctx<'a> {
             secret_stored: false,
             note: field.note(self.lang()),
             badge: None,
-            all_profiles: false,
-            all_checked: false,
         };
         field_view(row, shown, self.t(), self.lang())
     }
@@ -998,11 +991,6 @@ pub(super) struct Row<'a> {
     pub(super) note: Option<&'static str>,
     /// A small mark beside the label.
     pub(super) badge: Option<&'static str>,
-    /// An access key that can be applied to every profile (offered by no
-    /// page since Services was split up).
-    pub(super) all_profiles: bool,
-    /// … and the user ticked that (a form shown again).
-    pub(super) all_checked: bool,
 }
 
 /// One condition of a row's visibility as the page can evaluate it.
@@ -1083,8 +1071,6 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
         secret_stored,
         note,
         badge,
-        all_profiles,
-        all_checked,
     } = row;
     let (submitted, error) = match shown {
         Shown::Submitted(s, errors) if s.has(name) => {
@@ -1206,8 +1192,6 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
         // The key itself never reaches the page.
         secret_stored: field.kind == Kind::Secret && secret_stored,
         secret_unreadable: false,
-        all_profiles: field.kind == Kind::Secret && all_profiles,
-        all_checked,
         advanced: field.advanced,
         empty_hint,
         originals,
@@ -1595,8 +1579,6 @@ pub(super) struct FieldView {
     /// A stored access key that does not open any more (sealed with another
     /// secret; Root's integrations page).
     pub(super) secret_unreadable: bool,
-    pub(super) all_profiles: bool,
-    pub(super) all_checked: bool,
     pub(super) advanced: bool,
     pub(super) empty_hint: Option<&'static str>,
     /// The value(s) shown when the form was first rendered (`o:<name>`).
@@ -1751,8 +1733,6 @@ mod tests {
             maxlen: 0,
             secret_stored: false,
             secret_unreadable: false,
-            all_profiles: false,
-            all_checked: false,
             advanced: false,
             empty_hint: None,
             originals: Vec::new(),

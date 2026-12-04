@@ -337,8 +337,6 @@ impl<'a> Ctx<'a> {
             secret_stored: false,
             note: field.note(lang),
             badge: self.badge(s),
-            all_profiles: false,
-            all_checked: false,
         };
         field_view(row, shown, t, lang)
     }
