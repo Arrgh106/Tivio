@@ -15,4 +15,8 @@ CREATE TABLE IF NOT EXISTS tivio.tivio_keys (
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON tivio.tivio_keys TO tivio_app;
 
+INSERT INTO tivio_migrations.schema_migrations (version)
+VALUES ('00000000000028')
+ON CONFLICT (version) DO NOTHING;
+
 COMMIT;
