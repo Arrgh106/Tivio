@@ -974,20 +974,21 @@
   .library-tile {
     @apply gap-0 overflow-hidden p-0 sm:gap-0 sm:p-0;
   }
+  /* Poster, padding and title as large as on Fortschritt and Gesehen. */
   .library-tile > .media-poster {
-    @apply w-28 rounded-none sm:w-28;
+    @apply w-[7.5rem] rounded-none rounded-br-lg sm:w-[8.5rem];
   }
   .library-tile > .media-poster img {
     @apply object-top;
   }
   .library-tile-body {
-    @apply flex min-w-0 flex-1 flex-col px-4 py-3.5;
+    @apply flex min-w-0 flex-1 flex-col p-4 sm:p-[1.15rem] sm:pl-5;
   }
   .library-tile-title {
-    @apply truncate text-[0.9375rem] leading-snug font-semibold;
+    @apply truncate text-base leading-snug font-semibold sm:text-lg;
   }
   .library-tile-meta {
-    @apply mt-1.5 flex min-w-0 items-center gap-2 text-[0.8125rem] text-muted;
+    @apply mt-1.5 flex min-w-0 items-center gap-2 text-[0.8125rem] text-muted sm:text-sm;
   }
   .library-tile .media-type {
     @apply rounded bg-fg/[0.06] px-2 py-0.5 text-xs font-medium tracking-wide uppercase dark:bg-white/[0.08];
@@ -996,10 +997,13 @@
     @apply tabular-nums;
   }
   .library-tile-id {
-    @apply mt-1 truncate text-xs text-quiet;
+    @apply mt-1 truncate text-[0.8125rem] text-quiet;
   }
   .library-tile-actions {
     @apply mt-auto flex pt-3;
+  }
+  .library-tile-actions .btn {
+    @apply min-h-10 px-3 text-[0.8125rem];
   }
   /* "Abgeschlossene ausblenden": a link that looks like a checkbox. */
   .check-toggle {
