@@ -357,11 +357,16 @@ tivio_import_account() {
     ' "$import_tmp/account-backup.json" >/dev/null || die "official Nuvio returned an unsupported account backup"
 
     echo "Account data found:"
-    jq -r '.counts | to_entries | sort_by(.key)[] | "  \(.key): \(.value)"' "$import_tmp/account-backup.json"
+    # Tivio has no plugins: a plugins section of the backup is not restored.
+    jq -r '.counts | del(.plugins) | to_entries | sort_by(.key)[] | "  \(.key): \(.value)"' "$import_tmp/account-backup.json"
     echo ""
     echo "The local login will use the same email and password."
     echo "Existing local app data for this email will be replaced."
     echo "Sessions, MFA/passkeys, PIN hashes, tracker tokens, and provider credentials are not imported."
+    skipped_plugins=$(jq -r '.counts.plugins // 0' "$import_tmp/account-backup.json")
+    if [ "$skipped_plugins" != "0" ]; then
+        echo "Plugins are not imported, Tivio has none: $skipped_plugins skipped."
+    fi
 
     if [ "$assume_yes" -eq 0 ]; then
         [ -t 0 ] || die "confirmation requires a terminal; rerun with --yes after reviewing the backup counts"
@@ -462,7 +467,7 @@ SQL
     esac
 
     jq -e --slurpfile source "$import_tmp/account-backup.json" \
-        '.counts == $source[0].counts' "$import_tmp/restore-response.json" >/dev/null || \
+        '.counts == ($source[0].counts | del(.plugins))' "$import_tmp/restore-response.json" >/dev/null || \
         die "local restore counts do not match the official backup"
 
     account_password=""

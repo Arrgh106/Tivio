@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-23) against one database:
+# Checks the tivio schema (migrations 12-26) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -558,5 +558,70 @@ END $$;
 ROLLBACK;
 SQL
 ok "Tivio-Clients auf der Geräteseite"
+
+# 11. Plugins entfernt (migration 26): no table, no sync RPC, no function
+#     that reads or writes one; the functions that did keep their security
+#     settings. The profile flag stays in the profile RPCs (the apps read
+#     the row shape) but is always false, whoever writes it.
+check_plugins=$(psql_admin -Atc "
+  select (to_regclass('public.plugins') is null)
+     and not exists (select 1 from pg_proc where proname like '%plugin%'
+                      and pronamespace = 'public'::regnamespace)
+     and not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                      where n.nspname in ('public', 'tivio', 'tivio_private')
+                        and p.prosrc ~ '\mplugins\M')")
+[ "$check_plugins" = "t" ] || fail "plugins table, sync_push_plugins or a function using plugins still exists"
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM pg_proc
+       WHERE oid IN ('public.get_sync_overview()'::regprocedure,
+                     'public.sync_export_account_backup()'::regprocedure,
+                     'public.delete_profile_scoped_data(uuid,integer)'::regprocedure)
+         AND prosecdef
+         AND proconfig = ARRAY['search_path=pg_catalog, public, auth, extensions, pg_temp']) <> 3 THEN
+    RAISE EXCEPTION 'FAIL overview, export or profile cleanup lost SECURITY DEFINER or its search_path';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc
+       WHERE oid = 'public.sync_restore_account_backup(jsonb,text)'::regprocedure
+         AND prosecdef
+         AND proconfig = ARRAY['search_path=pg_catalog, public, auth, extensions, pg_temp',
+                               'tivio.skip_profile_defaults=on']) THEN
+    RAISE EXCEPTION 'FAIL the account restore lost SECURITY DEFINER, its search_path or skip_profile_defaults';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc AS p, unnest(p.proargnames) AS a(name)
+       WHERE p.oid = 'public.sync_pull_profiles()'::regprocedure AND a.name = 'uses_primary_plugins') THEN
+    RAISE EXCEPTION 'FAIL sync_pull_profiles no longer returns uses_primary_plugins (the apps read it)';
+  END IF;
+END $$;
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-0000000000a8', 'tivio-plugins@example.test');
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000a8', true);
+SET LOCAL ROLE authenticated;
+SELECT public.sync_push_profiles(
+  '[{"profile_index":1,"name":"Eins","uses_primary_plugins":true},
+    {"profile_index":2,"name":"Zwei","uses_primary_addons":true,"uses_primary_plugins":true}]'::jsonb, 6);
+SELECT * FROM public.sync_patch_profile(p_profile_id => 2, p_uses_primary_plugins => true);
+DO $$
+DECLARE
+  v_flags text;
+BEGIN
+  SELECT string_agg(profile_index || ':' || uses_primary_addons || ':' || uses_primary_plugins, ' '
+                    ORDER BY profile_index)
+    INTO v_flags
+    FROM public.sync_pull_profiles();
+  IF v_flags IS DISTINCT FROM '1:false:false 2:true:false' THEN
+    RAISE EXCEPTION 'FAIL the profile flag for plugins is not always false: %', v_flags;
+  END IF;
+  IF public.get_sync_overview() ? 'plugins'
+     OR public.sync_export_account_backup()->'data' ? 'plugins' THEN
+    RAISE EXCEPTION 'FAIL overview or account export still has plugins';
+  END IF;
+END $$;
+RESET ROLE;
+ROLLBACK;
+SQL
+ok "Plugins entfernt; the profile flag stays in the profile RPCs and is always false"
 
 echo "tivio schema checks passed"

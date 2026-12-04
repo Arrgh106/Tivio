@@ -24,8 +24,8 @@ if [ "${1:-full}" = "database" ]; then
     expected_tables=21
     expected_policies=18
 else
-    expected_tables=23
-    expected_policies=19
+    expected_tables=22
+    expected_policies=18
 fi
 
 assert_count "public tables" "$expected_tables" "$(query "select count(*) from information_schema.tables where table_schema='public' and table_type='BASE TABLE'")"
@@ -33,7 +33,7 @@ assert_count "public RLS policies" "$expected_policies" "$(query "select count(*
 assert_count "auth trigger" 1 "$(query "select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='auth' and c.relname='users' and t.tgname='on_auth_user_created_addons'")"
 assert_count "refreshed production functions" 4 "$(query "select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('cleanup_profile_scoped_data_on_delete','delete_profile_scoped_data','sync_normalize_non_tracker_provider_credential','sync_seed_provider_credentials')")"
 assert_count "profile cleanup trigger" 1 "$(query "select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relname='profiles' and t.tgname='cleanup_profile_scoped_data_before_delete' and not t.tgisinternal")"
-assert_count "restricted table API grants" 0 "$(query "select count(*) from (values ('anon','addons'),('anon','plugins'),('anon','library_item_events'),('authenticated','library_item_events'),('anon','provider_credentials'),('authenticated','provider_credentials'),('anon','sync_push_audit_logs'),('authenticated','sync_push_audit_logs'),('anon','user_activity_events'),('authenticated','user_activity_events'),('anon','user_session_devices'),('authenticated','user_session_devices'),('anon','watch_progress_events'),('authenticated','watch_progress_events')) as denied(grantee, table_name) where has_table_privilege(grantee, format('public.%I', table_name), 'SELECT') or has_table_privilege(grantee, format('public.%I', table_name), 'INSERT') or has_table_privilege(grantee, format('public.%I', table_name), 'UPDATE') or has_table_privilege(grantee, format('public.%I', table_name), 'DELETE')")"
+assert_count "restricted table API grants" 0 "$(query "select count(*) from (values ('anon','addons'),('anon','library_item_events'),('authenticated','library_item_events'),('anon','provider_credentials'),('authenticated','provider_credentials'),('anon','sync_push_audit_logs'),('authenticated','sync_push_audit_logs'),('anon','user_activity_events'),('authenticated','user_activity_events'),('anon','user_session_devices'),('authenticated','user_session_devices'),('anon','watch_progress_events'),('authenticated','watch_progress_events')) as denied(grantee, table_name) where has_table_privilege(grantee, format('public.%I', table_name), 'SELECT') or has_table_privilege(grantee, format('public.%I', table_name), 'INSERT') or has_table_privilege(grantee, format('public.%I', table_name), 'UPDATE') or has_table_privilege(grantee, format('public.%I', table_name), 'DELETE')")"
 
 if [ "${1:-full}" = "database" ]; then
     assert_count "Tivio database migrations" 2 "$(query "select count(*) from tivio_migrations.schema_migrations")"
