@@ -201,7 +201,8 @@ impl Db {
     async fn backdate_ledger(&self, user: UserId, minutes: i32) {
         sqlx::query(
             "UPDATE tivio.integration_ledger
-                SET created_at = created_at - make_interval(mins => $2)
+                SET created_at = created_at - make_interval(mins => $2),
+                    last_at = last_at - make_interval(mins => $2)
               WHERE user_id = $1",
         )
         .bind(user)
@@ -349,6 +350,50 @@ async fn user_can_switch_off_after_distribution() {
         .collect();
     assert_eq!(mine.len(), 1, "{mine:?}");
     assert_eq!(mine[0].settings, vec!["tmdb_enabled".to_owned()]);
+    db.done().await;
+}
+
+#[tokio::test]
+async fn standard_change_after_grace_reaches_followers() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("standard_change_after_grace_reaches_followers").await else {
+        return;
+    };
+    let user = db.user().await;
+    db.push(user, 1, "tv", &tv(&[(LANG, json!("en"))])).await;
+    db.standards(&[("tmdb_language", Some(json!("de")))]).await;
+    db.run().await;
+    // An hour later Root changes the standard: the profile still has the
+    // value Tivio distributed last, so it follows.
+    db.backdate_ledger(user, 60).await;
+    db.standards(&[("tmdb_language", Some(json!("fr")))]).await;
+    db.run().await;
+    let blob = db.blob(user, 1, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("fr")));
+    let deviations = reconcile::deviations(&db.pool, &KEY).await.unwrap();
+    assert!(
+        !deviations.iter().any(|d| d.user_id == user),
+        "{deviations:?}"
+    );
+    db.done().await;
+}
+
+#[tokio::test]
+async fn back_to_earlier_standard_refreshes() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("back_to_earlier_standard_refreshes").await else {
+        return;
+    };
+    let user = db.user().await;
+    db.push(user, 1, "tv", &tv(&[(LANG, json!("en"))])).await;
+    // A, B and A again, each long after the one before, then C.
+    for lang in ["de", "fr", "de", "it"] {
+        db.standards(&[("tmdb_language", Some(json!(lang)))]).await;
+        db.run().await;
+        let blob = db.blob(user, 1, "tv").await.unwrap();
+        assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!(lang)));
+        db.backdate_ledger(user, 11).await;
+    }
     db.done().await;
 }
 

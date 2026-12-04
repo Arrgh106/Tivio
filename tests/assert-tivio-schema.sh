@@ -800,8 +800,17 @@ BEGIN
     RAISE EXCEPTION 'FAIL integration_ledger_for does not list the two entries of profile 2';
   END IF;
   IF (SELECT count(*) FROM tivio.integration_ledger_for('00000000-0000-0000-0000-0000000000e1', 2)
-       WHERE created_at = now()) <> 2 THEN
+       WHERE created_at = now() AND last_at = now()) <> 2 THEN
     RAISE EXCEPTION 'FAIL integration_ledger_for does not give when the entries were recorded';
+  END IF;
+  -- Recording again marks the entry as distributed last, keeps the first time.
+  UPDATE tivio.integration_ledger
+     SET created_at = now() - interval '1 hour', last_at = now() - interval '1 hour'
+   WHERE user_id = '00000000-0000-0000-0000-0000000000e1' AND profile_id = 2 AND platform = 'tv';
+  PERFORM tivio.integration_record('00000000-0000-0000-0000-0000000000e1', 2, 'tv', 'tmdb.enabled', 'h1');
+  IF NOT EXISTS (SELECT 1 FROM tivio.integration_ledger_for('00000000-0000-0000-0000-0000000000e1', 2)
+                  WHERE platform = 'tv' AND last_at = now() AND created_at = now() - interval '1 hour') THEN
+    RAISE EXCEPTION 'FAIL recording again did not refresh last_at or changed created_at';
   END IF;
   BEGIN
     PERFORM tivio.integration_record('00000000-0000-0000-0000-0000000000e1', 2, 'web', 'x', 'h');

@@ -195,8 +195,9 @@ item, which every profile had to maintain on its own.
   sync with the app. The app picks them up on its next sync.
 - **Own changes stay.** When a profile changed a value in its app, Tivio
   never overwrites it, not even when Root saves again later. A value follows
-  the standard, and changes with it, when it equals the current standard.
-  An empty value or the app's default only follows until Tivio has
+  the standard, and changes with it, when it equals the current standard or
+  the value Tivio last distributed to the device. An empty value or the
+  app's default only follows until Tivio has
   distributed that setting to the device; an earlier standard only until
   Tivio has distributed the new one. Both still follow for ten minutes after
   distributing, in case the app writes back its old state. When someone then

@@ -207,7 +207,8 @@ jedes Profil einzeln pflegen musste.
 - **Eigene Anpassung bleibt.** Hat ein Profil einen Wert in seiner App selbst
   geändert, überschreibt Tivio ihn nie, auch nicht, wenn Root später neu
   speichert. Ein Wert folgt dem Standard und ändert sich mit ihm, wenn er
-  dem aktuellen Standard entspricht. Ein leerer Wert oder der Grundwert der
+  dem aktuellen Standard entspricht oder dem Wert, den Tivio zuletzt auf
+  das Gerät verteilt hat. Ein leerer Wert oder der Grundwert der
   App folgt nur, solange Tivio diese Einstellung noch nicht auf das Gerät
   verteilt hat; ein früherer Standard nur, solange Tivio den neuen noch nicht
   verteilt hat. Beides gilt noch zehn Minuten nach dem Verteilen, falls die

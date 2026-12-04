@@ -12,8 +12,9 @@ BEGIN;
 --    Tivio (never in plain text here) and the sha256 hex of the key;
 --  - integration_ledger: every value (hash) Tivio has ever distributed to a
 --    profile, per device state ('tv', 'mobile') or for its keys ('keys'),
---    with when it was first recorded (created_at: after a short grace
---    period, an empty value or the app default no longer follows);
+--    with when it was first recorded (created_at) and last distributed
+--    (last_at): the last value distributed keeps following, empty values,
+--    app defaults and earlier values only for a short grace period;
 --  - integration_seen: device states Tivio has looked at. A device state
 --    without a row is new (gets every standard); introduced = true marks the
 --    states that existed before this migration (first introduction rules).
@@ -53,6 +54,7 @@ CREATE TABLE IF NOT EXISTS tivio.integration_ledger (
     setting_id text NOT NULL,
     value_hash text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
+    last_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, profile_id, platform, setting_id, value_hash)
 );
 
@@ -188,7 +190,8 @@ RETURNS void
 $$;
 
 -------------------------------------------------------------------------------
--- 3. Ledger: what Tivio has distributed to a profile.
+-- 3. Ledger: what Tivio has distributed to a profile. Recording a value
+--    again marks it as the one distributed last (last_at).
 -------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION tivio.integration_record(
     p_user uuid,
@@ -203,16 +206,18 @@ RETURNS void
     AS $$
     insert into tivio.integration_ledger (user_id, profile_id, platform, setting_id, value_hash)
     values (p_user, p_profile, p_platform, p_setting, p_value_hash)
-    on conflict do nothing;
+    on conflict (user_id, profile_id, platform, setting_id, value_hash)
+    do update set last_at = now();
 $$;
 
--- Every entry of a profile with when it was recorded.
+-- Every entry of a profile with when it was first and last recorded.
 CREATE OR REPLACE FUNCTION tivio.integration_ledger_for(p_user uuid, p_profile integer)
-RETURNS TABLE(platform text, setting_id text, value_hash text, created_at timestamptz)
+RETURNS TABLE(platform text, setting_id text, value_hash text, created_at timestamptz,
+              last_at timestamptz)
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path = pg_catalog, public, auth, extensions, pg_temp
     AS $$
-    select l.platform, l.setting_id, l.value_hash, l.created_at
+    select l.platform, l.setting_id, l.value_hash, l.created_at, l.last_at
       from tivio.integration_ledger as l
      where l.user_id = p_user
        and l.profile_id = p_profile

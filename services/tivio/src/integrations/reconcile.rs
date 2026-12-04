@@ -164,13 +164,14 @@ struct ProfileState {
 }
 
 async fn profile_state(db: &PgPool, user: Uuid, profile: i32) -> Result<ProfileState, Error> {
-    // settled: recorded more than DEFAULT_GRACE ago (database clock, the
-    // one created_at comes from); a setting with such an entry has its
-    // first one before the grace period, one with a younger entry its
-    // latest one within it.
-    let rows: Vec<(String, String, String, bool)> = sqlx::query_as(
+    // Database clock, the one the times come from. settled: first recorded
+    // more than DEFAULT_GRACE ago; recent: last recorded within it; last:
+    // the entry recorded last for its setting and device.
+    let rows: Vec<(String, String, String, bool, bool, bool)> = sqlx::query_as(
         "SELECT platform, setting_id, value_hash,
-                created_at <= now() - make_interval(secs => $3) AS settled
+                created_at <= now() - make_interval(secs => $3) AS settled,
+                last_at > now() - make_interval(secs => $3) AS recent,
+                last_at = max(last_at) OVER (PARTITION BY platform, setting_id) AS last
            FROM tivio.integration_ledger_for($1, $2)",
     )
     .bind(user)
@@ -179,7 +180,7 @@ async fn profile_state(db: &PgPool, user: Uuid, profile: i32) -> Result<ProfileS
     .fetch_all(db)
     .await?;
     let mut ledger = Ledger::default();
-    for (platform, setting, hash, settled) in rows {
+    for (platform, setting, hash, settled, recent, last) in rows {
         let device = match platform.as_str() {
             "keys" => {
                 ledger.keys.entry(setting).or_default().insert(hash);
@@ -192,8 +193,12 @@ async fn profile_state(db: &PgPool, user: Uuid, profile: i32) -> Result<ProfileS
         let device = ledger.blobs.entry(device.rpc_name()).or_default();
         if settled {
             device.settled.insert(setting.clone());
-        } else {
+        }
+        if recent {
             device.recent.insert(setting.clone());
+        }
+        if last {
+            device.last.insert(setting.clone(), hash.clone());
         }
         device.entries.insert((setting, hash));
     }
@@ -370,10 +375,9 @@ async fn reconcile_profile(
             }
             tally.report.written += 1;
         }
+        // Recorded as distributed last (also a value already in the ledger).
         for (setting, hash) in &plan.record {
-            if !ledger.entries.contains(&(setting.clone(), hash.clone())) {
-                record(db, user, index, &blob.platform, setting, hash).await?;
-            }
+            record(db, user, index, &blob.platform, setting, hash).await?;
         }
         if !blob.seen {
             sqlx::query("SELECT tivio.integration_mark_seen($1, $2, $3)")

@@ -108,10 +108,12 @@ check "no standards, keys or ledger after the migration" "0|0|0" \
          || (select count(*) from tivio.integration_standard_keys) || '|'
          || (select count(*) from tivio.integration_ledger)"
 
-check "ledger entries carry when they were recorded" "timestamp with time zone|NO|now()" \
-    "select data_type || '|' || is_nullable || '|' || column_default
+check "ledger entries carry when they were first and last recorded" \
+    "created_at|timestamp with time zone|NO|now() last_at|timestamp with time zone|NO|now()" \
+    "select string_agg(column_name || '|' || data_type || '|' || is_nullable || '|' || column_default,
+                       ' ' order by column_name)
        from information_schema.columns
       where table_schema = 'tivio' and table_name = 'integration_ledger'
-        and column_name = 'created_at'"
+        and column_name in ('created_at', 'last_at')"
 
 echo "central integrations migration checks passed"
