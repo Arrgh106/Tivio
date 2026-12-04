@@ -196,7 +196,7 @@ jedes Profil einzeln pflegen musste.
   zurück auf „nicht festgelegt“, verteilt Tivio ihn nicht mehr, setzt aber
   bereits verteilte Werte nicht zurück.
 - **Schlüssel sind nur schreibbar.** Ein Schlüssel wird nie angezeigt, nur sein
-  Zustand: **hinterlegt**, **nicht gesetzt** oder **Schlüssel nicht lesbar**
+  Zustand: **Schlüssel hinterlegt**, **Nicht gesetzt** oder **Schlüssel nicht lesbar**
   (er wurde mit einem anderen `TIVIO_SECRET_KEY` versiegelt und muss neu
   eingegeben oder gelöscht werden). Er steht nicht in Logs und nicht im
   Protokoll, dort nur „gesetzt“ oder „entfernt“.
@@ -206,9 +206,9 @@ jedes Profil einzeln pflegen musste.
   Abgleich mit der App. Die App übernimmt sie beim nächsten Abgleich.
 - **Eigene Anpassung bleibt.** Hat ein Profil einen Wert in seiner App selbst
   geändert, überschreibt Tivio ihn nie, auch nicht, wenn Root später neu
-  speichert. Ein Wert, den das Profil unverändert vom Standard hat (oder der
-  leer oder der Grundwert der App ist), folgt dem Standard und ändert sich
-  mit ihm.
+  speichert. Ein Wert folgt dem Standard und ändert sich mit ihm, wenn er leer ist,
+  dem Grundwert der App entspricht oder schon dem aktuellen Standard
+  entspricht.
 - **Schlüssel.** Fehlt einem Profil der Schlüssel (zum Beispiel nach einer
   Neuinstallation der App), legt Tivio den Standardschlüssel wieder hin. Als
   eigene Anpassung gilt nur ein *anderer* Schlüssel. Löscht Root den
