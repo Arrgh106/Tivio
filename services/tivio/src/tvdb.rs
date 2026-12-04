@@ -169,7 +169,7 @@ impl Tvdb {
     /// three-letter codes, `deu`, `eng`), all pages up to [`MAX_PAGES`]. An
     /// answer is kept for a day, a failure for [`FAILURE_TTL`], a key TVDB
     /// does not accept not at all. A series TVDB does not know has no
-    /// episodes.
+    /// episodes; a later page that is missing is a failure.
     pub async fn series_episodes(
         &self,
         creds: &Credentials,
@@ -235,6 +235,16 @@ impl Tvdb {
                 )
                 .await?
             else {
+                // An unknown series has no episodes; a page announced but
+                // missing would shorten the list without notice.
+                if page > 0 {
+                    tracing::warn!(
+                        series = series_id,
+                        page,
+                        "TVDB-Folgenliste: angekündigte Seite fehlt"
+                    );
+                    return Err(TvdbError::Unexpected);
+                }
                 return Ok(all);
             };
             let episodes = body.data.and_then(|d| d.episodes).unwrap_or_default();
@@ -432,7 +442,15 @@ fn unreadable(e: reqwest::Error) -> TvdbError {
     if e.is_timeout() {
         return unreachable(e);
     }
-    tracing::warn!(error = %e.without_url(), "TVDB-Antwort nicht lesbar");
+    // Only the class: a decoding message can quote the answer.
+    let class = if e.is_decode() {
+        "decode"
+    } else if e.is_body() {
+        "body"
+    } else {
+        "other"
+    };
+    tracing::warn!(class, "TVDB-Antwort nicht lesbar");
     TvdbError::Unexpected
 }
 

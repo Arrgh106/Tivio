@@ -16,7 +16,7 @@ from the container log; see [First setup](#first-setup).
 
 | Role | Can |
 | --- | --- |
-| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Connect Radarr and Sonarr and decide which profiles may request titles. Set the defaults of the integrations (TMDB, MDBList, Anime Skip, IntroDB) for all profiles. Root cannot sign in to the Nuvio apps. |
+| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Connect Radarr and Sonarr and decide which profiles may request titles. Set the defaults of the integrations (TMDB, MDBList, Anime Skip, IntroDB) for all profiles and enter Tivio's TVDB access. Root cannot sign in to the Nuvio apps. |
 | Account owner | Manage their own profiles and sources, add accesses, grant them to themselves and assign them to their profiles, submit a source to Root or withdraw it, and assign sources granted to them to their profiles. |
 | Profile (in the app) | Gets streams only from the accesses assigned to it, through the add-on. |
 
@@ -220,6 +220,23 @@ confirmation). The profiles follow the standards again afterwards.
 On first use there is no record yet: existing profiles with own values count
 as deviating and are not overwritten; empty values and the apps' defaults
 get the standard.
+
+### TVDB
+
+The group **TVDB** is an access for **Tivio only**: it is not handed out to
+profiles or apps. TVDB is the basis for series metadata, above all the
+episode orders (aired, DVD, absolute).
+
+- Enter the **API key** from [TheTVDB](https://thetvdb.com/api-information).
+  The **subscriber PIN** is optional and only needed for access with a
+  subscriber PIN.
+- Both are write-only like the other keys (**Key stored**, **Not set**,
+  **Key not readable**; **Remove**), and the audit log only says “set” or
+  “removed”.
+- **Test connection** checks the *saved* access: a login at TVDB and
+  fetching a known series. The result is “Connected (Breaking Bad)” or an
+  error text (key or PIN not accepted, TVDB not reachable, unexpected
+  answer, no key stored). So save newly entered values first.
 
 ### Tivio's own TMDB key
 

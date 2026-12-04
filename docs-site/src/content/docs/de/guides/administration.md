@@ -18,7 +18,7 @@ Einrichtungscode aus dem Container-Log; siehe
 
 | Rolle | Darf |
 | --- | --- |
-| Root | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen. Eigene Quellen (Root-Quellen) anlegen, ihre Zugänge anlegen und an beliebige Konten vergeben. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Radarr und Sonarr anbinden und festlegen, welche Profile Titel anfragen dürfen. Standards für die Integrationen (TMDB, MDBList, Anime Skip, IntroDB) für alle Profile festlegen. Root kann sich nicht in den Nuvio-Apps anmelden. |
+| Root | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen. Eigene Quellen (Root-Quellen) anlegen, ihre Zugänge anlegen und an beliebige Konten vergeben. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Radarr und Sonarr anbinden und festlegen, welche Profile Titel anfragen dürfen. Standards für die Integrationen (TMDB, MDBList, Anime Skip, IntroDB) für alle Profile festlegen und Tivios TVDB-Zugang eintragen. Root kann sich nicht in den Nuvio-Apps anmelden. |
 | Kontoinhaber | Die eigenen Profile und Quellen verwalten, Zugänge anlegen, an sich selbst vergeben und den eigenen Profilen zuweisen, eine Quelle bei Root einreichen oder zurückziehen und ihm vergebene Quellen den eigenen Profilen zuweisen. |
 | Profil (in der App) | Bekommt über das Add-on nur Streams aus den Zugängen, die ihm zugewiesen sind. |
 
@@ -232,6 +232,24 @@ Bestätigung). Danach folgen die Profile wieder den Standards.
 Bei der ersten Einführung gibt es noch keine Buchführung: Bestehende Profile
 mit eigenen Werten gelten als abweichend und werden nicht überschrieben;
 leere Werte und die Grundwerte der Apps bekommen den Standard.
+
+### TVDB
+
+Die Gruppe **TVDB** ist ein Zugang **nur für Tivio**: Er wird nicht an
+Profile oder Apps verteilt. TVDB ist die Grundlage für Serien-Metadaten,
+vor allem die Folgen-Reihenfolgen (Ausstrahlung, DVD, absolut).
+
+- **API-Schlüssel** von [TheTVDB](https://thetvdb.com/api-information)
+  eintragen. Die **Abo-PIN** ist optional und nur für Zugänge mit Abo-PIN
+  nötig.
+- Beide sind nur schreibbar wie die anderen Schlüssel (**Schlüssel
+  hinterlegt**, **Nicht gesetzt**, **Schlüssel nicht lesbar**; **Entfernen**)
+  und stehen im Protokoll nur als „gesetzt“ oder „entfernt“.
+- **Verbindung testen** prüft den *gespeicherten* Zugang: Anmeldung bei TVDB
+  und Abruf einer bekannten Serie. Ergebnis ist „Verbunden (Breaking Bad)“
+  oder ein Fehlertext (Schlüssel oder PIN nicht akzeptiert, TVDB nicht
+  erreichbar, unerwartete Antwort, kein Schlüssel hinterlegt). Neu
+  eingetragene Werte also erst speichern.
 
 ### Tivios eigener TMDB-Schlüssel
 

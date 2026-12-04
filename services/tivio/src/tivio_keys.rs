@@ -7,6 +7,11 @@ use sqlx::{PgConnection, PgPool};
 use crate::crypto;
 use crate::db::Error;
 
+/// TVDB's API key ([`crate::tvdb`]).
+pub const TVDB_APIKEY: &str = "tvdb_apikey";
+/// TVDB's subscriber PIN (optional).
+pub const TVDB_PIN: &str = "tvdb_pin";
+
 /// What the store holds for a key.
 #[derive(Debug, PartialEq, Eq)]
 pub enum KeyState {

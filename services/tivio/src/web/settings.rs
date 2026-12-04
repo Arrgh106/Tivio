@@ -1395,8 +1395,18 @@ pub(super) struct GroupView {
     pub(super) image: Option<String>,
     /// Letters of a neutral badge before the label (`services.json` pages).
     pub(super) monogram: Option<&'static str>,
+    /// A connection test at the end of the card.
+    pub(super) test: Option<GroupTest>,
     /// Every setting in it is hidden.
     pub(super) hidden: bool,
+}
+
+/// A card's connection test: a button posting to `url` (htmx, no form
+/// values), its answer shown in the element `result` (a DOM id).
+pub(super) struct GroupTest {
+    pub(super) url: &'static str,
+    pub(super) result: &'static str,
+    pub(super) hint: Option<&'static str>,
 }
 
 impl GroupView {
@@ -1414,6 +1424,7 @@ impl GroupView {
             icon: None,
             image: None,
             monogram: None,
+            test: None,
         }
     }
 }
@@ -1487,7 +1498,8 @@ impl GroupView {
                 label + fields + tiles
             })
             .sum();
-        24 + 36 + 18 * lines(self.help) + parts + 24
+        let test = if self.test.is_some() { 72 } else { 0 };
+        24 + 36 + 18 * lines(self.help) + parts + test + 24
     }
 }
 

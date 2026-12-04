@@ -2,6 +2,8 @@
 //! PIN, the token in memory (reused, renewed once on 401, dropped on a key
 //! change), errors without contents, paged episode lists and remote ids.
 
+use std::io::Write;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::json;
@@ -359,6 +361,38 @@ async fn episodes_follow_pages() {
 }
 
 #[tokio::test]
+async fn missing_later_page_is_a_failure() {
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    Mock::given(method("GET"))
+        .and(path("/series/3/episodes/default/eng"))
+        .and(query_param("page", "0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"episodes": [episode(1, 1, Some("x"))]},
+            "links": {"next": "more"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/series/3/episodes/default/eng"))
+        .and(query_param("page", "1"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let t = tvdb(&server);
+    let c = creds("key-1", None);
+    // Not a shortened list; remembered like any failure (no second request).
+    for _ in 0..2 {
+        assert_eq!(
+            t.series_episodes(&c, 3, "default", "eng").await,
+            Err(TvdbError::Unexpected)
+        );
+    }
+}
+
+#[tokio::test]
 async fn remote_id_maps_to_series() {
     let server = MockServer::start().await;
     mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
@@ -400,16 +434,34 @@ async fn nothing_secret_in_error_text() {
         1,
     )
     .await;
+    // A decoding message would quote this answer.
     Mock::given(method("GET"))
         .and(path("/series/81189"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("secret-body not json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": "secret-body"})))
         .mount(&server)
         .await;
+    let captured = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer({
+            let captured = captured.clone();
+            move || captured.clone()
+        })
+        .finish();
+    let log = tracing::subscriber::set_default(subscriber);
+    // Other tests run in parallel threads without a subscriber (see
+    // `web_root.rs`): a second, idle dispatcher keeps the interest per call.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    tracing::callsite::rebuild_interest_cache();
     let t = tvdb(&server);
     let c = creds("secret-key", Some("secret-pin"));
     let err = t.check(&c).await.unwrap_err();
+    drop(log);
     assert_eq!(err, TvdbError::Unexpected);
-    let mut texts = vec![format!("{c:?}"), format!("{t:?}")];
+    let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert!(logged.contains("TVDB-Antwort nicht lesbar"), "{logged}");
+    let mut texts = vec![format!("{c:?}"), format!("{t:?}"), logged];
     for e in [
         TvdbError::Unauthorized,
         TvdbError::Unreachable,
@@ -422,4 +474,18 @@ async fn nothing_secret_in_error_text() {
         assert!(!text.contains("secret"), "{text}");
     }
     assert!(!TvdbError::Unauthorized.to_string().is_empty());
+}
+
+/// Log output of a test (see `nothing_secret_in_error_text`).
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }

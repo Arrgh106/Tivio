@@ -1,7 +1,8 @@
 {#- A group of settings as a card (`group`: GroupView) on the TV, mobile and
     Tracking and integrations pages (there headed by the provider's logo, symbol or monogram). Parts,
     groups and sections whose settings are all hidden are hidden too
-    (data-hide-empty, kept up to date by settings-form.js). -#}
+    (data-hide-empty, kept up to date by settings-form.js). A card may end
+    with a connection test (`group.test`; the button sends no form values). -#}
 <div class="settings-group" data-hide-empty{% if group.hidden %} hidden{% endif %}>
   <div class="settings-group-head">
     {%- if let Some(logo) = group.logo %}
@@ -35,4 +36,13 @@
     {% endif %}
   </div>
   {% endfor %}
+  {% if let Some(test) = group.test %}
+  <div class="settings-part px-4 py-4 sm:px-5">
+    <div class="flex flex-wrap items-center gap-3">
+      <button type="button" class="btn" hx-post="{{ test.url }}" hx-params="none" hx-target="#{{ test.result }}" hx-swap="innerHTML" hx-disabled-elt="this">{{ t.test_connection }}</button>
+      <div id="{{ test.result }}" aria-live="polite"></div>
+    </div>
+    {% if let Some(hint) = test.hint %}<p class="field-hint">{{ hint }}</p>{% endif %}
+  </div>
+  {% endif %}
 </div>

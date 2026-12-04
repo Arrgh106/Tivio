@@ -24,13 +24,18 @@
 //! ([`reconcile::run_once`]); the page then says what it handed out.
 //! Resetting (one profile or all, each behind a confirmation dialog) runs
 //! [`reconcile::reset`]. Root only ([`Admin`]): `404` for user sessions.
+//!
+//! The card TVDB is not from `services.json`: its API key and PIN are
+//! Tivio's own ([`tivio_keys`], never handed out), saved in the same
+//! transaction, write-only like the other keys. Its connection test
+//! ([`TVDB_TEST_PATH`], htmx) checks the saved access.
 
 use std::collections::HashMap;
 
 use askama::Template;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use serde::Deserialize;
@@ -40,8 +45,8 @@ use super::admin::{Admin, internal};
 use super::layout::{self, Nav};
 use super::service_cards::{group_card, item_conditions, key_definition};
 use super::settings::{
-    Cond, FieldView, GroupView, KeyChange, OptionView, Shown, Submitted, column_split, dom_id,
-    key_change, message,
+    Cond, FieldView, GroupTest, GroupView, KeyChange, OptionView, PartView, Shown, Submitted,
+    column_split, dom_id, key_change, message,
 };
 use super::sources::see_other;
 use super::{Root, STATIC_PREFIX, asset_version};
@@ -53,9 +58,15 @@ use crate::integrations::reconcile::{self, Deviation, Report};
 use crate::integrations::store;
 use crate::settings_schema::services::{self, Item, Section, ServiceGroup, ServiceSetting};
 use crate::settings_schema::{self as schema, CondOp, InputError, Kind, Platform};
+use crate::tivio_keys::{self, KeyState, TVDB_APIKEY, TVDB_PIN};
+use crate::tvdb::{Credentials, TvdbError};
 
 pub const INTEGRATIONS_PATH: &str = "/manage/verwaltung/integrationen";
 const RESET_PATH: &str = "/manage/verwaltung/integrationen/zuruecksetzen";
+const TVDB_TEST_PATH: &str = "/manage/verwaltung/integrationen/tvdb/test";
+
+/// TVDB's keys, as named in the store and the form.
+const TVDB_KEYS: [&str; 2] = [TVDB_APIKEY, TVDB_PIN];
 
 /// The form value of "nicht festgelegt".
 const UNSET: &str = "-";
@@ -71,6 +82,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route(INTEGRATIONS_PATH, get(page).post(save))
         .route(RESET_PATH, post(reset))
+        .route(TVDB_TEST_PATH, post(tvdb_test))
 }
 
 /// The groups of the integrations section.
@@ -334,6 +346,49 @@ fn cards(standards: &Standards, shown: &Shown, t: &'static Texts, lang: Lang) ->
         .collect()
 }
 
+/// The states of TVDB's keys, in the order of [`TVDB_KEYS`].
+async fn tvdb_states(state: &AppState) -> Result<[KeyState; 2], db::Error> {
+    let secret = &state.config.secret_key;
+    Ok([
+        tivio_keys::get(&state.db, secret, TVDB_APIKEY).await?,
+        tivio_keys::get(&state.db, secret, TVDB_PIN).await?,
+    ])
+}
+
+/// The card TVDB: API key and PIN (write-only, "nur Tivio") and the
+/// connection test.
+fn tvdb_card(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> GroupView {
+    let rows = [(t.tvdb_apikey, None), (t.tvdb_pin, Some(t.tvdb_pin_help))];
+    let fields = TVDB_KEYS
+        .into_iter()
+        .zip(rows)
+        .zip(states)
+        .map(|((name, (label, help)), state)| {
+            let mut row = blank_row(name, label, "secret");
+            row.help = help;
+            row.badge = Some(t.tvdb_tivio_only);
+            row.secret_stored = *state != KeyState::Missing;
+            row.secret_unreadable = *state == KeyState::Unreadable;
+            if let Shown::Submitted(_, errors) = shown {
+                row.error = errors.get(name).cloned();
+            }
+            row
+        })
+        .collect();
+    let mut view = GroupView::new(
+        "TVDB",
+        Some(t.tvdb_help),
+        vec![PartView::new(None, false, fields)],
+    );
+    view.monogram = Some("TVDB");
+    view.test = Some(GroupTest {
+        url: TVDB_TEST_PATH,
+        result: "tvdb-test-result",
+        hint: Some(t.tvdb_test_hint),
+    });
+    view
+}
+
 // ---------------------------------------------------------------------------
 // Differences
 // ---------------------------------------------------------------------------
@@ -546,7 +601,12 @@ async fn render(
             (None, Vec::new())
         }
     };
-    let groups = cards(&standards, shown, t, lang);
+    let tvdb = match tvdb_states(state).await {
+        Ok(states) => states,
+        Err(e) => return internal(lang, e),
+    };
+    let mut groups = cards(&standards, shown, t, lang);
+    groups.push(tvdb_card(&tvdb, shown, t));
     let split = column_split(&groups);
     let (notice, warning) = outcome.texts(t);
     let body = layout::render(&IntegrationsTemplate {
@@ -614,8 +674,14 @@ async fn save(
         Ok(standards) => standards,
         Err(e) => return internal(lang, e),
     };
+    let tvdb = match tvdb_states(&state).await {
+        Ok(states) => states,
+        Err(e) => return internal(lang, e),
+    };
     let mut values: Vec<(String, Option<Value>)> = Vec::new();
     let mut keys: Vec<(&'static str, &'static str, Option<String>)> = Vec::new();
+    // Tivio's own keys (TVDB): name, new value or removal.
+    let mut own_keys: Vec<(&'static str, Option<String>)> = Vec::new();
     let mut errors = HashMap::new();
     for item in items() {
         match item {
@@ -651,6 +717,18 @@ async fn save(
             }
         }
     }
+    for (name, stored) in TVDB_KEYS.into_iter().zip(&tvdb) {
+        match key_change(&submitted, name) {
+            Ok(Some(KeyChange::Set(key))) => own_keys.push((name, Some(key))),
+            Ok(Some(KeyChange::Remove)) if *stored != KeyState::Missing => {
+                own_keys.push((name, None));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                errors.insert(name.to_owned(), message(t, lang, &e));
+            }
+        }
+    }
     if !errors.is_empty() {
         let shown = Shown::Submitted(Box::new(submitted), errors);
         return render(
@@ -664,7 +742,7 @@ async fn save(
         )
         .await;
     }
-    if values.is_empty() && keys.is_empty() {
+    if values.is_empty() && keys.is_empty() && own_keys.is_empty() {
         return see_other(INTEGRATIONS_PATH);
     }
     let details = json!({
@@ -674,9 +752,11 @@ async fn save(
             .collect::<serde_json::Map<String, Value>>(),
         "keys": keys
             .iter()
-            .map(|(provider, _, key)| {
-                let what = if key.is_some() { "set" } else { "removed" };
-                ((*provider).to_owned(), json!(what))
+            .map(|(provider, _, key)| (*provider, key.is_some()))
+            .chain(own_keys.iter().map(|(name, key)| (*name, key.is_some())))
+            .map(|(name, set)| {
+                let what = if set { "set" } else { "removed" };
+                (name.to_owned(), json!(what))
             })
             .collect::<serde_json::Map<String, Value>>(),
     });
@@ -686,6 +766,9 @@ async fn save(
         store::save_values_in(&mut tx, &values).await?;
         for (provider, field, key) in &keys {
             store::save_key_in(&mut tx, secret, provider, field, key.as_deref()).await?;
+        }
+        for (name, key) in &own_keys {
+            tivio_keys::set_in(&mut tx, secret, name, key.as_deref()).await?;
         }
         db::audit(
             &mut *tx,
@@ -709,6 +792,55 @@ async fn save(
         );
     });
     see_other(&Outcome::url("gespeichert", &round))
+}
+
+// ---------------------------------------------------------------------------
+// TVDB connection test
+// ---------------------------------------------------------------------------
+
+#[derive(Template)]
+#[template(path = "source_test.html")]
+struct TestTemplate {
+    ok: bool,
+    text: String,
+}
+
+/// The text of a failed TVDB request.
+fn tvdb_error_text(t: &'static Texts, e: TvdbError) -> &'static str {
+    match e {
+        TvdbError::Unauthorized => t.tvdb_test_unauthorized,
+        TvdbError::Unreachable => t.tvdb_test_unreachable,
+        TvdbError::Unexpected => t.tvdb_test_unexpected,
+    }
+}
+
+/// Tests the saved TVDB access (never what the form holds): a login and
+/// the test series. Answers the htmx fragment.
+async fn tvdb_test(State(state): State<AppState>, lang: Lang, Admin(_root): Admin) -> Response {
+    let t = lang.texts();
+    let answer = |ok: bool, text: String| Html(layout::render(&TestTemplate { ok, text }));
+    let [apikey, pin] = match tvdb_states(&state).await {
+        Ok(states) => states,
+        Err(e) => return internal(lang, e),
+    };
+    let creds = match (apikey, pin) {
+        (KeyState::Missing, _) => return answer(false, t.tvdb_test_no_key.into()).into_response(),
+        (KeyState::Unreadable, _) | (_, KeyState::Unreadable) => {
+            return answer(false, t.tvdb_test_unreadable.into()).into_response();
+        }
+        (KeyState::Present(apikey), pin) => Credentials {
+            apikey,
+            pin: match pin {
+                KeyState::Present(pin) => Some(pin),
+                _ => None,
+            },
+        },
+    };
+    match state.tvdb.check(&creds).await {
+        Ok(name) => answer(true, t.tvdb_test_ok.replace("{name}", &name)),
+        Err(e) => answer(false, tvdb_error_text(t, e).into()),
+    }
+    .into_response()
 }
 
 // ---------------------------------------------------------------------------

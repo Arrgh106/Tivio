@@ -13,18 +13,24 @@ use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tivio::integrations::store;
+use std::sync::Arc;
+
+use tivio::integrations::{reconcile, store};
+use tivio::net::NetPolicy;
 use tivio::session::{self, SessionData, Tokens};
 use tivio::settings_schema::{self as schema, Platform};
+use tivio::tivio_keys::{self, KeyState, TVDB_APIKEY, TVDB_PIN};
+use tivio::tvdb::Tvdb;
 use tivio::{UserId, web};
 use tower::ServiceExt;
 use wiremock::MockServer;
-use wiremock::matchers::any;
+use wiremock::matchers::{any, body_json, method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 const PAGE: &str = "/manage/verwaltung/integrationen";
 const RESET: &str = "/manage/verwaltung/integrationen/zuruecksetzen";
 const LANG: &str = "tmdb_settings.tmdb_language";
+const TVDB_TEST: &str = "/manage/verwaltung/integrationen/tvdb/test";
 
 fn app(state: tivio::AppState) -> Router {
     tivio::app(state, web::routes())
@@ -110,10 +116,24 @@ struct Ctx {
 }
 
 async fn setup(test: &str) -> Option<Ctx> {
+    setup_with(test, |_| {}).await
+}
+
+/// [`setup`] with TVDB at the mock `tvdb`.
+async fn setup_tvdb(test: &str, tvdb: &MockServer) -> Option<Ctx> {
+    let base = tvdb.uri().parse().unwrap();
+    setup_with(test, move |state| {
+        state.tvdb = Arc::new(Tvdb::new(base, NetPolicy::AllowPrivate));
+    })
+    .await
+}
+
+async fn setup_with(test: &str, adjust: impl FnOnce(&mut tivio::AppState)) -> Option<Ctx> {
     let db_url = common::db_url(test)?;
     let turn = ROOT_LOCK.lock().await;
     let gotrue = MockServer::start().await;
-    let state = common::state(&db_url, &gotrue.uri()).await;
+    let mut state = common::state(&db_url, &gotrue.uri()).await;
+    adjust(&mut state);
     let pool = common::pool(&db_url).await;
     let admin = common::admin_pool(&db_url).await;
     clear_standards(&pool).await;
@@ -146,6 +166,12 @@ async fn clear_standards(pool: &PgPool) {
         .execute(pool)
         .await
         .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    for name in [TVDB_APIKEY, TVDB_PIN] {
+        tivio_keys::set_in(&mut conn, &common::SECRET_KEY, name, None)
+            .await
+            .unwrap();
+    }
 }
 
 fn tv(entries: &[(&str, Value)]) -> Value {
@@ -704,5 +730,387 @@ async fn shows_brand_headers() {
     assert!(!language.contains("nur Handy"), "{language}");
     let tmdb = item_of(&html, "tmdb");
     assert!(!tmdb.contains("nur Handy"), "{tmdb}");
+    ctx.done().await;
+}
+
+// ---------------------------------------------------------------------------
+// TVDB: Tivio's own access, never handed out
+// ---------------------------------------------------------------------------
+
+/// The TVDB card: from its heading to the end of the page's form.
+fn tvdb_card(html: &str) -> &str {
+    let start = html
+        .find(r#"<span class="service-monogram" aria-hidden="true">TVDB</span>"#)
+        .unwrap_or_else(|| panic!("TVDB card missing: {html}"));
+    let end = start + html[start..].find("</form>").unwrap();
+    &html[start..end]
+}
+
+#[tokio::test]
+async fn tvdb_group_shown_with_tivio_only_hint() {
+    let Some(ctx) = setup("tvdb_group_shown_with_tivio_only_hint").await else {
+        return;
+    };
+    let html = ctx.page().await;
+    // After IntroDB, with a neutral monogram and the visible name.
+    let introdb = html.find(">IntroDB</h3>").expect("IntroDB");
+    assert!(
+        html.contains(r#"<h3 class="settings-group-title settings-group-brand"><span class="service-monogram" aria-hidden="true">TVDB</span>TVDB</h3>"#),
+        "{html}"
+    );
+    let card = tvdb_card(&html);
+    assert!(html.find(card).unwrap() > introdb);
+    assert!(
+        card.contains("nur Tivio – wird nicht an Apps verteilt"),
+        "{card}"
+    );
+    assert!(card.contains("Serien"), "{card}");
+    // Two write-only keys, neither set.
+    let apikey = item_of(&html, TVDB_APIKEY);
+    assert!(apikey.contains("API-Schlüssel"), "{apikey}");
+    assert!(apikey.contains(r#"name="k:tvdb_apikey""#), "{apikey}");
+    assert!(apikey.contains(r#"type="password""#), "{apikey}");
+    assert!(apikey.contains("Nicht gesetzt"), "{apikey}");
+    assert!(apikey.contains("nur Tivio"), "{apikey}");
+    let pin = item_of(&html, TVDB_PIN);
+    assert!(pin.contains("Abo-PIN (optional)"), "{pin}");
+    assert!(pin.contains(r#"name="k:tvdb_pin""#), "{pin}");
+    assert!(!card.contains(r#"name="entfernen""#), "{card}");
+    // The connection test sends nothing of the form.
+    assert!(
+        card.contains(&format!(r#"hx-post="{TVDB_TEST}" hx-params="none""#)),
+        "{card}"
+    );
+    assert!(card.contains("Verbindung testen"), "{card}");
+    // English.
+    let (_, en, _) = send(
+        &ctx.app,
+        Request::get(PAGE)
+            .header(header::COOKIE, &ctx.root.cookie)
+            .header(header::ACCEPT_LANGUAGE, "en")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert!(
+        tvdb_card(&en).contains("Tivio only – not handed out to apps"),
+        "{en}"
+    );
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn tvdb_key_saved_sealed_and_never_rendered() {
+    let Some(ctx) = setup("tvdb_key_saved_sealed_and_never_rendered").await else {
+        return;
+    };
+    const KEY: &str = "tvdb-geheim-4711-abcdef";
+    const PIN: &str = "pin-geheim-0815";
+    let (status, _, location) = ctx
+        .save(&[("k:tvdb_apikey", KEY), ("k:tvdb_pin", PIN)])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        tivio_keys::get(&ctx.pool, &common::SECRET_KEY, TVDB_APIKEY)
+            .await
+            .unwrap(),
+        KeyState::Present(KEY.to_owned())
+    );
+    assert_eq!(
+        tivio_keys::get(&ctx.pool, &common::SECRET_KEY, TVDB_PIN)
+            .await
+            .unwrap(),
+        KeyState::Present(PIN.to_owned())
+    );
+    // Sealed: the plain text is nowhere in the rows.
+    let plain: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tivio.tivio_keys
+          WHERE position(convert_to($1, 'UTF8') in sealed) > 0
+             OR position(convert_to($2, 'UTF8') in sealed) > 0",
+    )
+    .bind(KEY)
+    .bind(PIN)
+    .fetch_one(&ctx.pool)
+    .await
+    .unwrap();
+    assert_eq!(plain, 0);
+    // Never shown; "hinterlegt" and removable.
+    let (_, html, _) = send(&ctx.app, ctx.root.get(&location.unwrap())).await;
+    assert!(!html.contains(KEY) && !html.contains(PIN));
+    assert!(item_of(&html, TVDB_APIKEY).contains("Schlüssel hinterlegt"));
+    assert!(html.contains(r#"name="entfernen" value="tvdb_apikey""#));
+    assert!(html.contains(r#"name="entfernen" value="tvdb_pin""#));
+    // Saving other values keeps them; a refused form does not echo them.
+    let (status, _, _) = ctx.save(&[("f:tmdb_enabled", "true")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (status, html, _) = ctx
+        .save(&[
+            ("k:tvdb_apikey", "tvdb-neu-1"),
+            ("f:tmdb_language", "xx-nope"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!html.contains("tvdb-neu-1") && !html.contains(KEY));
+    assert_eq!(
+        tivio_keys::get(&ctx.pool, &common::SECRET_KEY, TVDB_APIKEY)
+            .await
+            .unwrap(),
+        KeyState::Present(KEY.to_owned())
+    );
+    // Removing the PIN.
+    let (status, _, _) = ctx.save(&[("entfernen", TVDB_PIN)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        tivio_keys::get(&ctx.pool, &common::SECRET_KEY, TVDB_PIN)
+            .await
+            .unwrap(),
+        KeyState::Missing
+    );
+    // The audit says what happened, never the value.
+    let audit = ctx.audit().await;
+    assert!(
+        !audit
+            .iter()
+            .any(|(_, _, d)| d.to_string().contains(KEY) || d.to_string().contains(PIN)),
+        "{audit:?}"
+    );
+    let keys: Vec<&Value> = audit
+        .iter()
+        .filter(|(a, _, _)| a == "integrations.update")
+        .map(|(_, _, d)| &d["keys"])
+        .collect();
+    assert_eq!(
+        keys.first(),
+        Some(&&json!({"tvdb_apikey": "set", "tvdb_pin": "set"})),
+        "{audit:?}"
+    );
+    assert_eq!(
+        keys.last(),
+        Some(&&json!({"tvdb_pin": "removed"})),
+        "{audit:?}"
+    );
+
+    // Sealed with another secret: "nicht lesbar", removable, never shown.
+    let mut conn = ctx.pool.acquire().await.unwrap();
+    tivio_keys::set_in(&mut conn, &[9u8; 32], TVDB_APIKEY, Some("tvdb-anders-99"))
+        .await
+        .unwrap();
+    drop(conn);
+    let html = ctx.page().await;
+    let apikey = item_of(&html, TVDB_APIKEY);
+    assert!(apikey.contains("data-key-unreadable"), "{apikey}");
+    assert!(apikey.contains("nicht lesbar"), "{apikey}");
+    assert!(apikey.contains(r#"name="entfernen" value="tvdb_apikey""#));
+    assert!(!html.contains("tvdb-anders-99"));
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn tvdb_not_distributed_to_profiles() {
+    let Some(ctx) = setup("tvdb_not_distributed_to_profiles").await else {
+        return;
+    };
+    const KEY: &str = "tvdb-nur-tivio-1234";
+    const PIN: &str = "pin-nur-tivio-5678";
+    let (user, _) = ctx.user().await;
+    ctx.profile(user, 2, "Kinder").await;
+    // A distributed key alongside, so the round does hand out something.
+    let (status, _, _) = ctx
+        .save(&[
+            ("k:tvdb_apikey", KEY),
+            ("k:tvdb_pin", PIN),
+            ("k:tmdb", "tmdb-verteilt-1"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    reconcile::run_once(&ctx.pool, &common::SECRET_KEY)
+        .await
+        .unwrap();
+    assert_eq!(
+        ctx.key(user, 1, "tmdb").await,
+        Some(json!({"api_key": "tmdb-verteilt-1"}))
+    );
+    let rows: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT provider, credential_json FROM public.provider_credentials WHERE user_id = $1",
+    )
+    .bind(user)
+    .fetch_all(&ctx.admin)
+    .await
+    .unwrap();
+    for (provider, credential) in &rows {
+        assert!(!provider.contains("tvdb"), "{rows:?}");
+        let text = credential.to_string();
+        assert!(!text.contains(KEY) && !text.contains(PIN), "{rows:?}");
+    }
+    let blobs: Vec<Value> = sqlx::query_scalar(
+        "SELECT settings_json FROM public.profile_settings_blobs WHERE user_id = $1",
+    )
+    .bind(user)
+    .fetch_all(&ctx.admin)
+    .await
+    .unwrap();
+    for blob in &blobs {
+        let text = blob.to_string();
+        assert!(!text.contains(KEY) && !text.contains(PIN), "{text}");
+    }
+    ctx.done().await;
+}
+
+/// Sends the connection test as the button does (no form values).
+async fn tvdb_test(ctx: &Ctx) -> String {
+    let (status, html, _) = send(&ctx.app, ctx.root.post(TVDB_TEST, &[])).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    html
+}
+
+#[tokio::test]
+async fn tvdb_test_ok_and_error() {
+    let tvdb = MockServer::start().await;
+    let Some(ctx) = setup_tvdb("tvdb_test_ok_and_error", &tvdb).await else {
+        return;
+    };
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .and(body_json(json!({"apikey": "tvdb-richtig", "pin": "1234"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {"token": "tok-1"}})))
+        .mount(&tvdb)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(ResponseTemplate::new(401))
+        .with_priority(10)
+        .mount(&tvdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/series/81189"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data": {"id": 81189, "name": "Breaking Bad"}})),
+        )
+        .mount(&tvdb)
+        .await;
+
+    // Nothing stored: TVDB is not asked.
+    let html = tvdb_test(&ctx).await;
+    assert!(html.contains("test-error"), "{html}");
+    assert!(html.contains("Kein Schlüssel hinterlegt"), "{html}");
+    assert!(tvdb.received_requests().await.unwrap().is_empty());
+
+    // The stored access, not what the form holds.
+    let (status, _, _) = ctx
+        .save(&[("k:tvdb_apikey", "tvdb-richtig"), ("k:tvdb_pin", "1234")])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (status, html, _) = send(
+        &ctx.app,
+        ctx.root
+            .post(TVDB_TEST, &[("k:tvdb_apikey", "tvdb-ungespeichert")]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("test-ok"), "{html}");
+    assert!(html.contains("Verbunden (Breaking Bad)"), "{html}");
+
+    // Not accepted: a text of its own, without the key.
+    let (status, _, _) = ctx.save(&[("k:tvdb_apikey", "tvdb-falsch")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let html = tvdb_test(&ctx).await;
+    assert!(html.contains("test-error"), "{html}");
+    assert!(html.contains("nicht akzeptiert"), "{html}");
+    assert!(
+        !html.contains("tvdb-falsch") && !html.contains("1234"),
+        "{html}"
+    );
+
+    // In English too.
+    let (status, en, _) = send(
+        &ctx.app,
+        Request::post(TVDB_TEST)
+            .header(header::COOKIE, &ctx.root.cookie)
+            .header("x-csrf-token", &ctx.root.csrf)
+            .header(header::ACCEPT_LANGUAGE, "en")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{en}");
+    assert!(en.contains("did not accept"), "{en}");
+
+    // A key sealed with another secret is not sent at all.
+    tvdb.reset().await;
+    let mut conn = ctx.pool.acquire().await.unwrap();
+    tivio_keys::set_in(&mut conn, &[9u8; 32], TVDB_PIN, Some("9999"))
+        .await
+        .unwrap();
+    drop(conn);
+    let html = tvdb_test(&ctx).await;
+    assert!(html.contains("test-error"), "{html}");
+    assert!(html.contains("nicht lesbar"), "{html}");
+    assert!(tvdb.received_requests().await.unwrap().is_empty());
+
+    // An unexpected answer.
+    let mut conn = ctx.pool.acquire().await.unwrap();
+    tivio_keys::set_in(&mut conn, &common::SECRET_KEY, TVDB_PIN, None)
+        .await
+        .unwrap();
+    drop(conn);
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {"token": "tok-2"}})))
+        .mount(&tvdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/series/81189"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&tvdb)
+        .await;
+    let html = tvdb_test(&ctx).await;
+    assert!(html.contains("Unerwartete Antwort von TVDB"), "{html}");
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn tvdb_test_unreachable() {
+    // Nothing listens there.
+    let base = "http://127.0.0.1:9".parse().unwrap();
+    let Some(ctx) = setup_with("tvdb_test_unreachable", move |state| {
+        state.tvdb = Arc::new(Tvdb::new(base, NetPolicy::AllowPrivate));
+    })
+    .await
+    else {
+        return;
+    };
+    let mut conn = ctx.pool.acquire().await.unwrap();
+    tivio_keys::set_in(&mut conn, &common::SECRET_KEY, TVDB_APIKEY, Some("tvdb-x"))
+        .await
+        .unwrap();
+    drop(conn);
+    let html = tvdb_test(&ctx).await;
+    assert!(html.contains("test-error"), "{html}");
+    assert!(html.contains("TVDB nicht erreichbar"), "{html}");
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn non_root_cannot_test() {
+    let tvdb = MockServer::start().await;
+    let Some(ctx) = setup_tvdb("non_root_cannot_test", &tvdb).await else {
+        return;
+    };
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&tvdb)
+        .await;
+    let mut conn = ctx.pool.acquire().await.unwrap();
+    tivio_keys::set_in(&mut conn, &common::SECRET_KEY, TVDB_APIKEY, Some("tvdb-x"))
+        .await
+        .unwrap();
+    drop(conn);
+    let (user, _) = ctx.user().await;
+    let b = user_browser(user);
+    let (status, html, _) = send(&ctx.app, b.post(TVDB_TEST, &[])).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!html.contains("Verbunden"));
     ctx.done().await;
 }

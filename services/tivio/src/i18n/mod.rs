@@ -877,6 +877,20 @@ pub struct Texts {
     pub integrations_reset_all: &'static str,
     pub integrations_reset_one_text: &'static str,
     pub integrations_reset_all_text: &'static str,
+    /// TVDB on the page „Integrationen“: Tivio's own access, never handed
+    /// out; the connection test's answers (`{name}`: the test series).
+    pub tvdb_help: &'static str,
+    pub tvdb_tivio_only: &'static str,
+    pub tvdb_apikey: &'static str,
+    pub tvdb_pin: &'static str,
+    pub tvdb_pin_help: &'static str,
+    pub tvdb_test_hint: &'static str,
+    pub tvdb_test_ok: &'static str,
+    pub tvdb_test_no_key: &'static str,
+    pub tvdb_test_unreadable: &'static str,
+    pub tvdb_test_unauthorized: &'static str,
+    pub tvdb_test_unreachable: &'static str,
+    pub tvdb_test_unexpected: &'static str,
     /// Request and status entries in the add-on's stream list
     /// (`{n}` season or episode, `{p}` percent, `{eta}` remaining time, `{date}` day).
     pub request_movie: &'static str,
