@@ -263,7 +263,6 @@ struct ProfileView {
     pin_enabled: bool,
     sources: Vec<SourceTag>,
     uses_primary_addons: bool,
-    uses_primary_plugins: bool,
     /// Has Tivio sources but uses profile 1's add-ons in the app: its
     /// managed add-on, and so its streams, do not reach the app.
     primary_addons_warning: bool,
@@ -386,7 +385,6 @@ fn views(
                 avatar_unusable,
                 pin_enabled: p.pin_enabled,
                 uses_primary_addons: p.uses_primary_addons,
-                uses_primary_plugins: p.uses_primary_plugins,
                 primary_addons_warning: p.uses_primary_addons && !sources.is_empty(),
                 copy_default: if p.profile_index == 1 { first_other } else { 1 },
                 copy_heading: t.copy_heading.replace("{name}", &name),
@@ -635,14 +633,12 @@ pub struct ProfileForm {
     avatar: Option<String>,
     #[serde(default)]
     avatar_url: String,
-    /// Present when the form shows the shared-setup switches; only then do
-    /// missing switches mean "off".
+    /// Present when the form shows the shared-setup switch; only then does
+    /// a missing switch mean "off".
     #[serde(default)]
     shared: Option<String>,
     #[serde(default)]
     uses_primary_addons: Option<String>,
-    #[serde(default)]
-    uses_primary_plugins: Option<String>,
 }
 
 impl ProfileForm {
@@ -683,7 +679,6 @@ impl ProfileForm {
         };
         let shared = (index > 1 && self.shared.is_some()).then(|| SharedSetup {
             uses_primary_addons: self.uses_primary_addons.is_some(),
-            uses_primary_plugins: self.uses_primary_plugins.is_some(),
         });
         Ok(ProfileChange {
             name,
@@ -879,7 +874,8 @@ async fn update_own(
         "p_name": change.name,
         "p_avatar_color_hex": change.color,
         "p_uses_primary_addons": change.shared.map(|s| s.uses_primary_addons),
-        "p_uses_primary_plugins": change.shared.map(|s| s.uses_primary_plugins),
+        // Tivio has no plugins (migration 26); the RPC keeps the parameter.
+        "p_uses_primary_plugins": false,
         "p_avatar_url": avatar_url,
         "p_avatar_url_provided": provided,
         // A URL alone already clears the id in the RPC.

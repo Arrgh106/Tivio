@@ -119,13 +119,6 @@
             </span>
             <input type="checkbox" class="switch" name="uses_primary_addons" value="1"{% if p.uses_primary_addons %} checked{% endif %}>
           </label>
-          <label class="switch-field">
-            <span class="min-w-0">
-              <span class="block text-sm font-semibold">{{ t.shared_plugins }}</span>
-              <span class="field-hint block">{{ t.shared_plugins_hint }}</span>
-            </span>
-            <input type="checkbox" class="switch" name="uses_primary_plugins" value="1"{% if p.uses_primary_plugins %} checked{% endif %}>
-          </label>
         </fieldset>
         {% endif %}
 

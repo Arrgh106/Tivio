@@ -125,7 +125,8 @@ async fn setup_with(test: &str, tmdb_key: Option<&str>) -> Option<Setup> {
 
 impl Setup {
     /// `sync_pull_profiles`: profile 1 without a row, 2 "Kinder", 3 "Gast"
-    /// (uses profile 1's add-ons and plugins).
+    /// (uses profile 1's add-ons). The rows carry `uses_primary_plugins`
+    /// as the RPC still returns it; Tivio ignores it.
     async fn profiles(&self) {
         Mock::given(method("POST"))
             .and(path("/rest/v1/rpc/sync_pull_profiles"))
@@ -1467,7 +1468,6 @@ async fn mount_overview(s: &Setup) {
         json!({}),
         json!({
             "addons": {"1": 4, "2": 7},
-            "plugins": {"1": 2},
             "library_items": {"1": 11, "3": 5},
             "watch_progress": {"1": 3, "3": 9},
             "watched_items": {"1": 42, "3": 1},
@@ -1517,7 +1517,9 @@ async fn overview_shows_sync_counters_and_last_sync() {
     assert_eq!(response.status(), StatusCode::OK);
     let html = body_text(response).await;
     assert!(html.contains("Synchronisierte Daten"), "{html}");
-    assert!(counter(&html, "Plugins", 2), "{html}");
+    // Plugins were removed: no tile, no link.
+    assert!(!html.contains("Plugins"), "{html}");
+    assert!(!html.contains("/manage/plugins"), "{html}");
     assert!(counter(&html, "Add-ons", 3), "{html}");
     assert!(counter(&html, "Fortschritt", 3), "{html}");
     assert!(counter(&html, "Bibliothek", 11), "{html}");
@@ -1543,10 +1545,9 @@ async fn overview_shows_sync_counters_and_last_sync() {
         1
     );
 
-    // Profile 3 uses profile 1's add-ons and plugins.
+    // Profile 3 uses profile 1's add-ons.
     let html = body_text(s.send(s.b.get("/manage?profil=3")).await).await;
     assert!(html.contains("Gast"), "{html}");
-    assert!(counter(&html, "Plugins", 2), "{html}");
     assert!(counter(&html, "Add-ons", 3), "{html}");
     assert!(counter(&html, "Fortschritt", 9), "{html}");
     assert!(counter(&html, "Bibliothek", 5), "{html}");

@@ -251,8 +251,8 @@
                   "value": "ADVANCED",
                   "label_en": "Advanced",
                   "label_de": "Erweitert",
-                  "help_en": "Full settings, layout controls, catalog order, collections, plug-ins, and diagnostics.",
-                  "help_de": "Alle Einstellungen: Layout, Katalogreihenfolge, Sammlungen, Plugins und Diagnose."
+                  "help_en": "Full settings, layout controls, catalog order, collections, and diagnostics.",
+                  "help_de": "Alle Einstellungen: Layout, Katalogreihenfolge, Sammlungen und Diagnose."
                 }
               ]
             }
@@ -1713,8 +1713,8 @@
                   "value": "ALL_SOURCES",
                   "label_en": "All sources",
                   "label_de": "Alle Quellen",
-                  "help_en": "Auto-play can use both installed addons and enabled plugins.",
-                  "help_de": "Die automatische Wiedergabe nutzt installierte Add-ons und aktivierte Plugins."
+                  "help_en": "Auto-play can use every available source.",
+                  "help_de": "Die automatische Wiedergabe nutzt alle verfügbaren Quellen."
                 },
                 {
                   "value": "INSTALLED_ADDONS_ONLY",
@@ -1722,13 +1722,6 @@
                   "label_de": "Nur installierte Add-ons",
                   "help_en": "Auto-play only considers streams coming from your installed addons.",
                   "help_de": "Die automatische Wiedergabe berücksichtigt nur Streams deiner installierten Add-ons."
-                },
-                {
-                  "value": "ENABLED_PLUGINS_ONLY",
-                  "label_en": "Enabled plugins only",
-                  "label_de": "Nur aktivierte Plugins",
-                  "help_en": "Auto-play only considers streams coming from enabled plugins.",
-                  "help_de": "Die automatische Wiedergabe berücksichtigt nur Streams aktivierter Plugins."
                 }
               ],
               "visible_when": [
@@ -1758,39 +1751,6 @@
                   "op": "ne",
                   "value": "MANUAL",
                   "default": "MANUAL"
-                },
-                {
-                  "path": "player_settings.stream_auto_play_source",
-                  "op": "ne",
-                  "value": "ENABLED_PLUGINS_ONLY",
-                  "default": "ALL_SOURCES"
-                }
-              ]
-            },
-            {
-              "path": "player_settings.stream_auto_play_selected_plugins",
-              "storage": "typed",
-              "blob_type": "string_set",
-              "type": "multi",
-              "widget": "checkboxes",
-              "label_en": "Allowed Plugins",
-              "label_de": "Erlaubte Plugins",
-              "help_en": "Leave every option clear to allow all enabled plugins.",
-              "help_de": "Nichts auswählen, um alle aktivierten Plugins zu erlauben.",
-              "default": [],
-              "runtime_options": "plugins",
-              "visible_when": [
-                {
-                  "path": "player_settings.stream_auto_play_mode",
-                  "op": "ne",
-                  "value": "MANUAL",
-                  "default": "MANUAL"
-                },
-                {
-                  "path": "player_settings.stream_auto_play_source",
-                  "op": "ne",
-                  "value": "INSTALLED_ADDONS_ONLY",
-                  "default": "ALL_SOURCES"
                 }
               ]
             },

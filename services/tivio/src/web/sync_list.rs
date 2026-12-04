@@ -1,5 +1,4 @@
-//! The add-on and plugin lists of a profile (Nuvio dashboard sections
-//! "Addons" and "Plugins"), one implementation for both.
+//! The add-on list of a profile (Nuvio dashboard section "Addons").
 //!
 //! Reading: the PostgREST table read the Nuvio dashboard makes,
 //! `GET /rest/v1/{table}?select=*&user_id=eq.…&profile_id=eq.…&order=sort_order.asc,created_at.asc`
@@ -61,7 +60,7 @@ pub struct ListTexts {
     pub delete_all_text: &'static str,
 }
 
-/// What differs between the add-on and the plugin list.
+/// The list a page works on (see [`super::addons::ADDONS`]).
 pub struct ListKind {
     /// PostgREST table, also the suffix of `sync_push_*` and its `p_*` parameter.
     pub table: &'static str,
@@ -70,11 +69,6 @@ pub struct ListKind {
     /// Prefix of element ids in the page (`addon-delete-…`).
     pub id_prefix: &'static str,
     pub nav: layout::Nav,
-    /// Add-ons: the manifest is fetched (validation, name) and the URL
-    /// normalised to `…/manifest.json`. Plugins keep the URL as entered.
-    pub manifest: bool,
-    /// Plugins carry a `repo_type` that is passed through unchanged.
-    pub repo_type: bool,
     pub uses_primary: fn(&SyncProfile) -> bool,
     pub texts: fn(&'static Texts) -> ListTexts,
 }
@@ -161,7 +155,7 @@ async fn run(kind: &'static ListKind, req: &SyncRequest, api: &UserApi<'_>, op: 
     // list that is checked again before the push is as fresh as possible.
     let mut prepared = None;
     if let Op::Add(form) = &op {
-        prepared = Some(prepare_new(kind, &req.state, form, t).await);
+        prepared = Some(prepare_new(&req.state, form, t).await);
     }
     let ctx = match Ctx::load(kind, page).await {
         Ok(ctx) => ctx,
@@ -194,8 +188,6 @@ struct Row {
     sort_order: i64,
     #[serde(default)]
     managed_by: Option<String>,
-    #[serde(default)]
-    repo_type: Option<String>,
 }
 
 fn enabled_default() -> bool {
@@ -248,13 +240,13 @@ impl FormState {
     }
 }
 
-/// The checked URL and name of a form, without the list (no duplicate check).
+/// The checked URL (normalised to `…/manifest.json`) and name of a form,
+/// without the list (no duplicate check).
 fn validate_form(
-    kind: &ListKind,
     form: &EntryForm,
     t: &'static Texts,
 ) -> Result<(String, Option<String>), &'static str> {
-    let url = valid_url(&form.url, kind.manifest).ok_or(t.error_sync_url)?;
+    let url = valid_url(&form.url, true).ok_or(t.error_sync_url)?;
     let name = form.name.trim();
     if name.chars().count() > NAME_MAX_CHARS || name.chars().any(char::is_control) {
         return Err(t.error_sync_name);
@@ -281,19 +273,14 @@ async fn manifest_name(
     Ok(name.or(fetched))
 }
 
-/// A new entry checked and, for add-ons, its manifest loaded.
+/// A new entry checked and its manifest loaded.
 async fn prepare_new(
-    kind: &ListKind,
     state: &AppState,
     form: &EntryForm,
     t: &'static Texts,
 ) -> Result<(String, Option<String>), &'static str> {
-    let (url, name) = validate_form(kind, form, t)?;
-    let name = if kind.manifest {
-        manifest_name(state, &url, name, t).await?
-    } else {
-        name
-    };
+    let (url, name) = validate_form(form, t)?;
+    let name = manifest_name(state, &url, name, t).await?;
     Ok((url, name))
 }
 
@@ -344,10 +331,7 @@ impl<'a> Ctx<'a> {
     ) -> Response {
         let (t, lt) = self.texts();
         // The managed add-on is the fixed card on top (name only).
-        let fixed = (self.kind.table == "addons")
-            .then(|| list.iter().find(|r| r.managed()))
-            .flatten()
-            .map(FixedView::new);
+        let fixed = list.iter().find(|r| r.managed()).map(FixedView::new);
         // Only the other rows are listed and counted; `i` stays the index in
         // the full list, as the move actions use it.
         let movable: Vec<usize> = movable_positions(list);
@@ -355,7 +339,7 @@ impl<'a> Ctx<'a> {
             .iter()
             .enumerate()
             .filter(|(_, row)| !row.managed())
-            .map(|(i, row)| RowView::new(self.kind, &lt, row, i, &movable, form))
+            .map(|(i, row)| RowView::new(&lt, row, i, &movable, form))
             .collect();
         let count = rows.len();
         let count_label = format!(
@@ -385,12 +369,10 @@ impl<'a> Ctx<'a> {
             lt,
         });
         let mut response = self.page.frame(status, body);
-        if self.kind.table == "addons" {
-            // The sidebar shows this count too; no second request for it.
-            response
-                .extensions_mut()
-                .insert(AddonBadge::Known(count as u64));
-        }
+        // The sidebar shows this count too; no second request for it.
+        response
+            .extensions_mut()
+            .insert(AddonBadge::Known(count as u64));
         response
     }
 
@@ -438,7 +420,6 @@ impl<'a> Ctx<'a> {
             enabled: form.enabled.is_some(),
             sort_order: 0,
             managed_by: None,
-            repo_type: None,
         });
         self.push(rows).await
     }
@@ -487,14 +468,14 @@ impl<'a> Ctx<'a> {
             }
             Action::Edit => {
                 let state_of = || FormState::of(Some(id), &form);
-                let (url, name) = match validate_form(self.kind, &form, t) {
+                let (url, name) = match validate_form(&form, t) {
                     Ok(entry) => entry,
                     Err(message) => return self.refuse_form(message, state_of()),
                 };
                 if self.duplicate(&url, Some(id)) {
                     return self.refuse_form(t.error_sync_duplicate, state_of());
                 }
-                let name = if self.kind.manifest && url != rows[index].url {
+                let name = if url != rows[index].url {
                     match manifest_name(state, &url, name, t).await {
                         Ok(name) => name,
                         Err(message) => return self.refuse_form(message, state_of()),
@@ -556,16 +537,12 @@ impl<'a> Ctx<'a> {
             .iter()
             .enumerate()
             .map(|(i, row)| {
-                let mut item = json!({
+                json!({
                     "url": row.url,
                     "name": row.name,
                     "enabled": row.enabled,
                     "sort_order": i,
-                });
-                if self.kind.repo_type {
-                    item["repo_type"] = json!(row.repo_type);
-                }
-                item
+                })
             })
             .collect();
         let args = json!({
@@ -632,20 +609,14 @@ pub(super) async fn installed_addons(
         .collect())
 }
 
-/// Names of the enabled entries of the add-on (`plugins = false`) or plugin
-/// list `profile` uses, as the dashboard offers them for the auto-play
-/// filters.
+/// Names of the enabled entries of the add-on list `profile` uses, as the
+/// dashboard offers them for the auto-play filters.
 pub(super) async fn enabled_names(
     api: &UserApi<'_>,
     account: &Account,
     profile: &SyncProfile,
-    plugins: bool,
 ) -> Result<Vec<String>, SyncError> {
-    let kind = if plugins {
-        &super::plugins::PLUGINS
-    } else {
-        &super::addons::ADDONS
-    };
+    let kind = &super::addons::ADDONS;
     let source = if (kind.uses_primary)(profile) {
         1
     } else {
@@ -802,21 +773,12 @@ struct RowView {
 }
 
 impl RowView {
-    fn new(
-        kind: &ListKind,
-        lt: &ListTexts,
-        row: &Row,
-        i: usize,
-        movable: &[usize],
-        form: &FormState,
-    ) -> RowView {
+    fn new(lt: &ListTexts, row: &Row, i: usize, movable: &[usize], form: &FormState) -> RowView {
         let raw_name = row.name.as_deref().unwrap_or("").trim().to_owned();
         let name = if !raw_name.is_empty() {
             raw_name.clone()
-        } else if kind.manifest {
-            host_label(&row.url).unwrap_or_else(|| lt.unnamed.to_owned())
         } else {
-            lt.unnamed.to_owned()
+            host_label(&row.url).unwrap_or_else(|| lt.unnamed.to_owned())
         };
         let failed_edit = form.row.as_deref() == Some(row.id.as_str());
         RowView {
@@ -910,8 +872,8 @@ mod tests {
             Some("http://192.168.3.28:7000/manifest.json")
         );
         assert_eq!(
-            valid_url("https://repo.example/plugins.json", false).as_deref(),
-            Some("https://repo.example/plugins.json")
+            valid_url("https://bilder.example/cover.png", false).as_deref(),
+            Some("https://bilder.example/cover.png")
         );
         for bad in [
             "",

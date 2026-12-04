@@ -1888,8 +1888,6 @@ pub struct Profile {
     /// Profile 2..=6 uses profile 1's add-ons in the apps, so its own
     /// managed add-on (and with it its Tivio sources) does not reach them.
     pub uses_primary_addons: bool,
-    /// Profile 2..=6 uses profile 1's plugins in the apps.
-    pub uses_primary_plugins: bool,
     /// Catalog figure (`public.avatar_catalog.id`), if chosen.
     pub avatar_id: Option<String>,
     /// Own image URL; wins over `avatar_id` in the apps.
@@ -1928,11 +1926,11 @@ impl AvatarChoice {
     }
 }
 
-/// The "shared setup" switches of profiles 2..=6.
+/// The "shared setup" switch of profiles 2..=6. Tivio has no plugins
+/// (migration 26): `uses_primary_plugins` is always written `false`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SharedSetup {
     pub uses_primary_addons: bool,
-    pub uses_primary_plugins: bool,
 }
 
 /// One edit of a profile; `None` leaves the part as it is.
@@ -1955,7 +1953,6 @@ impl ProfileChange {
         }
         if let Some(shared) = self.shared {
             details["uses_primary_addons"] = shared.uses_primary_addons.into();
-            details["uses_primary_plugins"] = shared.uses_primary_plugins.into();
         }
         details
     }
@@ -2015,8 +2012,6 @@ pub async fn list_profiles(
                 true AS stored,
                 (profile_index > 1 AND coalesce(uses_primary_addons, false))
                     AS uses_primary_addons,
-                (profile_index > 1 AND coalesce(uses_primary_plugins, false))
-                    AS uses_primary_plugins,
                 nullif(btrim(avatar_id), '') AS avatar_id,
                 nullif(btrim(avatar_url), '') AS avatar_url
            FROM public.profiles
@@ -2037,7 +2032,6 @@ pub async fn list_profiles(
                 pin_enabled: false,
                 stored: false,
                 uses_primary_addons: false,
-                uses_primary_plugins: false,
                 avatar_id: None,
                 avatar_url: None,
             },
@@ -2191,8 +2185,7 @@ pub async fn update_profile(
                 avatar_url = CASE WHEN $5 THEN $7 ELSE avatar_url END,
                 uses_primary_addons = CASE WHEN profile_index = 1 THEN false
                                            ELSE coalesce($8, uses_primary_addons) END,
-                uses_primary_plugins = CASE WHEN profile_index = 1 THEN false
-                                            ELSE coalesce($9, uses_primary_plugins) END,
+                uses_primary_plugins = false,
                 updated_at = now()
           WHERE user_id = $1 AND profile_index = $2
          RETURNING uses_primary_addons",
@@ -2205,7 +2198,6 @@ pub async fn update_profile(
     .bind(avatar_id)
     .bind(avatar_url)
     .bind(change.shared.map(|s| s.uses_primary_addons))
-    .bind(change.shared.map(|s| s.uses_primary_plugins))
     .fetch_optional(&mut *tx)
     .await?;
     let Some(uses_primary_addons) = uses_primary_addons else {

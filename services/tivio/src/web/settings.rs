@@ -458,26 +458,20 @@ impl<'a> Ctx<'a> {
         .await
     }
 
-    /// Names of the profile's enabled add-ons and plugins; empty when they
-    /// cannot be read (the form then offers only the stored names).
+    /// Names of the profile's enabled add-ons; empty when they cannot be
+    /// read (the form then offers only the stored names).
     async fn runtime_names(&self) -> Runtime {
-        let profile = self.page.profile();
-        let account = self.page.account;
-        let api = self.page.api;
-        let (addons, plugins) = tokio::join!(
-            sync_list::enabled_names(api, account, profile, false),
-            sync_list::enabled_names(api, account, profile, true),
-        );
-        let ok = |r: Result<Vec<String>, SyncError>, what: &str| {
-            r.unwrap_or_else(|e| {
-                tracing::warn!(error = %e, list = what, "Liste für die Einstellungen nicht lesbar");
-                Vec::new()
-            })
-        };
-        Runtime {
-            addons: ok(addons, "addons"),
-            plugins: ok(plugins, "plugins"),
-        }
+        let addons = sync_list::enabled_names(
+            self.page.api,
+            self.page.account,
+            self.page.profile(),
+        )
+        .await
+        .unwrap_or_else(|e: SyncError| {
+            tracing::warn!(error = %e, list = "addons", "Liste für die Einstellungen nicht lesbar");
+            Vec::new()
+        });
+        Runtime { addons }
     }
 
     /// The value a condition looks at: the shown one when the form had the
@@ -1178,7 +1172,6 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
     let empty_hint = match field.runtime_options {
         Some(_) if !options.is_empty() => None,
         Some(RuntimeOptions::Addons) => Some(t.settings_no_addons),
-        Some(RuntimeOptions::Plugins) => Some(t.settings_no_plugins),
         None => None,
     };
     // Long option lists and text areas take the full width below the label.
@@ -1318,7 +1311,6 @@ fn widget_name(field: &Field) -> &'static str {
 #[derive(Default)]
 struct Runtime {
     addons: Vec<String>,
-    plugins: Vec<String>,
 }
 
 /// An option with its shown label.
@@ -1349,12 +1341,8 @@ fn options_for(
         label,
     };
     let mut out: Vec<ShownOption> = match field.runtime_options {
-        Some(which) => {
-            let names = match which {
-                RuntimeOptions::Addons => &runtime.addons,
-                RuntimeOptions::Plugins => &runtime.plugins,
-            };
-            let mut names: Vec<&String> = names.iter().collect();
+        Some(RuntimeOptions::Addons) => {
+            let mut names: Vec<&String> = runtime.addons.iter().collect();
             names.sort();
             names.dedup();
             names.into_iter().map(|n| named(n, n.clone())).collect()

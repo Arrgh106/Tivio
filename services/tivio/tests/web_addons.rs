@@ -1,4 +1,4 @@
-//! Add-ons and plugins pages: Nuvio sync data through the gateway (PostgREST) with
+//! Add-ons page: Nuvio sync data through the gateway (PostgREST) with
 //! the signed-in user's own access token. wiremock plays gateway and the add-on
 //! servers whose manifests are fetched.
 
@@ -132,7 +132,9 @@ fn bearer(token: &str) -> String {
 
 impl Setup {
     /// `sync_pull_profiles`: profile 1 without a row, 2 and 3 named; 3 uses
-    /// profile 1's add-ons and plugins.
+    /// profile 1's add-ons. The rows carry `uses_primary_plugins` as the
+    /// RPC still returns it (migration 26 keeps the column, always false);
+    /// Tivio ignores it.
     async fn profiles(&self) {
         self.profiles_for(&self.b.token).await;
     }
@@ -736,7 +738,6 @@ async fn profile_outside_range_is_400_and_unknown_profile_404() {
     for profil in ["0", "7", "-1", "abc", "1.5"] {
         for request in [
             s.b.get(&format!("/manage/addons?profil={profil}")),
-            s.b.get(&format!("/manage/plugins?profil={profil}")),
             s.b.post(
                 &format!("/manage/addons/alle-loeschen?profil={profil}"),
                 &[],
@@ -810,13 +811,13 @@ async fn gateway_errors_are_friendly() {
     assert!(!html.contains("UPSTREAM-DETAILS"));
     assert!(!html.contains(&s.b.token));
 
-    // 403 from PostgREST.
-    Mock::given(method("GET"))
-        .and(path("/rest/v1/plugins"))
+    // 403 from PostgREST (another sync page, same error mapping).
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_collections"))
         .respond_with(ResponseTemplate::new(403).set_body_string("UPSTREAM-DETAILS"))
         .mount(&s.gateway)
         .await;
-    let response = s.send(s.b.get("/manage/plugins")).await;
+    let response = s.send(s.b.get("/manage/sammlungen")).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let html = body_text(response).await;
     assert!(
@@ -867,112 +868,48 @@ async fn without_session_redirects_to_login() {
         return;
     };
     let response = s
-        .send(Request::get("/manage/plugins").body(Body::empty()).unwrap())
+        .send(Request::get("/manage/addons").body(Body::empty()).unwrap())
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/manage/anmelden");
 }
 
-fn plugin_rows() -> Value {
-    json!([
-        {"id": "44444444-4444-4444-4444-444444444444", "url": "https://repo.example/plugins.json",
-         "name": "Repo A", "enabled": true, "sort_order": 0, "repo_type": "nuvio", "profile_id": 2},
-        {"id": "55555555-5555-5555-5555-555555555555", "url": "https://repo-b.example/plugins.json",
-         "name": null, "enabled": true, "sort_order": 1, "repo_type": null, "profile_id": 2}
-    ])
-}
-
-fn pushed_plugin(url: &str, name: Value, enabled: bool, order: i64, repo_type: Value) -> Value {
-    json!({"url": url, "name": name, "enabled": enabled, "sort_order": order, "repo_type": repo_type})
-}
-
+/// Plugins were removed (migration 26): no page, no form target, no menu
+/// entry, and nothing asks the gateway for the table.
 #[tokio::test]
-async fn plugin_list_renders() {
-    let Some(s) = setup("plugin_list_renders").await else {
+async fn plugin_pages_are_gone() {
+    let Some(s) = setup("plugin_pages_are_gone").await else {
         return;
     };
     s.profiles().await;
-    s.rows("plugins", 2, plugin_rows()).await;
-    let response = s.send(s.b.get("/manage/plugins?profil=2")).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let html = body_text(response).await;
-    assert!(html.contains("Repo A"));
-    assert!(html.contains("https://repo-b.example/plugins.json"));
-    assert!(html.contains("2 Plugins eingerichtet"), "{html}");
-    assert!(html.contains(r#"aria-current="page">Plugins"#), "{html}");
-}
-
-#[tokio::test]
-async fn plugin_add_edit_and_delete_all_push_full_list() {
-    let Some(s) = setup("plugin_add_edit_and_delete_all_push_full_list").await else {
-        return;
-    };
-    s.profiles().await;
-    s.rows("plugins", 2, plugin_rows()).await;
-    // Plugins take the name from the form, no manifest fetch.
-    s.expect_push(
-        "plugins",
-        2,
-        json!([
-            pushed_plugin(
-                "https://repo.example/plugins.json",
-                json!("Repo A"),
-                true,
-                0,
-                json!("nuvio")
-            ),
-            pushed_plugin(
-                "https://repo-b.example/plugins.json",
-                Value::Null,
-                true,
-                1,
-                Value::Null
-            ),
-            pushed_plugin(
-                "https://repo-c.example/plugins.json",
-                json!("Repo C"),
-                true,
-                2,
-                Value::Null
-            ),
-        ]),
-    )
-    .await;
-    let response = s
-        .send(s.b.post(
-            "/manage/plugins/hinzufuegen?profil=2",
-            &[
-                ("url", "https://repo-c.example/plugins.json"),
-                ("name", "Repo C"),
-                ("enabled", "on"),
-            ],
-        ))
+    Mock::given(path("/rest/v1/plugins"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&s.gateway)
         .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(location(&response), "/manage/plugins?profil=2");
-
-    // Duplicate URL.
-    let response = s
-        .send(s.b.post(
+    Mock::given(path("/rest/v1/rpc/sync_push_plugins"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&s.gateway)
+        .await;
+    for request in [
+        s.b.get("/manage/plugins"),
+        s.b.get("/manage/plugins?profil=2"),
+        s.b.post(
             "/manage/plugins/hinzufuegen?profil=2",
             &[("url", "https://repo.example/plugins.json")],
-        ))
-        .await;
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body_text(response).await.contains("bereits in der Liste"));
-}
+        ),
+        s.b.post("/manage/plugins/alle-loeschen", &[]),
+    ] {
+        let response = s.send(request).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
 
-#[tokio::test]
-async fn plugin_delete_all_pushes_empty_list() {
-    let Some(s) = setup("plugin_delete_all_pushes_empty_list").await else {
-        return;
-    };
-    s.profiles().await;
-    s.rows("plugins", 1, plugin_rows()).await;
-    s.expect_push("plugins", 1, json!([])).await;
-    let response = s.send(s.b.post("/manage/plugins/alle-loeschen", &[])).await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(location(&response), "/manage/plugins?profil=1");
+    s.rows("addons", 2, json!([])).await;
+    let html = body_text(s.send(s.b.get("/manage/addons?profil=2")).await).await;
+    assert!(html.contains(r#"aria-current="page">Add-ons"#), "{html}");
+    assert!(!html.contains("/manage/plugins"), "{html}");
+    assert!(!html.contains("Plugin"), "{html}");
 }
 
 // ---------------------------------------------------------------------------
@@ -1373,14 +1310,17 @@ async fn sidebar_addon_count_follows_the_selected_profile() {
         return;
     };
     s.profiles().await;
-    s.rows("plugins", 2, plugin_rows()).await;
-    s.rows("plugins", 1, plugin_rows()).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_collections"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&s.gateway)
+        .await;
     s.addon_count(1, 206, 9, Some(1)).await;
     s.addon_count(2, 206, 5, Some(1)).await;
-    let html = body_text(s.send(s.b.get("/manage/plugins?profil=2")).await).await;
+    let html = body_text(s.send(s.b.get("/manage/sammlungen?profil=2")).await).await;
     assert_eq!(addon_badge(&html), Some(5), "{html}");
     // Profile 3 uses profile 1's add-ons.
-    let html = body_text(s.send(s.b.get("/manage/plugins?profil=3")).await).await;
+    let html = body_text(s.send(s.b.get("/manage/sammlungen?profil=3")).await).await;
     assert_eq!(addon_badge(&html), Some(9), "{html}");
 }
 

@@ -26,7 +26,6 @@ use crate::i18n::{Lang, Texts};
 pub enum Nav {
     Overview,
     Profiles,
-    Plugins,
     Addons,
     Progress,
     Library,
@@ -115,7 +114,6 @@ fn groups(t: &'static Texts, is_root: bool, active: Nav) -> Vec<NavGroup> {
             id: "sync",
             label: t.group_sync,
             links: vec![
-                link(Nav::Plugins, "/manage/plugins", t.nav_plugins),
                 link(Nav::Addons, "/manage/addons", t.nav_addons),
                 link(Nav::Progress, "/manage/fortschritt", t.nav_progress),
                 link(Nav::Library, "/manage/bibliothek", t.nav_library),

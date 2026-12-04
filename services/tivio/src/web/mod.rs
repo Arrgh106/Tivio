@@ -15,7 +15,6 @@ pub mod layout;
 pub mod login;
 pub mod nav_count;
 pub mod origin;
-pub mod plugins;
 mod profile_copy;
 pub mod profiles;
 pub mod services;
@@ -54,7 +53,6 @@ pub fn routes() -> Router<AppState> {
         .merge(admin_sources::routes())
         .merge(admin_requests::routes())
         .merge(addons::routes())
-        .merge(plugins::routes())
         .merge(sync_data::routes())
         .merge(collections::routes())
         .merge(settings::routes())

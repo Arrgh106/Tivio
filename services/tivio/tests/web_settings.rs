@@ -239,15 +239,23 @@ impl Setup {
             .await;
     }
 
-    /// Empty add-on and plugin lists (the Wiedergabe tab reads them).
+    /// An empty add-on list (the Wiedergabe tab reads it).
     async fn no_lists(&self) {
-        for table in ["addons", "plugins"] {
-            Mock::given(method("GET"))
-                .and(path(format!("/rest/v1/{table}")))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-                .mount(&self.gateway)
-                .await;
-        }
+        Mock::given(method("GET"))
+            .and(path("/rest/v1/addons"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&self.gateway)
+            .await;
+        self.forbid_plugins().await;
+    }
+
+    /// Plugins were removed (migration 26): their table is never read.
+    async fn forbid_plugins(&self) {
+        Mock::given(path("/rest/v1/plugins"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&self.gateway)
+            .await;
     }
 
     async fn send(&self, request: Request<Body>) -> Response {
@@ -746,11 +754,7 @@ async fn playback_offers_the_profiles_addons() {
         ])))
         .mount(&s.gateway)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/rest/v1/plugins"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-        .mount(&s.gateway)
-        .await;
+    s.forbid_plugins().await;
 
     let html = body_text(s.send(s.b.get(&format!("{TV}?kategorie=wiedergabe"))).await).await;
     assert!(
@@ -762,6 +766,85 @@ async fn playback_offers_the_profiles_addons() {
         html.contains(r#"name="f:player_settings.subtitle_size" value="120""#),
         "{html}"
     );
+    // Plugins were removed: no plugin choice, no plugin option.
+    let html = without_diagnosis(&html);
+    assert!(
+        !html.contains("stream_auto_play_selected_plugins"),
+        "{html}"
+    );
+    assert!(!html.contains("ENABLED_PLUGINS_ONLY"), "{html}");
+    assert!(!html.contains("Plugin"), "{html}");
+}
+
+/// A profile whose app still chose "enabled plugins only" (and allowed
+/// plugins) before plugins were removed: the page works, shows the stored
+/// value as unknown and keeps it, and a save of another setting leaves it
+/// and the stored plugin selection as they are.
+#[tokio::test]
+async fn stored_plugins_only_source_is_kept() {
+    let Some(s) = setup("stored_plugins_only_source_is_kept").await else {
+        return;
+    };
+    s.profiles().await;
+    let mut blob = tv_blob();
+    blob["features"]["player_settings"]["stream_auto_play_source"] =
+        json!({"type": "string", "value": "ENABLED_PLUGINS_ONLY"});
+    blob["features"]["player_settings"]["stream_auto_play_selected_plugins"] =
+        json!({"type": "string_set", "value": ["Repo A"]});
+    s.blob("tv", 1, Some(blob.clone())).await;
+    s.no_lists().await;
+
+    let response = s.send(s.b.get(&format!("{TV}?kategorie=wiedergabe"))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = body_text(response).await;
+    let html = without_diagnosis(&html);
+    // The select of the setting, from its form name to its end.
+    let start = html
+        .find(r#"name="f:player_settings.stream_auto_play_source""#)
+        .expect("source setting shown");
+    let source = &html[start..start + html[start..].find("</select>").unwrap()];
+    assert!(
+        source.contains(
+            r#"<option value="ENABLED_PLUGINS_ONLY" selected>Unbekannter Wert (ENABLED_PLUGINS_ONLY)</option>"#
+        ),
+        "{source}"
+    );
+    assert!(source.contains(r#"value="ALL_SOURCES""#), "{source}");
+    assert!(
+        !html.contains("stream_auto_play_selected_plugins"),
+        "{html}"
+    );
+    // The add-on choice is offered whatever the source says.
+    assert!(
+        html.contains("player_settings.stream_auto_play_selected_addons"),
+        "{html}"
+    );
+
+    let mut expected = blob;
+    expected["features"]["player_settings"]["subtitle_size"]["value"] = json!(130);
+    s.expect_push(json!({
+        "p_profile_id": 1,
+        "p_settings_json": expected,
+        "p_platform": "tv",
+        "p_expected_updated_at": UPDATED
+    }))
+    .await;
+    let response = s
+        .send(s.b.post(
+            &format!("{TV}?kategorie=wiedergabe"),
+            &[
+                ("stand", UPDATED),
+                ("feld", "player_settings.subtitle_size"),
+                ("f:player_settings.subtitle_size", "130"),
+                ("feld", "player_settings.stream_auto_play_source"),
+                (
+                    "f:player_settings.stream_auto_play_source",
+                    "ENABLED_PLUGINS_ONLY",
+                ),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
 }
 
 // ---------------------------------------------------------------------------
@@ -1453,11 +1536,7 @@ async fn out_of_range_values_are_refused_and_kept() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
         .mount(&s.gateway)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/rest/v1/plugins"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-        .mount(&s.gateway)
-        .await;
+    s.forbid_plugins().await;
 
     let response = s
         .send(s.b.post(

@@ -6,8 +6,8 @@
 //!
 //! - [`SyncClient::rpc`]: PostgREST RPC, `POST {gateway}/rest/v1/rpc/{name}`
 //! - [`SyncClient::select`]: PostgREST table read under RLS,
-//!   `GET {gateway}/rest/v1/{table}?{query}` (the dashboard lists add-ons and
-//!   plugins this way)
+//!   `GET {gateway}/rest/v1/{table}?{query}` (the dashboard lists add-ons
+//!   this way)
 //! - [`SyncClient::count`]: exact row count under RLS, the same read with
 //!   `Prefer: count=exact` and `Range: 0-0` (the dashboard counts the
 //!   watched history this way)

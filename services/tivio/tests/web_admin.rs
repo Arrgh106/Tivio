@@ -2821,7 +2821,6 @@ async fn root_gets_404_on_user_pages() {
 
     let gets = [
         "/manage/profile".to_owned(),
-        "/manage/plugins".to_owned(),
         "/manage/addons".to_owned(),
         "/manage/fortschritt".to_owned(),
         "/manage/fortschritt?profil=2".to_owned(),
@@ -2860,7 +2859,6 @@ async fn root_gets_404_on_user_pages() {
         "/manage/sammlungen/alle-loeschen".to_owned(),
         "/manage/addons/hinzufuegen".to_owned(),
         "/manage/addons/alle-loeschen".to_owned(),
-        "/manage/plugins/hinzufuegen".to_owned(),
         "/manage/tv-einstellungen".to_owned(),
         "/manage/mobil-einstellungen".to_owned(),
         "/manage/quellen/neu".to_owned(),

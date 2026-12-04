@@ -1885,8 +1885,8 @@ struct SessionRow {
 }
 
 /// Counters of profile `requested` (profile 1 when the account has no such
-/// profile), as the Nuvio dashboard's overview shows them: plugins and
-/// add-ons of the profile whose lists apply, the rest of the profile itself.
+/// profile), as the Nuvio dashboard's overview shows them: the add-ons of
+/// the profile whose list applies, the rest of the profile itself.
 /// "Letzte App-Aktivität" is the latest activity of a Nuvio app session other
 /// than the current one (`list_my_sessions`); the dashboard's "Last Sync" is
 /// the time of its own last action, which means nothing here.
@@ -1933,11 +1933,6 @@ pub async fn overview_summary(
     let collection_count = collection_rows["collections_json"]
         .as_array()
         .map_or(0, |c| c.len() as i64);
-    let plugins_of = if profile.uses_primary_plugins {
-        1
-    } else {
-        index
-    };
     let addons_of = if profile.uses_primary_addons {
         1
     } else {
@@ -1955,11 +1950,6 @@ pub async fn overview_summary(
     // The pages show the active profile, which this one is (or becomes).
     let link = |path: &str| path.to_owned();
     let counters = vec![
-        Counter {
-            label: t.nav_plugins,
-            value: count("plugins", plugins_of),
-            href: link("/manage/plugins"),
-        },
         Counter {
             label: t.nav_addons,
             value: addon_count,

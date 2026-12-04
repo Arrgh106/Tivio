@@ -66,6 +66,10 @@ rename them. Look for `key:"appearance"` (TV) and `key:"layout",title:"Layout",s
 nine `.map()`-generated field lists and the option expressions it knows.
 Anything new raises an error rather than being guessed.
 
+Tivio has no plugins (migration 26): `convert.py` leaves out the dashboard's
+plugin field, its auto-play source option and conditions on it, and replaces
+two help texts that mention plugins (`REPLACED_EN`).
+
 ## Translations
 
 `de.json` maps every English dashboard text (section, group, field, help,

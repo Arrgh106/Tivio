@@ -241,17 +241,7 @@ async fn create_and_edit_validate_input() {
     // and switches leaves those alone.
     s.expect_rpc(
         "sync_patch_profile",
-        patch_body(
-            1,
-            "Papa",
-            "#AABBCC",
-            Value::Null,
-            Value::Null,
-            None,
-            false,
-            None,
-            false,
-        ),
+        patch_body(1, "Papa", "#AABBCC", Value::Null, None, false, None, false),
         patched(1, false),
     )
     .await;
@@ -274,7 +264,6 @@ async fn create_and_edit_validate_input() {
             1,
             "Papa 2",
             "#000000",
-            Value::Null,
             Value::Null,
             None,
             false,
@@ -915,14 +904,14 @@ async fn mount_catalog(gateway: &MockServer) {
         .await;
 }
 
-/// The body the Nuvio dashboard sends to `sync_patch_profile`.
+/// The body the Nuvio dashboard sends to `sync_patch_profile`. Tivio has no
+/// plugins (migration 26): `p_uses_primary_plugins` is always `false`.
 #[allow(clippy::too_many_arguments)]
 fn patch_body(
     index: i32,
     name: &str,
     color: &str,
     addons: Value,
-    plugins: Value,
     url: Option<&str>,
     url_provided: bool,
     id: Option<&str>,
@@ -933,7 +922,7 @@ fn patch_body(
         "p_name": name,
         "p_avatar_color_hex": color,
         "p_uses_primary_addons": addons,
-        "p_uses_primary_plugins": plugins,
+        "p_uses_primary_plugins": false,
         "p_avatar_url": url,
         "p_avatar_url_provided": url_provided,
         "p_avatar_id": id,
@@ -1035,7 +1024,6 @@ async fn catalog_avatar_is_saved_through_the_rpc_and_shown() {
             "Lea",
             "#FF8800",
             json!(false),
-            json!(true),
             None,
             true,
             Some("avatar_linear_man_purple"),
@@ -1053,6 +1041,7 @@ async fn catalog_avatar_is_saved_through_the_rpc_and_shown() {
                 ("avatar", "id:avatar_linear_man_purple"),
                 ("avatar_url", "https://ignoriert.example/x.png"),
                 ("shared", "1"),
+                // A field of an old form: ignored, Tivio has no plugins.
                 ("uses_primary_plugins", "1"),
             ],
         ))
@@ -1111,7 +1100,6 @@ async fn custom_avatar_url_must_be_https() {
             2,
             "Lea",
             "#123456",
-            Value::Null,
             Value::Null,
             Some("https://bilder.example/lea.png"),
             true,
@@ -1195,17 +1183,7 @@ async fn initials_clear_avatar_id_and_url() {
     // before the RPC, which needs the row.
     s.expect_rpc(
         "sync_patch_profile",
-        patch_body(
-            1,
-            "Papa",
-            "#AABBCC",
-            Value::Null,
-            Value::Null,
-            None,
-            true,
-            None,
-            true,
-        ),
+        patch_body(1, "Papa", "#AABBCC", Value::Null, None, true, None, true),
         patched(1, false),
     )
     .await;
@@ -1373,26 +1351,26 @@ async fn shared_setup_switches_keep_the_managed_addon_row() {
 
     let a = root(&s.state.db).await;
     let base = format!("/manage/konten/{other}/profile");
-    let save = |index: i32, addons: bool, plugins: bool| {
+    // Every save also sends the plugins switch of an old form: it is
+    // ignored, the flag stays false (Tivio has no plugins).
+    let save = |index: i32, addons: bool| {
         let mut fields = vec![
             ("name", "Name"),
             ("avatar_color", "#123456"),
             ("shared", "1"),
+            ("uses_primary_plugins", "1"),
         ];
         if addons {
             fields.push(("uses_primary_addons", "1"));
-        }
-        if plugins {
-            fields.push(("uses_primary_plugins", "1"));
         }
         a.post(&format!("{base}/{index}"), &fields)
     };
 
     // On: the switch is stored, the managed row and its key stay as they
     // are (the app just does not read them now), the page warns.
-    let response = s.send(save(2, true, true)).await;
+    let response = s.send(save(2, true)).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(shared_flags(&s.state.db, other, 2).await, (true, true));
+    assert_eq!(shared_flags(&s.state.db, other, 2).await, (true, false));
     assert_eq!(managed_rows(&s.state.db, other, 2).await, row);
     let html = body_text(s.send(a.get(&base)).await).await;
     assert!(
@@ -1401,9 +1379,9 @@ async fn shared_setup_switches_keep_the_managed_addon_row() {
     );
 
     // Off again: the same row is in place.
-    let response = s.send(save(2, false, true)).await;
+    let response = s.send(save(2, false)).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(shared_flags(&s.state.db, other, 2).await, (false, true));
+    assert_eq!(shared_flags(&s.state.db, other, 2).await, (false, false));
     assert_eq!(managed_rows(&s.state.db, other, 2).await, row);
 
     // Off while the row went missing: Tivio puts it back.
@@ -1412,15 +1390,15 @@ async fn shared_setup_switches_keep_the_managed_addon_row() {
         .execute(&s.state.db)
         .await
         .unwrap();
-    let response = s.send(save(2, false, false)).await;
+    let response = s.send(save(2, false)).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(managed_rows(&s.state.db, other, 2).await.len(), 1);
 
     // A profile without sources gets no managed row either way.
     for on in [true, false] {
-        let response = s.send(save(3, on, on)).await;
+        let response = s.send(save(3, on)).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(shared_flags(&s.state.db, other, 3).await, (on, on));
+        assert_eq!(shared_flags(&s.state.db, other, 3).await, (on, false));
         assert!(managed_rows(&s.state.db, other, 3).await.is_empty());
     }
 
@@ -1446,17 +1424,7 @@ async fn shared_setup_switches_keep_the_managed_addon_row() {
         .unwrap();
     s.expect_rpc(
         "sync_patch_profile",
-        patch_body(
-            2,
-            "Lea",
-            "#123456",
-            json!(true),
-            json!(false),
-            None,
-            false,
-            None,
-            false,
-        ),
+        patch_body(2, "Lea", "#123456", json!(true), None, false, None, false),
         patched(2, true),
     )
     .await;
@@ -1479,17 +1447,7 @@ async fn shared_setup_switches_keep_the_managed_addon_row() {
     mount_catalog(&s.gateway).await;
     s.expect_rpc(
         "sync_patch_profile",
-        patch_body(
-            2,
-            "Lea",
-            "#123456",
-            json!(false),
-            json!(false),
-            None,
-            false,
-            None,
-            false,
-        ),
+        patch_body(2, "Lea", "#123456", json!(false), None, false, None, false),
         patched(2, false),
     )
     .await;
@@ -1735,6 +1693,9 @@ async fn admin_edits_avatar_and_switches_but_cannot_set_pin() {
         "{html}"
     );
     assert!(html.contains(r#"name="uses_primary_addons""#), "{html}");
+    // Plugins were removed: no switch for profile 1's plugins.
+    assert!(!html.contains("uses_primary_plugins"), "{html}");
+    assert!(!html.contains("Plugins"), "{html}");
     assert!(
         html.contains(&format!(r#"action="{base}/2/pin-zuruecksetzen""#)),
         "{html}"
@@ -1885,12 +1846,12 @@ async fn account_menu_shows_avatar_images() {
         ])))
         .mount(&s.gateway)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/rest/v1/plugins"))
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_collections"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
         .mount(&s.gateway)
         .await;
-    let html = s.html("/manage/plugins").await;
+    let html = s.html("/manage/sammlungen").await;
     let menu = &html[html.find(r#"id="account-menu""#).unwrap()..];
     let list = &menu[menu.find("account-menu-profiles").unwrap()..];
     let list = &list[..list.find("</ul>").unwrap()];
@@ -2042,7 +2003,6 @@ async fn app_http_avatar_does_not_block_saving() {
             2,
             "Lea neu",
             "#123456",
-            Value::Null,
             Value::Null,
             None,
             false,

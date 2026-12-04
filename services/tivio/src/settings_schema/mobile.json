@@ -1766,11 +1766,6 @@
                   "value": "INSTALLED_ADDONS_ONLY",
                   "label_en": "Installed addons only",
                   "label_de": "Nur installierte Add-ons"
-                },
-                {
-                  "value": "ENABLED_PLUGINS_ONLY",
-                  "label_en": "Enabled plugins only",
-                  "label_de": "Nur aktivierte Plugins"
                 }
               ],
               "visible_when": [
@@ -1800,39 +1795,6 @@
                   "op": "ne",
                   "value": "MANUAL",
                   "default": "MANUAL"
-                },
-                {
-                  "path": "player_settings.stream_auto_play_source",
-                  "op": "ne",
-                  "value": "ENABLED_PLUGINS_ONLY",
-                  "default": "ALL_SOURCES"
-                }
-              ]
-            },
-            {
-              "path": "player_settings.stream_auto_play_selected_plugins",
-              "storage": "typed",
-              "blob_type": "string_set",
-              "type": "multi",
-              "widget": "checkboxes",
-              "label_en": "Allowed Plugins",
-              "label_de": "Erlaubte Plugins",
-              "help_en": "Leave every option clear to allow all enabled plugins.",
-              "help_de": "Nichts auswählen, um alle aktivierten Plugins zu erlauben.",
-              "default": [],
-              "runtime_options": "plugins",
-              "visible_when": [
-                {
-                  "path": "player_settings.stream_auto_play_mode",
-                  "op": "ne",
-                  "value": "MANUAL",
-                  "default": "MANUAL"
-                },
-                {
-                  "path": "player_settings.stream_auto_play_source",
-                  "op": "ne",
-                  "value": "INSTALLED_ADDONS_ONLY",
-                  "default": "ALL_SOURCES"
                 }
               ]
             },

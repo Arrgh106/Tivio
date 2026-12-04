@@ -13,8 +13,6 @@ pub(super) static ADDONS: ListKind = ListKind {
     base: "/manage/addons",
     id_prefix: "addon",
     nav: Nav::Addons,
-    manifest: true,
-    repo_type: false,
     uses_primary: |p| p.uses_primary_addons,
     texts,
 };

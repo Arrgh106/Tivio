@@ -216,8 +216,6 @@ struct PulledProfile {
     #[serde(default)]
     uses_primary_addons: Option<bool>,
     #[serde(default)]
-    uses_primary_plugins: Option<bool>,
-    #[serde(default)]
     avatar_id: Option<String>,
     #[serde(default)]
     avatar_url: Option<String>,
@@ -231,7 +229,6 @@ pub struct SyncProfile {
     pub name: String,
     pub color: String,
     pub uses_primary_addons: bool,
-    pub uses_primary_plugins: bool,
     pub avatar: super::avatar::Avatar,
 }
 
@@ -277,7 +274,6 @@ pub async fn load_profiles(api: &UserApi<'_>, t: &Texts) -> Result<Vec<SyncProfi
                 color,
                 // Profile 1 is the primary one; the switch means nothing there.
                 uses_primary_addons: p.profile_index > 1 && p.uses_primary_addons == Some(true),
-                uses_primary_plugins: p.profile_index > 1 && p.uses_primary_plugins == Some(true),
             }
         })
         .collect();
@@ -293,7 +289,6 @@ pub async fn load_profiles(api: &UserApi<'_>, t: &Texts) -> Result<Vec<SyncProfi
                 name,
                 color: crate::db::DEFAULT_AVATAR_COLOR.to_owned(),
                 uses_primary_addons: false,
-                uses_primary_plugins: false,
             },
         );
     }

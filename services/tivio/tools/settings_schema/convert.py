@@ -35,6 +35,26 @@ def num(v):
     return v
 
 
+# Tivio has no plugins (migration 26): the dashboard's plugin field
+# (runtime options "plugins"), its source option ENABLED_PLUGINS_ONLY and
+# conditions on it are left out, and two help texts that mention plugins
+# are replaced (English source text -> Tivio's English text; de.json has the
+# German one).
+PLUGINS_ONLY = "ENABLED_PLUGINS_ONLY"
+REPLACED_EN = {
+    "Auto-play can use both installed addons and enabled plugins.":
+        "Auto-play can use every available source.",
+    "Full settings, layout controls, catalog order, collections, plug-ins, and diagnostics.":
+        "Full settings, layout controls, catalog order, collections, and diagnostics.",
+    "Full settings, layout controls, catalog order, collections, plugins, and diagnostics.":
+        "Full settings, layout controls, catalog order, collections, and diagnostics.",
+}
+
+
+def en(text):
+    return REPLACED_EN.get(text, text)
+
+
 def visible(expr):
     """`e=>!!e("f","k",!1)&&"V"===e(...)` -> list of conditions."""
     body = expr.split("=>", 1)[1]
@@ -47,8 +67,9 @@ def visible(expr):
             continue
         m = re.fullmatch(r'"([^"]*)"(===|!==)e\("(\w+)","(\w+)",(!0|!1|"[^"]*")\)', term)
         if m:
-            conds.append({"path": f"{m[3]}.{m[4]}", "op": "eq" if m[2] == "===" else "ne",
-                          "value": m[1], "default": lit(m[5])})
+            if m[1] != PLUGINS_ONLY:
+                conds.append({"path": f"{m[3]}.{m[4]}", "op": "eq" if m[2] == "===" else "ne",
+                              "value": m[1], "default": lit(m[5])})
             continue
         raise ValueError(term)
     return conds
@@ -143,10 +164,12 @@ def options(raw, field):
         out.append({k: num(v) for k, v in o.items()})
     res = []
     for o in out:
+        if o["value"] == PLUGINS_ONLY:
+            continue
         opt = {"value": o["value"], "label_en": o["label"], "label_de": tr(o["label"]) if not re.fullmatch(r"\d+s", str(o["label"])) else o["label"].replace("s", " s")}
         if o.get("description"):
-            opt["help_en"] = o["description"]
-            opt["help_de"] = tr(o["description"])
+            opt["help_en"] = en(o["description"])
+            opt["help_de"] = tr(en(o["description"]))
         if o.get("color"):
             opt["color"] = o["color"]
         if o.get("supporterOnly"):
@@ -181,8 +204,8 @@ def convert_field(f, platform, excluded, stats):
     out["label_en"] = f["title"]
     out["label_de"] = tr(f["title"])
     if f.get("description"):
-        out["help_en"] = f["description"]
-        out["help_de"] = tr(f["description"])
+        out["help_en"] = en(f["description"])
+        out["help_de"] = tr(en(f["description"]))
     default = num(f.get("defaultValue"))
     out["default"] = default
     for k in ("min", "max", "step"):
@@ -251,6 +274,8 @@ def convert(platform, var):
         for g in sec["groups"]:
             fields = []
             for f in g["fields"]:
+                if f.get("runtimeOptions") == "plugins":
+                    continue
                 if "$spread" in f:
                     sp = f["$spread"]
                     sp = sp[0] if isinstance(sp, list) else sp

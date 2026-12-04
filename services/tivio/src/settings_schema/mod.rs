@@ -340,8 +340,6 @@ pub enum Validate {
 pub enum RuntimeOptions {
     /// Names of the profile's enabled add-ons.
     Addons,
-    /// Names of the profile's enabled plugins.
-    Plugins,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1143,8 +1141,9 @@ mod tests {
                 "benachrichtigungen"
             ]
         );
-        assert_eq!(tv().fields().count(), 153);
-        assert_eq!(mobile().fields().count(), 148);
+        // Without the plugin field of the dashboard (migration 26).
+        assert_eq!(tv().fields().count(), 152);
+        assert_eq!(mobile().fields().count(), 147);
     }
 
     #[test]

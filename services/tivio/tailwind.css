@@ -468,7 +468,7 @@
     @apply text-sm font-semibold;
   }
   .overview-stats {
-    @apply grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6;
+    @apply grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5;
   }
   .stat-link {
     @apply flex h-full min-w-0 flex-col rounded-tile bg-card px-3 py-[1.125rem] text-left transition-colors hover:bg-raised;

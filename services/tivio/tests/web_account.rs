@@ -715,6 +715,12 @@ async fn advanced_shows_the_danger_zone() {
     );
     assert!(html.contains("Gefahrenbereich"), "{html}");
     assert!(html.contains("Konto endgültig löschen"), "{html}");
+    assert!(
+        html.contains("alle synchronisierten Add-ons, Sammlungen"),
+        "{html}"
+    );
+    // Plugins were removed (migration 26).
+    assert!(!html.contains("Plugin"), "{html}");
     assert!(html.contains("popovertarget=\"konto-loeschen\""), "{html}");
     assert!(html.contains(&s.email), "{html}");
     assert!(
