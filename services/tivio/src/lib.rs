@@ -21,6 +21,7 @@ pub mod session;
 pub mod settings_schema;
 pub mod sync_api;
 pub mod time;
+pub mod tivio_keys;
 pub mod tmdb;
 pub mod web;
 

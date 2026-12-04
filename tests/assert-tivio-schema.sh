@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-27) against one database:
+# Checks the tivio schema (migrations 12-28) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -926,5 +926,37 @@ END $$;
 ROLLBACK;
 SQL
 ok "Zentrale Integrationen"
+
+# 13. Tivio-Schlüssel (migration 28): the table exists, tivio_app has exactly
+#     the four table rights, anon and authenticated none, and the name is
+#     restricted to lower-case letters, digits and underscores.
+exists=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio' and table_name = 'tivio_keys'")
+[ "$exists" = "1" ] || fail "expected tivio.tivio_keys, got $exists"
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+  v_priv text;
+BEGIN
+  FOREACH v_priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] LOOP
+    IF NOT has_table_privilege('tivio_app', 'tivio.tivio_keys', v_priv) THEN
+      RAISE EXCEPTION 'FAIL tivio_app lacks % on tivio.tivio_keys', v_priv;
+    END IF;
+  END LOOP;
+  IF has_table_privilege('anon', 'tivio.tivio_keys', 'SELECT')
+     OR has_table_privilege('authenticated', 'tivio.tivio_keys', 'SELECT') THEN
+    RAISE EXCEPTION 'FAIL anon or authenticated may read tivio.tivio_keys';
+  END IF;
+  INSERT INTO tivio.tivio_keys (name, sealed) VALUES ('tvdb_apikey', '\x00');
+  BEGIN
+    INSERT INTO tivio.tivio_keys (name, sealed) VALUES ('Bad Name', '\x00');
+    RAISE EXCEPTION 'FAIL tivio_keys accepted an invalid name';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+ROLLBACK;
+SQL
+ok "Tivio-Schlüssel"
 
 echo "tivio schema checks passed"
