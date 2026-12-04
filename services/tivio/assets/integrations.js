@@ -34,6 +34,13 @@
       tabs[i].classList.toggle("settings-tab-active", on);
       panel(ids[i]).hidden = !on;
       if (on && focus) tabs[i].focus();
+      // On phones the strip scrolls: keep the active tab in sight.
+      if (on) {
+        var strip = nav.getBoundingClientRect();
+        var box = tabs[i].getBoundingClientRect();
+        if (box.right > strip.right) nav.scrollLeft += box.right - strip.right;
+        else if (box.left < strip.left) nav.scrollLeft -= strip.left - box.left;
+      }
     }
     if (form) {
       form.setAttribute("action", base + "#" + id);

@@ -1528,6 +1528,9 @@
   .int-access-usage {
     @apply mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted;
   }
+  .int-access-help {
+    @apply mt-2 text-xs leading-relaxed text-muted;
+  }
   .int-access-keys {
     @apply min-w-0 max-w-xl space-y-4;
   }
@@ -1582,23 +1585,33 @@
   .int-summary {
     @apply min-w-0 basis-full pl-10 text-[0.8125rem] text-muted sm:ml-auto sm:basis-auto sm:truncate sm:pl-2 sm:text-right;
   }
-  /* One column of rows, each about 48px: the label left, the control right;
-     in a narrow card the control goes below the label, still right. */
+  /* One column of rows, each about 48px: the label left, the control right
+     on the same line; the control wraps below (still right) only when the
+     label really does not fit. In a narrow card a choice list takes its own
+     line at full width. */
   .int-rows .setting-row {
-    @apply min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-2 py-1.5;
+    @apply flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 py-1.5;
+  }
+  .int-rows .setting-row > :first-child {
+    flex: 1 1 8rem;
   }
   .int-rows .setting-row > :last-child {
-    @apply justify-self-end;
+    @apply ml-auto shrink-0;
   }
   .int-rows .field-select {
     @apply w-auto min-w-44 max-w-64;
   }
-  @container (width < 25rem) {
-    .int-rows .setting-row {
-      @apply grid-cols-1;
+  @container (width < 22rem) {
+    .int-rows .setting-row:has(.field-select) > :last-child {
+      @apply basis-full;
+    }
+    .int-rows .field-select {
+      @apply w-full max-w-none;
     }
   }
-  /* "Abweichungen": a profile per group of rows, one row per integration. */
+  /* "Abweichungen": a profile per group of rows, one row per integration;
+     on phones each profile is a block (who, then integration and what
+     differs per line, then the button), so nothing scrolls sideways. */
   .int-deviations td {
     @apply border-b-0 align-middle;
   }
@@ -1607,87 +1620,45 @@
     @apply border-t border-line-soft;
   }
   .int-deviation-who {
-    @apply min-w-44 max-w-72 break-words text-soft;
+    @apply min-w-44 max-w-72 text-soft;
+    overflow-wrap: anywhere;
   }
-
-  /* ---- Devices and advanced ---- */
-  .device-panel {
-    @apply overflow-hidden rounded-2xl bg-surface;
+  .int-deviation-integration {
+    @apply whitespace-nowrap font-semibold text-fg;
   }
-  .device-head {
-    @apply flex items-center justify-between gap-4 px-4 py-3.5 sm:px-5;
+  .int-deviation-values {
+    @apply min-w-32;
+    overflow-wrap: anywhere;
   }
-  .device-list {
-    @apply divide-y divide-line-soft;
+  .int-deviation-reset {
+    @apply whitespace-nowrap text-right;
   }
-  .device-row {
-    @apply flex flex-col gap-4 px-4 py-5 sm:flex-row sm:items-center sm:px-5;
-  }
-  .device-row-current {
-    @apply bg-emerald-500/[0.045] dark:bg-emerald-400/[0.055];
-  }
-  .device-icon {
-    @apply grid size-11 shrink-0 place-items-center rounded-xl bg-fg/[0.035] text-fg/55 dark:bg-white/[0.045];
-  }
-  .device-row-current .device-icon {
-    @apply bg-emerald-500/10 text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-300;
-  }
-  .device-badge {
-    @apply inline-flex items-center gap-1.5 rounded-full bg-emerald-600/10 px-2 py-1 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-300;
-  }
-  .device-badge-dot {
-    @apply size-1.5 rounded-full bg-emerald-500;
-  }
-  .device-hint {
-    @apply flex gap-3 rounded-card bg-surface px-4 py-3.5 text-xs leading-relaxed text-muted;
-  }
-  .btn-revoke {
-    @apply inline-flex min-h-9 cursor-pointer items-center justify-center self-start whitespace-nowrap rounded-lg border border-red-600/20 bg-transparent px-3 py-2 text-xs font-semibold text-red-700 transition-colors hover:border-red-600/35 hover:bg-red-500/[0.06] disabled:cursor-not-allowed disabled:opacity-45 dark:border-red-400/20 dark:text-red-300 dark:hover:border-red-300/35 dark:hover:bg-red-400/10;
-  }
-  .btn-revoke-lg {
-    @apply rounded-xl px-4 py-2.5 text-sm;
-  }
-  /* „Erweitert“ (Nuvio's account cards): one card per action, its form
-     unfolding inside (<details>; the button hides while it is open). */
-  .account-cards {
-    @apply flex max-w-2xl flex-col gap-4;
-  }
-  .account-card {
-    @apply rounded-2xl bg-surface p-5 sm:p-6;
-  }
-  .account-card-title {
-    @apply text-base font-semibold text-fg;
-  }
-  .account-card-text {
-    @apply mt-1 text-sm leading-relaxed text-muted;
-  }
-  .account-fold {
-    @apply mt-4;
-  }
-  .account-fold-toggle {
-    @apply list-none;
-  }
-  .account-fold-toggle::-webkit-details-marker {
-    display: none;
-  }
-  .account-fold[open] > .account-fold-toggle {
-    @apply hidden;
-  }
-  .account-form {
-    @apply space-y-5 border-t border-line-soft pt-5;
-  }
-  .account-form-actions {
-    @apply flex flex-wrap justify-end gap-2 pt-1;
-  }
-  .field-error {
-    @apply mt-1.5 text-[0.8125rem] font-medium text-danger;
-  }
-  .account-form .field-input[aria-invalid="true"] {
-    @apply border-danger;
-  }
-  /* Reddish like Nuvio's danger zone, from the theme's danger colours. */
-  .danger-zone {
-    @apply border border-danger/20 bg-danger-bg;
+  @media (width < 40rem) {
+    .int-deviations,
+    .int-deviations thead {
+      @apply block;
+    }
+    .int-deviations thead {
+      @apply sr-only;
+    }
+    .int-deviation {
+      @apply grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 px-4 py-3.5;
+    }
+    .int-deviation tr {
+      display: contents;
+    }
+    .int-deviations .int-deviation td {
+      @apply block border-0 p-0;
+    }
+    .int-deviation-who {
+      @apply col-span-full min-w-0 max-w-none pb-1;
+    }
+    .int-deviation-values {
+      @apply min-w-0;
+    }
+    .int-deviation-reset {
+      @apply order-last col-span-full pt-2 text-left;
+    }
   }
 }
 

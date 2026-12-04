@@ -48,6 +48,7 @@
         <div class="int-access-brand">
           {%- include "service_brand.html" %}
           <p class="int-access-usage">{{ group.usage }}{% if let Some(badge) = group.badge %}<span class="fixed-badge">{{ badge }}</span>{% endif %}</p>
+          {% if let Some(help) = group.help %}<p class="int-access-help">{{ help }}</p>{% endif %}
         </div>
         <div class="int-access-keys">
           {% for f in group.keys %}
@@ -67,7 +68,6 @@
           </div>
           {% if let Some(hint) = test.hint %}<p class="field-hint">{{ hint }}</p>{% endif %}
           {% endif %}
-          {% if let Some(help) = group.help %}<p class="field-hint">{{ help }}</p>{% endif %}
         </div>
       </div>
       {% endfor %}
@@ -137,9 +137,9 @@
         {% for l in r.lines %}
         <tr data-deviation="{{ l.target }}">
           {% if loop.first %}<td class="int-deviation-who" rowspan="{{ r.lines.len() }}"><span class="font-semibold text-fg">{{ r.account }}</span> · {{ r.profile }}</td>{% endif %}
-          <td class="whitespace-nowrap">{{ l.integration }}</td>
-          <td class="min-w-32 break-words">{{ l.values }}</td>
-          {% if loop.first %}<td class="whitespace-nowrap text-right" rowspan="{{ r.lines.len() }}"><button type="button" class="btn" popovertarget="{{ r.dialog }}">{{ t.integrations_reset_one }}</button></td>{% endif %}
+          <td class="int-deviation-integration">{{ l.integration }}</td>
+          <td class="int-deviation-values">{{ l.values }}</td>
+          {% if loop.first %}<td class="int-deviation-reset" rowspan="{{ r.lines.len() }}"><button type="button" class="btn" popovertarget="{{ r.dialog }}">{{ t.integrations_reset_one }}</button></td>{% endif %}
         </tr>
         {% endfor %}
       </tbody>
