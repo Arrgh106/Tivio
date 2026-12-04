@@ -129,8 +129,11 @@
       var field = fields[i];
       var parts = secretParts(field);
       field.classList.add("is-enhanced");
-      // Typed into before (back/forward cache): keep the input open.
+      // Typed into before (back/forward cache): keep the input open. A key
+      // the server refused comes rendered open (is-editing).
       if (parts.input && parts.input.value !== "") field.classList.add("is-editing");
+      var change = field.querySelector("[data-secret-change]");
+      if (change) change.setAttribute("aria-expanded", field.classList.contains("is-editing") ? "true" : "false");
       if (parts.remove && parts.box) {
         parts.remove.setAttribute("aria-pressed", parts.box.checked ? "true" : "false");
       }
@@ -182,7 +185,15 @@
   }
 
   document.addEventListener("input", function (event) {
-    if (event.target.closest && event.target.closest("#settings-form")) update();
+    if (!event.target.closest || !event.target.closest("#settings-form")) return;
+    // A new key typed in replaces the stored one: no longer to be removed
+    // (removing wins on the server and would drop it silently).
+    var secret = event.target.closest("[data-secret]");
+    if (secret && event.target.value) {
+      var box = secretParts(secret).box;
+      if (box) box.checked = false;
+    }
+    update();
   });
   document.addEventListener("change", function (event) {
     if (event.target.closest && event.target.closest("#settings-form")) update();
@@ -208,6 +219,8 @@
         return;
       }
       if (event.target.closest("[data-secret-cancel]")) {
+        // Only leaves the input: a removal mark dropped by "Ändern" stays
+        // dropped (intended; "Entfernen" sets it again).
         closeSecret(secret);
         var change = secret.querySelector("[data-secret-change]");
         if (change) change.focus();

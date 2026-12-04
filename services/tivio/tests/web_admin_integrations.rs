@@ -624,6 +624,17 @@ async fn stored_key_shows_only_its_last_four() {
     let display = &display[..display.find("</p>").unwrap()];
     assert!(!display.contains(PIN), "{display}");
 
+    // A refused new key: the stored field comes back opened.
+    let (status, refused, _) = ctx.save(&[("k:tmdb", "neu\u{7}schl")]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let tmdb = row_of(&refused, "tmdb");
+    assert!(
+        tmdb.contains(r#"class="secret-field is-editing" data-secret data-secret-stored"#),
+        "{tmdb}"
+    );
+    assert!(tmdb.contains(r#"aria-invalid="true""#), "{tmdb}");
+    assert!(row_of(&html, "tmdb").contains(r#"class="secret-field" data-secret"#));
+
     // In English.
     let (_, en, _) = send(
         &ctx.app,
@@ -751,8 +762,6 @@ async fn menu_has_integrations_after_requests() {
     ctx.done().await;
 }
 
-/// The HTML of setting or key `name` between the previous and the next
-/// item of the form (label, marks and inputs).
 /// The row of the setting `name` alone: from its `feld` input to the next.
 fn row_of<'a>(html: &'a str, name: &str) -> &'a str {
     let feld = format!(r#"name="feld" value="{name}""#);
@@ -765,6 +774,8 @@ fn row_of<'a>(html: &'a str, name: &str) -> &'a str {
     &html[at..end]
 }
 
+/// The HTML of setting or key `name` between the previous and the next
+/// item of the form (label, marks and inputs).
 fn item_of<'a>(html: &'a str, name: &str) -> &'a str {
     let feld = format!(r#"name="feld" value="{name}""#);
     let at = html
