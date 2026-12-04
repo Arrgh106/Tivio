@@ -2,7 +2,7 @@
 //! `POST /manage/profile/{index}/kopieren` copies settings of another
 //! profile of the own account into profile `index` (the target).
 //!
-//! - Schlüssel: the access keys of the Services page (TMDB, MDBList, Anime
+//! - Schlüssel: the integrations' access keys (TMDB, MDBList, Anime
 //!   Skip, IntroDB; never Trakt or other sign-ins) go from the source to the
 //!   target's credential rows (`sync_push_provider_credentials`); without
 //!   "überschreiben" only where the target has none. A key counts as present
@@ -43,7 +43,7 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 
 use super::profiles::{self, ProfileIndex, Scope};
-use super::services::{key_definition, stored_key};
+use super::service_cards::{key_definition, stored_key};
 use super::settings::{KeyChange, Snapshot, push_keys};
 use super::sync::{self, UserApi};
 use crate::AppState;

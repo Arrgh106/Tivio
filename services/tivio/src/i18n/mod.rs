@@ -62,7 +62,7 @@ pub struct Texts {
     pub nav_watched: &'static str,
     pub nav_tv_settings: &'static str,
     pub nav_mobile_settings: &'static str,
-    pub nav_services: &'static str,
+    pub nav_tracking: &'static str,
     pub nav_devices: &'static str,
     pub nav_advanced: &'static str,
     pub sync_refresh: &'static str,
@@ -715,18 +715,15 @@ pub struct Texts {
     pub settings_diag_object_many: &'static str,
     /// Values beyond the listed ones (`{n}`).
     pub settings_diag_more: &'static str,
-    /// Services page: subtitle (`{name}`: profile), tabs, marks beside a
-    /// setting, the TMDB key note, a device without snapshot, a conflict
-    /// (`{devices}`: the devices not saved).
-    pub services_subtitle: &'static str,
-    pub services_integrations: &'static str,
-    pub services_tracking: &'static str,
+    /// Tracking page (`services_*` also Root's integrations): subtitle
+    /// (`{name}`: profile), marks beside a setting, the TMDB key note, a
+    /// device without snapshot, a conflict (`{devices}`: the devices not
+    /// saved).
+    pub tracking_subtitle: &'static str,
     pub services_tv_only: &'static str,
     pub services_phone_only: &'static str,
     pub services_key_all_profiles: &'static str,
     pub services_key_all_profiles_hint: &'static str,
-    pub services_keys_all_failed: &'static str,
-    pub services_key_nothing_stored: &'static str,
     pub services_tv_differs: &'static str,
     pub services_tmdb_note: &'static str,
     pub services_no_snapshot_tv: &'static str,

@@ -1,6 +1,7 @@
-//! Which settings the "Services" page edits for TV and mobile at once
-//! (`services.json`): access keys and settings by path in `tv.json` /
-//! `mobile.json`, grouped under "Integrationen" and "Tracking".
+//! Which settings Tivio edits for TV and mobile at once (`services.json`):
+//! access keys and settings by path in `tv.json` / `mobile.json`, grouped
+//! under "Integrationen" (Root's standards, `/manage/verwaltung/integrationen`)
+//! and "Tracking" (the account's Tracking page, `/manage/tracking`).
 //!
 //! These settings, and everything about Debrid, are no longer shown on the
 //! TV and mobile settings pages ([`moved`], [`hidden_category`]).
@@ -32,7 +33,7 @@ use serde_json::Value;
 use super::{Choice, CondOp, Credential, Field, Kind, Platform, Widget, coerce, scalar_text};
 use crate::i18n::Lang;
 
-/// A category of the Services page.
+/// A section of `services.json`: the page it is edited on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Integrations,
@@ -78,7 +79,7 @@ pub struct Look {
     pub compact: bool,
 }
 
-/// A condition on another setting of the Services page (its `id`), in the
+/// A condition on another setting of `services.json` (its `id`), in the
 /// form of its [`ServiceSetting::shown_field`].
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -449,7 +450,7 @@ fn load(source: &'static str) -> Vec<(Section, Vec<ServiceGroup>)> {
     sections
 }
 
-/// The Services page's categories with their groups, in page order.
+/// The sections with their groups, in page order.
 pub fn sections() -> &'static [(Section, Vec<ServiceGroup>)] {
     &SECTIONS
 }
@@ -517,7 +518,7 @@ pub fn to_platform(s: &ServiceSetting, p: Platform, shown: &Value) -> Option<Val
     })
 }
 
-/// The snapshot paths of `platform` the Services page edits.
+/// The snapshot paths of `platform` that `services.json` edits.
 static ON_SERVICES: LazyLock<[HashSet<&'static str>; 2]> = LazyLock::new(|| {
     [
         services_paths(Platform::Tv),
@@ -543,12 +544,12 @@ fn index(p: Platform) -> usize {
     }
 }
 
-/// Whether `path` of `p`'s snapshot is edited on the Services page.
+/// Whether `path` of `p`'s snapshot is edited via `services.json`.
 pub fn on_services(p: Platform, path: &str) -> bool {
     ON_SERVICES[index(p)].contains(path)
 }
 
-/// Whether `path` is edited under Services (or is Debrid, which Tivio no
+/// Whether `path` is edited via `services.json` (or is Debrid, which Tivio no
 /// longer offers) and must not appear on the TV/mobile page of `p`.
 pub fn moved(p: Platform, path: &str) -> bool {
     path.starts_with("debrid_settings.")

@@ -4,17 +4,17 @@
 //! ([`crate::integrations`]), the profiles keeping own values and putting
 //! them back on the standards.
 //!
-//! The form looks like the integrations of the Services page (groups,
-//! subheadings, "nur TV"/"nur Handy", sub-settings shown live by
-//! `settings-form.js`) and shares its card and condition code
-//! ([`super::services::group_card`], [`super::services::item_conditions`]).
+//! The form looks like the Tracking page (groups, subheadings, "nur
+//! TV"/"nur Handy", sub-settings shown live by `settings-form.js`) and
+//! shares its card and condition code ([`super::service_cards::group_card`],
+//! [`super::service_cards::item_conditions`]).
 //! Every value has the state "nicht festgelegt (App entscheidet)" besides
 //! its values, so each setting is a choice list (`-`: not set; an on/off
 //! setting `true` / empty, so the live conditions read it as the switch).
 //! A setting that is not set satisfies every condition on it: the app
 //! decides, so its sub-settings stay in reach.
 //!
-//! Access keys are write-only as on the Services page: "hinterlegt",
+//! Access keys are write-only: "hinterlegt",
 //! "nicht lesbar" (sealed with another secret: not handed out, to be
 //! entered again or removed) or not set; never shown, logged or audited.
 //!
@@ -38,7 +38,7 @@ use serde_json::{Value, json};
 
 use super::admin::{Admin, internal};
 use super::layout::{self, Nav};
-use super::services::{group_card, item_conditions, key_definition};
+use super::service_cards::{group_card, item_conditions, key_definition};
 use super::settings::{
     Cond, FieldView, GroupView, KeyChange, OptionView, Shown, Submitted, column_split, dom_id,
     key_change, message,

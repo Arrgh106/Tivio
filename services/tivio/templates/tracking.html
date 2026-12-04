@@ -31,14 +31,6 @@
 <p role="status" class="alert-ok">{{ notice }}</p>
 {% endif %}
 
-<div class="settings-bar">
-  <nav id="settings-tabs" aria-label="{{ t.settings_categories }}" class="settings-tabs">
-    {% for c in categories %}
-    <a href="{{ c.href }}" class="settings-tab{% if c.active %} settings-tab-active{% endif %}"{% if c.active %} aria-current="page"{% endif %}>{{ c.label }}</a>
-    {% endfor %}
-  </nav>
-</div>
-
 <form id="settings-form" method="post" action="{{ action }}" class="settings-form"{% if edited %} data-unsaved-initial="1"{% endif %}>
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="stand_tv" value="{{ stand_tv }}">

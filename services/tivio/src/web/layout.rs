@@ -31,9 +31,9 @@ pub enum Nav {
     Library,
     Collections,
     Watched,
+    Tracking,
     TvSettings,
     MobileSettings,
-    Services,
     Sources,
     AdminOverview,
     AdminAccounts,
@@ -117,9 +117,10 @@ fn groups(t: &'static Texts, is_root: bool, active: Nav) -> Vec<NavGroup> {
             links: vec![
                 link(Nav::Addons, "/manage/addons", t.nav_addons),
                 link(Nav::Progress, "/manage/fortschritt", t.nav_progress),
+                link(Nav::Watched, "/manage/gesehen", t.nav_watched),
                 link(Nav::Library, "/manage/bibliothek", t.nav_library),
                 link(Nav::Collections, "/manage/sammlungen", t.nav_collections),
-                link(Nav::Watched, "/manage/gesehen", t.nav_watched),
+                link(Nav::Tracking, "/manage/tracking", t.nav_tracking),
             ],
         },
         NavGroup {
@@ -136,7 +137,6 @@ fn groups(t: &'static Texts, is_root: bool, active: Nav) -> Vec<NavGroup> {
                     "/manage/mobil-einstellungen",
                     t.nav_mobile_settings,
                 ),
-                link(Nav::Services, "/manage/services", t.nav_services),
             ],
         },
         NavGroup {

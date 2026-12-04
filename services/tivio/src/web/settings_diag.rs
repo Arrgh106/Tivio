@@ -1,18 +1,19 @@
 //! „Sync-Diagnose“ below the TV and mobile settings (like the Nuvio
 //! dashboard's "Sync diagnostics"): the values of the device's snapshot this
-//! page does not edit and that are not edited on the Services page either,
+//! page does not edit and that are not edited on Tracking or Root's
+//! integrations either,
 //! read-only. Saving keeps them as stored (see [`schema::apply`]).
 //!
 //! Listed are
 //! - keys the schema does not know (newer app versions, unknown features),
-//! - settings the schema knows but this page no longer offers and Services
-//!   does not edit (Debrid, see [`services::moved`]),
+//! - settings the schema knows but this page no longer offers and the
+//!   `services.json` pages do not edit (Debrid, see [`services::moved`]),
 //! - settings the page shows read-only (`readonly`).
 //!
 //! Not listed: settings the page edits (shown or hidden by a condition),
 //! settings written along with them (`also`, `also_scaled`,
 //! `also_by_value`: the editor overwrites them), settings and access keys
-//! edited on Services ([`services::on_services`]), and `version`.
+//! of `services.json` ([`services::on_services`]), and `version`.
 //!
 //! The snapshot's storage forms are read as in [`crate::settings_schema`]:
 //! typed entries show their `value`, payload features (JSON text) their
@@ -344,7 +345,7 @@ fn written_along(platform: Platform, schema: &'static Schema) -> HashSet<&'stati
 }
 
 /// Whether `setting` is edited by this page (or written along) or on the
-/// Services page.
+/// Tracking page or Root's integrations.
 fn covered(platform: Platform, schema: &Schema, written: &HashSet<&str>, setting: &str) -> bool {
     services::on_services(platform, setting)
         || written.contains(setting)
@@ -710,7 +711,7 @@ mod tests {
         });
         let e = entries(Platform::Tv, &blob, de(), Lang::De).entries;
         let paths: Vec<&str> = e.iter().map(|e| e.path.as_str()).collect();
-        // Edited here, written along, or on Services: not listed.
+        // Edited here, written along, or in `services.json`: not listed.
         for gone in [
             "theme_settings.selected_theme",
             "layout_settings.has_chosen_layout",

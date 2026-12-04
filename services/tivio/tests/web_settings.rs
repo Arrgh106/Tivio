@@ -886,7 +886,7 @@ async fn tv_page_has_no_integrations() {
         }
         assert!(!html.contains(MOVED_HINT), "{html}");
         assert!(
-            !html.contains(r#"href="/manage/services?profil=1" class="text-link"#),
+            !html.contains(r#"href="/manage/tracking?profil=1" class="text-link"#),
             "{html}"
         );
     }

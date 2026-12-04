@@ -14,14 +14,16 @@
 //! stored value and writes only the changed ones into it (see
 //! [`crate::settings_schema::apply`]); all other content stays as stored.
 //! The settings and their definitions are in [`crate::settings_schema`].
-//! Integrations and tracking are edited under Services for both devices at
-//! once, and Debrid is no longer offered: those settings
+//! Integrations are Root's standards ([`super::admin_integrations`]) and
+//! tracking is edited on the Tracking page ([`super::tracking`]), both for
+//! the two devices at once, and Debrid is no longer offered: those settings
 //! ([`services::moved`]) and the categories made only of them
 //! ([`services::hidden_category`]) are neither shown, nor found by the
 //! search, nor saved here. An old link to such a category shows the first
 //! one.
 //! Below the cards a closed „Sync-Diagnose“ lists, read-only, the values of
-//! the device's snapshot that neither this page nor Services edits (see
+//! the device's snapshot that neither this page, Tracking nor Root's
+//! integrations edit (see
 //! [`settings_diag`]).
 //! Everything works without JavaScript: option tiles are radio buttons,
 //! switches are checkboxes, one form per page.
@@ -36,11 +38,12 @@
 //! on the dashboard: `sync_pull_provider_credentials {p_profile_id}`,
 //! `sync_push_provider_credentials {p_profile_id, p_credentials:
 //! [{provider, credential_json: {api_key|client_id}}], p_origin_client_id}`.
-//! They are edited on the Services page ([`super::services`]), write-only:
-//! the page shows only whether one is stored, an empty input keeps it,
-//! "Entfernen" pushes an empty value like the dashboard (ruling R43;
-//! `sync_delete_provider_credentials` is not used). The form reading, rows,
-//! key handling and snapshot writing here are shared with that page.
+//! Root sets them for every profile ([`super::admin_integrations`]),
+//! write-only: a page shows only whether one is stored, an empty input
+//! keeps it, "Entfernen" removes it (ruling R43;
+//! `sync_delete_provider_credentials` is not used). The form reading, rows
+//! and snapshot writing here are shared with the Tracking page and Root's
+//! integrations.
 //! Like the dashboard, a save moves keys that older apps still mirror in the
 //! snapshot into credential rows (`sync_seed_provider_credentials`, which
 //! only adds missing rows) and writes the snapshot without them.
@@ -141,7 +144,7 @@ impl View {
 
 /// A submitted form: `stand`, the rendered settings (`feld`, repeated) and
 /// their values (`f:<name>`, repeated for lists); the name is the path here
-/// and the setting id or key provider on the Services page.
+/// and the setting id or key provider on the pages built from `services.json`.
 /// The values shown when the form was rendered travel along as `o:<name>`,
 /// so a conflict can tell the user's changes from the rest. Access keys come
 /// as `k:<name>` (write-only) and `entfernen` (remove).
@@ -153,7 +156,8 @@ pub(super) struct Submitted {
     pub(super) originals: HashMap<String, Vec<String>>,
     pub(super) keys: HashMap<String, String>,
     pub(super) remove: Vec<String>,
-    /// `alle`: access keys to apply to every profile (Services page).
+    /// `alle`: access keys to apply to every profile (offered by no page
+    /// since Services was split up).
     pub(super) all_profiles: Vec<String>,
     /// `uebernehmen`: apply the changes onto the current state for review.
     pub(super) action: String,
@@ -297,7 +301,8 @@ impl<'a> Ctx<'a> {
         self.page.lang
     }
 
-    /// Whether this page offers `field` (it has not moved to Services).
+    /// Whether this page offers `field` (it has not moved to Tracking or
+    /// Root's integrations).
     fn offers(&self, field: &Field) -> bool {
         !services::moved(self.platform, &field.path)
     }
@@ -366,7 +371,7 @@ impl<'a> Ctx<'a> {
         let mut changes: Vec<(&Field, Value)> = Vec::new();
         let mut errors = HashMap::new();
         for path in &submitted.fields {
-            // Settings and access keys under Services are not saved here.
+            // Settings and access keys of `services.json` are not saved here.
             let Some(field) = self.schema.field(path).filter(|f| self.offers(f)) else {
                 continue;
             };
@@ -507,7 +512,7 @@ impl<'a> Ctx<'a> {
         let query = view.query();
         let lowered = query.as_deref().map(str::to_lowercase);
         // An unknown or hidden category (an old link to one that moved to
-        // Services) shows the first one.
+        // Tracking or Root's integrations) shows the first one.
         let active = view
             .kategorie
             .as_deref()
@@ -993,7 +998,8 @@ pub(super) struct Row<'a> {
     pub(super) note: Option<&'static str>,
     /// A small mark beside the label.
     pub(super) badge: Option<&'static str>,
-    /// An access key that can be applied to every profile (Services page).
+    /// An access key that can be applied to every profile (offered by no
+    /// page since Services was split up).
     pub(super) all_profiles: bool,
     /// … and the user ticked that (a form shown again).
     pub(super) all_checked: bool,
@@ -1397,13 +1403,13 @@ pub(super) struct GroupView {
     pub(super) help: Option<&'static str>,
     pub(super) parts: Vec<PartView>,
     /// The provider's logo (inline SVG) shown instead of the label, which
-    /// stays for screen readers (Services page).
+    /// stays for screen readers (`services.json` pages).
     pub(super) logo: Option<&'static str>,
-    /// A symbol (inline SVG) before the label (Services page).
+    /// A symbol (inline SVG) before the label (`services.json` pages).
     pub(super) icon: Option<&'static str>,
-    /// URL of a logo file shown before the label (Services page).
+    /// URL of a logo file shown before the label (`services.json` pages).
     pub(super) image: Option<String>,
-    /// Letters of a neutral badge before the label (Services page).
+    /// Letters of a neutral badge before the label (`services.json` pages).
     pub(super) monogram: Option<&'static str>,
     /// Every setting in it is hidden.
     pub(super) hidden: bool,

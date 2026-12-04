@@ -18,7 +18,7 @@ pub mod nav_count;
 pub mod origin;
 mod profile_copy;
 pub mod profiles;
-pub mod services;
+mod service_cards;
 pub mod settings;
 mod settings_diag;
 pub mod setup;
@@ -26,6 +26,7 @@ pub mod sources;
 pub mod sync;
 pub mod sync_data;
 pub mod sync_list;
+pub mod tracking;
 
 use axum::extract::{FromRequestParts, Path};
 use axum::http::request::Parts;
@@ -58,7 +59,7 @@ pub fn routes() -> Router<AppState> {
         .merge(sync_data::routes())
         .merge(collections::routes())
         .merge(settings::routes())
-        .merge(services::routes())
+        .merge(tracking::routes())
         .merge(devices::routes())
         .merge(account::routes())
         .merge(active_profile::routes())
@@ -391,8 +392,8 @@ mod tests {
     use super::ASSETS;
     use crate::settings_schema::services::{Mark, sections};
 
-    /// Every logo file of the Services page is served as an asset, as an
-    /// image type.
+    /// Every logo file of the pages built from `services.json` is served
+    /// as an asset, as an image type.
     #[test]
     fn service_images_are_assets() {
         let files: Vec<&str> = sections()

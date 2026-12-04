@@ -32,7 +32,7 @@
 //! TMDB (`tt…` and `tmdb:…` ids, with the TMDB key of the profile, cached
 //! in memory by [`crate::tmdb::Tmdb`] per language) like the apps do. The
 //! language is the profile's TMDB setting (`tmdb_settings.tmdb_language`,
-//! „Sprache“ on Services: the first valid one of the mobile and the TV
+//! „Sprache“ of the integrations: the first valid one of the mobile and the TV
 //! snapshot, read only when TMDB is on and the page has cards to look
 //! up), otherwise the UI language.
 //! Progress and watched rows only carry ids (watched rows sometimes a
