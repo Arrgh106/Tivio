@@ -4,13 +4,20 @@
 //! ([`crate::integrations`]), the profiles keeping own values and putting
 //! them back on the standards.
 //!
-//! The form looks like the Tracking page (groups, subheadings, "nur
-//! TV"/"nur Handy", sub-settings shown live by `settings-form.js`) and
-//! shares its card and condition code ([`super::service_cards::group_card`],
-//! [`super::service_cards::item_conditions`]).
+//! The page has three tabs (`integrations.js`; without script they are
+//! anchors and all three parts are shown one below the other): "Zugänge"
+//! (every access key in one card, a row per provider, TVDB last),
+//! "Standards für Apps" (a folding card per integration, closed with a
+//! summary) and "Abweichungen" (the differing profiles, with a badge). One
+//! form holds the first two: saving saves both.
+//! The cards share the Tracking page's card and condition code
+//! ([`super::service_cards::group_card`],
+//! [`super::service_cards::item_conditions`]; subheadings, "nur TV"/"nur
+//! Handy", sub-settings shown live by `settings-form.js`).
 //! Every value has the state "nicht festgelegt (App entscheidet)" besides
-//! its values, so each setting is a choice list (`-`: not set; an on/off
-//! setting `true` / empty, so the live conditions read it as the switch).
+//! its values (`-`): an on/off setting is three radio buttons "App" / "An"
+//! / "Aus" (`-` / `true` / empty, so the live conditions read it as the
+//! switch), any other setting a choice list headed by "App entscheidet".
 //! A setting that is not set satisfies every condition on it: the app
 //! decides, so its sub-settings stay in reach.
 //!
@@ -25,7 +32,7 @@
 //! Resetting (one profile or all, each behind a confirmation dialog) runs
 //! [`reconcile::reset`]. Root only ([`Admin`]): `404` for user sessions.
 //!
-//! The card TVDB is not from `services.json`: its API key and PIN are
+//! The row TVDB is not from `services.json`: its API key and PIN are
 //! Tivio's own ([`tivio_keys`], never handed out), saved in the same
 //! transaction, write-only like the other keys. Its connection test
 //! ([`TVDB_TEST_PATH`], htmx) checks the saved access.
@@ -45,8 +52,8 @@ use super::admin::{Admin, internal};
 use super::layout::{self, Nav};
 use super::service_cards::{group_card, item_conditions, key_definition};
 use super::settings::{
-    Cond, FieldView, GroupTest, GroupView, KeyChange, OptionView, PartView, Shown, Submitted,
-    column_split, dom_id, key_change, key_tail, message,
+    Cond, FieldView, GroupTest, KeyChange, OptionView, PartView, Shown, Submitted, dom_id,
+    key_change, key_tail, message,
 };
 use super::sources::see_other;
 use super::{Root, STATIC_PREFIX, asset_version};
@@ -232,7 +239,11 @@ fn blank_row(name: &str, label: &'static str, widget: &'static str) -> FieldView
     }
 }
 
-/// A setting as a choice list: "nicht festgelegt" and its values.
+/// A setting: an on/off setting as three radio buttons "App" (not set),
+/// "An", "Aus"; any other as a choice list headed by "App entscheidet". The
+/// form values are the same either way ([`UNSET`], [`ON`], [`OFF`], the
+/// choices). A stored or submitted value outside them makes it a choice
+/// list that keeps the value selectable.
 fn setting_row(
     s: &'static ServiceSetting,
     text: &str,
@@ -241,8 +252,15 @@ fn setting_row(
     lang: Lang,
 ) -> FieldView {
     let field = s.shown_field();
-    let mut values: Vec<(String, String, bool)> =
-        vec![(UNSET.into(), t.integrations_unset.into(), false)];
+    let switch = field.kind == Kind::Bool && [UNSET, ON, OFF].contains(&text);
+    let unset = if switch {
+        t.integrations_choice_app
+    } else if field.kind == Kind::Bool {
+        t.integrations_unset
+    } else {
+        t.integrations_unset_select
+    };
+    let mut values: Vec<(String, String, bool)> = vec![(UNSET.into(), unset.into(), false)];
     if field.kind == Kind::Bool {
         values.push((ON.into(), t.settings_switch_on.into(), false));
         values.push((OFF.into(), t.settings_switch_off.into(), false));
@@ -265,7 +283,8 @@ fn setting_row(
             checked: value == text,
             hidden: false,
             label,
-            help: None,
+            // "App" says what it means (tooltip, screen readers).
+            help: (switch && value == UNSET).then(|| t.integrations_unset.to_owned()),
             color: None,
             value,
         })
@@ -285,7 +304,8 @@ fn setting_row(
             },
         );
     }
-    let mut row = blank_row(s.id, field.label(lang), "select");
+    let widget = if switch { "tristate" } else { "select" };
+    let mut row = blank_row(s.id, field.label(lang), widget);
     row.help = field.help(lang);
     row.note = field.note(lang);
     row.badge = device_badge(t, s);
@@ -301,22 +321,17 @@ fn key_row(
     key: &'static services::ServiceKey,
     standards: &Standards,
     error: Option<String>,
-    t: &'static Texts,
     lang: Lang,
 ) -> FieldView {
     let (_, field) = key_definition(key);
     let standard = standards.keys.get(key.provider);
     let mut row = blank_row(key.provider, field.label(lang), "secret");
     row.help = field.help(lang);
+    // TMDB's note ("also for Tivio") is its usage on the tab "Zugänge".
     row.note = if key.tmdb_note {
-        Some(t.services_tmdb_note)
+        None
     } else {
         field.note(lang)
-    };
-    // IntroDB's key only the phone uses.
-    row.badge = match (key.tmdb_note, key.credential(Platform::Tv)) {
-        (false, None) => Some(t.services_phone_only),
-        _ => None,
     };
     row.maxlen = field.maxlen.unwrap_or(500);
     row.secret_stored = standard.is_some();
@@ -326,7 +341,108 @@ fn key_row(
     row
 }
 
-fn cards(standards: &Standards, shown: &Shown, t: &'static Texts, lang: Lang) -> Vec<GroupView> {
+/// A provider on the tab "Zugänge": its mark (named as in a group card, for
+/// `service_brand.html`), what its key is used for, its key fields and, for
+/// TVDB, the connection test.
+struct AccessRow {
+    label: &'static str,
+    logo: Option<&'static str>,
+    icon: Option<&'static str>,
+    image: Option<String>,
+    monogram: Option<&'static str>,
+    /// "für Apps + Tivio", "für Apps", "nur Tivio".
+    usage: &'static str,
+    /// "nur Handy" (IntroDB).
+    badge: Option<&'static str>,
+    help: Option<&'static str>,
+    keys: Vec<FieldView>,
+    test: Option<GroupTest>,
+}
+
+/// An integration on the tab "Standards für Apps": a card that folds, closed
+/// with its summary ([`summary`]); open when it holds a refused value.
+struct StandardCard {
+    label: &'static str,
+    /// The logo with its own ids ([`own_ids`]).
+    logo: Option<String>,
+    icon: Option<&'static str>,
+    image: Option<String>,
+    monogram: Option<&'static str>,
+    parts: Vec<PartView>,
+    summary: String,
+    open: bool,
+}
+
+/// An inline logo shown a second time on the page (the row on "Zugänge"
+/// has it already): its ids prefixed, so they stay unique and its
+/// references (a gradient) do not point into the other copy, which a
+/// hidden tab would leave unpainted.
+fn own_ids(svg: &str) -> String {
+    svg.replace("id=\"", "id=\"std-")
+        .replace("url(#", "url(#std-")
+        .replace("href=\"#", "href=\"#std-")
+}
+
+/// What a card shows closed: "nicht festgelegt", or the main switch (the
+/// group's first setting, when on/off), the chosen values of choice lists
+/// and how many values are set ("an · Deutsch · 4 von 15 festgelegt").
+/// `integrations.js` keeps it up to date while editing, the same way.
+fn summary(
+    group: &ServiceGroup,
+    texts: &HashMap<&str, String>,
+    t: &'static Texts,
+    lang: Lang,
+) -> String {
+    let settings: Vec<&ServiceSetting> = group
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Setting(s) => Some(s),
+            Item::Key(_) => None,
+        })
+        .collect();
+    let set = settings.iter().filter(|s| texts[s.id] != UNSET).count();
+    if set == 0 {
+        return t.integrations_summary_none.to_owned();
+    }
+    let mut parts = Vec::new();
+    for (i, s) in settings.iter().enumerate() {
+        let text = texts[s.id].as_str();
+        match s.shown_field().kind {
+            _ if text == UNSET => {}
+            Kind::Bool if i == 0 => parts.push(match text {
+                ON => t.integrations_summary_on.to_owned(),
+                OFF => t.integrations_summary_off.to_owned(),
+                other => other.to_owned(),
+            }),
+            Kind::Bool => {}
+            _ => parts.push(
+                s.choices()
+                    .into_iter()
+                    .find(|c| c.form_value() == text)
+                    .map_or_else(|| text.to_owned(), |c| c.label(lang).to_owned()),
+            ),
+        }
+    }
+    if settings.len() > 1 {
+        parts.push(
+            t.integrations_summary_count
+                .replace("{n}", &set.to_string())
+                .replace("{total}", &settings.len().to_string()),
+        );
+    }
+    parts.join(" · ")
+}
+
+/// The rows of the tab "Zugänge" (without TVDB, see [`tvdb_row`]) and the
+/// cards of the tab "Standards für Apps", from the groups of `services.json`:
+/// a group's keys go to its row, its settings to its card.
+fn sections(
+    standards: &Standards,
+    shown: &Shown,
+    t: &'static Texts,
+    lang: Lang,
+) -> (Vec<AccessRow>, Vec<StandardCard>) {
     let texts: HashMap<&str, String> = items()
         .filter_map(|item| match item {
             Item::Setting(s) => Some((s.id, shown_text(s, standards, shown))),
@@ -337,19 +453,72 @@ fn cards(standards: &Standards, shown: &Shown, t: &'static Texts, lang: Lang) ->
         Shown::Submitted(_, errors) => errors.get(name).cloned(),
         Shown::Stored => None,
     };
-    groups()
-        .iter()
-        .map(|group| {
-            group_card(group, lang, false, |item| {
-                let mut view = match item {
-                    Item::Setting(s) => setting_row(s, &texts[s.id], error(s.id), t, lang),
-                    Item::Key(k) => key_row(k, standards, error(k.provider), t, lang),
-                };
-                view.set_visibility(conditions(item, &texts));
-                view
+    let mut access = Vec::new();
+    let mut cards = Vec::new();
+    for group in groups() {
+        let view = group_card(group, lang, false, |item| {
+            let mut view = match item {
+                Item::Setting(s) => setting_row(s, &texts[s.id], error(s.id), t, lang),
+                Item::Key(k) => key_row(k, standards, error(k.provider), lang),
+            };
+            view.set_visibility(conditions(item, &texts));
+            view
+        });
+        let key = group.items.iter().find_map(|item| match item {
+            Item::Key(k) => Some(k),
+            Item::Setting(_) => None,
+        });
+        let mut keys = Vec::new();
+        let parts: Vec<PartView> = view
+            .parts
+            .into_iter()
+            .filter_map(|part| {
+                let (own, rest): (Vec<FieldView>, Vec<FieldView>) = part
+                    .fields
+                    .into_iter()
+                    .partition(|f| key.is_some_and(|k| k.provider == f.name));
+                keys.extend(own);
+                (!rest.is_empty()).then(|| PartView::new(part.label, part.compact, rest))
             })
-        })
-        .collect()
+            .collect();
+        if let Some(key) = key {
+            access.push(AccessRow {
+                label: view.label,
+                logo: view.logo,
+                icon: view.icon,
+                image: view.image.clone(),
+                monogram: view.monogram,
+                usage: if key.tmdb_note {
+                    t.integrations_use_apps_tivio
+                } else {
+                    t.integrations_use_apps
+                },
+                // IntroDB's key only the phone uses.
+                badge: match (key.tmdb_note, key.credential(Platform::Tv)) {
+                    (false, None) => Some(t.services_phone_only),
+                    _ => None,
+                },
+                help: None,
+                keys,
+                test: None,
+            });
+        }
+        if !parts.is_empty() {
+            cards.push(StandardCard {
+                label: view.label,
+                logo: view.logo.map(own_ids),
+                icon: view.icon,
+                image: view.image,
+                monogram: view.monogram,
+                open: parts
+                    .iter()
+                    .any(|p| p.fields.iter().any(|f| f.error.is_some())),
+                parts,
+                summary: summary(group, &texts, t, lang),
+            });
+        }
+    }
+    (access, cards)
 }
 
 /// The states of TVDB's keys, in the order of [`TVDB_KEYS`].
@@ -361,9 +530,9 @@ async fn tvdb_states(state: &AppState) -> Result<[KeyState; 2], db::Error> {
     ])
 }
 
-/// The card TVDB: API key and PIN (write-only, "nur Tivio") and the
-/// connection test.
-fn tvdb_card(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> GroupView {
+/// TVDB's row on the tab "Zugänge": API key and PIN (write-only, "nur
+/// Tivio") and the connection test.
+fn tvdb_row(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> AccessRow {
     let rows = [(t.tvdb_apikey, None), (t.tvdb_pin, Some(t.tvdb_pin_help))];
     let fields = TVDB_KEYS
         .into_iter()
@@ -372,7 +541,6 @@ fn tvdb_card(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> GroupV
         .map(|((name, (label, help)), state)| {
             let mut row = blank_row(name, label, "secret");
             row.help = help;
-            row.badge = Some(t.tvdb_tivio_only);
             row.secret_stored = *state != KeyState::Missing;
             row.secret_unreadable = *state == KeyState::Unreadable;
             row.unreadable_hint = Some(t.tvdb_unreadable_hint);
@@ -385,41 +553,44 @@ fn tvdb_card(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> GroupV
             row
         })
         .collect();
-    let mut view = GroupView::new(
-        "TVDB",
-        Some(t.tvdb_help),
-        vec![PartView::new(None, false, fields)],
-    );
-    view.logo = Some(TVDB_LOGO);
-    view.test = Some(GroupTest {
-        url: TVDB_TEST_PATH,
-        result: "tvdb-test-result",
-        hint: Some(t.tvdb_test_hint),
-    });
-    view
+    AccessRow {
+        label: "TVDB",
+        logo: Some(TVDB_LOGO),
+        icon: None,
+        image: None,
+        monogram: None,
+        usage: t.tvdb_tivio_only,
+        badge: None,
+        help: Some(t.tvdb_help),
+        keys: fields,
+        test: Some(GroupTest {
+            url: TVDB_TEST_PATH,
+            result: "tvdb-test-result",
+            hint: Some(t.tvdb_test_hint),
+        }),
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Differences
 // ---------------------------------------------------------------------------
 
-/// One profile keeping own values of an integration.
+/// One profile keeping own values: a row of the table per integration.
 struct DeviationRow {
     account: String,
     profile: String,
-    /// The labels of its own values, joined.
-    values: String,
-    /// `<user>:<profile>` for the reset form.
-    target: String,
+    lines: Vec<DeviationLine>,
     /// The id of its confirmation dialog.
     dialog: String,
 }
 
-/// The profiles keeping own values of one integration.
-struct DeviationGroup {
-    label: &'static str,
-    count: String,
-    rows: Vec<DeviationRow>,
+/// The own values of a profile in one integration.
+struct DeviationLine {
+    integration: &'static str,
+    /// The labels of its own values, joined.
+    values: String,
+    /// `<user>:<profile>`.
+    target: String,
 }
 
 /// A profile's confirmation dialog (one per profile, whichever groups list it).
@@ -442,52 +613,47 @@ fn profile_name(t: &'static Texts, d: &Deviation) -> String {
     }
 }
 
-fn deviation_groups(
+/// The profiles keeping own values, each with the integrations it differs
+/// in (in the order of the groups), and the confirmation dialogs.
+fn deviation_rows(
     list: &[Deviation],
     t: &'static Texts,
     lang: Lang,
-) -> (Vec<DeviationGroup>, Vec<ResetDialog>) {
+) -> (Vec<DeviationRow>, Vec<ResetDialog>) {
     let mut out = Vec::new();
-    for group in groups() {
-        let mut rows = Vec::new();
-        for d in list {
-            let labels: Vec<&str> = group
-                .items
-                .iter()
-                .filter_map(|item| match item {
-                    Item::Setting(s) if d.settings.iter().any(|id| id == s.id) => {
-                        Some(s.shown_field().label(lang))
-                    }
-                    Item::Key(k) if d.keys.iter().any(|p| p == k.provider) => {
-                        Some(key_definition(k).1.label(lang))
-                    }
-                    _ => None,
+    for d in list {
+        let target = format!("{}:{}", d.user_id, d.profile_id);
+        let lines: Vec<DeviationLine> = groups()
+            .iter()
+            .filter_map(|group| {
+                let labels: Vec<&str> = group
+                    .items
+                    .iter()
+                    .filter_map(|item| match item {
+                        Item::Setting(s) if d.settings.iter().any(|id| id == s.id) => {
+                            Some(s.shown_field().label(lang))
+                        }
+                        Item::Key(k) if d.keys.iter().any(|p| p == k.provider) => {
+                            Some(key_definition(k).1.label(lang))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                (!labels.is_empty()).then(|| DeviationLine {
+                    integration: group.label(lang),
+                    values: labels.join(", "),
+                    target: target.clone(),
                 })
-                .collect();
-            if labels.is_empty() {
-                continue;
-            }
-            rows.push(DeviationRow {
-                account: d.email.clone(),
-                profile: profile_name(t, d),
-                values: labels.join(", "),
-                target: format!("{}:{}", d.user_id, d.profile_id),
-                dialog: dialog_id(d),
-            });
-        }
-        if rows.is_empty() {
+            })
+            .collect();
+        if lines.is_empty() {
             continue;
         }
-        let count = match rows.len() {
-            1 => t.integrations_deviations_one.to_owned(),
-            n => t
-                .integrations_deviations_many
-                .replace("{n}", &n.to_string()),
-        };
-        out.push(DeviationGroup {
-            label: group.label(lang),
-            count,
-            rows,
+        out.push(DeviationRow {
+            account: d.email.clone(),
+            profile: profile_name(t, d),
+            lines,
+            dialog: dialog_id(d),
         });
     }
     let dialogs = list
@@ -513,9 +679,10 @@ struct IntegrationsTemplate<'a> {
     csrf: &'a str,
     action: &'static str,
     reset_action: &'static str,
-    groups: Vec<GroupView>,
-    /// The first `split` groups form the first column on wide screens.
-    split: usize,
+    /// Tab "Zugänge": the keys, TVDB last.
+    access: Vec<AccessRow>,
+    /// Tab "Standards für Apps".
+    standards: Vec<StandardCard>,
     static_prefix: &'static str,
     asset_version: &'static str,
     /// The form shows submitted values (refused save).
@@ -525,9 +692,26 @@ struct IntegrationsTemplate<'a> {
     own_notice: Option<&'static str>,
     warning: Option<String>,
     error: Option<&'a str>,
-    /// `None`: the differences could not be determined.
-    deviations: Option<Vec<DeviationGroup>>,
+    /// Tab "Abweichungen" (`None`: the differences could not be
+    /// determined).
+    deviations: Option<Vec<DeviationRow>>,
+    /// The tab's badge: how many profiles differ (`None`: none).
+    deviation_badge: Option<(usize, String)>,
     dialogs: Vec<ResetDialog>,
+}
+
+/// The badge of the tab "Abweichungen": the number of differing profiles and
+/// what it means (for screen readers); none when no profile differs.
+fn deviation_badge(rows: &[DeviationRow], t: &'static Texts) -> Option<(usize, String)> {
+    match rows.len() {
+        0 => None,
+        1 => Some((1, t.integrations_deviations_one.to_owned())),
+        n => Some((
+            n,
+            t.integrations_deviations_many
+                .replace("{n}", &n.to_string()),
+        )),
+    }
 }
 
 /// What the page says after saving or resetting (query of the redirect).
@@ -617,8 +801,8 @@ async fn render(
     };
     let (deviations, dialogs) = match reconcile::deviations(&state.db, secret).await {
         Ok(list) => {
-            let (groups, dialogs) = deviation_groups(&list, t, lang);
-            (Some(groups), dialogs)
+            let (rows, dialogs) = deviation_rows(&list, t, lang);
+            (Some(rows), dialogs)
         }
         Err(e) => {
             tracing::warn!(
@@ -632,9 +816,11 @@ async fn render(
         Ok(states) => states,
         Err(e) => return internal(lang, e),
     };
-    let mut groups = cards(&standards, shown, t, lang);
-    groups.push(tvdb_card(&tvdb, shown, t));
-    let split = column_split(&groups);
+    let (mut access, cards) = sections(&standards, shown, t, lang);
+    access.push(tvdb_row(&tvdb, shown, t));
+    let deviation_badge = deviations
+        .as_deref()
+        .and_then(|rows| deviation_badge(rows, t));
     let (notice, warning) = outcome.texts(t);
     let own_notice = outcome.own_notice(t);
     let body = layout::render(&IntegrationsTemplate {
@@ -642,8 +828,8 @@ async fn render(
         csrf: &root.csrf,
         action: INTEGRATIONS_PATH,
         reset_action: RESET_PATH,
-        groups,
-        split,
+        access,
+        standards: cards,
         static_prefix: STATIC_PREFIX,
         asset_version: asset_version(),
         edited: matches!(shown, Shown::Submitted(..)),
@@ -652,6 +838,7 @@ async fn render(
         warning,
         error,
         deviations,
+        deviation_badge,
         dialogs,
     });
     (
@@ -993,6 +1180,78 @@ mod tests {
         assert!(shown(UNSET));
         assert!(shown(ON));
         assert!(!shown(OFF));
+    }
+
+    #[test]
+    fn summaries_name_switch_choices_and_count() {
+        let t = Lang::De.texts();
+        let group = |label: &str| {
+            groups()
+                .iter()
+                .find(|g| g.label(Lang::De) == label)
+                .unwrap()
+        };
+        let mut texts: HashMap<&str, String> = items()
+            .filter_map(|item| match item {
+                Item::Setting(s) => Some((s.id, UNSET.to_owned())),
+                Item::Key(_) => None,
+            })
+            .collect();
+        let tmdb = group("TMDB");
+        let total = tmdb
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Setting(_)))
+            .count();
+        assert_eq!(summary(tmdb, &texts, t, Lang::De), "nicht festgelegt");
+        texts.insert("tmdb_use_trailers", ON.to_owned());
+        assert_eq!(
+            summary(tmdb, &texts, t, Lang::De),
+            format!("1 von {total} festgelegt")
+        );
+        texts.insert("tmdb_enabled", OFF.to_owned());
+        texts.insert("tmdb_language", "en".to_owned());
+        assert_eq!(
+            summary(tmdb, &texts, t, Lang::De),
+            format!("aus · Englisch · 3 von {total} festgelegt")
+        );
+        // One setting: no count.
+        texts.insert("animeskip_enabled", ON.to_owned());
+        assert_eq!(summary(group("Anime Skip"), &texts, t, Lang::De), "an");
+    }
+
+    #[test]
+    fn a_second_logo_has_its_own_ids() {
+        let svg = r##"<svg><defs><linearGradient id="g"/></defs><path fill="url(#g)"/><use href="#g"/></svg>"##;
+        assert_eq!(
+            own_ids(svg),
+            r##"<svg><defs><linearGradient id="std-g"/></defs><path fill="url(#std-g)"/><use href="#std-g"/></svg>"##
+        );
+    }
+
+    #[test]
+    fn switches_have_three_states() {
+        let t = Lang::De.texts();
+        let enabled = setting("tmdb_enabled");
+        for (text, checked) in [(UNSET, 0), (ON, 1), (OFF, 2)] {
+            let row = setting_row(enabled, text, None, t, Lang::De);
+            assert_eq!(row.widget, "tristate");
+            let values: Vec<&str> = row.options.iter().map(|o| o.value.as_str()).collect();
+            assert_eq!(values, [UNSET, ON, OFF]);
+            let labels: Vec<&str> = row.options.iter().map(|o| o.label.as_str()).collect();
+            assert_eq!(labels, ["App", "An", "Aus"]);
+            let on: Vec<bool> = row.options.iter().map(|o| o.checked).collect();
+            assert!(on[checked] && on.iter().filter(|c| **c).count() == 1);
+        }
+        // A refused value outside the three: a list that keeps it.
+        let row = setting_row(enabled, "ja", Some("x".into()), t, Lang::De);
+        assert_eq!(row.widget, "select");
+        assert!(row.options.iter().any(|o| o.checked && o.value == "ja"));
+        // A choice: a list headed by "App entscheidet".
+        let row = setting_row(setting("tmdb_language"), UNSET, None, t, Lang::De);
+        assert_eq!(row.widget, "select");
+        assert_eq!(row.options[0].label, "App entscheidet");
+        assert!(row.options[0].checked);
     }
 
     #[test]

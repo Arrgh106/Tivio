@@ -788,21 +788,17 @@
     @apply cursor-not-allowed opacity-55 hover:border-fg/10;
   }
   /* Collapsed "Advanced" part of the source form (internal address). */
-  .source-advanced > summary,
-  .integration-fold > summary {
+  .source-advanced > summary {
     @apply inline-flex cursor-pointer list-none items-center gap-1.5 rounded-lg py-1 text-[13px] font-semibold text-soft select-none hover:text-fg;
   }
-  .source-advanced > summary::-webkit-details-marker,
-  .integration-fold > summary::-webkit-details-marker {
+  .source-advanced > summary::-webkit-details-marker {
     display: none;
   }
-  .source-advanced > summary::before,
-  .integration-fold > summary::before {
+  .source-advanced > summary::before {
     content: "";
     @apply size-1.5 -rotate-45 border-r-[1.5px] border-b-[1.5px] border-current transition-transform;
   }
-  .source-advanced[open] > summary::before,
-  .integration-fold[open] > summary::before {
+  .source-advanced[open] > summary::before {
     @apply rotate-45;
   }
   .kind-fields {
@@ -1463,6 +1459,155 @@
   }
   .settings-textarea {
     @apply h-auto min-h-32 rounded-lg py-3 font-mono text-[0.8125rem] leading-relaxed;
+  }
+  /* A value with three states (Root's integrations: "App" = not set, "An",
+     "Aus"): radio buttons as one segmented control, as high as a button.
+     On and off are filled; "App" is quieter, yet clearly chosen (tinted,
+     outlined). The native radios keep keyboard use (arrow keys). */
+  .tristate {
+    @apply inline-flex h-9 shrink-0 items-stretch gap-0.5 rounded-lg border border-fg/12 bg-panel p-0.5 dark:border-white/16 dark:bg-black/25;
+  }
+  .tristate-option {
+    @apply relative inline-flex min-w-11 cursor-pointer select-none items-center justify-center rounded-md px-3 text-xs font-semibold text-fg/55 transition-colors hover:bg-fg/5 hover:text-fg;
+  }
+  .tristate-input {
+    @apply absolute size-px overflow-hidden opacity-0;
+  }
+  .tristate-option:has(.tristate-input:checked) {
+    @apply bg-fg text-bg hover:bg-fg hover:text-bg;
+  }
+  .tristate-option:has(.tristate-input[value="-"]:checked) {
+    @apply bg-fg/8 text-fg ring-1 ring-inset ring-fg/30 hover:bg-fg/8 hover:text-fg;
+  }
+  .tristate-option:has(.tristate-input:focus-visible) {
+    outline: 2px solid var(--color-fg);
+    outline-offset: 2px;
+  }
+
+  /* ---- Root's integrations: tabs, "Zugänge", "Standards", "Abweichungen" ---- */
+  .int-tab-badge {
+    @apply ml-1.5 inline-grid h-5 min-w-5 place-items-center rounded-full bg-warning-bg px-1.5 text-[0.6875rem] font-semibold tabular-nums text-warning;
+  }
+  .settings-tab-active .int-tab-badge {
+    @apply bg-bg text-fg;
+  }
+  .int-panel {
+    @apply space-y-3;
+  }
+  .int-panel[hidden] {
+    @apply hidden;
+  }
+  /* Without script the three parts are headed; as tabs the tab names them. */
+  .int-panel-title {
+    @apply text-xs font-semibold uppercase tracking-wide text-quiet;
+  }
+  .is-tabbed .int-panel-title {
+    @apply sr-only;
+  }
+  .int-hint {
+    @apply mt-1 max-w-2xl text-xs leading-relaxed text-muted;
+  }
+  /* "Zugänge": one card, a row per provider (its mark and what the key is
+     for left, the key field(s) right; stacked in a narrow card). */
+  .int-access {
+    @apply @container overflow-hidden rounded-2xl bg-surface;
+  }
+  .int-access-row {
+    @apply grid min-w-0 gap-x-8 gap-y-3 px-4 py-4 sm:px-5 @2xl:grid-cols-[11rem_minmax(0,1fr)];
+  }
+  .int-access-row + .int-access-row {
+    @apply border-t border-line-soft;
+  }
+  .int-access-brand {
+    @apply min-w-0 @2xl:pt-1;
+  }
+  .int-access-brand .settings-group-title,
+  .int-card-head .settings-group-title {
+    @apply text-sm font-semibold normal-case tracking-normal text-fg;
+  }
+  .int-access-usage {
+    @apply mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted;
+  }
+  .int-access-keys {
+    @apply min-w-0 max-w-xl space-y-4;
+  }
+  .int-key-label {
+    @apply mb-1.5 text-xs font-semibold text-soft;
+  }
+  .int-key-error {
+    @apply -mx-2 rounded-lg bg-danger-bg px-2 py-2;
+  }
+  .int-access-test {
+    @apply flex flex-wrap items-center gap-3;
+  }
+  /* "Standards für Apps": a card per integration that folds; closed it shows
+     its summary. */
+  .int-cards {
+    @apply space-y-3;
+  }
+  .int-card {
+    @apply @container overflow-hidden rounded-2xl bg-surface;
+  }
+  .int-card-head {
+    @apply flex min-h-14 cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 select-none transition-colors hover:bg-fg/[0.025] sm:px-5;
+  }
+  .int-card-head::-webkit-details-marker {
+    display: none;
+  }
+  .int-card-head:focus-visible {
+    outline: 2px solid var(--color-fg);
+    outline-offset: -2px;
+  }
+  .int-card[open] > .int-card-head {
+    @apply border-b border-line-soft;
+  }
+  .int-chevron {
+    @apply grid size-7 shrink-0 place-items-center rounded-md bg-fg/6 text-fg/70;
+  }
+  .int-chevron::before {
+    content: "";
+    @apply size-2 -translate-x-px -rotate-45 border-r-2 border-b-2 border-current transition-transform;
+  }
+  .int-card[open] .int-chevron::before {
+    @apply -translate-y-px translate-x-0 rotate-45;
+  }
+  /* In the flex row the mark keeps its size (a logo would collapse). */
+  .int-card-head .settings-group-brand {
+    @apply shrink-0;
+  }
+  .int-card-head .service-logo {
+    @apply max-w-none;
+  }
+  /* On phones the summary goes below the name, under it, in full. */
+  .int-summary {
+    @apply min-w-0 basis-full pl-10 text-[0.8125rem] text-muted sm:ml-auto sm:basis-auto sm:truncate sm:pl-2 sm:text-right;
+  }
+  /* One column of rows, each about 48px: the label left, the control right;
+     in a narrow card the control goes below the label, still right. */
+  .int-rows .setting-row {
+    @apply min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-2 py-1.5;
+  }
+  .int-rows .setting-row > :last-child {
+    @apply justify-self-end;
+  }
+  .int-rows .field-select {
+    @apply w-auto min-w-44 max-w-64;
+  }
+  @container (width < 25rem) {
+    .int-rows .setting-row {
+      @apply grid-cols-1;
+    }
+  }
+  /* "Abweichungen": a profile per group of rows, one row per integration. */
+  .int-deviations td {
+    @apply border-b-0 align-middle;
+  }
+  .int-deviations tbody + tbody,
+  .int-deviation tr + tr td {
+    @apply border-t border-line-soft;
+  }
+  .int-deviation-who {
+    @apply min-w-44 max-w-72 break-words text-soft;
   }
 
   /* ---- Devices and advanced ---- */

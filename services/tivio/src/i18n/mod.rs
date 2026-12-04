@@ -716,14 +716,13 @@ pub struct Texts {
     /// Values beyond the listed ones (`{n}`).
     pub settings_diag_more: &'static str,
     /// Tracking page (`services_*` also Root's integrations): subtitle
-    /// (`{name}`: profile), marks beside a setting, the TMDB key note, a
+    /// (`{name}`: profile), marks beside a setting, a
     /// device without snapshot, a conflict (`{devices}`: the devices not
     /// saved).
     pub tracking_subtitle: &'static str,
     pub services_tv_only: &'static str,
     pub services_phone_only: &'static str,
     pub services_tv_differs: &'static str,
-    pub services_tmdb_note: &'static str,
     pub services_no_snapshot_tv: &'static str,
     pub services_no_snapshot_mobile: &'static str,
     pub services_conflict: &'static str,
@@ -883,6 +882,24 @@ pub struct Texts {
     pub integrations_reset_all: &'static str,
     pub integrations_reset_one_text: &'static str,
     pub integrations_reset_all_text: &'static str,
+    /// The page's tabs, the usage of a key, the three-way choice of a
+    /// value, a card's summary (`{n}`, `{total}`: counts) and the columns of
+    /// the differences.
+    pub integrations_tabs_label: &'static str,
+    pub integrations_tab_access: &'static str,
+    pub integrations_tab_standards: &'static str,
+    pub integrations_access_hint: &'static str,
+    pub integrations_standards_hint: &'static str,
+    pub integrations_use_apps_tivio: &'static str,
+    pub integrations_use_apps: &'static str,
+    pub integrations_choice_app: &'static str,
+    pub integrations_unset_select: &'static str,
+    pub integrations_summary_none: &'static str,
+    pub integrations_summary_on: &'static str,
+    pub integrations_summary_off: &'static str,
+    pub integrations_summary_count: &'static str,
+    pub integrations_col_profile: &'static str,
+    pub integrations_col_integration: &'static str,
     /// TVDB on the page „Integrationen“: Tivio's own access, never handed
     /// out; the connection test's answers (`{name}`: the test series).
     pub integrations_own_keys_saved: &'static str,

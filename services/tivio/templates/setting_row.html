@@ -7,7 +7,10 @@
     of the label). An access key (`secret`) shows its state; with
     settings-form.js a stored one is a locked field (dots, its last four
     characters, "hinterlegt") with "Ändern" and "Entfernen", without script
-    the input and the tick box "Entfernen" are shown as they are. -#}
+    the input and the tick box "Entfernen" are shown as they are
+    (secret_field.html). A three-way choice (`tristate`, Root's
+    integrations: "App" (not set), "An", "Aus") is a row of radio buttons;
+    an option's help names it for screen readers and as its tooltip. -#}
 {% if f.compact %}
 <label class="setting-tile tile{% if f.error.is_some() %} setting-tile-error{% endif %}" for="{{ f.id }}" data-setting{% if let Some(rule) = f.show_if %} data-show-if="{{ rule }}"{% endif %}{% if f.hidden %} hidden{% endif %}>
   <input type="hidden" name="feld" value="{{ f.name }}">
@@ -23,7 +26,7 @@
   <input type="hidden" name="feld" value="{{ f.name }}">
   {% for o in f.originals %}<input type="hidden" name="o:{{ f.name }}" value="{{ o }}">{% endfor %}
   <div class="min-w-0">
-    {% if f.widget == "toggle" || f.widget == "tiles" || f.widget == "swatches" || f.widget == "checkboxes" || f.widget == "secret" %}
+    {% if f.widget == "toggle" || f.widget == "tristate" || f.widget == "tiles" || f.widget == "swatches" || f.widget == "checkboxes" || f.widget == "secret" %}
     <p class="setting-label" id="{{ f.id }}-label">{{ f.label }}{% if let Some(badge) = f.badge %} <span class="fixed-badge ml-1">{{ badge }}</span>{% endif %}{% if f.advanced %} <span class="tag ml-1">{{ t.settings_advanced }}</span>{% endif %}</p>
     {% else %}
     <label class="setting-label" for="{{ f.id }}" id="{{ f.id }}-label">{{ f.label }}{% if let Some(badge) = f.badge %} <span class="fixed-badge ml-1">{{ badge }}</span>{% endif %}{% if f.advanced %} <span class="tag ml-1">{{ t.settings_advanced }}</span>{% endif %}</label>
@@ -34,6 +37,10 @@
   <div class="min-w-0">
     {% if f.widget == "toggle" %}
     <label class="switch-row flex justify-end"><span class="switch-state switch-state-on" aria-hidden="true">{{ t.settings_switch_on }}</span><span class="switch-state switch-state-off" aria-hidden="true">{{ t.settings_switch_off }}</span><input type="checkbox" class="switch" id="{{ f.id }}" aria-labelledby="{{ f.id }}-label" name="f:{{ f.name }}" value="1"{% if f.checked %} checked{% endif %}></label>
+    {% else if f.widget == "tristate" %}
+    <div role="radiogroup" aria-labelledby="{{ f.id }}-label" class="tristate">
+      {% for o in f.options %}<label class="tristate-option" for="{{ o.id }}"{% if let Some(help) = o.help %} title="{{ help }}"{% endif %}><input type="radio" class="tristate-input" id="{{ o.id }}" name="f:{{ f.name }}" value="{{ o.value }}"{% if o.checked %} checked{% endif %}><span>{{ o.label }}</span>{% if let Some(help) = o.help %}<span class="sr-only"> – {{ help }}</span>{% endif %}</label>{% endfor %}
+    </div>
     {% else if f.widget == "tiles" || f.widget == "swatches" %}
     <div role="radiogroup" aria-labelledby="{{ f.id }}-label" class="tile-grid">
       {% for o in f.options %}
@@ -68,29 +75,7 @@
     <input class="field-input settings-color font-mono" type="text" id="{{ f.id }}" name="f:{{ f.name }}" value="{{ f.value }}" maxlength="9" autocomplete="off" spellcheck="false"{% if f.error.is_some() %} aria-invalid="true" aria-describedby="{{ f.id }}-error"{% endif %}>
     <p class="field-hint">{{ t.settings_color_hint }}</p>
     {% else if f.widget == "secret" %}
-    <div class="secret-field{% if f.error.is_some() %} is-editing{% endif %}" data-secret{% if f.secret_unreadable %} data-secret-unreadable{% else if f.secret_stored %} data-secret-stored{% else %} data-secret-missing{% endif %}>
-      {% if f.secret_unreadable %}
-      <p class="secret-display secret-display-warning" id="{{ f.id }}-status"><svg class="secret-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.75 15 14.25H1L8 1.75Z"/><path d="M8 6.25v3.5M8 12h.01"/></svg><span class="sr-only">{{ t.integrations_key_unreadable }}: </span><span class="secret-state-text">{{ t.settings_secret_unreadable_field }}</span><span class="secret-removing">{{ t.settings_secret_remove_marked }}</span></p>
-      <p role="status" class="alert-warning mt-2" data-key-unreadable>{% if let Some(hint) = f.unreadable_hint %}{{ hint }}{% else %}{{ t.integrations_key_unreadable_hint }}{% endif %}</p>
-      {% else if f.secret_stored %}
-      <p class="secret-display" id="{{ f.id }}-status"><span class="sr-only">{{ t.settings_secret_stored }}{% if f.secret_hint_tail.is_some() %}, {{ t.settings_secret_ends_with }} {% endif %}</span><span class="secret-value"><span class="secret-mask" aria-hidden="true">••••••••••••{% if f.secret_hint_tail.is_none() %}••••{% endif %}</span>{% if let Some(tail) = f.secret_hint_tail %}<span class="secret-tail" data-secret-tail>{{ tail }}</span>{% endif %}</span><span class="secret-state" aria-hidden="true"><svg class="secret-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-7"/></svg><span>{{ t.settings_secret_stored_short }}</span></span><span class="secret-removing">{{ t.settings_secret_remove_marked }}</span></p>
-      {% else %}
-      <p class="text-sm font-semibold" id="{{ f.id }}-status">{{ t.settings_secret_missing }}</p>
-      {% endif %}
-      <div class="secret-edit">
-        <input class="field-input settings-secret mt-2" type="password" id="{{ f.id }}" name="k:{{ f.name }}" value="" autocomplete="off" spellcheck="false" maxlength="8192" placeholder="{{ t.settings_secret_placeholder }}" aria-labelledby="{{ f.id }}-label" aria-describedby="{{ f.id }}-status {{ f.id }}-hint{% if f.error.is_some() %} {{ f.id }}-error{% endif %}"{% if f.error.is_some() %} aria-invalid="true"{% endif %}>
-        <p class="field-hint" id="{{ f.id }}-hint">{{ t.settings_secret_hint }}</p>
-      </div>
-      {% if f.secret_stored %}
-      {#- Shown by settings-form.js, which then hides the tick box below and
-          ticks it through "Entfernen"; without script the box is the switch. -#}
-      <div class="secret-actions">
-        {% if !f.secret_unreadable %}<button type="button" class="btn" data-secret-change aria-controls="{{ f.id }}" aria-expanded="false" aria-describedby="{{ f.id }}-label {{ f.id }}-status">{{ t.settings_secret_change }}</button><button type="button" class="btn" data-secret-cancel aria-describedby="{{ f.id }}-label">{{ t.settings_secret_cancel }}</button>{% endif %}
-        <button type="button" class="btn btn-danger" data-secret-remove aria-pressed="false" aria-describedby="{{ f.id }}-label {{ f.id }}-status">{{ t.settings_secret_remove }}</button>
-      </div>
-      <label class="checkbox-row secret-remove-box mt-3"><input type="checkbox" class="checkbox" name="entfernen" value="{{ f.name }}" data-secret-remove-input><span>{{ t.settings_secret_remove }}</span></label>
-      {% endif %}
-    </div>
+    {% include "secret_field.html" %}
     {% endif %}
     {% if let Some(error) = f.error %}<p class="setting-error" id="{{ f.id }}-error">{{ error }}</p>{% endif %}
   </div>

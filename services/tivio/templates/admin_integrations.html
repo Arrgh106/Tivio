@@ -1,3 +1,6 @@
+{#- Root's integrations: three tabs (integrations.js; without script anchors,
+    the three parts one below the other). One form holds "Zugänge" and
+    "Standards für Apps"; "Abweichungen" has its own reset forms. -#}
 <div class="settings-page space-y-7" data-settings-page>
 <div class="page-head">
   <div class="settings-head-text">
@@ -28,80 +31,131 @@
 <p role="status" class="alert-warning">{{ warning }}</p>
 {% endif %}
 
+<nav class="settings-tabs int-tabs" aria-label="{{ t.integrations_tabs_label }}" data-int-tabs>
+  <a href="#zugaenge" class="settings-tab" data-int-tab="zugaenge">{{ t.integrations_tab_access }}</a>
+  <a href="#standards" class="settings-tab" data-int-tab="standards">{{ t.integrations_tab_standards }}</a>
+  <a href="#abweichungen" class="settings-tab" data-int-tab="abweichungen">{{ t.integrations_deviations }}{% if let Some((count, label)) = deviation_badge %}<span class="int-tab-badge" aria-hidden="true" data-deviation-count>{{ count }}</span><span class="sr-only"> ({{ label }})</span>{% endif %}</a>
+</nav>
+
 <form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off"{% if edited %} data-unsaved-initial="1"{% endif %}>
   <input type="hidden" name="csrf" value="{{ csrf }}">
-  <div class="settings-columns">
-    <div class="settings-column">
-      {% for group in groups %}{% if loop.index0 < split %}
-      {% include "settings_group.html" %}
-      {% endif %}{% endfor %}
+
+  <section id="zugaenge" class="int-panel" aria-labelledby="zugaenge-title" data-int-panel>
+    <h2 id="zugaenge-title" class="int-panel-title">{{ t.integrations_tab_access }}</h2>
+    <div class="int-access">
+      {% for group in access %}
+      <div class="int-access-row" data-access>
+        <div class="int-access-brand">
+          {%- include "service_brand.html" %}
+          <p class="int-access-usage">{{ group.usage }}{% if let Some(badge) = group.badge %}<span class="fixed-badge">{{ badge }}</span>{% endif %}</p>
+        </div>
+        <div class="int-access-keys">
+          {% for f in group.keys %}
+          <div class="int-key{% if f.error.is_some() %} int-key-error{% endif %}" data-setting{% if let Some(rule) = f.show_if %} data-show-if="{{ rule }}"{% endif %}{% if f.hidden %} hidden{% endif %}>
+            <input type="hidden" name="feld" value="{{ f.name }}">
+            <p class="int-key-label" id="{{ f.id }}-label">{{ f.label }}</p>
+            {% include "secret_field.html" %}
+            {% if let Some(help) = f.help %}<p class="field-hint">{{ help }}</p>{% endif %}
+            {% if let Some(note) = f.note %}<p class="field-hint">{{ note }}</p>{% endif %}
+            {% if let Some(error) = f.error %}<p class="setting-error" id="{{ f.id }}-error">{{ error }}</p>{% endif %}
+          </div>
+          {% endfor %}
+          {% if let Some(test) = group.test %}
+          <div class="int-access-test">
+            <button type="button" class="btn" hx-post="{{ test.url }}" hx-params="none" hx-target="#{{ test.result }}" hx-swap="innerHTML" hx-disabled-elt="this">{{ t.test_connection }}</button>
+            <div id="{{ test.result }}" aria-live="polite"></div>
+          </div>
+          {% if let Some(hint) = test.hint %}<p class="field-hint">{{ hint }}</p>{% endif %}
+          {% endif %}
+          {% if let Some(help) = group.help %}<p class="field-hint">{{ help }}</p>{% endif %}
+        </div>
+      </div>
+      {% endfor %}
     </div>
-    <div class="settings-column">
-      {% for group in groups %}{% if loop.index0 >= split %}
-      {% include "settings_group.html" %}
-      {% endif %}{% endfor %}
+    <p class="int-hint">{{ t.integrations_access_hint }}</p>
+  </section>
+
+  <section id="standards" class="int-panel" aria-labelledby="standards-title" data-int-panel>
+    <h2 id="standards-title" class="int-panel-title">{{ t.integrations_tab_standards }}</h2>
+    <div class="int-cards" data-int-summary-texts data-none="{{ t.integrations_summary_none }}" data-on="{{ t.integrations_summary_on }}" data-off="{{ t.integrations_summary_off }}" data-count="{{ t.integrations_summary_count }}">
+      {% for group in standards %}
+      <details class="int-card" data-int-card{% if group.open %} open{% endif %}>
+        <summary class="int-card-head">
+          <span class="int-chevron" aria-hidden="true"></span>
+          {%- include "service_brand.html" %}
+          <span class="int-summary" data-int-summary>{{ group.summary }}</span>
+        </summary>
+        <div class="int-rows">
+          {% for part in group.parts %}
+          <div class="settings-part" data-hide-empty{% if part.hidden %} hidden{% endif %}>
+            {% if let Some(label) = part.label %}<h4 class="settings-part-title">{{ label }}</h4>{% endif %}
+            <div class="settings-rows">
+              {% for f in part.fields %}
+              {% include "setting_row.html" %}
+              {% endfor %}
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+      </details>
+      {% endfor %}
     </div>
-  </div>
-  <div class="flex justify-end">
+    <p class="int-hint">{{ t.integrations_standards_hint }}</p>
+  </section>
+
+  <div class="flex justify-end" data-int-form-save>
     <button type="submit" class="btn-primary">{{ t.save }}</button>
   </div>
 </form>
 
-<section aria-labelledby="deviations-title" data-deviations>
-  <div class="flex flex-wrap items-center justify-between gap-3">
+<section id="abweichungen" class="int-panel" aria-labelledby="deviations-title" data-int-panel data-deviations>
+  <div class="flex flex-wrap items-end justify-between gap-3">
     <div class="min-w-0 max-w-2xl">
-      <h2 id="deviations-title" class="section-label">{{ t.integrations_deviations }}</h2>
-      <p class="mt-1 text-sm text-muted">{{ t.integrations_deviations_intro }}</p>
+      <h2 id="deviations-title" class="int-panel-title">{{ t.integrations_deviations }}</h2>
+      <p class="int-hint">{{ t.integrations_deviations_intro }}</p>
     </div>
     {% if !dialogs.is_empty() %}
     <button type="button" class="btn" popovertarget="reset-all">{{ t.integrations_reset_all }}</button>
     {% endif %}
   </div>
-  {% if let Some(groups) = deviations %}
-  {% if groups.is_empty() %}
-  <p class="mt-3 text-sm text-muted" data-no-deviations>{{ t.integrations_deviations_none }}</p>
+  {% if let Some(rows) = deviations %}
+  {% if rows.is_empty() %}
+  <p class="empty-state text-sm text-muted" data-no-deviations>{{ t.integrations_deviations_none }}</p>
   {% else %}
-  <div class="mt-3 space-y-3">
-    {% for g in groups %}
-    <details class="panel integration-fold">
-      <summary><span class="font-semibold text-fg">{{ g.label }}</span><span class="text-muted">· {{ g.count }}</span></summary>
-      <div class="table-wrap mt-3">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th scope="col">{{ t.requests_col_account }}</th>
-              <th scope="col">{{ t.profile_fallback }}</th>
-              <th scope="col">{{ t.integrations_col_values }}</th>
-              <th scope="col"><span class="sr-only">{{ t.integrations_reset_one }}</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for r in g.rows %}
-            <tr data-deviation="{{ r.target }}">
-              <td class="min-w-32 max-w-72 break-words align-middle">{{ r.account }}</td>
-              <td class="min-w-24 break-words align-middle">{{ r.profile }}</td>
-              <td class="min-w-32 break-words align-middle">{{ r.values }}</td>
-              <td class="whitespace-nowrap text-right align-middle">
-                <button type="button" class="btn" popovertarget="{{ r.dialog }}">{{ t.integrations_reset_one }}</button>
-              </td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-    </details>
-    {% endfor %}
+  <div class="table-wrap">
+    <table class="data-table int-deviations">
+      <thead>
+        <tr>
+          <th scope="col">{{ t.integrations_col_profile }}</th>
+          <th scope="col">{{ t.integrations_col_integration }}</th>
+          <th scope="col">{{ t.integrations_col_values }}</th>
+          <th scope="col"><span class="sr-only">{{ t.integrations_reset_one }}</span></th>
+        </tr>
+      </thead>
+      {% for r in rows %}
+      <tbody class="int-deviation">
+        {% for l in r.lines %}
+        <tr data-deviation="{{ l.target }}">
+          {% if loop.first %}<td class="int-deviation-who" rowspan="{{ r.lines.len() }}"><span class="font-semibold text-fg">{{ r.account }}</span> · {{ r.profile }}</td>{% endif %}
+          <td class="whitespace-nowrap">{{ l.integration }}</td>
+          <td class="min-w-32 break-words">{{ l.values }}</td>
+          {% if loop.first %}<td class="whitespace-nowrap text-right" rowspan="{{ r.lines.len() }}"><button type="button" class="btn" popovertarget="{{ r.dialog }}">{{ t.integrations_reset_one }}</button></td>{% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+      {% endfor %}
+    </table>
   </div>
   {% endif %}
   {% else %}
-  <p role="status" class="alert-warning mt-3">{{ t.integrations_deviations_failed }}</p>
+  <p role="status" class="alert-warning">{{ t.integrations_deviations_failed }}</p>
   {% endif %}
 
   {% if !dialogs.is_empty() %}
   <div id="reset-all" popover class="dialog">
     <h3 class="dialog-title">{{ t.integrations_reset_all }}</h3>
     <p class="mt-2 text-sm text-muted">{{ t.integrations_reset_all_text }}</p>
-    <form method="post" action="{{ reset_action }}" class="mt-5 flex justify-end gap-2">
+    <form method="post" action="{{ reset_action }}#abweichungen" class="mt-5 flex justify-end gap-2">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="alle" value="1">
       <button type="button" class="btn" popovertarget="reset-all" popovertargetaction="hide">{{ t.cancel }}</button>
@@ -114,7 +168,7 @@
     <h3 class="dialog-title">{{ t.integrations_reset_one }}</h3>
     <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ d.account }}</strong> · {{ d.profile }}</p>
     <p class="mt-2 text-sm text-muted">{{ t.integrations_reset_one_text }}</p>
-    <form method="post" action="{{ reset_action }}" class="mt-5 flex justify-end gap-2">
+    <form method="post" action="{{ reset_action }}#abweichungen" class="mt-5 flex justify-end gap-2">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="profil" value="{{ d.target }}">
       <button type="button" class="btn" popovertarget="{{ d.id }}" popovertargetaction="hide">{{ t.cancel }}</button>
@@ -135,3 +189,4 @@
 </div>
 </div>
 <script src="{{ static_prefix }}/settings-form.js?v={{ asset_version }}" defer></script>
+<script src="{{ static_prefix }}/integrations.js?v={{ asset_version }}" defer></script>

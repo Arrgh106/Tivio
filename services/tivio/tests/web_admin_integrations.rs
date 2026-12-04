@@ -301,7 +301,32 @@ fn select_of<'a>(html: &'a str, id: &str) -> &'a str {
     &html[start..end]
 }
 
+/// The radio buttons of setting `id` (an on/off setting: "App", "An",
+/// "Aus"): value and whether it is checked, in order.
+fn radios(html: &str, id: &str) -> Vec<(String, bool)> {
+    let name = format!(r#"name="f:{id}""#);
+    row_of(html, id)
+        .split("<input ")
+        .skip(1)
+        .filter_map(|tag| tag.find('>').map(|end| &tag[..end]))
+        .filter(|tag| tag.contains(r#"type="radio""#) && tag.contains(&name))
+        .map(|tag| {
+            let i = tag.find("value=\"").unwrap() + 7;
+            let value = tag[i..i + tag[i..].find('"').unwrap()].to_owned();
+            (value, tag.ends_with(" checked"))
+        })
+        .collect()
+}
+
+/// The value the form shows for setting `id`: the selected option of its
+/// choice list or its checked radio button.
 fn selected(html: &str, id: &str) -> String {
+    let radios = radios(html, id);
+    if !radios.is_empty() {
+        let checked: Vec<&String> = radios.iter().filter(|(_, c)| *c).map(|(v, _)| v).collect();
+        assert_eq!(checked.len(), 1, "{id}: {radios:?}");
+        return checked[0].clone();
+    }
     let select = select_of(html, id);
     let option = select
         .split("<option ")
@@ -1252,5 +1277,305 @@ async fn non_root_cannot_test() {
     let (status, html, _) = send(&ctx.app, b.post(TVDB_TEST, &[])).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(!html.contains("Verbunden"));
+    ctx.done().await;
+}
+
+// ---------------------------------------------------------------------------
+// The layout: tabs, three-way switches, summaries, the differences' badge
+// ---------------------------------------------------------------------------
+
+/// The page's tab bar.
+fn tab_bar(html: &str) -> &str {
+    let at = html.find("data-int-tabs").expect("tabs");
+    &html[at..at + html[at..].find("</nav>").unwrap()]
+}
+
+/// The HTML of the part `id` (a tab's target) up to the next part.
+fn part_of<'a>(html: &'a str, id: &str) -> &'a str {
+    let start = html
+        .find(&format!(r#"<section id="{id}""#))
+        .unwrap_or_else(|| panic!("part {id} missing"));
+    let end = html[start + 1..]
+        .find("<section id=")
+        .map_or(html.len(), |i| start + 1 + i);
+    &html[start..end]
+}
+
+/// The summaries of the cards on the tab "Standards für Apps", in order.
+fn summaries(html: &str) -> Vec<String> {
+    html.split("data-int-summary>")
+        .skip(1)
+        .map(|rest| rest[..rest.find("</span>").unwrap()].to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn page_has_three_tabs_with_anchors() {
+    let Some(ctx) = setup("page_has_three_tabs_with_anchors").await else {
+        return;
+    };
+    let html = ctx.page().await;
+    let tabs = tab_bar(&html);
+    // Three links to the parts, in this order; the parts in the same order.
+    let mut last_tab = 0;
+    let mut last_part = 0;
+    for (id, label) in [
+        ("zugaenge", "Zugänge"),
+        ("standards", "Standards für Apps"),
+        ("abweichungen", "Abweichungen"),
+    ] {
+        let link = format!(r##"<a href="#{id}" class="settings-tab" data-int-tab="{id}">{label}"##);
+        let at = tabs.find(&link).unwrap_or_else(|| panic!("{link}: {tabs}"));
+        assert!(at >= last_tab, "{tabs}");
+        last_tab = at;
+        let part = html.find(&format!(r#"<section id="{id}""#)).unwrap();
+        assert!(part > last_part, "{id}");
+        last_part = part;
+    }
+    // The keys on "Zugänge" (TVDB last), the values on "Standards"; both in
+    // the one form, the differences after it (they have their own forms).
+    let access = part_of(&html, "zugaenge");
+    for key in [
+        "tmdb",
+        "mdblist",
+        "animeskip",
+        "introdb",
+        TVDB_APIKEY,
+        TVDB_PIN,
+    ] {
+        assert!(access.contains(&format!(r#"name="k:{key}""#)), "{key}");
+    }
+    assert!(access.find(">IntroDB</h3>").unwrap() < access.find(TVDB_HEAD).unwrap());
+    assert!(!access.contains(r#"name="f:"#), "{access}");
+    let standards = part_of(&html, "standards");
+    assert!(standards.contains(r#"name="f:tmdb_enabled""#));
+    assert!(standards.contains(r#"name="f:animeskip_enabled""#));
+    assert!(!standards.contains(r#"name="k:"#), "{standards}");
+    let form = &html[html.find(r#"<form id="settings-form""#).unwrap()..];
+    let form = &form[..form.find("</form>").unwrap()];
+    assert!(
+        form.contains(r#"<section id="zugaenge""#) && form.contains(r#"<section id="standards""#)
+    );
+    assert!(!form.contains(r#"<section id="abweichungen""#));
+    // Usage of each key.
+    assert!(item_of(&html, "tmdb").contains("für Apps + Tivio"));
+    assert!(item_of(&html, "mdblist").contains("für Apps"));
+    assert!(item_of(&html, TVDB_APIKEY).contains("nur Tivio"));
+    // The script that makes the tabs.
+    assert!(html.contains("/integrations.js?v="), "{html}");
+    let (status, _, _) = send(
+        &ctx.app,
+        Request::get(format!(
+            "/manage/static/{}/integrations.js",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // No profile differs: no badge.
+    assert!(!tabs.contains("data-deviation-count"), "{tabs}");
+    // English.
+    let (_, en, _) = send(
+        &ctx.app,
+        Request::get(PAGE)
+            .header(header::COOKIE, &ctx.root.cookie)
+            .header(header::ACCEPT_LANGUAGE, "en")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let tabs = tab_bar(&en);
+    for label in [">Access<", ">Defaults for apps<", ">Differences<"] {
+        assert!(tabs.contains(label), "{label}: {tabs}");
+    }
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn switches_are_three_radio_buttons() {
+    let Some(ctx) = setup("switches_are_three_radio_buttons").await else {
+        return;
+    };
+    let unset = |checked: usize| {
+        ["-", "true", ""]
+            .iter()
+            .enumerate()
+            .map(|(i, v)| ((*v).to_owned(), i == checked))
+            .collect::<Vec<_>>()
+    };
+    // Not set: "App" is checked.
+    let html = ctx.page().await;
+    assert_eq!(radios(&html, "tmdb_enabled"), unset(0));
+    assert_eq!(radios(&html, "tmdb_use_trailers"), unset(0));
+    let row = row_of(&html, "tmdb_enabled");
+    assert!(
+        row.contains(r#"role="radiogroup" aria-labelledby="s-tmdb-enabled-label""#),
+        "{row}"
+    );
+    for label in ["<span>App</span>", "<span>An</span>", "<span>Aus</span>"] {
+        assert!(row.contains(label), "{label}: {row}");
+    }
+    // "App" says what it means.
+    assert!(
+        row.contains(r#"title="nicht festgelegt (App entscheidet)""#),
+        "{row}"
+    );
+    assert!(!row.contains("<select"), "{row}");
+    // A choice with more values stays a list, "App entscheidet" first.
+    assert!(radios(&html, "tmdb_language").is_empty());
+    let first = select_of(&html, "tmdb_language")
+        .split("<option ")
+        .nth(1)
+        .unwrap();
+    assert!(
+        first.starts_with(r#"value="-" selected>App entscheidet<"#),
+        "{first}"
+    );
+
+    // Each stored value checks its button.
+    let (status, _, _) = ctx
+        .save(&[("f:tmdb_enabled", "true"), ("f:mdblist_enabled", "")])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let html = ctx.page().await;
+    assert_eq!(radios(&html, "tmdb_enabled"), unset(1));
+    assert_eq!(radios(&html, "mdblist_enabled"), unset(2));
+    assert_eq!(radios(&html, "animeskip_enabled"), unset(0));
+
+    // "App" sends what "nicht festgelegt" sent: the standard goes.
+    let app = radios(&html, "tmdb_enabled")[0].0.clone();
+    assert_eq!(app, "-");
+    let (status, _, _) = ctx.save(&[("f:tmdb_enabled", app.as_str())]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert_eq!(standards.values.get("tmdb_enabled"), None);
+    assert_eq!(standards.values.get("mdblist_enabled"), Some(&json!(false)));
+    let audit = ctx.audit().await;
+    let last = audit
+        .iter()
+        .rfind(|(a, _, _)| a == "integrations.update")
+        .unwrap();
+    assert_eq!(last.2["settings"], json!({"tmdb_enabled": null}));
+    assert_eq!(radios(&ctx.page().await, "tmdb_enabled"), unset(0));
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn cards_show_a_summary() {
+    let Some(ctx) = setup("cards_show_a_summary").await else {
+        return;
+    };
+    let html = ctx.page().await;
+    // TMDB, MDBList, Anime Skip (IntroDB has only its key); closed.
+    assert_eq!(summaries(&html), vec!["nicht festgelegt"; 3]);
+    assert_eq!(
+        html.matches(r#"<details class="int-card" data-int-card>"#)
+            .count(),
+        3
+    );
+    let (status, _, _) = ctx
+        .save(&[
+            ("f:tmdb_enabled", "true"),
+            ("f:tmdb_language", "de"),
+            ("f:tmdb_use_trailers", ""),
+            ("f:animeskip_enabled", ""),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let html = ctx.page().await;
+    let tmdb_total = part_of(&html, "standards")
+        .split("<details")
+        .nth(1)
+        .unwrap()
+        .matches(r#"name="feld""#)
+        .count();
+    assert_eq!(tmdb_total, 16);
+    assert_eq!(
+        summaries(&html),
+        vec![
+            "an · Deutsch · 3 von 16 festgelegt".to_owned(),
+            "nicht festgelegt".to_owned(),
+            "aus".to_owned(),
+        ]
+    );
+    let (_, en, _) = send(
+        &ctx.app,
+        Request::get(PAGE)
+            .header(header::COOKIE, &ctx.root.cookie)
+            .header(header::ACCEPT_LANGUAGE, "en")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(summaries(&en)[0], "on · German · 3 of 16 set");
+    // A refused value: its card comes back open.
+    let (status, html, _) = ctx.save(&[("f:mdblist_enabled", "ja")]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        html.matches(r#"<details class="int-card" data-int-card open>"#)
+            .count(),
+        1
+    );
+    let open = &html[html.find(r#"data-int-card open>"#).unwrap()..];
+    assert!(open[..open.find("</details>").unwrap()].contains("setting-row-error"));
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn deviations_tab_counts_profiles() {
+    let Some(ctx) = setup("deviations_tab_counts_profiles").await else {
+        return;
+    };
+    let (a, email_a) = ctx.user().await;
+    let (b, _) = ctx.user().await;
+    ctx.profile(a, 2, "Kinder").await;
+    ctx.existing_tv(a, 2, &tv(&[(LANG, json!("it"))])).await;
+    ctx.existing_tv(b, 1, &tv(&[(LANG, json!("fr"))])).await;
+    let (status, _, _) = ctx.save(&[("f:tmdb_language", "de")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+
+    let html = ctx.page().await;
+    let tabs = tab_bar(&html);
+    assert!(tabs.contains("data-deviation-count>2</span>"), "{tabs}");
+    assert!(tabs.contains("2 Profile weichen ab"), "{tabs}");
+    // One table: who, integration, what differs, reset.
+    let part = part_of(&html, "abweichungen");
+    let head = &part[part.find("<thead>").unwrap()..part.find("</thead>").unwrap()];
+    for col in ["Konto · Profil", "Integration", "Weicht ab bei"] {
+        assert!(head.contains(col), "{col}: {head}");
+    }
+    let row = &part[part
+        .find(&format!(r#"<tr data-deviation="{a}:2""#))
+        .unwrap()..];
+    let row = &row[..row.find("</tr>").unwrap()];
+    assert!(row.contains(&email_a) && row.contains("Kinder"), "{row}");
+    assert!(row.contains(">TMDB<"), "{row}");
+    assert!(
+        row.contains(&format!(r#"popovertarget="reset-{a}-2""#)),
+        "{row}"
+    );
+    // Resetting comes back to this tab.
+    assert!(part.contains(
+        r#"<form method="post" action="/manage/verwaltung/integrationen/zuruecksetzen#abweichungen""#
+    ));
+
+    // One left, then none: no badge.
+    let (status, _, _) = send(
+        &ctx.app,
+        ctx.root
+            .post(RESET, &[("profil", format!("{a}:2").as_str())]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let html = ctx.page().await;
+    assert!(tab_bar(&html).contains("data-deviation-count>1</span>"));
+    assert!(tab_bar(&html).contains("1 Profil weicht ab"));
+    let (status, _, _) = send(&ctx.app, ctx.root.post(RESET, &[("alle", "1")])).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let html = ctx.page().await;
+    assert!(!tab_bar(&html).contains("data-deviation-count"));
+    assert!(part_of(&html, "abweichungen").contains("data-no-deviations"));
     ctx.done().await;
 }

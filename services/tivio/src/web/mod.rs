@@ -117,6 +117,11 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../assets/settings-form.js"),
     ),
     (
+        "integrations.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../assets/integrations.js"),
+    ),
+    (
         "htmx.min.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../../assets/htmx.min.js"),
