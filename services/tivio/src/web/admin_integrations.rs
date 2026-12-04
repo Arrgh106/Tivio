@@ -667,14 +667,6 @@ async fn save(
     if values.is_empty() && keys.is_empty() {
         return see_other(INTEGRATIONS_PATH);
     }
-    if let Err(e) = store::save_values(&state.db, &values).await {
-        return internal(lang, e);
-    }
-    for (provider, field, key) in &keys {
-        if let Err(e) = store::save_key(&state.db, secret, provider, field, key.as_deref()).await {
-            return internal(lang, e);
-        }
-    }
     let details = json!({
         "settings": values
             .iter()
@@ -688,15 +680,26 @@ async fn save(
             })
             .collect::<serde_json::Map<String, Value>>(),
     });
-    if let Err(e) = db::audit(
-        &state.db,
-        &root.actor,
-        "integrations.update",
-        AUDIT_TARGET,
-        details,
-    )
-    .await
-    {
+    // Values, keys and the audit entry: all or nothing.
+    let saved = async {
+        let mut tx = state.db.begin().await?;
+        store::save_values_in(&mut tx, &values).await?;
+        for (provider, field, key) in &keys {
+            store::save_key_in(&mut tx, secret, provider, field, key.as_deref()).await?;
+        }
+        db::audit(
+            &mut *tx,
+            &root.actor,
+            "integrations.update",
+            AUDIT_TARGET,
+            details,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok::<_, db::Error>(())
+    }
+    .await;
+    if let Err(e) = saved {
         return internal(lang, e);
     }
     let round = reconcile::run_once(&state.db, secret).await.map_err(|e| {

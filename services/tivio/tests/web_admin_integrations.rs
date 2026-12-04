@@ -401,6 +401,52 @@ async fn save_sets_and_unsets_standards() {
 }
 
 #[tokio::test]
+async fn save_is_all_or_nothing() {
+    let Some(ctx) = setup("save_is_all_or_nothing").await else {
+        return;
+    };
+    // Storing this one key fails in the database (after the values).
+    const FAILING: &str = "mdblist-scheitert-0815";
+    let hash = tivio::integrations::decide::key_hash(FAILING);
+    sqlx::query(&format!(
+        "CREATE FUNCTION tivio.test_refuse_key() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF NEW.key_hash = '{hash}' THEN RAISE EXCEPTION 'refused'; END IF;
+           RETURN NEW;
+         END $$"
+    ))
+    .execute(&ctx.admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER test_refuse_key BEFORE INSERT OR UPDATE ON tivio.integration_standard_keys
+         FOR EACH ROW EXECUTE FUNCTION tivio.test_refuse_key()",
+    )
+    .execute(&ctx.admin)
+    .await
+    .unwrap();
+
+    let (status, _, _) = ctx
+        .save(&[("f:tmdb_language", "de"), ("k:mdblist", FAILING)])
+        .await;
+    sqlx::query("DROP FUNCTION tivio.test_refuse_key() CASCADE")
+        .execute(&ctx.admin)
+        .await
+        .unwrap();
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert!(standards.values.is_empty(), "{:?}", standards.values);
+    assert!(standards.keys.is_empty());
+    let audit = ctx.audit().await;
+    assert!(
+        !audit.iter().any(|(a, _, _)| a == "integrations.update"),
+        "{audit:?}"
+    );
+    ctx.done().await;
+}
+
+#[tokio::test]
 async fn key_never_in_html() {
     let Some(ctx) = setup("key_never_in_html").await else {
         return;

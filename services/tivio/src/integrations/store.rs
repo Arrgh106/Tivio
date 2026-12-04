@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 use super::decide::{self, KeyStandard, Standards, key_hash};
 use crate::crypto;
@@ -88,12 +88,23 @@ pub async fn tmdb_key(db: &PgPool, secret: &[u8; 32]) -> Result<Option<String>, 
 /// or unsets (`None`: "nicht festgelegt") standards of the integrations
 /// section, all or none. Unsetting resets nothing already distributed.
 pub async fn save_values(db: &PgPool, changes: &[(String, Option<Value>)]) -> Result<(), Error> {
+    let mut tx = db.begin().await?;
+    save_values_in(&mut tx, changes).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// [`save_values`] on `conn`, in the caller's transaction (with the keys
+/// and the audit entry of the same save).
+pub async fn save_values_in(
+    conn: &mut PgConnection,
+    changes: &[(String, Option<Value>)],
+) -> Result<(), Error> {
     if changes.iter().any(|(id, value)| {
         decide::integration_setting(id).is_none() || matches!(value, Some(Value::Null))
     }) {
         return Err(Error::Invalid("Integrations-Einstellung"));
     }
-    let mut tx = db.begin().await?;
     for (id, value) in changes {
         match value {
             Some(value) => {
@@ -106,18 +117,17 @@ pub async fn save_values(db: &PgPool, changes: &[(String, Option<Value>)]) -> Re
                 )
                 .bind(id)
                 .bind(value)
-                .execute(&mut *tx)
+                .execute(&mut *conn)
                 .await?;
             }
             None => {
                 sqlx::query("DELETE FROM tivio.integration_standards WHERE setting_id = $1")
                     .bind(id)
-                    .execute(&mut *tx)
+                    .execute(&mut *conn)
                     .await?;
             }
         }
     }
-    tx.commit().await?;
     Ok(())
 }
 
@@ -127,6 +137,18 @@ pub async fn save_values(db: &PgPool, changes: &[(String, Option<Value>)]) -> Re
 /// next reconciliation from every profile that still has it unchanged.
 pub async fn save_key(
     db: &PgPool,
+    secret: &[u8; 32],
+    provider: &str,
+    field: &str,
+    key: Option<&str>,
+) -> Result<(), Error> {
+    let mut conn = db.acquire().await?;
+    save_key_in(&mut conn, secret, provider, field, key).await
+}
+
+/// [`save_key`] on `conn`, e.g. in the caller's transaction.
+pub async fn save_key_in(
+    conn: &mut PgConnection,
     secret: &[u8; 32],
     provider: &str,
     field: &str,
@@ -151,13 +173,13 @@ pub async fn save_key(
             .bind(provider)
             .bind(&sealed)
             .bind(key_hash(&plain))
-            .execute(db)
+            .execute(&mut *conn)
             .await?;
         }
         None => {
             sqlx::query("DELETE FROM tivio.integration_standard_keys WHERE provider = $1")
                 .bind(provider)
-                .execute(db)
+                .execute(&mut *conn)
                 .await?;
         }
     }
