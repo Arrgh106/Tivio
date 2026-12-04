@@ -189,6 +189,14 @@ item, which every profile had to maintain on its own.
   **Key stored**, **Not set** or **Key not readable** (sealed with another
   `TIVIO_SECRET_KEY`; enter it again or remove it). It does not appear in logs, and the audit log only
   says “set” or “removed”.
+- **Test connection** next to the TMDB and MDBList keys checks the *saved*
+  standard key, not what the form holds: **Connected** (for MDBList with
+  the account name) or an error text (key not accepted, not reachable,
+  unexpected answer, no key stored, key not readable). A key that is not
+  readable is not sent.
+- **Saving.** As soon as something is changed, the bar of unsaved changes
+  appears at the bottom with **Save changes** and **Reset**; the page head has no
+  buttons. Without JavaScript the form has its own **Save** button.
 - **When Tivio distributes.** At startup, then every 60 seconds and right
   after saving, Tivio writes the standards into all profiles of all
   accounts. New profiles and new devices get the standards after their first

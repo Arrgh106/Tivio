@@ -13,6 +13,8 @@ pub mod healthcheck;
 pub mod home;
 pub mod i18n;
 pub mod integrations;
+pub mod key_check;
+pub mod mdblist;
 pub mod net;
 pub mod providers;
 pub mod redact;
@@ -38,6 +40,7 @@ use sqlx::PgPool;
 use crate::config::Config;
 pub use crate::db::UserId;
 use crate::gotrue::GoTrue;
+use crate::mdblist::Mdblist;
 use crate::providers::jellyfin::JellyfinIndexCache;
 use crate::providers::plex::PlexIndexCache;
 use crate::providers::xtream::XtreamIndexCache;
@@ -64,6 +67,8 @@ pub struct AppState {
     pub tmdb: Arc<Tmdb>,
     /// Tivio's own TVDB connection (token and episode lists).
     pub tvdb: Arc<Tvdb>,
+    /// MDBList, only for the connection test of Root's standard key.
+    pub mdblist: Arc<Mdblist>,
     /// The avatar catalog (`get_avatar_catalog`), cached.
     pub avatar_catalog: Arc<avatars::CatalogCache>,
     /// Home network detection (private, own public IPs, `TIVIO_HOME_NETWORKS`).
@@ -89,6 +94,10 @@ impl AppState {
             tvdb::API_BASE.parse().expect("static TVDB URL"),
             net::NetPolicy::Public,
         ));
+        let mdblist = Arc::new(Mdblist::new(
+            mdblist::API_BASE.parse().expect("static MDBList URL"),
+            net::NetPolicy::Public,
+        ));
         let sync_api = SyncClient::new(&config.gateway_url, &config.anon_key);
         let root = Arc::new(RootState::new(config.setup_code_file.clone()));
         let home = Arc::new(home::HomeNet::new(config.home_networks.clone()));
@@ -104,6 +113,7 @@ impl AppState {
             xtream_index: Arc::default(),
             tmdb,
             tvdb,
+            mdblist,
             avatar_catalog: Arc::default(),
             home,
             index_warm_up: Arc::default(),

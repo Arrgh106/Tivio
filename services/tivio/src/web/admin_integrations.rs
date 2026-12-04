@@ -35,7 +35,13 @@
 //! The row TVDB is not from `services.json`: its API key and PIN are
 //! Tivio's own ([`tivio_keys`], never handed out), saved in the same
 //! transaction, write-only like the other keys. Its connection test
-//! ([`TVDB_TEST_PATH`], htmx) checks the saved access.
+//! ([`TVDB_TEST_PATH`], htmx) checks the saved access; TMDB and MDBList
+//! have one too ([`KeyTest`]), for the saved standard key.
+//!
+//! Saving and resetting go through the bar of unsaved changes
+//! (`settings-form.js`), the page head has no buttons; without script the
+//! bar never shows, so the form keeps a save button of its own then
+//! (`<noscript>`).
 
 use std::collections::HashMap;
 
@@ -63,6 +69,7 @@ use crate::i18n::{Lang, Texts};
 use crate::integrations::decide::Standards;
 use crate::integrations::reconcile::{self, Deviation, Report};
 use crate::integrations::store;
+use crate::key_check::CheckError;
 use crate::settings_schema::services::{self, Item, Section, ServiceGroup, ServiceSetting};
 use crate::settings_schema::{self as schema, CondOp, InputError, Kind, Platform};
 use crate::tivio_keys::{self, KeyState, TVDB_APIKEY, TVDB_PIN};
@@ -71,6 +78,8 @@ use crate::tvdb::{Credentials, TvdbError};
 pub const INTEGRATIONS_PATH: &str = "/manage/verwaltung/integrationen";
 const RESET_PATH: &str = "/manage/verwaltung/integrationen/zuruecksetzen";
 const TVDB_TEST_PATH: &str = "/manage/verwaltung/integrationen/tvdb/test";
+const TMDB_TEST_PATH: &str = "/manage/verwaltung/integrationen/tmdb/test";
+const MDBLIST_TEST_PATH: &str = "/manage/verwaltung/integrationen/mdblist/test";
 
 /// TheTVDB's logo, inline: the lettering in the text colour (NOTICE).
 const TVDB_LOGO: &str = include_str!("../../assets/logos/tvdb.svg");
@@ -93,6 +102,8 @@ pub fn routes() -> Router<AppState> {
         .route(INTEGRATIONS_PATH, get(page).post(save))
         .route(RESET_PATH, post(reset))
         .route(TVDB_TEST_PATH, post(tvdb_test))
+        .route(TMDB_TEST_PATH, post(tmdb_test))
+        .route(MDBLIST_TEST_PATH, post(mdblist_test))
 }
 
 /// The groups of the integrations section.
@@ -343,7 +354,7 @@ fn key_row(
 
 /// A provider on the tab "Zugänge": its mark (named as in a group card, for
 /// `service_brand.html`), what its key is used for, its key fields and, for
-/// TVDB, the connection test.
+/// TMDB, MDBList and TVDB, the connection test.
 struct AccessRow {
     label: &'static str,
     logo: Option<&'static str>,
@@ -500,7 +511,7 @@ fn sections(
                 },
                 help: None,
                 keys,
-                test: None,
+                test: KeyTest::of(key.provider).map(|test| test.view(t)),
             });
         }
         if !parts.is_empty() {
@@ -1063,6 +1074,101 @@ async fn tvdb_test(State(state): State<AppState>, lang: Lang, Admin(_root): Admi
     match state.tvdb.check(&creds).await {
         Ok(name) => answer(true, t.tvdb_test_ok.replace("{name}", &name)),
         Err(e) => answer(false, tvdb_error_text(t, e).into()),
+    }
+    .into_response()
+}
+
+// ---------------------------------------------------------------------------
+// TMDB and MDBList connection tests
+// ---------------------------------------------------------------------------
+
+/// The integrations whose saved standard key can be tested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyTest {
+    Tmdb,
+    Mdblist,
+}
+
+impl KeyTest {
+    fn of(provider: &str) -> Option<KeyTest> {
+        match provider {
+            "tmdb" => Some(KeyTest::Tmdb),
+            "mdblist" => Some(KeyTest::Mdblist),
+            _ => None,
+        }
+    }
+
+    fn provider(self) -> &'static str {
+        match self {
+            KeyTest::Tmdb => "tmdb",
+            KeyTest::Mdblist => "mdblist",
+        }
+    }
+
+    /// The name in the texts.
+    fn service(self) -> &'static str {
+        match self {
+            KeyTest::Tmdb => "TMDB",
+            KeyTest::Mdblist => "MDBList",
+        }
+    }
+
+    /// The button and its answer's place on the tab "Zugänge".
+    fn view(self, t: &'static Texts) -> GroupTest {
+        let (url, result) = match self {
+            KeyTest::Tmdb => (TMDB_TEST_PATH, "tmdb-test-result"),
+            KeyTest::Mdblist => (MDBLIST_TEST_PATH, "mdblist-test-result"),
+        };
+        GroupTest {
+            url,
+            result,
+            hint: Some(t.key_test_hint),
+        }
+    }
+
+    fn error_text(self, t: &'static Texts, e: CheckError) -> String {
+        match e {
+            CheckError::Unauthorized => t.key_test_unauthorized,
+            CheckError::Unreachable => t.key_test_unreachable,
+            CheckError::Unexpected => t.key_test_unexpected,
+        }
+        .replace("{service}", self.service())
+    }
+}
+
+async fn tmdb_test(State(state): State<AppState>, lang: Lang, Admin(_root): Admin) -> Response {
+    key_test(&state, lang, KeyTest::Tmdb).await
+}
+
+async fn mdblist_test(State(state): State<AppState>, lang: Lang, Admin(_root): Admin) -> Response {
+    key_test(&state, lang, KeyTest::Mdblist).await
+}
+
+/// Tests the saved standard key of `which` (never what the form holds; a
+/// key that does not open is not sent). Answers the htmx fragment.
+async fn key_test(state: &AppState, lang: Lang, which: KeyTest) -> Response {
+    let t = lang.texts();
+    let answer = |ok: bool, text: String| Html(layout::render(&TestTemplate { ok, text }));
+    let standards = match store::load(&state.db, &state.config.secret_key).await {
+        Ok(standards) => standards,
+        Err(e) => return internal(lang, e),
+    };
+    let key = match standards.keys.get(which.provider()) {
+        None => return answer(false, t.key_test_no_key.into()).into_response(),
+        Some(k) => match k.plain.as_deref().map(str::trim) {
+            None => return answer(false, t.key_test_unreadable.into()).into_response(),
+            Some("") => return answer(false, t.key_test_no_key.into()).into_response(),
+            Some(key) => key.to_owned(),
+        },
+    };
+    let result = match which {
+        KeyTest::Tmdb => state.tmdb.check(&key).await.map(|()| None),
+        KeyTest::Mdblist => state.mdblist.check(&key).await,
+    };
+    match result {
+        Ok(Some(name)) => answer(true, t.key_test_ok_named.replace("{name}", &name)),
+        Ok(None) => answer(true, t.key_test_ok.to_owned()),
+        Err(e) => answer(false, which.error_text(t, e)),
     }
     .into_response()
 }

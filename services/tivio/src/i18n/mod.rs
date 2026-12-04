@@ -916,6 +916,16 @@ pub struct Texts {
     pub tvdb_test_unauthorized: &'static str,
     pub tvdb_test_unreachable: &'static str,
     pub tvdb_test_unexpected: &'static str,
+    /// Connection tests of TMDB and MDBList (Root's standard key;
+    /// `{service}` the service, `{name}` the account).
+    pub key_test_hint: &'static str,
+    pub key_test_ok: &'static str,
+    pub key_test_ok_named: &'static str,
+    pub key_test_no_key: &'static str,
+    pub key_test_unreadable: &'static str,
+    pub key_test_unauthorized: &'static str,
+    pub key_test_unreachable: &'static str,
+    pub key_test_unexpected: &'static str,
     /// Request and status entries in the add-on's stream list
     /// (`{n}` season or episode, `{p}` percent, `{eta}` remaining time, `{date}` day).
     pub request_movie: &'static str,

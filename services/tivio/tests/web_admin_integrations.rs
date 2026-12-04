@@ -16,21 +16,25 @@ use sqlx::PgPool;
 use std::sync::Arc;
 
 use tivio::integrations::{reconcile, store};
+use tivio::mdblist::Mdblist;
 use tivio::net::NetPolicy;
 use tivio::session::{self, SessionData, Tokens};
 use tivio::settings_schema::{self as schema, Platform};
 use tivio::tivio_keys::{self, KeyState, TVDB_APIKEY, TVDB_PIN};
+use tivio::tmdb::Tmdb;
 use tivio::tvdb::Tvdb;
 use tivio::{UserId, web};
 use tower::ServiceExt;
 use wiremock::MockServer;
-use wiremock::matchers::{any, body_json, method, path};
+use wiremock::matchers::{any, body_json, method, path, query_param};
 use wiremock::{Mock, ResponseTemplate};
 
 const PAGE: &str = "/manage/verwaltung/integrationen";
 const RESET: &str = "/manage/verwaltung/integrationen/zuruecksetzen";
 const LANG: &str = "tmdb_settings.tmdb_language";
 const TVDB_TEST: &str = "/manage/verwaltung/integrationen/tvdb/test";
+const TMDB_TEST: &str = "/manage/verwaltung/integrationen/tmdb/test";
+const MDBLIST_TEST: &str = "/manage/verwaltung/integrationen/mdblist/test";
 
 fn app(state: tivio::AppState) -> Router {
     tivio::app(state, web::routes())
@@ -124,6 +128,17 @@ async fn setup_tvdb(test: &str, tvdb: &MockServer) -> Option<Ctx> {
     let base = tvdb.uri().parse().unwrap();
     setup_with(test, move |state| {
         state.tvdb = Arc::new(Tvdb::new(base, NetPolicy::AllowPrivate));
+    })
+    .await
+}
+
+/// [`setup`] with TMDB and MDBList at `base` (a mock, or nothing listening).
+async fn setup_keys(test: &str, base: &str) -> Option<Ctx> {
+    let tmdb = base.parse().unwrap();
+    let mdblist = base.parse().unwrap();
+    setup_with(test, move |state| {
+        state.tmdb = Arc::new(Tmdb::with_base_url(None, tmdb, NetPolicy::AllowPrivate));
+        state.mdblist = Arc::new(Mdblist::new(mdblist, NetPolicy::AllowPrivate));
     })
     .await
 }
@@ -1578,4 +1593,360 @@ async fn deviations_tab_counts_profiles() {
     assert!(!tab_bar(&html).contains("data-deviation-count"));
     assert!(part_of(&html, "abweichungen").contains("data-no-deviations"));
     ctx.done().await;
+}
+
+// ---------------------------------------------------------------------------
+// Connection tests of TMDB and MDBList (the saved central key)
+// ---------------------------------------------------------------------------
+
+/// Sends a connection test as the button does (no form values).
+async fn key_test(ctx: &Ctx, uri: &str) -> String {
+    let (status, html, _) = send(&ctx.app, ctx.root.post(uri, &[])).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    html
+}
+
+/// The same in English.
+async fn key_test_en(ctx: &Ctx, uri: &str) -> String {
+    let (status, en, _) = send(
+        &ctx.app,
+        Request::post(uri)
+            .header(header::COOKIE, &ctx.root.cookie)
+            .header("x-csrf-token", &ctx.root.csrf)
+            .header(header::ACCEPT_LANGUAGE, "en")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{en}");
+    en
+}
+
+#[tokio::test]
+async fn access_tab_has_tests_for_tmdb_and_mdblist() {
+    let Some(ctx) = setup("access_tab_has_tests_for_tmdb_and_mdblist").await else {
+        return;
+    };
+    let html = ctx.page().await;
+    let access = part_of(&html, "zugaenge");
+    for (url, result) in [
+        (TMDB_TEST, "tmdb-test-result"),
+        (MDBLIST_TEST, "mdblist-test-result"),
+        (TVDB_TEST, "tvdb-test-result"),
+    ] {
+        let button = format!(r##"hx-post="{url}" hx-params="none" hx-target="#{result}""##);
+        assert!(access.contains(&button), "{button}: {access}");
+        assert!(access.contains(&format!(r#"<div id="{result}" aria-live="polite">"#)));
+    }
+    // Each in its own row: TMDB's button before MDBList's key, MDBList's
+    // before Anime Skip's.
+    let at = |needle: &str| access.find(needle).unwrap_or_else(|| panic!("{needle}"));
+    assert!(at(TMDB_TEST) < at(r#"name="k:mdblist""#));
+    assert!(at(r#"name="k:mdblist""#) < at(MDBLIST_TEST));
+    assert!(at(MDBLIST_TEST) < at(r#"name="k:animeskip""#));
+    // Anime Skip and IntroDB have none.
+    assert_eq!(access.matches("hx-post=").count(), 3, "{access}");
+    assert!(access.contains("Prüft den gespeicherten Standardschlüssel."));
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn tmdb_test_ok_and_error() {
+    let mock = MockServer::start().await;
+    let Some(ctx) = setup_keys("tmdb_test_ok_and_error", &mock.uri()).await else {
+        return;
+    };
+    Mock::given(method("GET"))
+        .and(path("/3/configuration"))
+        .and(query_param("api_key", "tmdb-richtig-4711"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"images": {"base_url": "x"}})),
+        )
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/configuration"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({"status_code": 7})))
+        .with_priority(10)
+        .mount(&mock)
+        .await;
+
+    // Nothing stored: TMDB is not asked.
+    let html = key_test(&ctx, TMDB_TEST).await;
+    assert!(html.contains("test-error"), "{html}");
+    assert!(html.contains("Kein Schlüssel hinterlegt"), "{html}");
+    assert!(mock.received_requests().await.unwrap().is_empty());
+
+    // The stored key, not what the form holds.
+    let (status, _, _) = ctx.save(&[("k:tmdb", "tmdb-richtig-4711")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (status, html, _) = send(
+        &ctx.app,
+        ctx.root
+            .post(TMDB_TEST, &[("k:tmdb", "tmdb-ungespeichert")]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("test-ok"), "{html}");
+    assert!(html.contains("Verbunden"), "{html}");
+    assert!(!html.contains("tmdb-richtig-4711"), "{html}");
+    let en = key_test_en(&ctx, TMDB_TEST).await;
+    assert!(en.contains("Connected"), "{en}");
+
+    // Not accepted: a text of its own, without the key.
+    let (status, _, _) = ctx.save(&[("k:tmdb", "tmdb-falsch-0815")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let html = key_test(&ctx, TMDB_TEST).await;
+    assert!(html.contains("test-error"), "{html}");
+    assert!(
+        html.contains("TMDB hat den Schlüssel nicht akzeptiert"),
+        "{html}"
+    );
+    assert!(!html.contains("tmdb-falsch-0815"), "{html}");
+    let en = key_test_en(&ctx, TMDB_TEST).await;
+    assert!(en.contains("TMDB did not accept the key"), "{en}");
+
+    // An unexpected answer.
+    mock.reset().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&mock)
+        .await;
+    let html = key_test(&ctx, TMDB_TEST).await;
+    assert!(html.contains("Unerwartete Antwort von TMDB"), "{html}");
+
+    // A key sealed with another secret is not sent at all.
+    mock.reset().await;
+    store::save_key(&ctx.pool, &[9u8; 32], "tmdb", "api_key", Some("tmdb-alt"))
+        .await
+        .unwrap();
+    let html = key_test(&ctx, TMDB_TEST).await;
+    assert!(html.contains("test-error"), "{html}");
+    assert!(html.contains("nicht lesbar"), "{html}");
+    assert!(mock.received_requests().await.unwrap().is_empty());
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn mdblist_test_ok_and_error() {
+    let mock = MockServer::start().await;
+    let Some(ctx) = setup_keys("mdblist_test_ok_and_error", &mock.uri()).await else {
+        return;
+    };
+    Mock::given(method("GET"))
+        .and(path("/user"))
+        .and(query_param("apikey", "md-richtig-4711"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "user_id": 42,
+            "user_name": "eckhardt<b>",
+            "api_requests": 1000,
+            "api_requests_count": 12,
+            "patron_status": "former_patron"
+        })))
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/user"))
+        .respond_with(
+            ResponseTemplate::new(403).set_body_json(json!({"error": "Invalid API key!"})),
+        )
+        .with_priority(10)
+        .mount(&mock)
+        .await;
+
+    // Nothing stored: MDBList is not asked.
+    let html = key_test(&ctx, MDBLIST_TEST).await;
+    assert!(html.contains("Kein Schlüssel hinterlegt"), "{html}");
+    assert!(mock.received_requests().await.unwrap().is_empty());
+
+    // Connected, with the user name (escaped) and nothing else.
+    let (status, _, _) = ctx.save(&[("k:mdblist", "md-richtig-4711")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let html = key_test(&ctx, MDBLIST_TEST).await;
+    assert!(html.contains("test-ok"), "{html}");
+    assert!(
+        html.contains("Verbunden (eckhardt&#60;b&#62;)")
+            || html.contains("Verbunden (eckhardt&lt;b&gt;)"),
+        "{html}"
+    );
+    assert!(!html.contains("1000") && !html.contains("patron"), "{html}");
+    assert!(!html.contains("md-richtig-4711"), "{html}");
+
+    // Not accepted.
+    let (status, _, _) = ctx.save(&[("k:mdblist", "md-falsch-0815")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let html = key_test(&ctx, MDBLIST_TEST).await;
+    assert!(html.contains("test-error"), "{html}");
+    assert!(
+        html.contains("MDBList hat den Schlüssel nicht akzeptiert"),
+        "{html}"
+    );
+    assert!(!html.contains("md-falsch-0815"), "{html}");
+    let en = key_test_en(&ctx, MDBLIST_TEST).await;
+    assert!(en.contains("MDBList did not accept the key"), "{en}");
+
+    // A success answer without the expected fields: just "Verbunden".
+    mock.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/user"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"limits": {}})))
+        .mount(&mock)
+        .await;
+    let html = key_test(&ctx, MDBLIST_TEST).await;
+    assert!(html.contains("test-ok"), "{html}");
+    assert!(html.contains(">Verbunden</span>"), "{html}");
+
+    // A 200 that says the key is wrong.
+    mock.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/user"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"error": "Invalid API key!"})),
+        )
+        .mount(&mock)
+        .await;
+    let html = key_test(&ctx, MDBLIST_TEST).await;
+    assert!(html.contains("nicht akzeptiert"), "{html}");
+
+    // Not JSON: unexpected.
+    mock.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/user"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>Portal</html>"))
+        .mount(&mock)
+        .await;
+    let html = key_test(&ctx, MDBLIST_TEST).await;
+    assert!(html.contains("Unerwartete Antwort von MDBList"), "{html}");
+
+    // Unreadable: no request.
+    mock.reset().await;
+    store::save_key(&ctx.pool, &[9u8; 32], "mdblist", "api_key", Some("md-alt"))
+        .await
+        .unwrap();
+    let html = key_test(&ctx, MDBLIST_TEST).await;
+    assert!(html.contains("nicht lesbar"), "{html}");
+    assert!(mock.received_requests().await.unwrap().is_empty());
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn key_tests_unreachable() {
+    // Nothing listens there.
+    let Some(ctx) = setup_keys("key_tests_unreachable", "http://127.0.0.1:9").await else {
+        return;
+    };
+    let (status, _, _) = ctx
+        .save(&[("k:tmdb", "tmdb-x-12345"), ("k:mdblist", "md-x-12345")])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let html = key_test(&ctx, TMDB_TEST).await;
+    assert!(html.contains("test-error"), "{html}");
+    assert!(html.contains("TMDB nicht erreichbar"), "{html}");
+    assert!(
+        !html.contains("tmdb-x-12345") && !html.contains("127.0.0.1"),
+        "{html}"
+    );
+    let html = key_test(&ctx, MDBLIST_TEST).await;
+    assert!(html.contains("MDBList nicht erreichbar"), "{html}");
+    assert!(!html.contains("md-x-12345"), "{html}");
+    let en = key_test_en(&ctx, MDBLIST_TEST).await;
+    assert!(en.contains("MDBList not reachable"), "{en}");
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn non_root_cannot_test_keys() {
+    let mock = MockServer::start().await;
+    let Some(ctx) = setup_keys("non_root_cannot_test_keys", &mock.uri()).await else {
+        return;
+    };
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(0)
+        .mount(&mock)
+        .await;
+    let (status, _, _) = ctx
+        .save(&[("k:tmdb", "tmdb-x-12345"), ("k:mdblist", "md-x-12345")])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (user, _) = ctx.user().await;
+    let b = user_browser(user);
+    for uri in [TMDB_TEST, MDBLIST_TEST] {
+        let (status, html, _) = send(&ctx.app, b.post(uri, &[])).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert!(!html.contains("Verbunden"));
+    }
+    // Without the CSRF token, not even Root.
+    for uri in [TMDB_TEST, MDBLIST_TEST] {
+        let (status, _, _) = send(
+            &ctx.app,
+            Request::post(uri)
+                .header(header::COOKIE, &ctx.root.cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+    }
+    ctx.done().await;
+}
+
+// ---------------------------------------------------------------------------
+// Saving goes through the unsaved bar
+// ---------------------------------------------------------------------------
+
+/// The page head: from the title to the first message or the tabs.
+fn page_head(html: &str) -> &str {
+    let start = html.find(r#"<div class="page-head">"#).expect("page head");
+    let end = start + html[start..].find("data-int-tabs").unwrap();
+    &html[start..end]
+}
+
+#[tokio::test]
+async fn saving_only_through_the_bar_and_without_script() {
+    let Some(ctx) = setup("saving_only_through_the_bar_and_without_script").await else {
+        return;
+    };
+    let html = ctx.page().await;
+    // No buttons in the head.
+    let head = page_head(&html);
+    assert!(!head.contains("<button"), "{head}");
+    assert!(!head.contains(t_discard()), "{head}");
+    // The bar saves the form and resets it.
+    let bar = &html[html.find("data-unsaved-bar").expect("bar")..];
+    assert!(
+        bar.contains(r#"<button type="submit" form="settings-form""#),
+        "{bar}"
+    );
+    assert!(bar.contains("data-unsaved-reset"), "{bar}");
+    // Without script the bar never shows: one save button, only then.
+    let form = &html[html.find(r#"<form id="settings-form""#).unwrap()..];
+    let form = &form[..form.find("</form>").unwrap()];
+    let noscript = &form[form.find("<noscript>").expect("noscript save")..];
+    let noscript = &noscript[..noscript.find("</noscript>").unwrap()];
+    assert!(
+        noscript.contains(r#"<button type="submit" class="btn-primary">Speichern</button>"#),
+        "{noscript}"
+    );
+    let outside = form.replace(noscript, "");
+    assert!(!outside.contains(r#"type="submit""#), "{outside}");
+
+    // A refused save: the bar shows from the start (and resets to the
+    // stored values), still no buttons in the head.
+    let (status, html, _) = ctx.save(&[("f:mdblist_enabled", "ja")]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        html.contains(r#"class="settings-form" autocomplete="off" data-unsaved-initial="1""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(r#"data-unsaved-reset data-reload="{PAGE}""#)),
+        "{html}"
+    );
+    assert!(!page_head(&html).contains("<button") && !page_head(&html).contains("<a "));
+    ctx.done().await;
+}
+
+fn t_discard() -> &'static str {
+    ">Verwerfen<"
 }

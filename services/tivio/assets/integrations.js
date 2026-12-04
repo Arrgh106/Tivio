@@ -4,7 +4,8 @@
 // The active tab is in the address (#zugaenge, #standards, #abweichungen).
 // The settings form is sent to the page's address with that hash; the
 // answer (a redirect, or the refused form) keeps it, so the same tab is
-// shown after saving. Saving sends both tabs of the form at once. After a
+// shown after saving (through the bar of unsaved changes, settings-form.js).
+// Saving sends both tabs of the form at once. After a
 // refused save the tab with the first message is shown.
 // The closed cards of "Standards für Apps" show a summary; it follows the
 // values while editing, built as the server builds it ("an · Deutsch · 4
@@ -20,7 +21,6 @@
   var ids = tabs.map(function (tab) {
     return tab.getAttribute("data-int-tab");
   });
-  var save = document.querySelector("[data-int-form-save]");
 
   function panel(id) {
     return document.getElementById(id);
@@ -42,11 +42,7 @@
         else if (box.left < strip.left) nav.scrollLeft -= strip.left - box.left;
       }
     }
-    if (form) {
-      form.setAttribute("action", base + "#" + id);
-      // The form's own button only next to its fields.
-      if (save) save.hidden = !form.contains(panel(id));
-    }
+    if (form) form.setAttribute("action", base + "#" + id);
   }
 
   function select(id, focus) {

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::{Client, Url};
 
+use crate::key_check::{self, CheckError};
 use crate::net::NetPolicy;
 use serde::Deserialize;
 
@@ -225,6 +226,40 @@ impl Tmdb {
             in_flight: Mutex::new(HashMap::new()),
             permits: tokio::sync::Semaphore::new(MAX_CONCURRENT),
         }
+    }
+
+    /// The connection test of a key (Root's standard key on the
+    /// integrations page): `/3/configuration` needs nothing but a key TMDB
+    /// accepts. Nothing is cached; the answer's content is not used.
+    pub async fn check(&self, api_key: &str) -> Result<(), CheckError> {
+        const SERVICE: &str = "TMDB";
+        let api_key = api_key.trim();
+        if api_key.is_empty() {
+            return Err(CheckError::Unauthorized);
+        }
+        let mut url = self.base.clone();
+        url.set_query(None);
+        url.path_segments_mut()
+            .map_err(|()| CheckError::Unexpected)?
+            .pop_if_empty()
+            .extend(["3", "configuration"]);
+        url.query_pairs_mut().append_pair("api_key", api_key);
+        let resp = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| key_check::unreachable(SERVICE, e))?;
+        key_check::check_status(SERVICE, resp.status())?;
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| key_check::unreadable(SERVICE, e))?;
+        if !body.is_object() {
+            tracing::warn!("TMDB-Verbindungstest: Antwort ist kein Objekt");
+            return Err(CheckError::Unexpected);
+        }
+        Ok(())
     }
 
     /// Whether `TMDB_API_KEY` is set (profiles without a key use it).

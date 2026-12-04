@@ -200,6 +200,16 @@ jedes Profil einzeln pflegen musste.
   (er wurde mit einem anderen `TIVIO_SECRET_KEY` versiegelt und muss neu
   eingegeben oder gelöscht werden). Er steht nicht in Logs und nicht im
   Protokoll, dort nur „gesetzt“ oder „entfernt“.
+- **Verbindung testen** neben den Schlüsseln von TMDB und MDBList prüft den
+  *gespeicherten* Standardschlüssel, nicht den Inhalt des Formulars:
+  **Verbunden** (bei MDBList mit dem Kontonamen) oder ein Fehlertext
+  (Schlüssel nicht akzeptiert, nicht erreichbar, unerwartete Antwort, kein
+  Schlüssel hinterlegt, Schlüssel nicht lesbar). Ein nicht lesbarer
+  Schlüssel wird nicht gesendet.
+- **Speichern.** Sobald etwas geändert ist, erscheint unten die Leiste der
+  ungespeicherten Änderungen mit **Änderungen speichern** und **Zurücksetzen**; der
+  Seitenkopf hat keine Knöpfe. Ohne JavaScript hat das Formular einen
+  eigenen **Speichern**-Knopf.
 - **Wann Tivio verteilt.** Beim Start, danach jede Minute und gleich nach
   dem Speichern schreibt Tivio die Standards in alle Profile aller Konten.
   Neue Profile und neue Geräte bekommen die Standards nach ihrem ersten

@@ -1,20 +1,13 @@
 {#- Root's integrations: three tabs (integrations.js; without script anchors,
     the three parts one below the other). One form holds "Zugänge" and
-    "Standards für Apps"; "Abweichungen" has its own reset forms. -#}
+    "Standards für Apps"; "Abweichungen" has its own reset forms. Saving and
+    resetting go through the bar of unsaved changes; without script (no bar)
+    the form has its own save button. -#}
 <div class="settings-page space-y-7" data-settings-page>
 <div class="page-head">
   <div class="settings-head-text">
     <h1 class="page-title">{{ t.integrations_title }}</h1>
     <p class="page-subtitle max-w-2xl">{{ t.integrations_intro }}</p>
-  </div>
-  <div id="settings-actions" class="page-actions justify-end">
-    <span class="unsaved-badge" data-unsaved-badge data-one="{{ t.settings_unsaved_badge_one }}" data-many="{{ t.settings_unsaved_badge_many }}" role="status" hidden></span>
-    {% if edited %}
-    <a href="{{ action }}" class="btn" data-unsaved-discard>{{ t.settings_discard }}</a>
-    {% else %}
-    <button type="reset" form="settings-form" class="btn">{{ t.settings_discard }}</button>
-    {% endif %}
-    <button type="submit" form="settings-form" class="btn-primary">{{ t.save }}</button>
   </div>
 </div>
 
@@ -103,9 +96,11 @@
     <p class="int-hint">{{ t.integrations_standards_hint }}</p>
   </section>
 
-  <div class="flex justify-end" data-int-form-save>
-    <button type="submit" class="btn-primary">{{ t.save }}</button>
-  </div>
+  <noscript>
+    <div class="flex justify-end">
+      <button type="submit" class="btn-primary">{{ t.save }}</button>
+    </div>
+  </noscript>
 </form>
 
 <section id="abweichungen" class="int-panel" aria-labelledby="deviations-title" data-int-panel data-deviations>
