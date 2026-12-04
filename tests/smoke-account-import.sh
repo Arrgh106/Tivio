@@ -35,7 +35,40 @@ anon_key=$(env_value ANON_KEY)
 service_role_key=$(env_value SERVICE_ROLE_KEY)
 user_id=""
 
+plugin_source_installed=0
+
+# The official Nuvio backend still exports plugins (Tivio dropped them in
+# migration 26). To stand in for it, the export of this server is wrapped
+# for one import run: it adds a plugins section and count to the backup.
+install_plugin_source() {
+    query "ALTER FUNCTION public.sync_export_account_backup() RENAME TO sync_export_account_backup_smoke_orig;
+CREATE FUNCTION public.sync_export_account_backup() RETURNS jsonb
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path = pg_catalog, public, auth, extensions, pg_temp
+    AS \$\$
+    SELECT jsonb_set(jsonb_set(b, '{data,plugins}',
+             '[{\"profile_id\":1,\"url\":\"https://repo.example/plugins.json\",\"name\":\"A\",\"enabled\":true,\"sort_order\":0,\"repo_type\":\"nuvio\"},
+               {\"profile_id\":1,\"url\":\"https://repo-b.example/plugins.json\",\"name\":\"B\",\"enabled\":true,\"sort_order\":1,\"repo_type\":null}]'),
+           '{counts,plugins}', '2')
+      FROM public.sync_export_account_backup_smoke_orig() AS b
+\$\$;
+REVOKE ALL ON FUNCTION public.sync_export_account_backup() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.sync_export_account_backup() TO authenticated;
+NOTIFY pgrst, 'reload schema';" >/dev/null
+    plugin_source_installed=1
+}
+
+remove_plugin_source() {
+    if [ "$plugin_source_installed" -eq 1 ]; then
+        query "DROP FUNCTION public.sync_export_account_backup();
+ALTER FUNCTION public.sync_export_account_backup_smoke_orig() RENAME TO sync_export_account_backup;
+NOTIFY pgrst, 'reload schema';" >/dev/null
+        plugin_source_installed=0
+    fi
+}
+
 cleanup() {
+    remove_plugin_source || true
     curl -sS -o /dev/null \
         -X DELETE \
         -H "apikey: $service_role_key" \
@@ -115,3 +148,42 @@ restored_addons=$(query "select coalesce(jsonb_agg(jsonb_build_array(profile_id,
 curl --fail -sS -o /dev/null -H "apikey: $anon_key" "$avatar_url"
 
 echo "OK  official account import, login recreation, data restore, and Storage copy"
+
+# An official backup with plugins: the import goes through, the plugins are
+# skipped (and reported), the rest is restored as before.
+install_plugin_source
+sleep 1 # PostgREST reloads its schema cache asynchronously
+import_output=$(printf '%s\n' "$password" | tivio_cli import-account \
+    --source-url "$public_url" \
+    --source-key "$anon_key" \
+    --email "$email" \
+    --yes)
+remove_plugin_source
+printf '%s\n' "$import_output" | grep -q "Plugins are not imported, Tivio has none: 2 skipped." || {
+    echo "import with plugins did not report the skipped plugins: $import_output" >&2
+    exit 1
+}
+if printf '%s\n' "$import_output" | grep -q "^  plugins:"; then
+    echo "import with plugins listed them as account data: $import_output" >&2
+    exit 1
+fi
+[ "$(query "select to_regclass('public.plugins') is null")" = "t" ] || {
+    echo "a plugins table exists after the import" >&2
+    exit 1
+}
+local_login=$(curl --fail-with-body -sS \
+    -X POST \
+    -H "apikey: $anon_key" \
+    -H "Content-Type: application/json" \
+    --data "{\"email\":\"$email\",\"password\":\"$password\"}" \
+    "$public_url/auth/v1/token?grant_type=password")
+local_access_token=$(printf '%s' "$local_login" | jq -er '.access_token')
+library=$(rpc "$local_access_token" sync_pull_library '{"p_profile_id":1,"p_limit":100,"p_offset":0}')
+printf '%s' "$library" | jq -e '.[] | select(.content_id == "tt-import-smoke")' >/dev/null
+restored_addons=$(query "select coalesce(jsonb_agg(jsonb_build_array(profile_id, url, name, enabled, sort_order) order by profile_id, sort_order, url), '[]'::jsonb)::text from public.addons where user_id = '$user_id'")
+[ "$restored_addons" = "$source_addons" ] || {
+    echo "import with plugins did not preserve the addon set" >&2
+    exit 1
+}
+
+echo "OK  official account import with plugins: plugins skipped, the rest restored"
