@@ -12,6 +12,7 @@ pub mod gotrue;
 pub mod healthcheck;
 pub mod home;
 pub mod i18n;
+pub mod integrations;
 pub mod net;
 pub mod providers;
 pub mod redact;
