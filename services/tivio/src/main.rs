@@ -147,7 +147,10 @@ async fn serve() -> anyhow::Result<()> {
     // Library indexes of all assigned sources, so the first stream request
     // after the start does not wait for them.
     state.spawn_index_warm_up();
+    // Root's integration standards for every profile, now and every minute.
+    state.spawn_integrations();
     let requests = state.requests.clone();
+    let stopping = state.clone();
     let app = tivio::app(state, tivio::web::routes());
     let listener = tokio::net::TcpListener::bind(listen)
         .await
@@ -161,6 +164,7 @@ async fn serve() -> anyhow::Result<()> {
         shutdown().await;
         // Open live status connections would hold the shutdown for minutes.
         requests.live.shutdown();
+        stopping.stop_integrations();
     })
     .await?;
     Ok(())

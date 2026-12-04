@@ -137,7 +137,7 @@ pub fn stance(
 }
 
 /// The setting `id` of the integrations section.
-fn integration_setting(id: &str) -> Option<&'static ServiceSetting> {
+pub(crate) fn integration_setting(id: &str) -> Option<&'static ServiceSetting> {
     services::sections()
         .iter()
         .filter(|(section, _)| *section == Section::Integrations)

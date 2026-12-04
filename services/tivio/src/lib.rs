@@ -67,6 +67,9 @@ pub struct AppState {
     pub index_warm_up: Arc<tokio::sync::Notify>,
     /// Protection of the request links (autoplay, lock, rate limit).
     pub requests: Arc<requests::Requests>,
+    /// Set on shutdown: ends the integrations task
+    /// ([`AppState::spawn_integrations`]).
+    pub integrations_stop: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 impl AppState {
@@ -95,6 +98,7 @@ impl AppState {
             home,
             index_warm_up: Arc::default(),
             requests: Arc::default(),
+            integrations_stop: Arc::new(tokio::sync::watch::channel(false).0),
         }
     }
 
@@ -127,6 +131,52 @@ impl AppState {
                 }
             }
         });
+    }
+
+    /// Starts the integrations task: distributes Root's standards now and
+    /// every [`integrations::reconcile::INTEGRATIONS_EVERY`]
+    /// ([`integrations::reconcile::run_once`]), so new profiles and device
+    /// states get them shortly after the app's first sync. A failed round
+    /// is logged (counts and error class only) and the next one tries
+    /// again. Ends with [`AppState::stop_integrations`], also in the middle
+    /// of a round (what was written is booked or rebooked next time).
+    pub fn spawn_integrations(&self) {
+        let state = self.clone();
+        let mut stop = self.integrations_stop.subscribe();
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(integrations::reconcile::INTEGRATIONS_EVERY);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = ticks.tick() => {}
+                    _ = stop.wait_for(|stopped| *stopped) => break,
+                }
+                let round = integrations::reconcile::run_once(&state.db, &state.config.secret_key);
+                let result = tokio::select! {
+                    result = round => result,
+                    _ = stop.wait_for(|stopped| *stopped) => break,
+                };
+                match result {
+                    Ok(report) if report == integrations::reconcile::Report::default() => {}
+                    Ok(report) => tracing::info!(
+                        written = report.written,
+                        conflicts = report.conflicts,
+                        keys_put = report.keys_put,
+                        keys_deleted = report.keys_deleted,
+                        "Integrationen: Standards verteilt"
+                    ),
+                    Err(e) => tracing::warn!(
+                        error = integrations::reconcile::error_class(&e),
+                        "Integrationen: Abgleich fehlgeschlagen; neuer Versuch in 60 s"
+                    ),
+                }
+            }
+        });
+    }
+
+    /// Ends the integrations task (graceful shutdown).
+    pub fn stop_integrations(&self) {
+        self.integrations_stop.send_replace(true);
     }
 
     /// Asks the warm-up task for another round, after a change to
