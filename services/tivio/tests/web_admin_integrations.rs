@@ -1,0 +1,586 @@
+//! Root's page "Integrationen" (`/manage/verwaltung/integrationen`): the
+//! standards of the integrations for every profile of every account, the
+//! profiles keeping own values and putting them back on the standard.
+//!
+//! The standards are one set for the whole database: the tests take turns
+//! ([`ROOT_LOCK`]) and clear them before and after.
+
+mod common;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tivio::integrations::store;
+use tivio::session::{self, SessionData, Tokens};
+use tivio::settings_schema::{self as schema, Platform};
+use tivio::{UserId, web};
+use tower::ServiceExt;
+use wiremock::MockServer;
+use wiremock::matchers::any;
+use wiremock::{Mock, ResponseTemplate};
+
+const PAGE: &str = "/manage/verwaltung/integrationen";
+const RESET: &str = "/manage/verwaltung/integrationen/zuruecksetzen";
+const LANG: &str = "tmdb_settings.tmdb_language";
+
+fn app(state: tivio::AppState) -> Router {
+    tivio::app(state, web::routes())
+}
+
+struct Browser {
+    cookie: String,
+    csrf: String,
+}
+
+fn user_browser(user: UserId) -> Browser {
+    let session = SessionData::new(Tokens {
+        access_token: common::access_token(user, 3600),
+        refresh_token: "rt".to_owned(),
+        expires_at: 0,
+    });
+    let set_cookie = session::session_cookie(&common::SECRET_KEY, &session);
+    Browser {
+        cookie: set_cookie.split(';').next().unwrap().to_owned(),
+        csrf: session::csrf_token(&common::SECRET_KEY, &session.session_id),
+    }
+}
+
+fn encode(fields: &[(String, String)]) -> String {
+    let mut form = form_urlencoded::Serializer::new(String::new());
+    for (name, value) in fields {
+        form.append_pair(name, value);
+    }
+    form.finish()
+}
+
+impl Browser {
+    fn get(&self, uri: &str) -> Request<Body> {
+        Request::get(uri)
+            .header(header::COOKIE, &self.cookie)
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn post(&self, uri: &str, fields: &[(&str, &str)]) -> Request<Body> {
+        let fields: Vec<(String, String)> = fields
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect();
+        self.post_all(uri, fields)
+    }
+
+    /// Posts `fields` (a whole form, e.g. from [`common::browser_form`]);
+    /// the CSRF token is set.
+    fn post_all(&self, uri: &str, fields: Vec<(String, String)>) -> Request<Body> {
+        let mut all = vec![("csrf".to_owned(), self.csrf.clone())];
+        all.extend(fields.into_iter().filter(|(n, _)| n != "csrf"));
+        Request::post(uri)
+            .header(header::COOKIE, &self.cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(encode(&all)))
+            .unwrap()
+    }
+}
+
+async fn send(app: &Router, request: Request<Body>) -> (StatusCode, String, Option<String>) {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let location = response
+        .headers()
+        .get(header::LOCATION)
+        .map(|l| l.to_str().unwrap().to_owned());
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(bytes.to_vec()).unwrap(), location)
+}
+
+static ROOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct Ctx {
+    db_url: String,
+    pool: PgPool,
+    admin: PgPool,
+    app: Router,
+    root: Browser,
+    since: i64,
+    _gotrue: MockServer,
+    _turn: tokio::sync::MutexGuard<'static, ()>,
+}
+
+async fn setup(test: &str) -> Option<Ctx> {
+    let db_url = common::db_url(test)?;
+    let turn = ROOT_LOCK.lock().await;
+    let gotrue = MockServer::start().await;
+    let state = common::state(&db_url, &gotrue.uri()).await;
+    let pool = common::pool(&db_url).await;
+    let admin = common::admin_pool(&db_url).await;
+    clear_standards(&pool).await;
+    let since: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM tivio.audit_log")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let root = common::root_browser(&pool).await;
+    Some(Ctx {
+        db_url,
+        pool,
+        admin,
+        app: app(state),
+        root: Browser {
+            cookie: root.cookie,
+            csrf: root.csrf,
+        },
+        since,
+        _gotrue: gotrue,
+        _turn: turn,
+    })
+}
+
+async fn clear_standards(pool: &PgPool) {
+    sqlx::query("DELETE FROM tivio.integration_standards")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM tivio.integration_standard_keys")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+fn tv(entries: &[(&str, Value)]) -> Value {
+    let mut blob = json!({"version": 1, "features": {}});
+    for (path, value) in entries {
+        let field = Platform::Tv.schema().field(path).expect("known path");
+        schema::write(
+            Platform::Tv.schema(),
+            &mut blob,
+            path,
+            &field.blob_type,
+            value.clone(),
+        );
+    }
+    blob
+}
+
+impl Ctx {
+    async fn user(&self) -> (UserId, String) {
+        common::create_user(&self.db_url).await
+    }
+
+    async fn profile(&self, user: UserId, index: i32, name: &str) {
+        sqlx::query(
+            "INSERT INTO public.profiles (user_id, profile_index, profile_id, name)
+             VALUES ($1, $2, $2, $3)",
+        )
+        .bind(user)
+        .bind(index)
+        .bind(name)
+        .execute(&self.admin)
+        .await
+        .unwrap();
+    }
+
+    /// A TV device state that existed before the introduction (seen).
+    async fn existing_tv(&self, user: UserId, profile: i32, blob: &Value) {
+        sqlx::query(
+            "INSERT INTO public.profile_settings_blobs (user_id, profile_id, platform, settings_json)
+             VALUES ($1, $2, 'tv', $3)",
+        )
+        .bind(user)
+        .bind(profile)
+        .bind(blob)
+        .execute(&self.admin)
+        .await
+        .unwrap();
+        sqlx::query("SELECT tivio.integration_mark_seen($1, $2, 'tv')")
+            .bind(user)
+            .bind(profile)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn tv_language(&self, user: UserId, profile: i32) -> Option<Value> {
+        let blob: Value = sqlx::query_scalar(
+            "SELECT settings_json FROM public.profile_settings_blobs
+              WHERE user_id = $1 AND profile_id = $2 AND platform = 'tv'",
+        )
+        .bind(user)
+        .bind(profile)
+        .fetch_one(&self.admin)
+        .await
+        .unwrap();
+        schema::stored(Platform::Tv.schema(), LANG, &blob)
+    }
+
+    async fn key(&self, user: UserId, profile: i32, provider: &str) -> Option<Value> {
+        sqlx::query_scalar(
+            "SELECT credential_json FROM public.provider_credentials
+              WHERE user_id = $1 AND profile_id = $2 AND provider = $3",
+        )
+        .bind(user)
+        .bind(profile)
+        .bind(provider)
+        .fetch_optional(&self.admin)
+        .await
+        .unwrap()
+    }
+
+    async fn page(&self) -> String {
+        let (status, html, _) = send(&self.app, self.root.get(PAGE)).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        html
+    }
+
+    /// Submits the page's form with `changes` (form name → value; a name
+    /// not in the form is added).
+    async fn save(&self, changes: &[(&str, &str)]) -> (StatusCode, String, Option<String>) {
+        let html = self.page().await;
+        let mut form = common::browser_form(&html);
+        for (name, value) in changes {
+            match form.iter_mut().find(|(n, _)| n == name) {
+                Some(entry) => entry.1 = (*value).to_owned(),
+                None => form.push(((*name).to_owned(), (*value).to_owned())),
+            }
+        }
+        send(&self.app, self.root.post_all(PAGE, form)).await
+    }
+
+    /// Root's audit rows since the test started: action, target, details.
+    async fn audit(&self) -> Vec<(String, String, Value)> {
+        sqlx::query_as(
+            "SELECT action, target, details FROM tivio.audit_log
+              WHERE actor_kind = 'root' AND actor_user_id IS NULL AND id > $1
+              ORDER BY id",
+        )
+        .bind(self.since)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn done(self) {
+        clear_standards(&self.pool).await;
+        self.admin.close().await;
+    }
+}
+
+/// The `<select>` of setting `id` with its options, to look at the choice.
+fn select_of<'a>(html: &'a str, id: &str) -> &'a str {
+    let start = html
+        .find(&format!(r#"name="f:{id}""#))
+        .unwrap_or_else(|| panic!("{id} missing"));
+    let end = start + html[start..].find("</select>").unwrap();
+    &html[start..end]
+}
+
+fn selected(html: &str, id: &str) -> String {
+    let select = select_of(html, id);
+    let option = select
+        .split("<option ")
+        .find(|o| o.contains(" selected>"))
+        .unwrap_or_else(|| panic!("nothing selected for {id}: {select}"));
+    let i = option.find("value=\"").unwrap() + 7;
+    option[i..i + option[i..].find('"').unwrap()].to_owned()
+}
+
+#[tokio::test]
+async fn non_root_gets_404() {
+    let Some(ctx) = setup("non_root_gets_404").await else {
+        return;
+    };
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&ctx._gotrue)
+        .await;
+    let (user, _) = ctx.user().await;
+    let b = user_browser(user);
+
+    let (status, _, _) = send(&ctx.app, b.get(PAGE)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "GET {PAGE}");
+    let (status, _, _) = send(
+        &ctx.app,
+        b.post(
+            PAGE,
+            &[("feld", "tmdb_language"), ("f:tmdb_language", "de")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "POST {PAGE}");
+    let (status, _, _) = send(&ctx.app, b.post(RESET, &[("alle", "1")])).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "POST {RESET}");
+
+    let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert!(standards.values.is_empty());
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn save_sets_and_unsets_standards() {
+    let Some(ctx) = setup("save_sets_and_unsets_standards").await else {
+        return;
+    };
+    // A profile whose TV state is new: it gets the standard right away.
+    let (user, _) = ctx.user().await;
+    sqlx::query(
+        "INSERT INTO public.profile_settings_blobs (user_id, profile_id, platform, settings_json)
+         VALUES ($1, 1, 'tv', $2)",
+    )
+    .bind(user)
+    .bind(tv(&[(LANG, json!("en"))]))
+    .execute(&ctx.admin)
+    .await
+    .unwrap();
+
+    // Every value starts as "nicht festgelegt".
+    let html = ctx.page().await;
+    assert_eq!(selected(&html, "tmdb_language"), "-");
+    assert_eq!(selected(&html, "tmdb_enabled"), "-");
+    assert!(html.contains("nicht festgelegt (App entscheidet)"));
+    // Sub-settings carry their live condition; with the switch not set
+    // they are shown (the app decides).
+    assert!(common::row_of(&html, "tmdb_use_trailers").contains("data-show-if"));
+    assert!(!common::row_of(&html, "tmdb_use_trailers").contains(" hidden"));
+
+    let (status, _, location) = ctx
+        .save(&[("f:tmdb_language", "de"), ("f:tmdb_enabled", "")])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let location = location.unwrap();
+    assert!(location.starts_with(PAGE), "{location}");
+    let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert_eq!(standards.values.get("tmdb_language"), Some(&json!("de")));
+    assert_eq!(standards.values.get("tmdb_enabled"), Some(&json!(false)));
+    assert_eq!(standards.values.len(), 2, "{:?}", standards.values);
+    // Distributed right after saving.
+    assert_eq!(ctx.tv_language(user, 1).await, Some(json!("de")));
+    // The page says what was distributed.
+    let (_, html, _) = send(&ctx.app, ctx.root.get(&location)).await;
+    assert!(html.contains("data-integrations-saved"), "{html}");
+    assert_eq!(selected(&html, "tmdb_language"), "de");
+    assert_eq!(selected(&html, "tmdb_enabled"), "");
+    // Switched off: its sub-settings are hidden.
+    assert!(common::row_of(&html, "tmdb_use_trailers").contains(" hidden"));
+
+    // Back to "nicht festgelegt"; the distributed value stays.
+    let (status, _, _) = ctx.save(&[("f:tmdb_language", "-")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert_eq!(standards.values.get("tmdb_language"), None);
+    assert_eq!(standards.values.get("tmdb_enabled"), Some(&json!(false)));
+    assert_eq!(ctx.tv_language(user, 1).await, Some(json!("de")));
+
+    // An invalid value is refused and nothing is stored.
+    let (status, html, _) = ctx
+        .save(&[("f:tmdb_language", "xx-nope"), ("f:tmdb_enabled", "true")])
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("setting-row-error"), "{html}");
+    let (status, _, _) = ctx.save(&[("f:mdblist_enabled", "ja")]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert_eq!(standards.values.get("tmdb_language"), None);
+    assert_eq!(standards.values.get("tmdb_enabled"), Some(&json!(false)));
+    assert_eq!(standards.values.get("mdblist_enabled"), None);
+
+    // One audit entry per save, with the changed values.
+    let audit = ctx.audit().await;
+    let saves: Vec<_> = audit
+        .iter()
+        .filter(|(a, _, _)| a == "integrations.update")
+        .collect();
+    assert_eq!(saves.len(), 2, "{audit:?}");
+    assert_eq!(
+        saves[0].2["settings"],
+        json!({"tmdb_language": "de", "tmdb_enabled": false})
+    );
+    assert_eq!(saves[1].2["settings"], json!({"tmdb_language": null}));
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn key_never_in_html() {
+    let Some(ctx) = setup("key_never_in_html").await else {
+        return;
+    };
+    const SECRET: &str = "tmdb-geheim-4711-abcdef";
+    let html = ctx.page().await;
+    assert!(html.contains(r#"name="k:tmdb""#));
+    assert!(!html.contains(r#"name="entfernen" value="tmdb""#));
+
+    let (status, _, location) = ctx.save(&[("k:tmdb", SECRET)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert_eq!(
+        standards.keys.get("tmdb").and_then(|k| k.plain.as_deref()),
+        Some(SECRET)
+    );
+    let (_, html, _) = send(&ctx.app, ctx.root.get(&location.unwrap())).await;
+    assert!(!html.contains(SECRET));
+    assert!(html.contains("Schlüssel hinterlegt"));
+    assert!(html.contains(r#"name="entfernen" value="tmdb""#));
+    // Saving other values keeps the key (an empty input changes nothing).
+    let (status, html, _) = ctx.save(&[("f:tmdb_enabled", "true")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{html}");
+    assert!(!html.contains(SECRET));
+    let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert!(standards.keys.contains_key("tmdb"));
+    // A refused form does not show the entered key again either.
+    let (status, html, _) = ctx
+        .save(&[("k:mdblist", SECRET), ("f:tmdb_language", "xx-nope")])
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!html.contains(SECRET));
+
+    // Removing.
+    let (status, _, _) = ctx.save(&[("entfernen", "tmdb")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert!(!standards.keys.contains_key("tmdb"));
+    assert!(!standards.keys.contains_key("mdblist"));
+
+    // The audit names what happened to the key, never the key.
+    let audit = ctx.audit().await;
+    assert!(
+        !audit.iter().any(|(_, _, d)| d.to_string().contains(SECRET)),
+        "{audit:?}"
+    );
+    let keys: Vec<&Value> = audit
+        .iter()
+        .filter(|(a, _, _)| a == "integrations.update")
+        .map(|(_, _, d)| &d["keys"])
+        .collect();
+    assert_eq!(keys.first(), Some(&&json!({"tmdb": "set"})), "{audit:?}");
+    assert_eq!(keys.last(), Some(&&json!({"tmdb": "removed"})), "{audit:?}");
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn unreadable_key_shows_hint_and_is_not_distributed() {
+    let Some(ctx) = setup("unreadable_key_shows_hint_and_is_not_distributed").await else {
+        return;
+    };
+    const OTHER: &str = "introdb-anderes-geheimnis-99";
+    // Sealed with another secret (TIVIO_SECRET_KEY changed meanwhile).
+    store::save_key(&ctx.pool, &[9u8; 32], "introdb", "api_key", Some(OTHER))
+        .await
+        .unwrap();
+    let (user, _) = ctx.user().await;
+
+    let html = ctx.page().await;
+    assert!(html.contains("data-key-unreadable"), "{html}");
+    assert!(html.contains("nicht lesbar"));
+    assert!(!html.contains(OTHER));
+    // It can be removed.
+    assert!(html.contains(r#"name="entfernen" value="introdb""#));
+
+    // Saving runs a round: the key it cannot read goes nowhere.
+    let (status, _, _) = ctx.save(&[("f:tmdb_enabled", "true")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(ctx.key(user, 1, "introdb").await, None);
+
+    // Entering it again makes it readable and distributes it.
+    let (status, _, _) = ctx.save(&[("k:introdb", "introdb-neu-1")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let html = ctx.page().await;
+    assert!(!html.contains("data-key-unreadable"));
+    assert_eq!(
+        ctx.key(user, 1, "introdb").await,
+        Some(json!({"api_key": "introdb-neu-1"}))
+    );
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn deviations_and_reset() {
+    let Some(ctx) = setup("deviations_and_reset").await else {
+        return;
+    };
+    let (a, email_a) = ctx.user().await;
+    let (b, email_b) = ctx.user().await;
+    ctx.profile(a, 2, "Kinder").await;
+    // Own languages from before the introduction.
+    ctx.existing_tv(a, 2, &tv(&[(LANG, json!("it"))])).await;
+    ctx.existing_tv(b, 1, &tv(&[(LANG, json!("fr"))])).await;
+
+    let (status, _, _) = ctx.save(&[("f:tmdb_language", "de")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(ctx.tv_language(a, 2).await, Some(json!("it")));
+
+    let html = ctx.page().await;
+    let section = &html[html.find("data-deviations").expect("deviations")..];
+    assert!(section.contains(&email_a), "{section}");
+    assert!(section.contains("Kinder"));
+    assert!(section.contains(&email_b));
+    assert!(section.contains(&format!(r#"value="{a}:2""#)));
+    assert!(section.contains(r#"name="alle" value="1""#));
+    // Each reset asks first (a dialog).
+    assert!(section.contains(&format!(r#"popovertarget="reset-{a}-2""#)));
+
+    // One profile.
+    let target = format!("{a}:2");
+    let (status, _, location) = send(
+        &ctx.app,
+        ctx.root.post(RESET, &[("profil", target.as_str())]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(location.unwrap().starts_with(PAGE));
+    assert_eq!(ctx.tv_language(a, 2).await, Some(json!("de")));
+    assert_eq!(ctx.tv_language(b, 1).await, Some(json!("fr")));
+    let html = ctx.page().await;
+    let section = &html[html.find("data-deviations").unwrap()..];
+    assert!(!section.contains(&email_a));
+    assert!(section.contains(&email_b));
+
+    // All.
+    let (status, _, _) = send(&ctx.app, ctx.root.post(RESET, &[("alle", "1")])).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(ctx.tv_language(b, 1).await, Some(json!("de")));
+    let html = ctx.page().await;
+    let section = &html[html.find("data-deviations").unwrap()..];
+    assert!(!section.contains(&email_b));
+
+    // Nonsense is refused.
+    for fields in [
+        vec![("profil", "keine-uuid:1")],
+        vec![("profil", "00000000-0000-0000-0000-000000000000:9")],
+        vec![],
+    ] {
+        let (status, _, _) = send(&ctx.app, ctx.root.post(RESET, &fields)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{fields:?}");
+    }
+
+    let resets: Vec<(String, String, Value)> = ctx
+        .audit()
+        .await
+        .into_iter()
+        .filter(|(a, _, _)| a == "integrations.reset")
+        .collect();
+    assert_eq!(resets.len(), 2, "{resets:?}");
+    assert_eq!(resets[0].1, format!("profile:{a}:2"));
+    assert_eq!(resets[1].1, "integrations");
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn menu_has_integrations_after_requests() {
+    let Some(ctx) = setup("menu_has_integrations_after_requests").await else {
+        return;
+    };
+    let html = ctx.page().await;
+    let nav = &html[..html.find("<main").unwrap_or(html.len())];
+    let at = |href: &str| {
+        nav.find(&format!(r#"href="{href}""#))
+            .unwrap_or_else(|| panic!("{href} missing"))
+    };
+    let requests = at("/manage/verwaltung/anfragen");
+    let integrations = at(PAGE);
+    let audit = at("/manage/verwaltung/protokoll");
+    assert!(requests < integrations && integrations < audit);
+    let link = &nav[integrations..integrations + nav[integrations..].find('>').unwrap()];
+    assert!(link.contains("aria-current=\"page\""), "{link}");
+    ctx.done().await;
+}

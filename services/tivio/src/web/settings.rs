@@ -1199,6 +1199,7 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
         maxlen: field.maxlen.unwrap_or(500),
         // The key itself never reaches the page.
         secret_stored: field.kind == Kind::Secret && secret_stored,
+        secret_unreadable: false,
         all_profiles: field.kind == Kind::Secret && all_profiles,
         all_checked,
         advanced: field.advanced,
@@ -1287,7 +1288,7 @@ pub(super) fn user_changed(field: &Field, inputs: &[&str], originals: &[&str]) -
     }
 }
 
-fn dom_id(path: &str) -> String {
+pub(super) fn dom_id(path: &str) -> String {
     format!("s-{}", path.replace(['.', '_'], "-"))
 }
 
@@ -1585,6 +1586,9 @@ pub(super) struct FieldView {
     pub(super) range: Option<String>,
     pub(super) maxlen: usize,
     pub(super) secret_stored: bool,
+    /// A stored access key that does not open any more (sealed with another
+    /// secret; Root's integrations page).
+    pub(super) secret_unreadable: bool,
     pub(super) all_profiles: bool,
     pub(super) all_checked: bool,
     pub(super) advanced: bool,
@@ -1740,6 +1744,7 @@ mod tests {
             range: None,
             maxlen: 0,
             secret_stored: false,
+            secret_unreadable: false,
             all_profiles: false,
             all_checked: false,
             advanced: false,

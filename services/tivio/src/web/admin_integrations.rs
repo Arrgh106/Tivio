@@ -1,0 +1,862 @@
+//! Root's page "Integrationen" under `/manage/verwaltung/integrationen`: the
+//! standards of the integrations (TMDB, MDBList, Anime Skip, IntroDB) that
+//! Tivio hands out to every profile of every account
+//! ([`crate::integrations`]), the profiles keeping own values and putting
+//! them back on the standards.
+//!
+//! The form looks like the integrations of the Services page (groups,
+//! subheadings, "nur TV"/"nur Handy", sub-settings shown live by
+//! `settings-form.js`) and shares its card and condition code
+//! ([`super::services::group_card`], [`super::services::item_conditions`]).
+//! Every value has the state "nicht festgelegt (App entscheidet)" besides
+//! its values, so each setting is a choice list (`-`: not set; an on/off
+//! setting `true` / empty, so the live conditions read it as the switch).
+//! A setting that is not set satisfies every condition on it: the app
+//! decides, so its sub-settings stay in reach.
+//!
+//! Access keys are write-only as on the Services page: "hinterlegt",
+//! "nicht lesbar" (sealed with another secret: not handed out, to be
+//! entered again or removed) or not set; never shown, logged or audited.
+//!
+//! Saving checks every value against its setting before anything is
+//! stored, stores values and keys ([`store`]), writes the audit entry
+//! (values, and per key only `set` / `removed`) and runs a round
+//! ([`reconcile::run_once`]); the page then says what it handed out.
+//! Resetting (one profile or all, each behind a confirmation dialog) runs
+//! [`reconcile::reset`]. Root only ([`Admin`]): `404` for user sessions.
+
+use std::collections::HashMap;
+
+use askama::Template;
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Form, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::admin::{Admin, internal};
+use super::layout::{self, Nav};
+use super::services::{group_card, item_conditions, key_definition};
+use super::settings::{
+    Cond, FieldView, GroupView, KeyChange, OptionView, Shown, Submitted, column_split, dom_id,
+    key_change, message,
+};
+use super::sources::see_other;
+use super::{Root, STATIC_PREFIX, asset_version};
+use crate::AppState;
+use crate::db::{self, MAX_PROFILES, UserId};
+use crate::i18n::{Lang, Texts};
+use crate::integrations::decide::Standards;
+use crate::integrations::reconcile::{self, Deviation, Report};
+use crate::integrations::store;
+use crate::settings_schema::services::{self, Item, Section, ServiceGroup, ServiceSetting};
+use crate::settings_schema::{self as schema, CondOp, InputError, Kind, Platform};
+
+pub const INTEGRATIONS_PATH: &str = "/manage/verwaltung/integrationen";
+const RESET_PATH: &str = "/manage/verwaltung/integrationen/zuruecksetzen";
+
+/// The form value of "nicht festgelegt".
+const UNSET: &str = "-";
+/// The form values of an on/off setting: `on`, and off (empty, so a live
+/// "truthy" condition reads it as a switch that is off).
+const ON: &str = "true";
+const OFF: &str = "";
+
+/// Audit target of a save and of resetting all profiles.
+const AUDIT_TARGET: &str = "integrations";
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route(INTEGRATIONS_PATH, get(page).post(save))
+        .route(RESET_PATH, post(reset))
+}
+
+/// The groups of the integrations section.
+fn groups() -> &'static [ServiceGroup] {
+    services::sections()
+        .iter()
+        .find(|(s, _)| *s == Section::Integrations)
+        .map(|(_, groups)| groups.as_slice())
+        .expect("services.json has the integrations section")
+}
+
+fn items() -> impl Iterator<Item = &'static Item> {
+    groups().iter().flat_map(|g| g.items.iter())
+}
+
+// ---------------------------------------------------------------------------
+// Values in the form
+// ---------------------------------------------------------------------------
+
+/// The form value of a standard (`None`: not set).
+fn form_text(s: &ServiceSetting, standard: Option<&Value>) -> String {
+    match standard {
+        None => UNSET.to_owned(),
+        Some(v) if s.shown_field().kind == Kind::Bool => {
+            if schema::truthy(v) { ON } else { OFF }.to_owned()
+        }
+        Some(v) => schema::scalar_text(v),
+    }
+}
+
+/// The standard a form value asks for (`None`: not set), checked against
+/// the setting: an on/off setting takes only its two values, anything else
+/// what [`schema::parse`] accepts (a choice must be offered).
+fn parse_standard(s: &ServiceSetting, input: &str) -> Result<Option<Value>, InputError> {
+    if input == UNSET {
+        return Ok(None);
+    }
+    let field = s.shown_field();
+    match field.kind {
+        Kind::Bool => match input {
+            ON => Ok(Some(json!(true))),
+            OFF => Ok(Some(json!(false))),
+            _ => Err(InputError::Choice),
+        },
+        _ => schema::parse(field, &s.choices(), &[input]).map(Some),
+    }
+}
+
+/// The value the form shows for `s`: the submitted one when the form had
+/// it, else the standard.
+fn shown_text(s: &ServiceSetting, standards: &Standards, shown: &Shown) -> String {
+    match shown {
+        Shown::Submitted(submitted, _) if submitted.has(s.id) => submitted
+            .inputs(s.id)
+            .last()
+            .copied()
+            .unwrap_or("")
+            .to_owned(),
+        _ => form_text(s, standards.values.get(s.id)),
+    }
+}
+
+/// The conditions of `item` on the form values `texts`; a setting that is
+/// not set satisfies each of them (an extra alternative per condition).
+fn conditions(item: &Item, texts: &HashMap<&str, String>) -> Vec<Vec<Cond>> {
+    let on = |s: &'static ServiceSetting, op: CondOp, value: Option<String>| Cond::Live {
+        name: s.id.to_owned(),
+        op,
+        value,
+        shown: json!(texts.get(s.id).cloned().unwrap_or_default()),
+    };
+    // No device state here: the app decides, the setting stays in reach.
+    let elsewhere = |_: Platform, _: &schema::Condition| Cond::Fixed(true);
+    item_conditions(item, on, elsewhere)
+        .into_iter()
+        .flat_map(or_unset)
+        .collect()
+}
+
+/// `alternative` with each live condition `c` replaced by "c or not set".
+fn or_unset(alternative: Vec<Cond>) -> Vec<Vec<Cond>> {
+    alternative.into_iter().fold(vec![Vec::new()], |out, c| {
+        let unset = match &c {
+            Cond::Live { name, shown, .. } => Some(Cond::Live {
+                name: name.clone(),
+                op: CondOp::Eq,
+                value: Some(UNSET.to_owned()),
+                shown: shown.clone(),
+            }),
+            Cond::Fixed(_) => None,
+        };
+        out.into_iter()
+            .flat_map(|before| {
+                let mut with = before.clone();
+                with.push(c.clone());
+                let mut both = vec![with];
+                if let Some(unset) = &unset {
+                    let mut alt = before;
+                    alt.push(unset.clone());
+                    both.push(alt);
+                }
+                both
+            })
+            .collect()
+    })
+}
+
+/// "nur TV" / "nur Handy".
+fn device_badge(t: &'static Texts, s: &ServiceSetting) -> Option<&'static str> {
+    match (s.tv, s.mobile) {
+        (Some(_), None) => Some(t.services_tv_only),
+        (None, Some(_)) => Some(t.services_phone_only),
+        _ => None,
+    }
+}
+
+fn blank_row(name: &str, label: &'static str, widget: &'static str) -> FieldView {
+    FieldView {
+        name: name.to_owned(),
+        id: dom_id(name),
+        label,
+        help: None,
+        note: None,
+        badge: None,
+        widget,
+        checked: false,
+        value: String::new(),
+        options: Vec::new(),
+        error: None,
+        unit: "",
+        range: None,
+        maxlen: 500,
+        secret_stored: false,
+        secret_unreadable: false,
+        all_profiles: false,
+        all_checked: false,
+        advanced: false,
+        empty_hint: None,
+        originals: Vec::new(),
+        wide: false,
+        compact: false,
+        hidden: false,
+        show_if: None,
+    }
+}
+
+/// A setting as a choice list: "nicht festgelegt" and its values.
+fn setting_row(
+    s: &'static ServiceSetting,
+    text: &str,
+    error: Option<String>,
+    t: &'static Texts,
+    lang: Lang,
+) -> FieldView {
+    let field = s.shown_field();
+    let mut values: Vec<(String, String, bool)> =
+        vec![(UNSET.into(), t.integrations_unset.into(), false)];
+    if field.kind == Kind::Bool {
+        values.push((ON.into(), t.settings_switch_on.into(), false));
+        values.push((OFF.into(), t.settings_switch_off.into(), false));
+    } else {
+        for choice in s.choices() {
+            let value = choice.form_value();
+            values.push((
+                value.clone(),
+                choice.label(lang).to_owned(),
+                choice.supporter_only && value != text,
+            ));
+        }
+    }
+    let mut options: Vec<OptionView> = values
+        .into_iter()
+        .filter(|(_, _, hidden)| !hidden)
+        .enumerate()
+        .map(|(i, (value, label, _))| OptionView {
+            id: format!("{}-{i}", dom_id(s.id)),
+            checked: value == text,
+            hidden: false,
+            label,
+            help: None,
+            color: None,
+            value,
+        })
+        .collect();
+    // A stored or submitted value outside the list stays selectable.
+    if !options.iter().any(|o| o.checked) {
+        options.insert(
+            0,
+            OptionView {
+                id: format!("{}-x", dom_id(s.id)),
+                checked: true,
+                hidden: false,
+                label: t.settings_unknown_value.replace("{value}", text),
+                help: None,
+                color: None,
+                value: text.to_owned(),
+            },
+        );
+    }
+    let mut row = blank_row(s.id, field.label(lang), "select");
+    row.help = field.help(lang);
+    row.note = field.note(lang);
+    row.badge = device_badge(t, s);
+    row.advanced = field.advanced;
+    row.value = text.to_owned();
+    row.options = options;
+    row.error = error;
+    row
+}
+
+/// An access key: write-only, with its state.
+fn key_row(
+    key: &'static services::ServiceKey,
+    standards: &Standards,
+    error: Option<String>,
+    t: &'static Texts,
+    lang: Lang,
+) -> FieldView {
+    let (_, field) = key_definition(key);
+    let standard = standards.keys.get(key.provider);
+    let mut row = blank_row(key.provider, field.label(lang), "secret");
+    row.help = field.help(lang);
+    row.note = if key.tmdb_note {
+        Some(t.services_tmdb_note)
+    } else {
+        field.note(lang)
+    };
+    // IntroDB's key only the phone uses.
+    row.badge = match (key.tmdb_note, key.credential(Platform::Tv)) {
+        (false, None) => Some(t.services_phone_only),
+        _ => None,
+    };
+    row.maxlen = field.maxlen.unwrap_or(500);
+    row.secret_stored = standard.is_some();
+    row.secret_unreadable = standard.is_some_and(|k| k.plain.is_none());
+    row.error = error;
+    row
+}
+
+fn cards(standards: &Standards, shown: &Shown, t: &'static Texts, lang: Lang) -> Vec<GroupView> {
+    let texts: HashMap<&str, String> = items()
+        .filter_map(|item| match item {
+            Item::Setting(s) => Some((s.id, shown_text(s, standards, shown))),
+            Item::Key(_) => None,
+        })
+        .collect();
+    let error = |name: &str| match shown {
+        Shown::Submitted(_, errors) => errors.get(name).cloned(),
+        Shown::Stored => None,
+    };
+    groups()
+        .iter()
+        .map(|group| {
+            group_card(group, lang, false, |item| {
+                let mut view = match item {
+                    Item::Setting(s) => setting_row(s, &texts[s.id], error(s.id), t, lang),
+                    Item::Key(k) => key_row(k, standards, error(k.provider), t, lang),
+                };
+                view.set_visibility(conditions(item, &texts));
+                view
+            })
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Differences
+// ---------------------------------------------------------------------------
+
+/// One profile keeping own values of an integration.
+struct DeviationRow {
+    account: String,
+    profile: String,
+    /// The labels of its own values, joined.
+    values: String,
+    /// `<user>:<profile>` for the reset form.
+    target: String,
+    /// The id of its confirmation dialog.
+    dialog: String,
+}
+
+/// The profiles keeping own values of one integration.
+struct DeviationGroup {
+    label: &'static str,
+    count: String,
+    rows: Vec<DeviationRow>,
+}
+
+/// A profile's confirmation dialog (one per profile, whichever groups list it).
+struct ResetDialog {
+    id: String,
+    target: String,
+    account: String,
+    profile: String,
+}
+
+fn dialog_id(d: &Deviation) -> String {
+    format!("reset-{}-{}", d.user_id, d.profile_id)
+}
+
+fn profile_name(t: &'static Texts, d: &Deviation) -> String {
+    if d.profile_name.trim().is_empty() {
+        format!("{} {}", t.profile_fallback, d.profile_id)
+    } else {
+        d.profile_name.clone()
+    }
+}
+
+fn deviation_groups(
+    list: &[Deviation],
+    t: &'static Texts,
+    lang: Lang,
+) -> (Vec<DeviationGroup>, Vec<ResetDialog>) {
+    let mut out = Vec::new();
+    for group in groups() {
+        let mut rows = Vec::new();
+        for d in list {
+            let labels: Vec<&str> = group
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Setting(s) if d.settings.iter().any(|id| id == s.id) => {
+                        Some(s.shown_field().label(lang))
+                    }
+                    Item::Key(k) if d.keys.iter().any(|p| p == k.provider) => {
+                        Some(key_definition(k).1.label(lang))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if labels.is_empty() {
+                continue;
+            }
+            rows.push(DeviationRow {
+                account: d.email.clone(),
+                profile: profile_name(t, d),
+                values: labels.join(", "),
+                target: format!("{}:{}", d.user_id, d.profile_id),
+                dialog: dialog_id(d),
+            });
+        }
+        if rows.is_empty() {
+            continue;
+        }
+        let count = match rows.len() {
+            1 => t.integrations_deviations_one.to_owned(),
+            n => t
+                .integrations_deviations_many
+                .replace("{n}", &n.to_string()),
+        };
+        out.push(DeviationGroup {
+            label: group.label(lang),
+            count,
+            rows,
+        });
+    }
+    let dialogs = list
+        .iter()
+        .map(|d| ResetDialog {
+            id: dialog_id(d),
+            target: format!("{}:{}", d.user_id, d.profile_id),
+            account: d.email.clone(),
+            profile: profile_name(t, d),
+        })
+        .collect();
+    (out, dialogs)
+}
+
+// ---------------------------------------------------------------------------
+// The page
+// ---------------------------------------------------------------------------
+
+#[derive(Template)]
+#[template(path = "admin_integrations.html")]
+struct IntegrationsTemplate<'a> {
+    t: &'static Texts,
+    csrf: &'a str,
+    action: &'static str,
+    reset_action: &'static str,
+    groups: Vec<GroupView>,
+    /// The first `split` groups form the first column on wide screens.
+    split: usize,
+    static_prefix: &'static str,
+    asset_version: &'static str,
+    /// The form shows submitted values (refused save).
+    edited: bool,
+    notice: Option<String>,
+    warning: Option<String>,
+    error: Option<&'a str>,
+    /// `None`: the differences could not be determined.
+    deviations: Option<Vec<DeviationGroup>>,
+    dialogs: Vec<ResetDialog>,
+}
+
+/// What the page says after saving or resetting (query of the redirect).
+#[derive(Debug, Default, Deserialize)]
+struct Outcome {
+    #[serde(default)]
+    ergebnis: Option<String>,
+    #[serde(default)]
+    geschrieben: Option<String>,
+    #[serde(default)]
+    schluessel: Option<String>,
+    #[serde(default)]
+    konflikte: Option<String>,
+    #[serde(default)]
+    fehler: Option<String>,
+}
+
+impl Outcome {
+    fn url(kind: &str, result: &Result<Report, ()>) -> String {
+        match result {
+            Ok(r) => format!(
+                "{INTEGRATIONS_PATH}?ergebnis={kind}&geschrieben={}&schluessel={}&konflikte={}",
+                r.written,
+                r.keys_put + r.keys_deleted,
+                r.conflicts
+            ),
+            Err(()) => format!("{INTEGRATIONS_PATH}?ergebnis={kind}&fehler=1"),
+        }
+    }
+
+    /// The notice and the warning to show.
+    fn texts(&self, t: &'static Texts) -> (Option<String>, Option<String>) {
+        let count = |v: &Option<String>| {
+            v.as_deref()
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(0)
+        };
+        let (done, failed) = match self.ergebnis.as_deref() {
+            Some("gespeichert") => (t.integrations_saved, t.integrations_round_failed),
+            Some("zurueckgesetzt") => (t.integrations_reset_done, t.integrations_reset_failed),
+            _ => return (None, None),
+        };
+        if self.fehler.is_some() {
+            return (None, Some(failed.to_owned()));
+        }
+        let notice = done
+            .replace("{written}", &count(&self.geschrieben).to_string())
+            .replace("{keys}", &count(&self.schluessel).to_string());
+        let conflicts = count(&self.konflikte);
+        let warning = (conflicts > 0).then(|| {
+            t.integrations_conflicts
+                .replace("{n}", &conflicts.to_string())
+        });
+        (Some(notice), warning)
+    }
+}
+
+async fn render(
+    state: &AppState,
+    lang: Lang,
+    root: &Root,
+    status: StatusCode,
+    shown: &Shown,
+    outcome: &Outcome,
+    error: Option<&str>,
+) -> Response {
+    let t = lang.texts();
+    let secret = &state.config.secret_key;
+    let standards = match store::load(&state.db, secret).await {
+        Ok(standards) => standards,
+        Err(e) => return internal(lang, e),
+    };
+    let (deviations, dialogs) = match reconcile::deviations(&state.db, secret).await {
+        Ok(list) => {
+            let (groups, dialogs) = deviation_groups(&list, t, lang);
+            (Some(groups), dialogs)
+        }
+        Err(e) => {
+            tracing::warn!(
+                error = %reconcile::error_class(&e),
+                "Integrationen: Abweichungen nicht ermittelt"
+            );
+            (None, Vec::new())
+        }
+    };
+    let groups = cards(&standards, shown, t, lang);
+    let split = column_split(&groups);
+    let (notice, warning) = outcome.texts(t);
+    let body = layout::render(&IntegrationsTemplate {
+        t,
+        csrf: &root.csrf,
+        action: INTEGRATIONS_PATH,
+        reset_action: RESET_PATH,
+        groups,
+        split,
+        static_prefix: STATIC_PREFIX,
+        asset_version: asset_version(),
+        edited: matches!(shown, Shown::Submitted(..)),
+        notice,
+        warning,
+        error,
+        deviations,
+        dialogs,
+    });
+    (
+        status,
+        layout::page(
+            lang,
+            t.nav_admin_integrations,
+            Some(root.viewer(Nav::AdminIntegrations)),
+            body,
+        ),
+    )
+        .into_response()
+}
+
+async fn page(
+    State(state): State<AppState>,
+    lang: Lang,
+    Admin(root): Admin,
+    Query(outcome): Query<Outcome>,
+) -> Response {
+    render(
+        &state,
+        lang,
+        &root,
+        StatusCode::OK,
+        &Shown::Stored,
+        &outcome,
+        None,
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Saving
+// ---------------------------------------------------------------------------
+
+/// Saves the standards and hands them out. Nothing is stored unless every
+/// submitted value and key is valid; settings and keys not in the form stay.
+async fn save(
+    State(state): State<AppState>,
+    lang: Lang,
+    Admin(root): Admin,
+    Form(form): Form<Vec<(String, String)>>,
+) -> Response {
+    let t = lang.texts();
+    let secret = &state.config.secret_key;
+    let submitted = Submitted::read(form);
+    let standards = match store::load(&state.db, secret).await {
+        Ok(standards) => standards,
+        Err(e) => return internal(lang, e),
+    };
+    let mut values: Vec<(String, Option<Value>)> = Vec::new();
+    let mut keys: Vec<(&'static str, &'static str, Option<String>)> = Vec::new();
+    let mut errors = HashMap::new();
+    for item in items() {
+        match item {
+            Item::Setting(s) => {
+                if !submitted.has(s.id) || s.shown_field().readonly {
+                    continue;
+                }
+                let input = submitted.inputs(s.id).last().copied().unwrap_or("");
+                match parse_standard(s, input) {
+                    Ok(value) if value.as_ref() != standards.values.get(s.id) => {
+                        values.push((s.id.to_owned(), value));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        errors.insert(s.id.to_owned(), message(t, lang, &e));
+                    }
+                }
+            }
+            Item::Key(k) => {
+                let Some(field) = store::key_field(k.provider) else {
+                    continue;
+                };
+                match key_change(&submitted, k.provider) {
+                    Ok(Some(KeyChange::Set(key))) => keys.push((k.provider, field, Some(key))),
+                    Ok(Some(KeyChange::Remove)) if standards.keys.contains_key(k.provider) => {
+                        keys.push((k.provider, field, None));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        errors.insert(k.provider.to_owned(), message(t, lang, &e));
+                    }
+                }
+            }
+        }
+    }
+    if !errors.is_empty() {
+        let shown = Shown::Submitted(Box::new(submitted), errors);
+        return render(
+            &state,
+            lang,
+            &root,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &shown,
+            &Outcome::default(),
+            Some(t.settings_invalid),
+        )
+        .await;
+    }
+    if values.is_empty() && keys.is_empty() {
+        return see_other(INTEGRATIONS_PATH);
+    }
+    if let Err(e) = store::save_values(&state.db, &values).await {
+        return internal(lang, e);
+    }
+    for (provider, field, key) in &keys {
+        if let Err(e) = store::save_key(&state.db, secret, provider, field, key.as_deref()).await {
+            return internal(lang, e);
+        }
+    }
+    let details = json!({
+        "settings": values
+            .iter()
+            .map(|(id, value)| (id.clone(), value.clone().unwrap_or(Value::Null)))
+            .collect::<serde_json::Map<String, Value>>(),
+        "keys": keys
+            .iter()
+            .map(|(provider, _, key)| {
+                let what = if key.is_some() { "set" } else { "removed" };
+                ((*provider).to_owned(), json!(what))
+            })
+            .collect::<serde_json::Map<String, Value>>(),
+    });
+    if let Err(e) = db::audit(
+        &state.db,
+        &root.actor,
+        "integrations.update",
+        AUDIT_TARGET,
+        details,
+    )
+    .await
+    {
+        return internal(lang, e);
+    }
+    let round = reconcile::run_once(&state.db, secret).await.map_err(|e| {
+        tracing::warn!(
+            error = %reconcile::error_class(&e),
+            "Integrationen: Verteilen nach dem Speichern unvollständig"
+        );
+    });
+    see_other(&Outcome::url("gespeichert", &round))
+}
+
+// ---------------------------------------------------------------------------
+// Resetting
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct ResetForm {
+    /// `<user id>:<profile index>`.
+    #[serde(default)]
+    profil: String,
+    /// `1`: all profiles.
+    #[serde(default)]
+    alle: String,
+}
+
+/// The profile of `<user id>:<profile index>`.
+fn reset_target(text: &str) -> Option<(UserId, i16)> {
+    let (user, index) = text.trim().split_once(':')?;
+    let user = uuid::Uuid::parse_str(user).ok()?;
+    let index: i16 = index.parse().ok()?;
+    (1..=MAX_PROFILES).contains(&index).then_some((user, index))
+}
+
+/// Puts the standards back on one profile (`profil`) or on all (`alle=1`);
+/// anything else is `400`.
+async fn reset(
+    State(state): State<AppState>,
+    lang: Lang,
+    Admin(root): Admin,
+    Form(form): Form<ResetForm>,
+) -> Response {
+    let only = if form.alle == "1" {
+        None
+    } else {
+        match reset_target(&form.profil) {
+            Some(target) => Some(target),
+            None => return StatusCode::BAD_REQUEST.into_response(),
+        }
+    };
+    let result = reconcile::reset(&state.db, &state.config.secret_key, only)
+        .await
+        .map_err(|e| {
+            tracing::warn!(
+                error = %reconcile::error_class(&e),
+                "Integrationen: Zurücksetzen unvollständig"
+            );
+        });
+    let (target, details) = match only {
+        Some((user, index)) => (
+            db::profile_audit_target(user, index),
+            json!({"all": false, "complete": result.is_ok()}),
+        ),
+        None => (
+            AUDIT_TARGET.to_owned(),
+            json!({"all": true, "complete": result.is_ok()}),
+        ),
+    };
+    if let Err(e) = db::audit(
+        &state.db,
+        &root.actor,
+        "integrations.reset",
+        &target,
+        details,
+    )
+    .await
+    {
+        return internal(lang, e);
+    }
+    see_other(&Outcome::url("zurueckgesetzt", &result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setting(id: &str) -> &'static ServiceSetting {
+        items()
+            .find_map(|i| match i {
+                Item::Setting(s) if s.id == id => Some(s),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn standards_are_checked_against_the_setting() {
+        let enabled = setting("tmdb_enabled");
+        assert_eq!(parse_standard(enabled, UNSET), Ok(None));
+        assert_eq!(parse_standard(enabled, ON), Ok(Some(json!(true))));
+        assert_eq!(parse_standard(enabled, OFF), Ok(Some(json!(false))));
+        assert_eq!(parse_standard(enabled, "1"), Err(InputError::Choice));
+        let language = setting("tmdb_language");
+        assert_eq!(parse_standard(language, "de"), Ok(Some(json!("de"))));
+        assert_eq!(parse_standard(language, "xx-nope"), Err(InputError::Choice));
+        // Round trip through the form.
+        for v in [json!(true), json!(false)] {
+            let text = form_text(enabled, Some(&v));
+            assert_eq!(parse_standard(enabled, &text), Ok(Some(v)));
+        }
+        assert_eq!(form_text(language, None), UNSET);
+    }
+
+    #[test]
+    fn a_setting_not_set_satisfies_its_conditions() {
+        let trailers = items()
+            .find(|i| matches!(i, Item::Setting(s) if s.id == "tmdb_use_trailers"))
+            .unwrap();
+        let shown = |enabled: &str| {
+            let texts = HashMap::from([("tmdb_enabled", enabled.to_owned())]);
+            crate::web::settings::visibility(&conditions(trailers, &texts)).0
+        };
+        assert!(shown(UNSET));
+        assert!(shown(ON));
+        assert!(!shown(OFF));
+    }
+
+    #[test]
+    fn reset_targets() {
+        let id = uuid::Uuid::new_v4();
+        assert_eq!(reset_target(&format!("{id}:2")), Some((id, 2)));
+        assert_eq!(reset_target(&format!("{id}:0")), None);
+        assert_eq!(reset_target(&format!("{id}:7")), None);
+        assert_eq!(reset_target("nope:1"), None);
+        assert_eq!(reset_target(""), None);
+    }
+
+    #[test]
+    fn outcome_texts() {
+        let t = Lang::De.texts();
+        let saved = Outcome {
+            ergebnis: Some("gespeichert".into()),
+            geschrieben: Some("3".into()),
+            schluessel: Some("2".into()),
+            konflikte: Some("1".into()),
+            fehler: None,
+        };
+        let (notice, warning) = saved.texts(t);
+        assert!(notice.unwrap().contains('3'));
+        assert!(warning.unwrap().contains('1'));
+        let failed = Outcome {
+            ergebnis: Some("zurueckgesetzt".into()),
+            fehler: Some("1".into()),
+            ..Outcome::default()
+        };
+        assert_eq!(
+            failed.texts(t),
+            (None, Some(t.integrations_reset_failed.to_owned()))
+        );
+        assert_eq!(Outcome::default().texts(t), (None, None));
+    }
+}

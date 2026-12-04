@@ -1,0 +1,134 @@
+<div class="settings-page space-y-7" data-settings-page>
+<div class="page-head">
+  <div class="settings-head-text">
+    <h1 class="page-title">{{ t.integrations_title }}</h1>
+    <p class="page-subtitle max-w-2xl">{{ t.integrations_intro }}</p>
+  </div>
+  <div id="settings-actions" class="page-actions justify-end">
+    <span class="unsaved-badge" data-unsaved-badge data-one="{{ t.settings_unsaved_badge_one }}" data-many="{{ t.settings_unsaved_badge_many }}" role="status" hidden></span>
+    {% if edited %}
+    <a href="{{ action }}" class="btn" data-unsaved-discard>{{ t.settings_discard }}</a>
+    {% else %}
+    <button type="reset" form="settings-form" class="btn">{{ t.settings_discard }}</button>
+    {% endif %}
+    <button type="submit" form="settings-form" class="btn-primary">{{ t.save }}</button>
+  </div>
+</div>
+
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger">{{ error }}</p>
+{% endif %}
+{% if let Some(notice) = notice %}
+<p role="status" class="alert-ok" data-integrations-saved>{{ notice }}</p>
+{% endif %}
+{% if let Some(warning) = warning %}
+<p role="status" class="alert-warning">{{ warning }}</p>
+{% endif %}
+
+<form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off"{% if edited %} data-unsaved-initial="1"{% endif %}>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="settings-columns">
+    <div class="settings-column">
+      {% for group in groups %}{% if loop.index0 < split %}
+      {% include "settings_group.html" %}
+      {% endif %}{% endfor %}
+    </div>
+    <div class="settings-column">
+      {% for group in groups %}{% if loop.index0 >= split %}
+      {% include "settings_group.html" %}
+      {% endif %}{% endfor %}
+    </div>
+  </div>
+  <div class="flex justify-end">
+    <button type="submit" class="btn-primary">{{ t.save }}</button>
+  </div>
+</form>
+
+<section aria-labelledby="deviations-title" data-deviations>
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="min-w-0 max-w-2xl">
+      <h2 id="deviations-title" class="section-label">{{ t.integrations_deviations }}</h2>
+      <p class="mt-1 text-sm text-muted">{{ t.integrations_deviations_intro }}</p>
+    </div>
+    {% if !dialogs.is_empty() %}
+    <button type="button" class="btn" popovertarget="reset-all">{{ t.integrations_reset_all }}</button>
+    {% endif %}
+  </div>
+  {% if let Some(groups) = deviations %}
+  {% if groups.is_empty() %}
+  <p class="mt-3 text-sm text-muted" data-no-deviations>{{ t.integrations_deviations_none }}</p>
+  {% else %}
+  <div class="mt-3 space-y-3">
+    {% for g in groups %}
+    <details class="panel integration-fold">
+      <summary><span class="font-semibold text-fg">{{ g.label }}</span><span class="text-muted">· {{ g.count }}</span></summary>
+      <div class="table-wrap mt-3">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">{{ t.requests_col_account }}</th>
+              <th scope="col">{{ t.profile_fallback }}</th>
+              <th scope="col">{{ t.integrations_col_values }}</th>
+              <th scope="col"><span class="sr-only">{{ t.integrations_reset_one }}</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in g.rows %}
+            <tr data-deviation="{{ r.target }}">
+              <td class="min-w-32 max-w-72 break-words align-middle">{{ r.account }}</td>
+              <td class="min-w-24 break-words align-middle">{{ r.profile }}</td>
+              <td class="min-w-32 break-words align-middle">{{ r.values }}</td>
+              <td class="whitespace-nowrap text-right align-middle">
+                <button type="button" class="btn" popovertarget="{{ r.dialog }}">{{ t.integrations_reset_one }}</button>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% else %}
+  <p role="status" class="alert-warning mt-3">{{ t.integrations_deviations_failed }}</p>
+  {% endif %}
+
+  {% if !dialogs.is_empty() %}
+  <div id="reset-all" popover class="dialog">
+    <h3 class="dialog-title">{{ t.integrations_reset_all }}</h3>
+    <p class="mt-2 text-sm text-muted">{{ t.integrations_reset_all_text }}</p>
+    <form method="post" action="{{ reset_action }}" class="mt-5 flex justify-end gap-2">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="alle" value="1">
+      <button type="button" class="btn" popovertarget="reset-all" popovertargetaction="hide">{{ t.cancel }}</button>
+      <button type="submit" class="btn-primary">{{ t.integrations_reset_all }}</button>
+    </form>
+  </div>
+  {% endif %}
+  {% for d in dialogs %}
+  <div id="{{ d.id }}" popover class="dialog">
+    <h3 class="dialog-title">{{ t.integrations_reset_one }}</h3>
+    <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ d.account }}</strong> · {{ d.profile }}</p>
+    <p class="mt-2 text-sm text-muted">{{ t.integrations_reset_one_text }}</p>
+    <form method="post" action="{{ reset_action }}" class="mt-5 flex justify-end gap-2">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="profil" value="{{ d.target }}">
+      <button type="button" class="btn" popovertarget="{{ d.id }}" popovertargetaction="hide">{{ t.cancel }}</button>
+      <button type="submit" class="btn-primary">{{ t.integrations_reset_one }}</button>
+    </form>
+  </div>
+  {% endfor %}
+</section>
+
+<div class="unsaved-bar" data-unsaved-bar hidden>
+  <span class="unsaved-bar-count" data-unsaved-count aria-hidden="true"></span>
+  <div class="unsaved-bar-text">
+    <p class="unsaved-bar-title">{{ t.settings_unsaved_title }}</p>
+    <p class="unsaved-bar-sub" data-unsaved-text data-one="{{ t.settings_unsaved_count_one }}" data-many="{{ t.settings_unsaved_count_many }}"></p>
+  </div>
+  <button type="button" class="unsaved-bar-reset" data-unsaved-reset{% if edited %} data-reload="{{ action }}"{% endif %}>{{ t.settings_unsaved_reset }}</button>
+  <button type="submit" form="settings-form" class="btn-primary unsaved-bar-save">{{ t.settings_unsaved_save }}</button>
+</div>
+</div>
+<script src="{{ static_prefix }}/settings-form.js?v={{ asset_version }}" defer></script>

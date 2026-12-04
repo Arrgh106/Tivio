@@ -65,7 +65,8 @@
     <input class="field-input settings-color font-mono" type="text" id="{{ f.id }}" name="f:{{ f.name }}" value="{{ f.value }}" maxlength="9" autocomplete="off" spellcheck="false"{% if f.error.is_some() %} aria-invalid="true" aria-describedby="{{ f.id }}-error"{% endif %}>
     <p class="field-hint">{{ t.settings_color_hint }}</p>
     {% else if f.widget == "secret" %}
-    <p class="text-sm font-semibold" id="{{ f.id }}-status">{% if f.secret_stored %}{{ t.settings_secret_stored }}{% else %}{{ t.settings_secret_missing }}{% endif %}</p>
+    <p class="text-sm font-semibold" id="{{ f.id }}-status">{% if f.secret_unreadable %}{{ t.integrations_key_unreadable }}{% else if f.secret_stored %}{{ t.settings_secret_stored }}{% else %}{{ t.settings_secret_missing }}{% endif %}</p>
+    {% if f.secret_unreadable %}<p role="status" class="alert-warning mt-2" data-key-unreadable>{{ t.integrations_key_unreadable_hint }}</p>{% endif %}
     <input class="field-input settings-secret mt-2" type="password" id="{{ f.id }}" name="k:{{ f.name }}" value="" autocomplete="off" spellcheck="false" maxlength="8192" placeholder="{{ t.settings_secret_placeholder }}" aria-labelledby="{{ f.id }}-label" aria-describedby="{{ f.id }}-status {{ f.id }}-hint{% if f.error.is_some() %} {{ f.id }}-error{% endif %}"{% if f.error.is_some() %} aria-invalid="true"{% endif %}>
     <p class="field-hint" id="{{ f.id }}-hint">{{ t.settings_secret_hint }}</p>
     {% if f.secret_stored %}

@@ -332,8 +332,8 @@ impl<'a> Ctx<'a> {
         self.shown_value(s)
     }
 
-    /// The conditions of `item`, one alternative per device that knows it
-    /// (see the module documentation); `in_form`: the settings in the form.
+    /// The conditions of `item` (see the module documentation); `in_form`:
+    /// the settings in the form.
     fn conditions(&self, item: &Item, shown: &Shown, in_form: &HashSet<&str>) -> Vec<Vec<Cond>> {
         let on = |s: &ServiceSetting, op: CondOp, value: Option<String>| {
             let current = self.form_value(s, shown);
@@ -348,56 +348,20 @@ impl<'a> Ctx<'a> {
                 Cond::Fixed(schema::holds(op, value.as_deref(), &current))
             }
         };
-        let own: Vec<Cond> = match item {
-            Item::Setting(s) => s
-                .visible_when
-                .iter()
-                .filter_map(|c| setting(&c.id).map(|t| on(t, c.op, c.value.clone())))
-                .collect(),
-            Item::Key(_) => Vec::new(),
-        };
-        let fields = DEVICES.iter().filter_map(|p| {
-            let field = match item {
-                Item::Setting(s) => s.field(*p),
-                Item::Key(k) => k.credential(*p).and_then(|c| p.schema().field(&c.path)),
-            };
-            field.map(|f| (*p, f))
-        });
-        fields
-            .map(|(p, field)| {
-                let mut all = own.clone();
-                for c in &field.visible_when {
-                    all.push(match setting_at(p, &c.path) {
-                        Some(t) => {
-                            // The form shows `t` as its shown field: compare
-                            // with the value in that form.
-                            let value = match &c.value {
-                                Some(v) if p != t.shown_platform() => Some(
-                                    services::to_platform(t, t.shown_platform(), &json!(v))
-                                        .map_or_else(|| v.clone(), |x| schema::scalar_text(&x)),
-                                ),
-                                other => other.clone(),
-                            };
-                            on(t, c.op, value)
-                        }
-                        None => {
-                            let blob = &self.snapshot(p).blob;
-                            let value = match p.schema().field(&c.path) {
-                                Some(f) => schema::current(p.schema(), f, blob),
-                                None => schema::stored(p.schema(), &c.path, blob)
-                                    .unwrap_or_else(|| c.default.clone()),
-                            };
-                            Cond::Fixed(schema::holds(c.op, c.value.as_deref(), &value))
-                        }
-                    });
+        // A setting edited elsewhere: read from that device's snapshot.
+        let elsewhere = |p: Platform, c: &schema::Condition| {
+            let blob = &self.snapshot(p).blob;
+            let value = match p.schema().field(&c.path) {
+                Some(f) => schema::current(p.schema(), f, blob),
+                None => {
+                    schema::stored(p.schema(), &c.path, blob).unwrap_or_else(|| c.default.clone())
                 }
-                all
-            })
-            .collect()
+            };
+            Cond::Fixed(schema::holds(c.op, c.value.as_deref(), &value))
+        };
+        item_conditions(item, on, elsewhere)
     }
 
-    /// A group as a card: subsections start at an item with a subheading
-    /// and where tick tiles begin or end.
     fn group_view(
         &self,
         group: &'static ServiceGroup,
@@ -405,46 +369,11 @@ impl<'a> Ctx<'a> {
         keys: &CredentialRows,
         in_form: &HashSet<&str>,
     ) -> GroupView {
-        let lang = self.lang();
-        let mut parts = Vec::new();
-        let mut part: Option<(Option<&'static str>, bool, Vec<FieldView>)> = None;
-        for item in &group.items {
-            let look = item.look();
+        group_card(group, self.lang(), true, |item| {
             let mut view = self.row(item, shown, keys);
-            view.compact = look.compact;
             view.set_visibility(self.conditions(item, shown, in_form));
-            let heading = look.subheading(lang);
-            let continues = heading.is_none()
-                && part
-                    .as_ref()
-                    .is_some_and(|(_, compact, _)| *compact == look.compact);
-            match &mut part {
-                Some((_, _, fields)) if continues => fields.push(view),
-                _ => {
-                    if let Some((label, compact, fields)) = part.take() {
-                        parts.push(PartView::new(label, compact, fields));
-                    }
-                    part = Some((heading, look.compact, vec![view]));
-                }
-            }
-        }
-        if let Some((label, compact, fields)) = part {
-            parts.push(PartView::new(label, compact, fields));
-        }
-        let mut view = GroupView::new(group.label(lang), group.help(lang), parts);
-        match group.mark {
-            Mark::Logo(svg) => view.logo = Some(svg),
-            Mark::Icon(svg) => view.icon = Some(svg),
-            Mark::Image(file) => {
-                view.image = Some(format!(
-                    "{}/logos/{file}?v={}",
-                    super::STATIC_PREFIX,
-                    super::asset_version()
-                ));
-            }
-            Mark::Monogram(letters) => view.monogram = Some(letters),
-        }
-        view
+            view
+        })
     }
 
     fn row(&self, item: &'static Item, shown: &Shown, keys: &CredentialRows) -> FieldView {
@@ -938,6 +867,107 @@ impl<'a> Ctx<'a> {
         });
         self.page.frame(status, body)
     }
+}
+
+/// The conditions of `item`, one alternative per device that knows it (see
+/// the module documentation): those of `services.json` and those of the
+/// device's field. `on` makes the condition on a setting of this page
+/// (`op`, `value` in the form of its [`ServiceSetting::shown_field`]),
+/// `elsewhere` one on a device path no setting of this page has.
+pub(super) fn item_conditions(
+    item: &Item,
+    on: impl Fn(&'static ServiceSetting, CondOp, Option<String>) -> Cond,
+    elsewhere: impl Fn(Platform, &schema::Condition) -> Cond,
+) -> Vec<Vec<Cond>> {
+    let own: Vec<Cond> = match item {
+        Item::Setting(s) => s
+            .visible_when
+            .iter()
+            .filter_map(|c| setting(&c.id).map(|t| on(t, c.op, c.value.clone())))
+            .collect(),
+        Item::Key(_) => Vec::new(),
+    };
+    let fields = DEVICES.iter().filter_map(|p| {
+        let field = match item {
+            Item::Setting(s) => s.field(*p),
+            Item::Key(k) => k.credential(*p).and_then(|c| p.schema().field(&c.path)),
+        };
+        field.map(|f| (*p, f))
+    });
+    fields
+        .map(|(p, field)| {
+            let mut all = own.clone();
+            for c in &field.visible_when {
+                all.push(match setting_at(p, &c.path) {
+                    Some(t) => {
+                        // The form shows `t` as its shown field: compare
+                        // with the value in that form.
+                        let value = match &c.value {
+                            Some(v) if p != t.shown_platform() => Some(
+                                services::to_platform(t, t.shown_platform(), &json!(v))
+                                    .map_or_else(|| v.clone(), |x| schema::scalar_text(&x)),
+                            ),
+                            other => other.clone(),
+                        };
+                        on(t, c.op, value)
+                    }
+                    None => elsewhere(p, c),
+                });
+            }
+            all
+        })
+        .collect()
+}
+
+/// A group as a card: subsections start at an item with a subheading and
+/// where tick tiles begin or end. `row` gives the view of an item, its
+/// visibility set; with `tiles`, on/off settings marked compact are tick
+/// tiles.
+pub(super) fn group_card(
+    group: &'static ServiceGroup,
+    lang: Lang,
+    tiles: bool,
+    mut row: impl FnMut(&'static Item) -> FieldView,
+) -> GroupView {
+    let mut parts = Vec::new();
+    let mut part: Option<(Option<&'static str>, bool, Vec<FieldView>)> = None;
+    for item in &group.items {
+        let look = item.look();
+        let compact = tiles && look.compact;
+        let mut view = row(item);
+        view.compact = compact;
+        let heading = look.subheading(lang);
+        let continues = heading.is_none()
+            && part
+                .as_ref()
+                .is_some_and(|(_, part_compact, _)| *part_compact == compact);
+        match &mut part {
+            Some((_, _, fields)) if continues => fields.push(view),
+            _ => {
+                if let Some((label, compact, fields)) = part.take() {
+                    parts.push(PartView::new(label, compact, fields));
+                }
+                part = Some((heading, compact, vec![view]));
+            }
+        }
+    }
+    if let Some((label, compact, fields)) = part {
+        parts.push(PartView::new(label, compact, fields));
+    }
+    let mut view = GroupView::new(group.label(lang), group.help(lang), parts);
+    match group.mark {
+        Mark::Logo(svg) => view.logo = Some(svg),
+        Mark::Icon(svg) => view.icon = Some(svg),
+        Mark::Image(file) => {
+            view.image = Some(format!(
+                "{}/logos/{file}?v={}",
+                super::STATIC_PREFIX,
+                super::asset_version()
+            ));
+        }
+        Mark::Monogram(letters) => view.monogram = Some(letters),
+    }
+    view
 }
 
 /// The device's name in messages.

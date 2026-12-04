@@ -4,6 +4,7 @@ pub mod account;
 pub mod active_profile;
 pub mod addons;
 pub mod admin;
+pub mod admin_integrations;
 pub mod admin_requests;
 pub mod admin_sources;
 pub mod avatar;
@@ -52,6 +53,7 @@ pub fn routes() -> Router<AppState> {
         .merge(admin::routes())
         .merge(admin_sources::routes())
         .merge(admin_requests::routes())
+        .merge(admin_integrations::routes())
         .merge(addons::routes())
         .merge(sync_data::routes())
         .merge(collections::routes())
