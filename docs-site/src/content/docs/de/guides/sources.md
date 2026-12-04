@@ -173,8 +173,8 @@ Titel, enthält die Liste dann Anfrage- oder Stand-Einträge statt Streams;
 siehe [Anfragen](/Tivio/de/guides/requests/).
 
 Die Apps fragen Titel über ihre IMDb- oder TMDB-ID an. Um IMDb-IDs in TMDB-IDs
-umzurechnen, nimmt Tivio den TMDB-Schlüssel (v3) des Profils unter Services,
-sonst den von Profil 1, sonst `TMDB_API_KEY`. Ohne Schlüssel werden Titel, die
+umzurechnen, nimmt Tivio den TMDB-Schlüssel (v3) des Profils, sonst den zentralen
+Schlüssel von Root (**Verwaltung → Integrationen**), sonst den von Profil 1, sonst `TMDB_API_KEY`. Ohne Schlüssel werden Titel, die
 per IMDb-ID angefragt werden, nur in Quellen gefunden, die diese IMDb-ID selbst
 kennen.
 

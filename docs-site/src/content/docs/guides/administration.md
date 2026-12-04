@@ -16,7 +16,7 @@ from the container log; see [First setup](#first-setup).
 
 | Role | Can |
 | --- | --- |
-| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Connect Radarr and Sonarr and decide which profiles may request titles. Root cannot sign in to the Nuvio apps. |
+| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Connect Radarr and Sonarr and decide which profiles may request titles. Set the defaults of the integrations (TMDB, MDBList, Anime Skip, IntroDB) for all profiles. Root cannot sign in to the Nuvio apps. |
 | Account owner | Manage their own profiles and sources, add accesses, grant them to themselves and assign them to their profiles, submit a source to Root or withdraw it, and assign sources granted to them to their profiles. |
 | Profile (in the app) | Gets streams only from the accesses assigned to it, through the add-on. |
 
@@ -173,6 +173,59 @@ reject it, and add and grant accesses.
 **Administration → Requests** connects Radarr and Sonarr and sets which
 profiles may request missing titles in the apps. See
 [Requests](/Tivio/guides/requests/).
+
+## Integrations
+
+**Administration → Integrations** (`/manage/verwaltung/integrationen`) sets
+the integrations TMDB, MDBList, Anime Skip and IntroDB once for **all
+profiles of all accounts**. The page replaces the former *Services* menu
+item, which every profile had to maintain on its own.
+
+- **Per value, a standard or “not set”.** Every switch and setting is either
+  **nicht festgelegt (App entscheidet)** (not set, the app decides) or a
+  fixed standard. Tivio distributes only the values that are set. Setting a
+  value back to “not set” stops its distribution, but does not undo values
+  already distributed.
+- **Keys are write-only.** A key is never shown, only its state:
+  **hinterlegt** (stored), **nicht gesetzt** (not set) or **Schlüssel nicht
+  lesbar** (unreadable: sealed with another `TIVIO_SECRET_KEY`; enter it
+  again or delete it). It does not appear in logs, and the audit log only
+  says “set” or “removed”.
+- **When Tivio distributes.** At startup, then every 60 seconds and right
+  after saving, Tivio writes the standards into all profiles of all
+  accounts. New profiles and new devices get the standards after their first
+  sync with the app. The app picks them up on its next sync.
+- **Own changes stay.** When a profile changed a value in its app, Tivio
+  never overwrites it, not even when Root saves again later. A value a
+  profile still has from the standard (or that is empty or the app's default)
+  follows the standard and changes with it.
+- **Keys.** When a profile lacks the key (for example after reinstalling the
+  app), Tivio puts the standard key back. Only a *different* key counts as
+  the profile's own. When Root deletes the central key, Tivio removes it from
+  all profiles that got it from Tivio. Whoever wants no key turns the
+  integration off.
+
+### Deviations
+
+Under **Abweichungen** (deviations) the page shows per integration how many
+profiles have an own change (“3 Profile weichen ab”), expandable to account,
+profile and the values concerned. **Auf Standard zurücksetzen** (reset to
+standard) replaces one profile's own values with the standards; **Alle auf
+Standard zurücksetzen** does so for all deviating profiles (after a
+confirmation). The profiles follow the standards again afterwards.
+
+On first use there is no record yet: existing profiles with own values count
+as deviating and are not overwritten; empty values and the apps' defaults
+get the standard.
+
+### Tivio's own TMDB key
+
+Tivio itself (requests, mapping IMDb ids) takes the TMDB key in this order:
+the profile's key, Root's central key, the key of profile 1 of the same
+account, `TMDB_API_KEY`.
+
+The audit log has `integrations.update` (Root saved) and `integrations.reset`
+(profiles reset) for this, without key contents.
 
 ## Audit log
 

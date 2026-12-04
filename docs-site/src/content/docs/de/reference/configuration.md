@@ -85,7 +85,7 @@ siehe
 | Variable | Standard | Bedeutung |
 | --- | --- | --- |
 | `TIVIO_TIMEZONE` | `Europe/Berlin` (oder `TZ`) | IANA-Zone, in der die Weboberfläche alle Zeiten zeigt und annimmt. Gespeichert und übertragen wird UTC. Ein unbekannter Name verhindert den Start. |
-| `TMDB_API_KEY` | leer | TMDB-API-Schlüssel (v3). Ordnet die IMDb-IDs der Apps beim Suchen von Titeln TMDB-IDs zu. Optional; Rückfall, wenn im Profil unter Services kein TMDB-Schlüssel hinterlegt ist. |
+| `TMDB_API_KEY` | leer | TMDB-API-Schlüssel (v3). Ordnet die IMDb-IDs der Apps beim Suchen von Titeln TMDB-IDs zu. Optional; letzter Rückfall, wenn weder das Profil noch Root (**Verwaltung → Integrationen**) noch Profil 1 einen TMDB-Schlüssel hat. |
 | `DEFAULT_CATALOG_URL` | `https://catalog.nuvio.tv/manifest.json` | Standardkatalog der Installation. |
 
 Das Root-Konto braucht keine Einstellung: Es wird in der Weboberfläche mit dem

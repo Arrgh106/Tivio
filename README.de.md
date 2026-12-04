@@ -167,7 +167,7 @@ Siehe auch [SECURITY.md](SECURITY.md) und [CONTRIBUTING.md](CONTRIBUTING.md)
 Dieses Produkt nutzt die TMDB-API, ist aber nicht von TMDB unterstützt oder
 zertifiziert.
 
-Die Services-Seite zeigt die Logos von Trakt, MDBList (aus Simple Icons),
+Die Integrationen-Seite (Root) und die Tracking-Seite zeigen die Logos von Trakt, MDBList (aus Simple Icons),
 Anime Skip und IntroDB, um diese Integrationen zu kennzeichnen; Herkunft und
 Bedingungen stehen in [NOTICE](NOTICE).
 

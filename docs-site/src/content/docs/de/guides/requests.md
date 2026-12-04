@@ -81,8 +81,9 @@ dem Namen „Tivio“, aber nur, wenn alles Folgende zutrifft:
 - Der Titel ist bei TMDB bekannt, und eine Serie hat auch eine TVDB-ID (Sonarr
   braucht sie). Ohne sie bekommt der Titel keine Einträge.
 - Tivio kann TMDB fragen: Dafür braucht es einen TMDB-Schlüssel, den des
-  Profils (in den Apps unter Services hinterlegt, sonst den von Profil 1 des
-  Kontos) oder den serverweiten Schlüssel
+  Profils (in der App hinterlegt), sonst den zentralen Schlüssel, den Root
+  unter **Verwaltung → Integrationen** hinterlegt, sonst den von Profil 1 des
+  Kontos, oder den serverweiten Schlüssel
   [`TMDB_API_KEY`](/Tivio/de/reference/configuration/). Ohne Schlüssel gibt es
   keine Anfrage-Einträge.
 

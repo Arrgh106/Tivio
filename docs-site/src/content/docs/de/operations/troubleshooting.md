@@ -93,7 +93,7 @@ E-Mail. Siehe
 - Der Titel ist neu. Titel von Jellyfin und Plex erscheinen nach spätestens
   15 Minuten, Xtream-Titel nach spätestens 6 Stunden.
 - Die App fragt per IMDb-ID an, und die Quelle kennt nur die TMDB-ID. Trag
-  unter Services einen TMDB-Schlüssel ein (oder setz `TMDB_API_KEY` als
+  als Root unter **Verwaltung → Integrationen** einen TMDB-Schlüssel ein (oder setz `TMDB_API_KEY` als
   Rückfall).
 
 ### „Adresse nicht erlaubt“ bei einer Quelle

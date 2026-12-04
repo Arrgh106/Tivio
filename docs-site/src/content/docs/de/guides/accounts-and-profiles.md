@@ -99,9 +99,21 @@ der App eigene Add-ons für dieses Profil ein.
 ## Sync-Daten der Apps
 
 Unter **Sync-Daten** zeigt die Weboberfläche, was die Apps pro Profil
-speichern: Add-ons, Fortschritt, Bibliothek, Sammlungen und Gesehenes.
+speichern: Add-ons, Fortschritt, Gesehenes, Bibliothek, Sammlungen und
+**Tracking** (die Trakt-Optionen eines Profils, für TV und Handy zugleich;
+die Anmeldung bei Trakt erfolgt in der App).
 Plugins der Nuvio-Apps synchronisiert Tivio nicht, es speichert sie nicht. Unter **System** findest du die TV- und Mobile-Einstellungen,
 unter **Konto** die Geräte. Diese Einträge kannst du ansehen und bearbeiten.
 
 Das von Tivio verwaltete Add-on steht nicht in der Add-on-Liste. Tivio legt
 es selbst an, aktualisiert und entfernt es.
+
+### Integrationen
+
+Den Menüpunkt **Services** gibt es nicht mehr (ein altes Lesezeichen auf
+`/manage/services` führt zu **Tracking**). Die Integrationen für TMDB,
+MDBList, Anime Skip und IntroDB kommen vom Server: Root legt sie einmal für
+alle Profile fest, siehe
+[Integrationen](/Tivio/de/guides/administration/#integrationen). Die Werte
+eines einzelnen Profils änderst du in der App; Tivio lässt den eigenen Wert
+dieses Profils dann in Ruhe.

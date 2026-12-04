@@ -18,7 +18,7 @@ Einrichtungscode aus dem Container-Log; siehe
 
 | Rolle | Darf |
 | --- | --- |
-| Root | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen. Eigene Quellen (Root-Quellen) anlegen, ihre Zugänge anlegen und an beliebige Konten vergeben. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Radarr und Sonarr anbinden und festlegen, welche Profile Titel anfragen dürfen. Root kann sich nicht in den Nuvio-Apps anmelden. |
+| Root | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen. Eigene Quellen (Root-Quellen) anlegen, ihre Zugänge anlegen und an beliebige Konten vergeben. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Radarr und Sonarr anbinden und festlegen, welche Profile Titel anfragen dürfen. Standards für die Integrationen (TMDB, MDBList, Anime Skip, IntroDB) für alle Profile festlegen. Root kann sich nicht in den Nuvio-Apps anmelden. |
 | Kontoinhaber | Die eigenen Profile und Quellen verwalten, Zugänge anlegen, an sich selbst vergeben und den eigenen Profilen zuweisen, eine Quelle bei Root einreichen oder zurückziehen und ihm vergebene Quellen den eigenen Profilen zuweisen. |
 | Profil (in der App) | Bekommt über das Add-on nur Streams aus den Zugängen, die ihm zugewiesen sind. |
 
@@ -182,6 +182,60 @@ oder lehnst sie ab und legst Zugänge an und vergibst sie.
 **Verwaltung → Anfragen** bindet Radarr und Sonarr an und legt fest, welche
 Profile fehlende Titel in den Apps anfragen dürfen. Siehe
 [Anfragen](/Tivio/de/guides/requests/).
+
+## Integrationen
+
+**Verwaltung → Integrationen** (`/manage/verwaltung/integrationen`) legt die
+Integrationen TMDB, MDBList, Anime Skip und IntroDB einmal für **alle Profile
+aller Konten** fest. Die Seite ersetzt den früheren Menüpunkt *Services*, den
+jedes Profil einzeln pflegen musste.
+
+- **Je Wert ein Standard oder „nicht festgelegt“.** Jeder Schalter und jede
+  Einstellung steht auf **nicht festgelegt (App entscheidet)** oder auf einem
+  festen Standard. Nur festgelegte Werte verteilt Tivio. Stellst du einen Wert
+  zurück auf „nicht festgelegt“, verteilt Tivio ihn nicht mehr, setzt aber
+  bereits verteilte Werte nicht zurück.
+- **Schlüssel sind nur schreibbar.** Ein Schlüssel wird nie angezeigt, nur sein
+  Zustand: **hinterlegt**, **nicht gesetzt** oder **Schlüssel nicht lesbar**
+  (er wurde mit einem anderen `TIVIO_SECRET_KEY` versiegelt und muss neu
+  eingegeben oder gelöscht werden). Er steht nicht in Logs und nicht im
+  Protokoll, dort nur „gesetzt“ oder „entfernt“.
+- **Wann Tivio verteilt.** Beim Start, danach jede Minute und gleich nach
+  dem Speichern schreibt Tivio die Standards in alle Profile aller Konten.
+  Neue Profile und neue Geräte bekommen die Standards nach ihrem ersten
+  Abgleich mit der App. Die App übernimmt sie beim nächsten Abgleich.
+- **Eigene Anpassung bleibt.** Hat ein Profil einen Wert in seiner App selbst
+  geändert, überschreibt Tivio ihn nie, auch nicht, wenn Root später neu
+  speichert. Ein Wert, den das Profil unverändert vom Standard hat (oder der
+  leer oder der Grundwert der App ist), folgt dem Standard und ändert sich
+  mit ihm.
+- **Schlüssel.** Fehlt einem Profil der Schlüssel (zum Beispiel nach einer
+  Neuinstallation der App), legt Tivio den Standardschlüssel wieder hin. Als
+  eigene Anpassung gilt nur ein *anderer* Schlüssel. Löscht Root den
+  zentralen Schlüssel, entfernt Tivio ihn bei allen Profilen, die ihn von
+  Tivio haben. Wer keinen Schlüssel will, schaltet die Integration aus.
+
+### Abweichungen
+
+Unter **Abweichungen** zeigt die Seite je Integration, wie viele Profile eine
+eigene Anpassung haben („3 Profile weichen ab“), aufklappbar mit Konto,
+Profil und den betroffenen Werten. **Auf Standard zurücksetzen** ersetzt die
+eigenen Werte eines Profils durch die Standards; **Alle auf Standard
+zurücksetzen** tut das für alle abweichenden Profile (nach einer
+Bestätigung). Danach folgen die Profile wieder den Standards.
+
+Bei der ersten Einführung gibt es noch keine Buchführung: Bestehende Profile
+mit eigenen Werten gelten als abweichend und werden nicht überschrieben;
+leere Werte und die Grundwerte der Apps bekommen den Standard.
+
+### Tivios eigener TMDB-Schlüssel
+
+Tivio selbst (Anfragen, Umrechnen von IMDb-IDs) nimmt den TMDB-Schlüssel in
+dieser Reihenfolge: Schlüssel des Profils, zentraler Schlüssel von Root,
+Schlüssel von Profil 1 desselben Kontos, `TMDB_API_KEY`.
+
+Das Protokoll kennt dazu `integrations.update` (Root hat gespeichert) und
+`integrations.reset` (Profile zurückgesetzt), ohne Schlüsselinhalte.
 
 ## Protokoll
 

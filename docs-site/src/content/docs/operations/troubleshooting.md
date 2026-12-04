@@ -92,7 +92,8 @@ This is expected with `ENABLE_ANONYMOUS_USERS=false`. Use the E-Mail tab. See
 - The title is new. Jellyfin and Plex titles appear after at most 15 minutes,
   Xtream titles after at most 6 hours.
 - The app asks by IMDb id and the source only knows the TMDB id. Enter a
-  TMDB key under Services (or set `TMDB_API_KEY` as fallback).
+  TMDB key as Root under **Administration → Integrations** (or set
+  `TMDB_API_KEY` as fallback).
 
 ### “Address not allowed” on a source
 

@@ -77,7 +77,8 @@ name “Tivio”, only when all of the following hold:
 - the title is known to TMDB, and a series also has a TVDB id (Sonarr needs
   it). Without one, the title gets no entries,
 - Tivio can ask TMDB: that takes a TMDB key, the profile's own (set in the
-  apps under Services, else the one of profile 1 of the account) or the
+  apps), else the central key Root stores under **Administration →
+  Integrations**, else the one of profile 1 of the account, or the
   server-wide key [`TMDB_API_KEY`](/Tivio/reference/configuration/). Without
   a key there are no request entries.
 
