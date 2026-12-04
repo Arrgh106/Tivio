@@ -157,10 +157,10 @@ fn integration_setting(id: &str) -> Option<&'static ServiceSetting> {
 /// value the device does not know, a read-only field and an id outside the
 /// integrations section are left out. A following value that differs is
 /// written; following values are recorded whether written or already
-/// equal. An own adjustment is never written: listed in `own` when it
-/// differs from the standard, otherwise left as it is (not recorded, so it
-/// stays the profile's own). Only the affected paths change, written like
-/// the settings pages do ([`schema::apply`]).
+/// equal. A stored value equal to the standard counts as following (not
+/// written, recorded, so later standards reach the profile). Any other own
+/// adjustment is never written and is listed in `own`. Only the affected
+/// paths change, written like the settings pages do ([`schema::apply`]).
 pub fn plan_blob(
     standards: &Standards,
     platform: Platform,
@@ -200,17 +200,20 @@ pub fn plan_blob(
             .filter(|(setting_id, _)| setting_id == id)
             .map(|(_, hash)| hash.clone())
             .collect();
+        // Hashed in the field's form, as the value reads back from the blob.
+        let written = schema::coerce(field, &target);
         let equal = stored
             .as_ref()
-            .is_some_and(|s| !is_empty(Some(s)) && schema::same(field, s, &target));
+            .is_some_and(|s| !is_empty(Some(s)) && schema::same(field, s, &written));
+        if equal {
+            record.push((id.clone(), value_hash(&written)));
+            continue;
+        }
         match stance(stored.as_ref(), Some(&default), &seen, new_blob) {
-            Stance::Own if !equal => own.push(id.clone()),
-            Stance::Own => {}
+            Stance::Own => own.push(id.clone()),
             Stance::Follows => {
-                record.push((id.clone(), value_hash(&target)));
-                if !equal {
-                    changes.push((field, target));
-                }
+                record.push((id.clone(), value_hash(&written)));
+                changes.push((field, target));
             }
         }
     }
@@ -541,6 +544,76 @@ mod tests {
         new["features"]["tmdb_settings"]["tmdb_language"] =
             blob["features"]["tmdb_settings"]["tmdb_language"].clone();
         assert_eq!(new.to_string(), blob.to_string());
+    }
+
+    #[test]
+    fn equal_to_standard_is_recorded_as_follows() {
+        // Not in the ledger, not the default, not new, but the standard.
+        let b = json!("fr");
+        let blob = tv_blob(&[(LANG, b.clone())]);
+        let plan = plan_blob(
+            &standards(&[("tmdb_language", b.clone())]),
+            Platform::Tv,
+            &blob,
+            &HashSet::new(),
+            false,
+        );
+        assert_eq!(plan.new_blob, None);
+        assert_eq!(
+            plan.record,
+            vec![("tmdb_language".to_owned(), value_hash(&b))]
+        );
+        assert!(plan.own.is_empty());
+    }
+
+    #[test]
+    fn stored_text_forms_match_ledger_hashes() {
+        // An app stored `true` as text: typed entry with a string tag, a
+        // boolean entry with a string value, or a plain value.
+        const ENABLED: &str = "tmdb_settings.tmdb_enabled";
+        let led = ledger(&[("tmdb_enabled", &json!(true))]);
+        for stored in [
+            json!({"type": "string", "value": "true"}),
+            json!({"type": "boolean", "value": "true"}),
+            json!("true"),
+        ] {
+            let blob =
+                json!({"version": 1, "features": {"tmdb_settings": {"tmdb_enabled": stored}}});
+            // Standard is still `true`: nothing to write, recorded.
+            let plan = plan_blob(
+                &standards(&[("tmdb_enabled", json!(true))]),
+                Platform::Tv,
+                &blob,
+                &led,
+                false,
+            );
+            assert_eq!(plan.new_blob, None);
+            assert_eq!(
+                plan.record,
+                vec![("tmdb_enabled".to_owned(), value_hash(&json!(true)))]
+            );
+            // Standard changed to `false`: follows through the ledger.
+            let plan = plan_blob(
+                &standards(&[("tmdb_enabled", json!(false))]),
+                Platform::Tv,
+                &blob,
+                &led,
+                false,
+            );
+            assert!(plan.own.is_empty());
+            assert_eq!(
+                plan.record,
+                vec![("tmdb_enabled".to_owned(), value_hash(&json!(false)))]
+            );
+            let new = plan.new_blob.expect("written");
+            assert_eq!(
+                schema::coerce(
+                    Platform::Tv.schema().field(ENABLED).unwrap(),
+                    &tv_value(&new, ENABLED).unwrap()
+                ),
+                json!(false)
+            );
+        }
     }
 
     fn key(plain: &str) -> KeyStandard {
