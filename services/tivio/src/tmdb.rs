@@ -4,7 +4,7 @@
 //! ids, for the web UI). Without an API key every lookup yields `None`.
 //!
 //! Lookups go through a [`ScopedTmdb`]: the TMDB key of the profile (the apps
-//! sync it, see `tivio.profile_tmdb_key`), else `TMDB_API_KEY` as fallback.
+//! sync it, see `tivio.profile_tmdb_keys`), else `TMDB_API_KEY` as fallback.
 //! The caches hang on the title only, not on the key. An answer 401/403 (key
 //! not accepted) is not cached at all, so the next lookup asks again.
 //!

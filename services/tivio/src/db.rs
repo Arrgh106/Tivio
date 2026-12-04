@@ -2318,19 +2318,35 @@ pub async fn profile_source_names(
     .await?)
 }
 
-/// The TMDB key the apps synced for a profile (`provider_credentials`,
-/// provider `tmdb`), else the one of profile 1; `None` when neither has one.
-/// The caller falls back to `TMDB_API_KEY` ([`crate::tmdb::Tmdb::scoped`]).
+/// The TMDB keys the apps synced (`provider_credentials`, provider `tmdb`):
+/// the profile's own and the one of profile 1 of the same account, each
+/// `None` without one (`tivio.profile_tmdb_keys`).
+pub async fn profile_tmdb_keys(
+    db: &PgPool,
+    user_id: UserId,
+    profile_index: i16,
+) -> Result<(Option<String>, Option<String>), Error> {
+    Ok(
+        sqlx::query_as("SELECT own, primary_key FROM tivio.profile_tmdb_keys($1, $2)")
+            .bind(user_id)
+            .bind(i32::from(profile_index))
+            .fetch_one(db)
+            .await?,
+    )
+}
+
+/// The TMDB key of a profile: its own, else the one of profile 1; `None`
+/// when neither has one. The caller falls back to `TMDB_API_KEY`
+/// ([`crate::tmdb::Tmdb::scoped`]).
+// TODO(zentrale Integrationen, Task 6): transitional; the callers move to
+// `profile_tmdb_keys` with Root's standard key between the two.
 pub async fn profile_tmdb_key(
     db: &PgPool,
     user_id: UserId,
     profile_index: i16,
 ) -> Result<Option<String>, Error> {
-    Ok(sqlx::query_scalar("SELECT tivio.profile_tmdb_key($1, $2)")
-        .bind(user_id)
-        .bind(i32::from(profile_index))
-        .fetch_one(db)
-        .await?)
+    let (own, primary) = profile_tmdb_keys(db, user_id, profile_index).await?;
+    Ok(own.or(primary))
 }
 
 // ---------------------------------------------------------------------------

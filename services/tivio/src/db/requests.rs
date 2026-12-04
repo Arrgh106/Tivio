@@ -453,7 +453,7 @@ pub struct RightRow {
     pub profile_name: String,
     pub on: bool,
     /// The profile (or profile 1 of its account) has a TMDB key
-    /// (`tivio.profile_tmdb_key`); `TMDB_API_KEY` is not looked at here.
+    /// (`tivio.profile_tmdb_keys`); `TMDB_API_KEY` is not looked at here.
     pub has_tmdb_key: bool,
 }
 
@@ -484,7 +484,8 @@ pub async fn request_rights(db: &PgPool) -> Result<Vec<RightRow>, Error> {
                 coalesce(btrim(p.name), '') AS profile_name,
                 EXISTS (SELECT 1 FROM tivio.profile_request_rights r
                          WHERE r.user_id = x.user_id AND r.profile_index = x.profile_index) AS granted,
-                tivio.profile_tmdb_key(x.user_id, x.profile_index) IS NOT NULL AS has_tmdb_key
+                EXISTS (SELECT 1 FROM tivio.profile_tmdb_keys(x.user_id, x.profile_index) k
+                         WHERE k.own IS NOT NULL OR k.primary_key IS NOT NULL) AS has_tmdb_key
            FROM profiles x
            JOIN auth.users u ON u.id = x.user_id
            LEFT JOIN tivio.accounts_meta m ON m.user_id = x.user_id

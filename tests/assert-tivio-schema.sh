@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-26) against one database:
+# Checks the tivio schema (migrations 12-27) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -375,35 +375,48 @@ ROLLBACK;
 SQL
 ok "Tivio-Addon fest an erster Stelle"
 
-# 9. TMDB-Schlüssel des Profils (migration 22): the profile's own key, else
-#    the one of profile 1, else NULL; a blank key (spaces, tabs, line
-#    breaks) counts as none. Only tivio_app may call the function.
+# 9. TMDB-Schlüssel des Profils (migration 22, since migration 27
+#    tivio.profile_tmdb_keys): the profile's own key and the one of profile 1,
+#    each NULL without one; a blank key (spaces, tabs, line breaks) counts as
+#    none. Only tivio_app may call the function; the old
+#    tivio.profile_tmdb_key is gone.
 psql_admin -q >/dev/null <<'SQL'
 BEGIN;
 INSERT INTO auth.users (id, email) VALUES
   ('00000000-0000-0000-0000-0000000000d2', 'tivio-d2@example.test');
 INSERT INTO public.provider_credentials (user_id, profile_id, provider, credential_json) VALUES
   ('00000000-0000-0000-0000-0000000000d2', 1, 'tmdb', '{"api_key":"k1"}');
+CREATE FUNCTION pg_temp.keys3() RETURNS text LANGUAGE sql AS $$
+  SELECT coalesce(own, '-') || '|' || coalesce(primary_key, '-')
+    FROM tivio.profile_tmdb_keys('00000000-0000-0000-0000-0000000000d2', 3);
+$$;
 DO $$
 BEGIN
-  IF tivio.profile_tmdb_key('00000000-0000-0000-0000-0000000000d2', 3) IS DISTINCT FROM 'k1' THEN
-    RAISE EXCEPTION 'FAIL profile 3 without a key does not get the key of profile 1';
+  IF to_regprocedure('tivio.profile_tmdb_key(uuid,integer)') IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL tivio.profile_tmdb_key still exists';
+  END IF;
+  IF pg_temp.keys3() IS DISTINCT FROM '-|k1' THEN
+    RAISE EXCEPTION 'FAIL profile 3 without a key: %', pg_temp.keys3();
+  END IF;
+  IF (SELECT own || '|' || primary_key
+        FROM tivio.profile_tmdb_keys('00000000-0000-0000-0000-0000000000d2', 1)) IS DISTINCT FROM 'k1|k1' THEN
+    RAISE EXCEPTION 'FAIL profile 1 does not get its own key as both';
   END IF;
 END $$;
 INSERT INTO public.provider_credentials (user_id, profile_id, provider, credential_json) VALUES
   ('00000000-0000-0000-0000-0000000000d2', 3, 'tmdb', '{"api_key":"k3"}');
 DO $$
 BEGIN
-  IF tivio.profile_tmdb_key('00000000-0000-0000-0000-0000000000d2', 3) IS DISTINCT FROM 'k3' THEN
-    RAISE EXCEPTION 'FAIL profile 3 does not get its own key';
+  IF pg_temp.keys3() IS DISTINCT FROM 'k3|k1' THEN
+    RAISE EXCEPTION 'FAIL profile 3 does not get its own key: %', pg_temp.keys3();
   END IF;
 END $$;
 UPDATE public.provider_credentials SET credential_json = '{"api_key":"  "}'
  WHERE user_id = '00000000-0000-0000-0000-0000000000d2' AND profile_id = 3;
 DO $$
 BEGIN
-  IF tivio.profile_tmdb_key('00000000-0000-0000-0000-0000000000d2', 3) IS DISTINCT FROM 'k1' THEN
-    RAISE EXCEPTION 'FAIL a blank key in profile 3 does not fall back to profile 1';
+  IF pg_temp.keys3() IS DISTINCT FROM '-|k1' THEN
+    RAISE EXCEPTION 'FAIL a blank key in profile 3 counts as a key: %', pg_temp.keys3();
   END IF;
 END $$;
 UPDATE public.provider_credentials
@@ -411,8 +424,8 @@ UPDATE public.provider_credentials
  WHERE user_id = '00000000-0000-0000-0000-0000000000d2' AND profile_id = 3;
 DO $$
 BEGIN
-  IF tivio.profile_tmdb_key('00000000-0000-0000-0000-0000000000d2', 3) IS DISTINCT FROM 'k1' THEN
-    RAISE EXCEPTION 'FAIL a key of tabs and line breaks in profile 3 does not fall back to profile 1';
+  IF pg_temp.keys3() IS DISTINCT FROM '-|k1' THEN
+    RAISE EXCEPTION 'FAIL a key of tabs and line breaks in profile 3 counts as a key: %', pg_temp.keys3();
   END IF;
 END $$;
 UPDATE public.provider_credentials
@@ -420,22 +433,25 @@ UPDATE public.provider_credentials
  WHERE user_id = '00000000-0000-0000-0000-0000000000d2' AND profile_id = 3;
 DO $$
 BEGIN
-  IF tivio.profile_tmdb_key('00000000-0000-0000-0000-0000000000d2', 3) IS DISTINCT FROM 'k3' THEN
-    RAISE EXCEPTION 'FAIL a key between a tab and a line break is not trimmed';
+  IF pg_temp.keys3() IS DISTINCT FROM 'k3|k1' THEN
+    RAISE EXCEPTION 'FAIL a key between a tab and a line break is not trimmed: %', pg_temp.keys3();
   END IF;
 END $$;
 DELETE FROM public.provider_credentials WHERE user_id = '00000000-0000-0000-0000-0000000000d2';
 DO $$
 BEGIN
-  IF tivio.profile_tmdb_key('00000000-0000-0000-0000-0000000000d2', 3) IS NOT NULL THEN
-    RAISE EXCEPTION 'FAIL an account without TMDB rows gets a key';
+  IF pg_temp.keys3() IS DISTINCT FROM '-|-' THEN
+    RAISE EXCEPTION 'FAIL an account without TMDB rows gets a key: %', pg_temp.keys3();
   END IF;
-  IF has_function_privilege('authenticated', 'tivio.profile_tmdb_key(uuid,integer)', 'EXECUTE')
-     OR has_function_privilege('anon', 'tivio.profile_tmdb_key(uuid,integer)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'FAIL authenticated or anon may call tivio.profile_tmdb_key';
+  IF (SELECT count(*) FROM tivio.profile_tmdb_keys('00000000-0000-0000-0000-0000000000d2', 3)) <> 1 THEN
+    RAISE EXCEPTION 'FAIL profile_tmdb_keys does not return exactly one row';
   END IF;
-  IF NOT has_function_privilege('tivio_app', 'tivio.profile_tmdb_key(uuid,integer)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'FAIL tivio_app may not call tivio.profile_tmdb_key';
+  IF has_function_privilege('authenticated', 'tivio.profile_tmdb_keys(uuid,integer)', 'EXECUTE')
+     OR has_function_privilege('anon', 'tivio.profile_tmdb_keys(uuid,integer)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL authenticated or anon may call tivio.profile_tmdb_keys';
+  END IF;
+  IF NOT has_function_privilege('tivio_app', 'tivio.profile_tmdb_keys(uuid,integer)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL tivio_app may not call tivio.profile_tmdb_keys';
   END IF;
 END $$;
 ROLLBACK;
@@ -638,5 +654,257 @@ RESET ROLE;
 ROLLBACK;
 SQL
 ok "Plugins entfernt; the profile flag stays in the profile RPCs and is always false"
+
+
+# 12. Zentrale Integrationen (migration 27, central integrations): the four
+#     tables; the functions are SECURITY DEFINER with a fixed search_path,
+#     tivio_app may call them, anon and authenticated may not. Guarded
+#     settings write for a named account (conflict 40001), seen marks,
+#     ledger, profile list, key hashes (never the key) and key writes that
+#     keep the other fields of the row. Deleting a profile removes its ledger
+#     and seen rows, deleting the account the rest (cascade).
+tables=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio' and table_name in ('integration_standards','integration_standard_keys','integration_ledger','integration_seen')")
+[ "$tables" = "4" ] || fail "expected the 4 integration tables in schema tivio, got $tables"
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+  v_fn text;
+BEGIN
+  FOREACH v_fn IN ARRAY ARRAY[
+    'tivio.integration_blobs()',
+    'tivio.integration_write_blob(uuid,integer,text,jsonb,timestamptz)',
+    'tivio.integration_mark_seen(uuid,integer,text)',
+    'tivio.integration_record(uuid,integer,text,text,text)',
+    'tivio.integration_ledger_for(uuid,integer)',
+    'tivio.integration_profiles()',
+    'tivio.integration_key_hashes(uuid,integer)',
+    'tivio.integration_put_key(uuid,integer,text,text,text)',
+    'tivio.integration_delete_key(uuid,integer,text,text)',
+    'tivio.profile_tmdb_keys(uuid,integer)'
+  ] LOOP
+    IF to_regprocedure(v_fn) IS NULL THEN
+      RAISE EXCEPTION 'FAIL % is missing', v_fn;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regprocedure(v_fn) AND prosecdef
+                     AND proconfig = ARRAY['search_path=pg_catalog, public, auth, extensions, pg_temp']) THEN
+      RAISE EXCEPTION 'FAIL % is not SECURITY DEFINER with the fixed search_path', v_fn;
+    END IF;
+    IF NOT has_function_privilege('tivio_app', v_fn, 'EXECUTE') THEN
+      RAISE EXCEPTION 'FAIL tivio_app may not call %', v_fn;
+    END IF;
+    IF has_function_privilege('anon', v_fn, 'EXECUTE')
+       OR has_function_privilege('authenticated', v_fn, 'EXECUTE') THEN
+      RAISE EXCEPTION 'FAIL anon or authenticated may call %', v_fn;
+    END IF;
+  END LOOP;
+END $$;
+
+-- Account e1 with profiles 1 (no row) and 2, three device states; account
+-- e2 with profile 1 only.
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-0000000000e1', 'tivio-e1@example.test'),
+  ('00000000-0000-0000-0000-0000000000e2', 'tivio-e2@example.test');
+INSERT INTO public.profiles (user_id, profile_index, profile_id, name) VALUES
+  ('00000000-0000-0000-0000-0000000000e1', 2, 2, 'Zwei');
+INSERT INTO public.profile_settings_blobs (user_id, profile_id, platform, settings_json, updated_at) VALUES
+  ('00000000-0000-0000-0000-0000000000e1', 1, 'tv', '{"a":1}', '2026-01-01T00:00:00Z'),
+  ('00000000-0000-0000-0000-0000000000e1', 2, 'tv', '{"a":2,"keep":"x"}', '2026-01-01T00:00:00Z'),
+  ('00000000-0000-0000-0000-0000000000e1', 2, 'mobile', '{"a":3}', '2026-01-01T00:00:00Z');
+INSERT INTO public.provider_credentials (user_id, profile_id, provider, credential_json) VALUES
+  ('00000000-0000-0000-0000-0000000000e1', 2, 'mdblist', '{"api_key":"md-e1-plain","other":"o"}');
+
+SET LOCAL ROLE tivio_app;
+DO $$
+DECLARE
+  v_at timestamptz;
+BEGIN
+  -- Device states, none seen yet.
+  IF (SELECT string_agg(profile_id || ':' || platform || ':' || seen, ' ' ORDER BY profile_id, platform)
+        FROM tivio.integration_blobs()
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e1') IS DISTINCT FROM '1:tv:false 2:mobile:false 2:tv:false' THEN
+    RAISE EXCEPTION 'FAIL integration_blobs does not list the three device states unseen';
+  END IF;
+
+  -- Guarded write: a wrong or missing expected timestamp is a conflict.
+  BEGIN
+    PERFORM tivio.integration_write_blob('00000000-0000-0000-0000-0000000000e1', 2, 'tv',
+      '{"a":9,"keep":"x"}', '2025-01-01T00:00:00Z');
+    RAISE EXCEPTION 'FAIL a write with a stale timestamp was accepted';
+  EXCEPTION WHEN serialization_failure THEN NULL;
+  END;
+  BEGIN
+    PERFORM tivio.integration_write_blob('00000000-0000-0000-0000-0000000000e1', 2, 'tv',
+      '{"a":9,"keep":"x"}', NULL);
+    RAISE EXCEPTION 'FAIL a write without a timestamp over an existing state was accepted';
+  EXCEPTION WHEN serialization_failure THEN NULL;
+  END;
+  BEGIN
+    PERFORM tivio.integration_write_blob('00000000-0000-0000-0000-0000000000e1', 3, 'tv',
+      '{"a":9}', '2026-01-01T00:00:00Z');
+    RAISE EXCEPTION 'FAIL a write with a timestamp to a missing state was accepted';
+  EXCEPTION WHEN serialization_failure THEN NULL;
+  END;
+  IF (SELECT settings_json FROM tivio.integration_blobs()
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e1' AND profile_id = 2 AND platform = 'tv')
+     <> '{"a":2,"keep":"x"}' THEN
+    RAISE EXCEPTION 'FAIL a refused write changed the state';
+  END IF;
+  v_at := tivio.integration_write_blob('00000000-0000-0000-0000-0000000000e1', 2, 'tv',
+    '{"a":9,"keep":"x"}', '2026-01-01T00:00:00Z');
+  IF v_at IS DISTINCT FROM (SELECT updated_at FROM tivio.integration_blobs()
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e1' AND profile_id = 2 AND platform = 'tv')
+     OR v_at = '2026-01-01T00:00:00Z' THEN
+    RAISE EXCEPTION 'FAIL the write does not return the new updated_at';
+  END IF;
+  IF (SELECT settings_json FROM tivio.integration_blobs()
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e1' AND profile_id = 2 AND platform = 'tv')
+     <> '{"a":9,"keep":"x"}'
+     OR (SELECT settings_json FROM tivio.integration_blobs()
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e1' AND profile_id = 2 AND platform = 'mobile')
+     <> '{"a":3}' THEN
+    RAISE EXCEPTION 'FAIL the write did not land or touched the other device state';
+  END IF;
+  BEGIN
+    PERFORM tivio.integration_write_blob('00000000-0000-0000-0000-0000000000e1', 2, 'web', '{}', NULL);
+    RAISE EXCEPTION 'FAIL a write to platform web was accepted';
+  EXCEPTION WHEN invalid_parameter_value THEN NULL;
+  END;
+
+  -- Seen marks.
+  PERFORM tivio.integration_mark_seen('00000000-0000-0000-0000-0000000000e1', 2, 'tv');
+  PERFORM tivio.integration_mark_seen('00000000-0000-0000-0000-0000000000e1', 2, 'tv');
+  IF (SELECT string_agg(profile_id || ':' || platform || ':' || seen, ' ' ORDER BY profile_id, platform)
+        FROM tivio.integration_blobs()
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e1') IS DISTINCT FROM '1:tv:false 2:mobile:false 2:tv:true' THEN
+    RAISE EXCEPTION 'FAIL integration_mark_seen did not mark exactly the one state';
+  END IF;
+  IF (SELECT introduced FROM tivio.integration_seen
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e1' AND profile_id = 2 AND platform = 'tv') THEN
+    RAISE EXCEPTION 'FAIL a state seen after the introduction counts as introduced';
+  END IF;
+
+  -- Ledger: recording twice keeps one row.
+  PERFORM tivio.integration_record('00000000-0000-0000-0000-0000000000e1', 2, 'tv', 'tmdb.enabled', 'h1');
+  PERFORM tivio.integration_record('00000000-0000-0000-0000-0000000000e1', 2, 'tv', 'tmdb.enabled', 'h1');
+  PERFORM tivio.integration_record('00000000-0000-0000-0000-0000000000e1', 2, 'keys', 'tmdb.api_key', 'h2');
+  PERFORM tivio.integration_record('00000000-0000-0000-0000-0000000000e1', 1, 'mobile', 'tmdb.enabled', 'h3');
+  IF (SELECT string_agg(platform || ':' || setting_id || ':' || value_hash, ' ' ORDER BY platform)
+        FROM tivio.integration_ledger_for('00000000-0000-0000-0000-0000000000e1', 2))
+     IS DISTINCT FROM 'keys:tmdb.api_key:h2 tv:tmdb.enabled:h1' THEN
+    RAISE EXCEPTION 'FAIL integration_ledger_for does not list the two entries of profile 2';
+  END IF;
+  BEGIN
+    PERFORM tivio.integration_record('00000000-0000-0000-0000-0000000000e1', 2, 'web', 'x', 'h');
+    RAISE EXCEPTION 'FAIL a ledger entry for platform web was accepted';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+
+  -- Profiles of all accounts (profile 1 also without a row), never Root.
+  IF (SELECT string_agg(email || ':' || profile_id || ':' || profile_name, ' ' ORDER BY email, profile_id)
+        FROM tivio.integration_profiles()
+       WHERE user_id IN ('00000000-0000-0000-0000-0000000000e1', '00000000-0000-0000-0000-0000000000e2'))
+     IS DISTINCT FROM 'tivio-e1@example.test:1: tivio-e1@example.test:2:Zwei tivio-e2@example.test:1:' THEN
+    RAISE EXCEPTION 'FAIL integration_profiles: %', (SELECT string_agg(email || ':' || profile_id || ':' || profile_name, ' ')
+        FROM tivio.integration_profiles());
+  END IF;
+
+  -- Keys: put keeps the other fields, hashes are 64 hex characters of the
+  -- key, the key itself never leaves.
+  PERFORM tivio.integration_put_key('00000000-0000-0000-0000-0000000000e1', 2, 'tmdb', 'api_key', 'tmdb-e1-plain');
+  PERFORM tivio.integration_put_key('00000000-0000-0000-0000-0000000000e1', 2, 'mdblist', 'api_key', 'md-e1-new');
+END $$;
+RESET ROLE;
+DO $$
+BEGIN
+  IF (SELECT credential_json FROM public.provider_credentials
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e1' AND profile_id = 2 AND provider = 'mdblist')
+     <> '{"api_key":"md-e1-new","other":"o"}'
+     OR (SELECT credential_json FROM public.provider_credentials
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e1' AND profile_id = 2 AND provider = 'tmdb')
+     <> '{"api_key":"tmdb-e1-plain"}' THEN
+    RAISE EXCEPTION 'FAIL integration_put_key did not write the field or lost another one';
+  END IF;
+END $$;
+SET LOCAL ROLE tivio_app;
+DO $$
+DECLARE
+  v_n integer;
+BEGIN
+  SELECT count(*) INTO v_n
+    FROM tivio.integration_key_hashes('00000000-0000-0000-0000-0000000000e1', 2) AS k
+   WHERE k.value_hash ~ '^[0-9a-f]{64}$'
+     AND ((k.provider = 'tmdb' AND k.field = 'api_key'
+           AND k.value_hash = 'd5af435efecacecb3f3f2538c8d5e0a53487d637fc8958652d592d801ed9a06f')  -- sha256 of tmdb-e1-plain
+       OR (k.provider = 'mdblist' AND k.field = 'api_key'
+           AND k.value_hash = 'de41ddb1f2940702030f6cf3f22504dd23eb9c2b9e130f1bc6d69b0b67a499a8')  -- sha256 of md-e1-new
+       OR (k.provider = 'mdblist' AND k.field = 'other'
+           AND k.value_hash = '65c74c15a686187bb6bbf9958f494fc6b80068034a659a9ad44991b08c58f2d2'));  -- sha256 of o
+  IF v_n <> 3 OR (SELECT count(*) FROM tivio.integration_key_hashes('00000000-0000-0000-0000-0000000000e1', 2)) <> 3 THEN
+    RAISE EXCEPTION 'FAIL integration_key_hashes does not return the sha256 hex of each key field';
+  END IF;
+  IF EXISTS (SELECT 1 FROM tivio.integration_key_hashes('00000000-0000-0000-0000-0000000000e1', 2) AS k
+              WHERE k::text LIKE '%plain%' OR k::text LIKE '%md-e1-new%') THEN
+    RAISE EXCEPTION 'FAIL integration_key_hashes returns a key';
+  END IF;
+  BEGIN
+    PERFORM tivio.integration_put_key('00000000-0000-0000-0000-0000000000e1', 2, 'tmdb', 'client_id', 'x');
+    RAISE EXCEPTION 'FAIL a key field the provider does not have was accepted';
+  EXCEPTION WHEN invalid_parameter_value THEN NULL;
+  END;
+  BEGIN
+    PERFORM tivio.integration_put_key('00000000-0000-0000-0000-0000000000e1', 2, 'tmdb', 'api_key', '  ');
+    RAISE EXCEPTION 'FAIL a blank key was accepted';
+  EXCEPTION WHEN invalid_parameter_value THEN NULL;
+  END;
+
+  -- Delete: the field goes, the row stays while other fields remain, an
+  -- empty row goes.
+  PERFORM tivio.integration_delete_key('00000000-0000-0000-0000-0000000000e1', 2, 'mdblist', 'api_key');
+  PERFORM tivio.integration_delete_key('00000000-0000-0000-0000-0000000000e1', 2, 'tmdb', 'api_key');
+  PERFORM tivio.integration_delete_key('00000000-0000-0000-0000-0000000000e1', 2, 'introdb', 'api_key');
+END $$;
+RESET ROLE;
+DO $$
+BEGIN
+  IF (SELECT string_agg(provider || '=' || credential_json::text, ' ' ORDER BY provider)
+        FROM public.provider_credentials
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e1' AND profile_id = 2)
+     IS DISTINCT FROM 'mdblist={"other": "o"}' THEN
+    RAISE EXCEPTION 'FAIL integration_delete_key left the wrong rows';
+  END IF;
+END $$;
+
+-- Deleting profile 2 removes its ledger and seen rows, not those of profile 1.
+INSERT INTO tivio.integration_seen (user_id, profile_id, platform, introduced) VALUES
+  ('00000000-0000-0000-0000-0000000000e1', 1, 'tv', true);
+SELECT public.delete_profile_scoped_data('00000000-0000-0000-0000-0000000000e1', 2);
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM tivio.integration_ledger
+              WHERE user_id = '00000000-0000-0000-0000-0000000000e1' AND profile_id = 2)
+     OR EXISTS (SELECT 1 FROM tivio.integration_seen
+              WHERE user_id = '00000000-0000-0000-0000-0000000000e1' AND profile_id = 2) THEN
+    RAISE EXCEPTION 'FAIL deleting the profile kept its ledger or seen rows';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM tivio.integration_ledger
+              WHERE user_id = '00000000-0000-0000-0000-0000000000e1' AND profile_id = 1)
+     OR NOT EXISTS (SELECT 1 FROM tivio.integration_seen
+              WHERE user_id = '00000000-0000-0000-0000-0000000000e1' AND profile_id = 1) THEN
+    RAISE EXCEPTION 'FAIL deleting profile 2 removed rows of profile 1';
+  END IF;
+END $$;
+-- Deleting the account removes the rest.
+DELETE FROM auth.users WHERE id = '00000000-0000-0000-0000-0000000000e1';
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM tivio.integration_ledger WHERE user_id = '00000000-0000-0000-0000-0000000000e1')
+     OR EXISTS (SELECT 1 FROM tivio.integration_seen WHERE user_id = '00000000-0000-0000-0000-0000000000e1') THEN
+    RAISE EXCEPTION 'FAIL deleting the account kept ledger or seen rows';
+  END IF;
+END $$;
+ROLLBACK;
+SQL
+ok "Zentrale Integrationen"
 
 echo "tivio schema checks passed"
