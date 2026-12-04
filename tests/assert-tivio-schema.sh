@@ -927,7 +927,7 @@ ROLLBACK;
 SQL
 ok "Zentrale Integrationen"
 
-# 13. Tivio-Schlüssel (migration 28): the table exists, tivio_app has exactly
+# 13. Tivio-Schlüssel (migration 28): the table exists, tivio_app has (at least)
 #     the four table rights, anon and authenticated none, and the name is
 #     restricted to lower-case letters, digits and underscores.
 exists=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio' and table_name = 'tivio_keys'")

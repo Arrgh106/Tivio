@@ -13,7 +13,7 @@ pub const TVDB_APIKEY: &str = "tvdb_apikey";
 pub const TVDB_PIN: &str = "tvdb_pin";
 
 /// What the store holds for a key.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum KeyState {
     /// No row.
     Missing,
@@ -21,6 +21,17 @@ pub enum KeyState {
     /// `TIVIO_SECRET_KEY`) or is not text.
     Unreadable,
     Present(String),
+}
+
+/// Never prints the value: it is a secret (API key or PIN).
+impl std::fmt::Debug for KeyState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "Missing",
+            Self::Unreadable => "Unreadable",
+            Self::Present(_) => "Present(***)",
+        })
+    }
 }
 
 fn aad(name: &str) -> String {
@@ -80,4 +91,16 @@ pub async fn set_in(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KeyState;
+
+    #[test]
+    fn debug_never_shows_the_value() {
+        let shown = format!("{:?}", KeyState::Present("secret".into()));
+        assert!(!shown.contains("secret"), "{shown}");
+        assert_eq!(shown, "Present(***)");
+    }
 }
