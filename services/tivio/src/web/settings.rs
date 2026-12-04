@@ -909,6 +909,14 @@ pub(super) async fn push_keys(
     Ok(())
 }
 
+/// What a page may show of a stored key so it can be told apart: its last
+/// four characters (after trimming), and only for keys of eight characters
+/// or more; shorter ones show nothing of themselves.
+pub(super) fn key_tail(plain: &str) -> Option<String> {
+    let chars: Vec<char> = plain.trim().chars().collect();
+    (chars.len() >= 8).then(|| chars[chars.len() - 4..].iter().collect())
+}
+
 /// Which credential rows hold which non-empty keys (provider → fields).
 #[derive(Default)]
 pub(super) struct CredentialRows(HashMap<String, Vec<String>>);
@@ -1193,6 +1201,7 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
         secret_stored: field.kind == Kind::Secret && secret_stored,
         secret_unreadable: false,
         unreadable_hint: None,
+        secret_hint_tail: None,
         advanced: field.advanced,
         empty_hint,
         originals,
@@ -1594,6 +1603,9 @@ pub(super) struct FieldView {
     pub(super) secret_unreadable: bool,
     /// The hint shown for an unreadable key instead of the general one.
     pub(super) unreadable_hint: Option<&'static str>,
+    /// The last four characters of a stored, readable key (see
+    /// [`key_tail`]); never more of it reaches the page.
+    pub(super) secret_hint_tail: Option<String>,
     pub(super) advanced: bool,
     pub(super) empty_hint: Option<&'static str>,
     /// The value(s) shown when the form was first rendered (`o:<name>`).
@@ -1677,6 +1689,17 @@ mod tests {
     }
 
     #[test]
+    fn key_tail_shows_four_characters_of_long_keys_only() {
+        assert_eq!(key_tail(" tmdb-geheim-7633 ").as_deref(), Some("7633"));
+        assert_eq!(key_tail("12345678").as_deref(), Some("5678"));
+        assert_eq!(key_tail("1234567"), None);
+        assert_eq!(key_tail("  1234567  "), None);
+        assert_eq!(key_tail(""), None);
+        // Characters, not bytes.
+        assert_eq!(key_tail("schlüssel-äöüß").as_deref(), Some("äöüß"));
+    }
+
+    #[test]
     fn visibility_of_conditions() {
         // No conditions: shown, nothing to follow.
         assert_eq!(visibility(&[vec![]]), (true, None));
@@ -1749,6 +1772,7 @@ mod tests {
             secret_stored: false,
             secret_unreadable: false,
             unreadable_hint: None,
+            secret_hint_tail: None,
             advanced: false,
             empty_hint: None,
             originals: Vec::new(),

@@ -565,6 +565,100 @@ async fn unreadable_key_shows_hint_and_is_not_distributed() {
     ctx.done().await;
 }
 
+/// A stored key shows as a locked field: dots, its last four characters
+/// (only from eight characters on) and "hinterlegt"; never more of it. The
+/// form fields stay those the server reads (`k:<name>`, `entfernen`).
+#[tokio::test]
+async fn stored_key_shows_only_its_last_four() {
+    let Some(ctx) = setup("stored_key_shows_only_its_last_four").await else {
+        return;
+    };
+    const LONG: &str = " tmdb-geheim-4711-ab7633 ";
+    const SHORT: &str = "md12345";
+    const TVDB: &str = "tvdb-geheim-wxyz9876";
+    const PIN: &str = "4242";
+    let html = ctx.page().await;
+    let tmdb = row_of(&html, "tmdb");
+    assert!(tmdb.contains("data-secret-missing"), "{tmdb}");
+    assert!(!tmdb.contains("data-secret-tail"), "{tmdb}");
+    assert!(tmdb.contains(r#"name="k:tmdb""#), "{tmdb}");
+    assert!(!tmdb.contains(r#"name="entfernen""#), "{tmdb}");
+
+    let (status, _, _) = ctx
+        .save(&[
+            ("k:tmdb", LONG),
+            ("k:mdblist", SHORT),
+            ("k:tvdb_apikey", TVDB),
+            ("k:tvdb_pin", PIN),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let html = ctx.page().await;
+    let tmdb = row_of(&html, "tmdb");
+    assert!(tmdb.contains("data-secret-stored"), "{tmdb}");
+    assert!(tmdb.contains(">hinterlegt<"), "{tmdb}");
+    assert!(tmdb.contains("data-secret-tail>7633<"), "{tmdb}");
+    assert!(tmdb.contains(r#"name="k:tmdb""#), "{tmdb}");
+    assert!(tmdb.contains(r#"name="entfernen" value="tmdb""#), "{tmdb}");
+    assert!(tmdb.contains("data-secret-change"), "{tmdb}");
+    assert!(tmdb.contains("data-secret-remove"), "{tmdb}");
+    // Nothing of the key but those four characters.
+    assert!(!html.contains("tmdb-geheim") && !html.contains("ab7633"));
+    for part in ["4711", "b763"] {
+        assert!(!tmdb.contains(part), "{part}: {tmdb}");
+    }
+    // Shorter than eight characters: dots only.
+    let mdblist = row_of(&html, "mdblist");
+    assert!(mdblist.contains("data-secret-stored"), "{mdblist}");
+    assert!(!mdblist.contains("data-secret-tail"), "{mdblist}");
+    assert!(!mdblist.contains("2345"), "{mdblist}");
+    assert!(!html.contains(SHORT));
+    // Tivio's own keys likewise.
+    let tvdb = row_of(&html, TVDB_APIKEY);
+    assert!(tvdb.contains("data-secret-tail>9876<"), "{tvdb}");
+    assert!(!html.contains("wxyz"), "{tvdb}");
+    let pin = row_of(&html, TVDB_PIN);
+    assert!(pin.contains(">hinterlegt<"), "{pin}");
+    assert!(!pin.contains("data-secret-tail"), "{pin}");
+    let display = &pin[pin.find("secret-display").unwrap()..];
+    let display = &display[..display.find("</p>").unwrap()];
+    assert!(!display.contains(PIN), "{display}");
+
+    // In English.
+    let (_, en, _) = send(
+        &ctx.app,
+        Request::get(PAGE)
+            .header(header::COOKIE, &ctx.root.cookie)
+            .header(header::ACCEPT_LANGUAGE, "en")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let tmdb = row_of(&en, "tmdb");
+    assert!(tmdb.contains(">stored<"), "{tmdb}");
+    assert!(tmdb.contains(">Change<"), "{tmdb}");
+
+    // Removing through the unchanged field still works.
+    let (status, _, _) = ctx.save(&[("entfernen", "tmdb")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let html = ctx.page().await;
+    assert!(row_of(&html, "tmdb").contains("data-secret-missing"));
+
+    // Not readable: a warning field, the input open, removable, no tail.
+    store::save_key(&ctx.pool, &[9u8; 32], "tmdb", "api_key", Some(LONG.trim()))
+        .await
+        .unwrap();
+    let html = ctx.page().await;
+    let tmdb = row_of(&html, "tmdb");
+    assert!(tmdb.contains("data-secret-unreadable"), "{tmdb}");
+    assert!(tmdb.contains("nicht lesbar – bitte neu eingeben"), "{tmdb}");
+    assert!(!tmdb.contains("data-secret-tail"), "{tmdb}");
+    assert!(!tmdb.contains("data-secret-change"), "{tmdb}");
+    assert!(tmdb.contains(r#"name="entfernen" value="tmdb""#), "{tmdb}");
+    assert!(!tmdb.contains("7633"), "{tmdb}");
+    ctx.done().await;
+}
+
 #[tokio::test]
 async fn deviations_and_reset() {
     let Some(ctx) = setup("deviations_and_reset").await else {
@@ -659,6 +753,18 @@ async fn menu_has_integrations_after_requests() {
 
 /// The HTML of setting or key `name` between the previous and the next
 /// item of the form (label, marks and inputs).
+/// The row of the setting `name` alone: from its `feld` input to the next.
+fn row_of<'a>(html: &'a str, name: &str) -> &'a str {
+    let feld = format!(r#"name="feld" value="{name}""#);
+    let at = html
+        .find(&feld)
+        .unwrap_or_else(|| panic!("{name} missing: {html}"));
+    let end = html[at + 1..]
+        .find(r#"name="feld""#)
+        .map_or(html.len(), |i| at + 1 + i);
+    &html[at..end]
+}
+
 fn item_of<'a>(html: &'a str, name: &str) -> &'a str {
     let feld = format!(r#"name="feld" value="{name}""#);
     let at = html

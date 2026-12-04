@@ -46,7 +46,7 @@ use super::layout::{self, Nav};
 use super::service_cards::{group_card, item_conditions, key_definition};
 use super::settings::{
     Cond, FieldView, GroupTest, GroupView, KeyChange, OptionView, PartView, Shown, Submitted,
-    column_split, dom_id, key_change, message,
+    column_split, dom_id, key_change, key_tail, message,
 };
 use super::sources::see_other;
 use super::{Root, STATIC_PREFIX, asset_version};
@@ -221,6 +221,7 @@ fn blank_row(name: &str, label: &'static str, widget: &'static str) -> FieldView
         secret_stored: false,
         secret_unreadable: false,
         unreadable_hint: None,
+        secret_hint_tail: None,
         advanced: false,
         empty_hint: None,
         originals: Vec::new(),
@@ -320,6 +321,7 @@ fn key_row(
     row.maxlen = field.maxlen.unwrap_or(500);
     row.secret_stored = standard.is_some();
     row.secret_unreadable = standard.is_some_and(|k| k.plain.is_none());
+    row.secret_hint_tail = standard.and_then(|k| k.plain.as_deref()).and_then(key_tail);
     row.error = error;
     row
 }
@@ -374,6 +376,9 @@ fn tvdb_card(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> GroupV
             row.secret_stored = *state != KeyState::Missing;
             row.secret_unreadable = *state == KeyState::Unreadable;
             row.unreadable_hint = Some(t.tvdb_unreadable_hint);
+            if let KeyState::Present(plain) = state {
+                row.secret_hint_tail = key_tail(plain);
+            }
             if let Shown::Submitted(_, errors) = shown {
                 row.error = errors.get(name).cloned();
             }

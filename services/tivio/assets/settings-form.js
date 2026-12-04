@@ -111,13 +111,49 @@
     return n;
   }
 
+  // Access keys ([data-secret]): a stored one becomes a locked field with
+  // "Ändern" (opens the empty input) and "Entfernen" (ticks the hidden box
+  // entfernen=<name>, so the form sends what it sends without script). The
+  // input and the box are what count as changes.
+  function secretParts(field) {
+    return {
+      input: field.querySelector('input[type="password"]'),
+      box: field.querySelector("[data-secret-remove-input]"),
+      remove: field.querySelector("[data-secret-remove]"),
+    };
+  }
+
+  function syncSecrets(form) {
+    var fields = form.querySelectorAll("[data-secret]");
+    for (var i = 0; i < fields.length; i++) {
+      var field = fields[i];
+      var parts = secretParts(field);
+      field.classList.add("is-enhanced");
+      // Typed into before (back/forward cache): keep the input open.
+      if (parts.input && parts.input.value !== "") field.classList.add("is-editing");
+      if (parts.remove && parts.box) {
+        parts.remove.setAttribute("aria-pressed", parts.box.checked ? "true" : "false");
+      }
+    }
+  }
+
+  // Back to the locked field, the input empty.
+  function closeSecret(field) {
+    var input = secretParts(field).input;
+    field.classList.remove("is-editing");
+    if (input) input.value = "";
+  }
+
   function text(el, n) {
     return n === 1 ? el.getAttribute("data-one") : el.getAttribute("data-many").replace("{n}", n);
   }
 
   function update() {
     var form = document.getElementById("settings-form");
-    if (form) applyVisibility(form);
+    if (form) {
+      applyVisibility(form);
+      syncSecrets(form);
+    }
     dirty = form ? count(form) : 0;
     var badge = document.querySelector("[data-unsaved-badge]");
     var bar = document.querySelector("[data-unsaved-bar]");
@@ -153,10 +189,39 @@
   });
   // "reset" fires before the fields are reset.
   document.addEventListener("reset", function (event) {
-    if (event.target.id === "settings-form") setTimeout(update, 0);
+    if (event.target.id !== "settings-form") return;
+    var secrets = event.target.querySelectorAll("[data-secret]");
+    for (var i = 0; i < secrets.length; i++) secrets[i].classList.remove("is-editing");
+    setTimeout(update, 0);
   });
   document.addEventListener("click", function (event) {
     if (!event.target.closest) return;
+    var secret = event.target.closest("#settings-form [data-secret]");
+    if (secret) {
+      var parts = secretParts(secret);
+      if (event.target.closest("[data-secret-change]")) {
+        // A new key replaces the stored one: no longer to be removed.
+        if (parts.box) parts.box.checked = false;
+        secret.classList.add("is-editing");
+        if (parts.input) parts.input.focus();
+        update();
+        return;
+      }
+      if (event.target.closest("[data-secret-cancel]")) {
+        closeSecret(secret);
+        var change = secret.querySelector("[data-secret-change]");
+        if (change) change.focus();
+        update();
+        return;
+      }
+      if (event.target.closest("[data-secret-remove]") && parts.box) {
+        parts.box.checked = !parts.box.checked;
+        // Removing wins on the server: a key typed meanwhile is dropped.
+        if (parts.box.checked) closeSecret(secret);
+        update();
+        return;
+      }
+    }
     // "Verwerfen" after a refused save: leaving is what the user asked for.
     if (event.target.closest("[data-unsaved-discard]")) submitting = true;
     if (!event.target.closest("[data-unsaved-reset]")) return;

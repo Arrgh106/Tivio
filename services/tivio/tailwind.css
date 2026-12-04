@@ -1400,6 +1400,64 @@
   .settings-secret {
     @apply min-h-9 max-w-md rounded-lg px-3 text-sm;
   }
+  /* A stored access key: a locked field with dots, its last four characters
+     and "hinterlegt". settings-form.js marks the field `is-enhanced` (input
+     only after "Ändern", "Entfernen" as a button) and `is-editing`. */
+  .secret-display {
+    @apply flex min-h-9 max-w-md cursor-default select-none items-center gap-2 rounded-lg border border-fg/10 bg-raised px-3 py-1.5 text-sm text-muted dark:bg-white/5;
+  }
+  .secret-value {
+    @apply min-w-0 truncate font-mono;
+  }
+  .secret-mask {
+    @apply tracking-[0.08em] text-quiet;
+  }
+  .secret-tail {
+    @apply font-semibold text-soft;
+  }
+  .secret-state {
+    @apply ml-auto inline-flex shrink-0 items-center gap-1 text-[0.8125rem] font-semibold text-ok;
+  }
+  .secret-icon {
+    @apply size-3.5 shrink-0;
+  }
+  .secret-display-warning {
+    @apply border-danger/70 bg-danger-bg font-semibold text-danger dark:bg-danger-bg;
+  }
+  .secret-removing {
+    @apply ml-auto hidden shrink-0 text-[0.8125rem] font-semibold text-danger;
+  }
+  .secret-field:has([data-secret-remove-input]:checked) .secret-display {
+    @apply border-danger/70 bg-danger-bg dark:bg-danger-bg;
+  }
+  .secret-field:has([data-secret-remove-input]:checked) .secret-value {
+    @apply line-through opacity-60;
+  }
+  .secret-field:has([data-secret-remove-input]:checked) .secret-state,
+  .secret-field:has([data-secret-remove-input]:checked) .secret-display-warning .secret-state-text {
+    @apply hidden;
+  }
+  .secret-field:has([data-secret-remove-input]:checked) .secret-removing {
+    @apply inline;
+  }
+  .secret-actions {
+    @apply mt-2 hidden flex-wrap gap-2;
+  }
+  .secret-field.is-enhanced .secret-actions {
+    @apply flex;
+  }
+  .secret-field.is-enhanced .secret-remove-box,
+  .secret-field.is-enhanced[data-secret-stored]:not(.is-editing) .secret-edit,
+  .secret-field [data-secret-cancel],
+  .secret-field.is-editing [data-secret-change] {
+    @apply hidden;
+  }
+  .secret-field.is-editing [data-secret-cancel] {
+    @apply inline-flex;
+  }
+  .secret-field [data-secret-remove][aria-pressed="true"] {
+    @apply border-danger/70 bg-danger-bg;
+  }
   .settings-color {
     @apply min-h-9 max-w-48 rounded-lg px-3 text-sm;
   }
