@@ -23,6 +23,7 @@ pub mod sync_api;
 pub mod time;
 pub mod tivio_keys;
 pub mod tmdb;
+pub mod tvdb;
 pub mod web;
 
 use std::sync::Arc;
@@ -44,6 +45,7 @@ use crate::session::LoginLimiter;
 use crate::session::root::RootState;
 use crate::sync_api::SyncClient;
 use crate::tmdb::Tmdb;
+use crate::tvdb::Tvdb;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -60,6 +62,8 @@ pub struct AppState {
     pub plex_index: Arc<PlexIndexCache>,
     pub xtream_index: Arc<XtreamIndexCache>,
     pub tmdb: Arc<Tmdb>,
+    /// Tivio's own TVDB connection (token and episode lists).
+    pub tvdb: Arc<Tvdb>,
     /// The avatar catalog (`get_avatar_catalog`), cached.
     pub avatar_catalog: Arc<avatars::CatalogCache>,
     /// Home network detection (private, own public IPs, `TIVIO_HOME_NETWORKS`).
@@ -81,6 +85,10 @@ impl AppState {
             &config.service_role_key,
         );
         let tmdb = Arc::new(Tmdb::new(config.tmdb_api_key.clone()));
+        let tvdb = Arc::new(Tvdb::new(
+            tvdb::API_BASE.parse().expect("static TVDB URL"),
+            net::NetPolicy::Public,
+        ));
         let sync_api = SyncClient::new(&config.gateway_url, &config.anon_key);
         let root = Arc::new(RootState::new(config.setup_code_file.clone()));
         let home = Arc::new(home::HomeNet::new(config.home_networks.clone()));
@@ -95,6 +103,7 @@ impl AppState {
             plex_index: Arc::default(),
             xtream_index: Arc::default(),
             tmdb,
+            tvdb,
             avatar_catalog: Arc::default(),
             home,
             index_warm_up: Arc::default(),

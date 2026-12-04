@@ -563,21 +563,21 @@ fn poster_url(path: &str) -> Option<String> {
 }
 
 /// Bounded map with per-entry expiry. When full, expired entries are dropped
-/// first, then the entry closest to expiry.
-struct TtlCache<K, V> {
+/// first, then the entry closest to expiry. Also used by [`crate::tvdb`].
+pub(crate) struct TtlCache<K, V> {
     max: usize,
     map: HashMap<K, (Instant, V)>,
 }
 
 impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
-    fn new(max: usize) -> Self {
+    pub(crate) fn new(max: usize) -> Self {
         Self {
             max,
             map: HashMap::new(),
         }
     }
 
-    fn get(&mut self, k: &K, now: Instant) -> Option<V> {
+    pub(crate) fn get(&mut self, k: &K, now: Instant) -> Option<V> {
         match self.map.get(k) {
             Some((expires, v)) if *expires > now => Some(v.clone()),
             Some(_) => {
@@ -588,7 +588,7 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
         }
     }
 
-    fn insert(&mut self, k: K, v: V, ttl: Duration, now: Instant) {
+    pub(crate) fn insert(&mut self, k: K, v: V, ttl: Duration, now: Instant) {
         if self.map.len() >= self.max && !self.map.contains_key(&k) {
             self.map.retain(|_, (expires, _)| *expires > now);
             if self.map.len() >= self.max
