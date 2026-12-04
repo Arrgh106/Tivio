@@ -1288,8 +1288,16 @@
   /* Centred on the content column: from xl the sidebar (15rem) is in the
      flow, so the column's centre is 7.5rem right of the viewport's. */
   .unsaved-bar {
-    @apply fixed bottom-4 left-1/2 z-30 flex w-[min(46rem,calc(100%-2rem))] -translate-x-1/2 flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-line bg-panel px-4 py-3 sm:flex-nowrap xl:left-[calc(50%+7.5rem)] xl:w-[min(46rem,calc(100%-17rem))];
+    @apply fixed left-1/2 z-30 flex w-[min(46rem,calc(100%-2rem))] -translate-x-1/2 flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-line bg-panel px-4 py-3 sm:flex-nowrap xl:left-[calc(50%+7.5rem)] xl:w-[min(46rem,calc(100%-17rem))];
+    /* Below 1280px above the floating menu button (bottom 1rem, 3.5rem
+       high), so neither covers the other's buttons. */
+    bottom: calc(5.25rem + env(safe-area-inset-bottom));
     box-shadow: var(--shadow-stage);
+  }
+  @media (width >= 80rem) {
+    .unsaved-bar {
+      bottom: calc(1rem + env(safe-area-inset-bottom));
+    }
   }
   .unsaved-bar-count {
     @apply grid size-8 shrink-0 place-items-center rounded-full bg-fg text-sm font-semibold tabular-nums text-bg;
@@ -1305,14 +1313,15 @@
     @apply text-xs text-muted;
   }
   .unsaved-bar-reset {
-    @apply ml-auto inline-flex min-h-10 cursor-pointer items-center rounded-lg px-3 text-sm font-semibold text-fg/60 transition-colors hover:bg-fg/5 hover:text-fg;
+    @apply ml-auto inline-flex min-h-10 cursor-pointer items-center rounded-lg px-3 text-sm font-semibold text-fg/60 transition-colors hover:bg-fg/5 hover:text-fg max-sm:ml-0 max-sm:flex-1 max-sm:justify-center max-sm:border max-sm:border-line;
   }
+  /* On phones both buttons share the second line, half each. */
   .unsaved-bar-save {
-    @apply min-h-10 px-4 text-sm;
+    @apply min-h-10 px-4 text-sm max-sm:flex-1 max-sm:justify-center;
   }
   /* Room for the bar at the end of the page. */
   .settings-page:has(.unsaved-bar:not([hidden])) {
-    @apply pb-24;
+    @apply pb-44 xl:pb-24;
   }
   .switch {
     @apply relative h-8 w-14 shrink-0 cursor-pointer appearance-none rounded-full border border-fg/15 bg-fg/5 transition-colors dark:bg-white/10;
