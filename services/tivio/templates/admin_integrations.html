@@ -21,6 +21,9 @@
 {% if let Some(notice) = notice %}
 <p role="status" class="alert-ok" data-integrations-saved>{{ notice }}</p>
 {% endif %}
+{% if let Some(notice) = own_notice %}
+<p role="status" class="alert-ok" data-own-keys-saved>{{ notice }}</p>
+{% endif %}
 {% if let Some(warning) = warning %}
 <p role="status" class="alert-warning">{{ warning }}</p>
 {% endif %}

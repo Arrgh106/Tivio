@@ -65,6 +65,9 @@ pub const INTEGRATIONS_PATH: &str = "/manage/verwaltung/integrationen";
 const RESET_PATH: &str = "/manage/verwaltung/integrationen/zuruecksetzen";
 const TVDB_TEST_PATH: &str = "/manage/verwaltung/integrationen/tvdb/test";
 
+/// TheTVDB's logo, inline: the lettering in the text colour (NOTICE).
+const TVDB_LOGO: &str = include_str!("../../assets/logos/tvdb.svg");
+
 /// TVDB's keys, as named in the store and the form.
 const TVDB_KEYS: [&str; 2] = [TVDB_APIKEY, TVDB_PIN];
 
@@ -217,6 +220,7 @@ fn blank_row(name: &str, label: &'static str, widget: &'static str) -> FieldView
         maxlen: 500,
         secret_stored: false,
         secret_unreadable: false,
+        unreadable_hint: None,
         advanced: false,
         empty_hint: None,
         originals: Vec::new(),
@@ -369,6 +373,7 @@ fn tvdb_card(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> GroupV
             row.badge = Some(t.tvdb_tivio_only);
             row.secret_stored = *state != KeyState::Missing;
             row.secret_unreadable = *state == KeyState::Unreadable;
+            row.unreadable_hint = Some(t.tvdb_unreadable_hint);
             if let Shown::Submitted(_, errors) = shown {
                 row.error = errors.get(name).cloned();
             }
@@ -380,7 +385,7 @@ fn tvdb_card(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> GroupV
         Some(t.tvdb_help),
         vec![PartView::new(None, false, fields)],
     );
-    view.monogram = Some("TVDB");
+    view.logo = Some(TVDB_LOGO);
     view.test = Some(GroupTest {
         url: TVDB_TEST_PATH,
         result: "tvdb-test-result",
@@ -511,6 +516,8 @@ struct IntegrationsTemplate<'a> {
     /// The form shows submitted values (refused save).
     edited: bool,
     notice: Option<String>,
+    /// Tivio's own keys (TVDB) were saved.
+    own_notice: Option<&'static str>,
     warning: Option<String>,
     error: Option<&'a str>,
     /// `None`: the differences could not be determined.
@@ -531,6 +538,9 @@ struct Outcome {
     konflikte: Option<String>,
     #[serde(default)]
     fehler: Option<String>,
+    /// `1`: Tivio's own keys (TVDB) changed.
+    #[serde(default)]
+    tivio: Option<String>,
 }
 
 impl Outcome {
@@ -544,6 +554,18 @@ impl Outcome {
             ),
             Err(()) => format!("{INTEGRATIONS_PATH}?ergebnis={kind}&fehler=1"),
         }
+    }
+
+    /// The notice for Tivio's own keys: after a save that changed only
+    /// them (`ergebnis=tivio`, nothing distributed) or them besides
+    /// distributed values (`tivio=1`).
+    fn own_notice(&self, t: &'static Texts) -> Option<&'static str> {
+        let own = match self.ergebnis.as_deref() {
+            Some("tivio") => true,
+            Some("gespeichert") => self.tivio.as_deref() == Some("1"),
+            _ => false,
+        };
+        own.then_some(t.integrations_own_keys_saved)
     }
 
     /// The notice and the warning to show.
@@ -609,6 +631,7 @@ async fn render(
     groups.push(tvdb_card(&tvdb, shown, t));
     let split = column_split(&groups);
     let (notice, warning) = outcome.texts(t);
+    let own_notice = outcome.own_notice(t);
     let body = layout::render(&IntegrationsTemplate {
         t,
         csrf: &root.csrf,
@@ -620,6 +643,7 @@ async fn render(
         asset_version: asset_version(),
         edited: matches!(shown, Shown::Submitted(..)),
         notice,
+        own_notice,
         warning,
         error,
         deviations,
@@ -785,13 +809,21 @@ async fn save(
     if let Err(e) = saved {
         return internal(lang, e);
     }
+    // Only Tivio's own keys: nothing to hand out.
+    if values.is_empty() && keys.is_empty() {
+        return see_other(&format!("{INTEGRATIONS_PATH}?ergebnis=tivio"));
+    }
     let round = reconcile::run_once(&state.db, secret).await.map_err(|e| {
         tracing::warn!(
             error = %reconcile::error_class(&e),
             "Integrationen: Verteilen nach dem Speichern unvollständig"
         );
     });
-    see_other(&Outcome::url("gespeichert", &round))
+    let mut url = Outcome::url("gespeichert", &round);
+    if !own_keys.is_empty() {
+        url.push_str("&tivio=1");
+    }
+    see_other(&url)
 }
 
 // ---------------------------------------------------------------------------
@@ -977,6 +1009,7 @@ mod tests {
             schluessel: Some("2".into()),
             konflikte: Some("1".into()),
             fehler: None,
+            tivio: None,
         };
         let (notice, warning) = saved.texts(t);
         assert!(notice.unwrap().contains('3'));
@@ -991,5 +1024,20 @@ mod tests {
             (None, Some(t.integrations_reset_failed.to_owned()))
         );
         assert_eq!(Outcome::default().texts(t), (None, None));
+        // Tivio's own keys: their notice, and no "distributed" line when
+        // nothing else changed.
+        let own = Outcome {
+            ergebnis: Some("tivio".into()),
+            ..Outcome::default()
+        };
+        assert_eq!(own.texts(t), (None, None));
+        assert_eq!(own.own_notice(t), Some(t.integrations_own_keys_saved));
+        let both = Outcome {
+            tivio: Some("1".into()),
+            ..saved
+        };
+        assert!(both.texts(t).0.is_some());
+        assert_eq!(both.own_notice(t), Some(t.integrations_own_keys_saved));
+        assert_eq!(Outcome::default().own_notice(t), None);
     }
 }

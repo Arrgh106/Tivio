@@ -32,6 +32,11 @@ endorsement by or affiliation with these providers:
 - animeskip.svg: Anime Skip logo, provided by the operator of this project;
   file unchanged, shown as an image before the name. The Anime Skip mark
   belongs to its owner.
+- tvdb.svg: TheTVDB logo, from the official site
+  (https://thetvdb.com/images/logo.svg), used to refer to the TVDB service;
+  TheTVDB logo, lettering colour adapted to the page theme (the white "db"
+  drawn in the text colour, currentColor; the green unchanged) and the SVG
+  markup adapted for inline use. The TVDB mark belongs to its owner.
 IntroDB is shown with a neutral letter badge.
 
 This distribution includes modified configuration derived from the Supabase

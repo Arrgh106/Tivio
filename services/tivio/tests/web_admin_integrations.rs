@@ -737,10 +737,14 @@ async fn shows_brand_headers() {
 // TVDB: Tivio's own access, never handed out
 // ---------------------------------------------------------------------------
 
+/// The TVDB card's heading: the name for screen readers, then TheTVDB's
+/// logo inline.
+const TVDB_HEAD: &str = r#"<h3 class="settings-group-title settings-group-brand"><span class="sr-only">TVDB</span><svg xmlns="http://www.w3.org/2000/svg" class="service-logo" aria-hidden="true" focusable="false" viewBox="0 0 100 54">"#;
+
 /// The TVDB card: from its heading to the end of the page's form.
 fn tvdb_card(html: &str) -> &str {
     let start = html
-        .find(r#"<span class="service-monogram" aria-hidden="true">TVDB</span>"#)
+        .find(TVDB_HEAD)
         .unwrap_or_else(|| panic!("TVDB card missing: {html}"));
     let end = start + html[start..].find("</form>").unwrap();
     &html[start..end]
@@ -752,13 +756,14 @@ async fn tvdb_group_shown_with_tivio_only_hint() {
         return;
     };
     let html = ctx.page().await;
-    // After IntroDB, with a neutral monogram and the visible name.
+    // After IntroDB, headed by TheTVDB's logo: the green as is, the
+    // lettering in the text colour (readable on light and dark).
     let introdb = html.find(">IntroDB</h3>").expect("IntroDB");
-    assert!(
-        html.contains(r#"<h3 class="settings-group-title settings-group-brand"><span class="service-monogram" aria-hidden="true">TVDB</span>TVDB</h3>"#),
-        "{html}"
-    );
     let card = tvdb_card(&html);
+    let head = &card[..card.find("</h3>").unwrap()];
+    assert!(head.contains(r##"fill="#6CD591""##), "{head}");
+    assert!(head.contains(r#"fill="currentColor""#), "{head}");
+    assert!(!head.contains("#FFFFFF"), "{head}");
     assert!(html.find(card).unwrap() > introdb);
     assert!(
         card.contains("nur Tivio – wird nicht an Apps verteilt"),
@@ -834,8 +839,17 @@ async fn tvdb_key_saved_sealed_and_never_rendered() {
     .await
     .unwrap();
     assert_eq!(plain, 0);
+    // Only Tivio's own keys changed: their notice, no "verteilt" line.
+    let location = location.unwrap();
+    let (_, html, _) = send(&ctx.app, ctx.root.get(&location)).await;
+    assert!(html.contains("data-own-keys-saved"), "{html}");
+    assert!(
+        html.contains("TVDB-Zugang gespeichert (nur Tivio)."),
+        "{html}"
+    );
+    assert!(!html.contains("data-integrations-saved"), "{html}");
+    assert!(!html.contains("verteilt:"), "{html}");
     // Never shown; "hinterlegt" and removable.
-    let (_, html, _) = send(&ctx.app, ctx.root.get(&location.unwrap())).await;
     assert!(!html.contains(KEY) && !html.contains(PIN));
     assert!(item_of(&html, TVDB_APIKEY).contains("Schlüssel hinterlegt"));
     assert!(html.contains(r#"name="entfernen" value="tvdb_apikey""#));
@@ -900,6 +914,11 @@ async fn tvdb_key_saved_sealed_and_never_rendered() {
     let apikey = item_of(&html, TVDB_APIKEY);
     assert!(apikey.contains("data-key-unreadable"), "{apikey}");
     assert!(apikey.contains("nicht lesbar"), "{apikey}");
+    assert!(
+        apikey.contains("Tivio kann TVDB so nicht nutzen"),
+        "{apikey}"
+    );
+    assert!(!apikey.contains("wird nicht verteilt"), "{apikey}");
     assert!(apikey.contains(r#"name="entfernen" value="tvdb_apikey""#));
     assert!(!html.contains("tvdb-anders-99"));
     ctx.done().await;
@@ -915,7 +934,7 @@ async fn tvdb_not_distributed_to_profiles() {
     let (user, _) = ctx.user().await;
     ctx.profile(user, 2, "Kinder").await;
     // A distributed key alongside, so the round does hand out something.
-    let (status, _, _) = ctx
+    let (status, _, location) = ctx
         .save(&[
             ("k:tvdb_apikey", KEY),
             ("k:tvdb_pin", PIN),
@@ -923,6 +942,10 @@ async fn tvdb_not_distributed_to_profiles() {
         ])
         .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
+    // Both notices: what was handed out, and TVDB saved for Tivio only.
+    let (_, html, _) = send(&ctx.app, ctx.root.get(&location.unwrap())).await;
+    assert!(html.contains("data-integrations-saved"), "{html}");
+    assert!(html.contains("data-own-keys-saved"), "{html}");
     reconcile::run_once(&ctx.pool, &common::SECRET_KEY)
         .await
         .unwrap();

@@ -879,6 +879,8 @@ pub struct Texts {
     pub integrations_reset_all_text: &'static str,
     /// TVDB on the page „Integrationen“: Tivio's own access, never handed
     /// out; the connection test's answers (`{name}`: the test series).
+    pub integrations_own_keys_saved: &'static str,
+    pub tvdb_unreadable_hint: &'static str,
     pub tvdb_help: &'static str,
     pub tvdb_tivio_only: &'static str,
     pub tvdb_apikey: &'static str,

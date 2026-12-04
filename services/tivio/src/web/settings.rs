@@ -1192,6 +1192,7 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
         // The key itself never reaches the page.
         secret_stored: field.kind == Kind::Secret && secret_stored,
         secret_unreadable: false,
+        unreadable_hint: None,
         advanced: field.advanced,
         empty_hint,
         originals,
@@ -1591,6 +1592,8 @@ pub(super) struct FieldView {
     /// A stored access key that does not open any more (sealed with another
     /// secret; Root's integrations page).
     pub(super) secret_unreadable: bool,
+    /// The hint shown for an unreadable key instead of the general one.
+    pub(super) unreadable_hint: Option<&'static str>,
     pub(super) advanced: bool,
     pub(super) empty_hint: Option<&'static str>,
     /// The value(s) shown when the form was first rendered (`o:<name>`).
@@ -1745,6 +1748,7 @@ mod tests {
             maxlen: 0,
             secret_stored: false,
             secret_unreadable: false,
+            unreadable_hint: None,
             advanced: false,
             empty_hint: None,
             originals: Vec::new(),
