@@ -799,6 +799,10 @@ BEGIN
      IS DISTINCT FROM 'keys:tmdb.api_key:h2 tv:tmdb.enabled:h1' THEN
     RAISE EXCEPTION 'FAIL integration_ledger_for does not list the two entries of profile 2';
   END IF;
+  IF (SELECT count(*) FROM tivio.integration_ledger_for('00000000-0000-0000-0000-0000000000e1', 2)
+       WHERE created_at = now()) <> 2 THEN
+    RAISE EXCEPTION 'FAIL integration_ledger_for does not give when the entries were recorded';
+  END IF;
   BEGIN
     PERFORM tivio.integration_record('00000000-0000-0000-0000-0000000000e1', 2, 'web', 'x', 'h');
     RAISE EXCEPTION 'FAIL a ledger entry for platform web was accepted';

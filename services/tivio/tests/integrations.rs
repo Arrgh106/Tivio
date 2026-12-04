@@ -197,6 +197,20 @@ impl Db {
             .unwrap();
     }
 
+    /// Moves every ledger entry of `user` back by `minutes`.
+    async fn backdate_ledger(&self, user: UserId, minutes: i32) {
+        sqlx::query(
+            "UPDATE tivio.integration_ledger
+                SET created_at = created_at - make_interval(mins => $2)
+              WHERE user_id = $1",
+        )
+        .bind(user)
+        .bind(minutes)
+        .execute(&self.admin)
+        .await
+        .unwrap();
+    }
+
     async fn run(&self) -> Report {
         reconcile::run_once(&self.pool, &KEY).await.unwrap()
     }
@@ -299,6 +313,106 @@ async fn stale_writeback_follows_again() {
 
     let blob = db.blob(user, 1, "tv").await.unwrap();
     assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("fr")));
+    db.done().await;
+}
+
+const ENABLED: &str = "tmdb_settings.tmdb_enabled";
+
+#[tokio::test]
+async fn user_can_switch_off_after_distribution() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("user_can_switch_off_after_distribution").await else {
+        return;
+    };
+    let user = db.user().await;
+    // Root turns TMDB on (tv.json default: off); it reaches the device.
+    db.push(user, 1, "tv", &tv(&[(ENABLED, json!(false))]))
+        .await;
+    db.standards(&[("tmdb_enabled", Some(json!(true)))]).await;
+    db.run().await;
+    let blob = db.blob(user, 1, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(true)));
+
+    // Later the family member turns it off in the app: the app default,
+    // but Tivio distributed `true` here long ago, so it is their own.
+    db.backdate_ledger(user, 11).await;
+    db.push(user, 1, "tv", &tv(&[(ENABLED, json!(false))]))
+        .await;
+    db.run().await;
+    let blob = db.blob(user, 1, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(false)));
+    let mine: Vec<_> = reconcile::deviations(&db.pool, &KEY)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.user_id == user)
+        .collect();
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert_eq!(mine[0].settings, vec!["tmdb_enabled".to_owned()]);
+    db.done().await;
+}
+
+#[tokio::test]
+async fn old_standard_value_after_grace_is_own() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("old_standard_value_after_grace_is_own").await else {
+        return;
+    };
+    let user = db.user().await;
+    db.push(user, 1, "tv", &tv(&[(ENABLED, json!(false))]))
+        .await;
+    // Root's standard was off, then on: both reached the device.
+    db.standards(&[("tmdb_enabled", Some(json!(false)))]).await;
+    db.run().await;
+    db.standards(&[("tmdb_enabled", Some(json!(true)))]).await;
+    db.run().await;
+    let blob = db.blob(user, 1, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(true)));
+
+    // Long after, the family member turns it off: the earlier standard,
+    // now their own.
+    db.backdate_ledger(user, 11).await;
+    db.push(user, 1, "tv", &tv(&[(ENABLED, json!(false))]))
+        .await;
+    db.run().await;
+    let blob = db.blob(user, 1, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(false)));
+    let mine: Vec<_> = reconcile::deviations(&db.pool, &KEY)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.user_id == user)
+        .collect();
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert_eq!(mine[0].settings, vec!["tmdb_enabled".to_owned()]);
+    db.done().await;
+}
+
+#[tokio::test]
+async fn stale_default_within_grace_follows() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("stale_default_within_grace_follows").await else {
+        return;
+    };
+    let user = db.user().await;
+    db.push(user, 1, "tv", &tv(&[(ENABLED, json!(false))]))
+        .await;
+    db.standards(&[("tmdb_enabled", Some(json!(true)))]).await;
+    db.run().await;
+
+    // Shortly after, the app writes back its state from before the
+    // distribution (the default): the standard is put back.
+    db.backdate_ledger(user, 9).await;
+    db.push(user, 1, "tv", &tv(&[(ENABLED, json!(false))]))
+        .await;
+    db.run().await;
+    let blob = db.blob(user, 1, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(true)));
+    // Not stored at all within the grace period: also the standard.
+    db.push(user, 1, "tv", &tv(&[])).await;
+    db.run().await;
+    let blob = db.blob(user, 1, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(true)));
     db.done().await;
 }
 

@@ -4,15 +4,24 @@
 //!
 //! A value follows when one of these holds (otherwise it is the profile's
 //! own adjustment and is never overwritten):
-//! - it is one Tivio ever distributed to this profile and device (the
-//!   ledger keeps them all: apps push back old snapshots unguarded),
+//! - it is the current standard,
 //! - the device's snapshot is new (first seen since the migration),
+//! - it is one Tivio distributed to this profile and device (the ledger
+//!   keeps them all: apps push back old snapshots unguarded), and Tivio's
+//!   latest distribution of this setting there is less than
+//!   [`DEFAULT_GRACE`] old. Later an earlier standard is the profile's own
+//!   (a family member chose it),
 //! - it is empty (not stored, JSON `null`, `""`) or the device's default
-//!   from `tv.json` / `mobile.json`.
+//!   from `tv.json` / `mobile.json`, and Tivio has not yet distributed this
+//!   setting to this profile and device, or did so less than
+//!   [`DEFAULT_GRACE`] ago (an app writing back its state from before the
+//!   distribution). Later an empty or default value is the profile's own:
+//!   a family member switched it back.
 //!
 //! An access key follows when it is missing or its hash is in the ledger.
 
 use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -40,6 +49,25 @@ pub struct KeyStandard {
     pub plain: Option<String>,
     /// [`key_hash`] of the key.
     pub hash: String,
+}
+
+/// How long after Tivio distributed a setting to a device a value from
+/// before still follows: an empty value or the device default after the
+/// first distribution, an earlier standard after the latest one (see the
+/// module docs).
+pub const DEFAULT_GRACE: Duration = Duration::from_secs(10 * 60);
+
+/// What Tivio distributed to one profile on one device.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceLedger {
+    /// (setting id, [`value_hash`] as written on this device).
+    pub entries: HashSet<(String, String)>,
+    /// Setting ids first distributed here more than [`DEFAULT_GRACE`] ago:
+    /// an empty value or the default no longer follows for them.
+    pub settled: HashSet<String>,
+    /// Setting ids last distributed here less than [`DEFAULT_GRACE`] ago:
+    /// only for them a value in `entries` (an earlier standard) follows.
+    pub recent: HashSet<String>,
 }
 
 /// Whether a profile follows the standard of a value.
@@ -114,21 +142,25 @@ fn is_empty(v: Option<&Value>) -> bool {
 
 /// Whether the stored value of a setting follows the standard: `ledger`
 /// holds the [`value_hash`]es distributed for this setting to this profile
-/// and device, `default` is the device's default, `new_blob` marks a
-/// snapshot first seen since the migration. Values are compared by
-/// [`value_hash`], so callers pass them in one form (see [`plan_blob`]).
+/// and device that still follow ([`DeviceLedger::recent`]), `default` is the device's default, `new_blob` marks a
+/// snapshot first seen since the migration, `settled` that the setting was
+/// first distributed here more than [`DEFAULT_GRACE`] ago (empty and
+/// default then no longer follow). Values are compared by [`value_hash`],
+/// so callers pass them in one form (see [`plan_blob`]).
 pub fn stance(
     stored: Option<&Value>,
     default: Option<&Value>,
     ledger: &HashSet<String>,
     new_blob: bool,
+    settled: bool,
 ) -> Stance {
-    let follows = new_blob
-        || is_empty(stored)
-        || stored.is_some_and(|v| {
-            let hash = value_hash(v);
-            ledger.contains(&hash) || default.is_some_and(|d| value_hash(d) == hash)
-        });
+    let hash = stored.filter(|v| !is_empty(Some(v))).map(value_hash);
+    let distributed = hash.as_ref().is_some_and(|h| ledger.contains(h));
+    let empty_or_default = match &hash {
+        None => true,
+        Some(h) => default.is_some_and(|d| value_hash(d) == *h),
+    };
+    let follows = new_blob || distributed || (!settled && empty_or_default);
     if follows {
         Stance::Follows
     } else {
@@ -150,8 +182,7 @@ pub(crate) fn integration_setting(id: &str) -> Option<&'static ServiceSetting> {
 }
 
 /// Plans writing `standards.values` into `blob`, the snapshot of `platform`.
-/// `ledger` holds (setting id, hash) distributed to this profile on this
-/// device (keyed by setting id, hashed as written on this device).
+/// `ledger` is what Tivio distributed to this profile on this device.
 ///
 /// Each value is translated with [`services::to_platform`]; a setting or
 /// value the device does not know, a read-only field and an id outside the
@@ -165,7 +196,7 @@ pub fn plan_blob(
     standards: &Standards,
     platform: Platform,
     blob: &Value,
-    ledger: &HashSet<(String, String)>,
+    ledger: &DeviceLedger,
     new_blob: bool,
 ) -> BlobPlan {
     let schema = platform.schema();
@@ -195,9 +226,11 @@ pub fn plan_blob(
             }
         });
         let default = schema::coerce(field, &field.default);
+        // Earlier standards follow only shortly after the latest one.
         let seen: HashSet<String> = ledger
+            .entries
             .iter()
-            .filter(|(setting_id, _)| setting_id == id)
+            .filter(|(setting_id, _)| setting_id == id && ledger.recent.contains(id))
             .map(|(_, hash)| hash.clone())
             .collect();
         // Hashed in the field's form, as the value reads back from the blob.
@@ -209,7 +242,8 @@ pub fn plan_blob(
             record.push((id.clone(), value_hash(&written)));
             continue;
         }
-        match stance(stored.as_ref(), Some(&default), &seen, new_blob) {
+        let settled = ledger.settled.contains(id);
+        match stance(stored.as_ref(), Some(&default), &seen, new_blob, settled) {
             Stance::Own => own.push(id.clone()),
             Stance::Follows => {
                 record.push((id.clone(), value_hash(&written)));
@@ -290,11 +324,16 @@ mod tests {
         schema::stored(Platform::Tv.schema(), path, blob)
     }
 
-    fn ledger(entries: &[(&str, &Value)]) -> HashSet<(String, String)> {
-        entries
-            .iter()
-            .map(|(id, v)| ((*id).to_owned(), value_hash(v)))
-            .collect()
+    /// Entries distributed just now (recent, not settled).
+    fn ledger(entries: &[(&str, &Value)]) -> DeviceLedger {
+        DeviceLedger {
+            entries: entries
+                .iter()
+                .map(|(id, v)| ((*id).to_owned(), value_hash(v)))
+                .collect(),
+            settled: HashSet::new(),
+            recent: entries.iter().map(|(id, _)| (*id).to_owned()).collect(),
+        }
     }
 
     const LANG: &str = "tmdb_settings.tmdb_language";
@@ -332,28 +371,81 @@ mod tests {
         let seen: HashSet<String> = [value_hash(&a)].into();
         let none = HashSet::new();
         assert_eq!(
-            stance(Some(&a), Some(&default), &seen, false),
-            Stance::Follows
-        );
-        assert_eq!(stance(Some(&a), Some(&default), &none, false), Stance::Own);
-        assert_eq!(
-            stance(Some(&a), Some(&default), &none, true),
-            Stance::Follows
-        );
-        assert_eq!(stance(None, Some(&default), &none, false), Stance::Follows);
-        assert_eq!(
-            stance(Some(&Value::Null), Some(&default), &none, false),
+            stance(Some(&a), Some(&default), &seen, false, false),
             Stance::Follows
         );
         assert_eq!(
-            stance(Some(&json!("")), Some(&default), &none, false),
+            stance(Some(&a), Some(&default), &none, false, false),
+            Stance::Own
+        );
+        assert_eq!(
+            stance(Some(&a), Some(&default), &none, true, false),
             Stance::Follows
         );
         assert_eq!(
-            stance(Some(&default), Some(&default), &none, false),
+            stance(None, Some(&default), &none, false, false),
             Stance::Follows
         );
-        assert_eq!(stance(Some(&a), None, &none, false), Stance::Own);
+        assert_eq!(
+            stance(Some(&Value::Null), Some(&default), &none, false, false),
+            Stance::Follows
+        );
+        assert_eq!(
+            stance(Some(&json!("")), Some(&default), &none, false, false),
+            Stance::Follows
+        );
+        assert_eq!(
+            stance(Some(&default), Some(&default), &none, false, false),
+            Stance::Follows
+        );
+        assert_eq!(stance(Some(&a), None, &none, false, false), Stance::Own);
+    }
+
+    #[test]
+    fn settled_empty_or_default_is_own() {
+        let a = json!("de");
+        let default = json!("en");
+        let seen: HashSet<String> = [value_hash(&a)].into();
+        // Distributed long ago: empty and default are the profile's own ...
+        for stored in [None, Some(&Value::Null), Some(&json!("")), Some(&default)] {
+            assert_eq!(
+                stance(stored, Some(&default), &seen, false, true),
+                Stance::Own,
+                "{stored:?}"
+            );
+        }
+        // ... a distributed value still follows, and so does a new snapshot.
+        assert_eq!(
+            stance(Some(&a), Some(&default), &seen, false, true),
+            Stance::Follows
+        );
+        assert_eq!(
+            stance(Some(&default), Some(&default), &seen, true, true),
+            Stance::Follows
+        );
+    }
+
+    #[test]
+    fn default_follows_only_until_settled() {
+        // tmdb_enabled: tv.json default off; Root's standard on, distributed.
+        let blob = tv_blob(&[("tmdb_settings.tmdb_enabled", json!(false))]);
+        let std = standards(&[("tmdb_enabled", json!(true))]);
+        let mut led = ledger(&[("tmdb_enabled", &json!(true))]);
+        // Within the grace period: a stale write-back, the standard returns.
+        let plan = plan_blob(&std, Platform::Tv, &blob, &led, false);
+        assert!(plan.new_blob.is_some());
+        assert!(plan.own.is_empty());
+        // Settled: switched off by the family member, it stays off.
+        led.settled.insert("tmdb_enabled".to_owned());
+        let plan = plan_blob(&std, Platform::Tv, &blob, &led, false);
+        assert_eq!(plan.new_blob, None);
+        assert!(plan.record.is_empty());
+        assert_eq!(plan.own, vec!["tmdb_enabled".to_owned()]);
+        // Settled for another setting only: tmdb_enabled still follows.
+        let mut other = ledger(&[("tmdb_enabled", &json!(true))]);
+        other.settled.insert("tmdb_language".to_owned());
+        let plan = plan_blob(&std, Platform::Tv, &blob, &other, false);
+        assert!(plan.new_blob.is_some());
     }
 
     #[test]
@@ -375,6 +467,46 @@ mod tests {
             vec![("tmdb_language".to_owned(), value_hash(&b))]
         );
         assert!(plan.own.is_empty());
+    }
+
+    #[test]
+    fn earlier_standard_is_own_after_grace() {
+        let (a, b) = (json!("de"), json!("fr"));
+        // A, then B was distributed long ago; the profile has A again.
+        let blob = tv_blob(&[(LANG, a.clone())]);
+        let mut led = ledger(&[("tmdb_language", &a), ("tmdb_language", &b)]);
+        led.recent.clear();
+        led.settled.insert("tmdb_language".to_owned());
+        let plan = plan_blob(
+            &standards(&[("tmdb_language", b.clone())]),
+            Platform::Tv,
+            &blob,
+            &led,
+            false,
+        );
+        assert_eq!(plan.new_blob, None);
+        assert!(plan.record.is_empty());
+        assert_eq!(plan.own, vec!["tmdb_language".to_owned()]);
+        // The current standard still follows (recorded), a new state too.
+        let blob_b = tv_blob(&[(LANG, b.clone())]);
+        let plan = plan_blob(
+            &standards(&[("tmdb_language", b.clone())]),
+            Platform::Tv,
+            &blob_b,
+            &led,
+            false,
+        );
+        assert!(plan.own.is_empty());
+        assert_eq!(plan.record.len(), 1);
+        let plan = plan_blob(
+            &standards(&[("tmdb_language", b.clone())]),
+            Platform::Tv,
+            &blob,
+            &led,
+            true,
+        );
+        assert!(plan.own.is_empty());
+        assert!(plan.new_blob.is_some());
     }
 
     #[test]
@@ -406,7 +538,7 @@ mod tests {
             ("tmdb_enabled", json!(false)),
             ("mdblist_imdb", json!(true)),
         ]);
-        let plan = plan_blob(&std, Platform::Tv, &blob, &HashSet::new(), true);
+        let plan = plan_blob(&std, Platform::Tv, &blob, &DeviceLedger::default(), true);
         let new = plan.new_blob.expect("written");
         assert_eq!(tv_value(&new, LANG), Some(json!("de")));
         assert_eq!(
@@ -436,7 +568,7 @@ mod tests {
             &standards(&[("tmdb_language", json!("de"))]),
             Platform::Tv,
             &blob,
-            &HashSet::new(),
+            &DeviceLedger::default(),
             false,
         );
         assert_eq!(
@@ -452,7 +584,7 @@ mod tests {
                 &standards(&[("tmdb_language", json!("de"))]),
                 Platform::Tv,
                 &blob,
-                &HashSet::new(),
+                &DeviceLedger::default(),
                 false,
             );
             assert_eq!(
@@ -470,13 +602,19 @@ mod tests {
             &standards(&[("tmdb_enabled", json!(true))]),
             Platform::Tv,
             &blob,
-            &HashSet::new(),
+            &DeviceLedger::default(),
             true,
         );
         let new = plan.new_blob.expect("tmdb_enabled written");
         assert_eq!(tv_value(&new, LANG), Some(json!("en")));
         assert!(plan.record.iter().all(|(id, _)| id == "tmdb_enabled"));
-        let plan = plan_blob(&standards(&[]), Platform::Tv, &blob, &HashSet::new(), true);
+        let plan = plan_blob(
+            &standards(&[]),
+            Platform::Tv,
+            &blob,
+            &DeviceLedger::default(),
+            true,
+        );
         assert_eq!(plan.new_blob, None);
         assert!(plan.record.is_empty());
     }
@@ -489,7 +627,7 @@ mod tests {
             &standards(&[("tmdb_modern_home", json!(true))]),
             Platform::Mobile,
             &blob,
-            &HashSet::new(),
+            &DeviceLedger::default(),
             true,
         );
         assert_eq!(plan.new_blob, None);
@@ -500,7 +638,7 @@ mod tests {
             &standards(&[("trakt_days_cap", json!(30)), ("nope", json!(1))]),
             Platform::Tv,
             &blob,
-            &HashSet::new(),
+            &DeviceLedger::default(),
             true,
         );
         assert_eq!(plan.new_blob, None);
@@ -535,7 +673,7 @@ mod tests {
             &standards(&[("tmdb_language", json!("de"))]),
             Platform::Tv,
             &blob,
-            &HashSet::new(),
+            &DeviceLedger::default(),
             false,
         );
         let mut new = plan.new_blob.expect("written");
@@ -555,7 +693,7 @@ mod tests {
             &standards(&[("tmdb_language", b.clone())]),
             Platform::Tv,
             &blob,
-            &HashSet::new(),
+            &DeviceLedger::default(),
             false,
         );
         assert_eq!(plan.new_blob, None);

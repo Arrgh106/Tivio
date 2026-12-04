@@ -11,7 +11,9 @@ BEGIN;
 --  - integration_standard_keys: Root's standard key per provider, sealed by
 --    Tivio (never in plain text here) and the sha256 hex of the key;
 --  - integration_ledger: every value (hash) Tivio has ever distributed to a
---    profile, per device state ('tv', 'mobile') or for its keys ('keys');
+--    profile, per device state ('tv', 'mobile') or for its keys ('keys'),
+--    with when it was first recorded (created_at: after a short grace
+--    period, an empty value or the app default no longer follows);
 --  - integration_seen: device states Tivio has looked at. A device state
 --    without a row is new (gets every standard); introduced = true marks the
 --    states that existed before this migration (first introduction rules).
@@ -50,6 +52,7 @@ CREATE TABLE IF NOT EXISTS tivio.integration_ledger (
     platform text NOT NULL CHECK (platform IN ('tv', 'mobile', 'keys')),
     setting_id text NOT NULL,
     value_hash text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, profile_id, platform, setting_id, value_hash)
 );
 
@@ -203,12 +206,13 @@ RETURNS void
     on conflict do nothing;
 $$;
 
+-- Every entry of a profile with when it was recorded.
 CREATE OR REPLACE FUNCTION tivio.integration_ledger_for(p_user uuid, p_profile integer)
-RETURNS TABLE(platform text, setting_id text, value_hash text)
+RETURNS TABLE(platform text, setting_id text, value_hash text, created_at timestamptz)
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path = pg_catalog, public, auth, extensions, pg_temp
     AS $$
-    select l.platform, l.setting_id, l.value_hash
+    select l.platform, l.setting_id, l.value_hash, l.created_at
       from tivio.integration_ledger as l
      where l.user_id = p_user
        and l.profile_id = p_profile

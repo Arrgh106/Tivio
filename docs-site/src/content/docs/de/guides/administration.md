@@ -206,9 +206,13 @@ jedes Profil einzeln pflegen musste.
   Abgleich mit der App. Die App übernimmt sie beim nächsten Abgleich.
 - **Eigene Anpassung bleibt.** Hat ein Profil einen Wert in seiner App selbst
   geändert, überschreibt Tivio ihn nie, auch nicht, wenn Root später neu
-  speichert. Ein Wert folgt dem Standard und ändert sich mit ihm, wenn er leer ist,
-  dem Grundwert der App entspricht oder schon dem aktuellen Standard
-  entspricht.
+  speichert. Ein Wert folgt dem Standard und ändert sich mit ihm, wenn er
+  dem aktuellen Standard entspricht. Ein leerer Wert oder der Grundwert der
+  App folgt nur, solange Tivio diese Einstellung noch nicht auf das Gerät
+  verteilt hat; ein früherer Standard nur, solange Tivio den neuen noch nicht
+  verteilt hat. Beides gilt noch zehn Minuten nach dem Verteilen, falls die
+  App ihren alten Stand zurückschreibt. Schaltet jemand danach zum Beispiel
+  TMDB in der App aus, bleibt es aus.
 - **Schlüssel.** Fehlt einem Profil der Schlüssel (zum Beispiel nach einer
   Neuinstallation der App), legt Tivio den Standardschlüssel wieder hin. Als
   eigene Anpassung gilt nur ein *anderer* Schlüssel. Löscht Root den

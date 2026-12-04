@@ -195,8 +195,12 @@ item, which every profile had to maintain on its own.
   sync with the app. The app picks them up on its next sync.
 - **Own changes stay.** When a profile changed a value in its app, Tivio
   never overwrites it, not even when Root saves again later. A value follows
-  the standard, and changes with it, when it is empty, equals the app's
-  default or already equals the current standard.
+  the standard, and changes with it, when it equals the current standard.
+  An empty value or the app's default only follows until Tivio has
+  distributed that setting to the device; an earlier standard only until
+  Tivio has distributed the new one. Both still follow for ten minutes after
+  distributing, in case the app writes back its old state. When someone then
+  turns TMDB off in the app, for example, it stays off.
 - **Keys.** When a profile lacks the key (for example after reinstalling the
   app), Tivio puts the standard key back. Only a *different* key counts as
   the profile's own. When Root deletes the central key, Tivio removes it from

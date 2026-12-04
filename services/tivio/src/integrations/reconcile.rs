@@ -34,7 +34,10 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::decide::{KeyAction, Standards, key_hash, plan_blob, plan_key, plan_key_removed};
+use super::decide::{
+    DEFAULT_GRACE, DeviceLedger, KeyAction, Standards, key_hash, plan_blob, plan_key,
+    plan_key_removed,
+};
 use super::store;
 use crate::db::Error;
 use crate::settings_schema::{self as schema, Platform, services};
@@ -134,16 +137,16 @@ async fn read_world(db: &PgPool, secret: &[u8; 32]) -> Result<World, Error> {
 /// What Tivio distributed to one profile.
 #[derive(Default)]
 struct Ledger {
-    /// Per device: (setting id, value hash).
-    blobs: HashMap<&'static str, HashSet<(String, String)>>,
+    /// Per device.
+    blobs: HashMap<&'static str, DeviceLedger>,
     /// Per provider: key hashes.
     keys: HashMap<String, HashSet<String>>,
 }
 
 impl Ledger {
-    fn blob(&self, platform: Platform) -> &HashSet<(String, String)> {
-        static EMPTY: std::sync::LazyLock<HashSet<(String, String)>> =
-            std::sync::LazyLock::new(HashSet::new);
+    fn blob(&self, platform: Platform) -> &DeviceLedger {
+        static EMPTY: std::sync::LazyLock<DeviceLedger> =
+            std::sync::LazyLock::new(DeviceLedger::default);
         self.blobs.get(platform.rpc_name()).unwrap_or(&EMPTY)
     }
 
@@ -161,15 +164,22 @@ struct ProfileState {
 }
 
 async fn profile_state(db: &PgPool, user: Uuid, profile: i32) -> Result<ProfileState, Error> {
-    let rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT platform, setting_id, value_hash FROM tivio.integration_ledger_for($1, $2)",
+    // settled: recorded more than DEFAULT_GRACE ago (database clock, the
+    // one created_at comes from); a setting with such an entry has its
+    // first one before the grace period, one with a younger entry its
+    // latest one within it.
+    let rows: Vec<(String, String, String, bool)> = sqlx::query_as(
+        "SELECT platform, setting_id, value_hash,
+                created_at <= now() - make_interval(secs => $3) AS settled
+           FROM tivio.integration_ledger_for($1, $2)",
     )
     .bind(user)
     .bind(profile)
+    .bind(DEFAULT_GRACE.as_secs_f64())
     .fetch_all(db)
     .await?;
     let mut ledger = Ledger::default();
-    for (platform, setting, hash) in rows {
+    for (platform, setting, hash, settled) in rows {
         let device = match platform.as_str() {
             "keys" => {
                 ledger.keys.entry(setting).or_default().insert(hash);
@@ -179,11 +189,13 @@ async fn profile_state(db: &PgPool, user: Uuid, profile: i32) -> Result<ProfileS
             "mobile" => Platform::Mobile,
             _ => continue,
         };
-        ledger
-            .blobs
-            .entry(device.rpc_name())
-            .or_default()
-            .insert((setting, hash));
+        let device = ledger.blobs.entry(device.rpc_name()).or_default();
+        if settled {
+            device.settled.insert(setting.clone());
+        } else {
+            device.recent.insert(setting.clone());
+        }
+        device.entries.insert((setting, hash));
     }
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT provider, field, value_hash FROM tivio.integration_key_hashes($1, $2)",
@@ -359,7 +371,7 @@ async fn reconcile_profile(
             tally.report.written += 1;
         }
         for (setting, hash) in &plan.record {
-            if !ledger.contains(&(setting.clone(), hash.clone())) {
+            if !ledger.entries.contains(&(setting.clone(), hash.clone())) {
                 record(db, user, index, &blob.platform, setting, hash).await?;
             }
         }
