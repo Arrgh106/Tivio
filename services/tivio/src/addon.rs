@@ -278,7 +278,12 @@ async fn request_entries(
     let lang = entry_lang(&state.db, profile, headers).await;
     let scoped = state
         .tmdb
-        .for_profile(&state.db, profile.user_id, profile.profile_index)
+        .for_profile(
+            &state.db,
+            &state.config.secret_key,
+            profile.user_id,
+            profile.profile_index,
+        )
         .await;
     let tmdb = match (tmdb, imdb) {
         (Some(tmdb), _) => Some(tmdb),
@@ -392,7 +397,12 @@ pub(crate) async fn search_sources(
     // Once per request: the profile's TMDB key (Xtream maps IMDb ids with it).
     let tmdb = state
         .tmdb
-        .for_profile(&state.db, profile.user_id, profile.profile_index)
+        .for_profile(
+            &state.db,
+            &state.config.secret_key,
+            profile.user_id,
+            profile.profile_index,
+        )
         .await;
     let answers = join_all(assignments.iter().map(|a| lookup(state, a, &tmdb, media))).await;
     let all_answered = answers

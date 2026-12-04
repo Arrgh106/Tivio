@@ -336,7 +336,7 @@ async fn requests_page(
         });
     }
     let server_tmdb_key = state.tmdb.has_fallback();
-    let rights = match service_db::request_rights(&state.db).await {
+    let rights = match service_db::request_rights(&state.db, &state.config.secret_key).await {
         Ok(rows) => rows
             .into_iter()
             .map(|row| RightView {

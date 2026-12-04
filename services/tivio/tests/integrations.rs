@@ -659,3 +659,93 @@ async fn rounds_take_turns_and_read_standards_late() {
     }
     db.done().await;
 }
+
+// ---------------------------------------------------------------------------
+// TMDB key chain of Tivio itself (spec section 4)
+// ---------------------------------------------------------------------------
+
+/// The key chain of profile 2 with a central key, a key of profile 1 and the
+/// profile's own one, step by step.
+async fn chain_key(db: &Db, user: UserId) -> Option<String> {
+    tivio::tmdb::profile_key(&db.pool, &KEY, user, 2)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn profile_key_wins() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("profile_key_wins").await else {
+        return;
+    };
+    let user = db.user().await;
+    db.set_key(user, 1, "tmdb", "api_key", "primary").await;
+    db.set_key(user, 2, "tmdb", "api_key", "own").await;
+    db.standard_key("tmdb", "api_key", Some("central")).await;
+    assert_eq!(chain_key(&db, user).await.as_deref(), Some("own"));
+    db.done().await;
+}
+
+#[tokio::test]
+async fn central_key_before_primary() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("central_key_before_primary").await else {
+        return;
+    };
+    let user = db.user().await;
+    db.set_key(user, 1, "tmdb", "api_key", "primary").await;
+    db.standard_key("tmdb", "api_key", Some("central")).await;
+    assert_eq!(chain_key(&db, user).await.as_deref(), Some("central"));
+    // A central key sealed with another secret counts as absent.
+    let other = [9u8; 32];
+    assert_eq!(store::tmdb_key(&db.pool, &other).await.unwrap(), None);
+    db.done().await;
+}
+
+#[tokio::test]
+async fn primary_when_no_central() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("primary_when_no_central").await else {
+        return;
+    };
+    let user = db.user().await;
+    db.set_key(user, 1, "tmdb", "api_key", "primary").await;
+    assert_eq!(chain_key(&db, user).await.as_deref(), Some("primary"));
+    db.done().await;
+}
+
+#[tokio::test]
+async fn env_last() {
+    use tivio::net::NetPolicy;
+    use tivio::tmdb::{MediaKind, TitleId, Tmdb};
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("env_last").await else {
+        return;
+    };
+    let user = db.user().await;
+    assert_eq!(chain_key(&db, user).await, None);
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt1"))
+        .and(query_param("api_key", "env"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"movie_results": [{"id": 603, "title": "Umgebung"}]})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let tmdb = std::sync::Arc::new(Tmdb::with_base_url(
+        Some("env".to_owned()),
+        server.uri().parse().unwrap(),
+        NetPolicy::AllowPrivate,
+    ));
+    let scoped = tmdb.for_profile(&db.pool, &KEY, user, 2).await;
+    let id = TitleId::Imdb("tt1".to_owned());
+    let meta = scoped.meta(&id, MediaKind::Movie, "de-DE").await;
+    assert_eq!(meta.unwrap().title, "Umgebung");
+    db.done().await;
+}

@@ -453,13 +453,17 @@ pub struct RightRow {
     pub profile_name: String,
     pub on: bool,
     /// The profile (or profile 1 of its account) has a TMDB key
-    /// (`tivio.profile_tmdb_keys`); `TMDB_API_KEY` is not looked at here.
+    /// (`tivio.profile_tmdb_keys`) or Root has a standard one;
+    /// `TMDB_API_KEY` is not looked at here.
     pub has_tmdb_key: bool,
 }
 
 /// Every profile of every account that is not deleted, by account name and
 /// profile; profile 1 always, also without a `public.profiles` row.
-pub async fn request_rights(db: &PgPool) -> Result<Vec<RightRow>, Error> {
+pub async fn request_rights(db: &PgPool, secret: &[u8; 32]) -> Result<Vec<RightRow>, Error> {
+    let central_key = crate::integrations::store::tmdb_key(db, secret)
+        .await?
+        .is_some();
     #[derive(sqlx::FromRow)]
     struct Row {
         user_id: UserId,
@@ -508,7 +512,7 @@ pub async fn request_rights(db: &PgPool) -> Result<Vec<RightRow>, Error> {
             profile_index: row.profile_index,
             profile_name: row.profile_name,
             on: row.granted,
-            has_tmdb_key: row.has_tmdb_key,
+            has_tmdb_key: central_key || row.has_tmdb_key,
         })
         .collect())
 }

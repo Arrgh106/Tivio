@@ -210,7 +210,12 @@ async fn run(section: Section, req: &SyncRequest, api: &UserApi<'_>, op: Op) -> 
     let tmdb = req
         .state
         .tmdb
-        .for_profile(&req.state.db, req.account.user_id, page.profil)
+        .for_profile(
+            &req.state.db,
+            &req.state.config.secret_key,
+            req.account.user_id,
+            page.profil,
+        )
         .await;
     let ctx = Ctx {
         section,

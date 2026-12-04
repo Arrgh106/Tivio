@@ -323,7 +323,12 @@ pub(super) async fn read_arr_status(
             MediaRef::Episode { .. } => Some(
                 state
                     .tmdb
-                    .for_profile(&state.db, profile.user_id, profile.profile_index)
+                    .for_profile(
+                        &state.db,
+                        &state.config.secret_key,
+                        profile.user_id,
+                        profile.profile_index,
+                    )
                     .await
                     .tvdb_id(tmdb)
                     .await?,

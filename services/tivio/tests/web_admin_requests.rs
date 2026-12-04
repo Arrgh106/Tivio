@@ -882,3 +882,46 @@ async fn rights_list_marks_profiles_without_tmdb_key() {
     let (_, html) = send(&app(with_server_key), a.browser.get(PAGE)).await;
     assert!(!html.contains(hint), "{html}");
 }
+
+/// Root's standard TMDB key serves every profile: no hint for it, also
+/// without a key of its own.
+#[tokio::test]
+async fn requests_hint_counts_central_key() {
+    let Some((db_url, _gotrue, state)) = setup("requests_hint_counts_central_key").await else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    let (bare, _) = common::create_user(&db_url).await;
+    service_db::set_may_request(&pool, PUBLIC_URL, &Actor::Root, profile(bare, 1), true)
+        .await
+        .unwrap();
+    let hint = "Kein TMDB-Schlüssel – keine Anfrage-Einträge";
+    let row = |html: &str| -> String {
+        html.split(&format!(r#"data-right="{bare}:1""#))
+            .nth(1)
+            .unwrap()
+            .split("</tr>")
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let (_, html) = send(&app(state.clone()), a.browser.get(PAGE)).await;
+    assert!(row(&html).contains(hint), "{html}");
+
+    tivio::integrations::store::save_key(
+        &pool,
+        &common::SECRET_KEY,
+        "tmdb",
+        "api_key",
+        Some("central"),
+    )
+    .await
+    .unwrap();
+    let (_, html) = send(&app(state.clone()), a.browser.get(PAGE)).await;
+    let counted = !row(&html).contains(hint);
+    tivio::integrations::store::save_key(&pool, &common::SECRET_KEY, "tmdb", "api_key", None)
+        .await
+        .unwrap();
+    assert!(counted, "{html}");
+}

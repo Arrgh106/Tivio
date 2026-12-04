@@ -4,7 +4,8 @@
 //! ids, for the web UI). Without an API key every lookup yields `None`.
 //!
 //! Lookups go through a [`ScopedTmdb`]: the TMDB key of the profile (the apps
-//! sync it, see `tivio.profile_tmdb_keys`), else `TMDB_API_KEY` as fallback.
+//! sync it, see `tivio.profile_tmdb_keys`), else Root's standard key, else
+//! the key of profile 1 of the account, else `TMDB_API_KEY` as fallback.
 //! The caches hang on the title only, not on the key. An answer 401/403 (key
 //! not accepted) is not cached at all, so the next lookup asks again.
 //!
@@ -81,6 +82,24 @@ pub struct TitleMeta {
 }
 
 type MetaKey = (TitleId, MediaKind, &'static str);
+
+/// The TMDB key of a profile: its own, else Root's standard key
+/// ([`crate::integrations::store::tmdb_key`]), else the one of profile 1 of
+/// the same account; `None` when none has one. The caller falls back to
+/// `TMDB_API_KEY` ([`Tmdb::scoped`]).
+pub async fn profile_key(
+    db: &sqlx::PgPool,
+    secret: &[u8; 32],
+    user_id: crate::db::UserId,
+    profile_index: i16,
+) -> Result<Option<String>, crate::db::Error> {
+    let (own, primary) = crate::db::profile_tmdb_keys(db, user_id, profile_index).await?;
+    if usable(own.clone()).is_some() {
+        return Ok(own);
+    }
+    let central = crate::integrations::store::tmdb_key(db, secret).await?;
+    Ok(usable(central).or(primary))
+}
 
 /// How a TMDB request ended when it brought no usable answer.
 enum Failure {
@@ -221,16 +240,16 @@ impl Tmdb {
         }
     }
 
-    /// [`Tmdb::scoped`] with the key of a profile
-    /// ([`crate::db::profile_tmdb_key`]). A database error counts as "no
-    /// key" and is logged without it.
+    /// [`Tmdb::scoped`] with the key of a profile ([`profile_key`]). A
+    /// database error counts as "no key" and is logged without it.
     pub async fn for_profile(
         self: &Arc<Self>,
         db: &sqlx::PgPool,
+        secret: &[u8; 32],
         user_id: crate::db::UserId,
         profile_index: i16,
     ) -> ScopedTmdb {
-        let key = match crate::db::profile_tmdb_key(db, user_id, profile_index).await {
+        let key = match profile_key(db, secret, user_id, profile_index).await {
             Ok(key) => key,
             Err(_) => {
                 tracing::warn!(

@@ -2335,20 +2335,6 @@ pub async fn profile_tmdb_keys(
     )
 }
 
-/// The TMDB key of a profile: its own, else the one of profile 1; `None`
-/// when neither has one. The caller falls back to `TMDB_API_KEY`
-/// ([`crate::tmdb::Tmdb::scoped`]).
-// TODO(zentrale Integrationen, Task 6): transitional; the callers move to
-// `profile_tmdb_keys` with Root's standard key between the two.
-pub async fn profile_tmdb_key(
-    db: &PgPool,
-    user_id: UserId,
-    profile_index: i16,
-) -> Result<Option<String>, Error> {
-    let (own, primary) = profile_tmdb_keys(db, user_id, profile_index).await?;
-    Ok(own.or(primary))
-}
-
 // ---------------------------------------------------------------------------
 // Source pages
 // ---------------------------------------------------------------------------

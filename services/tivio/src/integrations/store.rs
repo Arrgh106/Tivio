@@ -67,6 +67,23 @@ pub async fn load(db: &PgPool, secret: &[u8; 32]) -> Result<Standards, Error> {
     })
 }
 
+/// Root's standard TMDB key, `None` without one or when it does not open
+/// with `secret` (changed `TIVIO_SECRET_KEY`). One row is read, nothing
+/// else is opened.
+pub async fn tmdb_key(db: &PgPool, secret: &[u8; 32]) -> Result<Option<String>, Error> {
+    let sealed: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT sealed FROM tivio.integration_standard_keys WHERE provider = 'tmdb'",
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(sealed.and_then(|sealed| {
+        crypto::open(secret, &key_aad("tmdb"), &sealed)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .filter(|key| !key.trim().is_empty())
+    }))
+}
+
 /// Sets (`Some`, a value in the form of [`services::ServiceSetting::shown_field`])
 /// or unsets (`None`: "nicht festgelegt") standards of the integrations
 /// section, all or none. Unsetting resets nothing already distributed.
