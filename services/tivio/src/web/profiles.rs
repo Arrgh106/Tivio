@@ -874,8 +874,9 @@ async fn update_own(
         "p_name": change.name,
         "p_avatar_color_hex": change.color,
         "p_uses_primary_addons": change.shared.map(|s| s.uses_primary_addons),
-        // Tivio has no plugins (migration 26); the RPC keeps the parameter.
-        "p_uses_primary_plugins": false,
+        // Tivio has no plugins (migration 26): left as stored (a trigger keeps
+        // it false), so the RPC still sees a change of nothing as one.
+        "p_uses_primary_plugins": null,
         "p_avatar_url": avatar_url,
         "p_avatar_url_provided": provided,
         // A URL alone already clears the id in the RPC.

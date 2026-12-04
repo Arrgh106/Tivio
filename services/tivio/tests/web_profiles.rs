@@ -905,7 +905,8 @@ async fn mount_catalog(gateway: &MockServer) {
 }
 
 /// The body the Nuvio dashboard sends to `sync_patch_profile`. Tivio has no
-/// plugins (migration 26): `p_uses_primary_plugins` is always `false`.
+/// plugins (migration 26): `p_uses_primary_plugins` is always `null` (left as
+/// stored, so a change of nothing stays a no-op of the RPC).
 #[allow(clippy::too_many_arguments)]
 fn patch_body(
     index: i32,
@@ -922,7 +923,7 @@ fn patch_body(
         "p_name": name,
         "p_avatar_color_hex": color,
         "p_uses_primary_addons": addons,
-        "p_uses_primary_plugins": false,
+        "p_uses_primary_plugins": null,
         "p_avatar_url": url,
         "p_avatar_url_provided": url_provided,
         "p_avatar_id": id,

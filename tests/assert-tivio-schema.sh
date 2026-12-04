@@ -603,6 +603,21 @@ SELECT public.sync_push_profiles(
   '[{"profile_index":1,"name":"Eins","uses_primary_plugins":true},
     {"profile_index":2,"name":"Zwei","uses_primary_addons":true,"uses_primary_plugins":true}]'::jsonb, 6);
 SELECT * FROM public.sync_patch_profile(p_profile_id => 2, p_uses_primary_plugins => true);
+-- A patch of nothing (all NULL, as Tivio sends the plugins flag) changes
+-- nothing, not even updated_at.
+RESET ROLE;
+UPDATE public.profiles SET updated_at = '2020-01-01T00:00:00Z'
+ WHERE user_id = '00000000-0000-0000-0000-0000000000a8' AND profile_index = 2;
+SET LOCAL ROLE authenticated;
+SELECT * FROM public.sync_patch_profile(p_profile_id => 2, p_uses_primary_plugins => NULL);
+DO $$
+BEGIN
+  IF (SELECT updated_at FROM public.profiles
+       WHERE user_id = '00000000-0000-0000-0000-0000000000a8' AND profile_index = 2)
+     <> '2020-01-01T00:00:00Z' THEN
+    RAISE EXCEPTION 'FAIL a patch of nothing wrote the profile';
+  END IF;
+END $$;
 DO $$
 DECLARE
   v_flags text;
