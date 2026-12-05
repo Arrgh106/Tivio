@@ -857,7 +857,7 @@ pub const TEXTS: Texts = Texts {
     integrations_tabs_label: "Bereiche",
     integrations_tab_access: "Zugänge",
     integrations_tab_standards: "Standards für Apps",
-    integrations_access_hint: "„für Apps“: Speichern überschreibt die geänderten Werte und Schlüssel in allen Profilen; danach gilt, was zuletzt geändert wurde – in der App oder hier. Um unveränderte Standards erneut zu verteilen: Abweichungen → Auf Standard zurücksetzen. Entfernen löscht ihn nur in Profilen, die noch diesen Schlüssel haben. „nur Tivio“: bleibt auf dem Server.",
+    integrations_access_hint: "„für Apps“: Speichern überschreibt die geänderten Werte und Schlüssel in allen Profilen; danach gilt, was zuletzt geändert wurde – in der App oder hier. Um unveränderte Standards erneut zu verteilen: Abweichungen → Auf Standard zurücksetzen. Entfernen löscht einen Schlüssel nur in Profilen, die noch diesen Schlüssel haben. „nur Tivio“: bleibt auf dem Server.",
     integrations_standards_hint: "Speichern überschreibt die geänderten Werte und Schlüssel in allen Profilen; danach gilt, was zuletzt geändert wurde – in der App oder hier. Um unveränderte Standards erneut zu verteilen: Abweichungen → Auf Standard zurücksetzen. „App“ = nicht festgelegt: Tivio verteilt nichts, jede App entscheidet selbst.",
     integrations_use_apps_tivio: "für Apps + Tivio",
     integrations_use_apps: "für Apps",

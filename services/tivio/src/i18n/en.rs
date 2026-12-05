@@ -857,7 +857,7 @@ pub const TEXTS: Texts = Texts {
     integrations_tabs_label: "Sections",
     integrations_tab_access: "Access",
     integrations_tab_standards: "Defaults for apps",
-    integrations_access_hint: "“for apps”: saving overwrites the changed values and keys in every profile; after that, whatever was changed last applies – in the app or here. To hand out unchanged defaults again: Differences → Reset to defaults. Removing deletes it only in profiles that still have this key. “Tivio only”: stays on the server.",
+    integrations_access_hint: "“for apps”: saving overwrites the changed values and keys in every profile; after that, whatever was changed last applies – in the app or here. To hand out unchanged defaults again: Differences → Reset to defaults. Removing a key deletes it only in profiles that still have this key. “Tivio only”: stays on the server.",
     integrations_standards_hint: "Saving overwrites the changed values and keys in every profile; after that, whatever was changed last applies – in the app or here. To hand out unchanged defaults again: Differences → Reset to defaults. “App” = not set: Tivio hands out nothing, each app decides itself.",
     integrations_use_apps_tivio: "for apps + Tivio",
     integrations_use_apps: "for apps",
