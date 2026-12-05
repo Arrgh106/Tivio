@@ -9,7 +9,7 @@ use serde_json::json;
 use tivio::net::NetPolicy;
 use tivio::tmdb::{ScopedTmdb, Tmdb};
 use tivio::tvdb::{Credentials, Tvdb};
-use tivio::tvdb_match::{SeriesIds, episode_id};
+use tivio::tvdb_match::{SeriesIds, TvdbIds, episode_id, lookup};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -241,4 +241,28 @@ async fn deadline_gives_none_without_waiting() {
         None
     );
     assert!(started.elapsed() < Duration::from_millis(1500));
+}
+
+/// `lookup` also gives the series when TVDB has no such episode (the
+/// sources can still find the series by it).
+#[tokio::test]
+async fn lookup_keeps_the_series_without_the_episode() {
+    let tv = tvdb_server(Duration::ZERO, 1).await;
+    mount_remote_id(&tv, 1).await;
+    let tm = MockServer::start().await;
+    let (t, s) = (tvdb(&tv), tmdb(&tm, None));
+    assert_eq!(
+        lookup(&t, &creds(), &s, both(), 1, 3, soon()).await,
+        Some(TvdbIds {
+            series: TVDB,
+            episode: Some(5003)
+        })
+    );
+    assert_eq!(
+        lookup(&t, &creds(), &s, both(), 1, 4, soon()).await,
+        Some(TvdbIds {
+            series: TVDB,
+            episode: None
+        })
+    );
 }

@@ -81,9 +81,16 @@ pub async fn state(db_url: &str, gotrue_url: &str) -> AppState {
     ))
 }
 
-/// Marks Root as existing in `state` (see [`state`]).
-pub fn set_up(state: AppState) -> AppState {
+/// Marks Root as existing in `state` (see [`state`]) and points TVDB at an
+/// address where nothing listens: a TVDB key another test stored in the
+/// shared database must never lead to the real TVDB. Tests of the TVDB
+/// matching set their own wiremock.
+pub fn set_up(mut state: AppState) -> AppState {
     state.root.mark_exists();
+    state.tvdb = std::sync::Arc::new(tivio::tvdb::Tvdb::new(
+        "http://127.0.0.1:9/".parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
     state
 }
 

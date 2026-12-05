@@ -105,6 +105,8 @@ async fn items_without_tmdb_are_skipped() {
         tmdb: Some(0),
         season: 1,
         episode: 1,
+        tvdb_series: None,
+        tvdb_episode: None,
     };
     assert!(p.streams(&ep).await.unwrap().is_empty());
 }
@@ -266,6 +268,8 @@ async fn episode_url() {
         tmdb: Some(1396),
         season,
         episode,
+        tvdb_series: None,
+        tvdb_episode: None,
     };
     let r = p.streams(&ep(1, 2)).await.unwrap();
     assert_eq!(
@@ -340,6 +344,8 @@ async fn series_info_error_is_skipped() {
         tmdb: Some(1396),
         season: 1,
         episode: 1,
+        tvdb_series: None,
+        tvdb_episode: None,
     };
     // a failing series is skipped (warned without URL), not an error
     assert!(p.streams(&ep).await.unwrap().is_empty());
@@ -503,6 +509,8 @@ async fn tmdb_id_is_an_alias_of_tmdb() {
         tmdb: Some(1399),
         season: 1,
         episode: 1,
+        tvdb_series: None,
+        tvdb_episode: None,
     };
     assert_eq!(p.streams(&ep).await.unwrap().len(), 1);
 }
@@ -539,6 +547,8 @@ async fn one_failing_series_info_keeps_the_other_episodes() {
         tmdb: Some(1396),
         season: 1,
         episode: 1,
+        tvdb_series: None,
+        tvdb_episode: None,
     };
     let r = p.streams(&ep).await.unwrap();
     assert_eq!(

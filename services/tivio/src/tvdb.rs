@@ -555,15 +555,13 @@ where
                 }
                 let (tx, rx) = tokio::sync::watch::channel(None);
                 running.insert(key.clone(), rx.clone());
-                let lookups = Arc::clone(lookups);
+                let marker = RunningMarker {
+                    lookups: Arc::clone(lookups),
+                    key: Some(key),
+                };
                 tokio::spawn(async move {
                     let result = fetch.await;
-                    {
-                        let mut running = lookups.running.lock().unwrap();
-                        let ttl = cache_ttl(&result, found_ttl);
-                        lookups.store(key.clone(), &result, ttl);
-                        running.remove(&key);
-                    }
+                    marker.finish(&result, cache_ttl(&result, found_ttl));
                     // Nobody waiting any more is fine.
                     let _ = tx.send(Some(result));
                 });
@@ -578,6 +576,43 @@ where
         Err(_) => {
             tracing::debug!("TVDB-Abfrage läuft über das Zeitlimit hinaus im Hintergrund weiter");
             Err(TvdbError::Unreachable)
+        }
+    }
+}
+
+/// The `running` entry of one lookup task. The task ends through
+/// [`RunningMarker::finish`]; when it ends any other way (a panic, or
+/// dropped with the runtime) the entry goes on drop, so the key is never
+/// blocked until a restart. Waiters then see the channel closed.
+struct RunningMarker<K: Eq + Hash, T> {
+    lookups: Arc<Lookups<K, T>>,
+    /// `None` once finished.
+    key: Option<K>,
+}
+
+impl<K: Eq + Hash + Clone, T: Clone> RunningMarker<K, T> {
+    /// Caches `result` (see [`Lookups::store`]) and removes the entry under
+    /// one lock: a caller finds the lookup either running or cached.
+    fn finish(mut self, result: &Result<T, TvdbError>, ttl: Option<Duration>) {
+        let Some(key) = self.key.take() else {
+            return;
+        };
+        let mut running = self.lookups.running.lock().unwrap();
+        self.lookups.store(key.clone(), result, ttl);
+        running.remove(&key);
+    }
+}
+
+impl<K: Eq + Hash, T> Drop for RunningMarker<K, T> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            // Never panics here: a poisoned lock still gets the entry removed.
+            let mut running = self
+                .lookups
+                .running
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            running.remove(&key);
         }
     }
 }
@@ -698,5 +733,22 @@ mod tests {
         let mut cache = lookups.cache.lock().unwrap();
         assert_eq!(cache.get(&1, now), Some(Ok(None)));
         assert_eq!(cache.get(&2, now), Some(Err(TvdbError::Unexpected)));
+    }
+
+    async fn crashing_fetch() -> Result<u64, TvdbError> {
+        panic!("Testabsturz eines TVDB-Abrufs")
+    }
+
+    #[tokio::test]
+    async fn crashed_lookup_frees_its_key() {
+        let lookups: Arc<Lookups<u64, u64>> = Arc::new(Lookups::new(4));
+        let later = Instant::now() + Duration::from_secs(5);
+        let crashed = shared(&lookups, 1, later, |_| POSITIVE_TTL, crashing_fetch()).await;
+        assert_eq!(crashed, Err(TvdbError::Unexpected));
+        assert!(lookups.running.lock().unwrap().is_empty());
+        // Nothing cached, nothing blocked: the next caller fetches again.
+        let again = shared(&lookups, 1, later, |_| POSITIVE_TTL, async { Ok(7) }).await;
+        assert_eq!(again, Ok(7));
+        assert!(lookups.running.lock().unwrap().is_empty());
     }
 }

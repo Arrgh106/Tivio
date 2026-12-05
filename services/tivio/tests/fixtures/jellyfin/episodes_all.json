@@ -1,0 +1,9 @@
+{
+  "Items": [
+    {"Name": "One", "ServerId": "srv", "Id": "dddddddd000000000000000000000001", "Type": "Episode", "IndexNumber": 1, "ParentIndexNumber": 1, "ProviderIds": {"Tvdb": "3001", "Imdb": "tt9000001"}},
+    {"Name": "Four", "ServerId": "srv", "Id": "dddddddd000000000000000000000004", "Type": "Episode", "IndexNumber": 4, "ParentIndexNumber": 2, "ProviderIds": {"Tvdb": "3005"}},
+    {"Name": "Five", "ServerId": "srv", "Id": "eeeeeeee000000000000000000000005", "Type": "Episode", "IndexNumber": 5, "ParentIndexNumber": 2, "ProviderIds": {"Tvdb": "3004"}}
+  ],
+  "TotalRecordCount": 3,
+  "StartIndex": 0
+}

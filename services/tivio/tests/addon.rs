@@ -1833,3 +1833,178 @@ async fn play_response_headers() {
         }
     }
 }
+
+// --- Folgen über die TVDB-Folgen-Id ------------------------------------------
+//
+// The TVDB access is one global row per key (`tivio.tivio_keys`), shared by
+// every test of this binary: the tests that store or need its absence run
+// one at a time. Every other test's state points TVDB at nothing (see
+// `common::set_up`).
+
+static TVDB_KEYS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Stores (`Some`) or removes the TVDB API key, sealed with `secret`; the
+/// PIN is always removed.
+async fn set_tvdb_key(pool: &PgPool, secret: &[u8; 32], apikey: Option<&str>) {
+    use tivio::tivio_keys::{self, TVDB_APIKEY, TVDB_PIN};
+    let mut conn = pool.acquire().await.unwrap();
+    tivio_keys::set_in(&mut conn, secret, TVDB_APIKEY, apikey)
+        .await
+        .unwrap();
+    tivio_keys::set_in(&mut conn, secret, TVDB_PIN, None)
+        .await
+        .unwrap();
+}
+
+/// A TVDB that knows Breaking Test (tt0903747 → 81189) with the aired S2E4
+/// as episode 3004; `delay` slows down the login.
+async fn tvdb_server(delay: Duration) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data": {"token": "tvdb-token"}}))
+                .set_delay(delay),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/search/remoteid/tt0903747"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": [{"series": {"id": 81189}}]})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/series/81189/episodes/default/eng"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"episodes": [
+                {"id": 3004, "seasonNumber": 2, "number": 4},
+                {"id": 3005, "seasonNumber": 2, "number": 5}
+            ]},
+            "links": {"next": null}
+        })))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A Plex server that numbers Breaking Test in DVD order: its S2E5 (805)
+/// is the aired S2E4 (`tvdb://3004`), its S2E4 (804) the aired S2E5.
+async fn plex_dvd_order(token: &str) -> MockServer {
+    let server = MockServer::start().await;
+    mount_plex_index(&server, token, Duration::ZERO).await;
+    plex_api("/library/metadata/700/allLeaves", token)
+        .and(query_param("includeGuids", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture("all_leaves_guids.json")))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    plex_api("/library/metadata/700/allLeaves", token)
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture("all_leaves.json")))
+        .mount(&server)
+        .await;
+    plex_api("/library/metadata/805", token)
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture("episode_detail.json")))
+        .mount(&server)
+        .await;
+    let mut ep4 = fixture("episode_detail.json");
+    let item = &mut ep4["MediaContainer"]["Metadata"][0];
+    item["ratingKey"] = "804".into();
+    item["index"] = 4.into();
+    item["Media"][0]["Part"][0]["key"] = "/library/parts/2804/1700000004/ep4.mkv".into();
+    plex_api("/library/metadata/804", token)
+        .respond_with(ResponseTemplate::new(200).set_body_json(ep4))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The add-on with TVDB at `tvdb` and a Plex source in DVD order for one
+/// profile; returns the app, the profile's add-on key and the pool.
+async fn tvdb_setup(
+    test: &str,
+    tvdb: &MockServer,
+    plex: &MockServer,
+) -> Option<(Router, String, PgPool)> {
+    let url = common::db_url(test)?;
+    let pool = common::pool(&url).await;
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    state.tvdb = std::sync::Arc::new(tivio::tvdb::Tvdb::new(
+        tvdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    let app = tivio::app(state, Router::new());
+    let (a, _) = common::create_user(&url).await;
+    let s = plex_source(&pool, a, "keller", plex).await;
+    let p = profile(a, 1);
+    assign(&pool, &s, p, "TOK-T", 0).await;
+    let key = addon_key(&pool, p).await;
+    Some((app, key, pool))
+}
+
+/// Requested S2E4 (aired) is Plex's S2E5: with TVDB the right file comes.
+#[tokio::test]
+async fn episode_found_by_tvdb_id() {
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let plex = plex_dvd_order("TOK-T").await;
+    let Some((app, key, pool)) = tvdb_setup("episode_found_by_tvdb_id", &tvdb, &plex).await else {
+        return;
+    };
+    set_tvdb_key(&pool, &KEY, Some("tvdb-key")).await;
+    let list = streams(&app, &key, "series", "tt0903747:2:4").await;
+    set_tvdb_key(&pool, &KEY, None).await;
+    assert_eq!(urls(&list).len(), 1);
+    assert!(urls(&list)[0].contains("/ep5.mkv"), "{list:?}");
+}
+
+/// No TVDB key stored, or one that does not open: TVDB is never asked and
+/// the numbers decide as before.
+#[tokio::test]
+async fn without_tvdb_access_no_tvdb_call() {
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let plex = plex_dvd_order("TOK-T").await;
+    let Some((app, key, pool)) = tvdb_setup("without_tvdb_access_no_tvdb_call", &tvdb, &plex).await
+    else {
+        return;
+    };
+    set_tvdb_key(&pool, &KEY, None).await;
+    let list = streams(&app, &key, "series", "tt0903747:2:4").await;
+    assert_eq!(urls(&list).len(), 1);
+    assert!(urls(&list)[0].contains("/ep4.mkv"), "{list:?}");
+    // Sealed with another server secret: unreadable.
+    set_tvdb_key(&pool, &[9u8; 32], Some("tvdb-key")).await;
+    let list = streams(&app, &key, "series", "tt0903747:2:4").await;
+    set_tvdb_key(&pool, &KEY, None).await;
+    assert!(urls(&list)[0].contains("/ep4.mkv"), "{list:?}");
+    assert!(tvdb.received_requests().await.unwrap().is_empty());
+}
+
+/// TVDB answers too slowly: the stream list comes after the budget of 2 s
+/// (not the 5 s TVDB would take), matched by numbers.
+#[tokio::test]
+async fn slow_tvdb_falls_back_within_budget() {
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(Duration::from_secs(10)).await;
+    let plex = plex_dvd_order("TOK-T").await;
+    let Some((app, key, pool)) =
+        tvdb_setup("slow_tvdb_falls_back_within_budget", &tvdb, &plex).await
+    else {
+        return;
+    };
+    // Builds the index first, so only TVDB's time counts below.
+    assert!(streams(&app, &key, "movie", "tt0000001").await.is_empty());
+    set_tvdb_key(&pool, &KEY, Some("tvdb-key")).await;
+    let started = Instant::now();
+    let list = streams(&app, &key, "series", "tt0903747:2:4").await;
+    let elapsed = started.elapsed();
+    set_tvdb_key(&pool, &KEY, None).await;
+    assert!(elapsed < Duration::from_millis(3500), "{elapsed:?}");
+    assert!(elapsed >= Duration::from_millis(1900), "{elapsed:?}");
+    assert!(!tvdb.received_requests().await.unwrap().is_empty());
+    assert_eq!(urls(&list).len(), 1);
+    assert!(urls(&list)[0].contains("/ep4.mkv"), "{list:?}");
+}

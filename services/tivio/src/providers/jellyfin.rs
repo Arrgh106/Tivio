@@ -6,7 +6,11 @@
 //! index (provider id -> item id) per user, cached by [`JellyfinIndexCache`]
 //! (TTL, stale-while-refresh, single-flight). A movie lookup is then one `ids=`
 //! request (with `MediaSources`/`MediaStreams`); an episode lookup is
-//! `GET /Shows/{seriesId}/Episodes?season=N`, matched on `IndexNumber`.
+//! `GET /Shows/{seriesId}/Episodes?season=N`, matched on `IndexNumber`. When
+//! the search resolved the episode's TVDB id, the episode carrying it
+//! (`ProviderIds.Tvdb`, any season) comes first: a light list of all
+//! episodes, then the detail request of the match; without a match (no TVDB
+//! ids in the library, list not readable) the numbers decide as before.
 //!
 //! All API calls go to `internal` with the profile's own user token in the
 //! `Authorization` header; stream URLs use `public` and carry `api_key=` because
@@ -25,6 +29,8 @@ use crate::net::{self, NetPolicy};
 
 const PAGE_SIZE: usize = 500;
 const MAX_PAGES: usize = 100;
+/// The fields of a detail request (streams of the item).
+const DETAIL_FIELDS: &str = "MediaSources,MediaStreams,ProviderIds";
 
 pub struct Jellyfin {
     pub internal: Url,
@@ -160,6 +166,7 @@ struct Item {
     #[serde(rename = "Type")]
     kind: String,
     index_number: Option<u32>,
+    parent_index_number: Option<u32>,
     provider_ids: std::collections::HashMap<String, String>,
     media_sources: Vec<MediaSource>,
 }
@@ -208,13 +215,73 @@ impl Jellyfin {
         series: bool,
         imdb: Option<&str>,
         tmdb: Option<u64>,
+        tvdb: Option<u64>,
     ) -> anyhow::Result<Vec<String>> {
         let index = self
             .cache
             .index(&self.internal, &self.token, self.policy)
             .await?;
         let kind = if series { &index.series } else { &index.movies };
-        Ok(kind.find(imdb, tmdb))
+        Ok(kind.find(imdb, tmdb, tvdb))
+    }
+
+    /// The candidates of the items with id `id`.
+    async fn detail_candidates(&self, id: &str) -> anyhow::Result<Vec<StreamCandidate>> {
+        let r = self
+            .get(&["Items"], &[("ids", id), ("fields", DETAIL_FIELDS)])
+            .await?;
+        Ok(r.items
+            .iter()
+            .filter(|i| i.id == id)
+            .flat_map(|i| self.candidates(i))
+            .collect())
+    }
+
+    /// The candidates of the episodes of `series` (any season) that carry
+    /// the TVDB episode id `tvdb`; empty when none does or the episode list
+    /// is not readable (the caller then goes by the numbers).
+    async fn episodes_by_tvdb(
+        &self,
+        series: &str,
+        tvdb: u64,
+        requested: (u32, u32),
+    ) -> anyhow::Result<Vec<StreamCandidate>> {
+        let list = match self
+            .get(
+                &["Shows", series, "Episodes"],
+                &[
+                    ("fields", "ProviderIds"),
+                    ("enableImages", "false"),
+                    ("enableUserData", "false"),
+                ],
+            )
+            .await
+        {
+            Ok(list) => list,
+            Err(e) => {
+                // The error text carries no URL or token.
+                tracing::debug!(error = %e, "Jellyfin-Folgenliste für TVDB nicht lesbar");
+                return Ok(Vec::new());
+            }
+        };
+        let id = tvdb.to_string();
+        let mut out = Vec::new();
+        for item in list.items.iter().filter(|i| {
+            i.provider_ids
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("tvdb") && v.trim() == id)
+        }) {
+            let candidates = self.detail_candidates(&item.id).await?;
+            if !candidates.is_empty() {
+                super::log_tvdb_match(
+                    "Jellyfin",
+                    requested,
+                    (item.parent_index_number, item.index_number),
+                );
+            }
+            out.extend(candidates);
+        }
+        Ok(out)
     }
 
     fn candidates(&self, item: &Item) -> Vec<StreamCandidate> {
@@ -314,20 +381,11 @@ impl StreamProvider for Jellyfin {
     }
 
     async fn streams(&self, m: &MediaRef) -> anyhow::Result<Vec<StreamCandidate>> {
-        let fields = "MediaSources,MediaStreams,ProviderIds";
         match m {
             MediaRef::Movie { imdb, tmdb } => {
                 let mut out = Vec::new();
-                for id in self.find_ids(false, imdb.as_deref(), *tmdb).await? {
-                    let r = self
-                        .get(&["Items"], &[("ids", &id), ("fields", fields)])
-                        .await?;
-                    out.extend(
-                        r.items
-                            .iter()
-                            .filter(|i| i.id == id)
-                            .flat_map(|i| self.candidates(i)),
-                    );
+                for id in self.find_ids(false, imdb.as_deref(), *tmdb, None).await? {
+                    out.extend(self.detail_candidates(&id).await?);
                 }
                 Ok(out)
             }
@@ -336,14 +394,27 @@ impl StreamProvider for Jellyfin {
                 tmdb,
                 season,
                 episode,
+                tvdb_series,
+                tvdb_episode,
             } => {
+                let requested = (*season, *episode);
                 let season = season.to_string();
                 let mut out = Vec::new();
-                for series in self.find_ids(true, imdb.as_deref(), *tmdb).await? {
+                for series in self
+                    .find_ids(true, imdb.as_deref(), *tmdb, *tvdb_series)
+                    .await?
+                {
+                    if let Some(tvdb) = *tvdb_episode {
+                        let found = self.episodes_by_tvdb(&series, tvdb, requested).await?;
+                        if !found.is_empty() {
+                            out.extend(found);
+                            continue;
+                        }
+                    }
                     let r = self
                         .get(
                             &["Shows", &series, "Episodes"],
-                            &[("season", &season), ("fields", fields)],
+                            &[("season", &season), ("fields", DETAIL_FIELDS)],
                         )
                         .await?;
                     out.extend(

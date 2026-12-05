@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use tivio::net::NetPolicy;
 use tivio::providers::plex::{Plex, PlexIndexCache, is_owner_token};
 use tivio::providers::{MediaRef, StreamProvider};
-use wiremock::matchers::{header, method, path, query_param};
+use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn fixture(name: &str) -> serde_json::Value {
@@ -92,6 +92,8 @@ fn episode() -> MediaRef {
         tmdb: None,
         season: 2,
         episode: 5,
+        tvdb_series: None,
+        tvdb_episode: None,
     }
 }
 
@@ -151,6 +153,8 @@ async fn episode_lookup() {
         tmdb: None,
         season: 9,
         episode: 9,
+        tvdb_series: None,
+        tvdb_episode: None,
     };
     assert!(provider(&server).streams(&none).await.unwrap().is_empty());
 }
@@ -687,4 +691,133 @@ fn connections_are_not_shared_between_runtimes() {
         let found = found.map(|c| c.len()).map_err(|e| format!("{e:#}"));
         assert_eq!(found, Ok(2), "lookup over another runtime's connection");
     }
+}
+
+// --- Zuordnung über die TVDB-Folgen-Id ---------------------------------------
+
+const AIRED_S2E4: u64 = 3004;
+
+/// S2E4 as the request numbers it (aired order); `tvdb_episode` is the id
+/// the search resolved, if any.
+fn aired_s2e4(tvdb_series: Option<u64>, tvdb_episode: Option<u64>) -> MediaRef {
+    MediaRef::Episode {
+        imdb: Some("tt0903747".into()),
+        tmdb: None,
+        season: 2,
+        episode: 4,
+        tvdb_series,
+        tvdb_episode,
+    }
+}
+
+/// `allLeaves` of show 700 with the episodes' external ids
+/// (`includeGuids=1`, one request as before).
+fn leaves_with_guids() -> wiremock::MockBuilder {
+    api("/library/metadata/700/allLeaves").and(query_param("includeGuids", "1"))
+}
+
+fn leaves_without_guids() -> wiremock::MockBuilder {
+    api("/library/metadata/700/allLeaves").and(query_param_is_missing("includeGuids"))
+}
+
+async fn mount_episode_details(server: &MockServer) {
+    api("/library/metadata/805")
+        .respond_with(json("episode_detail.json"))
+        .mount(server)
+        .await;
+    let mut ep4 = fixture("episode_detail.json");
+    let item = &mut ep4["MediaContainer"]["Metadata"][0];
+    item["ratingKey"] = "804".into();
+    item["index"] = 4.into();
+    item["Media"][0]["Part"][0]["key"] = "/library/parts/2804/1700000004/ep4.mkv".into();
+    api("/library/metadata/804")
+        .respond_with(ResponseTemplate::new(200).set_body_json(ep4))
+        .mount(server)
+        .await;
+}
+
+/// Plex numbers the show in DVD order: the aired S2E4 (TVDB 3004) is its
+/// S2E5 (`tvdb://3004`). With the TVDB id the request gets S2E5's file.
+#[tokio::test]
+async fn episode_by_tvdb_guid_wins_over_numbers() {
+    let server = MockServer::start().await;
+    mount_index(&server).await;
+    mount_episode_details(&server).await;
+    leaves_with_guids()
+        .respond_with(json("all_leaves_guids.json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let c = provider(&server)
+        .streams(&aired_s2e4(None, Some(AIRED_S2E4)))
+        .await
+        .unwrap();
+    assert_eq!(c.len(), 1);
+    assert!(c[0].url.contains("/ep5.mkv"), "{:?}", c[0]);
+}
+
+/// Without a TVDB id the request is the one of today (no `includeGuids`)
+/// and the numbers decide.
+#[tokio::test]
+async fn episode_without_tvdb_id_goes_by_numbers() {
+    let server = MockServer::start().await;
+    mount_index(&server).await;
+    mount_episode_details(&server).await;
+    leaves_without_guids()
+        .respond_with(json("all_leaves.json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let c = provider(&server)
+        .streams(&aired_s2e4(None, None))
+        .await
+        .unwrap();
+    assert_eq!(c.len(), 1);
+    assert!(c[0].url.contains("/ep4.mkv"), "{:?}", c[0]);
+}
+
+/// Leaves without external ids (old agent) and an id no episode carries
+/// fall back to the numbers.
+#[tokio::test]
+async fn episode_falls_back_to_numbers() {
+    for (case, leaves, tvdb_episode) in [
+        ("ohne Guids", "all_leaves.json", AIRED_S2E4),
+        ("fremde Id", "all_leaves_guids.json", 999_999),
+    ] {
+        let server = MockServer::start().await;
+        mount_index(&server).await;
+        mount_episode_details(&server).await;
+        leaves_with_guids()
+            .respond_with(json(leaves))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let c = provider(&server)
+            .streams(&aired_s2e4(None, Some(tvdb_episode)))
+            .await
+            .unwrap();
+        assert_eq!(c.len(), 1, "{case}");
+        assert!(c[0].url.contains("/ep4.mkv"), "{case}: {:?}", c[0]);
+    }
+}
+
+/// A show the index knows only by its TVDB id (`tvdb://81189`) is found
+/// through it.
+#[tokio::test]
+async fn show_found_by_tvdb_series_id() {
+    let server = MockServer::start().await;
+    mount_index(&server).await;
+    mount_episodes(&server).await;
+    let other_ids = |tvdb_series| MediaRef::Episode {
+        imdb: Some("tt7777777".into()),
+        tmdb: Some(7777),
+        season: 2,
+        episode: 5,
+        tvdb_series,
+        tvdb_episode: None,
+    };
+    let p = provider(&server);
+    assert_eq!(p.streams(&other_ids(Some(81189))).await.unwrap().len(), 1);
+    assert!(p.streams(&other_ids(Some(1))).await.unwrap().is_empty());
+    assert!(p.streams(&other_ids(None)).await.unwrap().is_empty());
 }

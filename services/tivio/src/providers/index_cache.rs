@@ -226,14 +226,17 @@ impl<I: Send + Sync + 'static> IndexCache<I> {
 pub struct KindIndex {
     imdb: HashMap<String, Vec<String>>,
     tmdb: HashMap<String, Vec<String>>,
+    tvdb: HashMap<String, Vec<String>>,
 }
 
 impl KindIndex {
-    /// `scheme` is matched case-insensitively; only imdb and tmdb are kept.
+    /// `scheme` is matched case-insensitively; only imdb, tmdb and tvdb
+    /// are kept.
     pub fn add(&mut self, scheme: &str, value: &str, key: &str) {
         let map = match scheme.to_ascii_lowercase().as_str() {
             "imdb" => &mut self.imdb,
             "tmdb" => &mut self.tmdb,
+            "tvdb" => &mut self.tvdb,
             _ => return,
         };
         let keys = map.entry(value.to_ascii_lowercase()).or_default();
@@ -242,13 +245,14 @@ impl KindIndex {
         }
     }
 
-    /// Union of the IMDb and TMDB hits, deduplicated, in index order.
-    pub fn find(&self, imdb: Option<&str>, tmdb: Option<u64>) -> Vec<String> {
+    /// Union of the IMDb, TMDB and TVDB hits, deduplicated, in index order.
+    pub fn find(&self, imdb: Option<&str>, tmdb: Option<u64>, tvdb: Option<u64>) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let hits = imdb
             .and_then(|i| self.imdb.get(&i.to_ascii_lowercase()))
             .into_iter()
             .chain(tmdb.and_then(|t| self.tmdb.get(&t.to_string())))
+            .chain(tvdb.and_then(|t| self.tvdb.get(&t.to_string())))
             .flatten();
         for k in hits {
             if !out.contains(k) {

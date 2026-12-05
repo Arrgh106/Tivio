@@ -65,6 +65,13 @@ pub enum MediaRef {
         tmdb: Option<u64>,
         season: u32,
         episode: u32,
+        /// TVDB's id of the series, when the search could resolve it (never
+        /// part of a request id, see [`crate::addon::search_sources`]).
+        tvdb_series: Option<u64>,
+        /// TVDB's id of the episode `season`/`episode` in aired order, when
+        /// the search could resolve it: Jellyfin and Plex prefer the episode
+        /// with this id over the numbers.
+        tvdb_episode: Option<u64>,
     },
 }
 
@@ -139,6 +146,27 @@ fn redact_path(base: &str) -> String {
         }
     }
     segs.join("/")
+}
+
+/// The info line for an episode Jellyfin or Plex found by its TVDB id under
+/// other numbers than the request's (`found`: season, episode as the source
+/// numbers it). Numbers only: no title, path or id of the source.
+pub(crate) fn log_tvdb_match(
+    provider: &str,
+    requested: (u32, u32),
+    found: (Option<u32>, Option<u32>),
+) {
+    let (season, episode) = requested;
+    if found == (Some(season), Some(episode)) {
+        return;
+    }
+    let number = |n: Option<u32>| n.map_or_else(|| "?".to_owned(), |n| n.to_string());
+    tracing::info!(
+        provider,
+        "Folge über TVDB zugeordnet: S{season}E{episode} → S{}E{}",
+        number(found.0),
+        number(found.1)
+    );
 }
 
 #[async_trait]

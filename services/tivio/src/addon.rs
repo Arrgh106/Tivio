@@ -36,7 +36,7 @@ use sqlx::PgPool;
 
 use crate::AppState;
 use crate::db::requests::RequestService;
-use crate::db::{AccessCredential, Assignment, ProfileRef, Source};
+use crate::db::{AccessCredential, Assignment, ProfileRef, Source, SourceType};
 use crate::net::{self, NetPolicy};
 use crate::providers::index_cache::Warmth;
 use crate::providers::jellyfin::Jellyfin;
@@ -48,7 +48,10 @@ use crate::requests::entries::{EntryContext, entries};
 use crate::requests::lang::{entry_lang, tmdb_code};
 use crate::requests::status::{RequestStatus, STATUS_TIMEOUT, TitleRef, current_status};
 use crate::session;
+use crate::tivio_keys::{self, KeyState, TVDB_APIKEY, TVDB_PIN};
 use crate::tmdb::{MediaKind, ScopedTmdb, TitleId};
+use crate::tvdb::Credentials;
+use crate::tvdb_match::{self, SeriesIds};
 
 /// Hard limit for one source's whole lookup (index build, TMDB mapping,
 /// detail requests). A first index build keeps running in the background.
@@ -58,6 +61,9 @@ pub const SOURCE_TIMEOUT: Duration = Duration::from_secs(3);
 /// [`warm_indexes`]); a source whose first build just failed or has been
 /// running for longer keeps [`SOURCE_TIMEOUT`].
 pub const COLD_SOURCE_TIMEOUT: Duration = crate::providers::index_cache::COLD_FOR;
+/// How long a search for an episode waits for TVDB at most, all steps
+/// together (series, episode list); past it the sources match by numbers.
+pub const TVDB_LOOKUP_BUDGET: Duration = Duration::from_secs(2);
 
 /// The add-on routes, with `Cache-Control: no-store` and open CORS on every
 /// answer. Not behind the session/CSRF middleware.
@@ -159,6 +165,8 @@ pub fn parse_id(kind: &str, id: &str) -> Option<MediaRef> {
             tmdb,
             season: u32::try_from(digits(season)?).ok()?,
             episode: u32::try_from(digits(episode)?).ok()?,
+            tvdb_series: None,
+            tvdb_episode: None,
         }),
         _ => None,
     }
@@ -266,6 +274,7 @@ async fn request_entries(
             tmdb,
             season,
             episode,
+            ..
         } => (
             imdb,
             *tmdb,
@@ -386,7 +395,8 @@ impl SourceSearch {
 }
 
 /// Asks every source assigned to `profile` for `media` at once (with the
-/// profile's TMDB key).
+/// profile's TMDB key). For an episode with Jellyfin or Plex among the
+/// sources, the TVDB ids are looked up first ([`with_tvdb_ids`]).
 pub(crate) async fn search_sources(
     state: &AppState,
     profile: ProfileRef,
@@ -404,6 +414,7 @@ pub(crate) async fn search_sources(
             profile.profile_index,
         )
         .await;
+    let media = &with_tvdb_ids(state, &assignments, &tmdb, media).await;
     let answers = join_all(assignments.iter().map(|a| lookup(state, a, &tmdb, media))).await;
     let all_answered = answers
         .iter()
@@ -417,6 +428,87 @@ pub(crate) async fn search_sources(
         })
         .collect();
     Ok(SourceSearch { hits, all_answered })
+}
+
+/// `media` with the TVDB ids of its series and episode (aired order, see
+/// [`tvdb_match::lookup`]) when it is an episode, some source matches
+/// episodes by TVDB (Jellyfin, Plex) and Tivio's TVDB access is stored and
+/// readable; else, and for every failure, `media` unchanged (the sources
+/// match by numbers). Waits for TVDB [`TVDB_LOOKUP_BUDGET`] at most.
+async fn with_tvdb_ids(
+    state: &AppState,
+    assignments: &[Assignment],
+    tmdb: &ScopedTmdb,
+    media: &MediaRef,
+) -> MediaRef {
+    let MediaRef::Episode {
+        imdb,
+        tmdb: tmdb_id,
+        season,
+        episode,
+        ..
+    } = media
+    else {
+        return media.clone();
+    };
+    let by_tvdb = |a: &Assignment| matches!(a.source.kind, SourceType::Jellyfin | SourceType::Plex);
+    if !assignments.iter().any(by_tvdb) {
+        return media.clone();
+    }
+    let Some(creds) = tvdb_credentials(state).await else {
+        return media.clone();
+    };
+    let deadline = Instant::now() + TVDB_LOOKUP_BUDGET;
+    let series = SeriesIds {
+        imdb: imdb.as_deref(),
+        tmdb: *tmdb_id,
+    };
+    let found = tokio::time::timeout_at(
+        deadline.into(),
+        tvdb_match::lookup(
+            &state.tvdb,
+            &creds,
+            tmdb,
+            series,
+            *season,
+            *episode,
+            deadline,
+        ),
+    )
+    .await
+    .ok()
+    .flatten();
+    let Some(found) = found else {
+        return media.clone();
+    };
+    MediaRef::Episode {
+        imdb: imdb.clone(),
+        tmdb: *tmdb_id,
+        season: *season,
+        episode: *episode,
+        tvdb_series: Some(found.series),
+        tvdb_episode: found.episode,
+    }
+}
+
+/// Tivio's TVDB access from [`tivio_keys`]: `None` when the API key is not
+/// stored, or key or PIN do not open (then TVDB is not asked at all).
+async fn tvdb_credentials(state: &AppState) -> Option<Credentials> {
+    let (db, secret) = (&state.db, &state.config.secret_key);
+    let read = |name| async move {
+        match tivio_keys::get(db, secret, name).await {
+            Ok(KeyState::Present(value)) => Some(Some(value)),
+            Ok(KeyState::Missing) => Some(None),
+            Ok(KeyState::Unreadable) => None,
+            Err(_) => {
+                tracing::warn!(error = "database", "Add-on: TVDB-Zugang nicht lesbar");
+                None
+            }
+        }
+    };
+    let apikey = read(TVDB_APIKEY).await??;
+    let pin = read(TVDB_PIN).await?;
+    Some(Credentials { apikey, pin })
 }
 
 /// The profile behind an add-on key and whether its account is a home
@@ -826,6 +918,8 @@ mod tests {
             tmdb,
             season,
             episode,
+            tvdb_series: None,
+            tvdb_episode: None,
         })
     }
 

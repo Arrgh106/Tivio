@@ -27,9 +27,47 @@ pub struct SeriesIds<'a> {
     pub tmdb: Option<u64>,
 }
 
+/// What TVDB knows of a requested episode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TvdbIds {
+    /// TVDB's id of the series.
+    pub series: u64,
+    /// TVDB's id of the episode; `None` when TVDB has no such episode or
+    /// its list could not be read in time.
+    pub episode: Option<u64>,
+}
+
+/// The TVDB ids of the series and of its episode `season`/`episode` (aired
+/// order), or `None` without a TVDB series; all lookups end by `deadline`.
+/// The TMDB way is tried first, the IMDb way when it finds no TVDB series.
+pub async fn lookup(
+    tvdb: &Tvdb,
+    creds: &Credentials,
+    tmdb: &ScopedTmdb,
+    series: SeriesIds<'_>,
+    season: u32,
+    episode: u32,
+    deadline: Instant,
+) -> Option<TvdbIds> {
+    let series_id = series_id(tvdb, creds, tmdb, series, deadline).await?;
+    let episode = tvdb
+        .series_episodes(creds, series_id, ORDER, LANG, deadline)
+        .await
+        .ok()
+        .and_then(|episodes| {
+            episodes
+                .iter()
+                .find(|e| e.season == season && e.number == episode)
+                .map(|e| e.id)
+        });
+    Some(TvdbIds {
+        series: series_id,
+        episode,
+    })
+}
+
 /// The TVDB id of episode `season`/`episode` (aired order) of the series,
-/// or `None`; all lookups end by `deadline`. The TMDB way is tried first,
-/// the IMDb way when it finds no TVDB series.
+/// or `None`; see [`lookup`].
 pub async fn episode_id(
     tvdb: &Tvdb,
     creds: &Credentials,
@@ -39,15 +77,9 @@ pub async fn episode_id(
     episode: u32,
     deadline: Instant,
 ) -> Option<u64> {
-    let series_id = series_id(tvdb, creds, tmdb, series, deadline).await?;
-    let episodes = tvdb
-        .series_episodes(creds, series_id, ORDER, LANG, deadline)
-        .await
-        .ok()?;
-    episodes
-        .iter()
-        .find(|e| e.season == season && e.number == episode)
-        .map(|e| e.id)
+    lookup(tvdb, creds, tmdb, series, season, episode, deadline)
+        .await?
+        .episode
 }
 
 async fn series_id(

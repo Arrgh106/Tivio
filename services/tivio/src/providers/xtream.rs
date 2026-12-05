@@ -301,6 +301,7 @@ impl StreamProvider for Xtream {
                 tmdb,
                 season,
                 episode,
+                ..
             } => {
                 let Some(id) = self
                     .tmdb_id(imdb.as_deref(), *tmdb, MediaKind::Series)

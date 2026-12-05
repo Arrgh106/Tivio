@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use tivio::net::NetPolicy;
 use tivio::providers::jellyfin::{Jellyfin, JellyfinIndexCache, list_users, login, user_token};
 use tivio::providers::{MediaRef, StreamCandidate, StreamProvider, label};
-use wiremock::matchers::{body_json, header, method, path, query_param};
+use wiremock::matchers::{body_json, header, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const MOVIE_ID: &str = "bbbbbbbb000000000000000000000002";
@@ -83,6 +83,8 @@ fn episode() -> MediaRef {
         tmdb: None,
         season: 2,
         episode: 5,
+        tvdb_series: None,
+        tvdb_episode: None,
     }
 }
 
@@ -557,4 +559,173 @@ async fn title_in_two_libraries_yields_candidates_from_both() {
         c.iter()
             .any(|c| c.url.contains("88888888000000000000000000000008"))
     );
+}
+
+// --- Zuordnung über die TVDB-Folgen-Id ---------------------------------------
+
+const SHOW: &str = "cccccccc000000000000000000000003";
+const AIRED_S2E4: u64 = 3004;
+
+/// S2E4 as the request numbers it (aired order); `tvdb_episode` is the id
+/// the search resolved, if any.
+fn aired_s2e4(tvdb_series: Option<u64>, tvdb_episode: Option<u64>) -> MediaRef {
+    MediaRef::Episode {
+        imdb: Some("tt0903747".into()),
+        tmdb: None,
+        season: 2,
+        episode: 4,
+        tvdb_series,
+        tvdb_episode,
+    }
+}
+
+/// The light list of all episodes of the show (every season, provider ids).
+fn all_episodes_mock() -> wiremock::MockBuilder {
+    Mock::given(method("GET"))
+        .and(path(format!("/Shows/{SHOW}/Episodes")))
+        .and(query_param_is_missing("season"))
+        .and(query_param("fields", "ProviderIds"))
+}
+
+fn episode_detail_mock(id: &str) -> wiremock::MockBuilder {
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("ids", id))
+        .and(query_param(
+            "fields",
+            "MediaSources,MediaStreams,ProviderIds",
+        ))
+}
+
+fn season_2_mock() -> wiremock::MockBuilder {
+    Mock::given(method("GET"))
+        .and(path(format!("/Shows/{SHOW}/Episodes")))
+        .and(query_param("season", "2"))
+}
+
+/// Jellyfin numbers the show in DVD order: the aired S2E4 (TVDB 3004) is
+/// its S2E5. With the TVDB id the request gets S2E5's file, not S2E4's.
+#[tokio::test]
+async fn episode_by_tvdb_id_wins_over_numbers() {
+    let server = MockServer::start().await;
+    scan_mock()
+        .respond_with(json("library_page.json"))
+        .mount(&server)
+        .await;
+    all_episodes_mock()
+        .respond_with(json("episodes_all.json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    episode_detail_mock("eeeeeeee000000000000000000000005")
+        .respond_with(json("episodes_s2.json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    season_2_mock()
+        .respond_with(json("episodes_s2.json"))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let c = provider(&server)
+        .streams(&aired_s2e4(None, Some(AIRED_S2E4)))
+        .await
+        .unwrap();
+    assert_eq!(c.len(), 1);
+    assert!(c[0].url.contains("mediaSourceId=ep5"), "{:?}", c[0]);
+}
+
+/// Without a TVDB id nothing changes: the numbers decide, no extra request.
+#[tokio::test]
+async fn episode_without_tvdb_id_goes_by_numbers() {
+    let server = MockServer::start().await;
+    scan_mock()
+        .respond_with(json("library_page.json"))
+        .mount(&server)
+        .await;
+    all_episodes_mock()
+        .respond_with(json("episodes_all.json"))
+        .expect(0)
+        .mount(&server)
+        .await;
+    season_2_mock()
+        .respond_with(json("episodes_s2.json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let c = provider(&server)
+        .streams(&aired_s2e4(None, None))
+        .await
+        .unwrap();
+    assert_eq!(c.len(), 1);
+    assert!(c[0].url.contains("mediaSourceId=ep4"), "{:?}", c[0]);
+}
+
+/// A library without TVDB ids on its episodes (no plugin), an id no episode
+/// carries and a failing episode list all fall back to the numbers.
+#[tokio::test]
+async fn episode_falls_back_to_numbers() {
+    let mut no_tvdb = fixture("episodes_all.json");
+    for item in no_tvdb["Items"].as_array_mut().unwrap() {
+        item["ProviderIds"].as_object_mut().unwrap().remove("Tvdb");
+    }
+    let cases = [
+        (
+            "ohne TVDB-Ids",
+            ResponseTemplate::new(200).set_body_json(no_tvdb),
+            AIRED_S2E4,
+        ),
+        ("fremde Id", json("episodes_all.json"), 999_999),
+        ("Fehler", ResponseTemplate::new(500), AIRED_S2E4),
+    ];
+    for (case, answer, tvdb_episode) in cases {
+        let server = MockServer::start().await;
+        scan_mock()
+            .respond_with(json("library_page.json"))
+            .mount(&server)
+            .await;
+        all_episodes_mock()
+            .respond_with(answer)
+            .expect(1)
+            .mount(&server)
+            .await;
+        season_2_mock()
+            .respond_with(json("episodes_s2.json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let c = provider(&server)
+            .streams(&aired_s2e4(None, Some(tvdb_episode)))
+            .await
+            .unwrap();
+        assert_eq!(c.len(), 1, "{case}");
+        assert!(c[0].url.contains("mediaSourceId=ep4"), "{case}: {:?}", c[0]);
+    }
+}
+
+/// A series the index knows only by its TVDB id (here: IMDb and TMDB of the
+/// request do not match) is found through it.
+#[tokio::test]
+async fn series_found_by_tvdb_series_id() {
+    let server = MockServer::start().await;
+    scan_mock()
+        .respond_with(json("library_page.json"))
+        .mount(&server)
+        .await;
+    season_2_mock()
+        .respond_with(json("episodes_s2.json"))
+        .mount(&server)
+        .await;
+    let other_ids = |tvdb_series| MediaRef::Episode {
+        imdb: Some("tt7777777".into()),
+        tmdb: Some(7777),
+        season: 2,
+        episode: 5,
+        tvdb_series,
+        tvdb_episode: None,
+    };
+    let p = provider(&server);
+    assert_eq!(p.streams(&other_ids(Some(81189))).await.unwrap().len(), 1);
+    assert!(p.streams(&other_ids(Some(1))).await.unwrap().is_empty());
+    assert!(p.streams(&other_ids(None)).await.unwrap().is_empty());
 }

@@ -13,7 +13,11 @@
 //!
 //! A movie lookup is `GET /library/metadata/{ratingKey}` (full `Stream` info);
 //! an episode lookup is `GET /library/metadata/{showKey}/allLeaves`, matched on
-//! `parentIndex`/`index`, followed by the detail request of the episode.
+//! `parentIndex`/`index`, followed by the detail request of the episode. When
+//! the search resolved the episode's TVDB id, the same `allLeaves` request
+//! asks for the episodes' external ids (`includeGuids=1`) and the episode
+//! with `tvdb://<id>` (any season) comes first; without one the numbers
+//! decide as before.
 //!
 //! All API calls go to `internal` with the profile's own restricted token in the
 //! `X-Plex-Token` header (a shared user's token only sees shared sections);
@@ -274,8 +278,8 @@ async fn build_index(internal: &Url, token: &str, policy: NetPolicy) -> anyhow::
 }
 
 impl Plex {
-    async fn get(&self, segments: &[&str]) -> anyhow::Result<Container> {
-        get(&self.internal, &self.token, self.policy, segments, &[]).await
+    async fn get(&self, segments: &[&str], query: &[(&str, &str)]) -> anyhow::Result<Container> {
+        get(&self.internal, &self.token, self.policy, segments, query).await
     }
 
     async fn find_keys(
@@ -283,18 +287,19 @@ impl Plex {
         show: bool,
         imdb: Option<&str>,
         tmdb: Option<u64>,
+        tvdb: Option<u64>,
     ) -> anyhow::Result<Vec<String>> {
         let index = self
             .cache
             .index(&self.internal, &self.token, self.policy)
             .await?;
         let kind = if show { &index.shows } else { &index.movies };
-        Ok(kind.find(imdb, tmdb))
+        Ok(kind.find(imdb, tmdb, tvdb))
     }
 
     /// Full item (with streams) by ratingKey, as candidates.
     async fn item_candidates(&self, rating_key: &str) -> anyhow::Result<Vec<StreamCandidate>> {
-        let c = self.get(&["library", "metadata", rating_key]).await?;
+        let c = self.get(&["library", "metadata", rating_key], &[]).await?;
         Ok(c.metadata
             .iter()
             .filter(|m| m.rating_key == rating_key)
@@ -399,7 +404,7 @@ impl StreamProvider for Plex {
         match m {
             MediaRef::Movie { imdb, tmdb } => {
                 let mut out = Vec::new();
-                for key in self.find_keys(false, imdb.as_deref(), *tmdb).await? {
+                for key in self.find_keys(false, imdb.as_deref(), *tmdb, None).await? {
                     out.extend(self.item_candidates(&key).await?);
                 }
                 Ok(out)
@@ -409,17 +414,50 @@ impl StreamProvider for Plex {
                 tmdb,
                 season,
                 episode,
+                tvdb_series,
+                tvdb_episode,
             } => {
+                // The external ids only when there is a TVDB id to look for.
+                let query: &[(&str, &str)] = match tvdb_episode {
+                    Some(_) => &[("includeGuids", "1")],
+                    None => &[],
+                };
+                let guid = tvdb_episode.map(|id| format!("tvdb://{id}"));
                 let mut out = Vec::new();
-                for show in self.find_keys(true, imdb.as_deref(), *tmdb).await? {
+                for show in self
+                    .find_keys(true, imdb.as_deref(), *tmdb, *tvdb_series)
+                    .await?
+                {
                     let leaves = self
-                        .get(&["library", "metadata", &show, "allLeaves"])
+                        .get(&["library", "metadata", &show, "allLeaves"], query)
                         .await?;
-                    for ep in leaves
-                        .metadata
-                        .iter()
-                        .filter(|e| e.parent_index == Some(*season) && e.index == Some(*episode))
-                    {
+                    let by_tvdb: Vec<&Metadata> = match &guid {
+                        Some(guid) => leaves
+                            .metadata
+                            .iter()
+                            .filter(|e| e.guids.iter().any(|g| g.id.eq_ignore_ascii_case(guid)))
+                            .collect(),
+                        None => Vec::new(),
+                    };
+                    let chosen = if by_tvdb.is_empty() {
+                        leaves
+                            .metadata
+                            .iter()
+                            .filter(|e| {
+                                e.parent_index == Some(*season) && e.index == Some(*episode)
+                            })
+                            .collect()
+                    } else {
+                        for e in &by_tvdb {
+                            super::log_tvdb_match(
+                                "Plex",
+                                (*season, *episode),
+                                (e.parent_index, e.index),
+                            );
+                        }
+                        by_tvdb
+                    };
+                    for ep in chosen {
                         out.extend(self.item_candidates(&ep.rating_key).await?);
                     }
                 }
