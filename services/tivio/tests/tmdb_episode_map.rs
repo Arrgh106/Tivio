@@ -91,6 +91,13 @@ async fn merged_pilot_takes_both_parts() {
         mapped(&tmdb, 4629, &aired_s1()).await,
         [Some((1, 1)), Some((1, 1)), Some((1, 2)), Some((1, 3))]
     );
+    // The DVD-only record of the double episode (not in the aired list)
+    // maps by its own air date.
+    let dvd_double = ep(7497869, 1, 1, Some("1997-07-27"));
+    assert_eq!(
+        map_with(&tmdb, 4629, &dvd_double, &aired_s1()).await,
+        Some((1, 1))
+    );
 }
 
 /// TMDB keeps both parts on the same day: the position within the day

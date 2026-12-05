@@ -282,10 +282,14 @@ async fn streams_for_key(
             return Vec::new();
         }
     };
-    // A request by fixed id gets no request entries (yet): request links
-    // carry aired numbers, the page id has none.
-    let by_id = matches!(media, MediaRef::Episode { by_id: Some(_), .. });
-    let nothing_found = search.all_answered && !search.found() && !by_id;
+    // A request by fixed id gets the request entries of its aired numbers
+    // (`tt…:S:E`, as the request links and their status re-read them);
+    // none for an id TVDB's aired list does not hold.
+    let request_page = match media {
+        MediaRef::Episode { by_id: Some(_), .. } => search.aired_page(),
+        _ => Some((title.to_owned(), media.clone())),
+    };
+    let nothing_found = search.all_answered && !search.found();
     // Assignments come in profile order; within a source, best quality first.
     let mut streams: Vec<Value> = search
         .hits
@@ -303,7 +307,8 @@ async fn streams_for_key(
             })
         })
         .collect();
-    if nothing_found {
+    if nothing_found && let Some((title, media)) = &request_page {
+        let (title, media) = (title.as_str(), media);
         let kind = match media {
             MediaRef::Movie { .. } => ServiceKind::Radarr,
             MediaRef::Episode { .. } => ServiceKind::Sonarr,
@@ -440,9 +445,32 @@ pub(crate) struct SourceSearch {
     pub hits: Vec<(Assignment, Vec<StreamCandidate>)>,
     /// Every source answered (none failed).
     pub all_answered: bool,
+    /// A request by fixed id: the series' IMDb id and the episode's aired
+    /// numbers, when TVDB's aired list holds it ([`resolve_by_id`]).
+    pub aired: Option<(String, u32, u32)>,
 }
 
 impl SourceSearch {
+    /// The page `series/tt…:S:E` and its request of the aired numbers of a
+    /// request by fixed id ([`SourceSearch::aired`]).
+    fn aired_page(&self) -> Option<(String, MediaRef)> {
+        let (imdb, season, episode) = self.aired.clone()?;
+        let title = format!("series/{imdb}:{season}:{episode}");
+        let media = MediaRef::Episode {
+            imdb: Some(imdb),
+            tmdb: None,
+            season,
+            episode,
+            tvdb_series: None,
+            tvdb_episode: None,
+            tvdb_aired: None,
+            tvdb_previous: None,
+            tvdb_aired_ids: None,
+            by_id: None,
+        };
+        Some((title, media))
+    }
+
     /// Whether some source has the title.
     pub fn found(&self) -> bool {
         self.hits
@@ -505,15 +533,18 @@ pub(crate) async fn search_sources(
             profile.profile_index,
         )
         .await;
+    let mut aired = None;
     let answers = if matches!(media, MediaRef::Episode { by_id: Some(_), .. }) {
         // Resolved once (TVDB, episode order, TMDB); every source waits for
         // it and gets the episode in its own counting.
         let resolved = resolve_by_id(state, &assignments, &tmdb, media).shared();
-        join_all(assignments.iter().map(|a| {
+        let answers = join_all(assignments.iter().map(|a| {
             let resolved = resolved.clone();
             lookup(state, a, &tmdb, async move { resolved.await.for_source(a) })
         }))
-        .await
+        .await;
+        aired = resolved.await.aired.clone();
+        answers
     } else {
         // Looked up once, shared by the sources that match by TVDB.
         let enriched = with_tvdb_ids(state, &assignments, &tmdb, media).shared();
@@ -541,7 +572,11 @@ pub(crate) async fn search_sources(
             SourceAnswer::Failed => (a, Vec::new()),
         })
         .collect();
-    Ok(SourceSearch { hits, all_answered })
+    Ok(SourceSearch {
+        hits,
+        all_answered,
+        aired,
+    })
 }
 
 /// `media` with the TVDB ids of its series and episode (aired order, see
@@ -621,6 +656,8 @@ struct ByIdLookup {
     xtream: Option<(u32, u32)>,
     /// The TMDB id of the series (looked up for Xtream only).
     tmdb_series: Option<u64>,
+    /// The series' IMDb id and the episode's aired numbers (request entries).
+    aired: Option<(String, u32, u32)>,
 }
 
 struct SourceNumbers {
@@ -636,6 +673,7 @@ impl ByIdLookup {
             library: HashMap::new(),
             xtream: None,
             tmdb_series: None,
+            aired: None,
         }
     }
 
@@ -806,38 +844,62 @@ async fn by_id_numbers(
     let has_xtream = assignments
         .iter()
         .any(|a| a.source.kind == SourceType::Xtream);
-    if let (true, Some(e), Some(aired)) = (has_xtream, found, aired.as_deref()) {
-        let imdb = match imdb {
-            Some(imdb) => Some(imdb.clone()),
-            None => state
-                .tvdb
-                .series_info(creds, series, "eng", deadline)
-                .await
-                .ok()
-                .and_then(|info| info.imdb),
+    // The series' IMDb id: the request's, else TVDB's (request entries of
+    // the aired numbers, Xtream's TMDB mapping).
+    let imdb = match imdb {
+        Some(imdb) => Some(imdb.clone()),
+        None if found.is_some() || has_xtream => state
+            .tvdb
+            .series_info(creds, series, "eng", deadline)
+            .await
+            .ok()
+            .and_then(|info| info.imdb),
+        None => None,
+    };
+    if let (Some(imdb), Some(e)) = (&imdb, found) {
+        out.aired = Some((imdb.clone(), e.season, e.number));
+    }
+    if let (true, Some(aired)) = (has_xtream, aired.as_deref()) {
+        // A record of another order only (DVD, absolute) maps by its own
+        // air date there.
+        let own = match found {
+            Some(e) => Some(e.clone()),
+            None => {
+                let mut own = None;
+                for o in [Order::Dvd, Order::Absolute] {
+                    own = list(o)
+                        .await
+                        .and_then(|l| l.into_iter().find(|e| e.id == wanted));
+                    if own.is_some() {
+                        break;
+                    }
+                }
+                own
+            }
         };
-        let tmdb_series = match imdb {
-            Some(imdb) => tokio::time::timeout_at(
+        let tmdb_series = match (&imdb, &own) {
+            (Some(imdb), Some(_)) => tokio::time::timeout_at(
                 deadline.into(),
-                tmdb.imdb_to_tmdb(&imdb, crate::tmdb::MediaKind::Series),
+                tmdb.imdb_to_tmdb(imdb, crate::tmdb::MediaKind::Series),
             )
             .await
             .ok()
             .flatten(),
-            None => None,
+            _ => None,
         };
-        let mapped = match tmdb_series {
-            Some(t) => tokio::time::timeout_at(
+        let mapped = match (tmdb_series, &own) {
+            (Some(t), Some(e)) => tokio::time::timeout_at(
                 deadline.into(),
                 crate::tmdb_episode_map::tmdb_episode(state, t, e, aired),
             )
             .await
             .ok()
             .flatten(),
-            None => None,
+            _ => None,
         };
         out.tmdb_series = tmdb_series;
-        out.xtream = Some(mapped.unwrap_or((e.season, e.number)));
+        // Without TMDB's numbers only an aired-order episode has numbers.
+        out.xtream = mapped.or(found.map(|e| (e.season, e.number)));
     }
     out
 }

@@ -659,6 +659,7 @@ async fn available_until(
             tvdb_series,
             imdb,
             tmdb,
+            order.order,
             deadline,
         );
         match tokio::time::timeout_at(deadline.into(), xtream).await {
@@ -679,8 +680,9 @@ async fn available_until(
 
 /// The TVDB ids (aired order) of the episodes the Xtream sources of
 /// `assignments` hold, as the stream search finds them: TMDB's numbers by
-/// Root's central key ([`crate::tmdb_episode_map`]), else the aired ones.
-/// Also whether everything could be read.
+/// Root's central key ([`crate::tmdb_episode_map`]), else the aired ones;
+/// records only the displayed order `shown` has (DVD, absolute) by TMDB's
+/// numbers of their own air date. Also whether everything could be read.
 #[allow(clippy::too_many_arguments)]
 async fn xtream_available(
     state: &AppState,
@@ -690,6 +692,7 @@ async fn xtream_available(
     tvdb_series: u64,
     imdb: Option<&str>,
     tmdb: Option<u64>,
+    shown: Order,
     deadline: Instant,
 ) -> (HashSet<u64>, bool) {
     let mut seen = HashSet::new();
@@ -753,6 +756,24 @@ async fn xtream_available(
         };
         if held.contains(&mapped.unwrap_or((e.season, e.number))) {
             found.insert(e.id);
+        }
+    }
+    if let (Some(central), Order::Dvd | Order::Absolute) = (&central, shown) {
+        let aired_ids: HashSet<u64> = aired.iter().map(|e| e.id).collect();
+        match state
+            .tvdb
+            .series_episodes(creds, tvdb_series, shown.as_tvdb(), "eng", deadline)
+            .await
+        {
+            Ok(list) => {
+                for e in list.iter().filter(|e| !aired_ids.contains(&e.id)) {
+                    let mapped = crate::tmdb_episode_map::map_with(central, tmdb, e, &aired).await;
+                    if mapped.is_some_and(|n| held.contains(&n)) {
+                        found.insert(e.id);
+                    }
+                }
+            }
+            Err(_) => complete = false,
         }
     }
     (found, complete)

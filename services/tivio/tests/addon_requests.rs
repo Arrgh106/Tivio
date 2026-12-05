@@ -2843,3 +2843,81 @@ async fn live_status_keeps_the_last_state_through_short_failures() {
     );
     assert!(failed.load(Ordering::SeqCst) - failures > live::LIVE_FAILURES_KEPT.into());
 }
+
+/// TVDB knowing [`UNKNOWN`] as series 9100: aired S1E1 5001, S1E2 5002.
+async fn tvdb_for_unknown() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(ok(json!({"data": {"token": "tvdb-token"}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/search/remoteid/{UNKNOWN}")))
+        .respond_with(ok(json!({"data": [{"series": {"id": 9100}}]})))
+        .mount(&server)
+        .await;
+    let list = |eps: Value| ok(json!({"data": {"episodes": eps}, "links": {"next": null}}));
+    Mock::given(method("GET"))
+        .and(path("/series/9100/episodes/default/eng"))
+        .respond_with(list(json!([
+            {"id": 5001, "seasonNumber": 1, "number": 1, "aired": "2011-04-17"},
+            {"id": 5002, "seasonNumber": 1, "number": 2, "aired": "2011-04-24"}
+        ])))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A request by fixed id (Tivio's `meta`) for an episode no source has:
+/// the request entries of its aired numbers, as for `tt…:S:E` (the links
+/// name that page); an id TVDB's aired list does not hold gets none.
+#[tokio::test]
+async fn by_id_request_entries_use_aired_numbers() {
+    let tmdb = MockServer::start().await;
+    mount_tmdb(&tmdb).await;
+    let tvdb = tvdb_for_unknown().await;
+    let Some(url) = common::db_url("by_id_request_entries_use_aired_numbers") else {
+        return;
+    };
+    let pool = common::pool(&url).await;
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    state.tmdb = Arc::new(Tmdb::with_base_url(
+        None,
+        tmdb.uri().parse().unwrap(),
+        NetPolicy::AllowPrivate,
+    ));
+    state.tvdb = Arc::new(tivio::tvdb::Tvdb::new(
+        tvdb.uri().parse().unwrap(),
+        NetPolicy::AllowPrivate,
+    ));
+    let app = tivio::app(state, Router::new());
+    let _turn = SERVICE_LOCK.lock().await;
+    let sonarr = MockServer::start().await;
+    sonarr_without_series(&sonarr, 0, Duration::ZERO).await;
+    only_sonarr(&pool, &sonarr).await;
+    let (_, key) = requesting_profile(&url, &pool).await;
+    let set_tvdb_key = |apikey: Option<&'static str>| {
+        let pool = pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            tivio::tivio_keys::set_in(&mut conn, &KEY, tivio::tivio_keys::TVDB_APIKEY, apikey)
+                .await
+                .unwrap();
+        }
+    };
+    set_tvdb_key(Some("tvdb-key")).await;
+    let list = streams(&app, &key, "series", &format!("{UNKNOWN}:tvdb:5002")).await;
+    let dvd_only = streams(&app, &key, "series", &format!("{UNKNOWN}:tvdb:7000")).await;
+    set_tvdb_key(None).await;
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert_eq!(list[0]["title"], "Request episode 2\nGame of Thrones");
+    let episode = target_of(&list[0], &key);
+    assert_eq!(
+        (episode.k, episode.m, episode.s, episode.e),
+        (RequestKind::Episode, Some(SERIES_TMDB), Some(1), Some(2))
+    );
+    assert_eq!(episode.i, format!("series/{UNKNOWN}:1:2"));
+    assert_eq!(target_of(&list[1], &key).k, RequestKind::Season);
+    assert!(dvd_only.is_empty(), "{dvd_only:?}");
+}

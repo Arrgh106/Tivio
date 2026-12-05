@@ -1105,7 +1105,17 @@ async fn by_id_maps_through_tmdb_dates() {
     let part_1 = stream_files(&s.app, &s.key, "tt0118480:tvdb:85750").await;
     let part_2 = stream_files(&s.app, &s.key, "tt0118480:tvdb:85751").await;
     let enemy = stream_files(&s.app, &s.key, "tt0118480:tvdb:85752").await;
+    // The DVD-only double record maps by its own air date.
+    let dvd_double = stream_files(&s.app, &s.key, "tt0118480:tvdb:7497869").await;
     let (status, body) = meta(&s.app, &s.key, SG1_IMDB).await;
+    // Shown in DVD order, the double record counts as available, too.
+    tivio::series_order::set_override(&s.pool, SG1, Some(tivio::series_order::Order::Dvd))
+        .await
+        .unwrap();
+    let (dvd_status, dvd_body) = meta(&s.app, &s.key, SG1_IMDB).await;
+    tivio::series_order::set_override(&s.pool, SG1, None)
+        .await
+        .unwrap();
     set_central_tmdb_key(&s.pool, None).await;
     set_tvdb_key(&s.pool, None).await;
     tivio::series_order::forget(SG1);
@@ -1114,6 +1124,9 @@ async fn by_id_maps_through_tmdb_dates() {
     assert_eq!(enemy, ["9002.mkv"]);
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(available(&body), vec![PILOT_1, PILOT_2, ENEMY, 85753]);
+    assert_eq!(dvd_double, ["9001.mkv"]);
+    assert_eq!(dvd_status, StatusCode::OK, "{dvd_body}");
+    assert_eq!(available(&dvd_body), vec![PILOT_DVD, ENEMY, 85753]);
 }
 
 /// Without Root's TMDB key there is no TMDB mapping: Xtream gets the aired
