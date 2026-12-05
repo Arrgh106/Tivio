@@ -16,8 +16,9 @@
 //! `parentIndex`/`index`, followed by the detail request of the episode. When
 //! the search resolved the episode's TVDB id, the same `allLeaves` request
 //! asks for the episodes' external ids (`includeGuids=1`) and the episode
-//! with `tvdb://<id>` (any season) comes first. Without one, the one
-//! episode aired on TVDB's date (`originallyAvailableAt`) is it; when that
+//! with `tvdb://<id>` (any season) comes first. Without one, a double
+//! episode holding both parts is recognised by TVDB's air date
+//! (`originallyAvailableAt`) and its length (`duration`); when that
 //! is not clear either and the episode at the numbers carries another TVDB
 //! id, the copy gives nothing ([`super::pick_by_tvdb`]). Without TVDB ids,
 //! when the detail fails or runs past [`super::TVDB_STEP_TIMEOUT`], the
@@ -134,6 +135,8 @@ struct Metadata {
     /// Air date (`1997-07-27`).
     #[serde(rename = "originallyAvailableAt")]
     originally_available_at: Option<String>,
+    /// Running time in milliseconds.
+    duration: Option<u64>,
     #[serde(rename = "Guid")]
     guids: Vec<Guid>,
     #[serde(rename = "Media")]
@@ -436,6 +439,7 @@ impl StreamProvider for Plex {
                 tvdb_series,
                 tvdb_episode,
                 tvdb_aired,
+                tvdb_previous,
             } => {
                 // The external ids only when there is a TVDB id to look for.
                 let query: &[(&str, &str)] = match tvdb_episode {
@@ -456,6 +460,7 @@ impl StreamProvider for Plex {
                         let wanted = super::TvdbWanted {
                             tvdb,
                             aired: tvdb_aired.as_deref(),
+                            previous: *tvdb_previous,
                             requested: (*season, *episode),
                         };
                         let listed: Vec<super::ListedEpisode> = leaves
@@ -467,6 +472,7 @@ impl StreamProvider for Plex {
                                 episode: e.index,
                                 tvdb: tvdb_guid(&e.guids),
                                 aired: e.originally_available_at.as_deref(),
+                                duration: e.duration,
                             })
                             .collect();
                         let step = super::pick_by_tvdb(&listed, &wanted, |key| async move {

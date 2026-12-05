@@ -37,6 +37,10 @@ pub struct TvdbIds {
     pub episode: Option<u64>,
     /// TVDB's air date of the episode (`YYYY-MM-DD`), when it has one.
     pub aired: Option<String>,
+    /// TVDB's id of the episode just before it (same season, number - 1),
+    /// only when both aired on the same day: the first part of a pilot or
+    /// finale a source may hold as one double episode.
+    pub previous: Option<u64>,
 }
 
 /// The TVDB ids of the series and of its episode `season`/`episode` (aired
@@ -52,24 +56,28 @@ pub async fn lookup(
     deadline: Instant,
 ) -> Option<TvdbIds> {
     let series_id = series_id(tvdb, creds, tmdb, series, deadline).await?;
-    let found = tvdb
+    let episodes = tvdb
         .series_episodes(creds, series_id, ORDER, LANG, deadline)
         .await
-        .ok()
-        .and_then(|episodes| {
-            episodes
-                .iter()
-                .find(|e| e.season == season && e.number == episode)
-                .map(|e| (e.id, e.aired.clone()))
-        });
-    let (episode, aired) = match found {
-        Some((id, aired)) => (Some(id), aired),
-        None => (None, None),
+        .ok();
+    let at = |number: u32| {
+        episodes
+            .as_deref()?
+            .iter()
+            .find(|e| e.season == season && e.number == number)
     };
+    let found = at(episode);
+    let aired = found.and_then(|e| e.aired.clone());
+    let previous = episode
+        .checked_sub(1)
+        .and_then(at)
+        .filter(|p| aired.is_some() && p.aired == aired)
+        .map(|p| p.id);
     Some(TvdbIds {
         series: series_id,
-        episode,
+        episode: found.map(|e| e.id),
         aired,
+        previous,
     })
 }
 

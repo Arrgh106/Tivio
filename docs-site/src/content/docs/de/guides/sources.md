@@ -188,11 +188,12 @@ in DVD- oder absoluter Reihenfolge liegt, die richtige Datei.
 - **Jellyfin:** Die Folgen brauchen die TVDB-ID (`ProviderIds.Tvdb`), meist
   über das TVDB-Plugin von Jellyfin.
 - **Plex:** Die Folgen brauchen eine `tvdb://`-GUID.
-- Doppelfolgen (zwei Teile in einer Datei) und andere Folgen, die in der Quelle
-  nicht einzeln vorliegen, ordnet Tivio über das Ausstrahlungsdatum zu: Lief
-  genau eine Folge der Serie an diesem Tag, spielt Tivio sie. Ist das Datum
-  nicht eindeutig und trägt die Folge mit der angefragten Nummer eine andere
-  TVDB-ID, liefert diese Quelle keinen Stream statt einer falschen Folge.
+- Doppelfolgen (zwei Teile in einer Datei, etwa ein zweiteiliger Pilotfilm)
+  erkennt Tivio an Ausstrahlungsdatum und Länge: Die Datei lief am Tag beider
+  Teile, trägt die TVDB-ID des ersten Teils und ist mindestens 1,5-mal so lang
+  wie die übrigen Folgen der Staffel. Ist das nicht eindeutig und trägt die
+  Folge mit der angefragten Nummer eine andere TVDB-ID, liefert diese Quelle
+  keinen Stream statt einer falschen Folge.
 - Ohne hinterlegten Schlüssel, wenn die Folgen der Serie in der Quelle keine
   TVDB-IDs tragen, bei langsamem oder nicht erreichbarem TVDB und bei Xtream-
   und SMB-Quellen ordnet Tivio wie bisher über Staffel- und Folgennummer zu.

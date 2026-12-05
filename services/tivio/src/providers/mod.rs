@@ -77,6 +77,10 @@ pub enum MediaRef {
         /// the one episode of the series aired that day (a double episode
         /// holding both parts).
         tvdb_aired: Option<String>,
+        /// TVDB's id of the episode just before it when both aired the same
+        /// day (see [`crate::tvdb_match::TvdbIds::previous`]): a double
+        /// episode of the source carries this id.
+        tvdb_previous: Option<u64>,
     },
 }
 
@@ -208,6 +212,8 @@ pub(crate) struct TvdbWanted<'a> {
     pub tvdb: u64,
     /// TVDB's air date of the episode (aired order), if known.
     pub aired: Option<&'a str>,
+    /// TVDB's id of the episode before it, aired the same day.
+    pub previous: Option<u64>,
     /// Season and episode of the request.
     pub requested: (u32, u32),
 }
@@ -222,6 +228,8 @@ pub(crate) struct ListedEpisode<'a> {
     pub tvdb: Option<u64>,
     /// Its air date as the source gives it (date first: `YYYY-MM-DD…`).
     pub aired: Option<&'a str>,
+    /// Its running time in the source's unit (the same for the whole list).
+    pub duration: Option<u64>,
 }
 
 /// What the TVDB step decided for one library copy of a series.
@@ -245,8 +253,11 @@ pub(crate) enum TvdbPick {
 /// 1. Episodes carrying the TVDB id: their candidates; with none, the
 ///    numbers (as before air dates were used).
 /// 2. A series without any TVDB id in the source: the numbers.
-/// 3. Exactly one episode aired on TVDB's date of the requested episode
-///    (a double episode holding both parts): its candidates.
+/// 3. A double episode holding both parts: exactly one episode aired on
+///    TVDB's date of the requested episode, it carries the TVDB id of the
+///    episode before (aired the same day) and runs at least
+///    [`DOUBLE_LENGTH`] times the median of the other episodes of its
+///    season: its candidates.
 /// 4. Else the numbers, unless the episode at the requested numbers
 ///    carries a TVDB id (another one): then [`TvdbPick::Nothing`].
 pub(crate) async fn pick_by_tvdb<F, Fut>(
@@ -280,11 +291,14 @@ where
     if !list.iter().any(|e| e.tvdb.is_some()) {
         return Ok(TvdbPick::Numbers);
     }
-    if let Some(day) = wanted.aired.and_then(day) {
+    if let (Some(day), Some(previous)) = (wanted.aired.and_then(day), wanted.previous) {
         let mut on_day = list
             .iter()
             .filter(|e| e.aired.and_then(self::day) == Some(day));
-        if let (Some(e), None) = (on_day.next(), on_day.next()) {
+        if let (Some(e), None) = (on_day.next(), on_day.next())
+            && e.tvdb == Some(previous)
+            && is_double_length(e, list)
+        {
             let candidates = details(e.key.to_owned()).await?;
             if !candidates.is_empty() {
                 return Ok(TvdbPick::ByDate(candidates, (e.season, e.episode)));
@@ -344,6 +358,35 @@ pub(crate) fn settle_tvdb(
     }
 }
 
+/// How much longer than the median episode of its season a double episode
+/// runs at least.
+const DOUBLE_LENGTH: f64 = 1.5;
+
+/// Whether `e` runs at least [`DOUBLE_LENGTH`] times the median of the
+/// other episodes of its season in `list`; `false` without a running time
+/// of `e` or of any other episode.
+fn is_double_length(e: &ListedEpisode, list: &[ListedEpisode]) -> bool {
+    let others: Vec<u64> = list
+        .iter()
+        .filter(|o| o.season == e.season && !std::ptr::eq(*o, e))
+        .filter_map(|o| o.duration)
+        .collect();
+    match (e.duration, median(others)) {
+        (Some(d), Some(m)) => d as f64 >= DOUBLE_LENGTH * m,
+        _ => false,
+    }
+}
+
+fn median(mut values: Vec<u64>) -> Option<f64> {
+    values.sort_unstable();
+    let n = values.len();
+    match n {
+        0 => None,
+        _ if n % 2 == 1 => Some(values[n / 2] as f64),
+        _ => Some((values[n / 2 - 1] as f64 + values[n / 2] as f64) / 2.0),
+    }
+}
+
 /// The date part (`YYYY-MM-DD`) of an air date such as `1997-07-27` or
 /// `1997-07-27T00:00:00.0000000Z`.
 fn day(date: &str) -> Option<&str> {
@@ -398,7 +441,48 @@ pub fn label(source_name: &str, c: &StreamCandidate) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{day, redact_url};
+    use super::{ListedEpisode, day, is_double_length, median, redact_url};
+
+    fn ep(season: u32, duration: Option<u64>) -> ListedEpisode<'static> {
+        ListedEpisode {
+            key: "k",
+            season: Some(season),
+            episode: None,
+            tvdb: None,
+            aired: None,
+            duration,
+        }
+    }
+
+    #[test]
+    fn median_of_running_times() {
+        assert_eq!(median(vec![]), None);
+        assert_eq!(median(vec![44, 10, 50]), Some(44.0));
+        assert_eq!(median(vec![40, 44, 50, 10]), Some(42.0));
+    }
+
+    #[test]
+    fn double_length_against_the_season_median() {
+        // The double episode is the first of the list.
+        let list = [
+            ep(1, Some(97)),
+            ep(1, Some(44)),
+            ep(1, Some(43)),
+            ep(2, Some(20)),
+        ];
+        assert!(is_double_length(&list[0], &list));
+        assert!(!is_double_length(&list[1], &list));
+        // 1.5 x 44 = 66: exactly enough, a bit less is not.
+        let edge = [ep(1, Some(66)), ep(1, Some(44))];
+        assert!(is_double_length(&edge[0], &edge));
+        let short = [ep(1, Some(65)), ep(1, Some(44))];
+        assert!(!is_double_length(&short[0], &short));
+        // Without a running time, or without others in the season: no.
+        let unknown = [ep(1, None), ep(1, Some(44))];
+        assert!(!is_double_length(&unknown[0], &unknown));
+        let alone = [ep(1, Some(97)), ep(2, Some(44))];
+        assert!(!is_double_length(&alone[0], &alone));
+    }
 
     #[test]
     fn day_takes_the_date_part() {

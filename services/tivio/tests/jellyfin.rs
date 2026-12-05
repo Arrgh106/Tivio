@@ -86,6 +86,7 @@ fn episode() -> MediaRef {
         tvdb_series: None,
         tvdb_episode: None,
         tvdb_aired: None,
+        tvdb_previous: None,
     }
 }
 
@@ -578,6 +579,7 @@ fn aired_s2e4(tvdb_series: Option<u64>, tvdb_episode: Option<u64>) -> MediaRef {
         tvdb_series,
         tvdb_episode,
         tvdb_aired: None,
+        tvdb_previous: None,
     }
 }
 
@@ -725,6 +727,7 @@ async fn series_found_by_tvdb_series_id() {
         tvdb_series,
         tvdb_episode: None,
         tvdb_aired: None,
+        tvdb_previous: None,
     };
     let p = provider(&server);
     assert_eq!(p.streams(&other_ids(Some(81189))).await.unwrap().len(), 1);
@@ -842,32 +845,36 @@ async fn tvdb_limit_is_shared_by_library_copies() {
     assert_eq!(sources, [true, false], "{c:?}");
 }
 
-// --- Doppelfolgen: Zuordnung über das TVDB-Ausstrahlungsdatum ----------------
+// --- Doppelfolgen: Zuordnung über Ausstrahlungsdatum und Länge -------------
 
-const DOUBLE: &str = "aaaaaaaa000000000000000000000101";
-const ENEMY: &str = "aaaaaaaa000000000000000000000102";
-
-/// One episode of season 1 as Jellyfin lists it; `source` adds a file.
-fn sg1_item(
-    id: &str,
+/// One episode of season 1 in the library; `file` names its media source.
+#[derive(Clone, Copy)]
+struct Ep {
+    id: &'static str,
     number: u32,
-    tvdb: Option<&str>,
-    premiere: Option<&str>,
-    source: Option<&str>,
-) -> serde_json::Value {
+    tvdb: Option<&'static str>,
+    premiere: &'static str,
+    minutes: Option<u64>,
+    file: &'static str,
+}
+
+/// The item of `ep` as the light list (`file` false) or a detail and the
+/// season list (`file` true) give it.
+fn s1_item(ep: &Ep, file: bool) -> serde_json::Value {
     let mut item = serde_json::json!({
-        "Name": "Folge", "ServerId": "srv", "Id": id, "Type": "Episode",
-        "IndexNumber": number, "ParentIndexNumber": 1, "ProviderIds": {}
+        "Name": "Folge", "ServerId": "srv", "Id": ep.id, "Type": "Episode",
+        "IndexNumber": ep.number, "ParentIndexNumber": 1, "ProviderIds": {},
+        "PremiereDate": format!("{}T00:00:00.0000000Z", ep.premiere)
     });
-    if let Some(tvdb) = tvdb {
+    if let Some(tvdb) = ep.tvdb {
         item["ProviderIds"]["Tvdb"] = tvdb.into();
     }
-    if let Some(premiere) = premiere {
-        item["PremiereDate"] = premiere.into();
+    if let Some(minutes) = ep.minutes {
+        item["RunTimeTicks"] = (minutes * 600_000_000).into();
     }
-    if let Some(source) = source {
+    if file {
         item["MediaSources"] = serde_json::json!([{
-            "Protocol": "File", "Id": source, "Path": format!("/data/Serien/{source}.mkv"),
+            "Protocol": "File", "Id": ep.file, "Path": format!("/data/Serien/{}.mkv", ep.file),
             "Type": "Default", "Container": "mkv", "Size": 1000,
             "MediaStreams": [{"Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080, "Index": 0}]
         }]);
@@ -879,10 +886,8 @@ fn items(items: Vec<serde_json::Value>) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(serde_json::json!({ "Items": items }))
 }
 
-/// Jellyfin in DVD order: the pilot is one double episode S1E1 (TVDB id of
-/// part 1, aired 1997-07-27), S1E2 is "The Enemy Within" (aired S1E3).
-/// `double_date`/`enemy_date`/`enemy_tvdb` vary the library.
-async fn sg1_server(double_date: &str, enemy_tvdb: Option<&str>, enemy_date: &str) -> MockServer {
+/// Season 1 of the show holding `eps` (light list once, details, season).
+async fn s1_server(eps: &[Ep]) -> MockServer {
     let server = MockServer::start().await;
     scan_mock()
         .respond_with(json("library_page.json"))
@@ -891,50 +896,69 @@ async fn sg1_server(double_date: &str, enemy_tvdb: Option<&str>, enemy_date: &st
     Mock::given(method("GET"))
         .and(path(format!("/Shows/{SHOW}/Episodes")))
         .and(query_param_is_missing("season"))
-        .respond_with(items(vec![
-            sg1_item(DOUBLE, 1, Some("1001"), Some(double_date), None),
-            sg1_item(ENEMY, 2, enemy_tvdb, Some(enemy_date), None),
-        ]))
+        .respond_with(items(eps.iter().map(|e| s1_item(e, false)).collect()))
         .expect(1)
         .mount(&server)
         .await;
-    episode_detail_mock(DOUBLE)
-        .respond_with(items(vec![sg1_item(
-            DOUBLE,
-            1,
-            Some("1001"),
-            None,
-            Some("double"),
-        )]))
-        .mount(&server)
-        .await;
-    episode_detail_mock(ENEMY)
-        .respond_with(items(vec![sg1_item(ENEMY, 2, None, None, Some("enemy"))]))
-        .mount(&server)
-        .await;
+    for ep in eps {
+        episode_detail_mock(ep.id)
+            .respond_with(items(vec![s1_item(ep, true)]))
+            .mount(&server)
+            .await;
+    }
     Mock::given(method("GET"))
         .and(path(format!("/Shows/{SHOW}/Episodes")))
         .and(query_param("season", "1"))
-        .respond_with(items(vec![
-            sg1_item(DOUBLE, 1, Some("1001"), None, Some("double")),
-            sg1_item(ENEMY, 2, enemy_tvdb, None, Some("enemy")),
-        ]))
+        .respond_with(items(eps.iter().map(|e| s1_item(e, true)).collect()))
         .mount(&server)
         .await;
     server
 }
 
-/// Pilot part 2 as the request numbers it (aired S1E2, TVDB 1002).
-fn pilot_part_2(aired: Option<&str>) -> MediaRef {
+/// Stargate SG-1 in DVD order: the pilot is one double episode S1E1 (TVDB
+/// id of part 1, 97 minutes), S1E2 "The Enemy Within" is aired S1E3.
+const DOUBLE: Ep = Ep {
+    id: "aaaaaaaa000000000000000000000101",
+    number: 1,
+    tvdb: Some("1001"),
+    premiere: "1997-07-27",
+    minutes: Some(97),
+    file: "double",
+};
+const ENEMY: Ep = Ep {
+    id: "aaaaaaaa000000000000000000000102",
+    number: 2,
+    tvdb: Some("1003"),
+    premiere: "1997-08-01",
+    minutes: Some(44),
+    file: "enemy",
+};
+const EMANCIPATION: Ep = Ep {
+    id: "aaaaaaaa000000000000000000000103",
+    number: 3,
+    tvdb: Some("1004"),
+    premiere: "1997-08-08",
+    minutes: Some(43),
+    file: "emancipation",
+};
+
+/// Season 1 episode `episode` as the request numbers it (aired order).
+fn s1_request(episode: u32, tvdb: u64, aired: Option<&str>, previous: Option<u64>) -> MediaRef {
     MediaRef::Episode {
         imdb: Some("tt0903747".into()),
         tmdb: None,
         season: 1,
-        episode: 2,
+        episode,
         tvdb_series: None,
-        tvdb_episode: Some(1002),
+        tvdb_episode: Some(tvdb),
         tvdb_aired: aired.map(str::to_owned),
+        tvdb_previous: previous,
     }
+}
+
+/// Pilot part 2 (aired S1E2, TVDB 1002; part 1 is 1001, same day).
+fn pilot_part_2() -> MediaRef {
+    s1_request(2, 1002, Some("1997-07-27"), Some(1001))
 }
 
 fn sources(c: &[StreamCandidate]) -> Vec<String> {
@@ -949,45 +973,55 @@ fn sources(c: &[StreamCandidate]) -> Vec<String> {
         .collect()
 }
 
-/// Part 2 of the pilot has no item of its own: the one episode aired on its
-/// date, the double episode S1E1, is it, not S1E2 by numbers.
+/// Part 2 of the pilot has no item of its own: the double episode S1E1
+/// (aired that day, part 1's id, more than 1.5 x the season's median
+/// length) is it, not S1E2 by numbers.
 #[tokio::test]
-async fn double_episode_found_by_air_date() {
-    let server = sg1_server(
-        "1997-07-27T00:00:00.0000000Z",
-        Some("1003"),
-        "1997-08-01T00:00:00.0000000Z",
-    )
-    .await;
-    let c = provider(&server)
-        .streams(&pilot_part_2(Some("1997-07-27")))
-        .await
-        .unwrap();
+async fn double_episode_found_by_air_date_and_length() {
+    let server = s1_server(&[DOUBLE, ENEMY, EMANCIPATION]).await;
+    let c = provider(&server).streams(&pilot_part_2()).await.unwrap();
     assert_eq!(sources(&c), ["double"]);
 }
 
-/// Two episodes aired on the date, or no date at all: the episode at the
-/// numbers carries another TVDB id, so nothing is delivered (no wrong file).
+/// Not clearly the double episode: the episode at the numbers carries
+/// another TVDB id, so nothing is delivered (no wrong file).
 #[tokio::test]
-async fn ambiguous_date_with_other_id_at_numbers_gives_nothing() {
-    for (case, enemy_date, aired) in [
+async fn unclear_double_episode_with_other_id_at_numbers_gives_nothing() {
+    let same_day = Ep {
+        premiere: "1997-07-27",
+        ..ENEMY
+    };
+    let short = Ep {
+        minutes: Some(50),
+        ..DOUBLE
+    };
+    let no_length = Ep {
+        minutes: None,
+        ..DOUBLE
+    };
+    let cases = [
+        ("zwei am Datum", [DOUBLE, same_day], pilot_part_2()),
         (
-            "zwei am Datum",
-            "1997-07-27T00:00:00.0000000Z",
-            Some("1997-07-27"),
+            "kein Datum",
+            [DOUBLE, ENEMY],
+            s1_request(2, 1002, None, Some(1001)),
         ),
-        ("kein Datum", "1997-08-01T00:00:00.0000000Z", None),
         (
             "Datum unbekannt",
-            "1997-08-01T00:00:00.0000000Z",
-            Some("1990-01-01"),
+            [DOUBLE, ENEMY],
+            s1_request(2, 1002, Some("1990-01-01"), Some(1001)),
         ),
-    ] {
-        let server = sg1_server("1997-07-27T00:00:00.0000000Z", Some("1003"), enemy_date).await;
-        let c = provider(&server)
-            .streams(&pilot_part_2(aired))
-            .await
-            .unwrap();
+        (
+            "ohne Vorgänger am selben Tag",
+            [DOUBLE, ENEMY],
+            s1_request(2, 1002, Some("1997-07-27"), None),
+        ),
+        ("zu kurz", [short, ENEMY], pilot_part_2()),
+        ("ohne Laufzeit", [no_length, ENEMY], pilot_part_2()),
+    ];
+    for (case, eps, request) in cases {
+        let server = s1_server(&eps).await;
+        let c = provider(&server).streams(&request).await.unwrap();
         assert!(c.is_empty(), "{case}: {c:?}");
     }
 }
@@ -996,15 +1030,61 @@ async fn ambiguous_date_with_other_id_at_numbers_gives_nothing() {
 /// complete): the numbers still decide when the date does not.
 #[tokio::test]
 async fn episode_without_own_tvdb_id_still_goes_by_numbers() {
-    let server = sg1_server(
-        "1997-07-27T00:00:00.0000000Z",
-        None,
-        "1997-07-27T00:00:00.0000000Z",
-    )
-    .await;
+    let fresh = Ep {
+        tvdb: None,
+        premiere: "1997-07-27",
+        ..ENEMY
+    };
+    let server = s1_server(&[DOUBLE, fresh]).await;
+    let c = provider(&server).streams(&pilot_part_2()).await.unwrap();
+    assert_eq!(sources(&c), ["enemy"]);
+}
+
+/// The episode carrying the requested id wins, even though the double
+/// episode (part 1's id, long) aired on the requested day too.
+#[tokio::test]
+async fn tvdb_id_beats_a_double_episode_on_the_date() {
+    let server = s1_server(&[DOUBLE, ENEMY, EMANCIPATION]).await;
     let c = provider(&server)
-        .streams(&pilot_part_2(Some("1997-07-27")))
+        .streams(&s1_request(3, 1003, Some("1997-07-27"), Some(1001)))
         .await
         .unwrap();
     assert_eq!(sources(&c), ["enemy"]);
+}
+
+/// A season released at once (every episode the same day): the library
+/// holds only some episodes, the requested S1E3 is missing. It is not
+/// taken for a double episode; the numbers find nothing.
+#[tokio::test]
+async fn binge_release_is_no_double_episode() {
+    let binge = |id, number, tvdb, file| Ep {
+        id,
+        number,
+        tvdb: Some(tvdb),
+        premiere: "2020-03-01",
+        minutes: Some(50),
+        file,
+    };
+    let e1 = binge("bbbbbbbb000000000000000000000201", 1, "2001", "b1");
+    let e2 = binge("bbbbbbbb000000000000000000000202", 2, "2002", "b2");
+    let e4 = binge("bbbbbbbb000000000000000000000204", 4, "2004", "b4");
+    let request = s1_request(3, 2003, Some("2020-03-01"), Some(2002));
+    for (case, eps) in [("nur E01", vec![e1]), ("E01, E02, E04", vec![e1, e2, e4])] {
+        let server = s1_server(&eps).await;
+        let c = provider(&server).streams(&request).await.unwrap();
+        assert!(c.is_empty(), "{case}: {c:?}");
+    }
+    // Only E02 aired that day: it carries the id before S1E3 but has a
+    // normal length.
+    let e1 = Ep {
+        premiere: "2020-02-23",
+        ..e1
+    };
+    let e4 = Ep {
+        premiere: "2020-03-08",
+        ..e4
+    };
+    let server = s1_server(&[e1, e2, e4]).await;
+    let c = provider(&server).streams(&request).await.unwrap();
+    assert!(c.is_empty(), "normale Länge: {c:?}");
 }

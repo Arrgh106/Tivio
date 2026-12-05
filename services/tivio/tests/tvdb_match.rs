@@ -65,7 +65,7 @@ async fn tvdb_server(list_delay: Duration, lists: u64) -> MockServer {
             ResponseTemplate::new(200)
                 .set_body_json(json!({"data": {"episodes": [
                     {"id": 5001, "seasonNumber": 1, "number": 1, "absoluteNumber": 1},
-                    {"id": 5002, "seasonNumber": 1, "number": 2, "absoluteNumber": 2},
+                    {"id": 5002, "seasonNumber": 1, "number": 2, "absoluteNumber": 2, "aired": "2011-05-01"},
                     {"id": 5003, "seasonNumber": 1, "number": 3, "absoluteNumber": 3, "aired": "2011-05-01"},
                     {"id": 5100, "seasonNumber": 0, "number": 1}
                 ]}, "links": {"next": null}}))
@@ -244,8 +244,9 @@ async fn deadline_gives_none_without_waiting() {
 }
 
 /// `lookup` also gives the series when TVDB has no such episode (the
-/// sources can still find the series by it), and the air date of a found
-/// episode (for a source whose episodes lack its TVDB id).
+/// sources can still find the series by it), the air date of a found
+/// episode and the id of the episode before when it aired the same day
+/// (for a source holding both as one double episode).
 #[tokio::test]
 async fn lookup_keeps_the_series_without_the_episode() {
     let tv = tvdb_server(Duration::ZERO, 1).await;
@@ -258,6 +259,17 @@ async fn lookup_keeps_the_series_without_the_episode() {
             series: TVDB,
             episode: Some(5003),
             aired: Some("2011-05-01".into()),
+            previous: Some(5002),
+        })
+    );
+    // The episode before has no air date: no first part of a double.
+    assert_eq!(
+        lookup(&t, &creds(), &s, both(), 1, 2, soon()).await,
+        Some(TvdbIds {
+            series: TVDB,
+            episode: Some(5002),
+            aired: Some("2011-05-01".into()),
+            previous: None,
         })
     );
     assert_eq!(
@@ -266,6 +278,7 @@ async fn lookup_keeps_the_series_without_the_episode() {
             series: TVDB,
             episode: None,
             aired: None,
+            previous: None,
         })
     );
 }

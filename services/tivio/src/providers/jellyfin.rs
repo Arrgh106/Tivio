@@ -9,8 +9,9 @@
 //! `GET /Shows/{seriesId}/Episodes?season=N`, matched on `IndexNumber`. When
 //! the search resolved the episode's TVDB id, the episode carrying it
 //! (`ProviderIds.Tvdb`, any season) comes first: a light list of all
-//! episodes, then the detail request of the match. Without one, the one
-//! episode aired on TVDB's date (`PremiereDate`) is it; when that is not
+//! episodes, then the detail request of the match. Without one, a double
+//! episode holding both parts is recognised by TVDB's air date
+//! (`PremiereDate`) and its length (`RunTimeTicks`); when that is not
 //! clear either and the episode at the numbers carries another TVDB id,
 //! the copy gives nothing ([`super::pick_by_tvdb`]). Without TVDB ids in
 //! the library, on an error or past [`super::TVDB_STEP_TIMEOUT`] the
@@ -175,6 +176,8 @@ struct Item {
     /// Air date (`1997-07-27T00:00:00.0000000Z`); part of every item, no
     /// `fields` value needed.
     premiere_date: Option<String>,
+    /// Running time in ticks of 100 ns; part of every item as well.
+    run_time_ticks: Option<u64>,
     media_sources: Vec<MediaSource>,
 }
 
@@ -284,6 +287,7 @@ impl Jellyfin {
                     episode: i.index_number,
                     tvdb: i.tvdb(),
                     aired: i.premiere_date.as_deref(),
+                    duration: i.run_time_ticks,
                 })
                 .collect();
             super::pick_by_tvdb(&listed, wanted, |id| async move {
@@ -408,6 +412,7 @@ impl StreamProvider for Jellyfin {
                 tvdb_series,
                 tvdb_episode,
                 tvdb_aired,
+                tvdb_previous,
             } => {
                 let requested = (*season, *episode);
                 // One limit for the TVDB requests of all library copies.
@@ -422,6 +427,7 @@ impl StreamProvider for Jellyfin {
                         let wanted = super::TvdbWanted {
                             tvdb,
                             aired: tvdb_aired.as_deref(),
+                            previous: *tvdb_previous,
                             requested,
                         };
                         if let Some(found) =

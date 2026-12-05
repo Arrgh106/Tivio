@@ -169,6 +169,7 @@ pub fn parse_id(kind: &str, id: &str) -> Option<MediaRef> {
             tvdb_series: None,
             tvdb_episode: None,
             tvdb_aired: None,
+            tvdb_previous: None,
         }),
         _ => None,
     }
@@ -518,6 +519,7 @@ async fn with_tvdb_ids(
         tvdb_series: Some(found.series),
         tvdb_episode: found.episode,
         tvdb_aired: found.aired,
+        tvdb_previous: found.previous,
     }
 }
 
@@ -961,6 +963,7 @@ mod tests {
             tvdb_series: None,
             tvdb_episode: None,
             tvdb_aired: None,
+            tvdb_previous: None,
         })
     }
 
