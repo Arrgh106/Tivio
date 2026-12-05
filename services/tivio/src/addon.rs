@@ -889,33 +889,34 @@ async fn by_id_numbers(
             }
         };
         use crate::tmdb_episode_map::Mapping;
-        // `Err`: TMDB too slow (unclear), `Ok(None)`: no TMDB series.
+        // `Err`: TMDB failed or too slow, `Ok(None)`: no TMDB series.
         let tmdb_series = match (&imdb, &own) {
             (Some(imdb), Some(_)) => tokio::time::timeout_at(
                 deadline.into(),
-                tmdb.imdb_to_tmdb(imdb, crate::tmdb::MediaKind::Series),
+                tmdb.imdb_to_tmdb_checked(imdb, crate::tmdb::MediaKind::Series),
             )
             .await
-            .map_err(|_| ()),
+            .map_err(|_| ())
+            .and_then(|found| found.map_err(|_| ())),
             _ => Ok(None),
         };
         let mapping = match (tmdb_series, &own) {
-            (Err(()), _) => Mapping::Unclear,
+            (Err(()), _) => Mapping::Failed,
             (Ok(Some(t)), Some(e)) => tokio::time::timeout_at(
                 deadline.into(),
                 crate::tmdb_episode_map::tmdb_episode(state, t, e, aired),
             )
             .await
-            .unwrap_or(Mapping::Unclear),
+            .unwrap_or(Mapping::Failed),
             _ => Mapping::NoMapping,
         };
         out.tmdb_series = tmdb_series.ok().flatten();
         // The aired numbers only without TMDB to compare, and only for an
-        // aired-order episode; an unclear match gives none.
+        // aired-order episode; an unclear match or a failure gives none.
         out.xtream = match mapping {
             Mapping::Mapped(numbers) => Some(numbers),
             Mapping::NoMapping => found.map(|e| (e.season, e.number)),
-            Mapping::Unclear => None,
+            Mapping::Unclear | Mapping::Failed => None,
         };
     }
     out

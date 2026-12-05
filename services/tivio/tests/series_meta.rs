@@ -18,7 +18,9 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, Source, SourceType};
-use tivio::series_meta::{FAILURE_TTL, SeriesKey, cached_for, forget_key, video_id};
+use tivio::series_meta::{
+    FAILURE_TTL, SeriesKey, available_cached_for, cached_for, forget_key, video_id,
+};
 use tivio::tivio_keys::{self, TVDB_APIKEY, TVDB_PIN};
 use tower::ServiceExt;
 use wiremock::matchers::{method, path, query_param};
@@ -1237,4 +1239,95 @@ async fn by_id_unclear_tmdb_gives_no_xtream_stream() {
         assert!(enemy.is_empty(), "{case}: {enemy:?}");
         assert!(elapsed < Duration::from_secs(3), "{case}: {elapsed:?}");
     }
+}
+
+/// TMDB fails on the IMDb lookup of the series: no Xtream stream (not the
+/// aired numbers, as if TMDB knew no such series).
+#[tokio::test]
+async fn by_id_tmdb_lookup_failure_gives_no_xtream_stream() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    // The first lookup (the resolution's) fails; Xtream's own one later
+    // finds the series, so only the resolution keeps it from playing.
+    let tmdb = tmdb_sg1_as(4703, json!([]), Duration::ZERO).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/find/{SG1_IMDB}")))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&tmdb)
+        .await;
+    let xtream = xtream_sg1_as(4703).await;
+    let tmdb_url = format!("{}/", tmdb.uri());
+    let add = |pool: PgPool, owner| async move { add_xtream(&pool, owner, &xtream).await };
+    let Some(s) = setup_bare(
+        "by_id_tmdb_lookup_failure_gives_no_xtream_stream",
+        &tvdb,
+        &tmdb_url,
+        None,
+        add,
+    )
+    .await
+    else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    set_central_tmdb_key(&s.pool, Some("central-key")).await;
+    let enemy = stream_files(&s.app, &s.key, "tt0118480:tvdb:85752").await;
+    set_central_tmdb_key(&s.pool, None).await;
+    set_tvdb_key(&s.pool, None).await;
+    tivio::series_order::forget(SG1);
+    assert!(enemy.is_empty(), "{enemy:?}");
+}
+
+/// TMDB fails on the season list while the meta is built: Xtream's
+/// episodes are not available, and that is kept briefly only (not the
+/// six hours of a complete availability).
+#[tokio::test]
+async fn meta_tmdb_failure_keeps_xtream_availability_briefly() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/find/{SG1_IMDB}")))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"tv_results": [{"id": 4704}]})),
+        )
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/4704/season/1"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&tmdb)
+        .await;
+    let xtream = xtream_sg1_as(4704).await;
+    let tmdb_url = format!("{}/", tmdb.uri());
+    let add = |pool: PgPool, owner| async move { add_xtream(&pool, owner, &xtream).await };
+    let Some(s) = setup_bare(
+        "meta_tmdb_failure_keeps_xtream_availability_briefly",
+        &tvdb,
+        &tmdb_url,
+        None,
+        add,
+    )
+    .await
+    else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    set_central_tmdb_key(&s.pool, Some("central-key")).await;
+    let (status, body) = meta(&s.app, &s.key, SG1_IMDB).await;
+    let kept = available_cached_for(
+        SG1,
+        ProfileRef {
+            user_id: s.owner,
+            profile_index: 1,
+        },
+    );
+    set_central_tmdb_key(&s.pool, None).await;
+    set_tvdb_key(&s.pool, None).await;
+    tivio::series_order::forget(SG1);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(available(&body), Vec::<u64>::new());
+    assert!(kept.is_some_and(|d| d <= FAILURE_TTL), "{kept:?}");
 }

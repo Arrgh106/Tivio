@@ -244,3 +244,20 @@ async fn binge_count_mismatch_is_unclear() {
         assert_eq!(map_with(&tmdb, 4635, e, &list).await, Mapping::Unclear);
     }
 }
+
+/// TMDB fails on the season list: a failure, not an unclear match.
+#[tokio::test]
+async fn season_list_failure_is_failed() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/4636/season/1"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let tmdb = tmdb_at(&server, Some("K"));
+    let list = aired_s1();
+    assert_eq!(
+        map_with(&tmdb, 4636, &list[2], &list).await,
+        Mapping::Failed
+    );
+}

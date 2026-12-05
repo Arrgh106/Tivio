@@ -7,8 +7,8 @@
 //! same day, else a day either way (time zones); see [`pick`]. A pilot TMDB
 //! holds as one episode takes both TVDB parts (they aired the same day).
 //! Only without TMDB to compare ([`Mapping::NoMapping`]) the caller uses
-//! the aired numbers; an unclear match or a TMDB failure gives none
-//! ([`Mapping::Unclear`]).
+//! the aired numbers; an unclear match ([`Mapping::Unclear`]) or a TMDB
+//! failure ([`Mapping::Failed`]) gives none.
 //!
 //! Season lists are kept for a day, a failure for [`FAILURE_TTL`]. The key
 //! is part of TMDB's request URL only and never reaches logs.
@@ -52,9 +52,12 @@ pub enum Mapping {
     /// TMDB series, or TMDB has no such season. The aired numbers count.
     NoMapping,
     /// TMDB answered but the episode is not clearly one of its own (no or
-    /// several on its day, no air date), or TMDB failed or was too slow:
-    /// no numbers at all (a missing stream beats a wrong episode).
+    /// several on its day, no air date): no numbers at all (a missing
+    /// stream beats a wrong episode).
     Unclear,
+    /// TMDB failed or was too slow: no numbers either, and whoever caches
+    /// the outcome keeps it only briefly.
+    Failed,
 }
 
 /// The TMDB `(season, episode)` of the TVDB episode `ep` (an aired-order
@@ -82,7 +85,7 @@ pub async fn map_with(
 ) -> Mapping {
     let Some(season) = season_list(tmdb, tmdb_series, ep.season).await else {
         return if tmdb.enabled() {
-            Mapping::Unclear
+            Mapping::Failed
         } else {
             Mapping::NoMapping
         };

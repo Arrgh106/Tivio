@@ -189,7 +189,20 @@ impl ScopedTmdb {
     /// TMDB id of the movie/series with this IMDb id. `None` without API key,
     /// for unknown ids and on any failure (failures are not cached).
     pub async fn imdb_to_tmdb(&self, imdb: &str, kind: MediaKind) -> Option<u64> {
-        let api_key = self.key.as_deref()?;
+        self.imdb_to_tmdb_checked(imdb, kind).await.ok().flatten()
+    }
+
+    /// [`ScopedTmdb::imdb_to_tmdb`] that tells a failure (TMDB unreachable,
+    /// an error status, an unreadable answer, a key TMDB does not accept)
+    /// from "TMDB knows no such title" (`Ok(None)`, also without API key).
+    pub async fn imdb_to_tmdb_checked(
+        &self,
+        imdb: &str,
+        kind: MediaKind,
+    ) -> Result<Option<u64>, LookupFailed> {
+        let Some(api_key) = self.key.as_deref() else {
+            return Ok(None);
+        };
         self.tmdb.imdb_to_tmdb(api_key, imdb, kind).await
     }
 
@@ -219,6 +232,10 @@ impl ScopedTmdb {
         self.tmdb.season_episodes(api_key, tmdb, season).await
     }
 }
+
+/// A TMDB lookup failed (not: TMDB does not know the title).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LookupFailed;
 
 /// One episode of a TMDB season.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,12 +508,17 @@ impl Tmdb {
         }
     }
 
-    async fn imdb_to_tmdb(&self, key: &str, imdb: &str, kind: MediaKind) -> Option<u64> {
+    async fn imdb_to_tmdb(
+        &self,
+        key: &str,
+        imdb: &str,
+        kind: MediaKind,
+    ) -> Result<Option<u64>, LookupFailed> {
         let cache_key = (imdb.to_ascii_lowercase(), kind);
         if let Some(hit) = self.cache.lock().unwrap().get(&cache_key, Instant::now()) {
-            return hit;
+            return Ok(hit);
         }
-        let found = self.find(key, imdb, kind).await.ok()?;
+        let found = self.find(key, imdb, kind).await.map_err(|_| LookupFailed)?;
         let ttl = if found.is_some() {
             POSITIVE_TTL
         } else {
@@ -506,7 +528,7 @@ impl Tmdb {
             .lock()
             .unwrap()
             .insert(cache_key, found, ttl, Instant::now());
-        Some(found).flatten()
+        Ok(found)
     }
 
     /// Cached in the id cache under `("tvdb:{tmdb}", Series)`.

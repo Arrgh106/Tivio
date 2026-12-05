@@ -237,6 +237,14 @@ pub fn cached_for(series_key: &SeriesKey, tvdb_lang: &str) -> Option<Duration> {
     with_cache(&META, |c| c.remaining(&key, Instant::now()))
 }
 
+/// How much longer the availability of a series for `profile` stays
+/// cached; `None` when it is not (for checks and tests).
+pub fn available_cached_for(tvdb_series: u64, profile: ProfileRef) -> Option<Duration> {
+    with_cache(&AVAILABLE, |c| {
+        c.remaining(&(tvdb_series, profile), Instant::now())
+    })
+}
+
 // --- meta -------------------------------------------------------------------
 
 /// The `{"meta": …}` answer for a series as `profile` gets it (see the
@@ -718,7 +726,11 @@ async fn xtream_available(
         .await;
     let tmdb = match (tmdb, imdb) {
         (Some(t), _) => Some(t),
-        (None, Some(imdb)) => scoped.imdb_to_tmdb(imdb, MediaKind::Series).await,
+        (None, Some(imdb)) => match scoped.imdb_to_tmdb_checked(imdb, MediaKind::Series).await {
+            Ok(found) => found,
+            // TMDB failed: nothing is known, kept briefly.
+            Err(_) => return (found, false),
+        },
         (None, None) => None,
     };
     let Some(tmdb) = tmdb else {
@@ -752,12 +764,17 @@ async fn xtream_available(
     let central = crate::tmdb_episode_map::central_tmdb(state).await;
     for e in &aired {
         // As the stream search: aired numbers only without TMDB to
-        // compare, none for an unclear match.
+        // compare, none for an unclear match or a failure (which keeps
+        // the set briefly only).
         let numbers = match &central {
             Some(t) => match crate::tmdb_episode_map::map_with(t, tmdb, e, &aired).await {
                 Mapping::Mapped(n) => Some(n),
                 Mapping::NoMapping => Some((e.season, e.number)),
                 Mapping::Unclear => None,
+                Mapping::Failed => {
+                    complete = false;
+                    None
+                }
             },
             None => Some((e.season, e.number)),
         };
@@ -775,6 +792,7 @@ async fn xtream_available(
             Ok(list) => {
                 for e in list.iter().filter(|e| !aired_ids.contains(&e.id)) {
                     let mapped = crate::tmdb_episode_map::map_with(central, tmdb, e, &aired).await;
+                    complete &= mapped != Mapping::Failed;
                     if matches!(mapped, Mapping::Mapped(n) if held.contains(&n)) {
                         found.insert(e.id);
                     }
