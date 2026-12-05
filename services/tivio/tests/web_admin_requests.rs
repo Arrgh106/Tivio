@@ -1055,7 +1055,8 @@ async fn key_field_shows_only_the_last_four() {
     assert!(radarr.contains("data-secret-tail>wxyz<"), "{radarr}");
     assert!(radarr.contains(r#"name="k:radarr""#), "{radarr}");
     assert!(radarr.contains(r#"maxlength="1000""#), "{radarr}");
-    assert!(!html.contains("abcd"), "{html}");
+    // The whole key and its head never show (profile ids may contain "abcd").
+    assert!(!html.contains("abcdGEHEIM"), "{html}");
     assert!(!html.contains("GEHEIM"), "{html}");
     // The key of a service is required: it can be changed, not removed
     // (removing the service is its own action).
