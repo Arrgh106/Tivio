@@ -1359,6 +1359,13 @@ async fn page_has_three_tabs_with_anchors() {
         TVDB_PIN,
     ] {
         assert!(access.contains(&format!(r#"name="k:{key}""#)), "{key}");
+        // As long as the server takes a key.
+        assert!(
+            access.contains(&format!(
+                r#"name="k:{key}" value="" autocomplete="off" spellcheck="false" maxlength="8192""#
+            )),
+            "{key}"
+        );
     }
     assert!(access.find(">IntroDB</h3>").unwrap() < access.find(TVDB_HEAD).unwrap());
     assert!(!access.contains(r#"name="f:"#), "{access}");

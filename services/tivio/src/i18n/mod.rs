@@ -865,6 +865,7 @@ pub struct Texts {
     pub requests_col_account: &'static str,
     pub requests_key_unusable: &'static str,
     pub requests_key_new_address: &'static str,
+    pub requests_key_again: &'static str,
     /// Root's page „Integrationen“ (`{written}`, `{keys}`, `{n}`: counts).
     pub nav_admin_integrations: &'static str,
     pub integrations_title: &'static str,

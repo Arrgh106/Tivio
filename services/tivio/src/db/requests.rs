@@ -278,15 +278,44 @@ pub async fn save_request_service(
     kind: ServiceKind,
     update: ServiceUpdate,
 ) -> Result<(), Error> {
+    save_request_services(db, secret, public_url, actor, vec![(kind, update)]).await
+}
+
+/// Saves several services as [`save_request_service`] does each, in one
+/// transaction: all of them or (on any error) none.
+pub async fn save_request_services(
+    db: &PgPool,
+    secret: &[u8; 32],
+    public_url: &str,
+    actor: &Actor,
+    updates: Vec<(ServiceKind, ServiceUpdate)>,
+) -> Result<(), Error> {
     if !actor.is_root() {
         return Err(Error::Forbidden);
     }
+    let mut tx = db.begin().await?;
+    for (kind, update) in updates {
+        save_service_in(&mut tx, secret, actor, kind, update).await?;
+    }
+    let holders = right_holders(&mut tx).await?;
+    sync_addon_rows(&mut tx, public_url, &holders).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// One service and its audit entry, in `tx` (see [`save_request_service`]).
+async fn save_service_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    secret: &[u8; 32],
+    actor: &Actor,
+    kind: ServiceKind,
+    update: ServiceUpdate,
+) -> Result<(), Error> {
     let minimum_availability = match kind {
         ServiceKind::Radarr => update.minimum_availability,
         ServiceKind::Sonarr => None,
     };
-    let mut tx = db.begin().await?;
-    let stored = service_row(&mut *tx, kind, "FOR UPDATE").await?;
+    let stored = service_row(&mut **tx, kind, "FOR UPDATE").await?;
     // Without a new key the stored one is kept, but only for the stored
     // address and only if it still opens.
     let sealed = match (&update.api_key, &stored) {
@@ -328,10 +357,10 @@ pub async fn save_request_service(
             .quality_profile_id
             .and(update.quality_profile_name.as_ref()),
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     audit(
-        &mut *tx,
+        &mut **tx,
         actor,
         "request_service.update",
         &service_audit_target(kind),
@@ -345,9 +374,6 @@ pub async fn save_request_service(
         }),
     )
     .await?;
-    let holders = right_holders(&mut tx).await?;
-    sync_addon_rows(&mut tx, public_url, &holders).await?;
-    tx.commit().await?;
     Ok(())
 }
 

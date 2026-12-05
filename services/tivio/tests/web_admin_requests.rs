@@ -1054,6 +1054,7 @@ async fn key_field_shows_only_the_last_four() {
         .unwrap();
     assert!(radarr.contains("data-secret-tail>wxyz<"), "{radarr}");
     assert!(radarr.contains(r#"name="k:radarr""#), "{radarr}");
+    assert!(radarr.contains(r#"maxlength="1000""#), "{radarr}");
     assert!(!html.contains("abcd"), "{html}");
     assert!(!html.contains("GEHEIM"), "{html}");
     // The key of a service is required: it can be changed, not removed
@@ -1289,4 +1290,163 @@ async fn saving_the_page_stores_nothing_when_a_service_is_refused() {
                 .is_none()
         );
     }
+}
+
+/// A key typed for a service that was not refused is not saved either (one
+/// service was): it is asked for again, with the field open, and never
+/// shown.
+#[tokio::test]
+async fn refused_save_asks_again_for_a_typed_key() {
+    let Some((_db_url, _gotrue, state)) = setup("refused_save_asks_again_for_a_typed_key").await
+    else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    clear_service(&pool, ServiceKind::Sonarr).await;
+    store_service(
+        &pool,
+        ServiceKind::Radarr,
+        "http://radarr.local:7878",
+        "radarr-alt-1",
+    )
+    .await;
+    let app = app(state);
+
+    let (status, html) = send(
+        &app,
+        a.browser.post(
+            PAGE,
+            &[
+                ("radarr.url", "http://radarr.local:7878"),
+                ("k:radarr", "radarr-neu-99"),
+                ("sonarr.url", "http://sonarr.local:8989"),
+                ("k:sonarr", ""),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let radarr = html
+        .split(r#"data-service="radarr""#)
+        .nth(1)
+        .unwrap()
+        .split(r#"data-service="sonarr""#)
+        .next()
+        .unwrap();
+    assert!(
+        radarr.contains("Bitte den API-Schlüssel erneut eingeben – er wurde nicht gespeichert."),
+        "{radarr}"
+    );
+    assert!(
+        radarr.contains(r#"class="secret-field is-editing""#),
+        "{radarr}"
+    );
+    assert!(!html.contains("radarr-neu-99"), "{html}");
+    let sonarr = html.split(r#"data-service="sonarr""#).nth(1).unwrap();
+    assert!(
+        sonarr.contains("Bitte den API-Schlüssel angeben."),
+        "{sonarr}"
+    );
+    let stored = service_db::request_service(&pool, &common::SECRET_KEY, ServiceKind::Radarr)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.api_key, "radarr-alt-1");
+    clear_service(&pool, ServiceKind::Radarr).await;
+}
+
+/// Several services are saved in one transaction: one refused, none saved.
+#[tokio::test]
+async fn services_are_saved_together_or_not_at_all() {
+    let Some((_db_url, _gotrue, state)) = setup("services_are_saved_together_or_not_at_all").await
+    else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    clear_service(&pool, ServiceKind::Radarr).await;
+    clear_service(&pool, ServiceKind::Sonarr).await;
+    let before = a.audit(&pool).await.len();
+    let update = |key: Option<&str>| ServiceUpdate {
+        url: "http://arr.local:1".to_owned(),
+        api_key: key.map(str::to_owned),
+        quality_profile_id: None,
+        quality_profile_name: None,
+        root_folder_path: None,
+        minimum_availability: None,
+    };
+    let saved = service_db::save_request_services(
+        &pool,
+        &common::SECRET_KEY,
+        PUBLIC_URL,
+        &Actor::Root,
+        vec![
+            (ServiceKind::Radarr, update(Some("k"))),
+            (ServiceKind::Sonarr, update(None)),
+        ],
+    )
+    .await;
+    assert!(
+        matches!(saved, Err(tivio::db::Error::Invalid(_))),
+        "{saved:?}"
+    );
+    for kind in [ServiceKind::Radarr, ServiceKind::Sonarr] {
+        assert!(
+            service_db::request_service(&pool, &common::SECRET_KEY, kind)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(a.audit(&pool).await.len(), before);
+}
+
+/// The stored key never goes to a changed address, neither through the
+/// test nor through saving the page: both ask for the key, nothing is sent.
+#[tokio::test]
+async fn changed_address_without_key_sends_nothing() {
+    let Some((_db_url, _gotrue, state)) = setup("changed_address_without_key_sends_nothing").await
+    else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    let other = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"appName": "Radarr"})))
+        .expect(0)
+        .mount(&other)
+        .await;
+    clear_service(&pool, ServiceKind::Sonarr).await;
+    store_service(
+        &pool,
+        ServiceKind::Radarr,
+        "http://radarr.local:7878",
+        "geheim-alt",
+    )
+    .await;
+    let app = app(state);
+    let hint = "Für eine geänderte Adresse bitte den API-Schlüssel erneut eingeben.";
+    let fields = [("radarr.url", other.uri()), ("k:radarr", String::new())];
+    let fields: Vec<(&str, &str)> = fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
+
+    let (status, html) = send(
+        &app,
+        a.browser.post(&format!("{PAGE}/radarr/test"), &fields),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(hint), "{html}");
+
+    let (status, html) = send(&app, a.browser.post(PAGE, &fields)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains(hint), "{html}");
+    let stored = service_db::request_service(&pool, &common::SECRET_KEY, ServiceKind::Radarr)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.url, "http://radarr.local:7878");
+    other.verify().await;
+    clear_service(&pool, ServiceKind::Radarr).await;
 }

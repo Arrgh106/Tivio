@@ -1196,7 +1196,12 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
         error,
         unit: field.unit.as_deref().unwrap_or(""),
         range,
-        maxlen: field.maxlen.unwrap_or(500),
+        // A key may be as long as the server takes one (`parse_credential`).
+        maxlen: field.maxlen.unwrap_or(if field.kind == Kind::Secret {
+            schema::CREDENTIAL_MAX_CHARS
+        } else {
+            500
+        }),
         // The key itself never reaches the page.
         secret_stored: field.kind == Kind::Secret && secret_stored,
         secret_unreadable: false,

@@ -314,7 +314,7 @@ fn key_row(
     } else {
         field.note(lang)
     };
-    row.maxlen = field.maxlen.unwrap_or(500);
+    row.maxlen = field.maxlen.unwrap_or(schema::CREDENTIAL_MAX_CHARS);
     row.secret_stored = standard.is_some();
     row.secret_unreadable = standard.is_some_and(|k| k.plain.is_none());
     row.secret_hint_tail = standard.and_then(|k| k.plain.as_deref()).and_then(key_tail);
@@ -521,6 +521,7 @@ fn tvdb_row(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> AccessR
         .zip(states)
         .map(|((name, (label, help)), state)| {
             let mut row = FieldView::blank(name, label, "secret");
+            row.maxlen = schema::CREDENTIAL_MAX_CHARS;
             row.help = help;
             row.secret_stored = *state != KeyState::Missing;
             row.secret_unreadable = *state == KeyState::Unreadable;

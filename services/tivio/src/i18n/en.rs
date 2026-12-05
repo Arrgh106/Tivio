@@ -830,6 +830,7 @@ pub const TEXTS: Texts = Texts {
     requests_col_account: "Account",
     requests_key_unusable: "Not usable – please enter the API key again.",
     requests_key_new_address: "Please enter the API key again for a changed address.",
+    requests_key_again: "Please enter the API key again – it was not saved.",
     nav_admin_integrations: "Integrations",
     integrations_title: "Integrations",
     integrations_intro: "Defaults for TMDB, MDBList, Anime Skip and IntroDB, for every profile of every account. Tivio hands out only the values set here and never overwrites what a profile changed itself; each profile can still differ in the app. Tivio's own TVDB access is also set here; it is not handed out.",

@@ -485,6 +485,11 @@ async fn requests_page(
         if url_error.is_none() {
             key.error = error.map(str::to_owned);
         }
+        // A key typed into a form that was not saved is not shown again:
+        // ask for it, with the field open.
+        if key.error.is_none() && refused.is_some_and(|f| !f.form.api_key.trim().is_empty()) {
+            key.error = Some(t.requests_key_again.to_owned());
+        }
         services.push(ServiceView {
             kind: kind.as_str(),
             label: service_name(kind),
@@ -639,9 +644,10 @@ pub async fn save(
 }
 
 /// Saves the page's form (both services): only the services whose fields
-/// changed ([`ServiceForm::changes`]), each as [`save`] does. If one is
-/// refused, nothing is stored and the page shows every changed service as
-/// typed, the message at the refused one.
+/// changed ([`ServiceForm::changes`]), each checked as [`save`] does, all
+/// in one transaction. If one is refused, nothing is stored and the page
+/// shows every changed service as typed, the message at the refused one;
+/// a key typed for another one is asked for again (it is never shown).
 pub async fn save_all(
     State(state): State<AppState>,
     lang: Lang,
@@ -699,18 +705,29 @@ pub async fn save_all(
         let status = StatusCode::UNPROCESSABLE_ENTITY;
         return requests_page(&state, lang, &root, status, &shown(&refused)).await;
     }
-    for (kind, update) in updates {
-        match store(&state, &root, kind, update).await {
-            Ok(()) => {}
-            Err(db::Error::Invalid(_)) => {
-                let status = StatusCode::UNPROCESSABLE_ENTITY;
-                let failed = shown(&[(kind, t.requests_key_required)]);
-                return requests_page(&state, lang, &root, status, &failed).await;
-            }
-            Err(e) => return internal(lang, e),
+    // Only a service saved without a key can be refused here (its stored
+    // key changed meanwhile).
+    let keyless: Vec<(ServiceKind, &'static str)> = updates
+        .iter()
+        .filter(|(_, u)| u.api_key.is_none())
+        .map(|(kind, _)| (*kind, t.requests_key_required))
+        .collect();
+    let saved = service_db::save_request_services(
+        &state.db,
+        &state.config.secret_key,
+        &state.config.public_url,
+        &root.actor,
+        updates,
+    )
+    .await;
+    match saved {
+        Ok(()) => see_other(REQUESTS_PATH),
+        Err(db::Error::Invalid(_)) => {
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            requests_page(&state, lang, &root, status, &shown(&keyless)).await
         }
+        Err(e) => internal(lang, e),
     }
-    see_other(REQUESTS_PATH)
 }
 
 pub async fn delete(
