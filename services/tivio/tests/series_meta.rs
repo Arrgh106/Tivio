@@ -1019,6 +1019,12 @@ async fn by_id_without_tvdb_access_only_by_id() {
 /// An Xtream source of SG-1 (TMDB 4629) numbering season 1 like TMDB:
 /// the pilot one episode (9001), then 9002, 9003, 9004.
 async fn xtream_sg1() -> MockServer {
+    xtream_sg1_as(4629).await
+}
+
+/// [`xtream_sg1`] with SG-1 as TMDB series `tmdb` (TMDB's season lists
+/// are cached per series for the whole test binary).
+async fn xtream_sg1_as(tmdb: u64) -> MockServer {
     let server = MockServer::start().await;
     let api = |action: &str| {
         Mock::given(method("GET"))
@@ -1031,8 +1037,9 @@ async fn xtream_sg1() -> MockServer {
         .await;
     api("get_series")
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!([{"series_id": 70, "name": "SG-1", "tmdb": "4629"}])),
+            ResponseTemplate::new(200).set_body_json(
+                json!([{"series_id": 70, "name": "SG-1", "tmdb": tmdb.to_string()}]),
+            ),
         )
         .mount(&server)
         .await;
@@ -1049,22 +1056,31 @@ async fn xtream_sg1() -> MockServer {
 
 /// TMDB knowing SG-1 as 4629: season 1 with the pilot as one episode.
 async fn tmdb_sg1() -> MockServer {
+    let season = json!([
+        {"episode_number": 1, "air_date": "1997-07-27"},
+        {"episode_number": 2, "air_date": "1997-08-01"},
+        {"episode_number": 3, "air_date": "1997-08-08"}
+    ]);
+    tmdb_sg1_as(4629, season, Duration::ZERO).await
+}
+
+/// TMDB knowing SG-1 as `tmdb` with season 1 `episodes`, answered after
+/// `delay`.
+async fn tmdb_sg1_as(tmdb: u64, episodes: Value, delay: Duration) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(format!("/3/find/{SG1_IMDB}")))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"tv_results": [{"id": 4629}]})),
+            ResponseTemplate::new(200).set_body_json(json!({"tv_results": [{"id": tmdb}]})),
         )
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/3/tv/4629/season/1"))
+        .and(path(format!("/3/tv/{tmdb}/season/1")))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"episodes": [
-                {"episode_number": 1, "air_date": "1997-07-27"},
-                {"episode_number": 2, "air_date": "1997-08-01"},
-                {"episode_number": 3, "air_date": "1997-08-08"}
-            ]})),
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "episodes": episodes }))
+                .set_delay(delay),
         )
         .mount(&server)
         .await;
@@ -1166,4 +1182,59 @@ async fn by_id_without_tmdb_uses_aired_numbers() {
         .filter(|r| r.url.path().contains("/season/"))
         .count();
     assert_eq!(seasons, 0);
+}
+
+/// Xtream with Root's TMDB key, where TMDB does not give a clear answer:
+/// no Xtream stream rather than one by aired numbers (which may be another
+/// episode in TMDB's counting). `case`: TMDB counts two episodes on the
+/// day of "The Enemy Within" (TVDB one), or answers too late.
+#[tokio::test]
+async fn by_id_unclear_tmdb_gives_no_xtream_stream() {
+    let _lock = LOCK.lock().await;
+    let cases = [
+        (
+            "zwei am Tag",
+            4701,
+            json!([
+                {"episode_number": 1, "air_date": "1997-07-27"},
+                {"episode_number": 2, "air_date": "1997-08-01"},
+                {"episode_number": 3, "air_date": "1997-08-01"}
+            ]),
+            Duration::ZERO,
+        ),
+        (
+            "zu langsam",
+            4702,
+            json!([{"episode_number": 2, "air_date": "1997-08-01"}]),
+            Duration::from_secs(5),
+        ),
+    ];
+    for (case, tmdb_id, season, delay) in cases {
+        let tvdb = tvdb_server(Duration::ZERO).await;
+        let tmdb = tmdb_sg1_as(tmdb_id, season, delay).await;
+        let xtream = xtream_sg1_as(tmdb_id).await;
+        let tmdb_url = format!("{}/", tmdb.uri());
+        let add = |pool: PgPool, owner| async move { add_xtream(&pool, owner, &xtream).await };
+        let Some(s) = setup_bare(
+            "by_id_unclear_tmdb_gives_no_xtream_stream",
+            &tvdb,
+            &tmdb_url,
+            None,
+            add,
+        )
+        .await
+        else {
+            return;
+        };
+        set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+        set_central_tmdb_key(&s.pool, Some("central-key")).await;
+        let started = std::time::Instant::now();
+        let enemy = stream_files(&s.app, &s.key, "tt0118480:tvdb:85752").await;
+        let elapsed = started.elapsed();
+        set_central_tmdb_key(&s.pool, None).await;
+        set_tvdb_key(&s.pool, None).await;
+        tivio::series_order::forget(SG1);
+        assert!(enemy.is_empty(), "{case}: {enemy:?}");
+        assert!(elapsed < Duration::from_secs(3), "{case}: {elapsed:?}");
+    }
 }

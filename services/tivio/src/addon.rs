@@ -663,6 +663,8 @@ struct ByIdLookup {
 struct SourceNumbers {
     at: Option<(u32, u32)>,
     series_ids: Option<Arc<[u64]>>,
+    /// The order was detected on this source (see [`ById::own_order`]).
+    own_order: bool,
 }
 
 impl ByIdLookup {
@@ -680,13 +682,15 @@ impl ByIdLookup {
     /// The request as the source of `a` gets it: the numbers in its
     /// counting (0 and [`ById::numbered`] `false` without).
     fn for_source(&self, a: &Assignment) -> MediaRef {
-        let (at, series_ids, tmdb_series) = match a.source.kind {
+        let (at, series_ids, tmdb_series, own_order) = match a.source.kind {
             SourceType::Jellyfin | SourceType::Plex => self
                 .library
                 .get(&a.source.id)
-                .map_or((None, None, None), |n| (n.at, n.series_ids.clone(), None)),
-            SourceType::Xtream => (self.xtream, None, self.tmdb_series),
-            SourceType::M3u => (None, None, None),
+                .map_or((None, None, None, false), |n| {
+                    (n.at, n.series_ids.clone(), None, n.own_order)
+                }),
+            SourceType::Xtream => (self.xtream, None, self.tmdb_series, false),
+            SourceType::M3u => (None, None, None, false),
         };
         let mut media = self.base.clone();
         if let MediaRef::Episode {
@@ -704,6 +708,7 @@ impl ByIdLookup {
             *by_id = Some(ById {
                 numbered: at.is_some(),
                 series_ids,
+                own_order,
             });
         }
         media
@@ -836,8 +841,14 @@ async fn by_id_numbers(
                 (Some(aired), Some(l)) => Some(sorted_ids(aired, l)),
                 _ => None,
             };
-            out.library
-                .insert(a.source.id, SourceNumbers { at, series_ids });
+            out.library.insert(
+                a.source.id,
+                SourceNumbers {
+                    at,
+                    series_ids,
+                    own_order: order.per_source.contains_key(&a.source.id),
+                },
+            );
         }
     }
 
@@ -877,29 +888,35 @@ async fn by_id_numbers(
                 own
             }
         };
+        use crate::tmdb_episode_map::Mapping;
+        // `Err`: TMDB too slow (unclear), `Ok(None)`: no TMDB series.
         let tmdb_series = match (&imdb, &own) {
             (Some(imdb), Some(_)) => tokio::time::timeout_at(
                 deadline.into(),
                 tmdb.imdb_to_tmdb(imdb, crate::tmdb::MediaKind::Series),
             )
             .await
-            .ok()
-            .flatten(),
-            _ => None,
+            .map_err(|_| ()),
+            _ => Ok(None),
         };
-        let mapped = match (tmdb_series, &own) {
-            (Some(t), Some(e)) => tokio::time::timeout_at(
+        let mapping = match (tmdb_series, &own) {
+            (Err(()), _) => Mapping::Unclear,
+            (Ok(Some(t)), Some(e)) => tokio::time::timeout_at(
                 deadline.into(),
                 crate::tmdb_episode_map::tmdb_episode(state, t, e, aired),
             )
             .await
-            .ok()
-            .flatten(),
-            _ => None,
+            .unwrap_or(Mapping::Unclear),
+            _ => Mapping::NoMapping,
         };
-        out.tmdb_series = tmdb_series;
-        // Without TMDB's numbers only an aired-order episode has numbers.
-        out.xtream = mapped.or(found.map(|e| (e.season, e.number)));
+        out.tmdb_series = tmdb_series.ok().flatten();
+        // The aired numbers only without TMDB to compare, and only for an
+        // aired-order episode; an unclear match gives none.
+        out.xtream = match mapping {
+            Mapping::Mapped(numbers) => Some(numbers),
+            Mapping::NoMapping => found.map(|e| (e.season, e.number)),
+            Mapping::Unclear => None,
+        };
     }
     out
 }

@@ -468,9 +468,11 @@ impl StreamProvider for Jellyfin {
                             continue;
                         }
                     }
-                    // A request by fixed id without numbers in this
-                    // source's order: the numbers cannot stand in.
-                    if by_id.as_ref().is_some_and(|b| !b.numbered) {
+                    // A request by fixed id goes by the numbers after a
+                    // failed TVDB step only when they are this source's
+                    // own (its order detected on it), and never to an
+                    // episode carrying another id of the series.
+                    if by_id.as_ref().is_some_and(|b| !b.numbered || !b.own_order) {
                         continue;
                     }
                     let r = self
@@ -479,10 +481,14 @@ impl StreamProvider for Jellyfin {
                             &[("season", &season), ("fields", DETAIL_FIELDS)],
                         )
                         .await?;
+                    let may_take = |i: &Item| match (by_id, *tvdb_episode) {
+                        (Some(b), Some(wanted)) => b.may_take(wanted, i.tvdb()),
+                        _ => true,
+                    };
                     out.extend(
                         r.items
                             .iter()
-                            .filter(|i| i.index_number == Some(*episode))
+                            .filter(|i| i.index_number == Some(*episode) && may_take(i))
                             .flat_map(|i| self.candidates(i)),
                     );
                 }

@@ -1249,6 +1249,7 @@ fn by_id_request(
         by_id: Some(tivio::providers::ById {
             numbered: at.is_some(),
             series_ids: Some(Arc::from(sorted)),
+            own_order: true,
         }),
     }
 }
@@ -1367,4 +1368,69 @@ async fn by_id_numbers_in_source_order_without_ids() {
         .await
         .unwrap();
     assert_eq!(files(&c), ["enemy.mkv"]);
+}
+
+/// `request` with the source's order not detected on it (the series'
+/// shown order stands in, e.g. a stored detection after a restart).
+fn without_own_order(mut request: MediaRef) -> MediaRef {
+    if let MediaRef::Episode { by_id: Some(b), .. } = &mut request {
+        b.own_order = false;
+    }
+    request
+}
+
+/// The detail of the episode carrying the id fails: the numbers stand in
+/// only for an episode carrying no other id of the series. Here the
+/// request carries DVD numbers of an aired-order library (no own order);
+/// S01E03 there is another episode: nothing comes.
+#[tokio::test]
+async fn by_id_detail_failure_never_takes_another_episode() {
+    let server = MockServer::start().await;
+    mount_index(&server).await;
+    let eps = [DOUBLE, ENEMY, EMANCIPATION];
+    let leaves: Vec<serde_json::Value> = eps.iter().map(s1_leaf).collect();
+    leaves_with_guids()
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": {"size": 3, "totalSize": 3, "Metadata": leaves}
+        })))
+        .mount(&server)
+        .await;
+    api(&format!("/library/metadata/{}", ENEMY.key))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    for ep in [DOUBLE, EMANCIPATION] {
+        api(&format!("/library/metadata/{}", ep.key))
+            .respond_with(s1_detail(&ep))
+            .mount(&server)
+            .await;
+    }
+    let request = without_own_order(by_id_request(
+        1003,
+        Some((1, 3)),
+        None,
+        None,
+        &AIRED_IDS,
+        &AIRED_IDS,
+    ));
+    let c = provider(&server).streams(&request).await.unwrap();
+    assert!(c.is_empty(), "{c:?}");
+    // Without an id at the numbers the episode is taken.
+    let fresh = Ep {
+        tvdb: None,
+        ..EMANCIPATION
+    };
+    let server = s1_server(&[DOUBLE, fresh]).await;
+    let c = provider(&server)
+        .streams(&by_id_request(
+            1003,
+            Some((1, 3)),
+            None,
+            None,
+            &AIRED_IDS,
+            &AIRED_IDS,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(files(&c), ["emancipation.mkv"]);
 }

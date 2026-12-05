@@ -107,6 +107,29 @@ pub struct ById {
     /// source's order), sorted; `None` when unknown: then any other TVDB
     /// id at the numbers counts as another episode's.
     pub series_ids: Option<std::sync::Arc<[u64]>>,
+    /// The source's order comes from its own detection (a per-source entry
+    /// of [`crate::series_order::Effective`]), not from the series' shown
+    /// order: only then may Jellyfin go by the numbers after its TVDB step
+    /// failed.
+    pub own_order: bool,
+}
+
+impl ById {
+    /// Whether an episode carrying `id` may be taken by the numbers: no
+    /// TVDB id, the requested one, or one that is no episode of the series
+    /// (when the series' ids are known).
+    pub(crate) fn may_take(&self, wanted: u64, id: Option<u64>) -> bool {
+        no_other_id(self.series_ids.as_deref(), wanted, id)
+    }
+}
+
+/// Whether `id` is no other TVDB id of the series than `wanted` (any other
+/// id counts when the series' ids are unknown).
+fn no_other_id(series_ids: Option<&[u64]>, wanted: u64, id: Option<u64>) -> bool {
+    match id {
+        None => true,
+        Some(id) => id == wanted || series_ids.is_some_and(|ids| ids.binary_search(&id).is_err()),
+    }
 }
 
 /// One playable version of an item on a media server.
@@ -436,15 +459,7 @@ where
         return Ok(TvdbPick::ById(out, numbers));
     }
     if let Some((season, episode)) = rules.at {
-        let free = |id: Option<u64>| match id {
-            None => true,
-            Some(id) => {
-                id != wanted.tvdb
-                    && rules
-                        .series_ids
-                        .is_some_and(|ids| ids.binary_search(&id).is_err())
-            }
-        };
+        let free = |id: Option<u64>| no_other_id(rules.series_ids, wanted.tvdb, id);
         let at_numbers = list
             .iter()
             .filter(|e| e.season == Some(season) && e.episode == Some(episode) && free(e.tvdb));

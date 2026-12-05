@@ -613,6 +613,7 @@ fn by_id(at: Option<(u32, u32)>) -> MediaRef {
         by_id: Some(tivio::providers::ById {
             numbered: at.is_some(),
             series_ids: None,
+            own_order: false,
         }),
     }
 }

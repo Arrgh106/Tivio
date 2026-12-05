@@ -520,15 +520,19 @@ impl StreamProvider for Plex {
                         }
                     }
                     // A request by fixed id without numbers in this
-                    // source's order: the numbers cannot stand in.
+                    // source's order: the numbers cannot stand in; with
+                    // them, never an episode carrying another id of the
+                    // series (the guids are loaded).
                     if by_id.as_ref().is_some_and(|b| !b.numbered) {
                         continue;
                     }
-                    for ep in leaves
-                        .metadata
-                        .iter()
-                        .filter(|e| e.parent_index == Some(*season) && e.index == Some(*episode))
-                    {
+                    let may_take = |e: &Metadata| match (by_id, *tvdb_episode) {
+                        (Some(b), Some(wanted)) => b.may_take(wanted, tvdb_guid(&e.guids)),
+                        _ => true,
+                    };
+                    for ep in leaves.metadata.iter().filter(|e| {
+                        e.parent_index == Some(*season) && e.index == Some(*episode) && may_take(e)
+                    }) {
                         out.extend(self.item_candidates(&ep.rating_key).await?);
                     }
                 }

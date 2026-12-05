@@ -3,12 +3,12 @@
 //! request by fixed TVDB id finds its episode there through TMDB's season
 //! list, with Root's central TMDB key only.
 //!
-//! The TVDB episode (aired order) maps to the TMDB episode of the same
-//! season aired the same day, else a day either way (time zones). Several
-//! of them on that day: the position of the episode among TVDB's episodes
-//! of that day decides, as long as both have as many. A pilot TMDB holds as
-//! one episode takes both TVDB parts (they aired the same day). Without a
-//! clear match there is no mapping; the caller uses the aired numbers.
+//! The TVDB episode maps to the TMDB episode of the same season aired the
+//! same day, else a day either way (time zones); see [`pick`]. A pilot TMDB
+//! holds as one episode takes both TVDB parts (they aired the same day).
+//! Only without TMDB to compare ([`Mapping::NoMapping`]) the caller uses
+//! the aired numbers; an unclear match or a TMDB failure gives none
+//! ([`Mapping::Unclear`]).
 //!
 //! Season lists are kept for a day, a failure for [`FAILURE_TTL`]. The key
 //! is part of TMDB's request URL only and never reaches logs.
@@ -43,17 +43,34 @@ pub async fn central_tmdb(state: &AppState) -> Option<ScopedTmdb> {
     Some(state.tmdb.scoped(Some(key)))
 }
 
-/// The TMDB `(season, episode)` of the TVDB episode `ep` (aired order,
-/// `aired_list` its whole list) in the TMDB series `tmdb_series`, with
-/// Root's central TMDB key; `None` without key or clear match.
+/// What the TMDB mapping of an episode gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mapping {
+    /// TMDB's `(season, episode)`.
+    Mapped((u32, u32)),
+    /// TMDB cannot be asked or has nothing to compare: no central key, no
+    /// TMDB series, or TMDB has no such season. The aired numbers count.
+    NoMapping,
+    /// TMDB answered but the episode is not clearly one of its own (no or
+    /// several on its day, no air date), or TMDB failed or was too slow:
+    /// no numbers at all (a missing stream beats a wrong episode).
+    Unclear,
+}
+
+/// The TMDB `(season, episode)` of the TVDB episode `ep` (an aired-order
+/// record, or one of another order by its own air date; `aired_list` is
+/// the whole aired list) in the TMDB series `tmdb_series`, with Root's
+/// central TMDB key ([`Mapping::NoMapping`] without one).
 pub async fn tmdb_episode(
     state: &AppState,
     tmdb_series: u64,
     ep: &Episode,
     aired_list: &[Episode],
-) -> Option<(u32, u32)> {
-    let tmdb = central_tmdb(state).await?;
-    map_with(&tmdb, tmdb_series, ep, aired_list).await
+) -> Mapping {
+    match central_tmdb(state).await {
+        Some(tmdb) => map_with(&tmdb, tmdb_series, ep, aired_list).await,
+        None => Mapping::NoMapping,
+    }
 }
 
 /// [`tmdb_episode`] with `tmdb`'s key.
@@ -62,11 +79,21 @@ pub async fn map_with(
     tmdb_series: u64,
     ep: &Episode,
     aired_list: &[Episode],
-) -> Option<(u32, u32)> {
-    // Without a date there is nothing to match: no request.
-    ep.aired.as_deref().and_then(day)?;
-    let season = season_list(tmdb, tmdb_series, ep.season).await?;
-    pick(ep, aired_list, &season).map(|number| (ep.season, number))
+) -> Mapping {
+    let Some(season) = season_list(tmdb, tmdb_series, ep.season).await else {
+        return if tmdb.enabled() {
+            Mapping::Unclear
+        } else {
+            Mapping::NoMapping
+        };
+    };
+    if season.is_empty() {
+        return Mapping::NoMapping;
+    }
+    match pick(ep, aired_list, &season) {
+        Some(number) => Mapping::Mapped((ep.season, number)),
+        None => Mapping::Unclear,
+    }
 }
 
 /// TMDB's season list, cached; `None` on failure.
@@ -97,39 +124,48 @@ fn with_cache<R>(f: impl FnOnce(&mut Seasons) -> R) -> R {
 
 /// The TMDB episode number of `ep` in its TMDB `season` (see the module
 /// documentation); `None` without a clear match.
+///
+/// Alone on its day in TVDB's aired list (or a record of another order no
+/// aired episode shares the day with): the one TMDB episode of that day,
+/// else the one within a day. Several TVDB episodes that day: the TMDB
+/// episodes within a day either way decide — one takes them all (TMDB
+/// merged the parts), as many as TVDB's go by position, anything else is
+/// unclear.
 pub fn pick(ep: &Episode, aired_list: &[Episode], season: &[SeasonEpisode]) -> Option<u32> {
     let aired = ep.aired.as_deref().and_then(day)?;
     let dated: Vec<(u32, jiff::civil::Date)> = season
         .iter()
         .filter_map(|e| Some((e.number, e.air_date.as_deref().and_then(day)?)))
         .collect();
-    let mut near: Vec<u32> = dated
-        .iter()
-        .filter(|(_, d)| *d == aired)
-        .map(|(n, _)| *n)
-        .collect();
-    if near.is_empty() {
-        near = dated
+    let numbers = |keep: &dyn Fn(jiff::civil::Date) -> bool| {
+        let mut n: Vec<u32> = dated
             .iter()
-            .filter(|(_, d)| within_a_day(*d, aired))
+            .filter(|(_, d)| keep(*d))
             .map(|(n, _)| *n)
             .collect();
+        n.sort_unstable();
+        n.dedup();
+        n
+    };
+    let exact = numbers(&|d| d == aired);
+    let window = numbers(&|d| within_a_day(d, aired));
+    let mut same_day: Vec<&Episode> = aired_list
+        .iter()
+        .filter(|e| e.season == ep.season && e.aired.as_deref().and_then(day) == Some(aired))
+        .collect();
+    same_day.sort_by_key(|e| e.number);
+    if same_day.len() <= 1 {
+        return match (exact.as_slice(), window.as_slice()) {
+            ([one], _) | ([], [one]) => Some(*one),
+            _ => None,
+        };
     }
-    near.sort_unstable();
-    near.dedup();
-    match near.as_slice() {
-        [] => None,
+    match window.as_slice() {
         [one] => Some(*one),
-        several => {
-            let mut same_day: Vec<&Episode> = aired_list
-                .iter()
-                .filter(|e| {
-                    e.season == ep.season && e.aired.as_deref().and_then(day) == Some(aired)
-                })
-                .collect();
-            same_day.sort_by_key(|e| e.number);
+        several if several.len() == same_day.len() => {
             let position = same_day.iter().position(|e| e.id == ep.id)?;
-            (same_day.len() == several.len()).then(|| several[position])
+            Some(several[position])
         }
+        _ => None,
     }
 }

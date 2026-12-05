@@ -1267,6 +1267,7 @@ fn by_id_request(
         by_id: Some(tivio::providers::ById {
             numbered: at.is_some(),
             series_ids: Some(Arc::from(sorted)),
+            own_order: true,
         }),
     }
 }
@@ -1401,10 +1402,11 @@ async fn by_id_numbers_in_source_order_without_ids() {
     assert_eq!(sources(&c), ["enemy"]);
 }
 
-/// The light list fails: the numbers in the source's order decide when
-/// known, else nothing comes.
+/// The light list fails. The numbers stand in only when they are the
+/// source's own (its order detected on it) and the episode there carries
+/// no other id of the series; else nothing comes.
 #[tokio::test]
-async fn by_id_list_failure_falls_back_to_source_numbers() {
+async fn by_id_list_failure_falls_back_only_to_own_guarded_numbers() {
     let server = MockServer::start().await;
     scan_mock()
         .respond_with(json("library_page.json"))
@@ -1422,12 +1424,63 @@ async fn by_id_list_failure_falls_back_to_source_numbers() {
         .respond_with(items(vec![s1_item(&DOUBLE, true), s1_item(&ENEMY, true)]))
         .mount(&server)
         .await;
-    let request = |at| by_id_request(1003, at, None, None, &AIRED_IDS, &AIRED_IDS);
-    let c = provider(&server)
-        .streams(&request(Some((1, 2))))
-        .await
-        .unwrap();
+    let request = |tvdb, at| by_id_request(tvdb, at, None, None, &AIRED_IDS, &AIRED_IDS);
+    let p = provider(&server);
+    let c = p.streams(&request(1003, Some((1, 2)))).await.unwrap();
     assert_eq!(sources(&c), ["enemy"]);
-    let c = provider(&server).streams(&request(None)).await.unwrap();
+    // S01E02 carries another id of the series.
+    let c = p.streams(&request(1004, Some((1, 2)))).await.unwrap();
     assert!(c.is_empty(), "{c:?}");
+    let c = p.streams(&request(1003, None)).await.unwrap();
+    assert!(c.is_empty(), "{c:?}");
+}
+
+/// The wrong path: the library counts in aired order, the source has no
+/// detected order of its own (a stored DVD detection after a restart), so
+/// the request carries DVD numbers; the light list fails. Nothing comes
+/// instead of the aired episode at the DVD numbers.
+#[tokio::test]
+async fn by_id_failure_without_own_order_gives_nothing() {
+    let server = MockServer::start().await;
+    scan_mock()
+        .respond_with(json("library_page.json"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/Shows/{SHOW}/Episodes")))
+        .and(query_param_is_missing("season"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let fresh = Ep {
+        tvdb: None,
+        ..ENEMY
+    };
+    Mock::given(method("GET"))
+        .and(path(format!("/Shows/{SHOW}/Episodes")))
+        .and(query_param("season", "1"))
+        .respond_with(items(vec![s1_item(&DOUBLE, true), s1_item(&fresh, true)]))
+        .expect(0)
+        .mount(&server)
+        .await;
+    // 1004 is DVD S1E2; aired S1E2 (no id yet) is another episode.
+    let request = without_own_order(by_id_request(
+        1004,
+        Some((1, 2)),
+        None,
+        None,
+        &AIRED_IDS,
+        &AIRED_IDS,
+    ));
+    let c = provider(&server).streams(&request).await.unwrap();
+    assert!(c.is_empty(), "{c:?}");
+}
+
+/// `request` with the source's order not detected on it (the series'
+/// shown order stands in, e.g. a stored detection after a restart).
+fn without_own_order(mut request: MediaRef) -> MediaRef {
+    if let MediaRef::Episode { by_id: Some(b), .. } = &mut request {
+        b.own_order = false;
+    }
+    request
 }

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tivio::net::NetPolicy;
 use tivio::tmdb::{ScopedTmdb, Tmdb};
-use tivio::tmdb_episode_map::map_with;
+use tivio::tmdb_episode_map::{Mapping, map_with};
 use tivio::tvdb::Episode;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -62,7 +62,7 @@ async fn season(server: &MockServer, series: u64, season: u32, eps: &[(u32, Opti
         .await;
 }
 
-async fn mapped(tmdb: &ScopedTmdb, series: u64, list: &[Episode]) -> Vec<Option<(u32, u32)>> {
+async fn mapped(tmdb: &ScopedTmdb, series: u64, list: &[Episode]) -> Vec<Mapping> {
     let mut out = Vec::new();
     for e in list {
         out.push(map_with(tmdb, series, e, list).await);
@@ -89,14 +89,14 @@ async fn merged_pilot_takes_both_parts() {
     let tmdb = tmdb_at(&server, Some("K"));
     assert_eq!(
         mapped(&tmdb, 4629, &aired_s1()).await,
-        [Some((1, 1)), Some((1, 1)), Some((1, 2)), Some((1, 3))]
+        [m(1, 1), m(1, 1), m(1, 2), m(1, 3)]
     );
     // The DVD-only record of the double episode (not in the aired list)
     // maps by its own air date.
     let dvd_double = ep(7497869, 1, 1, Some("1997-07-27"));
     assert_eq!(
         map_with(&tmdb, 4629, &dvd_double, &aired_s1()).await,
-        Some((1, 1))
+        m(1, 1)
     );
 }
 
@@ -120,12 +120,13 @@ async fn tie_by_position_and_a_day_off() {
     let tmdb = tmdb_at(&server, Some("K"));
     assert_eq!(
         mapped(&tmdb, 4630, &aired_s1()).await,
-        [Some((1, 1)), Some((1, 2)), Some((1, 3)), Some((1, 4))]
+        [m(1, 1), m(1, 2), m(1, 3), m(1, 4)]
     );
 }
 
-/// No mapping: an episode without air date, a date TMDB does not have, a
-/// tie that positions cannot settle, a season TMDB does not know, no key.
+/// Unclear (no numbers at all): a tie positions cannot settle, an episode
+/// without air date, a date TMDB does not have. No mapping (aired numbers
+/// count): a season TMDB does not know, no key.
 #[tokio::test]
 async fn no_mapping_without_a_clear_date() {
     let server = MockServer::start().await;
@@ -145,17 +146,29 @@ async fn no_mapping_without_a_clear_date() {
     let tmdb = tmdb_at(&server, Some("K"));
     let list = aired_s1();
     // Three on TMDB's day, two on TVDB's: the positions do not fit.
-    assert_eq!(map_with(&tmdb, 4631, &list[1], &list).await, None);
+    assert_eq!(
+        map_with(&tmdb, 4631, &list[1], &list).await,
+        Mapping::Unclear
+    );
     let undated = ep(1, 1, 9, None);
-    assert_eq!(map_with(&tmdb, 4631, &undated, &list).await, None);
+    assert_eq!(
+        map_with(&tmdb, 4631, &undated, &list).await,
+        Mapping::Unclear
+    );
     let unknown_day = ep(2, 1, 9, Some("2001-01-01"));
-    assert_eq!(map_with(&tmdb, 4631, &unknown_day, &list).await, None);
+    assert_eq!(
+        map_with(&tmdb, 4631, &unknown_day, &list).await,
+        Mapping::Unclear
+    );
     // Season 2 is not mocked: TMDB answers 404.
     let season_2 = ep(3, 2, 1, Some("1998-06-26"));
-    assert_eq!(map_with(&tmdb, 4631, &season_2, &list).await, None);
+    assert_eq!(
+        map_with(&tmdb, 4631, &season_2, &list).await,
+        Mapping::NoMapping
+    );
     assert_eq!(
         map_with(&tmdb_at(&server, None), 4632, &list[0], &list).await,
-        None
+        Mapping::NoMapping
     );
 }
 
@@ -176,6 +189,58 @@ async fn season_list_is_cached() {
         .await;
     let tmdb = tmdb_at(&server, Some("K"));
     let list = aired_s1();
-    assert_eq!(map_with(&tmdb, 4633, &list[0], &list).await, Some((1, 1)));
-    assert_eq!(map_with(&tmdb, 4633, &list[2], &list).await, Some((1, 2)));
+    assert_eq!(map_with(&tmdb, 4633, &list[0], &list).await, m(1, 1));
+    assert_eq!(map_with(&tmdb, 4633, &list[2], &list).await, m(1, 2));
+}
+
+fn m(season: u32, episode: u32) -> Mapping {
+    Mapping::Mapped((season, episode))
+}
+
+/// TMDB lists part 2 of the pilot a day after part 1: it is TMDB's E2, not
+/// a merged E1 (TMDB's next episode is not accounted for otherwise).
+#[tokio::test]
+async fn part_two_a_day_later_is_its_own_episode() {
+    let server = MockServer::start().await;
+    season(
+        &server,
+        4634,
+        1,
+        &[
+            (1, Some("1997-07-27")),
+            (2, Some("1997-07-28")),
+            (3, Some("1997-08-01")),
+        ],
+    )
+    .await;
+    let tmdb = tmdb_at(&server, Some("K"));
+    let list = aired_s1();
+    assert_eq!(map_with(&tmdb, 4634, &list[0], &list).await, m(1, 1));
+    assert_eq!(map_with(&tmdb, 4634, &list[1], &list).await, m(1, 2));
+    assert_eq!(map_with(&tmdb, 4634, &list[2], &list).await, m(1, 3));
+}
+
+/// A binge season TMDB counts differently (one episode fewer that day):
+/// unclear, never a neighbour by aired numbers.
+#[tokio::test]
+async fn binge_count_mismatch_is_unclear() {
+    let server = MockServer::start().await;
+    season(
+        &server,
+        4635,
+        1,
+        &[
+            (1, Some("2020-03-01")),
+            (2, Some("2020-03-01")),
+            (3, Some("2020-03-01")),
+        ],
+    )
+    .await;
+    let tmdb = tmdb_at(&server, Some("K"));
+    let list: Vec<Episode> = (1..=4)
+        .map(|n| ep(6000 + u64::from(n), 1, n, Some("2020-03-01")))
+        .collect();
+    for e in &list {
+        assert_eq!(map_with(&tmdb, 4635, e, &list).await, Mapping::Unclear);
+    }
 }

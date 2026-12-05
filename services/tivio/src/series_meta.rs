@@ -36,6 +36,7 @@ use crate::db::{Assignment, ProfileRef, SourceType};
 use crate::providers::LibraryEpisode;
 use crate::series_order::{self, Effective, Order, OrderSource};
 use crate::tmdb::{MediaKind, TtlCache};
+use crate::tmdb_episode_map::Mapping;
 use crate::tvdb::{Credentials, Episode, SeriesInfo, TvdbError};
 use crate::tvdb_match::{self, SeriesIds};
 
@@ -750,11 +751,17 @@ async fn xtream_available(
     };
     let central = crate::tmdb_episode_map::central_tmdb(state).await;
     for e in &aired {
-        let mapped = match &central {
-            Some(t) => crate::tmdb_episode_map::map_with(t, tmdb, e, &aired).await,
-            None => None,
+        // As the stream search: aired numbers only without TMDB to
+        // compare, none for an unclear match.
+        let numbers = match &central {
+            Some(t) => match crate::tmdb_episode_map::map_with(t, tmdb, e, &aired).await {
+                Mapping::Mapped(n) => Some(n),
+                Mapping::NoMapping => Some((e.season, e.number)),
+                Mapping::Unclear => None,
+            },
+            None => Some((e.season, e.number)),
         };
-        if held.contains(&mapped.unwrap_or((e.season, e.number))) {
+        if numbers.is_some_and(|n| held.contains(&n)) {
             found.insert(e.id);
         }
     }
@@ -768,7 +775,7 @@ async fn xtream_available(
             Ok(list) => {
                 for e in list.iter().filter(|e| !aired_ids.contains(&e.id)) {
                     let mapped = crate::tmdb_episode_map::map_with(central, tmdb, e, &aired).await;
-                    if mapped.is_some_and(|n| held.contains(&n)) {
+                    if matches!(mapped, Mapping::Mapped(n) if held.contains(&n)) {
                         found.insert(e.id);
                     }
                 }
