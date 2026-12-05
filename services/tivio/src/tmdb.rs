@@ -193,13 +193,13 @@ impl ScopedTmdb {
         self.tmdb.imdb_to_tmdb(api_key, imdb, kind).await
     }
 
-    /// Rating and logo of a series (`/3/tv/{id}` with its images), the logo
-    /// in `lang` (ISO 639-1, `de`), else English, else without language.
-    /// `None` without API key, for unknown ids and on any failure (nothing
-    /// is cached here: the caller caches its whole answer).
-    pub async fn series_extras(&self, tmdb: u64, lang: &str) -> Option<SeriesExtras> {
+    /// The logo of a series (`/3/tv/{id}/images`) in `lang` (ISO 639-1,
+    /// `de`), else English, else without language, as a full URL. `None`
+    /// without API key, without logo, for unknown ids and on any failure
+    /// (nothing is cached here: the caller caches its whole answer).
+    pub async fn series_logo(&self, tmdb: u64, lang: &str) -> Option<String> {
         let api_key = self.key.as_deref()?;
-        self.tmdb.series_extras(api_key, tmdb, lang).await
+        self.tmdb.series_logo(api_key, tmdb, lang).await
     }
 
     /// The TVDB id of the series with this TMDB id (`/3/tv/{id}/external_ids`).
@@ -520,7 +520,7 @@ impl Tmdb {
         found
     }
 
-    async fn series_extras(&self, key: &str, tmdb: u64, lang: &str) -> Option<SeriesExtras> {
+    async fn series_logo(&self, key: &str, tmdb: u64, lang: &str) -> Option<String> {
         let lang: String = lang
             .chars()
             .filter(char::is_ascii_alphabetic)
@@ -529,18 +529,15 @@ impl Tmdb {
         let languages = format!("{lang},en,null");
         let id = tmdb.to_string();
         let _permit = self.permits.acquire().await.ok()?;
-        let body: ExtrasAnswer = self
+        let body: LogosAnswer = self
             .get_json(
-                &["3", "tv", &id],
-                &[
-                    ("append_to_response", "images"),
-                    ("include_image_language", &languages),
-                ],
+                &["3", "tv", &id, "images"],
+                &[("include_image_language", &languages)],
                 key,
             )
             .await
             .ok()??;
-        Some(extras_of(body, &lang))
+        logo_of(body, &lang)
     }
 
     /// `Ok(result)` when TMDB answered.
@@ -598,56 +595,33 @@ impl FindResult {
     }
 }
 
-/// What the add-on's `meta` takes from TMDB for a series.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SeriesExtras {
-    /// TMDB's average vote with one decimal (`8.4`), when anyone voted.
-    pub rating: Option<String>,
-    /// Full `https://image.tmdb.org/...` URL of the logo.
-    pub logo: Option<String>,
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct LogosAnswer {
+    logos: Vec<LogoImage>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct ExtrasAnswer {
-    vote_average: Option<f64>,
-    vote_count: Option<u64>,
-    images: Option<ExtrasImages>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct ExtrasImages {
-    logos: Vec<ExtrasLogo>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct ExtrasLogo {
+struct LogoImage {
     file_path: Option<String>,
     iso_639_1: Option<String>,
 }
 
 const LOGO_BASE: &str = "https://image.tmdb.org/t/p/w500";
 
-/// Rating and logo of a `/3/tv/{id}` answer: the first logo in `lang`,
-/// else in English, else one without language.
-fn extras_of(body: ExtrasAnswer, lang: &str) -> SeriesExtras {
-    let rating = body
-        .vote_average
-        .filter(|v| v.is_finite() && *v > 0.0 && body.vote_count.unwrap_or(0) > 0)
-        .map(|v| format!("{v:.1}"));
-    let logos = body.images.map(|i| i.logos).unwrap_or_default();
+/// The logo of a `/3/tv/{id}/images` answer: the first in `lang`, else in
+/// English, else one without language.
+fn logo_of(body: LogosAnswer, lang: &str) -> Option<String> {
     let in_lang = |want: Option<&str>| {
-        logos
+        body.logos
             .iter()
             .filter(|l| l.iso_639_1.as_deref() == want)
             .find_map(|l| l.file_path.as_deref().and_then(|p| image_url(LOGO_BASE, p)))
     };
-    let logo = in_lang(Some(lang))
+    in_lang(Some(lang))
         .or_else(|| in_lang(Some("en")))
-        .or_else(|| in_lang(None));
-    SeriesExtras { rating, logo }
+        .or_else(|| in_lang(None))
 }
 
 /// The year of a TMDB date (`2024-03-01`): its first four digits; `None`
@@ -743,49 +717,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn series_extras_pick_rating_and_logo() {
-        let body = |v: serde_json::Value| -> ExtrasAnswer { serde_json::from_value(v).unwrap() };
-        let full = body(serde_json::json!({
-            "vote_average": 8.36, "vote_count": 900,
-            "images": {"logos": [
-                {"file_path": "/fr.png", "iso_639_1": "fr"},
-                {"file_path": "/none.png", "iso_639_1": null},
-                {"file_path": "/en.png", "iso_639_1": "en"},
-                {"file_path": "/de.png", "iso_639_1": "de"}
-            ]}
-        }));
-        assert_eq!(
-            extras_of(full, "de"),
-            SeriesExtras {
-                rating: Some("8.4".into()),
-                logo: Some("https://image.tmdb.org/t/p/w500/de.png".into()),
-            }
-        );
-        let fallback = body(serde_json::json!({
-            "vote_average": 7.0, "vote_count": 0,
-            "images": {"logos": [
-                {"file_path": "/none.png", "iso_639_1": null},
-                {"file_path": "/en.png", "iso_639_1": "en"}
-            ]}
-        }));
-        let e = extras_of(fallback, "de");
-        assert_eq!(e.rating, None);
-        assert_eq!(
-            e.logo.as_deref(),
-            Some("https://image.tmdb.org/t/p/w500/en.png")
-        );
-        let bare = body(serde_json::json!({
-            "images": {"logos": [{"file_path": "https://evil/x.png", "iso_639_1": null},
-                                 {"file_path": "/n.png", "iso_639_1": null}]}
-        }));
-        assert_eq!(
-            extras_of(bare, "de").logo.as_deref(),
-            Some("https://image.tmdb.org/t/p/w500/n.png")
-        );
-        assert_eq!(
-            extras_of(body(serde_json::json!({})), "de"),
-            SeriesExtras::default()
-        );
+    fn series_logo_by_language() {
+        let body = |v: serde_json::Value| -> LogosAnswer { serde_json::from_value(v).unwrap() };
+        let url = |f: &str| Some(format!("https://image.tmdb.org/t/p/w500/{f}"));
+        let full = body(serde_json::json!({"logos": [
+            {"file_path": "/fr.png", "iso_639_1": "fr"},
+            {"file_path": "/none.png", "iso_639_1": null},
+            {"file_path": "/en.png", "iso_639_1": "en"},
+            {"file_path": "/de.png", "iso_639_1": "de"}
+        ]}));
+        assert_eq!(logo_of(full, "de"), url("de.png"));
+        let fallback = body(serde_json::json!({"logos": [
+            {"file_path": "/none.png", "iso_639_1": null},
+            {"file_path": "/en.png", "iso_639_1": "en"}
+        ]}));
+        assert_eq!(logo_of(fallback, "de"), url("en.png"));
+        let bare = body(serde_json::json!({"logos": [
+            {"file_path": "https://evil/x.png", "iso_639_1": null},
+            {"file_path": "/n.png", "iso_639_1": null}
+        ]}));
+        assert_eq!(logo_of(bare, "de"), url("n.png"));
+        assert_eq!(logo_of(body(serde_json::json!({})), "de"), None);
     }
 
     #[test]

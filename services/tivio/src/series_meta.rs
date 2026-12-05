@@ -3,31 +3,39 @@
 //! household's library ([`series_order`]), every episode with a fixed id
 //! `<series id>:tvdb:<TVDB episode id>` ([`video_id`]).
 //!
-//! The answer is the same for every add-on key (one family, one library)
-//! and depends only on the series and Root's TMDB language standard (else
-//! German; texts TVDB lacks in it come in English). It is cached as a
-//! whole for [`META_TTL`]; a failure, "not found" and an answer whose
-//! availability is incomplete for [`FAILURE_TTL`]. [`forget`] (called by
-//! [`series_order::forget`], e.g. when Root changes the order) drops it.
+//! The list itself is the same for every add-on key (the episode order is
+//! instance-wide) and depends only on the series and Root's TMDB language
+//! standard (else German; texts TVDB lacks in it come in English). It is
+//! cached without availability for [`META_TTL`] (like its TVDB inputs), a
+//! failure or "not found" for [`FAILURE_TTL`].
+//!
+//! `available` is per request: only the sources assigned to the profile
+//! of the add-on key count (as for its streams), so no key learns what
+//! another account's sources hold. That set is cached per (series,
+//! profile) for [`AVAILABLE_TTL`] (incomplete: [`FAILURE_TTL`]) and laid
+//! over the cached list. [`forget`] (called by [`series_order::forget`],
+//! e.g. when Root changes the order) drops both.
 //!
 //! Without a readable TVDB access, for a series TVDB does not know, on a
 //! TVDB failure and past [`META_BUDGET`] there is no meta ([`MetaError`]):
 //! the add-on answers 404 and the app asks the next meta add-on.
 //!
-//! `imdbRating` and `logo` come from TMDB with Root's central key only;
-//! without it they are left out. No key, token or address reaches logs or
-//! answers.
+//! `logo` comes from TMDB with Root's central key only; without it, it is
+//! left out. No key, token or address reaches logs or answers.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures_util::future::join_all;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::db::{ProfileRef, SourceType};
+use crate::providers::LibraryEpisode;
 use crate::series_order::{self, Effective, Order, OrderSource};
-use crate::tmdb::{MediaKind, SeriesExtras, TtlCache};
+use crate::tmdb::{MediaKind, TtlCache};
 use crate::tvdb::{Credentials, Episode, SeriesInfo, TvdbError};
 use crate::tvdb_match::{self, SeriesIds};
 
@@ -35,13 +43,13 @@ use crate::tvdb_match::{self, SeriesIds};
 pub const META_BUDGET: Duration = Duration::from_secs(4);
 /// The safety margin past [`META_BUDGET`] for the steps that end at it.
 const GRACE: Duration = Duration::from_millis(300);
-/// A complete answer is kept this long (the availability may be this old).
-pub const META_TTL: Duration = Duration::from_secs(6 * 3600);
-/// The availability of a series is kept this long.
+/// The list (without availability) is kept this long, like its inputs.
+pub const META_TTL: Duration = Duration::from_secs(24 * 3600);
+/// The availability of a series for a profile is kept this long.
 pub const AVAILABLE_TTL: Duration = Duration::from_secs(6 * 3600);
-/// A failure, "not found" or an incomplete answer is kept this long.
+/// A failure, "not found" or an incomplete availability is kept this long.
 pub const FAILURE_TTL: Duration = Duration::from_secs(120);
-/// Answers kept in memory at most.
+/// Entries kept in memory at most (per cache).
 const MAX_CACHED: usize = 2_000;
 /// TVDB's attribution, shown by the app on the series page (licence).
 pub const ATTRIBUTION: &str = "Daten von TheTVDB.com";
@@ -172,17 +180,27 @@ async fn central_language(state: &AppState) -> Lang {
 
 // --- Caches -----------------------------------------------------------------
 
+/// A built list, shared by every key.
+struct Built {
+    /// `{"meta": …}` without `available`.
+    meta: Value,
+    tvdb_series: u64,
+    imdb: Option<String>,
+    order: Effective,
+}
+
 #[derive(Clone)]
 struct Cached {
     /// The TVDB series, when it was resolved (for [`forget`]).
     tvdb: Option<u64>,
-    result: Result<Arc<Value>, MetaError>,
+    result: Result<Arc<Built>, MetaError>,
 }
 
 type MetaKey = (String, &'static str);
+type AvailableKey = (u64, ProfileRef);
 
 static META: Mutex<Option<TtlCache<MetaKey, Cached>>> = Mutex::new(None);
-static AVAILABLE: Mutex<Option<TtlCache<u64, Arc<HashSet<u64>>>>> = Mutex::new(None);
+static AVAILABLE: Mutex<Option<TtlCache<AvailableKey, Arc<HashSet<u64>>>>> = Mutex::new(None);
 
 fn with_cache<K: Eq + std::hash::Hash + Clone, V: Clone, R>(
     cache: &Mutex<Option<TtlCache<K, V>>>,
@@ -192,63 +210,95 @@ fn with_cache<K: Eq + std::hash::Hash + Clone, V: Clone, R>(
     f(guard.get_or_insert_with(|| TtlCache::new(MAX_CACHED)))
 }
 
-/// Drops the cached meta (all languages, both id forms) and availability
-/// of a series.
+/// Drops the cached list (all languages, both id forms) and every
+/// profile's availability of a series.
 pub fn forget(tvdb_series: u64) {
     with_cache(&META, |c| {
         c.retain(|_, cached| cached.tvdb != Some(tvdb_series))
     });
-    with_cache(&AVAILABLE, |c| c.remove(&tvdb_series));
+    with_cache(&AVAILABLE, |c| c.retain(|(s, _), _| *s != tvdb_series));
 }
 
 // --- meta -------------------------------------------------------------------
 
-/// The `{"meta": …}` answer for a series (see the spec's "Schnittstelle").
-pub async fn build(state: &AppState, series_key: &SeriesKey) -> Result<Value, MetaError> {
+/// The `{"meta": …}` answer for a series as `profile` gets it (see the
+/// spec's "Schnittstelle"): the shared list with `available` from the
+/// profile's own sources.
+pub async fn build(
+    state: &AppState,
+    series_key: &SeriesKey,
+    profile: ProfileRef,
+) -> Result<Value, MetaError> {
+    let deadline = Instant::now() + META_BUDGET;
+    let built = shared(state, series_key, deadline).await?;
+    let available = available_until(
+        state,
+        profile,
+        built.tvdb_series,
+        built.imdb.as_deref(),
+        None,
+        &built.order,
+        deadline,
+    )
+    .await;
+    let mut meta = built.meta.clone();
+    if let Some(videos) = meta["meta"]["videos"].as_array_mut() {
+        for v in videos {
+            let id = v["tvdb_id"].as_u64();
+            v["available"] = json!(id.is_some_and(|id| available.contains(&id)));
+        }
+    }
+    Ok(meta)
+}
+
+/// The shared list of a series, cached.
+async fn shared(
+    state: &AppState,
+    series_key: &SeriesKey,
+    deadline: Instant,
+) -> Result<Arc<Built>, MetaError> {
     let creds = crate::addon::tvdb_credentials(state)
         .await
         .ok_or(MetaError::NoAccess)?;
     let lang = central_language(state).await;
     let cache_key: MetaKey = (series_key.as_id(), lang.tvdb);
     if let Some(hit) = with_cache(&META, |c| c.get(&cache_key, Instant::now())) {
-        return hit.result.map(|v| (*v).clone());
+        return hit.result;
     }
-    let deadline = Instant::now() + META_BUDGET;
     let fresh = fresh(state, &creds, series_key, lang, deadline);
     let (tvdb, result) = match tokio::time::timeout_at((deadline + GRACE).into(), fresh).await {
         Ok(outcome) => outcome,
         Err(_) => (None, Err(MetaError::Unavailable)),
     };
-    let (cached, ttl) = match result {
-        Ok((value, complete)) => (
-            Ok(Arc::new(value)),
-            if complete { META_TTL } else { FAILURE_TTL },
-        ),
-        Err(e) => (Err(e), FAILURE_TTL),
+    let result = result.map(Arc::new);
+    let ttl = if result.is_ok() {
+        META_TTL
+    } else {
+        FAILURE_TTL
     };
     with_cache(&META, |c| {
         c.insert(
             cache_key,
             Cached {
                 tvdb,
-                result: cached.clone(),
+                result: result.clone(),
             },
             ttl,
             Instant::now(),
         )
     });
-    cached.map(|v| (*v).clone())
+    result
 }
 
-/// The meta of a series fresh from TVDB, with whether its availability is
-/// complete; also the TVDB series when it was resolved.
+/// The list of a series fresh from TVDB; also the TVDB series when it was
+/// resolved.
 async fn fresh(
     state: &AppState,
     creds: &Credentials,
     series_key: &SeriesKey,
     lang: Lang,
     deadline: Instant,
-) -> (Option<u64>, Result<(Value, bool), MetaError>) {
+) -> (Option<u64>, Result<Built, MetaError>) {
     let (tvdb_series, imdb) = match series_key {
         SeriesKey::Tvdb(id) => (*id, None),
         SeriesKey::Imdb(imdb) => {
@@ -284,7 +334,7 @@ async fn series_meta(
     imdb: Option<String>,
     lang: Lang,
     deadline: Instant,
-) -> Result<(Value, bool), MetaError> {
+) -> Result<Built, MetaError> {
     let info = state
         .tvdb
         .series_info(creds, tvdb_series, lang.tvdb, deadline)
@@ -305,38 +355,29 @@ async fn series_meta(
     } else {
         list(Order::Aired).await?
     };
-    let library = available_until(
-        state,
-        creds,
-        tvdb_series,
-        imdb.as_deref(),
-        None,
-        &order,
-        lang.tvdb,
-        deadline,
-    );
-    let extras = async {
-        tokio::time::timeout_at(deadline.into(), extras(state, imdb.as_deref(), lang))
-            .await
-            .ok()
-            .flatten()
-    };
-    let ((available, complete), extras) = tokio::join!(library, extras);
-    let value = meta_json(&Parts {
+    let logo = tokio::time::timeout_at(deadline.into(), logo(state, imdb.as_deref(), lang))
+        .await
+        .ok()
+        .flatten();
+    let meta = meta_json(&Parts {
         key: series_key,
         info: &info,
         order: &order,
         shown: &shown,
         aired: &aired,
-        available: &available,
-        extras: extras.as_ref(),
+        logo: logo.as_deref(),
         lang,
     });
-    Ok((value, complete))
+    Ok(Built {
+        meta,
+        tvdb_series,
+        imdb,
+        order,
+    })
 }
 
-/// Rating and logo from TMDB with Root's central key; `None` without it.
-async fn extras(state: &AppState, imdb: Option<&str>, lang: Lang) -> Option<SeriesExtras> {
+/// The logo from TMDB with Root's central key; `None` without it.
+async fn logo(state: &AppState, imdb: Option<&str>, lang: Lang) -> Option<String> {
     let imdb = imdb?;
     let key = crate::integrations::store::tmdb_key(&state.db, &state.config.secret_key)
         .await
@@ -349,7 +390,7 @@ async fn extras(state: &AppState, imdb: Option<&str>, lang: Lang) -> Option<Seri
         .ok()??;
     let tmdb = state.tmdb.scoped(Some(key));
     let id = tmdb.imdb_to_tmdb(imdb, MediaKind::Series).await?;
-    tmdb.series_extras(id, lang.iso).await
+    tmdb.series_logo(id, lang.iso).await
 }
 
 struct Parts<'a> {
@@ -358,8 +399,7 @@ struct Parts<'a> {
     order: &'a Effective,
     shown: &'a [Episode],
     aired: &'a [Episode],
-    available: &'a HashSet<u64>,
-    extras: Option<&'a SeriesExtras>,
+    logo: Option<&'a str>,
     lang: Lang,
 }
 
@@ -386,16 +426,9 @@ fn meta_json(p: &Parts) -> Value {
     put("description", p.info.overview.as_ref().map(|o| json!(o)));
     put("poster", p.info.poster.as_ref().map(|u| json!(u)));
     put("background", p.info.background.as_ref().map(|u| json!(u)));
-    put(
-        "logo",
-        p.extras.and_then(|x| x.logo.as_ref()).map(|u| json!(u)),
-    );
+    put("logo", p.logo.map(|u| json!(u)));
     put("releaseInfo", p.info.year.as_ref().map(|y| json!(y)));
     put("genres", Some(json!(p.info.genres)));
-    put(
-        "imdbRating",
-        p.extras.and_then(|x| x.rating.as_ref()).map(|r| json!(r)),
-    );
     put(
         "runtime",
         median_runtime(p.shown).map(|m| json!(format!("{m} min"))),
@@ -416,6 +449,7 @@ fn meta_json(p: &Parts) -> Value {
     json!({ "meta": meta })
 }
 
+/// One episode; `available` is set per request ([`build`]).
 fn video_json(p: &Parts, e: &Episode, aired: Option<(u32, u32)>) -> Value {
     let title = e.name.clone().unwrap_or_else(|| match p.lang.iso {
         "de" => format!("Folge {}", e.number),
@@ -438,7 +472,7 @@ fn video_json(p: &Parts, e: &Episode, aired: Option<(u32, u32)>) -> Value {
     if let Some(runtime) = e.runtime {
         v.insert("runtime".into(), json!(runtime));
     }
-    v.insert("available".into(), json!(p.available.contains(&e.id)));
+    v.insert("available".into(), json!(false));
     v.insert("tvdb_id".into(), json!(e.id));
     if let Some((season, episode)) = aired {
         v.insert("aired_season".into(), json!(season));
@@ -462,32 +496,24 @@ fn median_runtime(episodes: &[Episode]) -> Option<u32> {
 
 // --- Availability -----------------------------------------------------------
 
-/// The TVDB episode ids of a series that lie in some source of the
-/// instance: Jellyfin/Plex episodes by their TVDB id, without one by their
-/// numbers in the order that source counts in; Xtream follows with its
-/// TMDB mapping. Cached for [`AVAILABLE_TTL`]; empty without TVDB access.
+/// The TVDB episode ids of a series that lie in a source assigned to
+/// `profile` (as its streams would come): Jellyfin/Plex episodes by their
+/// TVDB id, without one by their numbers in the order that source counts
+/// in; Xtream follows with its TMDB mapping. Cached per (series, profile)
+/// for [`AVAILABLE_TTL`]; empty without TVDB access.
 pub async fn available_ids(
     state: &AppState,
+    profile: ProfileRef,
     tvdb_series: u64,
     imdb: Option<&str>,
     tmdb: Option<u64>,
 ) -> HashSet<u64> {
-    let Some(creds) = crate::addon::tvdb_credentials(state).await else {
+    if crate::addon::tvdb_credentials(state).await.is_none() {
         return HashSet::new();
-    };
+    }
     let deadline = Instant::now() + META_BUDGET;
     let order = series_order::effective_until(state, tvdb_series, imdb, deadline).await;
-    let (ids, _) = available_until(
-        state,
-        &creds,
-        tvdb_series,
-        imdb,
-        tmdb,
-        &order,
-        "eng",
-        deadline,
-    )
-    .await;
+    let ids = available_until(state, profile, tvdb_series, imdb, tmdb, &order, deadline).await;
     (*ids).clone()
 }
 
@@ -501,31 +527,81 @@ fn source_order(order: &Effective, source: Uuid) -> Order {
     }
 }
 
-/// [`available_ids`] ending by `deadline`, with whether every source
-/// answered (an incomplete set is cached for [`FAILURE_TTL`] only).
-#[allow(clippy::too_many_arguments)]
+/// The episodes of the series in the Jellyfin and Plex sources assigned
+/// to `profile`, with whether every usable one answered by `deadline`. A
+/// source whose provider cannot be built is ignored.
+async fn profile_library(
+    state: &AppState,
+    profile: ProfileRef,
+    tvdb_series: u64,
+    imdb: Option<&str>,
+    deadline: Instant,
+) -> (Vec<(Uuid, Vec<LibraryEpisode>)>, bool) {
+    let assignments = match crate::db::assignments_for_profile(
+        &state.db,
+        &state.config.secret_key,
+        profile,
+    )
+    .await
+    {
+        Ok(a) => a,
+        Err(_) => {
+            tracing::warn!(error = "database", "Serien-Meta: Quellen nicht ladbar");
+            return (Vec::new(), false);
+        }
+    };
+    let mut seen = HashSet::new();
+    let reads = assignments
+        .iter()
+        .filter(|a| matches!(a.source.kind, SourceType::Jellyfin | SourceType::Plex))
+        .filter(|a| seen.insert(a.source.id))
+        .map(|a| async move {
+            let source_id = a.source.id;
+            let Ok(Some(provider)) = crate::addon::provider_for(state, a, state.tmdb.scoped(None))
+            else {
+                return None;
+            };
+            let read = provider.series_episodes_with_tvdb(imdb, tvdb_series);
+            match tokio::time::timeout_at(deadline.into(), read).await {
+                Ok(Ok(list)) => Some(Some((source_id, list))),
+                _ => {
+                    tracing::warn!(%source_id, "Serien-Meta: Quelle nicht lesbar");
+                    Some(None)
+                }
+            }
+        });
+    let mut complete = true;
+    let mut answered = Vec::new();
+    for read in join_all(reads).await.into_iter().flatten() {
+        match read {
+            Some(found) => answered.push(found),
+            None => complete = false,
+        }
+    }
+    (answered, complete)
+}
+
+/// [`available_ids`] ending by `deadline` (an incomplete set is cached
+/// for [`FAILURE_TTL`] only).
 async fn available_until(
     state: &AppState,
-    creds: &Credentials,
+    profile: ProfileRef,
     tvdb_series: u64,
     imdb: Option<&str>,
     tmdb: Option<u64>,
     order: &Effective,
-    lang: &str,
     deadline: Instant,
-) -> (Arc<HashSet<u64>>, bool) {
-    if let Some(hit) = with_cache(&AVAILABLE, |c| c.get(&tvdb_series, Instant::now())) {
-        return (hit, true);
+) -> Arc<HashSet<u64>> {
+    let cache_key: AvailableKey = (tvdb_series, profile);
+    if let Some(hit) = with_cache(&AVAILABLE, |c| c.get(&cache_key, Instant::now())) {
+        return hit;
     }
-    let read = series_order::library_episodes(state, tvdb_series, imdb, deadline);
-    let library = tokio::time::timeout_at(deadline.into(), read)
-        .await
-        .ok()
-        .flatten();
-    let mut complete = library.as_ref().is_some_and(|l| !l.failed);
+    let (library, mut complete) =
+        profile_library(state, profile, tvdb_series, imdb, deadline).await;
+    let creds = crate::addon::tvdb_credentials(state).await;
     let mut ids = HashSet::new();
     let mut lists: HashMap<Order, Option<Vec<Episode>>> = HashMap::new();
-    for (source, episodes) in library.map(|l| l.answered).unwrap_or_default() {
+    for (source, episodes) in library {
         for (season, number, tvdb) in episodes {
             if let Some(id) = tvdb {
                 ids.insert(id);
@@ -533,11 +609,15 @@ async fn available_until(
             }
             let o = source_order(order, source);
             if let std::collections::hash_map::Entry::Vacant(slot) = lists.entry(o) {
-                let list = state
-                    .tvdb
-                    .series_episodes(creds, tvdb_series, o.as_tvdb(), lang, deadline)
-                    .await
-                    .ok();
+                let list = match &creds {
+                    // Only ids and numbers are used: the language does not matter.
+                    Some(creds) => state
+                        .tvdb
+                        .series_episodes(creds, tvdb_series, o.as_tvdb(), "eng", deadline)
+                        .await
+                        .ok(),
+                    None => None,
+                };
                 complete &= list.is_some();
                 slot.insert(list);
             }
@@ -550,15 +630,16 @@ async fn available_until(
             }
         }
     }
-    // Extension point for Xtream (TVDB Schritt B, task 4): its episodes
-    // join here through the TMDB mapping of the series (`tmdb`).
+    // Extension point for Xtream (TVDB Schritt B, task 4): the profile's
+    // Xtream sources join here through the TMDB mapping of the series
+    // (`tmdb`).
     let _ = tmdb;
     let ids = Arc::new(ids);
     let ttl = if complete { AVAILABLE_TTL } else { FAILURE_TTL };
     with_cache(&AVAILABLE, |c| {
-        c.insert(tvdb_series, Arc::clone(&ids), ttl, Instant::now())
+        c.insert(cache_key, Arc::clone(&ids), ttl, Instant::now())
     });
-    (ids, complete)
+    ids
 }
 
 #[cfg(test)]

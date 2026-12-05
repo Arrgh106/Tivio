@@ -396,12 +396,12 @@ enum Read {
 }
 
 /// What the library sources of the instance gave.
-pub(crate) struct Library {
+struct Library {
     /// The sources that answered, sorted by id (so a tie of sizes is
     /// stable), with the episodes of the series (none: not in the library).
-    pub answered: Vec<(Uuid, Vec<LibraryEpisode>)>,
+    answered: Vec<(Uuid, Vec<LibraryEpisode>)>,
     /// Some usable source did not answer (error, time, skipped after a failure).
-    pub failed: bool,
+    failed: bool,
 }
 
 /// The episodes of the series in every Jellyfin and Plex source of the
@@ -409,7 +409,7 @@ pub(crate) struct Library {
 /// again for [`SOURCE_FAILURE_TTL`]; one whose provider cannot be built is
 /// ignored. `None` when the sources cannot be listed, there is no usable
 /// source, or none of the usable sources answered.
-pub(crate) async fn library_episodes(
+async fn library_episodes(
     state: &AppState,
     series: u64,
     imdb: Option<&str>,

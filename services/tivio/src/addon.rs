@@ -155,15 +155,16 @@ async fn meta(
     let Some(series) = series else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match profile_for_key(&state.db, &key).await {
-        Ok(Some(_)) => {}
+    let profile = match profile_for_key(&state.db, &key).await {
+        Ok(Some(account)) => account.profile,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => {
             tracing::warn!(error = "database", "Add-on: Schlüssel nicht prüfbar");
             return StatusCode::NOT_FOUND.into_response();
         }
-    }
-    match crate::series_meta::build(&state, &series).await {
+    };
+    // `available` counts only the sources of this key's profile.
+    match crate::series_meta::build(&state, &series, profile).await {
         Ok(meta) => Json(meta).into_response(),
         Err(e) => {
             tracing::debug!(error = %e, "Add-on: keine Serien-Meta");

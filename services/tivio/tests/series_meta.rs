@@ -270,6 +270,7 @@ struct Setup {
     app: Router,
     key: String,
     pool: PgPool,
+    url: String,
 }
 
 /// The app with TVDB at `tvdb`, TMDB at nothing, SG-1's stored order
@@ -312,6 +313,7 @@ async fn setup(test: &str, tvdb: &MockServer, jelly: &MockServer) -> Option<Setu
         app: tivio::app(state, Router::new()),
         key,
         pool,
+        url,
     })
 }
 
@@ -680,4 +682,66 @@ async fn meta_language_falls_back_to_english() {
     assert_eq!(en["meta"]["name"], "Stargate SG-1");
     assert_eq!(video(&en, ENEMY)["title"], "The Enemy Within");
     assert_eq!(video(&en, PILOT_DVD)["title"], "Children of the Gods");
+}
+
+fn available(meta: &Value) -> Vec<u64> {
+    meta["meta"]["videos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["available"] == true)
+        .map(|v| v["tvdb_id"].as_u64().unwrap())
+        .collect()
+}
+
+/// Two accounts with their own sources: each key sees only what its own
+/// profile's sources hold, and the second one gets the cached meta (TVDB
+/// and the first account's source are not asked again).
+#[tokio::test]
+async fn meta_availability_per_profile() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/series/{SG1}/episodes/dvd/deu")))
+        .respond_with(tvdb_list(&dvd_s1(), "deu"))
+        .with_priority(1)
+        .expect(1)
+        .mount(&tvdb)
+        .await;
+    let jelly_a = jellyfin(&dvd_library()).await;
+    let jelly_b = jellyfin(&[(1, 3, Some(85753))]).await;
+    let Some(s) = setup("meta_availability_per_profile", &tvdb, &jelly_a).await else {
+        return;
+    };
+    let (b, _) = common::create_user(&s.url).await;
+    add_jellyfin(&s.pool, b, &jelly_b).await;
+    let key_b = addon_key(
+        &s.pool,
+        ProfileRef {
+            user_id: b,
+            profile_index: 1,
+        },
+    )
+    .await;
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let (status_a, a) = meta(&s.app, &s.key, SG1_IMDB).await;
+    let tvdb_asked = tvdb.received_requests().await.unwrap().len();
+    let a_asked = jelly_a.received_requests().await.unwrap().len();
+    let (status_b, b_meta) = meta(&s.app, &key_b, SG1_IMDB).await;
+    let tvdb_asked_after = tvdb.received_requests().await.unwrap().len();
+    let a_asked_after = jelly_a.received_requests().await.unwrap().len();
+    set_tvdb_key(&s.pool, None).await;
+    assert_eq!((status_a, status_b), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(available(&a), vec![PILOT_DVD, ENEMY]);
+    assert_eq!(available(&b_meta), vec![85753]);
+    assert_eq!(tvdb_asked_after, tvdb_asked);
+    assert_eq!(a_asked_after, a_asked);
+    // Everything but `available` is the same for both.
+    let strip = |mut m: Value| {
+        for v in m["meta"]["videos"].as_array_mut().unwrap() {
+            v.as_object_mut().unwrap().remove("available");
+        }
+        m
+    };
+    assert_eq!(strip(a), strip(b_meta));
 }
