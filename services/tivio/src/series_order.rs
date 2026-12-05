@@ -100,6 +100,11 @@ pub struct Effective {
     /// sources only; empty with an override). A source not in the map
     /// counts in `order`.
     pub per_source: HashMap<Uuid, Order>,
+    /// The order is settled: Root's, a stored detection of the last day or
+    /// a complete detection. `false` for the fallback after an incomplete
+    /// detection (kept for [`FAILURE_TTL`] only): whoever caches what
+    /// depends on the order keeps it that briefly, too.
+    pub complete: bool,
 }
 
 /// The number of library episodes that hold, at their (season, episode),
@@ -130,6 +135,8 @@ pub fn pick(scores: &[(Order, usize)]) -> Order {
 struct Detected {
     order: Order,
     per_source: HashMap<Uuid, Order>,
+    /// Not the fallback after an incomplete detection.
+    complete: bool,
 }
 
 static CACHE: Mutex<Option<HashMap<u64, (Instant, Detected)>>> = Mutex::new(None);
@@ -239,12 +246,14 @@ pub async fn effective_until(
             order,
             source: OrderSource::Admin,
             per_source: HashMap::new(),
+            complete: true,
         };
     }
     let auto = |d: Detected| Effective {
         order: d.order,
         source: OrderSource::Auto,
         per_source: d.per_source,
+        complete: d.complete,
     };
     if let Some(d) = cached(tvdb_series) {
         return auto(d);
@@ -255,6 +264,7 @@ pub async fn effective_until(
         return auto(Detected {
             order,
             per_source: HashMap::new(),
+            complete: true,
         });
     }
     match detect(state, tvdb_series, imdb, stored.detected, deadline).await {
@@ -268,6 +278,7 @@ pub async fn effective_until(
             let d = Detected {
                 order: stored.detected.unwrap_or(Order::Aired),
                 per_source: HashMap::new(),
+                complete: false,
             };
             remember(tvdb_series, d.clone(), FAILURE_TTL);
             auto(d)
@@ -356,7 +367,11 @@ async fn detect(
     if failed && stored.is_some_and(|s| s != order) {
         return None;
     }
-    Some(Detected { order, per_source })
+    Some(Detected {
+        order,
+        per_source,
+        complete: true,
+    })
 }
 
 /// A source that failed is not asked again for this long.

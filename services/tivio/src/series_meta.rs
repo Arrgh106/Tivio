@@ -211,12 +211,29 @@ fn with_cache<K: Eq + std::hash::Hash + Clone, V: Clone, R>(
 }
 
 /// Drops the cached list (all languages, both id forms) and every
-/// profile's availability of a series.
+/// profile's availability of a series, and every remembered failure whose
+/// series was never resolved (it might be this one).
 pub fn forget(tvdb_series: u64) {
     with_cache(&META, |c| {
-        c.retain(|_, cached| cached.tvdb != Some(tvdb_series))
+        c.retain(|_, cached| cached.tvdb.is_some_and(|s| s != tvdb_series))
     });
     with_cache(&AVAILABLE, |c| c.retain(|(s, _), _| *s != tvdb_series));
+}
+
+/// Drops the cached list of `series_key` in every language, also a
+/// remembered failure whose series was never resolved (which [`forget`]
+/// cannot tell apart).
+pub fn forget_key(series_key: &SeriesKey) {
+    let id = series_key.as_id();
+    with_cache(&META, |c| c.retain(|(key, _), _| *key != id));
+}
+
+/// How much longer the list of `series_key` in `tvdb_lang` (`deu`) stays
+/// cached; `None` when it is not (for checks and tests).
+pub fn cached_for(series_key: &SeriesKey, tvdb_lang: &str) -> Option<Duration> {
+    let (_, lang) = LANGS.iter().find(|(_, tvdb)| *tvdb == tvdb_lang)?;
+    let key: MetaKey = (series_key.as_id(), lang);
+    with_cache(&META, |c| c.remaining(&key, Instant::now()))
 }
 
 // --- meta -------------------------------------------------------------------
@@ -271,10 +288,11 @@ async fn shared(
         Err(_) => (None, Err(MetaError::Unavailable)),
     };
     let result = result.map(Arc::new);
-    let ttl = if result.is_ok() {
-        META_TTL
-    } else {
-        FAILURE_TTL
+    // A list in the fallback order of an incomplete detection is kept only
+    // as briefly as that fallback: its ids may be those of another order.
+    let ttl = match &result {
+        Ok(built) if built.order.complete => META_TTL,
+        _ => FAILURE_TTL,
     };
     with_cache(&META, |c| {
         c.insert(
@@ -518,13 +536,14 @@ pub async fn available_ids(
 }
 
 /// The order a library source numbers the series in: its detected order,
-/// else Root's, else aired.
+/// else the displayed one (Root's, or a stored detection read after a
+/// restart, which has no per-source orders).
 fn source_order(order: &Effective, source: Uuid) -> Order {
-    match (order.per_source.get(&source), order.source) {
-        (Some(o), _) => *o,
-        (None, OrderSource::Admin) => order.order,
-        (None, OrderSource::Auto) => Order::Aired,
-    }
+    order
+        .per_source
+        .get(&source)
+        .copied()
+        .unwrap_or(order.order)
 }
 
 /// The episodes of the series in the Jellyfin and Plex sources assigned

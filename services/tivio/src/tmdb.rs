@@ -690,6 +690,14 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
         self.map.remove(k);
     }
 
+    /// How long `k` stays valid; `None` when it is not cached or expired.
+    pub(crate) fn remaining(&self, k: &K, now: Instant) -> Option<Duration> {
+        self.map
+            .get(k)
+            .and_then(|(expires, _)| expires.checked_duration_since(now))
+            .filter(|d| !d.is_zero())
+    }
+
     /// Keeps the entries `keep` says yes to (expired ones included).
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
         self.map.retain(|k, (_, v)| keep(k, v));

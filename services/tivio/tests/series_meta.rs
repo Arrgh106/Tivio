@@ -18,7 +18,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, Source, SourceType};
-use tivio::series_meta::{SeriesKey, video_id};
+use tivio::series_meta::{FAILURE_TTL, SeriesKey, cached_for, forget_key, video_id};
 use tivio::tivio_keys::{self, TVDB_APIKEY, TVDB_PIN};
 use tower::ServiceExt;
 use wiremock::matchers::{method, path, query_param};
@@ -493,6 +493,9 @@ async fn meta_sg1_dvd_order() {
 
     // The same series by its TVDB id: the same list with ids of that form.
     assert_eq!(by_tvdb_status, StatusCode::OK);
+    // A complete detection: the list is kept for the day.
+    let kept = cached_for(&SeriesKey::Imdb(SG1_IMDB.into()), "deu").unwrap();
+    assert!(kept > Duration::from_secs(23 * 3600), "{kept:?}");
     assert_eq!(by_tvdb["meta"]["id"], "tvdb:72449");
     assert_eq!(
         by_tvdb["meta"]["videos"][0]["id"],
@@ -595,6 +598,14 @@ async fn meta_slow_tvdb_404_after_4s() {
     let (status, _) = meta(&s.app, &s.key, SG1_IMDB).await;
     let elapsed = started.elapsed();
     set_tvdb_key(&s.pool, None).await;
+    // The remembered 404 must not reach the other tests.
+    let remembered = cached_for(&SeriesKey::Imdb(SG1_IMDB.into()), "deu");
+    forget_key(&SeriesKey::Imdb(SG1_IMDB.into()));
+    assert_eq!(cached_for(&SeriesKey::Imdb(SG1_IMDB.into()), "deu"), None);
+    assert!(
+        remembered.is_some_and(|d| d <= FAILURE_TTL),
+        "{remembered:?}"
+    );
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(elapsed >= Duration::from_millis(3900), "{elapsed:?}");
     assert!(elapsed < Duration::from_millis(4800), "{elapsed:?}");
@@ -744,4 +755,69 @@ async fn meta_availability_per_profile() {
         m
     };
     assert_eq!(strip(a), strip(b_meta));
+}
+
+/// The only library source fails on the first request: the detection is
+/// incomplete, the meta comes in the fallback order (aired) and is kept
+/// for two minutes only, not the day (else ids of the wrong order would
+/// stay for a day).
+#[tokio::test]
+async fn meta_with_incomplete_detection_is_kept_briefly() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let jelly = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&jelly)
+        .await;
+    let Some(s) = setup(
+        "meta_with_incomplete_detection_is_kept_briefly",
+        &tvdb,
+        &jelly,
+    )
+    .await
+    else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let (status, body) = meta(&s.app, &s.key, SG1_IMDB).await;
+    set_tvdb_key(&s.pool, None).await;
+    let kept = cached_for(&SeriesKey::Imdb(SG1_IMDB.into()), "deu");
+    tivio::series_order::forget(SG1);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["meta"]["behaviorHints"]["tivio"]["order"], "aired");
+    assert!(kept.is_some_and(|d| d <= FAILURE_TTL), "{kept:?}");
+}
+
+/// After a restart the stored detection (DVD, today) serves without
+/// per-source orders: an id-less library episode counts by the displayed
+/// order (DVD S1E3 = 85753), not by aired numbers (85752).
+#[tokio::test]
+async fn meta_stored_order_counts_id_less_episodes() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let jelly = jellyfin(&[(1, 3, None)]).await;
+    let Some(s) = setup("meta_stored_order_counts_id_less_episodes", &tvdb, &jelly).await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO tivio.series_order (tvdb_series, detected, detected_at)
+         VALUES ($1, 'dvd', now())",
+    )
+    .bind(SG1 as i64)
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let (status, body) = meta(&s.app, &s.key, SG1_IMDB).await;
+    set_tvdb_key(&s.pool, None).await;
+    tivio::series_order::forget(SG1);
+    sqlx::query("DELETE FROM tivio.series_order WHERE tvdb_series = $1")
+        .bind(SG1 as i64)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["meta"]["behaviorHints"]["tivio"]["order"], "dvd");
+    assert_eq!(available(&body), vec![85753]);
 }
