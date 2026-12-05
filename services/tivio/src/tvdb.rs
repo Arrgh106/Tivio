@@ -161,6 +161,23 @@ struct Token {
 /// Series id, order, language.
 type ListKey = (u64, String, String);
 
+/// An episode list as cached.
+#[derive(Clone)]
+struct Listing {
+    episodes: Vec<Episode>,
+    /// The English fallback was needed but failed: kept only for
+    /// [`FAILURE_TTL`], so it is tried again soon.
+    degraded: bool,
+}
+
+fn listing_ttl(listing: &Listing) -> Duration {
+    if listing.degraded {
+        FAILURE_TTL
+    } else {
+        POSITIVE_TTL
+    }
+}
+
 /// Series id, language.
 type InfoKey = (u64, String);
 
@@ -204,7 +221,7 @@ pub struct Tvdb {
     client: Client,
     /// Held during a login, so concurrent requests log in once.
     token: Arc<tokio::sync::Mutex<Option<Token>>>,
-    episodes: Arc<Lookups<ListKey, Vec<Episode>>>,
+    episodes: Arc<Lookups<ListKey, Listing>>,
     infos: Arc<Lookups<InfoKey, SeriesInfo>>,
     /// Remote id → series id.
     remote_ids: Arc<Lookups<String, Option<u64>>>,
@@ -270,8 +287,8 @@ impl Tvdb {
     /// The episodes of a series in `order` with names and overviews in
     /// `lang` (TVDB's three-letter codes, `deu`, `eng`), all pages up to
     /// [`MAX_PAGES`]. What TVDB lacks in `lang` is taken from the English
-    /// list (fetched and cached like any other; if that fails, the list
-    /// stays as it is).
+    /// list (fetched and cached like any other); if that fails, the list is
+    /// returned as it is and kept only for [`FAILURE_TTL`].
     /// Waits until `deadline` at most (then [`TvdbError::Unreachable`] while
     /// the list is still fetched and cached in the background; a deadline
     /// already passed starts nothing). An answer is kept for a day, a
@@ -292,29 +309,35 @@ impl Tvdb {
         let key: ListKey = (series_id, order.to_owned(), lang.to_owned());
         let (this, creds) = (self.clone(), creds.clone());
         let (order, lang) = (key.1.clone(), key.2.clone());
-        shared(
-            &self.episodes,
-            key,
-            deadline,
-            |_| POSITIVE_TTL,
-            async move {
-                let mut list = this
-                    .fetch_episodes(&creds, series_id, &order, &lang)
-                    .await?;
-                if lang != FALLBACK_LANG
-                    && list
-                        .iter()
-                        .any(|e| e.name.is_none() || e.overview.is_none())
-                {
-                    let english = this.english_episodes(&creds, series_id, &order).await;
-                    if let Ok(english) = english {
-                        fill_from_english(&mut list, &english);
+        let listing = shared(&self.episodes, key, deadline, listing_ttl, async move {
+            let mut list = this
+                .fetch_episodes(&creds, series_id, &order, &lang)
+                .await?;
+            let mut degraded = false;
+            if lang != FALLBACK_LANG
+                && list
+                    .iter()
+                    .any(|e| e.name.is_none() || e.overview.is_none())
+            {
+                match this.english_episodes(&creds, series_id, &order).await {
+                    Ok(english) => fill_from_english(&mut list, &english),
+                    Err(error) => {
+                        tracing::debug!(
+                            series = series_id,
+                            %error,
+                            "TVDB: englische Ersatzliste fehlt, Liste bleibt ohne Rückfall"
+                        );
+                        degraded = true;
                     }
                 }
-                Ok(list)
-            },
-        )
-        .await
+            }
+            Ok(Listing {
+                episodes: list,
+                degraded,
+            })
+        })
+        .await?;
+        Ok(listing.episodes)
     }
 
     /// The English list of the lookup cache, fetched if need be. Bounded by
@@ -331,13 +354,19 @@ impl Tvdb {
             &self.episodes,
             key,
             Instant::now() + TIMEOUT * MAX_PAGES,
-            |_| POSITIVE_TTL,
+            listing_ttl,
             async move {
-                this.fetch_episodes(&creds, series_id, &order, FALLBACK_LANG)
-                    .await
+                let episodes = this
+                    .fetch_episodes(&creds, series_id, &order, FALLBACK_LANG)
+                    .await?;
+                Ok(Listing {
+                    episodes,
+                    degraded: false,
+                })
             },
         )
         .await
+        .map(|listing| listing.episodes)
     }
 
     /// The details of a series with name and overview in `lang` (else
@@ -947,7 +976,7 @@ struct RawTranslations {
 }
 
 /// A translated name or overview; TVDB calls the text `name` in one list
-/// and `overview` in the other.
+/// and `overview` in the other (an entry may carry both).
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct RawTranslation {
@@ -962,12 +991,20 @@ const ARTWORK_BACKGROUND: u32 = 3;
 const ARTWORK_POSTER: u32 = 2;
 
 /// The text in `lang`, else in English; `None` when neither has one.
-fn translated(list: Option<&[RawTranslation]>, lang: &str) -> Option<String> {
+/// `field` picks the text of the list's own kind (name or overview); an
+/// empty text does not count.
+fn translated(
+    list: Option<&[RawTranslation]>,
+    lang: &str,
+    field: fn(&RawTranslation) -> Option<&String>,
+) -> Option<String> {
     let text = |code: &str| {
         list?
             .iter()
             .filter(|t| t.language.as_deref() == Some(code))
-            .find_map(|t| t.name.clone().or_else(|| t.overview.clone()))
+            .filter_map(field)
+            .find(|text| !text.trim().is_empty())
+            .cloned()
     };
     text(lang).or_else(|| text(FALLBACK_LANG))
 }
@@ -978,10 +1015,10 @@ impl RawSeries {
         let translations = self.translations.unwrap_or_default();
         let names = translations.name_translations.as_deref();
         let overviews = translations.overview_translations.as_deref();
-        let title = translated(names, lang)
+        let title = translated(names, lang, |t| t.name.as_ref())
             .and_then(name)
             .or_else(|| self.name.and_then(name))?;
-        let overview = translated(overviews, lang)
+        let overview = translated(overviews, lang, |t| t.overview.as_ref())
             .and_then(overview)
             .or_else(|| self.overview.and_then(overview));
         let artworks = self.artworks.unwrap_or_default();

@@ -301,6 +301,16 @@ async fn episodes_follow_pages() {
     )
     .mount(&server)
     .await;
+    // Names are missing: the English list (same ids) is asked for once.
+    Mock::given(method("GET"))
+        .and(path("/series/81189/episodes/dvd/eng"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"episodes": [{"id": 9001, "seasonNumber": 0, "number": 1, "name": ""}]},
+            "links": {"next": null}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
     let t = tvdb(&server);
     let c = creds("key-1", None);
     let expected = vec![
@@ -906,6 +916,77 @@ async fn series_info_cached_and_failure_remembered() {
     );
     assert_eq!(
         t.series_info(&c, 0, "eng", soon()).await,
+        Err(TvdbError::Unexpected)
+    );
+}
+
+#[tokio::test]
+async fn series_info_uses_the_field_of_each_list() {
+    // An overview entry that also carries a `name` must not become the title.
+    let translations = json!({
+        "nameTranslations": [{"name": "Titel DE", "language": "deu"}],
+        "overviewTranslations": [{"name": "Falscher Titel", "overview": "Echte Beschreibung", "language": "deu"}]
+    });
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    mount_extended(&server, 81189, extended(translations), 1).await;
+    let info = tvdb(&server)
+        .series_info(&creds("key-1", None), 81189, "deu", soon())
+        .await
+        .unwrap();
+    assert_eq!(info.name, "Titel DE");
+    assert_eq!(info.overview.as_deref(), Some("Echte Beschreibung"));
+
+    // Empty texts do not count: the English one is taken.
+    let translations = json!({
+        "nameTranslations": [{"name": " ", "language": "deu"}, {"name": "Title EN", "language": "eng"}],
+        "overviewTranslations": [{"overview": "", "language": "deu"}, {"overview": "Text EN", "language": "eng"}]
+    });
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    mount_extended(&server, 81189, extended(translations), 1).await;
+    let info = tvdb(&server)
+        .series_info(&creds("key-1", None), 81189, "deu", soon())
+        .await
+        .unwrap();
+    assert_eq!(info.name, "Title EN");
+    assert_eq!(info.overview.as_deref(), Some("Text EN"));
+}
+
+#[tokio::test]
+async fn failed_english_fallback_is_kept_only_briefly() {
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    Mock::given(method("GET"))
+        .and(path("/series/5/episodes/default/deu"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"episodes": [{"id": 101, "seasonNumber": 1, "number": 1, "name": "Pilot DE"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/series/5/episodes/default/eng"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let t = tvdb(&server);
+    let c = creds("key-1", None);
+    // The localized list comes back although the fallback failed …
+    for _ in 0..2 {
+        let list = t
+            .series_episodes(&c, 5, "default", "deu", soon())
+            .await
+            .unwrap();
+        assert_eq!(list[0].name.as_deref(), Some("Pilot DE"));
+        assert_eq!(list[0].overview, None);
+    }
+    // … and within the failure time nothing is fetched again (the
+    // expectations above count one request each); the English failure
+    // itself is remembered likewise.
+    assert_eq!(
+        t.series_episodes(&c, 5, "default", "eng", soon()).await,
         Err(TvdbError::Unexpected)
     );
 }
