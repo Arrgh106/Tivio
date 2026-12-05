@@ -382,7 +382,8 @@ impl Tvdb {
             .get_json(
                 creds,
                 &["series", &id, "extended"],
-                &[("meta", "translations"), ("short", "true")],
+                // No `short=true`: it leaves out the artworks (background).
+                &[("meta", "translations")],
             )
             .await?
             .ok_or(TvdbError::Unexpected)?;

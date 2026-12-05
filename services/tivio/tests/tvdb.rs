@@ -692,7 +692,6 @@ async fn mount_extended(server: &MockServer, id: u64, body: serde_json::Value, t
     Mock::given(method("GET"))
         .and(path(format!("/series/{id}/extended")))
         .and(query_param("meta", "translations"))
-        .and(query_param("short", "true"))
         .and(header("authorization", "Bearer t1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(body))
         .expect(times)
@@ -772,6 +771,14 @@ async fn series_info_reads_season_types_and_imdb() {
         .series_info(&creds("key-1", None), 81189, "eng", soon())
         .await
         .unwrap();
+    // The artworks must be asked for: no `short=true`.
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .filter(|r| r.url.path().ends_with("/extended"))
+            .all(|r| r.url.query() == Some("meta=translations"))
+    );
     assert_eq!(
         info,
         SeriesInfo {
