@@ -890,9 +890,8 @@ pub struct Texts {
     pub integrations_reset_all: &'static str,
     pub integrations_reset_one_text: &'static str,
     pub integrations_reset_all_text: &'static str,
-    /// The page's tabs, the usage of a key, the three-way choice of a
-    /// value, a card's summary (`{n}`, `{total}`: counts) and the columns of
-    /// the differences.
+    /// The page's tabs, the usage of a key, a card's summary and the
+    /// columns of the differences.
     pub integrations_tabs_label: &'static str,
     pub integrations_tab_access: &'static str,
     pub integrations_tab_standards: &'static str,

@@ -20,7 +20,13 @@
 //! The cards share the Tracking page's card and condition code
 //! ([`super::service_cards::group_card`],
 //! [`super::service_cards::item_conditions`]; subheadings, "nur TV"/"nur
-//! Handy", sub-settings shown live by `settings-form.js`).
+//! Handy", sub-settings shown live by `settings-form.js`, as in the apps:
+//! only while their main switch is on). A sub-setting that gets hidden goes
+//! back to its loaded value (`data-reset-hidden`), and saving ignores a
+//! sub-setting whose conditions the submitted form does not meet, so a
+//! change is never saved unseen; stored sub-standards stay (the apps
+//! ignore them while the main switch is off). Parts made only of switches
+//! are a grid of two columns in a wide card (`int-switch-grid`).
 //! The values look as on the settings pages (a switch, a choice list); a
 //! setting without a standard shows its default (the field's of the shown
 //! device). Saving stores only what Root changed in the form (submitted ≠
@@ -66,7 +72,7 @@ use super::layout::{self, Nav};
 use super::service_cards::{group_card, item_conditions, key_definition};
 use super::settings::{
     Cond, FieldView, GroupTest, KeyChange, PartView, Row, Shown, ShownOption, Submitted,
-    field_view, key_change, key_tail, message, user_changed,
+    field_view, key_change, key_tail, message, user_changed, visibility,
 };
 use super::sources::see_other;
 use super::{Root, STATIC_PREFIX, asset_version};
@@ -134,8 +140,8 @@ fn shown_value(s: &ServiceSetting, standards: &Standards) -> Value {
 
 /// The value the form shows for `s`: the submitted one when the form had
 /// it, else [`shown_value`].
-fn form_value(s: &ServiceSetting, standards: &Standards, shown: &Shown) -> Value {
-    if let Shown::Submitted(submitted, _) = shown
+fn form_value(s: &ServiceSetting, standards: &Standards, submitted: Option<&Submitted>) -> Value {
+    if let Some(submitted) = submitted
         && submitted.has(s.id)
     {
         let inputs = submitted.inputs(s.id);
@@ -160,7 +166,30 @@ fn parse_standard(s: &ServiceSetting, inputs: &[&str]) -> Result<Value, InputErr
     }
 }
 
-/// The conditions of `item` on the values the form shows (`values`).
+/// "nur TV" / "nur Handy".
+fn device_badge(t: &'static Texts, s: &ServiceSetting) -> Option<&'static str> {
+    match (s.tv, s.mobile) {
+        (Some(_), None) => Some(t.services_tv_only),
+        (None, Some(_)) => Some(t.services_phone_only),
+        _ => None,
+    }
+}
+
+/// The values the form shows (`submitted`: a submitted form), per setting.
+fn form_values(
+    standards: &Standards,
+    submitted: Option<&Submitted>,
+) -> HashMap<&'static str, Value> {
+    items()
+        .filter_map(|item| match item {
+            Item::Setting(s) => Some((s.id, form_value(s, standards, submitted))),
+            Item::Key(_) => None,
+        })
+        .collect()
+}
+
+/// The conditions of `item` on the values the form shows (`values`): a
+/// sub-setting is shown while its main switch is on, as in the apps.
 fn conditions(item: &Item, values: &HashMap<&str, Value>) -> Vec<Vec<Cond>> {
     let on = |s: &'static ServiceSetting, op: CondOp, value: Option<String>| Cond::Live {
         name: s.id.to_owned(),
@@ -171,15 +200,6 @@ fn conditions(item: &Item, values: &HashMap<&str, Value>) -> Vec<Vec<Cond>> {
     // No device state here: a condition on a device path stays open.
     let elsewhere = |_: Platform, _: &schema::Condition| Cond::Fixed(true);
     item_conditions(item, on, elsewhere)
-}
-
-/// "nur TV" / "nur Handy".
-fn device_badge(t: &'static Texts, s: &ServiceSetting) -> Option<&'static str> {
-    match (s.tv, s.mobile) {
-        (Some(_), None) => Some(t.services_tv_only),
-        (None, Some(_)) => Some(t.services_phone_only),
-        _ => None,
-    }
 }
 
 /// A setting, as on the settings pages: an on/off setting as a switch, a
@@ -320,6 +340,13 @@ fn summary(
     parts.join(" · ")
 }
 
+/// Whether a part of a card is a grid of switches (two columns in a wide
+/// card): only switches, more than one. The main switch and choice lists
+/// stay full width.
+fn switch_grid(fields: &[FieldView]) -> bool {
+    fields.len() > 1 && fields.iter().all(|f| f.widget == "toggle")
+}
+
 /// The rows of the tab "Zugänge" (without TVDB, see [`tvdb_row`]) and the
 /// cards of the tab "Standards für Apps", from the groups of `services.json`:
 /// a group's keys go to its row, its settings to its card.
@@ -329,12 +356,13 @@ fn sections(
     t: &'static Texts,
     lang: Lang,
 ) -> (Vec<AccessRow>, Vec<StandardCard>) {
-    let values: HashMap<&str, Value> = items()
-        .filter_map(|item| match item {
-            Item::Setting(s) => Some((s.id, form_value(s, standards, shown))),
-            Item::Key(_) => None,
-        })
-        .collect();
+    let values = form_values(
+        standards,
+        match shown {
+            Shown::Submitted(submitted, _) => Some(submitted),
+            Shown::Stored => None,
+        },
+    );
     let error = |name: &str| match shown {
         Shown::Submitted(_, errors) => errors.get(name).cloned(),
         Shown::Stored => None,
@@ -364,7 +392,12 @@ fn sections(
                     .into_iter()
                     .partition(|f| key.is_some_and(|k| k.provider == f.name));
                 keys.extend(own);
-                (!rest.is_empty()).then(|| PartView::new(part.label, part.compact, rest))
+                (!rest.is_empty()).then(|| {
+                    let grid = switch_grid(&rest);
+                    let mut part = PartView::new(part.label, part.compact, rest);
+                    part.grid = grid;
+                    part
+                })
             })
             .collect();
         if let Some(key) = key {
@@ -787,6 +820,7 @@ async fn save(
     // Tivio's own keys (TVDB): name, new value or removal.
     let mut own_keys: Vec<(&'static str, Option<String>)> = Vec::new();
     let mut errors = HashMap::new();
+    let submitted_values = form_values(&standards, Some(&submitted));
     for item in items() {
         match item {
             Item::Setting(s) => {
@@ -810,7 +844,10 @@ async fn save(
                     Some(originals) => user_changed(field, &inputs, &originals),
                     None => !schema::same(field, &value, &shown_value(s, &standards)),
                 };
-                if changed && standards.value(s.id) != Some(&value) {
+                // A sub-setting hidden in the submitted form (its main
+                // switch off) is not saved, whatever it holds.
+                let shown = visibility(&conditions(item, &submitted_values)).0;
+                if shown && changed && standards.value(s.id) != Some(&value) {
                     values.push((s.id.to_owned(), Some(value)));
                 }
             }
@@ -1190,7 +1227,7 @@ mod tests {
             .unwrap();
         let shown = |enabled: Value| {
             let values = HashMap::from([("tmdb_enabled", enabled)]);
-            crate::web::settings::visibility(&conditions(trailers, &values))
+            visibility(&conditions(trailers, &values))
         };
         let (on, rule) = shown(json!(true));
         assert!(on);
@@ -1201,6 +1238,38 @@ mod tests {
             rule,
             json!([[{"name": "tmdb_enabled", "op": "truthy", "value": null}]])
         );
+    }
+
+    #[test]
+    fn switch_parts_are_grids() {
+        let t = Lang::De.texts();
+        let (_, cards) = sections(&Standards::default(), &Shown::Stored, t, Lang::De);
+        let grids = |label: &str| -> Vec<(Option<&str>, bool)> {
+            cards
+                .iter()
+                .find(|c| c.label == label)
+                .unwrap()
+                .parts
+                .iter()
+                .map(|p| (p.label, p.grid))
+                .collect()
+        };
+        assert_eq!(
+            grids("TMDB"),
+            [
+                (Some("Allgemein"), false),
+                (Some("Was TMDB liefert"), true),
+                (Some("Nur auf einem Gerät"), true),
+            ]
+        );
+        assert_eq!(
+            grids("MDBList"),
+            [
+                (Some("Allgemein"), false),
+                (Some("Welche Bewertungen"), true)
+            ]
+        );
+        assert!(grids("Anime Skip").iter().all(|(_, grid)| !grid));
     }
 
     #[test]

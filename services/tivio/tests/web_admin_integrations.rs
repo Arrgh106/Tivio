@@ -1561,6 +1561,101 @@ async fn switches_look_like_the_settings_pages() {
 }
 
 #[tokio::test]
+async fn sub_settings_follow_their_main_switch() {
+    let Some(ctx) = setup("sub_settings_follow_their_main_switch").await else {
+        return;
+    };
+    let html = ctx.page().await;
+    // Main switches off (default): their sub-settings are hidden, as in
+    // the apps; a hidden sub-setting goes back when hidden (script).
+    assert!(html.contains(" data-reset-hidden>"), "{html}");
+    for id in ["tmdb_use_trailers", "tmdb_modern_home", "mdblist_imdb"] {
+        let row = common::row_of(&html, id);
+        assert!(
+            row.contains("data-show-if") && row.contains(" hidden"),
+            "{id}: {row}"
+        );
+    }
+    // The sub-switches are a grid; the main switch and the language not.
+    let standards = part_of(&html, "standards");
+    assert_eq!(
+        standards.matches("settings-rows int-switch-grid").count(),
+        3
+    );
+    let general = &standards[..standards.find("int-switch-grid").unwrap()];
+    assert!(general.contains(r#"name="f:tmdb_enabled""#));
+    assert!(general.contains(r#"name="f:tmdb_language""#));
+
+    // A sub-setting sent while its main switch is sent off is not saved.
+    let (status, _, _) = ctx.save(&[("f:tmdb_use_trailers", UNCHECK)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let stored = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert!(stored.values.is_empty(), "{:?}", stored.values);
+
+    // Main on: a sub change is stored.
+    let (status, _, _) = ctx
+        .save(&[("f:tmdb_enabled", "1"), ("f:mdblist_enabled", "1")])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (status, _, _) = ctx.save(&[("f:tmdb_use_trailers", UNCHECK)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let stored = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert_eq!(stored.value("tmdb_use_trailers"), Some(&json!(false)));
+
+    // A sub changed, then the main switched off: only the main switch.
+    let (status, _, _) = ctx
+        .save(&[("f:mdblist_imdb", UNCHECK), ("f:mdblist_enabled", UNCHECK)])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let stored = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert_eq!(stored.value("mdblist_enabled"), Some(&json!(false)));
+    assert_eq!(stored.value("mdblist_imdb"), None);
+    // Stored sub-standards stay when their main switch goes off.
+    let (status, _, _) = ctx.save(&[("f:tmdb_enabled", UNCHECK)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let stored = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert_eq!(stored.value("tmdb_use_trailers"), Some(&json!(false)));
+    assert_eq!(
+        saved_settings(&ctx.audit().await),
+        vec![
+            json!({"tmdb_enabled": true, "mdblist_enabled": true}),
+            json!({"tmdb_use_trailers": false}),
+            json!({"mdblist_enabled": false}),
+            json!({"tmdb_enabled": false}),
+        ]
+    );
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn stored_non_default_standard_kept_on_untouched_save() {
+    let Some(ctx) = setup("stored_non_default_standard_kept_on_untouched_save").await else {
+        return;
+    };
+    let (status, _, _) = ctx
+        .save(&[("f:tmdb_enabled", "1"), ("f:tmdb_use_trailers", UNCHECK)])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let before = ctx.audit().await.len();
+    // Shown off (its default is on), the form carries what it showed.
+    let html = ctx.page().await;
+    assert!(!switched_on(&html, "tmdb_use_trailers"));
+    assert!(
+        row_of(&html, "tmdb_use_trailers")
+            .contains(r#"<input type="hidden" name="o:tmdb_use_trailers" value="">"#)
+    );
+    // Sent back untouched: no new standard, no audit entry.
+    let (status, _, location) = ctx.save(&[]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(location.as_deref(), Some(PAGE));
+    let stored = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert_eq!(stored.value("tmdb_use_trailers"), Some(&json!(false)));
+    assert_eq!(stored.values.len(), 2, "{:?}", stored.values);
+    assert_eq!(ctx.audit().await.len(), before);
+    ctx.done().await;
+}
+
+#[tokio::test]
 async fn cards_show_a_summary() {
     let Some(ctx) = setup("cards_show_a_summary").await else {
         return;

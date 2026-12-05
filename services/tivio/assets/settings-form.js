@@ -13,6 +13,9 @@
 // (data-show-if: any of the alternatives, all conditions of one, on the
 // fields f:<name> of the form); they are shown or hidden as the form
 // changes. Hidden settings stay in the form: unchanged they change nothing.
+// With data-reset-hidden on the form (Root's integrations) a setting that
+// gets hidden goes back to the value it was loaded with, so a change made
+// before hiding it is never saved unseen.
 // Groups and parts whose settings are all hidden are hidden too
 // (data-hide-empty). Without script the page shows the state it was
 // rendered with. A static file, because the Content-Security-Policy allows
@@ -85,9 +88,27 @@
     return false;
   }
 
+  // Back to the loaded values (the HTML defaults).
+  function restore(row) {
+    var inputs = row.querySelectorAll("input, select, textarea");
+    for (var i = 0; i < inputs.length; i++) {
+      var el = inputs[i];
+      if (el.type === "hidden" || el.type === "submit" || el.type === "button") continue;
+      if (el.type === "checkbox" || el.type === "radio") el.checked = el.defaultChecked;
+      else if (el.tagName === "SELECT") {
+        for (var o = 0; o < el.options.length; o++) el.options[o].selected = el.options[o].defaultSelected;
+      } else el.value = el.defaultValue;
+    }
+  }
+
   function applyVisibility(form) {
+    var reset = form.hasAttribute("data-reset-hidden");
     var rows = form.querySelectorAll("[data-show-if]");
-    for (var i = 0; i < rows.length; i++) rows[i].hidden = !showIf(form, rows[i]);
+    for (var i = 0; i < rows.length; i++) {
+      var hide = !showIf(form, rows[i]);
+      if (hide && reset) restore(rows[i]);
+      rows[i].hidden = hide;
+    }
     var boxes = form.querySelectorAll("[data-hide-empty]");
     for (var j = 0; j < boxes.length; j++) {
       boxes[j].hidden = !boxes[j].querySelector("[data-setting]:not([hidden])");

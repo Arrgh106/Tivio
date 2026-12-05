@@ -1597,6 +1597,23 @@
   .int-rows .field-select {
     @apply w-auto min-w-44 max-w-64;
   }
+  /* Parts made only of switches ("Was TMDB liefert", "Welche Bewertungen",
+     "Nur auf einem Gerät"): in a wide card two columns, filled row by row
+     (reading and tab order stay left to right). Each cell is a row as
+     above, label left, switch right; a hairline above every cell but those
+     of the first line, the columns kept apart by a gap. Below that width
+     one column, as every other part. */
+  @container (width >= 44rem) {
+    .settings-rows.int-switch-grid {
+      @apply grid grid-cols-2 gap-x-10 px-4 sm:px-5;
+    }
+    .settings-rows.int-switch-grid > [data-setting] {
+      @apply border-t border-line-soft px-0;
+    }
+    .settings-rows.int-switch-grid > [data-setting]:not([hidden]):nth-child(-n + 2) {
+      @apply border-t-0;
+    }
+  }
   @container (width < 22rem) {
     .int-rows .setting-row:has(.field-select) > :last-child {
       @apply basis-full;

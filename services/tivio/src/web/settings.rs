@@ -1686,6 +1686,8 @@ pub(super) struct PartView {
     pub(super) fields: Vec<FieldView>,
     /// Every setting in it is hidden.
     pub(super) hidden: bool,
+    /// Switches in two columns when wide enough (Root's integrations).
+    pub(super) grid: bool,
 }
 
 impl PartView {
@@ -1699,6 +1701,7 @@ impl PartView {
             label,
             compact,
             fields,
+            grid: false,
         }
     }
 }

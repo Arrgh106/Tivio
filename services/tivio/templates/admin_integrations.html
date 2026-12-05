@@ -30,7 +30,7 @@
   <a href="#abweichungen" class="settings-tab" data-tab="abweichungen">{{ t.integrations_deviations }}{% if let Some((count, label)) = deviation_badge %}<span class="tab-badge" aria-hidden="true" data-deviation-count>{{ count }}</span><span class="sr-only"> ({{ label }})</span>{% endif %}</a>
 </nav>
 
-<form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off"{% if edited %} data-unsaved-initial="1"{% endif %}>
+<form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off"{% if edited %} data-unsaved-initial="1"{% endif %} data-reset-hidden>
   <input type="hidden" name="csrf" value="{{ csrf }}">
 
   <section id="zugaenge" class="tab-panel" aria-labelledby="zugaenge-title" data-tab-panel>
@@ -82,7 +82,7 @@
           {% for part in group.parts %}
           <div class="settings-part" data-hide-empty{% if part.hidden %} hidden{% endif %}>
             {% if let Some(label) = part.label %}<h4 class="settings-part-title">{{ label }}</h4>{% endif %}
-            <div class="settings-rows">
+            <div class="settings-rows{% if part.grid %} int-switch-grid{% endif %}">
               {% for f in part.fields %}
               {% include "setting_row.html" %}
               {% endfor %}
