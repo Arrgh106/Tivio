@@ -6,8 +6,13 @@
 //! distributed to profiles or apps. `POST /login` yields a bearer token; it
 //! is kept in memory for one set of credentials (by their hash), renewed once
 //! when TVDB answers 401 and after [`TOKEN_MAX_AGE`], and dropped when the
-//! credentials change. Key, PIN, token and response bodies never reach logs
-//! or error texts.
+//! credentials change. A login TVDB refuses is not tried again with the same
+//! credentials for [`FAILURE_TTL`] (except by the connection test). Key, PIN,
+//! token and response bodies never reach logs or error texts.
+//!
+//! Lookups used while answering a request ([`Tvdb::series_episodes`],
+//! [`Tvdb::series_for_remote_id`]) end at a deadline the caller sets and are
+//! cached, failures (also a passed deadline) for [`FAILURE_TTL`].
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -31,8 +36,16 @@ const MAX_PAGES: u32 = 20;
 /// Episode lists kept at most.
 const MAX_LISTS: usize = 1_000;
 const POSITIVE_TTL: Duration = Duration::from_secs(24 * 3600);
-/// A failed episode list is not asked for again for this long.
+/// A failed lookup or refused login is not tried again for this long.
 const FAILURE_TTL: Duration = Duration::from_secs(120);
+/// Series ids of remote ids kept at most.
+const MAX_REMOTE_IDS: usize = 10_000;
+/// A series found for a remote id is kept this long …
+const REMOTE_ID_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
+/// … "no series" this long.
+const NO_SERIES_TTL: Duration = Duration::from_secs(24 * 3600);
+/// Refused credentials remembered at most.
+const MAX_REFUSED: usize = 64;
 /// Longest episode or series name kept (characters).
 const MAX_NAME_CHARS: usize = 300;
 
@@ -89,6 +102,8 @@ pub enum TvdbError {
 /// One episode of a list in a given order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Episode {
+    /// TVDB's episode id (the same in every order).
+    pub id: u64,
     pub season: u32,
     pub number: u32,
     pub absolute: Option<u32>,
@@ -114,6 +129,10 @@ pub struct Tvdb {
     /// Held during a login, so concurrent requests log in once.
     token: tokio::sync::Mutex<Option<Token>>,
     episodes: Mutex<TtlCache<ListKey, Result<Vec<Episode>, TvdbError>>>,
+    /// Remote id → series id.
+    remote_ids: Mutex<TtlCache<String, Result<Option<u64>, TvdbError>>>,
+    /// Fingerprints of credentials whose login TVDB refused.
+    refused: Mutex<TtlCache<[u8; 32], ()>>,
 }
 
 impl std::fmt::Debug for Tvdb {
@@ -133,6 +152,8 @@ impl Tvdb {
             client: crate::net::client(policy, TIMEOUT),
             token: tokio::sync::Mutex::new(None),
             episodes: Mutex::new(TtlCache::new(MAX_LISTS)),
+            remote_ids: Mutex::new(TtlCache::new(MAX_REMOTE_IDS)),
+            refused: Mutex::new(TtlCache::new(MAX_REFUSED)),
         }
     }
 
@@ -142,6 +163,9 @@ impl Tvdb {
         {
             let mut slot = self.token.lock().await;
             *slot = None;
+            // Always a real try: the key may work again (a renewed
+            // subscription); the answer replaces what was remembered.
+            self.refused.lock().unwrap().remove(&creds.fingerprint());
             *slot = Some(self.login(creds).await?);
         }
         #[derive(Deserialize, Default)]
@@ -166,16 +190,19 @@ impl Tvdb {
     }
 
     /// The episodes of a series in `order` with names in `lang` (TVDB's
-    /// three-letter codes, `deu`, `eng`), all pages up to [`MAX_PAGES`]. An
-    /// answer is kept for a day, a failure for [`FAILURE_TTL`], a key TVDB
-    /// does not accept not at all. A series TVDB does not know has no
-    /// episodes; a later page that is missing is a failure.
+    /// three-letter codes, `deu`, `eng`), all pages up to [`MAX_PAGES`], all
+    /// of them by `deadline` (else [`TvdbError::Unreachable`]; a deadline
+    /// already passed sends nothing). An answer is kept for a day, a failure
+    /// for [`FAILURE_TTL`], a key TVDB does not accept not at all. A series
+    /// TVDB does not know has no episodes; a later page that is missing is a
+    /// failure.
     pub async fn series_episodes(
         &self,
         creds: &Credentials,
         series_id: u64,
         order: &str,
         lang: &str,
+        deadline: Instant,
     ) -> Result<Vec<Episode>, TvdbError> {
         if series_id == 0 || !is_segment(order, 16) || !is_segment(lang, 8) {
             return Err(TvdbError::Unexpected);
@@ -184,14 +211,12 @@ impl Tvdb {
         if let Some(hit) = self.episodes.lock().unwrap().get(&key, Instant::now()) {
             return hit;
         }
-        let result = self.fetch_episodes(creds, series_id, order, lang).await;
-        let ttl = match result {
-            Ok(_) => Some(POSITIVE_TTL),
-            // Another key may work: nothing is remembered.
-            Err(TvdbError::Unauthorized) => None,
-            Err(_) => Some(FAILURE_TTL),
-        };
-        if let Some(ttl) = ttl {
+        if Instant::now() >= deadline {
+            return Err(TvdbError::Unreachable);
+        }
+        let fetch = self.fetch_episodes(creds, series_id, order, lang);
+        let result = until(deadline, fetch).await;
+        if let Some(ttl) = cache_ttl(&result, POSITIVE_TTL) {
             self.episodes
                 .lock()
                 .unwrap()
@@ -268,8 +293,47 @@ impl Tvdb {
 
     /// The TVDB id of the series with this IMDb (`tt…`) or TMDB id; `None`
     /// when TVDB knows none (or only a movie or episode) and for ids that
-    /// are no plain id.
+    /// are no plain id. Ends by `deadline` like [`Tvdb::series_episodes`]; a
+    /// series is kept for 7 days, "none" for a day, a failure for
+    /// [`FAILURE_TTL`], a key TVDB does not accept not at all.
     pub async fn series_for_remote_id(
+        &self,
+        creds: &Credentials,
+        remote_id: &str,
+        deadline: Instant,
+    ) -> Result<Option<u64>, TvdbError> {
+        let remote_id = remote_id.trim();
+        if !is_segment(remote_id, 32) {
+            return Ok(None);
+        }
+        if let Some(hit) = self
+            .remote_ids
+            .lock()
+            .unwrap()
+            .get(&remote_id.to_owned(), Instant::now())
+        {
+            return hit;
+        }
+        if Instant::now() >= deadline {
+            return Err(TvdbError::Unreachable);
+        }
+        let result = until(deadline, self.fetch_series_for_remote_id(creds, remote_id)).await;
+        let found_ttl = match result {
+            Ok(Some(_)) => REMOTE_ID_TTL,
+            _ => NO_SERIES_TTL,
+        };
+        if let Some(ttl) = cache_ttl(&result, found_ttl) {
+            self.remote_ids.lock().unwrap().insert(
+                remote_id.to_owned(),
+                result,
+                ttl,
+                Instant::now(),
+            );
+        }
+        result
+    }
+
+    async fn fetch_series_for_remote_id(
         &self,
         creds: &Credentials,
         remote_id: &str,
@@ -288,10 +352,6 @@ impl Tvdb {
         #[serde(default)]
         struct IdOnly {
             id: u64,
-        }
-        let remote_id = remote_id.trim();
-        if !is_segment(remote_id, 32) {
-            return Ok(None);
         }
         let body: Option<Found> = self
             .get_json(creds, &["search", "remoteid", remote_id], &[])
@@ -317,6 +377,15 @@ impl Tvdb {
         }
         // Other credentials, expired or refused: never used again.
         *slot = None;
+        if self
+            .refused
+            .lock()
+            .unwrap()
+            .get(&fingerprint, Instant::now())
+            .is_some()
+        {
+            return Err(TvdbError::Unauthorized);
+        }
         let token = self.login(creds).await?;
         let value = token.value.clone();
         *slot = Some(token);
@@ -355,7 +424,17 @@ impl Tvdb {
             .send()
             .await
             .map_err(unreachable)?;
-        check_status(resp.status(), "Anmeldung")?;
+        if let Err(e) = check_status(resp.status(), "Anmeldung") {
+            if e == TvdbError::Unauthorized {
+                self.refused.lock().unwrap().insert(
+                    creds.fingerprint(),
+                    (),
+                    FAILURE_TTL,
+                    Instant::now(),
+                );
+            }
+            return Err(e);
+        }
         let answer: Answer = resp.json().await.map_err(unreadable)?;
         let value = answer
             .data
@@ -419,6 +498,30 @@ impl Tvdb {
     }
 }
 
+/// `work`, or [`TvdbError::Unreachable`] once `deadline` has passed.
+async fn until<T>(
+    deadline: Instant,
+    work: impl Future<Output = Result<T, TvdbError>>,
+) -> Result<T, TvdbError> {
+    tokio::time::timeout_at(deadline.into(), work)
+        .await
+        .unwrap_or_else(|_| {
+            tracing::warn!("TVDB-Abfrage nach dem Zeitlimit abgebrochen");
+            Err(TvdbError::Unreachable)
+        })
+}
+
+/// How long a lookup's `result` is kept: `found` for an answer,
+/// [`FAILURE_TTL`] for a failure, not at all for a key TVDB does not accept
+/// (another key may work).
+fn cache_ttl<T>(result: &Result<T, TvdbError>, found: Duration) -> Option<Duration> {
+    match result {
+        Ok(_) => Some(found),
+        Err(TvdbError::Unauthorized) => None,
+        Err(_) => Some(FAILURE_TTL),
+    }
+}
+
 /// 401/403 → unauthorized, any other error status → unexpected; logged
 /// with the status only.
 fn check_status(status: StatusCode, what: &str) -> Result<(), TvdbError> {
@@ -478,6 +581,7 @@ fn name(value: String) -> Option<String> {
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct RawEpisode {
+    id: Option<u64>,
     season_number: Option<u32>,
     number: Option<u32>,
     absolute_number: Option<u32>,
@@ -486,9 +590,10 @@ struct RawEpisode {
 }
 
 impl RawEpisode {
-    /// `None` without season or number; an absolute number 0 is none.
+    /// `None` without id, season or number; an absolute number 0 is none.
     fn into_episode(self) -> Option<Episode> {
         Some(Episode {
+            id: self.id.filter(|id| *id > 0)?,
             season: self.season_number?,
             number: self.number?,
             absolute: self.absolute_number.filter(|n| *n > 0),

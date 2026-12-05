@@ -623,6 +623,10 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
         }
     }
 
+    pub(crate) fn remove(&mut self, k: &K) {
+        self.map.remove(k);
+    }
+
     pub(crate) fn insert(&mut self, k: K, v: V, ttl: Duration, now: Instant) {
         if self.map.len() >= self.max && !self.map.contains_key(&k) {
             self.map.retain(|_, (expires, _)| *expires > now);

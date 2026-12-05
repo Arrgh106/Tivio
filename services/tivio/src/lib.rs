@@ -26,6 +26,7 @@ pub mod time;
 pub mod tivio_keys;
 pub mod tmdb;
 pub mod tvdb;
+pub mod tvdb_match;
 pub mod web;
 
 use std::sync::Arc;

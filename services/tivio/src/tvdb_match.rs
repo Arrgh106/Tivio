@@ -1,0 +1,74 @@
+//! The TVDB episode id of a requested episode: the numbers of a stream
+//! request (`tt…:S:E`, `tmdb:N:S:E`) count in TVDB's `default` (aired)
+//! order, like Cinemeta. With the id, a source that numbers the series in
+//! another order (DVD, absolute) can still find the right file.
+//!
+//! The series comes from TMDB (`external_ids`) when the request has a TMDB
+//! id, else from TVDB's remote-id search with the IMDb id. Every failure,
+//! an unknown series or episode and a passed deadline give `None`: the
+//! caller then matches by number as before.
+
+use std::time::Instant;
+
+use crate::tmdb::ScopedTmdb;
+use crate::tvdb::{Credentials, Tvdb};
+
+/// The order whose numbers a request uses.
+const ORDER: &str = "default";
+/// Only ids and numbers are used: the language does not matter.
+const LANG: &str = "eng";
+
+/// The ids a request knows of its series.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SeriesIds<'a> {
+    /// IMDb id (`tt…`).
+    pub imdb: Option<&'a str>,
+    /// TMDB series id.
+    pub tmdb: Option<u64>,
+}
+
+/// The TVDB id of episode `season`/`episode` (aired order) of the series,
+/// or `None`; all lookups end by `deadline`. The TMDB way is tried first,
+/// the IMDb way when it finds no TVDB series.
+pub async fn episode_id(
+    tvdb: &Tvdb,
+    creds: &Credentials,
+    tmdb: &ScopedTmdb,
+    series: SeriesIds<'_>,
+    season: u32,
+    episode: u32,
+    deadline: Instant,
+) -> Option<u64> {
+    let series_id = series_id(tvdb, creds, tmdb, series, deadline).await?;
+    let episodes = tvdb
+        .series_episodes(creds, series_id, ORDER, LANG, deadline)
+        .await
+        .ok()?;
+    episodes
+        .iter()
+        .find(|e| e.season == season && e.number == episode)
+        .map(|e| e.id)
+}
+
+async fn series_id(
+    tvdb: &Tvdb,
+    creds: &Credentials,
+    tmdb: &ScopedTmdb,
+    series: SeriesIds<'_>,
+    deadline: Instant,
+) -> Option<u64> {
+    if let Some(tmdb_id) = series.tmdb
+        && tmdb.enabled()
+    {
+        // TMDB has its own time limit; the deadline is the shared one.
+        match tokio::time::timeout_at(deadline.into(), tmdb.tvdb_id(tmdb_id)).await {
+            Ok(Some(id)) => return Some(id),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+    }
+    tvdb.series_for_remote_id(creds, series.imdb?, deadline)
+        .await
+        .ok()
+        .flatten()
+}

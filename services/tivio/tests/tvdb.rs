@@ -1,16 +1,22 @@
 //! The TVDB v4 connection against a wiremock TVDB: login with and without
 //! PIN, the token in memory (reused, renewed once on 401, dropped on a key
-//! change), errors without contents, paged episode lists and remote ids.
+//! change, a refused login remembered for a while), errors without contents,
+//! paged episode lists within a deadline and cached remote ids.
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tivio::net::NetPolicy;
 use tivio::tvdb::{Credentials, Episode, Tvdb, TvdbError};
 use wiremock::matchers::{body_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// A deadline no test reaches.
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(30)
+}
 
 fn tvdb(server: &MockServer) -> Tvdb {
     Tvdb::new(server.uri().parse().unwrap(), NetPolicy::AllowPrivate)
@@ -94,12 +100,16 @@ async fn login_with_pin_sends_pin() {
 async fn token_reused() {
     let server = MockServer::start().await;
     mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
-    mount_remote_id(&server, "tt0903747", "t1", breaking_bad_remote()).await;
+    // Different ids: answers are cached.
+    let ids = ["tt0000001", "tt0000002", "tt0000003"];
+    for id in ids {
+        mount_remote_id(&server, id, "t1", breaking_bad_remote()).await;
+    }
     let t = tvdb(&server);
     let c = creds("key-1", None);
-    for _ in 0..3 {
+    for id in ids {
         assert_eq!(
-            t.series_for_remote_id(&c, "tt0903747").await,
+            t.series_for_remote_id(&c, id, soon()).await,
             Ok(Some(81189))
         );
     }
@@ -130,15 +140,16 @@ async fn reauth_once_on_401() {
         .mount(&server)
         .await;
     mount_remote_id(&server, "tt0903747", "new", breaking_bad_remote()).await;
+    mount_remote_id(&server, "tt0000001", "new", breaking_bad_remote()).await;
     let t = tvdb(&server);
     let c = creds("key-1", None);
     assert_eq!(
-        t.series_for_remote_id(&c, "tt0903747").await,
+        t.series_for_remote_id(&c, "tt0903747", soon()).await,
         Ok(Some(81189))
     );
-    // The new token is kept.
+    // The new token is kept (another id: answers are cached).
     assert_eq!(
-        t.series_for_remote_id(&c, "tt0903747").await,
+        t.series_for_remote_id(&c, "tt0000001", soon()).await,
         Ok(Some(81189))
     );
 
@@ -157,7 +168,9 @@ async fn reauth_once_on_401() {
         .mount(&server)
         .await;
     assert_eq!(
-        tvdb(&server).series_for_remote_id(&c, "tt0903747").await,
+        tvdb(&server)
+            .series_for_remote_id(&c, "tt0903747", soon())
+            .await,
         Err(TvdbError::Unauthorized)
     );
 }
@@ -171,7 +184,7 @@ async fn wrong_key_is_unauthorized() {
             ResponseTemplate::new(401)
                 .set_body_json(json!({"status": "failure", "message": "InvalidAPIKey wrong-key"})),
         )
-        .expect(2)
+        .expect(1)
         .mount(&server)
         .await;
     let t = tvdb(&server);
@@ -179,9 +192,9 @@ async fn wrong_key_is_unauthorized() {
     let err = t.check(&c).await.unwrap_err();
     assert_eq!(err, TvdbError::Unauthorized);
     assert!(!err.to_string().contains("wrong-key"));
-    // Not remembered: the next call asks again.
+    // The refusal is remembered: no second login.
     assert_eq!(
-        t.series_episodes(&c, 81189, "default", "deu").await,
+        t.series_episodes(&c, 81189, "default", "deu", soon()).await,
         Err(TvdbError::Unauthorized)
     );
 }
@@ -223,17 +236,18 @@ async fn new_key_drops_token() {
     mount_login(&server, json!({"apikey": "key-a"}), "ta", 1).await;
     mount_login(&server, json!({"apikey": "key-b"}), "tb", 1).await;
     mount_login(&server, json!({"apikey": "key-b", "pin": "1"}), "tc", 1).await;
-    mount_remote_id(&server, "tt0903747", "ta", breaking_bad_remote()).await;
-    mount_remote_id(&server, "tt0903747", "tb", breaking_bad_remote()).await;
-    mount_remote_id(&server, "tt0903747", "tc", breaking_bad_remote()).await;
+    // One id per key: answers are cached across keys.
+    mount_remote_id(&server, "tt0000001", "ta", breaking_bad_remote()).await;
+    mount_remote_id(&server, "tt0000002", "tb", breaking_bad_remote()).await;
+    mount_remote_id(&server, "tt0000003", "tc", breaking_bad_remote()).await;
     let t = tvdb(&server);
-    for c in [
-        creds("key-a", None),
-        creds("key-b", None),
-        creds("key-b", Some("1")),
+    for (c, id) in [
+        (creds("key-a", None), "tt0000001"),
+        (creds("key-b", None), "tt0000002"),
+        (creds("key-b", Some("1")), "tt0000003"),
     ] {
         assert_eq!(
-            t.series_for_remote_id(&c, "tt0903747").await,
+            t.series_for_remote_id(&c, id, soon()).await,
             Ok(Some(81189))
         );
     }
@@ -248,8 +262,9 @@ async fn new_key_drops_token() {
     assert_eq!(used, ["Bearer ta", "Bearer tb", "Bearer tc"]);
 }
 
+/// TVDB episode id `season * 100 + number`.
 fn episode(season: u32, number: u32, name: Option<&str>) -> serde_json::Value {
-    json!({"id": 1, "seasonNumber": season, "number": number, "absoluteNumber": number,
+    json!({"id": season * 100 + number, "seasonNumber": season, "number": number, "absoluteNumber": number,
            "name": name, "aired": "2008-01-20"})
 }
 
@@ -278,8 +293,10 @@ async fn episodes_follow_pages() {
     .await;
     page(
         "1",
-        json!([{"seasonNumber": 0, "number": 1, "absoluteNumber": 0, "name": "", "aired": null},
-               {"seasonNumber": null, "number": 3}]),
+        json!([{"id": 9001, "seasonNumber": 0, "number": 1, "absoluteNumber": 0, "name": "", "aired": null},
+               {"id": 9002, "seasonNumber": null, "number": 3},
+               {"seasonNumber": 1, "number": 4},
+               {"id": 0, "seasonNumber": 1, "number": 5}]),
         json!(null),
     )
     .mount(&server)
@@ -288,6 +305,7 @@ async fn episodes_follow_pages() {
     let c = creds("key-1", None);
     let expected = vec![
         Episode {
+            id: 101,
             season: 1,
             number: 1,
             absolute: Some(1),
@@ -295,6 +313,7 @@ async fn episodes_follow_pages() {
             aired: Some("2008-01-20".into()),
         },
         Episode {
+            id: 102,
             season: 1,
             number: 2,
             absolute: Some(2),
@@ -302,6 +321,7 @@ async fn episodes_follow_pages() {
             aired: Some("2008-01-20".into()),
         },
         Episode {
+            id: 9001,
             season: 0,
             number: 1,
             absolute: None,
@@ -310,12 +330,12 @@ async fn episodes_follow_pages() {
         },
     ];
     assert_eq!(
-        t.series_episodes(&c, 81189, "dvd", "deu").await,
+        t.series_episodes(&c, 81189, "dvd", "deu", soon()).await,
         Ok(expected.clone())
     );
     // From the cache (every page is expected exactly once).
     assert_eq!(
-        t.series_episodes(&c, 81189, "dvd", "deu").await,
+        t.series_episodes(&c, 81189, "dvd", "deu", soon()).await,
         Ok(expected)
     );
 
@@ -332,7 +352,7 @@ async fn episodes_follow_pages() {
         .mount(&server)
         .await;
     let all = tvdb(&server)
-        .series_episodes(&c, 1, "default", "eng")
+        .series_episodes(&c, 1, "default", "eng", soon())
         .await
         .unwrap();
     assert_eq!(all.len(), 20);
@@ -349,13 +369,13 @@ async fn episodes_follow_pages() {
     let t = tvdb(&server);
     for _ in 0..2 {
         assert_eq!(
-            t.series_episodes(&c, 2, "default", "eng").await,
+            t.series_episodes(&c, 2, "default", "eng", soon()).await,
             Err(TvdbError::Unexpected)
         );
     }
     // Orders and languages are single path segments, nothing else.
     assert_eq!(
-        t.series_episodes(&c, 2, "../x", "eng").await,
+        t.series_episodes(&c, 2, "../x", "eng", soon()).await,
         Err(TvdbError::Unexpected)
     );
 }
@@ -386,7 +406,7 @@ async fn missing_later_page_is_a_failure() {
     // Not a shortened list; remembered like any failure (no second request).
     for _ in 0..2 {
         assert_eq!(
-            t.series_episodes(&c, 3, "default", "eng").await,
+            t.series_episodes(&c, 3, "default", "eng", soon()).await,
             Err(TvdbError::Unexpected)
         );
     }
@@ -414,14 +434,23 @@ async fn remote_id_maps_to_series() {
     let t = tvdb(&server);
     let c = creds("key-1", None);
     assert_eq!(
-        t.series_for_remote_id(&c, "tt0903747").await,
+        t.series_for_remote_id(&c, "tt0903747", soon()).await,
         Ok(Some(81189))
     );
-    assert_eq!(t.series_for_remote_id(&c, "tt0133093").await, Ok(None));
-    assert_eq!(t.series_for_remote_id(&c, "1396").await, Ok(None));
+    assert_eq!(
+        t.series_for_remote_id(&c, "tt0133093", soon()).await,
+        Ok(None)
+    );
+    assert_eq!(t.series_for_remote_id(&c, "1396", soon()).await, Ok(None));
     // Unknown to TVDB (404) and ids that are no single path segment.
-    assert_eq!(t.series_for_remote_id(&c, "tt9999999").await, Ok(None));
-    assert_eq!(t.series_for_remote_id(&c, "../login").await, Ok(None));
+    assert_eq!(
+        t.series_for_remote_id(&c, "tt9999999", soon()).await,
+        Ok(None)
+    );
+    assert_eq!(
+        t.series_for_remote_id(&c, "../login", soon()).await,
+        Ok(None)
+    );
 }
 
 #[tokio::test]
@@ -488,4 +517,138 @@ impl Write for Captured {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn failed_login_is_remembered() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .and(body_json(json!({"apikey": "wrong-key"})))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(2)
+        .mount(&server)
+        .await;
+    mount_login(&server, json!({"apikey": "key-2"}), "t2", 1).await;
+    mount_remote_id(&server, "tt0903747", "t2", breaking_bad_remote()).await;
+    let t = tvdb(&server);
+    let wrong = creds("wrong-key", None);
+    // One login for two requests: no login storm with a refused key.
+    for _ in 0..2 {
+        assert_eq!(
+            t.series_for_remote_id(&wrong, "tt0903747", soon()).await,
+            Err(TvdbError::Unauthorized)
+        );
+    }
+    assert_eq!(
+        t.series_episodes(&wrong, 81189, "default", "eng", soon())
+            .await,
+        Err(TvdbError::Unauthorized)
+    );
+    // Other credentials log in at once.
+    assert_eq!(
+        t.series_for_remote_id(&creds("key-2", None), "tt0903747", soon())
+            .await,
+        Ok(Some(81189))
+    );
+    // The connection test always tries again (second expected login).
+    assert_eq!(t.check(&wrong).await, Err(TvdbError::Unauthorized));
+}
+
+#[tokio::test]
+async fn episodes_respect_the_deadline() {
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    Mock::given(method("GET"))
+        .and(path("/series/4/episodes/default/eng"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data": {"episodes": [episode(1, 1, None)]}}))
+                .set_delay(Duration::from_secs(3)),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let t = tvdb(&server);
+    let c = creds("key-1", None);
+    let started = Instant::now();
+    assert_eq!(
+        t.series_episodes(
+            &c,
+            4,
+            "default",
+            "eng",
+            started + Duration::from_millis(300)
+        )
+        .await,
+        Err(TvdbError::Unreachable)
+    );
+    assert!(started.elapsed() < Duration::from_millis(1500));
+    // Remembered as a failure: a slow TVDB is not asked again at once.
+    assert_eq!(
+        t.series_episodes(&c, 4, "default", "eng", soon()).await,
+        Err(TvdbError::Unreachable)
+    );
+    // A deadline already past sends nothing at all.
+    let past = Instant::now();
+    assert_eq!(
+        t.series_episodes(&c, 5, "default", "eng", past).await,
+        Err(TvdbError::Unreachable)
+    );
+    assert_eq!(
+        t.series_for_remote_id(&c, "tt0903747", past).await,
+        Err(TvdbError::Unreachable)
+    );
+}
+
+#[tokio::test]
+async fn remote_ids_are_cached() {
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    for (id, response) in [
+        (
+            "tt0903747",
+            ResponseTemplate::new(200).set_body_json(breaking_bad_remote()),
+        ),
+        ("tt9999999", ResponseTemplate::new(404)),
+        ("tt0000500", ResponseTemplate::new(500)),
+        (
+            "tt0000600",
+            ResponseTemplate::new(200)
+                .set_body_json(breaking_bad_remote())
+                .set_delay(Duration::from_secs(3)),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/search/remoteid/{id}")))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let t = tvdb(&server);
+    let c = creds("key-1", None);
+    for _ in 0..2 {
+        assert_eq!(
+            t.series_for_remote_id(&c, "tt0903747", soon()).await,
+            Ok(Some(81189))
+        );
+        assert_eq!(
+            t.series_for_remote_id(&c, "tt9999999", soon()).await,
+            Ok(None)
+        );
+        assert_eq!(
+            t.series_for_remote_id(&c, "tt0000500", soon()).await,
+            Err(TvdbError::Unexpected)
+        );
+    }
+    let started = Instant::now();
+    for _ in 0..2 {
+        assert_eq!(
+            t.series_for_remote_id(&c, "tt0000600", Instant::now() + Duration::from_millis(300))
+                .await,
+            Err(TvdbError::Unreachable)
+        );
+    }
+    assert!(started.elapsed() < Duration::from_millis(1500));
 }
