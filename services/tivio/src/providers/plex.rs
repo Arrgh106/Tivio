@@ -16,9 +16,12 @@
 //! `parentIndex`/`index`, followed by the detail request of the episode. When
 //! the search resolved the episode's TVDB id, the same `allLeaves` request
 //! asks for the episodes' external ids (`includeGuids=1`) and the episode
-//! with `tvdb://<id>` (any season) comes first; without one, or when its
-//! detail fails or runs past [`super::TVDB_STEP_TIMEOUT`], the numbers
-//! decide as before.
+//! with `tvdb://<id>` (any season) comes first. Without one, the one
+//! episode aired on TVDB's date (`originallyAvailableAt`) is it; when that
+//! is not clear either and the episode at the numbers carries another TVDB
+//! id, the copy gives nothing ([`super::pick_by_tvdb`]). Without TVDB ids,
+//! when the detail fails or runs past [`super::TVDB_STEP_TIMEOUT`], the
+//! numbers decide as before.
 //!
 //! All API calls go to `internal` with the profile's own restricted token in the
 //! `X-Plex-Token` header (a shared user's token only sees shared sections);
@@ -128,6 +131,9 @@ struct Metadata {
     #[serde(rename = "parentIndex")]
     parent_index: Option<u32>,
     index: Option<u32>,
+    /// Air date (`1997-07-27`).
+    #[serde(rename = "originallyAvailableAt")]
+    originally_available_at: Option<String>,
     #[serde(rename = "Guid")]
     guids: Vec<Guid>,
     #[serde(rename = "Media")]
@@ -310,46 +316,6 @@ impl Plex {
             .collect())
     }
 
-    /// The candidates of the episodes matched by TVDB id; empty when they
-    /// have none, on any error and after `deadline` (the caller then goes by
-    /// the numbers).
-    async fn tvdb_candidates(
-        &self,
-        episodes: &[&Metadata],
-        requested: (u32, u32),
-        deadline: tokio::time::Instant,
-    ) -> Vec<StreamCandidate> {
-        let details = async {
-            let mut out = Vec::new();
-            let mut numbers = Vec::new();
-            for ep in episodes {
-                let candidates = self.item_candidates(&ep.rating_key).await?;
-                if !candidates.is_empty() {
-                    numbers.push((ep.parent_index, ep.index));
-                }
-                out.extend(candidates);
-            }
-            anyhow::Ok((out, numbers))
-        };
-        match tokio::time::timeout_at(deadline, details).await {
-            Ok(Ok((candidates, numbers))) => {
-                for found in numbers {
-                    super::log_tvdb_match("Plex", requested, found);
-                }
-                candidates
-            }
-            Ok(Err(e)) => {
-                // The error text carries no URL or token.
-                tracing::debug!(error = %e, "Plex: Zuordnung über TVDB fehlgeschlagen");
-                Vec::new()
-            }
-            Err(_) => {
-                tracing::debug!("Plex: Zuordnung über TVDB zu langsam");
-                Vec::new()
-            }
-        }
-    }
-
     fn candidate(&self, media: &Media, part: &Part) -> Option<StreamCandidate> {
         if !part.key.starts_with('/') || part.key.contains(['?', '#']) {
             return None;
@@ -388,6 +354,18 @@ impl Plex {
                 .map(str::to_string),
         })
     }
+}
+
+/// The TVDB id among an item's external ids (`tvdb://<id>`).
+fn tvdb_guid(guids: &[Guid]) -> Option<u64> {
+    guids.iter().find_map(|g| {
+        let (scheme, id) = g.id.split_once("://")?;
+        if scheme.eq_ignore_ascii_case("tvdb") {
+            id.trim().parse().ok()
+        } else {
+            None
+        }
+    })
 }
 
 /// Height as a 16:9 picture would have it: a 1920x800 scope film is 1080p.
@@ -457,13 +435,13 @@ impl StreamProvider for Plex {
                 episode,
                 tvdb_series,
                 tvdb_episode,
+                tvdb_aired,
             } => {
                 // The external ids only when there is a TVDB id to look for.
                 let query: &[(&str, &str)] = match tvdb_episode {
                     Some(_) => &[("includeGuids", "1")],
                     None => &[],
                 };
-                let guid = tvdb_episode.map(|id| format!("tvdb://{id}"));
                 // One limit for the TVDB details of all library copies.
                 let tvdb_deadline = tokio::time::Instant::now() + super::TVDB_STEP_TIMEOUT;
                 let mut out = Vec::new();
@@ -474,19 +452,28 @@ impl StreamProvider for Plex {
                     let leaves = self
                         .get(&["library", "metadata", &show, "allLeaves"], query)
                         .await?;
-                    let by_tvdb: Vec<&Metadata> = match &guid {
-                        Some(guid) => leaves
+                    if let Some(tvdb) = *tvdb_episode {
+                        let wanted = super::TvdbWanted {
+                            tvdb,
+                            aired: tvdb_aired.as_deref(),
+                            requested: (*season, *episode),
+                        };
+                        let listed: Vec<super::ListedEpisode> = leaves
                             .metadata
                             .iter()
-                            .filter(|e| e.guids.iter().any(|g| g.id.eq_ignore_ascii_case(guid)))
-                            .collect(),
-                        None => Vec::new(),
-                    };
-                    if !by_tvdb.is_empty() {
-                        let found = self
-                            .tvdb_candidates(&by_tvdb, (*season, *episode), tvdb_deadline)
-                            .await;
-                        if !found.is_empty() {
+                            .map(|e| super::ListedEpisode {
+                                key: &e.rating_key,
+                                season: e.parent_index,
+                                episode: e.index,
+                                tvdb: tvdb_guid(&e.guids),
+                                aired: e.originally_available_at.as_deref(),
+                            })
+                            .collect();
+                        let step = super::pick_by_tvdb(&listed, &wanted, |key| async move {
+                            self.item_candidates(&key).await
+                        });
+                        let step = tokio::time::timeout_at(tvdb_deadline, step).await;
+                        if let Some(found) = super::settle_tvdb("Plex", wanted.requested, step) {
                             out.extend(found);
                             continue;
                         }

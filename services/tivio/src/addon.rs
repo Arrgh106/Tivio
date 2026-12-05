@@ -168,6 +168,7 @@ pub fn parse_id(kind: &str, id: &str) -> Option<MediaRef> {
             episode: u32::try_from(digits(episode)?).ok()?,
             tvdb_series: None,
             tvdb_episode: None,
+            tvdb_aired: None,
         }),
         _ => None,
     }
@@ -516,6 +517,7 @@ async fn with_tvdb_ids(
         episode: *episode,
         tvdb_series: Some(found.series),
         tvdb_episode: found.episode,
+        tvdb_aired: found.aired,
     }
 }
 
@@ -958,6 +960,7 @@ mod tests {
             episode,
             tvdb_series: None,
             tvdb_episode: None,
+            tvdb_aired: None,
         })
     }
 

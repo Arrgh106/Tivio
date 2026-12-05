@@ -9,9 +9,12 @@
 //! `GET /Shows/{seriesId}/Episodes?season=N`, matched on `IndexNumber`. When
 //! the search resolved the episode's TVDB id, the episode carrying it
 //! (`ProviderIds.Tvdb`, any season) comes first: a light list of all
-//! episodes, then the detail request of the match; without a match (no TVDB
-//! ids in the library, an error, past [`super::TVDB_STEP_TIMEOUT`])
-//! the numbers decide as before.
+//! episodes, then the detail request of the match. Without one, the one
+//! episode aired on TVDB's date (`PremiereDate`) is it; when that is not
+//! clear either and the episode at the numbers carries another TVDB id,
+//! the copy gives nothing ([`super::pick_by_tvdb`]). Without TVDB ids in
+//! the library, on an error or past [`super::TVDB_STEP_TIMEOUT`] the
+//! numbers decide as before.
 //!
 //! All API calls go to `internal` with the profile's own user token in the
 //! `Authorization` header; stream URLs use `public` and carry `api_key=` because
@@ -169,7 +172,20 @@ struct Item {
     index_number: Option<u32>,
     parent_index_number: Option<u32>,
     provider_ids: std::collections::HashMap<String, String>,
+    /// Air date (`1997-07-27T00:00:00.0000000Z`); part of every item, no
+    /// `fields` value needed.
+    premiere_date: Option<String>,
     media_sources: Vec<MediaSource>,
+}
+
+impl Item {
+    /// The TVDB id in the item's provider ids.
+    fn tvdb(&self) -> Option<u64> {
+        self.provider_ids
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("tvdb"))
+            .and_then(|(_, v)| v.trim().parse().ok())
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -238,68 +254,45 @@ impl Jellyfin {
             .collect())
     }
 
-    /// The candidates of the episodes of `series` (any season) that carry
-    /// the TVDB episode id `tvdb`; empty when none does, on any error and
-    /// after `deadline` (the caller then goes by the numbers).
+    /// The TVDB step for one library copy `series` of the show (see
+    /// [`super::pick_by_tvdb`]): a light list of all its episodes, then the
+    /// detail of the match. `None` when the numbers decide, also on any
+    /// error and after `deadline`.
     async fn episodes_by_tvdb(
         &self,
         series: &str,
-        tvdb: u64,
-        requested: (u32, u32),
+        wanted: &super::TvdbWanted<'_>,
         deadline: tokio::time::Instant,
-    ) -> Vec<StreamCandidate> {
-        let found =
-            tokio::time::timeout_at(deadline, self.try_episodes_by_tvdb(series, tvdb)).await;
-        match found {
-            Ok(Ok((candidates, numbers))) => {
-                for found in numbers {
-                    super::log_tvdb_match("Jellyfin", requested, found);
-                }
-                candidates
-            }
-            Ok(Err(e)) => {
-                // The error text carries no URL or token.
-                tracing::debug!(error = %e, "Jellyfin: Zuordnung über TVDB fehlgeschlagen");
-                Vec::new()
-            }
-            Err(_) => {
-                tracing::debug!("Jellyfin: Zuordnung über TVDB zu langsam");
-                Vec::new()
-            }
-        }
-    }
-
-    /// [`Jellyfin::episodes_by_tvdb`] without time limit: the candidates and
-    /// the numbers (season, episode) of the episodes that had some.
-    async fn try_episodes_by_tvdb(
-        &self,
-        series: &str,
-        tvdb: u64,
-    ) -> anyhow::Result<(Vec<StreamCandidate>, Vec<(Option<u32>, Option<u32>)>)> {
-        let list = self
-            .get(
-                &["Shows", series, "Episodes"],
-                &[
-                    ("fields", "ProviderIds"),
-                    ("enableImages", "false"),
-                    ("enableUserData", "false"),
-                ],
-            )
-            .await?;
-        let id = tvdb.to_string();
-        let (mut out, mut numbers) = (Vec::new(), Vec::new());
-        for item in list.items.iter().filter(|i| {
-            i.provider_ids
+    ) -> Option<Vec<StreamCandidate>> {
+        let step = async {
+            let list = self
+                .get(
+                    &["Shows", series, "Episodes"],
+                    &[
+                        ("fields", "ProviderIds"),
+                        ("enableImages", "false"),
+                        ("enableUserData", "false"),
+                    ],
+                )
+                .await?;
+            let listed: Vec<super::ListedEpisode> = list
+                .items
                 .iter()
-                .any(|(k, v)| k.eq_ignore_ascii_case("tvdb") && v.trim() == id)
-        }) {
-            let candidates = self.detail_candidates(&item.id).await?;
-            if !candidates.is_empty() {
-                numbers.push((item.parent_index_number, item.index_number));
-            }
-            out.extend(candidates);
-        }
-        Ok((out, numbers))
+                .map(|i| super::ListedEpisode {
+                    key: &i.id,
+                    season: i.parent_index_number,
+                    episode: i.index_number,
+                    tvdb: i.tvdb(),
+                    aired: i.premiere_date.as_deref(),
+                })
+                .collect();
+            super::pick_by_tvdb(&listed, wanted, |id| async move {
+                self.detail_candidates(&id).await
+            })
+            .await
+        };
+        let step = tokio::time::timeout_at(deadline, step).await;
+        super::settle_tvdb("Jellyfin", wanted.requested, step)
     }
 
     fn candidates(&self, item: &Item) -> Vec<StreamCandidate> {
@@ -414,6 +407,7 @@ impl StreamProvider for Jellyfin {
                 episode,
                 tvdb_series,
                 tvdb_episode,
+                tvdb_aired,
             } => {
                 let requested = (*season, *episode);
                 // One limit for the TVDB requests of all library copies.
@@ -425,10 +419,14 @@ impl StreamProvider for Jellyfin {
                     .await?
                 {
                     if let Some(tvdb) = *tvdb_episode {
-                        let found = self
-                            .episodes_by_tvdb(&series, tvdb, requested, tvdb_deadline)
-                            .await;
-                        if !found.is_empty() {
+                        let wanted = super::TvdbWanted {
+                            tvdb,
+                            aired: tvdb_aired.as_deref(),
+                            requested,
+                        };
+                        if let Some(found) =
+                            self.episodes_by_tvdb(&series, &wanted, tvdb_deadline).await
+                        {
                             out.extend(found);
                             continue;
                         }

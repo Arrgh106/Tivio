@@ -180,9 +180,14 @@ or absolute order in the source plays the right file.
 - **Jellyfin:** the episodes need the TVDB id (`ProviderIds.Tvdb`), usually
   from the Jellyfin TVDB plugin.
 - **Plex:** the episodes need a `tvdb://` GUID.
-- Without a stored key, without a match, if TVDB is slow or not reachable, and
-  for Xtream and SMB sources, Tivio matches by season and episode numbers as
-  before.
+- Double episodes (two parts in one file) and other episodes missing from the
+  source on their own are matched by their air date: if exactly one episode of
+  the series aired on that day, Tivio plays it. If the date is not
+  unambiguous and the episode with the requested numbers carries another TVDB
+  id, Tivio delivers no stream from that source rather than a wrong episode.
+- Without a stored key, if the series' episodes in the source carry no TVDB
+  ids, if TVDB is slow or not reachable, and for Xtream and SMB sources, Tivio
+  matches by season and episode numbers as before.
 - The TVDB lookup takes about 2 seconds at most and counts into each
   source's usual time limit: a stream list never takes longer overall than
   without TVDB. TVDB's answers are cached (series 7 days, episode lists

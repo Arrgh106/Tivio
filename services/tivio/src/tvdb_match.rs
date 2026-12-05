@@ -28,13 +28,15 @@ pub struct SeriesIds<'a> {
 }
 
 /// What TVDB knows of a requested episode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TvdbIds {
     /// TVDB's id of the series.
     pub series: u64,
     /// TVDB's id of the episode; `None` when TVDB has no such episode or
     /// its list could not be read in time.
     pub episode: Option<u64>,
+    /// TVDB's air date of the episode (`YYYY-MM-DD`), when it has one.
+    pub aired: Option<String>,
 }
 
 /// The TVDB ids of the series and of its episode `season`/`episode` (aired
@@ -50,7 +52,7 @@ pub async fn lookup(
     deadline: Instant,
 ) -> Option<TvdbIds> {
     let series_id = series_id(tvdb, creds, tmdb, series, deadline).await?;
-    let episode = tvdb
+    let found = tvdb
         .series_episodes(creds, series_id, ORDER, LANG, deadline)
         .await
         .ok()
@@ -58,11 +60,16 @@ pub async fn lookup(
             episodes
                 .iter()
                 .find(|e| e.season == season && e.number == episode)
-                .map(|e| e.id)
+                .map(|e| (e.id, e.aired.clone()))
         });
+    let (episode, aired) = match found {
+        Some((id, aired)) => (Some(id), aired),
+        None => (None, None),
+    };
     Some(TvdbIds {
         series: series_id,
         episode,
+        aired,
     })
 }
 

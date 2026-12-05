@@ -94,6 +94,7 @@ fn episode() -> MediaRef {
         episode: 5,
         tvdb_series: None,
         tvdb_episode: None,
+        tvdb_aired: None,
     }
 }
 
@@ -155,6 +156,7 @@ async fn episode_lookup() {
         episode: 9,
         tvdb_series: None,
         tvdb_episode: None,
+        tvdb_aired: None,
     };
     assert!(provider(&server).streams(&none).await.unwrap().is_empty());
 }
@@ -707,6 +709,7 @@ fn aired_s2e4(tvdb_series: Option<u64>, tvdb_episode: Option<u64>) -> MediaRef {
         episode: 4,
         tvdb_series,
         tvdb_episode,
+        tvdb_aired: None,
     }
 }
 
@@ -776,14 +779,10 @@ async fn episode_without_tvdb_id_goes_by_numbers() {
     assert!(c[0].url.contains("/ep4.mkv"), "{:?}", c[0]);
 }
 
-/// Leaves without external ids (old agent) and an id no episode carries
-/// fall back to the numbers.
+/// Leaves without external ids (old agent) fall back to the numbers.
 #[tokio::test]
 async fn episode_falls_back_to_numbers() {
-    for (case, leaves, tvdb_episode) in [
-        ("ohne Guids", "all_leaves.json", AIRED_S2E4),
-        ("fremde Id", "all_leaves_guids.json", 999_999),
-    ] {
+    for (case, leaves, tvdb_episode) in [("ohne Guids", "all_leaves.json", AIRED_S2E4)] {
         let server = MockServer::start().await;
         mount_index(&server).await;
         mount_episode_details(&server).await;
@@ -815,6 +814,7 @@ async fn show_found_by_tvdb_series_id() {
         episode: 5,
         tvdb_series,
         tvdb_episode: None,
+        tvdb_aired: None,
     };
     let p = provider(&server);
     assert_eq!(p.streams(&other_ids(Some(81189))).await.unwrap().len(), 1);
@@ -864,4 +864,120 @@ async fn tvdb_match_without_candidates_goes_by_numbers() {
         assert_eq!(c.len(), 1, "{case}");
         assert!(c[0].url.contains("/ep4.mkv"), "{case}: {:?}", c[0]);
     }
+}
+
+// --- Doppelfolgen: Zuordnung über das TVDB-Ausstrahlungsdatum ----------------
+
+/// One episode of season 1 as `allLeaves` lists it.
+fn sg1_leaf(key: &str, number: u32, tvdb: Option<&str>, aired: &str) -> serde_json::Value {
+    let mut guids = vec![serde_json::json!({"id": format!("tmdb://9{key}")})];
+    if let Some(tvdb) = tvdb {
+        guids.push(serde_json::json!({ "id": format!("tvdb://{tvdb}") }));
+    }
+    serde_json::json!({
+        "ratingKey": key, "type": "episode", "title": "Folge", "parentIndex": 1,
+        "index": number, "grandparentRatingKey": "700", "originallyAvailableAt": aired,
+        "Guid": guids
+    })
+}
+
+/// The detail of episode `key` with the file `<file>.mkv`.
+fn sg1_detail(key: &str, number: u32, file: &str) -> ResponseTemplate {
+    let mut detail = fixture("episode_detail.json");
+    let item = &mut detail["MediaContainer"]["Metadata"][0];
+    item["ratingKey"] = key.into();
+    item["parentIndex"] = 1.into();
+    item["index"] = number.into();
+    item["Media"][0]["Part"][0]["key"] = format!("/library/parts/{key}/1/{file}.mkv").into();
+    ResponseTemplate::new(200).set_body_json(detail)
+}
+
+/// Plex in DVD order: the pilot is one double episode S1E1 (TVDB id of part
+/// 1, aired 1997-07-27), S1E2 is "The Enemy Within" (aired S1E3).
+async fn sg1_server(enemy_tvdb: Option<&str>, enemy_date: &str) -> MockServer {
+    let server = MockServer::start().await;
+    mount_index(&server).await;
+    leaves_with_guids()
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaContainer": {"size": 2, "totalSize": 2, "Metadata": [
+                sg1_leaf("901", 1, Some("1001"), "1997-07-27"),
+                sg1_leaf("902", 2, enemy_tvdb, enemy_date),
+            ]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    api("/library/metadata/901")
+        .respond_with(sg1_detail("901", 1, "double"))
+        .mount(&server)
+        .await;
+    api("/library/metadata/902")
+        .respond_with(sg1_detail("902", 2, "enemy"))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Pilot part 2 as the request numbers it (aired S1E2, TVDB 1002).
+fn pilot_part_2(aired: Option<&str>) -> MediaRef {
+    MediaRef::Episode {
+        imdb: Some("tt0903747".into()),
+        tmdb: None,
+        season: 1,
+        episode: 2,
+        tvdb_series: None,
+        tvdb_episode: Some(1002),
+        tvdb_aired: aired.map(str::to_owned),
+    }
+}
+
+fn files(c: &[tivio::providers::StreamCandidate]) -> Vec<String> {
+    c.iter()
+        .map(|c| {
+            let path = c.url.split('?').next().unwrap_or_default();
+            path.rsplit('/').next().unwrap_or_default().to_owned()
+        })
+        .collect()
+}
+
+/// Part 2 of the pilot has no episode of its own: the one episode aired on
+/// its date, the double episode S1E1, is it, not S1E2 by numbers.
+#[tokio::test]
+async fn double_episode_found_by_air_date() {
+    let server = sg1_server(Some("1003"), "1997-08-01").await;
+    let c = provider(&server)
+        .streams(&pilot_part_2(Some("1997-07-27")))
+        .await
+        .unwrap();
+    assert_eq!(files(&c), ["double.mkv"]);
+}
+
+/// Two episodes aired on the date, no date or an unknown one: the episode
+/// at the numbers carries another TVDB id, so nothing is delivered.
+#[tokio::test]
+async fn ambiguous_date_with_other_id_at_numbers_gives_nothing() {
+    for (case, enemy_date, aired) in [
+        ("zwei am Datum", "1997-07-27", Some("1997-07-27")),
+        ("kein Datum", "1997-08-01", None),
+        ("Datum unbekannt", "1997-08-01", Some("1990-01-01")),
+    ] {
+        let server = sg1_server(Some("1003"), enemy_date).await;
+        let c = provider(&server)
+            .streams(&pilot_part_2(aired))
+            .await
+            .unwrap();
+        assert!(c.is_empty(), "{case}: {c:?}");
+    }
+}
+
+/// The episode at the numbers has no TVDB id of its own (metadata not yet
+/// complete): the numbers still decide when the date does not.
+#[tokio::test]
+async fn episode_without_own_tvdb_id_still_goes_by_numbers() {
+    let server = sg1_server(None, "1997-07-27").await;
+    let c = provider(&server)
+        .streams(&pilot_part_2(Some("1997-07-27")))
+        .await
+        .unwrap();
+    assert_eq!(files(&c), ["enemy.mkv"]);
 }
