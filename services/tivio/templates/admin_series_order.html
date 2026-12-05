@@ -1,0 +1,85 @@
+{#- Root's episode orders: a search (GET) and one form (POST) with a row per
+    series shown (search result, then the series with an order set). Saving
+    goes through the bar of unsaved changes (settings-form.js); without
+    script (no bar) the form has its own save button. -#}
+<div class="settings-page space-y-7" data-settings-page>
+<div class="page-head">
+  <div class="settings-head-text">
+    <h1 class="page-title">{{ t.series_order_title }}</h1>
+    <p class="page-subtitle max-w-2xl">{{ t.series_order_intro }}</p>
+  </div>
+</div>
+
+{% if let Some(notice) = notice %}
+<p role="status" class="alert-ok" data-series-order-saved>{{ notice }}</p>
+{% endif %}
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger">{{ error }}</p>
+{% endif %}
+
+{% if searchable %}
+<form method="get" action="{{ action }}" role="search" class="settings-search max-w-2xl">
+  <label for="series-q" class="sr-only">{{ t.series_order_search_label }}</label>
+  <input id="series-q" name="q" type="search" value="{{ query }}" placeholder="{{ t.series_order_search_placeholder }}" maxlength="100" autocomplete="off" spellcheck="false" class="field-input settings-search-input min-w-0 flex-1 xl:w-auto">
+  <button type="submit" class="btn">{{ t.series_order_search_button }}</button>
+  {% if !query.is_empty() %}<a href="{{ action }}" class="text-link text-sm underline whitespace-nowrap">{{ t.series_order_search_clear }}</a>{% endif %}
+</form>
+{% else %}
+<p role="status" class="alert-warning" data-no-tvdb>{{ t.series_order_no_tvdb }}</p>
+{% endif %}
+
+<form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="q" value="{{ query }}">
+
+  {% if let Some(rows) = results %}
+  <section class="int-cards" aria-labelledby="series-results-title" data-series-results>
+    <div class="int-card">
+      <h2 class="settings-group-head settings-group-title" id="series-results-title">{{ t.series_order_results }}</h2>
+      {% if rows.is_empty() %}
+      <p class="empty-state m-4 text-sm text-muted">{{ t.series_order_none_found }}</p>
+      {% else %}
+      <div class="settings-rows int-rows">
+        {% for r in rows %}
+        {% include "admin_series_order_row.html" %}
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="int-cards" aria-labelledby="series-overrides-title" data-series-overrides>
+    <div class="int-card">
+      <h2 class="settings-group-head settings-group-title" id="series-overrides-title">{{ t.series_order_overrides }}</h2>
+      {% if overrides.is_empty() %}
+      <p class="empty-state m-4 text-sm text-muted">{{ t.series_order_overrides_none }}</p>
+      {% else %}
+      <div class="settings-rows int-rows">
+        {% for r in overrides %}
+        {% include "admin_series_order_row.html" %}
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+  </section>
+  <p class="int-hint">{{ t.series_order_choice_help }}</p>
+
+  <noscript>
+    <div class="flex justify-end">
+      <button type="submit" class="btn-primary">{{ t.save }}</button>
+    </div>
+  </noscript>
+</form>
+
+<div class="unsaved-bar" data-unsaved-bar hidden>
+  <span class="unsaved-bar-count" data-unsaved-count aria-hidden="true"></span>
+  <div class="unsaved-bar-text">
+    <p class="unsaved-bar-title">{{ t.settings_unsaved_title }}</p>
+    <p class="unsaved-bar-sub" data-unsaved-text data-one="{{ t.settings_unsaved_count_one }}" data-many="{{ t.settings_unsaved_count_many }}"></p>
+  </div>
+  <button type="button" class="unsaved-bar-reset" data-unsaved-reset>{{ t.settings_unsaved_reset }}</button>
+  <button type="submit" form="settings-form" class="btn-primary unsaved-bar-save">{{ t.settings_unsaved_save }}</button>
+</div>
+</div>
+<script src="{{ static_prefix }}/settings-form.js?v={{ asset_version }}" defer></script>

@@ -1,0 +1,17 @@
+{#- One series (`r`: RowView): name and the order in force on the left, the
+    choice on the right. `serie` names the row in the form, `o:<id>` holds
+    the choice. -#}
+<div class="setting-row" data-setting data-series="{{ r.id }}" data-order="{{ r.order }}" data-source="{{ r.source }}">
+  <input type="hidden" name="serie" value="{{ r.id }}">
+  <div class="min-w-0">
+    <label class="setting-label" for="order-{{ r.id }}">{{ r.name }}{% if let Some(year) = r.year %} <span class="font-normal text-muted">({{ year }})</span>{% endif %}</label>
+    <p class="setting-help">{{ r.status }}</p>
+  </div>
+  <div class="min-w-0">
+    <select class="field-input field-select" id="order-{{ r.id }}" name="o:{{ r.id }}" aria-label="{{ t.series_order_choice }}: {{ r.name }}">
+      {% for c in r.choices %}
+      <option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+</div>

@@ -61,6 +61,12 @@ const MAX_OVERVIEW_CHARS: usize = 4_000;
 const MAX_URL_BYTES: usize = 500;
 /// Series details kept at most.
 const MAX_INFOS: usize = 1_000;
+/// Name searches kept at most.
+const MAX_SEARCHES: usize = 200;
+/// Hits of a name search kept at most.
+const MAX_HITS: usize = 10;
+/// Longest search text (characters).
+const MAX_QUERY_CHARS: usize = 100;
 /// Where TVDB's relative image paths are served.
 const ARTWORK_BASE: &str = "https://artworks.thetvdb.com";
 /// The language every missing translation falls back to.
@@ -181,6 +187,18 @@ fn listing_ttl(listing: &Listing) -> Duration {
 /// Series id, language.
 type InfoKey = (u64, String);
 
+/// Search text (lower case), language.
+type SearchKey = (String, String);
+
+/// One hit of a series name search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub id: u64,
+    pub name: String,
+    /// Year of the first airing.
+    pub year: Option<String>,
+}
+
 /// Cached lookups of one kind and the ones running now.
 struct Lookups<K, T> {
     cache: Mutex<TtlCache<K, Result<T, TvdbError>>>,
@@ -223,6 +241,7 @@ pub struct Tvdb {
     token: Arc<tokio::sync::Mutex<Option<Token>>>,
     episodes: Arc<Lookups<ListKey, Listing>>,
     infos: Arc<Lookups<InfoKey, SeriesInfo>>,
+    searches: Arc<Lookups<SearchKey, Vec<SearchHit>>>,
     /// Remote id → series id.
     remote_ids: Arc<Lookups<String, Option<u64>>>,
     /// Fingerprints of credentials whose login TVDB refused.
@@ -247,6 +266,7 @@ impl Tvdb {
             token: Arc::new(tokio::sync::Mutex::new(None)),
             episodes: Arc::new(Lookups::new(MAX_LISTS)),
             infos: Arc::new(Lookups::new(MAX_INFOS)),
+            searches: Arc::new(Lookups::new(MAX_SEARCHES)),
             remote_ids: Arc::new(Lookups::new(MAX_REMOTE_IDS)),
             refused: Arc::new(Mutex::new(TtlCache::new(MAX_REFUSED))),
         }
@@ -488,6 +508,82 @@ impl Tvdb {
             "TVDB-Folgenliste nach der Höchstzahl an Seiten abgeschnitten"
         );
         Ok(all)
+    }
+
+    /// The series whose name matches `query` (at most [`MAX_HITS`], TVDB's
+    /// order), with names in `lang` where TVDB has them. Waits until
+    /// `deadline` at most, like [`Tvdb::series_episodes`]; an answer is
+    /// kept for a day, a failure for [`FAILURE_TTL`], a key TVDB does not
+    /// accept not at all. A blank or overlong query finds nothing.
+    pub async fn search_series(
+        &self,
+        creds: &Credentials,
+        query: &str,
+        lang: &str,
+        deadline: Instant,
+    ) -> Result<Vec<SearchHit>, TvdbError> {
+        let query: String = query.split_whitespace().collect::<Vec<_>>().join(" ");
+        if query.is_empty() || query.chars().count() > MAX_QUERY_CHARS || !is_segment(lang, 8) {
+            return Ok(Vec::new());
+        }
+        let key: SearchKey = (query.to_lowercase(), lang.to_owned());
+        let (this, creds, lang) = (self.clone(), creds.clone(), lang.to_owned());
+        shared(
+            &self.searches,
+            key,
+            deadline,
+            |_| POSITIVE_TTL,
+            async move { this.fetch_search(&creds, &query, &lang).await },
+        )
+        .await
+    }
+
+    async fn fetch_search(
+        &self,
+        creds: &Credentials,
+        query: &str,
+        lang: &str,
+    ) -> Result<Vec<SearchHit>, TvdbError> {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Found {
+            data: Option<Vec<RawHit>>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct RawHit {
+            tvdb_id: Option<serde_json::Value>,
+            name: Option<String>,
+            year: Option<serde_json::Value>,
+            translations: Option<HashMap<String, String>>,
+        }
+        let body: Option<Found> = self
+            .get_json(creds, &["search"], &[("query", query), ("type", "series")])
+            .await?;
+        Ok(body
+            .and_then(|b| b.data)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|hit| {
+                let id = match hit.tvdb_id? {
+                    serde_json::Value::String(text) => text.trim().parse::<u64>().ok()?,
+                    serde_json::Value::Number(number) => number.as_u64()?,
+                    _ => return None,
+                };
+                let translated = hit.translations.and_then(|mut t| t.remove(lang));
+                let name = translated
+                    .and_then(name)
+                    .or_else(|| hit.name.and_then(name))?;
+                let year = match hit.year {
+                    Some(serde_json::Value::String(text)) => Some(text),
+                    Some(serde_json::Value::Number(number)) => Some(number.to_string()),
+                    _ => None,
+                }
+                .and_then(year_text);
+                (id > 0).then_some(SearchHit { id, name, year })
+            })
+            .take(MAX_HITS)
+            .collect())
     }
 
     /// The TVDB id of the series with this IMDb (`tt…`) or TMDB id; `None`
@@ -833,6 +929,12 @@ fn is_segment(value: &str, max: usize) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// A year as four digits, nothing else.
+fn year_text(value: String) -> Option<String> {
+    let year = value.trim();
+    (year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit())).then(|| year.to_owned())
 }
 
 /// Trimmed, without control characters, at most [`MAX_NAME_CHARS`];

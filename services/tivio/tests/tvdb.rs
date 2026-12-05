@@ -472,6 +472,54 @@ async fn remote_id_maps_to_series() {
     );
 }
 
+/// The name search: ids as text or number, the name in the language when
+/// TVDB has it, the year only as four digits; cached; a blank text asks
+/// nothing.
+#[tokio::test]
+async fn search_finds_series_by_name() {
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    Mock::given(method("GET"))
+        .and(path("/search"))
+        .and(query_param("query", "stargate"))
+        .and(query_param("type", "series"))
+        .and(header("authorization", "Bearer t1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [
+            {"tvdb_id": "72449", "name": "Stargate SG-1", "year": "1997",
+             "translations": {"deu": "Stargate Kommando SG-1"}},
+            {"tvdb_id": 70851, "name": "Stargate Atlantis", "year": "soon"},
+            {"name": "no id"},
+            {"tvdb_id": "x", "name": "bad id"}
+        ]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let t = tvdb(&server);
+    let c = creds("key-1", None);
+    let hits = t
+        .search_series(&c, "stargate", "deu", soon())
+        .await
+        .unwrap();
+    let hits: Vec<_> = hits
+        .iter()
+        .map(|h| (h.id, h.name.as_str(), h.year.as_deref()))
+        .collect();
+    assert_eq!(
+        hits,
+        vec![
+            (72449, "Stargate Kommando SG-1", Some("1997")),
+            (70851, "Stargate Atlantis", None),
+        ]
+    );
+    // Cached (the mock expects one request), also with other spacing.
+    assert!(
+        t.search_series(&c, " stargate ", "deu", soon())
+            .await
+            .is_ok()
+    );
+    assert_eq!(t.search_series(&c, "  ", "deu", soon()).await, Ok(vec![]));
+}
+
 #[tokio::test]
 async fn nothing_secret_in_error_text() {
     let server = MockServer::start().await;
