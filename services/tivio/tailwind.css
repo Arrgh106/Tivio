@@ -1396,6 +1396,14 @@
   .settings-secret {
     @apply min-h-9 max-w-md rounded-lg px-3 text-sm;
   }
+  /* iOS zooms into any text field under 16px when it gets focus. On touch
+     screens the setting fields (keys, text, selects) therefore use 16px. */
+  @media (pointer: coarse) {
+    .setting-row .field-input,
+    .settings-secret {
+      font-size: 1rem;
+    }
+  }
   /* A stored access key: a locked field with dots, its last four characters
      and "hinterlegt". settings-form.js marks the field `is-enhanced` (input
      only after "Ändern", "Entfernen" as a button) and `is-editing`. */
