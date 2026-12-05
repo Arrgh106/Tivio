@@ -43,7 +43,9 @@ use super::status::{
     RequestStatus, STATUS_TIMEOUT, TitleRef, current_status, fresh_status, status_json,
 };
 use crate::AppState;
-use crate::addon::{SourceSearch, parse_id, profile_for_key, search_sources, unix_now};
+use crate::addon::{
+    EpisodeMatch, SourceSearch, parse_id, profile_for_key, search_sources, unix_now,
+};
 use crate::db::ProfileRef;
 use crate::db::requests::RequestService;
 use crate::providers::MediaRef;
@@ -210,7 +212,7 @@ pub async fn status_now(
         target,
         svc,
     } = authorized;
-    let search = match search_sources(&state, profile, &media).await {
+    let search = match search_sources(&state, profile, &media, EpisodeMatch::Numbers).await {
         Ok(search) => Some(search),
         Err(_) => {
             tracing::warn!(error = "database", "Anfrage: Quellen nicht ladbar");

@@ -191,8 +191,11 @@ in DVD- oder absoluter Reihenfolge liegt, die richtige Datei.
 - Ohne hinterlegten Schlüssel, ohne Treffer, bei langsamem oder nicht
   erreichbarem TVDB und bei Xtream- und SMB-Quellen ordnet Tivio wie bisher
   über Staffel- und Folgennummer zu.
-- Die Abfrage kostet bei der ersten Anfrage einer Serie höchstens etwa
-  2 Sekunden; danach ist das Ergebnis zwischengespeichert.
+- Die TVDB-Abfrage dauert höchstens etwa 2 Sekunden und zählt zum üblichen
+  Zeitlimit jeder Quelle: Eine Streamliste dauert insgesamt nie länger als
+  ohne TVDB. Die Antworten von TVDB werden zwischengespeichert (Serien
+  7 Tage, Folgenlisten 1 Tag, Fehlschläge 2 Minuten), spätere Anfragen
+  warten also kaum.
 - Die Apps sind nicht betroffen und brauchen keine Änderung.
 
 ### Wann neue Titel erscheinen

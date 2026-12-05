@@ -149,9 +149,10 @@ fn redact_path(base: &str) -> String {
 }
 
 /// The requests a source makes only for the match by TVDB id (Jellyfin's
-/// episode list and detail, Plex's detail of the matched episode) take this
-/// long at most together; past it, or on any error, the source matches by
-/// numbers as without TVDB.
+/// episode lists and details, Plex's details of the matched episodes) take
+/// this long at most together, per stream lookup and over all library copies
+/// of the series; past it, or on any error, the source matches by numbers as
+/// without TVDB.
 pub(crate) const TVDB_STEP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The info line for an episode Jellyfin or Plex found by its TVDB id under

@@ -236,7 +236,9 @@ entered again itself are not removed again by a reset.
 
 The group **TVDB** is an access for **Tivio only**: it is not handed out to
 profiles or apps. TVDB is the basis for series metadata, above all the
-episode orders (aired, DVD, absolute).
+episode orders (aired, DVD, absolute). Tivio uses the access to match
+episodes in Jellyfin and Plex (see
+[Series in DVD or absolute order](/Tivio/guides/sources/#series-in-dvd-or-absolute-order)).
 
 - Enter the **API key** from [TheTVDB](https://thetvdb.com/api-information).
   The **subscriber PIN** is optional and only needed for access with a

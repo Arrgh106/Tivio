@@ -780,3 +780,62 @@ async fn failing_or_slow_tvdb_match_goes_by_numbers() {
         assert!(c[0].url.contains("mediaSourceId=ep4"), "{case}: {:?}", c[0]);
     }
 }
+
+/// The TVDB requests share one limit per lookup, over all library copies:
+/// two copies with a slow episode list each do not take twice the time.
+/// The first copy matches by TVDB, the second falls back to the numbers.
+#[tokio::test]
+async fn tvdb_limit_is_shared_by_library_copies() {
+    let second = "ffffffff000000000000000000000006";
+    let server = MockServer::start().await;
+    let mut library = fixture("library_page.json");
+    let mut copy = library["Items"][2].clone();
+    copy["Id"] = second.into();
+    library["Items"].as_array_mut().unwrap().push(copy);
+    scan_mock()
+        .respond_with(ResponseTemplate::new(200).set_body_json(library))
+        .mount(&server)
+        .await;
+    let slow_list = || json("episodes_all.json").set_delay(Duration::from_millis(700));
+    all_episodes_mock()
+        .respond_with(slow_list())
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/Shows/{second}/Episodes")))
+        .and(query_param_is_missing("season"))
+        .respond_with(slow_list())
+        .mount(&server)
+        .await;
+    episode_detail_mock("eeeeeeee000000000000000000000005")
+        .respond_with(json("episodes_s2.json"))
+        .mount(&server)
+        .await;
+    season_2_mock()
+        .respond_with(json("episodes_s2.json"))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/Shows/{second}/Episodes")))
+        .and(query_param("season", "2"))
+        .respond_with(json("episodes_s2.json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let p = provider(&server);
+    p.warm().await.unwrap();
+    let started = Instant::now();
+    let c = p
+        .streams(&aired_s2e4(None, Some(AIRED_S2E4)))
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+    // Per copy it would be 0.7 s + 0.7 s; shared, the limit of 1 s ends it.
+    assert!(elapsed < Duration::from_millis(1300), "{elapsed:?}");
+    let sources: Vec<bool> = c
+        .iter()
+        .map(|c| c.url.contains("mediaSourceId=ep5"))
+        .collect();
+    assert_eq!(sources, [true, false], "{c:?}");
+}

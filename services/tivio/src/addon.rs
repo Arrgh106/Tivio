@@ -203,7 +203,7 @@ async fn streams_for_key(
             return Vec::new();
         }
     };
-    let search = match search_sources(state, profile, media).await {
+    let search = match search_sources(state, profile, media, EpisodeMatch::Tvdb).await {
         Ok(search) => search,
         Err(_) => {
             tracing::warn!(error = "database", "Add-on: Quellen nicht ladbar");
@@ -395,14 +395,27 @@ impl SourceSearch {
     }
 }
 
+/// How a search matches episodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EpisodeMatch {
+    /// By numbers only (availability checks of requests: their timing stays
+    /// as it was).
+    Numbers,
+    /// Jellyfin and Plex by TVDB id where it can be resolved
+    /// ([`with_tvdb_ids`]), else by numbers (stream lists).
+    Tvdb,
+}
+
 /// Asks every source assigned to `profile` for `media` at once (with the
-/// profile's TMDB key). For an episode, Jellyfin and Plex are asked once the
-/// TVDB ids are looked up ([`with_tvdb_ids`]); the other sources start at
-/// once.
+/// profile's TMDB key). With [`EpisodeMatch::Tvdb`], Jellyfin and Plex wait
+/// for the TVDB ids within their own time limit ([`lookup`]): the TVDB step
+/// never makes a source's answer later than without it; the other sources
+/// do not wait at all.
 pub(crate) async fn search_sources(
     state: &AppState,
     profile: ProfileRef,
     media: &MediaRef,
+    episodes: EpisodeMatch,
 ) -> Result<SourceSearch, crate::db::Error> {
     let assignments =
         crate::db::assignments_for_profile(&state.db, &state.config.secret_key, profile).await?;
@@ -420,14 +433,15 @@ pub(crate) async fn search_sources(
         // Looked up once, shared by the sources that match by TVDB.
         let enriched = with_tvdb_ids(state, &assignments, &tmdb, media).shared();
         join_all(assignments.iter().map(|a| {
-            let (enriched, tmdb) = (enriched.clone(), &tmdb);
-            async move {
-                if matches_by_tvdb(a) {
-                    lookup(state, a, tmdb, &enriched.await).await
+            let enriched = enriched.clone();
+            let by_tvdb = episodes == EpisodeMatch::Tvdb && matches_by_tvdb(a);
+            lookup(state, a, &tmdb, async move {
+                if by_tvdb {
+                    enriched.await
                 } else {
-                    lookup(state, a, tmdb, media).await
+                    media.clone()
                 }
-            }
+            })
         }))
         .await
     };
@@ -566,12 +580,13 @@ pub(crate) async fn profile_for_key(db: &PgPool, key: &str) -> sqlx::Result<Opti
 
 /// Candidates of one source, highest first; [`SourceAnswer::Failed`] on any
 /// failure or after [`SOURCE_TIMEOUT`] ([`COLD_SOURCE_TIMEOUT`] while its
-/// index is cold).
+/// index is cold). The time limit includes waiting for `media` (the TVDB
+/// step, see [`search_sources`]).
 async fn lookup(
     state: &AppState,
     a: &Assignment,
     tmdb: &ScopedTmdb,
-    media: &MediaRef,
+    media: impl Future<Output = MediaRef>,
 ) -> SourceAnswer {
     let source_id = a.source.id;
     let provider = match provider_for(state, a, tmdb.clone()) {
@@ -586,7 +601,11 @@ async fn lookup(
         Warmth::Cold => COLD_SOURCE_TIMEOUT,
         Warmth::Ready | Warmth::Failing => SOURCE_TIMEOUT,
     };
-    match tokio::time::timeout(limit, provider.streams(media)).await {
+    let streams = async {
+        let media = media.await;
+        provider.streams(&media).await
+    };
+    match tokio::time::timeout(limit, streams).await {
         Ok(Ok(mut candidates)) => {
             // Stable; `Reverse(None)` sorts after every `Reverse(Some(_))`.
             candidates.sort_by_key(|c| std::cmp::Reverse(c.height));

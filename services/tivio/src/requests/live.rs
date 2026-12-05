@@ -34,7 +34,7 @@ use super::web::{
     Authorized, contract_json, page_media, read_arr_status, still_allowed, unknown_status,
 };
 use crate::AppState;
-use crate::addon::{SourceSearch, search_sources};
+use crate::addon::{EpisodeMatch, SourceSearch, search_sources};
 use crate::db::ProfileRef;
 
 /// How often a poller asks Radarr/Sonarr while the title downloads.
@@ -379,7 +379,7 @@ impl Poller {
         searched: &mut Option<Instant>,
     ) -> Option<SourceSearch> {
         *searched = Some(Instant::now());
-        match search_sources(&self.state, self.profile, media).await {
+        match search_sources(&self.state, self.profile, media, EpisodeMatch::Numbers).await {
             Ok(search) => Some(search),
             Err(_) => {
                 tracing::warn!(error = "database", "Anfrage: Quellen nicht ladbar");

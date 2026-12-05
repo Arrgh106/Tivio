@@ -10,7 +10,7 @@
 //! the search resolved the episode's TVDB id, the episode carrying it
 //! (`ProviderIds.Tvdb`, any season) comes first: a light list of all
 //! episodes, then the detail request of the match; without a match (no TVDB
-//! ids in the library, an error, slower than [`super::TVDB_STEP_TIMEOUT`])
+//! ids in the library, an error, past [`super::TVDB_STEP_TIMEOUT`])
 //! the numbers decide as before.
 //!
 //! All API calls go to `internal` with the profile's own user token in the
@@ -240,19 +240,16 @@ impl Jellyfin {
 
     /// The candidates of the episodes of `series` (any season) that carry
     /// the TVDB episode id `tvdb`; empty when none does, on any error and
-    /// after [`super::TVDB_STEP_TIMEOUT`] (the caller then goes by the
-    /// numbers).
+    /// after `deadline` (the caller then goes by the numbers).
     async fn episodes_by_tvdb(
         &self,
         series: &str,
         tvdb: u64,
         requested: (u32, u32),
+        deadline: tokio::time::Instant,
     ) -> Vec<StreamCandidate> {
-        let found = tokio::time::timeout(
-            super::TVDB_STEP_TIMEOUT,
-            self.try_episodes_by_tvdb(series, tvdb),
-        )
-        .await;
+        let found =
+            tokio::time::timeout_at(deadline, self.try_episodes_by_tvdb(series, tvdb)).await;
         match found {
             Ok(Ok((candidates, numbers))) => {
                 for found in numbers {
@@ -419,6 +416,8 @@ impl StreamProvider for Jellyfin {
                 tvdb_episode,
             } => {
                 let requested = (*season, *episode);
+                // One limit for the TVDB requests of all library copies.
+                let tvdb_deadline = tokio::time::Instant::now() + super::TVDB_STEP_TIMEOUT;
                 let season = season.to_string();
                 let mut out = Vec::new();
                 for series in self
@@ -426,7 +425,9 @@ impl StreamProvider for Jellyfin {
                     .await?
                 {
                     if let Some(tvdb) = *tvdb_episode {
-                        let found = self.episodes_by_tvdb(&series, tvdb, requested).await;
+                        let found = self
+                            .episodes_by_tvdb(&series, tvdb, requested, tvdb_deadline)
+                            .await;
                         if !found.is_empty() {
                             out.extend(found);
                             continue;

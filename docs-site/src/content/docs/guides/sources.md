@@ -183,8 +183,10 @@ or absolute order in the source plays the right file.
 - Without a stored key, without a match, if TVDB is slow or not reachable, and
   for Xtream and SMB sources, Tivio matches by season and episode numbers as
   before.
-- The lookup adds about 2 seconds at most to the first request of a series;
-  after that the result is cached.
+- The TVDB lookup takes about 2 seconds at most and counts into each
+  source's usual time limit: a stream list never takes longer overall than
+  without TVDB. TVDB's answers are cached (series 7 days, episode lists
+  1 day, failures 2 minutes), so later requests hardly wait.
 - The apps are not affected and need no change.
 
 ### When new titles show up

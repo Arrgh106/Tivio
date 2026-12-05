@@ -252,7 +252,9 @@ selbst neu eingegeben hat, entfernt ein Zurücksetzen nicht erneut.
 
 Die Gruppe **TVDB** ist ein Zugang **nur für Tivio**: Er wird nicht an
 Profile oder Apps verteilt. TVDB ist die Grundlage für Serien-Metadaten,
-vor allem die Folgen-Reihenfolgen (Ausstrahlung, DVD, absolut).
+vor allem die Folgen-Reihenfolgen (Ausstrahlung, DVD, absolut). Tivio nutzt
+den Zugang, um Folgen in Jellyfin und Plex zuzuordnen (siehe
+[Serien in DVD- oder absoluter Reihenfolge](/Tivio/de/guides/sources/#serien-in-dvd--oder-absoluter-reihenfolge)).
 
 - **API-Schlüssel** von [TheTVDB](https://thetvdb.com/api-information)
   eintragen. Die **Abo-PIN** ist optional und nur für Zugänge mit Abo-PIN

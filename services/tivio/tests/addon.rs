@@ -2008,3 +2008,67 @@ async fn slow_tvdb_falls_back_within_budget() {
     assert_eq!(urls(&list).len(), 1);
     assert!(urls(&list)[0].contains("/ep4.mkv"), "{list:?}");
 }
+
+/// The TVDB step runs inside a source's own time limit: TVDB slow (2 s
+/// budget) and the source half a second for its answer still make it, and
+/// a source too slow for the rest is cut at the usual 3 s – never later
+/// than without TVDB.
+#[tokio::test]
+async fn tvdb_step_counts_into_the_source_limit() {
+    let _keys = TVDB_KEYS.lock().await;
+    for (case, detail_delay, served) in [
+        ("Quelle rechtzeitig", Duration::from_millis(500), 1),
+        ("Quelle zu langsam", Duration::from_secs(2), 0),
+    ] {
+        let tvdb = tvdb_server(Duration::from_secs(10)).await;
+        let plex = MockServer::start().await;
+        mount_plex_index(&plex, "TOK-T", Duration::ZERO).await;
+        plex_api("/library/metadata/700/allLeaves", "TOK-T")
+            .respond_with(ResponseTemplate::new(200).set_body_json(fixture("all_leaves.json")))
+            .mount(&plex)
+            .await;
+        plex_api("/library/metadata/805", "TOK-T")
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(fixture("episode_detail.json"))
+                    .set_delay(detail_delay),
+            )
+            .mount(&plex)
+            .await;
+        let Some((app, key, pool)) =
+            tvdb_setup("tvdb_step_counts_into_the_source_limit", &tvdb, &plex).await
+        else {
+            return;
+        };
+        // Builds the index first, so only TVDB's and the detail's time count.
+        assert!(streams(&app, &key, "movie", "tt0000001").await.is_empty());
+        set_tvdb_key(&pool, &KEY, Some("tvdb-key")).await;
+        let started = Instant::now();
+        let list = streams(&app, &key, "series", "tt0903747:2:5").await;
+        let elapsed = started.elapsed();
+        set_tvdb_key(&pool, &KEY, None).await;
+        assert!(elapsed < Duration::from_millis(3300), "{case}: {elapsed:?}");
+        assert!(
+            elapsed >= Duration::from_millis(2400),
+            "{case}: {elapsed:?}"
+        );
+        assert_eq!(urls(&list).len(), served, "{case}: {list:?}");
+    }
+}
+
+/// A movie never asks TVDB, even with the access stored.
+#[tokio::test]
+async fn movie_never_asks_tvdb() {
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let plex = plex_dvd_order("TOK-T").await;
+    mount_plex_detail(&plex, "TOK-T", fixture("movie_detail.json"), Duration::ZERO).await;
+    let Some((app, key, pool)) = tvdb_setup("movie_never_asks_tvdb", &tvdb, &plex).await else {
+        return;
+    };
+    set_tvdb_key(&pool, &KEY, Some("tvdb-key")).await;
+    let list = streams(&app, &key, "movie", "tt0133093").await;
+    set_tvdb_key(&pool, &KEY, None).await;
+    assert_eq!(list.len(), 2);
+    assert!(tvdb.received_requests().await.unwrap().is_empty());
+}

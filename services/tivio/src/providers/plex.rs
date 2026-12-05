@@ -17,7 +17,7 @@
 //! the search resolved the episode's TVDB id, the same `allLeaves` request
 //! asks for the episodes' external ids (`includeGuids=1`) and the episode
 //! with `tvdb://<id>` (any season) comes first; without one, or when its
-//! detail fails or is slower than [`super::TVDB_STEP_TIMEOUT`], the numbers
+//! detail fails or runs past [`super::TVDB_STEP_TIMEOUT`], the numbers
 //! decide as before.
 //!
 //! All API calls go to `internal` with the profile's own restricted token in the
@@ -311,12 +311,13 @@ impl Plex {
     }
 
     /// The candidates of the episodes matched by TVDB id; empty when they
-    /// have none, on any error and after [`super::TVDB_STEP_TIMEOUT`] (the
-    /// caller then goes by the numbers).
+    /// have none, on any error and after `deadline` (the caller then goes by
+    /// the numbers).
     async fn tvdb_candidates(
         &self,
         episodes: &[&Metadata],
         requested: (u32, u32),
+        deadline: tokio::time::Instant,
     ) -> Vec<StreamCandidate> {
         let details = async {
             let mut out = Vec::new();
@@ -330,7 +331,7 @@ impl Plex {
             }
             anyhow::Ok((out, numbers))
         };
-        match tokio::time::timeout(super::TVDB_STEP_TIMEOUT, details).await {
+        match tokio::time::timeout_at(deadline, details).await {
             Ok(Ok((candidates, numbers))) => {
                 for found in numbers {
                     super::log_tvdb_match("Plex", requested, found);
@@ -463,6 +464,8 @@ impl StreamProvider for Plex {
                     None => &[],
                 };
                 let guid = tvdb_episode.map(|id| format!("tvdb://{id}"));
+                // One limit for the TVDB details of all library copies.
+                let tvdb_deadline = tokio::time::Instant::now() + super::TVDB_STEP_TIMEOUT;
                 let mut out = Vec::new();
                 for show in self
                     .find_keys(true, imdb.as_deref(), *tmdb, *tvdb_series)
@@ -480,7 +483,9 @@ impl StreamProvider for Plex {
                         None => Vec::new(),
                     };
                     if !by_tvdb.is_empty() {
-                        let found = self.tvdb_candidates(&by_tvdb, (*season, *episode)).await;
+                        let found = self
+                            .tvdb_candidates(&by_tvdb, (*season, *episode), tvdb_deadline)
+                            .await;
                         if !found.is_empty() {
                             out.extend(found);
                             continue;
