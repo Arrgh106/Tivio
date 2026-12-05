@@ -190,10 +190,13 @@ in DVD- oder absoluter Reihenfolge liegt, die richtige Datei.
 - **Plex:** Die Folgen brauchen eine `tvdb://`-GUID.
 - Doppelfolgen (zwei Teile in einer Datei, etwa ein zweiteiliger Pilotfilm)
   erkennt Tivio an Ausstrahlungsdatum und Länge: Die Datei lief am Tag beider
-  Teile, trägt die TVDB-ID des ersten Teils und ist mindestens 1,5-mal so lang
-  wie die übrigen Folgen der Staffel. Ist das nicht eindeutig und trägt die
-  Folge mit der angefragten Nummer eine andere TVDB-ID, liefert diese Quelle
-  keinen Stream statt einer falschen Folge.
+  Teile (ein Tag Toleranz, weil Quellen Daten je nach Zeitzone verschieben),
+  trägt die TVDB-ID des ersten Teils oder einen reinen DVD-Eintrag von TVDB und
+  ist mindestens 1,5-mal so lang wie die übrigen Folgen der Staffel. Eine Folge
+  mit reinem DVD-Eintrag (nicht in der Ausstrahlungsreihenfolge) wird weiter
+  über ihre Nummer gefunden. Ist nichts eindeutig und trägt die Folge mit der
+  angefragten Nummer die TVDB-ID einer anderen ausgestrahlten Folge, liefert
+  diese Quelle keinen Stream statt einer falschen Folge.
 - Ohne hinterlegten Schlüssel, wenn die Folgen der Serie in der Quelle keine
   TVDB-IDs tragen, bei langsamem oder nicht erreichbarem TVDB und bei Xtream-
   und SMB-Quellen ordnet Tivio wie bisher über Staffel- und Folgennummer zu.

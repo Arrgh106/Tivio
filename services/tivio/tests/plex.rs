@@ -96,6 +96,7 @@ fn episode() -> MediaRef {
         tvdb_episode: None,
         tvdb_aired: None,
         tvdb_previous: None,
+        tvdb_aired_ids: None,
     }
 }
 
@@ -159,6 +160,7 @@ async fn episode_lookup() {
         tvdb_episode: None,
         tvdb_aired: None,
         tvdb_previous: None,
+        tvdb_aired_ids: None,
     };
     assert!(provider(&server).streams(&none).await.unwrap().is_empty());
 }
@@ -713,6 +715,7 @@ fn aired_s2e4(tvdb_series: Option<u64>, tvdb_episode: Option<u64>) -> MediaRef {
         tvdb_episode,
         tvdb_aired: None,
         tvdb_previous: None,
+        tvdb_aired_ids: None,
     }
 }
 
@@ -819,6 +822,7 @@ async fn show_found_by_tvdb_series_id() {
         tvdb_episode: None,
         tvdb_aired: None,
         tvdb_previous: None,
+        tvdb_aired_ids: None,
     };
     let p = provider(&server);
     assert_eq!(p.streams(&other_ids(Some(81189))).await.unwrap().len(), 1);
@@ -971,8 +975,12 @@ fn s1_request(episode: u32, tvdb: u64, aired: Option<&str>, previous: Option<u64
         tvdb_episode: Some(tvdb),
         tvdb_aired: aired.map(str::to_owned),
         tvdb_previous: previous,
+        tvdb_aired_ids: Some(Arc::from(&AIRED_IDS[..])),
     }
 }
+
+/// The aired-order TVDB ids of the series of the tests above, sorted.
+const AIRED_IDS: [u64; 8] = [1001, 1002, 1003, 1004, 2001, 2002, 2003, 2004];
 
 /// Pilot part 2 (aired S1E2, TVDB 1002; part 1 is 1001, same day).
 fn pilot_part_2() -> MediaRef {
@@ -1006,6 +1014,10 @@ async fn unclear_double_episode_with_other_id_at_numbers_gives_nothing() {
         aired: "1997-07-27",
         ..ENEMY
     };
+    let next_day = Ep {
+        aired: "1997-07-28",
+        ..ENEMY
+    };
     let short = Ep {
         minutes: Some(50),
         ..DOUBLE
@@ -1031,6 +1043,7 @@ async fn unclear_double_episode_with_other_id_at_numbers_gives_nothing() {
             [DOUBLE, ENEMY],
             s1_request(2, 1002, Some("1997-07-27"), None),
         ),
+        ("zwei im Fenster", [DOUBLE, next_day], pilot_part_2()),
         ("zu kurz", [short, ENEMY], pilot_part_2()),
         ("ohne Laufzeit", [no_length, ENEMY], pilot_part_2()),
     ];
@@ -1102,4 +1115,68 @@ async fn binge_release_is_no_double_episode() {
     let server = s1_server(&[e1, e2, e4]).await;
     let c = provider(&server).streams(&request).await.unwrap();
     assert!(c.is_empty(), "normale Länge: {c:?}");
+}
+
+// --- Stargate SG-1, Staffel 1, wie die Bibliothek sie wirklich hat ----------
+
+/// The DVD-order season as the library holds it: S01E01 is the double
+/// pilot with a DVD-only TVDB record (7497869, no aired-order id), S01E02
+/// and S01E03 both carry 85752 (broken metadata), S01E04 85753.
+fn sg1_real() -> [Ep; 4] {
+    let ep = |key, number, tvdb, aired, minutes, file| Ep {
+        key,
+        number,
+        tvdb: Some(tvdb),
+        aired,
+        minutes: Some(minutes),
+        file,
+    };
+    [
+        ep("931", 1, "7497869", "1997-07-27", 97, "sg1e1"),
+        ep("932", 2, "85752", "1997-08-01", 44, "sg1e2"),
+        ep("933", 3, "85752", "1997-08-01", 42, "sg1e3"),
+        ep("934", 4, "85753", "1997-08-08", 42, "sg1e4"),
+    ]
+}
+
+/// Aired order: S1E1 and S1E2 are the pilot's parts (85750, 85751, both
+/// 1997-07-27), S1E3 is 85752 (1997-08-01), S1E4 85753.
+fn sg1_real_request(episode: u32) -> MediaRef {
+    let (tvdb, aired, previous) = match episode {
+        1 => (85750, "1997-07-27", None),
+        2 => (85751, "1997-07-27", Some(85750)),
+        3 => (85752, "1997-08-01", None),
+        _ => (85753, "1997-08-08", None),
+    };
+    MediaRef::Episode {
+        imdb: Some("tt0903747".into()),
+        tmdb: None,
+        season: 1,
+        episode,
+        tvdb_series: None,
+        tvdb_episode: Some(tvdb),
+        tvdb_aired: Some(aired.to_owned()),
+        tvdb_previous: previous,
+        tvdb_aired_ids: Some(Arc::from(&[85750, 85751, 85752, 85753, 85754][..])),
+    }
+}
+
+/// Both parts of the pilot play the double episode: part 1 by numbers (its
+/// DVD-only id is no other aired episode's), part 2 as the double episode
+/// a day off (local midnight stored as UTC). S1E3 goes by its id to
+/// S01E02 first (S01E03 carries the same id and comes along).
+#[tokio::test]
+async fn stargate_pilot_parts_play_the_double_episode() {
+    for (episode, first) in [(1, "sg1e1.mkv"), (2, "sg1e1.mkv"), (3, "sg1e2.mkv")] {
+        let server = s1_server(&sg1_real()).await;
+        let c = provider(&server)
+            .streams(&sg1_real_request(episode))
+            .await
+            .unwrap();
+        assert_eq!(
+            files(&c).first().map(String::as_str),
+            Some(first),
+            "S1E{episode}"
+        );
+    }
 }

@@ -81,6 +81,9 @@ pub enum MediaRef {
         /// day (see [`crate::tvdb_match::TvdbIds::previous`]): a double
         /// episode of the source carries this id.
         tvdb_previous: Option<u64>,
+        /// The ids of all episodes of the series in aired order, sorted
+        /// (see [`crate::tvdb_match::TvdbIds::aired_ids`]).
+        tvdb_aired_ids: Option<std::sync::Arc<[u64]>>,
     },
 }
 
@@ -214,6 +217,8 @@ pub(crate) struct TvdbWanted<'a> {
     pub aired: Option<&'a str>,
     /// TVDB's id of the episode before it, aired the same day.
     pub previous: Option<u64>,
+    /// TVDB's ids of all episodes in aired order, sorted (if known).
+    pub aired_ids: Option<&'a [u64]>,
     /// Season and episode of the request.
     pub requested: (u32, u32),
 }
@@ -241,9 +246,10 @@ pub(crate) enum TvdbPick {
     ByDate(Vec<StreamCandidate>, (Option<u32>, Option<u32>)),
     /// Match by the numbers as without TVDB.
     Numbers,
-    /// Neither id nor date decide, and the episode at the requested
-    /// numbers carries another TVDB id: this copy delivers nothing (a
-    /// missing stream beats a wrong episode).
+    /// Neither id nor double episode decide, and the episode at the
+    /// requested numbers carries the aired-order TVDB id of another
+    /// episode: this copy delivers nothing (a missing stream beats a wrong
+    /// episode).
     Nothing,
 }
 
@@ -253,13 +259,16 @@ pub(crate) enum TvdbPick {
 /// 1. Episodes carrying the TVDB id: their candidates; with none, the
 ///    numbers (as before air dates were used).
 /// 2. A series without any TVDB id in the source: the numbers.
-/// 3. A double episode holding both parts: exactly one episode aired on
-///    TVDB's date of the requested episode, it carries the TVDB id of the
-///    episode before (aired the same day) and runs at least
+/// 3. A double episode holding both parts: exactly one episode of the
+///    series aired within a day of TVDB's date of the requested episode
+///    (sources shift dates by their time zone), the episode before aired
+///    the same day, the double carries that episode's TVDB id or one that
+///    is no aired-order id (a DVD-only record), and it runs at least
 ///    [`DOUBLE_LENGTH`] times the median of the other episodes of its
 ///    season: its candidates.
 /// 4. Else the numbers, unless the episode at the requested numbers
-///    carries a TVDB id (another one): then [`TvdbPick::Nothing`].
+///    carries the aired-order TVDB id of another episode (any id when the
+///    aired ids are unknown): then [`TvdbPick::Nothing`].
 pub(crate) async fn pick_by_tvdb<F, Fut>(
     list: &[ListedEpisode<'_>],
     wanted: &TvdbWanted<'_>,
@@ -291,12 +300,19 @@ where
     if !list.iter().any(|e| e.tvdb.is_some()) {
         return Ok(TvdbPick::Numbers);
     }
+    let is_aired_id = |id: u64| {
+        wanted
+            .aired_ids
+            .is_none_or(|ids| ids.binary_search(&id).is_ok())
+    };
     if let (Some(day), Some(previous)) = (wanted.aired.and_then(day), wanted.previous) {
-        let mut on_day = list
-            .iter()
-            .filter(|e| e.aired.and_then(self::day) == Some(day));
-        if let (Some(e), None) = (on_day.next(), on_day.next())
-            && e.tvdb == Some(previous)
+        let mut near_day = list.iter().filter(|e| {
+            e.aired
+                .and_then(self::day)
+                .is_some_and(|d| within_a_day(d, day))
+        });
+        if let (Some(e), None) = (near_day.next(), near_day.next())
+            && e.tvdb.is_some_and(|id| id == previous || !is_aired_id(id))
             && is_double_length(e, list)
         {
             let candidates = details(e.key.to_owned()).await?;
@@ -306,9 +322,9 @@ where
         }
     }
     let (season, episode) = wanted.requested;
-    let other_id = list
-        .iter()
-        .any(|e| e.season == Some(season) && e.episode == Some(episode) && e.tvdb.is_some());
+    let other_id = list.iter().any(|e| {
+        e.season == Some(season) && e.episode == Some(episode) && e.tvdb.is_some_and(is_aired_id)
+    });
     Ok(if other_id {
         TvdbPick::Nothing
     } else {
@@ -388,12 +404,23 @@ fn median(mut values: Vec<u64>) -> Option<f64> {
 }
 
 /// The date part (`YYYY-MM-DD`) of an air date such as `1997-07-27` or
-/// `1997-07-27T00:00:00.0000000Z`.
-fn day(date: &str) -> Option<&str> {
+/// `1997-07-26T22:00:00.0000000Z` (the time is ignored).
+fn day(date: &str) -> Option<jiff::civil::Date> {
     let day = date.trim().get(..10)?;
     let b = day.as_bytes();
     let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
-    (digits(0..4) && b[4] == b'-' && digits(5..7) && b[7] == b'-' && digits(8..10)).then_some(day)
+    if !(digits(0..4) && b[4] == b'-' && digits(5..7) && b[7] == b'-' && digits(8..10)) {
+        return None;
+    }
+    day.parse().ok()
+}
+
+/// Whether `a` is `b` or a day before or after it (a source storing local
+/// midnight as UTC shows the day before).
+fn within_a_day(a: jiff::civil::Date, b: jiff::civil::Date) -> bool {
+    let after = b.yesterday().map_or(true, |y| a >= y);
+    let before = b.tomorrow().map_or(true, |t| a <= t);
+    after && before
 }
 
 #[async_trait]
@@ -441,7 +468,7 @@ pub fn label(source_name: &str, c: &StreamCandidate) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ListedEpisode, day, is_double_length, median, redact_url};
+    use super::{ListedEpisode, day, is_double_length, median, redact_url, within_a_day};
 
     fn ep(season: u32, duration: Option<u64>) -> ListedEpisode<'static> {
         ListedEpisode {
@@ -486,11 +513,28 @@ mod tests {
 
     #[test]
     fn day_takes_the_date_part() {
-        assert_eq!(day("1997-07-27"), Some("1997-07-27"));
-        assert_eq!(day("1997-07-27T00:00:00.0000000Z"), Some("1997-07-27"));
+        let date = |s: &str| s.parse::<jiff::civil::Date>().unwrap();
+        assert_eq!(day("1997-07-27"), Some(date("1997-07-27")));
+        assert_eq!(
+            day("1997-07-26T22:00:00.0000000Z"),
+            Some(date("1997-07-26"))
+        );
         assert_eq!(day("1997-7-27"), None);
         assert_eq!(day(""), None);
         assert_eq!(day("27.07.1997"), None);
+        assert_eq!(day("1997-02-30"), None);
+    }
+
+    #[test]
+    fn one_day_either_way() {
+        let date = |s: &str| s.parse::<jiff::civil::Date>().unwrap();
+        let aired = date("1997-07-27");
+        assert!(within_a_day(date("1997-07-26"), aired));
+        assert!(within_a_day(date("1997-07-27"), aired));
+        assert!(within_a_day(date("1997-07-28"), aired));
+        assert!(!within_a_day(date("1997-07-25"), aired));
+        assert!(!within_a_day(date("1997-07-29"), aired));
+        assert!(within_a_day(date("1998-01-01"), date("1997-12-31")));
     }
 
     #[test]

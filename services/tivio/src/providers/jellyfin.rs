@@ -11,9 +11,9 @@
 //! (`ProviderIds.Tvdb`, any season) comes first: a light list of all
 //! episodes, then the detail request of the match. Without one, a double
 //! episode holding both parts is recognised by TVDB's air date
-//! (`PremiereDate`) and its length (`RunTimeTicks`); when that is not
-//! clear either and the episode at the numbers carries another TVDB id,
-//! the copy gives nothing ([`super::pick_by_tvdb`]). Without TVDB ids in
+//! (`PremiereDate`, a day either way) and its length (`RunTimeTicks`);
+//! when that is not clear either and the episode at the numbers carries
+//! the aired-order TVDB id of another episode, the copy gives nothing ([`super::pick_by_tvdb`]). Without TVDB ids in
 //! the library, on an error or past [`super::TVDB_STEP_TIMEOUT`] the
 //! numbers decide as before.
 //!
@@ -413,6 +413,7 @@ impl StreamProvider for Jellyfin {
                 tvdb_episode,
                 tvdb_aired,
                 tvdb_previous,
+                tvdb_aired_ids,
             } => {
                 let requested = (*season, *episode);
                 // One limit for the TVDB requests of all library copies.
@@ -428,6 +429,7 @@ impl StreamProvider for Jellyfin {
                             tvdb,
                             aired: tvdb_aired.as_deref(),
                             previous: *tvdb_previous,
+                            aired_ids: tvdb_aired_ids.as_deref(),
                             requested,
                         };
                         if let Some(found) =

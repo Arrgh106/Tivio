@@ -8,6 +8,7 @@
 //! an unknown series or episode and a passed deadline give `None`: the
 //! caller then matches by number as before.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::tmdb::ScopedTmdb;
@@ -41,6 +42,10 @@ pub struct TvdbIds {
     /// only when both aired on the same day: the first part of a pilot or
     /// finale a source may hold as one double episode.
     pub previous: Option<u64>,
+    /// The ids of all episodes of the series in aired order, sorted;
+    /// `None` when the list could not be read. A source episode with
+    /// another id (a DVD-only record) is none of them.
+    pub aired_ids: Option<Arc<[u64]>>,
 }
 
 /// The TVDB ids of the series and of its episode `season`/`episode` (aired
@@ -73,11 +78,18 @@ pub async fn lookup(
         .and_then(at)
         .filter(|p| aired.is_some() && p.aired == aired)
         .map(|p| p.id);
+    let aired_ids = episodes.as_deref().map(|list| {
+        let mut ids: Vec<u64> = list.iter().map(|e| e.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        Arc::from(ids)
+    });
     Some(TvdbIds {
         series: series_id,
         episode: found.map(|e| e.id),
         aired,
         previous,
+        aired_ids,
     })
 }
 

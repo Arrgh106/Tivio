@@ -181,10 +181,13 @@ or absolute order in the source plays the right file.
   from the Jellyfin TVDB plugin.
 - **Plex:** the episodes need a `tvdb://` GUID.
 - Double episodes (two parts in one file, such as a two-part pilot) are
-  recognised by air date and length: the file aired on the day of both parts,
-  carries the first part's TVDB id and runs at least 1.5 times as long as the
-  season's other episodes. If that is not clear and the episode with the
-  requested numbers carries another TVDB id, Tivio delivers no stream from
+  recognised by air date and length: the file aired on the day of both parts
+  (one day of tolerance, as sources may shift dates by their time zone),
+  carries the first part's TVDB id or a DVD-only TVDB entry, and runs at least
+  1.5 times as long as the season's other episodes. An episode whose TVDB id
+  is a DVD-only entry (not in the aired order) is still matched by its
+  numbers. If nothing is clear and the episode with the requested numbers
+  carries the TVDB id of another aired episode, Tivio delivers no stream from
   that source rather than a wrong episode.
 - Without a stored key, if the series' episodes in the source carry no TVDB
   ids, if TVDB is slow or not reachable, and for Xtream and SMB sources, Tivio

@@ -18,9 +18,10 @@
 //! asks for the episodes' external ids (`includeGuids=1`) and the episode
 //! with `tvdb://<id>` (any season) comes first. Without one, a double
 //! episode holding both parts is recognised by TVDB's air date
-//! (`originallyAvailableAt`) and its length (`duration`); when that
-//! is not clear either and the episode at the numbers carries another TVDB
-//! id, the copy gives nothing ([`super::pick_by_tvdb`]). Without TVDB ids,
+//! (`originallyAvailableAt`, a day either way) and its length
+//! (`duration`); when that is not clear either and the episode at the
+//! numbers carries the aired-order TVDB id of another episode, the copy
+//! gives nothing ([`super::pick_by_tvdb`]). Without TVDB ids,
 //! when the detail fails or runs past [`super::TVDB_STEP_TIMEOUT`], the
 //! numbers decide as before.
 //!
@@ -440,6 +441,7 @@ impl StreamProvider for Plex {
                 tvdb_episode,
                 tvdb_aired,
                 tvdb_previous,
+                tvdb_aired_ids,
             } => {
                 // The external ids only when there is a TVDB id to look for.
                 let query: &[(&str, &str)] = match tvdb_episode {
@@ -461,6 +463,7 @@ impl StreamProvider for Plex {
                             tvdb,
                             aired: tvdb_aired.as_deref(),
                             previous: *tvdb_previous,
+                            aired_ids: tvdb_aired_ids.as_deref(),
                             requested: (*season, *episode),
                         };
                         let listed: Vec<super::ListedEpisode> = leaves

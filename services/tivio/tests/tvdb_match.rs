@@ -42,6 +42,11 @@ fn tmdb(server: &MockServer, key: Option<&str>) -> ScopedTmdb {
     .scoped(key.map(str::to_owned))
 }
 
+/// The aired-order ids of the list of [`tvdb_server`], sorted.
+fn aired_ids() -> Arc<[u64]> {
+    Arc::from(vec![5001, 5002, 5003, 5100])
+}
+
 fn both() -> SeriesIds<'static> {
     SeriesIds {
         imdb: Some(IMDB),
@@ -260,6 +265,7 @@ async fn lookup_keeps_the_series_without_the_episode() {
             episode: Some(5003),
             aired: Some("2011-05-01".into()),
             previous: Some(5002),
+            aired_ids: Some(aired_ids()),
         })
     );
     // The episode before has no air date: no first part of a double.
@@ -270,6 +276,7 @@ async fn lookup_keeps_the_series_without_the_episode() {
             episode: Some(5002),
             aired: Some("2011-05-01".into()),
             previous: None,
+            aired_ids: Some(aired_ids()),
         })
     );
     assert_eq!(
@@ -279,6 +286,7 @@ async fn lookup_keeps_the_series_without_the_episode() {
             episode: None,
             aired: None,
             previous: None,
+            aired_ids: Some(aired_ids()),
         })
     );
 }
