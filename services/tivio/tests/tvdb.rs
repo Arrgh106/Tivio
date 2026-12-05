@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tivio::net::NetPolicy;
-use tivio::tvdb::{Credentials, Episode, Tvdb, TvdbError};
+use tivio::tvdb::{Credentials, Episode, SeriesInfo, Tvdb, TvdbError};
 use wiremock::matchers::{body_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -311,6 +311,9 @@ async fn episodes_follow_pages() {
             absolute: Some(1),
             name: Some("Der Einstieg".into()),
             aired: Some("2008-01-20".into()),
+            overview: None,
+            image: None,
+            runtime: None,
         },
         Episode {
             id: 102,
@@ -319,6 +322,9 @@ async fn episodes_follow_pages() {
             absolute: Some(2),
             name: None,
             aired: Some("2008-01-20".into()),
+            overview: None,
+            image: None,
+            runtime: None,
         },
         Episode {
             id: 9001,
@@ -327,6 +333,9 @@ async fn episodes_follow_pages() {
             absolute: None,
             name: None,
             aired: None,
+            overview: None,
+            image: None,
+            runtime: None,
         },
     ];
     assert_eq!(
@@ -593,6 +602,9 @@ async fn episodes_respect_the_deadline() {
         absolute: Some(1),
         name: None,
         aired: Some("2008-01-20".into()),
+        overview: None,
+        image: None,
+        runtime: None,
     }]);
     assert_eq!(
         t.series_episodes(&c, 4, "default", "eng", soon()).await,
@@ -673,5 +685,220 @@ async fn remote_ids_are_cached() {
         t.series_for_remote_id(&c, "tt0000600", Instant::now())
             .await,
         Ok(Some(81189))
+    );
+}
+
+async fn mount_extended(server: &MockServer, id: u64, body: serde_json::Value, times: u64) {
+    Mock::given(method("GET"))
+        .and(path(format!("/series/{id}/extended")))
+        .and(query_param("meta", "translations"))
+        .and(query_param("short", "true"))
+        .and(header("authorization", "Bearer t1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .expect(times)
+        .mount(server)
+        .await;
+}
+
+fn extended(translations: serde_json::Value) -> serde_json::Value {
+    json!({"status": "success", "data": {
+        "id": 81189, "name": "Breaking Bad", "overview": "Original overview",
+        "image": "https://artworks.thetvdb.com/banners/posters/81189-1.jpg",
+        "year": "2008", "firstAired": "2008-01-20",
+        "artworks": [
+            {"image": "https://artworks.thetvdb.com/banners/posters/81189-2.jpg", "type": 2},
+            {"image": "https://artworks.thetvdb.com/banners/fanart/81189-3.jpg", "type": 3}
+        ],
+        "genres": [{"id": 1, "name": "Drama"}, {"id": 2, "name": "Crime"}],
+        "remoteIds": [{"id": "tt0903747", "type": 2, "sourceName": "IMDB"},
+                      {"id": "1396", "type": 12, "sourceName": "TheMovieDB.com"}],
+        "seasonTypes": [{"type": "default"}, {"type": "dvd"}, {"type": "absolute"}],
+        "translations": translations
+    }})
+}
+
+#[tokio::test]
+async fn series_info_takes_translation_then_english() {
+    let c = creds("key-1", None);
+    let both = json!({
+        "nameTranslations": [{"name": "Breaking Bad EN", "language": "eng"},
+                             {"name": "Breaking Bad DE", "language": "deu"}],
+        "overviewTranslations": [{"overview": "English text", "language": "eng"},
+                                 {"overview": "Deutscher Text", "language": "deu"}]
+    });
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    mount_extended(&server, 81189, extended(both), 1).await;
+    let info = tvdb(&server)
+        .series_info(&c, 81189, "deu", soon())
+        .await
+        .unwrap();
+    assert_eq!(info.name, "Breaking Bad DE");
+    assert_eq!(info.overview.as_deref(), Some("Deutscher Text"));
+
+    // No German: English.
+    let only_eng = json!({
+        "nameTranslations": [{"name": "Breaking Bad EN", "language": "eng"}],
+        "overviewTranslations": [{"overview": "English text", "language": "eng"}]
+    });
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    mount_extended(&server, 81189, extended(only_eng), 1).await;
+    let info = tvdb(&server)
+        .series_info(&c, 81189, "deu", soon())
+        .await
+        .unwrap();
+    assert_eq!(info.name, "Breaking Bad EN");
+    assert_eq!(info.overview.as_deref(), Some("English text"));
+
+    // Neither: the original name and overview.
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    mount_extended(&server, 81189, extended(json!(null)), 1).await;
+    let info = tvdb(&server)
+        .series_info(&c, 81189, "deu", soon())
+        .await
+        .unwrap();
+    assert_eq!(info.name, "Breaking Bad");
+    assert_eq!(info.overview.as_deref(), Some("Original overview"));
+}
+
+#[tokio::test]
+async fn series_info_reads_season_types_and_imdb() {
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    mount_extended(&server, 81189, extended(json!(null)), 1).await;
+    let info = tvdb(&server)
+        .series_info(&creds("key-1", None), 81189, "eng", soon())
+        .await
+        .unwrap();
+    assert_eq!(
+        info,
+        SeriesInfo {
+            id: 81189,
+            name: "Breaking Bad".into(),
+            overview: Some("Original overview".into()),
+            year: Some("2008".into()),
+            poster: Some("https://artworks.thetvdb.com/banners/posters/81189-1.jpg".into()),
+            background: Some("https://artworks.thetvdb.com/banners/fanart/81189-3.jpg".into()),
+            genres: vec!["Drama".into(), "Crime".into()],
+            imdb: Some("tt0903747".into()),
+            orders: vec!["default".into(), "dvd".into(), "absolute".into()],
+        }
+    );
+    // Year from the first air date, no artworks, no IMDb id.
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    mount_extended(
+        &server,
+        7,
+        json!({"data": {"id": 7, "name": "Mini", "firstAired": "1999-05-01"}}),
+        1,
+    )
+    .await;
+    let info = tvdb(&server)
+        .series_info(&creds("key-1", None), 7, "eng", soon())
+        .await
+        .unwrap();
+    assert_eq!(info.year.as_deref(), Some("1999"));
+    assert_eq!(info.background, None);
+    assert_eq!(info.imdb, None);
+    assert!(info.orders.is_empty() && info.genres.is_empty());
+}
+
+#[tokio::test]
+async fn episode_carries_overview_image_runtime() {
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    let list = |name: serde_json::Value, overview: serde_json::Value| {
+        json!({"data": {"episodes": [
+            {"id": 101, "seasonNumber": 1, "number": 1, "name": name, "overview": overview,
+             "image": "https://artworks.thetvdb.com/banners/episodes/1/101.jpg", "runtime": 58}
+        ]}, "links": {"next": null}})
+    };
+    Mock::given(method("GET"))
+        .and(path("/series/81189/episodes/default/deu"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(list(json!("Pilot DE"), json!(null))),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    // English fills the missing overview (and only that).
+    Mock::given(method("GET"))
+        .and(path("/series/81189/episodes/default/eng"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(list(json!("Pilot EN"), json!("English text"))),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let t = tvdb(&server);
+    let c = creds("key-1", None);
+    let expected = Ok(vec![Episode {
+        id: 101,
+        season: 1,
+        number: 1,
+        absolute: None,
+        name: Some("Pilot DE".into()),
+        aired: None,
+        overview: Some("English text".into()),
+        image: Some("https://artworks.thetvdb.com/banners/episodes/1/101.jpg".into()),
+        runtime: Some(58),
+    }]);
+    assert_eq!(
+        t.series_episodes(&c, 81189, "default", "deu", soon()).await,
+        expected
+    );
+    // Both lists are cached (one request each), also the English one.
+    assert_eq!(
+        t.series_episodes(&c, 81189, "default", "deu", soon()).await,
+        expected
+    );
+    let english = t
+        .series_episodes(&c, 81189, "default", "eng", soon())
+        .await
+        .unwrap();
+    assert_eq!(english[0].name.as_deref(), Some("Pilot EN"));
+}
+
+#[tokio::test]
+async fn series_info_cached_and_failure_remembered() {
+    let c = creds("key-1", None);
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    // One request per language.
+    mount_extended(&server, 81189, extended(json!(null)), 2).await;
+    let t = tvdb(&server);
+    for _ in 0..2 {
+        assert!(t.series_info(&c, 81189, "eng", soon()).await.is_ok());
+    }
+    // Another language is another lookup.
+    assert!(t.series_info(&c, 81189, "deu", soon()).await.is_ok());
+
+    let server = MockServer::start().await;
+    mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+    Mock::given(method("GET"))
+        .and(path("/series/9/extended"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let t = tvdb(&server);
+    for _ in 0..2 {
+        assert_eq!(
+            t.series_info(&c, 9, "eng", soon()).await,
+            Err(TvdbError::Unexpected)
+        );
+    }
+    // One plain path segment only; an unknown series is no answer.
+    assert_eq!(
+        t.series_info(&c, 9, "../x", soon()).await,
+        Err(TvdbError::Unexpected)
+    );
+    assert_eq!(
+        t.series_info(&c, 0, "eng", soon()).await,
+        Err(TvdbError::Unexpected)
     );
 }

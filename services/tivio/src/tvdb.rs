@@ -1,6 +1,7 @@
 //! TVDB API v4 (`https://api4.thetvdb.com/v4`): the connection test, the
 //! episode lists of a series in an order TVDB offers (`default`, `official`,
-//! `dvd`, `absolute`, …) and the series of an IMDb/TMDB id.
+//! `dvd`, `absolute`, …), the details of a series and the series of an
+//! IMDb/TMDB id.
 //!
 //! The access (API key, optional subscriber PIN) is Tivio's own and is never
 //! distributed to profiles or apps. `POST /login` yields a bearer token; it
@@ -11,7 +12,7 @@
 //! token and response bodies never reach logs or error texts.
 //!
 //! Lookups used while answering a request ([`Tvdb::series_episodes`],
-//! [`Tvdb::series_for_remote_id`]) wait at most until a deadline the caller
+//! [`Tvdb::series_info`], [`Tvdb::series_for_remote_id`]) wait at most until a deadline the caller
 //! sets. The lookup itself runs as a background task (one per list or id,
 //! bounded by the client time limit and [`MAX_PAGES`]) and caches its real
 //! outcome, failures for [`FAILURE_TTL`]; a caller whose deadline passes
@@ -54,6 +55,16 @@ const NO_SERIES_TTL: Duration = Duration::from_secs(24 * 3600);
 const MAX_REFUSED: usize = 64;
 /// Longest episode or series name kept (characters).
 const MAX_NAME_CHARS: usize = 300;
+/// Longest overview kept (characters).
+const MAX_OVERVIEW_CHARS: usize = 4_000;
+/// Longest image URL kept (bytes).
+const MAX_URL_BYTES: usize = 500;
+/// Series details kept at most.
+const MAX_INFOS: usize = 1_000;
+/// Where TVDB's relative image paths are served.
+const ARTWORK_BASE: &str = "https://artworks.thetvdb.com";
+/// The language every missing translation falls back to.
+const FALLBACK_LANG: &str = "eng";
 
 /// Tivio's TVDB access.
 #[derive(Clone, PartialEq, Eq)]
@@ -117,6 +128,28 @@ pub struct Episode {
     pub name: Option<String>,
     /// Air date as TVDB gives it (`2008-01-20`).
     pub aired: Option<String>,
+    pub overview: Option<String>,
+    /// URL of the episode's still.
+    pub image: Option<String>,
+    /// Minutes.
+    pub runtime: Option<u32>,
+}
+
+/// What TVDB knows about a series, with texts in the language asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesInfo {
+    pub id: u64,
+    pub name: String,
+    pub overview: Option<String>,
+    /// Year of the first airing (`2008`).
+    pub year: Option<String>,
+    pub poster: Option<String>,
+    pub background: Option<String>,
+    pub genres: Vec<String>,
+    /// IMDb id (`tt…`).
+    pub imdb: Option<String>,
+    /// The episode orders TVDB offers (`default`, `dvd`, `absolute`, …).
+    pub orders: Vec<String>,
 }
 
 struct Token {
@@ -127,6 +160,9 @@ struct Token {
 
 /// Series id, order, language.
 type ListKey = (u64, String, String);
+
+/// Series id, language.
+type InfoKey = (u64, String);
 
 /// Cached lookups of one kind and the ones running now.
 struct Lookups<K, T> {
@@ -169,6 +205,7 @@ pub struct Tvdb {
     /// Held during a login, so concurrent requests log in once.
     token: Arc<tokio::sync::Mutex<Option<Token>>>,
     episodes: Arc<Lookups<ListKey, Vec<Episode>>>,
+    infos: Arc<Lookups<InfoKey, SeriesInfo>>,
     /// Remote id → series id.
     remote_ids: Arc<Lookups<String, Option<u64>>>,
     /// Fingerprints of credentials whose login TVDB refused.
@@ -192,6 +229,7 @@ impl Tvdb {
             client: crate::net::client(policy, TIMEOUT),
             token: Arc::new(tokio::sync::Mutex::new(None)),
             episodes: Arc::new(Lookups::new(MAX_LISTS)),
+            infos: Arc::new(Lookups::new(MAX_INFOS)),
             remote_ids: Arc::new(Lookups::new(MAX_REMOTE_IDS)),
             refused: Arc::new(Mutex::new(TtlCache::new(MAX_REFUSED))),
         }
@@ -229,8 +267,11 @@ impl Tvdb {
             .ok_or(TvdbError::Unexpected)
     }
 
-    /// The episodes of a series in `order` with names in `lang` (TVDB's
-    /// three-letter codes, `deu`, `eng`), all pages up to [`MAX_PAGES`].
+    /// The episodes of a series in `order` with names and overviews in
+    /// `lang` (TVDB's three-letter codes, `deu`, `eng`), all pages up to
+    /// [`MAX_PAGES`]. What TVDB lacks in `lang` is taken from the English
+    /// list (fetched and cached like any other; if that fails, the list
+    /// stays as it is).
     /// Waits until `deadline` at most (then [`TvdbError::Unreachable`] while
     /// the list is still fetched and cached in the background; a deadline
     /// already passed starts nothing). An answer is kept for a day, a
@@ -256,9 +297,101 @@ impl Tvdb {
             key,
             deadline,
             |_| POSITIVE_TTL,
-            async move { this.fetch_episodes(&creds, series_id, &order, &lang).await },
+            async move {
+                let mut list = this
+                    .fetch_episodes(&creds, series_id, &order, &lang)
+                    .await?;
+                if lang != FALLBACK_LANG
+                    && list
+                        .iter()
+                        .any(|e| e.name.is_none() || e.overview.is_none())
+                {
+                    let english = this.english_episodes(&creds, series_id, &order).await;
+                    if let Ok(english) = english {
+                        fill_from_english(&mut list, &english);
+                    }
+                }
+                Ok(list)
+            },
         )
         .await
+    }
+
+    /// The English list of the lookup cache, fetched if need be. Bounded by
+    /// the time every page of a list may take at most.
+    async fn english_episodes(
+        &self,
+        creds: &Credentials,
+        series_id: u64,
+        order: &str,
+    ) -> Result<Vec<Episode>, TvdbError> {
+        let key: ListKey = (series_id, order.to_owned(), FALLBACK_LANG.to_owned());
+        let (this, creds, order) = (self.clone(), creds.clone(), order.to_owned());
+        shared(
+            &self.episodes,
+            key,
+            Instant::now() + TIMEOUT * MAX_PAGES,
+            |_| POSITIVE_TTL,
+            async move {
+                this.fetch_episodes(&creds, series_id, &order, FALLBACK_LANG)
+                    .await
+            },
+        )
+        .await
+    }
+
+    /// The details of a series with name and overview in `lang` (else
+    /// English, else the original). Waits until `deadline` at most, like
+    /// [`Tvdb::series_episodes`]; an answer is kept for a day, a failure for
+    /// [`FAILURE_TTL`], a key TVDB does not accept not at all. A series TVDB
+    /// does not know is a failure.
+    pub async fn series_info(
+        &self,
+        creds: &Credentials,
+        series_id: u64,
+        lang: &str,
+        deadline: Instant,
+    ) -> Result<SeriesInfo, TvdbError> {
+        if series_id == 0 || !is_segment(lang, 8) {
+            return Err(TvdbError::Unexpected);
+        }
+        let (this, creds, lang_owned) = (self.clone(), creds.clone(), lang.to_owned());
+        shared(
+            &self.infos,
+            (series_id, lang.to_owned()),
+            deadline,
+            |_| POSITIVE_TTL,
+            async move { this.fetch_series_info(&creds, series_id, &lang_owned).await },
+        )
+        .await
+    }
+
+    async fn fetch_series_info(
+        &self,
+        creds: &Credentials,
+        series_id: u64,
+        lang: &str,
+    ) -> Result<SeriesInfo, TvdbError> {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Answer {
+            data: Option<RawSeries>,
+        }
+        let id = series_id.to_string();
+        let body: Answer = self
+            .get_json(
+                creds,
+                &["series", &id, "extended"],
+                &[("meta", "translations"), ("short", "true")],
+            )
+            .await?
+            .ok_or(TvdbError::Unexpected)?;
+        body.data
+            .and_then(|raw| raw.into_info(series_id, lang))
+            .ok_or_else(|| {
+                tracing::warn!(series = series_id, "TVDB-Serie ohne Namen beantwortet");
+                TvdbError::Unexpected
+            })
     }
 
     async fn fetch_episodes(
@@ -684,6 +817,50 @@ fn name(value: String) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
+/// Trimmed, without control characters except line breaks, at most
+/// [`MAX_OVERVIEW_CHARS`]; `None` when empty.
+fn overview(value: String) -> Option<String> {
+    let cleaned: String = value
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(MAX_OVERVIEW_CHARS)
+        .collect();
+    let cleaned = cleaned.trim().to_owned();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+/// An image URL: absolute `http(s)`, or a TVDB path made absolute; `None`
+/// for anything else or too long.
+fn image_url(value: String) -> Option<String> {
+    let value = value.trim();
+    let url = if value.starts_with("https://") || value.starts_with("http://") {
+        value.to_owned()
+    } else if value.starts_with('/') && !value.starts_with("//") {
+        format!("{ARTWORK_BASE}{value}")
+    } else {
+        return None;
+    };
+    (url.len() <= MAX_URL_BYTES && !url.chars().any(char::is_control)).then_some(url)
+}
+
+/// Fills names and overviews TVDB lacks in the asked language from the
+/// English list (matched by episode id).
+fn fill_from_english(list: &mut [Episode], english: &[Episode]) {
+    let by_id: HashMap<u64, &Episode> = english.iter().map(|e| (e.id, e)).collect();
+    for episode in list {
+        let Some(en) = by_id.get(&episode.id) else {
+            continue;
+        };
+        if episode.name.is_none() {
+            episode.name.clone_from(&en.name);
+        }
+        if episode.overview.is_none() {
+            episode.overview.clone_from(&en.overview);
+        }
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct RawEpisode {
@@ -693,6 +870,9 @@ struct RawEpisode {
     absolute_number: Option<u32>,
     name: Option<String>,
     aired: Option<String>,
+    overview: Option<String>,
+    image: Option<String>,
+    runtime: Option<u32>,
 }
 
 impl RawEpisode {
@@ -708,6 +888,156 @@ impl RawEpisode {
                 .aired
                 .map(|a| a.trim().chars().take(32).collect::<String>())
                 .filter(|a| !a.is_empty()),
+            overview: self.overview.and_then(overview),
+            image: self.image.and_then(image_url),
+            runtime: self.runtime.filter(|m| *m > 0),
+        })
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawSeries {
+    name: Option<String>,
+    overview: Option<String>,
+    image: Option<String>,
+    year: Option<String>,
+    first_aired: Option<String>,
+    artworks: Option<Vec<RawArtwork>>,
+    genres: Option<Vec<RawGenre>>,
+    remote_ids: Option<Vec<RawRemoteId>>,
+    season_types: Option<Vec<RawSeasonType>>,
+    translations: Option<RawTranslations>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawArtwork {
+    image: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawGenre {
+    name: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawRemoteId {
+    id: Option<String>,
+    source_name: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawSeasonType {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawTranslations {
+    name_translations: Option<Vec<RawTranslation>>,
+    overview_translations: Option<Vec<RawTranslation>>,
+}
+
+/// A translated name or overview; TVDB calls the text `name` in one list
+/// and `overview` in the other.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawTranslation {
+    language: Option<String>,
+    name: Option<String>,
+    overview: Option<String>,
+}
+
+/// TVDB artwork type of a series background.
+const ARTWORK_BACKGROUND: u32 = 3;
+/// TVDB artwork type of a series poster.
+const ARTWORK_POSTER: u32 = 2;
+
+/// The text in `lang`, else in English; `None` when neither has one.
+fn translated(list: Option<&[RawTranslation]>, lang: &str) -> Option<String> {
+    let text = |code: &str| {
+        list?
+            .iter()
+            .filter(|t| t.language.as_deref() == Some(code))
+            .find_map(|t| t.name.clone().or_else(|| t.overview.clone()))
+    };
+    text(lang).or_else(|| text(FALLBACK_LANG))
+}
+
+impl RawSeries {
+    /// `None` without any usable name.
+    fn into_info(self, id: u64, lang: &str) -> Option<SeriesInfo> {
+        let translations = self.translations.unwrap_or_default();
+        let names = translations.name_translations.as_deref();
+        let overviews = translations.overview_translations.as_deref();
+        let title = translated(names, lang)
+            .and_then(name)
+            .or_else(|| self.name.and_then(name))?;
+        let overview = translated(overviews, lang)
+            .and_then(overview)
+            .or_else(|| self.overview.and_then(overview));
+        let artworks = self.artworks.unwrap_or_default();
+        let artwork = |kind: u32| {
+            artworks
+                .iter()
+                .filter(|a| a.kind == Some(kind))
+                .find_map(|a| a.image.clone().and_then(image_url))
+        };
+        let poster = self
+            .image
+            .and_then(image_url)
+            .or_else(|| artwork(ARTWORK_POSTER));
+        let year = [self.year, self.first_aired]
+            .into_iter()
+            .flatten()
+            .map(|y| y.trim().chars().take(4).collect::<String>())
+            .find(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()));
+        let imdb = self
+            .remote_ids
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| {
+                r.source_name
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("imdb"))
+            })
+            .find_map(|r| {
+                r.id.map(|i| i.trim().to_owned())
+                    .filter(|i| is_segment(i, 32))
+            });
+        let mut orders: Vec<String> = Vec::new();
+        for kind in self
+            .season_types
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|t| t.kind)
+        {
+            if is_segment(&kind, 16) && !orders.contains(&kind) {
+                orders.push(kind);
+            }
+        }
+        Some(SeriesInfo {
+            id,
+            name: title,
+            overview,
+            year,
+            poster,
+            background: artwork(ARTWORK_BACKGROUND),
+            genres: self
+                .genres
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|g| g.name.and_then(name))
+                .collect(),
+            imdb,
+            orders,
         })
     }
 }
