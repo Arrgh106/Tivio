@@ -614,6 +614,26 @@ async fn dead_source_and_differing_result_keep_stored() {
     reset(&state.db, SERIES).await;
 }
 
+/// A Plex source whose access opens, but is no Plex credential (its
+/// provider cannot be built).
+async fn add_unusable_plex(pool: &PgPool, owner: db::UserId, server: &MockServer) -> Source {
+    let bad = add_plex(pool, owner, server).await;
+    let access: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM tivio.source_accesses WHERE source_id = $1")
+            .bind(bad.id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let sealed = tivio::crypto::seal(&KEY, &format!("access:{access}"), b"{\"kaputt\":1}");
+    sqlx::query("UPDATE tivio.source_accesses SET credential_enc = $1 WHERE id = $2")
+        .bind(sealed)
+        .bind(access)
+        .execute(pool)
+        .await
+        .unwrap();
+    bad
+}
+
 /// A source whose stored access cannot be turned into a provider is
 /// ignored, not counted as failed: a healthy source's differing result
 /// replaces the stored order.
@@ -628,21 +648,7 @@ async fn unusable_source_is_ignored() {
     let state = detection_setup(&url, SERIES, &tvdb).await;
     let (owner, _) = common::create_user(&url).await;
     let unused = MockServer::start().await;
-    let bad = add_plex(&state.db, owner, &unused).await;
-    // The access opens, but is no Plex credential.
-    let access: uuid::Uuid =
-        sqlx::query_scalar("SELECT id FROM tivio.source_accesses WHERE source_id = $1")
-            .bind(bad.id)
-            .fetch_one(&state.db)
-            .await
-            .unwrap();
-    let sealed = tivio::crypto::seal(&KEY, &format!("access:{access}"), b"{\"kaputt\":1}");
-    sqlx::query("UPDATE tivio.source_accesses SET credential_enc = $1 WHERE id = $2")
-        .bind(sealed)
-        .bind(access)
-        .execute(&state.db)
-        .await
-        .unwrap();
+    add_unusable_plex(&state.db, owner, &unused).await;
     let healthy = jellyfin(SERIES, &[(1, 1, 100), (1, 2, 101), (1, 3, 85752)]).await;
     let sh = add_jellyfin(&state.db, owner, &healthy).await;
     store_detected(&state.db, SERIES, Order::Dvd, 2).await;
@@ -657,5 +663,77 @@ async fn unusable_source_is_ignored() {
         Some("aired")
     );
     assert!(unused.received_requests().await.unwrap().is_empty());
+    reset(&state.db, SERIES).await;
+}
+
+/// Only unusable sources: the detection knows nothing, the stored order
+/// stays (answer and row).
+#[tokio::test]
+async fn only_unusable_sources_keep_the_stored_order() {
+    const SERIES: u64 = 9_200_009;
+    let Some(url) = common::db_url("only_unusable_sources_keep_the_stored_order") else {
+        return;
+    };
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(SERIES).await;
+    let state = detection_setup(&url, SERIES, &tvdb).await;
+    let (owner, _) = common::create_user(&url).await;
+    let unused = MockServer::start().await;
+    add_unusable_plex(&state.db, owner, &unused).await;
+    store_detected(&state.db, SERIES, Order::Dvd, 2).await;
+    let before = detected_row(&state.db, SERIES).await;
+
+    let e = effective(&state, SERIES, None).await;
+    set_tvdb_key(&state.db, None).await;
+    assert_eq!((e.order, e.source), (Order::Dvd, OrderSource::Auto));
+    assert!(e.per_source.is_empty());
+    assert_eq!(detected_row(&state.db, SERIES).await, before);
+    assert!(unused.received_requests().await.unwrap().is_empty());
+    reset(&state.db, SERIES).await;
+}
+
+/// No library source at all: the stored order stays (answer and row).
+#[tokio::test]
+async fn no_sources_keep_the_stored_order() {
+    const SERIES: u64 = 9_200_010;
+    let Some(url) = common::db_url("no_sources_keep_the_stored_order") else {
+        return;
+    };
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(SERIES).await;
+    let state = detection_setup(&url, SERIES, &tvdb).await;
+    store_detected(&state.db, SERIES, Order::Absolute, 2).await;
+    let before = detected_row(&state.db, SERIES).await;
+
+    let e = effective(&state, SERIES, None).await;
+    set_tvdb_key(&state.db, None).await;
+    assert_eq!((e.order, e.source), (Order::Absolute, OrderSource::Auto));
+    assert!(e.per_source.is_empty());
+    assert_eq!(detected_row(&state.db, SERIES).await, before);
+    reset(&state.db, SERIES).await;
+}
+
+/// No library source and nothing stored: aired, and nothing is written.
+#[tokio::test]
+async fn no_sources_and_nothing_stored_write_nothing() {
+    const SERIES: u64 = 9_200_011;
+    let Some(url) = common::db_url("no_sources_and_nothing_stored_write_nothing") else {
+        return;
+    };
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(SERIES).await;
+    let state = detection_setup(&url, SERIES, &tvdb).await;
+
+    let e = effective(&state, SERIES, None).await;
+    set_tvdb_key(&state.db, None).await;
+    assert_eq!((e.order, e.source), (Order::Aired, OrderSource::Auto));
+    assert!(e.per_source.is_empty());
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tivio.series_order WHERE tvdb_series = $1")
+            .bind(SERIES as i64)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(rows, 0);
     reset(&state.db, SERIES).await;
 }

@@ -293,7 +293,9 @@ async fn store_detection(db: &PgPool, series: u64, order: Order) {
 ///  - no TVDB access, or a TVDB list fails (also the aired list of a series
 ///    TVDB does not know; only a non-aired order of a series whose details
 ///    TVDB could not give may be missing);
-///  - sources exist but none answered;
+///  - no usable source (none assigned, or all ignored because their
+///    provider cannot be built): the detection knows nothing;
+///  - none of the usable sources answered;
 ///  - some source failed and the result differs from the `stored` order
 ///    (a result from part of the library must not replace a complete one).
 async fn detect(
@@ -401,8 +403,8 @@ struct Library {
 /// The episodes of the series in every Jellyfin and Plex source of the
 /// instance. A source that fails (error or time) is skipped and not asked
 /// again for [`SOURCE_FAILURE_TTL`]; one whose provider cannot be built is
-/// ignored. `None` when the sources cannot be listed, or usable sources
-/// exist and none answered.
+/// ignored. `None` when the sources cannot be listed, there is no usable
+/// source, or none of the usable sources answered.
 async fn library_episodes(
     state: &AppState,
     series: u64,
@@ -440,18 +442,16 @@ async fn library_episodes(
             }
         }
     });
-    let (mut answered, mut failed, mut usable) = (Vec::new(), false, false);
+    let (mut answered, mut failed) = (Vec::new(), false);
     for read in futures_util::future::join_all(reads).await {
         match read {
             Read::Ignored => {}
-            Read::Failed => (failed, usable) = (true, true),
-            Read::Answered(id, list) => {
-                usable = true;
-                answered.push((id, list));
-            }
+            Read::Failed => failed = true,
+            Read::Answered(id, list) => answered.push((id, list)),
         }
     }
-    if answered.is_empty() && usable {
+    // No usable source, or none of them answered: nothing is known.
+    if answered.is_empty() {
         return None;
     }
     answered.sort_by_key(|(id, _)| *id);
