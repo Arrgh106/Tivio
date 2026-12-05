@@ -1,4 +1,4 @@
-//! Root's page "Serien-Reihenfolge" (`/manage/series-order`): search a
+//! Root's page "Serien-Reihenfolge" (`/manage/verwaltung/serien-reihenfolge`): search a
 //! series, see the order Tivio detected, set or take back Root's order.
 //!
 //! The TVDB access is one global row and the detection reads every assigned
@@ -24,7 +24,7 @@ use tower::ServiceExt;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const PAGE: &str = "/manage/series-order";
+const PAGE: &str = "/manage/verwaltung/serien-reihenfolge";
 const KEY: [u8; 32] = common::SECRET_KEY;
 const PUBLIC_URL: &str = "https://tivio.example";
 /// Stargate SG-1 at TVDB and IMDb.
@@ -426,7 +426,9 @@ async fn only_root_sees_page() {
     let html = ctx.page("").await;
     assert!(html.contains("Serien-Reihenfolge"));
     let integrations = html.find("/manage/verwaltung/integrationen").unwrap();
-    let series = html.find(r#"href="/manage/series-order""#).unwrap();
+    let series = html
+        .find(r#"href="/manage/verwaltung/serien-reihenfolge""#)
+        .unwrap();
     assert!(integrations < series);
     ctx.done().await;
 }

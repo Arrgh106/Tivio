@@ -1,4 +1,4 @@
-//! Root's page "Serien-Reihenfolge" under `/manage/series-order`: which
+//! Root's page "Serien-Reihenfolge" under `/manage/verwaltung/serien-reihenfolge`: which
 //! episode order (aired, DVD or absolute) Tivio shows for a series
 //! ([`crate::series_order`]). Tivio detects the order from the household
 //! library; Root can set it for all accounts or take it back to automatic.
@@ -44,7 +44,7 @@ use crate::i18n::{Lang, Texts};
 use crate::series_order::{self, Order, OrderSource};
 use crate::tvdb::{Credentials, SeriesInfo, TvdbError};
 
-pub const SERIES_ORDER_PATH: &str = "/manage/series-order";
+pub const SERIES_ORDER_PATH: &str = "/manage/verwaltung/serien-reihenfolge";
 
 /// Series listed with a stored order at most.
 const MAX_OVERRIDES: i64 = 50;
