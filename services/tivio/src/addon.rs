@@ -2,6 +2,8 @@
 //!
 //! - `GET /addon/{key}/manifest.json`
 //! - `GET /addon/{key}/stream/{type}/{id}.json`
+//! - `GET /addon/{key}/meta/series/{id}.json` (TVDB's episode list in the
+//!   library's order, see [`crate::series_meta`]; 404 when there is none)
 //! - `GET`/`HEAD /addon/{key}/play/{blob}` (play links of home network
 //!   accounts, see [`play_link`])
 //! - `GET`/`HEAD /addon/{key}/anfrage/{blob}.mp4` (request links), `POST
@@ -78,6 +80,10 @@ pub fn routes() -> Router<AppState> {
             "/addon/{key}/stream/{kind}/{id}",
             get(stream).options(preflight),
         )
+        .route(
+            "/addon/{key}/meta/{kind}/{id}",
+            get(meta).options(preflight),
+        )
         .route("/addon/{key}/play/{blob}", get(play))
         .route(
             "/addon/{key}/anfrage/{blob}",
@@ -115,18 +121,55 @@ async fn preflight() -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-/// The same manifest for every key: no information about its validity.
+/// The same manifest for every key: no information about its validity,
+/// and none about the TVDB access either (apps cache the manifest; without
+/// TVDB, `meta` answers 404).
 async fn manifest() -> Json<Value> {
     Json(json!({
         "id": "org.tivio.sources",
         "version": env!("CARGO_PKG_VERSION"),
         "name": "Tivio",
         "description": "Filme und Serien aus deinen Medienquellen",
-        "resources": ["stream"],
+        "resources": [
+            "stream",
+            {"name": "meta", "types": ["series"], "idPrefixes": ["tt", "tvdb:"]},
+        ],
         "types": ["movie", "series"],
-        "idPrefixes": ["tt", "tmdb:"],
+        "idPrefixes": ["tt", "tmdb:", "tvdb:"],
         "catalogs": [],
     }))
+}
+
+/// `meta` of a series (`tt…`, `tvdb:…`) for a valid key; 404 without
+/// details for anything else: another type, an unusable id, an unknown key
+/// or locked account, no TVDB access, a series TVDB does not know, a TVDB
+/// failure or the time limit ([`crate::series_meta`]).
+async fn meta(
+    State(state): State<AppState>,
+    Path((key, kind, id)): Path<(String, String, String)>,
+) -> Response {
+    let series = id
+        .strip_suffix(".json")
+        .filter(|_| kind == "series")
+        .and_then(crate::series_meta::SeriesKey::parse);
+    let Some(series) = series else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match profile_for_key(&state.db, &key).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => {
+            tracing::warn!(error = "database", "Add-on: Schlüssel nicht prüfbar");
+            return StatusCode::NOT_FOUND.into_response();
+        }
+    }
+    match crate::series_meta::build(&state, &series).await {
+        Ok(meta) => Json(meta).into_response(),
+        Err(e) => {
+            tracing::debug!(error = %e, "Add-on: keine Serien-Meta");
+            StatusCode::NOT_FOUND.into_response()
+        }
+    }
 }
 
 async fn stream(

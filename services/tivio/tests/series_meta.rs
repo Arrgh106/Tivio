@@ -1,0 +1,683 @@
+//! The add-on's `meta` for series (`/addon/{key}/meta/series/{id}.json`,
+//! `tivio::series_meta`): TVDB's episode list in the order of the
+//! household's library, every episode with its fixed id
+//! `<series id>:tvdb:<episode id>`.
+//!
+//! The TVDB access is one global row (`tivio.tivio_keys`) and the detection
+//! reads every assigned source of the instance: the tests run one at a time
+//! ([`LOCK`]) and start without any assignment.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, Source, SourceType};
+use tivio::series_meta::{SeriesKey, video_id};
+use tivio::tivio_keys::{self, TVDB_APIKEY, TVDB_PIN};
+use tower::ServiceExt;
+use wiremock::matchers::{method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const KEY: [u8; 32] = common::SECRET_KEY;
+const PUBLIC_URL: &str = "https://tivio.example";
+/// Stargate SG-1 at TVDB and IMDb.
+const SG1: u64 = 72449;
+const SG1_IMDB: &str = "tt0118480";
+/// The pilot as one double episode on the DVDs.
+const PILOT_DVD: u64 = 7497869;
+/// The pilot's two parts in aired order (placeholder ids).
+const PILOT_1: u64 = 85750;
+const PILOT_2: u64 = 85751;
+/// "Der Feind in seinem Körper": aired S1E3, DVD S1E2.
+const ENEMY: u64 = 85752;
+
+static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[test]
+fn video_ids() {
+    assert_eq!(
+        video_id(&SeriesKey::Imdb("tt0118480".into()), PILOT_DVD),
+        "tt0118480:tvdb:7497869"
+    );
+    assert_eq!(
+        video_id(&SeriesKey::Tvdb(SG1), PILOT_DVD),
+        "tvdb:72449:tvdb:7497869"
+    );
+    assert_eq!(
+        SeriesKey::parse("tt0118480"),
+        Some(SeriesKey::Imdb("tt0118480".into()))
+    );
+    assert_eq!(SeriesKey::parse("tvdb:72449"), Some(SeriesKey::Tvdb(SG1)));
+    for bad in [
+        "", "tt", "ttx", "tvdb:", "tvdb:0", "tvdb:-1", "tvdb:1:2", "tt1:1:2", "tmdb:1", "72449",
+    ] {
+        assert_eq!(SeriesKey::parse(bad), None, "{bad:?}");
+    }
+}
+
+// --- TVDB with Stargate SG-1 ---------------------------------------------
+
+/// Aired season 1: the pilot in two parts, then 85752.. as E3..E22.
+fn aired_s1() -> Vec<(u64, u32, u32)> {
+    let mut list = vec![(PILOT_1, 1, 1), (PILOT_2, 1, 2)];
+    list.extend((0..20).map(|i| (ENEMY + i, 1, 3 + i as u32)));
+    list
+}
+
+/// DVD season 1: the double episode, then 85752.. as E2..E21.
+fn dvd_s1() -> Vec<(u64, u32, u32)> {
+    let mut list = vec![(PILOT_DVD, 1, 1)];
+    list.extend((0..20).map(|i| (ENEMY + i, 1, 2 + i as u32)));
+    list
+}
+
+/// Name, overview, date, runtime of an episode in `lang` (`None`: TVDB has
+/// no German name for 85753, the English list fills it).
+fn details(id: u64, lang: &str) -> Value {
+    let (name, overview, aired, runtime) = match (id, lang) {
+        (PILOT_DVD, "deu") => (
+            json!("Das Tor zum Universum"),
+            json!("Colonel O'Neill kehrt durch das Sternentor zurück."),
+            "1997-07-27",
+            97,
+        ),
+        (PILOT_DVD, _) => (
+            json!("Children of the Gods"),
+            json!("O'Neill returns."),
+            "1997-07-27",
+            97,
+        ),
+        (ENEMY, "deu") => (
+            json!("Der Feind in seinem Körper"),
+            json!("Kawalsky trägt einen Goa'uld in sich."),
+            "1997-08-01",
+            44,
+        ),
+        (ENEMY, _) => (
+            json!("The Enemy Within"),
+            json!("Kawalsky."),
+            "1997-08-01",
+            44,
+        ),
+        (85753, "deu") => (Value::Null, Value::Null, "1997-08-08", 44),
+        (85753, _) => (
+            json!("Emancipation"),
+            json!("Carter is kidnapped."),
+            "1997-08-08",
+            44,
+        ),
+        (PILOT_1 | PILOT_2, _) => (
+            json!("Children of the Gods"),
+            json!("Part."),
+            "1997-07-27",
+            47,
+        ),
+        (_, "deu") => (
+            json!(format!("Folge {id}")),
+            json!("Text."),
+            "1997-09-01",
+            44,
+        ),
+        _ => (
+            json!(format!("Episode {id}")),
+            json!("Text."),
+            "1997-09-01",
+            44,
+        ),
+    };
+    json!({"name": name, "overview": overview, "aired": aired, "runtime": runtime,
+           "image": format!("/banners/episodes/72449/{id}.jpg")})
+}
+
+fn tvdb_list(episodes: &[(u64, u32, u32)], lang: &str) -> ResponseTemplate {
+    let eps: Vec<Value> = episodes
+        .iter()
+        .map(|(id, s, n)| {
+            let mut e = details(*id, lang);
+            e["id"] = json!(id);
+            e["seasonNumber"] = json!(s);
+            e["number"] = json!(n);
+            e
+        })
+        .collect();
+    ResponseTemplate::new(200)
+        .set_body_json(json!({"data": {"episodes": eps}, "links": {"next": null}}))
+}
+
+/// TVDB knowing SG-1 (aired and DVD order, German and English); `delay`
+/// slows down the login.
+async fn tvdb_server(delay: Duration) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data": {"token": "tvdb-token"}}))
+                .set_delay(delay),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/search/remoteid/{SG1_IMDB}")))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": [{"series": {"id": SG1}}]})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/search/remoteid/tt9999999"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/series/{SG1}/extended")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {
+            "id": SG1, "name": "Stargate SG-1", "overview": "A team.",
+            "year": "1997",
+            "image": "https://artworks.thetvdb.com/banners/posters/72449-1.jpg",
+            "artworks": [{"type": 3, "image": "/banners/fanart/72449-1.jpg"}],
+            "genres": [{"name": "Science Fiction"}],
+            "remoteIds": [{"id": SG1_IMDB, "sourceName": "IMDB"}],
+            "seasonTypes": [{"type": "default"}, {"type": "dvd"}, {"type": "absolute"}],
+            "translations": {
+                "nameTranslations": [{"language": "deu", "name": "Stargate – Kommando SG-1"}],
+                "overviewTranslations": [{"language": "deu", "overview": "Ein Team."}]
+            }
+        }})))
+        .mount(&server)
+        .await;
+    for lang in ["deu", "eng"] {
+        for (order, list) in [("default", aired_s1()), ("dvd", dvd_s1())] {
+            Mock::given(method("GET"))
+                .and(path(format!("/series/{SG1}/episodes/{order}/{lang}")))
+                .and(query_param("page", "0"))
+                .respond_with(tvdb_list(&list, lang))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path(format!("/series/{SG1}/episodes/absolute/{lang}")))
+            .respond_with(tvdb_list(&[], lang))
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+// --- Sources, keys, requests ---------------------------------------------
+
+/// A Jellyfin holding SG-1 with `episodes` (season, number, TVDB id).
+async fn jellyfin(episodes: &[(u32, u32, Option<u64>)]) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("includeItemTypes", "Movie,Series"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items": [
+            {"Id": "ser1", "Type": "Series",
+             "ProviderIds": {"Tvdb": SG1.to_string(), "Imdb": SG1_IMDB}}
+        ]})))
+        .mount(&server)
+        .await;
+    let items: Vec<Value> = episodes
+        .iter()
+        .map(|(s, n, id)| {
+            let ids = id.map_or(json!({}), |id| json!({"Tvdb": id.to_string()}));
+            json!({"Id": format!("e{s}x{n}"), "Type": "Episode", "ParentIndexNumber": s,
+                   "IndexNumber": n, "ProviderIds": ids})
+        })
+        .collect();
+    Mock::given(method("GET"))
+        .and(path("/Shows/ser1/Episodes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items": items})))
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn set_tvdb_key(pool: &PgPool, apikey: Option<&str>) {
+    let mut conn = pool.acquire().await.unwrap();
+    tivio_keys::set_in(&mut conn, &KEY, TVDB_APIKEY, apikey)
+        .await
+        .unwrap();
+    tivio_keys::set_in(&mut conn, &KEY, TVDB_PIN, None)
+        .await
+        .unwrap();
+}
+
+/// Root's TMDB language standard (`None`: not set, German).
+async fn set_central_language(pool: &PgPool, lang: Option<&str>) {
+    sqlx::query("DELETE FROM tivio.integration_standards WHERE setting_id = 'tmdb_language'")
+        .execute(pool)
+        .await
+        .unwrap();
+    if let Some(lang) = lang {
+        tivio::integrations::store::save_values(
+            pool,
+            &[("tmdb_language".to_owned(), Some(json!(lang)))],
+        )
+        .await
+        .unwrap();
+    }
+}
+
+struct Setup {
+    app: Router,
+    key: String,
+    pool: PgPool,
+}
+
+/// The app with TVDB at `tvdb`, TMDB at nothing, SG-1's stored order
+/// forgotten and one profile with a Jellyfin source at `jelly`.
+async fn setup(test: &str, tvdb: &MockServer, jelly: &MockServer) -> Option<Setup> {
+    let url = common::db_url(test)?;
+    let pool = common::pool(&url).await;
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    state.tvdb = std::sync::Arc::new(tivio::tvdb::Tvdb::new(
+        tvdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    state.tmdb = std::sync::Arc::new(tivio::tmdb::Tmdb::with_base_url(
+        None,
+        "http://127.0.0.1:9/".parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    sqlx::query("DELETE FROM tivio.profile_sources")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM tivio.series_order WHERE tvdb_series = $1")
+        .bind(SG1 as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tivio::series_order::forget(SG1);
+    set_central_language(&pool, None).await;
+    let (owner, _) = common::create_user(&url).await;
+    add_jellyfin(&pool, owner, jelly).await;
+    let key = addon_key(
+        &pool,
+        ProfileRef {
+            user_id: owner,
+            profile_index: 1,
+        },
+    )
+    .await;
+    Some(Setup {
+        app: tivio::app(state, Router::new()),
+        key,
+        pool,
+    })
+}
+
+async fn add_jellyfin(pool: &PgPool, owner: db::UserId, server: &MockServer) -> Source {
+    let actor = Actor::User(owner);
+    let source = db::create_source(
+        pool,
+        &KEY,
+        &actor,
+        Some(owner),
+        NewSource {
+            kind: SourceType::Jellyfin,
+            name: format!("quelle-{}", uuid::Uuid::new_v4()),
+            internal_url: Some(server.uri()),
+            home_url: None,
+            public_url: "https://media.example".to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap();
+    let credential = AccessCredential::Jellyfin {
+        user_id: "u1".into(),
+        token: "JT".into(),
+    };
+    let access = db::create_access(pool, &KEY, &actor, source.id, "zugang", &credential)
+        .await
+        .unwrap();
+    db::grant_access(pool, &actor, access, owner).await.unwrap();
+    db::assign_profile(
+        pool,
+        PUBLIC_URL,
+        &actor,
+        ProfileRef {
+            user_id: owner,
+            profile_index: 1,
+        },
+        access,
+    )
+    .await
+    .unwrap();
+    source
+}
+
+async fn addon_key(pool: &PgPool, p: ProfileRef) -> String {
+    let url: String = sqlx::query_scalar(
+        "SELECT url FROM public.addons
+          WHERE user_id = $1 AND profile_id = $2 AND managed_by = 'tivio'",
+    )
+    .bind(p.user_id)
+    .bind(i32::from(p.profile_index))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    url.strip_prefix(&format!("{PUBLIC_URL}/addon/"))
+        .and_then(|rest| rest.strip_suffix("/manifest.json"))
+        .unwrap()
+        .to_owned()
+}
+
+/// `GET /addon/{key}/meta/series/{id}.json`: status and body (`Null` when
+/// it is no JSON).
+async fn meta(app: &Router, key: &str, id: &str) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .uri(format!("/addon/{key}/meta/series/{id}.json"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    assert_eq!(resp.headers()["cache-control"], "no-store");
+    assert_eq!(resp.headers()["access-control-allow-origin"], "*");
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+fn video(meta: &Value, tvdb: u64) -> &Value {
+    meta["meta"]["videos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["tvdb_id"] == json!(tvdb))
+        .unwrap_or_else(|| panic!("Folge {tvdb} fehlt"))
+}
+
+/// The SG-1 library numbered like the DVDs, with TVDB ids.
+fn dvd_library() -> Vec<(u32, u32, Option<u64>)> {
+    vec![(1, 1, Some(PILOT_DVD)), (1, 2, Some(ENEMY))]
+}
+
+// --- Tests ---------------------------------------------------------------
+
+/// The library holds SG-1 in DVD order: the meta lists TVDB's DVD order
+/// with fixed ids, German texts, the aired numbers for Trakt and the TVDB
+/// attribution.
+#[tokio::test]
+async fn meta_sg1_dvd_order() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let jelly = jellyfin(&dvd_library()).await;
+    let Some(s) = setup("meta_sg1_dvd_order", &tvdb, &jelly).await else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let (status, body) = meta(&s.app, &s.key, SG1_IMDB).await;
+    let (by_tvdb_status, by_tvdb) = meta(&s.app, &s.key, "tvdb:72449").await;
+    set_tvdb_key(&s.pool, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let _ = std::fs::write(
+        concat!(env!("CARGO_TARGET_TMPDIR"), "/meta_sg1_dvd_order.json"),
+        serde_json::to_string_pretty(&body).unwrap(),
+    );
+    let m = &body["meta"];
+    assert_eq!(m["id"], SG1_IMDB);
+    assert_eq!(m["type"], "series");
+    assert_eq!(m["name"], "Stargate – Kommando SG-1");
+    assert_eq!(m["description"], "Ein Team.");
+    assert_eq!(m["releaseInfo"], "1997");
+    assert_eq!(m["genres"], json!(["Science Fiction"]));
+    assert_eq!(
+        m["poster"],
+        "https://artworks.thetvdb.com/banners/posters/72449-1.jpg"
+    );
+    assert_eq!(
+        m["background"],
+        "https://artworks.thetvdb.com/banners/fanart/72449-1.jpg"
+    );
+    assert_eq!(m["runtime"], "44 min");
+    // Without a central TMDB key: no rating, no logo.
+    assert!(m.get("imdbRating").is_none(), "{m}");
+    assert!(m.get("logo").is_none(), "{m}");
+    assert_eq!(
+        m["behaviorHints"]["tivio"],
+        json!({"order": "dvd", "order_source": "auto",
+               "attribution": "Daten von TheTVDB.com",
+               "attribution_url": "https://thetvdb.com"})
+    );
+
+    let videos = m["videos"].as_array().unwrap();
+    assert_eq!(videos.len(), 21);
+    assert!(videos.iter().all(|v| v["season"] == 1));
+    let first = &videos[0];
+    assert_eq!(
+        first,
+        &json!({
+            "id": "tt0118480:tvdb:7497869",
+            "title": "Das Tor zum Universum",
+            "season": 1, "episode": 1,
+            "released": "1997-07-27T00:00:00.000Z",
+            "overview": "Colonel O'Neill kehrt durch das Sternentor zurück.",
+            "thumbnail": "https://artworks.thetvdb.com/banners/episodes/72449/7497869.jpg",
+            "runtime": 97,
+            "available": true,
+            "tvdb_id": 7497869
+        })
+    );
+    let second = &videos[1];
+    assert_eq!(second["id"], "tt0118480:tvdb:85752");
+    assert_eq!(second["title"], "Der Feind in seinem Körper");
+    assert_eq!(
+        (&second["season"], &second["episode"]),
+        (&json!(1), &json!(2))
+    );
+    assert_eq!(
+        (&second["aired_season"], &second["aired_episode"]),
+        (&json!(1), &json!(3))
+    );
+    assert_eq!(second["available"], true);
+    // The pilot's parts are no episodes of the DVD order.
+    assert!(
+        !videos
+            .iter()
+            .any(|v| v["tvdb_id"] == json!(PILOT_1) || v["tvdb_id"] == json!(PILOT_2))
+    );
+    // Not in the library.
+    assert_eq!(video(&body, ENEMY + 5)["available"], false);
+
+    // The same series by its TVDB id: the same list with ids of that form.
+    assert_eq!(by_tvdb_status, StatusCode::OK);
+    assert_eq!(by_tvdb["meta"]["id"], "tvdb:72449");
+    assert_eq!(
+        by_tvdb["meta"]["videos"][0]["id"],
+        "tvdb:72449:tvdb:7497869"
+    );
+}
+
+/// Root sets aired order: the next meta follows at once (the cached answer
+/// is dropped), with the pilot's two parts and `order_source` admin.
+#[tokio::test]
+async fn meta_follows_the_override() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let jelly = jellyfin(&dvd_library()).await;
+    let Some(s) = setup("meta_follows_the_override", &tvdb, &jelly).await else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let (_, before) = meta(&s.app, &s.key, SG1_IMDB).await;
+    tivio::series_order::set_override(&s.pool, SG1, Some(tivio::series_order::Order::Aired))
+        .await
+        .unwrap();
+    let (status, after) = meta(&s.app, &s.key, SG1_IMDB).await;
+    tivio::series_order::set_override(&s.pool, SG1, None)
+        .await
+        .unwrap();
+    set_tvdb_key(&s.pool, None).await;
+    assert_eq!(before["meta"]["behaviorHints"]["tivio"]["order"], "dvd");
+    assert_eq!(status, StatusCode::OK);
+    let tivio = &after["meta"]["behaviorHints"]["tivio"];
+    assert_eq!(
+        (&tivio["order"], &tivio["order_source"]),
+        (&json!("aired"), &json!("admin"))
+    );
+    let videos = after["meta"]["videos"].as_array().unwrap();
+    assert_eq!(videos.len(), 22);
+    assert_eq!(videos[0]["id"], "tt0118480:tvdb:85750");
+    let enemy = video(&after, ENEMY);
+    assert_eq!(
+        (&enemy["season"], &enemy["episode"]),
+        (&json!(1), &json!(3))
+    );
+}
+
+/// No TVDB access stored: 404, TVDB is not asked (the app falls back to
+/// the next meta add-on).
+#[tokio::test]
+async fn meta_without_tvdb_access_is_404() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let jelly = jellyfin(&dvd_library()).await;
+    let Some(s) = setup("meta_without_tvdb_access_is_404", &tvdb, &jelly).await else {
+        return;
+    };
+    set_tvdb_key(&s.pool, None).await;
+    let (status, _) = meta(&s.app, &s.key, "tt0118480").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(tvdb.received_requests().await.unwrap().is_empty());
+}
+
+/// A series TVDB does not know: 404 at once, and the next request within
+/// two minutes asks TVDB nothing.
+#[tokio::test]
+async fn meta_unknown_series_404_fast_and_remembered() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let jelly = jellyfin(&[]).await;
+    let Some(s) = setup("meta_unknown_series_404_fast_and_remembered", &tvdb, &jelly).await else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let started = Instant::now();
+    let (status, _) = meta(&s.app, &s.key, "tt9999999").await;
+    let elapsed = started.elapsed();
+    let asked = tvdb.received_requests().await.unwrap().len();
+    let (again, _) = meta(&s.app, &s.key, "tt9999999").await;
+    let asked_again = tvdb.received_requests().await.unwrap().len();
+    // An unknown TVDB id: TVDB answers 404 for its details.
+    let (by_tvdb, _) = meta(&s.app, &s.key, "tvdb:999999991").await;
+    set_tvdb_key(&s.pool, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    assert!(asked > 0);
+    assert_eq!(again, StatusCode::NOT_FOUND);
+    assert_eq!(asked_again, asked);
+    assert_eq!(by_tvdb, StatusCode::NOT_FOUND);
+}
+
+/// TVDB too slow: 404 after the 4 s budget, not after TVDB's 10 s.
+#[tokio::test]
+async fn meta_slow_tvdb_404_after_4s() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::from_secs(10)).await;
+    let jelly = jellyfin(&dvd_library()).await;
+    let Some(s) = setup("meta_slow_tvdb_404_after_4s", &tvdb, &jelly).await else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let started = Instant::now();
+    let (status, _) = meta(&s.app, &s.key, SG1_IMDB).await;
+    let elapsed = started.elapsed();
+    set_tvdb_key(&s.pool, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(elapsed >= Duration::from_millis(3900), "{elapsed:?}");
+    assert!(elapsed < Duration::from_millis(4800), "{elapsed:?}");
+}
+
+/// An unknown key gets 404 like any other failure; TVDB is not asked.
+#[tokio::test]
+async fn meta_bad_key_404() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let jelly = jellyfin(&dvd_library()).await;
+    let Some(s) = setup("meta_bad_key_404", &tvdb, &jelly).await else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let (status, _) = meta(&s.app, "no-such-key", SG1_IMDB).await;
+    let (wrong_kind, _) = {
+        let req = Request::builder()
+            .uri(format!("/addon/{}/meta/movie/{SG1_IMDB}.json", s.key))
+            .body(Body::empty())
+            .unwrap();
+        let resp = s.app.clone().oneshot(req).await.unwrap();
+        (resp.status(), ())
+    };
+    let (bad_id, _) = meta(&s.app, &s.key, "tt0118480:1:1").await;
+    set_tvdb_key(&s.pool, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(wrong_kind, StatusCode::NOT_FOUND);
+    assert_eq!(bad_id, StatusCode::NOT_FOUND);
+    assert!(tvdb.received_requests().await.unwrap().is_empty());
+}
+
+/// `available`: episodes with their TVDB id in the library, and one
+/// without an id by its number in the order the source counts in (DVD).
+#[tokio::test]
+async fn meta_marks_available() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    // DVD S1E3 has no TVDB id: by DVD numbers it is 85753.
+    let jelly = jellyfin(&[(1, 1, Some(PILOT_DVD)), (1, 2, Some(ENEMY)), (1, 3, None)]).await;
+    let Some(s) = setup("meta_marks_available", &tvdb, &jelly).await else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let (status, body) = meta(&s.app, &s.key, SG1_IMDB).await;
+    set_tvdb_key(&s.pool, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let available: Vec<u64> = body["meta"]["videos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["available"] == true)
+        .map(|v| v["tvdb_id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(available, vec![PILOT_DVD, ENEMY, 85753]);
+    assert!(
+        body["meta"]["videos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["available"].is_boolean())
+    );
+}
+
+/// German first; what TVDB lacks in German comes in English; with Root's
+/// language English, everything is English.
+#[tokio::test]
+async fn meta_language_falls_back_to_english() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let jelly = jellyfin(&dvd_library()).await;
+    let Some(s) = setup("meta_language_falls_back_to_english", &tvdb, &jelly).await else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let (status, de) = meta(&s.app, &s.key, SG1_IMDB).await;
+    set_central_language(&s.pool, Some("en")).await;
+    let (_, en) = meta(&s.app, &s.key, SG1_IMDB).await;
+    set_central_language(&s.pool, None).await;
+    set_tvdb_key(&s.pool, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(video(&de, ENEMY)["title"], "Der Feind in seinem Körper");
+    assert_eq!(video(&de, 85753)["title"], "Emancipation");
+    assert_eq!(video(&de, 85753)["overview"], "Carter is kidnapped.");
+    assert_eq!(en["meta"]["name"], "Stargate SG-1");
+    assert_eq!(video(&en, ENEMY)["title"], "The Enemy Within");
+    assert_eq!(video(&en, PILOT_DVD)["title"], "Children of the Gods");
+}

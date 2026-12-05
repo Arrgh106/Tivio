@@ -109,7 +109,10 @@ pub async fn episode_id(
         .episode
 }
 
-async fn series_id(
+/// The TVDB id of the series: through TMDB when `series` has a TMDB id
+/// (and `tmdb` a key), else through TVDB's remote-id search with the IMDb
+/// id; `None` when neither finds one, on failure and after `deadline`.
+pub(crate) async fn series_id(
     tvdb: &Tvdb,
     creds: &Credentials,
     tmdb: &ScopedTmdb,

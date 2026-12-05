@@ -221,10 +221,23 @@ async fn manifest_for_any_key() {
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(body["name"], "Tivio");
     assert!(body["description"].as_str().is_some_and(|d| !d.is_empty()));
-    assert_eq!(body["resources"], json!(["stream"]));
     assert_eq!(body["types"], json!(["movie", "series"]));
-    assert_eq!(body["idPrefixes"], json!(["tt", "tmdb:"]));
     assert_eq!(body["catalogs"], json!([]));
+}
+
+/// `meta` for series by IMDb or TVDB id; streams also by `tvdb:` ids (the
+/// fixed episode ids). The same for every key, with or without TVDB.
+#[tokio::test]
+async fn manifest_lists_meta_for_series() {
+    let app = tivio::app(common::lazy_state("http://127.0.0.1:9"), Router::new());
+    let (status, _, body) = get_json(&app, "/addon/unknown-key/manifest.json").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["resources"],
+        json!(["stream", {"name": "meta", "types": ["series"], "idPrefixes": ["tt", "tvdb:"]}])
+    );
+    assert_eq!(body["idPrefixes"], json!(["tt", "tmdb:", "tvdb:"]));
+    assert!(body["types"].as_array().unwrap().contains(&json!("series")));
 }
 
 #[tokio::test]
@@ -233,6 +246,7 @@ async fn options_preflight_has_cors() {
     for uri in [
         "/addon/k/manifest.json",
         "/addon/k/stream/movie/tt0133093.json",
+        "/addon/k/meta/series/tt0118480.json",
     ] {
         let (status, headers, _) = request(&app, Method::OPTIONS, uri).await;
         assert!(status.is_success(), "{status}");

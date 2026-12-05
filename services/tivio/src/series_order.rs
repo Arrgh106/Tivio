@@ -154,12 +154,16 @@ fn remember(series: u64, detected: Detected, ttl: Duration) {
 }
 
 /// Drops the remembered detection of a series: the next [`effective`]
-/// detects again.
+/// detects again. Also drops the series' cached `meta` and availability
+/// ([`crate::series_meta::forget`]).
 pub fn forget(tvdb_series: u64) {
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(map) = cache.as_mut() {
-        map.remove(&tvdb_series);
+    {
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(map) = cache.as_mut() {
+            map.remove(&tvdb_series);
+        }
     }
+    crate::series_meta::forget(tvdb_series);
 }
 
 /// Sets (`Some`) or removes (`None`, automatic) Root's order of a series.
@@ -392,12 +396,12 @@ enum Read {
 }
 
 /// What the library sources of the instance gave.
-struct Library {
+pub(crate) struct Library {
     /// The sources that answered, sorted by id (so a tie of sizes is
     /// stable), with the episodes of the series (none: not in the library).
-    answered: Vec<(Uuid, Vec<LibraryEpisode>)>,
+    pub answered: Vec<(Uuid, Vec<LibraryEpisode>)>,
     /// Some usable source did not answer (error, time, skipped after a failure).
-    failed: bool,
+    pub failed: bool,
 }
 
 /// The episodes of the series in every Jellyfin and Plex source of the
@@ -405,7 +409,7 @@ struct Library {
 /// again for [`SOURCE_FAILURE_TTL`]; one whose provider cannot be built is
 /// ignored. `None` when the sources cannot be listed, there is no usable
 /// source, or none of the usable sources answered.
-async fn library_episodes(
+pub(crate) async fn library_episodes(
     state: &AppState,
     series: u64,
     imdb: Option<&str>,
