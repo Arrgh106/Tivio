@@ -50,8 +50,8 @@ fn both() -> SeriesIds<'static> {
 }
 
 /// TVDB with a login and the default list of [`TVDB`]: S1E1..3 with ids
-/// 5001..5003 and a special S0E1 (5100).
-async fn tvdb_server(list_delay: Duration) -> MockServer {
+/// 5001..5003 and a special S0E1 (5100), asked for `lists` times.
+async fn tvdb_server(list_delay: Duration, lists: u64) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/login"))
@@ -71,6 +71,7 @@ async fn tvdb_server(list_delay: Duration) -> MockServer {
                 ]}, "links": {"next": null}}))
                 .set_delay(list_delay),
         )
+        .expect(lists)
         .mount(&server)
         .await;
     server
@@ -100,7 +101,7 @@ async fn mount_external_ids(server: &MockServer, tvdb_id: serde_json::Value, tim
 
 #[tokio::test]
 async fn tmdb_way_is_preferred() {
-    let tv = tvdb_server(Duration::ZERO).await;
+    let tv = tvdb_server(Duration::ZERO, 1).await;
     mount_remote_id(&tv, 0).await;
     let tm = MockServer::start().await;
     mount_external_ids(&tm, json!(TVDB), 1).await;
@@ -119,7 +120,7 @@ async fn tmdb_way_is_preferred() {
 #[tokio::test]
 async fn imdb_way_is_the_fallback() {
     // TMDB knows no TVDB id.
-    let tv = tvdb_server(Duration::ZERO).await;
+    let tv = tvdb_server(Duration::ZERO, 1).await;
     mount_remote_id(&tv, 1).await;
     let tm = MockServer::start().await;
     mount_external_ids(&tm, json!(null), 1).await;
@@ -130,7 +131,7 @@ async fn imdb_way_is_the_fallback() {
     );
 
     // No TMDB key or no TMDB id: straight to IMDb.
-    let tv = tvdb_server(Duration::ZERO).await;
+    let tv = tvdb_server(Duration::ZERO, 1).await;
     mount_remote_id(&tv, 1).await;
     let tm = MockServer::start().await;
     let (t, s) = (tvdb(&tv), tmdb(&tm, None));
@@ -152,7 +153,7 @@ async fn imdb_way_is_the_fallback() {
 
 #[tokio::test]
 async fn unknown_episode_or_series_is_none() {
-    let tv = tvdb_server(Duration::ZERO).await;
+    let tv = tvdb_server(Duration::ZERO, 1).await;
     mount_remote_id(&tv, 1).await;
     let tm = MockServer::start().await;
     let (t, s) = (tvdb(&tv), tmdb(&tm, None));
@@ -192,7 +193,7 @@ async fn unknown_episode_or_series_is_none() {
 #[tokio::test]
 async fn deadline_gives_none_without_waiting() {
     // A slow episode list.
-    let tv = tvdb_server(Duration::from_secs(3)).await;
+    let tv = tvdb_server(Duration::from_secs(3), 1).await;
     mount_remote_id(&tv, 1).await;
     let tm = MockServer::start().await;
     let (t, s) = (tvdb(&tv), tmdb(&tm, None));
@@ -213,7 +214,7 @@ async fn deadline_gives_none_without_waiting() {
     assert!(started.elapsed() < Duration::from_millis(1500));
 
     // A slow TMDB: the whole chain still ends at the deadline.
-    let tv = tvdb_server(Duration::ZERO).await;
+    let tv = tvdb_server(Duration::ZERO, 0).await;
     let tm = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(format!("/3/tv/{TMDB}/external_ids")))

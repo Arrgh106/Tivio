@@ -11,10 +11,16 @@
 //! token and response bodies never reach logs or error texts.
 //!
 //! Lookups used while answering a request ([`Tvdb::series_episodes`],
-//! [`Tvdb::series_for_remote_id`]) end at a deadline the caller sets and are
-//! cached, failures (also a passed deadline) for [`FAILURE_TTL`].
+//! [`Tvdb::series_for_remote_id`]) wait at most until a deadline the caller
+//! sets. The lookup itself runs as a background task (one per list or id,
+//! bounded by the client time limit and [`MAX_PAGES`]) and caches its real
+//! outcome, failures for [`FAILURE_TTL`]; a caller whose deadline passes
+//! gets [`TvdbError::Unreachable`], which is not cached. A failure never
+//! replaces a cached answer that is still valid.
 
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reqwest::{Client, StatusCode, Url};
@@ -122,17 +128,51 @@ struct Token {
 /// Series id, order, language.
 type ListKey = (u64, String, String);
 
-/// The TVDB client with its token and the cache of episode lists.
+/// Cached lookups of one kind and the ones running now.
+struct Lookups<K, T> {
+    cache: Mutex<TtlCache<K, Result<T, TvdbError>>>,
+    /// The lookups running now. Locked before `cache` wherever both are
+    /// held.
+    running: Mutex<HashMap<K, Pending<T>>>,
+}
+
+/// The result of a running lookup, `None` until it ends.
+type Pending<T> = tokio::sync::watch::Receiver<Option<Result<T, TvdbError>>>;
+
+impl<K: Eq + Hash + Clone, T: Clone> Lookups<K, T> {
+    fn new(max: usize) -> Self {
+        Self {
+            cache: Mutex::new(TtlCache::new(max)),
+            running: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Keeps `result` for `ttl` (`None`: not at all), except a failure
+    /// while an answer is still valid.
+    fn store(&self, key: K, result: &Result<T, TvdbError>, ttl: Option<Duration>) {
+        let mut cache = self.cache.lock().unwrap();
+        let now = Instant::now();
+        if result.is_err() && matches!(cache.get(&key, now), Some(Ok(_))) {
+            return;
+        }
+        if let Some(ttl) = ttl {
+            cache.insert(key, result.clone(), ttl, now);
+        }
+    }
+}
+
+/// The TVDB client with its token and caches. Clones share everything.
+#[derive(Clone)]
 pub struct Tvdb {
     base: Url,
     client: Client,
     /// Held during a login, so concurrent requests log in once.
-    token: tokio::sync::Mutex<Option<Token>>,
-    episodes: Mutex<TtlCache<ListKey, Result<Vec<Episode>, TvdbError>>>,
+    token: Arc<tokio::sync::Mutex<Option<Token>>>,
+    episodes: Arc<Lookups<ListKey, Vec<Episode>>>,
     /// Remote id → series id.
-    remote_ids: Mutex<TtlCache<String, Result<Option<u64>, TvdbError>>>,
+    remote_ids: Arc<Lookups<String, Option<u64>>>,
     /// Fingerprints of credentials whose login TVDB refused.
-    refused: Mutex<TtlCache<[u8; 32], ()>>,
+    refused: Arc<Mutex<TtlCache<[u8; 32], ()>>>,
 }
 
 impl std::fmt::Debug for Tvdb {
@@ -150,10 +190,10 @@ impl Tvdb {
         Self {
             base,
             client: crate::net::client(policy, TIMEOUT),
-            token: tokio::sync::Mutex::new(None),
-            episodes: Mutex::new(TtlCache::new(MAX_LISTS)),
-            remote_ids: Mutex::new(TtlCache::new(MAX_REMOTE_IDS)),
-            refused: Mutex::new(TtlCache::new(MAX_REFUSED)),
+            token: Arc::new(tokio::sync::Mutex::new(None)),
+            episodes: Arc::new(Lookups::new(MAX_LISTS)),
+            remote_ids: Arc::new(Lookups::new(MAX_REMOTE_IDS)),
+            refused: Arc::new(Mutex::new(TtlCache::new(MAX_REFUSED))),
         }
     }
 
@@ -190,12 +230,13 @@ impl Tvdb {
     }
 
     /// The episodes of a series in `order` with names in `lang` (TVDB's
-    /// three-letter codes, `deu`, `eng`), all pages up to [`MAX_PAGES`], all
-    /// of them by `deadline` (else [`TvdbError::Unreachable`]; a deadline
-    /// already passed sends nothing). An answer is kept for a day, a failure
-    /// for [`FAILURE_TTL`], a key TVDB does not accept not at all. A series
-    /// TVDB does not know has no episodes; a later page that is missing is a
-    /// failure.
+    /// three-letter codes, `deu`, `eng`), all pages up to [`MAX_PAGES`].
+    /// Waits until `deadline` at most (then [`TvdbError::Unreachable`] while
+    /// the list is still fetched and cached in the background; a deadline
+    /// already passed starts nothing). An answer is kept for a day, a
+    /// failure for [`FAILURE_TTL`], a key TVDB does not accept not at all. A
+    /// series TVDB does not know has no episodes; a later page that is
+    /// missing is a failure.
     pub async fn series_episodes(
         &self,
         creds: &Credentials,
@@ -208,21 +249,16 @@ impl Tvdb {
             return Err(TvdbError::Unexpected);
         }
         let key: ListKey = (series_id, order.to_owned(), lang.to_owned());
-        if let Some(hit) = self.episodes.lock().unwrap().get(&key, Instant::now()) {
-            return hit;
-        }
-        if Instant::now() >= deadline {
-            return Err(TvdbError::Unreachable);
-        }
-        let fetch = self.fetch_episodes(creds, series_id, order, lang);
-        let result = until(deadline, fetch).await;
-        if let Some(ttl) = cache_ttl(&result, POSITIVE_TTL) {
-            self.episodes
-                .lock()
-                .unwrap()
-                .insert(key, result.clone(), ttl, Instant::now());
-        }
-        result
+        let (this, creds) = (self.clone(), creds.clone());
+        let (order, lang) = (key.1.clone(), key.2.clone());
+        shared(
+            &self.episodes,
+            key,
+            deadline,
+            |_| POSITIVE_TTL,
+            async move { this.fetch_episodes(&creds, series_id, &order, &lang).await },
+        )
+        .await
     }
 
     async fn fetch_episodes(
@@ -293,9 +329,10 @@ impl Tvdb {
 
     /// The TVDB id of the series with this IMDb (`tt…`) or TMDB id; `None`
     /// when TVDB knows none (or only a movie or episode) and for ids that
-    /// are no plain id. Ends by `deadline` like [`Tvdb::series_episodes`]; a
-    /// series is kept for 7 days, "none" for a day, a failure for
-    /// [`FAILURE_TTL`], a key TVDB does not accept not at all.
+    /// are no plain id. Waits until `deadline` at most, like
+    /// [`Tvdb::series_episodes`]; a series is kept for 7 days, "none" for a
+    /// day, a failure for [`FAILURE_TTL`], a key TVDB does not accept not at
+    /// all.
     pub async fn series_for_remote_id(
         &self,
         creds: &Credentials,
@@ -306,31 +343,22 @@ impl Tvdb {
         if !is_segment(remote_id, 32) {
             return Ok(None);
         }
-        if let Some(hit) = self
-            .remote_ids
-            .lock()
-            .unwrap()
-            .get(&remote_id.to_owned(), Instant::now())
-        {
-            return hit;
-        }
-        if Instant::now() >= deadline {
-            return Err(TvdbError::Unreachable);
-        }
-        let result = until(deadline, self.fetch_series_for_remote_id(creds, remote_id)).await;
-        let found_ttl = match result {
-            Ok(Some(_)) => REMOTE_ID_TTL,
-            _ => NO_SERIES_TTL,
+        let (this, creds, id) = (self.clone(), creds.clone(), remote_id.to_owned());
+        let found_ttl = |found: &Option<u64>| {
+            if found.is_some() {
+                REMOTE_ID_TTL
+            } else {
+                NO_SERIES_TTL
+            }
         };
-        if let Some(ttl) = cache_ttl(&result, found_ttl) {
-            self.remote_ids.lock().unwrap().insert(
-                remote_id.to_owned(),
-                result,
-                ttl,
-                Instant::now(),
-            );
-        }
-        result
+        shared(
+            &self.remote_ids,
+            remote_id.to_owned(),
+            deadline,
+            found_ttl,
+            async move { this.fetch_series_for_remote_id(&creds, &id).await },
+        )
+        .await
     }
 
     async fn fetch_series_for_remote_id(
@@ -498,25 +526,68 @@ impl Tvdb {
     }
 }
 
-/// `work`, or [`TvdbError::Unreachable`] once `deadline` has passed.
-async fn until<T>(
+/// The cached result of `key`, else the result of the lookup running for
+/// it, else of `fetch` started now as a background task that caches its
+/// outcome ([`cache_ttl`]). Waits until `deadline` at most: then
+/// [`TvdbError::Unreachable`], not cached, while the lookup goes on. A
+/// deadline already passed starts nothing.
+async fn shared<K, T>(
+    lookups: &Arc<Lookups<K, T>>,
+    key: K,
     deadline: Instant,
-    work: impl Future<Output = Result<T, TvdbError>>,
-) -> Result<T, TvdbError> {
-    tokio::time::timeout_at(deadline.into(), work)
-        .await
-        .unwrap_or_else(|_| {
-            tracing::warn!("TVDB-Abfrage nach dem Zeitlimit abgebrochen");
+    found_ttl: fn(&T) -> Duration,
+    fetch: impl Future<Output = Result<T, TvdbError>> + Send + 'static,
+) -> Result<T, TvdbError>
+where
+    K: Eq + Hash + Clone + Send + Sync + 'static,
+    T: Clone + Send + Sync + 'static,
+{
+    let mut result = {
+        let mut running = lookups.running.lock().unwrap();
+        if let Some(hit) = lookups.cache.lock().unwrap().get(&key, Instant::now()) {
+            return hit;
+        }
+        match running.get(&key) {
+            Some(result) => result.clone(),
+            None => {
+                if Instant::now() >= deadline {
+                    return Err(TvdbError::Unreachable);
+                }
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                running.insert(key.clone(), rx.clone());
+                let lookups = Arc::clone(lookups);
+                tokio::spawn(async move {
+                    let result = fetch.await;
+                    {
+                        let mut running = lookups.running.lock().unwrap();
+                        let ttl = cache_ttl(&result, found_ttl);
+                        lookups.store(key.clone(), &result, ttl);
+                        running.remove(&key);
+                    }
+                    // Nobody waiting any more is fine.
+                    let _ = tx.send(Some(result));
+                });
+                rx
+            }
+        }
+    };
+    match tokio::time::timeout_at(deadline.into(), result.wait_for(Option::is_some)).await {
+        Ok(Ok(done)) => done.clone().unwrap_or(Err(TvdbError::Unexpected)),
+        // The task ended without a result (runtime shutting down).
+        Ok(Err(_)) => Err(TvdbError::Unexpected),
+        Err(_) => {
+            tracing::debug!("TVDB-Abfrage läuft über das Zeitlimit hinaus im Hintergrund weiter");
             Err(TvdbError::Unreachable)
-        })
+        }
+    }
 }
 
-/// How long a lookup's `result` is kept: `found` for an answer,
+/// How long a lookup's `result` is kept: `found_ttl` for an answer,
 /// [`FAILURE_TTL`] for a failure, not at all for a key TVDB does not accept
 /// (another key may work).
-fn cache_ttl<T>(result: &Result<T, TvdbError>, found: Duration) -> Option<Duration> {
+fn cache_ttl<T>(result: &Result<T, TvdbError>, found_ttl: fn(&T) -> Duration) -> Option<Duration> {
     match result {
-        Ok(_) => Some(found),
+        Ok(found) => Some(found_ttl(found)),
         Err(TvdbError::Unauthorized) => None,
         Err(_) => Some(FAILURE_TTL),
     }
@@ -603,5 +674,29 @@ impl RawEpisode {
                 .map(|a| a.trim().chars().take(32).collect::<String>())
                 .filter(|a| !a.is_empty()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failure_never_replaces_a_valid_answer() {
+        let lookups: Lookups<u64, Option<u64>> = Lookups::new(4);
+        lookups.store(1, &Ok(Some(7)), Some(POSITIVE_TTL));
+        lookups.store(1, &Err(TvdbError::Unreachable), Some(FAILURE_TTL));
+        lookups.store(1, &Err(TvdbError::Unauthorized), None);
+        let now = Instant::now();
+        assert_eq!(
+            lookups.cache.lock().unwrap().get(&1, now),
+            Some(Ok(Some(7)))
+        );
+        // A newer answer does replace it; a failure is kept without one.
+        lookups.store(1, &Ok(None), Some(POSITIVE_TTL));
+        lookups.store(2, &Err(TvdbError::Unexpected), Some(FAILURE_TTL));
+        let mut cache = lookups.cache.lock().unwrap();
+        assert_eq!(cache.get(&1, now), Some(Ok(None)));
+        assert_eq!(cache.get(&2, now), Some(Err(TvdbError::Unexpected)));
     }
 }

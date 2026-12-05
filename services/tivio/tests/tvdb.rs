@@ -584,12 +584,27 @@ async fn episodes_respect_the_deadline() {
         Err(TvdbError::Unreachable)
     );
     assert!(started.elapsed() < Duration::from_millis(1500));
-    // Remembered as a failure: a slow TVDB is not asked again at once.
+    // The caller's deadline is no TVDB failure: a caller with time left
+    // gets the list from the lookup still running (one request in all) …
+    let expected = Ok(vec![Episode {
+        id: 101,
+        season: 1,
+        number: 1,
+        absolute: Some(1),
+        name: None,
+        aired: Some("2008-01-20".into()),
+    }]);
     assert_eq!(
         t.series_episodes(&c, 4, "default", "eng", soon()).await,
-        Err(TvdbError::Unreachable)
+        expected
     );
-    // A deadline already past sends nothing at all.
+    // … and so does anyone later, from the cache, whatever their deadline.
+    assert_eq!(
+        t.series_episodes(&c, 4, "default", "eng", Instant::now())
+            .await,
+        expected
+    );
+    // A deadline already past starts nothing at all.
     let past = Instant::now();
     assert_eq!(
         t.series_episodes(&c, 5, "default", "eng", past).await,
@@ -616,7 +631,7 @@ async fn remote_ids_are_cached() {
             "tt0000600",
             ResponseTemplate::new(200)
                 .set_body_json(breaking_bad_remote())
-                .set_delay(Duration::from_secs(3)),
+                .set_delay(Duration::from_secs(1)),
         ),
     ] {
         Mock::given(method("GET"))
@@ -642,6 +657,8 @@ async fn remote_ids_are_cached() {
             Err(TvdbError::Unexpected)
         );
     }
+    // A slow answer: both short callers give up quickly (one request), the
+    // lookup goes on in the background and fills the cache.
     let started = Instant::now();
     for _ in 0..2 {
         assert_eq!(
@@ -651,4 +668,10 @@ async fn remote_ids_are_cached() {
         );
     }
     assert!(started.elapsed() < Duration::from_millis(1500));
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        t.series_for_remote_id(&c, "tt0000600", Instant::now())
+            .await,
+        Ok(Some(81189))
+    );
 }
