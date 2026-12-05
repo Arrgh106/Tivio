@@ -908,3 +908,189 @@ async fn env_last() {
     assert_eq!(meta.unwrap().title, "Umgebung");
     db.done().await;
 }
+
+// ---------------------------------------------------------------------------
+// Rollout versions (migration 29, "wer zuletzt ändert, gewinnt")
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn standard_versions_change_only_with_the_value() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("standard_versions_change_only_with_the_value").await else {
+        return;
+    };
+    const LANG: &str = "tmdb_language";
+    const ENABLED: &str = "tmdb_enabled";
+    let versions = || async { store::load(&db.pool, &KEY).await.unwrap().versions };
+
+    db.standards(&[(LANG, Some(json!("de")))]).await;
+    let first = versions().await[LANG];
+    // Saved again unchanged: the version stays.
+    db.standards(&[(LANG, Some(json!("de")))]).await;
+    assert_eq!(versions().await[LANG], first);
+    // Another value: only that one gets a new version.
+    db.standards(&[(LANG, Some(json!("de"))), (ENABLED, Some(json!(true)))])
+        .await;
+    let now = versions().await;
+    assert_eq!(now[LANG], first);
+    assert!(now[ENABLED] > first);
+    // Changed: a version above every earlier one.
+    db.standards(&[(LANG, Some(json!("en")))]).await;
+    let changed = versions().await[LANG];
+    assert!(changed > now[ENABLED]);
+    // Unset and set again to the same value: a new Root change.
+    db.standards(&[(LANG, None)]).await;
+    assert!(!versions().await.contains_key(LANG));
+    db.standards(&[(LANG, Some(json!("en")))]).await;
+    assert!(versions().await[LANG] > changed);
+    db.done().await;
+}
+
+#[tokio::test]
+async fn standard_key_versions_and_tombstone() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("standard_key_versions_and_tombstone").await else {
+        return;
+    };
+    let load = || async { store::load(&db.pool, &KEY).await.unwrap() };
+
+    db.standard_key("tmdb", "api_key", Some("k1")).await;
+    let first = load().await.keys["tmdb"].version;
+    // The same key (also with surrounding white space): same version.
+    db.standard_key("tmdb", "api_key", Some(" k1 ")).await;
+    assert_eq!(load().await.keys["tmdb"].version, first);
+    // Saved with another secret (unreadable now), then again with the
+    // right one: readable again, still the same Root change.
+    store::save_key(&db.pool, &[9u8; 32], "tmdb", "api_key", Some("k1"))
+        .await
+        .unwrap();
+    assert_eq!(load().await.keys["tmdb"].plain, None);
+    db.standard_key("tmdb", "api_key", Some("k1")).await;
+    let standards = load().await;
+    assert_eq!(standards.keys["tmdb"].plain.as_deref(), Some("k1"));
+    assert_eq!(standards.keys["tmdb"].version, first);
+    // Another key: a new version.
+    db.standard_key("tmdb", "api_key", Some("k2")).await;
+    let second = load().await.keys["tmdb"].version;
+    assert!(second > first);
+
+    // Removed: a tombstone with its own version and the hash of the key
+    // distributed last; no key, no sealed value.
+    db.standard_key("tmdb", "api_key", None).await;
+    let standards = load().await;
+    assert!(!standards.keys.contains_key("tmdb"));
+    let removed = &standards.removed_keys["tmdb"];
+    assert_eq!(removed.field, "api_key");
+    assert_eq!(removed.hash, tivio::integrations::decide::key_hash("k2"));
+    assert!(removed.version > second);
+    let sealed: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT sealed FROM tivio.integration_standard_keys WHERE provider = 'tmdb'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(sealed, None);
+    assert_eq!(store::tmdb_key(&db.pool, &KEY).await.unwrap(), None);
+    // Removed again: nothing changes.
+    let tombstone = removed.version;
+    db.standard_key("tmdb", "api_key", None).await;
+    assert_eq!(load().await.removed_keys["tmdb"].version, tombstone);
+    // Removing a key that was never set leaves no tombstone.
+    db.standard_key("mdblist", "api_key", None).await;
+    assert!(!load().await.removed_keys.contains_key("mdblist"));
+
+    // The same key set again: a new Root change, no tombstone.
+    db.standard_key("tmdb", "api_key", Some("k2")).await;
+    let standards = load().await;
+    assert!(standards.keys["tmdb"].version > tombstone);
+    assert!(standards.removed_keys.is_empty());
+    assert_eq!(
+        store::tmdb_key(&db.pool, &KEY).await.unwrap().as_deref(),
+        Some("k2")
+    );
+    db.done().await;
+}
+
+impl Db {
+    async fn deliver(&self, user: UserId, profile: i32, platform: &str, setting: &str) {
+        sqlx::query("SELECT tivio.integration_deliver($1, $2, $3, $4, 1)")
+            .bind(user)
+            .bind(profile)
+            .bind(platform)
+            .bind(setting)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
+    /// `profile/platform/setting` of every delivered row of `user`.
+    async fn delivered(&self, user: UserId) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT profile_id || '/' || platform || '/' || setting_id
+               FROM tivio.integration_delivered
+              WHERE user_id = $1
+              ORDER BY profile_id, platform, setting_id",
+        )
+        .bind(user)
+        .fetch_all(&self.admin)
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn reset_versions_for_forgets_deliveries() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("reset_versions_for_forgets_deliveries").await else {
+        return;
+    };
+    const LANG: &str = "tmdb_language";
+    const ENABLED: &str = "tmdb_enabled";
+    let (a, b) = (db.user().await, db.user().await);
+    db.profile(a, 2, "Zwei").await;
+    for (user, profile) in [(a, 1), (a, 2), (b, 1)] {
+        db.deliver(user, profile, "tv", LANG).await;
+        db.deliver(user, profile, "mobile", ENABLED).await;
+        db.deliver(user, profile, "keys", "tmdb").await;
+    }
+
+    // One profile, one setting (on every device).
+    store::reset_versions_for(&db.pool, Some((a, 1)), Some(&[LANG.to_owned()]))
+        .await
+        .unwrap();
+    assert_eq!(
+        db.delivered(a).await,
+        [
+            "1/keys/tmdb".to_owned(),
+            format!("1/mobile/{ENABLED}"),
+            "2/keys/tmdb".to_owned(),
+            format!("2/mobile/{ENABLED}"),
+            format!("2/tv/{LANG}"),
+        ]
+    );
+    // One profile, everything (values and keys).
+    store::reset_versions_for(&db.pool, Some((a, 1)), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.delivered(a).await,
+        [
+            "2/keys/tmdb".to_owned(),
+            format!("2/mobile/{ENABLED}"),
+            format!("2/tv/{LANG}"),
+        ]
+    );
+    // Every profile, one key.
+    store::reset_versions_for(&db.pool, None, Some(&["tmdb".to_owned()]))
+        .await
+        .unwrap();
+    assert_eq!(
+        db.delivered(a).await,
+        [format!("2/mobile/{ENABLED}"), format!("2/tv/{LANG}")]
+    );
+    assert_eq!(
+        db.delivered(b).await,
+        [format!("1/mobile/{ENABLED}"), format!("1/tv/{LANG}")]
+    );
+    db.done().await;
+}

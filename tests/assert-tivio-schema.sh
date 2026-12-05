@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-28) against one database:
+# Checks the tivio schema (migrations 12-29) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -958,5 +958,162 @@ END $$;
 ROLLBACK;
 SQL
 ok "Tivio-Schlüssel"
+
+# 14. Rollout-Versionen (migration 29, "wer zuletzt ändert, gewinnt"): every
+#     standard value and key carries a version from tivio.integration_version_seq
+#     (a new row takes the next one); a removed key stays as a tombstone (no
+#     sealed key, removed = true, the hash kept). integration_delivered holds
+#     the version last delivered per profile, device state or keys; tivio_app
+#     has the table rights and the sequence, anon and authenticated nothing;
+#     the two functions are SECURITY DEFINER with the fixed search_path. A
+#     delivered version only goes up. Deleting a profile removes its rows,
+#     deleting the account the rest (cascade).
+exists=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio' and table_name = 'integration_delivered'")
+[ "$exists" = "1" ] || fail "expected tivio.integration_delivered, got $exists"
+columns=$(psql_admin -Atc "select string_agg(table_name || '.' || column_name || '|' || data_type || '|' || is_nullable, ' ' order by table_name, column_name)
+  from information_schema.columns
+ where table_schema = 'tivio'
+   and ((table_name in ('integration_standards', 'integration_standard_keys') and column_name = 'version')
+        or (table_name = 'integration_standard_keys' and column_name in ('removed', 'sealed')))")
+[ "$columns" = "integration_standard_keys.removed|boolean|NO integration_standard_keys.sealed|bytea|YES integration_standard_keys.version|bigint|NO integration_standards.version|bigint|NO" ] \
+    || fail "unexpected version/tombstone columns: $columns"
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+  v_fn text;
+  v_priv text;
+BEGIN
+  IF to_regclass('tivio.integration_version_seq') IS NULL THEN
+    RAISE EXCEPTION 'FAIL tivio.integration_version_seq is missing';
+  END IF;
+  IF NOT has_sequence_privilege('tivio_app', 'tivio.integration_version_seq', 'USAGE') THEN
+    RAISE EXCEPTION 'FAIL tivio_app may not use tivio.integration_version_seq';
+  END IF;
+  FOREACH v_priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] LOOP
+    IF NOT has_table_privilege('tivio_app', 'tivio.integration_delivered', v_priv) THEN
+      RAISE EXCEPTION 'FAIL tivio_app lacks % on tivio.integration_delivered', v_priv;
+    END IF;
+  END LOOP;
+  IF has_table_privilege('anon', 'tivio.integration_delivered', 'SELECT')
+     OR has_table_privilege('authenticated', 'tivio.integration_delivered', 'SELECT') THEN
+    RAISE EXCEPTION 'FAIL anon or authenticated may read tivio.integration_delivered';
+  END IF;
+  FOREACH v_fn IN ARRAY ARRAY[
+    'tivio.integration_delivered_for(uuid,integer)',
+    'tivio.integration_deliver(uuid,integer,text,text,bigint)'
+  ] LOOP
+    IF to_regprocedure(v_fn) IS NULL THEN
+      RAISE EXCEPTION 'FAIL % is missing', v_fn;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regprocedure(v_fn) AND prosecdef
+                     AND proconfig = ARRAY['search_path=pg_catalog, public, auth, extensions, pg_temp']) THEN
+      RAISE EXCEPTION 'FAIL % is not SECURITY DEFINER with the fixed search_path', v_fn;
+    END IF;
+    IF NOT has_function_privilege('tivio_app', v_fn, 'EXECUTE') THEN
+      RAISE EXCEPTION 'FAIL tivio_app may not call %', v_fn;
+    END IF;
+    IF has_function_privilege('anon', v_fn, 'EXECUTE')
+       OR has_function_privilege('authenticated', v_fn, 'EXECUTE') THEN
+      RAISE EXCEPTION 'FAIL anon or authenticated may call %', v_fn;
+    END IF;
+  END LOOP;
+END $$;
+
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-0000000000e3', 'tivio-e3@example.test');
+
+SET LOCAL ROLE tivio_app;
+DO $$
+DECLARE
+  v_first bigint;
+  v_second bigint;
+BEGIN
+  -- New standards take the next version of the sequence.
+  DELETE FROM tivio.integration_standards WHERE setting_id IN ('schema.a', 'schema.b');
+  INSERT INTO tivio.integration_standards (setting_id, value) VALUES ('schema.a', 'true')
+    RETURNING version INTO v_first;
+  INSERT INTO tivio.integration_standards (setting_id, value) VALUES ('schema.b', 'true')
+    RETURNING version INTO v_second;
+  IF v_first IS NULL OR v_second <= v_first THEN
+    RAISE EXCEPTION 'FAIL standards do not take increasing versions (%, %)', v_first, v_second;
+  END IF;
+
+  -- A key row is either a sealed key or a tombstone without one.
+  DELETE FROM tivio.integration_standard_keys WHERE provider = 'schema-key';
+  INSERT INTO tivio.integration_standard_keys (provider, sealed, key_hash)
+  VALUES ('schema-key', '\x00', repeat('a', 64))
+  RETURNING version INTO v_first;
+  IF v_first <= v_second THEN
+    RAISE EXCEPTION 'FAIL a standard key does not take the next version';
+  END IF;
+  UPDATE tivio.integration_standard_keys
+     SET sealed = NULL, removed = true, version = nextval('tivio.integration_version_seq')
+   WHERE provider = 'schema-key';
+  BEGIN
+    UPDATE tivio.integration_standard_keys SET removed = false WHERE provider = 'schema-key';
+    RAISE EXCEPTION 'FAIL a key row without a sealed key was accepted as not removed';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+  BEGIN
+    UPDATE tivio.integration_standard_keys SET sealed = '\x00' WHERE provider = 'schema-key';
+    RAISE EXCEPTION 'FAIL a tombstone with a sealed key was accepted';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- Delivered versions: upsert, never lowered.
+  PERFORM tivio.integration_deliver('00000000-0000-0000-0000-0000000000e3', 1, 'tv', 'schema.a', 5);
+  PERFORM tivio.integration_deliver('00000000-0000-0000-0000-0000000000e3', 1, 'tv', 'schema.a', 7);
+  PERFORM tivio.integration_deliver('00000000-0000-0000-0000-0000000000e3', 1, 'tv', 'schema.a', 6);
+  PERFORM tivio.integration_deliver('00000000-0000-0000-0000-0000000000e3', 1, 'keys', 'tmdb', 3);
+  PERFORM tivio.integration_deliver('00000000-0000-0000-0000-0000000000e3', 2, 'mobile', 'schema.a', 4);
+  IF (SELECT string_agg(platform || ':' || setting_id || ':' || version, ' ' ORDER BY platform, setting_id)
+        FROM tivio.integration_delivered_for('00000000-0000-0000-0000-0000000000e3', 1))
+     IS DISTINCT FROM 'keys:tmdb:3 tv:schema.a:7' THEN
+    RAISE EXCEPTION 'FAIL integration_delivered_for: %', (SELECT string_agg(platform || ':' || setting_id || ':' || version, ' ')
+        FROM tivio.integration_delivered_for('00000000-0000-0000-0000-0000000000e3', 1));
+  END IF;
+  BEGIN
+    PERFORM tivio.integration_deliver('00000000-0000-0000-0000-0000000000e3', 1, 'web', 'schema.a', 1);
+    RAISE EXCEPTION 'FAIL integration_deliver accepted an unknown platform';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+  BEGIN
+    PERFORM tivio.integration_deliver('00000000-0000-0000-0000-0000000000e3', 7, 'tv', 'schema.a', 1);
+    RAISE EXCEPTION 'FAIL integration_deliver accepted profile 7';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+RESET ROLE;
+
+-- Deleting profile 2 removes its delivered rows, not those of profile 1.
+SELECT public.delete_profile_scoped_data('00000000-0000-0000-0000-0000000000e3', 2);
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM tivio.integration_delivered
+              WHERE user_id = '00000000-0000-0000-0000-0000000000e3' AND profile_id = 2) THEN
+    RAISE EXCEPTION 'FAIL deleting the profile kept its delivered rows';
+  END IF;
+  IF (SELECT count(*) FROM tivio.integration_delivered
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e3' AND profile_id = 1) <> 2 THEN
+    RAISE EXCEPTION 'FAIL deleting profile 2 removed delivered rows of profile 1';
+  END IF;
+END $$;
+-- Deleting the account removes the rest.
+DELETE FROM auth.users WHERE id = '00000000-0000-0000-0000-0000000000e3';
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM tivio.integration_delivered
+              WHERE user_id = '00000000-0000-0000-0000-0000000000e3') THEN
+    RAISE EXCEPTION 'FAIL deleting the account kept delivered rows';
+  END IF;
+END $$;
+ROLLBACK;
+SQL
+ok "Rollout-Versionen"
 
 echo "tivio schema checks passed"

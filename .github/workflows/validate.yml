@@ -63,6 +63,7 @@ jobs:
           sh -n tests/assert-neutral-avatars-migration.sh
           sh -n tests/assert-plugins-removal-migration.sh
           sh -n tests/assert-central-integrations-migration.sh
+          sh -n tests/assert-last-writer-wins-migration.sh
           sh -n tests/smoke-account-import.sh
           sh -n tests/smoke-signup.sh
           sh -n tests/smoke-backup-restore.sh

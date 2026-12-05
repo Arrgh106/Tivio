@@ -37,8 +37,13 @@ pub struct Standards {
     /// Setting id (`services.json`, section "integrationen") → value in the
     /// form of [`ServiceSetting::shown_field`].
     pub values: BTreeMap<String, Value>,
+    /// Setting id → rollout version of its value in `values`: a new one
+    /// with every change Root saves (migration 29).
+    pub versions: BTreeMap<String, i64>,
     /// Provider → key standard.
     pub keys: BTreeMap<String, KeyStandard>,
+    /// Provider → key Root removed (tombstone); not in `keys`.
+    pub removed_keys: BTreeMap<String, RemovedKey>,
 }
 
 /// A standard access key.
@@ -50,6 +55,20 @@ pub struct KeyStandard {
     pub plain: Option<String>,
     /// [`key_hash`] of the key.
     pub hash: String,
+    /// Rollout version: a new one with every change of the key.
+    pub version: i64,
+}
+
+/// A standard access key Root removed: profiles whose key still is this
+/// one lose it.
+#[derive(Debug, Clone)]
+pub struct RemovedKey {
+    pub provider: String,
+    pub field: String,
+    /// [`key_hash`] of the key distributed last.
+    pub hash: String,
+    /// Rollout version of the removal.
+    pub version: i64,
 }
 
 /// How long after Tivio distributed a setting to a device a value from
@@ -301,7 +320,7 @@ pub fn plan_key_removed(stored_hash: Option<&str>, ledger: &HashSet<String>) -> 
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, HashSet};
+    use std::collections::HashSet;
 
     use serde_json::{Value, json};
 
@@ -314,7 +333,7 @@ mod tests {
                 .iter()
                 .map(|(id, v)| ((*id).to_owned(), v.clone()))
                 .collect(),
-            keys: BTreeMap::new(),
+            ..Standards::default()
         }
     }
 
@@ -809,6 +828,7 @@ mod tests {
             field: "api_key".to_owned(),
             plain: Some(plain.to_owned()),
             hash: key_hash(plain),
+            version: 1,
         }
     }
 
