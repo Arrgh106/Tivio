@@ -13,8 +13,11 @@
 //! a device does not know leaves that device unchanged): one guarded push
 //! per device with changes, mobile first, then TV, each with its own
 //! `updated_at` (`stand_mobile`, `stand_tv`). A device without a snapshot is
-//! left out and the page says so. A conflict on one device names it; the
-//! other may already be written.
+//! left out and the page says so. When an app saved a device's snapshot
+//! while the page was open, only the user's changes go onto its current
+//! state, tried up to [`super::settings::SAVE_ATTEMPTS`] times ([`ConflictRetry`]); after
+//! that the conflict names the device, and the other may already be
+//! written.
 //!
 //! A setting is shown only while its conditions hold
 //! ([`item_conditions`]): those of `services.json` (on other settings of the
@@ -42,8 +45,9 @@ use super::ROOT_HOME;
 use super::layout::{self, Nav};
 use super::service_cards::{DEVICES, group_card, item_conditions};
 use super::settings::{
-    Cond, FieldView, GroupView, Row, Shown, ShownOption, Snapshot, Submitted, column_split,
-    field_view, message, reapplied, submitted_change, user_changed,
+    Cond, ConflictRetry, FieldView, GroupView, KEPT_QUERY, Row, Shown, ShownOption, Snapshot,
+    Submitted, column_split, field_view, message, reapplied, saved_notice, submitted_change,
+    tells_changes, user_changed,
 };
 use super::sync::{self, SyncPage, SyncRequest, UserApi};
 use crate::AppState;
@@ -90,6 +94,9 @@ async fn moved(root: Option<RootSession>, Query(query): Query<Vec<(String, Strin
 struct View {
     #[serde(default)]
     gespeichert: Option<String>,
+    /// Saved onto a state an app had changed meanwhile ([`KEPT_QUERY`]).
+    #[serde(default)]
+    beibehalten: Option<String>,
 }
 
 /// The groups of the tracking section.
@@ -144,7 +151,10 @@ async fn show(req: SyncRequest, view: View) -> Response {
     let api = req.api();
     let response = match Ctx::load(&req, &api).await {
         Ok(ctx) => {
-            let notice = view.gespeichert.is_some().then_some(ctx.t().settings_saved);
+            let notice = view
+                .gespeichert
+                .is_some()
+                .then(|| saved_notice(ctx.t(), view.beibehalten.is_some()));
             let stands = ctx.stands();
             ctx.render(StatusCode::OK, &Shown::Stored, &stands, notice, None)
         }
@@ -218,12 +228,7 @@ impl<'a> Ctx<'a> {
 
     /// The stored value of `s` on `platform` (default when not stored).
     fn stored(&self, s: &ServiceSetting, platform: Platform) -> Option<Value> {
-        let field = s.field(platform)?;
-        Some(schema::current(
-            platform.schema(),
-            field,
-            &self.snapshot(platform).blob,
-        ))
+        stored_in(self.snapshot(platform), s, platform)
     }
 
     /// The value shown for `s`, in the form of [`ServiceSetting::shown_field`]:
@@ -353,14 +358,9 @@ impl<'a> Ctx<'a> {
         if submitted.action == "uebernehmen" {
             return self.reapply(submitted);
         }
-        // Per device in `DEVICES` order.
-        let mut changes: [Vec<(&Field, Value)>; 2] = [Vec::new(), Vec::new()];
+        // The settings the user changed, with their new (shown) value.
+        let mut wanted: Vec<(&'static ServiceSetting, Value)> = Vec::new();
         let mut errors = HashMap::new();
-        // The user changed a setting (even one every device already holds).
-        let mut user_changes = false;
-        // A changed setting reaches at least one device with a snapshot
-        // (written there or already held).
-        let mut landed = false;
         for name in &submitted.fields {
             // Only this page's settings; anything else posted is ignored.
             let Some(s) = tracking_setting(name) else {
@@ -384,32 +384,11 @@ impl<'a> Ctx<'a> {
                     submitted_change(field, &inputs, &current, lang, || s.choices())
                 }
             };
-            let value = match parsed {
-                Ok(Some(value)) => value,
-                Ok(None) => continue,
+            match parsed {
+                Ok(Some(value)) => wanted.push((s, value)),
+                Ok(None) => {}
                 Err(e) => {
                     errors.insert(name.clone(), message(t, lang, &e));
-                    continue;
-                }
-            };
-            user_changes = true;
-            for (i, platform) in DEVICES.into_iter().enumerate() {
-                if !self.snapshot(platform).present {
-                    continue;
-                }
-                let (Some(target), Some(new), Some(stored)) = (
-                    s.field(platform),
-                    services::to_platform(s, platform, &value),
-                    self.stored(s, platform),
-                ) else {
-                    continue;
-                };
-                if target.readonly {
-                    continue;
-                }
-                landed = true;
-                if !schema::same(target, &new, &stored) {
-                    changes[i].push((target, new));
                 }
             }
         }
@@ -423,9 +402,17 @@ impl<'a> Ctx<'a> {
                 Some(t.settings_invalid),
             );
         }
-        if !user_changes {
+        if wanted.is_empty() {
             return Redirect::to(&self.view_url(false)).into_response();
         }
+        // A changed setting reaches at least one device with a snapshot
+        // (written there or already held).
+        let landed = DEVICES.into_iter().any(|platform| {
+            let snapshot = self.snapshot(platform);
+            wanted
+                .iter()
+                .any(|(s, value)| target(snapshot, platform, s, value).is_some())
+        });
         if !landed {
             // Changed, but no device with a snapshot takes it (none has
             // one yet, or only the other knows the setting): nothing is
@@ -439,33 +426,62 @@ impl<'a> Ctx<'a> {
                 Some(t.services_nothing_saved),
             );
         }
+        // Without the values the form showed, a setting an app changed
+        // cannot be told from one the user changed: no save on a newer state.
+        let resolvable = tells_changes(&submitted, |name| {
+            tracking_setting(name).map(|s| s.shown_field())
+        });
         let api = self.page.api;
         let profil = self.page.profil;
         let mut conflicts = Vec::new();
         // Devices whose setting changes are written.
         let mut written = Vec::new();
-        for (i, platform) in DEVICES.into_iter().enumerate() {
-            if changes[i].is_empty() {
-                continue;
+        // An app's changes made meanwhile were kept.
+        let mut kept = false;
+        for platform in DEVICES {
+            let mut retry = ConflictRetry::default();
+            // The state read again after a refused push.
+            let mut fresh: Option<Snapshot> = None;
+            if stands.get(platform) != self.snapshot(platform).stand {
+                // The form was rendered from an older state: the user's
+                // changes go onto the current one.
+                retry.stale();
             }
-            let snapshot = self.snapshot(platform);
-            // The form was rendered from an older state: like a refused push.
-            if stands.get(platform) != snapshot.stand {
-                conflicts.push(platform);
-                continue;
-            }
-            match snapshot
-                .write(api, profil, platform, &changes[i], &[])
-                .await
-            {
-                Ok(()) => written.push(platform),
-                Err(SyncError::Rejected(409)) => conflicts.push(platform),
-                Err(e) => {
-                    // After another device was written: say which one is
-                    // missing and which one is saved.
-                    let partial = written.first().map(|saved| (platform, *saved));
-                    return self.failed(submitted, &stands, e, partial);
+            loop {
+                let snapshot = fresh.as_ref().unwrap_or_else(|| self.snapshot(platform));
+                let changes = device_changes(snapshot, platform, &wanted);
+                if changes.is_empty() {
+                    break;
                 }
+                if retry.merged() && !resolvable {
+                    conflicts.push(platform);
+                    break;
+                }
+                let error = match snapshot.write(api, profil, platform, &changes, &[]).await {
+                    Ok(()) => {
+                        written.push(platform);
+                        kept |= retry.merged();
+                        break;
+                    }
+                    Err(SyncError::Rejected(409)) if resolvable && retry.again() => {
+                        match Snapshot::pull(api, platform, profil).await {
+                            Ok(snapshot) => {
+                                fresh = Some(snapshot);
+                                continue;
+                            }
+                            Err(e) => e,
+                        }
+                    }
+                    Err(SyncError::Rejected(409)) => {
+                        conflicts.push(platform);
+                        break;
+                    }
+                    Err(e) => e,
+                };
+                // After another device was written: say which one is
+                // missing and which one is saved.
+                let partial = written.first().map(|saved| (platform, *saved));
+                return self.failed(submitted, &stands, error, partial);
             }
         }
         if !conflicts.is_empty() {
@@ -477,7 +493,11 @@ impl<'a> Ctx<'a> {
             let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
             return self.render(StatusCode::CONFLICT, &shown, &stands, None, Some(&error));
         }
-        Redirect::to(&self.view_url(true)).into_response()
+        let mut url = self.view_url(true);
+        if kept {
+            url.push_str(KEPT_QUERY);
+        }
+        Redirect::to(&url).into_response()
     }
 
     /// A write failed (not a conflict): the form again with the message.
@@ -586,6 +606,47 @@ impl<'a> Ctx<'a> {
         });
         self.page.frame(status, body)
     }
+}
+
+/// The stored value of `s` in `snapshot` of `platform` (default when not
+/// stored).
+fn stored_in(snapshot: &Snapshot, s: &ServiceSetting, platform: Platform) -> Option<Value> {
+    let field = s.field(platform)?;
+    Some(schema::current(platform.schema(), field, &snapshot.blob))
+}
+
+/// Where the user's `value` of `s` goes on `platform`: the device's field,
+/// the value translated for it and the stored one; `None` when the device
+/// has no snapshot, does not know the setting or the value, or the field is
+/// read-only.
+fn target(
+    snapshot: &Snapshot,
+    platform: Platform,
+    s: &ServiceSetting,
+    value: &Value,
+) -> Option<(&'static Field, Value, Value)> {
+    if !snapshot.present {
+        return None;
+    }
+    let field = s.field(platform)?;
+    let new = services::to_platform(s, platform, value)?;
+    let stored = stored_in(snapshot, s, platform)?;
+    (!field.readonly).then_some((field, new, stored))
+}
+
+/// The writes of the user's `wanted` settings to `snapshot` of
+/// `platform`: those it does not hold yet.
+fn device_changes(
+    snapshot: &Snapshot,
+    platform: Platform,
+    wanted: &[(&'static ServiceSetting, Value)],
+) -> Vec<(&'static Field, Value)> {
+    wanted
+        .iter()
+        .filter_map(|(s, value)| target(snapshot, platform, s, value))
+        .filter(|(field, new, stored)| !schema::same(field, new, stored))
+        .map(|(field, new, _)| (field, new))
+        .collect()
 }
 
 /// The device's name in messages.

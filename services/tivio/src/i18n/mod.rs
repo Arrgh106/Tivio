@@ -735,6 +735,8 @@ pub struct Texts {
     /// Settings changed, but no device with a snapshot takes them.
     pub services_nothing_saved: &'static str,
     pub settings_saved: &'static str,
+    /// Saved after an app had saved in between (its changes were kept).
+    pub settings_saved_kept: &'static str,
     pub settings_conflict: &'static str,
     pub settings_invalid: &'static str,
     pub settings_unknown_value: &'static str,

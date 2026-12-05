@@ -702,6 +702,7 @@ pub const TEXTS: Texts = Texts {
     services_partial_failure: "{reason} Für {missing} nicht gespeichert, für {saved} schon. Deine Eingaben stehen noch unten.",
     services_nothing_saved: "Nichts gespeichert: Kein Gerät mit synchronisiertem Stand kennt diese Einstellungen. Deine Eingaben stehen noch unten.",
     settings_saved: "Gespeichert. Die Apps übernehmen die Einstellungen bei ihrer nächsten Synchronisierung.",
+    settings_saved_kept: "Gespeichert. Zwischenzeitliche Änderungen aus der App wurden beibehalten. Die Apps übernehmen die Einstellungen bei ihrer nächsten Synchronisierung.",
     settings_conflict: "Inzwischen geändert, bitte neu laden. Eine App hat die Einstellungen gespeichert, seit diese Seite geladen wurde. Deine Eingaben stehen noch unten; „Meine Änderungen auf den neuen Stand anwenden“ übernimmt nur das, was du geändert hast. Zugangsschlüssel bitte neu eingeben.",
     settings_invalid: "Bitte die markierten Einstellungen prüfen.",
     settings_unknown_value: "Unbekannter Wert ({value})",

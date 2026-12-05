@@ -766,8 +766,8 @@ async fn device_without_snapshot_is_skipped() {
 }
 
 #[tokio::test]
-async fn conflict_on_tv_keeps_input() {
-    let Some(s) = setup("tracking_conflict_on_tv_keeps_input").await else {
+async fn repeated_conflict_on_tv_keeps_input() {
+    let Some(s) = setup("tracking_repeated_conflict_on_tv_keeps_input").await else {
         return;
     };
     s.profiles().await;
@@ -799,10 +799,129 @@ async fn conflict_on_tv_keeps_input() {
         !html.contains("Settings changed on another device"),
         "{html}"
     );
+    // An app saves TV again before every try: three tries, then the
+    // message.
+    let pushes = s.pushes().await;
+    assert_eq!(pushes.len(), 4, "{pushes:?}");
+    assert_eq!(pushes[0]["p_platform"], "mobile");
+    for push in &pushes[1..] {
+        assert_eq!(push["p_platform"], "tv");
+    }
+}
+
+/// Review Focus 5: an app changed the mobile days while the page was open,
+/// the user switched the library to local: the library is saved on both
+/// devices, the app's days stay, no error.
+#[tokio::test]
+async fn app_change_is_kept_when_the_user_saves_a_stale_form() {
+    let Some(s) = setup("tracking_app_change_is_kept_when_the_user_saves_a_stale_form").await
+    else {
+        return;
+    };
+    s.profiles().await;
+    let mut mobile = mobile_blob();
+    mobile["features"]["trakt_settings_payload"] = json!(
+        "{\"librarySourceMode\":\"TRAKT\",\"continueWatchingDaysCap\":45,\"futureTraktKey\":\"bleibt\"}"
+    );
+    s.blob("tv", 1, Some(tv_blob()), TV_STAND).await;
+    s.blob("mobile", 1, Some(mobile), MOBILE_STAND).await;
+    s.push_answers("mobile", 200).await;
+    s.push_answers("tv", 200).await;
+
+    let response = s
+        .send(s.b.post(
+            TRACKING,
+            &[
+                ("stand_tv", TV_STAND),
+                ("stand_mobile", "2026-11-01T00:00:00+00:00"),
+                ("feld", "trakt_library_source"),
+                ("o:trakt_library_source", "TRAKT"),
+                ("f:trakt_library_source", "LOCAL"),
+                // Unchanged by the user: the form still shows the old days.
+                ("feld", "trakt_days_cap"),
+                ("o:trakt_days_cap", "60"),
+                ("f:trakt_days_cap", "60"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let to = location(&response).to_owned();
+    assert_eq!(to, "/manage/tracking?profil=1&gespeichert=1&beibehalten=1");
+
     let pushes = s.pushes().await;
     assert_eq!(pushes.len(), 2, "{pushes:?}");
     assert_eq!(pushes[0]["p_platform"], "mobile");
+    assert_eq!(pushes[0]["p_expected_updated_at"], MOBILE_STAND);
+    let payload = trakt_payload(&pushes[0]);
+    assert_eq!(payload["librarySourceMode"], "LOCAL");
+    assert_eq!(payload["continueWatchingDaysCap"], 45);
     assert_eq!(pushes[1]["p_platform"], "tv");
+    assert_eq!(pushes[1]["p_settings_json"], tv_blob_local());
+
+    let html = body_text(s.send(s.b.get(&to)).await).await;
+    assert!(
+        html.contains("Gespeichert. Zwischenzeitliche Änderungen aus der App wurden beibehalten."),
+        "{html}"
+    );
+    assert!(!html.contains("nicht gespeichert"), "{html}");
+}
+
+#[tokio::test]
+async fn refused_push_is_tried_again_on_the_new_state() {
+    let Some(s) = setup("tracking_refused_push_is_tried_again_on_the_new_state").await else {
+        return;
+    };
+    const NEWER_TV: &str = "2026-11-29T09:00:00+00:00";
+    s.profiles().await;
+    // The page reads TV as the form showed it; an app saves 7 days before
+    // the push arrives.
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_pull_profile_settings_blob"))
+        .and(body_json(json!({"p_platform": "tv", "p_profile_id": 1})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!([{"profile_id": 1, "settings_json": tv_blob(), "updated_at": TV_STAND}]),
+        ))
+        .up_to_n_times(1)
+        .mount(&s.gateway)
+        .await;
+    let mut fresh_tv = tv_blob();
+    fresh_tv["features"]["trakt_settings"]["continue_watching_days_cap"]["value"] = json!(7);
+    s.blob("tv", 1, Some(fresh_tv.clone()), NEWER_TV).await;
+    s.blob("mobile", 1, Some(mobile_blob()), MOBILE_STAND).await;
+    s.push_answers("mobile", 200).await;
+    Mock::given(method("POST"))
+        .and(path(format!("/rest/v1/rpc/{PUSH_BLOB}")))
+        .and(body_partial_json(
+            json!({"p_platform": "tv", "p_expected_updated_at": TV_STAND}),
+        ))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({"code": "PT409"})))
+        .expect(1)
+        .mount(&s.gateway)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/rest/v1/rpc/{PUSH_BLOB}")))
+        .and(body_partial_json(
+            json!({"p_platform": "tv", "p_expected_updated_at": NEWER_TV}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!(NEWER_TV)))
+        .expect(1)
+        .mount(&s.gateway)
+        .await;
+
+    let response = s
+        .send(s.b.post(TRACKING, &library_local(MOBILE_STAND)))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        "/manage/tracking?profil=1&gespeichert=1&beibehalten=1"
+    );
+    let pushes = s.pushes().await;
+    assert_eq!(pushes.len(), 3, "{pushes:?}");
+    let mut expected_tv = fresh_tv;
+    expected_tv["features"]["trakt_settings"]["library_source_mode"]["value"] = json!("NUVIO");
+    assert_eq!(pushes[2]["p_settings_json"], expected_tv);
+    s.gateway.verify().await;
 }
 
 #[tokio::test]

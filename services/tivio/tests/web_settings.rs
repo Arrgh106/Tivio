@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use tivio::session::{self, SessionData, Tokens};
 use tivio::{UserId, web};
 use tower::ServiceExt;
-use wiremock::matchers::{body_json, header as has_header, method, path, query_param};
+use wiremock::matchers::{
+    body_json, body_partial_json, header as has_header, method, path, query_param,
+};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const UPDATED: &str = "2026-11-27T19:17:38.512345+00:00";
@@ -195,6 +197,45 @@ impl Setup {
             .await;
     }
 
+    /// The next pull of the TV snapshot of profile 1 answers `blob` with
+    /// `stand` (once; mount before [`Self::blob`] for later pulls).
+    async fn blob_once(&self, blob: Value, stand: &str) {
+        Mock::given(method("POST"))
+            .and(path("/rest/v1/rpc/sync_pull_profile_settings_blob"))
+            .and(body_json(json!({"p_platform": "tv", "p_profile_id": 1})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!([{"profile_id": 1, "settings_json": blob, "updated_at": stand}]),
+            ))
+            .up_to_n_times(1)
+            .mount(&self.gateway)
+            .await;
+    }
+
+    /// Every guarded push answers the gateway's conflict, exactly `times`
+    /// times.
+    async fn conflicting_pushes(&self, times: u64) {
+        Mock::given(method("POST"))
+            .and(path("/rest/v1/rpc/sync_push_profile_settings_blob_guarded"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                "code": "PT409",
+                "message": "Settings changed on another device. Reload and try again."
+            })))
+            .expect(times)
+            .mount(&self.gateway)
+            .await;
+    }
+
+    /// How often the settings snapshot was read.
+    async fn pulls(&self) -> usize {
+        self.gateway
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path() == "/rest/v1/rpc/sync_pull_profile_settings_blob")
+            .count()
+    }
+
     async fn forbid_push(&self) {
         Mock::given(method("POST"))
             .and(path("/rest/v1/rpc/sync_push_profile_settings_blob_guarded"))
@@ -280,6 +321,17 @@ fn appearance_form(stand: &str, amoled: bool) -> Vec<(&'static str, String)> {
         fields.push(("f:theme_settings.amoled_mode", "1".to_owned()));
     }
     fields
+}
+
+/// [`appearance_form`] with the values the form was rendered with (the
+/// stored TV values: OCEAN, AMOLED off).
+fn appearance_form_with_originals(stand: &str, amoled: bool) -> Vec<(&'static str, String)> {
+    let mut form = appearance_form(stand, amoled);
+    form.push(("o:theme_settings.selected_theme", "OCEAN".to_owned()));
+    form.push(("o:theme_settings.amoled_mode", String::new()));
+    form.push(("o:theme_settings.selected_font", "INTER".to_owned()));
+    form.push(("o:theme_settings.settings_ui_style", "CLASSIC".to_owned()));
+    form
 }
 
 fn pairs<'a>(fields: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
@@ -1572,23 +1624,16 @@ async fn out_of_range_values_are_refused_and_kept() {
 }
 
 #[tokio::test]
-async fn conflict_keeps_the_edits() {
-    let Some(s) = setup("conflict_keeps_the_edits").await else {
+async fn repeated_conflict_keeps_the_edits() {
+    let Some(s) = setup("repeated_conflict_keeps_the_edits").await else {
         return;
     };
     s.profiles().await;
     s.blob("tv", 1, Some(tv_blob())).await;
-    Mock::given(method("POST"))
-        .and(path("/rest/v1/rpc/sync_push_profile_settings_blob_guarded"))
-        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
-            "code": "PT409",
-            "message": "Settings changed on another device. Reload and try again."
-        })))
-        .expect(1)
-        .mount(&s.gateway)
-        .await;
+    // An app saves again before every try: three tries, then the message.
+    s.conflicting_pushes(3).await;
 
-    let form = appearance_form(UPDATED, true);
+    let form = appearance_form_with_originals(UPDATED, true);
     let response = s.send(s.b.post(TV, &pairs(&form))).await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let html = body_text(response).await;
@@ -1604,12 +1649,124 @@ async fn conflict_keeps_the_edits() {
         !html.contains("Settings changed on another device"),
         "{html}"
     );
+    assert!(!html.contains("Gespeichert."), "{html}");
     // The refused values are still unsaved: the script counts them.
     assert!(
         html.contains(r#"class="settings-form" data-unsaved-initial="1">"#),
         "{html}"
     );
     assert!(html.contains("data-unsaved-reset data-reload="), "{html}");
+    // Read for the page, then again after each refused try but the last.
+    assert_eq!(s.pulls().await, 3);
+    s.gateway.verify().await;
+}
+
+#[tokio::test]
+async fn conflict_without_originals_is_not_resolved() {
+    let Some(s) = setup("conflict_without_originals_is_not_resolved").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("tv", 1, Some(tv_blob())).await;
+    // Without the values the form showed the user's changes are unknown:
+    // no second try.
+    s.conflicting_pushes(1).await;
+
+    let form = appearance_form(UPDATED, true);
+    let response = s.send(s.b.post(TV, &pairs(&form))).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let html = body_text(response).await;
+    assert!(
+        html.contains("Inzwischen geändert, bitte neu laden."),
+        "{html}"
+    );
+    s.gateway.verify().await;
+}
+
+/// Review Focus 5: an app changed the theme while the page was open, the
+/// user switched AMOLED on: AMOLED is saved, the app's theme stays, no
+/// error.
+#[tokio::test]
+async fn app_change_is_kept_when_the_user_saves_a_stale_form() {
+    let Some(s) = setup("app_change_is_kept_when_the_user_saves_a_stale_form").await else {
+        return;
+    };
+    s.profiles().await;
+    let mut fresh = tv_blob();
+    fresh["features"]["theme_settings"]["selected_theme"]["value"] = json!("ROSE");
+    s.blob("tv", 1, Some(fresh.clone())).await;
+    let mut expected = fresh;
+    expected["features"]["theme_settings"]["amoled_mode"]["value"] = json!(true);
+    s.expect_push(json!({
+        "p_profile_id": 1,
+        "p_settings_json": expected,
+        "p_platform": "tv",
+        "p_expected_updated_at": UPDATED
+    }))
+    .await;
+
+    let form = appearance_form_with_originals("2026-11-20T10:00:00+00:00", true);
+    let response = s
+        .send(s.b.post(
+            &format!("{TV}?profil=1&kategorie=darstellung"),
+            &pairs(&form),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let to = location(&response).to_owned();
+    assert_eq!(
+        to,
+        "/manage/tv-einstellungen?profil=1&kategorie=darstellung&gespeichert=1&beibehalten=1"
+    );
+    s.gateway.verify().await;
+
+    let html = body_text(s.send(s.b.get(&to)).await).await;
+    assert!(
+        html.contains("Gespeichert. Zwischenzeitliche Änderungen aus der App wurden beibehalten."),
+        "{html}"
+    );
+    assert!(!html.contains("Inzwischen geändert"), "{html}");
+}
+
+#[tokio::test]
+async fn refused_push_is_tried_again_on_the_new_state() {
+    let Some(s) = setup("refused_push_is_tried_again_on_the_new_state").await else {
+        return;
+    };
+    const NEWER: &str = "2026-11-28T09:00:00+00:00";
+    s.profiles().await;
+    // The page reads the state the form was rendered from; the app saves
+    // ROSE before the push arrives.
+    s.blob_once(tv_blob(), UPDATED).await;
+    let mut fresh = tv_blob();
+    fresh["features"]["theme_settings"]["selected_theme"]["value"] = json!("ROSE");
+    s.blob_once(fresh.clone(), NEWER).await;
+    Mock::given(method("POST"))
+        .and(path("/rest/v1/rpc/sync_push_profile_settings_blob_guarded"))
+        .and(body_partial_json(json!({"p_expected_updated_at": UPDATED})))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({"code": "PT409"})))
+        .expect(1)
+        .mount(&s.gateway)
+        .await;
+    let mut expected = fresh;
+    expected["features"]["theme_settings"]["amoled_mode"]["value"] = json!(true);
+    s.expect_push(json!({
+        "p_profile_id": 1,
+        "p_settings_json": expected,
+        "p_platform": "tv",
+        "p_expected_updated_at": NEWER
+    }))
+    .await;
+
+    let form = appearance_form_with_originals(UPDATED, true);
+    let response = s.send(s.b.post(TV, &pairs(&form))).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(
+        location(&response).ends_with("&gespeichert=1&beibehalten=1"),
+        "{}",
+        location(&response)
+    );
+    s.gateway.verify().await;
 }
 
 #[tokio::test]
@@ -1625,8 +1782,10 @@ async fn stale_form_is_refused_without_push() {
     let response = s.send(s.b.post(TV, &pairs(&form))).await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let html = body_text(response).await;
-    // Saving these inputs again must conflict again (they may hold old
-    // values of settings the app changed): the old state stays in the form.
+    // Without the values the form was rendered with (`o:`), the user's
+    // changes cannot be told from old values of settings the app changed:
+    // nothing is saved on the new state, and saving these inputs again must
+    // conflict again, so the old state stays in the form.
     assert!(
         html.contains(r#"name="stand" value="2026-11-20T10:00:00+00:00""#),
         "{html}"
@@ -1880,7 +2039,8 @@ async fn conflict_offers_to_reapply_and_carries_the_originals() {
     };
     s.profiles().await;
     s.blob("tv", 1, Some(tv_blob())).await;
-    s.forbid_push().await;
+    // Offered only when saving on the new state failed three times.
+    s.conflicting_pushes(3).await;
 
     let html = body_text(s.send(s.b.get(TV)).await).await;
     assert!(
@@ -1888,9 +2048,7 @@ async fn conflict_offers_to_reapply_and_carries_the_originals() {
         "{html}"
     );
 
-    let mut form = appearance_form("2026-11-20T10:00:00+00:00", true);
-    form.push(("o:theme_settings.selected_theme", "OCEAN".to_owned()));
-    form.push(("o:theme_settings.amoled_mode", String::new()));
+    let form = appearance_form_with_originals("2026-11-20T10:00:00+00:00", true);
     let html = body_text(s.send(s.b.post(TV, &pairs(&form))).await).await;
     assert!(
         html.contains(r#"name="aktion" value="uebernehmen""#),
@@ -1905,6 +2063,7 @@ async fn conflict_offers_to_reapply_and_carries_the_originals() {
         html.contains(r#"name="o:theme_settings.amoled_mode" value="""#),
         "{html}"
     );
+    s.gateway.verify().await;
 }
 
 #[tokio::test]

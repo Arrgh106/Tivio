@@ -48,10 +48,15 @@
 //! snapshot into credential rows (`sync_seed_provider_credentials`, which
 //! only adds missing rows) and writes the snapshot without them.
 //!
-//! After a conflict the form keeps the user's input and the values it was
-//! first rendered with (`o:<path>`); "Meine Änderungen auf den neuen Stand
-//! anwenden" puts only the settings that differ from those onto the current
-//! snapshot and shows the result for review.
+//! The form carries the values it was first rendered with (`o:<path>`). When
+//! an app saved the snapshot while the page was open (the form's `stand` is
+//! older, or the guarded push is refused), only the settings that differ
+//! from those are put onto the current snapshot and saved, without a
+//! message about it beyond a note on the saved page ([`ConflictRetry`]); the
+//! app's other changes stay. Only when that fails [`SAVE_ATTEMPTS`] times
+//! (or the form lacks the originals) the form keeps the user's input with
+//! the conflict message, and "Meine Änderungen auf den neuen Stand
+//! anwenden" puts the user's changes onto the current snapshot for review.
 
 use std::collections::{HashMap, HashSet};
 
@@ -125,6 +130,9 @@ struct View {
     q: Option<String>,
     #[serde(default)]
     gespeichert: Option<String>,
+    /// Saved onto a state an app had changed meanwhile ([`KEPT_QUERY`]).
+    #[serde(default)]
+    beibehalten: Option<String>,
 }
 
 impl View {
@@ -221,7 +229,10 @@ async fn show(req: SyncRequest, platform: Platform, view: View, swapped: bool) -
     let response = match Ctx::load(&req, &api, platform).await {
         Ok(mut ctx) => {
             ctx.diagnose = !swapped;
-            let notice = view.gespeichert.is_some().then_some(ctx.t().settings_saved);
+            let notice = view
+                .gespeichert
+                .is_some()
+                .then(|| saved_notice(ctx.t(), view.beibehalten.is_some()));
             ctx.render(&view, StatusCode::OK, &Shown::Stored, notice, None)
                 .await
         }
@@ -250,6 +261,15 @@ pub(super) enum Shown {
     Stored,
     /// The submitted ones (refused save), with messages per setting.
     Submitted(Box<Submitted>, HashMap<String, String>),
+}
+
+/// The setting of `platform` shown under the form name `path`, when this
+/// page offers it (see [`Ctx::offers`]).
+fn offered_field(platform: Platform, path: &str) -> Option<&'static Field> {
+    platform
+        .schema()
+        .field(path)
+        .filter(|f| !services::moved(platform, &f.path))
 }
 
 /// The page frame and the snapshot as read right now.
@@ -336,38 +356,104 @@ impl<'a> Ctx<'a> {
         url
     }
 
-    async fn save(self, view: &View, submitted: Submitted) -> Response {
+    async fn save(mut self, view: &View, submitted: Submitted) -> Response {
         let t = self.t();
         if submitted.action == "uebernehmen" {
             return self.reapply(view, submitted).await;
         }
+        let platform = self.platform;
+        let field_of = |path: &str| offered_field(platform, path);
+        // What the user changed, for a state an app changed meanwhile.
+        let resolvable = tells_changes(&submitted, field_of);
+        let changed = reapplied(&submitted, field_of);
+        let mut retry = ConflictRetry::default();
         if submitted.stand.trim() != self.snapshot.stand {
-            let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
-            return self
-                .render(
-                    view,
-                    StatusCode::CONFLICT,
-                    &shown,
-                    None,
-                    Some(t.settings_conflict),
-                )
-                .await;
+            if !resolvable {
+                return self.conflict(view, submitted).await;
+            }
+            retry.stale();
         }
-        let needs_runtime = submitted.fields.iter().any(|p| {
-            self.schema
-                .field(p)
-                .is_some_and(|f| f.runtime_options.is_some() && self.offers(f))
-        });
+        let needs_runtime = submitted
+            .fields
+            .iter()
+            .any(|p| field_of(p).is_some_and(|f| f.runtime_options.is_some()));
         let runtime = if needs_runtime {
             self.runtime_names().await
         } else {
             Runtime::default()
         };
-        let mut changes: Vec<(&Field, Value)> = Vec::new();
+        loop {
+            let form = if retry.merged() { &changed } else { &submitted };
+            let changes = match self.changes(form, &runtime) {
+                Ok(changes) => changes,
+                Err(errors) => {
+                    let shown = Shown::Submitted(Box::new(submitted), errors);
+                    return self
+                        .render(
+                            view,
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            &shown,
+                            None,
+                            Some(t.settings_invalid),
+                        )
+                        .await;
+                }
+            };
+            if changes.is_empty() {
+                return Redirect::to(&self.view_url(view, false)).into_response();
+            }
+            let written = self
+                .snapshot
+                .write(
+                    self.page.api,
+                    self.page.profil,
+                    self.platform,
+                    &changes,
+                    &[],
+                )
+                .await;
+            let error = match written {
+                Ok(()) => {
+                    let mut url = self.view_url(view, true);
+                    if retry.merged() {
+                        url.push_str(KEPT_QUERY);
+                    }
+                    return Redirect::to(&url).into_response();
+                }
+                Err(SyncError::Rejected(409)) if resolvable && retry.again() => {
+                    match Snapshot::pull(self.page.api, self.platform, self.page.profil).await {
+                        Ok(fresh) => {
+                            self.snapshot = fresh;
+                            continue;
+                        }
+                        Err(e) => e,
+                    }
+                }
+                Err(SyncError::Rejected(409)) => return self.conflict(view, submitted).await,
+                Err(e) => e,
+            };
+            if matches!(error, SyncError::Unauthorized) && self.page.api.session_ended() {
+                return sync::session_rejected();
+            }
+            let (status, message) = sync::failure_parts(t, error);
+            let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
+            return self.render(view, status, &shown, None, Some(message)).await;
+        }
+    }
+
+    /// The changes `form` asks for on the snapshot, or the messages of the
+    /// refused inputs.
+    fn changes(
+        &self,
+        form: &Submitted,
+        runtime: &Runtime,
+    ) -> Result<Vec<(&'static Field, Value)>, HashMap<String, String>> {
+        let t = self.t();
+        let mut changes = Vec::new();
         let mut errors = HashMap::new();
-        for path in &submitted.fields {
+        for path in &form.fields {
             // Settings and access keys of `services.json` are not saved here.
-            let Some(field) = self.schema.field(path).filter(|f| self.offers(f)) else {
+            let Some(field) = offered_field(self.platform, path) else {
                 continue;
             };
             if field.readonly || field.kind == Kind::Secret {
@@ -375,12 +461,12 @@ impl<'a> Ctx<'a> {
             }
             let current = schema::current(self.schema, field, &self.snapshot.blob);
             let choices = || {
-                options_for(field, &current, &runtime, t, self.lang())
+                options_for(field, &current, runtime, t, self.lang())
                     .into_iter()
                     .map(|o| o.choice)
                     .collect()
             };
-            let inputs = submitted.inputs(path);
+            let inputs = form.inputs(path);
             match submitted_change(field, &inputs, &current, self.lang(), choices) {
                 Ok(Some(value)) => changes.push((field, value)),
                 Ok(None) => {}
@@ -389,53 +475,25 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        if !errors.is_empty() {
-            let shown = Shown::Submitted(Box::new(submitted), errors);
-            return self
-                .render(
-                    view,
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    &shown,
-                    None,
-                    Some(t.settings_invalid),
-                )
-                .await;
+        if errors.is_empty() {
+            Ok(changes)
+        } else {
+            Err(errors)
         }
-        if changes.is_empty() {
-            return Redirect::to(&self.view_url(view, false)).into_response();
-        }
-        let written = self
-            .snapshot
-            .write(
-                self.page.api,
-                self.page.profil,
-                self.platform,
-                &changes,
-                &[],
-            )
-            .await;
-        match written {
-            Ok(()) => Redirect::to(&self.view_url(view, true)).into_response(),
-            Err(SyncError::Unauthorized) if self.page.api.session_ended() => {
-                sync::session_rejected()
-            }
-            Err(SyncError::Rejected(409)) => {
-                let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
-                self.render(
-                    view,
-                    StatusCode::CONFLICT,
-                    &shown,
-                    None,
-                    Some(t.settings_conflict),
-                )
-                .await
-            }
-            Err(e) => {
-                let (status, message) = sync::failure_parts(t, e);
-                let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
-                self.render(view, status, &shown, None, Some(message)).await
-            }
-        }
+    }
+
+    /// The form again with the conflict message (see the module
+    /// documentation).
+    async fn conflict(&self, view: &View, submitted: Submitted) -> Response {
+        let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
+        self.render(
+            view,
+            StatusCode::CONFLICT,
+            &shown,
+            None,
+            Some(self.t().settings_conflict),
+        )
+        .await
     }
 
     /// After a conflict: the settings the user changed in the old form
@@ -443,9 +501,8 @@ impl<'a> Ctx<'a> {
     /// is now and shown for review, with the current `stand`. Nothing is
     /// saved; access keys must be entered again.
     async fn reapply(self, view: &View, submitted: Submitted) -> Response {
-        let mut fresh = reapplied(&submitted, |path| {
-            self.schema.field(path).filter(|f| self.offers(f))
-        });
+        let platform = self.platform;
+        let mut fresh = reapplied(&submitted, |path| offered_field(platform, path));
         fresh.stand = self.snapshot.stand.clone();
         let shown = Shown::Submitted(Box::new(fresh), HashMap::new());
         self.render(
@@ -628,6 +685,7 @@ impl<'a> Ctx<'a> {
             kategorie: Some(active.id.clone()),
             q: query.clone(),
             gespeichert: None,
+            beibehalten: None,
         };
         let diagnosis = if self.diagnose {
             settings_diag::entries(self.platform, &self.snapshot.blob, t, lang)
@@ -1292,6 +1350,73 @@ pub(super) fn user_changed(field: &Field, inputs: &[&str], originals: &[&str]) -
             originals.last().copied().unwrap_or(""),
         ),
     }
+}
+
+/// How often a save is sent when an app keeps saving the same snapshot in
+/// between; then the page shows the conflict.
+pub(super) const SAVE_ATTEMPTS: usize = 3;
+
+/// Appended to the URL of the saved page when the save went onto a state an
+/// app had changed meanwhile ([`saved_notice`]).
+pub(super) const KEPT_QUERY: &str = "&beibehalten=1";
+
+/// The note of a saved page; `kept`: an app's changes made meanwhile were
+/// kept.
+pub(super) fn saved_notice(t: &'static Texts, kept: bool) -> &'static str {
+    if kept {
+        t.settings_saved_kept
+    } else {
+        t.settings_saved
+    }
+}
+
+/// A save onto a snapshot an app may change in between: when the form was
+/// rendered from an older state ([`Self::stale`]) or the guarded push is
+/// refused ([`Self::again`]), only the user's changes ([`reapplied`]) are
+/// put onto the current state and sent again, up to [`SAVE_ATTEMPTS`]
+/// pushes. Requires a form that tells the user's changes
+/// ([`tells_changes`]).
+#[derive(Debug, Default)]
+pub(super) struct ConflictRetry {
+    refused: usize,
+    merged: bool,
+}
+
+impl ConflictRetry {
+    /// The form was rendered from an older state: save only the user's
+    /// changes, onto the current one.
+    pub(super) fn stale(&mut self) {
+        self.merged = true;
+    }
+
+    /// A push was refused: whether to read the state again and send the
+    /// user's changes once more.
+    pub(super) fn again(&mut self) -> bool {
+        self.refused += 1;
+        self.merged = true;
+        self.refused < SAVE_ATTEMPTS
+    }
+
+    /// Whether the save goes onto a state an app changed (only the user's
+    /// changes are sent).
+    pub(super) fn merged(&self) -> bool {
+        self.merged
+    }
+}
+
+/// Whether `submitted` tells the user's changes: every setting it holds
+/// that could be saved carries the value the form was rendered with
+/// (`o:<name>`). `field_of` as in [`reapplied`].
+pub(super) fn tells_changes<'f>(
+    submitted: &Submitted,
+    field_of: impl Fn(&str) -> Option<&'f Field>,
+) -> bool {
+    submitted.fields.iter().all(|name| match field_of(name) {
+        Some(field) if !field.readonly && field.kind != Kind::Secret => {
+            submitted.originals.contains_key(name)
+        }
+        _ => true,
+    })
 }
 
 pub(super) fn dom_id(path: &str) -> String {

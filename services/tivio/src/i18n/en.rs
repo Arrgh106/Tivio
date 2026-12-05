@@ -702,6 +702,7 @@ pub const TEXTS: Texts = Texts {
     services_partial_failure: "{reason} Not saved for {missing}; saved for {saved}. Your input is still below.",
     services_nothing_saved: "Nothing saved: no device with a synced state has these settings. Your input is still below.",
     settings_saved: "Saved. The apps pick up the settings on their next sync.",
+    settings_saved_kept: "Saved. Changes made in the app in the meantime were kept. The apps pick up the settings on their next sync.",
     settings_conflict: "Changed in the meantime, please reload. An app saved the settings after this page was loaded. Your input is still shown below; “Apply my changes to the new state” takes over only what you changed. Please enter access keys again.",
     settings_invalid: "Please check the marked settings.",
     settings_unknown_value: "Unknown value ({value})",
