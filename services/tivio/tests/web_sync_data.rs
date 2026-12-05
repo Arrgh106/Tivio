@@ -87,6 +87,8 @@ struct Setup {
     db_url: String,
     user: UserId,
     b: Browser,
+    /// The state behind `app` (TVDB points nowhere).
+    state: tivio::AppState,
 }
 
 async fn setup(test: &str) -> Option<Setup> {
@@ -113,7 +115,8 @@ async fn setup_with(test: &str, tmdb_key: Option<&str>) -> Option<Setup> {
     ));
     let (user, _) = common::create_user(&db_url).await;
     Some(Setup {
-        app: tivio::app(state, web::routes()),
+        app: tivio::app(state.clone(), web::routes()),
+        state,
         gateway,
         gotrue,
         tmdb,
@@ -1431,6 +1434,155 @@ async fn watched_delete_and_delete_all() {
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/manage/gesehen?profil=2");
+}
+
+/// A series only this test's TVDB knows (`tvdb:990001`), so the cached
+/// list of the add-on's `meta` belongs to it alone.
+const TVDB_SERIES: u64 = 990_001;
+
+/// TVDB with [`TVDB_SERIES`]: two episodes, German, in every order.
+async fn tvdb_with_series() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": {"token": "tvdb-token"}})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/series/{TVDB_SERIES}/extended")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {
+            "id": TVDB_SERIES, "name": "Testserie", "overview": "Text.",
+            "seasonTypes": [{"type": "default"}]
+        }})))
+        .mount(&server)
+        .await;
+    let episodes = json!({"data": {"episodes": [
+        {"id": 5001, "seasonNumber": 1, "number": 1, "name": "Der Anfang", "overview": "Text."},
+        {"id": 5002, "seasonNumber": 1, "number": 2, "name": "Das Ende", "overview": "Text."}
+    ]}, "links": {"next": null}});
+    for order in ["default", "dvd", "absolute"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/series/{TVDB_SERIES}/episodes/{order}/deu")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(episodes.clone()))
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+/// Builds the add-on's `meta` of [`TVDB_SERIES`] once, so its list is cached.
+async fn cache_series_meta(s: &Setup) {
+    let tvdb = tvdb_with_series().await;
+    let mut state = s.state.clone();
+    state.tvdb = std::sync::Arc::new(tivio::tvdb::Tvdb::new(
+        tvdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    let pool = common::pool(&s.db_url).await;
+    let set_key = |value: Option<&'static str>| {
+        let pool = pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            tivio::tivio_keys::set_in(
+                &mut conn,
+                &common::SECRET_KEY,
+                tivio::tivio_keys::TVDB_APIKEY,
+                value,
+            )
+            .await
+            .unwrap();
+        }
+    };
+    set_key(Some("tvdb-key")).await;
+    let built = tivio::series_meta::build(
+        &state,
+        &tivio::series_meta::SeriesKey::Tvdb(TVDB_SERIES),
+        tivio::db::ProfileRef {
+            user_id: s.user,
+            profile_index: 1,
+        },
+    )
+    .await;
+    set_key(None).await;
+    let meta = built.unwrap();
+    assert_eq!(meta["meta"]["videos"][1]["id"], "tvdb:990001:tvdb:5002");
+}
+
+/// Rows with a fixed episode id show title and numbers of Tivio's cached
+/// `meta` (not the stored numbers); unknown ids and rows without one stay
+/// as before. Deleting such a row names its video_id.
+#[tokio::test]
+async fn pages_show_tvdb_episode_title() {
+    let Some(s) = setup("pages_show_tvdb_episode_title").await else {
+        return;
+    };
+    cache_series_meta(&s).await;
+    s.profiles().await;
+    s.rpc(
+        "sync_pull_watched_items",
+        json!({"p_page": 1, "p_page_size": 50, "p_profile_id": 1}),
+        json!([
+            {"id": "w1", "content_id": "tvdb:990001", "content_type": "series", "title": "",
+             "season": 3, "episode": 7, "watched_at": 1_795_000_000_000_i64, "profile_id": 1,
+             "video_id": "tvdb:990001:tvdb:5002"},
+            {"id": "w2", "content_id": "tvdb:990001", "content_type": "series", "title": "",
+             "season": 2, "episode": 5, "watched_at": 1_794_000_000_000_i64, "profile_id": 1,
+             "video_id": "tvdb:990001:tvdb:9999"},
+            {"id": "w3", "content_id": "tt0903747", "content_type": "series", "title": "Breaking Bad",
+             "season": 1, "episode": 4, "watched_at": 1_793_000_000_000_i64, "profile_id": 1,
+             "video_id": null}
+        ]),
+    )
+    .await;
+    mount_watched_count(&s, 1, 3).await;
+    let html = body_text(s.send(s.b.get("/manage/gesehen")).await).await;
+    assert!(html.contains("S01E02"), "{html}");
+    assert!(html.contains("Das Ende"), "{html}");
+    assert!(!html.contains("S03E07"), "{html}");
+    assert!(html.contains("S02E05"), "{html}");
+    assert!(html.contains("S01E04"), "{html}");
+    assert!(
+        html.contains(r#"<input type="hidden" name="video_id" value="tvdb:990001:tvdb:5002">"#),
+        "{html}"
+    );
+
+    s.rpc(
+        "sync_pull_watch_progress",
+        json!({"p_profile_id": 1, "p_limit": 50}),
+        json!([
+            {"id": "p1", "progress_key": "tvdb:990001_s4e4", "content_id": "tvdb:990001",
+             "content_type": "series", "video_id": "tvdb:990001:tvdb:5001", "season": 4, "episode": 4,
+             "position": 600_000, "duration": 2_700_000, "last_watched": 1_795_000_000_000_i64,
+             "profile_id": 1}
+        ]),
+    )
+    .await;
+    let html = body_text(s.send(s.b.get("/manage/fortschritt")).await).await;
+    assert!(html.contains("S01E01"), "{html}");
+    assert!(html.contains("Der Anfang"), "{html}");
+    assert!(!html.contains("S04E04"), "{html}");
+
+    s.expect_rpc(
+        "sync_delete_watched_items",
+        json!({"p_keys": [{"content_id": "tvdb:990001", "season": 3, "episode": 7,
+                           "video_id": "tvdb:990001:tvdb:5002"}], "p_profile_id": 1}),
+        1,
+    )
+    .await;
+    let response = s
+        .send(s.b.post(
+            "/manage/gesehen/loeschen?profil=1",
+            &[
+                ("content_id", "tvdb:990001"),
+                ("season", "3"),
+                ("episode", "7"),
+                ("video_id", "tvdb:990001:tvdb:5002"),
+            ],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
 }
 
 // ---------------------------------------------------------------------------

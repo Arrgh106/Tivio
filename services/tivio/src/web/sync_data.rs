@@ -18,8 +18,14 @@
 //! - Watched: `sync_pull_watched_items` (`p_page`, `p_page_size` 50), the
 //!   exact count of `watched_items` (`select=id`, `Prefer: count=exact`),
 //!   `sync_push_watched_items` (`p_items`), `sync_delete_watched_items`
-//!   (`p_keys` of `{content_id[, season, episode]}`); "delete all" takes
-//!   pages of 1000 from the start until none are left.
+//!   (`p_keys` of `{content_id[, season, episode][, video_id]}`: a record
+//!   with a fixed episode id is deleted by it); "delete all" takes pages of
+//!   1000 from the start until none are left.
+//! - Progress and watched rows with a fixed episode id
+//!   (`<series>:tvdb:<episode>`, newer apps) show the episode's title and
+//!   numbers from Tivio's cached series `meta` when it has one
+//!   ([`crate::series_meta::cached_episode`]), otherwise the stored
+//!   numbers.
 //! - Overview: `get_sync_overview` (counts per profile),
 //!   `sync_pull_collections` (number of collections) and `list_my_sessions`
 //!   (last activity of a Nuvio app on another device).
@@ -297,7 +303,8 @@ struct ItemForm {
     watched_at: String,
     #[serde(default)]
     progress_key: String,
-    /// Edit: the stored `video_id` of the entry (may be empty); `None` when
+    /// Progress edit: the stored `video_id` of the entry (may be empty);
+    /// watched delete: the record's fixed episode id, if any. `None` when
     /// the form has no such field.
     #[serde(default)]
     video_id: Option<String>,
@@ -405,6 +412,9 @@ struct WatchedRow {
     episode: Option<i64>,
     #[serde(default)]
     watched_at: Option<i64>,
+    /// The fixed episode id (`<series>:tvdb:<episode>`) of newer apps.
+    #[serde(default)]
+    video_id: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1353,11 +1363,18 @@ fn watched_key(content_id: &str, season: Option<i64>, episode: Option<i64>) -> V
     key
 }
 
+/// The key of one watched record; with the record's fixed episode id
+/// (`video_id`, newer apps) the RPC deletes exactly that record, not every
+/// record with the same numbers.
 fn watched_delete_key(form: &ItemForm) -> Option<Value> {
     let id = valid_key(&form.content_id)?;
     let season = parse_index(&form.season, MAX_SEASON).ok()?;
     let episode = parse_index(&form.episode, MAX_EPISODE).ok()?;
-    Some(watched_key(&id, season, episode))
+    let mut key = watched_key(&id, season, episode);
+    if let Some(video_id) = form.video_id.as_deref().filter(|v| !v.trim().is_empty()) {
+        key["video_id"] = json!(valid_key(video_id)?);
+    }
+    Some(key)
 }
 
 // ---------------------------------------------------------------------------
@@ -1400,6 +1417,40 @@ fn type_label(t: &'static Texts, content_type: &str) -> String {
         "movie" => t.type_movie.to_owned(),
         "series" => t.type_series.to_owned(),
         other => other.to_owned(),
+    }
+}
+
+/// How a row's episode is shown: for a fixed episode id
+/// (`<series>:tvdb:<episode>`) whose series' `meta` Tivio has cached, its
+/// numbers in Tivio's order and its title
+/// ([`crate::series_meta::cached_episode`], never a network call);
+/// otherwise the stored numbers without a title.
+struct EpisodeShown {
+    label: Option<String>,
+    title: Option<String>,
+}
+
+impl EpisodeShown {
+    fn new(
+        t: &'static Texts,
+        video_id: Option<&str>,
+        season: Option<i64>,
+        episode: Option<i64>,
+    ) -> EpisodeShown {
+        match video_id.and_then(crate::series_meta::cached_episode) {
+            Some(cached) => EpisodeShown {
+                label: episode_label(
+                    t,
+                    Some(i64::from(cached.season)),
+                    Some(i64::from(cached.episode)),
+                ),
+                title: Some(cached.title).filter(|title| !title.trim().is_empty()),
+            },
+            None => EpisodeShown {
+                label: episode_label(t, season, episode),
+                title: None,
+            },
+        }
     }
 }
 
@@ -1700,6 +1751,8 @@ struct ProgressView {
     video_id: String,
     type_label: String,
     episode_label: Option<String>,
+    /// The episode's title from Tivio's cached `meta` ([`EpisodeShown`]).
+    episode_title: Option<String>,
     season: String,
     episode: String,
     clock: String,
@@ -1716,13 +1769,15 @@ impl ProgressView {
         let t = lang.texts();
         let position = row.position.unwrap_or(0);
         let duration = row.duration.unwrap_or(0);
+        let shown = EpisodeShown::new(t, row.video_id.as_deref(), row.season, row.episode);
         ProgressView {
             key: row.progress_key.clone(),
             content_id: row.content_id.clone(),
             content_type: row.content_type.clone(),
             video_id: row.video_id.clone().unwrap_or_default(),
             type_label: type_label(t, &row.content_type),
-            episode_label: episode_label(t, row.season, row.episode),
+            episode_label: shown.label,
+            episode_title: shown.title,
             season: opt_number(row.season),
             episode: opt_number(row.episode),
             clock: format!("{} / {}", format_clock(position), format_clock(duration)),
@@ -1774,8 +1829,12 @@ impl LibraryView {
 
 struct WatchedView {
     content_id: String,
+    /// The stored fixed episode id; empty without one.
+    video_id: String,
     type_label: String,
     episode_label: Option<String>,
+    /// The episode's title from Tivio's cached `meta` ([`EpisodeShown`]).
+    episode_title: Option<String>,
     season: String,
     episode: String,
     watched: String,
@@ -1785,10 +1844,13 @@ struct WatchedView {
 impl WatchedView {
     fn new(row: &WatchedRow, lang: Lang, tz: &TimeZone) -> WatchedView {
         let t = lang.texts();
+        let shown = EpisodeShown::new(t, row.video_id.as_deref(), row.season, row.episode);
         WatchedView {
             content_id: row.content_id.clone(),
+            video_id: row.video_id.clone().unwrap_or_default(),
             type_label: type_label(t, &row.content_type),
-            episode_label: episode_label(t, row.season, row.episode),
+            episode_label: shown.label,
+            episode_title: shown.title,
             season: opt_number(row.season),
             episode: opt_number(row.episode),
             watched: format_opt(tz, lang, row.watched_at),

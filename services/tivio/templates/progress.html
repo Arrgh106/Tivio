@@ -38,7 +38,7 @@
     <div class="min-w-0 flex-1">
       <div class="media-head media-head-wide">
         <h2 id="progress-title-{{ loop.index }}" class="media-title">{{ r.card.heading }}</h2>
-        <p class="media-sub"><span class="media-type">{{ r.type_label }}</span>{% if let Some(label) = r.episode_label %}<span class="media-sep"> · </span><strong class="tabular-nums text-fg">{{ label }}</strong>{% endif %}{% if r.card.has_title %}<span class="media-sep"> · </span><span class="media-id">{{ r.content_id }}</span>{% endif %}</p>
+        <p class="media-sub"><span class="media-type">{{ r.type_label }}</span>{% if let Some(label) = r.episode_label %}<span class="media-sep"> · </span><strong class="tabular-nums text-fg">{{ label }}</strong>{% endif %}{% if let Some(title) = r.episode_title %}<span class="media-sep"> · </span><span class="text-fg">{{ title }}</span>{% endif %}{% if r.card.has_title %}<span class="media-sep"> · </span><span class="media-id">{{ r.content_id }}</span>{% endif %}</p>
       </div>
       {% if !r.card.overview.is_empty() %}
       <p class="media-overview">{{ r.card.overview }}</p>
@@ -57,7 +57,7 @@
 
     <div id="progress-edit-{{ loop.index }}" popover class="dialog">
       <h3 class="dialog-title">{{ t.progress_edit_heading }}</h3>
-      <p class="mt-2 break-words text-sm text-muted"><strong class="text-fg">{{ r.card.heading }}{% if let Some(label) = r.episode_label %} · {{ label }}{% endif %}</strong> · {{ t.progress_edit_text }}</p>
+      <p class="mt-2 break-words text-sm text-muted"><strong class="text-fg">{{ r.card.heading }}{% if let Some(label) = r.episode_label %} · {{ label }}{% endif %}{% if let Some(title) = r.episode_title %} · {{ title }}{% endif %}</strong> · {{ t.progress_edit_text }}</p>
       <form method="post" action="{{ base }}/bearbeiten?profil={{ profil }}" class="mt-5 space-y-4">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="progress_key" value="{{ r.key }}">
@@ -89,7 +89,7 @@
 
     <div id="progress-delete-{{ loop.index }}" popover class="dialog">
       <h3 class="dialog-title">{{ t.progress_delete_heading }}</h3>
-      <p class="mt-2 break-words text-sm text-muted"><strong class="text-fg">{{ r.card.heading }}{% if let Some(label) = r.episode_label %} · {{ label }}{% endif %}</strong> · {{ t.progress_delete_text }}</p>
+      <p class="mt-2 break-words text-sm text-muted"><strong class="text-fg">{{ r.card.heading }}{% if let Some(label) = r.episode_label %} · {{ label }}{% endif %}{% if let Some(title) = r.episode_title %} · {{ title }}{% endif %}</strong> · {{ t.progress_delete_text }}</p>
       <form method="post" action="{{ base }}/loeschen?profil={{ profil }}" class="mt-5 flex justify-end gap-2">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="progress_key" value="{{ r.key }}">

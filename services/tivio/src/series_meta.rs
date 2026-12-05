@@ -237,6 +237,54 @@ pub fn cached_for(series_key: &SeriesKey, tvdb_lang: &str) -> Option<Duration> {
     with_cache(&META, |c| c.remaining(&key, Instant::now()))
 }
 
+/// An episode as the cached list of its series shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedEpisode {
+    pub title: String,
+    /// Season and number in the order the list uses.
+    pub season: u32,
+    pub episode: u32,
+}
+
+/// The series and TVDB episode of a fixed episode id ([`video_id`]):
+/// `tt0118480:tvdb:7497869`, `tvdb:72449:tvdb:7497869`; anything else is
+/// `None`.
+pub fn parse_video_id(id: &str) -> Option<(SeriesKey, u64)> {
+    let (series, episode) = id.rsplit_once(":tvdb:")?;
+    if episode.is_empty() || episode.len() > 12 || !episode.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let episode = episode.parse::<u64>().ok().filter(|n| *n > 0)?;
+    Some((SeriesKey::parse(series)?, episode))
+}
+
+/// Title and numbers of the episode with the fixed id `video_id`, from a
+/// list already cached only: never asks TVDB or the database (for the
+/// Gesehen/Fortschritt pages). `None` for other ids, an episode the list
+/// does not have and when no list of the series (in that id form) is
+/// cached. With lists in several languages cached (Root changed the
+/// language within a day), the first in [`LANGS`] order wins.
+pub fn cached_episode(video_id: &str) -> Option<CachedEpisode> {
+    let (series_key, tvdb_episode) = parse_video_id(video_id)?;
+    let id = series_key.as_id();
+    let now = Instant::now();
+    let built = with_cache(&META, |c| {
+        LANGS.iter().find_map(|(_, lang)| {
+            c.get(&(id.clone(), *lang), now)
+                .and_then(|cached| cached.result.ok())
+        })
+    })?;
+    let videos = built.meta["meta"]["videos"].as_array()?;
+    let video = videos
+        .iter()
+        .find(|v| v["tvdb_id"].as_u64() == Some(tvdb_episode))?;
+    Some(CachedEpisode {
+        title: video["title"].as_str()?.to_owned(),
+        season: u32::try_from(video["season"].as_u64()?).ok()?,
+        episode: u32::try_from(video["episode"].as_u64()?).ok()?,
+    })
+}
+
 /// How much longer the availability of a series for `profile` stays
 /// cached; `None` when it is not (for checks and tests).
 pub fn available_cached_for(tvdb_series: u64, profile: ProfileRef) -> Option<Duration> {

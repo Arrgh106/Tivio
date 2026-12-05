@@ -1159,4 +1159,171 @@ ROLLBACK;
 SQL
 ok "Reihenfolge je Serie"
 
+# 16. Gesehen mit Folgen-Kennung (migration 30): watched_items and
+#     watched_item_events carry a nullable video_id; an episode with a
+#     video_id is unique per (user, profile, content_id, video_id), one
+#     without it per numbers as before; the RPCs take and return it with
+#     unchanged arguments (video_id last in results) and the same security
+#     settings (SECURITY DEFINER, pinned search_path, no PUBLIC/anon).
+cols=$(psql_admin -Atc "select count(*) from information_schema.columns where table_schema = 'public' and table_name in ('watched_items','watched_item_events') and column_name = 'video_id' and data_type = 'text' and is_nullable = 'YES'")
+[ "$cols" = "2" ] || fail "expected nullable text video_id in watched_items and watched_item_events, got $cols"
+psql_admin -q >/dev/null <<'SQL'
+DO $$
+DECLARE
+  v_fn regprocedure;
+BEGIN
+  IF pg_get_function_result('public.sync_pull_watched_items_delta(integer,bigint,integer)'::regprocedure)
+       <> 'TABLE(event_id bigint, operation text, content_id text, content_type text, title text, season integer, episode integer, watched_at bigint, video_id text)' THEN
+    RAISE EXCEPTION 'FAIL sync_pull_watched_items_delta result: %',
+      pg_get_function_result('public.sync_pull_watched_items_delta(integer,bigint,integer)'::regprocedure);
+  END IF;
+  IF pg_get_function_result('public.sync_pull_watched_items(integer,integer,integer)'::regprocedure)
+       <> 'SETOF watched_items' THEN
+    RAISE EXCEPTION 'FAIL sync_pull_watched_items no longer returns SETOF watched_items';
+  END IF;
+  IF (SELECT pronargdefaults FROM pg_proc WHERE oid = 'public.sync_pull_watched_items_delta(integer,bigint,integer)'::regprocedure) <> 3
+     OR (SELECT pronargdefaults FROM pg_proc WHERE oid = 'public.sync_pull_watched_items(integer,integer,integer)'::regprocedure) <> 3
+     OR (SELECT pronargdefaults FROM pg_proc WHERE oid = 'public.sync_push_watched_items(jsonb,integer)'::regprocedure) <> 1
+     OR (SELECT pronargdefaults FROM pg_proc WHERE oid = 'public.sync_delete_watched_items(jsonb,integer)'::regprocedure) <> 1 THEN
+    RAISE EXCEPTION 'FAIL watched RPC defaults changed';
+  END IF;
+  FOREACH v_fn IN ARRAY ARRAY[
+    'public.sync_push_watched_items(jsonb,integer)',
+    'public.sync_push_watched_items(jsonb,integer,text)',
+    'public.sync_pull_watched_items(integer,integer,integer)',
+    'public.sync_pull_watched_items_delta(integer,bigint,integer)',
+    'public.sync_delete_watched_items(jsonb,integer)',
+    'public.sync_delete_watched_items(jsonb,integer,text)',
+    'public.sync_push_watch_progress(jsonb,integer)'
+  ]::regprocedure[] LOOP
+    IF NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_fn) THEN
+      RAISE EXCEPTION 'FAIL % is not SECURITY DEFINER', v_fn;
+    END IF;
+    IF (SELECT proconfig FROM pg_proc WHERE oid = v_fn)
+         IS DISTINCT FROM ARRAY['search_path=pg_catalog, public, auth, extensions, pg_temp'] THEN
+      RAISE EXCEPTION 'FAIL % search_path: %', v_fn, (SELECT proconfig FROM pg_proc WHERE oid = v_fn);
+    END IF;
+    IF has_function_privilege('anon', v_fn, 'EXECUTE')
+       OR (SELECT proacl FROM pg_proc WHERE oid = v_fn) IS NULL
+       OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = v_fn AND a.grantee = 0) THEN
+      RAISE EXCEPTION 'FAIL % executable by PUBLIC or anon', v_fn;
+    END IF;
+    IF NOT has_function_privilege('authenticated', v_fn, 'EXECUTE')
+       OR NOT has_function_privilege('service_role', v_fn, 'EXECUTE')
+       OR NOT has_function_privilege('postgres', v_fn, 'EXECUTE') THEN
+      RAISE EXCEPTION 'FAIL % lost its grants', v_fn;
+    END IF;
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'idx_watched_items_unique'
+                   AND indexdef LIKE 'CREATE UNIQUE INDEX % WHERE (video_id IS NULL)') THEN
+    RAISE EXCEPTION 'FAIL idx_watched_items_unique is not limited to rows without video_id';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'idx_watched_items_video'
+                   AND indexdef = 'CREATE UNIQUE INDEX idx_watched_items_video ON public.watched_items USING btree (user_id, profile_id, content_id, video_id) WHERE (video_id IS NOT NULL)') THEN
+    RAISE EXCEPTION 'FAIL idx_watched_items_video missing or different';
+  END IF;
+END $$;
+SQL
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-0000000000f6', 'tivio-f6@example.test');
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000f6', true);
+SET LOCAL ROLE authenticated;
+
+-- push_without_video_id_like_before: an old app's push, twice; one row per
+-- numbers, the latest time wins, video_id stays NULL in rows and events
+-- (an empty video_id counts as none).
+SELECT public.sync_push_watched_items('[{"content_id":"tt0903747","content_type":"series","title":"BB","season":1,"episode":2,"watched_at":100}]'::jsonb, 1);
+SELECT public.sync_push_watched_items('[{"content_id":"tt0903747","content_type":"series","title":"BB","season":1,"episode":2,"watched_at":200},
+                                        {"content_id":"tt0903747","content_type":"series","title":"BB","season":1,"episode":2,"watched_at":150},
+                                        {"content_id":"tt0903747","content_type":"series","title":"BB","season":1,"episode":2,"video_id":""}]'::jsonb, 1);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1) WHERE content_id = 'tt0903747') <> 1 THEN
+    RAISE EXCEPTION 'FAIL push_without_video_id_like_before: expected one row';
+  END IF;
+  IF (SELECT watched_at FROM public.sync_pull_watched_items(1) WHERE content_id = 'tt0903747') <> 200
+     OR (SELECT video_id FROM public.sync_pull_watched_items(1) WHERE content_id = 'tt0903747') IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL push_without_video_id_like_before: row changed differently than before';
+  END IF;
+  IF (SELECT count(*) FROM public.sync_pull_watched_items_delta(1, 0, 1000) WHERE content_id = 'tt0903747') <> 2
+     OR EXISTS (SELECT 1 FROM public.sync_pull_watched_items_delta(1, 0, 1000) WHERE content_id = 'tt0903747' AND video_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'FAIL push_without_video_id_like_before: events differ';
+  END IF;
+END $$;
+
+-- push_with_video_id_roundtrips: video_id comes back from pull and delta; a
+-- second push of the same video_id updates that row (numbers included).
+SELECT public.sync_push_watched_items('[{"content_id":"tt0118480","content_type":"series","season":1,"episode":1,"watched_at":100,"video_id":"tt0118480:tvdb:7497869"}]'::jsonb, 1);
+SELECT public.sync_push_watched_items('[{"content_id":"tt0118480","content_type":"series","season":1,"episode":2,"watched_at":300,"video_id":"tt0118480:tvdb:7497869"}]'::jsonb, 1);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1)
+        WHERE content_id = 'tt0118480' AND video_id = 'tt0118480:tvdb:7497869'
+          AND season = 1 AND episode = 2 AND watched_at = 300) <> 1
+     OR (SELECT count(*) FROM public.sync_pull_watched_items(1) WHERE content_id = 'tt0118480') <> 1 THEN
+    RAISE EXCEPTION 'FAIL push_with_video_id_roundtrips: pull';
+  END IF;
+  IF (SELECT count(*) FROM public.sync_pull_watched_items_delta(1, 0, 1000)
+        WHERE content_id = 'tt0118480' AND video_id = 'tt0118480:tvdb:7497869') <> 2 THEN
+    RAISE EXCEPTION 'FAIL push_with_video_id_roundtrips: delta';
+  END IF;
+END $$;
+
+-- two_episodes_same_numbers_different_video_id_both_kept: the same numbers
+-- in two orders are two episodes; a row without video_id stays a third.
+SELECT public.sync_push_watched_items('[{"content_id":"tt0118480","content_type":"series","season":1,"episode":2,"watched_at":400,"video_id":"tt0118480:tvdb:85751"},
+                                        {"content_id":"tt0118480","content_type":"series","season":1,"episode":2,"watched_at":400}]'::jsonb, 1);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1)
+        WHERE content_id = 'tt0118480' AND season = 1 AND episode = 2) <> 3 THEN
+    RAISE EXCEPTION 'FAIL two_episodes_same_numbers_different_video_id_both_kept';
+  END IF;
+END $$;
+
+-- Deleting with video_id removes exactly that row and names it in the
+-- event; deleting by numbers works as before.
+SELECT public.sync_delete_watched_items('[{"content_id":"tt0118480","season":1,"episode":2,"video_id":"tt0118480:tvdb:85751"}]'::jsonb, 1);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1) WHERE content_id = 'tt0118480') <> 2
+     OR EXISTS (SELECT 1 FROM public.sync_pull_watched_items(1) WHERE video_id = 'tt0118480:tvdb:85751') THEN
+    RAISE EXCEPTION 'FAIL delete with video_id';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.sync_pull_watched_items_delta(1, 0, 1000)
+                   WHERE operation = 'delete' AND video_id = 'tt0118480:tvdb:85751') THEN
+    RAISE EXCEPTION 'FAIL delete event without video_id';
+  END IF;
+END $$;
+SELECT public.sync_delete_watched_items('[{"content_id":"tt0903747","season":1,"episode":2}]'::jsonb, 1);
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.sync_pull_watched_items(1) WHERE content_id = 'tt0903747') THEN
+    RAISE EXCEPTION 'FAIL delete by numbers';
+  END IF;
+END $$;
+
+-- Watch progress past 90 % still marks the episode watched (its conflict
+-- target follows the new index), twice without error; an episode already
+-- watched with a video_id gets no second row.
+SELECT public.sync_push_watch_progress('[{"content_id":"tt0944947","content_type":"series","video_id":"tt0944947:1:1","season":1,"episode":1,"position":3500000,"duration":3600000,"last_watched":1795000000000}]'::jsonb, 1);
+SELECT public.sync_push_watch_progress('[{"content_id":"tt0944947","content_type":"series","video_id":"tt0944947:1:1","season":1,"episode":1,"position":3550000,"duration":3600000,"last_watched":1795000100000}]'::jsonb, 1);
+SELECT public.sync_push_watched_items('[{"content_id":"tt7777777","content_type":"series","season":1,"episode":1,"watched_at":100,"video_id":"tt7777777:tvdb:1"}]'::jsonb, 1);
+SELECT public.sync_push_watch_progress('[{"content_id":"tt7777777","content_type":"series","video_id":"tt7777777:tvdb:1","season":1,"episode":1,"position":3500000,"duration":3600000,"last_watched":1795000000000}]'::jsonb, 1);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1) WHERE content_id = 'tt0944947' AND video_id IS NULL) <> 1 THEN
+    RAISE EXCEPTION 'FAIL watch progress no longer marks watched';
+  END IF;
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1) WHERE content_id = 'tt7777777') <> 1 THEN
+    RAISE EXCEPTION 'FAIL watch progress added a second row for an episode watched with video_id';
+  END IF;
+END $$;
+RESET ROLE;
+ROLLBACK;
+SQL
+ok "Gesehen mit Folgen-Kennung"
+
 echo "tivio schema checks passed"

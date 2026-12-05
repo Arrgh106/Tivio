@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, Source, SourceType};
 use tivio::series_meta::{
-    FAILURE_TTL, SeriesKey, available_cached_for, cached_for, forget_key, video_id,
+    CachedEpisode, FAILURE_TTL, SeriesKey, available_cached_for, cached_episode, cached_for,
+    forget_key, video_id,
 };
 use tivio::tivio_keys::{self, TVDB_APIKEY, TVDB_PIN};
 use tower::ServiceExt;
@@ -544,6 +545,57 @@ async fn meta_sg1_dvd_order() {
         by_tvdb["meta"]["videos"][0]["id"],
         "tvdb:72449:tvdb:7497869"
     );
+}
+
+/// The lookup of the Gesehen/Fortschritt pages: title and numbers (in the
+/// order shown) of a fixed id from the cached list only. Before the meta
+/// there is none, and TVDB is never asked.
+#[tokio::test]
+async fn cached_episode_reads_the_cached_list_only() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let jelly = jellyfin(&dvd_library()).await;
+    let Some(s) = setup("cached_episode_reads_the_cached_list_only", &tvdb, &jelly).await else {
+        return;
+    };
+    forget_key(&SeriesKey::Imdb(SG1_IMDB.into()));
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    assert_eq!(cached_episode("tt0118480:tvdb:85752"), None);
+    assert!(tvdb.received_requests().await.unwrap().is_empty());
+    let (status, _) = meta(&s.app, &s.key, SG1_IMDB).await;
+    set_tvdb_key(&s.pool, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let calls = tvdb.received_requests().await.unwrap().len();
+
+    // DVD order: "Der Feind in seinem Körper" is S1E2 (aired S1E3).
+    assert_eq!(
+        cached_episode("tt0118480:tvdb:85752"),
+        Some(CachedEpisode {
+            title: "Der Feind in seinem Körper".into(),
+            season: 1,
+            episode: 2,
+        })
+    );
+    assert_eq!(
+        cached_episode(&video_id(&SeriesKey::Imdb(SG1_IMDB.into()), PILOT_DVD))
+            .map(|e| (e.title, e.season, e.episode)),
+        Some(("Das Tor zum Universum".to_owned(), 1, 1))
+    );
+    // Not in the list, a form not built (cached), other ids.
+    for none in [
+        "tt0118480:tvdb:1",
+        "tvdb:72449:tvdb:85752",
+        "",
+        "tt0118480",
+        "tt0118480:1:3",
+        "tt0118480:tvdb:",
+        "tt0118480:tvdb:x",
+        "tt0118480:tvdb:85752:1",
+        "tmdb:4629:tvdb:85752",
+    ] {
+        assert_eq!(cached_episode(none), None, "{none:?}");
+    }
+    assert_eq!(tvdb.received_requests().await.unwrap().len(), calls);
 }
 
 /// Root sets aired order: the next meta follows at once (the cached answer
