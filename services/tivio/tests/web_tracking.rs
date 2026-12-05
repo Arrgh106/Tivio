@@ -467,6 +467,38 @@ async fn services_sends_root_to_its_start_page() {
 // Anzeige
 // ---------------------------------------------------------------------------
 
+/// No save/discard buttons or badge in the page head; the bar saves and
+/// resets; without script one save button sits in a `<noscript>` in the form.
+fn assert_saving_only_through_the_bar(html: &str) {
+    let start = html.find(r#"<div class="page-head">"#).expect("page head");
+    let actions = start
+        + html[start..]
+            .find(r#"id="settings-actions""#)
+            .expect("actions");
+    let end = actions + html[actions..].find("</div>").expect("head end");
+    let head = &html[start..end];
+    assert!(!head.contains("<button"), "{head}");
+    assert!(!head.contains("Verwerfen"), "{head}");
+    assert!(!head.contains("data-unsaved-badge"), "{head}");
+    assert!(!html.contains("data-unsaved-discard"), "{html}");
+    let bar = &html[html.find("data-unsaved-bar").expect("bar")..];
+    assert!(
+        bar.contains(r#"<button type="submit" form="settings-form""#),
+        "{bar}"
+    );
+    assert!(bar.contains("data-unsaved-reset"), "{bar}");
+    let form = &html[html.find(r#"<form id="settings-form""#).unwrap()..];
+    let form = &form[..form.find("</form>").unwrap()];
+    let noscript = &form[form.find("<noscript>").expect("noscript save")..];
+    let noscript = &noscript[..noscript.find("</noscript>").unwrap()];
+    assert!(
+        noscript.contains(r#"<button type="submit" class="btn-primary">Speichern</button>"#),
+        "{noscript}"
+    );
+    let outside = form.replace(noscript, "");
+    assert!(!outside.contains(r#"type="submit""#), "{outside}");
+}
+
 #[tokio::test]
 async fn tracking_page() {
     let Some(s) = setup("tracking_page").await else {
@@ -482,6 +514,7 @@ async fn tracking_page() {
         html.contains(r#"<h1 class="page-title">Tracking</h1>"#),
         "{html}"
     );
+    assert_saving_only_through_the_bar(&html);
     for id in [
         "trakt_library_source",
         "trakt_days_cap",
@@ -1204,5 +1237,8 @@ async fn nothing_written_is_not_reported_saved() {
     assert!(!html.contains("Gespeichert."), "{html}");
     let row = setting_row(&html, "trakt_library_source");
     assert!(row.contains(r#"value="TRAKT" checked"#), "{row}");
+    // The refused values are unsaved: the bar shows from the start.
+    assert!(html.contains("data-unsaved-initial=\"1\""), "{html}");
+    assert_saving_only_through_the_bar(&html);
     s.gateway.verify().await;
 }

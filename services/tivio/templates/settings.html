@@ -6,18 +6,7 @@
     <p class="page-meta">{{ t.settings_updated }} {{ updated }}</p>
   </div>
   <div id="settings-actions" class="page-actions justify-end">
-    {% if !sections.is_empty() %}
-    <span class="unsaved-badge" data-unsaved-badge data-one="{{ t.settings_unsaved_badge_one }}" data-many="{{ t.settings_unsaved_badge_many }}" role="status" hidden></span>
-    {% endif %}
     <a href="{{ reload }}" class="btn">{{ t.sync_refresh }}</a>
-    {% if edited %}
-    <a href="{{ reload }}" class="btn" data-unsaved-discard>{{ t.settings_discard }}</a>
-    {% else if !sections.is_empty() %}
-    <button type="reset" form="settings-form" class="btn">{{ t.settings_discard }}</button>
-    {% endif %}
-    {% if !sections.is_empty() %}
-    <button type="submit" form="settings-form" class="btn-primary">{{ t.save }}</button>
-    {% endif %}
   </div>
 </div>
 
@@ -86,9 +75,11 @@
     </div>
   </section>
   {% endfor %}
-  <div class="flex justify-end">
-    <button type="submit" class="btn-primary">{{ t.save }}</button>
-  </div>
+  <noscript>
+    <div class="flex justify-end">
+      <button type="submit" class="btn-primary">{{ t.save }}</button>
+    </div>
+  </noscript>
 </form>
 <div class="unsaved-bar" data-unsaved-bar hidden>
   <span class="unsaved-bar-count" data-unsaved-count aria-hidden="true"></span>

@@ -342,6 +342,49 @@ fn pairs<'a>(fields: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str
 // Anzeige
 // ---------------------------------------------------------------------------
 
+/// No save/discard buttons or badge in the page head; the bar saves and
+/// resets; without script one save button sits in a `<noscript>` in the form.
+fn assert_saving_only_through_the_bar(html: &str) {
+    let start = html.find(r#"<div class="page-head">"#).expect("page head");
+    let actions = start
+        + html[start..]
+            .find(r#"id="settings-actions""#)
+            .expect("actions");
+    let end = actions + html[actions..].find("</div>").expect("head end");
+    let head = &html[start..end];
+    assert!(!head.contains("<button"), "{head}");
+    assert!(!head.contains("Verwerfen"), "{head}");
+    assert!(!head.contains("data-unsaved-badge"), "{head}");
+    assert!(!html.contains("data-unsaved-discard"), "{html}");
+    let bar = &html[html.find("data-unsaved-bar").expect("bar")..];
+    assert!(
+        bar.contains(r#"<button type="submit" form="settings-form""#),
+        "{bar}"
+    );
+    assert!(bar.contains("data-unsaved-reset"), "{bar}");
+    let form = &html[html.find(r#"<form id="settings-form""#).unwrap()..];
+    let form = &form[..form.find("</form>").unwrap()];
+    let noscript = &form[form.find("<noscript>").expect("noscript save")..];
+    let noscript = &noscript[..noscript.find("</noscript>").unwrap()];
+    assert!(
+        noscript.contains(r#"<button type="submit" class="btn-primary">Speichern</button>"#),
+        "{noscript}"
+    );
+    let outside = form.replace(noscript, "");
+    assert!(!outside.contains(r#"type="submit""#), "{outside}");
+}
+
+#[tokio::test]
+async fn mobile_page_saves_only_through_the_bar() {
+    let Some(s) = setup("mobile_page_saves_only_through_the_bar").await else {
+        return;
+    };
+    s.profiles().await;
+    s.blob("mobile", 2, Some(mobile_blob())).await;
+    let html = body_text(s.send(s.b.get(&format!("{MOBILE}?profil=2"))).await).await;
+    assert_saving_only_through_the_bar(&html);
+}
+
 #[tokio::test]
 async fn tv_page_shows_categories_and_stored_values() {
     let Some(s) = setup("tv_page_shows_categories_and_stored_values").await else {
@@ -402,11 +445,8 @@ async fn tv_page_shows_categories_and_stored_values() {
     assert!(!theme.contains("data-show-if"), "{theme}");
     assert!(!theme.contains(" hidden>"), "{theme}");
     assert!(html.contains(r#"name="stand" value="2026-11-27T19:17:38.512345+00:00""#));
-    assert!(
-        html.contains("Neu laden") && html.contains("Verwerfen"),
-        "{html}"
-    );
-    assert!(html.contains(">Speichern<"), "{html}");
+    assert!(html.contains("Neu laden"), "{html}");
+    assert_saving_only_through_the_bar(&html);
     assert!(!html.contains("profile-chip"), "{html}");
     // The cards in two columns (side by side on wide screens), in order:
     // every card in one of them, the first column not empty.
@@ -1193,12 +1233,7 @@ async fn search_is_live_and_unsaved_changes_are_marked() {
     ] {
         assert!(html.contains(id), "{id}");
     }
-    assert!(
-        html.contains(
-            r#"data-one="1 ungespeicherte Änderung" data-many="{n} ungespeicherte Änderungen""#
-        ),
-        "{html}"
-    );
+    assert!(!html.contains("data-unsaved-badge"), "{html}");
     let bar = &html[html.find("data-unsaved-bar").unwrap()..];
     assert!(bar.contains("Ungespeicherte Einstellungen"), "{bar}");
     assert!(
@@ -1656,6 +1691,7 @@ async fn repeated_conflict_keeps_the_edits() {
         "{html}"
     );
     assert!(html.contains("data-unsaved-reset data-reload="), "{html}");
+    assert_saving_only_through_the_bar(&html);
     // Read for the page, then again after each refused try but the last.
     assert_eq!(s.pulls().await, 3);
     s.gateway.verify().await;
