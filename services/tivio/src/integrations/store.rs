@@ -18,7 +18,7 @@ use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::decide::{self, KeyStandard, RemovedKey, Standards, key_hash};
+use super::decide::{self, KeyStandard, RemovedKey, Standards, ValueStandard, key_hash};
 use crate::crypto;
 use crate::db::Error;
 use crate::settings_schema::{self as schema, Platform, services};
@@ -86,16 +86,11 @@ pub async fn load(db: &PgPool, secret: &[u8; 32]) -> Result<Standards, Error> {
             },
         );
     }
-    let versions = values
-        .iter()
-        .map(|(id, _, version)| (id.clone(), *version))
-        .collect();
     Ok(Standards {
         values: values
             .into_iter()
-            .map(|(id, value, _)| (id, value))
+            .map(|(id, value, version)| (id, ValueStandard { value, version }))
             .collect(),
-        versions,
         keys,
         removed_keys,
     })

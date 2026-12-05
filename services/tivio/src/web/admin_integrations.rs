@@ -162,7 +162,7 @@ fn shown_text(s: &ServiceSetting, standards: &Standards, shown: &Shown) -> Strin
             .copied()
             .unwrap_or("")
             .to_owned(),
-        _ => form_text(s, standards.values.get(s.id)),
+        _ => form_text(s, standards.value(s.id)),
     }
 }
 
@@ -889,7 +889,7 @@ async fn save(
                 }
                 let input = submitted.inputs(s.id).last().copied().unwrap_or("");
                 match parse_standard(s, input) {
-                    Ok(value) if value.as_ref() != standards.values.get(s.id) => {
+                    Ok(value) if value.as_ref() != standards.value(s.id) => {
                         values.push((s.id.to_owned(), value));
                     }
                     Ok(_) => {}

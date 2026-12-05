@@ -153,13 +153,14 @@ impl AppState {
         });
     }
 
-    /// Starts the integrations task: distributes Root's standards now and
-    /// every [`integrations::reconcile::INTEGRATIONS_EVERY`]
+    /// Starts the integrations task: delivers Root's changes now and every
+    /// [`integrations::reconcile::INTEGRATIONS_EVERY`]
     /// ([`integrations::reconcile::run_once`]), so new profiles and device
     /// states get them shortly after the app's first sync. A failed round
     /// is logged (counts and error class only) and the next one tries
     /// again. Ends with [`AppState::stop_integrations`], also in the middle
-    /// of a round (what was written is booked or rebooked next time).
+    /// of a round (what was written and not yet remembered as delivered is
+    /// delivered again next time; an equal value is not written twice).
     pub fn spawn_integrations(&self) {
         let state = self.clone();
         let mut stop = self.integrations_stop.subscribe();

@@ -222,11 +222,14 @@ impl Ctx {
         .unwrap();
     }
 
-    /// A TV device state that existed before the introduction (seen).
-    async fn existing_tv(&self, user: UserId, profile: i32, blob: &Value) {
+    /// The TV app of the profile pushes `blob` (insert or overwrite,
+    /// unguarded).
+    async fn app_tv(&self, user: UserId, profile: i32, blob: &Value) {
         sqlx::query(
             "INSERT INTO public.profile_settings_blobs (user_id, profile_id, platform, settings_json)
-             VALUES ($1, $2, 'tv', $3)",
+             VALUES ($1, $2, 'tv', $3)
+             ON CONFLICT (user_id, profile_id, platform)
+             DO UPDATE SET settings_json = excluded.settings_json, updated_at = clock_timestamp()",
         )
         .bind(user)
         .bind(profile)
@@ -234,12 +237,6 @@ impl Ctx {
         .execute(&self.admin)
         .await
         .unwrap();
-        sqlx::query("SELECT tivio.integration_mark_seen($1, $2, 'tv')")
-            .bind(user)
-            .bind(profile)
-            .execute(&self.pool)
-            .await
-            .unwrap();
     }
 
     async fn tv_language(&self, user: UserId, profile: i32) -> Option<Value> {
@@ -417,8 +414,8 @@ async fn save_sets_and_unsets_standards() {
     let location = location.unwrap();
     assert!(location.starts_with(PAGE), "{location}");
     let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
-    assert_eq!(standards.values.get("tmdb_language"), Some(&json!("de")));
-    assert_eq!(standards.values.get("tmdb_enabled"), Some(&json!(false)));
+    assert_eq!(standards.value("tmdb_language"), Some(&json!("de")));
+    assert_eq!(standards.value("tmdb_enabled"), Some(&json!(false)));
     assert_eq!(standards.values.len(), 2, "{:?}", standards.values);
     // Distributed right after saving.
     assert_eq!(ctx.tv_language(user, 1).await, Some(json!("de")));
@@ -434,8 +431,8 @@ async fn save_sets_and_unsets_standards() {
     let (status, _, _) = ctx.save(&[("f:tmdb_language", "-")]).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
-    assert_eq!(standards.values.get("tmdb_language"), None);
-    assert_eq!(standards.values.get("tmdb_enabled"), Some(&json!(false)));
+    assert_eq!(standards.value("tmdb_language"), None);
+    assert_eq!(standards.value("tmdb_enabled"), Some(&json!(false)));
     assert_eq!(ctx.tv_language(user, 1).await, Some(json!("de")));
 
     // An invalid value is refused and nothing is stored.
@@ -447,9 +444,9 @@ async fn save_sets_and_unsets_standards() {
     let (status, _, _) = ctx.save(&[("f:mdblist_enabled", "ja")]).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
-    assert_eq!(standards.values.get("tmdb_language"), None);
-    assert_eq!(standards.values.get("tmdb_enabled"), Some(&json!(false)));
-    assert_eq!(standards.values.get("mdblist_enabled"), None);
+    assert_eq!(standards.value("tmdb_language"), None);
+    assert_eq!(standards.value("tmdb_enabled"), Some(&json!(false)));
+    assert_eq!(standards.value("mdblist_enabled"), None);
 
     // One audit entry per save, with the changed values.
     let audit = ctx.audit().await;
@@ -718,13 +715,14 @@ async fn deviations_and_reset() {
     let (a, email_a) = ctx.user().await;
     let (b, email_b) = ctx.user().await;
     ctx.profile(a, 2, "Kinder").await;
-    // Own languages from before the introduction.
-    ctx.existing_tv(a, 2, &tv(&[(LANG, json!("it"))])).await;
-    ctx.existing_tv(b, 1, &tv(&[(LANG, json!("fr"))])).await;
-
+    ctx.app_tv(a, 2, &tv(&[(LANG, json!("en"))])).await;
+    ctx.app_tv(b, 1, &tv(&[(LANG, json!("en"))])).await;
+    // Root's save reaches them; afterwards the apps pick own languages.
     let (status, _, _) = ctx.save(&[("f:tmdb_language", "de")]).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    assert_eq!(ctx.tv_language(a, 2).await, Some(json!("it")));
+    assert_eq!(ctx.tv_language(a, 2).await, Some(json!("de")));
+    ctx.app_tv(a, 2, &tv(&[(LANG, json!("it"))])).await;
+    ctx.app_tv(b, 1, &tv(&[(LANG, json!("fr"))])).await;
 
     let html = ctx.page().await;
     let section = &html[html.find("data-deviations").expect("deviations")..];
@@ -1475,8 +1473,8 @@ async fn switches_are_three_radio_buttons() {
     let (status, _, _) = ctx.save(&[("f:tmdb_enabled", app.as_str())]).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
-    assert_eq!(standards.values.get("tmdb_enabled"), None);
-    assert_eq!(standards.values.get("mdblist_enabled"), Some(&json!(false)));
+    assert_eq!(standards.value("tmdb_enabled"), None);
+    assert_eq!(standards.value("mdblist_enabled"), Some(&json!(false)));
     let audit = ctx.audit().await;
     let last = audit
         .iter()
@@ -1556,10 +1554,13 @@ async fn deviations_tab_counts_profiles() {
     let (a, email_a) = ctx.user().await;
     let (b, _) = ctx.user().await;
     ctx.profile(a, 2, "Kinder").await;
-    ctx.existing_tv(a, 2, &tv(&[(LANG, json!("it"))])).await;
-    ctx.existing_tv(b, 1, &tv(&[(LANG, json!("fr"))])).await;
+    ctx.app_tv(a, 2, &tv(&[(LANG, json!("en"))])).await;
+    ctx.app_tv(b, 1, &tv(&[(LANG, json!("en"))])).await;
     let (status, _, _) = ctx.save(&[("f:tmdb_language", "de")]).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
+    // Afterwards the apps pick own languages.
+    ctx.app_tv(a, 2, &tv(&[(LANG, json!("it"))])).await;
+    ctx.app_tv(b, 1, &tv(&[(LANG, json!("fr"))])).await;
 
     let html = ctx.page().await;
     let tabs = tab_bar(&html);

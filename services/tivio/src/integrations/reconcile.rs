@@ -1,21 +1,22 @@
-//! The reconciler: distributes Root's standards to every profile of every
-//! account that follows them ([`run_once`], at start and every
-//! [`INTEGRATIONS_EVERY`], see [`crate::AppState::spawn_integrations`]),
-//! lists the profiles that keep their own values ([`deviations`]) and puts
-//! the standards back on request ([`reset`]).
+//! The reconciler ("wer zuletzt ändert, gewinnt"): delivers every Root
+//! change to every profile of every account once ([`run_once`], at start
+//! and every [`INTEGRATIONS_EVERY`], see
+//! [`crate::AppState::spawn_integrations`]), lists the profiles whose
+//! values differ from the standards now ([`deviations`]) and delivers the
+//! standards again on request ([`reset`]). The rules are in [`super::decide`].
 //!
 //! Per profile first the access keys (they need no device state), then each
 //! device state: [`plan_blob`] → `integration_write_blob`, guarded by the
-//! `updated_at` read (an app writing in between is a conflict, retried in
-//! the next round; the state is then still new or unchanged) →
-//! `integration_record` → `integration_mark_seen`.
+//! `updated_at` read (an app writing in between is a conflict: nothing is
+//! remembered, the next round tries again) → `integration_deliver` →
+//! `integration_mark_seen`.
 //!
 //! Access keys still mirrored in a device state (older apps; the dashboard
 //! moves them into credential rows when it saves) are left untouched: the
 //! written state keeps them exactly ([`plan_blob`] changes only the
 //! integration settings). Where a profile has no credential row for a
-//! provider, its mirrored key counts as its stored key, so an own key only
-//! mirrored there is not replaced by the standard.
+//! provider, its mirrored key counts as its key when comparing with the
+//! standard.
 //!
 //! Rounds ([`run_once`], [`reset`]) run one at a time in this process
 //! ([`lock_rounds`]) and read the standards only once they hold the turn:
@@ -27,7 +28,7 @@
 //!
 //! Logs carry counts only, never values or keys.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -35,8 +36,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::decide::{
-    DEFAULT_GRACE, DeviceLedger, KeyAction, Standards, key_hash, plan_blob, plan_key,
-    plan_key_removed,
+    Delivered, KeyAction, Standards, differing, key_hash, plan_blob, plan_key, plan_key_removed,
 };
 use super::store;
 use crate::db::Error;
@@ -58,7 +58,7 @@ pub struct Report {
     pub keys_deleted: usize,
 }
 
-/// A profile keeping own values that differ from the standards.
+/// A profile whose values differ from the standards now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deviation {
     pub user_id: Uuid,
@@ -134,74 +134,43 @@ async fn read_world(db: &PgPool, secret: &[u8; 32]) -> Result<World, Error> {
     })
 }
 
-/// What Tivio distributed to one profile.
-#[derive(Default)]
-struct Ledger {
-    /// Per device.
-    blobs: HashMap<&'static str, DeviceLedger>,
-    /// Per provider: key hashes.
-    keys: HashMap<String, HashSet<String>>,
-}
-
-impl Ledger {
-    fn blob(&self, platform: Platform) -> &DeviceLedger {
-        static EMPTY: std::sync::LazyLock<DeviceLedger> =
-            std::sync::LazyLock::new(DeviceLedger::default);
-        self.blobs.get(platform.rpc_name()).unwrap_or(&EMPTY)
-    }
-
-    fn key(&self, provider: &str) -> &HashSet<String> {
-        static EMPTY: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(HashSet::new);
-        self.keys.get(provider).unwrap_or(&EMPTY)
-    }
-}
-
-/// The state of one profile: ledger and the hashes of its stored keys.
+/// The state of one profile: what Tivio delivered there and the hashes of
+/// its stored keys.
 struct ProfileState {
-    ledger: Ledger,
+    /// Platform (`tv`, `mobile`, `keys`) → versions delivered.
+    delivered: HashMap<String, Delivered>,
     /// (provider, field) → [`key_hash`] of the credential row's key.
     stored_keys: HashMap<(String, String), String>,
 }
 
 async fn profile_state(db: &PgPool, user: Uuid, profile: i32) -> Result<ProfileState, Error> {
-    // Database clock, the one the times come from. settled: first recorded
-    // more than DEFAULT_GRACE ago; recent: last recorded within it; last:
-    // the entry recorded last for its setting and device.
-    let rows: Vec<(String, String, String, bool, bool, bool)> = sqlx::query_as(
-        "SELECT platform, setting_id, value_hash,
-                created_at <= now() - make_interval(secs => $3) AS settled,
-                last_at > now() - make_interval(secs => $3) AS recent,
-                last_at = max(last_at) OVER (PARTITION BY platform, setting_id) AS last
-           FROM tivio.integration_ledger_for($1, $2)",
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT platform, setting_id, version FROM tivio.integration_delivered_for($1, $2)",
     )
     .bind(user)
     .bind(profile)
-    .bind(DEFAULT_GRACE.as_secs_f64())
     .fetch_all(db)
     .await?;
-    let mut ledger = Ledger::default();
-    for (platform, setting, hash, settled, recent, last) in rows {
-        let device = match platform.as_str() {
-            "keys" => {
-                ledger.keys.entry(setting).or_default().insert(hash);
-                continue;
-            }
-            "tv" => Platform::Tv,
-            "mobile" => Platform::Mobile,
-            _ => continue,
-        };
-        let device = ledger.blobs.entry(device.rpc_name()).or_default();
-        if settled {
-            device.settled.insert(setting.clone());
-        }
-        if recent {
-            device.recent.insert(setting.clone());
-        }
-        if last {
-            device.last.insert(setting.clone(), hash.clone());
-        }
-        device.entries.insert((setting, hash));
+    let mut delivered: HashMap<String, Delivered> = HashMap::new();
+    for (platform, setting, version) in rows {
+        delivered
+            .entry(platform)
+            .or_default()
+            .insert(setting, version);
     }
+    let stored_keys = stored_keys(db, user, profile).await?;
+    Ok(ProfileState {
+        delivered,
+        stored_keys,
+    })
+}
+
+/// (provider, field) → [`key_hash`] of the profile's credential rows.
+async fn stored_keys(
+    db: &PgPool,
+    user: Uuid,
+    profile: i32,
+) -> Result<HashMap<(String, String), String>, Error> {
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT provider, field, value_hash FROM tivio.integration_key_hashes($1, $2)",
     )
@@ -209,28 +178,35 @@ async fn profile_state(db: &PgPool, user: Uuid, profile: i32) -> Result<ProfileS
     .bind(profile)
     .fetch_all(db)
     .await?;
-    let stored_keys = rows
+    Ok(rows
         .into_iter()
         .map(|(provider, field, hash)| ((provider, field), hash))
-        .collect();
-    Ok(ProfileState {
-        ledger,
-        stored_keys,
+        .collect())
+}
+
+/// The hash of the profile's key of `provider`: its credential row, else a
+/// key mirrored in one of its device states.
+fn key_hash_of(
+    stored_keys: &HashMap<(String, String), String>,
+    provider: &str,
+    field: &str,
+    blobs: &[Blob],
+) -> Option<String> {
+    if let Some(hash) = stored_keys.get(&(provider.to_owned(), field.to_owned())) {
+        return Some(hash.clone());
+    }
+    let key = services::keys().find(|k| k.provider == provider)?;
+    blobs.iter().find_map(|blob| {
+        let credential = key.credential(blob.platform()?)?;
+        schema::mirrored_credential(credential, &blob.settings_json).map(|k| key_hash(&k))
     })
 }
 
 impl ProfileState {
-    /// The hash of the profile's key of `provider`: its credential row,
-    /// else a key mirrored in one of its device states.
-    fn key_hash(&self, provider: &str, field: &str, blobs: &[Blob]) -> Option<String> {
-        if let Some(hash) = self.row_hash(provider, field) {
-            return Some(hash.to_owned());
-        }
-        let key = services::keys().find(|k| k.provider == provider)?;
-        blobs.iter().find_map(|blob| {
-            let credential = key.credential(blob.platform()?)?;
-            schema::mirrored_credential(credential, &blob.settings_json).map(|k| key_hash(&k))
-        })
+    /// What was delivered to `platform` (`tv`, `mobile`, `keys`).
+    fn delivered(&self, platform: &str) -> &Delivered {
+        static EMPTY: std::sync::LazyLock<Delivered> = std::sync::LazyLock::new(Delivered::new);
+        self.delivered.get(platform).unwrap_or(&EMPTY)
     }
 
     /// The hash of the profile's credential row of `provider` only.
@@ -241,20 +217,22 @@ impl ProfileState {
     }
 }
 
-async fn record(
+/// Remembers that `version` of `setting` (or provider) reached `platform`
+/// of the profile.
+async fn deliver(
     db: &PgPool,
     user: Uuid,
     profile: i32,
     platform: &str,
     setting: &str,
-    hash: &str,
+    version: i64,
 ) -> Result<(), Error> {
-    sqlx::query("SELECT tivio.integration_record($1, $2, $3, $4, $5)")
+    sqlx::query("SELECT tivio.integration_deliver($1, $2, $3, $4, $5)")
         .bind(user)
         .bind(profile)
         .bind(platform)
         .bind(setting)
-        .bind(hash)
+        .bind(version)
         .execute(db)
         .await?;
     Ok(())
@@ -287,28 +265,29 @@ struct Tally {
     unreadable: usize,
 }
 
-/// Reconciles one profile. `force` (reset): own values and keys are
-/// replaced by the standard too.
+/// Reconciles one profile: delivers what it has not got yet.
 async fn reconcile_profile(
     db: &PgPool,
     standards: &Standards,
     profile: &Profile,
     blobs: &[Blob],
-    force: bool,
     tally: &mut Tally,
 ) -> Result<(), Error> {
     let (user, index) = (profile.user_id, profile.profile_id);
     let state = profile_state(db, user, index).await?;
+    let keys = state.delivered("keys");
 
     for standard in standards.keys.values() {
-        let stored = state.key_hash(&standard.provider, &standard.field, blobs);
-        let ledger = state.ledger.key(&standard.provider);
-        let action = match plan_key(standard, stored.as_deref(), ledger) {
-            KeyAction::Own if force => KeyAction::Put,
-            action => action,
-        };
-        match action {
+        let stored = key_hash_of(
+            &state.stored_keys,
+            &standard.provider,
+            &standard.field,
+            blobs,
+        );
+        match plan_key(standard, stored.as_deref(), keys) {
             KeyAction::Put => {
+                // Unreadable (changed secret): not delivered, so it goes out
+                // once it opens again.
                 let Some(plain) = &standard.plain else {
                     tally.unreadable += 1;
                     continue;
@@ -322,52 +301,54 @@ async fn reconcile_profile(
                     .execute(db)
                     .await?;
                 tally.report.keys_put += 1;
-                if !ledger.contains(&standard.hash) {
-                    record(db, user, index, "keys", &standard.provider, &standard.hash).await?;
-                }
             }
-            KeyAction::Keep if !ledger.contains(&standard.hash) => {
-                record(db, user, index, "keys", &standard.provider, &standard.hash).await?;
-            }
-            KeyAction::Keep | KeyAction::Own => {}
+            KeyAction::Deliver => {}
+            KeyAction::Delete | KeyAction::Nothing => continue,
         }
+        deliver(
+            db,
+            user,
+            index,
+            "keys",
+            &standard.provider,
+            standard.version,
+        )
+        .await?;
     }
 
-    // Keys whose standard Root removed: only the ones Tivio distributed.
-    for key in services::keys() {
-        if standards.keys.contains_key(key.provider) {
-            continue;
+    // Keys Root removed: deleted only where the key is still the one
+    // distributed last (credential rows only; a mirrored copy stays).
+    for removed in standards.removed_keys.values() {
+        let stored = state.row_hash(&removed.provider, &removed.field);
+        match plan_key_removed(removed, stored, keys) {
+            KeyAction::Delete => {
+                sqlx::query("SELECT tivio.integration_delete_key($1, $2, $3, $4)")
+                    .bind(user)
+                    .bind(index)
+                    .bind(&removed.provider)
+                    .bind(&removed.field)
+                    .execute(db)
+                    .await?;
+                tally.report.keys_deleted += 1;
+            }
+            KeyAction::Deliver => {}
+            KeyAction::Put | KeyAction::Nothing => continue,
         }
-        let Some(field) = store::key_field(key.provider) else {
-            continue;
-        };
-        if plan_key_removed(
-            state.row_hash(key.provider, field),
-            state.ledger.key(key.provider),
-        ) {
-            sqlx::query("SELECT tivio.integration_delete_key($1, $2, $3, $4)")
-                .bind(user)
-                .bind(index)
-                .bind(key.provider)
-                .bind(field)
-                .execute(db)
-                .await?;
-            tally.report.keys_deleted += 1;
-        }
+        deliver(db, user, index, "keys", &removed.provider, removed.version).await?;
     }
 
     for blob in blobs {
         let Some(platform) = blob.platform() else {
             continue;
         };
-        let ledger = state.ledger.blob(platform);
-        let plan = plan_blob(
-            standards,
-            platform,
-            &blob.settings_json,
-            ledger,
-            force || !blob.seen,
-        );
+        // A device state first seen gets every standard.
+        let nothing = Delivered::new();
+        let delivered = if blob.seen {
+            state.delivered(&blob.platform)
+        } else {
+            &nothing
+        };
+        let plan = plan_blob(standards, platform, &blob.settings_json, delivered);
         if let Some(settings) = &plan.new_blob {
             if !write_blob(db, blob, settings).await? {
                 tally.report.conflicts += 1;
@@ -375,9 +356,8 @@ async fn reconcile_profile(
             }
             tally.report.written += 1;
         }
-        // Recorded as distributed last (also a value already in the ledger).
-        for (setting, hash) in &plan.record {
-            record(db, user, index, &blob.platform, setting, hash).await?;
+        for (setting, version) in &plan.deliver {
+            deliver(db, user, index, &blob.platform, setting, *version).await?;
         }
         if !blob.seen {
             sqlx::query("SELECT tivio.integration_mark_seen($1, $2, $3)")
@@ -402,13 +382,8 @@ pub async fn lock_rounds() -> tokio::sync::MutexGuard<'static, ()> {
     ROUNDS.lock().await
 }
 
-async fn run(
-    db: &PgPool,
-    secret: &[u8; 32],
-    only: Option<(Uuid, i16)>,
-    force: bool,
-) -> Result<Report, Error> {
-    let _turn = lock_rounds().await;
+/// One round over all profiles (`only`: one); the caller holds the turn.
+async fn round(db: &PgPool, secret: &[u8; 32], only: Option<(Uuid, i16)>) -> Result<Report, Error> {
     let world = read_world(db, secret).await?;
     let mut tally = Tally::default();
     let mut first_error = None;
@@ -424,9 +399,7 @@ async fn run(
             .get(&(profile.user_id, profile.profile_id))
             .map_or(&[][..], Vec::as_slice);
         // One profile failing does not keep the others from their standards.
-        if let Err(e) =
-            reconcile_profile(db, &world.standards, profile, blobs, force, &mut tally).await
-        {
+        if let Err(e) = reconcile_profile(db, &world.standards, profile, blobs, &mut tally).await {
             failed += 1;
             first_error.get_or_insert(e);
         }
@@ -464,32 +437,37 @@ pub fn error_class(e: &Error) -> String {
     }
 }
 
-/// One round over all profiles of all accounts: distributes the standards
-/// to every profile and device state following them. A device state an app
-/// wrote meanwhile counts in [`Report::conflicts`] and is retried in the
-/// next round. Profiles that fail do not stop the others; the first error
-/// is returned after all were tried.
+/// One round over all profiles of all accounts: delivers every Root change
+/// not delivered yet. A device state an app wrote meanwhile counts in
+/// [`Report::conflicts`] and is retried in the next round. Profiles that
+/// fail do not stop the others; the first error is returned after all
+/// were tried.
 pub async fn run_once(db: &PgPool, secret: &[u8; 32]) -> Result<Report, Error> {
-    run(db, secret, None, false).await
+    let _turn = lock_rounds().await;
+    round(db, secret, None).await
 }
 
-/// Puts the standards back on one profile (`Some((user, profile))`) or on
-/// all (`None`): every own value and key that differs is replaced by the
-/// standard and booked as distributed, so the profile follows from now on.
+/// Delivers the standards again to one profile (`Some((user, profile))`)
+/// or to all (`None`), like a new Root change: every value and key that
+/// differs is replaced by the standard.
 pub async fn reset(
     db: &PgPool,
     secret: &[u8; 32],
     user: Option<(Uuid, i16)>,
 ) -> Result<Report, Error> {
-    run(db, secret, user, true).await
+    let _turn = lock_rounds().await;
+    store::reset_versions_for(db, user, None).await?;
+    round(db, secret, user).await
 }
 
-/// The profiles keeping own values: settings with a standard whose stored
-/// value differs from it and is not one Tivio distributed, keys other than
-/// the standard key. Profiles without such values are not listed.
+/// The profiles whose values differ from the standards now: settings with a
+/// standard whose stored value is another one (or none) on one of its
+/// devices, keys with a standard the profile does not have (another key or
+/// none). Profiles without such values are not listed.
 pub async fn deviations(db: &PgPool, secret: &[u8; 32]) -> Result<Vec<Deviation>, Error> {
     let world = read_world(db, secret).await?;
     let standards = &world.standards;
+    // Removed keys are no standards: nothing can differ without one.
     if standards.values.is_empty() && standards.keys.is_empty() {
         return Ok(Vec::new());
     }
@@ -499,20 +477,12 @@ pub async fn deviations(db: &PgPool, secret: &[u8; 32]) -> Result<Vec<Deviation>
             .blobs
             .get(&(profile.user_id, profile.profile_id))
             .map_or(&[][..], Vec::as_slice);
-        let state = profile_state(db, profile.user_id, profile.profile_id).await?;
         let mut settings: Vec<String> = Vec::new();
         for blob in blobs {
             let Some(platform) = blob.platform() else {
                 continue;
             };
-            let plan = plan_blob(
-                standards,
-                platform,
-                &blob.settings_json,
-                state.ledger.blob(platform),
-                !blob.seen,
-            );
-            for id in plan.own {
+            for id in differing(standards, platform, &blob.settings_json) {
                 if !settings.contains(&id) {
                     settings.push(id);
                 }
@@ -520,16 +490,17 @@ pub async fn deviations(db: &PgPool, secret: &[u8; 32]) -> Result<Vec<Deviation>
         }
         // Standards order, whichever device listed it first.
         settings.sort_by_key(|id| standards.values.keys().position(|k| k == id));
+        let stored = if standards.keys.is_empty() {
+            HashMap::new()
+        } else {
+            stored_keys(db, profile.user_id, profile.profile_id).await?
+        };
         let keys: Vec<String> = standards
             .keys
             .values()
             .filter(|standard| {
-                let stored = state.key_hash(&standard.provider, &standard.field, blobs);
-                plan_key(
-                    standard,
-                    stored.as_deref(),
-                    state.ledger.key(&standard.provider),
-                ) == KeyAction::Own
+                key_hash_of(&stored, &standard.provider, &standard.field, blobs).as_deref()
+                    != Some(standard.hash.as_str())
             })
             .map(|standard| standard.provider.clone())
             .collect();

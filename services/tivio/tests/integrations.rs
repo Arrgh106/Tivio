@@ -1,6 +1,7 @@
 //! The reconciler of the central integrations against the test database:
-//! Root's standards reach every profile of every account that follows them,
-//! own adjustments stay (spec "Zentrale Integrationen", sections 1–2).
+//! Root's changes reach every profile of every account once; whatever an app
+//! changes afterwards stays until Root changes that value again (spec „Wer
+//! zuletzt ändert, gewinnt“, 2026-12-05).
 //!
 //! The standards are global, so the tests take turns ([`TURN`]); a run
 //! also touches the profiles other tests left in the shared database, so
@@ -117,18 +118,6 @@ impl Db {
         .unwrap();
     }
 
-    /// A device state that existed before the introduction (seen).
-    async fn existing(&self, user: UserId, profile: i32, platform: &str, blob: &Value) {
-        self.push(user, profile, platform, blob).await;
-        sqlx::query("SELECT tivio.integration_mark_seen($1, $2, $3)")
-            .bind(user)
-            .bind(profile)
-            .bind(platform)
-            .execute(&self.pool)
-            .await
-            .unwrap();
-    }
-
     async fn blob(&self, user: UserId, profile: i32, platform: &str) -> Option<Value> {
         sqlx::query_scalar(
             "SELECT settings_json FROM public.profile_settings_blobs
@@ -158,7 +147,9 @@ impl Db {
     async fn set_key(&self, user: UserId, profile: i32, provider: &str, field: &str, key: &str) {
         sqlx::query(
             "INSERT INTO public.provider_credentials (user_id, profile_id, provider, credential_json)
-             VALUES ($1, $2, $3, jsonb_build_object($4::text, $5::text))",
+             VALUES ($1, $2, $3, jsonb_build_object($4::text, $5::text))
+             ON CONFLICT (user_id, profile_id, provider)
+             DO UPDATE SET credential_json = excluded.credential_json",
         )
         .bind(user)
         .bind(profile)
@@ -197,19 +188,129 @@ impl Db {
             .unwrap();
     }
 
-    /// Moves every ledger entry of `user` back by `minutes`.
-    async fn backdate_ledger(&self, user: UserId, minutes: i32) {
+    /// The app of `user` sets `path` in its current device state to
+    /// `value` and pushes it (unguarded, like the apps).
+    async fn app_sets(
+        &self,
+        user: UserId,
+        profile: i32,
+        platform: Platform,
+        path: &str,
+        value: Value,
+    ) {
+        let mut blob = self
+            .blob(user, profile, platform.rpc_name())
+            .await
+            .expect("device state");
+        let field = platform.schema().field(path).expect("known path");
+        schema::write(platform.schema(), &mut blob, path, &field.blob_type, value);
+        self.push(user, profile, platform.rpc_name(), &blob).await;
+    }
+
+    /// The app removes the profile's key of `provider`.
+    async fn app_removes_key(&self, user: UserId, profile: i32, provider: &str) {
         sqlx::query(
-            "UPDATE tivio.integration_ledger
-                SET created_at = created_at - make_interval(mins => $2),
-                    last_at = last_at - make_interval(mins => $2)
-              WHERE user_id = $1",
+            "DELETE FROM public.provider_credentials
+              WHERE user_id = $1 AND profile_id = $2 AND provider = $3",
         )
         .bind(user)
-        .bind(minutes)
+        .bind(profile)
+        .bind(provider)
         .execute(&self.admin)
         .await
         .unwrap();
+    }
+
+    /// From now on the TV app of `user` writes (AMOLED on) while a round
+    /// runs, right after the round marked the mobile state as seen: the
+    /// round read the TV state before, so writing it is a conflict.
+    async fn tv_app_writes_during_round(&self, user: UserId) {
+        sqlx::query(&format!(
+            "CREATE OR REPLACE FUNCTION public.test_integration_tv_push() RETURNS trigger
+                 LANGUAGE plpgsql SECURITY DEFINER AS $$
+             BEGIN
+                 UPDATE public.profile_settings_blobs
+                    SET settings_json = jsonb_set(settings_json, '{{features,theme_settings,amoled_mode,value}}', 'true'),
+                        updated_at = clock_timestamp()
+                  WHERE user_id = '{user}' AND profile_id = 1 AND platform = 'tv';
+                 RETURN NULL;
+             END $$"
+        ))
+        .execute(&self.admin)
+        .await
+        .unwrap();
+        sqlx::query(&format!(
+            "CREATE TRIGGER test_integration_tv_push AFTER INSERT ON tivio.integration_seen
+                 FOR EACH ROW WHEN (NEW.user_id = '{user}' AND NEW.platform = 'mobile')
+                 EXECUTE FUNCTION public.test_integration_tv_push()"
+        ))
+        .execute(&self.admin)
+        .await
+        .unwrap();
+    }
+
+    async fn tv_app_done(&self) {
+        sqlx::query("DROP TRIGGER test_integration_tv_push ON tivio.integration_seen")
+            .execute(&self.admin)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION public.test_integration_tv_push()")
+            .execute(&self.admin)
+            .await
+            .unwrap();
+    }
+
+    /// The rollout version of the standard value `setting`.
+    async fn version(&self, setting: &str) -> i64 {
+        store::load(&self.pool, &KEY).await.unwrap().values[setting].version
+    }
+
+    /// The version delivered to a device state (`tv`, `mobile`) or the
+    /// keys (`keys`) of a profile; `None`: nothing delivered.
+    async fn delivered_version(
+        &self,
+        user: UserId,
+        profile: i32,
+        platform: &str,
+        setting: &str,
+    ) -> Option<i64> {
+        sqlx::query_scalar(
+            "SELECT version FROM tivio.integration_delivered
+              WHERE user_id = $1 AND profile_id = $2 AND platform = $3 AND setting_id = $4",
+        )
+        .bind(user)
+        .bind(profile)
+        .bind(platform)
+        .bind(setting)
+        .fetch_optional(&self.admin)
+        .await
+        .unwrap()
+    }
+
+    /// How often Tivio wrote a device state (its audit entries).
+    async fn tivio_writes(&self, user: UserId, profile: i32, platform: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM public.sync_push_audit_logs
+              WHERE user_id = $1 AND profile_id = $2 AND platform = $3
+                AND metadata->>'writer' = 'tivio_integrations'",
+        )
+        .bind(user)
+        .bind(profile)
+        .bind(platform)
+        .fetch_one(&self.admin)
+        .await
+        .unwrap()
+    }
+
+    /// The deviations of `user`'s profiles: (profile, settings, keys).
+    async fn deviations_of(&self, user: UserId) -> Vec<(i16, Vec<String>, Vec<String>)> {
+        reconcile::deviations(&self.pool, &KEY)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.user_id == user)
+            .map(|d| (d.profile_id, d.settings, d.keys))
+            .collect()
     }
 
     async fn run(&self) -> Report {
@@ -263,204 +364,117 @@ async fn distributes_to_all_profiles_of_all_accounts() {
     db.done().await;
 }
 
+const ENABLED: &str = "tmdb_settings.tmdb_enabled";
+
+/// Review focus 1: the app changes a delivered value or key; later rounds
+/// write nothing back, until Root changes that value again (Root last).
 #[tokio::test]
-async fn keeps_own_adaptation() {
+async fn app_change_after_delivery_stays() {
     let _turn = TURN.lock().await;
-    let Some(db) = setup("keeps_own_adaptation").await else {
+    let Some(db) = setup("app_change_after_delivery_stays").await else {
         return;
     };
     let user = db.user().await;
-    db.existing(user, 1, "tv", &tv(&[(LANG, json!("it"))]))
+    db.push(
+        user,
+        1,
+        "tv",
+        &tv(&[(LANG, json!("en")), (ENABLED, json!(false))]),
+    )
+    .await;
+    db.standards(&[
+        ("tmdb_language", Some(json!("de"))),
+        ("tmdb_enabled", Some(json!(true))),
+    ])
+    .await;
+    db.standard_key("introdb", "api_key", Some("ik-1")).await;
+    db.run().await;
+    let blob = db.blob(user, 1, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("de")));
+    assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(true)));
+
+    // The family member picks another language, switches TMDB off (the
+    // app's default) and enters an own key.
+    db.app_sets(user, 1, Platform::Tv, LANG, json!("it")).await;
+    db.app_sets(user, 1, Platform::Tv, ENABLED, json!(false))
         .await;
     db.set_key(user, 1, "introdb", "api_key", "eigen").await;
-    db.standards(&[("tmdb_language", Some(json!("de")))]).await;
-    db.standard_key("introdb", "api_key", Some("ik-1")).await;
     let stand = db.stand(user, 1, "tv").await;
-
+    // Nothing changes in the device state, the key stays.
+    async fn unchanged(db: &Db, user: UserId, stand: &str) {
+        let blob = db.blob(user, 1, "tv").await.unwrap();
+        assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("it")));
+        assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(false)));
+        assert_eq!(db.stand(user, 1, "tv").await, stand);
+        assert_eq!(
+            db.key(user, 1, "introdb").await,
+            Some(json!({"api_key": "eigen"}))
+        );
+    }
     db.run().await;
-    // Root saves again with another value: still the profile's own.
+    db.run().await;
+    unchanged(&db, user, &stand).await;
+    // Root saves again without changing anything: still nothing.
+    db.standards(&[
+        ("tmdb_language", Some(json!("de"))),
+        ("tmdb_enabled", Some(json!(true))),
+    ])
+    .await;
+    db.standard_key("introdb", "api_key", Some("ik-1")).await;
+    db.run().await;
+    unchanged(&db, user, &stand).await;
+    assert_eq!(
+        db.deviations_of(user).await,
+        [(
+            1,
+            vec!["tmdb_enabled".to_owned(), "tmdb_language".to_owned()],
+            vec!["introdb".to_owned()]
+        )]
+    );
+
+    // Root changes the language: a newer Root change, it overwrites; TMDB
+    // stays off and the own key stays.
     db.standards(&[("tmdb_language", Some(json!("fr")))]).await;
-    db.standard_key("introdb", "api_key", Some("ik-2")).await;
     db.run().await;
-
     let blob = db.blob(user, 1, "tv").await.unwrap();
-    assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("it")));
-    assert_eq!(db.stand(user, 1, "tv").await, stand);
+    assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("fr")));
+    assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(false)));
     assert_eq!(
         db.key(user, 1, "introdb").await,
         Some(json!({"api_key": "eigen"}))
     );
-    db.done().await;
-}
-
-#[tokio::test]
-async fn stale_writeback_follows_again() {
-    let _turn = TURN.lock().await;
-    let Some(db) = setup("stale_writeback_follows_again").await else {
-        return;
-    };
-    let user = db.user().await;
-    db.push(user, 1, "tv", &tv(&[(LANG, json!("en"))])).await;
-    db.standards(&[("tmdb_language", Some(json!("de")))]).await;
+    // Root changes the key: it replaces the own one.
+    db.standard_key("introdb", "api_key", Some("ik-2")).await;
     db.run().await;
-    let old = db.blob(user, 1, "tv").await.unwrap();
-    assert_eq!(value_at(Platform::Tv, &old, LANG), Some(json!("de")));
-
-    db.standards(&[("tmdb_language", Some(json!("fr")))]).await;
-    db.run().await;
-    // The app pushes back its old state (with the earlier standard).
-    db.push(user, 1, "tv", &old).await;
-    db.run().await;
-
-    let blob = db.blob(user, 1, "tv").await.unwrap();
-    assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("fr")));
-    db.done().await;
-}
-
-const ENABLED: &str = "tmdb_settings.tmdb_enabled";
-
-#[tokio::test]
-async fn user_can_switch_off_after_distribution() {
-    let _turn = TURN.lock().await;
-    let Some(db) = setup("user_can_switch_off_after_distribution").await else {
-        return;
-    };
-    let user = db.user().await;
-    // Root turns TMDB on (tv.json default: off); it reaches the device.
-    db.push(user, 1, "tv", &tv(&[(ENABLED, json!(false))]))
-        .await;
-    db.standards(&[("tmdb_enabled", Some(json!(true)))]).await;
-    db.run().await;
-    let blob = db.blob(user, 1, "tv").await.unwrap();
-    assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(true)));
-
-    // Later the family member turns it off in the app: the app default,
-    // but Tivio distributed `true` here long ago, so it is their own.
-    db.backdate_ledger(user, 11).await;
-    db.push(user, 1, "tv", &tv(&[(ENABLED, json!(false))]))
-        .await;
-    db.run().await;
-    let blob = db.blob(user, 1, "tv").await.unwrap();
-    assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(false)));
-    let mine: Vec<_> = reconcile::deviations(&db.pool, &KEY)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|d| d.user_id == user)
-        .collect();
-    assert_eq!(mine.len(), 1, "{mine:?}");
-    assert_eq!(mine[0].settings, vec!["tmdb_enabled".to_owned()]);
-    db.done().await;
-}
-
-#[tokio::test]
-async fn standard_change_after_grace_reaches_followers() {
-    let _turn = TURN.lock().await;
-    let Some(db) = setup("standard_change_after_grace_reaches_followers").await else {
-        return;
-    };
-    let user = db.user().await;
-    db.push(user, 1, "tv", &tv(&[(LANG, json!("en"))])).await;
-    db.standards(&[("tmdb_language", Some(json!("de")))]).await;
-    db.run().await;
-    // An hour later Root changes the standard: the profile still has the
-    // value Tivio distributed last, so it follows.
-    db.backdate_ledger(user, 60).await;
-    db.standards(&[("tmdb_language", Some(json!("fr")))]).await;
-    db.run().await;
-    let blob = db.blob(user, 1, "tv").await.unwrap();
-    assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("fr")));
-    let deviations = reconcile::deviations(&db.pool, &KEY).await.unwrap();
-    assert!(
-        !deviations.iter().any(|d| d.user_id == user),
-        "{deviations:?}"
+    assert_eq!(
+        db.key(user, 1, "introdb").await,
+        Some(json!({"api_key": "ik-2"}))
     );
     db.done().await;
 }
 
 #[tokio::test]
-async fn back_to_earlier_standard_refreshes() {
+async fn every_root_change_is_delivered() {
     let _turn = TURN.lock().await;
-    let Some(db) = setup("back_to_earlier_standard_refreshes").await else {
+    let Some(db) = setup("every_root_change_is_delivered").await else {
         return;
     };
     let user = db.user().await;
     db.push(user, 1, "tv", &tv(&[(LANG, json!("en"))])).await;
-    // A, B and A again, each long after the one before, then C.
+    // A, B, A again, then C: each reaches the device, also after the app
+    // changed the value in between.
     for lang in ["de", "fr", "de", "it"] {
         db.standards(&[("tmdb_language", Some(json!(lang)))]).await;
         db.run().await;
         let blob = db.blob(user, 1, "tv").await.unwrap();
         assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!(lang)));
-        db.backdate_ledger(user, 11).await;
+        db.app_sets(user, 1, Platform::Tv, LANG, json!("en")).await;
     }
     db.done().await;
 }
 
-#[tokio::test]
-async fn old_standard_value_after_grace_is_own() {
-    let _turn = TURN.lock().await;
-    let Some(db) = setup("old_standard_value_after_grace_is_own").await else {
-        return;
-    };
-    let user = db.user().await;
-    db.push(user, 1, "tv", &tv(&[(ENABLED, json!(false))]))
-        .await;
-    // Root's standard was off, then on: both reached the device.
-    db.standards(&[("tmdb_enabled", Some(json!(false)))]).await;
-    db.run().await;
-    db.standards(&[("tmdb_enabled", Some(json!(true)))]).await;
-    db.run().await;
-    let blob = db.blob(user, 1, "tv").await.unwrap();
-    assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(true)));
-
-    // Long after, the family member turns it off: the earlier standard,
-    // now their own.
-    db.backdate_ledger(user, 11).await;
-    db.push(user, 1, "tv", &tv(&[(ENABLED, json!(false))]))
-        .await;
-    db.run().await;
-    let blob = db.blob(user, 1, "tv").await.unwrap();
-    assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(false)));
-    let mine: Vec<_> = reconcile::deviations(&db.pool, &KEY)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|d| d.user_id == user)
-        .collect();
-    assert_eq!(mine.len(), 1, "{mine:?}");
-    assert_eq!(mine[0].settings, vec!["tmdb_enabled".to_owned()]);
-    db.done().await;
-}
-
-#[tokio::test]
-async fn stale_default_within_grace_follows() {
-    let _turn = TURN.lock().await;
-    let Some(db) = setup("stale_default_within_grace_follows").await else {
-        return;
-    };
-    let user = db.user().await;
-    db.push(user, 1, "tv", &tv(&[(ENABLED, json!(false))]))
-        .await;
-    db.standards(&[("tmdb_enabled", Some(json!(true)))]).await;
-    db.run().await;
-
-    // Shortly after, the app writes back its state from before the
-    // distribution (the default): the standard is put back.
-    db.backdate_ledger(user, 9).await;
-    db.push(user, 1, "tv", &tv(&[(ENABLED, json!(false))]))
-        .await;
-    db.run().await;
-    let blob = db.blob(user, 1, "tv").await.unwrap();
-    assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(true)));
-    // Not stored at all within the grace period: also the standard.
-    db.push(user, 1, "tv", &tv(&[])).await;
-    db.run().await;
-    let blob = db.blob(user, 1, "tv").await.unwrap();
-    assert_eq!(value_at(Platform::Tv, &blob, ENABLED), Some(json!(true)));
-    db.done().await;
-}
-
+/// Review focus 2: a Root change not written because of a conflict is
+/// delivered in the next round; a later app change then stays.
 #[tokio::test]
 async fn conflict_is_retried_next_round() {
     let _turn = TURN.lock().await;
@@ -477,41 +491,11 @@ async fn conflict_is_retried_next_round() {
         &tv(&[(LANG, json!("en")), (AMOLED, json!(false))]),
     )
     .await;
-    // The TV app writes while the round runs: right after the round has
-    // dealt with the mobile state (read before, written after).
-    sqlx::query(&format!(
-        "CREATE OR REPLACE FUNCTION public.test_integration_tv_push() RETURNS trigger
-             LANGUAGE plpgsql SECURITY DEFINER AS $$
-         BEGIN
-             UPDATE public.profile_settings_blobs
-                SET settings_json = jsonb_set(settings_json, '{{features,theme_settings,amoled_mode,value}}', 'true'),
-                    updated_at = clock_timestamp()
-              WHERE user_id = '{user}' AND profile_id = 1 AND platform = 'tv';
-             RETURN NULL;
-         END $$"
-    ))
-    .execute(&db.admin)
-    .await
-    .unwrap();
-    sqlx::query(&format!(
-        "CREATE TRIGGER test_integration_tv_push AFTER INSERT ON tivio.integration_seen
-             FOR EACH ROW WHEN (NEW.user_id = '{user}' AND NEW.platform = 'mobile')
-             EXECUTE FUNCTION public.test_integration_tv_push()"
-    ))
-    .execute(&db.admin)
-    .await
-    .unwrap();
+    db.tv_app_writes_during_round(user).await;
     db.standards(&[("tmdb_language", Some(json!("de")))]).await;
 
     let first = db.run().await;
-    sqlx::query("DROP TRIGGER test_integration_tv_push ON tivio.integration_seen")
-        .execute(&db.admin)
-        .await
-        .unwrap();
-    sqlx::query("DROP FUNCTION public.test_integration_tv_push()")
-        .execute(&db.admin)
-        .await
-        .unwrap();
+    db.tv_app_done().await;
     assert_eq!(first.conflicts, 1, "{first:?}");
     let tv_blob = db.blob(user, 1, "tv").await.unwrap();
     assert_eq!(value_at(Platform::Tv, &tv_blob, LANG), Some(json!("en")));
@@ -520,6 +504,11 @@ async fn conflict_is_retried_next_round() {
     assert_eq!(
         value_at(Platform::Mobile, &mobile_blob, LANG),
         Some(json!("de"))
+    );
+    // Nothing is remembered for the state not written.
+    assert_eq!(
+        db.delivered_version(user, 1, "tv", "tmdb_language").await,
+        None
     );
 
     // Next round: the TV state is written, the app's change stays.
@@ -531,6 +520,112 @@ async fn conflict_is_retried_next_round() {
     assert_eq!(
         tv_blob["features"]["unknown_feature"],
         json!({"x": {"type": "int", "value": 5}})
+    );
+    assert_eq!(
+        db.delivered_version(user, 1, "tv", "tmdb_language").await,
+        Some(db.version("tmdb_language").await)
+    );
+
+    // Delivered: the app changes it afterwards, it stays.
+    db.app_sets(user, 1, Platform::Tv, LANG, json!("it")).await;
+    db.run().await;
+    let tv_blob = db.blob(user, 1, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &tv_blob, LANG), Some(json!("it")));
+    db.done().await;
+}
+
+/// Review focus 3: Root changes A → B before A reached a device (conflict):
+/// the device gets B only, never A.
+#[tokio::test]
+async fn newer_root_change_replaces_undelivered_one() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("newer_root_change_replaces_undelivered_one").await else {
+        return;
+    };
+    let user = db.user().await;
+    db.push(user, 1, "mobile", &mobile(&[(LANG, json!("en"))]))
+        .await;
+    db.push(
+        user,
+        1,
+        "tv",
+        &tv(&[(LANG, json!("en")), (AMOLED, json!(false))]),
+    )
+    .await;
+    db.tv_app_writes_during_round(user).await;
+    db.standards(&[("tmdb_language", Some(json!("de")))]).await;
+    let first = db.run().await;
+    db.tv_app_done().await;
+    assert_eq!(first.conflicts, 1, "{first:?}");
+    assert_eq!(db.tivio_writes(user, 1, "tv").await, 0);
+
+    db.standards(&[("tmdb_language", Some(json!("fr")))]).await;
+    db.run().await;
+    let tv_blob = db.blob(user, 1, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &tv_blob, LANG), Some(json!("fr")));
+    // One write of Tivio there: B, never A.
+    assert_eq!(db.tivio_writes(user, 1, "tv").await, 1);
+    assert_eq!(
+        db.delivered_version(user, 1, "tv", "tmdb_language").await,
+        Some(db.version("tmdb_language").await)
+    );
+    let mobile_blob = db.blob(user, 1, "mobile").await.unwrap();
+    assert_eq!(
+        value_at(Platform::Mobile, &mobile_blob, LANG),
+        Some(json!("fr"))
+    );
+    db.done().await;
+}
+
+/// Review focus 4: a profile or device state appearing after Root saved
+/// gets the current standards exactly once.
+#[tokio::test]
+async fn new_profile_and_device_get_current_state_once() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("new_profile_and_device_get_current_state_once").await else {
+        return;
+    };
+    let user = db.user().await;
+    db.push(user, 1, "mobile", &mobile(&[(LANG, json!("en"))]))
+        .await;
+    db.standards(&[("tmdb_language", Some(json!("de")))]).await;
+    db.standard_key("introdb", "api_key", Some("ik-1")).await;
+    db.run().await;
+    let mobile_stand = db.stand(user, 1, "mobile").await;
+
+    // Later: a new profile, and the TV app of profile 1 starts for the
+    // first time; both with the apps' own defaults.
+    db.profile(user, 2, "Neu").await;
+    db.push(user, 1, "tv", &tv(&[(LANG, json!("en"))])).await;
+    db.push(user, 2, "tv", &tv(&[(LANG, json!("it"))])).await;
+    let report = db.run().await;
+    assert!(report.written >= 2, "{report:?}");
+    assert!(report.keys_put >= 1, "{report:?}");
+    for profile in [1, 2] {
+        let blob = db.blob(user, profile, "tv").await.unwrap();
+        assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("de")));
+    }
+    assert_eq!(
+        db.key(user, 2, "introdb").await,
+        Some(json!({"api_key": "ik-1"}))
+    );
+    assert_eq!(db.stand(user, 1, "mobile").await, mobile_stand);
+
+    // Once: the apps change the values, remove or replace the keys; nothing
+    // comes back.
+    db.app_sets(user, 1, Platform::Tv, LANG, json!("en")).await;
+    db.app_sets(user, 2, Platform::Tv, LANG, json!("it")).await;
+    db.app_removes_key(user, 1, "introdb").await;
+    db.set_key(user, 2, "introdb", "api_key", "eigen").await;
+    db.run().await;
+    let blob = db.blob(user, 1, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("en")));
+    let blob = db.blob(user, 2, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("it")));
+    assert_eq!(db.key(user, 1, "introdb").await, None);
+    assert_eq!(
+        db.key(user, 2, "introdb").await,
+        Some(json!({"api_key": "eigen"}))
     );
     db.done().await;
 }
@@ -564,41 +659,84 @@ async fn profile_without_blob_gets_keys_then_blob_later() {
 }
 
 #[tokio::test]
-async fn root_removes_key_deletes_only_followers() {
+async fn root_removes_key_deletes_only_distributed() {
     let _turn = TURN.lock().await;
-    let Some(db) = setup("root_removes_key_deletes_only_followers").await else {
+    let Some(db) = setup("root_removes_key_deletes_only_distributed").await else {
         return;
     };
     let user = db.user().await;
     db.profile(user, 2, "Eigen").await;
-    db.profile(user, 3, "Alt").await;
-    db.set_key(user, 2, "introdb", "api_key", "eigen").await;
+    db.profile(user, 3, "Ohne").await;
+    // An own key from before is replaced: Root saved last.
+    db.set_key(user, 2, "introdb", "api_key", "alt").await;
     db.standard_key("introdb", "api_key", Some("ik-1")).await;
     db.run().await;
-    // Profiles 1 and 3 follow: Root changes the key, they get the new one.
     db.standard_key("introdb", "api_key", Some("ik-2")).await;
     db.run().await;
-    assert_eq!(
-        db.key(user, 3, "introdb").await,
-        Some(json!({"api_key": "ik-2"}))
-    );
+    for profile in [1, 2, 3] {
+        assert_eq!(
+            db.key(user, profile, "introdb").await,
+            Some(json!({"api_key": "ik-2"}))
+        );
+    }
+    // Afterwards profile 2 enters its own key, profile 3 removes it.
+    db.set_key(user, 2, "introdb", "api_key", "eigen").await;
+    db.app_removes_key(user, 3, "introdb").await;
 
     db.standard_key("introdb", "api_key", None).await;
     let report = db.run().await;
-    assert!(report.keys_deleted >= 2, "{report:?}");
+    assert!(report.keys_deleted >= 1, "{report:?}");
     assert_eq!(db.key(user, 1, "introdb").await, None);
-    assert_eq!(db.key(user, 3, "introdb").await, None);
     assert_eq!(
         db.key(user, 2, "introdb").await,
         Some(json!({"api_key": "eigen"}))
+    );
+    assert_eq!(db.key(user, 3, "introdb").await, None);
+    let tombstone = store::load(&db.pool, &KEY).await.unwrap().removed_keys["introdb"].version;
+    for profile in [1, 2, 3] {
+        assert_eq!(
+            db.delivered_version(user, profile, "keys", "introdb").await,
+            Some(tombstone)
+        );
+    }
+    // Delivered once: the app enters the removed key again, it stays.
+    db.set_key(user, 1, "introdb", "api_key", "ik-2").await;
+    db.run().await;
+    assert_eq!(
+        db.key(user, 1, "introdb").await,
+        Some(json!({"api_key": "ik-2"}))
     );
     db.done().await;
 }
 
 #[tokio::test]
-async fn mirrored_key_stays_and_counts_as_stored() {
+async fn unreadable_standard_key_is_not_delivered() {
     let _turn = TURN.lock().await;
-    let Some(db) = setup("mirrored_key_stays_and_counts_as_stored").await else {
+    let Some(db) = setup("unreadable_standard_key_is_not_delivered").await else {
+        return;
+    };
+    let user = db.user().await;
+    // Sealed with another secret (TIVIO_SECRET_KEY changed since).
+    store::save_key(&db.pool, &[9u8; 32], "introdb", "api_key", Some("ik-1"))
+        .await
+        .unwrap();
+    db.run().await;
+    assert_eq!(db.key(user, 1, "introdb").await, None);
+    assert_eq!(db.delivered_version(user, 1, "keys", "introdb").await, None);
+    // Saved again with the right secret: the same Root change, now delivered.
+    db.standard_key("introdb", "api_key", Some("ik-1")).await;
+    db.run().await;
+    assert_eq!(
+        db.key(user, 1, "introdb").await,
+        Some(json!({"api_key": "ik-1"}))
+    );
+    db.done().await;
+}
+
+#[tokio::test]
+async fn mirrored_key_stays_in_device_state() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("mirrored_key_stays_in_device_state").await else {
         return;
     };
     let user = db.user().await;
@@ -607,45 +745,39 @@ async fn mirrored_key_stays_and_counts_as_stored() {
     let mut blob = tv(&[(LANG, json!("en"))]);
     blob["features"]["mdblist_settings"] =
         json!({"mdblist_api_key": {"type": "string", "value": "eigen-mk"}});
-    db.existing(user, 1, "tv", &blob).await;
+    db.push(user, 1, "tv", &blob).await;
     db.standards(&[("tmdb_language", Some(json!("de")))]).await;
     db.standard_key("mdblist", "api_key", Some("mk-1")).await;
 
     db.run().await;
-    assert_eq!(db.key(user, 1, "mdblist").await, None);
+    // Root's key goes into the credential row; the mirrored copy is left
+    // exactly as it was.
+    assert_eq!(
+        db.key(user, 1, "mdblist").await,
+        Some(json!({"api_key": "mk-1"}))
+    );
     let written = db.blob(user, 1, "tv").await.unwrap();
     assert_eq!(value_at(Platform::Tv, &written, LANG), Some(json!("de")));
     assert_eq!(
         written["features"]["mdblist_settings"],
         blob["features"]["mdblist_settings"]
     );
-    let mine: Vec<_> = reconcile::deviations(&db.pool, &KEY)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|d| d.user_id == user)
-        .collect();
-    assert_eq!(mine.len(), 1, "{mine:?}");
-    assert_eq!(mine[0].keys, vec!["mdblist".to_owned()]);
+    assert_eq!(db.deviations_of(user).await, []);
     db.done().await;
 }
 
 #[tokio::test]
-async fn deviations_lists_own_values() {
+async fn deviations_lists_values_differing_now() {
     let _turn = TURN.lock().await;
-    let Some(db) = setup("deviations_lists_own_values").await else {
+    let Some(db) = setup("deviations_lists_values_differing_now").await else {
         return;
     };
     let user = db.user().await;
     db.profile(user, 2, "Kinder").await;
-    // Profile 1: own language and own key; profile 2 follows.
-    db.existing(user, 1, "tv", &tv(&[(LANG, json!("it"))]))
+    db.push(user, 1, "tv", &tv(&[(LANG, json!("en"))])).await;
+    db.push(user, 1, "mobile", &mobile(&[(LANG, json!("en"))]))
         .await;
-    db.existing(user, 1, "mobile", &mobile(&[(LANG, json!("it"))]))
-        .await;
-    db.set_key(user, 1, "introdb", "api_key", "eigen").await;
-    db.existing(user, 2, "tv", &tv(&[(LANG, json!("en"))]))
-        .await;
+    db.push(user, 2, "tv", &tv(&[(LANG, json!("en"))])).await;
     db.standards(&[
         ("tmdb_language", Some(json!("de"))),
         ("tmdb_enabled", Some(json!(true))),
@@ -653,19 +785,30 @@ async fn deviations_lists_own_values() {
     .await;
     db.standard_key("introdb", "api_key", Some("ik-1")).await;
     db.run().await;
+    assert_eq!(db.deviations_of(user).await, []);
 
-    let mine: Vec<_> = reconcile::deviations(&db.pool, &KEY)
+    // Profile 1 changes its language on both devices and enters an own
+    // key; profile 2 removes its key.
+    db.app_sets(user, 1, Platform::Tv, LANG, json!("it")).await;
+    db.app_sets(user, 1, Platform::Mobile, LANG, json!("it"))
+        .await;
+    db.set_key(user, 1, "introdb", "api_key", "eigen").await;
+    db.app_removes_key(user, 2, "introdb").await;
+    let list: Vec<_> = reconcile::deviations(&db.pool, &KEY)
         .await
         .unwrap()
         .into_iter()
         .filter(|d| d.user_id == user)
         .collect();
-    assert_eq!(mine.len(), 1, "{mine:?}");
-    let d = &mine[0];
-    assert_eq!(d.profile_id, 1);
-    assert!(d.email.starts_with("test-"));
-    assert_eq!(d.settings, vec!["tmdb_language".to_owned()]);
-    assert_eq!(d.keys, vec!["introdb".to_owned()]);
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert_eq!(list[0].profile_id, 1);
+    assert!(list[0].email.starts_with("test-"));
+    assert_eq!(list[0].settings, vec!["tmdb_language".to_owned()]);
+    assert_eq!(list[0].keys, vec!["introdb".to_owned()]);
+    assert_eq!(list[1].profile_id, 2);
+    assert_eq!(list[1].profile_name, "Kinder");
+    assert!(list[1].settings.is_empty());
+    assert_eq!(list[1].keys, vec!["introdb".to_owned()]);
     db.done().await;
 }
 
@@ -677,15 +820,22 @@ async fn reset_one_and_all() {
     };
     let (a, b) = (db.user().await, db.user().await);
     for user in [a, b] {
-        db.existing(user, 1, "tv", &tv(&[(LANG, json!("it"))]))
-            .await;
-        db.set_key(user, 1, "introdb", "api_key", "eigen").await;
+        db.push(user, 1, "tv", &tv(&[(LANG, json!("en"))])).await;
     }
     db.standards(&[("tmdb_language", Some(json!("de")))]).await;
     db.standard_key("introdb", "api_key", Some("ik-1")).await;
     db.run().await;
+    // Both change language and key in the app afterwards.
+    for user in [a, b] {
+        db.app_sets(user, 1, Platform::Tv, LANG, json!("it")).await;
+        db.set_key(user, 1, "introdb", "api_key", "eigen").await;
+    }
+    db.run().await;
     let own =
         |list: Vec<reconcile::Deviation>, user: UserId| list.iter().any(|d| d.user_id == user);
+    let list = reconcile::deviations(&db.pool, &KEY).await.unwrap();
+    assert!(own(list.clone(), a));
+    assert!(own(list, b));
 
     reconcile::reset(&db.pool, &KEY, Some((a, 1)))
         .await
@@ -712,19 +862,10 @@ async fn reset_one_and_all() {
         db.key(b, 1, "introdb").await,
         Some(json!({"api_key": "ik-1"}))
     );
-
-    // Reset values are booked: they follow the next standard.
-    db.standards(&[("tmdb_language", Some(json!("fr")))]).await;
-    db.standard_key("introdb", "api_key", Some("ik-2")).await;
+    // Reset is delivered once too: the next round writes nothing.
+    let stand = db.stand(b, 1, "tv").await;
     db.run().await;
-    for user in [a, b] {
-        let blob = db.blob(user, 1, "tv").await.unwrap();
-        assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("fr")));
-        assert_eq!(
-            db.key(user, 1, "introdb").await,
-            Some(json!({"api_key": "ik-2"}))
-        );
-    }
+    assert_eq!(db.stand(b, 1, "tv").await, stand);
     db.done().await;
 }
 
@@ -744,6 +885,8 @@ async fn second_run_writes_nothing() {
     ])
     .await;
     db.standard_key("mdblist", "api_key", Some("mk-1")).await;
+    db.standard_key("introdb", "api_key", Some("ik-1")).await;
+    db.standard_key("introdb", "api_key", None).await;
     db.run().await;
     let stands = (
         db.stand(user, 1, "tv").await,
@@ -921,7 +1064,15 @@ async fn standard_versions_change_only_with_the_value() {
     };
     const LANG: &str = "tmdb_language";
     const ENABLED: &str = "tmdb_enabled";
-    let versions = || async { store::load(&db.pool, &KEY).await.unwrap().versions };
+    let versions = || async {
+        store::load(&db.pool, &KEY)
+            .await
+            .unwrap()
+            .values
+            .into_iter()
+            .map(|(id, standard)| (id, standard.version))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
 
     db.standards(&[(LANG, Some(json!("de")))]).await;
     let first = versions().await[LANG];
