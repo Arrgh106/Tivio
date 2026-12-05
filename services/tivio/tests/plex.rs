@@ -821,3 +821,47 @@ async fn show_found_by_tvdb_series_id() {
     assert!(p.streams(&other_ids(Some(1))).await.unwrap().is_empty());
     assert!(p.streams(&other_ids(None)).await.unwrap().is_empty());
 }
+
+/// The episode matched by TVDB id brings no candidates (empty detail, an
+/// error, too slow): the numbers answer, within about a second more.
+#[tokio::test]
+async fn tvdb_match_without_candidates_goes_by_numbers() {
+    let empty = serde_json::json!({"MediaContainer": {"size": 0, "Metadata": []}});
+    let cases = [
+        (
+            "leeres Detail",
+            ResponseTemplate::new(200).set_body_json(empty),
+        ),
+        ("Detail-Fehler", ResponseTemplate::new(500)),
+        (
+            "langsames Detail",
+            json("episode_detail.json").set_delay(Duration::from_secs(5)),
+        ),
+    ];
+    for (case, detail_805) in cases {
+        let server = MockServer::start().await;
+        mount_index(&server).await;
+        leaves_with_guids()
+            .respond_with(json("all_leaves_guids.json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        api("/library/metadata/805")
+            .respond_with(detail_805)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        mount_episode_details(&server).await;
+        let p = provider(&server);
+        p.warm().await.unwrap();
+        let started = Instant::now();
+        let c = p
+            .streams(&aired_s2e4(None, Some(AIRED_S2E4)))
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(1800), "{case}: {elapsed:?}");
+        assert_eq!(c.len(), 1, "{case}");
+        assert!(c[0].url.contains("/ep4.mkv"), "{case}: {:?}", c[0]);
+    }
+}

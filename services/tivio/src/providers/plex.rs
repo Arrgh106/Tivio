@@ -16,7 +16,8 @@
 //! `parentIndex`/`index`, followed by the detail request of the episode. When
 //! the search resolved the episode's TVDB id, the same `allLeaves` request
 //! asks for the episodes' external ids (`includeGuids=1`) and the episode
-//! with `tvdb://<id>` (any season) comes first; without one the numbers
+//! with `tvdb://<id>` (any season) comes first; without one, or when its
+//! detail fails or is slower than [`super::TVDB_STEP_TIMEOUT`], the numbers
 //! decide as before.
 //!
 //! All API calls go to `internal` with the profile's own restricted token in the
@@ -309,6 +310,45 @@ impl Plex {
             .collect())
     }
 
+    /// The candidates of the episodes matched by TVDB id; empty when they
+    /// have none, on any error and after [`super::TVDB_STEP_TIMEOUT`] (the
+    /// caller then goes by the numbers).
+    async fn tvdb_candidates(
+        &self,
+        episodes: &[&Metadata],
+        requested: (u32, u32),
+    ) -> Vec<StreamCandidate> {
+        let details = async {
+            let mut out = Vec::new();
+            let mut numbers = Vec::new();
+            for ep in episodes {
+                let candidates = self.item_candidates(&ep.rating_key).await?;
+                if !candidates.is_empty() {
+                    numbers.push((ep.parent_index, ep.index));
+                }
+                out.extend(candidates);
+            }
+            anyhow::Ok((out, numbers))
+        };
+        match tokio::time::timeout(super::TVDB_STEP_TIMEOUT, details).await {
+            Ok(Ok((candidates, numbers))) => {
+                for found in numbers {
+                    super::log_tvdb_match("Plex", requested, found);
+                }
+                candidates
+            }
+            Ok(Err(e)) => {
+                // The error text carries no URL or token.
+                tracing::debug!(error = %e, "Plex: Zuordnung über TVDB fehlgeschlagen");
+                Vec::new()
+            }
+            Err(_) => {
+                tracing::debug!("Plex: Zuordnung über TVDB zu langsam");
+                Vec::new()
+            }
+        }
+    }
+
     fn candidate(&self, media: &Media, part: &Part) -> Option<StreamCandidate> {
         if !part.key.starts_with('/') || part.key.contains(['?', '#']) {
             return None;
@@ -439,25 +479,18 @@ impl StreamProvider for Plex {
                             .collect(),
                         None => Vec::new(),
                     };
-                    let chosen = if by_tvdb.is_empty() {
-                        leaves
-                            .metadata
-                            .iter()
-                            .filter(|e| {
-                                e.parent_index == Some(*season) && e.index == Some(*episode)
-                            })
-                            .collect()
-                    } else {
-                        for e in &by_tvdb {
-                            super::log_tvdb_match(
-                                "Plex",
-                                (*season, *episode),
-                                (e.parent_index, e.index),
-                            );
+                    if !by_tvdb.is_empty() {
+                        let found = self.tvdb_candidates(&by_tvdb, (*season, *episode)).await;
+                        if !found.is_empty() {
+                            out.extend(found);
+                            continue;
                         }
-                        by_tvdb
-                    };
-                    for ep in chosen {
+                    }
+                    for ep in leaves
+                        .metadata
+                        .iter()
+                        .filter(|e| e.parent_index == Some(*season) && e.index == Some(*episode))
+                    {
                         out.extend(self.item_candidates(&ep.rating_key).await?);
                     }
                 }

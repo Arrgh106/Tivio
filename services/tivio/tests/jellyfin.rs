@@ -729,3 +729,54 @@ async fn series_found_by_tvdb_series_id() {
     assert!(p.streams(&other_ids(Some(1))).await.unwrap().is_empty());
     assert!(p.streams(&other_ids(None)).await.unwrap().is_empty());
 }
+
+/// The extra requests for the TVDB match failing (detail 500) or too slow
+/// (episode list): the numbers answer, within about a second more.
+#[tokio::test]
+async fn failing_or_slow_tvdb_match_goes_by_numbers() {
+    let ep5 = "eeeeeeee000000000000000000000005";
+    let cases = [
+        (
+            "Detail-Fehler",
+            json("episodes_all.json"),
+            ResponseTemplate::new(500),
+        ),
+        (
+            "langsame Liste",
+            json("episodes_all.json").set_delay(Duration::from_secs(5)),
+            json("episodes_s2.json"),
+        ),
+    ];
+    for (case, list, detail) in cases {
+        let server = MockServer::start().await;
+        scan_mock()
+            .respond_with(json("library_page.json"))
+            .mount(&server)
+            .await;
+        all_episodes_mock()
+            .respond_with(list)
+            .expect(1)
+            .mount(&server)
+            .await;
+        episode_detail_mock(ep5)
+            .respond_with(detail)
+            .mount(&server)
+            .await;
+        season_2_mock()
+            .respond_with(json("episodes_s2.json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let p = provider(&server);
+        p.warm().await.unwrap();
+        let started = Instant::now();
+        let c = p
+            .streams(&aired_s2e4(None, Some(AIRED_S2E4)))
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(1800), "{case}: {elapsed:?}");
+        assert_eq!(c.len(), 1, "{case}");
+        assert!(c[0].url.contains("mediaSourceId=ep4"), "{case}: {:?}", c[0]);
+    }
+}

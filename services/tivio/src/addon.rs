@@ -29,6 +29,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures_util::FutureExt;
 use futures_util::future::join_all;
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -395,8 +396,9 @@ impl SourceSearch {
 }
 
 /// Asks every source assigned to `profile` for `media` at once (with the
-/// profile's TMDB key). For an episode with Jellyfin or Plex among the
-/// sources, the TVDB ids are looked up first ([`with_tvdb_ids`]).
+/// profile's TMDB key). For an episode, Jellyfin and Plex are asked once the
+/// TVDB ids are looked up ([`with_tvdb_ids`]); the other sources start at
+/// once.
 pub(crate) async fn search_sources(
     state: &AppState,
     profile: ProfileRef,
@@ -414,8 +416,21 @@ pub(crate) async fn search_sources(
             profile.profile_index,
         )
         .await;
-    let media = &with_tvdb_ids(state, &assignments, &tmdb, media).await;
-    let answers = join_all(assignments.iter().map(|a| lookup(state, a, &tmdb, media))).await;
+    let answers = {
+        // Looked up once, shared by the sources that match by TVDB.
+        let enriched = with_tvdb_ids(state, &assignments, &tmdb, media).shared();
+        join_all(assignments.iter().map(|a| {
+            let (enriched, tmdb) = (enriched.clone(), &tmdb);
+            async move {
+                if matches_by_tvdb(a) {
+                    lookup(state, a, tmdb, &enriched.await).await
+                } else {
+                    lookup(state, a, tmdb, media).await
+                }
+            }
+        }))
+        .await
+    };
     let all_answered = answers
         .iter()
         .all(|answer| matches!(answer, SourceAnswer::Streams(_)));
@@ -451,8 +466,7 @@ async fn with_tvdb_ids(
     else {
         return media.clone();
     };
-    let by_tvdb = |a: &Assignment| matches!(a.source.kind, SourceType::Jellyfin | SourceType::Plex);
-    if !assignments.iter().any(by_tvdb) {
+    if !assignments.iter().any(matches_by_tvdb) {
         return media.clone();
     }
     let Some(creds) = tvdb_credentials(state).await else {
@@ -489,6 +503,11 @@ async fn with_tvdb_ids(
         tvdb_series: Some(found.series),
         tvdb_episode: found.episode,
     }
+}
+
+/// Whether the source of `a` prefers an episode's TVDB id over its numbers.
+fn matches_by_tvdb(a: &Assignment) -> bool {
+    matches!(a.source.kind, SourceType::Jellyfin | SourceType::Plex)
 }
 
 /// Tivio's TVDB access from [`tivio_keys`]: `None` when the API key is not
