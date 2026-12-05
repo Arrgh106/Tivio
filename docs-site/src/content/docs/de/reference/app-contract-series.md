@@ -37,14 +37,14 @@ ausfällt und nach **4 Sekunden**. Die App muss dann ohne Fehler auf ihr nächst
 - `id` (wie angefragt), `type` (`series`), `name`, `description`, `poster`,
   `background`, `releaseInfo`, `genres`, `runtime` (Text wie `"44 min"`, Median
   der Folgen). `logo` nur, wenn der zentrale TMDB-Schlüssel von Root gesetzt ist
-  und TMDB eines kennt. Leere Felder fehlen, es wird nie `null` gesendet. Tivio
+  und TMDB eines kennt. `genres` wird immer gesendet (evtl. leer); andere leere Felder fehlen, es wird nie `null` gesendet. Tivio
   sendet **kein** `imdbRating`.
 - `videos[]`, eine Folge je Eintrag, sortiert nach Staffel und Folge:
 
 | Feld | Bedeutung |
 | --- | --- |
 | `id` | Feste Folgenkennung, siehe unten. Immer diese verwenden. |
-| `title` | Folgentitel (Roots TMDB-Sprachstandard, sonst Deutsch; Englisch, wo TVDB nichts hat; `Episode N`, wenn TVDB keinen Titel führt). |
+| `title` | Folgentitel (Roots TMDB-Sprachstandard, sonst Deutsch; Englisch, wo TVDB nichts hat; `Folge N` bei deutscher Sprache, sonst `Episode N`, wenn TVDB keinen Titel führt). |
 | `season`, `episode` | Anzeigenummern in der Reihenfolge der Serie (Ausstrahlung, DVD oder absolut). Staffel 0 nur, wenn TVDB Specials in dieser Reihenfolge führt. |
 | `released` | ISO-Zeit, `1997-07-27T00:00:00.000Z`. |
 | `overview`, `thumbnail`, `runtime` | Optional. `runtime` in ganzen Minuten (Zahl). |
@@ -139,7 +139,8 @@ Alle Funktionen ruft die App als angemeldeter Benutzer über die Sync-Schnittste
 - `sync_pull_watched_items_delta`
   `(p_profile_id integer DEFAULT 1, p_since_event_id bigint DEFAULT 0, p_limit integer DEFAULT 1000)`
   liefert `TABLE(event_id bigint, operation text, content_id text, content_type text, title text, season integer, episode integer, watched_at bigint, video_id text)`.
-- `sync_delete_watched_items(p_keys jsonb, p_profile_id integer DEFAULT 0)`:
+- `sync_delete_watched_items(p_keys jsonb, p_profile_id integer DEFAULT 0)`
+  (auch mit zusätzlichem `p_origin_client_id text`):
   Schlüssel `{content_id, season?, episode?, video_id?}`. Mit `video_id` wird
   genau dieser Eintrag gelöscht. Ohne wird nach Nummern gelöscht, das trifft
   auch Einträge mit `video_id`. Neue Apps sollten mit `video_id` löschen.

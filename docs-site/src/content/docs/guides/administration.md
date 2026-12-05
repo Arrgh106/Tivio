@@ -262,7 +262,7 @@ The audit log has `integrations.update` (Root saved) and `integrations.reset`
 
 ## Episode order
 
-The page **Episode order** (under Administration, below Integrations) decides
+The page **Episode order** (`/manage/verwaltung/serien-reihenfolge`, under Administration, below Integrations) decides
 which episode order Tivio shows for a series: aired, DVD or absolute. Tivio
 detects it from the household library by itself (see
 [Series episode lists](/Tivio/guides/sources/#series-episode-lists)); here Root

@@ -279,8 +279,8 @@ Das Protokoll kennt dazu `integrations.update` (Root hat gespeichert) und
 
 ## Serien-Reihenfolge
 
-Die Seite **Serien-Reihenfolge** (unter Verwaltung, unterhalb von
-Integrationen) legt fest, in welcher Folgenreihenfolge Tivio eine Serie zeigt:
+Die Seite **Serien-Reihenfolge** (`/manage/verwaltung/serien-reihenfolge`,
+unter Verwaltung, unterhalb von Integrationen) legt fest, in welcher Folgenreihenfolge Tivio eine Serie zeigt:
 Ausstrahlung, DVD oder absolut. Tivio erkennt sie selbst aus der
 Haushaltsbibliothek (siehe
 [Folgenlisten von Serien](/Tivio/de/guides/sources/#folgenlisten-von-serien));

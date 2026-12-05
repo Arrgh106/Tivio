@@ -37,14 +37,14 @@ and after **4 seconds**. The app must then fall back to its next `meta` add-on
 - `id` (as requested), `type` (`series`), `name`, `description`, `poster`,
   `background`, `releaseInfo`, `genres`, `runtime` (a string such as
   `"44 min"`, the median of the episodes). `logo` only if the central TMDB key
-  of Root is set and TMDB has one. Empty fields are left out, never `null`.
+  of Root is set and TMDB has one. `genres` is always sent (possibly empty); other empty fields are left out, never `null`.
   Tivio does **not** send `imdbRating`.
 - `videos[]`, one entry per episode, sorted by season and episode:
 
 | Field | Meaning |
 | --- | --- |
 | `id` | Fixed episode id, see below. Always use this one. |
-| `title` | Episode title (Root's TMDB language default, else German; English where TVDB lacks it; `Episode N` if TVDB has no title). |
+| `title` | Episode title (Root's TMDB language default, else German; English where TVDB lacks it; `Episode N`, in German `Folge N`, if TVDB has no title). |
 | `season`, `episode` | Display numbers in the order of the series (aired, DVD or absolute). Season 0 only if TVDB has specials in that order. |
 | `released` | ISO time, `1997-07-27T00:00:00.000Z`. |
 | `overview`, `thumbnail`, `runtime` | Optional. `runtime` is whole minutes (integer). |
@@ -137,7 +137,8 @@ All functions are called as the signed-in user over the sync API.
 - `sync_pull_watched_items_delta`
   `(p_profile_id integer DEFAULT 1, p_since_event_id bigint DEFAULT 0, p_limit integer DEFAULT 1000)`
   returns `TABLE(event_id bigint, operation text, content_id text, content_type text, title text, season integer, episode integer, watched_at bigint, video_id text)`.
-- `sync_delete_watched_items(p_keys jsonb, p_profile_id integer DEFAULT 0)`:
+- `sync_delete_watched_items(p_keys jsonb, p_profile_id integer DEFAULT 0)`
+  (also with an additional `p_origin_client_id text`):
   key `{content_id, season?, episode?, video_id?}`. With `video_id` it
   deletes exactly that entry. Without it, it deletes by numbers, which also
   hits entries that carry a `video_id`. New apps should delete with `video_id`.
