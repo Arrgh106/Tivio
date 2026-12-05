@@ -272,11 +272,16 @@ impl Ctx {
     }
 
     /// Submits the page's form with `changes` (form name → value; a name
-    /// not in the form is added).
+    /// not in the form is added; [`UNCHECK`] takes a ticked switch out, as
+    /// a browser sends a switch that is off).
     async fn save(&self, changes: &[(&str, &str)]) -> (StatusCode, String, Option<String>) {
         let html = self.page().await;
         let mut form = common::browser_form(&html);
         for (name, value) in changes {
+            if *value == UNCHECK {
+                form.retain(|(n, _)| n != name);
+                continue;
+            }
             match form.iter_mut().find(|(n, _)| n == name) {
                 Some(entry) => entry.1 = (*value).to_owned(),
                 None => form.push(((*name).to_owned(), (*value).to_owned())),
@@ -313,32 +318,27 @@ fn select_of<'a>(html: &'a str, id: &str) -> &'a str {
     &html[start..end]
 }
 
-/// The radio buttons of setting `id` (an on/off setting: "App", "An",
-/// "Aus"): value and whether it is checked, in order.
-fn radios(html: &str, id: &str) -> Vec<(String, bool)> {
-    let name = format!(r#"name="f:{id}""#);
-    row_of(html, id)
+/// For [`Ctx::save`]: switch the setting off (its checkbox is not sent).
+const UNCHECK: &str = "\u{0}uncheck";
+
+/// Whether the switch of setting `id` is on.
+fn switched_on(html: &str, id: &str) -> bool {
+    let row = row_of(html, id);
+    let tag = row
         .split("<input ")
         .skip(1)
         .filter_map(|tag| tag.find('>').map(|end| &tag[..end]))
-        .filter(|tag| tag.contains(r#"type="radio""#) && tag.contains(&name))
-        .map(|tag| {
-            let i = tag.find("value=\"").unwrap() + 7;
-            let value = tag[i..i + tag[i..].find('"').unwrap()].to_owned();
-            (value, tag.ends_with(" checked"))
-        })
-        .collect()
+        .find(|tag| tag.contains(r#"class="switch""#))
+        .unwrap_or_else(|| panic!("{id}: no switch: {row}"));
+    assert!(
+        tag.contains(&format!(r#"name="f:{id}" value="1""#)),
+        "{tag}"
+    );
+    tag.ends_with(" checked")
 }
 
-/// The value the form shows for setting `id`: the selected option of its
-/// choice list or its checked radio button.
+/// The selected value of the choice list of setting `id`.
 fn selected(html: &str, id: &str) -> String {
-    let radios = radios(html, id);
-    if !radios.is_empty() {
-        let checked: Vec<&String> = radios.iter().filter(|(_, c)| *c).map(|(v, _)| v).collect();
-        assert_eq!(checked.len(), 1, "{id}: {radios:?}");
-        return checked[0].clone();
-    }
     let select = select_of(html, id);
     let option = select
         .split("<option ")
@@ -346,6 +346,15 @@ fn selected(html: &str, id: &str) -> String {
         .unwrap_or_else(|| panic!("nothing selected for {id}: {select}"));
     let i = option.find("value=\"").unwrap() + 7;
     option[i..i + option[i..].find('"').unwrap()].to_owned()
+}
+
+/// The `integrations.update` audit entries' settings, in order.
+fn saved_settings(audit: &[(String, String, Value)]) -> Vec<Value> {
+    audit
+        .iter()
+        .filter(|(a, _, _)| a == "integrations.update")
+        .map(|(_, _, d)| d["settings"].clone())
+        .collect()
 }
 
 #[tokio::test]
@@ -381,8 +390,8 @@ async fn non_root_gets_404() {
 }
 
 #[tokio::test]
-async fn save_sets_and_unsets_standards() {
-    let Some(ctx) = setup("save_sets_and_unsets_standards").await else {
+async fn save_stores_only_changed_standards() {
+    let Some(ctx) = setup("save_stores_only_changed_standards").await else {
         return;
     };
     // A profile whose TV state is new: it gets the standard right away.
@@ -397,69 +406,65 @@ async fn save_sets_and_unsets_standards() {
     .await
     .unwrap();
 
-    // Every value starts as "nicht festgelegt".
+    // Nothing set: every value shows its default, no "App" state.
     let html = ctx.page().await;
-    assert_eq!(selected(&html, "tmdb_language"), "-");
-    assert_eq!(selected(&html, "tmdb_enabled"), "-");
-    assert!(html.contains("nicht festgelegt (App entscheidet)"));
-    // Sub-settings carry their live condition; with the switch not set
-    // they are shown (the app decides).
+    assert_eq!(selected(&html, "tmdb_language"), "en");
+    assert!(!switched_on(&html, "tmdb_enabled"));
+    assert!(switched_on(&html, "tmdb_use_trailers"));
+    assert!(!html.contains("App entscheidet"), "{html}");
+    assert!(!html.contains("nicht festgelegt"), "{html}");
+    // Sub-settings carry their live condition; the switch is off by
+    // default, so they are hidden.
     assert!(common::row_of(&html, "tmdb_use_trailers").contains("data-show-if"));
-    assert!(!common::row_of(&html, "tmdb_use_trailers").contains(" hidden"));
+    assert!(common::row_of(&html, "tmdb_use_trailers").contains(" hidden"));
 
-    let (status, _, location) = ctx
-        .save(&[("f:tmdb_language", "de"), ("f:tmdb_enabled", "")])
-        .await;
+    // The form sent back untouched (defaults included): nothing is stored.
+    let (status, _, location) = ctx.save(&[]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(location.as_deref(), Some(PAGE));
+    let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert!(standards.values.is_empty(), "{:?}", standards.values);
+    assert!(saved_settings(&ctx.audit().await).is_empty());
+
+    // Only the changed value becomes a standard.
+    let (status, _, location) = ctx.save(&[("f:tmdb_language", "de")]).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     let location = location.unwrap();
     assert!(location.starts_with(PAGE), "{location}");
     let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
     assert_eq!(standards.value("tmdb_language"), Some(&json!("de")));
-    assert_eq!(standards.value("tmdb_enabled"), Some(&json!(false)));
-    assert_eq!(standards.values.len(), 2, "{:?}", standards.values);
+    assert_eq!(standards.values.len(), 1, "{:?}", standards.values);
     // Distributed right after saving.
     assert_eq!(ctx.tv_language(user, 1).await, Some(json!("de")));
     // The page says what was distributed.
     let (_, html, _) = send(&ctx.app, ctx.root.get(&location)).await;
     assert!(html.contains("data-integrations-saved"), "{html}");
     assert_eq!(selected(&html, "tmdb_language"), "de");
-    assert_eq!(selected(&html, "tmdb_enabled"), "");
-    // Switched off: its sub-settings are hidden.
-    assert!(common::row_of(&html, "tmdb_use_trailers").contains(" hidden"));
 
-    // Back to "nicht festgelegt"; the distributed value stays.
-    let (status, _, _) = ctx.save(&[("f:tmdb_language", "-")]).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
-    assert_eq!(standards.value("tmdb_language"), None);
-    assert_eq!(standards.value("tmdb_enabled"), Some(&json!(false)));
-    assert_eq!(ctx.tv_language(user, 1).await, Some(json!("de")));
+    // A standard cannot be taken back to "nicht festgelegt": "-" is refused.
+    let (status, html, _) = ctx.save(&[("f:tmdb_language", "-")]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("setting-row-error"), "{html}");
+    let (status, _, _) = ctx.save(&[("f:tmdb_enabled", "-")]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
     // An invalid value is refused and nothing is stored.
     let (status, html, _) = ctx
-        .save(&[("f:tmdb_language", "xx-nope"), ("f:tmdb_enabled", "true")])
+        .save(&[("f:tmdb_language", "xx-nope"), ("f:tmdb_enabled", "1")])
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(html.contains("setting-row-error"), "{html}");
     let (status, _, _) = ctx.save(&[("f:mdblist_enabled", "ja")]).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
-    assert_eq!(standards.value("tmdb_language"), None);
-    assert_eq!(standards.value("tmdb_enabled"), Some(&json!(false)));
-    assert_eq!(standards.value("mdblist_enabled"), None);
+    assert_eq!(standards.value("tmdb_language"), Some(&json!("de")));
+    assert_eq!(standards.values.len(), 1, "{:?}", standards.values);
 
     // One audit entry per save, with the changed values.
-    let audit = ctx.audit().await;
-    let saves: Vec<_> = audit
-        .iter()
-        .filter(|(a, _, _)| a == "integrations.update")
-        .collect();
-    assert_eq!(saves.len(), 2, "{audit:?}");
     assert_eq!(
-        saves[0].2["settings"],
-        json!({"tmdb_language": "de", "tmdb_enabled": false})
+        saved_settings(&ctx.audit().await),
+        vec![json!({"tmdb_language": "de"})]
     );
-    assert_eq!(saves[1].2["settings"], json!({"tmdb_language": null}));
     ctx.done().await;
 }
 
@@ -531,7 +536,7 @@ async fn key_never_in_html() {
     assert!(html.contains("Schlüssel hinterlegt"));
     assert!(html.contains(r#"name="entfernen" value="tmdb""#));
     // Saving other values keeps the key (an empty input changes nothing).
-    let (status, html, _) = ctx.save(&[("f:tmdb_enabled", "true")]).await;
+    let (status, html, _) = ctx.save(&[("f:tmdb_enabled", "1")]).await;
     assert_eq!(status, StatusCode::SEE_OTHER, "{html}");
     assert!(!html.contains(SECRET));
     let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
@@ -586,7 +591,7 @@ async fn unreadable_key_shows_hint_and_is_not_distributed() {
     assert!(html.contains(r#"name="entfernen" value="introdb""#));
 
     // Saving runs a round: the key it cannot read goes nowhere.
-    let (status, _, _) = ctx.save(&[("f:tmdb_enabled", "true")]).await;
+    let (status, _, _) = ctx.save(&[("f:tmdb_enabled", "1")]).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(ctx.key(user, 1, "introdb").await, None);
 
@@ -1079,7 +1084,7 @@ async fn tvdb_key_saved_sealed_and_never_rendered() {
     assert!(html.contains(r#"name="entfernen" value="tvdb_apikey""#));
     assert!(html.contains(r#"name="entfernen" value="tvdb_pin""#));
     // Saving other values keeps them; a refused form does not echo them.
-    let (status, _, _) = ctx.save(&[("f:tmdb_enabled", "true")]).await;
+    let (status, _, _) = ctx.save(&[("f:tmdb_enabled", "1")]).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     let (status, html, _) = ctx
         .save(&[
@@ -1486,71 +1491,72 @@ async fn page_has_three_tabs_with_anchors() {
 }
 
 #[tokio::test]
-async fn switches_are_three_radio_buttons() {
-    let Some(ctx) = setup("switches_are_three_radio_buttons").await else {
+async fn switches_look_like_the_settings_pages() {
+    let Some(ctx) = setup("switches_look_like_the_settings_pages").await else {
         return;
     };
-    let unset = |checked: usize| {
-        ["-", "true", ""]
-            .iter()
-            .enumerate()
-            .map(|(i, v)| ((*v).to_owned(), i == checked))
-            .collect::<Vec<_>>()
-    };
-    // Not set: "App" is checked.
     let html = ctx.page().await;
-    assert_eq!(radios(&html, "tmdb_enabled"), unset(0));
-    assert_eq!(radios(&html, "tmdb_use_trailers"), unset(0));
+    // The switch of the settings pages, no three-way choice.
     let row = row_of(&html, "tmdb_enabled");
     assert!(
-        row.contains(r#"role="radiogroup" aria-labelledby="s-tmdb-enabled-label""#),
+        row.contains(r#"<input type="checkbox" class="switch" id="s-tmdb-enabled" aria-labelledby="s-tmdb-enabled-label" name="f:tmdb_enabled" value="1">"#),
         "{row}"
     );
-    for label in ["<span>App</span>", "<span>An</span>", "<span>Aus</span>"] {
-        assert!(row.contains(label), "{label}: {row}");
-    }
-    // "App" says what it means.
     assert!(
-        row.contains(r#"title="nicht festgelegt (App entscheidet)""#),
+        row.contains(r#"<input type="hidden" name="o:tmdb_enabled" value="">"#),
         "{row}"
     );
-    assert!(!row.contains("<select"), "{row}");
-    // A choice with more values stays a list, "App entscheidet" first.
-    assert!(radios(&html, "tmdb_language").is_empty());
-    let first = select_of(&html, "tmdb_language")
-        .split("<option ")
-        .nth(1)
-        .unwrap();
+    assert!(!row.contains("radiogroup"), "{row}");
+    assert!(!html.contains("tristate"));
+    assert!(!html.contains(r#"value="-""#), "{html}");
+    // The language: its values only, the default chosen.
+    let select = select_of(&html, "tmdb_language");
+    assert!(!select.contains("App entscheidet"), "{select}");
     assert!(
-        first.starts_with(r#"value="-" selected>App entscheidet<"#),
-        "{first}"
+        select.contains(r#"<option value="en" selected>Englisch</option>"#),
+        "{select}"
     );
+    // "App" is gone from the hint too.
+    assert!(!html.contains("„App“"), "{html}");
 
-    // Each stored value checks its button.
-    let (status, _, _) = ctx
-        .save(&[("f:tmdb_enabled", "true"), ("f:mdblist_enabled", "")])
-        .await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    let html = ctx.page().await;
-    assert_eq!(radios(&html, "tmdb_enabled"), unset(1));
-    assert_eq!(radios(&html, "mdblist_enabled"), unset(2));
-    assert_eq!(radios(&html, "animeskip_enabled"), unset(0));
-
-    // "App" sends what "nicht festgelegt" sent: the standard goes.
-    let app = radios(&html, "tmdb_enabled")[0].0.clone();
-    assert_eq!(app, "-");
-    let (status, _, _) = ctx.save(&[("f:tmdb_enabled", app.as_str())]).await;
+    // Switching one on stores exactly that standard.
+    let (status, _, _) = ctx.save(&[("f:tmdb_enabled", "1")]).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
-    assert_eq!(standards.value("tmdb_enabled"), None);
-    assert_eq!(standards.value("mdblist_enabled"), Some(&json!(false)));
-    let audit = ctx.audit().await;
-    let last = audit
-        .iter()
-        .rfind(|(a, _, _)| a == "integrations.update")
-        .unwrap();
-    assert_eq!(last.2["settings"], json!({"tmdb_enabled": null}));
-    assert_eq!(radios(&ctx.page().await, "tmdb_enabled"), unset(0));
+    assert_eq!(standards.value("tmdb_enabled"), Some(&json!(true)));
+    assert_eq!(standards.values.len(), 1, "{:?}", standards.values);
+    assert_eq!(
+        saved_settings(&ctx.audit().await),
+        vec![json!({"tmdb_enabled": true})]
+    );
+    let html = ctx.page().await;
+    assert!(switched_on(&html, "tmdb_enabled"));
+    assert!(!switched_on(&html, "mdblist_enabled"));
+    // Switched on: its sub-settings are shown.
+    assert!(!common::row_of(&html, "tmdb_use_trailers").contains(" hidden"));
+
+    // Back to the default: stored as a standard of its own, not unset.
+    let (status, _, _) = ctx.save(&[("f:tmdb_enabled", UNCHECK)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert_eq!(standards.value("tmdb_enabled"), Some(&json!(false)));
+    assert_eq!(standards.values.len(), 1, "{:?}", standards.values);
+    // A sub-setting switched off while its standard is not set.
+    let (status, _, _) = ctx
+        .save(&[("f:tmdb_enabled", "1"), ("f:tmdb_use_trailers", UNCHECK)])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert_eq!(standards.value("tmdb_use_trailers"), Some(&json!(false)));
+    assert_eq!(standards.values.len(), 2, "{:?}", standards.values);
+    assert_eq!(
+        saved_settings(&ctx.audit().await),
+        vec![
+            json!({"tmdb_enabled": true}),
+            json!({"tmdb_enabled": false}),
+            json!({"tmdb_enabled": true, "tmdb_use_trailers": false}),
+        ]
+    );
     ctx.done().await;
 }
 
@@ -1560,8 +1566,9 @@ async fn cards_show_a_summary() {
         return;
     };
     let html = ctx.page().await;
-    // TMDB, MDBList, Anime Skip (IntroDB has only its key); closed.
-    assert_eq!(summaries(&html), vec!["nicht festgelegt"; 3]);
+    // TMDB, MDBList, Anime Skip (IntroDB has only its key); closed. Nothing
+    // set: the defaults.
+    assert_eq!(summaries(&html), vec!["aus"; 3]);
     assert_eq!(
         html.matches(r#"<details class="int-card" data-int-card>"#)
             .count(),
@@ -1569,28 +1576,22 @@ async fn cards_show_a_summary() {
     );
     let (status, _, _) = ctx
         .save(&[
-            ("f:tmdb_enabled", "true"),
+            ("f:tmdb_enabled", "1"),
             ("f:tmdb_language", "de"),
-            ("f:tmdb_use_trailers", ""),
-            ("f:animeskip_enabled", ""),
+            ("f:tmdb_use_trailers", UNCHECK),
+            ("f:animeskip_enabled", "1"),
         ])
         .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     let html = ctx.page().await;
-    let tmdb_total = part_of(&html, "standards")
-        .split("<details")
-        .nth(1)
-        .unwrap()
-        .matches(r#"name="feld""#)
-        .count();
-    assert_eq!(tmdb_total, 16);
     assert_eq!(
         summaries(&html),
-        vec![
-            "an · Deutsch · 3 von 16 festgelegt".to_owned(),
-            "nicht festgelegt".to_owned(),
-            "aus".to_owned(),
-        ]
+        vec!["an · Deutsch".to_owned(), "aus".to_owned(), "an".to_owned()]
+    );
+    // The texts the script builds them from.
+    assert!(
+        html.contains(r#"data-int-summary-texts data-on="an" data-off="aus">"#),
+        "{html}"
     );
     let (_, en, _) = send(
         &ctx.app,
@@ -1601,7 +1602,7 @@ async fn cards_show_a_summary() {
             .unwrap(),
     )
     .await;
-    assert_eq!(summaries(&en)[0], "on · German · 3 of 16 set");
+    assert_eq!(summaries(&en), vec!["on · German", "off", "on"]);
     // A refused value: its card comes back open.
     let (status, html, _) = ctx.save(&[("f:mdblist_enabled", "ja")]).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);

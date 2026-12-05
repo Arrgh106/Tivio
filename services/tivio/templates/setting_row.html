@@ -8,9 +8,7 @@
     settings-form.js a stored one is a locked field (dots, its last four
     characters, "hinterlegt") with "Ändern" and "Entfernen", without script
     the input and the tick box "Entfernen" are shown as they are
-    (secret_field.html). A three-way choice (`tristate`, Root's
-    integrations: "App" (not set), "An", "Aus") is a row of radio buttons;
-    an option's help names it for screen readers and as its tooltip. -#}
+    (secret_field.html). -#}
 {% if f.compact %}
 <label class="setting-tile tile{% if f.error.is_some() %} setting-tile-error{% endif %}" for="{{ f.id }}" data-setting{% if let Some(rule) = f.show_if %} data-show-if="{{ rule }}"{% endif %}{% if f.hidden %} hidden{% endif %}>
   <input type="hidden" name="feld" value="{{ f.name }}">
@@ -26,7 +24,7 @@
   <input type="hidden" name="feld" value="{{ f.name }}">
   {% for o in f.originals %}<input type="hidden" name="o:{{ f.name }}" value="{{ o }}">{% endfor %}
   <div class="min-w-0">
-    {% if f.widget == "toggle" || f.widget == "tristate" || f.widget == "tiles" || f.widget == "swatches" || f.widget == "checkboxes" || f.widget == "secret" %}
+    {% if f.widget == "toggle" || f.widget == "tiles" || f.widget == "swatches" || f.widget == "checkboxes" || f.widget == "secret" %}
     <p class="setting-label" id="{{ f.id }}-label">{{ f.label }}{% if let Some(badge) = f.badge %} <span class="fixed-badge ml-1">{{ badge }}</span>{% endif %}{% if f.advanced %} <span class="tag ml-1">{{ t.settings_advanced }}</span>{% endif %}</p>
     {% else %}
     <label class="setting-label" for="{{ f.id }}" id="{{ f.id }}-label">{{ f.label }}{% if let Some(badge) = f.badge %} <span class="fixed-badge ml-1">{{ badge }}</span>{% endif %}{% if f.advanced %} <span class="tag ml-1">{{ t.settings_advanced }}</span>{% endif %}</label>
@@ -37,10 +35,6 @@
   <div class="min-w-0">
     {% if f.widget == "toggle" %}
     <label class="switch-row flex justify-end"><span class="switch-state switch-state-on" aria-hidden="true">{{ t.settings_switch_on }}</span><span class="switch-state switch-state-off" aria-hidden="true">{{ t.settings_switch_off }}</span><input type="checkbox" class="switch" id="{{ f.id }}" aria-labelledby="{{ f.id }}-label" name="f:{{ f.name }}" value="1"{% if f.checked %} checked{% endif %}></label>
-    {% else if f.widget == "tristate" %}
-    <div role="radiogroup" aria-labelledby="{{ f.id }}-label" class="tristate">
-      {% for o in f.options %}<label class="tristate-option" for="{{ o.id }}"{% if let Some(help) = o.help %} title="{{ help }}"{% endif %}><input type="radio" class="tristate-input" id="{{ o.id }}" name="f:{{ f.name }}" value="{{ o.value }}"{% if o.checked %} checked{% endif %}><span>{{ o.label }}</span>{% if let Some(help) = o.help %}<span class="sr-only"> – {{ help }}</span>{% endif %}</label>{% endfor %}
-    </div>
     {% else if f.widget == "tiles" || f.widget == "swatches" %}
     <div role="radiogroup" aria-labelledby="{{ f.id }}-label" class="tile-grid">
       {% for o in f.options %}

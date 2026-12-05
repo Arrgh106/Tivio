@@ -191,11 +191,14 @@ Integrationen TMDB, MDBList, Anime Skip und IntroDB einmal für **alle Profile
 aller Konten** fest. Die Seite ersetzt den früheren Menüpunkt *Services*, den
 jedes Profil einzeln pflegen musste.
 
-- **Je Wert ein Standard oder „nicht festgelegt“.** Jeder Schalter und jede
-  Einstellung steht auf **nicht festgelegt (App entscheidet)** oder auf einem
-  festen Standard. Nur festgelegte Werte verteilt Tivio. Stellst du einen Wert
-  zurück auf „nicht festgelegt“, verteilt Tivio ihn nicht mehr, setzt aber
-  bereits verteilte Werte nicht zurück.
+- **Schalter und Auswahllisten wie in den Einstellungen.** Jede Einstellung
+  ist ein normaler Schalter (An/Aus) oder eine Auswahlliste. Hat Root einen
+  Wert noch nie geändert, zeigt die Seite den Standardwert der Apps; Tivio
+  verteilt ihn nicht. Erst ein Wert, den Root ändert und speichert, wird zum
+  Standard und verteilt – auch wenn er wieder dem Standardwert der Apps
+  entspricht. Ein gesetzter Standard lässt sich nicht mehr auf „nicht
+  festgelegt“ zurücknehmen. Geschlossene Karten fassen den Hauptschalter
+  und die Sprache zusammen, etwa „an · Deutsch“ oder „aus“.
 - **Schlüssel sind nur schreibbar.** Ein Schlüssel wird nie angezeigt, nur sein
   Zustand: **Schlüssel hinterlegt**, **Nicht gesetzt** oder **Schlüssel nicht lesbar**
   (er wurde mit einem anderen `TIVIO_SECRET_KEY` versiegelt und muss neu
@@ -219,8 +222,8 @@ jedes Profil einzeln pflegen musste.
   zurücksetzen**.
   Tivio dreht einen Wert nie im Hintergrund zurück, auch wenn eine App ihn
   später ändert; erst eine neue Änderung von Root überschreibt ihn wieder.
-  Neue Profile und neue Geräte bekommen den aktuellen Stand. **App** (nicht
-  festgelegt) schreibt nie etwas. Ist eine App beim Speichern gerade selbst
+  Neue Profile und neue Geräte bekommen den aktuellen Stand. Ein Wert, den
+  Root nie geändert hat, schreibt nie etwas. Ist eine App beim Speichern gerade selbst
   am Schreiben, holt Tivio den Wert in der nächsten Runde (spätestens nach
   einer Minute) nach. Ältere App-Versionen können kurz nach dem Speichern
   ihren alten Wert zurückschreiben; das zeigt der Reiter **Abweichungen**,

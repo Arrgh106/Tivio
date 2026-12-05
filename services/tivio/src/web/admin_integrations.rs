@@ -21,12 +21,11 @@
 //! ([`super::service_cards::group_card`],
 //! [`super::service_cards::item_conditions`]; subheadings, "nur TV"/"nur
 //! Handy", sub-settings shown live by `settings-form.js`).
-//! Every value has the state "nicht festgelegt (App entscheidet)" besides
-//! its values (`-`): an on/off setting is three radio buttons "App" / "An"
-//! / "Aus" (`-` / `true` / empty, so the live conditions read it as the
-//! switch), any other setting a choice list headed by "App entscheidet".
-//! A setting that is not set satisfies every condition on it: the app
-//! decides, so its sub-settings stay in reach.
+//! The values look as on the settings pages (a switch, a choice list); a
+//! setting without a standard shows its default (the field's of the shown
+//! device). Saving stores only what Root changed in the form (submitted ≠
+//! shown, `o:<id>`), so an untouched setting stays without a standard; a
+//! standard cannot be taken back to "not set" here.
 //!
 //! Access keys are write-only: "hinterlegt",
 //! "nicht lesbar" (sealed with another secret: not handed out, to be
@@ -66,8 +65,8 @@ use super::admin::{Admin, internal};
 use super::layout::{self, Nav};
 use super::service_cards::{group_card, item_conditions, key_definition};
 use super::settings::{
-    Cond, FieldView, GroupTest, KeyChange, OptionView, PartView, Shown, Submitted, dom_id,
-    key_change, key_tail, message,
+    Cond, FieldView, GroupTest, KeyChange, PartView, Row, Shown, ShownOption, Submitted,
+    field_view, key_change, key_tail, message, user_changed,
 };
 use super::sources::see_other;
 use super::{Root, STATIC_PREFIX, asset_version};
@@ -94,13 +93,6 @@ const TVDB_LOGO: &str = include_str!("../../assets/logos/tvdb.svg");
 
 /// TVDB's keys, as named in the store and the form.
 const TVDB_KEYS: [&str; 2] = [TVDB_APIKEY, TVDB_PIN];
-
-/// The form value of "nicht festgelegt".
-const UNSET: &str = "-";
-/// The form values of an on/off setting: `on`, and off (empty, so a live
-/// "truthy" condition reads it as a switch that is off).
-const ON: &str = "true";
-const OFF: &str = "";
 
 /// Audit target of a save and of resetting all profiles.
 const AUDIT_TARGET: &str = "integrations";
@@ -131,92 +123,54 @@ fn items() -> impl Iterator<Item = &'static Item> {
 // Values in the form
 // ---------------------------------------------------------------------------
 
-/// The form value of a standard (`None`: not set).
-fn form_text(s: &ServiceSetting, standard: Option<&Value>) -> String {
-    match standard {
-        None => UNSET.to_owned(),
-        Some(v) if s.shown_field().kind == Kind::Bool => {
-            if schema::truthy(v) { ON } else { OFF }.to_owned()
-        }
-        Some(v) => schema::scalar_text(v),
-    }
-}
-
-/// The standard a form value asks for (`None`: not set), checked against
-/// the setting: an on/off setting takes only its two values, anything else
-/// what [`schema::parse`] accepts (a choice must be offered).
-fn parse_standard(s: &ServiceSetting, input: &str) -> Result<Option<Value>, InputError> {
-    if input == UNSET {
-        return Ok(None);
-    }
-    let field = s.shown_field();
-    match field.kind {
-        Kind::Bool => match input {
-            ON => Ok(Some(json!(true))),
-            OFF => Ok(Some(json!(false))),
-            _ => Err(InputError::Choice),
-        },
-        _ => schema::parse(field, &s.choices(), &[input]).map(Some),
-    }
+/// The value shown for `s` when the form does not hold one: its standard,
+/// or the default of the shown field when Root has not set one.
+fn shown_value(s: &ServiceSetting, standards: &Standards) -> Value {
+    standards
+        .value(s.id)
+        .cloned()
+        .unwrap_or_else(|| s.shown_field().default.clone())
 }
 
 /// The value the form shows for `s`: the submitted one when the form had
-/// it, else the standard.
-fn shown_text(s: &ServiceSetting, standards: &Standards, shown: &Shown) -> String {
-    match shown {
-        Shown::Submitted(submitted, _) if submitted.has(s.id) => submitted
-            .inputs(s.id)
-            .last()
-            .copied()
-            .unwrap_or("")
-            .to_owned(),
-        _ => form_text(s, standards.value(s.id)),
+/// it, else [`shown_value`].
+fn form_value(s: &ServiceSetting, standards: &Standards, shown: &Shown) -> Value {
+    if let Shown::Submitted(submitted, _) = shown
+        && submitted.has(s.id)
+    {
+        let inputs = submitted.inputs(s.id);
+        return match s.shown_field().kind {
+            Kind::Bool => json!(inputs.contains(&"1")),
+            _ => json!(inputs.last().copied().unwrap_or("")),
+        };
+    }
+    shown_value(s, standards)
+}
+
+/// The standard a form value asks for, checked against the setting: an
+/// on/off setting takes only its checkbox (`1`, or nothing for off),
+/// anything else what [`schema::parse`] accepts (a choice must be offered).
+/// The former "nicht festgelegt" (`-`) is refused like any other value.
+fn parse_standard(s: &ServiceSetting, inputs: &[&str]) -> Result<Value, InputError> {
+    let field = s.shown_field();
+    match field.kind {
+        Kind::Bool if inputs.iter().all(|i| *i == "1") => Ok(json!(!inputs.is_empty())),
+        Kind::Bool => Err(InputError::Choice),
+        _ => schema::parse(field, &s.choices(), inputs),
     }
 }
 
-/// The conditions of `item` on the form values `texts`; a setting that is
-/// not set satisfies each of them (an extra alternative per condition).
-fn conditions(item: &Item, texts: &HashMap<&str, String>) -> Vec<Vec<Cond>> {
+/// The conditions of `item` on the values the form shows (`values`).
+fn conditions(item: &Item, values: &HashMap<&str, Value>) -> Vec<Vec<Cond>> {
     let on = |s: &'static ServiceSetting, op: CondOp, value: Option<String>| Cond::Live {
         name: s.id.to_owned(),
         op,
         value,
-        shown: json!(texts.get(s.id).cloned().unwrap_or_default()),
+        shown: values.get(s.id).cloned().unwrap_or(Value::Null),
     };
-    // No device state here: the app decides, the setting stays in reach.
+    // No device state here: a condition on a device path stays open.
     let elsewhere = |_: Platform, _: &schema::Condition| Cond::Fixed(true);
     item_conditions(item, on, elsewhere)
-        .into_iter()
-        .flat_map(or_unset)
-        .collect()
-}
-
-/// `alternative` with each live condition `c` replaced by "c or not set".
-fn or_unset(alternative: Vec<Cond>) -> Vec<Vec<Cond>> {
-    alternative.into_iter().fold(vec![Vec::new()], |out, c| {
-        let unset = match &c {
-            Cond::Live { name, shown, .. } => Some(Cond::Live {
-                name: name.clone(),
-                op: CondOp::Eq,
-                value: Some(UNSET.to_owned()),
-                shown: shown.clone(),
-            }),
-            Cond::Fixed(_) => None,
-        };
-        out.into_iter()
-            .flat_map(|before| {
-                let mut with = before.clone();
-                with.push(c.clone());
-                let mut both = vec![with];
-                if let Some(unset) = &unset {
-                    let mut alt = before;
-                    alt.push(unset.clone());
-                    both.push(alt);
-                }
-                both
-            })
-            .collect()
-    })
 }
 
 /// "nur TV" / "nur Handy".
@@ -228,81 +182,35 @@ fn device_badge(t: &'static Texts, s: &ServiceSetting) -> Option<&'static str> {
     }
 }
 
-/// A setting: an on/off setting as three radio buttons "App" (not set),
-/// "An", "Aus"; any other as a choice list headed by "App entscheidet". The
-/// form values are the same either way ([`UNSET`], [`ON`], [`OFF`], the
-/// choices). A stored or submitted value outside them makes it a choice
-/// list that keeps the value selectable.
+/// A setting, as on the settings pages: an on/off setting as a switch, a
+/// choice as a list. It shows the standard, or the default when none is
+/// set; the form carries the shown value (`o:<id>`), so saving can tell
+/// what Root changed.
 fn setting_row(
     s: &'static ServiceSetting,
-    text: &str,
-    error: Option<String>,
+    standards: &Standards,
+    shown: &Shown,
     t: &'static Texts,
     lang: Lang,
 ) -> FieldView {
     let field = s.shown_field();
-    let switch = field.kind == Kind::Bool && [UNSET, ON, OFF].contains(&text);
-    let unset = if switch {
-        t.integrations_choice_app
-    } else if field.kind == Kind::Bool {
-        t.integrations_unset
-    } else {
-        t.integrations_unset_select
+    let row = Row {
+        field,
+        name: s.id,
+        current: shown_value(s, standards),
+        options: s
+            .choices()
+            .into_iter()
+            .map(|choice| ShownOption {
+                label: choice.label(lang).to_owned(),
+                choice,
+            })
+            .collect(),
+        secret_stored: false,
+        note: field.note(lang),
+        badge: device_badge(t, s),
     };
-    let mut values: Vec<(String, String, bool)> = vec![(UNSET.into(), unset.into(), false)];
-    if field.kind == Kind::Bool {
-        values.push((ON.into(), t.settings_switch_on.into(), false));
-        values.push((OFF.into(), t.settings_switch_off.into(), false));
-    } else {
-        for choice in s.choices() {
-            let value = choice.form_value();
-            values.push((
-                value.clone(),
-                choice.label(lang).to_owned(),
-                choice.supporter_only && value != text,
-            ));
-        }
-    }
-    let mut options: Vec<OptionView> = values
-        .into_iter()
-        .filter(|(_, _, hidden)| !hidden)
-        .enumerate()
-        .map(|(i, (value, label, _))| OptionView {
-            id: format!("{}-{i}", dom_id(s.id)),
-            checked: value == text,
-            hidden: false,
-            label,
-            // "App" says what it means (tooltip, screen readers).
-            help: (switch && value == UNSET).then(|| t.integrations_unset.to_owned()),
-            color: None,
-            value,
-        })
-        .collect();
-    // A stored or submitted value outside the list stays selectable.
-    if !options.iter().any(|o| o.checked) {
-        options.insert(
-            0,
-            OptionView {
-                id: format!("{}-x", dom_id(s.id)),
-                checked: true,
-                hidden: false,
-                label: t.settings_unknown_value.replace("{value}", text),
-                help: None,
-                color: None,
-                value: text.to_owned(),
-            },
-        );
-    }
-    let widget = if switch { "tristate" } else { "select" };
-    let mut row = FieldView::blank(s.id, field.label(lang), widget);
-    row.help = field.help(lang);
-    row.note = field.note(lang);
-    row.badge = device_badge(t, s);
-    row.advanced = field.advanced;
-    row.value = text.to_owned();
-    row.options = options;
-    row.error = error;
-    row
+    field_view(row, shown, t, lang)
 }
 
 /// An access key: write-only, with its state.
@@ -372,53 +280,42 @@ fn own_ids(svg: &str) -> String {
         .replace("href=\"#", "href=\"#std-")
 }
 
-/// What a card shows closed: "nicht festgelegt", or the main switch (the
-/// group's first setting, when on/off), the chosen values of choice lists
-/// and how many values are set ("an · Deutsch · 4 von 15 festgelegt").
-/// `integrations.js` keeps it up to date while editing, the same way.
+/// What a card shows closed: its main switch (the group's first setting,
+/// when on/off) and, while that is on, the chosen values of its choice lists
+/// (the language): "an · Deutsch", "aus". Values not set show as their
+/// default. `integrations.js` keeps it up to date while editing, the same
+/// way.
 fn summary(
     group: &ServiceGroup,
-    texts: &HashMap<&str, String>,
+    values: &HashMap<&str, Value>,
     t: &'static Texts,
     lang: Lang,
 ) -> String {
-    let settings: Vec<&ServiceSetting> = group
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Setting(s) => Some(s),
-            Item::Key(_) => None,
-        })
-        .collect();
-    let set = settings.iter().filter(|s| texts[s.id] != UNSET).count();
-    if set == 0 {
-        return t.integrations_summary_none.to_owned();
-    }
     let mut parts = Vec::new();
-    for (i, s) in settings.iter().enumerate() {
-        let text = texts[s.id].as_str();
+    let settings = group.items.iter().filter_map(|item| match item {
+        Item::Setting(s) => Some(s),
+        Item::Key(_) => None,
+    });
+    for (i, s) in settings.enumerate() {
+        let value = &values[s.id];
         match s.shown_field().kind {
-            _ if text == UNSET => {}
-            Kind::Bool if i == 0 => parts.push(match text {
-                ON => t.integrations_summary_on.to_owned(),
-                OFF => t.integrations_summary_off.to_owned(),
-                other => other.to_owned(),
-            }),
+            Kind::Bool if i == 0 => {
+                if !schema::truthy(value) {
+                    return t.integrations_summary_off.to_owned();
+                }
+                parts.push(t.integrations_summary_on.to_owned());
+            }
             Kind::Bool => {}
-            _ => parts.push(
-                s.choices()
-                    .into_iter()
-                    .find(|c| c.form_value() == text)
-                    .map_or_else(|| text.to_owned(), |c| c.label(lang).to_owned()),
-            ),
+            _ => {
+                let text = schema::scalar_text(value);
+                parts.push(
+                    s.choices()
+                        .into_iter()
+                        .find(|c| c.form_value() == text)
+                        .map_or(text, |c| c.label(lang).to_owned()),
+                );
+            }
         }
-    }
-    if settings.len() > 1 {
-        parts.push(
-            t.integrations_summary_count
-                .replace("{n}", &set.to_string())
-                .replace("{total}", &settings.len().to_string()),
-        );
     }
     parts.join(" · ")
 }
@@ -432,9 +329,9 @@ fn sections(
     t: &'static Texts,
     lang: Lang,
 ) -> (Vec<AccessRow>, Vec<StandardCard>) {
-    let texts: HashMap<&str, String> = items()
+    let values: HashMap<&str, Value> = items()
         .filter_map(|item| match item {
-            Item::Setting(s) => Some((s.id, shown_text(s, standards, shown))),
+            Item::Setting(s) => Some((s.id, form_value(s, standards, shown))),
             Item::Key(_) => None,
         })
         .collect();
@@ -447,10 +344,10 @@ fn sections(
     for group in groups() {
         let view = group_card(group, lang, false, |item| {
             let mut view = match item {
-                Item::Setting(s) => setting_row(s, &texts[s.id], error(s.id), t, lang),
+                Item::Setting(s) => setting_row(s, standards, shown, t, lang),
                 Item::Key(k) => key_row(k, standards, error(k.provider), lang),
             };
-            view.set_visibility(conditions(item, &texts));
+            view.set_visibility(conditions(item, &values));
             view
         });
         let key = group.items.iter().find_map(|item| match item {
@@ -503,7 +400,7 @@ fn sections(
                     .iter()
                     .any(|p| p.fields.iter().any(|f| f.error.is_some())),
                 parts,
-                summary: summary(group, &texts, t, lang),
+                summary: summary(group, &values, t, lang),
             });
         }
     }
@@ -893,18 +790,28 @@ async fn save(
     for item in items() {
         match item {
             Item::Setting(s) => {
-                if !submitted.has(s.id) || s.shown_field().readonly {
+                let field = s.shown_field();
+                if !submitted.has(s.id) || field.readonly {
                     continue;
                 }
-                let input = submitted.inputs(s.id).last().copied().unwrap_or("");
-                match parse_standard(s, input) {
-                    Ok(value) if value.as_ref() != standards.value(s.id) => {
-                        values.push((s.id.to_owned(), value));
-                    }
-                    Ok(_) => {}
+                let inputs = submitted.inputs(s.id);
+                let value = match parse_standard(s, &inputs) {
+                    Ok(value) => value,
                     Err(e) => {
                         errors.insert(s.id.to_owned(), message(t, lang, &e));
+                        continue;
                     }
+                };
+                // Only what Root changed becomes a standard: the form sends
+                // every value back, a setting not set with its default.
+                // Without the values the form was rendered with, compare
+                // with the value shown now.
+                let changed = match submitted.originals(s.id) {
+                    Some(originals) => user_changed(field, &inputs, &originals),
+                    None => !schema::same(field, &value, &shown_value(s, &standards)),
+                };
+                if changed && standards.value(s.id) != Some(&value) {
+                    values.push((s.id.to_owned(), Some(value)));
                 }
             }
             Item::Key(k) => {
@@ -1239,71 +1146,94 @@ mod tests {
     #[test]
     fn standards_are_checked_against_the_setting() {
         let enabled = setting("tmdb_enabled");
-        assert_eq!(parse_standard(enabled, UNSET), Ok(None));
-        assert_eq!(parse_standard(enabled, ON), Ok(Some(json!(true))));
-        assert_eq!(parse_standard(enabled, OFF), Ok(Some(json!(false))));
-        assert_eq!(parse_standard(enabled, "1"), Err(InputError::Choice));
-        let language = setting("tmdb_language");
-        assert_eq!(parse_standard(language, "de"), Ok(Some(json!("de"))));
-        assert_eq!(parse_standard(language, "xx-nope"), Err(InputError::Choice));
-        // Round trip through the form.
-        for v in [json!(true), json!(false)] {
-            let text = form_text(enabled, Some(&v));
-            assert_eq!(parse_standard(enabled, &text), Ok(Some(v)));
+        assert_eq!(parse_standard(enabled, &["1"]), Ok(json!(true)));
+        assert_eq!(parse_standard(enabled, &[]), Ok(json!(false)));
+        // The former "nicht festgelegt" and anything but the checkbox.
+        for bad in ["-", "true", "", "ja"] {
+            assert_eq!(parse_standard(enabled, &[bad]), Err(InputError::Choice));
         }
-        assert_eq!(form_text(language, None), UNSET);
+        let language = setting("tmdb_language");
+        assert_eq!(parse_standard(language, &["de"]), Ok(json!("de")));
+        assert_eq!(parse_standard(language, &["-"]), Err(InputError::Choice));
+        assert_eq!(
+            parse_standard(language, &["xx-nope"]),
+            Err(InputError::Choice)
+        );
     }
 
     #[test]
-    fn a_setting_not_set_satisfies_its_conditions() {
+    fn not_set_shows_the_default() {
+        let standards = Standards::default();
+        assert_eq!(
+            shown_value(setting("tmdb_enabled"), &standards),
+            json!(false)
+        );
+        assert_eq!(
+            shown_value(setting("tmdb_use_trailers"), &standards),
+            json!(true)
+        );
+        assert_eq!(
+            shown_value(setting("tmdb_language"), &standards),
+            json!("en")
+        );
+        // Only on TV: TV's default.
+        assert_eq!(
+            shown_value(setting("tmdb_enrich_continue_watching"), &standards),
+            json!(true)
+        );
+    }
+
+    #[test]
+    fn sub_settings_follow_the_switch() {
         let trailers = items()
             .find(|i| matches!(i, Item::Setting(s) if s.id == "tmdb_use_trailers"))
             .unwrap();
-        let shown = |enabled: &str| {
-            let texts = HashMap::from([("tmdb_enabled", enabled.to_owned())]);
-            crate::web::settings::visibility(&conditions(trailers, &texts)).0
+        let shown = |enabled: Value| {
+            let values = HashMap::from([("tmdb_enabled", enabled)]);
+            crate::web::settings::visibility(&conditions(trailers, &values))
         };
-        assert!(shown(UNSET));
-        assert!(shown(ON));
-        assert!(!shown(OFF));
+        let (on, rule) = shown(json!(true));
+        assert!(on);
+        assert!(!shown(json!(false)).0);
+        // One live condition, no alternative for "not set".
+        let rule: Value = serde_json::from_str(&rule.unwrap()).unwrap();
+        assert_eq!(
+            rule,
+            json!([[{"name": "tmdb_enabled", "op": "truthy", "value": null}]])
+        );
     }
 
     #[test]
-    fn summaries_name_switch_choices_and_count() {
-        let t = Lang::De.texts();
+    fn summaries_name_switch_and_language() {
         let group = |label: &str| {
             groups()
                 .iter()
                 .find(|g| g.label(Lang::De) == label)
                 .unwrap()
         };
-        let mut texts: HashMap<&str, String> = items()
+        let standards = Standards::default();
+        let mut values: HashMap<&str, Value> = items()
             .filter_map(|item| match item {
-                Item::Setting(s) => Some((s.id, UNSET.to_owned())),
+                Item::Setting(s) => Some((s.id, shown_value(s, &standards))),
                 Item::Key(_) => None,
             })
             .collect();
         let tmdb = group("TMDB");
-        let total = tmdb
-            .items
-            .iter()
-            .filter(|i| matches!(i, Item::Setting(_)))
-            .count();
-        assert_eq!(summary(tmdb, &texts, t, Lang::De), "nicht festgelegt");
-        texts.insert("tmdb_use_trailers", ON.to_owned());
-        assert_eq!(
-            summary(tmdb, &texts, t, Lang::De),
-            format!("1 von {total} festgelegt")
-        );
-        texts.insert("tmdb_enabled", OFF.to_owned());
-        texts.insert("tmdb_language", "en".to_owned());
-        assert_eq!(
-            summary(tmdb, &texts, t, Lang::De),
-            format!("aus · Englisch · 3 von {total} festgelegt")
-        );
-        // One setting: no count.
-        texts.insert("animeskip_enabled", ON.to_owned());
-        assert_eq!(summary(group("Anime Skip"), &texts, t, Lang::De), "an");
+        let (de, en) = (Lang::De.texts(), Lang::En.texts());
+        // Nothing set: the defaults.
+        assert_eq!(summary(tmdb, &values, de, Lang::De), "aus");
+        assert_eq!(summary(tmdb, &values, en, Lang::En), "off");
+        values.insert("tmdb_enabled", json!(true));
+        assert_eq!(summary(tmdb, &values, de, Lang::De), "an · Englisch");
+        values.insert("tmdb_language", json!("de"));
+        values.insert("tmdb_use_trailers", json!(false));
+        assert_eq!(summary(tmdb, &values, de, Lang::De), "an · Deutsch");
+        assert_eq!(summary(tmdb, &values, en, Lang::En), "on · German");
+        // Switched off: the language does not matter.
+        values.insert("tmdb_enabled", json!(false));
+        assert_eq!(summary(tmdb, &values, de, Lang::De), "aus");
+        values.insert("animeskip_enabled", json!(true));
+        assert_eq!(summary(group("Anime Skip"), &values, de, Lang::De), "an");
     }
 
     #[test]
@@ -1316,28 +1246,36 @@ mod tests {
     }
 
     #[test]
-    fn switches_have_three_states() {
+    fn switches_and_lists_as_on_the_settings_pages() {
         let t = Lang::De.texts();
-        let enabled = setting("tmdb_enabled");
-        for (text, checked) in [(UNSET, 0), (ON, 1), (OFF, 2)] {
-            let row = setting_row(enabled, text, None, t, Lang::De);
-            assert_eq!(row.widget, "tristate");
-            let values: Vec<&str> = row.options.iter().map(|o| o.value.as_str()).collect();
-            assert_eq!(values, [UNSET, ON, OFF]);
-            let labels: Vec<&str> = row.options.iter().map(|o| o.label.as_str()).collect();
-            assert_eq!(labels, ["App", "An", "Aus"]);
-            let on: Vec<bool> = row.options.iter().map(|o| o.checked).collect();
-            assert!(on[checked] && on.iter().filter(|c| **c).count() == 1);
-        }
-        // A refused value outside the three: a list that keeps it.
-        let row = setting_row(enabled, "ja", Some("x".into()), t, Lang::De);
+        let standards = Standards::default();
+        let shown = Shown::Stored;
+        let row = setting_row(setting("tmdb_enabled"), &standards, &shown, t, Lang::De);
+        assert_eq!(row.widget, "toggle");
+        assert!(!row.checked);
+        assert_eq!(row.originals, [""]);
+        let row = setting_row(
+            setting("tmdb_use_trailers"),
+            &standards,
+            &shown,
+            t,
+            Lang::De,
+        );
+        assert_eq!(row.widget, "toggle");
+        assert!(row.checked);
+        assert_eq!(row.originals, ["1"]);
+        // A choice: the list of its values only, the default chosen.
+        let row = setting_row(setting("tmdb_language"), &standards, &shown, t, Lang::De);
         assert_eq!(row.widget, "select");
-        assert!(row.options.iter().any(|o| o.checked && o.value == "ja"));
-        // A choice: a list headed by "App entscheidet".
-        let row = setting_row(setting("tmdb_language"), UNSET, None, t, Lang::De);
-        assert_eq!(row.widget, "select");
-        assert_eq!(row.options[0].label, "App entscheidet");
-        assert!(row.options[0].checked);
+        assert!(row.options.iter().all(|o| o.value != "-"));
+        assert!(row.options.iter().all(|o| o.label != "App entscheidet"));
+        let chosen: Vec<&str> = row
+            .options
+            .iter()
+            .filter(|o| o.checked)
+            .map(|o| o.value.as_str())
+            .collect();
+        assert_eq!(chosen, ["en"]);
     }
 
     #[test]

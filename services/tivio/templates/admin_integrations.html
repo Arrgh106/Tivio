@@ -70,7 +70,7 @@
 
   <section id="standards" class="tab-panel" aria-labelledby="standards-title" data-tab-panel>
     <h2 id="standards-title" class="tab-panel-title">{{ t.integrations_tab_standards }}</h2>
-    <div class="int-cards" data-int-summary-texts data-none="{{ t.integrations_summary_none }}" data-on="{{ t.integrations_summary_on }}" data-off="{{ t.integrations_summary_off }}" data-count="{{ t.integrations_summary_count }}">
+    <div class="int-cards" data-int-summary-texts data-on="{{ t.integrations_summary_on }}" data-off="{{ t.integrations_summary_off }}">
       {% for group in standards %}
       <details class="int-card" data-int-card{% if group.open %} open{% endif %}>
         <summary class="int-card-head">

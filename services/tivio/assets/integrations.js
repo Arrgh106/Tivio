@@ -1,6 +1,7 @@
 // Root's page "Integrationen": the closed cards of "Standards für Apps"
 // show a summary; it follows the values while editing, built as the server
-// builds it ("an · Deutsch · 4 von 15 festgelegt"). The tabs are tabs.js.
+// builds it: the main switch (the card's first setting) and, while it is
+// on, the chosen language ("an · Deutsch", "aus"). The tabs are tabs.js.
 // A static file, because the Content-Security-Policy allows no inline
 // scripts.
 (function () {
@@ -9,34 +10,16 @@
 
   function summary(card) {
     var rows = card.querySelectorAll("[data-setting]");
-    var set = 0;
     var parts = [];
     for (var i = 0; i < rows.length; i++) {
-      var radios = rows[i].querySelectorAll('input[type="radio"]');
+      var toggle = rows[i].querySelector('input[type="checkbox"]');
       var choice = rows[i].querySelector("select");
-      var value = "-";
-      var label = null;
-      if (radios.length) {
-        for (var j = 0; j < radios.length; j++) {
-          if (radios[j].checked) value = radios[j].value;
-        }
-        // The main switch: the card's first setting.
-        if (i === 0 && value !== "-") {
-          if (value === "true") label = texts.getAttribute("data-on");
-          else if (value === "") label = texts.getAttribute("data-off");
-          else label = value;
-        }
-      } else if (choice) {
-        value = choice.value;
-        if (value !== "-" && choice.selectedIndex >= 0) label = choice.options[choice.selectedIndex].text;
+      if (i === 0 && toggle) {
+        if (!toggle.checked) return texts.getAttribute("data-off");
+        parts.push(texts.getAttribute("data-on"));
+      } else if (choice && choice.selectedIndex >= 0) {
+        parts.push(choice.options[choice.selectedIndex].text);
       }
-      if (value === "-") continue;
-      set++;
-      if (label !== null) parts.push(label);
-    }
-    if (!set) return texts.getAttribute("data-none");
-    if (rows.length > 1) {
-      parts.push(texts.getAttribute("data-count").replace("{n}", set).replace("{total}", rows.length));
     }
     return parts.join(" · ");
   }

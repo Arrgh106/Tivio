@@ -1469,30 +1469,6 @@
   .settings-textarea {
     @apply h-auto min-h-32 rounded-lg py-3 font-mono text-[0.8125rem] leading-relaxed;
   }
-  /* A value with three states (Root's integrations: "App" = not set, "An",
-     "Aus"): radio buttons as one segmented control, as high as a button.
-     On and off are filled; "App" is quieter, yet clearly chosen (tinted,
-     outlined). The native radios keep keyboard use (arrow keys). */
-  .tristate {
-    @apply inline-flex h-9 shrink-0 items-stretch gap-0.5 rounded-lg border border-fg/12 bg-panel p-0.5 dark:border-white/16 dark:bg-black/25;
-  }
-  .tristate-option {
-    @apply relative inline-flex min-w-11 cursor-pointer select-none items-center justify-center rounded-md px-3 text-xs font-semibold text-fg/55 transition-colors hover:bg-fg/5 hover:text-fg;
-  }
-  .tristate-input {
-    @apply absolute size-px overflow-hidden opacity-0;
-  }
-  .tristate-option:has(.tristate-input:checked) {
-    @apply bg-fg text-bg hover:bg-fg hover:text-bg;
-  }
-  .tristate-option:has(.tristate-input[value="-"]:checked) {
-    @apply bg-fg/8 text-fg ring-1 ring-inset ring-fg/30 hover:bg-fg/8 hover:text-fg;
-  }
-  .tristate-option:has(.tristate-input:focus-visible) {
-    outline: 2px solid var(--color-fg);
-    outline-offset: 2px;
-  }
-
   /* ---- Tabs of a page (tabs.js; Root's integrations and requests) ---- */
   /* A badge on a tab: something to look at (amber), or a plain count. */
   .tab-badge {

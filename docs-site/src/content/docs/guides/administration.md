@@ -182,10 +182,13 @@ the integrations TMDB, MDBList, Anime Skip and IntroDB once for **all
 profiles of all accounts**. The page replaces the former *Services* menu
 item, which every profile had to maintain on its own.
 
-- **Per value, a standard or “not set”.** Every switch and setting is either
-  **not set (the app decides)** or a fixed standard. Tivio distributes only the values that are set. Setting a
-  value back to “not set” stops its distribution, but does not undo values
-  already distributed.
+- **Switches and lists as in the settings.** Every setting is a plain switch
+  (on/off) or a choice list. A value Root has never changed shows the apps'
+  default; Tivio does not hand it out. Only a value Root changes and saves
+  becomes a standard and is handed out – even when it equals the apps'
+  default again. A standard once set cannot be taken back to “not set”.
+  Closed cards sum up the main switch and the language, e.g. “on · German”
+  or “off”.
 - **Keys are write-only.** A key is never shown, only its state:
   **Key stored**, **Not set** or **Key not readable** (sealed with another
   `TIVIO_SECRET_KEY`; enter it again or remove it). It does not appear in logs, and the audit log only
@@ -205,8 +208,8 @@ item, which every profile had to maintain on its own.
   **Differences** → **Reset to defaults**.
   Tivio never turns a value back in the background, even if an app changes
   it later; only a new change by Root overwrites it again. New profiles and
-  new devices get the current state. **App** (not set) never writes
-  anything. If an app happens to be writing itself while Root saves, Tivio
+  new devices get the current state. A value Root has never changed never
+  writes anything. If an app happens to be writing itself while Root saves, Tivio
   catches the value up in the next round (within a minute). Older app
   versions may write their old value back shortly after saving; the
   **Differences** tab shows this, and **Reset to defaults** hands it out
