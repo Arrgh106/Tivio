@@ -10,9 +10,12 @@
 //! of the series. Root can fix an order per series ([`set_override`]); it
 //! wins over the detection.
 //!
-//! The detection is kept in memory for a day (see [`forget`]) and stored in
-//! `tivio.series_order` (`detected`, `detected_at`); the stored value
-//! serves when TVDB cannot be asked. No keys, tokens or addresses reach
+//! A complete detection is kept in memory for a day (see [`forget`]) and
+//! stored in `tivio.series_order` (`detected`, `detected_at`); a stored one
+//! younger than a day is used as it is (without per-source orders). An
+//! incomplete detection (a TVDB list or a source could not be read) is
+//! never stored: the last stored order (else aired) serves, remembered in
+//! memory for [`FAILURE_TTL`] only. No keys, tokens or addresses reach
 //! logs.
 
 use std::collections::HashMap;
@@ -29,6 +32,8 @@ use crate::tvdb::{Episode, TvdbError};
 
 /// A detection stays valid this long.
 const DETECTION_TTL: Duration = Duration::from_secs(24 * 3600);
+/// An incomplete detection is not repeated for this long.
+const FAILURE_TTL: Duration = Duration::from_secs(120);
 /// The whole detection of a series takes this long at most.
 const DETECTION_BUDGET: Duration = Duration::from_secs(8);
 /// Detections kept in memory at most.
@@ -128,23 +133,24 @@ struct Detected {
 }
 
 static CACHE: Mutex<Option<HashMap<u64, (Instant, Detected)>>> = Mutex::new(None);
+// The instant is when the entry expires.
 
 fn cached(series: u64) -> Option<Detected> {
     let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let (at, detected) = cache.as_ref()?.get(&series)?;
-    (at.elapsed() < DETECTION_TTL).then(|| detected.clone())
+    (Instant::now() < *at).then(|| detected.clone())
 }
 
-fn remember(series: u64, detected: Detected) {
+fn remember(series: u64, detected: Detected, ttl: Duration) {
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let map = cache.get_or_insert_with(HashMap::new);
     if map.len() >= MAX_CACHED {
-        map.retain(|_, (at, _)| at.elapsed() < DETECTION_TTL);
+        map.retain(|_, (at, _)| Instant::now() < *at);
         if map.len() >= MAX_CACHED {
             map.clear();
         }
     }
-    map.insert(series, (Instant::now(), detected));
+    map.insert(series, (Instant::now() + ttl, detected));
 }
 
 /// Drops the remembered detection of a series: the next [`effective`]
@@ -175,15 +181,31 @@ pub async fn set_override(
     Ok(())
 }
 
-/// The stored override and detection of a series.
-async fn stored(db: &PgPool, series: u64) -> Result<(Option<Order>, Option<Order>), sqlx::Error> {
-    let row: Option<(Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT override, detected FROM tivio.series_order WHERE tvdb_series = $1")
-            .bind(series as i64)
-            .fetch_optional(db)
-            .await?;
+/// What is stored of a series.
+#[derive(Default)]
+struct Stored {
+    fixed: Option<Order>,
+    detected: Option<Order>,
+    /// `detected` is younger than [`DETECTION_TTL`].
+    fresh: bool,
+}
+
+async fn stored(db: &PgPool, series: u64) -> Result<Stored, sqlx::Error> {
+    let row: Option<(Option<String>, Option<String>, bool)> = sqlx::query_as(
+        "SELECT override, detected,
+                coalesce(detected_at > now() - make_interval(secs => $2), false)
+           FROM tivio.series_order WHERE tvdb_series = $1",
+    )
+    .bind(series as i64)
+    .bind(DETECTION_TTL.as_secs_f64())
+    .fetch_optional(db)
+    .await?;
     let order = |name: Option<String>| name.as_deref().and_then(Order::parse);
-    Ok(row.map_or((None, None), |(o, d)| (order(o), order(d))))
+    Ok(row.map_or_else(Stored::default, |(o, d, fresh)| Stored {
+        fixed: order(o),
+        detected: order(d),
+        fresh,
+    }))
 }
 
 /// [`effective_until`] with the usual time limit.
@@ -201,14 +223,14 @@ pub async fn effective_until(
     imdb: Option<&str>,
     deadline: Instant,
 ) -> Effective {
-    let (fixed, last) = match stored(&state.db, tvdb_series).await {
+    let stored = match stored(&state.db, tvdb_series).await {
         Ok(row) => row,
         Err(_) => {
             tracing::warn!(error = "database", "Serienreihenfolge nicht lesbar");
-            (None, None)
+            Stored::default()
         }
     };
-    if let Some(order) = fixed {
+    if let Some(order) = stored.fixed {
         return Effective {
             order,
             source: OrderSource::Admin,
@@ -223,16 +245,29 @@ pub async fn effective_until(
     if let Some(d) = cached(tvdb_series) {
         return auto(d);
     }
+    // A stored detection of the last day needs no new one (after a restart
+    // the library indexes are cold, too).
+    if let (true, Some(order)) = (stored.fresh, stored.detected) {
+        return auto(Detected {
+            order,
+            per_source: HashMap::new(),
+        });
+    }
     match detect(state, tvdb_series, imdb, deadline).await {
         Some(d) => {
             store_detection(&state.db, tvdb_series, d.order).await;
-            remember(tvdb_series, d.clone());
+            remember(tvdb_series, d.clone(), DETECTION_TTL);
             auto(d)
         }
-        None => auto(Detected {
-            order: last.unwrap_or(Order::Aired),
-            per_source: HashMap::new(),
-        }),
+        None => {
+            // Incomplete: the stored row stays as it is.
+            let d = Detected {
+                order: stored.detected.unwrap_or(Order::Aired),
+                per_source: HashMap::new(),
+            };
+            remember(tvdb_series, d.clone(), FAILURE_TTL);
+            auto(d)
+        }
     }
 }
 
@@ -253,8 +288,10 @@ async fn store_detection(db: &PgPool, series: u64, order: Order) {
     }
 }
 
-/// Detects the order of a series in every library source; `None` when
-/// TVDB's lists cannot be read (no access, error, deadline).
+/// Detects the order of a series in every library source; `None` when the
+/// detection is incomplete: no TVDB access, a list of an order TVDB offers
+/// or a source that could not be read in time or at all (a missing order
+/// or series is no failure).
 async fn detect(
     state: &AppState,
     series: u64,
@@ -262,14 +299,18 @@ async fn detect(
     deadline: Instant,
 ) -> Option<Detected> {
     let creds = crate::addon::tvdb_credentials(state).await?;
+    let mut offered_known = true;
     let orders = match state.tvdb.series_info(&creds, series, LANG, deadline).await {
         Ok(info) => [Order::Aired, Order::Dvd, Order::Absolute]
             .into_iter()
             .filter(|o| *o == Order::Aired || info.orders.iter().any(|n| n == o.as_tvdb()))
             .collect(),
-        Err(TvdbError::Unreachable) => return None,
+        Err(TvdbError::Unreachable | TvdbError::Unauthorized) => return None,
         // Unknown details: ask for every order, a missing one scores 0.
-        Err(_) => vec![Order::Aired, Order::Dvd, Order::Absolute],
+        Err(_) => {
+            offered_known = false;
+            vec![Order::Aired, Order::Dvd, Order::Absolute]
+        }
     };
     let mut lists: Vec<(Order, Vec<Episode>)> = Vec::new();
     for order in orders {
@@ -279,9 +320,10 @@ async fn detect(
             .await
         {
             Ok(list) => lists.push((order, list)),
-            // The aired list is the base: without it nothing is known.
-            Err(_) if order == Order::Aired => return None,
-            Err(_) => {}
+            // Only an order TVDB does not answer for (details unknown, so
+            // not known to be offered) may be missing.
+            Err(TvdbError::Unexpected) if !offered_known && order != Order::Aired => {}
+            Err(_) => return None,
         }
     }
     let sources = library_episodes(state, series, imdb, deadline).await?;
@@ -305,9 +347,8 @@ async fn detect(
 }
 
 /// The episodes of the series in every Jellyfin and Plex source of the
-/// instance (sorted by source id, so a tie of sizes is stable); a source
-/// that cannot be read counts as not having it. `None` when the sources
-/// cannot be listed.
+/// instance (sorted by source id, so a tie of sizes is stable); `None` when the sources
+/// cannot be listed or one cannot be read (in time).
 async fn library_episodes(
     state: &AppState,
     series: u64,
@@ -325,20 +366,25 @@ async fn library_episodes(
         .filter(|a| seen.insert(a.source.id))
         .map(|a| async move {
             let source_id = a.source.id;
-            let provider = crate::addon::provider_for(state, a, state.tmdb.scoped(None))
-                .ok()
-                .flatten()?;
+            // A source with unusable stored data never answers: left out.
+            let Ok(Some(provider)) = crate::addon::provider_for(state, a, state.tmdb.scoped(None))
+            else {
+                return Some(None);
+            };
             let read = provider.series_episodes_with_tvdb(imdb, series);
             match tokio::time::timeout_at(deadline.into(), read).await {
-                Ok(Ok(list)) => Some((source_id, list)),
+                Ok(Ok(list)) => Some(Some((source_id, list))),
                 _ => {
                     tracing::warn!(%source_id, "Serienreihenfolge: Quelle nicht lesbar");
                     None
                 }
             }
         });
+    // One source that cannot be read makes the detection incomplete.
     let mut out: Vec<_> = futures_util::future::join_all(reads)
         .await
+        .into_iter()
+        .collect::<Option<Vec<_>>>()?
         .into_iter()
         .flatten()
         .collect();

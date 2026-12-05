@@ -315,6 +315,7 @@ async fn two_sources_different_orders_display_uses_bigger() {
     reset(&state.db, SERIES).await;
     forget(SERIES);
     set_tvdb_key(&state.db, Some("tvdb-key")).await;
+    clear_assignments(&state.db).await;
 
     let (owner, _) = common::create_user(&url).await;
     let sj = add_source(
@@ -366,5 +367,149 @@ async fn two_sources_different_orders_display_uses_bigger() {
         .unwrap();
     let e = effective(&state, SERIES, None).await;
     assert_eq!((e.order, e.source), (Order::Dvd, OrderSource::Admin));
+    reset(&state.db, SERIES).await;
+}
+
+/// Sources other tests left in the shared database would be read, too (and
+/// fail): the tests that detect start without any.
+async fn clear_assignments(pool: &PgPool) {
+    sqlx::query("DELETE FROM tivio.profile_sources")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// A stored detection `days` old.
+async fn store_detected(pool: &PgPool, series: u64, order: Order, days: i32) {
+    sqlx::query(
+        "INSERT INTO tivio.series_order (tvdb_series, detected, detected_at)
+         VALUES ($1, $2, now() - make_interval(days => $3))
+         ON CONFLICT (tvdb_series) DO UPDATE
+         SET detected = excluded.detected, detected_at = excluded.detected_at",
+    )
+    .bind(series as i64)
+    .bind(order.as_str())
+    .bind(days)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn detected_row(pool: &PgPool, series: u64) -> (Option<String>, String) {
+    sqlx::query_as(
+        "SELECT detected, detected_at::text FROM tivio.series_order WHERE tvdb_series = $1",
+    )
+    .bind(series as i64)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn detection_setup(url: &str, series: u64, tvdb: &MockServer) -> tivio::AppState {
+    let mut state = common::state(url, "http://127.0.0.1:9").await;
+    state.tvdb = std::sync::Arc::new(tivio::tvdb::Tvdb::new(
+        tvdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    reset(&state.db, series).await;
+    forget(series);
+    set_tvdb_key(&state.db, Some("tvdb-key")).await;
+    clear_assignments(&state.db).await;
+    state
+}
+
+/// A source that answers too late makes the detection incomplete: the
+/// stored (old) order stays, in the row and as the answer.
+#[tokio::test]
+async fn slow_source_keeps_the_stored_order() {
+    const SERIES: u64 = 9_200_003;
+    let Some(url) = common::db_url("slow_source_keeps_the_stored_order") else {
+        return;
+    };
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(SERIES).await;
+    let state = detection_setup(&url, SERIES, &tvdb).await;
+    store_detected(&state.db, SERIES, Order::Dvd, 2).await;
+    let before = detected_row(&state.db, SERIES).await;
+
+    let slow = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(5)))
+        .mount(&slow)
+        .await;
+    let (owner, _) = common::create_user(&url).await;
+    add_source(
+        &state.db,
+        owner,
+        SourceType::Plex,
+        &slow,
+        AccessCredential::Plex { token: "PT".into() },
+    )
+    .await;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let e = tivio::series_order::effective_until(&state, SERIES, None, deadline).await;
+    set_tvdb_key(&state.db, None).await;
+    assert_eq!((e.order, e.source), (Order::Dvd, OrderSource::Auto));
+    assert_eq!(detected_row(&state.db, SERIES).await, before);
+    reset(&state.db, SERIES).await;
+}
+
+/// TVDB cannot be reached: the stored order is returned, the row untouched.
+#[tokio::test]
+async fn unreachable_tvdb_keeps_the_stored_order() {
+    const SERIES: u64 = 9_200_004;
+    let Some(url) = common::db_url("unreachable_tvdb_keeps_the_stored_order") else {
+        return;
+    };
+    let _keys = TVDB_KEYS.lock().await;
+    // Nothing listens where `common::state` points TVDB.
+    let state = common::state(&url, "http://127.0.0.1:9").await;
+    reset(&state.db, SERIES).await;
+    forget(SERIES);
+    set_tvdb_key(&state.db, Some("tvdb-key")).await;
+    clear_assignments(&state.db).await;
+    store_detected(&state.db, SERIES, Order::Absolute, 3).await;
+    let before = detected_row(&state.db, SERIES).await;
+
+    let e = effective(&state, SERIES, None).await;
+    set_tvdb_key(&state.db, None).await;
+    assert_eq!((e.order, e.source), (Order::Absolute, OrderSource::Auto));
+    assert_eq!(detected_row(&state.db, SERIES).await, before);
+    reset(&state.db, SERIES).await;
+}
+
+/// A stored detection of the last day is used as it is: no request to TVDB
+/// or a source.
+#[tokio::test]
+async fn fresh_stored_detection_needs_no_requests() {
+    const SERIES: u64 = 9_200_005;
+    let Some(url) = common::db_url("fresh_stored_detection_needs_no_requests") else {
+        return;
+    };
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(SERIES).await;
+    let state = detection_setup(&url, SERIES, &tvdb).await;
+    let jelly = jellyfin(SERIES, &[(1, 1, 100)]).await;
+    let (owner, _) = common::create_user(&url).await;
+    add_source(
+        &state.db,
+        owner,
+        SourceType::Jellyfin,
+        &jelly,
+        AccessCredential::Jellyfin {
+            user_id: "u1".into(),
+            token: "JT".into(),
+        },
+    )
+    .await;
+    store_detected(&state.db, SERIES, Order::Dvd, 0).await;
+
+    let e = effective(&state, SERIES, None).await;
+    set_tvdb_key(&state.db, None).await;
+    assert_eq!((e.order, e.source), (Order::Dvd, OrderSource::Auto));
+    assert!(e.per_source.is_empty());
+    assert!(tvdb.received_requests().await.unwrap().is_empty());
+    assert!(jelly.received_requests().await.unwrap().is_empty());
     reset(&state.db, SERIES).await;
 }
