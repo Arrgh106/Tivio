@@ -1180,3 +1180,33 @@ async fn stargate_pilot_parts_play_the_double_episode() {
         );
     }
 }
+
+/// The light episode list of a show with the TVDB ids, for the order
+/// detection: found through the library index, with the external ids.
+#[tokio::test]
+async fn series_episodes_with_tvdb_lists_numbers_and_ids() {
+    let server = MockServer::start().await;
+    mount_index(&server).await;
+    api("/library/metadata/700/allLeaves")
+        .and(query_param("includeGuids", "1"))
+        .respond_with(json("all_leaves_guids.json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut list = provider(&server)
+        .series_episodes_with_tvdb(Some("tt0903747"), 81189)
+        .await
+        .unwrap();
+    list.sort();
+    assert_eq!(
+        list,
+        vec![(1, 1, Some(3001)), (2, 4, Some(3005)), (2, 5, Some(3004))]
+    );
+    assert!(
+        provider(&server)
+            .series_episodes_with_tvdb(None, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

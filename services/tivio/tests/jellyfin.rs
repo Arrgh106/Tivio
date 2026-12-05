@@ -1196,3 +1196,36 @@ async fn stargate_pilot_parts_play_the_double_episode() {
         );
     }
 }
+
+/// The light episode list of a series with the TVDB ids, for the order
+/// detection: found through the library index, one request.
+#[tokio::test]
+async fn series_episodes_with_tvdb_lists_numbers_and_ids() {
+    let server = MockServer::start().await;
+    scan_mock()
+        .respond_with(json("library_page.json"))
+        .mount(&server)
+        .await;
+    all_episodes_mock()
+        .respond_with(json("episodes_all.json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut list = provider(&server)
+        .series_episodes_with_tvdb(Some("tt0903747"), 81189)
+        .await
+        .unwrap();
+    list.sort();
+    assert_eq!(
+        list,
+        vec![(1, 1, Some(3001)), (2, 4, Some(3005)), (2, 5, Some(3004))]
+    );
+    // A series the library does not have: nothing.
+    assert!(
+        provider(&server)
+            .series_episodes_with_tvdb(None, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

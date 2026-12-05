@@ -1,0 +1,347 @@
+//! The episode order of a series: which of TVDB's orders (`default` =
+//! aired, `dvd`, `absolute`) the household's library uses.
+//!
+//! Detection: for every Jellyfin and Plex source of the instance (one
+//! family, one shared library, not per profile) the series' episodes with
+//! their TVDB ids are compared with TVDB's lists. An order scores one point
+//! for every library episode whose (season, episode) holds the same TVDB id
+//! in that order's list; the highest score wins, a tie or no hit gives
+//! aired. The order shown is the one of the source with the most episodes
+//! of the series. Root can fix an order per series ([`set_override`]); it
+//! wins over the detection.
+//!
+//! The detection is kept in memory for a day (see [`forget`]) and stored in
+//! `tivio.series_order` (`detected`, `detected_at`); the stored value
+//! serves when TVDB cannot be asked. No keys, tokens or addresses reach
+//! logs.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::db::SourceType;
+use crate::providers::LibraryEpisode;
+use crate::tvdb::{Episode, TvdbError};
+
+/// A detection stays valid this long.
+const DETECTION_TTL: Duration = Duration::from_secs(24 * 3600);
+/// The whole detection of a series takes this long at most.
+const DETECTION_BUDGET: Duration = Duration::from_secs(8);
+/// Detections kept in memory at most.
+const MAX_CACHED: usize = 5_000;
+/// Only ids and numbers are used: the language does not matter.
+const LANG: &str = "eng";
+
+/// One of TVDB's episode orders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Order {
+    /// TVDB `default`.
+    Aired,
+    Dvd,
+    Absolute,
+}
+
+impl Order {
+    /// TVDB's name of the order (`default`, `dvd`, `absolute`).
+    pub fn as_tvdb(self) -> &'static str {
+        match self {
+            Order::Aired => "default",
+            Order::Dvd => "dvd",
+            Order::Absolute => "absolute",
+        }
+    }
+
+    /// The name in the database and in JSON (`aired`, `dvd`, `absolute`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Order::Aired => "aired",
+            Order::Dvd => "dvd",
+            Order::Absolute => "absolute",
+        }
+    }
+
+    /// The order named by [`Order::as_str`].
+    pub fn parse(name: &str) -> Option<Order> {
+        match name {
+            "aired" => Some(Order::Aired),
+            "dvd" => Some(Order::Dvd),
+            "absolute" => Some(Order::Absolute),
+            _ => None,
+        }
+    }
+}
+
+/// Where the order of a series comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderSource {
+    /// Detected from the library.
+    Auto,
+    /// Set by Root.
+    Admin,
+}
+
+/// The order that applies to a series.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Effective {
+    /// The order to display: Root's, else that of the source with the most
+    /// episodes of the series, else aired.
+    pub order: Order,
+    pub source: OrderSource,
+    /// The order each library source numbers the series in (detected
+    /// sources only; empty with an override). A source not in the map
+    /// counts in `order`.
+    pub per_source: HashMap<Uuid, Order>,
+}
+
+/// The number of library episodes that hold, at their (season, episode),
+/// the same TVDB id in `order_list`.
+pub fn score(order_list: &[Episode], lib: &[LibraryEpisode]) -> usize {
+    let ids: HashMap<(u32, u32), u64> = order_list
+        .iter()
+        .map(|e| ((e.season, e.number), e.id))
+        .collect();
+    lib.iter()
+        .filter(|(s, n, tvdb)| tvdb.is_some() && ids.get(&(*s, *n)) == tvdb.as_ref())
+        .count()
+}
+
+/// The order with the highest score; a tie for the top, no hit and no score
+/// at all give [`Order::Aired`].
+pub fn pick(scores: &[(Order, usize)]) -> Order {
+    let top = scores.iter().map(|(_, n)| *n).max().unwrap_or(0);
+    let mut best = scores.iter().filter(|(_, n)| *n == top);
+    match (best.next(), best.next()) {
+        (Some((order, _)), None) if top > 0 => *order,
+        _ => Order::Aired,
+    }
+}
+
+/// A detection result as kept in memory.
+#[derive(Clone)]
+struct Detected {
+    order: Order,
+    per_source: HashMap<Uuid, Order>,
+}
+
+static CACHE: Mutex<Option<HashMap<u64, (Instant, Detected)>>> = Mutex::new(None);
+
+fn cached(series: u64) -> Option<Detected> {
+    let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let (at, detected) = cache.as_ref()?.get(&series)?;
+    (at.elapsed() < DETECTION_TTL).then(|| detected.clone())
+}
+
+fn remember(series: u64, detected: Detected) {
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = cache.get_or_insert_with(HashMap::new);
+    if map.len() >= MAX_CACHED {
+        map.retain(|_, (at, _)| at.elapsed() < DETECTION_TTL);
+        if map.len() >= MAX_CACHED {
+            map.clear();
+        }
+    }
+    map.insert(series, (Instant::now(), detected));
+}
+
+/// Drops the remembered detection of a series: the next [`effective`]
+/// detects again.
+pub fn forget(tvdb_series: u64) {
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = cache.as_mut() {
+        map.remove(&tvdb_series);
+    }
+}
+
+/// Sets (`Some`) or removes (`None`, automatic) Root's order of a series.
+pub async fn set_override(
+    db: &PgPool,
+    tvdb_series: u64,
+    order: Option<Order>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO tivio.series_order (tvdb_series, override) VALUES ($1, $2)
+         ON CONFLICT (tvdb_series)
+         DO UPDATE SET override = excluded.override, updated_at = now()",
+    )
+    .bind(tvdb_series as i64)
+    .bind(order.map(Order::as_str))
+    .execute(db)
+    .await?;
+    forget(tvdb_series);
+    Ok(())
+}
+
+/// The stored override and detection of a series.
+async fn stored(db: &PgPool, series: u64) -> Result<(Option<Order>, Option<Order>), sqlx::Error> {
+    let row: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT override, detected FROM tivio.series_order WHERE tvdb_series = $1")
+            .bind(series as i64)
+            .fetch_optional(db)
+            .await?;
+    let order = |name: Option<String>| name.as_deref().and_then(Order::parse);
+    Ok(row.map_or((None, None), |(o, d)| (order(o), order(d))))
+}
+
+/// [`effective_until`] with the usual time limit.
+pub async fn effective(state: &AppState, tvdb_series: u64, imdb: Option<&str>) -> Effective {
+    effective_until(state, tvdb_series, imdb, Instant::now() + DETECTION_BUDGET).await
+}
+
+/// The order of a series: Root's override, else the detection of the last
+/// day, else a new detection (ends by `deadline`; what cannot be read in
+/// time counts as not there). Falls back to the stored detection, then to
+/// aired, when TVDB or the database cannot be asked.
+pub async fn effective_until(
+    state: &AppState,
+    tvdb_series: u64,
+    imdb: Option<&str>,
+    deadline: Instant,
+) -> Effective {
+    let (fixed, last) = match stored(&state.db, tvdb_series).await {
+        Ok(row) => row,
+        Err(_) => {
+            tracing::warn!(error = "database", "Serienreihenfolge nicht lesbar");
+            (None, None)
+        }
+    };
+    if let Some(order) = fixed {
+        return Effective {
+            order,
+            source: OrderSource::Admin,
+            per_source: HashMap::new(),
+        };
+    }
+    let auto = |d: Detected| Effective {
+        order: d.order,
+        source: OrderSource::Auto,
+        per_source: d.per_source,
+    };
+    if let Some(d) = cached(tvdb_series) {
+        return auto(d);
+    }
+    match detect(state, tvdb_series, imdb, deadline).await {
+        Some(d) => {
+            store_detection(&state.db, tvdb_series, d.order).await;
+            remember(tvdb_series, d.clone());
+            auto(d)
+        }
+        None => auto(Detected {
+            order: last.unwrap_or(Order::Aired),
+            per_source: HashMap::new(),
+        }),
+    }
+}
+
+async fn store_detection(db: &PgPool, series: u64, order: Order) {
+    let stored = sqlx::query(
+        "INSERT INTO tivio.series_order (tvdb_series, detected, detected_at)
+         VALUES ($1, $2, now())
+         ON CONFLICT (tvdb_series)
+         DO UPDATE SET detected = excluded.detected, detected_at = excluded.detected_at,
+                       updated_at = now()",
+    )
+    .bind(series as i64)
+    .bind(order.as_str())
+    .execute(db)
+    .await;
+    if stored.is_err() {
+        tracing::warn!(error = "database", "Serienreihenfolge nicht gespeichert");
+    }
+}
+
+/// Detects the order of a series in every library source; `None` when
+/// TVDB's lists cannot be read (no access, error, deadline).
+async fn detect(
+    state: &AppState,
+    series: u64,
+    imdb: Option<&str>,
+    deadline: Instant,
+) -> Option<Detected> {
+    let creds = crate::addon::tvdb_credentials(state).await?;
+    let orders = match state.tvdb.series_info(&creds, series, LANG, deadline).await {
+        Ok(info) => [Order::Aired, Order::Dvd, Order::Absolute]
+            .into_iter()
+            .filter(|o| *o == Order::Aired || info.orders.iter().any(|n| n == o.as_tvdb()))
+            .collect(),
+        Err(TvdbError::Unreachable) => return None,
+        // Unknown details: ask for every order, a missing one scores 0.
+        Err(_) => vec![Order::Aired, Order::Dvd, Order::Absolute],
+    };
+    let mut lists: Vec<(Order, Vec<Episode>)> = Vec::new();
+    for order in orders {
+        match state
+            .tvdb
+            .series_episodes(&creds, series, order.as_tvdb(), LANG, deadline)
+            .await
+        {
+            Ok(list) => lists.push((order, list)),
+            // The aired list is the base: without it nothing is known.
+            Err(_) if order == Order::Aired => return None,
+            Err(_) => {}
+        }
+    }
+    let sources = library_episodes(state, series, imdb, deadline).await?;
+    let mut per_source = HashMap::new();
+    let mut biggest: Option<(usize, Order)> = None;
+    for (id, lib) in sources.iter().filter(|(_, lib)| !lib.is_empty()) {
+        let scores: Vec<(Order, usize)> = lists
+            .iter()
+            .map(|(order, list)| (*order, score(list, lib)))
+            .collect();
+        let order = pick(&scores);
+        per_source.insert(*id, order);
+        if biggest.is_none_or(|(n, _)| lib.len() > n) {
+            biggest = Some((lib.len(), order));
+        }
+    }
+    Some(Detected {
+        order: biggest.map_or(Order::Aired, |(_, order)| order),
+        per_source,
+    })
+}
+
+/// The episodes of the series in every Jellyfin and Plex source of the
+/// instance (sorted by source id, so a tie of sizes is stable); a source
+/// that cannot be read counts as not having it. `None` when the sources
+/// cannot be listed.
+async fn library_episodes(
+    state: &AppState,
+    series: u64,
+    imdb: Option<&str>,
+    deadline: Instant,
+) -> Option<Vec<(Uuid, Vec<LibraryEpisode>)>> {
+    let assignments = crate::db::active_assignments(&state.db, &state.config.secret_key)
+        .await
+        .inspect_err(|_| tracing::warn!(error = "database", "Quellen nicht lesbar"))
+        .ok()?;
+    let mut seen = std::collections::HashSet::new();
+    let reads = assignments
+        .iter()
+        .filter(|a| matches!(a.source.kind, SourceType::Jellyfin | SourceType::Plex))
+        .filter(|a| seen.insert(a.source.id))
+        .map(|a| async move {
+            let source_id = a.source.id;
+            let provider = crate::addon::provider_for(state, a, state.tmdb.scoped(None))
+                .ok()
+                .flatten()?;
+            let read = provider.series_episodes_with_tvdb(imdb, series);
+            match tokio::time::timeout_at(deadline.into(), read).await {
+                Ok(Ok(list)) => Some((source_id, list)),
+                _ => {
+                    tracing::warn!(%source_id, "Serienreihenfolge: Quelle nicht lesbar");
+                    None
+                }
+            }
+        });
+    let mut out: Vec<_> = futures_util::future::join_all(reads)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    out.sort_by_key(|(id, _)| *id);
+    Some(out)
+}

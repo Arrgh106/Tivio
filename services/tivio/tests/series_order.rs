@@ -1,0 +1,370 @@
+//! The episode order per series (`tivio::series_order`): scoring the
+//! library against TVDB's orders, Root's override and the display order of
+//! several sources.
+
+mod common;
+
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, Source, SourceType};
+use tivio::series_order::{Order, OrderSource, effective, forget, pick, score, set_override};
+use tivio::tivio_keys::{self, TVDB_APIKEY, TVDB_PIN};
+use tivio::tvdb::Episode;
+use wiremock::matchers::{method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const KEY: [u8; 32] = common::SECRET_KEY;
+
+fn ep(id: u64, season: u32, number: u32) -> Episode {
+    Episode {
+        id,
+        season,
+        number,
+        absolute: None,
+        name: None,
+        aired: None,
+        overview: None,
+        image: None,
+        runtime: None,
+    }
+}
+
+/// Stargate SG-1, the start: aired, the pilot is two episodes (100, 101),
+/// "Der Feind in mir" (85752) is S1E3; on the DVDs the pilot is one double
+/// episode (7497869) and "Der Feind in mir" is S1E2.
+fn sg1_aired() -> Vec<Episode> {
+    vec![ep(100, 1, 1), ep(101, 1, 2), ep(85752, 1, 3)]
+}
+
+fn sg1_dvd() -> Vec<Episode> {
+    vec![ep(7497869, 1, 1), ep(85752, 1, 2)]
+}
+
+fn scores(lib: &[(u32, u32, Option<u64>)]) -> Vec<(Order, usize)> {
+    vec![
+        (Order::Aired, score(&sg1_aired(), lib)),
+        (Order::Dvd, score(&sg1_dvd(), lib)),
+        (Order::Absolute, score(&[], lib)),
+    ]
+}
+
+#[test]
+fn score_and_pick() {
+    // A library in DVD numbering: DVD wins.
+    let dvd_lib = [(1, 1, Some(7497869)), (1, 2, Some(85752))];
+    let s = scores(&dvd_lib);
+    assert_eq!(s.iter().map(|(_, n)| *n).collect::<Vec<_>>(), vec![0, 2, 0]);
+    assert_eq!(pick(&s), Order::Dvd);
+
+    // A library in aired numbering: aired wins.
+    let aired_lib = [(1, 1, Some(100)), (1, 2, Some(101)), (1, 3, Some(85752))];
+    let s = scores(&aired_lib);
+    assert_eq!(s[0].1, 3);
+    assert_eq!(pick(&s), Order::Aired);
+
+    // Episodes without a TVDB id or at another number count for nothing.
+    assert_eq!(score(&sg1_dvd(), &[(1, 1, None), (1, 2, Some(100))]), 0);
+
+    // Empty library, a tie and all zeros: aired.
+    assert_eq!(pick(&scores(&[])), Order::Aired);
+    assert_eq!(
+        pick(&[(Order::Aired, 1), (Order::Dvd, 1), (Order::Absolute, 0)]),
+        Order::Aired
+    );
+    assert_eq!(
+        pick(&[(Order::Aired, 0), (Order::Dvd, 2), (Order::Absolute, 2)]),
+        Order::Aired
+    );
+    assert_eq!(
+        pick(&[(Order::Absolute, 3), (Order::Aired, 1)]),
+        Order::Absolute
+    );
+    assert_eq!(pick(&[]), Order::Aired);
+}
+
+#[test]
+fn order_names() {
+    assert_eq!(Order::Aired.as_tvdb(), "default");
+    assert_eq!(Order::Dvd.as_tvdb(), "dvd");
+    assert_eq!(Order::Absolute.as_tvdb(), "absolute");
+    assert_eq!(Order::Aired.as_str(), "aired");
+    assert_eq!(Order::Dvd.as_str(), "dvd");
+    assert_eq!(Order::Absolute.as_str(), "absolute");
+}
+
+// --- Database and sources -----------------------------------------------
+
+static TVDB_KEYS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn set_tvdb_key(pool: &PgPool, apikey: Option<&str>) {
+    let mut conn = pool.acquire().await.unwrap();
+    tivio_keys::set_in(&mut conn, &KEY, TVDB_APIKEY, apikey)
+        .await
+        .unwrap();
+    tivio_keys::set_in(&mut conn, &KEY, TVDB_PIN, None)
+        .await
+        .unwrap();
+}
+
+async fn reset(pool: &PgPool, series: u64) {
+    sqlx::query("DELETE FROM tivio.series_order WHERE tvdb_series = $1")
+        .bind(series as i64)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn override_beats_detection() {
+    const SERIES: u64 = 9_200_001;
+    let Some(url) = common::db_url("override_beats_detection") else {
+        return;
+    };
+    let state = common::state(&url, "http://127.0.0.1:9").await;
+    reset(&state.db, SERIES).await;
+    forget(SERIES);
+
+    // Nothing known: aired by detection (no TVDB access, no library).
+    let e = effective(&state, SERIES, None).await;
+    assert_eq!((e.order, e.source), (Order::Aired, OrderSource::Auto));
+
+    set_override(&state.db, SERIES, Some(Order::Dvd))
+        .await
+        .unwrap();
+    let e = effective(&state, SERIES, None).await;
+    assert_eq!((e.order, e.source), (Order::Dvd, OrderSource::Admin));
+
+    // Changing the override takes effect at once; automatic again after.
+    set_override(&state.db, SERIES, Some(Order::Absolute))
+        .await
+        .unwrap();
+    assert_eq!(effective(&state, SERIES, None).await.order, Order::Absolute);
+    set_override(&state.db, SERIES, None).await.unwrap();
+    let e = effective(&state, SERIES, None).await;
+    assert_eq!((e.order, e.source), (Order::Aired, OrderSource::Auto));
+    reset(&state.db, SERIES).await;
+}
+
+fn tvdb_list(episodes: &[(u64, u32, u32)]) -> ResponseTemplate {
+    let eps: Vec<Value> = episodes
+        .iter()
+        .map(|(id, s, n)| json!({"id": id, "seasonNumber": s, "number": n}))
+        .collect();
+    ResponseTemplate::new(200)
+        .set_body_json(json!({"data": {"episodes": eps}, "links": {"next": null}}))
+}
+
+/// A TVDB that knows `series` in aired (3 episodes) and DVD order (2).
+async fn tvdb_server(series: u64) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {"token": "t"}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/series/{series}/extended")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {
+            "id": series, "name": "SG Test",
+            "seasonTypes": [{"type": "default"}, {"type": "dvd"}]
+        }})))
+        .mount(&server)
+        .await;
+    for (order, list) in [
+        ("default", vec![(100, 1, 1), (101, 1, 2), (85752, 1, 3)]),
+        ("dvd", vec![(7497869, 1, 1), (85752, 1, 2)]),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/series/{series}/episodes/{order}/eng")))
+            .and(query_param("page", "0"))
+            .respond_with(tvdb_list(&list))
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+/// A Jellyfin that holds the series with `episodes` (season, number, tvdb).
+async fn jellyfin(series: u64, episodes: &[(u32, u32, u64)]) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("includeItemTypes", "Movie,Series"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items": [
+            {"Id": "ser1", "Type": "Series", "ProviderIds": {"Tvdb": series.to_string()}}
+        ]})))
+        .mount(&server)
+        .await;
+    let items: Vec<Value> = episodes
+        .iter()
+        .map(|(s, n, id)| {
+            json!({"Id": format!("e{s}x{n}"), "Type": "Episode", "ParentIndexNumber": s,
+                   "IndexNumber": n, "ProviderIds": {"Tvdb": id.to_string()}})
+        })
+        .collect();
+    Mock::given(method("GET"))
+        .and(path("/Shows/ser1/Episodes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items": items})))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A Plex that holds the series with `episodes` (season, number, tvdb).
+async fn plex(series: u64, episodes: &[(u32, u32, u64)]) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/library/sections"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"MediaContainer": {
+            "Directory": [{"key": "2", "type": "show", "title": "Serien"}]}})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/library/sections/2/all"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"MediaContainer": {
+            "size": 1, "totalSize": 1, "Metadata": [
+                {"ratingKey": "700", "type": "show",
+                 "Guid": [{"id": format!("tvdb://{series}")}]}]}})),
+        )
+        .mount(&server)
+        .await;
+    let items: Vec<Value> = episodes
+        .iter()
+        .map(|(s, n, id)| {
+            json!({"ratingKey": format!("{s}{n}"), "type": "episode", "parentIndex": s,
+                   "index": n, "Guid": [{"id": format!("tvdb://{id}")}]})
+        })
+        .collect();
+    Mock::given(method("GET"))
+        .and(path("/library/metadata/700/allLeaves"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"MediaContainer": {
+            "size": items.len(), "Metadata": items}})),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn add_source(
+    pool: &PgPool,
+    owner: db::UserId,
+    kind: SourceType,
+    server: &MockServer,
+    credential: AccessCredential,
+) -> Source {
+    let actor = Actor::User(owner);
+    let source = db::create_source(
+        pool,
+        &KEY,
+        &actor,
+        Some(owner),
+        NewSource {
+            kind,
+            name: format!("quelle-{}", uuid::Uuid::new_v4()),
+            internal_url: Some(server.uri()),
+            home_url: None,
+            public_url: "https://media.example".to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap();
+    let access = db::create_access(pool, &KEY, &actor, source.id, "zugang", &credential)
+        .await
+        .unwrap();
+    db::grant_access(pool, &actor, access, owner).await.unwrap();
+    db::assign_profile(
+        pool,
+        "https://tivio.example",
+        &actor,
+        ProfileRef {
+            user_id: owner,
+            profile_index: 1,
+        },
+        access,
+    )
+    .await
+    .unwrap();
+    source
+}
+
+/// Jellyfin numbers the series in aired order (3 episodes), Plex in DVD
+/// order (2): each source is detected on its own, the display order is
+/// that of the source with more episodes.
+#[tokio::test]
+async fn two_sources_different_orders_display_uses_bigger() {
+    const SERIES: u64 = 9_200_002;
+    let Some(url) = common::db_url("two_sources_different_orders_display_uses_bigger") else {
+        return;
+    };
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(SERIES).await;
+    let jelly = jellyfin(SERIES, &[(1, 1, 100), (1, 2, 101), (1, 3, 85752)]).await;
+    let plex = plex(SERIES, &[(1, 1, 7497869), (1, 2, 85752)]).await;
+
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    state.tvdb = std::sync::Arc::new(tivio::tvdb::Tvdb::new(
+        tvdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    reset(&state.db, SERIES).await;
+    forget(SERIES);
+    set_tvdb_key(&state.db, Some("tvdb-key")).await;
+
+    let (owner, _) = common::create_user(&url).await;
+    let sj = add_source(
+        &state.db,
+        owner,
+        SourceType::Jellyfin,
+        &jelly,
+        AccessCredential::Jellyfin {
+            user_id: "u1".into(),
+            token: "JT".into(),
+        },
+    )
+    .await;
+    let sp = add_source(
+        &state.db,
+        owner,
+        SourceType::Plex,
+        &plex,
+        AccessCredential::Plex { token: "PT".into() },
+    )
+    .await;
+
+    let e = effective(&state, SERIES, None).await;
+    set_tvdb_key(&state.db, None).await;
+    assert_eq!((e.order, e.source), (Order::Aired, OrderSource::Auto));
+    assert_eq!(e.per_source.get(&sj.id), Some(&Order::Aired));
+    assert_eq!(e.per_source.get(&sp.id), Some(&Order::Dvd));
+
+    // The result is stored with its time.
+    let (detected, stamped): (Option<String>, bool) = sqlx::query_as(
+        "SELECT detected, detected_at IS NOT NULL FROM tivio.series_order WHERE tvdb_series = $1",
+    )
+    .bind(SERIES as i64)
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    assert_eq!(detected.as_deref(), Some("aired"));
+    assert!(stamped);
+
+    // A second ask within the day reads the cache: TVDB sees nothing new.
+    let before = tvdb.received_requests().await.unwrap().len();
+    let again = effective(&state, SERIES, None).await;
+    assert_eq!(again.order, Order::Aired);
+    assert_eq!(tvdb.received_requests().await.unwrap().len(), before);
+
+    // Root's override wins over both sources.
+    set_override(&state.db, SERIES, Some(Order::Dvd))
+        .await
+        .unwrap();
+    let e = effective(&state, SERIES, None).await;
+    assert_eq!((e.order, e.source), (Order::Dvd, OrderSource::Admin));
+    reset(&state.db, SERIES).await;
+}

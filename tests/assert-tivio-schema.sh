@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-29) against one database:
+# Checks the tivio schema (migrations 12-30) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -1115,5 +1115,48 @@ END $$;
 ROLLBACK;
 SQL
 ok "Rollout-Versionen"
+
+# 15. Reihenfolge je Serie (migration 30): the table exists, tivio_app has the
+#     four table rights, anon and authenticated none, and both order columns
+#     accept only aired, dvd and absolute.
+exists=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio' and table_name = 'series_order'")
+[ "$exists" = "1" ] || fail "expected tivio.series_order, got $exists"
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+  v_priv text;
+BEGIN
+  FOREACH v_priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] LOOP
+    IF NOT has_table_privilege('tivio_app', 'tivio.series_order', v_priv) THEN
+      RAISE EXCEPTION 'FAIL tivio_app lacks % on tivio.series_order', v_priv;
+    END IF;
+  END LOOP;
+  IF has_table_privilege('anon', 'tivio.series_order', 'SELECT')
+     OR has_table_privilege('authenticated', 'tivio.series_order', 'SELECT') THEN
+    RAISE EXCEPTION 'FAIL anon or authenticated may read tivio.series_order';
+  END IF;
+  INSERT INTO tivio.series_order (tvdb_series, override, detected, detected_at)
+  VALUES (4711, 'dvd', 'absolute', now());
+  INSERT INTO tivio.series_order (tvdb_series) VALUES (4712);
+  BEGIN
+    INSERT INTO tivio.series_order (tvdb_series, override) VALUES (4713, 'random');
+    RAISE EXCEPTION 'FAIL series_order accepted an unknown override';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.series_order (tvdb_series, detected) VALUES (4714, 'default');
+    RAISE EXCEPTION 'FAIL series_order accepted an unknown detected order';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+  IF NOT EXISTS (SELECT 1 FROM tivio_migrations.schema_migrations WHERE version = '00000000000030') THEN
+    RAISE EXCEPTION 'FAIL migration 30 is not recorded';
+  END IF;
+END $$;
+ROLLBACK;
+SQL
+ok "Reihenfolge je Serie"
 
 echo "tivio schema checks passed"

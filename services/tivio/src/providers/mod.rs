@@ -437,7 +437,23 @@ pub trait StreamProvider: Send + Sync {
     /// Radarr/Sonarr has but the index does not know yet. Does nothing for
     /// providers whose library does not come from Radarr/Sonarr.
     async fn refresh_index(&self) {}
+    /// The episodes of a series of this library as `(season, episode, TVDB
+    /// id)`, found through the library index by the IMDb id or the TVDB
+    /// series id (all library copies, each episode once). Empty when the
+    /// library does not have the series, and for providers whose episodes
+    /// carry no TVDB ids. Serves the episode order detection
+    /// ([`crate::series_order`]).
+    async fn series_episodes_with_tvdb(
+        &self,
+        _imdb: Option<&str>,
+        _tvdb_series: u64,
+    ) -> anyhow::Result<Vec<LibraryEpisode>> {
+        Ok(Vec::new())
+    }
 }
+
+/// An episode of a library: season, episode number, TVDB id when it has one.
+pub type LibraryEpisode = (u32, u32, Option<u64>);
 
 /// `"<Quelle> · <2160p|1080p|720p|SD> <HDR|DV> · <DE, EN>"`; empty parts are omitted.
 pub fn label(source_name: &str, c: &StreamCandidate) -> String {

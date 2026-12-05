@@ -413,6 +413,31 @@ impl StreamProvider for Plex {
         self.cache.warmth(&self.internal, &self.token)
     }
 
+    async fn series_episodes_with_tvdb(
+        &self,
+        imdb: Option<&str>,
+        tvdb_series: u64,
+    ) -> anyhow::Result<Vec<super::LibraryEpisode>> {
+        let mut out: Vec<super::LibraryEpisode> = Vec::new();
+        for show in self.find_keys(true, imdb, None, Some(tvdb_series)).await? {
+            let leaves = self
+                .get(
+                    &["library", "metadata", &show, "allLeaves"],
+                    &[("includeGuids", "1")],
+                )
+                .await?;
+            for e in &leaves.metadata {
+                if let (Some(season), Some(episode)) = (e.parent_index, e.index) {
+                    let entry = (season, episode, tvdb_guid(&e.guids));
+                    if !out.contains(&entry) {
+                        out.push(entry);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     async fn refresh_index(&self) {
         if self.cache.0.mark_stale(&self.internal, &self.token) {
             // The index exists, so this serves it and only starts the refresh.

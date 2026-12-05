@@ -257,6 +257,20 @@ impl Jellyfin {
             .collect())
     }
 
+    /// The light list of all episodes of the library copy `series` (with
+    /// provider ids, without images and user data).
+    async fn episode_list(&self, series: &str) -> anyhow::Result<ItemsResult> {
+        self.get(
+            &["Shows", series, "Episodes"],
+            &[
+                ("fields", "ProviderIds"),
+                ("enableImages", "false"),
+                ("enableUserData", "false"),
+            ],
+        )
+        .await
+    }
+
     /// The TVDB step for one library copy `series` of the show (see
     /// [`super::pick_by_tvdb`]): a light list of all its episodes, then the
     /// detail of the match. `None` when the numbers decide, also on any
@@ -268,16 +282,7 @@ impl Jellyfin {
         deadline: tokio::time::Instant,
     ) -> Option<Vec<StreamCandidate>> {
         let step = async {
-            let list = self
-                .get(
-                    &["Shows", series, "Episodes"],
-                    &[
-                        ("fields", "ProviderIds"),
-                        ("enableImages", "false"),
-                        ("enableUserData", "false"),
-                    ],
-                )
-                .await?;
+            let list = self.episode_list(series).await?;
             let listed: Vec<super::ListedEpisode> = list
                 .items
                 .iter()
@@ -383,6 +388,25 @@ impl StreamProvider for Jellyfin {
 
     fn warmth(&self) -> Warmth {
         self.cache.warmth(&self.internal, &self.token)
+    }
+
+    async fn series_episodes_with_tvdb(
+        &self,
+        imdb: Option<&str>,
+        tvdb_series: u64,
+    ) -> anyhow::Result<Vec<super::LibraryEpisode>> {
+        let mut out: Vec<super::LibraryEpisode> = Vec::new();
+        for series in self.find_ids(true, imdb, None, Some(tvdb_series)).await? {
+            for i in self.episode_list(&series).await?.items {
+                if let (Some(season), Some(episode)) = (i.parent_index_number, i.index_number) {
+                    let entry = (season, episode, i.tvdb());
+                    if !out.contains(&entry) {
+                        out.push(entry);
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     async fn refresh_index(&self) {

@@ -532,7 +532,7 @@ fn matches_by_tvdb(a: &Assignment) -> bool {
 
 /// Tivio's TVDB access from [`tivio_keys`]: `None` when the API key is not
 /// stored, or key or PIN do not open (then TVDB is not asked at all).
-async fn tvdb_credentials(state: &AppState) -> Option<Credentials> {
+pub(crate) async fn tvdb_credentials(state: &AppState) -> Option<Credentials> {
     let (db, secret) = (&state.db, &state.config.secret_key);
     let read = |name| async move {
         match tivio_keys::get(db, secret, name).await {
@@ -663,7 +663,7 @@ pub async fn warm_indexes(
 /// The provider for an assignment (with the access it points to): `Ok(None)`
 /// when the type has no provider; `Err(class)` for unusable stored data.
 /// `tmdb` carries the key of the requesting profile.
-fn provider_for(
+pub(crate) fn provider_for(
     state: &AppState,
     a: &Assignment,
     tmdb: ScopedTmdb,
