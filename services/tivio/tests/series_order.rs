@@ -613,3 +613,49 @@ async fn dead_source_and_differing_result_keep_stored() {
     assert_eq!(detected_row(&state.db, SERIES).await, before);
     reset(&state.db, SERIES).await;
 }
+
+/// A source whose stored access cannot be turned into a provider is
+/// ignored, not counted as failed: a healthy source's differing result
+/// replaces the stored order.
+#[tokio::test]
+async fn unusable_source_is_ignored() {
+    const SERIES: u64 = 9_200_008;
+    let Some(url) = common::db_url("unusable_source_is_ignored") else {
+        return;
+    };
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(SERIES).await;
+    let state = detection_setup(&url, SERIES, &tvdb).await;
+    let (owner, _) = common::create_user(&url).await;
+    let unused = MockServer::start().await;
+    let bad = add_plex(&state.db, owner, &unused).await;
+    // The access opens, but is no Plex credential.
+    let access: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM tivio.source_accesses WHERE source_id = $1")
+            .bind(bad.id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    let sealed = tivio::crypto::seal(&KEY, &format!("access:{access}"), b"{\"kaputt\":1}");
+    sqlx::query("UPDATE tivio.source_accesses SET credential_enc = $1 WHERE id = $2")
+        .bind(sealed)
+        .bind(access)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let healthy = jellyfin(SERIES, &[(1, 1, 100), (1, 2, 101), (1, 3, 85752)]).await;
+    let sh = add_jellyfin(&state.db, owner, &healthy).await;
+    store_detected(&state.db, SERIES, Order::Dvd, 2).await;
+
+    let e = effective(&state, SERIES, None).await;
+    set_tvdb_key(&state.db, None).await;
+    assert_eq!((e.order, e.source), (Order::Aired, OrderSource::Auto));
+    assert_eq!(e.per_source.len(), 1);
+    assert_eq!(e.per_source.get(&sh.id), Some(&Order::Aired));
+    assert_eq!(
+        detected_row(&state.db, SERIES).await.0.as_deref(),
+        Some("aired")
+    );
+    assert!(unused.received_requests().await.unwrap().is_empty());
+    reset(&state.db, SERIES).await;
+}

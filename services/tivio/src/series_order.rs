@@ -380,19 +380,29 @@ fn mark_source_failed(id: Uuid) {
     map.insert(id, Instant::now() + SOURCE_FAILURE_TTL);
 }
 
+/// The outcome of asking one source.
+enum Read {
+    Answered(Uuid, Vec<LibraryEpisode>),
+    /// A request error, a timeout, or a recent failure.
+    Failed,
+    /// The provider cannot be built from the stored data.
+    Ignored,
+}
+
 /// What the library sources of the instance gave.
 struct Library {
     /// The sources that answered, sorted by id (so a tie of sizes is
     /// stable), with the episodes of the series (none: not in the library).
     answered: Vec<(Uuid, Vec<LibraryEpisode>)>,
-    /// Some source did not answer (error, time, skipped after a failure).
+    /// Some usable source did not answer (error, time, skipped after a failure).
     failed: bool,
 }
 
 /// The episodes of the series in every Jellyfin and Plex source of the
 /// instance. A source that fails (error or time) is skipped and not asked
-/// again for [`SOURCE_FAILURE_TTL`]. `None` when the sources cannot be
-/// listed, or sources exist and none answered.
+/// again for [`SOURCE_FAILURE_TTL`]; one whose provider cannot be built is
+/// ignored. `None` when the sources cannot be listed, or usable sources
+/// exist and none answered.
 async fn library_episodes(
     state: &AppState,
     series: u64,
@@ -411,33 +421,39 @@ async fn library_episodes(
         .collect();
     let reads = wanted.iter().map(|a| async move {
         let source_id = a.source.id;
-        if source_failed_recently(source_id) {
-            return None;
-        }
-        // A source with unusable stored data never answers.
+        // A source whose provider cannot be built (unusable stored data)
+        // is ignored: it neither answered nor failed.
         let Ok(Some(provider)) = crate::addon::provider_for(state, a, state.tmdb.scoped(None))
         else {
-            return None;
+            return Read::Ignored;
         };
+        if source_failed_recently(source_id) {
+            return Read::Failed;
+        }
         let read = provider.series_episodes_with_tvdb(imdb, series);
         match tokio::time::timeout_at(deadline.into(), read).await {
-            Ok(Ok(list)) => Some((source_id, list)),
+            Ok(Ok(list)) => Read::Answered(source_id, list),
             _ => {
                 tracing::warn!(%source_id, "Serienreihenfolge: Quelle nicht lesbar");
                 mark_source_failed(source_id);
-                None
+                Read::Failed
             }
         }
     });
-    let mut answered: Vec<_> = futures_util::future::join_all(reads)
-        .await
-        .into_iter()
-        .flatten()
-        .collect();
-    if answered.is_empty() && !wanted.is_empty() {
+    let (mut answered, mut failed, mut usable) = (Vec::new(), false, false);
+    for read in futures_util::future::join_all(reads).await {
+        match read {
+            Read::Ignored => {}
+            Read::Failed => (failed, usable) = (true, true),
+            Read::Answered(id, list) => {
+                usable = true;
+                answered.push((id, list));
+            }
+        }
+    }
+    if answered.is_empty() && usable {
         return None;
     }
     answered.sort_by_key(|(id, _)| *id);
-    let failed = answered.len() < wanted.len();
     Some(Library { answered, failed })
 }
