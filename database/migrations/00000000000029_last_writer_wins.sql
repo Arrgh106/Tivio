@@ -22,15 +22,13 @@ BEGIN;
 --    device state or keys. No row = nothing delivered yet.
 --
 -- integration_ledger and integration_record stay (way back), Tivio no longer
--- decides with them. Data takeover (first run only): for every ledger entry
--- the current standard counts as delivered when its value is in the ledger
--- of that profile and device, i.e. Tivio distributed it there, so nothing
--- distributed before is written again after the update (an app may have
--- changed it since). The value a device has for the current standard is
--- the one Tivio recorded last for that setting and device after the
--- standard was set (the ledger records the value as written on the
--- device; this SQL cannot translate it). A key counts as delivered when the
--- ledger or the profile's credential row has the standard key's hash.
+-- decides with them. Data takeover (first run only): the update changes
+-- nothing. Every device state Tivio has already seen (integration_seen) and
+-- every existing profile (keys) counts as delivered at the current version
+-- of every standard value and key (tombstones included), whatever it holds:
+-- a value differing from the standard was set by the app after Root's last
+-- save (the app was last), so it stays. Only device states and profiles
+-- that appear afterwards are new and get the current standards.
 --
 -- tivio_app gets the table and the sequence explicitly and the two
 -- functions below (SECURITY DEFINER, only tivio_app may call them).
@@ -111,45 +109,24 @@ GRANT EXECUTE ON FUNCTION tivio.integration_delivered_for(uuid, integer) TO tivi
 GRANT EXECUTE ON FUNCTION tivio.integration_deliver(uuid, integer, text, text, bigint) TO tivio_app;
 
 -------------------------------------------------------------------------------
--- 3. Data takeover from the ledger (first run only).
+-- 3. Data takeover (first run only): nothing is written after the update.
 -------------------------------------------------------------------------------
 
--- Values: per device and setting the value of the current standard is the
--- one recorded last after the standard was set (anywhere); every profile
--- with that value in its ledger for this device has the current version.
-WITH current_value AS (
-    SELECT DISTINCT ON (l.platform, l.setting_id) l.platform, l.setting_id, l.value_hash
-      FROM tivio.integration_ledger AS l
-      JOIN tivio.integration_standards AS s ON s.setting_id = l.setting_id
-     WHERE l.platform IN ('tv', 'mobile')
-       AND l.last_at >= s.updated_at
-     ORDER BY l.platform, l.setting_id, l.last_at DESC
-)
+-- Values: every seen device state, every standard.
 INSERT INTO tivio.integration_delivered (user_id, profile_id, platform, setting_id, version)
-SELECT l.user_id, l.profile_id, l.platform, l.setting_id, s.version
-  FROM tivio.integration_ledger AS l
-  JOIN current_value AS c
-    ON c.platform = l.platform AND c.setting_id = l.setting_id AND c.value_hash = l.value_hash
-  JOIN tivio.integration_standards AS s ON s.setting_id = l.setting_id
+SELECT seen.user_id, seen.profile_id, seen.platform, s.setting_id, s.version
+  FROM tivio.integration_seen AS seen
+ CROSS JOIN tivio.integration_standards AS s
  WHERE NOT EXISTS (SELECT 1 FROM tivio_migrations.schema_migrations
                     WHERE version = '00000000000029')
 ON CONFLICT DO NOTHING;
 
--- Keys: the standard key's hash in the profile's ledger or credential row.
+-- Keys: every existing profile, every standard key (tombstones included).
 INSERT INTO tivio.integration_delivered (user_id, profile_id, platform, setting_id, version)
-SELECT x.user_id, x.profile_id, 'keys', k.provider, k.version
-  FROM tivio.integration_standard_keys AS k
-  JOIN (
-      SELECT l.user_id, l.profile_id, l.setting_id AS provider, l.value_hash
-        FROM tivio.integration_ledger AS l
-       WHERE l.platform = 'keys'
-      UNION
-      SELECT pc.user_id, pc.profile_id, h.provider, h.value_hash
-        FROM (SELECT DISTINCT user_id, profile_id FROM public.provider_credentials) AS pc
-       CROSS JOIN LATERAL tivio.integration_key_hashes(pc.user_id, pc.profile_id) AS h
-  ) AS x ON x.provider = k.provider AND x.value_hash = k.key_hash
- WHERE NOT k.removed
-   AND NOT EXISTS (SELECT 1 FROM tivio_migrations.schema_migrations
+SELECT p.user_id, p.profile_id, 'keys', k.provider, k.version
+  FROM tivio.integration_profiles() AS p
+ CROSS JOIN tivio.integration_standard_keys AS k
+ WHERE NOT EXISTS (SELECT 1 FROM tivio_migrations.schema_migrations
                     WHERE version = '00000000000029')
 ON CONFLICT DO NOTHING;
 
