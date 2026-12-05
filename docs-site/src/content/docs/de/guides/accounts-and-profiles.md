@@ -117,7 +117,8 @@ alle Profile fest, siehe
 [Integrationen](/Tivio/de/guides/administration/#integrationen). Die Werte
 eines einzelnen Profils änderst du in der App oder hier; es gilt, was zuletzt
 geändert wurde. Speichert Root die Integrationen neu, überschreibt das die
-festgelegten Werte.
+geänderten Werte und Schlüssel in allen Profilen; unveränderte Standards
+verteilt Root über **Abweichungen** → **Auf Standard zurücksetzen** erneut.
 
 ### Einstellungsseiten
 

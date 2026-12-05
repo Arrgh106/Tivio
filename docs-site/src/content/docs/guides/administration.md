@@ -198,19 +198,25 @@ item, which every profile had to maintain on its own.
 - **Saving.** As soon as something is changed, the bar of unsaved changes
   appears at the bottom with **Save changes** and **Reset**; the page head has no
   buttons. Without JavaScript the form has its own **Save** button.
-- **Saving overwrites.** When saving, Tivio writes the values and keys that
-  are set into **all** profiles of all accounts and overwrites what was
-  there. Afterwards, whatever was changed last applies, in the app or here.
+- **Saving overwrites.** Saving overwrites the changed values and keys in
+  **all** profiles of all accounts; after that, whatever was changed last
+  applies – in the app or here. Values and keys Root did not change when
+  saving are not handed out again. To hand out unchanged defaults again:
+  **Differences** → **Reset to defaults**.
   Tivio never turns a value back in the background, even if an app changes
-  it later; only a new save by Root overwrites it again. New profiles and
+  it later; only a new change by Root overwrites it again. New profiles and
   new devices get the current state. **App** (not set) never writes
   anything. If an app happens to be writing itself while Root saves, Tivio
-  catches the value up in the next round (within a minute).
+  catches the value up in the next round (within a minute). Older app
+  versions may write their old value back shortly after saving; the
+  **Differences** tab shows this, and **Reset to defaults** hands it out
+  again.
 - **Keys.** Root puts a key into all profiles. When Root removes it, Tivio
   removes it only in profiles that still hold the key Root distributed last;
   a different key stays. Whoever wants no key turns the integration off.
-- **Nothing changes on update.** Tivio writes values and keys only once Root
-  saves.
+- **Existing profiles do not change on update.** Tivio writes a value or key
+  into existing profiles only once Root changes it. New profiles and new
+  devices get the current defaults.
 
 ### Deviations
 
@@ -218,8 +224,9 @@ Under **Differences** the page shows per integration which profiles are
 currently set differently from the standards (“3 profiles differ”),
 expandable to account, profile and the values concerned. This is only a
 view. **Reset to defaults** is a new change by Root for that profile and
-overwrites its values; **Reset all to defaults** does so for all differing
-profiles (after a confirmation). Keys that Root removed and a profile then
+overwrites its values; **Reset all to defaults** does so (after a
+confirmation) for every profile; this only affects the differing ones, the
+others already have the defaults. Keys that Root removed and a profile then
 entered again itself are not removed again by a reset.
 
 ### TVDB

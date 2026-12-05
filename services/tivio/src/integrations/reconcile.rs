@@ -9,7 +9,9 @@
 //! device state: [`plan_blob`] → `integration_write_blob`, guarded by the
 //! `updated_at` read (an app writing in between is a conflict: nothing is
 //! remembered, the next round tries again) → `integration_deliver` →
-//! `integration_mark_seen`.
+//! `integration_mark_seen`. Each device state and each key is one
+//! transaction (write and what is remembered about it): a failure in between
+//! leaves neither, so the next round tries again.
 //!
 //! Access keys still mirrored in a device state (older apps; the dashboard
 //! moves them into credential rows when it saves) are left untouched: the
@@ -32,7 +34,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::decide::{
@@ -220,7 +222,7 @@ impl ProfileState {
 /// Remembers that `version` of `setting` (or provider) reached `platform`
 /// of the profile.
 async fn deliver(
-    db: &PgPool,
+    db: &mut PgConnection,
     user: Uuid,
     profile: i32,
     platform: &str,
@@ -239,8 +241,9 @@ async fn deliver(
 }
 
 /// Writes a device state unless an app wrote it since it was read
-/// (`Ok(false)`: conflict, SQLSTATE 40001).
-async fn write_blob(db: &PgPool, blob: &Blob, settings: &Value) -> Result<bool, Error> {
+/// (`Ok(false)`: conflict, SQLSTATE 40001; a transaction is then aborted
+/// and must be rolled back).
+async fn write_blob(db: &mut PgConnection, blob: &Blob, settings: &Value) -> Result<bool, Error> {
     let written =
         sqlx::query("SELECT tivio.integration_write_blob($1, $2, $3, $4, $5::timestamptz)")
             .bind(blob.user_id)
@@ -284,7 +287,7 @@ async fn reconcile_profile(
             &standard.field,
             blobs,
         );
-        match plan_key(standard, stored.as_deref(), keys) {
+        let put = match plan_key(standard, stored.as_deref(), keys) {
             KeyAction::Put => {
                 // Unreadable (changed secret): not delivered, so it goes out
                 // once it opens again.
@@ -292,21 +295,24 @@ async fn reconcile_profile(
                     tally.unreadable += 1;
                     continue;
                 };
-                sqlx::query("SELECT tivio.integration_put_key($1, $2, $3, $4, $5)")
-                    .bind(user)
-                    .bind(index)
-                    .bind(&standard.provider)
-                    .bind(&standard.field)
-                    .bind(plain.trim())
-                    .execute(db)
-                    .await?;
-                tally.report.keys_put += 1;
+                Some(plain.trim())
             }
-            KeyAction::Deliver => {}
+            KeyAction::Deliver => None,
             KeyAction::Delete | KeyAction::Nothing => continue,
+        };
+        let mut tx = db.begin().await?;
+        if let Some(plain) = put {
+            sqlx::query("SELECT tivio.integration_put_key($1, $2, $3, $4, $5)")
+                .bind(user)
+                .bind(index)
+                .bind(&standard.provider)
+                .bind(&standard.field)
+                .bind(plain)
+                .execute(&mut *tx)
+                .await?;
         }
         deliver(
-            db,
+            &mut tx,
             user,
             index,
             "keys",
@@ -314,27 +320,44 @@ async fn reconcile_profile(
             standard.version,
         )
         .await?;
+        tx.commit().await?;
+        if put.is_some() {
+            tally.report.keys_put += 1;
+        }
     }
 
     // Keys Root removed: deleted only where the key is still the one
     // distributed last (credential rows only; a mirrored copy stays).
     for removed in standards.removed_keys.values() {
         let stored = state.row_hash(&removed.provider, &removed.field);
-        match plan_key_removed(removed, stored, keys) {
-            KeyAction::Delete => {
-                sqlx::query("SELECT tivio.integration_delete_key($1, $2, $3, $4)")
-                    .bind(user)
-                    .bind(index)
-                    .bind(&removed.provider)
-                    .bind(&removed.field)
-                    .execute(db)
-                    .await?;
-                tally.report.keys_deleted += 1;
-            }
-            KeyAction::Deliver => {}
+        let delete = match plan_key_removed(removed, stored, keys) {
+            KeyAction::Delete => true,
+            KeyAction::Deliver => false,
             KeyAction::Put | KeyAction::Nothing => continue,
+        };
+        let mut tx = db.begin().await?;
+        if delete {
+            sqlx::query("SELECT tivio.integration_delete_key($1, $2, $3, $4)")
+                .bind(user)
+                .bind(index)
+                .bind(&removed.provider)
+                .bind(&removed.field)
+                .execute(&mut *tx)
+                .await?;
         }
-        deliver(db, user, index, "keys", &removed.provider, removed.version).await?;
+        deliver(
+            &mut tx,
+            user,
+            index,
+            "keys",
+            &removed.provider,
+            removed.version,
+        )
+        .await?;
+        tx.commit().await?;
+        if delete {
+            tally.report.keys_deleted += 1;
+        }
     }
 
     for blob in blobs {
@@ -349,23 +372,34 @@ async fn reconcile_profile(
             &nothing
         };
         let plan = plan_blob(standards, platform, &blob.settings_json, delivered);
-        if let Some(settings) = &plan.new_blob {
-            if !write_blob(db, blob, settings).await? {
-                tally.report.conflicts += 1;
-                continue;
-            }
-            tally.report.written += 1;
+        if plan.new_blob.is_none() && plan.deliver.is_empty() && blob.seen {
+            continue;
+        }
+        // Write, deliveries and "seen" together: a failure in between
+        // leaves none of them (an error drops `tx`, which rolls back).
+        let mut tx = db.begin().await?;
+        if let Some(settings) = &plan.new_blob
+            && !write_blob(&mut tx, blob, settings).await?
+        {
+            // Conflict: nothing is remembered, the next round tries again.
+            tx.rollback().await?;
+            tally.report.conflicts += 1;
+            continue;
         }
         for (setting, version) in &plan.deliver {
-            deliver(db, user, index, &blob.platform, setting, *version).await?;
+            deliver(&mut tx, user, index, &blob.platform, setting, *version).await?;
         }
         if !blob.seen {
             sqlx::query("SELECT tivio.integration_mark_seen($1, $2, $3)")
                 .bind(user)
                 .bind(index)
                 .bind(&blob.platform)
-                .execute(db)
+                .execute(&mut *tx)
                 .await?;
+        }
+        tx.commit().await?;
+        if plan.new_blob.is_some() {
+            tally.report.written += 1;
         }
     }
     Ok(())

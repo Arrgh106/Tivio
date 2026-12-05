@@ -260,6 +260,54 @@ impl Db {
             .unwrap();
     }
 
+    /// From now on remembering a delivery to `platform` of `user` fails
+    /// (after the key or device state was written in the same round).
+    async fn deliver_fails(&self, user: UserId, platform: &str) {
+        sqlx::query(
+            "CREATE OR REPLACE FUNCTION public.test_integration_refuse_deliver() RETURNS trigger
+                 LANGUAGE plpgsql AS $$
+             BEGIN
+                 RAISE EXCEPTION 'test: deliver refused' USING ERRCODE = 'P0001';
+             END $$",
+        )
+        .execute(&self.admin)
+        .await
+        .unwrap();
+        sqlx::query(&format!(
+            "CREATE TRIGGER test_integration_refuse_deliver BEFORE INSERT OR UPDATE ON tivio.integration_delivered
+                 FOR EACH ROW WHEN (NEW.user_id = '{user}' AND NEW.platform = '{platform}')
+                 EXECUTE FUNCTION public.test_integration_refuse_deliver()"
+        ))
+        .execute(&self.admin)
+        .await
+        .unwrap();
+    }
+
+    async fn deliver_works(&self) {
+        sqlx::query("DROP TRIGGER test_integration_refuse_deliver ON tivio.integration_delivered")
+            .execute(&self.admin)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION public.test_integration_refuse_deliver()")
+            .execute(&self.admin)
+            .await
+            .unwrap();
+    }
+
+    /// Whether Tivio has marked the device state as seen.
+    async fn seen(&self, user: UserId, profile: i32, platform: &str) -> bool {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM tivio.integration_seen
+                             WHERE user_id = $1 AND profile_id = $2 AND platform = $3)",
+        )
+        .bind(user)
+        .bind(profile)
+        .bind(platform)
+        .fetch_one(&self.admin)
+        .await
+        .unwrap()
+    }
+
     /// The rollout version of the standard value `setting`.
     async fn version(&self, setting: &str) -> i64 {
         store::load(&self.pool, &KEY).await.unwrap().values[setting].version
@@ -531,6 +579,59 @@ async fn conflict_is_retried_next_round() {
     db.run().await;
     let tv_blob = db.blob(user, 1, "tv").await.unwrap();
     assert_eq!(value_at(Platform::Tv, &tv_blob, LANG), Some(json!("it")));
+    db.done().await;
+}
+
+/// A key or device state and what is remembered about it are one
+/// transaction: when remembering fails after the write, neither stays and
+/// the next round delivers again.
+#[tokio::test]
+async fn failure_after_write_leaves_nothing() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("failure_after_write_leaves_nothing").await else {
+        return;
+    };
+    let user = db.user().await;
+    db.push(user, 1, "tv", &tv(&[(LANG, json!("en"))])).await;
+    db.standards(&[("tmdb_language", Some(json!("de")))]).await;
+    db.standard_key("mdblist", "api_key", Some("mk-1")).await;
+
+    // Remembering the key fails: the key is not stored either.
+    db.deliver_fails(user, "keys").await;
+    let failed = reconcile::run_once(&db.pool, &KEY).await;
+    db.deliver_works().await;
+    assert!(failed.is_err());
+    assert_eq!(db.key(user, 1, "mdblist").await, None);
+    assert_eq!(db.delivered_version(user, 1, "keys", "mdblist").await, None);
+
+    // Remembering the device state fails: it is not written, not seen.
+    db.deliver_fails(user, "tv").await;
+    let failed = reconcile::run_once(&db.pool, &KEY).await;
+    db.deliver_works().await;
+    assert!(failed.is_err());
+    assert_eq!(
+        db.key(user, 1, "mdblist").await,
+        Some(json!({"api_key": "mk-1"}))
+    );
+    let blob = db.blob(user, 1, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("en")));
+    assert_eq!(db.tivio_writes(user, 1, "tv").await, 0);
+    assert_eq!(
+        db.delivered_version(user, 1, "tv", "tmdb_language").await,
+        None
+    );
+    assert!(!db.seen(user, 1, "tv").await);
+
+    // Next round without the failure: delivered.
+    db.run().await;
+    let blob = db.blob(user, 1, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("de")));
+    assert_eq!(db.tivio_writes(user, 1, "tv").await, 1);
+    assert_eq!(
+        db.delivered_version(user, 1, "tv", "tmdb_language").await,
+        Some(db.version("tmdb_language").await)
+    );
+    assert!(db.seen(user, 1, "tv").await);
     db.done().await;
 }
 

@@ -211,21 +211,27 @@ jedes Profil einzeln pflegen musste.
   ungespeicherten Änderungen mit **Änderungen speichern** und **Zurücksetzen**; der
   Seitenkopf hat keine Knöpfe. Ohne JavaScript hat das Formular einen
   eigenen **Speichern**-Knopf.
-- **Speichern überschreibt.** Beim Speichern schreibt Tivio die festgelegten
-  Werte und Schlüssel in **alle** Profile aller Konten und überschreibt, was
-  dort stand. Danach gilt, was zuletzt geändert wurde, in der App oder hier.
+- **Speichern überschreibt.** Speichern überschreibt die geänderten Werte
+  und Schlüssel in **allen** Profilen aller Konten; danach gilt, was zuletzt
+  geändert wurde – in der App oder hier. Werte und Schlüssel, die Root beim
+  Speichern nicht geändert hat, verteilt Tivio nicht erneut. Um unveränderte
+  Standards erneut zu verteilen: **Abweichungen** → **Auf Standard
+  zurücksetzen**.
   Tivio dreht einen Wert nie im Hintergrund zurück, auch wenn eine App ihn
-  später ändert; erst ein neues Speichern von Root überschreibt ihn wieder.
+  später ändert; erst eine neue Änderung von Root überschreibt ihn wieder.
   Neue Profile und neue Geräte bekommen den aktuellen Stand. **App** (nicht
   festgelegt) schreibt nie etwas. Ist eine App beim Speichern gerade selbst
   am Schreiben, holt Tivio den Wert in der nächsten Runde (spätestens nach
-  einer Minute) nach.
+  einer Minute) nach. Ältere App-Versionen können kurz nach dem Speichern
+  ihren alten Wert zurückschreiben; das zeigt der Reiter **Abweichungen**,
+  **Auf Standard zurücksetzen** verteilt erneut.
 - **Schlüssel.** Root legt einen Schlüssel in allen Profilen ab. Löscht Root
   ihn, entfernt Tivio ihn nur in Profilen, in denen noch der zuletzt von Root
   verteilte Schlüssel liegt; ein anderer Schlüssel bleibt. Wer keinen
   Schlüssel will, schaltet die Integration aus.
-- **Beim Update ändert sich nichts.** Erst wenn Root speichert, schreibt
-  Tivio Werte und Schlüssel.
+- **Beim Update ändern sich bestehende Profile nicht.** Erst wenn Root
+  einen Wert oder Schlüssel ändert, schreibt Tivio ihn in bestehende Profile.
+  Neue Profile und neue Geräte bekommen die aktuellen Standards.
 
 ### Abweichungen
 
@@ -234,8 +240,9 @@ anders eingestellt sind als die Standards („3 Profile weichen ab“),
 aufklappbar mit Konto, Profil und den betroffenen Werten. Das ist nur eine
 Ansicht. **Auf Standard zurücksetzen** ist eine neue Änderung von Root für
 dieses Profil und überschreibt seine Werte; **Alle auf Standard
-zurücksetzen** tut das für alle abweichenden Profile (nach einer
-Bestätigung). Schlüssel, die Root entfernt hat und die ein Profil danach
+zurücksetzen** tut das (nach einer Bestätigung) für alle Profile; das
+wirkt sich nur auf die abweichenden aus, die übrigen haben die Standards
+schon. Schlüssel, die Root entfernt hat und die ein Profil danach
 selbst neu eingegeben hat, entfernt ein Zurücksetzen nicht erneut.
 
 ### TVDB

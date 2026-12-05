@@ -113,8 +113,9 @@ MDBList, Anime Skip and IntroDB come from the server: Root sets them once for
 all profiles, see
 [Integrations](/Tivio/guides/administration/#integrations). You change a
 single profile's values in the app or here; whatever was changed last
-applies. When Root saves the integrations again, that overwrites the values
-that are set.
+applies. When Root saves the integrations again, that overwrites the changed
+values and keys in every profile; Root hands out unchanged defaults again via
+**Differences** → **Reset to defaults**.
 
 ### Settings pages
 
