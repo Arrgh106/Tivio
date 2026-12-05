@@ -931,6 +931,12 @@ fn is_segment(value: &str, max: usize) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
+/// An IMDb id: `tt` and 1 to 12 digits.
+fn is_imdb_id(id: &str) -> bool {
+    id.strip_prefix("tt")
+        .is_some_and(|n| (1..=12).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// A year as four digits, nothing else.
 fn year_text(value: String) -> Option<String> {
     let year = value.trim();
@@ -1148,10 +1154,9 @@ impl RawSeries {
                     .as_deref()
                     .is_some_and(|s| s.eq_ignore_ascii_case("imdb"))
             })
-            .find_map(|r| {
-                r.id.map(|i| i.trim().to_owned())
-                    .filter(|i| is_segment(i, 32))
-            });
+            // Only a real IMDb id (`tt` and digits): it becomes part of
+            // ids and requests (`tt…:tvdb:…`).
+            .find_map(|r| r.id.map(|i| i.trim().to_owned()).filter(|i| is_imdb_id(i)));
         let mut orders: Vec<String> = Vec::new();
         for kind in self
             .season_types

@@ -909,6 +909,9 @@ pub struct Texts {
     pub tvdb_unreadable_hint: &'static str,
     pub tvdb_help: &'static str,
     pub tvdb_tivio_only: &'static str,
+    /// Root's switch: the add-on serves its episode lists (`meta`).
+    pub tvdb_serve_meta: &'static str,
+    pub tvdb_serve_meta_help: &'static str,
     pub tvdb_apikey: &'static str,
     pub tvdb_pin: &'static str,
     pub tvdb_pin_help: &'static str,
@@ -959,6 +962,8 @@ pub struct Texts {
     pub series_order_search_failed: &'static str,
     pub series_order_unknown_name: &'static str,
     pub series_order_detected: &'static str,
+    /// An automatic order not settled yet (detection running or incomplete).
+    pub series_order_detecting: &'static str,
     pub series_order_fixed: &'static str,
     pub series_order_choice: &'static str,
     pub series_order_choice_help: &'static str,

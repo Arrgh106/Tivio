@@ -225,17 +225,15 @@ async fn manifest_for_any_key() {
     assert_eq!(body["catalogs"], json!([]));
 }
 
-/// `meta` for series by IMDb or TVDB id; streams also by `tvdb:` ids (the
-/// fixed episode ids). The same for every key, with or without TVDB.
+/// Streams also by `tvdb:` ids (the fixed episode ids); `meta` only while
+/// Root's switch is on (default off; here the database cannot be read, so
+/// it counts as off). The same for every key, with or without TVDB.
 #[tokio::test]
 async fn manifest_lists_meta_for_series() {
     let app = tivio::app(common::lazy_state("http://127.0.0.1:9"), Router::new());
     let (status, _, body) = get_json(&app, "/addon/unknown-key/manifest.json").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body["resources"],
-        json!(["stream", {"name": "meta", "types": ["series"], "idPrefixes": ["tt", "tvdb:"]}])
-    );
+    assert_eq!(body["resources"], json!(["stream"]));
     assert_eq!(body["idPrefixes"], json!(["tt", "tmdb:", "tvdb:"]));
     assert!(body["types"].as_array().unwrap().contains(&json!("series")));
 }

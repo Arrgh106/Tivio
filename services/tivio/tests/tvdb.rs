@@ -871,6 +871,42 @@ async fn series_info_reads_season_types_and_imdb() {
     assert!(info.orders.is_empty() && info.genres.is_empty());
 }
 
+/// An IMDb entry that is no IMDb id (`tt` and digits) is ignored; a later
+/// valid one counts.
+#[tokio::test]
+async fn series_info_ignores_invalid_imdb_ids() {
+    for (ids, want) in [
+        (json!([{"id": "nm0000123", "sourceName": "IMDB"}]), None),
+        (json!([{"id": "tt", "sourceName": "IMDB"}]), None),
+        (json!([{"id": "tt12a4", "sourceName": "IMDB"}]), None),
+        (json!([{"id": "tt0903747-x", "sourceName": "IMDB"}]), None),
+        (
+            json!([{"id": "tt1234567890123", "sourceName": "IMDB"}]),
+            None,
+        ),
+        (
+            json!([{"id": "ttx", "sourceName": "IMDB"},
+                   {"id": " tt0903747 ", "sourceName": "IMDB"}]),
+            Some("tt0903747"),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        mount_login(&server, json!({"apikey": "key-1"}), "t1", 1).await;
+        mount_extended(
+            &server,
+            8,
+            json!({"data": {"id": 8, "name": "Ids", "remoteIds": ids}}),
+            1,
+        )
+        .await;
+        let info = tvdb(&server)
+            .series_info(&creds("key-1", None), 8, "eng", soon())
+            .await
+            .unwrap();
+        assert_eq!(info.imdb.as_deref(), want, "{ids}");
+    }
+}
+
 #[tokio::test]
 async fn episode_carries_overview_image_runtime() {
     let server = MockServer::start().await;

@@ -549,12 +549,14 @@ async fn add_jellyfin(pool: &PgPool, owner: db::UserId, server: &MockServer) -> 
     .await
 }
 
-/// A dead source does not veto: the healthy DVD source decides and, with
-/// nothing stored, the result is stored; the dead source has no entry.
+/// A dead source makes the detection incomplete even with nothing stored:
+/// the healthy DVD source's result (part of the library) is neither stored
+/// nor kept for the day; the fallback (aired) is remembered for minutes
+/// only, without asking TVDB again meanwhile.
 #[tokio::test]
-async fn dead_source_does_not_block_detection() {
+async fn dead_source_with_nothing_stored_persists_nothing() {
     const SERIES: u64 = 9_200_006;
-    let Some(url) = common::db_url("dead_source_does_not_block_detection") else {
+    let Some(url) = common::db_url("dead_source_with_nothing_stored_persists_nothing") else {
         return;
     };
     let _keys = TVDB_KEYS.lock().await;
@@ -562,19 +564,121 @@ async fn dead_source_does_not_block_detection() {
     let state = detection_setup(&url, SERIES, &tvdb).await;
     let (owner, _) = common::create_user(&url).await;
     let dead = dead_server().await;
-    let sd = add_plex(&state.db, owner, &dead).await;
+    add_plex(&state.db, owner, &dead).await;
     let healthy = plex(SERIES, &[(1, 1, 7497869), (1, 2, 85752)]).await;
-    let sh = add_plex(&state.db, owner, &healthy).await;
+    add_plex(&state.db, owner, &healthy).await;
 
     let e = effective(&state, SERIES, None).await;
+    let asked = tvdb.received_requests().await.unwrap().len();
+    let again = effective(&state, SERIES, None).await;
     set_tvdb_key(&state.db, None).await;
-    assert_eq!((e.order, e.source), (Order::Dvd, OrderSource::Auto));
-    assert_eq!(e.per_source.get(&sh.id), Some(&Order::Dvd));
-    assert!(!e.per_source.contains_key(&sd.id));
+    assert_eq!((e.order, e.source), (Order::Aired, OrderSource::Auto));
+    assert!(!e.complete);
+    assert!(e.per_source.is_empty());
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tivio.series_order WHERE tvdb_series = $1")
+            .bind(SERIES as i64)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(rows, 0);
+    // Remembered as incomplete: the same fallback, TVDB not asked again.
+    assert_eq!((again.order, again.complete), (Order::Aired, false));
+    assert_eq!(tvdb.received_requests().await.unwrap().len(), asked);
+    reset(&state.db, SERIES).await;
+}
+
+/// The caller's deadline passes while a source is still reading: the
+/// caller gets the fallback at once, the detection goes on and completes
+/// (stored, per source); the slow source does not count as failed.
+#[tokio::test]
+async fn caller_deadline_does_not_mark_the_source_failed() {
+    const SERIES: u64 = 9_200_012;
+    let Some(url) = common::db_url("caller_deadline_does_not_mark_the_source_failed") else {
+        return;
+    };
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(SERIES).await;
+    let state = detection_setup(&url, SERIES, &tvdb).await;
+    let (owner, _) = common::create_user(&url).await;
+    // Plex in DVD order, answering its episode list after 1.5 s.
+    let slow = plex(SERIES, &[]).await;
+    Mock::given(method("GET"))
+        .and(path("/library/metadata/700/allLeaves"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"MediaContainer": {"size": 2, "Metadata": [
+                    {"ratingKey": "11", "type": "episode", "parentIndex": 1, "index": 1,
+                     "Guid": [{"id": "tvdb://7497869"}]},
+                    {"ratingKey": "12", "type": "episode", "parentIndex": 1, "index": 2,
+                     "Guid": [{"id": "tvdb://85752"}]}]}}))
+                .set_delay(std::time::Duration::from_millis(1500)),
+        )
+        .with_priority(1)
+        .mount(&slow)
+        .await;
+    let source = add_plex(&state.db, owner, &slow).await;
+
+    let started = std::time::Instant::now();
+    let deadline = started + std::time::Duration::from_millis(300);
+    let early = tivio::series_order::effective_until(&state, SERIES, None, deadline).await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!((early.order, early.complete), (Order::Aired, false));
+    // Nothing remembered for the early caller: the next one joins the
+    // running detection and gets its result.
+    let later = effective(&state, SERIES, None).await;
+    set_tvdb_key(&state.db, None).await;
+    assert_eq!((later.order, later.complete), (Order::Dvd, true));
+    assert_eq!(later.per_source.get(&source.id), Some(&Order::Dvd));
     assert_eq!(
         detected_row(&state.db, SERIES).await.0.as_deref(),
         Some("dvd")
     );
+    // One detection only: the episode list was asked for once.
+    let lists = slow
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().ends_with("/allLeaves"))
+        .count();
+    assert_eq!(lists, 1);
+    // Not failed: a new detection asks the source again.
+    forget(SERIES);
+    reset(&state.db, SERIES).await;
+    set_tvdb_key(&state.db, Some("tvdb-key")).await;
+    let again = effective(&state, SERIES, None).await;
+    set_tvdb_key(&state.db, None).await;
+    assert_eq!((again.order, again.complete), (Order::Dvd, true));
+    reset(&state.db, SERIES).await;
+}
+
+/// [`tivio::series_order::known`] never detects: without anything stored
+/// or remembered it is the fallback, and no source or TVDB is asked.
+#[tokio::test]
+async fn known_never_detects() {
+    const SERIES: u64 = 9_200_013;
+    let Some(url) = common::db_url("known_never_detects") else {
+        return;
+    };
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(SERIES).await;
+    let state = detection_setup(&url, SERIES, &tvdb).await;
+    let (owner, _) = common::create_user(&url).await;
+    let jelly = jellyfin(SERIES, &[(1, 1, 100)]).await;
+    add_jellyfin(&state.db, owner, &jelly).await;
+
+    let e = tivio::series_order::known(&state, SERIES).await;
+    assert_eq!(
+        (e.order, e.source, e.complete),
+        (Order::Aired, OrderSource::Auto, false)
+    );
+    store_detected(&state.db, SERIES, Order::Dvd, 3).await;
+    let old = tivio::series_order::known(&state, SERIES).await;
+    set_tvdb_key(&state.db, None).await;
+    assert_eq!((old.order, old.complete), (Order::Dvd, false));
+    assert!(tvdb.received_requests().await.unwrap().is_empty());
+    assert!(jelly.received_requests().await.unwrap().is_empty());
     reset(&state.db, SERIES).await;
 }
 

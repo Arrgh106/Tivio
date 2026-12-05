@@ -12,6 +12,11 @@ BEGIN;
 -- The row belongs to the TVDB series id; it is instance-wide (one family,
 -- one library). Only tivio_app reaches it.
 --
+-- tivio.tivio_settings: Tivio's own switches set by Root (name → JSON
+-- value), never handed out to profiles or apps; a missing row is the
+-- switch's default. First one: `serve_series_meta` (the add-on offers its
+-- episode lists, `meta`; default off until the apps are updated).
+--
 -- Part 2 (below): watched episodes with their fixed id.
 --
 -- Idempotent: every step can run again (e.g. after an interrupted start).
@@ -26,6 +31,14 @@ CREATE TABLE IF NOT EXISTS tivio.series_order (
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON tivio.series_order TO tivio_app;
 
+CREATE TABLE IF NOT EXISTS tivio.tivio_settings (
+    name text PRIMARY KEY CHECK (name ~ '^[a-z0-9_]+$'),
+    value jsonb NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON tivio.tivio_settings TO tivio_app;
+
 -------------------------------------------------------------------------------
 -- Part 2: watched episodes with their fixed id (TVDB step B, "Gesehen").
 --
@@ -39,13 +52,16 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON tivio.series_order TO tivio_app;
 --  - uniqueness: a record with video_id per (user, profile, content_id,
 --    video_id); one without it per numbers exactly as before
 --    (idx_watched_items_unique, now limited to video_id IS NULL);
---  - sync_push_watched_items takes video_id from each item (missing or
---    empty: NULL, everything as before); sync_pull_watched_items returns
+--  - sync_push_watched_items takes video_id from each item when it is a
+--    fixed episode id (`^(tt…|tvdb:…):tvdb:…$` after trimming; missing,
+--    empty or anything else: NULL, everything as before);
+--    sync_pull_watched_items returns
 --    the new column (SETOF watched_items, last column);
 --    sync_pull_watched_items_delta returns it as last column (same
 --    arguments, so old apps keep working); sync_delete_watched_items
---    deletes exactly the record of a key with video_id (without it by
---    numbers as before) and records video_id in the event;
+--    deletes exactly the record of a key with a valid video_id; a key
+--    without one (or with anything else) deletes by numbers only records
+--    without video_id; it records video_id in the event;
 --  - sync_push_watch_progress: a completed episode with a fixed id as its
 --    progress video_id is marked watched under that id; without one its
 --    conflict target follows the limited index and an episode already
@@ -85,7 +101,11 @@ begin
       (e->>'season')::integer as season,
       (e->>'episode')::integer as episode,
       coalesce((e->>'watched_at')::bigint, 0) as watched_at,
-      nullif((e->>'video_id')::text, '') as video_id
+      -- Only a fixed episode id (after trimming); anything else: NULL.
+      case
+        when btrim(e->>'video_id') ~ '^(tt[0-9]+|tvdb:[0-9]+):tvdb:[0-9]+$'
+        then btrim(e->>'video_id')
+      end as video_id
     from jsonb_array_elements(coalesce(p_items, '[]'::jsonb)) as e
     where coalesce((e->>'content_id')::text, '') <> ''
   ), dedup as (
@@ -276,7 +296,12 @@ begin
       (k->>'content_id')::text as content_id,
       coalesce((k->>'season')::integer, -1) as season_key,
       coalesce((k->>'episode')::integer, -1) as episode_key,
-      nullif((k->>'video_id')::text, '') as video_id
+      -- Only a fixed episode id (after trimming); anything else counts
+      -- as not given.
+      case
+        when btrim(k->>'video_id') ~ '^(tt[0-9]+|tvdb:[0-9]+):tvdb:[0-9]+$'
+        then btrim(k->>'video_id')
+      end as video_id
     from jsonb_array_elements(coalesce(p_keys, '[]'::jsonb)) as k
     where coalesce((k->>'content_id')::text, '') <> ''
   ), deleted as (
@@ -288,7 +313,10 @@ begin
       and (
         (k.video_id is not null and w.video_id = k.video_id)
         or (
+          -- Without a fixed id only records without one: numbers may name
+          -- another episode in another order.
           k.video_id is null
+          and w.video_id is null
           and coalesce(w.season, -1) = k.season_key
           and coalesce(w.episode, -1) = k.episode_key
         )
@@ -1403,5 +1431,9 @@ $_$;
 INSERT INTO tivio_migrations.schema_migrations (version)
 VALUES ('00000000000030')
 ON CONFLICT (version) DO NOTHING;
+
+-- PostgREST reads the changed functions (the delta's new result column)
+-- at once, not only at its next restart.
+NOTIFY pgrst, 'reload schema';
 
 COMMIT;

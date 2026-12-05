@@ -1118,7 +1118,8 @@ ok "Rollout-Versionen"
 
 # 15. Reihenfolge je Serie (migration 30): the table exists, tivio_app has the
 #     four table rights, anon and authenticated none, and both order columns
-#     accept only aired, dvd and absolute.
+#     accept only aired, dvd and absolute. Same rights for tivio.tivio_settings
+#     (Tivio's own switches), whose names are restricted like tivio_keys.
 exists=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio' and table_name = 'series_order'")
 [ "$exists" = "1" ] || fail "expected tivio.series_order, got $exists"
 psql_admin -q >/dev/null <<'SQL'
@@ -1154,6 +1155,24 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM tivio_migrations.schema_migrations WHERE version = '00000000000030') THEN
     RAISE EXCEPTION 'FAIL migration 30 is not recorded';
   END IF;
+  -- Tivio's own switches (tivio.tivio_settings): tivio_app only, names
+  -- of lower-case letters, digits and underscores.
+  FOREACH v_priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] LOOP
+    IF NOT has_table_privilege('tivio_app', 'tivio.tivio_settings', v_priv) THEN
+      RAISE EXCEPTION 'FAIL tivio_app lacks % on tivio.tivio_settings', v_priv;
+    END IF;
+  END LOOP;
+  IF has_table_privilege('anon', 'tivio.tivio_settings', 'SELECT')
+     OR has_table_privilege('authenticated', 'tivio.tivio_settings', 'SELECT') THEN
+    RAISE EXCEPTION 'FAIL anon or authenticated may read tivio.tivio_settings';
+  END IF;
+  INSERT INTO tivio.tivio_settings (name, value) VALUES ('serve_series_meta_test', 'true');
+  BEGIN
+    INSERT INTO tivio.tivio_settings (name, value) VALUES ('Bad-Name', 'true');
+    RAISE EXCEPTION 'FAIL tivio_settings accepted a bad name';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
 END $$;
 ROLLBACK;
 SQL
@@ -1164,7 +1183,9 @@ ok "Reihenfolge je Serie"
 #     video_id is unique per (user, profile, content_id, video_id), one
 #     without it per numbers as before; the RPCs take and return it with
 #     unchanged arguments (video_id last in results) and the same security
-#     settings (SECURITY DEFINER, pinned search_path, no PUBLIC/anon).
+#     settings (SECURITY DEFINER, pinned search_path, no PUBLIC/anon). Only
+#     a fixed episode id (`^(tt…|tvdb:…):tvdb:…$`, trimmed) is kept as
+#     video_id; a delete key without one removes only records without one.
 cols=$(psql_admin -Atc "select count(*) from information_schema.columns where table_schema = 'public' and table_name in ('watched_items','watched_item_events') and column_name = 'video_id' and data_type = 'text' and is_nullable = 'YES'")
 [ "$cols" = "2" ] || fail "expected nullable text video_id in watched_items and watched_item_events, got $cols"
 psql_admin -q >/dev/null <<'SQL'
@@ -1302,6 +1323,63 @@ DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM public.sync_pull_watched_items(1) WHERE content_id = 'tt0903747') THEN
     RAISE EXCEPTION 'FAIL delete by numbers';
+  END IF;
+END $$;
+
+-- video_id_only_fixed_ids: a fixed id is trimmed; anything else counts as
+-- none (the record goes by numbers).
+SELECT public.sync_push_watched_items('[{"content_id":"tt0118480","content_type":"series","season":2,"episode":1,"watched_at":500,"video_id":"  tt0118480:tvdb:85770 "},
+                                        {"content_id":"tvdb:72449","content_type":"series","season":2,"episode":2,"watched_at":500,"video_id":"tvdb:72449:tvdb:85771"},
+                                        {"content_id":"tt0118480","content_type":"series","season":2,"episode":3,"watched_at":500,"video_id":"tt0118480:2:3"},
+                                        {"content_id":"tt0118480","content_type":"series","season":2,"episode":4,"watched_at":500,"video_id":"tmdb:4629:tvdb:85773"},
+                                        {"content_id":"tt0118480","content_type":"series","season":2,"episode":5,"watched_at":500,"video_id":"tt0118480:tvdb:85774x"}]'::jsonb, 1);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1)
+        WHERE content_id = 'tt0118480' AND season = 2 AND episode = 1 AND video_id = 'tt0118480:tvdb:85770') <> 1
+     OR (SELECT count(*) FROM public.sync_pull_watched_items(1)
+           WHERE content_id = 'tvdb:72449' AND video_id = 'tvdb:72449:tvdb:85771') <> 1 THEN
+    RAISE EXCEPTION 'FAIL video_id_only_fixed_ids: a fixed id was not kept (trimmed)';
+  END IF;
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1)
+        WHERE content_id = 'tt0118480' AND season = 2 AND episode IN (3, 4, 5) AND video_id IS NULL) <> 3 THEN
+    RAISE EXCEPTION 'FAIL video_id_only_fixed_ids: another id was kept: %',
+      (SELECT jsonb_agg(to_jsonb(w)) FROM public.sync_pull_watched_items(1) w WHERE season = 2);
+  END IF;
+END $$;
+
+-- delete_without_video_id_keeps_fixed_rows: a key without video_id (or
+-- with anything but a fixed id) deletes only the record without one; the
+-- record with a fixed id at the same numbers stays.
+SELECT public.sync_push_watched_items('[{"content_id":"tt0118480","content_type":"series","season":2,"episode":1,"watched_at":600}]'::jsonb, 1);
+SELECT public.sync_delete_watched_items('[{"content_id":"tt0118480","season":2,"episode":1}]'::jsonb, 1);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1)
+        WHERE content_id = 'tt0118480' AND season = 2 AND episode = 1) <> 1
+     OR (SELECT video_id FROM public.sync_pull_watched_items(1)
+           WHERE content_id = 'tt0118480' AND season = 2 AND episode = 1) IS DISTINCT FROM 'tt0118480:tvdb:85770' THEN
+    RAISE EXCEPTION 'FAIL delete_without_video_id_keeps_fixed_rows: %',
+      (SELECT jsonb_agg(to_jsonb(w)) FROM public.sync_pull_watched_items(1) w WHERE season = 2);
+  END IF;
+END $$;
+SELECT public.sync_push_watched_items('[{"content_id":"tt0118480","content_type":"series","season":2,"episode":1,"watched_at":700}]'::jsonb, 1);
+SELECT public.sync_delete_watched_items('[{"content_id":"tt0118480","season":2,"episode":1,"video_id":"tt0118480:2:1"}]'::jsonb, 1);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1)
+        WHERE content_id = 'tt0118480' AND season = 2 AND episode = 1) <> 1
+     OR NOT EXISTS (SELECT 1 FROM public.sync_pull_watched_items(1) WHERE video_id = 'tt0118480:tvdb:85770') THEN
+    RAISE EXCEPTION 'FAIL delete with an invalid video_id: %',
+      (SELECT jsonb_agg(to_jsonb(w)) FROM public.sync_pull_watched_items(1) w WHERE season = 2);
+  END IF;
+END $$;
+-- A trimmed fixed id deletes its record.
+SELECT public.sync_delete_watched_items('[{"content_id":"tt0118480","season":2,"episode":1,"video_id":" tt0118480:tvdb:85770 "}]'::jsonb, 1);
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.sync_pull_watched_items(1) WHERE video_id = 'tt0118480:tvdb:85770') THEN
+    RAISE EXCEPTION 'FAIL delete with a trimmed fixed id';
   END IF;
 END $$;
 

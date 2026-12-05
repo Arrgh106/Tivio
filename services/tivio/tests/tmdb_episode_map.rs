@@ -261,3 +261,97 @@ async fn season_list_failure_is_failed() {
         Mapping::Failed
     );
 }
+
+/// A daily show (one episode a day): TMDB with the same dates maps each
+/// episode by its position among its neighbours.
+#[tokio::test]
+async fn daily_show_maps_by_position() {
+    let server = MockServer::start().await;
+    season(
+        &server,
+        4637,
+        1,
+        &[
+            (1, Some("2020-01-06")),
+            (2, Some("2020-01-07")),
+            (3, Some("2020-01-08")),
+            (4, Some("2020-01-09")),
+        ],
+    )
+    .await;
+    let tmdb = tmdb_at(&server, Some("K"));
+    let list: Vec<Episode> = (1..=4)
+        .map(|n| {
+            ep(
+                7000 + u64::from(n),
+                1,
+                n,
+                Some(&format!("2020-01-0{}", n + 5)),
+            )
+        })
+        .collect();
+    assert_eq!(
+        mapped(&tmdb, 4637, &list).await,
+        [m(1, 1), m(1, 2), m(1, 3), m(1, 4)]
+    );
+}
+
+/// A daily show TMDB dates a day later than TVDB: a day either way would
+/// pick the neighbour (TVDB E2 on TMDB E1's day), so every episode is
+/// unclear (no Xtream stream rather than a wrong episode).
+#[tokio::test]
+async fn daily_show_shifted_by_a_day_is_unclear() {
+    let server = MockServer::start().await;
+    season(
+        &server,
+        4638,
+        1,
+        &[
+            (1, Some("2020-01-07")),
+            (2, Some("2020-01-08")),
+            (3, Some("2020-01-09")),
+            (4, Some("2020-01-10")),
+        ],
+    )
+    .await;
+    let tmdb = tmdb_at(&server, Some("K"));
+    let list: Vec<Episode> = (1..=4)
+        .map(|n| {
+            ep(
+                7100 + u64::from(n),
+                1,
+                n,
+                Some(&format!("2020-01-0{}", n + 5)),
+            )
+        })
+        .collect();
+    for (e, got) in list.iter().zip(mapped(&tmdb, 4638, &list).await) {
+        assert_eq!(got, Mapping::Unclear, "TVDB E{}", e.number);
+    }
+}
+
+/// TMDB merged the two parts of the pilot, and the next episode aired the
+/// day after: the parts cannot be told apart by position (three TVDB
+/// episodes, two TMDB ones), so both are unclear rather than part 2 taking
+/// the next day's episode.
+#[tokio::test]
+async fn merged_parts_next_to_a_daily_episode_are_unclear() {
+    let server = MockServer::start().await;
+    season(
+        &server,
+        4639,
+        1,
+        &[(1, Some("2021-03-01")), (2, Some("2021-03-02"))],
+    )
+    .await;
+    let tmdb = tmdb_at(&server, Some("K"));
+    let list = vec![
+        ep(7201, 1, 1, Some("2021-03-01")),
+        ep(7202, 1, 2, Some("2021-03-01")),
+        ep(7203, 1, 3, Some("2021-03-02")),
+    ];
+    assert_eq!(
+        mapped(&tmdb, 4639, &list).await,
+        [Mapping::Unclear, Mapping::Unclear, Mapping::Unclear]
+    );
+}

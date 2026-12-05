@@ -128,47 +128,85 @@ fn with_cache<R>(f: impl FnOnce(&mut Seasons) -> R) -> R {
 /// The TMDB episode number of `ep` in its TMDB `season` (see the module
 /// documentation); `None` without a clear match.
 ///
-/// Alone on its day in TVDB's aired list (or a record of another order no
-/// aired episode shares the day with): the one TMDB episode of that day,
-/// else the one within a day. Several TVDB episodes that day: the TMDB
-/// episodes within a day either way decide — one takes them all (TMDB
-/// merged the parts), as many as TVDB's go by position, anything else is
-/// unclear.
+/// The episodes around `ep` form a cluster: every TVDB episode of the
+/// season (aired list, plus `ep`) and every TMDB episode whose day lies
+/// within a day of the cluster, grown until nothing more joins. `ep` alone
+/// in it on TVDB's side: the one TMDB episode of its day, else the one
+/// within a day. Several TVDB episodes, all on one day, and one TMDB
+/// episode: TMDB merged the parts, it takes them all. Else TMDB must hold
+/// exactly as many episodes there, in the same order, each on its TVDB
+/// partner's day, or a day off only where one side has several episodes
+/// on that day (parts TMDB spreads over two days); the position decides.
+/// Anything else is unclear, e.g. a daily show TMDB dates a day off (its
+/// days could also mean an episode missing at one end and one extra at
+/// the other).
 pub fn pick(ep: &Episode, aired_list: &[Episode], season: &[SeasonEpisode]) -> Option<u32> {
+    use jiff::civil::Date;
     let aired = ep.aired.as_deref().and_then(day)?;
-    let dated: Vec<(u32, jiff::civil::Date)> = season
+    let tmdb: Vec<(Date, u32)> = season
         .iter()
-        .filter_map(|e| Some((e.number, e.air_date.as_deref().and_then(day)?)))
+        .filter_map(|e| Some((e.air_date.as_deref().and_then(day)?, e.number)))
         .collect();
-    let numbers = |keep: &dyn Fn(jiff::civil::Date) -> bool| {
-        let mut n: Vec<u32> = dated
+    let mut tvdb: Vec<(Date, u32, u64)> = aired_list
+        .iter()
+        .filter(|e| e.season == ep.season && e.id != ep.id)
+        .filter_map(|e| Some((e.aired.as_deref().and_then(day)?, e.number, e.id)))
+        .collect();
+    tvdb.push((aired, ep.number, ep.id));
+    // The cluster's days: grown a day at either end while episodes join.
+    let (mut first, mut last) = (aired, aired);
+    loop {
+        let near =
+            |d: Date| within_a_day(d, first) || within_a_day(d, last) || (d >= first && d <= last);
+        let days = tvdb
             .iter()
-            .filter(|(_, d)| keep(*d))
-            .map(|(n, _)| *n)
+            .map(|(d, _, _)| *d)
+            .chain(tmdb.iter().map(|(d, _)| *d));
+        let (lo, hi) = days
+            .filter(|d| near(*d))
+            .fold((first, last), |(lo, hi), d| (lo.min(d), hi.max(d)));
+        if (lo, hi) == (first, last) {
+            break;
+        }
+        (first, last) = (lo, hi);
+    }
+    let inside = |d: Date| d >= first && d <= last;
+    let mut tv: Vec<(Date, u32, u64)> = tvdb.into_iter().filter(|(d, _, _)| inside(*d)).collect();
+    tv.sort_unstable();
+    let mut tm: Vec<(Date, u32)> = tmdb.iter().copied().filter(|(d, _)| inside(*d)).collect();
+    tm.sort_unstable();
+    tm.dedup_by_key(|(_, n)| *n);
+    if tv.len() == 1 {
+        let exact: Vec<u32> = tm
+            .iter()
+            .filter(|(d, _)| *d == aired)
+            .map(|(_, n)| *n)
             .collect();
-        n.sort_unstable();
-        n.dedup();
-        n
-    };
-    let exact = numbers(&|d| d == aired);
-    let window = numbers(&|d| within_a_day(d, aired));
-    let mut same_day: Vec<&Episode> = aired_list
-        .iter()
-        .filter(|e| e.season == ep.season && e.aired.as_deref().and_then(day) == Some(aired))
-        .collect();
-    same_day.sort_by_key(|e| e.number);
-    if same_day.len() <= 1 {
+        let window: Vec<u32> = tm
+            .iter()
+            .filter(|(d, _)| within_a_day(*d, aired))
+            .map(|(_, n)| *n)
+            .collect();
         return match (exact.as_slice(), window.as_slice()) {
             ([one], _) | ([], [one]) => Some(*one),
             _ => None,
         };
     }
-    match window.as_slice() {
-        [one] => Some(*one),
-        several if several.len() == same_day.len() => {
-            let position = same_day.iter().position(|e| e.id == ep.id)?;
-            Some(several[position])
-        }
-        _ => None,
+    if let [(_, one)] = tm.as_slice()
+        && tv.iter().all(|(d, _, _)| *d == aired)
+    {
+        return Some(*one);
     }
+    let on_tvdb = |day: Date| tv.iter().filter(|(d, _, _)| *d == day).count();
+    let on_tmdb = |day: Date| tm.iter().filter(|(d, _)| *d == day).count();
+    let fits = tm.len() == tv.len()
+        && tm.windows(2).all(|w| w[0].1 < w[1].1)
+        && tm.iter().zip(&tv).all(|((t, _), (v, _, _))| {
+            t == v || (within_a_day(*t, *v) && (on_tvdb(*v) > 1 || on_tmdb(*t) > 1))
+        });
+    if !fits {
+        return None;
+    }
+    let position = tv.iter().position(|(_, _, id)| *id == ep.id)?;
+    Some(tm[position].1)
 }

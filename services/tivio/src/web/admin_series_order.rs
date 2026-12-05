@@ -147,7 +147,7 @@ fn lookup(query: &str) -> Lookup<'_> {
         return Lookup::Imdb(query);
     }
     match query.parse::<u64>() {
-        Ok(id) if digits(query) && id > 0 => Lookup::Tvdb(id),
+        Ok(id) if digits(query) && id > 0 && i64::try_from(id).is_ok() => Lookup::Tvdb(id),
         _ => Lookup::Name(query),
     }
 }
@@ -180,7 +180,9 @@ async fn find(
 }
 
 /// The row of series `id`: name and orders from TVDB (when asked and
-/// answering), the order in force from [`series_order::effective`].
+/// answering), the order in force from [`series_order::effective_until`]
+/// within the page's `deadline` (a detection still running goes on on its
+/// own; the row then says "erkennt …" with the order for now).
 async fn row(
     state: &AppState,
     creds: Option<&Credentials>,
@@ -197,8 +199,8 @@ async fn row(
             .ok(),
         None => None,
     };
-    let effective =
-        series_order::effective(state, id, info.as_ref().and_then(|i| i.imdb.as_deref())).await;
+    let imdb = info.as_ref().and_then(|i| i.imdb.as_deref());
+    let effective = series_order::effective_until(state, id, imdb, deadline).await;
     let fixed = (effective.source == OrderSource::Admin).then_some(effective.order);
     let offered = |tvdb: &str| {
         info.as_ref()
@@ -224,6 +226,7 @@ async fn row(
         return None;
     }
     let (status, source) = match effective.source {
+        OrderSource::Auto if !effective.complete => (t.series_order_detecting, "auto"),
         OrderSource::Auto => (t.series_order_detected, "auto"),
         OrderSource::Admin => (t.series_order_fixed, "admin"),
     };
@@ -353,7 +356,13 @@ async fn save(
         if name != "serie" {
             continue;
         }
-        let Some(id) = value.trim().parse::<u64>().ok().filter(|id| *id > 0) else {
+        // Stored as `bigint`: an id past its range is no series.
+        let Some(id) = value
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|id| *id > 0 && i64::try_from(*id).is_ok())
+        else {
             return bad();
         };
         if !seen.insert(id) {
@@ -379,7 +388,10 @@ async fn save(
         .find(|(n, _)| n == "q")
         .map(|(_, v)| clean_query(v))
         .unwrap_or_default();
-    let ids: Vec<i64> = wanted.iter().map(|(id, _)| *id as i64).collect();
+    let ids: Vec<i64> = wanted
+        .iter()
+        .filter_map(|(id, _)| i64::try_from(*id).ok())
+        .collect();
     let stored: Vec<(i64, Option<String>)> = match sqlx::query_as(
         "SELECT tvdb_series, override FROM tivio.series_order WHERE tvdb_series = ANY($1)",
     )

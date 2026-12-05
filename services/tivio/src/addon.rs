@@ -3,7 +3,9 @@
 //! - `GET /addon/{key}/manifest.json`
 //! - `GET /addon/{key}/stream/{type}/{id}.json`
 //! - `GET /addon/{key}/meta/series/{id}.json` (TVDB's episode list in the
-//!   library's order, see [`crate::series_meta`]; 404 when there is none)
+//!   library's order, see [`crate::series_meta`]; 404 when there is none,
+//!   and always while Root's switch "Folgenlisten an Apps liefern"
+//!   ([`crate::tivio_settings::SERVE_SERIES_META`]) is off)
 //! - `GET`/`HEAD /addon/{key}/play/{blob}` (play links of home network
 //!   accounts, see [`play_link`])
 //! - `GET`/`HEAD /addon/{key}/anfrage/{blob}.mp4` (request links), `POST
@@ -125,31 +127,43 @@ async fn preflight() -> StatusCode {
 
 /// The same manifest for every key: no information about its validity,
 /// and none about the TVDB access either (apps cache the manifest; without
-/// TVDB, `meta` answers 404).
-async fn manifest() -> Json<Value> {
+/// TVDB, `meta` answers 404). The `meta` resource only while Root's switch
+/// [`crate::tivio_settings::SERVE_SERIES_META`] is on (default off: apps
+/// not yet updated keep their own episode lists); the stream ids `tvdb:…`
+/// are accepted either way.
+async fn manifest(State(state): State<AppState>) -> Json<Value> {
+    let mut resources = vec![json!("stream")];
+    if serve_meta(&state).await {
+        resources.push(json!({"name": "meta", "types": ["series"], "idPrefixes": ["tt", "tvdb:"]}));
+    }
     Json(json!({
         "id": "org.tivio.sources",
         "version": env!("CARGO_PKG_VERSION"),
         "name": "Tivio",
         "description": "Filme und Serien aus deinen Medienquellen",
-        "resources": [
-            "stream",
-            {"name": "meta", "types": ["series"], "idPrefixes": ["tt", "tvdb:"]},
-        ],
+        "resources": resources,
         "types": ["movie", "series"],
         "idPrefixes": ["tt", "tmdb:", "tvdb:"],
         "catalogs": [],
     }))
 }
 
+/// Root's switch "Folgenlisten an Apps liefern".
+async fn serve_meta(state: &AppState) -> bool {
+    crate::tivio_settings::enabled(&state.db, crate::tivio_settings::SERVE_SERIES_META).await
+}
+
 /// `meta` of a series (`tt…`, `tvdb:…`) for a valid key; 404 without
-/// details for anything else: another type, an unusable id, an unknown key
-/// or locked account, no TVDB access, a series TVDB does not know, a TVDB
-/// failure or the time limit ([`crate::series_meta`]).
+/// details for anything else: Root's switch off, another type, an unusable
+/// id, an unknown key or locked account, no TVDB access, a series TVDB does
+/// not know, a TVDB failure or the time limit ([`crate::series_meta`]).
 async fn meta(
     State(state): State<AppState>,
     Path((key, kind, id)): Path<(String, String, String)>,
 ) -> Response {
+    if !serve_meta(&state).await {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let series = id
         .strip_suffix(".json")
         .filter(|_| kind == "series")
@@ -723,8 +737,8 @@ const BY_ID_MARGIN: Duration = Duration::from_millis(250);
 /// "TVDB Schritt B", "Stream-Anfragen"): the series (from the request, else
 /// TVDB's IMDb search), TVDB's aired list (Step A's double-episode data),
 /// for every Jellyfin/Plex source the episode's numbers in the order it
-/// counts in ([`series_order::effective_until`], per source, else the
-/// series' order) and for Xtream TMDB's numbers
+/// counts in ([`series_order::known`]: per source, else the series'
+/// order; no detection) and for Xtream TMDB's numbers
 /// ([`crate::tmdb_episode_map`], else the aired ones). Without TVDB
 /// access, on failure and past [`TVDB_LOOKUP_BUDGET`] it is unresolved:
 /// only an episode carrying the TVDB id is found.
@@ -823,7 +837,10 @@ async fn by_id_numbers(
 
     let library: Vec<&Assignment> = assignments.iter().filter(|a| matches_by_tvdb(a)).collect();
     if !library.is_empty() {
-        let order = series_order::effective_until(state, series, imdb.as_deref(), deadline).await;
+        // No detection here (too little time, and it would read every
+        // library source): only what is stored or remembered; else the
+        // fallback without per-source orders (`own_order` false).
+        let order = series_order::known(state, series).await;
         let mut lists: HashMap<Order, Option<Vec<crate::tvdb::Episode>>> = HashMap::new();
         for a in library {
             let o = crate::series_meta::source_order(&order, a.source.id);

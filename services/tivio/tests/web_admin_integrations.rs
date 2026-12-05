@@ -1073,7 +1073,7 @@ async fn tvdb_key_saved_sealed_and_never_rendered() {
     let (_, html, _) = send(&ctx.app, ctx.root.get(&location)).await;
     assert!(html.contains("data-own-keys-saved"), "{html}");
     assert!(
-        html.contains("TVDB-Zugang gespeichert (nur Tivio)."),
+        html.contains("TVDB-Einstellungen gespeichert (nur Tivio)."),
         "{html}"
     );
     assert!(!html.contains("data-integrations-saved"), "{html}");
@@ -1440,7 +1440,9 @@ async fn page_has_three_tabs_with_anchors() {
         );
     }
     assert!(access.find(">IntroDB</h3>").unwrap() < access.find(TVDB_HEAD).unwrap());
-    assert!(!access.contains(r#"name="f:"#), "{access}");
+    // No standard for apps there; only Tivio's own switch (TVDB card).
+    assert_eq!(access.matches(r#"name="f:"#).count(), 1, "{access}");
+    assert!(access.contains(r#"name="f:serve_series_meta""#), "{access}");
     let standards = part_of(&html, "standards");
     assert!(standards.contains(r#"name="f:tmdb_enabled""#));
     assert!(standards.contains(r#"name="f:animeskip_enabled""#));
@@ -2125,4 +2127,91 @@ async fn saving_only_through_the_bar_and_without_script() {
 
 fn t_discard() -> &'static str {
     ">Verwerfen<"
+}
+
+/// The manifest's resources and the status of a `meta` request (any key).
+async fn addon_meta_state(app: &Router) -> (Value, StatusCode) {
+    let (status, body, _) = send(
+        app,
+        Request::get("/addon/irgendwas/manifest.json")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let manifest: Value = serde_json::from_str(&body).unwrap();
+    let (meta, ..) = send(
+        app,
+        Request::get("/addon/irgendwas/meta/series/tt0118480.json")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    (manifest["resources"].clone(), meta)
+}
+
+/// "Folgenlisten an Apps liefern": off by default (no `meta` resource, no
+/// meta, streams by `tvdb:` ids still accepted); Root turns it on in the
+/// TVDB card, the save is audited, the manifest offers `meta` again.
+#[tokio::test]
+async fn serve_meta_switch_default_off() {
+    let Some(ctx) = setup("serve_meta_switch_default_off").await else {
+        return;
+    };
+    const SWITCH: &str = "serve_series_meta";
+    sqlx::query("DELETE FROM tivio.tivio_settings WHERE name = $1")
+        .bind(SWITCH)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+    let (resources, meta) = addon_meta_state(&ctx.app).await;
+    assert_eq!(resources, json!(["stream"]));
+    assert_eq!(meta, StatusCode::NOT_FOUND);
+
+    let html = ctx.page().await;
+    let card = tvdb_card(&html);
+    assert!(card.contains("Folgenlisten an Apps liefern"), "{card}");
+    assert!(
+        card.contains("Erst einschalten, wenn alle Apps aktualisiert sind"),
+        "{card}"
+    );
+    assert!(!switched_on(&html, SWITCH));
+
+    let (status, _, location) = ctx.save(&[(&format!("f:{SWITCH}"), "1")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        location.as_deref(),
+        Some(&*format!("{PAGE}?ergebnis=tivio"))
+    );
+    assert!(tivio::tivio_settings::enabled(&ctx.pool, SWITCH).await);
+    assert!(switched_on(&ctx.page().await, SWITCH));
+    let (resources, _) = addon_meta_state(&ctx.app).await;
+    assert_eq!(
+        resources,
+        json!(["stream", {"name": "meta", "types": ["series"], "idPrefixes": ["tt", "tvdb:"]}])
+    );
+    let audit = ctx.audit().await;
+    let last = audit
+        .iter()
+        .rfind(|(a, _, _)| a == "integrations.update")
+        .unwrap();
+    assert_eq!(last.2["tivio_settings"], json!({SWITCH: true}), "{audit:?}");
+
+    // Unchanged: nothing written; off again.
+    let before = ctx.audit().await.len();
+    let (status, ..) = ctx.save(&[]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(ctx.audit().await.len(), before);
+    let (status, ..) = ctx.save(&[(&format!("f:{SWITCH}"), UNCHECK)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(!tivio::tivio_settings::enabled(&ctx.pool, SWITCH).await);
+    let (resources, meta) = addon_meta_state(&ctx.app).await;
+    assert_eq!(resources, json!(["stream"]));
+    assert_eq!(meta, StatusCode::NOT_FOUND);
+    let audit = ctx.audit().await;
+    assert_eq!(
+        audit.last().unwrap().2["tivio_settings"],
+        json!({SWITCH: false})
+    );
+    ctx.done().await;
 }

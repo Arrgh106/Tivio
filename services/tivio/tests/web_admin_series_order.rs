@@ -312,6 +312,11 @@ async fn setup(test: &str, access: bool) -> Option<Ctx> {
         tivio::series_order::forget(id);
     }
     set_tvdb_key(&pool, access.then_some("tvdb-key")).await;
+    let mut conn = pool.acquire().await.unwrap();
+    tivio::tivio_settings::set_in(&mut conn, tivio::tivio_settings::SERVE_SERIES_META, true)
+        .await
+        .unwrap();
+    drop(conn);
     let (owner, _) = common::create_user(&url).await;
     let key = add_jellyfin(&pool, owner, &jelly).await;
     let since: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM tivio.audit_log")
@@ -572,5 +577,31 @@ async fn without_tvdb_access_lists_overrides_only() {
     let row = row_of(&html, SG1);
     assert!(row.contains(&format!("TVDB-Serie {SG1}")), "{row}");
     assert!(row.contains(r#"value="dvd" selected"#), "{row}");
+    ctx.done().await;
+}
+
+/// A series id past the database's range is refused (400), nothing stored.
+#[tokio::test]
+async fn series_id_overflow_is_refused() {
+    let Some(ctx) = setup("so_series_id_overflow_is_refused", true).await else {
+        return;
+    };
+    let big = (i64::MAX as u64 + 1).to_string();
+    let choice = format!("o:{big}");
+    let (status, ..) = send(
+        &ctx.app,
+        ctx.root.post(&[("serie", &big), (&choice, "aired")], true),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM tivio.series_order")
+        .fetch_one(&ctx.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    assert!(ctx.audit().await.is_empty());
+    // A search for it is no TVDB id (a name search instead), no error page.
+    let html = ctx.page(&format!("?q={big}")).await;
+    assert!(!html.contains(&format!(r#"data-series="{big}""#)));
     ctx.done().await;
 }

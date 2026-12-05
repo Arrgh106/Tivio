@@ -47,7 +47,10 @@
 //!
 //! The row TVDB is not from `services.json`: its API key and PIN are
 //! Tivio's own ([`tivio_keys`], never handed out), saved in the same
-//! transaction, write-only like the other keys. Its connection test
+//! transaction, write-only like the other keys. It also holds Tivio's
+//! switch "Folgenlisten an Apps liefern"
+//! ([`tivio_settings::SERVE_SERIES_META`], default off), saved and audited
+//! with them. Its connection test
 //! ([`TVDB_TEST_PATH`], htmx) checks the saved access; TMDB and MDBList
 //! have one too ([`KeyTest`]), for the saved standard key.
 //!
@@ -86,6 +89,7 @@ use crate::key_check::CheckError;
 use crate::settings_schema::services::{self, Item, Section, ServiceGroup, ServiceSetting};
 use crate::settings_schema::{self as schema, CondOp, InputError, Kind, Platform};
 use crate::tivio_keys::{self, KeyState, TVDB_APIKEY, TVDB_PIN};
+use crate::tivio_settings::{self, SERVE_SERIES_META};
 use crate::tvdb::{Credentials, TvdbError};
 
 pub const INTEGRATIONS_PATH: &str = "/manage/verwaltung/integrationen";
@@ -274,6 +278,8 @@ struct AccessRow {
     help: Option<&'static str>,
     keys: Vec<FieldView>,
     test: Option<GroupTest>,
+    /// Tivio's own switches (TVDB: "Folgenlisten an Apps liefern").
+    switches: Vec<FieldView>,
 }
 
 /// An integration on the tab "Standards für Apps": a card that folds, closed
@@ -420,6 +426,7 @@ fn sections(
                 help: None,
                 keys,
                 test: KeyTest::of(key.provider).map(|test| test.view(t)),
+                switches: Vec::new(),
             });
         }
         if !parts.is_empty() {
@@ -449,9 +456,31 @@ async fn tvdb_states(state: &AppState) -> Result<[KeyState; 2], db::Error> {
     ])
 }
 
+/// The switch "Folgenlisten an Apps liefern": the stored state, or the
+/// submitted one of a refused form.
+fn serve_meta_switch(stored: bool, shown: &Shown, t: &'static Texts) -> FieldView {
+    let mut row = FieldView::blank(SERVE_SERIES_META, t.tvdb_serve_meta, "toggle");
+    row.help = Some(t.tvdb_serve_meta_help);
+    row.checked = match shown {
+        Shown::Submitted(submitted, _) if submitted.has(SERVE_SERIES_META) => {
+            submitted.inputs(SERVE_SERIES_META).contains(&"1")
+        }
+        _ => stored,
+    };
+    let original = if stored { "1" } else { "" };
+    row.originals = vec![original.to_owned()];
+    row
+}
+
 /// TVDB's row on the tab "Zugänge": API key and PIN (write-only, "nur
-/// Tivio") and the connection test.
-fn tvdb_row(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> AccessRow {
+/// Tivio"), the connection test and the switch "Folgenlisten an Apps
+/// liefern" (`serve_meta`: stored state).
+fn tvdb_row(
+    states: &[KeyState; 2],
+    serve_meta: bool,
+    shown: &Shown,
+    t: &'static Texts,
+) -> AccessRow {
     let rows = [(t.tvdb_apikey, None), (t.tvdb_pin, Some(t.tvdb_pin_help))];
     let fields = TVDB_KEYS
         .into_iter()
@@ -488,6 +517,7 @@ fn tvdb_row(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> AccessR
             result: "tvdb-test-result",
             hint: Some(t.tvdb_test_hint),
         }),
+        switches: vec![serve_meta_switch(serve_meta, shown, t)],
     }
 }
 
@@ -737,8 +767,9 @@ async fn render(
         Ok(states) => states,
         Err(e) => return internal(lang, e),
     };
+    let serve_meta = tivio_settings::enabled(&state.db, SERVE_SERIES_META).await;
     let (mut access, cards) = sections(&standards, shown, t, lang);
-    access.push(tvdb_row(&tvdb, shown, t));
+    access.push(tvdb_row(&tvdb, serve_meta, shown, t));
     let deviation_badge = deviations
         .as_deref()
         .and_then(|rows| deviation_badge(rows, t));
@@ -880,6 +911,14 @@ async fn save(
             }
         }
     }
+    // Tivio's own switch: only a change of the stored state is saved.
+    let mut own_switches: Vec<(&'static str, bool)> = Vec::new();
+    if submitted.has(SERVE_SERIES_META) {
+        let on = submitted.inputs(SERVE_SERIES_META).contains(&"1");
+        if on != tivio_settings::enabled(&state.db, SERVE_SERIES_META).await {
+            own_switches.push((SERVE_SERIES_META, on));
+        }
+    }
     if !errors.is_empty() {
         let shown = Shown::Submitted(Box::new(submitted), errors);
         return render(
@@ -893,10 +932,10 @@ async fn save(
         )
         .await;
     }
-    if values.is_empty() && keys.is_empty() && own_keys.is_empty() {
+    if values.is_empty() && keys.is_empty() && own_keys.is_empty() && own_switches.is_empty() {
         return see_other(INTEGRATIONS_PATH);
     }
-    let details = json!({
+    let mut details = json!({
         "settings": values
             .iter()
             .map(|(id, value)| (id.clone(), value.clone().unwrap_or(Value::Null)))
@@ -911,7 +950,14 @@ async fn save(
             })
             .collect::<serde_json::Map<String, Value>>(),
     });
-    // Values, keys and the audit entry: all or nothing.
+    if !own_switches.is_empty() {
+        details["tivio_settings"] = own_switches
+            .iter()
+            .map(|(name, on)| ((*name).to_owned(), json!(on)))
+            .collect::<serde_json::Map<String, Value>>()
+            .into();
+    }
+    // Values, keys, switches and the audit entry: all or nothing.
     let saved = async {
         let mut tx = state.db.begin().await?;
         store::save_values_in(&mut tx, &values).await?;
@@ -920,6 +966,9 @@ async fn save(
         }
         for (name, key) in &own_keys {
             tivio_keys::set_in(&mut tx, secret, name, key.as_deref()).await?;
+        }
+        for (name, on) in &own_switches {
+            tivio_settings::set_in(&mut tx, name, *on).await?;
         }
         db::audit(
             &mut *tx,
@@ -936,7 +985,7 @@ async fn save(
     if let Err(e) = saved {
         return internal(lang, e);
     }
-    // Only Tivio's own keys: nothing to hand out.
+    // Only Tivio's own keys and switches: nothing to hand out.
     if values.is_empty() && keys.is_empty() {
         return see_other(&format!("{INTEGRATIONS_PATH}?ergebnis=tivio"));
     }
@@ -947,7 +996,7 @@ async fn save(
         );
     });
     let mut url = Outcome::url("gespeichert", &round);
-    if !own_keys.is_empty() {
+    if !own_keys.is_empty() || !own_switches.is_empty() {
         url.push_str("&tivio=1");
     }
     see_other(&url)

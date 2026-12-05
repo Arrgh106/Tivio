@@ -61,6 +61,9 @@
           </div>
           {% if let Some(hint) = test.hint %}<p class="field-hint">{{ hint }}</p>{% endif %}
           {% endif %}
+          {% for f in group.switches %}
+          {% include "setting_row.html" %}
+          {% endfor %}
         </div>
       </div>
       {% endfor %}

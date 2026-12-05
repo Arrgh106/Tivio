@@ -269,6 +269,14 @@ async fn set_central_language(pool: &PgPool, lang: Option<&str>) {
     }
 }
 
+/// Root's switch "Folgenlisten an Apps liefern".
+async fn set_serve_meta(pool: &PgPool, on: bool) {
+    let mut conn = pool.acquire().await.unwrap();
+    tivio::tivio_settings::set_in(&mut conn, tivio::tivio_settings::SERVE_SERIES_META, on)
+        .await
+        .unwrap();
+}
+
 struct Setup {
     app: Router,
     key: String,
@@ -329,6 +337,7 @@ where
         .unwrap();
     tivio::series_order::forget(SG1);
     set_central_language(&pool, None).await;
+    set_serve_meta(&pool, true).await;
     let (owner, _) = common::create_user(&url).await;
     // The add-on key comes with the first assigned source.
     add(pool.clone(), owner).await;
@@ -633,6 +642,66 @@ async fn meta_follows_the_override() {
         (&enemy["season"], &enemy["episode"]),
         (&json!(1), &json!(3))
     );
+}
+
+/// Root's switch off: 404 although TVDB answers, TVDB is not asked; on
+/// again: the meta comes.
+#[tokio::test]
+async fn meta_switch_off_is_404() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let jelly = jellyfin(&dvd_library()).await;
+    let Some(s) = setup("meta_switch_off_is_404", &tvdb, &jelly).await else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    set_serve_meta(&s.pool, false).await;
+    let (off, _) = meta(&s.app, &s.key, SG1_IMDB).await;
+    let asked = tvdb.received_requests().await.unwrap().len();
+    set_serve_meta(&s.pool, true).await;
+    let (on, _) = meta(&s.app, &s.key, SG1_IMDB).await;
+    set_tvdb_key(&s.pool, None).await;
+    assert_eq!(off, StatusCode::NOT_FOUND);
+    assert_eq!(asked, 0);
+    assert_eq!(on, StatusCode::OK);
+}
+
+/// A cold first meta whose order detection is slow (another account's
+/// source answers late): the detection is waited for only until a second
+/// before the end, so the profile's own fast source still marks its
+/// episodes available (the list comes in the fallback order, aired).
+#[tokio::test]
+async fn cold_meta_with_slow_detection_marks_available() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let jelly = jellyfin(&dvd_library()).await;
+    let Some(s) = setup(
+        "cold_meta_with_slow_detection_marks_available",
+        &tvdb,
+        &jelly,
+    )
+    .await
+    else {
+        return;
+    };
+    let slow = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(8)))
+        .mount(&slow)
+        .await;
+    let (other, _) = common::create_user(&s.url).await;
+    add_jellyfin(&s.pool, other, &slow).await;
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let started = Instant::now();
+    let (status, body) = meta(&s.app, &s.key, SG1_IMDB).await;
+    let elapsed = started.elapsed();
+    set_tvdb_key(&s.pool, None).await;
+    forget_key(&SeriesKey::Imdb(SG1_IMDB.into()));
+    tivio::series_order::forget(SG1);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["meta"]["behaviorHints"]["tivio"]["order"], "aired");
+    assert_eq!(available(&body), vec![ENEMY]);
+    assert!(elapsed < Duration::from_millis(4500), "{elapsed:?}");
 }
 
 /// No TVDB access stored: 404, TVDB is not asked (the app falls back to
@@ -1039,6 +1108,37 @@ async fn two_sources_both_resolve() {
     assert_eq!(part_2, ["a1.mkv", "b2.mkv"]);
     assert_eq!(by_tvdb_key, ["a3.mkv"]);
     assert_eq!(aired_form, ["a2.mkv", "b3.mkv"]);
+}
+
+/// A stream by fixed id never detects the order (too little time, and it
+/// would read every library of the instance): another account's source is
+/// not asked and nothing is stored; the profile's own source still finds
+/// the episode by its TVDB id.
+#[tokio::test]
+async fn by_id_stream_does_not_detect() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let dvd =
+        jellyfin_files(&[(1, 2, Some(ENEMY), "1997-07-31T22:00:00.0000000Z", 44, "a2")]).await;
+    let Some(s) = setup("by_id_stream_does_not_detect", &tvdb, &dvd).await else {
+        return;
+    };
+    let elsewhere = jellyfin(&dvd_library()).await;
+    let (other, _) = common::create_user(&s.url).await;
+    add_jellyfin(&s.pool, other, &elsewhere).await;
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let enemy = stream_files(&s.app, &s.key, "tt0118480:tvdb:85752").await;
+    set_tvdb_key(&s.pool, None).await;
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tivio.series_order WHERE tvdb_series = $1")
+            .bind(SG1 as i64)
+            .fetch_one(&s.pool)
+            .await
+            .unwrap();
+    tivio::series_order::forget(SG1);
+    assert_eq!(enemy, ["a2.mkv"]);
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
+    assert_eq!(rows, 0);
 }
 
 /// Without TVDB access a fixed id still finds the episode carrying it; a

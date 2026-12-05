@@ -44,6 +44,10 @@ use crate::tvdb_match::{self, SeriesIds};
 pub const META_BUDGET: Duration = Duration::from_secs(4);
 /// The safety margin past [`META_BUDGET`] for the steps that end at it.
 const GRACE: Duration = Duration::from_millis(300);
+/// The availability always gets this long (within [`META_BUDGET`] plus
+/// [`GRACE`]): the order detection is waited for only until this long
+/// before the end, so a slow detection does not leave it no time.
+const AVAILABLE_RESERVE: Duration = Duration::from_secs(1);
 /// The list (without availability) is kept this long, like its inputs.
 pub const META_TTL: Duration = Duration::from_secs(24 * 3600);
 /// The availability of a series for a profile is kept this long.
@@ -312,7 +316,7 @@ pub async fn build(
         built.imdb.as_deref(),
         None,
         &built.order,
-        deadline,
+        available_deadline(deadline),
     )
     .await;
     let mut meta = built.meta.clone();
@@ -323,6 +327,26 @@ pub async fn build(
         }
     }
     Ok(meta)
+}
+
+/// The end of the availability: at least [`AVAILABLE_RESERVE`] from now,
+/// not before `deadline`, never past `deadline` plus [`GRACE`].
+fn available_deadline(deadline: Instant) -> Instant {
+    (Instant::now() + AVAILABLE_RESERVE)
+        .max(deadline)
+        .min(deadline + GRACE)
+}
+
+/// The order of a series as far as it is settled by [`AVAILABLE_RESERVE`]
+/// before `deadline` (the detection goes on on its own).
+async fn order_until(
+    state: &AppState,
+    tvdb_series: u64,
+    imdb: Option<&str>,
+    deadline: Instant,
+) -> Effective {
+    let until = deadline.checked_sub(AVAILABLE_RESERVE).unwrap_or(deadline);
+    series_order::effective_until(state, tvdb_series, imdb, until).await
 }
 
 /// The shared list of a series, cached.
@@ -416,7 +440,7 @@ async fn series_meta(
         .await
         .map_err(info_error)?;
     let imdb = imdb.or_else(|| info.imdb.clone());
-    let order = series_order::effective_until(state, tvdb_series, imdb.as_deref(), deadline).await;
+    let order = order_until(state, tvdb_series, imdb.as_deref(), deadline).await;
     let list = |o: Order| async move {
         state
             .tvdb
@@ -587,8 +611,9 @@ pub async fn available_ids(
         return HashSet::new();
     }
     let deadline = Instant::now() + META_BUDGET;
-    let order = series_order::effective_until(state, tvdb_series, imdb, deadline).await;
-    let ids = available_until(state, profile, tvdb_series, imdb, tmdb, &order, deadline).await;
+    let order = order_until(state, tvdb_series, imdb, deadline).await;
+    let until = available_deadline(deadline);
+    let ids = available_until(state, profile, tvdb_series, imdb, tmdb, &order, until).await;
     (*ids).clone()
 }
 
