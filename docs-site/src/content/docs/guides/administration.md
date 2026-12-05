@@ -170,8 +170,9 @@ reject it, and add and grant accesses.
 
 ## Requests
 
-**Administration → Requests** connects Radarr and Sonarr and sets which
-profiles may request missing titles in the apps. See
+**Administration → Requests** connects Radarr and Sonarr (tab **Services**)
+and sets which profiles may request missing titles in the apps (tab
+**Rights**). See
 [Requests](/Tivio/guides/requests/).
 
 ## Integrations

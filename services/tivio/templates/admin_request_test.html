@@ -1,30 +1,35 @@
-{#- The choice area of a service card on the page "Anfragen" and the answer of its connection test (variable `c`). -#}
+{#- The choices of a service on the page "Anfragen" (variable `c`) and the
+    answer of its connection test: a row per choice, the label left, the
+    choice right; after a successful test choice lists, else the stored (or
+    entered) values as fixed text, sent again as hidden fields. The test's
+    outcome goes next to the button (out of band, `<kind>-result`). Every
+    name has the service in front: the page's form holds both. -#}
 {% if let Some((ok, text)) = c.result %}
-<p class="test-result {% if ok %}test-ok{% else %}test-error{% endif %}" role="status"><span class="test-dot" aria-hidden="true"></span>{{ text }}</p>
+<span id="{{ c.kind }}-result" hx-swap-oob="innerHTML"><span class="test-result {% if ok %}test-ok{% else %}test-error{% endif %}" role="status"><span class="test-dot" aria-hidden="true"></span>{{ text }}</span></span>
 {% endif %}
 {% if let Some(o) = c.offered %}
-<input type="hidden" name="quality_profile_names" value="{{ o.profile_names }}">
-<div class="mt-3 grid gap-5 md:grid-cols-2">
-  <div>
-    <label for="{{ c.kind }}-profile" class="field-label">{{ t.requests_quality_profile }}</label>
-    <select id="{{ c.kind }}-profile" name="quality_profile_id" class="field-input field-select">
+<input type="hidden" name="{{ c.kind }}.quality_profile_names" value="{{ o.profile_names }}">
+<div class="int-rows req-choices">
+  <div class="setting-row" data-setting>
+    <label for="{{ c.kind }}-profile" class="setting-label">{{ t.requests_quality_profile }}</label>
+    <select id="{{ c.kind }}-profile" name="{{ c.kind }}.quality_profile_id" class="field-input field-select">
       {% for p in o.profiles %}
       <option value="{{ p.value }}"{% if p.selected %} selected{% endif %}>{{ p.label }}</option>
       {% endfor %}
     </select>
   </div>
-  <div>
-    <label for="{{ c.kind }}-folder" class="field-label">{{ t.requests_root_folder }}</label>
-    <select id="{{ c.kind }}-folder" name="root_folder_path" class="field-input field-select">
+  <div class="setting-row" data-setting>
+    <label for="{{ c.kind }}-folder" class="setting-label">{{ t.requests_root_folder }}</label>
+    <select id="{{ c.kind }}-folder" name="{{ c.kind }}.root_folder_path" class="field-input field-select">
       {% for f in o.folders %}
       <option value="{{ f.value }}"{% if f.selected %} selected{% endif %}>{{ f.label }}</option>
       {% endfor %}
     </select>
   </div>
   {% if c.radarr %}
-  <div>
-    <label for="{{ c.kind }}-availability" class="field-label">{{ t.requests_min_availability }}</label>
-    <select id="{{ c.kind }}-availability" name="minimum_availability" class="field-input field-select">
+  <div class="setting-row" data-setting>
+    <label for="{{ c.kind }}-availability" class="setting-label">{{ t.requests_min_availability }}</label>
+    <select id="{{ c.kind }}-availability" name="{{ c.kind }}.minimum_availability" class="field-input field-select">
       {% for a in o.availabilities %}
       <option value="{{ a.value }}"{% if a.selected %} selected{% endif %}>{{ a.label }}</option>
       {% endfor %}
@@ -33,28 +38,25 @@
   {% endif %}
 </div>
 {% else %}
-{% if let Some(id) = c.quality_profile_id %}<input type="hidden" name="quality_profile_id" value="{{ id }}">{% endif %}
-{% if let Some(name) = c.quality_profile_name %}<input type="hidden" name="quality_profile_name" value="{{ name }}">{% endif %}
-{% if let Some(path) = c.root_folder_path %}<input type="hidden" name="root_folder_path" value="{{ path }}">{% endif %}
-{% if let Some(value) = c.minimum_availability %}<input type="hidden" name="minimum_availability" value="{{ value }}">{% endif %}
-{% if c.has_fixed() %}
-<dl class="mt-3 grid gap-x-8 gap-y-2 text-sm sm:flex sm:flex-wrap" data-fixed-choices>
-  <div>
-    <dt class="info-label">{{ t.requests_quality_profile }}</dt>
-    <dd class="info-value break-words">{% if let Some(name) = c.quality_profile_name %}{{ name }}{% else if let Some(id) = c.quality_profile_id %}#{{ id }}{% else %}–{% endif %}</dd>
+{% if let Some(id) = c.quality_profile_id %}<input type="hidden" name="{{ c.kind }}.quality_profile_id" value="{{ id }}">{% endif %}
+{% if let Some(name) = c.quality_profile_name %}<input type="hidden" name="{{ c.kind }}.quality_profile_name" value="{{ name }}">{% endif %}
+{% if let Some(path) = c.root_folder_path %}<input type="hidden" name="{{ c.kind }}.root_folder_path" value="{{ path }}">{% endif %}
+{% if let Some(value) = c.minimum_availability %}<input type="hidden" name="{{ c.kind }}.minimum_availability" value="{{ value }}">{% endif %}
+<dl class="int-rows req-choices" data-fixed-choices>
+  <div class="setting-row">
+    <dt class="setting-label">{{ t.requests_quality_profile }}</dt>
+    <dd class="req-fixed">{% if let Some(name) = c.quality_profile_name %}{{ name }}{% else if let Some(id) = c.quality_profile_id %}#{{ id }}{% else %}–{% endif %}</dd>
   </div>
-  <div class="min-w-0">
-    <dt class="info-label">{{ t.requests_root_folder }}</dt>
-    <dd class="info-value break-all">{% if let Some(path) = c.root_folder_path %}{{ path }}{% else %}–{% endif %}</dd>
+  <div class="setting-row">
+    <dt class="setting-label">{{ t.requests_root_folder }}</dt>
+    <dd class="req-fixed req-fixed-path">{% if let Some(path) = c.root_folder_path %}{{ path }}{% else %}–{% endif %}</dd>
   </div>
   {% if c.radarr %}
-  <div>
-    <dt class="info-label">{{ t.requests_min_availability }}</dt>
-    <dd class="info-value">{% if c.minimum_availability.is_some() %}{{ c.availability_label }}{% else %}–{% endif %}</dd>
+  <div class="setting-row">
+    <dt class="setting-label">{{ t.requests_min_availability }}</dt>
+    <dd class="req-fixed">{% if c.minimum_availability.is_some() %}{{ c.availability_label }}{% else %}–{% endif %}</dd>
   </div>
   {% endif %}
 </dl>
-{% else %}
-<p class="mt-3 text-xs text-muted">{{ t.requests_choose_after_test }}</p>
-{% endif %}
+<p class="field-hint" data-choose-after-test>{{ t.requests_choose_after_test }}</p>
 {% endif %}

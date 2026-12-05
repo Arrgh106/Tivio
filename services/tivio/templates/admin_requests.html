@@ -1,85 +1,121 @@
-<div class="min-w-0 max-w-2xl">
-  <h1 class="page-title">{{ t.requests_title }}</h1>
-  <p class="page-subtitle">{{ t.requests_intro }}</p>
+{#- Root's requests: two tabs (tabs.js; without script anchors, both parts
+    one below the other). The form holds both services ("Dienste"); saving
+    goes through the bar of unsaved changes, without script (no bar) the
+    form has its own save button. "Rechte" has a form per switch, which
+    saves at once. -#}
+<div class="settings-page space-y-7" data-settings-page>
+<div class="page-head">
+  <div class="settings-head-text">
+    <h1 class="page-title">{{ t.requests_title }}</h1>
+    <p class="page-subtitle max-w-2xl">{{ t.requests_intro }}</p>
+  </div>
 </div>
 
-{% if let Some(error) = error %}
-<p role="alert" class="alert-danger mt-6">{{ error }}</p>
-{% endif %}
+<nav class="settings-tabs" aria-label="{{ t.integrations_tabs_label }}" data-tabs>
+  <a href="#dienste" class="settings-tab" data-tab="dienste">{{ t.requests_tab_services }}</a>
+  <a href="#rechte" class="settings-tab" data-tab="rechte">{{ t.requests_tab_rights }}{% if let Some((count, label)) = rights_badge %}<span class="tab-badge tab-badge-count" aria-hidden="true" data-rights-count>{{ count }}</span><span class="sr-only"> ({{ label }})</span>{% endif %}</a>
+</nav>
 
-{% for card in cards %}
-{% let c = card.choice %}
-<section class="mt-10" data-service="{{ card.kind }}">
-  <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-    <h2 class="section-label">{{ card.name }}</h2>
-    {% if !card.complete %}<span class="tag" data-incomplete>{{ t.requests_incomplete }}</span>{% endif %}
-  </div>
-  {% if card.unreadable %}
-  <p role="alert" class="alert-warning mt-3" data-key-unusable>{{ t.requests_key_unusable }}</p>
-  {% endif %}
-  <form method="post" action="/manage/verwaltung/anfragen/{{ card.kind }}" class="panel mt-3 space-y-5" autocomplete="off">
+<form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off"{% if edited %} data-unsaved-initial="1"{% endif %}>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+
+  <section id="dienste" class="tab-panel" aria-labelledby="dienste-title" data-tab-panel>
+    <h2 id="dienste-title" class="tab-panel-title">{{ t.requests_tab_services }}</h2>
+    <div class="int-access">
+      {% for group in services %}
+      {% let f = group.key %}
+      {% let c = group.choice %}
+      <div class="int-access-row" data-service="{{ group.kind }}">
+        <div class="int-access-brand">
+          {%- include "service_brand.html" %}
+          <p class="int-access-usage">{{ group.usage }}</p>
+          {% if !group.complete %}<p class="int-access-help" data-incomplete>{{ t.requests_incomplete }}</p>{% endif %}
+          {% if group.stored %}<button type="button" class="btn btn-danger req-delete" popovertarget="{{ group.kind }}-delete">{{ t.requests_delete }}</button>{% endif %}
+        </div>
+        <div class="int-access-keys">
+          <div class="int-key{% if group.url_error.is_some() %} int-key-error{% endif %}" data-setting>
+            <label for="{{ group.kind }}-url" class="int-key-label">{{ t.field_url }}</label>
+            <input id="{{ group.kind }}-url" name="{{ group.kind }}.url" type="url" maxlength="500" value="{{ group.url }}" placeholder="http://" spellcheck="false" class="field-input int-key-input"{% if group.url_error.is_some() %} aria-invalid="true" aria-describedby="{{ group.kind }}-url-error"{% endif %}>
+            {% if let Some(error) = group.url_error %}<p class="setting-error" id="{{ group.kind }}-url-error">{{ error }}</p>{% endif %}
+          </div>
+          <div class="int-key{% if f.error.is_some() %} int-key-error{% endif %}" data-setting>
+            <p class="int-key-label" id="{{ f.id }}-label">{{ f.label }}</p>
+            {% include "secret_field.html" %}
+            {% if let Some(error) = f.error %}<p class="setting-error" id="{{ f.id }}-error">{{ error }}</p>{% endif %}
+          </div>
+          <div class="int-access-test">
+            <button type="button" class="btn" hx-post="/manage/verwaltung/anfragen/{{ group.kind }}/test" hx-target="#{{ group.kind }}-choice" hx-swap="innerHTML" hx-disabled-elt="this">{{ t.test_connection }}</button>
+            <span id="{{ group.kind }}-result" aria-live="polite"></span>
+          </div>
+          <div id="{{ group.kind }}-choice">
+            {%- include "admin_request_test.html" %}
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <noscript>
+    <div class="flex justify-end">
+      <button type="submit" class="btn-primary">{{ t.save }}</button>
+    </div>
+  </noscript>
+</form>
+
+{% for group in services %}
+{% if group.stored %}
+<div id="{{ group.kind }}-delete" popover class="dialog">
+  <h3 class="dialog-title">{{ t.requests_delete }}</h3>
+  <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ group.label }}</strong> · {{ group.usage }}</p>
+  <p class="mt-2 text-sm text-muted">{{ t.requests_delete_text }}</p>
+  <form method="post" action="/manage/verwaltung/anfragen/{{ group.kind }}/loeschen#dienste" class="mt-5 flex justify-end gap-2">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <div class="grid gap-5 md:grid-cols-2">
-      <div>
-        <label for="{{ card.kind }}-url" class="field-label">{{ t.field_url }}</label>
-        <input id="{{ card.kind }}-url" name="url" type="url" required maxlength="500" value="{{ card.url }}" placeholder="http://" class="field-input">
-      </div>
-      <div>
-        <label for="{{ card.kind }}-key" class="field-label">{{ t.requests_api_key }}</label>
-        <input id="{{ card.kind }}-key" name="api_key" type="password" autocomplete="off" maxlength="1000"{% if card.stored && !card.unreadable %} placeholder="{{ t.requests_key_keep }}"{% else %} required{% endif %} class="field-input">
-      </div>
-    </div>
-    <div id="{{ card.kind }}-choice" aria-live="polite">
-      {% include "admin_request_test.html" %}
-    </div>
-    <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
-      <button type="button" class="btn" hx-post="/manage/verwaltung/anfragen/{{ card.kind }}/test" hx-target="#{{ card.kind }}-choice" hx-swap="innerHTML" hx-disabled-elt="this">{{ t.test_connection }}</button>
-      <div class="flex flex-wrap gap-2">
-        {% if card.stored %}
-        <button type="button" class="btn btn-danger" popovertarget="{{ card.kind }}-delete">{{ t.requests_delete }}</button>
-        {% endif %}
-        <button type="submit" class="btn-primary">{{ t.save }}</button>
-      </div>
-    </div>
+    <button type="button" class="btn" popovertarget="{{ group.kind }}-delete" popovertargetaction="hide">{{ t.cancel }}</button>
+    <button type="submit" class="btn btn-danger">{{ t.requests_delete }}</button>
   </form>
-  {% if card.stored %}
-  <div id="{{ card.kind }}-delete" popover class="dialog">
-    <h3 class="dialog-title">{{ t.requests_delete }}</h3>
-    <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ card.name }}</strong> · {{ t.requests_incomplete }}</p>
-    <form method="post" action="/manage/verwaltung/anfragen/{{ card.kind }}/loeschen" class="mt-5 flex justify-end gap-2">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button type="button" class="btn" popovertarget="{{ card.kind }}-delete" popovertargetaction="hide">{{ t.cancel }}</button>
-      <button type="submit" class="btn btn-danger">{{ t.requests_delete }}</button>
-    </form>
-  </div>
-  {% endif %}
-</section>
+</div>
+{% endif %}
 {% endfor %}
 
-<h2 id="rechte" class="section-label mt-10">{{ t.requests_rights }}</h2>
-<div class="table-wrap mt-3">
-  <table class="data-table">
-    <thead>
-      <tr>
-        <th scope="col">{{ t.requests_col_account }}</th>
-        <th scope="col">{{ t.profile_fallback }}</th>
-        <th scope="col"><span class="sr-only">{{ t.requests_may_request }}</span></th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for r in rights %}
-      <tr data-right="{{ r.user_id }}:{{ r.index }}">
-        <td class="min-w-32 max-w-72 break-words align-middle">{{ r.account }}</td>
-        <td class="min-w-24 break-words align-middle">{{ r.profile }}{% if r.no_tmdb_key %}<span class="block text-[0.8125rem] text-muted" data-no-tmdb-key>{{ t.requests_no_tmdb_key }}</span>{% endif %}</td>
-        <td class="whitespace-nowrap text-right align-middle">
-          <form method="post" action="/manage/verwaltung/anfragen/recht/{{ r.user_id }}/{{ r.index }}" class="contents">
-            <input type="hidden" name="csrf" value="{{ csrf }}">
-            <input type="hidden" name="on" value="{% if r.on %}0{% else %}1{% endif %}">
-            <button type="submit" class="pill-switch" role="switch" aria-checked="{% if r.on %}true{% else %}false{% endif %}" data-request-switch><span class="pill-switch-track" aria-hidden="true"></span>{{ t.requests_may_request }}</button>
-          </form>
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+<section id="rechte" class="tab-panel" aria-labelledby="rechte-title" data-tab-panel>
+  <h2 id="rechte-title" class="tab-panel-title">{{ t.requests_tab_rights }}</h2>
+  <p class="int-hint">{{ t.requests_rights_hint }}</p>
+  <div class="table-wrap">
+    <table class="data-table req-rights">
+      <thead>
+        <tr>
+          <th scope="col">{{ t.requests_col_account }} · {{ t.profile_fallback }}</th>
+          <th scope="col" class="text-right">{{ t.requests_may_request }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rights %}
+        <tr data-right="{{ r.user_id }}:{{ r.index }}">
+          <td class="req-right-who"><span class="font-semibold text-fg">{{ r.account }}</span> · {{ r.profile }}{% if r.no_tmdb_key %}<span class="req-right-hint" data-no-tmdb-key><svg class="secret-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.75 15 14.25H1L8 1.75Z"/><path d="M8 6.25v3.5M8 12h.01"/></svg>{{ t.requests_no_tmdb_key }}</span>{% endif %}</td>
+          <td class="req-right-switch">
+            <form method="post" action="/manage/verwaltung/anfragen/recht/{{ r.user_id }}/{{ r.index }}#rechte" class="contents">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="on" value="{% if r.on %}0{% else %}1{% endif %}">
+              <button type="submit" class="pill-switch" role="switch" aria-checked="{% if r.on %}true{% else %}false{% endif %}" data-request-switch><span class="pill-switch-track" aria-hidden="true"></span>{{ t.requests_may_request }}</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<div class="unsaved-bar" data-unsaved-bar hidden>
+  <span class="unsaved-bar-count" data-unsaved-count aria-hidden="true"></span>
+  <div class="unsaved-bar-text">
+    <p class="unsaved-bar-title">{{ t.settings_unsaved_title }}</p>
+    <p class="unsaved-bar-sub" data-unsaved-text data-one="{{ t.settings_unsaved_count_one }}" data-many="{{ t.settings_unsaved_count_many }}"></p>
+  </div>
+  <button type="button" class="unsaved-bar-reset" data-unsaved-reset{% if edited %} data-reload="{{ action }}"{% endif %}>{{ t.settings_unsaved_reset }}</button>
+  <button type="submit" form="settings-form" class="btn-primary unsaved-bar-save">{{ t.settings_unsaved_save }}</button>
 </div>
+</div>
+<script src="{{ static_prefix }}/settings-form.js?v={{ asset_version }}" defer></script>
+<script src="{{ static_prefix }}/tabs.js?v={{ asset_version }}" defer></script>

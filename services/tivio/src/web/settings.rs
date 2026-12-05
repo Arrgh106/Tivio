@@ -1202,6 +1202,7 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
         secret_unreadable: false,
         unreadable_hint: None,
         secret_hint_tail: None,
+        secret_required: false,
         advanced: field.advanced,
         empty_hint,
         originals,
@@ -1606,6 +1607,9 @@ pub(super) struct FieldView {
     /// The last four characters of a stored, readable key (see
     /// [`key_tail`]); never more of it reaches the page.
     pub(super) secret_hint_tail: Option<String>,
+    /// The key cannot be removed on its own, only replaced (Root's
+    /// requests page: a service needs its key); no "Entfernen".
+    pub(super) secret_required: bool,
     pub(super) advanced: bool,
     pub(super) empty_hint: Option<&'static str>,
     /// The value(s) shown when the form was first rendered (`o:<name>`).
@@ -1621,6 +1625,39 @@ pub(super) struct FieldView {
 }
 
 impl FieldView {
+    /// A row with nothing set yet, for pages that build their rows
+    /// themselves (Root's integrations and requests).
+    pub(super) fn blank(name: &str, label: &'static str, widget: &'static str) -> FieldView {
+        FieldView {
+            name: name.to_owned(),
+            id: dom_id(name),
+            label,
+            help: None,
+            note: None,
+            badge: None,
+            widget,
+            checked: false,
+            value: String::new(),
+            options: Vec::new(),
+            error: None,
+            unit: "",
+            range: None,
+            maxlen: 500,
+            secret_stored: false,
+            secret_unreadable: false,
+            unreadable_hint: None,
+            secret_hint_tail: None,
+            secret_required: false,
+            advanced: false,
+            empty_hint: None,
+            originals: Vec::new(),
+            wide: false,
+            compact: false,
+            hidden: false,
+            show_if: None,
+        }
+    }
+
     /// Sets `hidden` and `show_if` from the conditions. A setting with a
     /// message is always shown (and not hidden by the script): its refused
     /// input blocks saving and must stay in sight to be corrected.
@@ -1773,6 +1810,7 @@ mod tests {
             secret_unreadable: false,
             unreadable_hint: None,
             secret_hint_tail: None,
+            secret_required: false,
             advanced: false,
             empty_hint: None,
             originals: Vec::new(),

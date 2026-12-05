@@ -179,8 +179,9 @@ oder lehnst sie ab und legst Zugänge an und vergibst sie.
 
 ## Anfragen
 
-**Verwaltung → Anfragen** bindet Radarr und Sonarr an und legt fest, welche
-Profile fehlende Titel in den Apps anfragen dürfen. Siehe
+**Verwaltung → Anfragen** bindet Radarr und Sonarr an (Reiter **Dienste**)
+und legt fest, welche Profile fehlende Titel in den Apps anfragen dürfen
+(Reiter **Rechte**). Siehe
 [Anfragen](/Tivio/de/guides/requests/).
 
 ## Integrationen

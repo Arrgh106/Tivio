@@ -3,13 +3,27 @@
 //! root folder and, for Radarr, the minimum availability) and the right to
 //! request per profile.
 //!
+//! The page has two tabs (`tabs.js`; without script they are anchors and
+//! both parts are shown one below the other): "Dienste" (one card, a row
+//! per service, as the tab "Zugänge" of the integrations) and "Rechte" (the
+//! profiles, with the number that may request on the tab).
+//!
 //! Root only ([`Admin`]); every user session gets `404` like an unknown page,
 //! also for the connection test (an htmx partial). The API key is never shown
-//! again: an empty key field keeps the stored one. The connection test asks
-//! the service for its quality profiles and root folders and offers them as
-//! choices; without a test the stored choices are shown as fixed values.
-//! Every change writes its audit entry and syncs the add-on rows in the same
-//! transaction ([`db::requests`]).
+//! again, only its last four characters ([`key_tail`]); an empty key field
+//! keeps the stored one. A service needs its key: it can be replaced, not
+//! removed on its own; "Anbindung entfernen" (behind a confirmation dialog)
+//! removes the whole service. The connection test asks the service for its
+//! quality profiles and root folders and offers them as choices; without a
+//! test the stored choices are shown as fixed values.
+//!
+//! One form holds both services; saving goes through the bar of unsaved
+//! changes (`settings-form.js`, without script a button of its own) to
+//! [`save_all`], which stores only the services whose fields changed, each
+//! exactly as its own route [`save`] would (checks, sealing, audit entry);
+//! if one is refused, nothing is stored. The switches of the rights save at
+//! once. Every change writes its audit entry and syncs the add-on rows in
+//! the same transaction ([`db::requests`]).
 
 use std::collections::HashMap;
 
@@ -25,8 +39,9 @@ use serde::Deserialize;
 
 use super::admin::{Admin, Target, internal};
 use super::profiles::{ProfileIndex, not_found};
+use super::settings::{FieldView, key_tail};
 use super::sources::{see_other, valid_secret, valid_url};
-use super::{Root, layout};
+use super::{Root, STATIC_PREFIX, asset_version, layout};
 use crate::AppState;
 use crate::db::requests::{self as service_db, LoadedService, RequestService, ServiceUpdate};
 use crate::db::{self, ProfileRef, UserId};
@@ -35,6 +50,14 @@ use crate::providers::Probe;
 use crate::requests::arr::{Arr, ArrError, ServiceKind};
 
 pub const REQUESTS_PATH: &str = "/manage/verwaltung/anfragen";
+
+/// The services, in the order of the page.
+const KINDS: [ServiceKind; 2] = [ServiceKind::Radarr, ServiceKind::Sonarr];
+
+/// The logos, inline: drawn in the text colour where the original is dark
+/// (NOTICE).
+const RADARR_LOGO: &str = include_str!("../../assets/logos/radarr.svg");
+const SONARR_LOGO: &str = include_str!("../../assets/logos/sonarr.svg");
 
 /// Radarr's minimum availabilities, in the order they are offered.
 const AVAILABILITIES: [&str; 3] = ["announced", "inCinemas", "released"];
@@ -45,7 +68,7 @@ const PROFILE_NAME_MAX_CHARS: usize = 200;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route(REQUESTS_PATH, get(page))
+        .route(REQUESTS_PATH, get(page).post(save_all))
         .route("/manage/verwaltung/anfragen/{kind}", post(save))
         .route("/manage/verwaltung/anfragen/{kind}/test", post(test))
         .route("/manage/verwaltung/anfragen/{kind}/loeschen", post(delete))
@@ -80,6 +103,20 @@ fn service_name(kind: ServiceKind) -> &'static str {
     }
 }
 
+fn service_logo(kind: ServiceKind) -> &'static str {
+    match kind {
+        ServiceKind::Radarr => RADARR_LOGO,
+        ServiceKind::Sonarr => SONARR_LOGO,
+    }
+}
+
+fn service_usage(t: &'static Texts, kind: ServiceKind) -> &'static str {
+    match kind {
+        ServiceKind::Radarr => t.requests_usage_movies,
+        ServiceKind::Sonarr => t.requests_usage_series,
+    }
+}
+
 fn availability_label(t: &'static Texts, value: &str) -> &'static str {
     match value {
         "announced" => t.requests_avail_announced,
@@ -93,27 +130,21 @@ fn availability_label(t: &'static Texts, value: &str) -> &'static str {
 // ---------------------------------------------------------------------------
 
 /// A service card as submitted (save and connection test).
-#[derive(Deserialize, Default)]
+#[derive(Default)]
 pub struct ServiceForm {
-    #[serde(default)]
     url: String,
-    #[serde(default)]
     api_key: String,
-    #[serde(default)]
     quality_profile_id: String,
     /// Name of the chosen profile, sent with the fixed values.
-    #[serde(default)]
     quality_profile_name: String,
     /// After a test: the names of all offered profiles, JSON `{"id": "name"}`.
-    #[serde(default)]
     quality_profile_names: String,
-    #[serde(default)]
     root_folder_path: String,
-    #[serde(default)]
     minimum_availability: String,
 }
 
 /// The choices of a form; `Err` for values no page offers (`400`).
+#[derive(Clone)]
 struct Choices {
     quality_profile_id: Option<i32>,
     /// Display only: a missing or odd name is no error.
@@ -123,6 +154,89 @@ struct Choices {
 }
 
 impl ServiceForm {
+    /// The field of the form named `name` (without the service in front).
+    fn slot(&mut self, name: &str) -> Option<&mut String> {
+        Some(match name {
+            "url" => &mut self.url,
+            "api_key" => &mut self.api_key,
+            "quality_profile_id" => &mut self.quality_profile_id,
+            "quality_profile_name" => &mut self.quality_profile_name,
+            "quality_profile_names" => &mut self.quality_profile_names,
+            "root_folder_path" => &mut self.root_folder_path,
+            "minimum_availability" => &mut self.minimum_availability,
+            _ => return None,
+        })
+    }
+
+    /// Service `kind` of the page's form, which holds both: its fields named
+    /// `<kind>.<field>`, its key `k:<kind>` (as the key fields of the
+    /// integrations). `None` if the form has none of them.
+    fn of_page(kind: ServiceKind, pairs: &[(String, String)]) -> Option<ServiceForm> {
+        let prefix = format!("{}.", kind.as_str());
+        let key = format!("k:{}", kind.as_str());
+        let mut form = ServiceForm::default();
+        let mut found = false;
+        for (name, value) in pairs {
+            let field = if *name == key {
+                Some("api_key")
+            } else {
+                name.strip_prefix(&prefix)
+            };
+            if let Some(slot) = field.and_then(|f| form.slot(f)) {
+                *slot = value.clone();
+                found = true;
+            }
+        }
+        found.then_some(form)
+    }
+
+    /// A service's own form (plain names), or its part of the page's form.
+    fn read(kind: ServiceKind, pairs: &[(String, String)]) -> ServiceForm {
+        if let Some(form) = ServiceForm::of_page(kind, pairs) {
+            return form;
+        }
+        let mut form = ServiceForm::default();
+        for (name, value) in pairs {
+            if let Some(slot) = form.slot(name) {
+                *slot = value.clone();
+            }
+        }
+        form
+    }
+
+    /// The choices, and the key is one that may be stored; `Err` (`400`)
+    /// for values no page sends.
+    fn checked_choices(&self, kind: ServiceKind) -> Result<Choices, ()> {
+        let choices = self.choices(kind)?;
+        if valid_secret(self.api_key.trim()) {
+            Ok(choices)
+        } else {
+            Err(())
+        }
+    }
+
+    /// Whether saving would change `stored` (`None`: not set up): a key was
+    /// typed, or the address or a choice differs.
+    fn changes(&self, choices: &Choices, stored: Option<&RequestService>) -> bool {
+        if !self.api_key.trim().is_empty() {
+            return true;
+        }
+        match stored {
+            None => {
+                !self.url.trim().is_empty()
+                    || choices.quality_profile_id.is_some()
+                    || choices.root_folder_path.is_some()
+                    || choices.minimum_availability.is_some()
+            }
+            Some(s) => {
+                self.url.trim() != s.url
+                    || choices.quality_profile_id != s.quality_profile_id
+                    || choices.root_folder_path != s.root_folder_path
+                    || choices.minimum_availability != s.minimum_availability
+            }
+        }
+    }
+
     fn choices(&self, kind: ServiceKind) -> Result<Choices, ()> {
         let quality_profile_id = match self.quality_profile_id.trim() {
             "" => None,
@@ -228,22 +342,27 @@ impl ChoiceView {
             minimum_availability: choices.minimum_availability,
         }
     }
-
-    fn has_fixed(&self) -> bool {
-        self.quality_profile_id.is_some()
-            || self.root_folder_path.is_some()
-            || self.minimum_availability.is_some()
-    }
 }
 
-struct CardView {
+/// A service on the tab "Dienste": its mark (named as in a group card, for
+/// `service_brand.html`), what it is for, its fields and choices.
+struct ServiceView {
     kind: &'static str,
-    name: &'static str,
+    label: &'static str,
+    logo: Option<&'static str>,
+    icon: Option<&'static str>,
+    image: Option<String>,
+    monogram: Option<&'static str>,
+    /// "Filme", "Serien".
+    usage: &'static str,
     url: String,
-    /// A service is stored (with a key).
+    /// The message of a refused address.
+    url_error: Option<&'static str>,
+    /// The key field (`secret_field.html`); also carries a refused key's
+    /// message.
+    key: FieldView,
+    /// A service is stored (it can be removed).
     stored: bool,
-    /// Its stored key does not open any more: it must be entered again.
-    unreadable: bool,
     complete: bool,
     choice: ChoiceView,
 }
@@ -264,9 +383,16 @@ struct RightView {
 struct RequestsTemplate<'a> {
     t: &'static Texts,
     csrf: &'a str,
-    error: Option<&'a str>,
-    cards: Vec<CardView>,
+    action: &'static str,
+    services: Vec<ServiceView>,
     rights: Vec<RightView>,
+    /// The badge of the tab "Rechte": how many profiles may request and
+    /// what that means (for screen readers); none when none may.
+    rights_badge: Option<(usize, String)>,
+    /// The form shows submitted values (refused save).
+    edited: bool,
+    static_prefix: &'static str,
+    asset_version: &'static str,
 }
 
 #[derive(Template)]
@@ -285,11 +411,41 @@ fn stored_choices(service: &RequestService) -> Choices {
     }
 }
 
-/// A form that failed to save: shown again in its card with the message.
+fn rights_badge(rights: &[RightView], t: &'static Texts) -> Option<(usize, String)> {
+    match rights.iter().filter(|r| r.on).count() {
+        0 => None,
+        1 => Some((1, t.requests_rights_one.to_owned())),
+        n => Some((n, t.requests_rights_many.replace("{n}", &n.to_string()))),
+    }
+}
+
+/// A form that was not saved: shown again in its service's row, with the
+/// message if it was the one refused.
 struct Failed<'a> {
     kind: ServiceKind,
     form: &'a ServiceForm,
-    error: &'a str,
+    error: Option<&'static str>,
+}
+
+/// The key field of a service: write-only, its last four characters when
+/// it opens, "nicht lesbar" when it does not.
+fn key_field(t: &'static Texts, kind: ServiceKind, loaded: &LoadedService) -> FieldView {
+    let mut key = FieldView::blank(kind.as_str(), t.requests_api_key, "secret");
+    key.maxlen = 1000;
+    key.secret_required = true;
+    key.unreadable_hint = Some(t.requests_key_unusable);
+    match loaded {
+        LoadedService::Missing => {}
+        LoadedService::Ready(service) => {
+            key.secret_stored = true;
+            key.secret_hint_tail = key_tail(&service.api_key);
+        }
+        LoadedService::Unreadable(_) => {
+            key.secret_stored = true;
+            key.secret_unreadable = true;
+        }
+    }
+    key
 }
 
 async fn requests_page(
@@ -297,11 +453,11 @@ async fn requests_page(
     lang: Lang,
     root: &Root,
     status: StatusCode,
-    failed: Option<Failed<'_>>,
+    failed: &[Failed<'_>],
 ) -> Response {
     let t = lang.texts();
-    let mut cards = Vec::new();
-    for kind in [ServiceKind::Radarr, ServiceKind::Sonarr] {
+    let mut services = Vec::new();
+    for kind in KINDS {
         let loaded = match service_db::load_request_service(
             &state.db,
             &state.config.secret_key,
@@ -313,53 +469,68 @@ async fn requests_page(
             Ok(loaded) => loaded,
             Err(e) => return internal(lang, e),
         };
-        let (stored, unreadable) = match loaded {
-            LoadedService::Missing => (None, false),
-            LoadedService::Ready(service) => (Some(service), false),
-            LoadedService::Unreadable(service) => (Some(service), true),
+        let mut key = key_field(t, kind, &loaded);
+        let stored = match &loaded {
+            LoadedService::Missing => None,
+            LoadedService::Ready(service) | LoadedService::Unreadable(service) => Some(service),
         };
-        let (url, choices) = match (&failed, &stored) {
-            (Some(f), _) if f.kind == kind => (f.form.url.trim().to_owned(), {
-                f.form.lenient_choices(kind)
-            }),
-            (_, Some(service)) => (service.url.clone(), stored_choices(service)),
-            (_, None) => (String::new(), ServiceForm::default().lenient_choices(kind)),
+        let refused = failed.iter().find(|f| f.kind == kind);
+        let (url, choices) = match (refused, stored) {
+            (Some(f), _) => (f.form.url.trim().to_owned(), f.form.lenient_choices(kind)),
+            (None, Some(service)) => (service.url.clone(), stored_choices(service)),
+            (None, None) => (String::new(), ServiceForm::default().lenient_choices(kind)),
         };
-        cards.push(CardView {
+        let error = refused.and_then(|f| f.error);
+        let url_error = error.filter(|e| *e == t.error_source_url);
+        if url_error.is_none() {
+            key.error = error.map(str::to_owned);
+        }
+        services.push(ServiceView {
             kind: kind.as_str(),
-            name: service_name(kind),
+            label: service_name(kind),
+            logo: None,
+            icon: Some(service_logo(kind)),
+            image: None,
+            monogram: None,
+            usage: service_usage(t, kind),
             url,
+            url_error,
+            key,
             stored: stored.is_some(),
-            unreadable,
-            complete: !unreadable && stored.as_ref().is_some_and(RequestService::is_complete),
+            complete: matches!(&loaded, LoadedService::Ready(s) if s.is_complete()),
             choice: ChoiceView::fixed(t, kind, choices),
         });
     }
     let server_tmdb_key = state.tmdb.has_fallback();
-    let rights = match service_db::request_rights(&state.db, &state.config.secret_key).await {
-        Ok(rows) => rows
-            .into_iter()
-            .map(|row| RightView {
-                user_id: row.user_id,
-                index: row.profile_index,
-                account: row.account,
-                profile: if row.profile_name.is_empty() {
-                    format!("{} {}", t.profile_fallback, row.profile_index)
-                } else {
-                    row.profile_name
-                },
-                on: row.on,
-                no_tmdb_key: row.on && !row.has_tmdb_key && !server_tmdb_key,
-            })
-            .collect(),
-        Err(e) => return internal(lang, e),
-    };
+    let rights: Vec<RightView> =
+        match service_db::request_rights(&state.db, &state.config.secret_key).await {
+            Ok(rows) => rows
+                .into_iter()
+                .map(|row| RightView {
+                    user_id: row.user_id,
+                    index: row.profile_index,
+                    account: row.account,
+                    profile: if row.profile_name.is_empty() {
+                        format!("{} {}", t.profile_fallback, row.profile_index)
+                    } else {
+                        row.profile_name
+                    },
+                    on: row.on,
+                    no_tmdb_key: row.on && !row.has_tmdb_key && !server_tmdb_key,
+                })
+                .collect(),
+            Err(e) => return internal(lang, e),
+        };
     let body = layout::render(&RequestsTemplate {
         t,
         csrf: &root.csrf,
-        error: failed.as_ref().map(|f| f.error),
-        cards,
+        action: REQUESTS_PATH,
+        services,
+        rights_badge: rights_badge(&rights, t),
         rights,
+        edited: !failed.is_empty(),
+        static_prefix: STATIC_PREFIX,
+        asset_version: asset_version(),
     });
     (
         status,
@@ -374,66 +545,51 @@ async fn requests_page(
 }
 
 pub async fn page(State(state): State<AppState>, lang: Lang, Admin(root): Admin) -> Response {
-    requests_page(&state, lang, &root, StatusCode::OK, None).await
+    requests_page(&state, lang, &root, StatusCode::OK, &[]).await
 }
 
 // ---------------------------------------------------------------------------
 // Save and remove a service
 // ---------------------------------------------------------------------------
 
-/// Saves a service card. The address must be http(s) without credentials;
-/// an empty key keeps the stored one (a new service needs one).
-pub async fn save(
-    State(state): State<AppState>,
-    lang: Lang,
-    Admin(root): Admin,
-    Kind(kind): Kind,
-    Form(form): Form<ServiceForm>,
-) -> Response {
-    let t = lang.texts();
-    let refuse = |error: &'static str| Failed {
-        kind,
-        form: &form,
-        error,
-    };
-    let Ok(choices) = form.choices(kind) else {
-        return StatusCode::BAD_REQUEST.into_response();
+/// Checks a submitted service as saving does: the address must be http(s)
+/// without credentials; an empty key keeps the stored one (a new service, a
+/// changed address or an unreadable stored key need one). The update to
+/// store, or the message that refuses it.
+async fn check(
+    state: &AppState,
+    t: &'static Texts,
+    kind: ServiceKind,
+    form: &ServiceForm,
+    choices: Choices,
+) -> Result<Result<ServiceUpdate, &'static str>, db::Error> {
+    let Some(url) = valid_url(&form.url) else {
+        return Ok(Err(t.error_source_url));
     };
     let api_key = form.api_key.trim();
-    if !valid_secret(api_key) {
-        return StatusCode::BAD_REQUEST.into_response();
+    if api_key.is_empty()
+        && let Err(message) = stored_key(state, kind, &url).await?
+    {
+        return Ok(Err(message(t)));
     }
-    let Some(url) = valid_url(&form.url) else {
-        let status = StatusCode::UNPROCESSABLE_ENTITY;
-        return requests_page(
-            &state,
-            lang,
-            &root,
-            status,
-            Some(refuse(t.error_source_url)),
-        )
-        .await;
-    };
-    if api_key.is_empty() {
-        let missing = match stored_key(&state, kind, &url).await {
-            Ok(Ok(_)) => None,
-            Ok(Err(message)) => Some(message(t)),
-            Err(e) => return internal(lang, e),
-        };
-        if let Some(message) = missing {
-            let status = StatusCode::UNPROCESSABLE_ENTITY;
-            return requests_page(&state, lang, &root, status, Some(refuse(message))).await;
-        }
-    }
-    let update = ServiceUpdate {
+    Ok(Ok(ServiceUpdate {
         url,
         api_key: (!api_key.is_empty()).then(|| api_key.to_owned()),
         quality_profile_id: choices.quality_profile_id,
         quality_profile_name: choices.quality_profile_name,
         root_folder_path: choices.root_folder_path,
         minimum_availability: choices.minimum_availability,
-    };
-    let saved = service_db::save_request_service(
+    }))
+}
+
+/// Stores a checked service (sealed key, audit entry, add-on rows).
+async fn store(
+    state: &AppState,
+    root: &Root,
+    kind: ServiceKind,
+    update: ServiceUpdate,
+) -> Result<(), db::Error> {
+    service_db::save_request_service(
         &state.db,
         &state.config.secret_key,
         &state.config.public_url,
@@ -441,22 +597,120 @@ pub async fn save(
         kind,
         update,
     )
-    .await;
-    match saved {
+    .await
+}
+
+/// Saves one service from its own form (plain names, see
+/// [`ServiceForm::read`]).
+pub async fn save(
+    State(state): State<AppState>,
+    lang: Lang,
+    Admin(root): Admin,
+    Kind(kind): Kind,
+    Form(pairs): Form<Vec<(String, String)>>,
+) -> Response {
+    let t = lang.texts();
+    let form = ServiceForm::read(kind, &pairs);
+    let Ok(choices) = form.checked_choices(kind) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let refuse = |error: &'static str| Failed {
+        kind,
+        form: &form,
+        error: Some(error),
+    };
+    let update = match check(&state, t, kind, &form, choices).await {
+        Ok(Ok(update)) => update,
+        Ok(Err(message)) => {
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            return requests_page(&state, lang, &root, status, &[refuse(message)]).await;
+        }
+        Err(e) => return internal(lang, e),
+    };
+    match store(&state, &root, kind, update).await {
         Ok(()) => see_other(REQUESTS_PATH),
         Err(db::Error::Invalid(_)) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
-            requests_page(
-                &state,
-                lang,
-                &root,
-                status,
-                Some(refuse(t.requests_key_required)),
-            )
-            .await
+            let failed = [refuse(t.requests_key_required)];
+            requests_page(&state, lang, &root, status, &failed).await
         }
         Err(e) => internal(lang, e),
     }
+}
+
+/// Saves the page's form (both services): only the services whose fields
+/// changed ([`ServiceForm::changes`]), each as [`save`] does. If one is
+/// refused, nothing is stored and the page shows every changed service as
+/// typed, the message at the refused one.
+pub async fn save_all(
+    State(state): State<AppState>,
+    lang: Lang,
+    Admin(root): Admin,
+    Form(pairs): Form<Vec<(String, String)>>,
+) -> Response {
+    let t = lang.texts();
+    let mut changed = Vec::new();
+    for kind in KINDS {
+        let Some(form) = ServiceForm::of_page(kind, &pairs) else {
+            continue;
+        };
+        let Ok(choices) = form.checked_choices(kind) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let loaded = match service_db::load_request_service(
+            &state.db,
+            &state.config.secret_key,
+            &state.config.public_url,
+            kind,
+        )
+        .await
+        {
+            Ok(loaded) => loaded,
+            Err(e) => return internal(lang, e),
+        };
+        let stored = match &loaded {
+            LoadedService::Missing => None,
+            LoadedService::Ready(service) | LoadedService::Unreadable(service) => Some(service),
+        };
+        if form.changes(&choices, stored) {
+            changed.push((kind, form, choices));
+        }
+    }
+    let mut updates = Vec::new();
+    let mut refused = Vec::new();
+    for (kind, form, choices) in &changed {
+        match check(&state, t, *kind, form, choices.clone()).await {
+            Ok(Ok(update)) => updates.push((*kind, update)),
+            Ok(Err(message)) => refused.push((*kind, message)),
+            Err(e) => return internal(lang, e),
+        }
+    }
+    let shown = |refused: &[(ServiceKind, &'static str)]| -> Vec<Failed<'_>> {
+        changed
+            .iter()
+            .map(|(kind, form, _)| Failed {
+                kind: *kind,
+                form,
+                error: refused.iter().find(|(k, _)| k == kind).map(|(_, m)| *m),
+            })
+            .collect()
+    };
+    if !refused.is_empty() {
+        let status = StatusCode::UNPROCESSABLE_ENTITY;
+        return requests_page(&state, lang, &root, status, &shown(&refused)).await;
+    }
+    for (kind, update) in updates {
+        match store(&state, &root, kind, update).await {
+            Ok(()) => {}
+            Err(db::Error::Invalid(_)) => {
+                let status = StatusCode::UNPROCESSABLE_ENTITY;
+                let failed = shown(&[(kind, t.requests_key_required)]);
+                return requests_page(&state, lang, &root, status, &failed).await;
+            }
+            Err(e) => return internal(lang, e),
+        }
+    }
+    see_other(REQUESTS_PATH)
 }
 
 pub async fn delete(
@@ -534,9 +788,10 @@ pub async fn test(
     lang: Lang,
     Admin(_root): Admin,
     Kind(kind): Kind,
-    Form(form): Form<ServiceForm>,
+    Form(pairs): Form<Vec<(String, String)>>,
 ) -> Response {
     let t = lang.texts();
+    let form = ServiceForm::read(kind, &pairs);
     let choices = form.lenient_choices(kind);
     let failed = |text: &'static str, choices: Choices| {
         let mut c = ChoiceView::fixed(t, kind, choices);
@@ -650,5 +905,108 @@ pub async fn right(
     {
         Ok(()) => see_other(REQUESTS_PATH),
         Err(e) => internal(lang, e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn the_page_form_holds_both_services() {
+        let form = pairs(&[
+            ("csrf", "x"),
+            ("radarr.url", "http://r"),
+            ("k:radarr", "rk"),
+            ("radarr.root_folder_path", "/movies"),
+            ("sonarr.url", "http://s"),
+            ("k:sonarr", ""),
+        ]);
+        let radarr = ServiceForm::of_page(ServiceKind::Radarr, &form).unwrap();
+        assert_eq!(radarr.url, "http://r");
+        assert_eq!(radarr.api_key, "rk");
+        assert_eq!(radarr.root_folder_path, "/movies");
+        let sonarr = ServiceForm::of_page(ServiceKind::Sonarr, &form).unwrap();
+        assert_eq!(sonarr.url, "http://s");
+        assert_eq!(sonarr.api_key, "");
+        assert_eq!(sonarr.root_folder_path, "");
+        // A service's own form: plain names.
+        let own = pairs(&[("url", "http://r"), ("api_key", "k")]);
+        assert!(ServiceForm::of_page(ServiceKind::Radarr, &own).is_none());
+        let read = ServiceForm::read(ServiceKind::Radarr, &own);
+        assert_eq!(
+            (read.url.as_str(), read.api_key.as_str()),
+            ("http://r", "k")
+        );
+        // The page's names win, the other service's are not read.
+        let read = ServiceForm::read(ServiceKind::Sonarr, &form);
+        assert_eq!(read.url, "http://s");
+    }
+
+    #[test]
+    fn only_changed_services_are_saved() {
+        let stored = RequestService {
+            kind: ServiceKind::Radarr,
+            url: "http://r".to_owned(),
+            api_key: "k".to_owned(),
+            quality_profile_id: Some(4),
+            quality_profile_name: Some("HD".to_owned()),
+            root_folder_path: Some("/movies".to_owned()),
+            minimum_availability: Some("released".to_owned()),
+        };
+        let form = |list: &[(&str, &str)]| ServiceForm::read(ServiceKind::Radarr, &pairs(list));
+        let same = [
+            ("radarr.url", "http://r"),
+            ("k:radarr", ""),
+            ("radarr.quality_profile_id", "4"),
+            ("radarr.quality_profile_name", "anders"),
+            ("radarr.root_folder_path", "/movies"),
+            ("radarr.minimum_availability", "released"),
+        ];
+        let changes = |f: &ServiceForm, s: Option<&RequestService>| {
+            f.changes(&f.choices(ServiceKind::Radarr).unwrap(), s)
+        };
+        // The profile's name alone is display only.
+        assert!(!changes(&form(&same), Some(&stored)));
+        for (i, value) in [
+            (0, "http://r2"),
+            (1, "neu"),
+            (2, "5"),
+            (4, "/filme"),
+            (5, "announced"),
+        ] {
+            let mut list = same;
+            list[i].1 = value;
+            assert!(changes(&form(&list), Some(&stored)), "{i}");
+        }
+        // Not set up: an empty form changes nothing.
+        assert!(!changes(
+            &form(&[("radarr.url", " "), ("k:radarr", "")]),
+            None
+        ));
+        assert!(changes(&form(&[("radarr.url", "http://r")]), None));
+        assert!(changes(&form(&[("k:radarr", "k")]), None));
+    }
+
+    /// The logos are inlined: nothing the Content-Security-Policy would
+    /// block or that loads anything, no ids that could clash.
+    #[test]
+    fn logos_are_plain_inline_svg() {
+        for svg in [RADARR_LOGO, SONARR_LOGO] {
+            assert!(svg.starts_with("<svg "), "{svg}");
+            assert!(svg.contains(r#"aria-hidden="true""#));
+            assert!(svg.contains(r#"class="service-icon""#));
+            for forbidden in [
+                "<style", "style=", "<script", "href", "<image", "url(", " id=", "<use", " on",
+            ] {
+                assert!(!svg.contains(forbidden), "{forbidden}");
+            }
+        }
     }
 }

@@ -190,6 +190,7 @@ async fn user_sessions_get_404() {
     let (status, _) = send(&app, b.get(PAGE)).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "GET {PAGE}");
     let posts = [
+        PAGE.to_owned(),
         format!("{PAGE}/radarr"),
         format!("{PAGE}/radarr/test"),
         format!("{PAGE}/sonarr/loeschen"),
@@ -276,19 +277,21 @@ async fn save_seals_the_key_and_never_shows_it() {
     assert_eq!(status, StatusCode::OK);
     assert!(!html.contains("geheim-123"), "{html}");
     assert!(html.contains("http://radarr.local:7878"), "{html}");
-    assert!(
-        html.contains(r#"placeholder="gespeichert – leer lassen = unverändert""#),
-        "{html}"
-    );
+    // The stored key: dots, its last four characters, "hinterlegt".
+    assert!(html.contains("data-secret-stored"), "{html}");
+    assert!(html.contains("data-secret-tail>-123<"), "{html}");
+    assert!(!html.contains("geheim"), "{html}");
     // The stored choices are fixed values, sent again with the form.
     assert!(
-        html.contains(r#"<input type="hidden" name="quality_profile_id" value="4">"#),
+        html.contains(r#"<input type="hidden" name="radarr.quality_profile_id" value="4">"#),
         "{html}"
     );
     assert!(html.contains(r#"value="/movies""#), "{html}");
     // The profile is shown by its name.
     assert!(
-        html.contains(r#"<input type="hidden" name="quality_profile_name" value="1080p eigen">"#),
+        html.contains(
+            r#"<input type="hidden" name="radarr.quality_profile_name" value="1080p eigen">"#
+        ),
         "{html}"
     );
     assert!(html.contains(">1080p eigen</dd>"), "{html}");
@@ -398,9 +401,9 @@ async fn test_partial_offers_profiles_and_folders() {
     let names_attr = names.replace('"', "&#34;");
     assert!(
         html.contains(&format!(
-            r#"name="quality_profile_names" value="{names_attr}""#
+            r#"name="radarr.quality_profile_names" value="{names_attr}""#
         )) || html.contains(&format!(
-            r#"name="quality_profile_names" value="{}""#,
+            r#"name="radarr.quality_profile_names" value="{}""#,
             r#"{"4":"1080p eigen","1":"Any"}"#.replace('"', "&#34;")
         )),
         "{html}"
@@ -472,9 +475,31 @@ async fn test_partial_offers_profiles_and_folders() {
     );
     assert!(!html.contains("<option"), "{html}");
     assert!(
-        html.contains(r#"<input type="hidden" name="quality_profile_id" value="4">"#),
+        html.contains(r#"<input type="hidden" name="radarr.quality_profile_id" value="4">"#),
         "{html}"
     );
+
+    // The page's form sends the names with the service in front.
+    let (status, html) = send(
+        &app,
+        a.browser.post(
+            &uri,
+            &[
+                ("radarr.url", &radarr.uri()),
+                ("k:radarr", "richtig"),
+                ("sonarr.url", "http://sonarr.local:8989"),
+                ("k:sonarr", "anderer"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Verbunden"), "{html}");
+    assert!(
+        html.contains(r#"<option value="4">1080p eigen</option>"#),
+        "{html}"
+    );
+    assert!(!html.contains("richtig"), "{html}");
     clear_service(&pool, ServiceKind::Radarr).await;
 }
 
@@ -598,9 +623,19 @@ async fn delete_service_writes_audit() {
     let app = app(state);
 
     let (_, html) = send(&app, a.browser.get(PAGE)).await;
+    // Removing the service is a button of its own behind a confirmation
+    // dialog, apart from the key field.
+    assert!(html.contains(r#"popovertarget="sonarr-delete""#), "{html}");
+    let dialog = html
+        .split(r#"<div id="sonarr-delete" popover"#)
+        .nth(1)
+        .expect("dialog")
+        .split("</div>")
+        .next()
+        .unwrap();
     assert!(
-        html.contains(r#"action="/manage/verwaltung/anfragen/sonarr/loeschen""#),
-        "{html}"
+        dialog.contains(r#"action="/manage/verwaltung/anfragen/sonarr/loeschen#dienste""#),
+        "{dialog}"
     );
     let (status, _) = send(
         &app,
@@ -792,6 +827,7 @@ async fn unreadable_key_marks_the_service_unusable() {
         html.contains("Nicht nutzbar – bitte den API-Schlüssel neu eingeben."),
         "{html}"
     );
+    assert!(html.contains("data-secret-unreadable"), "{html}");
     assert!(!service_db::any_service_complete(&pool).await.unwrap());
     assert_eq!(managed().await, 0);
 
@@ -924,4 +960,333 @@ async fn requests_hint_counts_central_key() {
         .await
         .unwrap();
     assert!(counted, "{html}");
+}
+
+/// The page has two tabs, "Dienste" and "Rechte"; the tab "Rechte" counts
+/// the profiles that may request. Without script they are anchors and both
+/// parts are shown one below the other.
+#[tokio::test]
+async fn page_has_tabs_and_counts_rights() {
+    let Some((db_url, _gotrue, state)) = setup("page_has_tabs_and_counts_rights").await else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    let (user, _) = common::create_user(&db_url).await;
+    create_profile(&pool, profile(user, 2)).await;
+    for index in [1, 2] {
+        service_db::set_may_request(&pool, PUBLIC_URL, &Actor::Root, profile(user, index), true)
+            .await
+            .unwrap();
+    }
+    let on = service_db::request_rights(&pool, &common::SECRET_KEY)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.on)
+        .count();
+    assert!(on >= 2);
+    let app = app(state);
+
+    let (status, html) = send(&app, a.browser.get(PAGE)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains(r##"href="#dienste""##), "{html}");
+    assert!(html.contains(r#"data-tab="dienste""#), "{html}");
+    assert!(html.contains(r##"href="#rechte""##), "{html}");
+    assert!(html.contains(r#"data-tab="rechte""#), "{html}");
+    assert!(html.contains(r#"<section id="dienste""#), "{html}");
+    assert!(html.contains(r#"<section id="rechte""#), "{html}");
+    assert!(
+        html.contains(&format!("data-rights-count>{on}</span>")),
+        "{html}"
+    );
+    assert!(html.contains("/tabs.js?v="), "{html}");
+    // Saving goes through the bar of unsaved changes; without script the
+    // form has its own button.
+    assert!(html.contains("data-unsaved-bar"), "{html}");
+    assert!(
+        html.contains(
+            r#"<form id="settings-form" method="post" action="/manage/verwaltung/anfragen""#
+        ),
+        "{html}"
+    );
+    assert!(html.contains("<noscript>"), "{html}");
+    // A switch saves at once, back on the tab "Rechte".
+    assert!(
+        html.contains(&format!(
+            r#"action="/manage/verwaltung/anfragen/recht/{user}/2#rechte""#
+        )),
+        "{html}"
+    );
+    for index in [1, 2] {
+        service_db::set_may_request(&pool, PUBLIC_URL, &Actor::Root, profile(user, index), false)
+            .await
+            .unwrap();
+    }
+}
+
+/// A stored key shows only its last four characters; the key field never
+/// carries the key, also not after a refused save.
+#[tokio::test]
+async fn key_field_shows_only_the_last_four() {
+    let Some((_db_url, _gotrue, state)) = setup("key_field_shows_only_the_last_four").await else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    clear_service(&pool, ServiceKind::Sonarr).await;
+    store_service(
+        &pool,
+        ServiceKind::Radarr,
+        "http://radarr.local:7878",
+        "abcdGEHEIMwxyz",
+    )
+    .await;
+    let app = app(state);
+
+    let (_, html) = send(&app, a.browser.get(PAGE)).await;
+    let radarr = html
+        .split(r#"data-service="radarr""#)
+        .nth(1)
+        .expect("radarr row")
+        .split(r#"data-service="sonarr""#)
+        .next()
+        .unwrap();
+    assert!(radarr.contains("data-secret-tail>wxyz<"), "{radarr}");
+    assert!(radarr.contains(r#"name="k:radarr""#), "{radarr}");
+    assert!(!html.contains("abcd"), "{html}");
+    assert!(!html.contains("GEHEIM"), "{html}");
+    // The key of a service is required: it can be changed, not removed
+    // (removing the service is its own action).
+    assert!(radarr.contains("data-secret-change"), "{radarr}");
+    assert!(!radarr.contains("data-secret-remove"), "{radarr}");
+    // Sonarr is not set up: no key, nothing to remove.
+    let sonarr = html.split(r#"data-service="sonarr""#).nth(1).unwrap();
+    assert!(sonarr.contains("data-secret-missing"), "{sonarr}");
+    assert!(
+        !sonarr.contains("popovertarget=\"sonarr-delete\""),
+        "{sonarr}"
+    );
+
+    // A refused save does not show the typed key again.
+    let (status, html) = send(
+        &app,
+        a.browser.post(
+            PAGE,
+            &[
+                ("radarr.url", "ftp://radarr.local"),
+                ("k:radarr", "neuerSCHLUESSEL99"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!html.contains("neuerSCHLUESSEL99"), "{html}");
+    assert!(!html.contains("GEHEIM"), "{html}");
+    clear_service(&pool, ServiceKind::Radarr).await;
+}
+
+/// The page's form holds both services; saving stores only a service whose
+/// fields changed (each with its own audit entry), both when both changed,
+/// nothing when nothing changed.
+#[tokio::test]
+async fn saving_the_page_stores_only_changed_services() {
+    let Some((_db_url, _gotrue, state)) =
+        setup("saving_the_page_stores_only_changed_services").await
+    else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    clear_service(&pool, ServiceKind::Sonarr).await;
+    clear_service(&pool, ServiceKind::Radarr).await;
+    service_db::save_request_service(
+        &pool,
+        &common::SECRET_KEY,
+        PUBLIC_URL,
+        &Actor::Root,
+        ServiceKind::Radarr,
+        ServiceUpdate {
+            url: "http://radarr.local:7878".to_owned(),
+            api_key: Some("radarr-alt-1".to_owned()),
+            quality_profile_id: Some(4),
+            quality_profile_name: Some("1080p eigen".to_owned()),
+            root_folder_path: Some("/movies".to_owned()),
+            minimum_availability: Some("released".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    let before = a.audit(&pool).await.len();
+    let app = app(state);
+    // The form as the page sends it: Radarr as stored, Sonarr empty.
+    let unchanged: Vec<(&str, &str)> = vec![
+        ("radarr.url", "http://radarr.local:7878"),
+        ("k:radarr", ""),
+        ("radarr.quality_profile_id", "4"),
+        ("radarr.quality_profile_name", "1080p eigen"),
+        ("radarr.root_folder_path", "/movies"),
+        ("radarr.minimum_availability", "released"),
+        ("sonarr.url", ""),
+        ("k:sonarr", ""),
+    ];
+    let with = |changes: &[(&'static str, &'static str)]| -> Vec<(&'static str, &'static str)> {
+        let mut fields: Vec<(&str, &str)> = unchanged
+            .iter()
+            .filter(|(name, _)| !changes.iter().any(|(n, _)| n == name))
+            .copied()
+            .collect();
+        fields.extend_from_slice(changes);
+        fields
+    };
+    let targets = |audit: &[(String, String, Value)]| -> Vec<String> {
+        audit[before..]
+            .iter()
+            .map(|(_, target, _)| target.clone())
+            .collect()
+    };
+
+    // Nothing changed: nothing stored.
+    let (status, _) = send(&app, a.browser.post(PAGE, &unchanged)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(targets(&a.audit(&pool).await).is_empty());
+
+    // Only Radarr changed.
+    let fields = with(&[("radarr.root_folder_path", "/filme")]);
+    let (status, _) = send(&app, a.browser.post(PAGE, &fields)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let audit = a.audit(&pool).await;
+    assert_eq!(targets(&audit), ["request_service:radarr"]);
+    assert_eq!(audit.last().unwrap().2["key_changed"], json!(false));
+    let stored = service_db::request_service(&pool, &common::SECRET_KEY, ServiceKind::Radarr)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.root_folder_path.as_deref(), Some("/filme"));
+    assert_eq!(stored.api_key, "radarr-alt-1");
+    assert!(
+        service_db::request_service(&pool, &common::SECRET_KEY, ServiceKind::Sonarr)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Only Sonarr changed (set up anew); Radarr as stored now.
+    let fields: Vec<(&str, &str)> = with(&[
+        ("radarr.root_folder_path", "/filme"),
+        ("sonarr.url", "http://sonarr.local:8989"),
+        ("k:sonarr", "sonarr-schluessel-1"),
+    ]);
+    let (status, _) = send(&app, a.browser.post(PAGE, &fields)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let audit = a.audit(&pool).await;
+    assert_eq!(
+        targets(&audit),
+        ["request_service:radarr", "request_service:sonarr"]
+    );
+    let sonarr = service_db::request_service(&pool, &common::SECRET_KEY, ServiceKind::Sonarr)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sonarr.api_key, "sonarr-schluessel-1");
+
+    // Both changed: both stored, each with its own entry.
+    let fields: Vec<(&str, &str)> = vec![
+        ("radarr.url", "http://radarr.local:7878"),
+        ("k:radarr", "radarr-neu-22"),
+        ("radarr.root_folder_path", "/filme"),
+        ("sonarr.url", "http://sonarr.local:8989"),
+        ("k:sonarr", ""),
+        ("sonarr.root_folder_path", "/tv"),
+    ];
+    let (status, _) = send(&app, a.browser.post(PAGE, &fields)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let audit = a.audit(&pool).await;
+    assert_eq!(
+        targets(&audit)[2..],
+        ["request_service:radarr", "request_service:sonarr"]
+    );
+    for (_, _, details) in &audit[before..] {
+        let text = details.to_string();
+        assert!(!text.contains("radarr-"), "{text}");
+        assert!(!text.contains("sonarr-schluessel"), "{text}");
+    }
+    let radarr = service_db::request_service(&pool, &common::SECRET_KEY, ServiceKind::Radarr)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(radarr.api_key, "radarr-neu-22");
+    let sonarr = service_db::request_service(&pool, &common::SECRET_KEY, ServiceKind::Sonarr)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sonarr.api_key, "sonarr-schluessel-1");
+    assert_eq!(sonarr.root_folder_path.as_deref(), Some("/tv"));
+
+    // Values no page offers are refused, as on the service's own route.
+    let (status, _) = send(
+        &app,
+        a.browser
+            .post(PAGE, &with(&[("radarr.minimum_availability", "bald")])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    clear_service(&pool, ServiceKind::Radarr).await;
+    clear_service(&pool, ServiceKind::Sonarr).await;
+}
+
+/// A refused service stops the whole save: nothing is stored, the page
+/// shows the message at the service and keeps what was typed (but no key).
+#[tokio::test]
+async fn saving_the_page_stores_nothing_when_a_service_is_refused() {
+    let Some((_db_url, _gotrue, state)) =
+        setup("saving_the_page_stores_nothing_when_a_service_is_refused").await
+    else {
+        return;
+    };
+    let pool = state.db.clone();
+    let a = root_admin(&pool).await;
+    clear_service(&pool, ServiceKind::Sonarr).await;
+    clear_service(&pool, ServiceKind::Radarr).await;
+    let before = a.audit(&pool).await.len();
+    let app = app(state);
+
+    let (status, html) = send(
+        &app,
+        a.browser.post(
+            PAGE,
+            &[
+                ("radarr.url", "http://radarr.local:7878"),
+                ("k:radarr", "radarr-geheim-1"),
+                ("sonarr.url", "http://sonarr.local:8989"),
+                ("k:sonarr", ""),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let sonarr = html.split(r#"data-service="sonarr""#).nth(1).unwrap();
+    assert!(
+        sonarr.contains("Bitte den API-Schlüssel angeben."),
+        "{sonarr}"
+    );
+    assert!(
+        html.contains(r#"value="http://radarr.local:7878""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"value="http://sonarr.local:8989""#),
+        "{html}"
+    );
+    assert!(html.contains("data-unsaved-initial"), "{html}");
+    assert!(!html.contains("radarr-geheim-1"), "{html}");
+    assert_eq!(a.audit(&pool).await.len(), before);
+    for kind in [ServiceKind::Radarr, ServiceKind::Sonarr] {
+        assert!(
+            service_db::request_service(&pool, &common::SECRET_KEY, kind)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 }

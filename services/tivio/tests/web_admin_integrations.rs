@@ -1301,7 +1301,7 @@ async fn non_root_cannot_test() {
 
 /// The page's tab bar.
 fn tab_bar(html: &str) -> &str {
-    let at = html.find("data-int-tabs").expect("tabs");
+    let at = html.find("data-tabs").expect("tabs");
     &html[at..at + html[at..].find("</nav>").unwrap()]
 }
 
@@ -1339,7 +1339,7 @@ async fn page_has_three_tabs_with_anchors() {
         ("standards", "Standards für Apps"),
         ("abweichungen", "Abweichungen"),
     ] {
-        let link = format!(r##"<a href="#{id}" class="settings-tab" data-int-tab="{id}">{label}"##);
+        let link = format!(r##"<a href="#{id}" class="settings-tab" data-tab="{id}">{label}"##);
         let at = tabs.find(&link).unwrap_or_else(|| panic!("{link}: {tabs}"));
         assert!(at >= last_tab, "{tabs}");
         last_tab = at;
@@ -1376,19 +1376,22 @@ async fn page_has_three_tabs_with_anchors() {
     assert!(item_of(&html, "tmdb").contains("für Apps + Tivio"));
     assert!(item_of(&html, "mdblist").contains("für Apps"));
     assert!(item_of(&html, TVDB_APIKEY).contains("nur Tivio"));
-    // The script that makes the tabs.
-    assert!(html.contains("/integrations.js?v="), "{html}");
-    let (status, _, _) = send(
-        &ctx.app,
-        Request::get(format!(
-            "/manage/static/{}/integrations.js",
-            env!("CARGO_PKG_VERSION")
-        ))
-        .body(Body::empty())
-        .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    // The scripts that make the tabs (shared with Root's requests) and the
+    // summaries.
+    for script in ["tabs.js", "integrations.js"] {
+        assert!(html.contains(&format!("/{script}?v=")), "{html}");
+        let (status, _, _) = send(
+            &ctx.app,
+            Request::get(format!(
+                "/manage/static/{}/{script}",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{script}");
+    }
     // No profile differs: no badge.
     assert!(!tabs.contains("data-deviation-count"), "{tabs}");
     // English.
@@ -1898,7 +1901,7 @@ async fn non_root_cannot_test_keys() {
 /// The page head: from the title to the first message or the tabs.
 fn page_head(html: &str) -> &str {
     let start = html.find(r#"<div class="page-head">"#).expect("page head");
-    let end = start + html[start..].find("data-int-tabs").unwrap();
+    let end = start + html[start..].find("data-tabs").unwrap();
     &html[start..end]
 }
 

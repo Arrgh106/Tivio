@@ -4,7 +4,7 @@
 //! ([`crate::integrations`]), the profiles keeping own values and putting
 //! them back on the standards.
 //!
-//! The page has three tabs (`integrations.js`; without script they are
+//! The page has three tabs (`tabs.js`; without script they are
 //! anchors and all three parts are shown one below the other): "Zugänge"
 //! (every access key in one card, a row per provider, TVDB last),
 //! "Standards für Apps" (a folding card per integration, closed with a
@@ -220,36 +220,6 @@ fn device_badge(t: &'static Texts, s: &ServiceSetting) -> Option<&'static str> {
     }
 }
 
-fn blank_row(name: &str, label: &'static str, widget: &'static str) -> FieldView {
-    FieldView {
-        name: name.to_owned(),
-        id: dom_id(name),
-        label,
-        help: None,
-        note: None,
-        badge: None,
-        widget,
-        checked: false,
-        value: String::new(),
-        options: Vec::new(),
-        error: None,
-        unit: "",
-        range: None,
-        maxlen: 500,
-        secret_stored: false,
-        secret_unreadable: false,
-        unreadable_hint: None,
-        secret_hint_tail: None,
-        advanced: false,
-        empty_hint: None,
-        originals: Vec::new(),
-        wide: false,
-        compact: false,
-        hidden: false,
-        show_if: None,
-    }
-}
-
 /// A setting: an on/off setting as three radio buttons "App" (not set),
 /// "An", "Aus"; any other as a choice list headed by "App entscheidet". The
 /// form values are the same either way ([`UNSET`], [`ON`], [`OFF`], the
@@ -316,7 +286,7 @@ fn setting_row(
         );
     }
     let widget = if switch { "tristate" } else { "select" };
-    let mut row = blank_row(s.id, field.label(lang), widget);
+    let mut row = FieldView::blank(s.id, field.label(lang), widget);
     row.help = field.help(lang);
     row.note = field.note(lang);
     row.badge = device_badge(t, s);
@@ -336,7 +306,7 @@ fn key_row(
 ) -> FieldView {
     let (_, field) = key_definition(key);
     let standard = standards.keys.get(key.provider);
-    let mut row = blank_row(key.provider, field.label(lang), "secret");
+    let mut row = FieldView::blank(key.provider, field.label(lang), "secret");
     row.help = field.help(lang);
     // TMDB's note ("also for Tivio") is its usage on the tab "Zugänge".
     row.note = if key.tmdb_note {
@@ -550,7 +520,7 @@ fn tvdb_row(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> AccessR
         .zip(rows)
         .zip(states)
         .map(|((name, (label, help)), state)| {
-            let mut row = blank_row(name, label, "secret");
+            let mut row = FieldView::blank(name, label, "secret");
             row.help = help;
             row.secret_stored = *state != KeyState::Missing;
             row.secret_unreadable = *state == KeyState::Unreadable;

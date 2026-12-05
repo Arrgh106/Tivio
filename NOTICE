@@ -11,8 +11,8 @@ Copyright 2026 Nuvio Media
 The bundled avatar images (assets/avatars) are the neutral "Linear" set from
 the upstream Nuvio project; its character avatars were removed from Tivio.
 
-Provider logos (services/tivio/assets/logos), shown on the Integrations and Tracking pages to
-identify the integrations; they are trademarks of their owners, are not
+Provider logos (services/tivio/assets/logos), shown on the Integrations, Tracking and Requests
+pages to identify the integrations and services; they are trademarks of their owners, are not
 covered by the Apache License of this project, and their use does not imply
 endorsement by or affiliation with these providers:
 - tmdb.svg: TMDB logo ("Alt short", blue), from
@@ -37,6 +37,18 @@ endorsement by or affiliation with these providers:
   TheTVDB logo, lettering colour adapted to the page theme (the white "db"
   drawn in the text colour, currentColor; the green unchanged) and the SVG
   markup adapted for inline use. The TVDB mark belongs to its owner.
+- radarr.svg: Radarr logo, from the official Radarr repository
+  (https://github.com/Radarr/Radarr, Logo/Radarr.svg; the project is
+  licensed under GPL-3.0), used to refer to the Radarr service on the
+  Requests page; the dark shapes drawn in the text colour (currentColor),
+  the yellow unchanged, the SVG markup reduced for inline use (unused
+  artboard, clip path and ids removed). The Radarr mark belongs to its
+  owners.
+- sonarr.svg: Sonarr logo, from the official Sonarr repository
+  (https://github.com/Sonarr/Sonarr, Logo/Sonarr.svg; the project is
+  licensed under GPL-3.0), used to refer to the Sonarr service on the
+  Requests page; artwork unchanged, only the SVG markup adapted for inline
+  use. The Sonarr mark belongs to its owners.
 IntroDB is shown with a neutral letter badge.
 
 This distribution includes modified configuration derived from the Supabase

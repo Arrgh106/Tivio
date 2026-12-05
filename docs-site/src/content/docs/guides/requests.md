@@ -18,25 +18,38 @@ the apps.
 
 ## Set up Radarr and Sonarr
 
-The page has one card for **Radarr** and one for **Sonarr**. Each service is
-independent: you can set up just one of them.
+The page has two tabs: **Services** and **Rights**. The **Rights** tab shows
+as a number how many profiles may request. Without JavaScript both parts are
+shown one below the other.
+
+Under **Services** each service has a row: on the left its logo, name and
+what it is for (**Radarr** – movies, **Sonarr** – series), on the right its
+fields. Each service is independent: you can set up just one of them.
 
 1. Enter the **Address (URL)** of the service, for example
    `http://radarr:7878` or `http://sonarr:8989`. Root may use an address in
    the home network; the address you enter here is the only private address
    Tivio contacts for this.
 2. Enter the **API key** (in Radarr or Sonarr under Settings → General). It
-   is stored encrypted and never shown again. When you leave the field empty
-   on a later save, the stored key stays.
-3. Click **Test connection**. On success Tivio reads the choices from the
-   service and offers them.
-4. Choose the **Quality profile** and the **Root folder** that new titles get.
-   For Radarr also choose **Available from** (**announced**, **in cinemas** or
-   **released**; default **released**): from when Radarr counts a movie as
-   available and starts to search for it.
-5. Click **Save**.
+   is stored encrypted and never shown again: a stored key shows as dots
+   with its last four characters and “stored”. **Change** lets you enter a
+   new one. It cannot be removed on its own, because a service does not
+   work without a key; that is what **Remove connection** is for (see
+   below).
+3. Click **Test connection**. The result appears next to the button. On
+   success Tivio reads the choices from the service and offers them; before
+   that the rows show the stored values (“Selectable after the test.”).
+4. Choose the **Quality profile** and the **Root folder** that new titles
+   get. For Radarr also choose the **Minimum availability** (**announced**,
+   **in cinemas** or **released**; default **released**): from when Radarr
+   counts a movie as available and starts to search for it.
+5. As soon as something has changed, the bar **Unsaved settings** appears at
+   the bottom. Click **Save changes** there. Only the service you changed is
+   saved (both if you changed both). If one is refused, for example because
+   the key is missing, nothing is saved and the message shows at that
+   service.
 
-A service without a complete setup (address, key, quality profile and
+A service without a complete setup (address, key, quality profile and root
 folder) shows the note “Not fully set up – no requests of this type.” and
 offers no requests.
 
@@ -46,17 +59,19 @@ Good to know:
   address, you have to enter the key again; Tivio says “Please enter the API
   key again for a changed address.”
 - If a stored key cannot be read (for example after the server secret
-  changed), the card shows “Not usable – please enter the API key again.”
-  Until then the service counts as not set up.
-- **Remove connection** deletes the service from Tivio. Titles that are
+  changed), the key field shows “not readable” and “Not usable – please
+  enter the API key again.” Until then the service counts as not set up.
+- **Remove connection** (below the service's name, after a confirmation)
+  deletes the service's address, key and choices from Tivio. Titles that are
   already in Radarr or Sonarr stay there.
 
 ## Who may request
 
-Further down on the same page, **Who may request?** lists every profile of
-every account with a switch **may request**. It is off for all profiles until
-you turn it on. Only profiles with the right see request entries in the
-apps; the switch applies at once.
+The **Rights** tab lists every profile of every account (account · profile)
+with a switch **may request**. It is off for all profiles until you turn it
+on. Only profiles with the right see request entries in the apps; the switch
+applies at once, without saving. On a phone each profile is a block of its
+own, one below the other.
 
 A profile with the right gets the managed Tivio add-on even if no source is
 assigned to it, as long as at least one service is set up.

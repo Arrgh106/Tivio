@@ -1400,6 +1400,7 @@
      screens the setting fields (keys, text, selects) therefore use 16px. */
   @media (pointer: coarse) {
     .setting-row .field-input,
+    .int-key-input,
     .settings-secret {
       font-size: 1rem;
     }
@@ -1492,26 +1493,33 @@
     outline-offset: 2px;
   }
 
-  /* ---- Root's integrations: tabs, "Zugänge", "Standards", "Abweichungen" ---- */
-  .int-tab-badge {
+  /* ---- Tabs of a page (tabs.js; Root's integrations and requests) ---- */
+  /* A badge on a tab: something to look at (amber), or a plain count. */
+  .tab-badge {
     @apply ml-1.5 inline-grid h-5 min-w-5 place-items-center rounded-full bg-warning-bg px-1.5 text-[0.6875rem] font-semibold tabular-nums text-warning;
   }
-  .settings-tab-active .int-tab-badge {
+  .tab-badge-count {
+    @apply bg-fg/8 text-fg/70;
+  }
+  .settings-tab-active .tab-badge {
     @apply bg-bg text-fg;
   }
-  .int-panel {
+  .tab-panel {
     @apply space-y-3;
   }
-  .int-panel[hidden] {
+  .tab-panel[hidden] {
     @apply hidden;
   }
-  /* Without script the three parts are headed; as tabs the tab names them. */
-  .int-panel-title {
+  /* Without script the parts are headed; as tabs the tab names them. */
+  .tab-panel-title {
     @apply text-xs font-semibold uppercase tracking-wide text-quiet;
   }
-  .is-tabbed .int-panel-title {
+  .is-tabbed .tab-panel-title {
     @apply sr-only;
   }
+
+  /* ---- Root's integrations: "Zugänge", "Standards", "Abweichungen" ---- */
+  /* The rows of "Zugänge" also hold the services of Root's requests. */
   .int-hint {
     @apply mt-1 max-w-2xl text-xs leading-relaxed text-muted;
   }
@@ -1544,6 +1552,10 @@
   }
   .int-key-label {
     @apply mb-1.5 text-xs font-semibold text-soft;
+  }
+  /* A plain text field in such a row (the address of a service). */
+  .int-key-input {
+    @apply min-h-9 max-w-md rounded-lg px-3 text-sm;
   }
   .int-key-error {
     @apply -mx-2 rounded-lg bg-danger-bg px-2 py-2;
@@ -1666,6 +1678,69 @@
     }
     .int-deviation-reset {
       @apply order-last col-span-full pt-2 text-left;
+    }
+  }
+
+  /* ---- Root's requests: services ("Dienste") and rights ("Rechte") ---- */
+  /* "Anbindung entfernen": small, below what the service is for, apart
+     from the key's buttons. */
+  .req-delete {
+    @apply mt-3 min-h-8 px-2.5 text-xs;
+  }
+  /* The choices of a service: rows as in a folding card of the
+     integrations, flush with the fields above. */
+  .req-choices {
+    @apply mt-1 border-t border-line-soft;
+  }
+  .req-choices .setting-row {
+    @apply px-0;
+  }
+  .req-choices .setting-row + .setting-row {
+    @apply border-t border-line-soft;
+  }
+  .req-fixed {
+    @apply text-right text-sm font-semibold text-soft;
+    overflow-wrap: anywhere;
+  }
+  .req-fixed-path {
+    @apply font-mono text-[0.8125rem];
+  }
+  /* Rights: who, then the switch; on phones a block per profile (who
+     above, wrapping long addresses; the switch below), so nothing scrolls
+     sideways. */
+  .req-rights td {
+    @apply align-middle;
+  }
+  .req-right-who {
+    @apply min-w-44 text-soft;
+    overflow-wrap: anywhere;
+  }
+  .req-right-hint {
+    @apply mt-1 flex items-center gap-1.5 text-[0.8125rem] font-medium text-warning;
+  }
+  .req-right-switch {
+    @apply whitespace-nowrap text-right;
+  }
+  @media (width < 40rem) {
+    .req-rights,
+    .req-rights thead,
+    .req-rights tbody,
+    .req-rights tr,
+    .req-rights td {
+      @apply block;
+    }
+    .req-rights thead {
+      @apply sr-only;
+    }
+    .req-rights tr {
+      @apply space-y-2 px-4 py-3.5;
+    }
+    .req-rights tbody tr + tr {
+      @apply border-t border-line-soft;
+    }
+    .req-rights .req-right-who,
+    .req-rights .req-right-switch {
+      @apply min-w-0 border-0 p-0 text-left;
     }
   }
 }

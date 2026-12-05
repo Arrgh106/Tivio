@@ -18,27 +18,39 @@ in den Apps nichts.
 
 ## Radarr und Sonarr einrichten
 
-Die Seite hat je eine Karte für **Radarr** und **Sonarr**. Jeder Dienst ist
-unabhängig: Du kannst auch nur einen einrichten.
+Die Seite hat zwei Reiter: **Dienste** und **Rechte**. Der Reiter **Rechte**
+zeigt als Zahl, wie viele Profile anfragen dürfen. Ohne JavaScript stehen
+beide Bereiche untereinander.
+
+Unter **Dienste** hat jeder Dienst eine Zeile: links Logo, Name und wofür er
+da ist (**Radarr** – Filme, **Sonarr** – Serien), rechts seine Felder. Jeder
+Dienst ist unabhängig: Du kannst auch nur einen einrichten.
 
 1. Trage die **Adresse (URL)** des Dienstes ein, zum Beispiel
    `http://radarr:7878` oder `http://sonarr:8989`. Root darf hier eine Adresse
    im Heimnetz angeben; die hier eingetragene Adresse ist die einzige private
    Adresse, die Tivio dafür anspricht.
 2. Trage den **API-Schlüssel** ein (in Radarr bzw. Sonarr unter Einstellungen →
-   Allgemein). Er wird verschlüsselt gespeichert und nie wieder angezeigt.
-   Lässt du das Feld bei einem späteren Speichern leer, bleibt der
-   gespeicherte Schlüssel.
-3. Klicke auf **Verbindung testen**. Bei Erfolg liest Tivio die Auswahl aus dem
-   Dienst und bietet sie an.
-4. Wähle das **Qualitätsprofil** und den **Ordner** für neue Titel. Bei Radarr
-   wählst du zusätzlich **Verfügbar ab** (**angekündigt**, **im Kino** oder
-   **veröffentlicht**; Vorgabe **veröffentlicht**): ab wann Radarr einen Film
-   als verfügbar ansieht und nach ihm sucht.
-5. Klicke auf **Speichern**.
+   Allgemein). Er wird verschlüsselt gespeichert und nie wieder angezeigt:
+   Ein gespeicherter Schlüssel erscheint als Punkte mit seinen letzten vier
+   Zeichen und „hinterlegt“. Mit **Ändern** gibst du einen neuen ein. Einzeln
+   entfernen lässt er sich nicht, weil ein Dienst ohne Schlüssel nicht
+   funktioniert; dafür gibt es **Anbindung entfernen** (siehe unten).
+3. Klicke auf **Verbindung testen**. Das Ergebnis steht neben dem Knopf. Bei
+   Erfolg liest Tivio die Auswahl aus dem Dienst und bietet sie an; vorher
+   zeigen die Zeilen die gespeicherten Werte („Nach dem Test wählbar.“).
+4. Wähle das **Qualitätsprofil** und den **Stammordner** für neue Titel. Bei
+   Radarr wählst du zusätzlich die **Mindestverfügbarkeit** (**angekündigt**,
+   **im Kino** oder **veröffentlicht**; Vorgabe **veröffentlicht**): ab wann
+   Radarr einen Film als verfügbar ansieht und nach ihm sucht.
+5. Sobald etwas geändert ist, erscheint unten die Leiste **Ungespeicherte
+   Einstellungen**. Klicke dort auf **Änderungen speichern**. Gespeichert wird
+   nur der Dienst, an dem du etwas geändert hast (bei Änderungen an beiden
+   beide). Wird einer abgelehnt, zum Beispiel weil der Schlüssel fehlt, wird
+   nichts gespeichert und die Meldung steht beim betroffenen Dienst.
 
 Ein Dienst ohne vollständige Einrichtung (Adresse, Schlüssel, Qualitätsprofil
-und Ordner) zeigt den Hinweis „Nicht vollständig eingerichtet – keine
+und Stammordner) zeigt den Hinweis „Nicht vollständig eingerichtet – keine
 Anfragen dieses Typs.“ und bietet keine Anfragen an.
 
 Gut zu wissen:
@@ -48,25 +60,27 @@ Gut zu wissen:
   Tivio sagt dir „Für eine geänderte Adresse bitte den API-Schlüssel erneut
   eingeben.“
 - Lässt sich ein gespeicherter Schlüssel nicht lesen (zum Beispiel nach einem
-  geänderten Server-Geheimnis), zeigt die Karte „Nicht nutzbar – bitte den
-  API-Schlüssel neu eingeben.“ Bis dahin gilt der Dienst als nicht
-  eingerichtet.
-- **Anbindung entfernen** löscht den Dienst aus Tivio. Titel, die schon in
-  Radarr oder Sonarr liegen, bleiben dort.
+  geänderten Server-Geheimnis), zeigt das Schlüsselfeld „nicht lesbar“ und
+  „Nicht nutzbar – bitte den API-Schlüssel neu eingeben.“ Bis dahin gilt der
+  Dienst als nicht eingerichtet.
+- **Anbindung entfernen** (unter dem Namen des Dienstes, nach einer
+  Rückfrage) löscht Adresse, Schlüssel und Auswahl des Dienstes aus Tivio.
+  Titel, die schon in Radarr oder Sonarr liegen, bleiben dort.
 
 ## Wer darf anfragen
 
-Weiter unten auf derselben Seite listet **Wer darf anfragen?** jedes Profil
-jedes Kontos mit einem Schalter **darf anfragen**. Er ist für alle Profile aus,
-bis du ihn einschaltest. Nur Profile mit dem Recht sehen in den Apps
-Anfrage-Einträge; der Schalter gilt sofort.
+Der Reiter **Rechte** listet jedes Profil jedes Kontos (Konto · Profil) mit
+einem Schalter **darf anfragen**. Er ist für alle Profile aus, bis du ihn
+einschaltest. Nur Profile mit dem Recht sehen in den Apps Anfrage-Einträge;
+der Schalter gilt sofort, ohne Speichern. Auf dem Handy steht jedes Profil
+als eigener Block untereinander.
 
 Ein Profil mit dem Recht bekommt das verwaltete Tivio-Add-on auch ohne
 zugewiesene Quelle, sofern mindestens ein Dienst eingerichtet ist.
 
 Anfrage-Einträge brauchen einen TMDB-Schlüssel (siehe unten). Hat ein Profil
 mit dem Recht keinen und ist auch kein serverweiter Schlüssel gesetzt, steht
-neben ihm „Kein TMDB-Schlüssel – keine Anfrage-Einträge“.
+bei ihm „Kein TMDB-Schlüssel – keine Anfrage-Einträge“.
 
 ## Wie es in den Apps aussieht
 

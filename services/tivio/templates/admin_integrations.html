@@ -1,4 +1,4 @@
-{#- Root's integrations: three tabs (integrations.js; without script anchors,
+{#- Root's integrations: three tabs (tabs.js; without script anchors,
     the three parts one below the other). One form holds "Zugänge" and
     "Standards für Apps"; "Abweichungen" has its own reset forms. Saving and
     resetting go through the bar of unsaved changes; without script (no bar)
@@ -24,17 +24,17 @@
 <p role="status" class="alert-warning">{{ warning }}</p>
 {% endif %}
 
-<nav class="settings-tabs int-tabs" aria-label="{{ t.integrations_tabs_label }}" data-int-tabs>
-  <a href="#zugaenge" class="settings-tab" data-int-tab="zugaenge">{{ t.integrations_tab_access }}</a>
-  <a href="#standards" class="settings-tab" data-int-tab="standards">{{ t.integrations_tab_standards }}</a>
-  <a href="#abweichungen" class="settings-tab" data-int-tab="abweichungen">{{ t.integrations_deviations }}{% if let Some((count, label)) = deviation_badge %}<span class="int-tab-badge" aria-hidden="true" data-deviation-count>{{ count }}</span><span class="sr-only"> ({{ label }})</span>{% endif %}</a>
+<nav class="settings-tabs" aria-label="{{ t.integrations_tabs_label }}" data-tabs>
+  <a href="#zugaenge" class="settings-tab" data-tab="zugaenge">{{ t.integrations_tab_access }}</a>
+  <a href="#standards" class="settings-tab" data-tab="standards">{{ t.integrations_tab_standards }}</a>
+  <a href="#abweichungen" class="settings-tab" data-tab="abweichungen">{{ t.integrations_deviations }}{% if let Some((count, label)) = deviation_badge %}<span class="tab-badge" aria-hidden="true" data-deviation-count>{{ count }}</span><span class="sr-only"> ({{ label }})</span>{% endif %}</a>
 </nav>
 
 <form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off"{% if edited %} data-unsaved-initial="1"{% endif %}>
   <input type="hidden" name="csrf" value="{{ csrf }}">
 
-  <section id="zugaenge" class="int-panel" aria-labelledby="zugaenge-title" data-int-panel>
-    <h2 id="zugaenge-title" class="int-panel-title">{{ t.integrations_tab_access }}</h2>
+  <section id="zugaenge" class="tab-panel" aria-labelledby="zugaenge-title" data-tab-panel>
+    <h2 id="zugaenge-title" class="tab-panel-title">{{ t.integrations_tab_access }}</h2>
     <div class="int-access">
       {% for group in access %}
       <div class="int-access-row" data-access>
@@ -68,8 +68,8 @@
     <p class="int-hint">{{ t.integrations_access_hint }}</p>
   </section>
 
-  <section id="standards" class="int-panel" aria-labelledby="standards-title" data-int-panel>
-    <h2 id="standards-title" class="int-panel-title">{{ t.integrations_tab_standards }}</h2>
+  <section id="standards" class="tab-panel" aria-labelledby="standards-title" data-tab-panel>
+    <h2 id="standards-title" class="tab-panel-title">{{ t.integrations_tab_standards }}</h2>
     <div class="int-cards" data-int-summary-texts data-none="{{ t.integrations_summary_none }}" data-on="{{ t.integrations_summary_on }}" data-off="{{ t.integrations_summary_off }}" data-count="{{ t.integrations_summary_count }}">
       {% for group in standards %}
       <details class="int-card" data-int-card{% if group.open %} open{% endif %}>
@@ -103,10 +103,10 @@
   </noscript>
 </form>
 
-<section id="abweichungen" class="int-panel" aria-labelledby="deviations-title" data-int-panel data-deviations>
+<section id="abweichungen" class="tab-panel" aria-labelledby="deviations-title" data-tab-panel data-deviations>
   <div class="flex flex-wrap items-end justify-between gap-3">
     <div class="min-w-0 max-w-2xl">
-      <h2 id="deviations-title" class="int-panel-title">{{ t.integrations_deviations }}</h2>
+      <h2 id="deviations-title" class="tab-panel-title">{{ t.integrations_deviations }}</h2>
       <p class="int-hint">{{ t.integrations_deviations_intro }}</p>
     </div>
     {% if !dialogs.is_empty() %}
@@ -184,4 +184,5 @@
 </div>
 </div>
 <script src="{{ static_prefix }}/settings-form.js?v={{ asset_version }}" defer></script>
+<script src="{{ static_prefix }}/tabs.js?v={{ asset_version }}" defer></script>
 <script src="{{ static_prefix }}/integrations.js?v={{ asset_version }}" defer></script>
