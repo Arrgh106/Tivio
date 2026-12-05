@@ -115,5 +115,13 @@ Den Menüpunkt **Services** gibt es nicht mehr (ein altes Lesezeichen auf
 MDBList, Anime Skip und IntroDB kommen vom Server: Root legt sie einmal für
 alle Profile fest, siehe
 [Integrationen](/Tivio/de/guides/administration/#integrationen). Die Werte
-eines einzelnen Profils änderst du in der App; Tivio lässt den eigenen Wert
-dieses Profils dann in Ruhe.
+eines einzelnen Profils änderst du in der App oder hier; es gilt, was zuletzt
+geändert wurde. Speichert Root die Integrationen neu, überschreibt das die
+festgelegten Werte.
+
+### Einstellungsseiten
+
+Wenn die App gespeichert hat, während die Seite offen war, wendet Tivio nur
+deine geänderten Werte auf den neuen Stand an und speichert sie. Die Meldung
+lautet „Zwischenzeitliche Änderungen aus der App wurden beibehalten.“ Nach
+drei vergeblichen Versuchen meldet die Seite den Konflikt wie bisher.

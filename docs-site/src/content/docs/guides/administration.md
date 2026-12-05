@@ -198,37 +198,29 @@ item, which every profile had to maintain on its own.
 - **Saving.** As soon as something is changed, the bar of unsaved changes
   appears at the bottom with **Save changes** and **Reset**; the page head has no
   buttons. Without JavaScript the form has its own **Save** button.
-- **When Tivio distributes.** At startup, then every 60 seconds and right
-  after saving, Tivio writes the standards into all profiles of all
-  accounts. New profiles and new devices get the standards after their first
-  sync with the app. The app picks them up on its next sync.
-- **Own changes stay.** When a profile changed a value in its app, Tivio
-  never overwrites it, not even when Root saves again later. A value follows
-  the standard, and changes with it, when it equals the current standard or
-  the value Tivio last distributed to the device. An empty value or the
-  app's default only follows until Tivio has
-  distributed that setting to the device; an earlier standard only until
-  Tivio has distributed the new one. Both still follow for ten minutes after
-  distributing, in case the app writes back its old state. When someone then
-  turns TMDB off in the app, for example, it stays off.
-- **Keys.** When a profile lacks the key (for example after reinstalling the
-  app), Tivio puts the standard key back. Only a *different* key counts as
-  the profile's own. When Root deletes the central key, Tivio removes it from
-  all profiles that got it from Tivio. Whoever wants no key turns the
-  integration off.
+- **Saving overwrites.** When saving, Tivio writes the values and keys that
+  are set into **all** profiles of all accounts and overwrites what was
+  there. Afterwards, whatever was changed last applies, in the app or here.
+  Tivio never turns a value back in the background, even if an app changes
+  it later; only a new save by Root overwrites it again. New profiles and
+  new devices get the current state. **App** (not set) never writes
+  anything. If an app happens to be writing itself while Root saves, Tivio
+  catches the value up in the next round (within a minute).
+- **Keys.** Root puts a key into all profiles. When Root removes it, Tivio
+  removes it only in profiles that still hold the key Root distributed last;
+  a different key stays. Whoever wants no key turns the integration off.
+- **Nothing changes on update.** Tivio writes values and keys only once Root
+  saves.
 
 ### Deviations
 
-Under **Differences** the page shows per integration how many profiles have
-an own change (“3 profiles differ”), expandable to account, profile and the
-values concerned. **Reset to defaults** replaces one profile's own values
-with the standards; **Reset all to defaults** does so for all differing
-profiles (after a
-confirmation). The profiles follow the standards again afterwards.
-
-On first use there is no record yet: existing profiles with own values count
-as deviating and are not overwritten; empty values and the apps' defaults
-get the standard.
+Under **Differences** the page shows per integration which profiles are
+currently set differently from the standards (“3 profiles differ”),
+expandable to account, profile and the values concerned. This is only a
+view. **Reset to defaults** is a new change by Root for that profile and
+overwrites its values; **Reset all to defaults** does so for all differing
+profiles (after a confirmation). Keys that Root removed and a profile then
+entered again itself are not removed again by a reset.
 
 ### TVDB
 

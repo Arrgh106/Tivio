@@ -112,5 +112,13 @@ There is no **Services** menu item any more (an old bookmark of
 MDBList, Anime Skip and IntroDB come from the server: Root sets them once for
 all profiles, see
 [Integrations](/Tivio/guides/administration/#integrations). You change a
-single profile's values in the app; Tivio then keeps that profile's own
-value.
+single profile's values in the app or here; whatever was changed last
+applies. When Root saves the integrations again, that overwrites the values
+that are set.
+
+### Settings pages
+
+If the app saved while the page was open, Tivio applies only the values you
+changed to the fresh state and saves them. The message reads "Changes made
+in the app in the meantime were kept." After three failed attempts the page
+reports the conflict as before.
