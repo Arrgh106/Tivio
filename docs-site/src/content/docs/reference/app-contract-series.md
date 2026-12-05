@@ -1,0 +1,176 @@
+---
+title: App contract for series
+description: The exact interface between the Tivio add-on and an app for series — meta, episode ids, stream requests, watched sync and attribution.
+---
+
+This page is the contract an app (or any Stremio-compatible client) follows to
+show **Tivio's episode list** of a series and to play exactly the episode it
+shows. It needs a TVDB access stored by Root; see
+[Series episode lists](/Tivio/guides/sources/#series-episode-lists).
+
+## Manifest
+
+The add-on manifest at `/addon/{key}/manifest.json` lists
+
+```json
+"resources": ["stream", {"name": "meta", "types": ["series"], "idPrefixes": ["tt", "tvdb:"]}],
+"idPrefixes": ["tt", "tmdb:", "tvdb:"]
+```
+
+and `series` among the types. The manifest is the same for every key, even
+without a TVDB access, because apps cache it.
+
+## Meta endpoint
+
+`GET /addon/{key}/meta/series/{id}.json`, where `{id}` is `tt…` (IMDb) or
+`tvdb:<series id>`. Any other id, another type or an unknown key gives 404
+without details.
+
+**404** is also the answer when Root stored no TVDB access, when TVDB fails
+and after **4 seconds**. The app must then fall back to its next `meta` add-on
+(for example Cinemeta) without an error.
+
+### Answer
+
+`{"meta": {...}}` with
+
+- `id` (as requested), `type` (`series`), `name`, `description`, `poster`,
+  `background`, `releaseInfo`, `genres`, `runtime` (a string such as
+  `"44 min"`, the median of the episodes). `logo` only if the central TMDB key
+  of Root is set and TMDB has one. Empty fields are left out, never `null`.
+  Tivio does **not** send `imdbRating`.
+- `videos[]`, one entry per episode, sorted by season and episode:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Fixed episode id, see below. Always use this one. |
+| `title` | Episode title (Root's TMDB language default, else German; English where TVDB lacks it; `Episode N` if TVDB has no title). |
+| `season`, `episode` | Display numbers in the order of the series (aired, DVD or absolute). Season 0 only if TVDB has specials in that order. |
+| `released` | ISO time, `1997-07-27T00:00:00.000Z`. |
+| `overview`, `thumbnail`, `runtime` | Optional. `runtime` is whole minutes (integer). |
+| `available` | `true` if the episode exists in one of the **profile's own** sources (Jellyfin, Plex, Xtream). Computed per profile and cached, so it may be a few hours old. |
+| `tvdb_id` | TVDB episode id. |
+| `aired_season`, `aired_episode` | Position in TVDB's aired (`default`) order. **Optional**: absent for episodes TVDB lists only in DVD or absolute order (such as `7497869`). Trakt then uses `tvdb_id`. |
+
+- `behaviorHints.tivio`:
+
+```json
+{"order": "aired|dvd|absolute", "order_source": "auto|admin",
+ "attribution": "Daten von TheTVDB.com", "attribution_url": "https://thetvdb.com"}
+```
+
+### Example (Stargate SG-1, DVD order, 3 of 21 episodes)
+
+```json
+{
+  "meta": {
+    "id": "tt0118480",
+    "type": "series",
+    "name": "Stargate – Kommando SG-1",
+    "description": "Ein Team.",
+    "poster": "https://artworks.thetvdb.com/banners/posters/72449-1.jpg",
+    "background": "https://artworks.thetvdb.com/banners/fanart/72449-1.jpg",
+    "releaseInfo": "1997",
+    "genres": ["Science Fiction"],
+    "runtime": "44 min",
+    "videos": [
+      {"id": "tt0118480:tvdb:7497869", "title": "Das Tor zum Universum", "season": 1, "episode": 1,
+       "released": "1997-07-27T00:00:00.000Z", "overview": "Colonel O'Neill kehrt durch das Sternentor zurück.",
+       "thumbnail": "https://artworks.thetvdb.com/banners/episodes/72449/7497869.jpg", "runtime": 97,
+       "available": true, "tvdb_id": 7497869},
+      {"id": "tt0118480:tvdb:85752", "title": "Der Feind in seinem Körper", "season": 1, "episode": 2,
+       "released": "1997-08-01T00:00:00.000Z", "overview": "Kawalsky trägt einen Goa'uld in sich.",
+       "thumbnail": "https://artworks.thetvdb.com/banners/episodes/72449/85752.jpg", "runtime": 44,
+       "available": true, "tvdb_id": 85752, "aired_season": 1, "aired_episode": 3},
+      {"id": "tt0118480:tvdb:85753", "title": "Emancipation", "season": 1, "episode": 3,
+       "released": "1997-08-08T00:00:00.000Z", "overview": "Carter is kidnapped.",
+       "thumbnail": "https://artworks.thetvdb.com/banners/episodes/72449/85753.jpg", "runtime": 44,
+       "available": false, "tvdb_id": 85753, "aired_season": 1, "aired_episode": 4}
+    ],
+    "behaviorHints": {"tivio": {"order": "dvd", "order_source": "auto",
+      "attribution": "Daten von TheTVDB.com", "attribution_url": "https://thetvdb.com"}}
+  }
+}
+```
+
+The title and overview texts here come from a test fixture. Episode `7497869`
+(the double pilot) exists only in DVD order and has no `aired_*` fields.
+
+## Video id grammar
+
+```
+video id   = series id ":tvdb:" tvdb episode id
+series id  = "tt" digits | "tvdb:" digits
+```
+
+Examples: `tt0118480:tvdb:7497869`, `tvdb:72449:tvdb:7497869`. The series part
+is the id the app asked `meta` for. A video id never changes its meaning with
+the order or the sender.
+
+## Stream ids
+
+- **New:** `GET /addon/{key}/stream/series/{video id}.json`. Tivio resolves the
+  episode in every source in that source's own numbering and lists the hits of
+  all sources together. Jellyfin and Plex match by the TVDB episode id first;
+  Xtream uses TMDB numbers mapped by air date (central TMDB key). If that
+  mapping is unclear or TMDB fails, there is **no** Xtream stream (no stream
+  beats a wrong one); aired numbers are used only when no TMDB mapping is
+  possible at all.
+- Stream pages by video id keep the **request** entries (Sonarr) with aired
+  numbers; for episodes that exist only in DVD or absolute order there are none.
+- **Old:** `tt…:S:E` stays as before and always means the aired order. It is
+  not reinterpreted.
+- Not valid: `tvdb:<series>` without `:tvdb:<episode>`, `tmdb:…:tvdb:…`.
+
+## Watched and progress sync
+
+All functions are called as the signed-in user over the sync API.
+
+- `sync_push_watched_items(p_items jsonb, p_profile_id integer DEFAULT 1)`
+  (also with an additional `p_origin_client_id text`). Item:
+  `{content_id, content_type, title, season, episode, watched_at, video_id?}`.
+  With `video_id` an entry is unique by (`content_id`, `video_id`); without it,
+  by the numbers as before. The numbers of an entry with `video_id` are
+  updated by a later push.
+- `sync_pull_watched_items(p_profile_id integer DEFAULT 1, p_page integer DEFAULT 1, p_page_size integer DEFAULT 100000)`
+  returns `SETOF watched_items`; rows now end with `video_id`.
+- `sync_pull_watched_items_delta`
+  `(p_profile_id integer DEFAULT 1, p_since_event_id bigint DEFAULT 0, p_limit integer DEFAULT 1000)`
+  returns `TABLE(event_id bigint, operation text, content_id text, content_type text, title text, season integer, episode integer, watched_at bigint, video_id text)`.
+- `sync_delete_watched_items(p_keys jsonb, p_profile_id integer DEFAULT 0)`:
+  key `{content_id, season?, episode?, video_id?}`. With `video_id` it
+  deletes exactly that entry. Without it, it deletes by numbers, which also
+  hits entries that carry a `video_id`. New apps should delete with `video_id`.
+- **Progress:** the app stores the video id in the progress entry's
+  `video_id`. When the progress completes (90 %), Tivio creates the watched
+  entry with exactly that id.
+- The account backup contains `video_id` of watched entries; older backups
+  without it restore with `NULL`.
+- Entries of old apps without `video_id` are **not merged** with entries that
+  have one, as numbers of old apps may belong to another order. Both can
+  exist side by side.
+
+The Tivio web pages for progress and watched show title and number from
+Tivio's cached `meta` for entries with a video id.
+
+## Attribution (required)
+
+The app must show the note from `behaviorHints.tivio.attribution`, linked to
+`attribution_url`, on the series page (TheTVDB licence).
+
+## Rules for the app
+
+1. For series, ask Tivio's `meta` before every other `meta` add-on; on 404 or
+   any error, use the next one.
+2. With Tivio's `meta`, do **not** overwrite or add episodes from TMDB. The
+   series header may still be enriched.
+3. Use `video.id` for everything: play, continue watching, progress
+   (`video_id`), watched (`video_id`).
+4. Find the next episode by the order of `videos[]`, not by calculating
+   numbers.
+5. Show `season`/`episode` as given; do not recalculate them.
+6. Show episodes with `available: false` as not available; they can be
+   requested, and the flag may be a few hours old.
+7. Trakt (optional): report an episode by `tvdb_id`, or by `aired_season` and
+   `aired_episode` when present; both are optional.
+8. Show the TheTVDB attribution.

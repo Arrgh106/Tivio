@@ -277,6 +277,25 @@ Schlüssel von Profil 1 desselben Kontos, `TMDB_API_KEY`.
 Das Protokoll kennt dazu `integrations.update` (Root hat gespeichert) und
 `integrations.reset` (Profile zurückgesetzt), ohne Schlüsselinhalte.
 
+## Serien-Reihenfolge
+
+Die Seite **Serien-Reihenfolge** (unter Verwaltung, unterhalb von
+Integrationen) legt fest, in welcher Folgenreihenfolge Tivio eine Serie zeigt:
+Ausstrahlung, DVD oder absolut. Tivio erkennt sie selbst aus der
+Haushaltsbibliothek (siehe
+[Folgenlisten von Serien](/Tivio/de/guides/sources/#folgenlisten-von-serien));
+hier kann Root sie für alle Konten festlegen.
+
+- **Serie suchen** per Name, IMDb-Kennung (`tt…`) oder TVDB-Nummer. Das braucht
+  den TVDB-Zugang unter Integrationen; ohne ihn weist die Seite darauf hin und
+  listet trotzdem die bereits festgelegten Reihenfolgen.
+- Jede Zeile zeigt die **erkannte** oder die **festgelegte** Reihenfolge.
+  Auswahl: **Automatisch**, **Ausstrahlung**, **DVD** oder **Absolut**; es
+  stehen nur Reihenfolgen zur Wahl, die TVDB für die Serie kennt. Gespeichert
+  wird über die Leiste für ungespeicherte Änderungen.
+- **Festgelegte Serien** listet alle fixierten Serien. Eine Änderung gilt sofort
+  für alle Konten; die zwischengespeicherte Folgenliste wird verworfen.
+
 ## Protokoll
 
 **Verwaltung → Protokoll** zeigt alle Änderungen, die neuesten zuerst, mit

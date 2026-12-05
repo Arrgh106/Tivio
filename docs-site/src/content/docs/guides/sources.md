@@ -190,13 +190,49 @@ or absolute order in the source plays the right file.
   carries the TVDB id of another aired episode, Tivio delivers no stream from
   that source rather than a wrong episode.
 - Without a stored key, if the series' episodes in the source carry no TVDB
-  ids, if TVDB is slow or not reachable, and for Xtream and SMB sources, Tivio
+  ids, if TVDB is slow or not reachable, and for Xtream sources, Tivio
   matches by season and episode numbers as before.
 - The TVDB lookup takes about 2 seconds at most and counts into each
   source's usual time limit: a stream list never takes longer overall than
   without TVDB. TVDB's answers are cached (series 7 days, episode lists
   1 day, failures 2 minutes), so later requests hardly wait.
 - The apps are not affected and need no change.
+
+### Series episode lists
+
+With a TVDB access, the Tivio add-on also delivers the **episode list** of a
+series itself (the `meta` resource, see the
+[app contract for series](/Tivio/reference/app-contract-series/)). The list
+holds every episode TVDB knows, in the order of the series, each marked
+**available** or not. Every episode has a fixed id, so the app plays exactly
+the episode it shows.
+
+- **Order detection.** Tivio compares the library of all Jellyfin and Plex
+  sources of the instance (season, episode, TVDB id) with TVDB's orders
+  (aired, DVD, absolute) and takes the one with the most matches; on a tie,
+  or without library matches, the aired order. The result is kept for one day.
+  The order is the same for all accounts.
+- **Set it yourself.** Root can fix the order per series on the page
+  **Administration → Episode order**
+  (see [Administration](/Tivio/guides/administration/#episode-order)). A
+  fixed order beats the detection and applies at once.
+- **Streams.** A request with an episode id is matched in every source in
+  that source's own numbering: Jellyfin and Plex by the TVDB id of the
+  episode, otherwise by the number in the order of that source.
+- **Xtream.** Xtream providers usually number by TMDB. Tivio maps the TVDB
+  episode to the TMDB episode by air date (season lists of TMDB, central TMDB
+  key of Root; ties by position within the day). If TMDB merges two TVDB
+  parts into one episode, both parts point to that one. Aired numbers are
+  used only when no TMDB mapping is possible at all (no central key, TMDB has
+  no such series, season unknown).
+- **Safety rule.** If the mapping is unclear or TMDB fails, there is **no**
+  Xtream stream: no stream beats a wrong one.
+- **Available.** The mark is computed per profile from the profile's own
+  sources (Jellyfin, Plex, Xtream) and may be a few hours old (cached, 6
+  hours; 2 minutes if a source could not be read).
+- Without a TVDB access, with an unknown series, a TVDB error or after 4
+  seconds the add-on answers `meta` with 404, and the app falls back to its
+  next metadata add-on.
 
 ### When new titles show up
 

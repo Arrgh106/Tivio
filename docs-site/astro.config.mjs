@@ -65,7 +65,7 @@ export default defineConfig({
 				{
 					label: 'Reference',
 					translations: { de: 'Referenz' },
-					items: ['reference/configuration', 'reference/architecture', 'reference/security'],
+					items: ['reference/configuration', 'reference/architecture', 'reference/security', 'reference/app-contract-series'],
 				},
 			],
 		}),

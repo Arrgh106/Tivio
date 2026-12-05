@@ -198,14 +198,52 @@ in DVD- oder absoluter Reihenfolge liegt, die richtige Datei.
   angefragten Nummer die TVDB-ID einer anderen ausgestrahlten Folge, liefert
   diese Quelle keinen Stream statt einer falschen Folge.
 - Ohne hinterlegten Schlüssel, wenn die Folgen der Serie in der Quelle keine
-  TVDB-IDs tragen, bei langsamem oder nicht erreichbarem TVDB und bei Xtream-
-  und SMB-Quellen ordnet Tivio wie bisher über Staffel- und Folgennummer zu.
+  TVDB-IDs tragen, bei langsamem oder nicht erreichbarem TVDB und bei Xtream-Quellen
+  ordnet Tivio wie bisher über Staffel- und Folgennummer zu.
 - Die TVDB-Abfrage dauert höchstens etwa 2 Sekunden und zählt zum üblichen
   Zeitlimit jeder Quelle: Eine Streamliste dauert insgesamt nie länger als
   ohne TVDB. Die Antworten von TVDB werden zwischengespeichert (Serien
   7 Tage, Folgenlisten 1 Tag, Fehlschläge 2 Minuten), spätere Anfragen
   warten also kaum.
 - Die Apps sind nicht betroffen und brauchen keine Änderung.
+
+### Folgenlisten von Serien
+
+Mit einem TVDB-Zugang liefert das Tivio-Add-on auch die **Folgenliste** einer
+Serie selbst (die Ressource `meta`, siehe
+[App-Vertrag für Serien](/Tivio/de/reference/app-contract-series/)). Die Liste
+enthält alle Folgen, die TVDB kennt, in der Reihenfolge der Serie, jede mit der
+Kennzeichnung **vorhanden** oder nicht. Jede Folge hat eine feste Kennung, die
+App spielt also genau die Folge, die sie zeigt.
+
+- **Reihenfolge erkennen.** Tivio vergleicht die Bibliothek aller Jellyfin- und
+  Plex-Quellen der Instanz (Staffel, Folge, TVDB-ID) mit den Reihenfolgen von
+  TVDB (Ausstrahlung, DVD, absolut) und nimmt die mit den meisten Treffern; bei
+  Gleichstand oder ohne Bibliothekstreffer die Ausstrahlung. Das Ergebnis gilt
+  einen Tag. Die Reihenfolge ist für alle Konten gleich.
+- **Selbst festlegen.** Root kann die Reihenfolge je Serie auf der Seite
+  **Verwaltung → Serien-Reihenfolge** festlegen (siehe
+  [Verwaltung](/Tivio/de/guides/administration/#serien-reihenfolge)). Eine
+  Festlegung schlägt die Erkennung und gilt sofort.
+- **Streams.** Eine Anfrage mit Folgenkennung wird in jeder Quelle in deren
+  eigener Zählung gesucht: Jellyfin und Plex über die TVDB-ID der Folge, sonst
+  über die Nummer in der Reihenfolge dieser Quelle.
+- **Xtream.** Xtream-Anbieter zählen meist nach TMDB. Tivio ordnet die
+  TVDB-Folge der TMDB-Folge über das Ausstrahlungsdatum zu (Staffellisten von
+  TMDB, zentraler TMDB-Schlüssel von Root; bei Gleichstand über die Position am
+  Tag). Fasst TMDB zwei TVDB-Teile zu einer Folge zusammen, zeigen beide Teile
+  auf diese eine. Ausstrahlungsnummern gelten nur, wenn gar keine
+  TMDB-Zuordnung möglich ist (kein zentraler Schlüssel, TMDB kennt die Serie
+  nicht, Staffel unbekannt).
+- **Sicherheitsregel.** Ist die Zuordnung unklar oder scheitert TMDB, gibt es
+  **keinen** Xtream-Stream: Kein Stream ist besser als ein falscher.
+- **Vorhanden.** Die Kennzeichnung wird je Profil aus den eigenen Quellen des
+  Profils (Jellyfin, Plex, Xtream) berechnet und kann einige Stunden alt sein
+  (6 Stunden zwischengespeichert, 2 Minuten, wenn eine Quelle nicht lesbar
+  war).
+- Ohne TVDB-Zugang, bei unbekannter Serie, TVDB-Fehler oder nach 4 Sekunden
+  antwortet das Add-on auf `meta` mit 404, und die App weicht auf ihr nächstes
+  Metadaten-Add-on aus.
 
 ### Wann neue Titel erscheinen
 

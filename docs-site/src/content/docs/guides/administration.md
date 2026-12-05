@@ -260,6 +260,23 @@ account, `TMDB_API_KEY`.
 The audit log has `integrations.update` (Root saved) and `integrations.reset`
 (profiles reset) for this, without key contents.
 
+## Episode order
+
+The page **Episode order** (under Administration, below Integrations) decides
+which episode order Tivio shows for a series: aired, DVD or absolute. Tivio
+detects it from the household library by itself (see
+[Series episode lists](/Tivio/guides/sources/#series-episode-lists)); here Root
+can fix it for all accounts.
+
+- **Search** for a series by name, IMDb id (`tt…`) or TVDB id. This needs the
+  TVDB access under Integrations; without it, the page says so and still
+  lists the orders already set.
+- Each row shows the **detected** or the **set** order. Choose **Automatic**,
+  **Aired**, **DVD** or **Absolute**; only orders TVDB knows for the series
+  are offered. Save with the bar of unsaved changes.
+- **Series with a set order** lists every fixed series. A change applies at
+  once to all accounts; the cached episode list is dropped.
+
 ## Audit log
 
 **Administration → Audit log** shows all changes, newest first, with time,

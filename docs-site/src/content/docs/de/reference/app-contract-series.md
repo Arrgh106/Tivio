@@ -1,0 +1,178 @@
+---
+title: App-Vertrag für Serien
+description: Die genaue Schnittstelle zwischen dem Tivio-Add-on und einer App für Serien – meta, Folgenkennung, Stream-Anfragen, Gesehen-Abgleich und Quellenhinweis.
+---
+
+Diese Seite ist der Vertrag, dem eine App (oder jeder Stremio-kompatible Client)
+folgt, um **Tivios Folgenliste** einer Serie zu zeigen und genau die Folge
+abzuspielen, die sie zeigt. Voraussetzung ist ein TVDB-Zugang von Root, siehe
+[Folgenlisten von Serien](/Tivio/de/guides/sources/#folgenlisten-von-serien).
+
+## Manifest
+
+Das Add-on-Manifest unter `/addon/{key}/manifest.json` führt
+
+```json
+"resources": ["stream", {"name": "meta", "types": ["series"], "idPrefixes": ["tt", "tvdb:"]}],
+"idPrefixes": ["tt", "tmdb:", "tvdb:"]
+```
+
+und `series` unter den Typen. Das Manifest ist für jeden Schlüssel gleich, auch
+ohne TVDB-Zugang, weil Apps es zwischenspeichern.
+
+## Meta-Endpunkt
+
+`GET /addon/{key}/meta/series/{id}.json`, wobei `{id}` `tt…` (IMDb) oder
+`tvdb:<Serien-ID>` ist. Jede andere ID, ein anderer Typ oder ein unbekannter
+Schlüssel ergibt 404 ohne Details.
+
+**404** kommt auch, wenn Root keinen TVDB-Zugang hinterlegt hat, wenn TVDB
+ausfällt und nach **4 Sekunden**. Die App muss dann ohne Fehler auf ihr nächstes
+`meta`-Add-on ausweichen (zum Beispiel Cinemeta).
+
+### Antwort
+
+`{"meta": {...}}` mit
+
+- `id` (wie angefragt), `type` (`series`), `name`, `description`, `poster`,
+  `background`, `releaseInfo`, `genres`, `runtime` (Text wie `"44 min"`, Median
+  der Folgen). `logo` nur, wenn der zentrale TMDB-Schlüssel von Root gesetzt ist
+  und TMDB eines kennt. Leere Felder fehlen, es wird nie `null` gesendet. Tivio
+  sendet **kein** `imdbRating`.
+- `videos[]`, eine Folge je Eintrag, sortiert nach Staffel und Folge:
+
+| Feld | Bedeutung |
+| --- | --- |
+| `id` | Feste Folgenkennung, siehe unten. Immer diese verwenden. |
+| `title` | Folgentitel (Roots TMDB-Sprachstandard, sonst Deutsch; Englisch, wo TVDB nichts hat; `Episode N`, wenn TVDB keinen Titel führt). |
+| `season`, `episode` | Anzeigenummern in der Reihenfolge der Serie (Ausstrahlung, DVD oder absolut). Staffel 0 nur, wenn TVDB Specials in dieser Reihenfolge führt. |
+| `released` | ISO-Zeit, `1997-07-27T00:00:00.000Z`. |
+| `overview`, `thumbnail`, `runtime` | Optional. `runtime` in ganzen Minuten (Zahl). |
+| `available` | `true`, wenn die Folge in einer der **eigenen** Quellen des Profils (Jellyfin, Plex, Xtream) vorhanden ist. Wird je Profil berechnet und zwischengespeichert, kann also einige Stunden alt sein. |
+| `tvdb_id` | TVDB-Folgen-ID. |
+| `aired_season`, `aired_episode` | Position in TVDBs Ausstrahlungsreihenfolge (`default`). **Optional**: fehlt bei Folgen, die TVDB nur in DVD- oder absoluter Reihenfolge führt (etwa `7497869`). Trakt nimmt dann `tvdb_id`. |
+
+- `behaviorHints.tivio`:
+
+```json
+{"order": "aired|dvd|absolute", "order_source": "auto|admin",
+ "attribution": "Daten von TheTVDB.com", "attribution_url": "https://thetvdb.com"}
+```
+
+### Beispiel (Stargate SG-1, DVD-Reihenfolge, 3 von 21 Folgen)
+
+```json
+{
+  "meta": {
+    "id": "tt0118480",
+    "type": "series",
+    "name": "Stargate – Kommando SG-1",
+    "description": "Ein Team.",
+    "poster": "https://artworks.thetvdb.com/banners/posters/72449-1.jpg",
+    "background": "https://artworks.thetvdb.com/banners/fanart/72449-1.jpg",
+    "releaseInfo": "1997",
+    "genres": ["Science Fiction"],
+    "runtime": "44 min",
+    "videos": [
+      {"id": "tt0118480:tvdb:7497869", "title": "Das Tor zum Universum", "season": 1, "episode": 1,
+       "released": "1997-07-27T00:00:00.000Z", "overview": "Colonel O'Neill kehrt durch das Sternentor zurück.",
+       "thumbnail": "https://artworks.thetvdb.com/banners/episodes/72449/7497869.jpg", "runtime": 97,
+       "available": true, "tvdb_id": 7497869},
+      {"id": "tt0118480:tvdb:85752", "title": "Der Feind in seinem Körper", "season": 1, "episode": 2,
+       "released": "1997-08-01T00:00:00.000Z", "overview": "Kawalsky trägt einen Goa'uld in sich.",
+       "thumbnail": "https://artworks.thetvdb.com/banners/episodes/72449/85752.jpg", "runtime": 44,
+       "available": true, "tvdb_id": 85752, "aired_season": 1, "aired_episode": 3},
+      {"id": "tt0118480:tvdb:85753", "title": "Emancipation", "season": 1, "episode": 3,
+       "released": "1997-08-08T00:00:00.000Z", "overview": "Carter is kidnapped.",
+       "thumbnail": "https://artworks.thetvdb.com/banners/episodes/72449/85753.jpg", "runtime": 44,
+       "available": false, "tvdb_id": 85753, "aired_season": 1, "aired_episode": 4}
+    ],
+    "behaviorHints": {"tivio": {"order": "dvd", "order_source": "auto",
+      "attribution": "Daten von TheTVDB.com", "attribution_url": "https://thetvdb.com"}}
+  }
+}
+```
+
+Titel und Beschreibungen stammen aus einer Testvorlage. Die Folge `7497869`
+(der Doppel-Pilotfilm) gibt es nur in der DVD-Reihenfolge, sie hat keine
+`aired_*`-Felder.
+
+## Grammatik der Folgenkennung
+
+```
+Folgenkennung = Serienkennung ":tvdb:" TVDB-Folgen-ID
+Serienkennung = "tt" Ziffern | "tvdb:" Ziffern
+```
+
+Beispiele: `tt0118480:tvdb:7497869`, `tvdb:72449:tvdb:7497869`. Der Serienteil ist
+die ID, mit der die App `meta` gefragt hat. Eine Folgenkennung ändert ihre
+Bedeutung nie, weder mit der Reihenfolge noch mit dem Absender.
+
+## Stream-IDs
+
+- **Neu:** `GET /addon/{key}/stream/series/{Folgenkennung}.json`. Tivio sucht die
+  Folge in jeder Quelle in deren eigener Zählung und zeigt die Treffer aller
+  Quellen gemeinsam. Jellyfin und Plex ordnen zuerst über die TVDB-Folgen-ID zu;
+  Xtream nutzt TMDB-Nummern, die über das Ausstrahlungsdatum zugeordnet werden
+  (zentraler TMDB-Schlüssel). Ist diese Zuordnung unklar oder scheitert TMDB,
+  gibt es **keinen** Xtream-Stream (kein Stream ist besser als ein falscher);
+  Ausstrahlungsnummern gelten nur, wenn gar keine TMDB-Zuordnung möglich ist.
+- Streamseiten mit Folgenkennung behalten die **Anfrage**-Einträge (Sonarr) mit
+  Ausstrahlungsnummern; für Folgen, die es nur in DVD- oder absoluter
+  Reihenfolge gibt, entfallen sie.
+- **Alt:** `tt…:S:E` bleibt wie bisher und bedeutet immer Ausstrahlung. Es wird
+  nicht umgedeutet.
+- Nicht gültig: `tvdb:<Serie>` ohne `:tvdb:<Folge>`, `tmdb:…:tvdb:…`.
+
+## Gesehen- und Fortschritt-Abgleich
+
+Alle Funktionen ruft die App als angemeldeter Benutzer über die Sync-Schnittstelle auf.
+
+- `sync_push_watched_items(p_items jsonb, p_profile_id integer DEFAULT 1)`
+  (auch mit zusätzlichem `p_origin_client_id text`). Eintrag:
+  `{content_id, content_type, title, season, episode, watched_at, video_id?}`.
+  Mit `video_id` ist ein Eintrag über (`content_id`, `video_id`) eindeutig, ohne
+  wie bisher über die Nummern. Die Nummern eines Eintrags mit `video_id` werden
+  von einem späteren Push aktualisiert.
+- `sync_pull_watched_items(p_profile_id integer DEFAULT 1, p_page integer DEFAULT 1, p_page_size integer DEFAULT 100000)`
+  liefert `SETOF watched_items`; die Zeilen enden jetzt mit `video_id`.
+- `sync_pull_watched_items_delta`
+  `(p_profile_id integer DEFAULT 1, p_since_event_id bigint DEFAULT 0, p_limit integer DEFAULT 1000)`
+  liefert `TABLE(event_id bigint, operation text, content_id text, content_type text, title text, season integer, episode integer, watched_at bigint, video_id text)`.
+- `sync_delete_watched_items(p_keys jsonb, p_profile_id integer DEFAULT 0)`:
+  Schlüssel `{content_id, season?, episode?, video_id?}`. Mit `video_id` wird
+  genau dieser Eintrag gelöscht. Ohne wird nach Nummern gelöscht, das trifft
+  auch Einträge mit `video_id`. Neue Apps sollten mit `video_id` löschen.
+- **Fortschritt:** Die App speichert die Folgenkennung im `video_id` des
+  Fortschritts. Schließt der Fortschritt ab (90 %), legt Tivio den
+  Gesehen-Eintrag mit genau dieser Kennung an.
+- Die Kontosicherung enthält `video_id` der Gesehen-Einträge; ältere Sicherungen
+  ohne das Feld werden mit `NULL` wiederhergestellt.
+- Einträge alter Apps ohne `video_id` werden **nicht** mit Einträgen mit
+  `video_id` zusammengeführt, denn die Nummern alter Apps können zu einer
+  anderen Reihenfolge gehören. Beide können nebeneinander bestehen.
+
+Die Web-Seiten Fortschritt und Gesehen von Tivio zeigen bei Einträgen mit
+Folgenkennung Titel und Nummer aus Tivios zwischengespeichertem `meta`.
+
+## Quellenhinweis (Pflicht)
+
+Die App muss den Hinweis aus `behaviorHints.tivio.attribution` mit Link auf
+`attribution_url` auf der Serienseite anzeigen (Lizenz von TheTVDB).
+
+## Regeln für die App
+
+1. Für Serien zuerst Tivios `meta` fragen, vor allen anderen `meta`-Add-ons; bei
+   404 oder jedem Fehler das nächste nehmen.
+2. Bei Tivios `meta` Folgen **nicht** mit TMDB überschreiben oder ergänzen. Der
+   Serienkopf darf weiter angereichert werden.
+3. Überall `video.id` verwenden: Abspielen, Weiterschauen, Fortschritt
+   (`video_id`), Gesehen (`video_id`).
+4. Die nächste Folge über die Reihenfolge in `videos[]` finden, nicht über
+   Nummernrechnung.
+5. `season`/`episode` wie geliefert anzeigen, nicht neu berechnen.
+6. Folgen mit `available: false` als nicht vorhanden zeigen; sie lassen sich
+   anfragen, und die Kennzeichnung kann einige Stunden alt sein.
+7. Trakt (optional): Folge über `tvdb_id` melden, oder über `aired_season` und
+   `aired_episode`, wenn vorhanden; beide sind optional.
+8. Den Hinweis auf TheTVDB anzeigen.
