@@ -449,14 +449,15 @@ pub async fn run_once(db: &PgPool, secret: &[u8; 32]) -> Result<Report, Error> {
 
 /// Delivers the standards again to one profile (`Some((user, profile))`)
 /// or to all (`None`), like a new Root change: every value and key that
-/// differs is replaced by the standard.
+/// differs is replaced by the standard. Keys Root removed are not removed
+/// again ([`store::reset_versions_for`]).
 pub async fn reset(
     db: &PgPool,
     secret: &[u8; 32],
     user: Option<(Uuid, i16)>,
 ) -> Result<Report, Error> {
     let _turn = lock_rounds().await;
-    store::reset_versions_for(db, user, None).await?;
+    store::reset_versions_for(db, user, None, None).await?;
     round(db, secret, user).await
 }
 

@@ -233,22 +233,34 @@ pub async fn save_key_in(
 
 /// "Auf Standard zurücksetzen": forgets what was delivered to `profile`
 /// (`None`: every profile of every account), so the next round delivers
-/// the current standards there again as a new Root change. `only` limits
-/// it to these setting ids (on every device) and key providers; `None`:
-/// every value and key.
+/// the current standards there again as a new Root change. `settings`
+/// limits it to these setting ids (on every device), `keys` to these key
+/// providers; `None`: every one.
+///
+/// Keys Root removed are never reset: a removed key is no standard, and a
+/// profile that entered it again on purpose keeps it (the tombstone stays
+/// delivered there).
 pub async fn reset_versions_for(
     db: &PgPool,
     profile: Option<(Uuid, i16)>,
-    only: Option<&[String]>,
+    settings: Option<&[String]>,
+    keys: Option<&[String]>,
 ) -> Result<(), Error> {
     sqlx::query(
-        "DELETE FROM tivio.integration_delivered
-          WHERE ($1::uuid IS NULL OR (user_id = $1 AND profile_id = $2))
-            AND ($3::text[] IS NULL OR setting_id = ANY($3))",
+        "DELETE FROM tivio.integration_delivered d
+          WHERE ($1::uuid IS NULL OR (d.user_id = $1 AND d.profile_id = $2))
+            AND CASE WHEN d.platform = 'keys'
+                     THEN ($4::text[] IS NULL OR d.setting_id = ANY($4))
+                          AND NOT EXISTS (
+                              SELECT 1 FROM tivio.integration_standard_keys k
+                               WHERE k.provider = d.setting_id AND k.removed)
+                     ELSE $3::text[] IS NULL OR d.setting_id = ANY($3)
+                END",
     )
     .bind(profile.map(|(user, _)| user))
     .bind(profile.map(|(_, index)| i32::from(index)))
-    .bind(only)
+    .bind(settings)
+    .bind(keys)
     .execute(db)
     .await?;
     Ok(())

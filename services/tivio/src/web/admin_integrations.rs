@@ -1,8 +1,15 @@
 //! Root's page "Integrationen" under `/manage/verwaltung/integrationen`: the
 //! standards of the integrations (TMDB, MDBList, Anime Skip, IntroDB) that
 //! Tivio hands out to every profile of every account
-//! ([`crate::integrations`]), the profiles keeping own values and putting
-//! them back on the standards.
+//! ([`crate::integrations`]), the profiles set differently right now and
+//! putting the standards on them again.
+//!
+//! "Wer zuletzt ändert, gewinnt": saving overwrites the values and keys set
+//! here in every profile; whatever an app changes afterwards stays until
+//! Root changes that value again. Saving writes only Tivio's own tables
+//! (the reconciler distributes), so the page has no conflict with an app
+//! to resolve; a device state an app wrote meanwhile shows as a warning
+//! and is retried in the next round.
 //!
 //! The page has three tabs (`tabs.js`; without script they are
 //! anchors and all three parts are shown one below the other): "Zugänge"
@@ -29,8 +36,9 @@
 //! stored, stores values and keys ([`store`]), writes the audit entry
 //! (values, and per key only `set` / `removed`) and runs a round
 //! ([`reconcile::run_once`]); the page then says what it handed out.
-//! Resetting (one profile or all, each behind a confirmation dialog) runs
-//! [`reconcile::reset`]. Root only ([`Admin`]): `404` for user sessions.
+//! Resetting (one profile or all, each behind a confirmation dialog) is a
+//! new Root change for these profiles: [`reconcile::reset`] delivers the
+//! standards again (keys Root removed excepted) and reports like saving. Root only ([`Admin`]): `404` for user sessions.
 //!
 //! The row TVDB is not from `services.json`: its API key and PIN are
 //! Tivio's own ([`tivio_keys`], never handed out), saved in the same
@@ -557,7 +565,8 @@ fn tvdb_row(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> AccessR
 // Differences
 // ---------------------------------------------------------------------------
 
-/// One profile keeping own values: a row of the table per integration.
+/// One profile set differently right now: a row of the table per
+/// integration.
 struct DeviationRow {
     account: String,
     profile: String,
@@ -566,10 +575,10 @@ struct DeviationRow {
     dialog: String,
 }
 
-/// The own values of a profile in one integration.
+/// The differing values of a profile in one integration.
 struct DeviationLine {
     integration: &'static str,
-    /// The labels of its own values, joined.
+    /// The labels of its differing values, joined.
     values: String,
     /// `<user>:<profile>`.
     target: String,
@@ -595,8 +604,8 @@ fn profile_name(t: &'static Texts, d: &Deviation) -> String {
     }
 }
 
-/// The profiles keeping own values, each with the integrations it differs
-/// in (in the order of the groups), and the confirmation dialogs.
+/// The profiles set differently right now, each with the integrations it
+/// differs in (in the order of the groups), and the confirmation dialogs.
 fn deviation_rows(
     list: &[Deviation],
     t: &'static Texts,

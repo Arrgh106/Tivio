@@ -742,9 +742,16 @@ async fn deviations_and_reset() {
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    assert!(location.unwrap().starts_with(PAGE));
+    let location = location.unwrap();
+    assert!(location.starts_with(PAGE), "{location}");
     assert_eq!(ctx.tv_language(a, 2).await, Some(json!("de")));
     assert_eq!(ctx.tv_language(b, 1).await, Some(json!("fr")));
+    // The page reports it like a save.
+    let (_, html, _) = send(&ctx.app, ctx.root.get(&location)).await;
+    assert!(
+        html.contains("Auf Standard zurückgesetzt: 1 Einstellungsstände geändert"),
+        "{location}"
+    );
     let html = ctx.page().await;
     let section = &html[html.find("data-deviations").unwrap()..];
     assert!(!section.contains(&email_a));
@@ -777,6 +784,68 @@ async fn deviations_and_reset() {
     assert_eq!(resets.len(), 2, "{resets:?}");
     assert_eq!(resets[0].1, format!("profile:{a}:2"));
     assert_eq!(resets[1].1, "integrations");
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn texts_say_last_change_wins() {
+    let Some(ctx) = setup("texts_say_last_change_wins").await else {
+        return;
+    };
+    // A differing profile, so the reset dialogs are on the page too.
+    let (user, _) = ctx.user().await;
+    ctx.app_tv(user, 1, &tv(&[(LANG, json!("en"))])).await;
+    let (status, _, _) = ctx.save(&[("f:tmdb_language", "de")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    ctx.app_tv(user, 1, &tv(&[(LANG, json!("it"))])).await;
+
+    let de = ctx.page().await;
+    let (status, en, _) = send(
+        &ctx.app,
+        Request::get(PAGE)
+            .header(header::COOKIE, &ctx.root.cookie)
+            .header(header::ACCEPT_LANGUAGE, "en")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{en}");
+    assert!(de.contains(r#"popovertarget="reset-all""#), "{de}");
+    let last = "danach gilt, was zuletzt geändert wurde – in der App oder hier";
+    // Intro and both hints.
+    assert_eq!(de.matches(last).count(), 3, "{de}");
+    assert!(
+        de.contains("Danach gilt wieder, was zuletzt geändert wurde"),
+        "{de}"
+    );
+    assert!(de.contains("gerade anders eingestellt"), "{de}");
+    assert!(de.contains("neue Änderung von hier"), "{de}");
+    for old in [
+        "eigene Anpassung",
+        "eigener Anpassung",
+        "eigenen Werte",
+        "überschreibt nie",
+        "unangetastet",
+        "folgt es wieder",
+        "folgen sie wieder",
+    ] {
+        assert!(!de.contains(old), "{old}");
+    }
+    assert_eq!(
+        en.matches("whatever was changed last applies").count(),
+        3,
+        "{en}"
+    );
+    assert!(en.contains("currently set differently"), "{en}");
+    for old in [
+        "own changes",
+        "own values",
+        "never overwrites",
+        "leaves these values alone",
+        "follows the defaults again",
+    ] {
+        assert!(!en.contains(old), "{old}");
+    }
     ctx.done().await;
 }
 

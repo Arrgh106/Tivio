@@ -710,6 +710,44 @@ async fn root_removes_key_deletes_only_distributed() {
 }
 
 #[tokio::test]
+async fn reset_keeps_key_root_removed() {
+    let _turn = TURN.lock().await;
+    let Some(db) = setup("reset_keeps_key_root_removed").await else {
+        return;
+    };
+    let user = db.user().await;
+    db.push(user, 1, "tv", &tv(&[(LANG, json!("en"))])).await;
+    db.standards(&[("tmdb_language", Some(json!("de")))]).await;
+    db.standard_key("introdb", "api_key", Some("ik-1")).await;
+    db.run().await;
+    db.standard_key("introdb", "api_key", None).await;
+    db.run().await;
+    assert_eq!(db.key(user, 1, "introdb").await, None);
+    // The profile enters the removed key again on purpose, and changes the
+    // language.
+    db.set_key(user, 1, "introdb", "api_key", "ik-1").await;
+    db.app_sets(user, 1, Platform::Tv, LANG, json!("it")).await;
+
+    // Resetting puts the standards back, but a removed key is no standard:
+    // it is not removed a second time.
+    reconcile::reset(&db.pool, &KEY, Some((user, 1)))
+        .await
+        .unwrap();
+    let blob = db.blob(user, 1, "tv").await.unwrap();
+    assert_eq!(value_at(Platform::Tv, &blob, LANG), Some(json!("de")));
+    assert_eq!(
+        db.key(user, 1, "introdb").await,
+        Some(json!({"api_key": "ik-1"}))
+    );
+    reconcile::reset(&db.pool, &KEY, None).await.unwrap();
+    assert_eq!(
+        db.key(user, 1, "introdb").await,
+        Some(json!({"api_key": "ik-1"}))
+    );
+    db.done().await;
+}
+
+#[tokio::test]
 async fn unreadable_standard_key_is_not_delivered() {
     let _turn = TURN.lock().await;
     let Some(db) = setup("unreadable_standard_key_is_not_delivered").await else {
@@ -1197,51 +1235,74 @@ async fn reset_versions_for_forgets_deliveries() {
     };
     const LANG: &str = "tmdb_language";
     const ENABLED: &str = "tmdb_enabled";
+    // A key Root removed (tombstone): never reset.
+    db.standard_key("introdb", "api_key", Some("ik-1")).await;
+    db.standard_key("introdb", "api_key", None).await;
     let (a, b) = (db.user().await, db.user().await);
     db.profile(a, 2, "Zwei").await;
     for (user, profile) in [(a, 1), (a, 2), (b, 1)] {
         db.deliver(user, profile, "tv", LANG).await;
         db.deliver(user, profile, "mobile", ENABLED).await;
         db.deliver(user, profile, "keys", "tmdb").await;
+        db.deliver(user, profile, "keys", "introdb").await;
     }
 
-    // One profile, one setting (on every device).
-    store::reset_versions_for(&db.pool, Some((a, 1)), Some(&[LANG.to_owned()]))
+    // One profile, one setting (on every device); keys untouched.
+    store::reset_versions_for(&db.pool, Some((a, 1)), Some(&[LANG.to_owned()]), Some(&[]))
         .await
         .unwrap();
     assert_eq!(
         db.delivered(a).await,
         [
+            "1/keys/introdb".to_owned(),
             "1/keys/tmdb".to_owned(),
             format!("1/mobile/{ENABLED}"),
+            "2/keys/introdb".to_owned(),
             "2/keys/tmdb".to_owned(),
             format!("2/mobile/{ENABLED}"),
             format!("2/tv/{LANG}"),
         ]
     );
-    // One profile, everything (values and keys).
-    store::reset_versions_for(&db.pool, Some((a, 1)), None)
+    // One profile, everything (values and keys, not the removed key).
+    store::reset_versions_for(&db.pool, Some((a, 1)), None, None)
         .await
         .unwrap();
     assert_eq!(
         db.delivered(a).await,
         [
+            "1/keys/introdb".to_owned(),
+            "2/keys/introdb".to_owned(),
             "2/keys/tmdb".to_owned(),
             format!("2/mobile/{ENABLED}"),
             format!("2/tv/{LANG}"),
         ]
     );
-    // Every profile, one key.
-    store::reset_versions_for(&db.pool, None, Some(&["tmdb".to_owned()]))
-        .await
-        .unwrap();
+    // Every profile, one key (named explicitly, the removed one too); no
+    // settings.
+    store::reset_versions_for(
+        &db.pool,
+        None,
+        Some(&[]),
+        Some(&["tmdb".to_owned(), "introdb".to_owned()]),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         db.delivered(a).await,
-        [format!("2/mobile/{ENABLED}"), format!("2/tv/{LANG}")]
+        [
+            "1/keys/introdb".to_owned(),
+            "2/keys/introdb".to_owned(),
+            format!("2/mobile/{ENABLED}"),
+            format!("2/tv/{LANG}"),
+        ]
     );
     assert_eq!(
         db.delivered(b).await,
-        [format!("1/mobile/{ENABLED}"), format!("1/tv/{LANG}")]
+        [
+            "1/keys/introdb".to_owned(),
+            format!("1/mobile/{ENABLED}"),
+            format!("1/tv/{LANG}"),
+        ]
     );
     db.done().await;
 }
