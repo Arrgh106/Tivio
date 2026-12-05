@@ -696,12 +696,20 @@ async fn cold_meta_with_slow_detection_marks_available() {
     let (status, body) = meta(&s.app, &s.key, SG1_IMDB).await;
     let elapsed = started.elapsed();
     set_tvdb_key(&s.pool, None).await;
+    // Counted in the fallback order: kept as briefly as that order, not
+    // the 6 h of a settled one (the list follows the detected order soon).
+    let profile = ProfileRef {
+        user_id: s.owner,
+        profile_index: 1,
+    };
+    let kept = available_cached_for(SG1, profile);
     forget_key(&SeriesKey::Imdb(SG1_IMDB.into()));
     tivio::series_order::forget(SG1);
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["meta"]["behaviorHints"]["tivio"]["order"], "aired");
     assert_eq!(available(&body), vec![ENEMY]);
     assert!(elapsed < Duration::from_millis(4500), "{elapsed:?}");
+    assert!(kept.is_some_and(|d| d <= FAILURE_TTL), "{kept:?}");
 }
 
 /// No TVDB access stored: 404, TVDB is not asked (the app falls back to

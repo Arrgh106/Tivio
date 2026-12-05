@@ -700,6 +700,9 @@ async fn available_until(
     let (library, mut complete) =
         profile_library(state, &assignments, tvdb_series, imdb, deadline).await;
     complete &= loaded;
+    // A set counted in the fallback order of an incomplete detection is
+    // kept only as briefly as that order (its numbers may be another order's).
+    complete &= order.complete;
     let creds = crate::addon::tvdb_credentials(state).await;
     let mut ids = HashSet::new();
     let mut lists: HashMap<Order, Option<Vec<Episode>>> = HashMap::new();
