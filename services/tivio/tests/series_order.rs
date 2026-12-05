@@ -513,3 +513,103 @@ async fn fresh_stored_detection_needs_no_requests() {
     assert!(jelly.received_requests().await.unwrap().is_empty());
     reset(&state.db, SERIES).await;
 }
+
+/// A server that answers every request with an error.
+async fn dead_server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn add_plex(pool: &PgPool, owner: db::UserId, server: &MockServer) -> Source {
+    add_source(
+        pool,
+        owner,
+        SourceType::Plex,
+        server,
+        AccessCredential::Plex { token: "PT".into() },
+    )
+    .await
+}
+
+async fn add_jellyfin(pool: &PgPool, owner: db::UserId, server: &MockServer) -> Source {
+    add_source(
+        pool,
+        owner,
+        SourceType::Jellyfin,
+        server,
+        AccessCredential::Jellyfin {
+            user_id: "u1".into(),
+            token: "JT".into(),
+        },
+    )
+    .await
+}
+
+/// A dead source does not veto: the healthy DVD source decides and, with
+/// nothing stored, the result is stored; the dead source has no entry.
+#[tokio::test]
+async fn dead_source_does_not_block_detection() {
+    const SERIES: u64 = 9_200_006;
+    let Some(url) = common::db_url("dead_source_does_not_block_detection") else {
+        return;
+    };
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(SERIES).await;
+    let state = detection_setup(&url, SERIES, &tvdb).await;
+    let (owner, _) = common::create_user(&url).await;
+    let dead = dead_server().await;
+    let sd = add_plex(&state.db, owner, &dead).await;
+    let healthy = plex(SERIES, &[(1, 1, 7497869), (1, 2, 85752)]).await;
+    let sh = add_plex(&state.db, owner, &healthy).await;
+
+    let e = effective(&state, SERIES, None).await;
+    set_tvdb_key(&state.db, None).await;
+    assert_eq!((e.order, e.source), (Order::Dvd, OrderSource::Auto));
+    assert_eq!(e.per_source.get(&sh.id), Some(&Order::Dvd));
+    assert!(!e.per_source.contains_key(&sd.id));
+    assert_eq!(
+        detected_row(&state.db, SERIES).await.0.as_deref(),
+        Some("dvd")
+    );
+    reset(&state.db, SERIES).await;
+}
+
+/// With a dead source, a result that differs from the stored order is not
+/// taken (it may come from part of the library) and is not requested from
+/// the dead source again within minutes.
+#[tokio::test]
+async fn dead_source_and_differing_result_keep_stored() {
+    const SERIES: u64 = 9_200_007;
+    let Some(url) = common::db_url("dead_source_and_differing_result_keep_stored") else {
+        return;
+    };
+    let _keys = TVDB_KEYS.lock().await;
+    let tvdb = tvdb_server(SERIES).await;
+    let state = detection_setup(&url, SERIES, &tvdb).await;
+    let (owner, _) = common::create_user(&url).await;
+    let dead = dead_server().await;
+    add_plex(&state.db, owner, &dead).await;
+    let healthy = jellyfin(SERIES, &[(1, 1, 100), (1, 2, 101), (1, 3, 85752)]).await;
+    add_jellyfin(&state.db, owner, &healthy).await;
+    store_detected(&state.db, SERIES, Order::Dvd, 2).await;
+    let before = detected_row(&state.db, SERIES).await;
+
+    let e = effective(&state, SERIES, None).await;
+    assert_eq!((e.order, e.source), (Order::Dvd, OrderSource::Auto));
+    assert_eq!(detected_row(&state.db, SERIES).await, before);
+    let asked = dead.received_requests().await.unwrap().len();
+    assert!(asked >= 1);
+
+    // Again (memory forgotten): the dead source is skipped, not asked.
+    forget(SERIES);
+    let e = effective(&state, SERIES, None).await;
+    set_tvdb_key(&state.db, None).await;
+    assert_eq!(e.order, Order::Dvd);
+    assert_eq!(dead.received_requests().await.unwrap().len(), asked);
+    assert_eq!(detected_row(&state.db, SERIES).await, before);
+    reset(&state.db, SERIES).await;
+}

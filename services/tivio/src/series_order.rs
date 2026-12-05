@@ -253,7 +253,7 @@ pub async fn effective_until(
             per_source: HashMap::new(),
         });
     }
-    match detect(state, tvdb_series, imdb, deadline).await {
+    match detect(state, tvdb_series, imdb, stored.detected, deadline).await {
         Some(d) => {
             store_detection(&state.db, tvdb_series, d.order).await;
             remember(tvdb_series, d.clone(), DETECTION_TTL);
@@ -288,14 +288,19 @@ async fn store_detection(db: &PgPool, series: u64, order: Order) {
     }
 }
 
-/// Detects the order of a series in every library source; `None` when the
-/// detection is incomplete: no TVDB access, a list of an order TVDB offers
-/// or a source that could not be read in time or at all (a missing order
-/// or series is no failure).
+/// Detects the order of a series in the library sources that answer;
+/// `None` when the detection is incomplete:
+///  - no TVDB access, or a TVDB list fails (also the aired list of a series
+///    TVDB does not know; only a non-aired order of a series whose details
+///    TVDB could not give may be missing);
+///  - sources exist but none answered;
+///  - some source failed and the result differs from the `stored` order
+///    (a result from part of the library must not replace a complete one).
 async fn detect(
     state: &AppState,
     series: u64,
     imdb: Option<&str>,
+    stored: Option<Order>,
     deadline: Instant,
 ) -> Option<Detected> {
     let creds = crate::addon::tvdb_credentials(state).await?;
@@ -326,7 +331,8 @@ async fn detect(
             Err(_) => return None,
         }
     }
-    let sources = library_episodes(state, series, imdb, deadline).await?;
+    let Library { answered, failed } = library_episodes(state, series, imdb, deadline).await?;
+    let sources = answered;
     let mut per_source = HashMap::new();
     let mut biggest: Option<(usize, Order)> = None;
     for (id, lib) in sources.iter().filter(|(_, lib)| !lib.is_empty()) {
@@ -340,54 +346,98 @@ async fn detect(
             biggest = Some((lib.len(), order));
         }
     }
-    Some(Detected {
-        order: biggest.map_or(Order::Aired, |(_, order)| order),
-        per_source,
-    })
+    let order = biggest.map_or(Order::Aired, |(_, order)| order);
+    if failed && stored.is_some_and(|s| s != order) {
+        return None;
+    }
+    Some(Detected { order, per_source })
+}
+
+/// A source that failed is not asked again for this long.
+const SOURCE_FAILURE_TTL: Duration = Duration::from_secs(300);
+
+static FAILED_SOURCES: Mutex<Option<HashMap<Uuid, Instant>>> = Mutex::new(None);
+
+fn source_failed_recently(id: Uuid) -> bool {
+    let mut map = FAILED_SOURCES.lock().unwrap_or_else(|e| e.into_inner());
+    let map = map.get_or_insert_with(HashMap::new);
+    match map.get(&id) {
+        Some(until) if Instant::now() < *until => true,
+        Some(_) => {
+            map.remove(&id);
+            false
+        }
+        None => false,
+    }
+}
+
+fn mark_source_failed(id: Uuid) {
+    let mut map = FAILED_SOURCES.lock().unwrap_or_else(|e| e.into_inner());
+    let map = map.get_or_insert_with(HashMap::new);
+    if map.len() >= MAX_CACHED {
+        map.retain(|_, until| Instant::now() < *until);
+    }
+    map.insert(id, Instant::now() + SOURCE_FAILURE_TTL);
+}
+
+/// What the library sources of the instance gave.
+struct Library {
+    /// The sources that answered, sorted by id (so a tie of sizes is
+    /// stable), with the episodes of the series (none: not in the library).
+    answered: Vec<(Uuid, Vec<LibraryEpisode>)>,
+    /// Some source did not answer (error, time, skipped after a failure).
+    failed: bool,
 }
 
 /// The episodes of the series in every Jellyfin and Plex source of the
-/// instance (sorted by source id, so a tie of sizes is stable); `None` when the sources
-/// cannot be listed or one cannot be read (in time).
+/// instance. A source that fails (error or time) is skipped and not asked
+/// again for [`SOURCE_FAILURE_TTL`]. `None` when the sources cannot be
+/// listed, or sources exist and none answered.
 async fn library_episodes(
     state: &AppState,
     series: u64,
     imdb: Option<&str>,
     deadline: Instant,
-) -> Option<Vec<(Uuid, Vec<LibraryEpisode>)>> {
+) -> Option<Library> {
     let assignments = crate::db::active_assignments(&state.db, &state.config.secret_key)
         .await
         .inspect_err(|_| tracing::warn!(error = "database", "Quellen nicht lesbar"))
         .ok()?;
     let mut seen = std::collections::HashSet::new();
-    let reads = assignments
+    let wanted: Vec<_> = assignments
         .iter()
         .filter(|a| matches!(a.source.kind, SourceType::Jellyfin | SourceType::Plex))
         .filter(|a| seen.insert(a.source.id))
-        .map(|a| async move {
-            let source_id = a.source.id;
-            // A source with unusable stored data never answers: left out.
-            let Ok(Some(provider)) = crate::addon::provider_for(state, a, state.tmdb.scoped(None))
-            else {
-                return Some(None);
-            };
-            let read = provider.series_episodes_with_tvdb(imdb, series);
-            match tokio::time::timeout_at(deadline.into(), read).await {
-                Ok(Ok(list)) => Some(Some((source_id, list))),
-                _ => {
-                    tracing::warn!(%source_id, "Serienreihenfolge: Quelle nicht lesbar");
-                    None
-                }
+        .collect();
+    let reads = wanted.iter().map(|a| async move {
+        let source_id = a.source.id;
+        if source_failed_recently(source_id) {
+            return None;
+        }
+        // A source with unusable stored data never answers.
+        let Ok(Some(provider)) = crate::addon::provider_for(state, a, state.tmdb.scoped(None))
+        else {
+            return None;
+        };
+        let read = provider.series_episodes_with_tvdb(imdb, series);
+        match tokio::time::timeout_at(deadline.into(), read).await {
+            Ok(Ok(list)) => Some((source_id, list)),
+            _ => {
+                tracing::warn!(%source_id, "Serienreihenfolge: Quelle nicht lesbar");
+                mark_source_failed(source_id);
+                None
             }
-        });
-    // One source that cannot be read makes the detection incomplete.
-    let mut out: Vec<_> = futures_util::future::join_all(reads)
+        }
+    });
+    let mut answered: Vec<_> = futures_util::future::join_all(reads)
         .await
-        .into_iter()
-        .collect::<Option<Vec<_>>>()?
         .into_iter()
         .flatten()
         .collect();
-    out.sort_by_key(|(id, _)| *id);
-    Some(out)
+    if answered.is_empty() && !wanted.is_empty() {
+        return None;
+    }
+    answered.sort_by_key(|(id, _)| *id);
+    let failed = answered.len() < wanted.len();
+    Some(Library { answered, failed })
 }
