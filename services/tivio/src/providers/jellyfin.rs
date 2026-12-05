@@ -15,7 +15,10 @@
 //! when that is not clear either and the episode at the numbers carries
 //! the aired-order TVDB id of another episode, the copy gives nothing ([`super::pick_by_tvdb`]). Without TVDB ids in
 //! the library, on an error or past [`super::TVDB_STEP_TIMEOUT`] the
-//! numbers decide as before.
+//! numbers decide as before. A request by fixed episode id
+//! ([`super::ById`]) always reads the light list: the id, else the numbers
+//! in this source's order, else the double episode; its numbers stand in
+//! after an error only when this source's order lists the episode.
 //!
 //! All API calls go to `internal` with the profile's own user token in the
 //! `Authorization` header; stream URLs use `public` and carry `api_key=` because
@@ -438,6 +441,7 @@ impl StreamProvider for Jellyfin {
                 tvdb_aired,
                 tvdb_previous,
                 tvdb_aired_ids,
+                by_id,
             } => {
                 let requested = (*season, *episode);
                 // One limit for the TVDB requests of all library copies.
@@ -455,6 +459,7 @@ impl StreamProvider for Jellyfin {
                             previous: *tvdb_previous,
                             aired_ids: tvdb_aired_ids.as_deref(),
                             requested,
+                            by_id: by_id.as_ref().map(|b| super::IdRules::of(b, requested)),
                         };
                         if let Some(found) =
                             self.episodes_by_tvdb(&series, &wanted, tvdb_deadline).await
@@ -462,6 +467,11 @@ impl StreamProvider for Jellyfin {
                             out.extend(found);
                             continue;
                         }
+                    }
+                    // A request by fixed id without numbers in this
+                    // source's order: the numbers cannot stand in.
+                    if by_id.as_ref().is_some_and(|b| !b.numbered) {
+                        continue;
                     }
                     let r = self
                         .get(

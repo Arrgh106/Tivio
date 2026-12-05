@@ -271,11 +271,38 @@ struct Setup {
     key: String,
     pool: PgPool,
     url: String,
+    owner: db::UserId,
 }
 
 /// The app with TVDB at `tvdb`, TMDB at nothing, SG-1's stored order
 /// forgotten and one profile with a Jellyfin source at `jelly`.
 async fn setup(test: &str, tvdb: &MockServer, jelly: &MockServer) -> Option<Setup> {
+    setup_bare(
+        test,
+        tvdb,
+        "http://127.0.0.1:9/",
+        None,
+        |pool, owner| async move {
+            add_jellyfin(&pool, owner, jelly).await;
+        },
+    )
+    .await
+}
+
+/// The app with TVDB at `tvdb`, TMDB at `tmdb` (with `TMDB_API_KEY`
+/// `fallback`), SG-1's stored order forgotten and one profile with the
+/// sources `add` assigns to it.
+async fn setup_bare<F, Fut>(
+    test: &str,
+    tvdb: &MockServer,
+    tmdb: &str,
+    fallback: Option<&str>,
+    add: F,
+) -> Option<Setup>
+where
+    F: FnOnce(PgPool, db::UserId) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let url = common::db_url(test)?;
     let pool = common::pool(&url).await;
     let mut state = common::state(&url, "http://127.0.0.1:9").await;
@@ -284,8 +311,8 @@ async fn setup(test: &str, tvdb: &MockServer, jelly: &MockServer) -> Option<Setu
         tivio::net::NetPolicy::AllowPrivate,
     ));
     state.tmdb = std::sync::Arc::new(tivio::tmdb::Tmdb::with_base_url(
-        None,
-        "http://127.0.0.1:9/".parse().unwrap(),
+        fallback.map(str::to_owned),
+        tmdb.parse().unwrap(),
         tivio::net::NetPolicy::AllowPrivate,
     ));
     sqlx::query("DELETE FROM tivio.profile_sources")
@@ -300,7 +327,8 @@ async fn setup(test: &str, tvdb: &MockServer, jelly: &MockServer) -> Option<Setu
     tivio::series_order::forget(SG1);
     set_central_language(&pool, None).await;
     let (owner, _) = common::create_user(&url).await;
-    add_jellyfin(&pool, owner, jelly).await;
+    // The add-on key comes with the first assigned source.
+    add(pool.clone(), owner).await;
     let key = addon_key(
         &pool,
         ProfileRef {
@@ -314,10 +342,27 @@ async fn setup(test: &str, tvdb: &MockServer, jelly: &MockServer) -> Option<Setu
         key,
         pool,
         url,
+        owner,
     })
 }
 
 async fn add_jellyfin(pool: &PgPool, owner: db::UserId, server: &MockServer) -> Source {
+    let credential = AccessCredential::Jellyfin {
+        user_id: "u1".into(),
+        token: "JT".into(),
+    };
+    add_source(pool, owner, server, SourceType::Jellyfin, &credential).await
+}
+
+/// A source of `kind` at `server`, assigned to profile 1 of `owner`
+/// through an access with `credential`.
+async fn add_source(
+    pool: &PgPool,
+    owner: db::UserId,
+    server: &MockServer,
+    kind: SourceType,
+    credential: &AccessCredential,
+) -> Source {
     let actor = Actor::User(owner);
     let source = db::create_source(
         pool,
@@ -325,7 +370,7 @@ async fn add_jellyfin(pool: &PgPool, owner: db::UserId, server: &MockServer) -> 
         &actor,
         Some(owner),
         NewSource {
-            kind: SourceType::Jellyfin,
+            kind,
             name: format!("quelle-{}", uuid::Uuid::new_v4()),
             internal_url: Some(server.uri()),
             home_url: None,
@@ -336,11 +381,7 @@ async fn add_jellyfin(pool: &PgPool, owner: db::UserId, server: &MockServer) -> 
     )
     .await
     .unwrap();
-    let credential = AccessCredential::Jellyfin {
-        user_id: "u1".into(),
-        token: "JT".into(),
-    };
-    let access = db::create_access(pool, &KEY, &actor, source.id, "zugang", &credential)
+    let access = db::create_access(pool, &KEY, &actor, source.id, "zugang", credential)
         .await
         .unwrap();
     db::grant_access(pool, &actor, access, owner).await.unwrap();
@@ -820,4 +861,296 @@ async fn meta_stored_order_counts_id_less_episodes() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["meta"]["behaviorHints"]["tivio"]["order"], "dvd");
     assert_eq!(available(&body), vec![85753]);
+}
+
+// --- Streams by fixed episode id -----------------------------------------
+
+/// One playable episode of a library: season, number, TVDB id, premiere
+/// date, minutes, file name (also the item id).
+type Playable = (u32, u32, Option<u64>, &'static str, u64, &'static str);
+
+/// A Jellyfin holding SG-1 with playable `episodes`: the light list, the
+/// season list and every episode's detail carry date, length and file.
+async fn jellyfin_files(episodes: &[Playable]) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("includeItemTypes", "Movie,Series"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items": [
+            {"Id": "ser1", "Type": "Series",
+             "ProviderIds": {"Tvdb": SG1.to_string(), "Imdb": SG1_IMDB}}
+        ]})))
+        .mount(&server)
+        .await;
+    let item = |(s, n, id, premiere, minutes, file): &Playable| {
+        let ids = id.map_or(json!({}), |id| json!({"Tvdb": id.to_string()}));
+        json!({"Id": file, "Type": "Episode", "ParentIndexNumber": s, "IndexNumber": n,
+               "ProviderIds": ids, "PremiereDate": premiere,
+               "RunTimeTicks": minutes * 600_000_000,
+               "MediaSources": [{"Id": file, "Path": format!("/data/{file}.mkv"),
+                                 "MediaStreams": []}]})
+    };
+    let items: Vec<Value> = episodes.iter().map(item).collect();
+    Mock::given(method("GET"))
+        .and(path("/Shows/ser1/Episodes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items": items})))
+        .mount(&server)
+        .await;
+    for e in episodes {
+        Mock::given(method("GET"))
+            .and(path("/Items"))
+            .and(query_param("ids", e.5))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items": [item(e)]})))
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+/// `GET /addon/{key}/stream/series/{id}.json`: the file names of the
+/// streams (Xtream has none: the last part of the URL), sorted.
+async fn stream_files(app: &Router, key: &str, id: &str) -> Vec<String> {
+    let req = Request::builder()
+        .uri(format!("/addon/{key}/stream/series/{id}.json"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    let mut files: Vec<String> = body["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| match s["behaviorHints"]["filename"].as_str() {
+            Some(f) => f.to_owned(),
+            None => s["url"]
+                .as_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .to_owned(),
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Two libraries in different orders: A numbers SG-1 like the DVDs with
+/// TVDB ids (the pilot one double episode), B like the broadcast without
+/// any ids (the pilot in two parts). Every fixed id finds its episode in
+/// each library that has it, by id in A and by aired numbers in B; the
+/// DVD-only double record is not in B.
+#[tokio::test]
+async fn two_sources_both_resolve() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let dvd = jellyfin_files(&[
+        (
+            1,
+            1,
+            Some(PILOT_DVD),
+            "1997-07-26T22:00:00.0000000Z",
+            97,
+            "a1",
+        ),
+        (1, 2, Some(ENEMY), "1997-07-31T22:00:00.0000000Z", 44, "a2"),
+        (1, 3, Some(85753), "1997-08-07T22:00:00.0000000Z", 44, "a3"),
+    ])
+    .await;
+    let aired = jellyfin_files(&[
+        (1, 1, None, "1997-07-27T00:00:00.0000000Z", 47, "b1"),
+        (1, 2, None, "1997-07-27T00:00:00.0000000Z", 47, "b2"),
+        (1, 3, None, "1997-08-01T00:00:00.0000000Z", 44, "b3"),
+    ])
+    .await;
+    let Some(s) = setup("two_sources_both_resolve", &tvdb, &dvd).await else {
+        return;
+    };
+    add_jellyfin(&s.pool, s.owner, &aired).await;
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let (status, _) = meta(&s.app, &s.key, SG1_IMDB).await;
+    let enemy = stream_files(&s.app, &s.key, "tt0118480:tvdb:85752").await;
+    let pilot = stream_files(&s.app, &s.key, "tt0118480:tvdb:7497869").await;
+    let part_2 = stream_files(&s.app, &s.key, "tt0118480:tvdb:85751").await;
+    let by_tvdb_key = stream_files(&s.app, &s.key, "tvdb:72449:tvdb:85753").await;
+    // The old form stays aired order (Step A): S1E3 is "The Enemy Within".
+    let aired_form = stream_files(&s.app, &s.key, "tt0118480:1:3").await;
+    set_tvdb_key(&s.pool, None).await;
+    tivio::series_order::forget(SG1);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(enemy, ["a2.mkv", "b3.mkv"]);
+    assert_eq!(pilot, ["a1.mkv"]);
+    assert_eq!(part_2, ["a1.mkv", "b2.mkv"]);
+    assert_eq!(by_tvdb_key, ["a3.mkv"]);
+    assert_eq!(aired_form, ["a2.mkv", "b3.mkv"]);
+}
+
+/// Without TVDB access a fixed id still finds the episode carrying it; a
+/// library without ids gives nothing (no numbers to go by).
+#[tokio::test]
+async fn by_id_without_tvdb_access_only_by_id() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let dvd = jellyfin_files(&[
+        (
+            1,
+            1,
+            Some(PILOT_DVD),
+            "1997-07-26T22:00:00.0000000Z",
+            97,
+            "a1",
+        ),
+        (1, 2, Some(ENEMY), "1997-07-31T22:00:00.0000000Z", 44, "a2"),
+    ])
+    .await;
+    let bare = jellyfin_files(&[(1, 3, None, "1997-08-01T00:00:00.0000000Z", 44, "b3")]).await;
+    let Some(s) = setup("by_id_without_tvdb_access_only_by_id", &tvdb, &dvd).await else {
+        return;
+    };
+    add_jellyfin(&s.pool, s.owner, &bare).await;
+    set_tvdb_key(&s.pool, None).await;
+    let enemy = stream_files(&s.app, &s.key, "tt0118480:tvdb:85752").await;
+    assert_eq!(enemy, ["a2.mkv"]);
+    assert!(tvdb.received_requests().await.unwrap().is_empty());
+}
+
+/// An Xtream source of SG-1 (TMDB 4629) numbering season 1 like TMDB:
+/// the pilot one episode (9001), then 9002, 9003, 9004.
+async fn xtream_sg1() -> MockServer {
+    let server = MockServer::start().await;
+    let api = |action: &str| {
+        Mock::given(method("GET"))
+            .and(path("/player_api.php"))
+            .and(query_param("action", action))
+    };
+    api("get_vod_streams")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    api("get_series")
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!([{"series_id": 70, "name": "SG-1", "tmdb": "4629"}])),
+        )
+        .mount(&server)
+        .await;
+    let eps: Vec<Value> = (1..=4)
+        .map(|n| json!({"id": 9000 + n, "episode_num": n, "container_extension": "mkv"}))
+        .collect();
+    api("get_series_info")
+        .and(query_param("series_id", "70"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"episodes": {"1": eps}})))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// TMDB knowing SG-1 as 4629: season 1 with the pilot as one episode.
+async fn tmdb_sg1() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/find/{SG1_IMDB}")))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"tv_results": [{"id": 4629}]})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/4629/season/1"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"episodes": [
+                {"episode_number": 1, "air_date": "1997-07-27"},
+                {"episode_number": 2, "air_date": "1997-08-01"},
+                {"episode_number": 3, "air_date": "1997-08-08"}
+            ]})),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn add_xtream(pool: &PgPool, owner: db::UserId, server: &MockServer) {
+    let credential = AccessCredential::Xtream {
+        username: "uschi".into(),
+        password: "p4ss".into(),
+    };
+    add_source(pool, owner, server, SourceType::Xtream, &credential).await;
+}
+
+async fn set_central_tmdb_key(pool: &PgPool, key: Option<&str>) {
+    tivio::integrations::store::save_key(pool, &KEY, "tmdb", "api_key", key)
+        .await
+        .unwrap();
+}
+
+/// With Root's TMDB key Xtream gets TMDB's numbers by air date: both parts
+/// of the pilot play TMDB's one pilot episode, "The Enemy Within" (aired
+/// S1E3) TMDB's S1E2; the meta counts Xtream's episodes as available.
+#[tokio::test]
+async fn by_id_maps_through_tmdb_dates() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let tmdb = tmdb_sg1().await;
+    let xtream = xtream_sg1().await;
+    let tmdb_url = format!("{}/", tmdb.uri());
+    let add = |pool: PgPool, owner| async move { add_xtream(&pool, owner, &xtream).await };
+    let Some(s) = setup_bare("by_id_maps_through_tmdb_dates", &tvdb, &tmdb_url, None, add).await
+    else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    set_central_tmdb_key(&s.pool, Some("central-key")).await;
+    let part_1 = stream_files(&s.app, &s.key, "tt0118480:tvdb:85750").await;
+    let part_2 = stream_files(&s.app, &s.key, "tt0118480:tvdb:85751").await;
+    let enemy = stream_files(&s.app, &s.key, "tt0118480:tvdb:85752").await;
+    let (status, body) = meta(&s.app, &s.key, SG1_IMDB).await;
+    set_central_tmdb_key(&s.pool, None).await;
+    set_tvdb_key(&s.pool, None).await;
+    tivio::series_order::forget(SG1);
+    assert_eq!(part_1, ["9001.mkv"]);
+    assert_eq!(part_2, ["9001.mkv"]);
+    assert_eq!(enemy, ["9002.mkv"]);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(available(&body), vec![PILOT_1, PILOT_2, ENEMY, 85753]);
+}
+
+/// Without Root's TMDB key there is no TMDB mapping: Xtream gets the aired
+/// numbers ("The Enemy Within" is aired S1E3).
+#[tokio::test]
+async fn by_id_without_tmdb_uses_aired_numbers() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let tmdb = tmdb_sg1().await;
+    let xtream = xtream_sg1().await;
+    let tmdb_url = format!("{}/", tmdb.uri());
+    // `TMDB_API_KEY` lets Xtream find the series, it is no central key.
+    let Some(s) = setup_bare(
+        "by_id_without_tmdb_uses_aired_numbers",
+        &tvdb,
+        &tmdb_url,
+        Some("env-key"),
+        |pool: PgPool, owner| async move { add_xtream(&pool, owner, &xtream).await },
+    )
+    .await
+    else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    set_central_tmdb_key(&s.pool, None).await;
+    let part_2 = stream_files(&s.app, &s.key, "tt0118480:tvdb:85751").await;
+    let enemy = stream_files(&s.app, &s.key, "tt0118480:tvdb:85752").await;
+    set_tvdb_key(&s.pool, None).await;
+    tivio::series_order::forget(SG1);
+    assert_eq!(part_2, ["9002.mkv"]);
+    assert_eq!(enemy, ["9003.mkv"]);
+    let seasons = tmdb
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().contains("/season/"))
+        .count();
+    assert_eq!(seasons, 0);
 }

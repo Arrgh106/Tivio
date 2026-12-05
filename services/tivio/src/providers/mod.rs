@@ -65,12 +65,14 @@ pub enum MediaRef {
         tmdb: Option<u64>,
         season: u32,
         episode: u32,
-        /// TVDB's id of the series, when the search could resolve it (never
-        /// part of a request id, see [`crate::addon::search_sources`]).
+        /// TVDB's id of the series, when the search could resolve it (part
+        /// of a request id only as `tvdb:<series>:tvdb:<episode>`, see
+        /// [`crate::addon::search_sources`]).
         tvdb_series: Option<u64>,
         /// TVDB's id of the episode `season`/`episode` in aired order, when
-        /// the search could resolve it: Jellyfin and Plex prefer the episode
-        /// with this id over the numbers.
+        /// the search could resolve it, or the requested one of a request
+        /// by fixed id ([`ById`]): Jellyfin and Plex prefer the episode with
+        /// this id over the numbers.
         tvdb_episode: Option<u64>,
         /// TVDB's air date (`YYYY-MM-DD`) of that episode, when known:
         /// without an episode carrying the id, Jellyfin and Plex look for
@@ -84,7 +86,27 @@ pub enum MediaRef {
         /// The ids of all episodes of the series in aired order, sorted
         /// (see [`crate::tvdb_match::TvdbIds::aired_ids`]).
         tvdb_aired_ids: Option<std::sync::Arc<[u64]>>,
+        /// A request by the fixed episode id of Tivio's `meta`
+        /// (`<series>:tvdb:<episode>`, see [`ById`]); `None` for numbers.
+        by_id: Option<ById>,
     },
+}
+
+/// A request by the fixed episode id `<series>:tvdb:<episode>`
+/// (`tvdb_episode`): the episode carrying that TVDB id wins; without one
+/// the numbers count in the order of the source asked (the add-on sets
+/// `season`/`episode` per source, see [`crate::addon::search_sources`]),
+/// then Step A's double-episode rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ById {
+    /// `season`/`episode` hold the episode's numbers in the order this
+    /// source counts in; `false` while unresolved or when that order does
+    /// not list the episode (then the numbers never decide).
+    pub numbered: bool,
+    /// The TVDB ids of all episodes of the series (aired order and the
+    /// source's order), sorted; `None` when unknown: then any other TVDB
+    /// id at the numbers counts as another episode's.
+    pub series_ids: Option<std::sync::Arc<[u64]>>,
 }
 
 /// One playable version of an item on a media server.
@@ -221,6 +243,26 @@ pub(crate) struct TvdbWanted<'a> {
     pub aired_ids: Option<&'a [u64]>,
     /// Season and episode of the request.
     pub requested: (u32, u32),
+    /// The rules of a request by fixed id ([`ById`]); `None` for numbers.
+    pub by_id: Option<IdRules<'a>>,
+}
+
+/// What a request by fixed id knows for one source ([`ById`]).
+pub(crate) struct IdRules<'a> {
+    /// The episode's numbers in the order of the source, if listed there.
+    pub at: Option<(u32, u32)>,
+    /// All TVDB ids of the series, sorted (if known).
+    pub series_ids: Option<&'a [u64]>,
+}
+
+impl<'a> IdRules<'a> {
+    /// The rules of `by_id` for a request at `requested` (the source's numbers).
+    pub(crate) fn of(by_id: &'a ById, requested: (u32, u32)) -> Self {
+        IdRules {
+            at: by_id.numbered.then_some(requested),
+            series_ids: by_id.series_ids.as_deref(),
+        }
+    }
 }
 
 /// One episode of a series as a source lists it (all seasons).
@@ -269,6 +311,8 @@ pub(crate) enum TvdbPick {
 /// 4. Else the numbers, unless the episode at the requested numbers
 ///    carries the aired-order TVDB id of another episode (any id when the
 ///    aired ids are unknown): then [`TvdbPick::Nothing`].
+///
+/// A request by fixed id ([`TvdbWanted::by_id`]) goes by [`pick_by_id`].
 pub(crate) async fn pick_by_tvdb<F, Fut>(
     list: &[ListedEpisode<'_>],
     wanted: &TvdbWanted<'_>,
@@ -278,6 +322,9 @@ where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<Vec<StreamCandidate>>>,
 {
+    if let Some(rules) = &wanted.by_id {
+        return pick_by_id(list, wanted, rules, details).await;
+    }
     let by_id: Vec<&ListedEpisode> = list
         .iter()
         .filter(|e| e.tvdb == Some(wanted.tvdb))
@@ -300,36 +347,121 @@ where
     if !list.iter().any(|e| e.tvdb.is_some()) {
         return Ok(TvdbPick::Numbers);
     }
-    let is_aired_id = |id: u64| {
-        wanted
-            .aired_ids
-            .is_none_or(|ids| ids.binary_search(&id).is_ok())
-    };
-    if let (Some(day), Some(previous)) = (wanted.aired.and_then(day), wanted.previous) {
-        let mut near_day = list.iter().filter(|e| {
-            e.aired
-                .and_then(self::day)
-                .is_some_and(|d| within_a_day(d, day))
-        });
-        if let (Some(e), None) = (near_day.next(), near_day.next())
-            && e.tvdb.is_some_and(|id| id == previous || !is_aired_id(id))
-            && is_double_length(e, list)
-        {
-            let candidates = details(e.key.to_owned()).await?;
-            if !candidates.is_empty() {
-                return Ok(TvdbPick::ByDate(candidates, (e.season, e.episode)));
-            }
-        }
+    if let Some(pick) = double_by_date(list, wanted, &details).await? {
+        return Ok(pick);
     }
     let (season, episode) = wanted.requested;
     let other_id = list.iter().any(|e| {
-        e.season == Some(season) && e.episode == Some(episode) && e.tvdb.is_some_and(is_aired_id)
+        e.season == Some(season)
+            && e.episode == Some(episode)
+            && e.tvdb.is_some_and(|id| is_aired_id(wanted, id))
     });
     Ok(if other_id {
         TvdbPick::Nothing
     } else {
         TvdbPick::Numbers
     })
+}
+
+/// Whether `id` is an aired-order id of the series (any id when the aired
+/// ids are unknown).
+fn is_aired_id(wanted: &TvdbWanted, id: u64) -> bool {
+    wanted
+        .aired_ids
+        .is_none_or(|ids| ids.binary_search(&id).is_ok())
+}
+
+/// Step 3 of [`pick_by_tvdb`]: the double episode holding both parts, by
+/// TVDB's air date and its length; `None` when it is not clear.
+async fn double_by_date<F, Fut>(
+    list: &[ListedEpisode<'_>],
+    wanted: &TvdbWanted<'_>,
+    details: &F,
+) -> anyhow::Result<Option<TvdbPick>>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<StreamCandidate>>>,
+{
+    let (Some(day), Some(previous)) = (wanted.aired.and_then(day), wanted.previous) else {
+        return Ok(None);
+    };
+    let mut near_day = list.iter().filter(|e| {
+        e.aired
+            .and_then(self::day)
+            .is_some_and(|d| within_a_day(d, day))
+    });
+    if let (Some(e), None) = (near_day.next(), near_day.next())
+        && e.tvdb
+            .is_some_and(|id| id == previous || !is_aired_id(wanted, id))
+        && is_double_length(e, list)
+    {
+        let candidates = details(e.key.to_owned()).await?;
+        if !candidates.is_empty() {
+            return Ok(Some(TvdbPick::ByDate(candidates, (e.season, e.episode))));
+        }
+    }
+    Ok(None)
+}
+
+/// Picks the episode of a request by fixed id ([`ById`], spec "Festlegungen
+/// nach Builder-Check" 1) from the episode list of one library copy:
+///
+/// (a) Episodes carrying the TVDB id: their candidates (several for broken
+///     metadata, all of them).
+/// (b) Else the episode at the numbers of the source's order
+///     ([`IdRules::at`]), unless it carries another TVDB id of the series
+///     (any other id when the series' ids are unknown).
+/// (c) Else the double episode of [`pick_by_tvdb`]'s step 3; else
+///     [`TvdbPick::Nothing`] (never [`TvdbPick::Numbers`]: a missing stream
+///     beats a wrong episode).
+async fn pick_by_id<F, Fut>(
+    list: &[ListedEpisode<'_>],
+    wanted: &TvdbWanted<'_>,
+    rules: &IdRules<'_>,
+    details: F,
+) -> anyhow::Result<TvdbPick>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<StreamCandidate>>>,
+{
+    let (mut out, mut numbers) = (Vec::new(), Vec::new());
+    for e in list.iter().filter(|e| e.tvdb == Some(wanted.tvdb)) {
+        let candidates = details(e.key.to_owned()).await?;
+        if !candidates.is_empty() {
+            numbers.push((e.season, e.episode));
+        }
+        out.extend(candidates);
+    }
+    if !out.is_empty() {
+        return Ok(TvdbPick::ById(out, numbers));
+    }
+    if let Some((season, episode)) = rules.at {
+        let free = |id: Option<u64>| match id {
+            None => true,
+            Some(id) => {
+                id != wanted.tvdb
+                    && rules
+                        .series_ids
+                        .is_some_and(|ids| ids.binary_search(&id).is_err())
+            }
+        };
+        let at_numbers = list
+            .iter()
+            .filter(|e| e.season == Some(season) && e.episode == Some(episode) && free(e.tvdb));
+        for e in at_numbers {
+            let candidates = details(e.key.to_owned()).await?;
+            if !candidates.is_empty() {
+                numbers.push((e.season, e.episode));
+            }
+            out.extend(candidates);
+        }
+        if !out.is_empty() {
+            return Ok(TvdbPick::ById(out, numbers));
+        }
+    }
+    Ok(double_by_date(list, wanted, &details)
+        .await?
+        .unwrap_or(TvdbPick::Nothing))
 }
 
 /// The outcome of the TVDB step of one library copy (`step`: within the
@@ -358,7 +490,7 @@ pub(crate) fn settle_tvdb(
             tracing::debug!(
                 provider,
                 "Folge S{season}E{episode} über TVDB nicht eindeutig zuzuordnen, \
-                 die Folge mit dieser Nummer ist eine andere: kein Stream aus dieser Quelle"
+                 die Folge mit dieser Nummer ist eine andere oder fehlt: kein Stream aus dieser Quelle"
             );
             Some(Vec::new())
         }
@@ -405,7 +537,7 @@ fn median(mut values: Vec<u64>) -> Option<f64> {
 
 /// The date part (`YYYY-MM-DD`) of an air date such as `1997-07-27` or
 /// `1997-07-26T22:00:00.0000000Z` (the time is ignored).
-fn day(date: &str) -> Option<jiff::civil::Date> {
+pub(crate) fn day(date: &str) -> Option<jiff::civil::Date> {
     let day = date.trim().get(..10)?;
     let b = day.as_bytes();
     let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
@@ -417,7 +549,7 @@ fn day(date: &str) -> Option<jiff::civil::Date> {
 
 /// Whether `a` is `b` or a day before or after it (a source storing local
 /// midnight as UTC shows the day before).
-fn within_a_day(a: jiff::civil::Date, b: jiff::civil::Date) -> bool {
+pub(crate) fn within_a_day(a: jiff::civil::Date, b: jiff::civil::Date) -> bool {
     let after = b.yesterday().map_or(true, |y| a >= y);
     let before = b.tomorrow().map_or(true, |t| a <= t);
     after && before
@@ -448,6 +580,19 @@ pub trait StreamProvider: Send + Sync {
         _imdb: Option<&str>,
         _tvdb_series: u64,
     ) -> anyhow::Result<Vec<LibraryEpisode>> {
+        Ok(Vec::new())
+    }
+    /// The `(season, episode)` numbers of the playable episodes of a
+    /// series in the provider's own counting, found by the IMDb or TMDB id
+    /// (all copies, each number once). Empty when the source does not have
+    /// the series, and for providers that are not counted this way (only
+    /// Xtream is: its numbers usually are TMDB's). Serves `available` in
+    /// the meta ([`crate::series_meta`]).
+    async fn episode_numbers(
+        &self,
+        _imdb: Option<&str>,
+        _tmdb: Option<u64>,
+    ) -> anyhow::Result<Vec<(u32, u32)>> {
         Ok(Vec::new())
     }
 }

@@ -7,6 +7,9 @@
 //! first access, then every 6 h in the background"; titles without a usable
 //! TMDB id (a positive integer) are left out. A movie lookup is then free;
 //! an episode lookup is one `get_series_info` request per matching series.
+//! A request by fixed episode id ([`super::ById`]) comes with the
+//! provider's numbers already set by the add-on (TMDB's, else aired, see
+//! [`crate::tmdb_episode_map`]); without them Xtream gives nothing.
 //!
 //! Queries go to `internal`; stream URLs are built on `public`:
 //! `{public}/movie/{user}/{pass}/{stream_id}.{ext}` and
@@ -301,52 +304,18 @@ impl StreamProvider for Xtream {
                 tmdb,
                 season,
                 episode,
+                by_id,
                 ..
             } => {
-                let Some(id) = self
-                    .tmdb_id(imdb.as_deref(), *tmdb, MediaKind::Series)
-                    .await
-                else {
+                // A request by fixed id without the provider's numbers.
+                if by_id.as_ref().is_some_and(|b| !b.numbered) {
                     return Ok(Vec::new());
-                };
-                let index = self.cache.index(self).await?;
+                }
                 let mut out = Vec::new();
-                for series_id in index.series.get(&id).into_iter().flatten() {
-                    let info: SeriesInfo = match api(
-                        &self.internal,
-                        &self.user,
-                        &self.pass,
-                        self.policy,
-                        "get_series_info",
-                        &[("series_id", &series_id.to_string())],
-                    )
-                    .await
-                    {
-                        Ok(i) => i,
-                        Err(e) => {
-                            // one broken series must not hide the others
-                            tracing::warn!(error = %e, "Xtream-Serieninfo nicht verfuegbar");
-                            continue;
-                        }
-                    };
-                    let episodes = info
-                        .episodes
-                        .get(season.to_string())
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten();
-                    for ep in episodes {
-                        let number = ep.get("episode_num").and_then(positive_int);
-                        let ext = ep
-                            .get("container_extension")
-                            .and_then(Value::as_str)
-                            .filter(|e| valid_extension(e));
-                        if let (true, Some(ep_id), Some(ext)) = (
-                            number == Some(u64::from(*episode)),
-                            ep.get("id").and_then(positive_int),
-                            ext,
-                        ) {
-                            out.push(self.stream_url("series", ep_id, ext));
+                for info in self.series_infos(imdb.as_deref(), *tmdb).await? {
+                    for ep in playable_episodes(&info) {
+                        if (ep.season, ep.number) == (*season, *episode) {
+                            out.push(self.stream_url("series", ep.id, ep.ext));
                         }
                     }
                 }
@@ -354,4 +323,100 @@ impl StreamProvider for Xtream {
             }
         }
     }
+
+    async fn episode_numbers(
+        &self,
+        imdb: Option<&str>,
+        tmdb: Option<u64>,
+    ) -> anyhow::Result<Vec<(u32, u32)>> {
+        let mut out = Vec::new();
+        for info in self.series_infos(imdb, tmdb).await? {
+            for ep in playable_episodes(&info) {
+                if !out.contains(&(ep.season, ep.number)) {
+                    out.push((ep.season, ep.number));
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl Xtream {
+    /// `get_series_info` of every catalogue series with the TMDB id of the
+    /// series (mapped from the IMDb id when there is none); empty when the
+    /// series has none or the catalogue does not hold it. One broken series
+    /// is skipped (logged without URL), the others still count.
+    async fn series_infos(
+        &self,
+        imdb: Option<&str>,
+        tmdb: Option<u64>,
+    ) -> anyhow::Result<Vec<SeriesInfo>> {
+        let Some(id) = self.tmdb_id(imdb, tmdb, MediaKind::Series).await else {
+            return Ok(Vec::new());
+        };
+        let index = self.cache.index(self).await?;
+        let mut out = Vec::new();
+        for series_id in index.series.get(&id).into_iter().flatten() {
+            match api(
+                &self.internal,
+                &self.user,
+                &self.pass,
+                self.policy,
+                "get_series_info",
+                &[("series_id", &series_id.to_string())],
+            )
+            .await
+            {
+                Ok(info) => out.push(info),
+                Err(e) => {
+                    // one broken series must not hide the others
+                    tracing::warn!(error = %e, "Xtream-Serieninfo nicht verfuegbar");
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// One playable episode of a `get_series_info` answer.
+struct PlayableEpisode<'a> {
+    season: u32,
+    number: u32,
+    id: u64,
+    ext: &'a str,
+}
+
+/// The episodes of a series info with season (the key of the season's
+/// list), number, id and a usable container extension.
+fn playable_episodes(info: &SeriesInfo) -> Vec<PlayableEpisode<'_>> {
+    let Some(seasons) = info.episodes.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (season, episodes) in seasons {
+        let Ok(season) = season.trim().parse::<u32>() else {
+            continue;
+        };
+        for ep in episodes.as_array().into_iter().flatten() {
+            let number = ep
+                .get("episode_num")
+                .and_then(positive_int)
+                .and_then(|n| u32::try_from(n).ok());
+            let ext = ep
+                .get("container_extension")
+                .and_then(Value::as_str)
+                .filter(|e| valid_extension(e));
+            if let (Some(number), Some(id), Some(ext)) =
+                (number, ep.get("id").and_then(positive_int), ext)
+            {
+                out.push(PlayableEpisode {
+                    season,
+                    number,
+                    id,
+                    ext,
+                });
+            }
+        }
+    }
+    out
 }

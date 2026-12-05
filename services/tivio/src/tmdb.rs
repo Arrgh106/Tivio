@@ -209,6 +209,23 @@ impl ScopedTmdb {
         let api_key = self.key.as_deref()?;
         self.tmdb.tvdb_id(api_key, tmdb).await
     }
+
+    /// The episodes of season `season` of a series
+    /// (`/3/tv/{id}/season/{n}`): empty when TMDB does not know the season,
+    /// `None` without API key and on any failure. Nothing is cached here
+    /// (see [`crate::tmdb_episode_map`]).
+    pub async fn season_episodes(&self, tmdb: u64, season: u32) -> Option<Vec<SeasonEpisode>> {
+        let api_key = self.key.as_deref()?;
+        self.tmdb.season_episodes(api_key, tmdb, season).await
+    }
+}
+
+/// One episode of a TMDB season.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeasonEpisode {
+    pub number: u32,
+    /// Air date as TMDB gives it (`1997-07-27`).
+    pub air_date: Option<String>,
 }
 
 impl Tmdb {
@@ -538,6 +555,43 @@ impl Tmdb {
             .await
             .ok()??;
         logo_of(body, &lang)
+    }
+
+    async fn season_episodes(
+        &self,
+        key: &str,
+        tmdb: u64,
+        season: u32,
+    ) -> Option<Vec<SeasonEpisode>> {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Season {
+            episodes: Vec<RawEpisode>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct RawEpisode {
+            episode_number: Option<u32>,
+            air_date: Option<String>,
+        }
+        let (id, season) = (tmdb.to_string(), season.to_string());
+        let _permit = self.permits.acquire().await.ok()?;
+        let body: Option<Season> = self
+            .get_json(&["3", "tv", &id, "season", &season], &[], key)
+            .await
+            .ok()?;
+        Some(
+            body.unwrap_or_default()
+                .episodes
+                .into_iter()
+                .filter_map(|e| {
+                    Some(SeasonEpisode {
+                        number: e.episode_number?,
+                        air_date: e.air_date.filter(|d| !d.trim().is_empty()),
+                    })
+                })
+                .collect(),
+        )
     }
 
     /// `Ok(result)` when TMDB answered.

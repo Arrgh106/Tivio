@@ -18,7 +18,9 @@
 //! (which carry the profile's credentials) are never logged; logs name the
 //! source id and an error class only.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -45,7 +47,7 @@ use crate::providers::index_cache::Warmth;
 use crate::providers::jellyfin::Jellyfin;
 use crate::providers::plex::Plex;
 use crate::providers::xtream::Xtream;
-use crate::providers::{MediaRef, StreamCandidate, StreamProvider, label};
+use crate::providers::{ById, MediaRef, StreamCandidate, StreamProvider, label};
 use crate::requests::arr::ServiceKind;
 use crate::requests::entries::{EntryContext, entries};
 use crate::requests::lang::{entry_lang, tmdb_code};
@@ -189,20 +191,42 @@ async fn stream(
 }
 
 /// Parses a Stremio id: `tt123` / `tmdb:603` for `movie`,
-/// `tt123:1:2` / `tmdb:1399:1:2` for `series`; anything else is `None`.
+/// `tt123:1:2` / `tmdb:1399:1:2` for `series` (aired numbers), and the
+/// fixed episode ids of Tivio's `meta` `tt123:tvdb:<episode>` /
+/// `tvdb:<series>:tvdb:<episode>` for `series` (numbers 0 until
+/// [`search_sources`] resolves them per source); anything else is `None`.
 pub fn parse_id(kind: &str, id: &str) -> Option<MediaRef> {
     let mut parts = id.split(':');
-    let (imdb, tmdb) = match parts.next()? {
-        "tmdb" => (None, Some(digits(parts.next()?)?).filter(|&t| t > 0)),
+    let (imdb, tmdb, tvdb_series) = match parts.next()? {
+        "tmdb" => (None, Some(digits(parts.next()?)?).filter(|&t| t > 0), None),
+        "tvdb" => (None, None, Some(digits(parts.next()?)?).filter(|&t| t > 0)),
         tt if tt.strip_prefix("tt").is_some_and(|n| digits(n).is_some()) => {
-            (Some(tt.to_owned()), None)
+            (Some(tt.to_owned()), None, None)
         }
         _ => return None,
     };
-    if imdb.is_none() && tmdb.is_none() {
+    if imdb.is_none() && tmdb.is_none() && tvdb_series.is_none() {
         return None;
     }
     let rest: Vec<&str> = parts.collect();
+    if let ("series", ["tvdb", episode], None) = (kind, rest.as_slice(), tmdb) {
+        let episode = digits(episode).filter(|&e| e > 0)?;
+        return Some(MediaRef::Episode {
+            imdb,
+            tmdb: None,
+            season: 0,
+            episode: 0,
+            tvdb_series,
+            tvdb_episode: Some(episode),
+            tvdb_aired: None,
+            tvdb_previous: None,
+            tvdb_aired_ids: None,
+            by_id: Some(ById::default()),
+        });
+    }
+    if tvdb_series.is_some() {
+        return None;
+    }
     match (kind, rest.as_slice()) {
         ("movie", []) => Some(MediaRef::Movie { imdb, tmdb }),
         ("series", [season, episode]) => Some(MediaRef::Episode {
@@ -215,6 +239,7 @@ pub fn parse_id(kind: &str, id: &str) -> Option<MediaRef> {
             tvdb_aired: None,
             tvdb_previous: None,
             tvdb_aired_ids: None,
+            by_id: None,
         }),
         _ => None,
     }
@@ -257,7 +282,10 @@ async fn streams_for_key(
             return Vec::new();
         }
     };
-    let nothing_found = search.all_answered && !search.found();
+    // A request by fixed id gets no request entries (yet): request links
+    // carry aired numbers, the page id has none.
+    let by_id = matches!(media, MediaRef::Episode { by_id: Some(_), .. });
+    let nothing_found = search.all_answered && !search.found() && !by_id;
     // Assignments come in profile order; within a source, best quality first.
     let mut streams: Vec<Value> = search
         .hits
@@ -457,7 +485,8 @@ pub(crate) enum EpisodeMatch {
 /// profile's TMDB key). With [`EpisodeMatch::Tvdb`], Jellyfin and Plex wait
 /// for the TVDB ids within their own time limit ([`lookup`]): the TVDB step
 /// never makes a source's answer later than without it; the other sources
-/// do not wait at all.
+/// do not wait at all. A request by fixed id ([`ById`]) is resolved first
+/// for every source, within the same limits ([`resolve_by_id`]).
 pub(crate) async fn search_sources(
     state: &AppState,
     profile: ProfileRef,
@@ -476,7 +505,16 @@ pub(crate) async fn search_sources(
             profile.profile_index,
         )
         .await;
-    let answers = {
+    let answers = if matches!(media, MediaRef::Episode { by_id: Some(_), .. }) {
+        // Resolved once (TVDB, episode order, TMDB); every source waits for
+        // it and gets the episode in its own counting.
+        let resolved = resolve_by_id(state, &assignments, &tmdb, media).shared();
+        join_all(assignments.iter().map(|a| {
+            let resolved = resolved.clone();
+            lookup(state, a, &tmdb, async move { resolved.await.for_source(a) })
+        }))
+        .await
+    } else {
         // Looked up once, shared by the sources that match by TVDB.
         let enriched = with_tvdb_ids(state, &assignments, &tmdb, media).shared();
         join_all(assignments.iter().map(|a| {
@@ -566,7 +604,250 @@ async fn with_tvdb_ids(
         tvdb_aired: found.aired,
         tvdb_previous: found.previous,
         tvdb_aired_ids: found.aired_ids,
+        by_id: None,
     }
+}
+
+/// What a search knows of a request by fixed id ([`ById`]) for each of its
+/// sources ([`resolve_by_id`]).
+struct ByIdLookup {
+    /// The request with the series' TVDB id and the episode's aired-order
+    /// data (Step A's fields), numbers still 0.
+    base: MediaRef,
+    /// Per Jellyfin/Plex source: the episode's numbers in the order that
+    /// source counts in, and the TVDB ids of the series.
+    library: HashMap<uuid::Uuid, SourceNumbers>,
+    /// Xtream's numbers: TMDB's, else the aired ones.
+    xtream: Option<(u32, u32)>,
+    /// The TMDB id of the series (looked up for Xtream only).
+    tmdb_series: Option<u64>,
+}
+
+struct SourceNumbers {
+    at: Option<(u32, u32)>,
+    series_ids: Option<Arc<[u64]>>,
+}
+
+impl ByIdLookup {
+    /// Nothing resolved: only the episode's own TVDB id counts.
+    fn unresolved(media: &MediaRef) -> Self {
+        ByIdLookup {
+            base: media.clone(),
+            library: HashMap::new(),
+            xtream: None,
+            tmdb_series: None,
+        }
+    }
+
+    /// The request as the source of `a` gets it: the numbers in its
+    /// counting (0 and [`ById::numbered`] `false` without).
+    fn for_source(&self, a: &Assignment) -> MediaRef {
+        let (at, series_ids, tmdb_series) = match a.source.kind {
+            SourceType::Jellyfin | SourceType::Plex => self
+                .library
+                .get(&a.source.id)
+                .map_or((None, None, None), |n| (n.at, n.series_ids.clone(), None)),
+            SourceType::Xtream => (self.xtream, None, self.tmdb_series),
+            SourceType::M3u => (None, None, None),
+        };
+        let mut media = self.base.clone();
+        if let MediaRef::Episode {
+            tmdb,
+            season,
+            episode,
+            by_id,
+            ..
+        } = &mut media
+        {
+            (*season, *episode) = at.unwrap_or((0, 0));
+            if tmdb_series.is_some() {
+                *tmdb = tmdb_series;
+            }
+            *by_id = Some(ById {
+                numbered: at.is_some(),
+                series_ids,
+            });
+        }
+        media
+    }
+}
+
+/// How much earlier than [`TVDB_LOOKUP_BUDGET`] the single steps of
+/// [`resolve_by_id`] end, so what they found is kept.
+const BY_ID_MARGIN: Duration = Duration::from_millis(250);
+
+/// Resolves a request by fixed id for the sources in `assignments` (spec
+/// "TVDB Schritt B", "Stream-Anfragen"): the series (from the request, else
+/// TVDB's IMDb search), TVDB's aired list (Step A's double-episode data),
+/// for every Jellyfin/Plex source the episode's numbers in the order it
+/// counts in ([`series_order::effective_until`], per source, else the
+/// series' order) and for Xtream TMDB's numbers
+/// ([`crate::tmdb_episode_map`], else the aired ones). Without TVDB
+/// access, on failure and past [`TVDB_LOOKUP_BUDGET`] it is unresolved:
+/// only an episode carrying the TVDB id is found.
+async fn resolve_by_id(
+    state: &AppState,
+    assignments: &[Assignment],
+    tmdb: &ScopedTmdb,
+    media: &MediaRef,
+) -> Arc<ByIdLookup> {
+    let started = Instant::now();
+    let Some(creds) = tvdb_credentials(state).await else {
+        return Arc::new(ByIdLookup::unresolved(media));
+    };
+    let deadline = started + TVDB_LOOKUP_BUDGET;
+    let steps = by_id_numbers(
+        state,
+        assignments,
+        tmdb,
+        &creds,
+        media,
+        deadline - BY_ID_MARGIN,
+    );
+    let resolved = tokio::time::timeout_at(deadline.into(), steps)
+        .await
+        .unwrap_or_else(|_| {
+            tracing::debug!("Folgen-Kennung: Auflösung zu langsam");
+            ByIdLookup::unresolved(media)
+        });
+    Arc::new(resolved)
+}
+
+/// The steps of [`resolve_by_id`], each ending by `deadline`.
+async fn by_id_numbers(
+    state: &AppState,
+    assignments: &[Assignment],
+    tmdb: &ScopedTmdb,
+    creds: &Credentials,
+    media: &MediaRef,
+    deadline: Instant,
+) -> ByIdLookup {
+    use crate::series_order::{self, Order};
+    let mut out = ByIdLookup::unresolved(media);
+    let MediaRef::Episode {
+        imdb,
+        tvdb_series,
+        tvdb_episode: Some(wanted),
+        ..
+    } = media
+    else {
+        return out;
+    };
+    let wanted = *wanted;
+    let series = match tvdb_series {
+        Some(id) => Some(*id),
+        None => {
+            let ids = SeriesIds {
+                imdb: imdb.as_deref(),
+                tmdb: None,
+            };
+            tvdb_match::series_id(&state.tvdb, creds, tmdb, ids, deadline).await
+        }
+    };
+    let Some(series) = series else {
+        return out;
+    };
+    let list = |order: Order| async move {
+        state
+            .tvdb
+            .series_episodes(creds, series, order.as_tvdb(), "eng", deadline)
+            .await
+            .ok()
+    };
+    let aired = list(Order::Aired).await;
+    let found = aired
+        .as_deref()
+        .and_then(|l| l.iter().find(|e| e.id == wanted));
+    if let MediaRef::Episode {
+        tvdb_series,
+        tvdb_aired,
+        tvdb_previous,
+        tvdb_aired_ids,
+        ..
+    } = &mut out.base
+    {
+        *tvdb_series = Some(series);
+        *tvdb_aired = found.and_then(|e| e.aired.clone());
+        *tvdb_previous = found.and_then(|e| {
+            let before = aired
+                .as_deref()?
+                .iter()
+                .find(|p| p.season == e.season && Some(p.number) == e.number.checked_sub(1))?;
+            (e.aired.is_some() && before.aired == e.aired).then_some(before.id)
+        });
+        *tvdb_aired_ids = aired.as_deref().map(|l| sorted_ids(l, &[]));
+    }
+
+    let library: Vec<&Assignment> = assignments.iter().filter(|a| matches_by_tvdb(a)).collect();
+    if !library.is_empty() {
+        let order = series_order::effective_until(state, series, imdb.as_deref(), deadline).await;
+        let mut lists: HashMap<Order, Option<Vec<crate::tvdb::Episode>>> = HashMap::new();
+        for a in library {
+            let o = crate::series_meta::source_order(&order, a.source.id);
+            if let std::collections::hash_map::Entry::Vacant(slot) = lists.entry(o) {
+                slot.insert(match o {
+                    Order::Aired => aired.clone(),
+                    _ => list(o).await,
+                });
+            }
+            let in_order = lists[&o].as_deref();
+            let at = in_order
+                .and_then(|l| l.iter().find(|e| e.id == wanted))
+                .map(|e| (e.season, e.number));
+            let series_ids = match (aired.as_deref(), in_order) {
+                (Some(aired), Some(l)) => Some(sorted_ids(aired, l)),
+                _ => None,
+            };
+            out.library
+                .insert(a.source.id, SourceNumbers { at, series_ids });
+        }
+    }
+
+    let has_xtream = assignments
+        .iter()
+        .any(|a| a.source.kind == SourceType::Xtream);
+    if let (true, Some(e), Some(aired)) = (has_xtream, found, aired.as_deref()) {
+        let imdb = match imdb {
+            Some(imdb) => Some(imdb.clone()),
+            None => state
+                .tvdb
+                .series_info(creds, series, "eng", deadline)
+                .await
+                .ok()
+                .and_then(|info| info.imdb),
+        };
+        let tmdb_series = match imdb {
+            Some(imdb) => tokio::time::timeout_at(
+                deadline.into(),
+                tmdb.imdb_to_tmdb(&imdb, crate::tmdb::MediaKind::Series),
+            )
+            .await
+            .ok()
+            .flatten(),
+            None => None,
+        };
+        let mapped = match tmdb_series {
+            Some(t) => tokio::time::timeout_at(
+                deadline.into(),
+                crate::tmdb_episode_map::tmdb_episode(state, t, e, aired),
+            )
+            .await
+            .ok()
+            .flatten(),
+            None => None,
+        };
+        out.tmdb_series = tmdb_series;
+        out.xtream = Some(mapped.unwrap_or((e.season, e.number)));
+    }
+    out
+}
+
+/// The ids of the episodes of `a` and `b`, sorted, each once.
+fn sorted_ids(a: &[crate::tvdb::Episode], b: &[crate::tvdb::Episode]) -> Arc<[u64]> {
+    let mut ids: Vec<u64> = a.iter().chain(b).map(|e| e.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    Arc::from(ids)
 }
 
 /// Whether the source of `a` prefers an episode's TVDB id over its numbers.
@@ -1011,6 +1292,7 @@ mod tests {
             tvdb_aired: None,
             tvdb_previous: None,
             tvdb_aired_ids: None,
+            by_id: None,
         })
     }
 
@@ -1110,6 +1392,53 @@ mod tests {
             ("movie", "kitsu:1"),
             ("movie", ""),
             ("tv", "tt123"),
+        ] {
+            assert_eq!(parse_id(kind, id), None, "{kind}/{id}");
+        }
+    }
+
+    /// The fixed episode id of Tivio's `meta` (`<series>:tvdb:<episode>`):
+    /// the numbers stay 0 until the search resolves them per source.
+    #[test]
+    fn parse_tvdb_episode_id() {
+        let by_id = |imdb: Option<&str>, tvdb_series: Option<u64>, tvdb: u64| {
+            Some(MediaRef::Episode {
+                imdb: imdb.map(str::to_owned),
+                tmdb: None,
+                season: 0,
+                episode: 0,
+                tvdb_series,
+                tvdb_episode: Some(tvdb),
+                tvdb_aired: None,
+                tvdb_previous: None,
+                tvdb_aired_ids: None,
+                by_id: Some(crate::providers::ById::default()),
+            })
+        };
+        assert_eq!(
+            parse_id("series", "tt0118480:tvdb:7497869"),
+            by_id(Some("tt0118480"), None, 7497869)
+        );
+        assert_eq!(
+            parse_id("series", "tvdb:72449:tvdb:7497869"),
+            by_id(None, Some(72449), 7497869)
+        );
+        for (kind, id) in [
+            ("movie", "tt0118480:tvdb:7497869"),
+            ("movie", "tvdb:72449"),
+            ("series", "tvdb:72449"),
+            ("series", "tvdb:72449:1:2"),
+            ("series", "tvdb:0:tvdb:7497869"),
+            ("series", "tvdb:72449:tvdb:0"),
+            ("series", "tvdb:72449:tvdb:"),
+            ("series", "tvdb::tvdb:1"),
+            ("series", "tt0118480:tvdb:x1"),
+            ("series", "tt0118480:tvdb:+1"),
+            ("series", "tt0118480:tvdb:1:2"),
+            ("series", "tt0118480:tmdb:1"),
+            ("series", "tt0118480:tvdb"),
+            ("series", "tmdb:1399:tvdb:1"),
+            ("series", "tt0118480:tvdb:99999999999999999999999"),
         ] {
             assert_eq!(parse_id(kind, id), None, "{kind}/{id}");
         }

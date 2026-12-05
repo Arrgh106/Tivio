@@ -110,6 +110,7 @@ async fn items_without_tmdb_are_skipped() {
         tvdb_aired: None,
         tvdb_previous: None,
         tvdb_aired_ids: None,
+        by_id: None,
     };
     assert!(p.streams(&ep).await.unwrap().is_empty());
 }
@@ -276,6 +277,7 @@ async fn episode_url() {
         tvdb_aired: None,
         tvdb_previous: None,
         tvdb_aired_ids: None,
+        by_id: None,
     };
     let r = p.streams(&ep(1, 2)).await.unwrap();
     assert_eq!(
@@ -355,6 +357,7 @@ async fn series_info_error_is_skipped() {
         tvdb_aired: None,
         tvdb_previous: None,
         tvdb_aired_ids: None,
+        by_id: None,
     };
     // a failing series is skipped (warned without URL), not an error
     assert!(p.streams(&ep).await.unwrap().is_empty());
@@ -523,6 +526,7 @@ async fn tmdb_id_is_an_alias_of_tmdb() {
         tvdb_aired: None,
         tvdb_previous: None,
         tvdb_aired_ids: None,
+        by_id: None,
     };
     assert_eq!(p.streams(&ep).await.unwrap().len(), 1);
 }
@@ -564,10 +568,81 @@ async fn one_failing_series_info_keeps_the_other_episodes() {
         tvdb_aired: None,
         tvdb_previous: None,
         tvdb_aired_ids: None,
+        by_id: None,
     };
     let r = p.streams(&ep).await.unwrap();
     assert_eq!(
         urls(&r),
         ["https://tv.example.org/series/uschi/p4ss/77.mkv"]
     );
+}
+
+// --- Anfrage über die feste Folgen-Kennung (`<serie>:tvdb:<folge>`) ---------
+
+/// Series 70 (TMDB 1396) with two episodes in season 1.
+async fn mount_series_70(server: &MockServer) {
+    mount_lists(server).await;
+    api("get_series_info")
+        .and(query_param("series_id", "70"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "episodes": {
+                "1": [
+                    {"id": "9001", "episode_num": 1, "season": 1, "container_extension": "mkv"},
+                    {"id": 9002, "episode_num": "2", "season": 1, "container_extension": "mp4"}
+                ]
+            }
+        })))
+        .mount(server)
+        .await;
+}
+
+/// A request by fixed id as the add-on hands it to Xtream: `at` are the
+/// provider's numbers (TMDB's, else aired), `None` when there are none.
+fn by_id(at: Option<(u32, u32)>) -> MediaRef {
+    let (season, episode) = at.unwrap_or((0, 0));
+    MediaRef::Episode {
+        imdb: None,
+        tmdb: Some(1396),
+        season,
+        episode,
+        tvdb_series: Some(81189),
+        tvdb_episode: Some(349232),
+        tvdb_aired: None,
+        tvdb_previous: None,
+        tvdb_aired_ids: None,
+        by_id: Some(tivio::providers::ById {
+            numbered: at.is_some(),
+            series_ids: None,
+        }),
+    }
+}
+
+/// Xtream plays the episode at the numbers it was handed; without numbers
+/// it asks nothing and plays nothing.
+#[tokio::test]
+async fn by_id_plays_the_numbers_handed_over() {
+    let server = MockServer::start().await;
+    mount_series_70(&server).await;
+    let p = provider(&server, no_tmdb());
+    let r = p.streams(&by_id(Some((1, 2)))).await.unwrap();
+    assert_eq!(
+        urls(&r),
+        ["https://tv.example.org/series/uschi/p4ss/9002.mp4"]
+    );
+    let asked = server.received_requests().await.unwrap().len();
+    assert!(p.streams(&by_id(None)).await.unwrap().is_empty());
+    assert_eq!(server.received_requests().await.unwrap().len(), asked);
+}
+
+/// The episodes Xtream holds of a series, by the provider's numbers (for
+/// `available` in the meta).
+#[tokio::test]
+async fn episode_numbers_of_a_series() {
+    let server = MockServer::start().await;
+    mount_series_70(&server).await;
+    let p = provider(&server, no_tmdb());
+    let mut numbers = p.episode_numbers(None, Some(1396)).await.unwrap();
+    numbers.sort_unstable();
+    assert_eq!(numbers, vec![(1, 1), (1, 2)]);
+    assert!(p.episode_numbers(None, Some(5)).await.unwrap().is_empty());
 }

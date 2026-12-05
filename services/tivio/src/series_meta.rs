@@ -32,7 +32,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::db::{ProfileRef, SourceType};
+use crate::db::{Assignment, ProfileRef, SourceType};
 use crate::providers::LibraryEpisode;
 use crate::series_order::{self, Effective, Order, OrderSource};
 use crate::tmdb::{MediaKind, TtlCache};
@@ -538,7 +538,7 @@ pub async fn available_ids(
 /// The order a library source numbers the series in: its detected order,
 /// else the displayed one (Root's, or a stored detection read after a
 /// restart, which has no per-source orders).
-fn source_order(order: &Effective, source: Uuid) -> Order {
+pub(crate) fn source_order(order: &Effective, source: Uuid) -> Order {
     order
         .per_source
         .get(&source)
@@ -546,29 +546,16 @@ fn source_order(order: &Effective, source: Uuid) -> Order {
         .unwrap_or(order.order)
 }
 
-/// The episodes of the series in the Jellyfin and Plex sources assigned
-/// to `profile`, with whether every usable one answered by `deadline`. A
+/// The episodes of the series in the Jellyfin and Plex sources of
+/// `assignments`, with whether every usable one answered by `deadline`. A
 /// source whose provider cannot be built is ignored.
 async fn profile_library(
     state: &AppState,
-    profile: ProfileRef,
+    assignments: &[Assignment],
     tvdb_series: u64,
     imdb: Option<&str>,
     deadline: Instant,
 ) -> (Vec<(Uuid, Vec<LibraryEpisode>)>, bool) {
-    let assignments = match crate::db::assignments_for_profile(
-        &state.db,
-        &state.config.secret_key,
-        profile,
-    )
-    .await
-    {
-        Ok(a) => a,
-        Err(_) => {
-            tracing::warn!(error = "database", "Serien-Meta: Quellen nicht ladbar");
-            return (Vec::new(), false);
-        }
-    };
     let mut seen = HashSet::new();
     let reads = assignments
         .iter()
@@ -615,8 +602,22 @@ async fn available_until(
     if let Some(hit) = with_cache(&AVAILABLE, |c| c.get(&cache_key, Instant::now())) {
         return hit;
     }
+    let (assignments, loaded) = match crate::db::assignments_for_profile(
+        &state.db,
+        &state.config.secret_key,
+        profile,
+    )
+    .await
+    {
+        Ok(a) => (a, true),
+        Err(_) => {
+            tracing::warn!(error = "database", "Serien-Meta: Quellen nicht ladbar");
+            (Vec::new(), false)
+        }
+    };
     let (library, mut complete) =
-        profile_library(state, profile, tvdb_series, imdb, deadline).await;
+        profile_library(state, &assignments, tvdb_series, imdb, deadline).await;
+    complete &= loaded;
     let creds = crate::addon::tvdb_credentials(state).await;
     let mut ids = HashSet::new();
     let mut lists: HashMap<Order, Option<Vec<Episode>>> = HashMap::new();
@@ -649,16 +650,112 @@ async fn available_until(
             }
         }
     }
-    // Extension point for Xtream (TVDB Schritt B, task 4): the profile's
-    // Xtream sources join here through the TMDB mapping of the series
-    // (`tmdb`).
-    let _ = tmdb;
+    if let Some(creds) = &creds {
+        let xtream = xtream_available(
+            state,
+            profile,
+            &assignments,
+            creds,
+            tvdb_series,
+            imdb,
+            tmdb,
+            deadline,
+        );
+        match tokio::time::timeout_at(deadline.into(), xtream).await {
+            Ok((found, answered)) => {
+                ids.extend(found);
+                complete &= answered;
+            }
+            Err(_) => complete = false,
+        }
+    }
     let ids = Arc::new(ids);
     let ttl = if complete { AVAILABLE_TTL } else { FAILURE_TTL };
     with_cache(&AVAILABLE, |c| {
         c.insert(cache_key, Arc::clone(&ids), ttl, Instant::now())
     });
     ids
+}
+
+/// The TVDB ids (aired order) of the episodes the Xtream sources of
+/// `assignments` hold, as the stream search finds them: TMDB's numbers by
+/// Root's central key ([`crate::tmdb_episode_map`]), else the aired ones.
+/// Also whether everything could be read.
+#[allow(clippy::too_many_arguments)]
+async fn xtream_available(
+    state: &AppState,
+    profile: ProfileRef,
+    assignments: &[Assignment],
+    creds: &Credentials,
+    tvdb_series: u64,
+    imdb: Option<&str>,
+    tmdb: Option<u64>,
+    deadline: Instant,
+) -> (HashSet<u64>, bool) {
+    let mut seen = HashSet::new();
+    let xtream: Vec<&Assignment> = assignments
+        .iter()
+        .filter(|a| a.source.kind == SourceType::Xtream)
+        .filter(|a| seen.insert(a.source.id))
+        .collect();
+    let mut found = HashSet::new();
+    if xtream.is_empty() {
+        return (found, true);
+    }
+    // Xtream finds a series by its TMDB id through the profile's key.
+    let scoped = state
+        .tmdb
+        .for_profile(
+            &state.db,
+            &state.config.secret_key,
+            profile.user_id,
+            profile.profile_index,
+        )
+        .await;
+    let tmdb = match (tmdb, imdb) {
+        (Some(t), _) => Some(t),
+        (None, Some(imdb)) => scoped.imdb_to_tmdb(imdb, MediaKind::Series).await,
+        (None, None) => None,
+    };
+    let Some(tmdb) = tmdb else {
+        // Without a TMDB id no Xtream source can find the series.
+        return (found, true);
+    };
+    let mut complete = true;
+    let mut held: HashSet<(u32, u32)> = HashSet::new();
+    for a in xtream {
+        let Ok(Some(provider)) = crate::addon::provider_for(state, a, scoped.clone()) else {
+            continue;
+        };
+        match provider.episode_numbers(imdb, Some(tmdb)).await {
+            Ok(numbers) => held.extend(numbers),
+            Err(_) => {
+                tracing::warn!(source_id = %a.source.id, "Serien-Meta: Quelle nicht lesbar");
+                complete = false;
+            }
+        }
+    }
+    if held.is_empty() {
+        return (found, complete);
+    }
+    let Ok(aired) = state
+        .tvdb
+        .series_episodes(creds, tvdb_series, Order::Aired.as_tvdb(), "eng", deadline)
+        .await
+    else {
+        return (found, false);
+    };
+    let central = crate::tmdb_episode_map::central_tmdb(state).await;
+    for e in &aired {
+        let mapped = match &central {
+            Some(t) => crate::tmdb_episode_map::map_with(t, tmdb, e, &aired).await,
+            None => None,
+        };
+        if held.contains(&mapped.unwrap_or((e.season, e.number))) {
+            found.insert(e.id);
+        }
+    }
+    (found, complete)
 }
 
 #[cfg(test)]

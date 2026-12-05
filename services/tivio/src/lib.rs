@@ -27,6 +27,7 @@ pub mod sync_api;
 pub mod time;
 pub mod tivio_keys;
 pub mod tmdb;
+pub mod tmdb_episode_map;
 pub mod tvdb;
 pub mod tvdb_match;
 pub mod web;

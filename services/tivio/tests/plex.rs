@@ -97,6 +97,7 @@ fn episode() -> MediaRef {
         tvdb_aired: None,
         tvdb_previous: None,
         tvdb_aired_ids: None,
+        by_id: None,
     }
 }
 
@@ -161,6 +162,7 @@ async fn episode_lookup() {
         tvdb_aired: None,
         tvdb_previous: None,
         tvdb_aired_ids: None,
+        by_id: None,
     };
     assert!(provider(&server).streams(&none).await.unwrap().is_empty());
 }
@@ -716,6 +718,7 @@ fn aired_s2e4(tvdb_series: Option<u64>, tvdb_episode: Option<u64>) -> MediaRef {
         tvdb_aired: None,
         tvdb_previous: None,
         tvdb_aired_ids: None,
+        by_id: None,
     }
 }
 
@@ -823,6 +826,7 @@ async fn show_found_by_tvdb_series_id() {
         tvdb_aired: None,
         tvdb_previous: None,
         tvdb_aired_ids: None,
+        by_id: None,
     };
     let p = provider(&server);
     assert_eq!(p.streams(&other_ids(Some(81189))).await.unwrap().len(), 1);
@@ -976,6 +980,7 @@ fn s1_request(episode: u32, tvdb: u64, aired: Option<&str>, previous: Option<u64
         tvdb_aired: aired.map(str::to_owned),
         tvdb_previous: previous,
         tvdb_aired_ids: Some(Arc::from(&AIRED_IDS[..])),
+        by_id: None,
     }
 }
 
@@ -1158,6 +1163,7 @@ fn sg1_real_request(episode: u32) -> MediaRef {
         tvdb_aired: Some(aired.to_owned()),
         tvdb_previous: previous,
         tvdb_aired_ids: Some(Arc::from(&[85750, 85751, 85752, 85753, 85754][..])),
+        by_id: None,
     }
 }
 
@@ -1209,4 +1215,156 @@ async fn series_episodes_with_tvdb_lists_numbers_and_ids() {
             .unwrap()
             .is_empty()
     );
+}
+
+// --- Anfrage über die feste Folgen-Kennung (`<serie>:tvdb:<folge>`) ---------
+
+/// The SG-1 ids of season 1 in aired and DVD order together, sorted.
+const SG1_SERIES_IDS: [u64; 6] = [85750, 85751, 85752, 85753, 85754, 7497869];
+
+/// A request by fixed id as the add-on hands it to this source: `at` are
+/// the episode's numbers in the order the source counts in (`None`: that
+/// order does not list it), `aired`/`previous` TVDB's aired-order data.
+fn by_id_request(
+    tvdb: u64,
+    at: Option<(u32, u32)>,
+    aired: Option<&str>,
+    previous: Option<u64>,
+    aired_ids: &[u64],
+    series_ids: &[u64],
+) -> MediaRef {
+    let (season, episode) = at.unwrap_or((0, 0));
+    let mut sorted = series_ids.to_vec();
+    sorted.sort_unstable();
+    MediaRef::Episode {
+        imdb: Some("tt0903747".into()),
+        tmdb: None,
+        season,
+        episode,
+        tvdb_series: None,
+        tvdb_episode: Some(tvdb),
+        tvdb_aired: aired.map(str::to_owned),
+        tvdb_previous: previous,
+        tvdb_aired_ids: Some(Arc::from(aired_ids)),
+        by_id: Some(tivio::providers::ById {
+            numbered: at.is_some(),
+            series_ids: Some(Arc::from(sorted)),
+        }),
+    }
+}
+
+/// SG-1 as the library really holds it (DVD order): the DVD double episode
+/// by its own id, "The Enemy Within" by its id (S01E02 first, S01E03 with
+/// the same broken id along), 85753 by its id and not by the numbers, and
+/// the pilot's aired part 2 (no DVD episode) as the double episode by date.
+#[tokio::test]
+async fn by_id_sg1_dvd_library() {
+    let aired = [85750, 85751, 85752, 85753, 85754];
+    let cases = [
+        (
+            "7497869",
+            by_id_request(7497869, Some((1, 1)), None, None, &aired, &SG1_SERIES_IDS),
+            vec!["sg1e1.mkv"],
+        ),
+        (
+            "85752",
+            by_id_request(
+                85752,
+                Some((1, 2)),
+                Some("1997-08-01"),
+                None,
+                &aired,
+                &SG1_SERIES_IDS,
+            ),
+            vec!["sg1e2.mkv", "sg1e3.mkv"],
+        ),
+        (
+            "85753",
+            by_id_request(
+                85753,
+                Some((1, 3)),
+                Some("1997-08-08"),
+                None,
+                &aired,
+                &SG1_SERIES_IDS,
+            ),
+            vec!["sg1e4.mkv"],
+        ),
+        (
+            "85751",
+            by_id_request(
+                85751,
+                None,
+                Some("1997-07-27"),
+                Some(85750),
+                &aired,
+                &SG1_SERIES_IDS,
+            ),
+            vec!["sg1e1.mkv"],
+        ),
+    ];
+    for (case, request, want) in cases {
+        let server = s1_server(&sg1_real()).await;
+        let c = provider(&server).streams(&request).await.unwrap();
+        assert_eq!(files(&c), want, "{case}");
+    }
+}
+
+/// The library in aired order holds the pilot as one double episode with
+/// part 1's id: part 2 (aired S1E2) is not the episode at S01E02 (it
+/// carries another id of the series) but the double episode by date and
+/// length; part 1 goes by its id.
+#[tokio::test]
+async fn by_id_aired_library_double_part_two() {
+    for (tvdb, at, previous) in [(1002, (1, 2), Some(1001)), (1001, (1, 1), None)] {
+        let request = by_id_request(
+            tvdb,
+            Some(at),
+            Some("1997-07-27"),
+            previous,
+            &AIRED_IDS,
+            &AIRED_IDS,
+        );
+        let server = s1_server(&[DOUBLE, ENEMY, EMANCIPATION]).await;
+        let c = provider(&server).streams(&request).await.unwrap();
+        assert_eq!(files(&c), ["double.mkv"], "{tvdb}");
+    }
+}
+
+/// Without the id in the source: the numbers in the source's order decide,
+/// but only for an episode carrying no other id of the series; without
+/// numbers in that order nothing comes.
+#[tokio::test]
+async fn by_id_numbers_in_source_order_without_ids() {
+    let bare = |ep: Ep| Ep { tvdb: None, ..ep };
+    let request = |at| by_id_request(1003, at, None, None, &AIRED_IDS, &AIRED_IDS);
+    let server = s1_server(&[bare(DOUBLE), bare(ENEMY), bare(EMANCIPATION)]).await;
+    let c = provider(&server)
+        .streams(&request(Some((1, 2))))
+        .await
+        .unwrap();
+    assert_eq!(files(&c), ["enemy.mkv"]);
+    let server = s1_server(&[bare(DOUBLE), bare(ENEMY), bare(EMANCIPATION)]).await;
+    let c = provider(&server).streams(&request(None)).await.unwrap();
+    assert!(c.is_empty(), "{c:?}");
+    let other = Ep {
+        tvdb: Some("1004"),
+        ..ENEMY
+    };
+    let server = s1_server(&[DOUBLE, other]).await;
+    let c = provider(&server)
+        .streams(&request(Some((1, 2))))
+        .await
+        .unwrap();
+    assert!(c.is_empty(), "{c:?}");
+    let foreign = Ep {
+        tvdb: Some("555"),
+        ..ENEMY
+    };
+    let server = s1_server(&[DOUBLE, foreign]).await;
+    let c = provider(&server)
+        .streams(&request(Some((1, 2))))
+        .await
+        .unwrap();
+    assert_eq!(files(&c), ["enemy.mkv"]);
 }

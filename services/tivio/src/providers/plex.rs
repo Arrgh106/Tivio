@@ -23,7 +23,10 @@
 //! numbers carries the aired-order TVDB id of another episode, the copy
 //! gives nothing ([`super::pick_by_tvdb`]). Without TVDB ids,
 //! when the detail fails or runs past [`super::TVDB_STEP_TIMEOUT`], the
-//! numbers decide as before.
+//! numbers decide as before. A request by fixed episode id
+//! ([`super::ById`]) goes by the id, else the numbers in this source's
+//! order, else the double episode; its numbers stand in after an error
+//! only when this source's order lists the episode.
 //!
 //! All API calls go to `internal` with the profile's own restricted token in the
 //! `X-Plex-Token` header (a shared user's token only sees shared sections);
@@ -467,6 +470,7 @@ impl StreamProvider for Plex {
                 tvdb_aired,
                 tvdb_previous,
                 tvdb_aired_ids,
+                by_id,
             } => {
                 // The external ids only when there is a TVDB id to look for.
                 let query: &[(&str, &str)] = match tvdb_episode {
@@ -490,6 +494,9 @@ impl StreamProvider for Plex {
                             previous: *tvdb_previous,
                             aired_ids: tvdb_aired_ids.as_deref(),
                             requested: (*season, *episode),
+                            by_id: by_id
+                                .as_ref()
+                                .map(|b| super::IdRules::of(b, (*season, *episode))),
                         };
                         let listed: Vec<super::ListedEpisode> = leaves
                             .metadata
@@ -511,6 +518,11 @@ impl StreamProvider for Plex {
                             out.extend(found);
                             continue;
                         }
+                    }
+                    // A request by fixed id without numbers in this
+                    // source's order: the numbers cannot stand in.
+                    if by_id.as_ref().is_some_and(|b| !b.numbered) {
+                        continue;
                     }
                     for ep in leaves
                         .metadata
