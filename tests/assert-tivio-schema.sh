@@ -1326,4 +1326,110 @@ ROLLBACK;
 SQL
 ok "Gesehen mit Folgen-Kennung"
 
+# 16b. Folgen-Kennung beim Fortschritt-Abschluss und in Sicherungen
+#      (migration 30): a completed progress with a fixed episode id marks
+#      the episode watched under that id, once; the account backup keeps
+#      video_id and a backup without it (older format) still restores.
+psql_admin -q >/dev/null <<'SQL'
+DO $$
+DECLARE
+  v_fn regprocedure;
+BEGIN
+  FOREACH v_fn IN ARRAY ARRAY[
+    'public.sync_export_account_backup()',
+    'public.sync_restore_account_backup(jsonb,text)'
+  ]::regprocedure[] LOOP
+    IF NOT (SELECT prosecdef FROM pg_proc WHERE oid = v_fn)
+       OR NOT ((SELECT proconfig FROM pg_proc WHERE oid = v_fn)
+               @> ARRAY['search_path=pg_catalog, public, auth, extensions, pg_temp'])
+       OR has_function_privilege('anon', v_fn, 'EXECUTE')
+       OR NOT has_function_privilege('authenticated', v_fn, 'EXECUTE') THEN
+      RAISE EXCEPTION 'FAIL % security settings changed', v_fn;
+    END IF;
+  END LOOP;
+  IF NOT ((SELECT proconfig FROM pg_proc
+            WHERE oid = 'public.sync_restore_account_backup(jsonb,text)'::regprocedure)
+           @> ARRAY['tivio.skip_profile_defaults=on']) THEN
+    RAISE EXCEPTION 'FAIL sync_restore_account_backup lost tivio.skip_profile_defaults';
+  END IF;
+END $$;
+SQL
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-0000000000f7', 'tivio-f7@example.test');
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000f7', true);
+SET LOCAL ROLE authenticated;
+
+-- progress_completion_keeps_the_fixed_id
+SELECT public.sync_push_watch_progress('[{"content_id":"tt0118480","content_type":"series","video_id":"tt0118480:tvdb:7497869","season":1,"episode":1,"position":5500000,"duration":5800000,"last_watched":1795000000000}]'::jsonb, 1);
+SELECT public.sync_push_watch_progress('[{"content_id":"tt0118480","content_type":"series","video_id":"tt0118480:tvdb:7497869","season":1,"episode":1,"position":5600000,"duration":5800000,"last_watched":1795000100000}]'::jsonb, 1);
+SELECT public.sync_push_watched_items('[{"content_id":"tt0118480","content_type":"series","season":1,"episode":1,"watched_at":1795000200000,"video_id":"tt0118480:tvdb:7497869"}]'::jsonb, 1);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1) WHERE content_id = 'tt0118480') <> 1
+     OR (SELECT count(*) FROM public.sync_pull_watched_items(1)
+           WHERE content_id = 'tt0118480' AND video_id = 'tt0118480:tvdb:7497869'
+             AND watched_at = 1795000200000) <> 1 THEN
+    RAISE EXCEPTION 'FAIL progress completion: % rows',
+      (SELECT jsonb_agg(to_jsonb(w)) FROM public.sync_pull_watched_items(1) w);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.sync_pull_watched_items_delta(1, 0, 1000)
+                   WHERE operation = 'upsert' AND video_id = 'tt0118480:tvdb:7497869') THEN
+    RAISE EXCEPTION 'FAIL progress completion event without video_id';
+  END IF;
+END $$;
+-- A progress id that is no fixed episode id stays a record by numbers.
+SELECT public.sync_push_watch_progress('[{"content_id":"tt0944947","content_type":"series","video_id":"tt0944947:1:1","season":1,"episode":1,"position":3500000,"duration":3600000,"last_watched":1795000000000}]'::jsonb, 1);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1) WHERE content_id = 'tt0944947' AND video_id IS NULL) <> 1 THEN
+    RAISE EXCEPTION 'FAIL progress completion without a fixed id';
+  END IF;
+END $$;
+
+-- backup_keeps_video_id: same numbers, two fixed ids and one without.
+SELECT public.sync_push_watched_items('[{"content_id":"tt0118480","content_type":"series","season":1,"episode":2,"watched_at":10,"video_id":"tt0118480:tvdb:85751"},
+                                        {"content_id":"tt0118480","content_type":"series","season":1,"episode":2,"watched_at":11,"video_id":"tt0118480:tvdb:85752"},
+                                        {"content_id":"tt0118480","content_type":"series","season":1,"episode":2,"watched_at":12}]'::jsonb, 1);
+DO $$
+DECLARE
+  v_backup jsonb;
+  v_result jsonb;
+BEGIN
+  v_backup := public.sync_export_account_backup();
+  IF (SELECT count(*) FROM jsonb_array_elements(v_backup->'data'->'watched_items') x
+        WHERE x->>'video_id' IN ('tt0118480:tvdb:85751', 'tt0118480:tvdb:85752')) <> 2 THEN
+    RAISE EXCEPTION 'FAIL export without video_id: %', v_backup->'data'->'watched_items';
+  END IF;
+  v_result := public.sync_restore_account_backup(v_backup, 'replace');
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1)
+        WHERE content_id = 'tt0118480' AND season = 1 AND episode = 2) <> 3
+     OR (SELECT count(*) FROM public.sync_pull_watched_items(1)
+           WHERE video_id IN ('tt0118480:tvdb:85751', 'tt0118480:tvdb:85752', 'tt0118480:tvdb:7497869')) <> 3 THEN
+    RAISE EXCEPTION 'FAIL restore lost video_id: %',
+      (SELECT jsonb_agg(to_jsonb(w)) FROM public.sync_pull_watched_items(1) w);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.sync_pull_watched_items_delta(1, 0, 100000)
+                   WHERE operation = 'upsert' AND video_id = 'tt0118480:tvdb:85752'
+                     AND event_id > (SELECT max(event_id) - 10 FROM public.sync_pull_watched_items_delta(1, 0, 100000))) THEN
+    RAISE EXCEPTION 'FAIL restore events without video_id';
+  END IF;
+
+  -- old_backup_restores: watched records without the video_id field.
+  v_backup := jsonb_set(v_backup, '{data,watched_items}',
+    '[{"profile_id":1,"content_id":"tt0903747","content_type":"series","title":"BB","season":1,"episode":1,"watched_at":5,"created_at":"2026-01-01T00:00:00Z"},
+      {"profile_id":1,"content_id":"tt0903747","content_type":"series","title":"BB","season":1,"episode":2,"watched_at":6,"created_at":"2026-01-01T00:00:00Z"}]');
+  v_result := public.sync_restore_account_backup(v_backup, 'replace');
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1)) <> 2
+     OR EXISTS (SELECT 1 FROM public.sync_pull_watched_items(1) WHERE video_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'FAIL restore of an old backup: %',
+      (SELECT jsonb_agg(to_jsonb(w)) FROM public.sync_pull_watched_items(1) w);
+  END IF;
+END $$;
+RESET ROLE;
+ROLLBACK;
+SQL
+ok "Folgen-Kennung beim Fortschritt-Abschluss und in Sicherungen"
+
 echo "tivio schema checks passed"

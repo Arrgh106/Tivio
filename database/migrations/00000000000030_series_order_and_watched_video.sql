@@ -35,7 +35,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON tivio.series_order TO tivio_app;
 -- DVD, absolute), the fixed id is not:
 --
 --  - watched_items.video_id and watched_item_events.video_id: text, NULL
---    for old apps (and for records the watch progress marks watched);
+--    for old apps;
 --  - uniqueness: a record with video_id per (user, profile, content_id,
 --    video_id); one without it per numbers exactly as before
 --    (idx_watched_items_unique, now limited to video_id IS NULL);
@@ -46,9 +46,12 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON tivio.series_order TO tivio_app;
 --    arguments, so old apps keep working); sync_delete_watched_items
 --    deletes exactly the record of a key with video_id (without it by
 --    numbers as before) and records video_id in the event;
---  - sync_push_watch_progress: its conflict target follows the limited
---    index, and an episode already watched under its fixed id gets no
---    second record by numbers.
+--  - sync_push_watch_progress: a completed episode with a fixed id as its
+--    progress video_id is marked watched under that id; without one its
+--    conflict target follows the limited index and an episode already
+--    watched under its fixed id gets no second record by numbers;
+--  - sync_export_account_backup / sync_restore_account_backup carry
+--    video_id (older backups without it restore with NULL).
 --
 -- Security as before (migration 4): SECURITY DEFINER, the pinned
 -- search_path, execute for postgres, authenticated and service_role only.
@@ -319,8 +322,12 @@ begin
 end;
 $function$;
 
--- Copy of migration 11's function; changed: the conflict target of
--- inserted_watched names the limited index, and the not-exists above it.
+-- Copy of migration 11's function; changed in the watched part only: a
+-- fixed episode id of the progress (`<series>:tvdb:<episode>`) becomes the
+-- record's video_id (conflict on idx_watched_items_video, update by it);
+-- without one, the conflict target names the limited index and an episode
+-- already watched under its fixed id gets no second record by numbers.
+-- Events carry video_id.
 CREATE OR REPLACE FUNCTION public.sync_push_watch_progress(p_entries jsonb, p_profile_id integer DEFAULT 1)
  RETURNS void
  LANGUAGE plpgsql
@@ -519,8 +526,8 @@ begin
         )
       )
     returning 1
-  ), completed as (
-    select distinct on (content_id, coalesce(season, -1), coalesce(episode, -1))
+  ), completed_all as (
+    select
       content_id,
       case
         when coalesce(nullif(content_type, ''), '') <> '' then content_type
@@ -534,11 +541,37 @@ begin
           and (extract(epoch from (now() + interval '1 day')) * 1000)::bigint
           then last_watched
         else (extract(epoch from now()) * 1000)::bigint
-      end as watched_at
+      end as watched_at,
+      last_watched,
+      -- The progress' fixed episode id (`<series>:tvdb:<episode>`, newer
+      -- apps) becomes the watched record's video_id; other ids do not.
+      case
+        when video_id ~ '^(tt[0-9]+|tvdb:[0-9]+):tvdb:[0-9]+$' then video_id
+      end as video_id
     from eligible
     where duration >= 60000
       and position >= (duration * 0.9)
-    order by content_id, coalesce(season, -1), coalesce(episode, -1), last_watched desc
+  ), completed as (
+    -- One per record, keyed like sync_push_watched_items.
+    select distinct on (
+      content_id,
+      coalesce(video_id, ''),
+      case when video_id is null then coalesce(season, -1) end,
+      case when video_id is null then coalesce(episode, -1) end
+    )
+      content_id,
+      content_type,
+      season,
+      episode,
+      watched_at,
+      video_id
+    from completed_all
+    order by
+      content_id,
+      coalesce(video_id, ''),
+      case when video_id is null then coalesce(season, -1) end,
+      case when video_id is null then coalesce(episode, -1) end,
+      last_watched desc
   ), inserted_watched as (
     insert into public.watched_items (
       user_id,
@@ -560,18 +593,19 @@ begin
       c.watched_at,
       p_profile_id
     from completed c
-    -- An episode already marked watched under its fixed id (newer apps)
-    -- gets no second record by numbers; updated_watched moves its time.
-    where not exists (
-      select 1
-      from public.watched_items marked
-      where marked.user_id = v_owner
-        and marked.profile_id = p_profile_id
-        and marked.content_id = c.content_id
-        and coalesce(marked.season, -1) = coalesce(c.season, -1)
-        and coalesce(marked.episode, -1) = coalesce(c.episode, -1)
-        and marked.video_id is not null
-    )
+    where c.video_id is null
+      -- An episode already marked watched under its fixed id (newer apps)
+      -- gets no second record by numbers; updated_watched moves its time.
+      and not exists (
+        select 1
+        from public.watched_items marked
+        where marked.user_id = v_owner
+          and marked.profile_id = p_profile_id
+          and marked.content_id = c.content_id
+          and coalesce(marked.season, -1) = coalesce(c.season, -1)
+          and coalesce(marked.episode, -1) = coalesce(c.episode, -1)
+          and marked.video_id is not null
+      )
     on conflict (user_id, content_id, coalesce(season, -1), coalesce(episode, -1), profile_id)
       where video_id is null
       do nothing
@@ -583,7 +617,45 @@ begin
       title,
       season,
       episode,
-      watched_at
+      watched_at,
+      video_id
+  ), inserted_watched_by_video as (
+    insert into public.watched_items (
+      user_id,
+      content_id,
+      content_type,
+      title,
+      season,
+      episode,
+      watched_at,
+      profile_id,
+      video_id
+    )
+    select
+      v_owner,
+      c.content_id,
+      c.content_type,
+      '',
+      c.season,
+      c.episode,
+      c.watched_at,
+      p_profile_id,
+      c.video_id
+    from completed c
+    where c.video_id is not null
+    on conflict (user_id, profile_id, content_id, video_id)
+      where video_id is not null
+      do nothing
+    returning
+      user_id,
+      profile_id,
+      content_id,
+      content_type,
+      title,
+      season,
+      episode,
+      watched_at,
+      video_id
   ), updated_watched as (
     update public.watched_items wi
     set
@@ -593,8 +665,14 @@ begin
     where wi.user_id = v_owner
       and wi.profile_id = p_profile_id
       and wi.content_id = c.content_id
-      and coalesce(wi.season, -1) = coalesce(c.season, -1)
-      and coalesce(wi.episode, -1) = coalesce(c.episode, -1)
+      and (
+        (c.video_id is not null and wi.video_id = c.video_id)
+        or (
+          c.video_id is null
+          and coalesce(wi.season, -1) = coalesce(c.season, -1)
+          and coalesce(wi.episode, -1) = coalesce(c.episode, -1)
+        )
+      )
       and (
         wi.content_type is distinct from c.content_type
         or c.watched_at >= wi.watched_at + v_min_watched_update_interval_ms
@@ -607,9 +685,12 @@ begin
       wi.title,
       wi.season,
       wi.episode,
-      wi.watched_at
+      wi.watched_at,
+      wi.video_id
   ), watched_changes as (
     select * from inserted_watched
+    union all
+    select * from inserted_watched_by_video
     union all
     select * from updated_watched
   ), inserted_watched_events as (
@@ -622,7 +703,8 @@ begin
       title,
       season,
       episode,
-      watched_at
+      watched_at,
+      video_id
     )
     select
       w.user_id,
@@ -633,7 +715,8 @@ begin
       w.title,
       w.season,
       w.episode,
-      w.watched_at
+      w.watched_at,
+      w.video_id
     from watched_changes w
     returning 1
   )
@@ -641,7 +724,8 @@ begin
     (select count from dedup_count),
     (select count(*)::integer from inserted_progress),
     (select count(*)::integer from updated_progress),
-    (select count(*)::integer from inserted_watched),
+    (select count(*)::integer from inserted_watched)
+      + (select count(*)::integer from inserted_watched_by_video),
     (select count(*)::integer from updated_watched),
     (select count(*)::integer from inserted_watched_events)
   into
@@ -653,6 +737,668 @@ begin
     v_inserted_watched_event_count;
 end;
 $function$;
+
+-- Account backup and restore carry video_id of watched records (copies of
+-- migration 26's functions; changed: the watched_items export lists
+-- video_id, the restore takes it (missing in older backups: NULL) and the
+-- watched events it records carry it).
+CREATE OR REPLACE FUNCTION public.sync_export_account_backup() RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path = pg_catalog, public, auth, extensions, pg_temp
+    AS $$
+DECLARE
+    v_owner uuid;
+    v_data jsonb;
+BEGIN
+    v_owner := public.get_sync_owner();
+
+    IF v_owner IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated' USING ERRCODE = '28000';
+    END IF;
+
+    v_data := jsonb_build_object(
+        'profiles', (
+            SELECT COALESCE(jsonb_agg(to_jsonb(src) ORDER BY src.profile_index), '[]'::jsonb)
+            FROM (
+                SELECT
+                    profile_index,
+                    profile_id,
+                    name,
+                    avatar_color_hex,
+                    uses_primary_addons,
+                    avatar_id,
+                    avatar_url,
+                    created_at,
+                    updated_at
+                FROM public.profiles
+                WHERE user_id = v_owner
+                ORDER BY profile_index
+            ) AS src
+        ),
+        'addons', (
+            SELECT COALESCE(jsonb_agg(to_jsonb(src) ORDER BY src.profile_id, src.sort_order, src.created_at), '[]'::jsonb)
+            FROM (
+                SELECT
+                    profile_id,
+                    url,
+                    name,
+                    enabled,
+                    sort_order,
+                    created_at,
+                    updated_at
+                FROM public.addons
+                WHERE user_id = v_owner
+                ORDER BY profile_id, sort_order, created_at
+            ) AS src
+        ),
+        'library_items', (
+            SELECT COALESCE(jsonb_agg(to_jsonb(src) ORDER BY src.profile_id, src.added_at DESC, src.created_at), '[]'::jsonb)
+            FROM (
+                SELECT
+                    profile_id,
+                    content_id,
+                    content_type,
+                    name,
+                    poster,
+                    poster_shape,
+                    background,
+                    description,
+                    release_info,
+                    imdb_rating,
+                    genres,
+                    addon_base_url,
+                    added_at,
+                    created_at,
+                    updated_at
+                FROM public.library_items
+                WHERE user_id = v_owner
+                ORDER BY profile_id, added_at DESC, created_at
+            ) AS src
+        ),
+        'watch_progress', (
+            SELECT COALESCE(jsonb_agg(to_jsonb(src) ORDER BY src.profile_id, src.last_watched DESC, src.progress_key), '[]'::jsonb)
+            FROM (
+                SELECT
+                    profile_id,
+                    content_id,
+                    content_type,
+                    video_id,
+                    season,
+                    episode,
+                    position,
+                    duration,
+                    last_watched,
+                    progress_key
+                FROM public.watch_progress
+                WHERE user_id = v_owner
+                ORDER BY profile_id, last_watched DESC, progress_key
+            ) AS src
+        ),
+        'watched_items', (
+            SELECT COALESCE(jsonb_agg(to_jsonb(src) ORDER BY src.profile_id, src.watched_at DESC, src.content_id), '[]'::jsonb)
+            FROM (
+                SELECT
+                    profile_id,
+                    content_id,
+                    content_type,
+                    title,
+                    season,
+                    episode,
+                    watched_at,
+                    created_at,
+                    video_id
+                FROM public.watched_items
+                WHERE user_id = v_owner
+                ORDER BY profile_id, watched_at DESC, content_id
+            ) AS src
+        ),
+        'profile_settings_blobs', (
+            SELECT COALESCE(jsonb_agg(to_jsonb(src) ORDER BY src.profile_id, src.platform, src.updated_at), '[]'::jsonb)
+            FROM (
+                SELECT
+                    profile_id,
+                    platform,
+                    settings_json,
+                    created_at,
+                    updated_at
+                FROM public.profile_settings_blobs
+                WHERE user_id = v_owner
+                ORDER BY profile_id, platform, updated_at
+            ) AS src
+        ),
+        'home_catalog_settings', (
+            SELECT COALESCE(jsonb_agg(to_jsonb(src) ORDER BY src.profile_id, src.platform, src.updated_at), '[]'::jsonb)
+            FROM (
+                SELECT
+                    profile_id,
+                    platform,
+                    settings_json,
+                    updated_at
+                FROM public.home_catalog_settings
+                WHERE user_id = v_owner
+                ORDER BY profile_id, platform, updated_at
+            ) AS src
+        ),
+        'collections', (
+            SELECT COALESCE(jsonb_agg(to_jsonb(src) ORDER BY src.profile_id, src.updated_at), '[]'::jsonb)
+            FROM (
+                SELECT
+                    profile_id,
+                    collections_json,
+                    created_at,
+                    updated_at
+                FROM public.collections
+                WHERE user_id = v_owner
+                ORDER BY profile_id, updated_at
+            ) AS src
+        ),
+        'profile_tracker_settings', (
+            SELECT COALESCE(jsonb_agg(to_jsonb(src) ORDER BY src.profile_id, src.tracker), '[]'::jsonb)
+            FROM (
+                SELECT
+                    profile_id,
+                    tracker,
+                    enabled_statuses,
+                    row_order,
+                    send_progress,
+                    updated_at
+                FROM public.profile_tracker_settings
+                WHERE user_id = v_owner
+                ORDER BY profile_id, tracker
+            ) AS src
+        )
+    );
+
+    RETURN jsonb_build_object(
+        'format', 'nuvio_account_backup',
+        'version', 1,
+        'scope', 'account',
+        'exported_at', to_jsonb(now()),
+        'sensitive_data_excluded', jsonb_build_array(
+            'auth_sessions',
+            'linked_devices',
+            'profile_pin_hashes',
+            'tracker_tokens',
+            'provider_credentials',
+            'audit_logs',
+            'login_sessions'
+        ),
+        'counts', jsonb_build_object(
+            'profiles', jsonb_array_length(v_data->'profiles'),
+            'addons', jsonb_array_length(v_data->'addons'),
+            'library_items', jsonb_array_length(v_data->'library_items'),
+            'watch_progress', jsonb_array_length(v_data->'watch_progress'),
+            'watched_items', jsonb_array_length(v_data->'watched_items'),
+            'profile_settings_blobs', jsonb_array_length(v_data->'profile_settings_blobs'),
+            'home_catalog_settings', jsonb_array_length(v_data->'home_catalog_settings'),
+            'collections', jsonb_array_length(v_data->'collections'),
+            'profile_tracker_settings', jsonb_array_length(v_data->'profile_tracker_settings')
+        ),
+        'data', v_data
+    );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.sync_restore_account_backup(p_backup jsonb, p_mode text DEFAULT 'replace'::text) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path = pg_catalog, public, auth, extensions, pg_temp
+    SET tivio.skip_profile_defaults = 'on'
+    AS $_$
+DECLARE
+    v_owner uuid;
+    v_mode text;
+    v_version integer;
+    v_data jsonb;
+    v_key text;
+    v_counts jsonb;
+BEGIN
+    v_owner := public.get_sync_owner();
+
+    IF v_owner IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated' USING ERRCODE = '28000';
+    END IF;
+
+    v_mode := lower(COALESCE(NULLIF(btrim(p_mode), ''), 'replace'));
+
+    IF v_mode <> 'replace' THEN
+        RAISE EXCEPTION 'Unsupported restore mode: %. Only replace is supported.', v_mode
+            USING ERRCODE = '22023';
+    END IF;
+
+    IF p_backup IS NULL OR jsonb_typeof(p_backup) IS DISTINCT FROM 'object' THEN
+        RAISE EXCEPTION 'Invalid Nuvio backup file' USING ERRCODE = '22023';
+    END IF;
+
+    IF p_backup->>'format' IS DISTINCT FROM 'nuvio_account_backup' THEN
+        RAISE EXCEPTION 'Unsupported Nuvio backup format' USING ERRCODE = '22023';
+    END IF;
+
+    IF COALESCE(p_backup->>'version', '') !~ '^[0-9]+$' THEN
+        RAISE EXCEPTION 'Unsupported Nuvio backup version' USING ERRCODE = '22023';
+    END IF;
+
+    v_version := (p_backup->>'version')::integer;
+
+    IF v_version <> 1 THEN
+        RAISE EXCEPTION 'Unsupported Nuvio backup version: %', v_version
+            USING ERRCODE = '22023';
+    END IF;
+
+    v_data := COALESCE(p_backup->'data', '{}'::jsonb);
+
+    IF jsonb_typeof(v_data) IS DISTINCT FROM 'object' THEN
+        RAISE EXCEPTION 'Invalid Nuvio backup data' USING ERRCODE = '22023';
+    END IF;
+
+    FOREACH v_key IN ARRAY ARRAY[
+        'profiles',
+        'addons',
+        'library_items',
+        'watch_progress',
+        'watched_items',
+        'profile_settings_blobs',
+        'home_catalog_settings',
+        'collections',
+        'profile_tracker_settings'
+    ]
+    LOOP
+        IF v_data ? v_key AND jsonb_typeof(v_data->v_key) IS DISTINCT FROM 'array' THEN
+            RAISE EXCEPTION 'Invalid Nuvio backup data section: %', v_key
+                USING ERRCODE = '22023';
+        END IF;
+    END LOOP;
+
+    INSERT INTO public.watch_progress_events (
+        user_id,
+        profile_id,
+        operation,
+        progress_key,
+        content_id,
+        content_type,
+        video_id,
+        season,
+        episode,
+        position,
+        duration,
+        last_watched
+    )
+    SELECT
+        user_id,
+        profile_id,
+        'delete',
+        progress_key,
+        content_id,
+        content_type,
+        COALESCE(video_id, ''),
+        season,
+        episode,
+        COALESCE(position, 0),
+        COALESCE(duration, 0),
+        COALESCE(last_watched, 0)
+    FROM public.watch_progress
+    WHERE user_id = v_owner;
+
+    INSERT INTO public.watched_item_events (
+        user_id,
+        profile_id,
+        operation,
+        content_id,
+        content_type,
+        title,
+        season,
+        episode,
+        watched_at,
+        video_id
+    )
+    SELECT
+        user_id,
+        profile_id,
+        'delete',
+        content_id,
+        content_type,
+        COALESCE(title, ''),
+        season,
+        episode,
+        COALESCE(watched_at, 0),
+        video_id
+    FROM public.watched_items
+    WHERE user_id = v_owner;
+
+    DELETE FROM public.profile_tracker_settings WHERE user_id = v_owner;
+    DELETE FROM public.home_catalog_settings WHERE user_id = v_owner;
+    DELETE FROM public.profile_settings_blobs WHERE user_id = v_owner;
+    DELETE FROM public.collections WHERE user_id = v_owner;
+    DELETE FROM public.library_items WHERE user_id = v_owner;
+    DELETE FROM public.watch_progress WHERE user_id = v_owner;
+    DELETE FROM public.watched_items WHERE user_id = v_owner;
+    DELETE FROM public.addons WHERE user_id = v_owner;
+    DELETE FROM public.profiles WHERE user_id = v_owner;
+
+    INSERT INTO public.profiles (
+        user_id,
+        profile_index,
+        profile_id,
+        name,
+        avatar_color_hex,
+        uses_primary_addons,
+        avatar_id,
+        avatar_url,
+        created_at,
+        updated_at
+    )
+    SELECT
+        v_owner,
+        COALESCE(NULLIF(item.value->>'profile_index', '')::integer, 1),
+        COALESCE(NULLIF(item.value->>'profile_id', '')::integer, NULLIF(item.value->>'profile_index', '')::integer, 1),
+        COALESCE(item.value->>'name', ''),
+        COALESCE(NULLIF(item.value->>'avatar_color_hex', ''), '#1E88E5'),
+        CASE
+            WHEN COALESCE(NULLIF(item.value->>'profile_index', '')::integer, 1) = 1 THEN false
+            ELSE COALESCE((item.value->>'uses_primary_addons')::boolean, false)
+        END,
+        avatar.id,
+        NULLIF(item.value->>'avatar_url', ''),
+        COALESCE(NULLIF(item.value->>'created_at', '')::timestamptz, now()),
+        COALESCE(NULLIF(item.value->>'updated_at', '')::timestamptz, now())
+    FROM jsonb_array_elements(COALESCE(v_data->'profiles', '[]'::jsonb)) AS item(value)
+    LEFT JOIN public.avatar_catalog AS avatar
+        ON avatar.id = NULLIF(item.value->>'avatar_id', '')
+    WHERE jsonb_typeof(item.value) = 'object';
+
+    INSERT INTO public.addons (
+        user_id,
+        profile_id,
+        url,
+        name,
+        enabled,
+        sort_order,
+        created_at,
+        updated_at
+    )
+    SELECT
+        v_owner,
+        COALESCE(NULLIF(item.value->>'profile_id', '')::integer, 1),
+        NULLIF(item.value->>'url', ''),
+        NULLIF(item.value->>'name', ''),
+        COALESCE((item.value->>'enabled')::boolean, true),
+        COALESCE(NULLIF(item.value->>'sort_order', '')::integer, 0),
+        COALESCE(NULLIF(item.value->>'created_at', '')::timestamptz, now()),
+        COALESCE(NULLIF(item.value->>'updated_at', '')::timestamptz, now())
+    FROM jsonb_array_elements(COALESCE(v_data->'addons', '[]'::jsonb)) AS item(value)
+    WHERE jsonb_typeof(item.value) = 'object'
+        AND NULLIF(item.value->>'url', '') IS NOT NULL;
+
+
+    INSERT INTO public.library_items (
+        user_id,
+        profile_id,
+        content_id,
+        content_type,
+        name,
+        poster,
+        poster_shape,
+        background,
+        description,
+        release_info,
+        imdb_rating,
+        genres,
+        addon_base_url,
+        added_at,
+        created_at,
+        updated_at
+    )
+    SELECT
+        v_owner,
+        COALESCE(NULLIF(item.value->>'profile_id', '')::integer, 1),
+        NULLIF(item.value->>'content_id', ''),
+        NULLIF(item.value->>'content_type', ''),
+        COALESCE(item.value->>'name', ''),
+        NULLIF(item.value->>'poster', ''),
+        COALESCE(NULLIF(item.value->>'poster_shape', ''), 'POSTER'),
+        NULLIF(item.value->>'background', ''),
+        NULLIF(item.value->>'description', ''),
+        NULLIF(item.value->>'release_info', ''),
+        NULLIF(item.value->>'imdb_rating', '')::real,
+        CASE
+            WHEN jsonb_typeof(item.value->'genres') = 'array'
+                THEN ARRAY(SELECT jsonb_array_elements_text(item.value->'genres'))
+            ELSE '{}'::text[]
+        END,
+        NULLIF(item.value->>'addon_base_url', ''),
+        COALESCE(NULLIF(item.value->>'added_at', '')::bigint, 0),
+        COALESCE(NULLIF(item.value->>'created_at', '')::timestamptz, now()),
+        COALESCE(NULLIF(item.value->>'updated_at', '')::timestamptz, now())
+    FROM jsonb_array_elements(COALESCE(v_data->'library_items', '[]'::jsonb)) AS item(value)
+    WHERE jsonb_typeof(item.value) = 'object'
+        AND NULLIF(item.value->>'content_id', '') IS NOT NULL
+        AND NULLIF(item.value->>'content_type', '') IS NOT NULL;
+
+    INSERT INTO public.watch_progress (
+        user_id,
+        profile_id,
+        content_id,
+        content_type,
+        video_id,
+        season,
+        episode,
+        position,
+        duration,
+        last_watched,
+        progress_key
+    )
+    SELECT
+        v_owner,
+        COALESCE(NULLIF(item.value->>'profile_id', '')::integer, 1),
+        NULLIF(item.value->>'content_id', ''),
+        NULLIF(item.value->>'content_type', ''),
+        COALESCE(item.value->>'video_id', ''),
+        NULLIF(item.value->>'season', '')::integer,
+        NULLIF(item.value->>'episode', '')::integer,
+        COALESCE(NULLIF(item.value->>'position', '')::bigint, 0),
+        COALESCE(NULLIF(item.value->>'duration', '')::bigint, 0),
+        COALESCE(NULLIF(item.value->>'last_watched', '')::bigint, 0),
+        NULLIF(item.value->>'progress_key', '')
+    FROM jsonb_array_elements(COALESCE(v_data->'watch_progress', '[]'::jsonb)) AS item(value)
+    WHERE jsonb_typeof(item.value) = 'object'
+        AND NULLIF(item.value->>'content_id', '') IS NOT NULL
+        AND NULLIF(item.value->>'content_type', '') IS NOT NULL
+        AND NULLIF(item.value->>'progress_key', '') IS NOT NULL;
+
+    INSERT INTO public.watched_items (
+        user_id,
+        profile_id,
+        content_id,
+        content_type,
+        title,
+        season,
+        episode,
+        watched_at,
+        created_at,
+        video_id
+    )
+    SELECT
+        v_owner,
+        COALESCE(NULLIF(item.value->>'profile_id', '')::integer, 1),
+        NULLIF(item.value->>'content_id', ''),
+        COALESCE(NULLIF(item.value->>'content_type', ''), 'movie'),
+        COALESCE(item.value->>'title', ''),
+        NULLIF(item.value->>'season', '')::integer,
+        NULLIF(item.value->>'episode', '')::integer,
+        COALESCE(NULLIF(item.value->>'watched_at', '')::bigint, 0),
+        COALESCE(NULLIF(item.value->>'created_at', '')::timestamptz, now()),
+        -- Backups made before migration 30 have none: NULL.
+        NULLIF(item.value->>'video_id', '')
+    FROM jsonb_array_elements(COALESCE(v_data->'watched_items', '[]'::jsonb)) AS item(value)
+    WHERE jsonb_typeof(item.value) = 'object'
+        AND NULLIF(item.value->>'content_id', '') IS NOT NULL;
+
+    INSERT INTO public.profile_settings_blobs (
+        user_id,
+        profile_id,
+        platform,
+        settings_json,
+        created_at,
+        updated_at
+    )
+    SELECT
+        v_owner,
+        COALESCE(NULLIF(item.value->>'profile_id', '')::integer, 1),
+        COALESCE(NULLIF(item.value->>'platform', ''), 'tv'),
+        CASE
+            WHEN item.value ? 'settings_json' AND jsonb_typeof(item.value->'settings_json') <> 'null'
+                THEN item.value->'settings_json'
+            ELSE '{}'::jsonb
+        END,
+        COALESCE(NULLIF(item.value->>'created_at', '')::timestamptz, now()),
+        COALESCE(NULLIF(item.value->>'updated_at', '')::timestamptz, now())
+    FROM jsonb_array_elements(COALESCE(v_data->'profile_settings_blobs', '[]'::jsonb)) AS item(value)
+    WHERE jsonb_typeof(item.value) = 'object';
+
+    INSERT INTO public.home_catalog_settings (
+        user_id,
+        profile_id,
+        platform,
+        settings_json,
+        updated_at
+    )
+    SELECT
+        v_owner,
+        COALESCE(NULLIF(item.value->>'profile_id', '')::integer, 1),
+        COALESCE(NULLIF(item.value->>'platform', ''), 'tv'),
+        CASE
+            WHEN item.value ? 'settings_json' AND jsonb_typeof(item.value->'settings_json') <> 'null'
+                THEN item.value->'settings_json'
+            ELSE '{}'::jsonb
+        END,
+        COALESCE(NULLIF(item.value->>'updated_at', '')::timestamptz, now())
+    FROM jsonb_array_elements(COALESCE(v_data->'home_catalog_settings', '[]'::jsonb)) AS item(value)
+    WHERE jsonb_typeof(item.value) = 'object';
+
+    INSERT INTO public.collections (
+        user_id,
+        profile_id,
+        collections_json,
+        created_at,
+        updated_at
+    )
+    SELECT
+        v_owner,
+        COALESCE(NULLIF(item.value->>'profile_id', '')::integer, 1),
+        CASE
+            WHEN jsonb_typeof(item.value->'collections_json') = 'array'
+                THEN item.value->'collections_json'
+            ELSE '[]'::jsonb
+        END,
+        COALESCE(NULLIF(item.value->>'created_at', '')::timestamptz, now()),
+        COALESCE(NULLIF(item.value->>'updated_at', '')::timestamptz, now())
+    FROM jsonb_array_elements(COALESCE(v_data->'collections', '[]'::jsonb)) AS item(value)
+    WHERE jsonb_typeof(item.value) = 'object';
+
+    INSERT INTO public.profile_tracker_settings (
+        user_id,
+        profile_id,
+        tracker,
+        enabled_statuses,
+        row_order,
+        send_progress,
+        updated_at
+    )
+    SELECT
+        v_owner,
+        COALESCE(NULLIF(item.value->>'profile_id', '')::integer, 1),
+        NULLIF(item.value->>'tracker', ''),
+        CASE
+            WHEN jsonb_typeof(item.value->'enabled_statuses') = 'array'
+                THEN ARRAY(SELECT jsonb_array_elements_text(item.value->'enabled_statuses'))
+            ELSE '{}'::text[]
+        END,
+        CASE
+            WHEN jsonb_typeof(item.value->'row_order') = 'array'
+                THEN ARRAY(SELECT jsonb_array_elements_text(item.value->'row_order'))
+            ELSE '{}'::text[]
+        END,
+        COALESCE((item.value->>'send_progress')::boolean, true),
+        COALESCE(NULLIF(item.value->>'updated_at', '')::timestamptz, now())
+    FROM jsonb_array_elements(COALESCE(v_data->'profile_tracker_settings', '[]'::jsonb)) AS item(value)
+    WHERE jsonb_typeof(item.value) = 'object'
+        AND NULLIF(item.value->>'tracker', '') IS NOT NULL;
+
+    INSERT INTO public.watch_progress_events (
+        user_id,
+        profile_id,
+        operation,
+        progress_key,
+        content_id,
+        content_type,
+        video_id,
+        season,
+        episode,
+        position,
+        duration,
+        last_watched
+    )
+    SELECT
+        user_id,
+        profile_id,
+        'upsert',
+        progress_key,
+        content_id,
+        content_type,
+        COALESCE(video_id, ''),
+        season,
+        episode,
+        COALESCE(position, 0),
+        COALESCE(duration, 0),
+        COALESCE(last_watched, 0)
+    FROM public.watch_progress
+    WHERE user_id = v_owner;
+
+    INSERT INTO public.watched_item_events (
+        user_id,
+        profile_id,
+        operation,
+        content_id,
+        content_type,
+        title,
+        season,
+        episode,
+        watched_at,
+        video_id
+    )
+    SELECT
+        user_id,
+        profile_id,
+        'upsert',
+        content_id,
+        content_type,
+        COALESCE(title, ''),
+        season,
+        episode,
+        COALESCE(watched_at, 0),
+        video_id
+    FROM public.watched_items
+    WHERE user_id = v_owner;
+
+    v_counts := jsonb_build_object(
+        'profiles', (SELECT COUNT(*) FROM public.profiles WHERE user_id = v_owner),
+        'addons', (SELECT COUNT(*) FROM public.addons WHERE user_id = v_owner),
+        'library_items', (SELECT COUNT(*) FROM public.library_items WHERE user_id = v_owner),
+        'watch_progress', (SELECT COUNT(*) FROM public.watch_progress WHERE user_id = v_owner),
+        'watched_items', (SELECT COUNT(*) FROM public.watched_items WHERE user_id = v_owner),
+        'profile_settings_blobs', (SELECT COUNT(*) FROM public.profile_settings_blobs WHERE user_id = v_owner),
+        'home_catalog_settings', (SELECT COUNT(*) FROM public.home_catalog_settings WHERE user_id = v_owner),
+        'collections', (SELECT COUNT(*) FROM public.collections WHERE user_id = v_owner),
+        'profile_tracker_settings', (SELECT COUNT(*) FROM public.profile_tracker_settings WHERE user_id = v_owner)
+    );
+
+    RETURN jsonb_build_object(
+        'restored_at', to_jsonb(now()),
+        'mode', v_mode,
+        'counts', v_counts,
+        'sensitive_data_excluded', COALESCE(p_backup->'sensitive_data_excluded', '[]'::jsonb)
+    );
+END;
+$_$;
 
 INSERT INTO tivio_migrations.schema_migrations (version)
 VALUES ('00000000000030')
