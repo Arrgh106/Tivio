@@ -178,6 +178,23 @@ Schlüssel von Root (**Verwaltung → Integrationen**), sonst den von Profil 1, 
 per IMDb-ID angefragt werden, nur in Quellen gefunden, die diese IMDb-ID selbst
 kennen.
 
+### Serien in DVD- oder absoluter Reihenfolge
+
+Hat Root einen TVDB-Zugang hinterlegt (**Verwaltung → Integrationen → TVDB**),
+ordnet Tivio die Folgen einer Serie in Jellyfin und Plex über die TVDB-Folgen-ID
+zu statt über Staffel- und Folgennummer. So spielt eine Serie, die in der Quelle
+in DVD- oder absoluter Reihenfolge liegt, die richtige Datei.
+
+- **Jellyfin:** Die Folgen brauchen die TVDB-ID (`ProviderIds.Tvdb`), meist
+  über das TVDB-Plugin von Jellyfin.
+- **Plex:** Die Folgen brauchen eine `tvdb://`-GUID.
+- Ohne hinterlegten Schlüssel, ohne Treffer, bei langsamem oder nicht
+  erreichbarem TVDB und bei Xtream- und SMB-Quellen ordnet Tivio wie bisher
+  über Staffel- und Folgennummer zu.
+- Die Abfrage kostet bei der ersten Anfrage einer Serie höchstens etwa
+  2 Sekunden; danach ist das Ergebnis zwischengespeichert.
+- Die Apps sind nicht betroffen und brauchen keine Änderung.
+
 ### Wann neue Titel erscheinen
 
 Tivio hält einen Index der Bibliothek jeder Quelle, um Anfragen schnell zu

@@ -170,6 +170,23 @@ uses the TMDB key (v3) of the profile, else the central key of Root
 else `TMDB_API_KEY`. Without any key, titles requested by IMDb id are only found
 in sources that know that IMDb id themselves.
 
+### Series in DVD or absolute order
+
+If Root has stored a TVDB access (**Administration → Integrations → TVDB**),
+Tivio matches the episodes of a series in Jellyfin and Plex by the TVDB
+episode id instead of by season and episode number. So a series that is in DVD
+or absolute order in the source plays the right file.
+
+- **Jellyfin:** the episodes need the TVDB id (`ProviderIds.Tvdb`), usually
+  from the Jellyfin TVDB plugin.
+- **Plex:** the episodes need a `tvdb://` GUID.
+- Without a stored key, without a match, if TVDB is slow or not reachable, and
+  for Xtream and SMB sources, Tivio matches by season and episode numbers as
+  before.
+- The lookup adds about 2 seconds at most to the first request of a series;
+  after that the result is cached.
+- The apps are not affected and need no change.
+
 ### When new titles show up
 
 Tivio keeps an index of each source's library to answer requests quickly:
