@@ -20,11 +20,18 @@ The add-on manifest at `/addon/{key}/manifest.json` lists
 and `series` among the types. The manifest is the same for every key, even
 without a TVDB access, because apps cache it.
 
+The `meta` resource is listed **only while Root's switch “Serve episode
+lists to apps” is on** (Integrations → TVDB, off at first, see
+[Administration](/Tivio/guides/administration/#tvdb)). While it is off, the
+manifest lists `"resources": ["stream"]` (the `idPrefixes` stay, so streams by
+fixed episode id keep working) and the meta endpoint answers 404. Root turns
+it on once the apps follow this contract; an app must cope with both.
+
 ## Meta endpoint
 
 `GET /addon/{key}/meta/series/{id}.json`, where `{id}` is `tt…` (IMDb) or
 `tvdb:<series id>`. Any other id, another type or an unknown key gives 404
-without details.
+without details, and so does every request while Root's switch is off.
 
 **404** is also the answer when Root stored no TVDB access, when TVDB fails
 and after **4 seconds**. The app must then fall back to its next `meta` add-on
@@ -140,8 +147,13 @@ All functions are called as the signed-in user over the sync API.
 - `sync_delete_watched_items(p_keys jsonb, p_profile_id integer DEFAULT 0)`
   (also with an additional `p_origin_client_id text`):
   key `{content_id, season?, episode?, video_id?}`. With `video_id` it
-  deletes exactly that entry. Without it, it deletes by numbers, which also
-  hits entries that carry a `video_id`. New apps should delete with `video_id`.
+  deletes exactly that entry. Without it, it deletes by numbers **only
+  entries without `video_id`** (numbers can name another episode in another
+  order); an entry with `video_id` stays. New apps delete with `video_id`.
+- `video_id` (push and delete) counts only as a fixed episode id
+  (`tt<digits>:tvdb:<digits>` or `tvdb:<digits>:tvdb:<digits>`, surrounding
+  spaces removed). Anything else is treated as missing: a push stores the
+  entry by its numbers, a delete key deletes by numbers as above.
 - **Progress:** the app stores the video id in the progress entry's
   `video_id`. When the progress completes (90 %), Tivio creates the watched
   entry with exactly that id.

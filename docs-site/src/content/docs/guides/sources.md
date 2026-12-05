@@ -205,13 +205,19 @@ series itself (the `meta` resource, see the
 [app contract for series](/Tivio/reference/app-contract-series/)). The list
 holds every episode TVDB knows, in the order of the series, each marked
 **available** or not. Every episode has a fixed id, so the app plays exactly
-the episode it shows.
+the episode it shows. The apps get these lists only once Root turns on
+**Serve episode lists to apps** (Integrations → TVDB, off at first; see
+[Administration](/Tivio/guides/administration/#tvdb)).
 
 - **Order detection.** Tivio compares the library of all Jellyfin and Plex
   sources of the instance (season, episode, TVDB id) with TVDB's orders
   (aired, DVD, absolute) and takes the one with the most matches; on a tie,
   or without library matches, the aired order. The result is kept for one day.
-  The order is the same for all accounts.
+  The order is the same for all accounts. If a source does not answer (error,
+  or no answer within 6 seconds), the detection is incomplete: nothing is
+  stored, the last stored order (else aired) serves for 2 minutes. The
+  detection runs once per series in the background; a stream request never
+  starts one (it uses the stored order).
 - **Set it yourself.** Root can fix the order per series on the page
   **Administration → Episode order**
   (see [Administration](/Tivio/guides/administration/#episode-order)). A
@@ -222,7 +228,9 @@ the episode it shows.
 - **Xtream.** Xtream providers usually number by TMDB. Tivio maps the TVDB
   episode to the TMDB episode by air date (season lists of TMDB, central TMDB
   key of Root; ties by position within the day). If TMDB merges two TVDB
-  parts into one episode, both parts point to that one. Aired numbers are
+  parts into one episode, both parts point to that one. Episodes a day apart
+  (daily shows) map only if TMDB has exactly as many there, on the same days;
+  a list TMDB dates a day off counts as unclear. Aired numbers are
   used only when no TMDB mapping is possible at all (no central key, TMDB has
   no such series, season unknown).
 - **Safety rule.** If the mapping is unclear or TMDB fails, there is **no**

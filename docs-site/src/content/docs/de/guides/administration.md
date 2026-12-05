@@ -267,6 +267,16 @@ den Zugang, um Folgen in Jellyfin und Plex zuzuordnen (siehe
   oder ein Fehlertext (Schlüssel oder PIN nicht akzeptiert, TVDB nicht
   erreichbar, unerwartete Antwort, kein Schlüssel hinterlegt). Neu
   eingetragene Werte also erst speichern.
+- **Folgenlisten an Apps liefern** (Schalter, **anfangs aus**): Erst wenn er
+  an ist, bietet das Tivio-Add-on den Apps seine Folgenlisten an (die
+  Ressource `meta` im Manifest, siehe
+  [App-Vertrag für Serien](/Tivio/de/reference/app-contract-series/)). Aus:
+  Das Manifest nennt kein `meta`, Folgenlisten-Anfragen ergeben 404 und die
+  Apps zeigen ihre bisherigen Folgenlisten; Streams mit fester Folgenkennung
+  (`…:tvdb:…`) funktionieren trotzdem. **Erst einschalten, wenn alle Apps
+  aktualisiert sind** – ältere Apps können mit Tivios Folgenlisten falsche
+  Folgen zeigen. Der Schalter wird nicht an Profile verteilt; eine Änderung
+  steht als `integrations.update` mit `tivio_settings` im Protokoll.
 
 ### Tivios eigener TMDB-Schlüssel
 
@@ -290,6 +300,9 @@ hier kann Root sie für alle Konten festlegen.
   den TVDB-Zugang unter Integrationen; ohne ihn weist die Seite darauf hin und
   listet trotzdem die bereits festgelegten Reihenfolgen.
 - Jede Zeile zeigt die **erkannte** oder die **festgelegte** Reihenfolge.
+  Läuft die Erkennung noch (oder war sie unvollständig, weil eine Quelle
+  nicht antwortete), steht dort **Erkennt …** mit der vorläufigen
+  Reihenfolge; die Erkennung läuft im Hintergrund weiter.
   Auswahl: **Automatisch**, **Ausstrahlung**, **DVD** oder **Absolut**; es
   stehen nur Reihenfolgen zur Wahl, die TVDB für die Serie kennt. Gespeichert
   wird über die Leiste für ungespeicherte Änderungen.

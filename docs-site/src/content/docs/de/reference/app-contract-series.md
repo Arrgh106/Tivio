@@ -20,11 +20,20 @@ Das Add-on-Manifest unter `/addon/{key}/manifest.json` führt
 und `series` unter den Typen. Das Manifest ist für jeden Schlüssel gleich, auch
 ohne TVDB-Zugang, weil Apps es zwischenspeichern.
 
+Die Ressource `meta` steht **nur drin, solange Roots Schalter „Folgenlisten an
+Apps liefern“ an ist** (Integrationen → TVDB, anfangs aus, siehe
+[Verwaltung](/Tivio/de/guides/administration/#tvdb)). Ist er aus, führt das
+Manifest `"resources": ["stream"]` (die `idPrefixes` bleiben, Streams mit
+fester Folgenkennung funktionieren also weiter) und der Meta-Endpunkt
+antwortet 404. Root schaltet ihn ein, sobald die Apps diesem Vertrag folgen;
+eine App muss mit beidem zurechtkommen.
+
 ## Meta-Endpunkt
 
 `GET /addon/{key}/meta/series/{id}.json`, wobei `{id}` `tt…` (IMDb) oder
 `tvdb:<Serien-ID>` ist. Jede andere ID, ein anderer Typ oder ein unbekannter
-Schlüssel ergibt 404 ohne Details.
+Schlüssel ergibt 404 ohne Details, ebenso jede Anfrage, solange Roots Schalter
+aus ist.
 
 **404** kommt auch, wenn Root keinen TVDB-Zugang hinterlegt hat, wenn TVDB
 ausfällt und nach **4 Sekunden**. Die App muss dann ohne Fehler auf ihr nächstes
@@ -142,8 +151,15 @@ Alle Funktionen ruft die App als angemeldeter Benutzer über die Sync-Schnittste
 - `sync_delete_watched_items(p_keys jsonb, p_profile_id integer DEFAULT 0)`
   (auch mit zusätzlichem `p_origin_client_id text`):
   Schlüssel `{content_id, season?, episode?, video_id?}`. Mit `video_id` wird
-  genau dieser Eintrag gelöscht. Ohne wird nach Nummern gelöscht, das trifft
-  auch Einträge mit `video_id`. Neue Apps sollten mit `video_id` löschen.
+  genau dieser Eintrag gelöscht. Ohne wird nach Nummern gelöscht, aber **nur
+  Einträge ohne `video_id`** (Nummern können in einer anderen Reihenfolge eine
+  andere Folge meinen); ein Eintrag mit `video_id` bleibt. Neue Apps löschen
+  mit `video_id`.
+- `video_id` (Push und Löschen) zählt nur als feste Folgenkennung
+  (`tt<Ziffern>:tvdb:<Ziffern>` oder `tvdb:<Ziffern>:tvdb:<Ziffern>`, Leerzeichen
+  am Rand werden entfernt). Alles andere gilt als nicht angegeben: Ein Push
+  speichert den Eintrag nach Nummern, ein Löschschlüssel löscht nach Nummern
+  wie oben.
 - **Fortschritt:** Die App speichert die Folgenkennung im `video_id` des
   Fortschritts. Schließt der Fortschritt ab (90 %), legt Tivio den
   Gesehen-Eintrag mit genau dieser Kennung an.

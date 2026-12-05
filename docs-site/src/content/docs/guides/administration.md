@@ -250,6 +250,16 @@ episodes in Jellyfin and Plex (see
   fetching a known series. The result is “Connected (Breaking Bad)” or an
   error text (key or PIN not accepted, TVDB not reachable, unexpected
   answer, no key stored). So save newly entered values first.
+- **Serve episode lists to apps** (switch, **off at first**): only while it
+  is on does the Tivio add-on offer the apps its episode lists (the `meta`
+  resource in the manifest, see
+  [App contract for series](/Tivio/reference/app-contract-series/)). Off:
+  the manifest names no `meta`, episode list requests get 404 and the apps
+  show their own episode lists; streams by fixed episode id (`…:tvdb:…`)
+  still work. **Only turn it on once all apps are updated** – older apps
+  could show wrong episodes with Tivio's lists. The switch is not handed
+  out to profiles; a change is logged as `integrations.update` with
+  `tivio_settings`.
 
 ### Tivio's own TMDB key
 
@@ -271,7 +281,10 @@ can fix it for all accounts.
 - **Search** for a series by name, IMDb id (`tt…`) or TVDB id. This needs the
   TVDB access under Integrations; without it, the page says so and still
   lists the orders already set.
-- Each row shows the **detected** or the **set** order. Choose **Automatic**,
+- Each row shows the **detected** or the **set** order. While the
+  detection is still running (or was incomplete because a source did not
+  answer), it says **Detecting …** with the order for now; the detection
+  goes on in the background. Choose **Automatic**,
   **Aired**, **DVD** or **Absolute**; only orders TVDB knows for the series
   are offered. Save with the bar of unsaved changes.
 - **Series with a set order** lists every fixed series. A change applies at

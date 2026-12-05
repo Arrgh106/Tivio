@@ -214,13 +214,20 @@ Serie selbst (die Ressource `meta`, siehe
 [App-Vertrag für Serien](/Tivio/de/reference/app-contract-series/)). Die Liste
 enthält alle Folgen, die TVDB kennt, in der Reihenfolge der Serie, jede mit der
 Kennzeichnung **vorhanden** oder nicht. Jede Folge hat eine feste Kennung, die
-App spielt also genau die Folge, die sie zeigt.
+App spielt also genau die Folge, die sie zeigt. Die Apps bekommen diese Listen
+erst, wenn Root **Folgenlisten an Apps liefern** einschaltet (Integrationen →
+TVDB, anfangs aus; siehe [Verwaltung](/Tivio/de/guides/administration/#tvdb)).
 
 - **Reihenfolge erkennen.** Tivio vergleicht die Bibliothek aller Jellyfin- und
   Plex-Quellen der Instanz (Staffel, Folge, TVDB-ID) mit den Reihenfolgen von
   TVDB (Ausstrahlung, DVD, absolut) und nimmt die mit den meisten Treffern; bei
   Gleichstand oder ohne Bibliothekstreffer die Ausstrahlung. Das Ergebnis gilt
-  einen Tag. Die Reihenfolge ist für alle Konten gleich.
+  einen Tag. Die Reihenfolge ist für alle Konten gleich. Antwortet eine Quelle
+  nicht (Fehler oder keine Antwort binnen 6 Sekunden), ist die Erkennung
+  unvollständig: Nichts wird gespeichert, 2 Minuten gilt die zuletzt
+  gespeicherte Reihenfolge (sonst Ausstrahlung). Die Erkennung läuft je Serie
+  einmal im Hintergrund; eine Stream-Anfrage startet nie eine (sie nimmt die
+  gespeicherte Reihenfolge).
 - **Selbst festlegen.** Root kann die Reihenfolge je Serie auf der Seite
   **Verwaltung → Serien-Reihenfolge** festlegen (siehe
   [Verwaltung](/Tivio/de/guides/administration/#serien-reihenfolge)). Eine
@@ -232,7 +239,9 @@ App spielt also genau die Folge, die sie zeigt.
   TVDB-Folge der TMDB-Folge über das Ausstrahlungsdatum zu (Staffellisten von
   TMDB, zentraler TMDB-Schlüssel von Root; bei Gleichstand über die Position am
   Tag). Fasst TMDB zwei TVDB-Teile zu einer Folge zusammen, zeigen beide Teile
-  auf diese eine. Ausstrahlungsnummern gelten nur, wenn gar keine
+  auf diese eine. Folgen im Tagesabstand (tägliche Sendungen) werden nur
+  zugeordnet, wenn TMDB dort genau gleich viele an denselben Tagen führt; eine
+  um einen Tag verschobene TMDB-Liste gilt als unklar. Ausstrahlungsnummern gelten nur, wenn gar keine
   TMDB-Zuordnung möglich ist (kein zentraler Schlüssel, TMDB kennt die Serie
   nicht, Staffel unbekannt).
 - **Sicherheitsregel.** Ist die Zuordnung unklar oder scheitert TMDB, gibt es
