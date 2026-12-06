@@ -396,8 +396,11 @@ leerem Inhalt.
 Die Zwischenspeicher liegen im Arbeitsspeicher des Servers: Nach einem
 Neustart bauen die ersten Anfragen die Listen neu auf (die erste Seite einer
 Reihe dauert ein paar Sekunden), und einen letzten guten Stand gibt es erst,
-wenn einmal etwas abgerufen wurde. Schaltet Root die Kataloge ein, bereitet
-Tivio die erste Seite jeder Reihe und jedes Ordners im Hintergrund vor.
+wenn einmal etwas abgerufen wurde. Schaltet Root die Kataloge ein, und nach
+einem Neustart, solange sie an sind, bereitet Tivio die erste Seite jeder
+Reihe und jedes Ordners im Hintergrund vor. Eine Reihe oder ein Ordner, älter
+als 3 Stunden, kommt sofort aus der alten Liste und wird im Hintergrund neu
+gebaut; die nächste Anfrage danach bekommt die neue Liste.
 
 ## Gesehen und Fortschritt
 

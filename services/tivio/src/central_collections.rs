@@ -440,8 +440,10 @@ pub async fn page_at(
         include: &folder.include,
         exclude: &folder.exclude,
     };
-    crate::catalog_list::page(state, key, &spec, skip as usize, now, || {
-        included_items(state, folder, kind, lang, now)
+    // Owned: a rebuild may run in the background ([`crate::catalog_list`]).
+    let (owned_state, owned_folder, owned_lang) = (state.clone(), folder.clone(), lang.to_owned());
+    crate::catalog_list::page(state, key, &spec, skip as usize, now, move || async move {
+        included_items(&owned_state, &owned_folder, kind, &owned_lang, now).await
     })
     .await
 }

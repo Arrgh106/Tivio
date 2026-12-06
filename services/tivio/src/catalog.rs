@@ -13,7 +13,8 @@
 //! as described in [`crate::catalog_list`]: a page is exactly
 //! `[skip, skip + 100)` of it, empty past the end, whatever `skip` the app
 //! sends. [`warm_up`] builds the first page of every row and folder when
-//! Root switches the catalogs on.
+//! Root switches the catalogs on, and after the server's start while they
+//! are on ([`warm_up_at_start`]).
 //! Nothing here carries a key or an add-on key.
 
 use std::collections::HashMap;
@@ -293,9 +294,24 @@ pub async fn page_at(
     crate::catalog_list::page(state, key, &spec, skip, now, || async { Ok(Vec::new()) }).await
 }
 
+/// [`warm_up`] after the server's start, when the catalogs are served
+/// ("Infos liefern" and "Kataloge und Suche liefern" on): the caches are in
+/// memory and start empty. Returns whether it ran.
+pub async fn warm_up_at_start(state: AppState) -> bool {
+    let on = crate::tivio_settings::enabled(&state.db, crate::tivio_settings::SERVE_SERIES_META)
+        .await
+        && crate::tivio_settings::enabled(&state.db, crate::tivio_settings::SERVE_CATALOGS).await;
+    if on {
+        tracing::info!("Katalog: erste Seiten werden nach dem Start vorbereitet");
+        warm_up(state).await;
+    }
+    on
+}
+
 /// Builds the first page of every enabled row and of every folder of the
 /// active collections, one after the other (paced by the TMDB client), so
-/// the first home screen after Root switches the catalogs on is ready.
+/// the first home screen after Root switches the catalogs on (or after the
+/// server's start, [`warm_up_at_start`]) is ready.
 pub async fn warm_up(state: AppState) {
     let lang = discover::central_language(&state).await;
     let rows = match rows(&state.db).await {

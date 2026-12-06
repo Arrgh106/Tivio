@@ -320,9 +320,11 @@ Synchronisiert gerade eine App ihre Add-ons, wird nichts gespeichert, und
 die Seite bittet, es gleich noch einmal zu versuchen.
 :::
 
-Direkt nach dem Einschalten von **Kataloge und Suche liefern** bereitet Tivio
-im Hintergrund die erste Seite jeder Reihe und jedes Sammlungsordners vor,
-damit die erste Startseite nicht auf TMDB wartet. Die Sammlungen erreichen
+Direkt nach dem Einschalten von **Kataloge und Suche liefern** und nach jedem
+Start des Containers, solange der Schalter an ist, bereitet Tivio im
+Hintergrund die erste Seite jeder Reihe und jedes Sammlungsordners vor,
+damit die erste Startseite nicht auf TMDB wartet. Eine Reihe, die älter als
+3 Stunden ist, kommt trotzdem sofort und wird im Hintergrund erneuert. Die Sammlungen erreichen
 die Profile binnen einer Minute.
 
 Solange der Schalter an ist, hat **jedes Profil jedes Kontos das

@@ -973,6 +973,36 @@ async fn warm_up_builds_first_pages() {
     assert_eq!(tmdb.received_requests().await.unwrap().len(), before);
 }
 
+/// After the server's start the first pages are prepared only while the
+/// catalogs are served.
+#[tokio::test]
+async fn warm_up_at_start_only_while_catalogs_are_served() {
+    let _lock = LOCK.lock().await;
+    let test = "warm_up_at_start_only_while_catalogs_are_served";
+    let tmdb = MockServer::start().await;
+    mount_pages(&tmdb, "/3/movie/popular", 1..=5).await;
+    mount_ids(&tmdb, false).await;
+    let Some(s) = setup(test, &tmdb).await else {
+        return;
+    };
+    sqlx::query("UPDATE tivio.catalog_rows SET enabled = (id = 'movie-popular')")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    set_switch(&s.pool, tivio::tivio_settings::SERVE_CATALOGS, false).await;
+    let state = state_for(test, &tmdb).await;
+    assert!(!tivio::catalog::warm_up_at_start(state.clone()).await);
+    assert!(tmdb.received_requests().await.unwrap().is_empty());
+    set_switch(&s.pool, tivio::tivio_settings::SERVE_CATALOGS, true).await;
+    assert!(tivio::catalog::warm_up_at_start(state).await);
+    let reqs = tmdb.received_requests().await.unwrap();
+    assert_eq!(count(reqs.clone(), "/3/movie/popular"), 5);
+    let before = reqs.len();
+    let (_, body) = get(&s.app, row_uri(&s, "movie-popular", "")).await;
+    assert_eq!(body["metas"].as_array().unwrap().len(), 100);
+    assert_eq!(tmdb.received_requests().await.unwrap().len(), before);
+}
+
 /// TMDB slow: the manifest waits at most about two seconds for the genre
 /// options, leaves them out while never known, and has them once the slow
 /// answer is in.
@@ -1088,4 +1118,70 @@ async fn catalogs_off_asks_tmdb_nothing() {
         assert_eq!((status, body), (StatusCode::OK, json!({"metas": []})));
     }
     assert!(tmdb.received_requests().await.unwrap().is_empty());
+}
+
+/// A row past its 3 hours is served at once from the stale list; one
+/// rebuild runs in the background and its list is served once it is ready.
+#[tokio::test]
+async fn stale_row_is_served_at_once_and_rebuilt_in_the_background() {
+    let _lock = LOCK.lock().await;
+    let test = "stale_row_is_served_at_once_and_rebuilt_in_the_background";
+    let tmdb = MockServer::start().await;
+    mount_pages(&tmdb, "/3/movie/popular", 1..=5).await;
+    mount_ids(&tmdb, false).await;
+    let Some(s) = setup(test, &tmdb).await else {
+        return;
+    };
+    let state = state_for(test, &tmdb).await;
+    let rows = tivio::catalog::rows(&s.pool).await.unwrap();
+    let row = rows.iter().find(|r| r.id == "movie-popular").unwrap();
+    let now = std::time::Instant::now();
+    let old = tivio::catalog::page_at(&state, row, 0, None, "de-DE", now).await;
+    assert_eq!(old["metas"][0]["id"], "tt7000001", "{old}");
+
+    // TMDB has other titles now, and answers slowly (a client of its own:
+    // the first one cached its pages).
+    let slow = MockServer::start().await;
+    for page in 1..=5 {
+        Mock::given(method("GET"))
+            .and(path("/3/movie/popular"))
+            .and(query_param("page", page.to_string()))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(results(7_100_000, page, false))
+                    .set_delay(std::time::Duration::from_millis(1500)),
+            )
+            .mount(&slow)
+            .await;
+    }
+    mount_ids(&slow, false).await;
+    let state = state_for(test, &slow).await;
+    let later = now + std::time::Duration::from_secs(4 * 3600);
+    let started = std::time::Instant::now();
+    let stale = tivio::catalog::page_at(&state, row, 0, None, "de-DE", later).await;
+    let waited = started.elapsed();
+    assert_eq!(stale, old);
+    assert!(
+        waited < std::time::Duration::from_millis(1000),
+        "{waited:?}"
+    );
+    // Meanwhile: the stale list again, no second rebuild.
+    assert_eq!(
+        tivio::catalog::page_at(&state, row, 0, None, "de-DE", later).await,
+        old
+    );
+    let mut new = old.clone();
+    for _ in 0..150 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        new = tivio::catalog::page_at(&state, row, 0, None, "de-DE", later).await;
+        if new != old {
+            break;
+        }
+    }
+    assert_eq!(new["metas"][0]["id"], "tt7100001", "{new}");
+    assert_eq!(new["metas"].as_array().unwrap().len(), 100);
+    assert_eq!(
+        count(slow.received_requests().await.unwrap(), "/3/movie/popular"),
+        5
+    );
 }

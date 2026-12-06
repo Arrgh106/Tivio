@@ -9,7 +9,9 @@
 //! moves and every page is exactly `[skip, skip + 100)` of the same list.
 //!
 //! A list is fresh for [`FRESH_TTL`] after its build started, then rebuilt
-//! from the start on the next request. When TMDB fails, the last list is
+//! from the start on the next request: in the background, while that
+//! request and the ones meanwhile get the stale list at once (one rebuild
+//! per list). When TMDB fails, the last list is
 //! served (for up to [`LAST_GOOD_TTL`]) and the failure is remembered for
 //! [`FAILURE_TTL`] (no request asks TMDB again meanwhile; a list cut short
 //! by the failure is served as far as it got). A list with a failed id
@@ -103,6 +105,11 @@ fn slice(entry: Option<&Entry>, skip: usize) -> Value {
 /// at the time `now`. `start` gives the included titles when the list is
 /// (re)built; its failure fails the build. Never an error: a failure gives
 /// the last list, else the empty one.
+///
+/// A list past its [`FRESH_TTL`] that holds the page is served at once and
+/// rebuilt in the background ([`rebuild_in_background`]); a request waits
+/// only for a list that does not hold its page yet (cold, too short, or
+/// rebuilt early after a failed id lookup).
 pub(crate) async fn page<F, Fut>(
     state: &AppState,
     key: ListKey,
@@ -112,32 +119,141 @@ pub(crate) async fn page<F, Fut>(
     start: F,
 ) -> Value
 where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<Item>, TmdbError>>,
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<Vec<Item>, TmdbError>> + Send + 'static,
 {
     if skip >= spec.max {
         return catalog::empty();
     }
     let need = (skip + PAGE_SIZE as usize).min(spec.max);
-    let look = || {
-        let stored = locked(&LISTS).as_mut().and_then(|c| c.get(&key, now));
-        let fresh = stored.as_ref().filter(|e| now < e.fresh_until);
-        let enough = fresh.is_some_and(|e| e.done || e.metas.len() >= need);
-        let failed = locked(&FAILURES)
-            .as_mut()
-            .and_then(|c| c.get(&key, now))
-            .is_some();
-        let fresh = fresh.cloned();
-        (stored, fresh, enough || failed)
-    };
-    if let (stored, _, true) = look() {
-        return slice(stored.as_ref(), skip);
-    }
-    let _flight = crate::flight::single_flight(format!("list:{key:?}")).await;
-    // The build this request waited for may have answered meanwhile.
-    let (stored, fresh, settled) = look();
+    let (stored, _, settled) = look(&key, need, now);
     if settled {
         return slice(stored.as_ref(), skip);
+    }
+    if let Some(old) = &stored
+        && now.saturating_duration_since(old.built) >= FRESH_TTL
+        && (old.done || old.metas.len() >= need)
+    {
+        rebuild_in_background(state, &key, spec, need, now, start);
+        return slice(stored.as_ref(), skip);
+    }
+    let served = refresh(state, key, spec, need, now, start).await;
+    slice(served.as_ref(), skip)
+}
+
+/// The stored list of `key` at `now`, the same if still fresh, and whether
+/// it answers a request needing `need` titles without TMDB (fresh and long
+/// enough, or a failure remembered).
+fn look(key: &ListKey, need: usize, now: Instant) -> (Option<Entry>, Option<Entry>, bool) {
+    let stored = locked(&LISTS).as_mut().and_then(|c| c.get(key, now));
+    let fresh = stored.as_ref().filter(|e| now < e.fresh_until);
+    let enough = fresh.is_some_and(|e| e.done || e.metas.len() >= need);
+    let failed = locked(&FAILURES)
+        .as_mut()
+        .and_then(|c| c.get(key, now))
+        .is_some();
+    let fresh = fresh.cloned();
+    (stored, fresh, enough || failed)
+}
+
+/// Lists being rebuilt in the background now (one task per list).
+static REBUILDING: Mutex<Option<HashSet<ListKey>>> = Mutex::new(None);
+
+/// Removes its list from [`REBUILDING`] when the task ends (also when it is
+/// cancelled).
+struct Rebuilding(ListKey);
+
+impl Drop for Rebuilding {
+    fn drop(&mut self) {
+        if let Some(set) = locked(&REBUILDING).as_mut() {
+            set.remove(&self.0);
+        }
+    }
+}
+
+/// Rebuilds the list `key` up to `need` titles in a task of its own,
+/// unless one already does; the requests meanwhile get the stale list.
+fn rebuild_in_background<F, Fut>(
+    state: &AppState,
+    key: &ListKey,
+    spec: &Spec<'_>,
+    need: usize,
+    now: Instant,
+    start: F,
+) where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<Vec<Item>, TmdbError>> + Send + 'static,
+{
+    if !locked(&REBUILDING)
+        .get_or_insert_with(HashSet::new)
+        .insert(key.clone())
+    {
+        return;
+    }
+    let claim = Rebuilding(key.clone());
+    let state = state.clone();
+    let key = key.clone();
+    let owned = OwnedSpec::of(spec);
+    tokio::spawn(async move {
+        let _claim = claim;
+        refresh(&state, key, &owned.spec(), need, now, start).await;
+    });
+}
+
+/// A [`Spec`] that owns its parts (for [`rebuild_in_background`]).
+struct OwnedSpec {
+    kind: Kind,
+    source: Source,
+    lang: String,
+    max: usize,
+    include: Vec<String>,
+    exclude: Vec<String>,
+}
+
+impl OwnedSpec {
+    fn of(spec: &Spec<'_>) -> Self {
+        OwnedSpec {
+            kind: spec.kind,
+            source: spec.source.clone(),
+            lang: spec.lang.to_owned(),
+            max: spec.max,
+            include: spec.include.to_vec(),
+            exclude: spec.exclude.to_vec(),
+        }
+    }
+
+    fn spec(&self) -> Spec<'_> {
+        Spec {
+            kind: self.kind,
+            source: self.source.clone(),
+            lang: &self.lang,
+            max: self.max,
+            include: &self.include,
+            exclude: &self.exclude,
+        }
+    }
+}
+
+/// Builds (from the start, when not fresh) or extends the list `key` up to
+/// `need` titles, one build per list at a time, and returns the list to
+/// serve: the new one, else the last one.
+async fn refresh<F, Fut>(
+    state: &AppState,
+    key: ListKey,
+    spec: &Spec<'_>,
+    need: usize,
+    now: Instant,
+    start: F,
+) -> Option<Entry>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<Item>, TmdbError>>,
+{
+    let _flight = crate::flight::single_flight(format!("list:{key:?}")).await;
+    // The build this request waited for may have answered meanwhile.
+    let (stored, fresh, settled) = look(&key, need, now);
+    if settled {
+        return stored;
     }
     let (mut entry, mut conclusive) = match fresh {
         Some(entry) => (entry, true),
@@ -145,7 +261,7 @@ where
             Ok(begun) => begun,
             Err(e) => {
                 fail(&key, now, &e);
-                return slice(stored.as_ref(), skip);
+                return stored;
             }
         },
     };
@@ -163,7 +279,7 @@ where
         && entry.metas.is_empty()
     {
         fail(&key, now, e);
-        return slice(stored.as_ref(), skip);
+        return stored;
     }
     if let Some(e) = &failed {
         fail(&key, now, e);
@@ -175,11 +291,10 @@ where
         entry.fresh_until = entry.fresh_until.min(now + FAILURE_TTL);
     }
     let ttl = LAST_GOOD_TTL.saturating_sub(now.saturating_duration_since(entry.built));
-    let answer = slice(Some(&entry), skip);
     locked(&LISTS)
         .get_or_insert_with(|| TtlCache::new(CACHE_MAX))
-        .insert(key, entry, ttl, now);
-    answer
+        .insert(key, entry.clone(), ttl, now);
+    Some(entry)
 }
 
 fn fail(key: &ListKey, now: Instant, e: &TmdbError) {

@@ -380,8 +380,10 @@ and an empty body.
 Caches live in the server's memory: after a restart the first requests
 build the lists again (the first page of a row takes a few seconds), and
 there is no last good state until something was fetched once. When Root
-switches the catalogs on, Tivio prepares the first page of every row and
-folder in the background.
+switches the catalogs on, and after a restart while they are on, Tivio
+prepares the first page of every row and folder in the background. A row or
+folder past its 3 hours is answered at once from the old list and rebuilt in
+the background; the next request after that gets the new list.
 
 ## Watched and progress
 

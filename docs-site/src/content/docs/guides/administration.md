@@ -298,9 +298,11 @@ add-ons again. If an app is syncing its add-ons at that moment, nothing is
 saved and the page asks to try again.
 :::
 
-Right after **Serve catalogs and search** is switched on, Tivio prepares the
-first page of every row and collection folder in the background, so the
-first home screen does not wait for TMDB. The collections reach the profiles
+Right after **Serve catalogs and search** is switched on, and after every
+start of the container while it is on, Tivio prepares the first page of
+every row and collection folder in the background, so the first home screen
+does not wait for TMDB. A row older than 3 hours is still served at once
+and refreshed in the background. The collections reach the profiles
 within a minute.
 
 While the switch is on, **every profile of every account has the Tivio

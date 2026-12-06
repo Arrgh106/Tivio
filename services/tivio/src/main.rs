@@ -149,6 +149,9 @@ async fn serve() -> anyhow::Result<()> {
     state.spawn_index_warm_up();
     // Root's integration standards for every profile, now and every minute.
     state.spawn_integrations();
+    // Catalogs served: their first pages in the background (paced), so the
+    // first home screen after the start does not wait for TMDB.
+    tokio::spawn(tivio::catalog::warm_up_at_start(state.clone()));
     let requests = state.requests.clone();
     let stopping = state.clone();
     let app = tivio::app(state, tivio::web::routes());
