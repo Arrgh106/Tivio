@@ -194,6 +194,9 @@ pub fn forget(tvdb_series: u64) {
 }
 
 /// Sets (`Some`) or removes (`None`, automatic) Root's order of a series.
+/// Also drops the stored detection: back on automatic, the series is
+/// detected anew instead of reusing a detection made before Root stepped
+/// in (e.g. from library metadata that has been corrected since).
 pub async fn set_override(
     db: &PgPool,
     tvdb_series: u64,
@@ -202,7 +205,8 @@ pub async fn set_override(
     sqlx::query(
         "INSERT INTO tivio.series_order (tvdb_series, override) VALUES ($1, $2)
          ON CONFLICT (tvdb_series)
-         DO UPDATE SET override = excluded.override, updated_at = now()",
+         DO UPDATE SET override = excluded.override, detected = NULL,
+                       detected_at = NULL, updated_at = now()",
     )
     .bind(tvdb_series as i64)
     .bind(order.map(Order::as_str))

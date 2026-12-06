@@ -288,7 +288,9 @@ can fix it for all accounts.
   **Aired**, **DVD** or **Absolute**; only orders TVDB knows for the series
   are offered. Save with the bar of unsaved changes.
 - **Series with a set order** lists every fixed series. A change applies at
-  once to all accounts; the cached episode list is dropped.
+  once to all accounts; the cached episode list is dropped. So is the
+  remembered detection: when Root sets a series back to **Automatic**, Tivio
+  detects it anew, for instance after its ids were fixed in Jellyfin or Plex.
 
 ## Audit log
 

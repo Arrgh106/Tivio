@@ -308,6 +308,9 @@ hier kann Root sie für alle Konten festlegen.
   wird über die Leiste für ungespeicherte Änderungen.
 - **Festgelegte Serien** listet alle fixierten Serien. Eine Änderung gilt sofort
   für alle Konten; die zwischengespeicherte Folgenliste wird verworfen.
+  Auch die gemerkte Erkennung wird verworfen: Stellt Root eine Serie zurück
+  auf **Automatisch**, erkennt Tivio sie neu, etwa nachdem die Kennungen in
+  Jellyfin oder Plex korrigiert wurden.
 
 ## Protokoll
 

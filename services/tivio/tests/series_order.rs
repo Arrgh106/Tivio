@@ -145,6 +145,37 @@ async fn override_beats_detection() {
     reset(&state.db, SERIES).await;
 }
 
+#[tokio::test]
+async fn back_to_automatic_detects_anew() {
+    const SERIES: u64 = 9_200_002;
+    let Some(url) = common::db_url("back_to_automatic_detects_anew") else {
+        return;
+    };
+    let state = common::state(&url, "http://127.0.0.1:9").await;
+    reset(&state.db, SERIES).await;
+    forget(SERIES);
+    // A fresh stored detection (DVD), as from metadata fixed since.
+    sqlx::query(
+        "INSERT INTO tivio.series_order (tvdb_series, detected, detected_at)
+         VALUES ($1, 'dvd', now())",
+    )
+    .bind(SERIES as i64)
+    .execute(&state.db)
+    .await
+    .unwrap();
+    assert_eq!(effective(&state, SERIES, None).await.order, Order::Dvd);
+
+    set_override(&state.db, SERIES, Some(Order::Absolute))
+        .await
+        .unwrap();
+    set_override(&state.db, SERIES, None).await.unwrap();
+    // The stored DVD detection is gone: detected anew (no TVDB access,
+    // no library: aired), not the old result.
+    let e = effective(&state, SERIES, None).await;
+    assert_eq!((e.order, e.source), (Order::Aired, OrderSource::Auto));
+    reset(&state.db, SERIES).await;
+}
+
 fn tvdb_list(episodes: &[(u64, u32, u32)]) -> ResponseTemplate {
     let eps: Vec<Value> = episodes
         .iter()
