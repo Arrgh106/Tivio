@@ -25,7 +25,8 @@ if [ "${1:-full}" = "database" ]; then
     expected_policies=18
 else
     expected_tables=22
-    expected_policies=18
+    # Migration 35 adds four restrictive add-on policies ("Nur Tivio").
+    expected_policies=22
 fi
 
 assert_count "public tables" "$expected_tables" "$(query "select count(*) from information_schema.tables where table_schema='public' and table_type='BASE TABLE'")"
