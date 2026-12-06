@@ -10,10 +10,15 @@
 //! (original language), `provider` (TMDB list, region DE) or `genre` (TMDB
 //! list) for movies or series.
 //!
+//! The rows are listed in two cards (movies, series), each in its own
+//! order; the arrows move a row within its card. Deleting asks first
+//! (`confirm()` with script, else a confirmation step on the page).
+//!
 //! Every change drops the cached pages of its row and has an audit entry
 //! (`catalog_row.update`, `.create`, `.delete`; target `catalog_row:{id}`).
-//! Nothing is written unless the whole request is valid. Root only
-//! ([`Admin`]): `404` for user sessions.
+//! Nothing is written unless the whole request is valid; an invalid request
+//! shows the page again (status 400) with a message and the entered values.
+//! Root only ([`Admin`]): `404` for user sessions.
 
 use std::collections::{HashMap, HashSet};
 
@@ -69,20 +74,72 @@ struct RowView {
     name: String,
     enabled: bool,
     builtin: bool,
-    /// "Filme · Jahr · 1990–1999".
+    /// "Im Trend · Standard", "Jahr · 1990–1999".
     summary: String,
     first: bool,
     last: bool,
+    /// Question of the delete confirmation.
+    confirm: String,
+}
+
+/// One card: the rows of a kind.
+struct RowGroup {
+    id: &'static str,
+    title: &'static str,
+    rows: Vec<RowView>,
 }
 
 struct OptionView {
     value: String,
     label: String,
+    selected: bool,
 }
 
 struct GroupView {
     label: &'static str,
     options: Vec<OptionView>,
+}
+
+/// The values of the add form (kept when it is shown again).
+#[derive(Default)]
+struct AddValues {
+    name: String,
+    kind: String,
+    template: String,
+    year_from: String,
+    year_to: String,
+    language: String,
+    provider: String,
+    genre: String,
+}
+
+impl AddValues {
+    fn from_form(form: &[(String, String)]) -> Self {
+        let get = |name: &str| form_value(form, name).unwrap_or_default().to_owned();
+        let or = |value: String, default: &str| {
+            if value.is_empty() {
+                default.to_owned()
+            } else {
+                value
+            }
+        };
+        AddValues {
+            name: get("name"),
+            kind: or(get("kind"), "movie"),
+            template: or(get("template"), "year"),
+            year_from: get("year_from"),
+            year_to: get("year_to"),
+            language: get("language"),
+            provider: get("provider"),
+            genre: get("genre"),
+        }
+    }
+}
+
+/// A delete waiting for its confirmation (the no-script step).
+struct ConfirmView {
+    id: String,
+    message: String,
 }
 
 #[derive(Template)]
@@ -93,14 +150,33 @@ struct CatalogsTemplate<'a> {
     action: &'static str,
     static_prefix: &'static str,
     asset_version: &'static str,
-    rows: Vec<RowView>,
+    groups: Vec<RowGroup>,
     providers: Vec<GroupView>,
     genres: Vec<GroupView>,
+    add: AddValues,
     /// A TMDB list could not be read.
     lists_unavailable: bool,
     can_add: bool,
     notice: Option<String>,
     error: Option<&'static str>,
+    confirm: Option<ConfirmView>,
+    /// "Nur für die Vorlage …" per field of the add form.
+    hint_year: String,
+    hint_language: String,
+    hint_provider: String,
+    hint_genre: String,
+}
+
+/// What a page shows besides the rows.
+#[derive(Default)]
+struct View<'a> {
+    notice: Option<String>,
+    error: Option<&'static str>,
+    add: AddValues,
+    /// The submitted form of a refused request: its edits stay on the page.
+    submitted: Option<&'a [(String, String)]>,
+    confirm: Option<String>,
+    status: Option<StatusCode>,
 }
 
 /// The TMDB lists (providers, genres) of both kinds.
@@ -140,6 +216,10 @@ async fn lists(state: &AppState, lang: &str) -> Lists {
         }
     }
     lists
+}
+
+fn only_for(t: &'static Texts, template: &str) -> String {
+    t.catalogs_only_for.replace("{template}", template)
 }
 
 fn kind_label(t: &'static Texts, kind: &str) -> &'static str {
@@ -202,7 +282,11 @@ fn detail(row: &CatalogRow, lists: &Lists) -> Option<String> {
     }
 }
 
-fn groups(t: &'static Texts, lists: &HashMap<&'static str, Vec<(u32, String)>>) -> Vec<GroupView> {
+fn groups_of(
+    t: &'static Texts,
+    lists: &HashMap<&'static str, Vec<(u32, String)>>,
+    selected: &str,
+) -> Vec<GroupView> {
     KINDS
         .iter()
         .filter_map(|kind| {
@@ -212,9 +296,13 @@ fn groups(t: &'static Texts, lists: &HashMap<&'static str, Vec<(u32, String)>>) 
                 label: kind_label(t, key),
                 options: list
                     .iter()
-                    .map(|(id, name)| OptionView {
-                        value: format!("{key}:{id}"),
-                        label: name.clone(),
+                    .map(|(id, name)| {
+                        let value = format!("{key}:{id}");
+                        OptionView {
+                            selected: value == selected,
+                            value,
+                            label: name.clone(),
+                        }
                     })
                     .collect(),
             })
@@ -229,37 +317,6 @@ async fn page(
     Query(params): Query<PageQuery>,
 ) -> Response {
     let t = lang.texts();
-    let rows = match catalog::rows(&state.db).await {
-        Ok(rows) => rows,
-        Err(e) => return internal(lang, e),
-    };
-    let tmdb_lang = discover::central_language(&state).await;
-    let lists = lists(&state, &tmdb_lang).await;
-    let count = rows.len();
-    let views = rows
-        .iter()
-        .enumerate()
-        .map(|(i, row)| {
-            let mut summary = format!(
-                "{} · {}",
-                kind_label(t, &row.kind),
-                template_label(t, &row.template)
-            );
-            if let Some(detail) = detail(row, &lists) {
-                summary.push_str(" · ");
-                summary.push_str(&detail);
-            }
-            RowView {
-                id: row.id.clone(),
-                name: row.name.clone(),
-                enabled: row.enabled,
-                builtin: row.builtin,
-                summary,
-                first: i == 0,
-                last: i + 1 == count,
-            }
-        })
-        .collect();
     let notice = match params.hinweis.as_str() {
         "saved" => Some(match params.n.unwrap_or(0) {
             0 => t.catalogs_unchanged.to_owned(),
@@ -270,22 +327,109 @@ async fn page(
         "deleted" => Some(t.catalogs_deleted.to_owned()),
         _ => None,
     };
+    render(
+        &state,
+        lang,
+        &root,
+        View {
+            notice,
+            ..View::default()
+        },
+    )
+    .await
+}
+
+/// The page with `view`.
+async fn render(state: &AppState, lang: Lang, root: &super::Root, view: View<'_>) -> Response {
+    let t = lang.texts();
+    let rows = match catalog::rows(&state.db).await {
+        Ok(rows) => rows,
+        Err(e) => return internal(lang, e),
+    };
+    let tmdb_lang = discover::central_language(state).await;
+    let lists = lists(state, &tmdb_lang).await;
+    let count = rows.len();
+    let submitted = |id: &str| -> Option<(String, bool)> {
+        let form = view.submitted?;
+        form.iter().any(|(n, v)| n == "row" && v == id).then(|| {
+            let name = form_value(form, &format!("name:{id}")).unwrap_or_default();
+            (
+                name.to_owned(),
+                form.iter().any(|(n, _)| *n == format!("on:{id}")),
+            )
+        })
+    };
+    let groups = [
+        ("movie", t.catalogs_kind_movie),
+        ("series", t.catalogs_kind_series),
+    ]
+    .into_iter()
+    .map(|(kind, title)| {
+        let of_kind: Vec<&CatalogRow> = rows.iter().filter(|r| r.kind == kind).collect();
+        let last = of_kind.len().saturating_sub(1);
+        let views = of_kind
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let mut summary = template_label(t, &row.template).to_owned();
+                if let Some(detail) = detail(row, &lists) {
+                    summary.push_str(" · ");
+                    summary.push_str(&detail);
+                }
+                if row.builtin {
+                    summary.push_str(" · ");
+                    summary.push_str(t.catalogs_builtin);
+                }
+                let (name, enabled) =
+                    submitted(&row.id).unwrap_or_else(|| (row.name.clone(), row.enabled));
+                RowView {
+                    id: row.id.clone(),
+                    confirm: t.catalogs_delete_confirm.replace("{name}", &row.name),
+                    name,
+                    enabled,
+                    builtin: row.builtin,
+                    summary,
+                    first: i == 0,
+                    last: i == last,
+                }
+            })
+            .collect();
+        RowGroup {
+            id: kind,
+            title,
+            rows: views,
+        }
+    })
+    .collect();
+    let confirm = view.confirm.as_ref().and_then(|id| {
+        let row = rows.iter().find(|r| r.id == *id)?;
+        Some(ConfirmView {
+            id: row.id.clone(),
+            message: t.catalogs_delete_confirm.replace("{name}", &row.name),
+        })
+    });
     let body = layout::render(&CatalogsTemplate {
         t,
         csrf: &root.csrf,
         action: CATALOGS_PATH,
         static_prefix: STATIC_PREFIX,
         asset_version: asset_version(),
-        rows: views,
-        providers: groups(t, &lists.providers),
-        genres: groups(t, &lists.genres),
+        groups,
+        providers: groups_of(t, &lists.providers, &view.add.provider),
+        genres: groups_of(t, &lists.genres, &view.add.genre),
+        add: view.add,
         lists_unavailable: lists.incomplete,
         can_add: count < MAX_TOTAL_ROWS,
-        notice,
-        error: None,
+        notice: view.notice,
+        error: view.error,
+        confirm,
+        hint_year: only_for(t, t.catalogs_tpl_year),
+        hint_language: only_for(t, t.catalogs_tpl_language),
+        hint_provider: only_for(t, t.catalogs_tpl_provider),
+        hint_genre: only_for(t, t.catalogs_tpl_genre),
     });
     (
-        StatusCode::OK,
+        view.status.unwrap_or(StatusCode::OK),
         layout::page(
             lang,
             t.nav_admin_catalogs,
@@ -296,8 +440,27 @@ async fn page(
         .into_response()
 }
 
-fn bad() -> Response {
-    StatusCode::BAD_REQUEST.into_response()
+/// The page again (status 400) with `error`, the entered values kept.
+async fn refuse(
+    state: &AppState,
+    lang: Lang,
+    root: &super::Root,
+    form: &[(String, String)],
+    error: &'static str,
+) -> Response {
+    render(
+        state,
+        lang,
+        root,
+        View {
+            error: Some(error),
+            add: AddValues::from_form(form),
+            submitted: Some(form),
+            status: Some(StatusCode::BAD_REQUEST),
+            ..View::default()
+        },
+    )
+    .await
 }
 
 /// A row name as stored: trimmed, 1 to [`MAX_NAME_CHARS`] characters, no
@@ -322,9 +485,11 @@ async fn save(
     Admin(root): Admin,
     Form(form): Form<Vec<(String, String)>>,
 ) -> Response {
+    let t = lang.texts();
     if form_value(&form, "aktion") == Some("hinzufuegen") {
         return add(&state, lang, &root, &form).await;
     }
+    let refuse = |error| refuse(&state, lang, &root, &form, error);
     let rows = match catalog::rows(&state.db).await {
         Ok(rows) => rows,
         Err(e) => return internal(lang, e),
@@ -337,14 +502,16 @@ async fn save(
             Some((dir @ ("up" | "down"), id)) if stored.contains_key(id) => {
                 Some((dir == "up", id.to_owned()))
             }
-            _ => return bad(),
+            Some(("up" | "down", _)) => return refuse(t.catalogs_err_row_gone).await,
+            _ => return refuse(t.catalogs_err_bad).await,
         },
     };
     let step_delete = match form_value(&form, "delete") {
         None => None,
         Some(id) => match stored.get(id) {
             Some(row) if !row.builtin => Some(id.to_owned()),
-            _ => return bad(),
+            Some(_) => return refuse(t.catalogs_err_builtin).await,
+            None => return refuse(t.catalogs_err_row_gone).await,
         },
     };
     // The submitted rows: name and switch.
@@ -355,19 +522,35 @@ async fn save(
             continue;
         }
         let Some(row) = stored.get(id.as_str()) else {
-            return bad();
+            return refuse(t.catalogs_err_row_gone).await;
         };
         if !seen.insert(id.as_str()) {
             continue;
         }
         let Some(new_name) = form_value(&form, &format!("name:{id}")).and_then(clean_name) else {
-            return bad();
+            return refuse(t.catalogs_err_name).await;
         };
         let enabled = form.iter().any(|(n, _)| *n == format!("on:{id}"));
         wanted.push((row, new_name, enabled));
     }
     if wanted.len() > MAX_ROWS {
-        return bad();
+        return refuse(t.catalogs_err_bad).await;
+    }
+    // Deleting asks first: without the confirmation nothing is written and
+    // the page shows the question (script asks itself and confirms for us).
+    if let Some(id) = &step_delete
+        && form_value(&form, "confirmed") != Some("1")
+    {
+        return render(
+            &state,
+            lang,
+            &root,
+            View {
+                confirm: Some(id.clone()),
+                ..View::default()
+            },
+        )
+        .await;
     }
     let mut changed = 0u32;
     for (row, name, enabled) in wanted {
@@ -387,7 +570,8 @@ async fn save(
     }
     if let Some((up, id)) = step_move {
         return match move_row(&state, &root, &rows, &id, up).await {
-            Ok(_) => see_other(&format!("{CATALOGS_PATH}?hinweis=moved")),
+            // Back to the row, so the page keeps its place.
+            Ok(_) => see_other(&format!("{CATALOGS_PATH}?hinweis=moved#row-{id}")),
             Err(e) => internal(lang, e),
         };
     }
@@ -446,7 +630,8 @@ async fn delete_row(state: &AppState, root: &super::Root, id: &str) -> Result<()
     Ok(())
 }
 
-/// Moves row `id` one step (`up` or down) and renumbers the rows 1..n.
+/// Moves row `id` one step (`up` or down) within its kind (it trades places
+/// with the neighbour of the same kind) and renumbers the rows 1..n.
 /// Returns whether the order changed.
 async fn move_row(
     state: &AppState,
@@ -459,10 +644,12 @@ async fn move_row(
     let Some(at) = order.iter().position(|r| r.id == id) else {
         return Ok(false);
     };
+    let kind = order[at].kind.clone();
+    let same_kind = |i: &usize| order[*i].kind == kind;
     let to = if up {
-        at.checked_sub(1)
+        (0..at).rev().find(same_kind)
     } else {
-        Some(at + 1).filter(|n| *n < order.len())
+        (at + 1..order.len()).find(same_kind)
     };
     let Some(to) = to else { return Ok(false) };
     order.swap(at, to);
@@ -495,35 +682,50 @@ async fn move_row(
 }
 
 /// The parameters of a new row of `template`, checked against what the form
-/// carries and the TMDB lists. `None`: invalid.
+/// carries and the TMDB lists; `Err` is the message to show.
 fn new_params(
+    t: &'static Texts,
     form: &[(String, String)],
     kind: &str,
     template: &str,
     lists: &Lists,
-) -> Option<Value> {
+) -> Result<Value, &'static str> {
     let text = |name: &str| form_value(form, name).map(str::trim).unwrap_or_default();
-    let year = |name: &str| -> Option<Option<u16>> {
+    let year = |name: &str| -> Result<Option<u16>, &'static str> {
         match text(name) {
-            "" => Some(None),
+            "" => Ok(None),
             y => y
                 .parse::<u16>()
                 .ok()
                 .filter(|y| YEARS.contains(y))
-                .map(Some),
+                .map(Some)
+                .ok_or(t.catalogs_err_year),
         }
     };
     // "movie:8" -> 8, when the TMDB list of the kind has it.
-    let listed = |name: &str, list: &HashMap<&'static str, Vec<(u32, String)>>| -> Option<u32> {
-        let (k, id) = text(name).split_once(':')?;
-        let id: u32 = id.parse().ok()?;
-        (k == kind && list.get(k)?.iter().any(|(i, _)| *i == id)).then_some(id)
+    let listed = |name: &str,
+                  list: &HashMap<&'static str, Vec<(u32, String)>>,
+                  missing: &'static str|
+     -> Result<u32, &'static str> {
+        if !list.contains_key(kind) {
+            return Err(t.catalogs_lists_unavailable);
+        }
+        let (k, id) = text(name).split_once(':').ok_or(missing)?;
+        let id: u32 = id.parse().map_err(|_| missing)?;
+        if k == kind && list.get(k).is_some_and(|l| l.iter().any(|(i, _)| *i == id)) {
+            Ok(id)
+        } else {
+            Err(missing)
+        }
     };
     match template {
         "year" => {
             let (from, to) = (year("year_from")?, year("year_to")?);
-            if from.is_none() && to.is_none() || from.zip(to).is_some_and(|(a, b)| a > b) {
-                return None;
+            if from.is_none() && to.is_none() {
+                return Err(t.catalogs_err_year_none);
+            }
+            if from.zip(to).is_some_and(|(a, b)| a > b) {
+                return Err(t.catalogs_err_year_order);
             }
             let mut params = serde_json::Map::new();
             if let Some(from) = from {
@@ -532,16 +734,22 @@ fn new_params(
             if let Some(to) = to {
                 params.insert("year_to".to_owned(), json!(to));
             }
-            Some(Value::Object(params))
+            Ok(Value::Object(params))
         }
         "language" => {
-            let code = text("language");
+            let code = text("language").to_lowercase();
             let ok = (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase());
-            ok.then(|| json!({"language": code}))
+            if ok {
+                Ok(json!({"language": code}))
+            } else {
+                Err(t.catalogs_err_language)
+            }
         }
-        "provider" => Some(json!({"providers": [listed("provider", &lists.providers)?]})),
-        "genre" => Some(json!({"genres": [listed("genre", &lists.genres)?]})),
-        _ => None,
+        "provider" => Ok(
+            json!({"providers": [listed("provider", &lists.providers, t.catalogs_err_provider)?]}),
+        ),
+        "genre" => Ok(json!({"genres": [listed("genre", &lists.genres, t.catalogs_err_genre)?]})),
+        _ => Err(t.catalogs_err_template),
     }
 }
 
@@ -552,18 +760,21 @@ async fn add(
     root: &super::Root,
     form: &[(String, String)],
 ) -> Response {
+    let t = lang.texts();
+    let refuse = |error| refuse(state, lang, root, form, error);
     let kind = form_value(form, "kind").unwrap_or_default();
     let template = form_value(form, "template").unwrap_or_default();
     if !matches!(kind, "movie" | "series") {
-        return bad();
+        return refuse(t.catalogs_err_kind).await;
     }
     let Some(name) = form_value(form, "name").and_then(clean_name) else {
-        return bad();
+        return refuse(t.catalogs_err_name).await;
     };
     let tmdb_lang = discover::central_language(state).await;
     let lists = lists(state, &tmdb_lang).await;
-    let Some(params) = new_params(form, kind, template, &lists) else {
-        return bad();
+    let params = match new_params(t, form, kind, template, &lists) {
+        Ok(params) => params,
+        Err(message) => return refuse(message).await,
     };
     let id = format!(
         "{template}-{}",
@@ -603,8 +814,8 @@ async fn add(
     }
     .await;
     match result {
-        Ok(true) => see_other(&format!("{CATALOGS_PATH}?hinweis=added")),
-        Ok(false) => bad(),
+        Ok(true) => see_other(&format!("{CATALOGS_PATH}?hinweis=added#row-{id}")),
+        Ok(false) => refuse(t.catalogs_err_limit).await,
         Err(e) => internal(lang, e),
     }
 }

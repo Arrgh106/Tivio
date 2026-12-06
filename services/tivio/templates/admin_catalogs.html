@@ -19,35 +19,33 @@
 <p role="alert" class="alert-danger">{{ error }}</p>
 {% endif %}
 
+{% if let Some(c) = confirm %}
+<form method="post" action="{{ action }}" class="int-card flex flex-wrap items-center gap-3 p-4 max-w-2xl" role="alertdialog" aria-labelledby="catalogs-confirm-text" data-catalog-confirm>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="delete" value="{{ c.id }}">
+  <input type="hidden" name="confirmed" value="1">
+  <p id="catalogs-confirm-text" class="min-w-0 flex-1 text-sm font-semibold">{{ c.message }}</p>
+  <button type="submit" class="btn btn-danger-solid">{{ t.catalogs_delete_yes }}</button>
+  <a href="{{ action }}" class="btn">{{ t.catalogs_cancel }}</a>
+</form>
+{% endif %}
+
 <form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">{{ t.save }}</button>
 
-  <section class="int-cards" aria-labelledby="catalogs-rows-title" data-catalog-rows>
+  {% for g in groups %}
+  <section class="int-cards" aria-labelledby="catalogs-{{ g.id }}-title" data-catalog-rows="{{ g.id }}">
     <div class="int-card">
-      <h2 class="settings-group-head settings-group-title" id="catalogs-rows-title">{{ t.catalogs_rows }}</h2>
+      <h2 class="settings-group-head settings-group-title" id="catalogs-{{ g.id }}-title">{{ g.title }}</h2>
       <div class="settings-rows int-rows">
-        {% for r in rows %}
-        <div class="setting-row" data-setting data-row="{{ r.id }}" data-enabled="{{ r.enabled }}" data-builtin="{{ r.builtin }}">
-          <input type="hidden" name="row" value="{{ r.id }}">
-          <div class="min-w-0">
-            <label class="setting-label" for="name-{{ r.id }}">{{ t.catalogs_name }}</label>
-            <input class="field-input mt-1.5 w-full" id="name-{{ r.id }}" name="name:{{ r.id }}" type="text" value="{{ r.name }}" maxlength="100" required>
-            <p class="setting-help">{{ r.summary }}{% if r.builtin %} · {{ t.catalogs_builtin }}{% endif %}</p>
-          </div>
-          <div class="flex min-w-0 flex-wrap items-center gap-2">
-            <label class="switch-row mr-auto" for="on-{{ r.id }}"><span class="switch-state switch-state-on" aria-hidden="true">{{ t.settings_switch_on }}</span><span class="switch-state switch-state-off" aria-hidden="true">{{ t.settings_switch_off }}</span><input type="checkbox" class="switch" id="on-{{ r.id }}" name="on:{{ r.id }}" value="1" aria-label="{{ t.catalogs_enabled }}: {{ r.name }}"{% if r.enabled %} checked{% endif %}></label>
-            <button type="submit" name="move" value="up:{{ r.id }}" class="btn btn-sm" aria-label="{{ t.catalogs_up }}: {{ r.name }}" title="{{ t.catalogs_up }}"{% if r.first %} disabled{% endif %}>&uarr;</button>
-            <button type="submit" name="move" value="down:{{ r.id }}" class="btn btn-sm" aria-label="{{ t.catalogs_down }}: {{ r.name }}" title="{{ t.catalogs_down }}"{% if r.last %} disabled{% endif %}>&darr;</button>
-            {% if !r.builtin %}
-            <button type="submit" name="delete" value="{{ r.id }}" class="btn btn-sm btn-danger" aria-label="{{ t.catalogs_delete }}: {{ r.name }}">{{ t.catalogs_delete }}</button>
-            {% endif %}
-          </div>
-        </div>
+        {% for r in g.rows %}
+        {% include "admin_catalogs_row.html" %}
         {% endfor %}
       </div>
     </div>
   </section>
+  {% endfor %}
 
   <noscript>
     <div class="flex justify-end">
@@ -66,54 +64,66 @@
       <div class="settings-rows int-rows">
         <div class="setting-row">
           <label class="setting-label" for="add-name">{{ t.catalogs_name }}</label>
-          <input class="field-input w-full" id="add-name" name="name" type="text" maxlength="100" required>
+          <input class="field-input w-full" id="add-name" name="name" type="text" value="{{ add.name }}" maxlength="100" required>
         </div>
         <div class="setting-row">
           <label class="setting-label" for="add-kind">{{ t.catalogs_kind }}</label>
           <select class="field-input field-select" id="add-kind" name="kind">
-            <option value="movie">{{ t.catalogs_kind_movie }}</option>
-            <option value="series">{{ t.catalogs_kind_series }}</option>
+            <option value="movie"{% if add.kind == "movie" %} selected{% endif %}>{{ t.catalogs_kind_movie }}</option>
+            <option value="series"{% if add.kind == "series" %} selected{% endif %}>{{ t.catalogs_kind_series }}</option>
           </select>
         </div>
         <div class="setting-row">
           <label class="setting-label" for="add-template">{{ t.catalogs_template }}</label>
           <select class="field-input field-select" id="add-template" name="template">
-            <option value="year">{{ t.catalogs_tpl_year }}</option>
-            <option value="language">{{ t.catalogs_tpl_language }}</option>
-            <option value="provider">{{ t.catalogs_tpl_provider }}</option>
-            <option value="genre">{{ t.catalogs_tpl_genre }}</option>
+            <option value="year"{% if add.template == "year" %} selected{% endif %}>{{ t.catalogs_tpl_year }}</option>
+            <option value="language"{% if add.template == "language" %} selected{% endif %}>{{ t.catalogs_tpl_language }}</option>
+            <option value="provider"{% if add.template == "provider" %} selected{% endif %}>{{ t.catalogs_tpl_provider }}</option>
+            <option value="genre"{% if add.template == "genre" %} selected{% endif %}>{{ t.catalogs_tpl_genre }}</option>
           </select>
         </div>
-        <div class="setting-row">
-          <label class="setting-label" for="add-year-from">{{ t.catalogs_year_from }}</label>
-          <input class="field-input w-full" id="add-year-from" name="year_from" type="number" inputmode="numeric" min="1900" max="2100" placeholder="1990">
+        <div class="setting-row" data-tpl="year">
+          <div class="min-w-0">
+            <label class="setting-label" for="add-year-from">{{ t.catalogs_year_from }}</label>
+            <p class="setting-help" data-tpl-hint>{{ hint_year }}</p>
+          </div>
+          <input class="field-input w-full" id="add-year-from" name="year_from" type="text" inputmode="numeric" maxlength="4" value="{{ add.year_from }}" placeholder="1990">
         </div>
-        <div class="setting-row">
+        <div class="setting-row" data-tpl="year">
           <label class="setting-label" for="add-year-to">{{ t.catalogs_year_to }}</label>
-          <input class="field-input w-full" id="add-year-to" name="year_to" type="number" inputmode="numeric" min="1900" max="2100" placeholder="1999">
+          <input class="field-input w-full" id="add-year-to" name="year_to" type="text" inputmode="numeric" maxlength="4" value="{{ add.year_to }}" placeholder="1999">
         </div>
-        <div class="setting-row">
-          <label class="setting-label" for="add-language">{{ t.catalogs_language }}</label>
-          <input class="field-input w-full" id="add-language" name="language" type="text" maxlength="3" autocapitalize="none" spellcheck="false" placeholder="ko">
+        <div class="setting-row" data-tpl="language">
+          <div class="min-w-0">
+            <label class="setting-label" for="add-language">{{ t.catalogs_language }}</label>
+            <p class="setting-help" data-tpl-hint>{{ hint_language }}</p>
+          </div>
+          <input class="field-input w-full" id="add-language" name="language" type="text" maxlength="3" autocapitalize="none" spellcheck="false" value="{{ add.language }}" placeholder="ko">
         </div>
-        <div class="setting-row">
-          <label class="setting-label" for="add-provider">{{ t.catalogs_provider }}</label>
+        <div class="setting-row" data-tpl="provider">
+          <div class="min-w-0">
+            <label class="setting-label" for="add-provider">{{ t.catalogs_provider }}</label>
+            <p class="setting-help" data-tpl-hint>{{ hint_provider }}</p>
+          </div>
           <select class="field-input field-select" id="add-provider" name="provider">
             <option value="">{{ t.catalogs_choose }}</option>
             {% for g in providers %}
             <optgroup label="{{ g.label }}">
-              {% for o in g.options %}<option value="{{ o.value }}">{{ o.label }}</option>{% endfor %}
+              {% for o in g.options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
             </optgroup>
             {% endfor %}
           </select>
         </div>
-        <div class="setting-row">
-          <label class="setting-label" for="add-genre">{{ t.catalogs_genre }}</label>
+        <div class="setting-row" data-tpl="genre">
+          <div class="min-w-0">
+            <label class="setting-label" for="add-genre">{{ t.catalogs_genre }}</label>
+            <p class="setting-help" data-tpl-hint>{{ hint_genre }}</p>
+          </div>
           <select class="field-input field-select" id="add-genre" name="genre">
             <option value="">{{ t.catalogs_choose }}</option>
             {% for g in genres %}
             <optgroup label="{{ g.label }}">
-              {% for o in g.options %}<option value="{{ o.value }}">{{ o.label }}</option>{% endfor %}
+              {% for o in g.options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
             </optgroup>
             {% endfor %}
           </select>

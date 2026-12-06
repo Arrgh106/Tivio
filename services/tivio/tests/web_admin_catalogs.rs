@@ -474,7 +474,12 @@ async fn builtin_row_cannot_be_deleted() {
             .await
             .unwrap();
     assert_eq!(ctx.manifest_rows().await.len(), 11);
-    let (status, _) = ctx.post(&[("delete", &id)]).await;
+    // Without confirmation the page asks and nothing is deleted.
+    let (status, html, _) = send(&ctx.app, ctx.root.post(&[("delete", &id)], true)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("data-catalog-confirm"), "{html}");
+    assert_eq!(ctx.manifest_rows().await.len(), 11);
+    let (status, _) = ctx.post(&[("delete", &id), ("confirmed", "1")]).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(ctx.manifest_rows().await.len(), 10);
     ctx.done().await;
@@ -512,7 +517,7 @@ async fn audit_entries() {
         .fetch_one(&ctx.pool)
         .await
         .unwrap();
-    ctx.post(&[("delete", &id)]).await;
+    ctx.post(&[("delete", &id), ("confirmed", "1")]).await;
     let audit = ctx.audit().await;
     let actions: Vec<_> = audit
         .iter()
@@ -530,5 +535,111 @@ async fn audit_entries() {
     );
     assert_eq!(audit[0].2, json!({"name": "Angesagt", "enabled": false}));
     assert_eq!(audit[2].2["template"], "genre");
+    ctx.done().await;
+}
+
+/// A refused request shows the page again with the reason and the input.
+#[tokio::test]
+async fn refusals_explain_and_keep_input() {
+    let Some(ctx) = setup("kt_refusals_explain").await else {
+        return;
+    };
+    let refuse = |fields: Vec<(&'static str, &'static str)>| {
+        let req = ctx.root.post(&fields, true);
+        let app = ctx.app.clone();
+        async move { send(&app, req).await }
+    };
+    let (status, html, _) = refuse(vec![
+        ("aktion", "hinzufuegen"),
+        ("kind", "series"),
+        ("template", "year"),
+        ("year_from", "2025"),
+        ("year_to", "1990"),
+        ("name", "Mein Zeitraum"),
+    ])
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("darf nicht nach"), "{html}");
+    assert!(html.contains(r#"value="Mein Zeitraum""#), "{html}");
+    assert!(html.contains(r#"value="2025""#), "{html}");
+    assert!(
+        html.contains(r#"<option value="series" selected>"#),
+        "{html}"
+    );
+    let (status, html, _) = refuse(vec![
+        ("aktion", "hinzufuegen"),
+        ("kind", "movie"),
+        ("template", "language"),
+        ("language", "korean"),
+        ("name", "x"),
+    ])
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("zweistellige"), "{html}");
+    let (status, html, _) = refuse(vec![
+        ("aktion", "hinzufuegen"),
+        ("kind", "movie"),
+        ("template", "provider"),
+        ("provider", ""),
+        ("name", "x"),
+    ])
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("Anbieter aus der Liste"), "{html}");
+    // A row gone (deleted in another tab) and a blank name keep the edits.
+    let (status, html, _) = refuse(vec![
+        ("row", "movie-trending"),
+        ("name:movie-trending", "Neuer Name"),
+        ("row", "gone-row"),
+        ("name:gone-row", "x"),
+    ])
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("nicht mehr"), "{html}");
+    assert!(html.contains(r#"value="Neuer Name""#), "{html}");
+    let (status, html, _) = refuse(vec![
+        ("row", "movie-trending"),
+        ("name:movie-trending", "  "),
+    ])
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("Namen angeben"), "{html}");
+    // Upper case is accepted for the language.
+    let (status, ..) = refuse(vec![
+        ("aktion", "hinzufuegen"),
+        ("kind", "movie"),
+        ("template", "language"),
+        ("language", "KO"),
+        ("name", "Koreanisch"),
+    ])
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let params: Value =
+        sqlx::query_scalar("SELECT params FROM tivio.catalog_rows WHERE name = 'Koreanisch'")
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+    assert_eq!(params, json!({"language": "ko"}));
+    assert_eq!(ctx.audit().await.len(), 1);
+    ctx.done().await;
+}
+
+/// The arrows move a row within its kind; a move returns to the row.
+#[tokio::test]
+async fn moves_stay_within_kind() {
+    let Some(ctx) = setup("kt_moves_within_kind").await else {
+        return;
+    };
+    // First series row: "up" must not trade places with a movie.
+    ctx.post(&[("move", "up:series-trending")]).await;
+    let rows = ctx.manifest_rows().await;
+    assert_eq!(ids(&rows)[4], "movie-top-rated");
+    assert_eq!(ids(&rows)[5], "series-trending");
+    let (status, location) = ctx.post(&[("move", "down:series-trending")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(location.unwrap().ends_with("#row-series-trending"));
+    let rows = ctx.manifest_rows().await;
+    assert_eq!(ids(&rows)[5], "series-popular");
+    assert_eq!(ids(&rows)[6], "series-trending");
     ctx.done().await;
 }

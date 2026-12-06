@@ -318,3 +318,47 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
 })();
+
+// Buttons with data-confirm ask first (window.confirm); on "yes" the form
+// gets confirmed=1, which the server's own confirmation step otherwise asks
+// for (without script the server shows that step as a page).
+(function () {
+  document.addEventListener("click", function (event) {
+    var button = event.target.closest ? event.target.closest("[data-confirm]") : null;
+    if (!button) return;
+    if (!window.confirm(button.getAttribute("data-confirm"))) {
+      event.preventDefault();
+      return;
+    }
+    var form = button.form;
+    if (form && !form.querySelector("input[name=confirmed]")) {
+      var input = document.createElement("input");
+      input.type = "hidden";
+      input.name = "confirmed";
+      input.value = "1";
+      form.appendChild(input);
+    }
+  });
+})();
+
+// Add-a-row form (data-template-form): shows only the fields (data-tpl) of
+// the chosen template. Without script all fields are shown, each with a hint
+// (data-tpl-hint) naming its template; the server reads only the chosen one.
+(function () {
+  function start() {
+    var select = document.getElementById("add-template");
+    if (!select) return;
+    var fields = document.querySelectorAll("[data-tpl]");
+    var hints = document.querySelectorAll("[data-tpl-hint]");
+    for (var h = 0; h < hints.length; h++) hints[h].style.display = "none";
+    function apply() {
+      for (var i = 0; i < fields.length; i++) {
+        fields[i].style.display = fields[i].getAttribute("data-tpl") === select.value ? "" : "none";
+      }
+    }
+    select.addEventListener("change", apply);
+    apply();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  else start();
+})();
