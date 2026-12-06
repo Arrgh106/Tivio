@@ -6,12 +6,21 @@
 //! Titles are named by their IMDb id (`tt...`) where TMDB knows it, else by
 //! `tmdb:<id>`. Search answers are kept for [`SEARCH_TTL`] (answers only; a
 //! TMDB failure is an empty list and is not remembered, nor is an answer
-//! in which an id lookup failed). Row pages are kept for [`PAGE_TTL`]; when
-//! TMDB fails the last good page is served for up to [`LAST_GOOD_TTL`], else
-//! the empty list. Nothing here carries a key or an add-on key.
+//! in which an id lookup failed).
+//!
+//! A row is one ordered list without duplicates of at most
+//! [`MAX_ROW_TITLES`] titles (TMDB's pages in order), so a page is exactly
+//! `[skip, skip + 100)` of it, empty past the end, whatever `skip` the app
+//! sends. The list is kept for [`PAGE_TTL`]; when TMDB fails the last good
+//! list is served for up to [`LAST_GOOD_TTL`], else the empty list, and the
+//! failure is remembered for [`FAILURE_TTL`]. Concurrent requests for the
+//! same list share one build ([`single_flight`]). The ids of a page are
+//! looked up per page (a page in which a lookup failed is not kept).
+//! Nothing here carries a key or an add-on key.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
@@ -29,11 +38,20 @@ const PAGE_TTL: Duration = Duration::from_secs(3 * 3600);
 /// How long a row page is kept to serve while TMDB fails.
 const LAST_GOOD_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 const PAGE_CACHE_MAX: usize = 512;
+/// How long a failed list build is not tried again (the last good list,
+/// else the empty list, is served meanwhile).
+const FAILURE_TTL: Duration = Duration::from_secs(60);
+/// Titles of a whole row (25 TMDB pages).
+pub const MAX_ROW_TITLES: usize = 500;
+/// Row lists kept (rows x genres asked; a list holds up to 500 titles).
+const LIST_CACHE_MAX: usize = 64;
 /// Titles per catalog answer, and the TMDB pages (20 titles) they take.
 pub(crate) const PAGE_SIZE: u32 = 100;
 pub(crate) const TMDB_PAGE_SIZE: u32 = 20;
 /// The first part of a row's catalog id.
 pub const ROW_PREFIX: &str = "tivio-row-";
+/// Longest wait of the manifest for TMDB's genre lists.
+const GENRES_WAIT: Duration = Duration::from_secs(2);
 /// Longest query handed on to TMDB (characters).
 const MAX_QUERY_CHARS: usize = 200;
 
@@ -45,6 +63,73 @@ static SEARCHES: Mutex<Option<TtlCache<SearchKey, Value>>> = Mutex::new(None);
 pub(crate) type PageKey = (String, String, String, String, u32, String, String);
 
 static PAGES: Mutex<Option<TtlCache<PageKey, (Value, Instant)>>> = Mutex::new(None);
+/// Builds of [`PAGES`] entries that failed recently.
+static PAGE_FAILURES: Mutex<Option<TtlCache<PageKey, ()>>> = Mutex::new(None);
+
+/// A row's whole list. `stored`: kept in [`LISTS`] (its pages may be kept
+/// too); `generation` tells lists apart, so a page is never taken from an
+/// older list.
+#[derive(Clone)]
+struct RowList {
+    items: Arc<Vec<Item>>,
+    at: Instant,
+    generation: u64,
+    stored: bool,
+}
+
+/// (row id, kind, template, row parameters, 0, genre, language) -> list.
+static LISTS: Mutex<Option<TtlCache<PageKey, RowList>>> = Mutex::new(None);
+/// List builds that failed recently.
+static LIST_FAILURES: Mutex<Option<TtlCache<PageKey, ()>>> = Mutex::new(None);
+/// (list key with `skip`, generation) -> `{"metas": [...]}` of the page.
+static SLICES: Mutex<Option<TtlCache<(PageKey, u64), Value>>> = Mutex::new(None);
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// One build in flight per key: concurrent requests for the same list wait
+/// for the first build and then read its result from the cache.
+static FLIGHTS: Mutex<Option<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = Mutex::new(None);
+
+/// Held while a build of `key` runs; see [`single_flight`].
+pub(crate) struct Flight {
+    key: String,
+    lock: Arc<tokio::sync::Mutex<()>>,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.guard.take();
+        let mut flights = locked(&FLIGHTS);
+        if let Some(map) = flights.as_mut()
+            // Only the map and this guard hold the lock: nobody waits.
+            && Arc::strong_count(&self.lock) <= 2
+        {
+            map.remove(&self.key);
+        }
+    }
+}
+
+/// Waits until no other build of `key` runs and returns the right to build
+/// it. The caller looks at the cache again afterwards: the build it waited
+/// for may have filled it.
+pub(crate) async fn single_flight(key: String) -> Flight {
+    let lock = Arc::clone(
+        locked(&FLIGHTS)
+            .get_or_insert_with(HashMap::new)
+            .entry(key.clone())
+            .or_default(),
+    );
+    let guard = Arc::clone(&lock).lock_owned().await;
+    Flight {
+        key,
+        lock,
+        guard: Some(guard),
+    }
+}
 
 /// One catalog row (`tivio.catalog_rows`).
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -85,21 +170,31 @@ pub async fn rows(db: &PgPool) -> Result<Vec<CatalogRow>, sqlx::Error> {
     .await
 }
 
-/// Drops the cached pages of row `id` (also the last good ones): called when
-/// Root changes or deletes the row.
+/// Drops the cached lists and pages of row `id` (also the last good ones):
+/// called when Root changes or deletes the row (or a folder, see
+/// [`crate::central_collections`]).
 pub fn forget_row(id: &str) {
-    if let Some(cache) = PAGES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_mut()
-    {
+    if let Some(cache) = locked(&PAGES).as_mut() {
         cache.retain(|key, _| key.0 != id);
+    }
+    if let Some(cache) = locked(&PAGE_FAILURES).as_mut() {
+        cache.retain(|key, _| key.0 != id);
+    }
+    if let Some(cache) = locked(&LISTS).as_mut() {
+        cache.retain(|key, _| key.0 != id);
+    }
+    if let Some(cache) = locked(&LIST_FAILURES).as_mut() {
+        cache.retain(|key, _| key.0 != id);
+    }
+    if let Some(cache) = locked(&SLICES).as_mut() {
+        cache.retain(|(key, _), _| key.0 != id);
     }
 }
 
 /// The manifest's catalogs: the enabled rows in `position` order (with the
-/// genre names of TMDB as options when TMDB answers), the folders of the
-/// active collections, then one search per type.
+/// genre names of TMDB as options: the current ones when TMDB answers
+/// within [`GENRES_WAIT`], else the last known ones, else none), the
+/// folders of the active collections, then one search per type.
 pub async fn manifest_catalogs(state: &AppState, lang: &str) -> Vec<Value> {
     let rows = match rows(&state.db).await {
         Ok(rows) => rows,
@@ -108,19 +203,27 @@ pub async fn manifest_catalogs(state: &AppState, lang: &str) -> Vec<Value> {
             Vec::new()
         }
     };
-    let mut genre_names: HashMap<&str, Option<Vec<String>>> = HashMap::new();
+    // The genre options of both kinds at once, waiting at most
+    // `GENRES_WAIT` (else the last known options, see
+    // `discover::genre_names_within`).
+    let wanted = |kind: Kind| {
+        rows.iter()
+            .any(|r| r.enabled && r.kind() == Some(kind) && takes_genre(&r.template))
+    };
+    let names_of = |kind: Kind| async move {
+        if wanted(kind) {
+            discover::genre_names_within(state, kind, lang, GENRES_WAIT).await
+        } else {
+            None
+        }
+    };
+    let (movie, series) = tokio::join!(names_of(Kind::Movie), names_of(Kind::Series));
+    let genre_names: HashMap<&str, Option<Vec<String>>> =
+        HashMap::from([("movie", movie), ("series", series)]);
     let mut catalogs = Vec::new();
     for row in rows.iter().filter(|r| r.enabled) {
-        let Some(kind) = row.kind() else { continue };
-        if !genre_names.contains_key(row.kind.as_str()) {
-            let names = match discover::genres(state, kind, lang).await {
-                Ok(genres) => Some(genres.into_iter().map(|(_, name)| name).collect()),
-                Err(e) => {
-                    tracing::debug!(error = %e, "Katalog: Genres nicht lesbar");
-                    None
-                }
-            };
-            genre_names.insert(kind.as_stremio(), names);
+        if row.kind().is_none() {
+            continue;
         }
         let mut extra = vec![json!({"name": "skip"})];
         if takes_genre(&row.template) {
@@ -227,10 +330,8 @@ pub async fn page(
     page_at(state, row, skip, genre, lang, Instant::now()).await
 }
 
-/// [`page`] at the time `now`. A page is reused for [`PAGE_TTL`]; when TMDB
-/// fails the last good page is served for up to [`LAST_GOOD_TTL`], else
-/// `{"metas": []}`. A page in which an id lookup failed is served but not
-/// kept (a `tmdb:<id>` in it may be a `tt...` on the next request).
+/// [`page`] at the time `now`: exactly `[skip, skip + 100)` of the row's
+/// list (see the module documentation), empty past its end.
 pub async fn page_at(
     state: &AppState,
     row: &CatalogRow,
@@ -239,10 +340,9 @@ pub async fn page_at(
     lang: &str,
     now: Instant,
 ) -> Value {
-    // TMDB pages hold 20 titles; a skip between two of them rounds down.
-    let skip = skip / TMDB_PAGE_SIZE * TMDB_PAGE_SIZE;
-    // TMDB has no page past its cap: the list ends there.
-    if skip / TMDB_PAGE_SIZE + 1 > discover::MAX_PAGE {
+    let skip = skip as usize;
+    // Past the longest list: nothing to ask for.
+    if skip >= MAX_ROW_TITLES {
         return empty();
     }
     let genre = genre
@@ -253,40 +353,135 @@ pub async fn page_at(
         row.kind.clone(),
         row.template.clone(),
         row.params.to_string(),
-        skip,
+        0,
         genre.map(str::to_lowercase).unwrap_or_default(),
         lang.to_owned(),
     );
-    cached_page(key, now, &row.id, fetch_page(state, row, skip, genre, lang)).await
+    let Some(list) = cached_list(&key, now, &row.id, || fetch_list(state, row, genre, lang)).await
+    else {
+        return empty();
+    };
+    let end = (skip + PAGE_SIZE as usize).min(list.items.len());
+    let Some(slice) = list.items.get(skip..end).filter(|s| !s.is_empty()) else {
+        return empty();
+    };
+    let mut slice_key = key;
+    slice_key.4 = u32::try_from(skip).unwrap_or(u32::MAX);
+    let slice_key = (slice_key, list.generation);
+    if list.stored
+        && let Some(page) = locked(&SLICES)
+            .as_mut()
+            .and_then(|c| c.get(&slice_key, now))
+    {
+        return page;
+    }
+    let (ids, conclusive) = discover::stremio_ids_checked(state, slice).await;
+    let metas: Vec<Value> = slice
+        .iter()
+        .zip(&ids)
+        .map(|(item, id)| meta_preview(item, id))
+        .collect();
+    let page = json!({ "metas": metas });
+    // A `tmdb:<id>` of a failed lookup may be a `tt...` on the next request.
+    if list.stored && conclusive {
+        let ttl = LAST_GOOD_TTL.saturating_sub(now.saturating_duration_since(list.at));
+        locked(&SLICES)
+            .get_or_insert_with(|| TtlCache::new(LIST_CACHE_MAX * 5))
+            .insert(slice_key, page.clone(), ttl, now);
+    }
+    page
 }
 
-/// The page cache around one fetch: a page is reused for [`PAGE_TTL`]; when
-/// the fetch fails the last good page is served for up to [`LAST_GOOD_TTL`],
-/// else `{"metas": []}`. A page that is not conclusive is served but not
-/// kept. Shared by the rows and the collection folders
-/// ([`crate::central_collections`]); `name` is only for the log.
-pub(crate) async fn cached_page(
-    key: PageKey,
-    now: Instant,
-    name: &str,
-    fetch: impl std::future::Future<Output = Result<(Value, bool), discover::TmdbError>>,
-) -> Value {
-    let stored = PAGES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_mut()
-        .and_then(|c| c.get(&key, now));
-    if let Some((answer, at)) = &stored
-        && now.saturating_duration_since(*at) < PAGE_TTL
-    {
-        return answer.clone();
+/// The row's list from [`LISTS`] when fresh ([`PAGE_TTL`]); else built by
+/// `build` (one build per key at a time). A failed build is remembered for
+/// [`FAILURE_TTL`] and the last good list served (up to [`LAST_GOOD_TTL`]);
+/// `None` when there is none. A build that is not complete (a later TMDB
+/// page failed) is served but not kept.
+async fn cached_list<F, Fut>(key: &PageKey, now: Instant, name: &str, build: F) -> Option<RowList>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(Vec<Item>, bool), discover::TmdbError>>,
+{
+    let look = || {
+        let stored = locked(&LISTS).as_mut().and_then(|c| c.get(key, now));
+        let fresh = stored
+            .as_ref()
+            .is_some_and(|l| now.saturating_duration_since(l.at) < PAGE_TTL);
+        let failed = locked(&LIST_FAILURES)
+            .as_mut()
+            .and_then(|c| c.get(key, now))
+            .is_some();
+        (stored, fresh || failed)
+    };
+    if let (stored, true) = look() {
+        return stored;
     }
-    match fetch.await {
+    let _flight = single_flight(format!("list:{key:?}")).await;
+    // The build this request waited for may have answered meanwhile.
+    let (stored, settled) = look();
+    if settled {
+        return stored;
+    }
+    match build().await {
+        Ok((items, complete)) => {
+            let list = RowList {
+                items: Arc::new(items),
+                at: now,
+                generation: GENERATION.fetch_add(1, Ordering::Relaxed),
+                stored: complete,
+            };
+            if complete {
+                locked(&LISTS)
+                    .get_or_insert_with(|| TtlCache::new(LIST_CACHE_MAX))
+                    .insert(key.clone(), list.clone(), LAST_GOOD_TTL, now);
+            }
+            Some(list)
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, row = %name, "Katalog: Reihe nicht lesbar");
+            locked(&LIST_FAILURES)
+                .get_or_insert_with(|| TtlCache::new(LIST_CACHE_MAX))
+                .insert(key.clone(), (), FAILURE_TTL, now);
+            stored
+        }
+    }
+}
+
+/// The page cache around one fetch of a whole folder list
+/// ([`crate::central_collections`]): an answer is reused for [`PAGE_TTL`];
+/// when the fetch fails the last good one is served for up to
+/// [`LAST_GOOD_TTL`], else `{"metas": []}`, and the failure is remembered
+/// for [`FAILURE_TTL`]. An answer that is not conclusive is served but not
+/// kept. One fetch per key at a time; `name` is only for the log.
+pub(crate) async fn cached_page<F, Fut>(key: PageKey, now: Instant, name: &str, fetch: F) -> Value
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(Value, bool), discover::TmdbError>>,
+{
+    let look = || {
+        let stored = locked(&PAGES).as_mut().and_then(|c| c.get(&key, now));
+        let fresh = stored
+            .as_ref()
+            .is_some_and(|(_, at)| now.saturating_duration_since(*at) < PAGE_TTL);
+        let failed = locked(&PAGE_FAILURES)
+            .as_mut()
+            .and_then(|c| c.get(&key, now))
+            .is_some();
+        (stored, fresh || failed)
+    };
+    let last_good = |stored: Option<(Value, Instant)>| stored.map_or_else(empty, |(a, _)| a);
+    if let (stored, true) = look() {
+        return last_good(stored);
+    }
+    let _flight = single_flight(format!("page:{key:?}")).await;
+    let (stored, settled) = look();
+    if settled {
+        return last_good(stored);
+    }
+    match fetch().await {
         Ok((answer, conclusive)) => {
             if conclusive {
-                PAGES
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                locked(&PAGES)
                     .get_or_insert_with(|| TtlCache::new(PAGE_CACHE_MAX))
                     .insert(key, (answer.clone(), now), LAST_GOOD_TTL, now);
             }
@@ -294,19 +489,22 @@ pub(crate) async fn cached_page(
         }
         Err(e) => {
             tracing::debug!(error = %e, row = %name, "Katalog: Reihe nicht lesbar");
-            stored.map_or_else(empty, |(answer, _)| answer)
+            locked(&PAGE_FAILURES)
+                .get_or_insert_with(|| TtlCache::new(PAGE_CACHE_MAX))
+                .insert(key, (), FAILURE_TTL, now);
+            last_good(stored)
         }
     }
 }
 
-/// Asks TMDB for the page; `true` when every id lookup was conclusive.
-async fn fetch_page(
+/// Asks TMDB for the row's whole list (at most [`MAX_ROW_TITLES`]); `true`
+/// when it is complete (no later page failed).
+async fn fetch_list(
     state: &AppState,
     row: &CatalogRow,
-    skip: u32,
     genre: Option<&str>,
     lang: &str,
-) -> Result<(Value, bool), discover::TmdbError> {
+) -> Result<(Vec<Item>, bool), discover::TmdbError> {
     let kind = row.kind().ok_or(discover::TmdbError::NotFound)?;
     let genre_id = match genre {
         None => None,
@@ -318,23 +516,55 @@ async fn fetch_page(
             {
                 Some((id, _)) => Some(*id),
                 // A genre TMDB does not have: nothing matches it.
-                None => return Ok((empty(), true)),
+                None => return Ok((Vec::new(), true)),
             }
         }
     };
     let source = source_of(row, genre_id).ok_or(discover::TmdbError::NotFound)?;
-    let items = fetch_items(state, kind, &source, skip, lang).await?;
-    let (ids, conclusive) = discover::stremio_ids_checked(state, &items).await;
-    let metas: Vec<Value> = items
-        .iter()
-        .zip(&ids)
-        .map(|(item, id)| meta_preview(item, id))
-        .collect();
-    Ok((json!({ "metas": metas }), conclusive))
+    fetch_ordered(state, kind, &source, MAX_ROW_TITLES, lang).await
+}
+
+/// The first `max` titles of `source` in TMDB's order, without duplicates:
+/// TMDB's pages a hundred titles at a time until there are enough, the
+/// list ends or TMDB's page cap is reached. `true` when complete; a failure
+/// of the first pages is an error, of later ones an incomplete list.
+pub(crate) async fn fetch_ordered(
+    state: &AppState,
+    kind: Kind,
+    source: &Source,
+    max: usize,
+    lang: &str,
+) -> Result<(Vec<Item>, bool), discover::TmdbError> {
+    let mut found: Vec<Item> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut skip = 0;
+    let mut complete = true;
+    while found.len() < max && skip / TMDB_PAGE_SIZE < discover::MAX_PAGE {
+        let chunk = match fetch_items(state, kind, source, skip, lang).await {
+            Ok(chunk) => chunk,
+            Err(discover::TmdbError::NotFound) if skip > 0 => break,
+            Err(e) if skip > 0 => {
+                tracing::debug!(error = %e, "Katalog: Liste unvollständig");
+                complete = false;
+                break;
+            }
+            Err(e) => return Err(e),
+        };
+        let before = found.len();
+        found.extend(chunk.into_iter().filter(|i| seen.insert(i.tmdb)));
+        // Nothing new (an empty chunk, or TMDB repeating itself): the end.
+        if found.len() == before {
+            break;
+        }
+        skip += PAGE_SIZE;
+    }
+    found.truncate(max);
+    Ok((found, complete))
 }
 
 /// The (up to) [`PAGE_SIZE`] titles of `source` from `skip` on (a multiple of
-/// 20), fetched as TMDB pages in parallel, without duplicates.
+/// 20), fetched as TMDB pages in parallel, in order (duplicates stay: see
+/// [`fetch_ordered`]).
 pub(crate) async fn fetch_items(
     state: &AppState,
     kind: Kind,
@@ -357,8 +587,6 @@ pub(crate) async fn fetch_items(
             Err(e) => return Err(e),
         }
     }
-    let mut seen = std::collections::HashSet::new();
-    items.retain(|item| seen.insert(item.tmdb));
     Ok(items)
 }
 

@@ -452,12 +452,9 @@ async fn list_at(state: &AppState, folder: &Folder, lang: &str, now: Instant) ->
         String::new(),
         lang.to_owned(),
     );
-    catalog::cached_page(
-        key,
-        now,
-        &cache_name(folder.id),
-        fetch_list(state, folder, kind, lang, now),
-    )
+    catalog::cached_page(key, now, &cache_name(folder.id), || {
+        fetch_list(state, folder, kind, lang, now)
+    })
     .await
 }
 
@@ -509,23 +506,14 @@ async fn fetch_list(
 ) -> Result<(Value, bool), TmdbError> {
     use futures_util::StreamExt;
     let source = Source::Discover(query_of(&folder.rule));
-    let mut found: Vec<Item> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut skip = 0;
-    // The rule's titles in order, a hundred at a time, until there are
-    // enough (some are dropped below), the rule is exhausted or TMDB's page
-    // cap is reached.
-    while found.len() < MAX_TITLES && skip / catalog::TMDB_PAGE_SIZE < discover::MAX_PAGE {
-        let chunk = match catalog::fetch_items(state, kind, &source, skip, lang).await {
-            Ok(chunk) => chunk,
-            Err(TmdbError::NotFound) if skip > 0 => break,
-            Err(e) => return Err(e),
-        };
-        if chunk.is_empty() {
-            break;
-        }
-        found.extend(chunk.into_iter().filter(|i| seen.insert(i.tmdb)));
-        skip += catalog::PAGE_SIZE;
+    // The rule's titles that can end up in the list: excluded ones and the
+    // included ones the rule finds again give way, so no more than
+    // `MAX_TITLES` plus the excluded ones are looked up below.
+    let wanted = MAX_TITLES + distinct(&folder.exclude).len();
+    let (found, complete) = catalog::fetch_ordered(state, kind, &source, wanted, lang).await?;
+    if !complete {
+        // A list cut short by a TMDB failure is not the folder.
+        return Err(TmdbError::Unreachable);
     }
     let lookups = futures_util::stream::iter(
         distinct(&folder.include)

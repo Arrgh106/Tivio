@@ -340,7 +340,9 @@ async fn catalogs_off_manifest_has_no_catalogs() {
             .unwrap()
             .contains(&json!("catalog"))
     );
-    // Catalogs off: none, and the catalog route is empty.
+    // Catalogs off: none, and the catalog route is empty. From here on not
+    // a single TMDB request (the manifest above may have asked for genres).
+    let before = tmdb.received_requests().await.unwrap().len();
     set_switch(&s.pool, tivio::tivio_settings::SERVE_CATALOGS, false).await;
     let off = manifest(&s).await;
     assert_eq!(off["catalogs"], json!([]));
@@ -364,14 +366,16 @@ async fn catalogs_off_manifest_has_no_catalogs() {
     set_switch(&s.pool, tivio::tivio_settings::SERVE_SERIES_META, false).await;
     assert!(!tivio::tivio_settings::enabled(&s.pool, tivio::tivio_settings::SERVE_CATALOGS).await);
     assert_eq!(manifest(&s).await["catalogs"], json!([]));
-    assert!(
-        !tmdb
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .any(|r| r.url.path().starts_with("/3/search"))
-    );
+    let (_, body) = get(
+        &s.app,
+        format!(
+            "/addon/{}/catalog/movie/tivio-search/search=matrix.json",
+            s.key
+        ),
+    )
+    .await;
+    assert_eq!(body, json!({"metas": []}));
+    assert_eq!(tmdb.received_requests().await.unwrap().len(), before);
 }
 
 #[tokio::test]

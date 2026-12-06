@@ -10,8 +10,10 @@
 //!
 //! The mapping TMDB id -> IMDb id (and TVDB id of a series) is kept in
 //! `tivio.tmdb_ids` (migration 31): a title without IMDb id is asked again
-//! after [`RECHECK_AFTER_DAYS`] days. Genre lists are cached for a day.
+//! after [`RECHECK_AFTER_DAYS`] days. Genre and provider lists are cached
+//! for a day, a failure to get one for two minutes.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -28,6 +30,8 @@ pub(crate) const MAX_PAGE: u32 = 500;
 /// Concurrent `external_ids` requests of [`stremio_ids`].
 const MAX_CONCURRENT: usize = 8;
 const GENRES_TTL: Duration = Duration::from_secs(24 * 3600);
+/// How long a failed genre or provider list is not asked again.
+const FAILURE_TTL: Duration = Duration::from_secs(120);
 /// A title TMDB has no IMDb id for is asked again after this many days.
 const RECHECK_AFTER_DAYS: i32 = 30;
 /// Used when Root has set no TMDB language.
@@ -414,8 +418,101 @@ type GenreKey = (Kind, String);
 type GenreList = Vec<(u32, String)>;
 
 static GENRES: Mutex<Option<TtlCache<GenreKey, GenreList>>> = Mutex::new(None);
+/// Genre lists that failed recently (see [`FAILURE_TTL`]).
+static GENRE_FAILURES: Mutex<Option<TtlCache<GenreKey, TmdbError>>> = Mutex::new(None);
+/// The last genre list TMDB gave per kind and language, without expiry:
+/// the manifest's genre options while TMDB fails or is slow.
+static LAST_GENRES: Mutex<Option<HashMap<GenreKey, GenreList>>> = Mutex::new(None);
+/// Most languages kept in [`LAST_GENRES`] (in practice: the central one).
+const LAST_GENRES_MAX: usize = 64;
 
-/// The genres of a kind in `lang`, cached for a day (only answers).
+/// A cached list entry (`cache`), else a failure remembered in `failures`.
+fn cached_or_failed<K: Eq + std::hash::Hash + Clone, V: Clone>(
+    cache: &Mutex<Option<TtlCache<K, V>>>,
+    failures: &Mutex<Option<TtlCache<K, TmdbError>>>,
+    key: &K,
+    now: Instant,
+) -> Option<Result<V, TmdbError>> {
+    let hit = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+        .and_then(|c| c.get(key, now));
+    if let Some(hit) = hit {
+        return Some(Ok(hit));
+    }
+    failures
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+        .and_then(|c| c.get(key, now))
+        .map(Err)
+}
+
+/// Remembers a failed list for [`FAILURE_TTL`] when TMDB was unreachable
+/// (slow, down, rate limited): pages that show the list do not wait for it
+/// again. "No key" and a rejected key are not remembered (Root may fix them
+/// any moment, and they answer fast).
+fn remember_failure<K: Eq + std::hash::Hash + Clone>(
+    failures: &Mutex<Option<TtlCache<K, TmdbError>>>,
+    key: K,
+    error: TmdbError,
+) {
+    if error == TmdbError::Unreachable {
+        failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(|| TtlCache::new(64))
+            .insert(key, error, FAILURE_TTL, Instant::now());
+    }
+}
+
+/// Forgets the cached genre and provider lists and their failures; the last
+/// known genre lists stay. For tests (the caches are process-wide).
+#[doc(hidden)]
+pub fn expire_list_caches() {
+    *GENRES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *PROVIDERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *GENRE_FAILURES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *PROVIDER_FAILURES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+/// The genre names of a kind for the manifest, waiting at most `wait`: the
+/// current list when TMDB answers in time, else the last list it gave
+/// (`None`: never known). A slow request goes on in the background and
+/// fills the cache for the next manifest.
+pub async fn genre_names_within(
+    state: &AppState,
+    kind: Kind,
+    lang: &str,
+    wait: Duration,
+) -> Option<Vec<String>> {
+    let fetch = {
+        let state = state.clone();
+        let lang = lang.to_owned();
+        tokio::spawn(async move { genres(&state, kind, &lang).await })
+    };
+    let list = match tokio::time::timeout(wait, fetch).await {
+        Ok(Ok(Ok(list))) => Some(list),
+        _ => LAST_GENRES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|m| m.get(&(kind, lang.to_owned())).cloned()),
+    };
+    list.map(|l| l.into_iter().map(|(_, name)| name).collect())
+}
+
+/// The genres of a kind in `lang`, cached for a day (only answers); a
+/// failure is remembered for [`FAILURE_TTL`] (see [`remember_failure`]).
 pub async fn genres(
     state: &AppState,
     kind: Kind,
@@ -432,30 +529,48 @@ pub async fn genres(
         name: String,
     }
     let cache_key = (kind, lang.to_owned());
-    let cached = GENRES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_mut()
-        .and_then(|c| c.get(&cache_key, Instant::now()));
-    if let Some(hit) = cached {
-        return Ok(hit);
+    if let Some(known) = cached_or_failed(&GENRES, &GENRE_FAILURES, &cache_key, Instant::now()) {
+        return known;
     }
-    let key = api_key(state).await?;
-    let body: Genres = state
-        .tmdb
-        .get_json(
-            &["3", "genre", kind.tmdb_path(), "list"],
-            &[("language", lang)],
-            &key,
-        )
-        .await?
-        .ok_or(TmdbError::NotFound)?;
-    let genres: Vec<(u32, String)> = body.genres.into_iter().map(|g| (g.id, g.name)).collect();
+    let fetched = async {
+        let key = api_key(state).await?;
+        let body: Genres = state
+            .tmdb
+            .get_json(
+                &["3", "genre", kind.tmdb_path(), "list"],
+                &[("language", lang)],
+                &key,
+            )
+            .await?
+            .ok_or(TmdbError::NotFound)?;
+        Ok::<_, TmdbError>(body.genres.into_iter().map(|g| (g.id, g.name)).collect())
+    }
+    .await;
+    let genres: GenreList = match fetched {
+        Ok(genres) => genres,
+        Err(e) => {
+            remember_failure(&GENRE_FAILURES, cache_key, e);
+            return Err(e);
+        }
+    };
     GENRES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get_or_insert_with(|| TtlCache::new(64))
-        .insert(cache_key, genres.clone(), GENRES_TTL, Instant::now());
+        .insert(
+            cache_key.clone(),
+            genres.clone(),
+            GENRES_TTL,
+            Instant::now(),
+        );
+    let mut last = LAST_GENRES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let last = last.get_or_insert_with(HashMap::new);
+    if last.len() >= LAST_GENRES_MAX && !last.contains_key(&cache_key) {
+        last.clear();
+    }
+    last.insert(cache_key, genres.clone());
     Ok(genres)
 }
 
@@ -737,9 +852,12 @@ type ProviderKey = Kind;
 type ProviderList = Vec<(u32, String)>;
 
 static PROVIDERS: Mutex<Option<TtlCache<ProviderKey, ProviderList>>> = Mutex::new(None);
+/// Provider lists that failed recently (see [`FAILURE_TTL`]).
+static PROVIDER_FAILURES: Mutex<Option<TtlCache<ProviderKey, TmdbError>>> = Mutex::new(None);
 
 /// The streaming providers TMDB lists for `kind` in the region [`REGION`],
-/// cached for a day (only answers), most important first.
+/// cached for a day (only answers; a failure is remembered for
+/// [`FAILURE_TTL`]), most important first.
 pub async fn providers(state: &AppState, kind: Kind) -> Result<Vec<(u32, String)>, TmdbError> {
     #[derive(Deserialize, Default)]
     #[serde(default)]
@@ -753,24 +871,29 @@ pub async fn providers(state: &AppState, kind: Kind) -> Result<Vec<(u32, String)
         #[serde(default)]
         display_priority: Option<u32>,
     }
-    let cached = PROVIDERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_mut()
-        .and_then(|c| c.get(&kind, Instant::now()));
-    if let Some(hit) = cached {
-        return Ok(hit);
+    if let Some(known) = cached_or_failed(&PROVIDERS, &PROVIDER_FAILURES, &kind, Instant::now()) {
+        return known;
     }
-    let key = api_key(state).await?;
-    let body: Providers = state
-        .tmdb
-        .get_json(
-            &["3", "watch", "providers", kind.tmdb_path()],
-            &[("watch_region", REGION)],
-            &key,
-        )
-        .await?
-        .ok_or(TmdbError::NotFound)?;
+    let fetched = async {
+        let key = api_key(state).await?;
+        state
+            .tmdb
+            .get_json::<Providers>(
+                &["3", "watch", "providers", kind.tmdb_path()],
+                &[("watch_region", REGION)],
+                &key,
+            )
+            .await?
+            .ok_or(TmdbError::NotFound)
+    }
+    .await;
+    let body = match fetched {
+        Ok(body) => body,
+        Err(e) => {
+            remember_failure(&PROVIDER_FAILURES, kind, e);
+            return Err(e);
+        }
+    };
     let mut list = body.results;
     list.sort_by(|a, b| {
         (a.display_priority.unwrap_or(u32::MAX), &a.provider_name)

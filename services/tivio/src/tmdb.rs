@@ -29,8 +29,11 @@ const NEGATIVE_TTL: Duration = Duration::from_secs(24 * 3600);
 /// A failed metadata lookup is not retried for this long, so a page does not
 /// wait for an unreachable TMDB on every load.
 const FAILURE_TTL: Duration = Duration::from_secs(120);
-/// Concurrent TMDB requests of the metadata lookups (TMDB allows ~50/s).
+/// Concurrent TMDB requests of this client, all lookups together (TMDB
+/// allows ~50/s).
 const MAX_CONCURRENT: usize = 8;
+/// Longest wait before asking again after TMDB's `429`.
+const RATE_LIMIT_WAIT: Duration = Duration::from_secs(2);
 const IMAGE_BASE: &str = "https://image.tmdb.org/t/p/w185";
 /// Longest title and overview kept (characters).
 const MAX_TITLE_CHARS: usize = 300;
@@ -108,6 +111,13 @@ pub(crate) enum Failure {
     Unauthorized,
     /// Unreachable, another error status or an unreadable body.
     Failed,
+}
+
+/// One request's outcome besides an answer: a failure, or TMDB's `429`
+/// with the time to wait before asking again.
+enum Attempt {
+    Failed(Failure),
+    RateLimited(Duration),
 }
 
 /// The shared TMDB client with its caches; lookups go through
@@ -379,7 +389,7 @@ impl Tmdb {
             if let Some(hit) = self.cached_meta(id, kind, language) {
                 hit
             } else {
-                let _permit = self.permits.acquire().await.ok()?;
+                // The request itself waits for a slot (see `get_json`).
                 let (value, ttl) = match self.fetch_meta(api_key, id, kind, language).await {
                     Ok(Some(meta)) => (Some(meta), Some(POSITIVE_TTL)),
                     Ok(None) => (None, Some(NEGATIVE_TTL)),
@@ -465,17 +475,49 @@ impl Tmdb {
 
     /// GET `segments` with `query` and the API key: `Ok(Some(body))` on
     /// success, `Ok(None)` on 404, otherwise the failure (logged without the
-    /// URL, which carries the key).
+    /// URL, which carries the key). Every request of this client waits for
+    /// one of [`MAX_CONCURRENT`] slots, so a cold home screen cannot fire
+    /// hundreds at once. TMDB's `429` is asked once more after its
+    /// `Retry-After` (at most [`RATE_LIMIT_WAIT`], without holding a slot);
+    /// a second `429` is a failure ([`Failure::Failed`]), never "unknown".
     pub(crate) async fn get_json<T: serde::de::DeserializeOwned>(
         &self,
         segments: &[&str],
         query: &[(&str, &str)],
         api_key: &str,
     ) -> Result<Option<T>, Failure> {
+        let mut retried = false;
+        loop {
+            match self.get_json_once(segments, query, api_key).await {
+                Err(Attempt::RateLimited(wait)) if !retried => {
+                    retried = true;
+                    tokio::time::sleep(wait).await;
+                }
+                Err(Attempt::RateLimited(_)) => {
+                    tracing::warn!("TMDB-Anfragegrenze erreicht");
+                    return Err(Failure::Failed);
+                }
+                Err(Attempt::Failed(f)) => return Err(f),
+                Ok(body) => return Ok(body),
+            }
+        }
+    }
+
+    async fn get_json_once<T: serde::de::DeserializeOwned>(
+        &self,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        api_key: &str,
+    ) -> Result<Option<T>, Attempt> {
+        let _permit = self
+            .permits
+            .acquire()
+            .await
+            .map_err(|_| Attempt::Failed(Failure::Failed))?;
         let mut url = self.base.clone();
         url.set_query(None);
         url.path_segments_mut()
-            .map_err(|()| Failure::Failed)?
+            .map_err(|()| Attempt::Failed(Failure::Failed))?
             .pop_if_empty()
             .extend(segments);
         {
@@ -489,18 +531,28 @@ impl Tmdb {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!(error = %e.without_url(), "TMDB nicht erreichbar");
-                return Err(Failure::Failed);
+                return Err(Attempt::Failed(Failure::Failed));
             }
         };
         match resp.status() {
             reqwest::StatusCode::NOT_FOUND => return Ok(None),
+            reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                let wait = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .map_or(Duration::from_secs(1), Duration::from_secs)
+                    .min(RATE_LIMIT_WAIT);
+                return Err(Attempt::RateLimited(wait));
+            }
             status @ (reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN) => {
                 tracing::warn!(%status, "TMDB-Schlüssel nicht akzeptiert");
-                return Err(Failure::Unauthorized);
+                return Err(Attempt::Failed(Failure::Unauthorized));
             }
             status if !status.is_success() => {
                 tracing::warn!(%status, "TMDB-Abfrage fehlgeschlagen");
-                return Err(Failure::Failed);
+                return Err(Attempt::Failed(Failure::Failed));
             }
             _ => {}
         }
@@ -508,7 +560,7 @@ impl Tmdb {
             Ok(body) => Ok(Some(body)),
             Err(e) => {
                 tracing::warn!(error = %e.without_url(), "TMDB-Antwort nicht lesbar");
-                Err(Failure::Failed)
+                Err(Attempt::Failed(Failure::Failed))
             }
         }
     }

@@ -189,14 +189,23 @@ struct Lists {
 
 const KINDS: [Kind; 2] = [Kind::Movie, Kind::Series];
 
+/// The four lists at once (each cached, a failure for two minutes, see
+/// [`discover::providers`]), so a slow TMDB costs one wait, not four.
 async fn lists(state: &AppState, lang: &str) -> Lists {
     let mut lists = Lists {
         providers: HashMap::new(),
         genres: HashMap::new(),
         incomplete: false,
     };
-    for kind in KINDS {
-        match discover::providers(state, kind).await {
+    let [movie, series] = KINDS;
+    let (movie_providers, series_providers, movie_genres, series_genres) = tokio::join!(
+        discover::providers(state, movie),
+        discover::providers(state, series),
+        discover::genres(state, movie, lang),
+        discover::genres(state, series, lang),
+    );
+    for (kind, list) in [(movie, movie_providers), (series, series_providers)] {
+        match list {
             Ok(list) => {
                 lists.providers.insert(kind.as_stremio(), list);
             }
@@ -205,7 +214,9 @@ async fn lists(state: &AppState, lang: &str) -> Lists {
                 lists.incomplete = true;
             }
         }
-        match discover::genres(state, kind, lang).await {
+    }
+    for (kind, list) in [(movie, movie_genres), (series, series_genres)] {
+        match list {
             Ok(list) => {
                 lists.genres.insert(kind.as_stremio(), list);
             }

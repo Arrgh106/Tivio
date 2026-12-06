@@ -821,20 +821,29 @@ async fn genre_lists(
     lang: &str,
     collections: &[Collection],
 ) -> HashMap<&'static str, Vec<(u32, String)>> {
-    let mut lists = HashMap::new();
-    for kind in [Kind::Movie, Kind::Series] {
-        let used = collections
+    let used = |kind: Kind| {
+        collections
             .iter()
             .flat_map(|c| &c.folders)
-            .any(|f| f.kind == kind.as_stremio());
-        if !used {
-            continue;
+            .any(|f| f.kind == kind.as_stremio())
+    };
+    // Both kinds at once (each cached, a failure for two minutes).
+    let list_of = |kind: Kind| async move {
+        if used(kind) {
+            Some(discover::genres(state, kind, lang).await)
+        } else {
+            None
         }
-        match discover::genres(state, kind, lang).await {
-            Ok(list) => {
+    };
+    let (movie, series) = tokio::join!(list_of(Kind::Movie), list_of(Kind::Series));
+    let mut lists = HashMap::new();
+    for (kind, list) in [(Kind::Movie, movie), (Kind::Series, series)] {
+        match list {
+            Some(Ok(list)) => {
                 lists.insert(kind.as_stremio(), list);
             }
-            Err(e) => tracing::debug!(error = %e, "Sammlungen: Genres nicht lesbar"),
+            Some(Err(e)) => tracing::debug!(error = %e, "Sammlungen: Genres nicht lesbar"),
+            None => {}
         }
     }
     lists

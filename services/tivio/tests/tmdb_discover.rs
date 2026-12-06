@@ -587,3 +587,116 @@ async fn stremio_ids_checked_reports_failed_lookups() {
         )
     );
 }
+
+#[tokio::test]
+async fn failed_genre_and_provider_lists_are_remembered_briefly() {
+    let Some(url) = common::db_url("failed_genre_and_provider_lists_are_remembered_briefly") else {
+        return;
+    };
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/genre/tv/list"))
+        .and(query_param("language", "zz-FAIL"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/watch/providers/tv"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    // The second call answers from the remembered failure, without TMDB.
+    for _ in 0..2 {
+        assert_eq!(
+            discover::genres(&state, Kind::Series, "zz-FAIL").await,
+            Err(TmdbError::Unreachable)
+        );
+        assert_eq!(
+            discover::providers(&state, Kind::Series).await,
+            Err(TmdbError::Unreachable)
+        );
+    }
+}
+
+#[tokio::test]
+async fn rate_limited_request_is_asked_again_never_unknown() {
+    let Some(url) = common::db_url("rate_limited_request_is_asked_again_never_unknown") else {
+        return;
+    };
+    let tmdb = MockServer::start().await;
+    // Once 429, then the answer: the retry brings it.
+    Mock::given(method("GET"))
+        .and(path("/3/movie/popular"))
+        .and(query_param("page", "3"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
+        .up_to_n_times(1)
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/popular"))
+        .and(query_param("page", "3"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"results": [{"id": 603, "title": "Matrix"}]})),
+        )
+        .mount(&tmdb)
+        .await;
+    // Always 429: a failure (not "not found"), asked again next time.
+    Mock::given(method("GET"))
+        .and(path("/3/movie/top_rated"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    let items = discover::list(&state, Kind::Movie, &Source::Popular, 3, "de-DE")
+        .await
+        .unwrap();
+    assert_eq!(items[0].tmdb, 603);
+    for _ in 0..2 {
+        assert_eq!(
+            discover::list(&state, Kind::Movie, &Source::TopRated, 1, "de-DE").await,
+            Err(TmdbError::Unreachable)
+        );
+    }
+    let asked = tmdb
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/3/movie/top_rated")
+        .count();
+    assert_eq!(asked, 4, "each call: once and once more");
+}
+
+#[tokio::test]
+async fn requests_share_eight_slots() {
+    let Some(url) = common::db_url("requests_share_eight_slots") else {
+        return;
+    };
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/popular"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"results": []}))
+                .set_delay(std::time::Duration::from_millis(400)),
+        )
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    let start = std::time::Instant::now();
+    let all = futures_util::future::join_all(
+        (1..=16).map(|p| discover::list(&state, Kind::Movie, &Source::Popular, p, "de-DE")),
+    )
+    .await;
+    assert!(all.iter().all(Result::is_ok));
+    // 16 requests of 400 ms through 8 slots: two rounds at least.
+    assert!(
+        start.elapsed() >= std::time::Duration::from_millis(790),
+        "{:?}",
+        start.elapsed()
+    );
+}

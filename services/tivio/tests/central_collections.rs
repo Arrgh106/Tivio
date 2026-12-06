@@ -655,3 +655,38 @@ async fn folder_serves_last_good_when_include_lookup_or_key_fails() {
     assert_eq!((status, body), (StatusCode::OK, json!({"metas": []})));
     clear(&s.pool).await;
 }
+
+/// A rule with many titles: only the ones that can end up in the folder
+/// (300, plus as many as are excluded) are looked up.
+#[tokio::test]
+async fn folder_looks_up_only_titles_it_can_keep() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    mount_pages(&tmdb, "/3/discover/movie", 1..=30).await;
+    mount_ids(&tmdb, false).await;
+    let Some(s) = setup("folder_looks_up_only_titles_it_can_keep", &tmdb).await else {
+        return;
+    };
+    let folder = collection(
+        &s.pool,
+        "Viele",
+        None,
+        json!({"genres": [99]}),
+        &[],
+        &["tt7000002", "tt7000004"],
+    )
+    .await;
+    let (_, last) = get(&s.app, folder_uri(&s, folder, "skip=200")).await;
+    let ids = ids_of(&last);
+    assert_eq!(ids.len(), 100);
+    assert_eq!(ids[99], "tt7000302");
+    let lookups = tmdb
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().ends_with("/external_ids"))
+        .count();
+    assert_eq!(lookups, 302);
+    clear(&s.pool).await;
+}
