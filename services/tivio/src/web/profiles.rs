@@ -30,7 +30,6 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::avatar::Avatar;
-use super::nav_count::AddonBadge;
 use super::profile_copy::{self, Flash};
 use super::sync::{self, ProfileParam, UserApi};
 use super::sync_data::{self, SyncSummary};
@@ -490,7 +489,7 @@ pub async fn overview(
         // An invalid `?profil=` keeps the current choice (it is not a profile).
         let active = account.menu.active;
         let requested = param.or_active(active).unwrap_or(active);
-        match sync_data::overview_summary(api, scope.target, lang, tz, requested).await {
+        match sync_data::overview_summary(api, lang, tz, requested).await {
             Ok(summary) => sync = Some(summary),
             // Only GoTrue ends the session; a gateway 401 after a successful
             // renewal must not log out (that would loop), it is a notice.
@@ -500,10 +499,6 @@ pub async fn overview(
             Err(e) => sync_error = Some(sync::failure_parts(t, e).1),
         }
     }
-    // The sidebar counts the active profile's add-ons: the same number.
-    let addon_badge = sync
-        .as_ref()
-        .map(|s| AddonBadge::Known(u64::try_from(s.addon_count).unwrap_or(0)));
     let shown = sync.as_ref().map(|s| s.profile_index);
     let body = layout::render(&OverviewTemplate {
         t,
@@ -521,9 +516,6 @@ pub async fn overview(
         _ => scope.viewer(nav),
     };
     let mut response = layout::page(lang, t.overview_title, Some(viewer), body).into_response();
-    if let Some(badge) = addon_badge {
-        response.extensions_mut().insert(badge);
-    }
     if let (Some(index), Some(account)) = (shown, scope.account()) {
         response = account.remember_profile(&state.config.secret_key, response, index);
     }

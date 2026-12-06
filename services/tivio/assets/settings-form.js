@@ -341,6 +341,32 @@
   });
 })();
 
+// A form with data-confirm-switch asks before a save turns that switch on
+// (data-confirm-was-on="0": stored off): window.confirm with
+// data-confirm-text; on "yes" the form gets confirmed=1, which the server's
+// own confirmation step otherwise asks for. Runs before the other submit
+// handlers (capture); a "no" stops the save and them.
+(function () {
+  document.addEventListener("submit", function (event) {
+    var form = event.target;
+    var name = form.getAttribute && form.getAttribute("data-confirm-switch");
+    if (!name || form.getAttribute("data-confirm-was-on") !== "0") return;
+    if (form.querySelector("input[name=confirmed]")) return;
+    var input = form.querySelector('input[name="' + name + '"]');
+    if (!input || !input.checked || input.disabled) return;
+    if (!window.confirm(form.getAttribute("data-confirm-text"))) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    var confirmed = document.createElement("input");
+    confirmed.type = "hidden";
+    confirmed.name = "confirmed";
+    confirmed.value = "1";
+    form.appendChild(confirmed);
+  }, true);
+})();
+
 // Add-a-row form (data-template-form): shows only the fields (data-tpl) of
 // the chosen template. Without script all fields are shown, each with a hint
 // (data-tpl-hint) naming its template; the server reads only the chosen one.

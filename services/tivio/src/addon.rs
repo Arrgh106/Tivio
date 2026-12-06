@@ -152,10 +152,15 @@ async fn preflight() -> StatusCode {
 /// TVDB, `meta` answers 404). The `meta` resource only while Root's switch
 /// [`crate::tivio_settings::SERVE_SERIES_META`] is on (default off: apps
 /// not yet updated keep their own episode lists); the stream ids `tvdb:…`
-/// are accepted either way.
+/// are accepted either way. `behaviorHints.tivio.only_tivio`: whether the
+/// apps get Tivio's add-on only (see [`crate::tivio_settings::SERVE_CATALOGS`]).
 async fn manifest(State(state): State<AppState>) -> Json<Value> {
     let mut resources = vec![json!("stream")];
     let mut catalogs = Vec::new();
+    // "Nur das Tivio-Add-on": the same rule as `tivio.only_tivio_addon()`
+    // (migration 35), so apps hide their add-on management exactly while
+    // they see no other add-on.
+    let mut only_tivio = false;
     if serve_meta(&state).await {
         resources.push(json!({
             "name": "meta",
@@ -163,6 +168,7 @@ async fn manifest(State(state): State<AppState>) -> Json<Value> {
             "idPrefixes": ["tt", "tmdb:", "tvdb:"],
         }));
         if serve_catalogs(&state).await {
+            only_tivio = true;
             resources.push(json!("catalog"));
             let lang = crate::tmdb_discover::central_language(&state).await;
             catalogs = crate::catalog::manifest_catalogs(&state, &lang).await;
@@ -184,6 +190,7 @@ async fn manifest(State(state): State<AppState>) -> Json<Value> {
         "types": ["movie", "series"],
         "idPrefixes": ["tt", "tmdb:", "tvdb:"],
         "catalogs": catalogs,
+        "behaviorHints": {"tivio": {"only_tivio": only_tivio}},
     }))
 }
 

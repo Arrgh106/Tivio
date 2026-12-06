@@ -18,7 +18,6 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::avatar::Avatar;
-use super::nav_count::AddonBadge;
 use super::{Account, layout};
 use crate::AppState;
 use crate::db::MAX_PROFILES;
@@ -473,21 +472,6 @@ impl<'a> SyncPage<'a> {
             .expect("checked in load")
     }
 
-    /// The sidebar's add-on count follows the selected profile (its add-on
-    /// list: profile 1's when it uses the primary add-ons).
-    fn with_addon_badge(&self, mut response: Response) -> Response {
-        let profile = self.profile();
-        let source = if profile.uses_primary_addons {
-            1
-        } else {
-            profile.index
-        };
-        response
-            .extensions_mut()
-            .insert(AddonBadge::Profile(source));
-        response
-    }
-
     /// `body` in the page frame; the menu names the shown profile, and a
     /// full page makes it the active one (see [`Account::remember_profile`]).
     pub fn frame(&self, status: StatusCode, body: String) -> Response {
@@ -501,34 +485,32 @@ impl<'a> SyncPage<'a> {
             ),
         )
             .into_response();
-        self.with_addon_badge(
-            self.account
-                .remember_profile(self.key, response, self.profil),
-        )
+        self.account
+            .remember_profile(self.key, response, self.profil)
     }
 
     /// The frame with only a message.
     pub fn error_page(&self, status: StatusCode, message: &str) -> Response {
-        self.with_addon_badge(error_page(
+        error_page(
             self.lang,
             self.account,
             self.nav,
             self.title,
             status,
             message,
-        ))
+        )
     }
 
     /// The page cannot be shown at all (see [`failure`]).
     pub fn fail(&self, error: SyncError) -> Response {
-        self.with_addon_badge(failure(
+        failure(
             self.lang,
             self.account,
             self.nav,
             self.title,
             self.api,
             error,
-        ))
+        )
     }
 }
 

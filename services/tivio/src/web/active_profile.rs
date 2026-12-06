@@ -15,9 +15,6 @@
 //! on that profile, and a full page shown that way makes it the active one
 //! (see [`super::Account::remember_profile`]), so menu and page always agree.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicI16, Ordering};
-
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -139,35 +136,6 @@ pub fn resolve(profiles: &[MenuProfile], stored: Option<i16>) -> i16 {
     stored
         .filter(|i| profiles.iter().any(|p| p.index == *i))
         .unwrap_or(1)
-}
-
-/// Hands the add-on list of the active profile (its own, or profile 1's when
-/// it uses the primary add-ons) from [`super::Account`] to the sidebar's
-/// count ([`super::nav_count`]) without a second profile query: the
-/// middleware puts an empty slot into the request, the extractor fills it.
-#[derive(Clone, Default)]
-pub struct AddonSourceSlot(Arc<AtomicI16>);
-
-impl AddonSourceSlot {
-    pub fn set(&self, profile: i16) {
-        self.0.store(profile, Ordering::Relaxed);
-    }
-
-    /// The filled-in profile; 1 when no extractor ran.
-    pub fn get(&self) -> i16 {
-        match self.0.load(Ordering::Relaxed) {
-            0 => 1,
-            profile => profile,
-        }
-    }
-}
-
-/// The add-on list of profile `active` among `profiles`.
-pub fn addon_source(profiles: &[MenuProfile], active: i16) -> i16 {
-    profiles
-        .iter()
-        .find(|p| p.index == active && !p.uses_primary_addons)
-        .map_or(1, |p| p.index)
 }
 
 /// `Set-Cookie` value removing the choice (logout).

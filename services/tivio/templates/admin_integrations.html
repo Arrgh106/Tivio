@@ -30,8 +30,18 @@
   <a href="#abweichungen" class="settings-tab" data-tab="abweichungen">{{ t.integrations_deviations }}{% if let Some((count, label)) = deviation_badge %}<span class="tab-badge" aria-hidden="true" data-deviation-count>{{ count }}</span><span class="sr-only"> ({{ label }})</span>{% endif %}</a>
 </nav>
 
-<form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off"{% if edited %} data-unsaved-initial="1"{% endif %} data-reset-hidden>
+<form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off"{% if edited %} data-unsaved-initial="1"{% endif %} data-confirm-switch="{{ catalogs_switch }}" data-confirm-was-on="{% if catalogs_stored %}1{% else %}0{% endif %}" data-confirm-text="{{ t.serve_catalogs_confirm }}" data-reset-hidden>
   <input type="hidden" name="csrf" value="{{ csrf }}">
+  {#- Switching "Kataloge und Suche liefern" on deletes the other add-ons:
+      the no-script question (the submitted form again, confirmed). -#}
+  {% if confirm_catalogs %}
+  <div role="alertdialog" aria-labelledby="catalogs-confirm-text" class="alert-warning flex flex-wrap items-center gap-3" data-catalogs-confirm>
+    <input type="hidden" name="confirmed" value="1">
+    <p id="catalogs-confirm-text" class="min-w-0 flex-1 text-sm font-semibold">{{ t.serve_catalogs_confirm }}</p>
+    <button type="submit" class="btn btn-danger-solid">{{ t.serve_catalogs_confirm_yes }}</button>
+    <a href="{{ action }}" class="btn">{{ t.cancel }}</a>
+  </div>
+  {% endif %}
 
   <section id="zugaenge" class="tab-panel" aria-labelledby="zugaenge-title" data-tab-panel>
     <h2 id="zugaenge-title" class="tab-panel-title">{{ t.integrations_tab_access }}</h2>

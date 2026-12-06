@@ -334,7 +334,6 @@ async fn sync_menu_order() {
     assert_eq!(
         links,
         [
-            ("/manage/addons", "Add-ons"),
             ("/manage/fortschritt", "Fortschritt"),
             ("/manage/gesehen", "Gesehen"),
             ("/manage/bibliothek", "Bibliothek"),

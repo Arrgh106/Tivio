@@ -1,0 +1,445 @@
+//! "Nur das Tivio-Add-on" (part C): Tivio no longer shows or manages
+//! add-ons. No sidebar entry, no overview tile, no count; the old page and
+//! its forms lead to the overview without touching the gateway. While Tivio
+//! serves its catalogs ("Infos liefern" and "Kataloge und Suche liefern"),
+//! the manifest tells the apps they get Tivio's add-on only (the database
+//! keeps every other row away from them, migration 35, checked in
+//! `tests/assert-tivio-schema.sh`). Root switching "Kataloge und Suche
+//! liefern" on deletes every other add-on of every profile, after a
+//! question.
+//!
+//! The switches are global rows, so those tests hold [`LOCK`] and put them
+//! back as they found them.
+
+mod common;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use axum::response::Response;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tivio::session::{self, SessionData, Tokens};
+use tivio::tivio_settings::{SERVE_CATALOGS, SERVE_SERIES_META};
+use tivio::{UserId, web};
+use tower::ServiceExt;
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn body_text(response: Response) -> String {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// A signed-in browser: session cookie and its CSRF token.
+struct Browser {
+    cookie: String,
+    csrf: String,
+}
+
+fn browser(user: UserId) -> Browser {
+    let session = SessionData::new(Tokens {
+        access_token: common::access_token(user, 3600),
+        refresh_token: "rt".to_owned(),
+        expires_at: 0,
+    });
+    let set_cookie = session::session_cookie(&common::SECRET_KEY, &session);
+    Browser {
+        cookie: set_cookie.split(';').next().unwrap().to_owned(),
+        csrf: session::csrf_token(&common::SECRET_KEY, &session.session_id),
+    }
+}
+
+impl Browser {
+    fn get(&self, uri: &str) -> Request<Body> {
+        Request::get(uri)
+            .header(header::COOKIE, &self.cookie)
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn post(&self, uri: &str, fields: &[(&str, &str)]) -> Request<Body> {
+        let mut form = form_urlencoded::Serializer::new(String::new());
+        form.append_pair("csrf", &self.csrf);
+        for (name, value) in fields {
+            form.append_pair(name, value);
+        }
+        Request::post(uri)
+            .header(header::COOKIE, &self.cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form.finish()))
+            .unwrap()
+    }
+}
+
+struct Setup {
+    app: Router,
+    gateway: MockServer,
+    b: Browser,
+}
+
+/// A user account with the gateway at a mock that must never be asked for
+/// add-ons (neither the table nor the push).
+async fn setup(test: &str) -> Option<Setup> {
+    let db_url = common::db_url(test)?;
+    let gateway = MockServer::start().await;
+    let gotrue = MockServer::start().await;
+    let mut config = common::config(&db_url, &gotrue.uri());
+    config.gateway_url = gateway.uri();
+    let state = common::set_up(tivio::AppState::new(config, common::pool(&db_url).await));
+    let (user, _) = common::create_user(&db_url).await;
+    for p in ["/rest/v1/addons", "/rest/v1/rpc/sync_push_addons"] {
+        Mock::given(path(p))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&gateway)
+            .await;
+    }
+    Some(Setup {
+        app: tivio::app(state, web::routes()),
+        gateway,
+        b: browser(user),
+    })
+}
+
+impl Setup {
+    async fn send(&self, request: Request<Body>) -> Response {
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn no_addons_entry_tile_or_count() {
+    let Some(s) = setup("no_addons_entry_tile_or_count").await else {
+        return;
+    };
+    // The overview (its sync part fails against the empty mock, the page
+    // still renders) and a page without sync data.
+    for uri in ["/manage", "/manage/quellen"] {
+        let response = s.send(s.b.get(uri)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let html = body_text(response).await;
+        assert!(html.contains("side-link"), "{uri}: {html}");
+        assert!(!html.contains("/manage/addons"), "{uri}: {html}");
+        assert!(!html.contains(">Add-ons<"), "{uri}: {html}");
+        assert!(!html.contains("data-addon-badge"), "{uri}: {html}");
+        assert!(!html.contains("tivio:addon-count"), "{uri}: {html}");
+    }
+}
+
+#[tokio::test]
+async fn old_addons_page_leads_to_the_overview() {
+    let Some(s) = setup("old_addons_page_leads_to_the_overview").await else {
+        return;
+    };
+    for request in [
+        s.b.get("/manage/addons"),
+        s.b.get("/manage/addons?profil=2"),
+        s.b.post(
+            "/manage/addons/hinzufuegen?profil=1",
+            &[("url", "https://cinemeta.example/manifest.json")],
+        ),
+        s.b.post("/manage/addons/alle-loeschen", &[]),
+        s.b.post(
+            "/manage/addons/11111111-1111-1111-1111-111111111111/loeschen",
+            &[],
+        ),
+    ] {
+        let uri = request.uri().to_string();
+        let response = s.send(request).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{uri}");
+        assert_eq!(response.headers()[header::LOCATION], "/manage", "{uri}");
+    }
+}
+
+/// The plugin pages stay gone (migration 26): `404`, nothing asks the
+/// gateway for the table.
+#[tokio::test]
+async fn plugin_pages_are_gone() {
+    let Some(s) = setup("plugin_pages_are_gone").await else {
+        return;
+    };
+    for p in ["/rest/v1/plugins", "/rest/v1/rpc/sync_push_plugins"] {
+        Mock::given(path(p))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&s.gateway)
+            .await;
+    }
+    for request in [
+        s.b.get("/manage/plugins"),
+        s.b.get("/manage/plugins?profil=2"),
+        s.b.post(
+            "/manage/plugins/hinzufuegen?profil=2",
+            &[("url", "https://repo.example/plugins.json")],
+        ),
+        s.b.post("/manage/plugins/alle-loeschen", &[]),
+    ] {
+        let response = s.send(request).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+async fn stored(pool: &PgPool, name: &str) -> Option<Value> {
+    sqlx::query_scalar("SELECT value FROM tivio.tivio_settings WHERE name = $1")
+        .bind(name)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
+async fn restore(pool: &PgPool, name: &str, value: Option<Value>) {
+    match value {
+        Some(value) => sqlx::query(
+            "INSERT INTO tivio.tivio_settings (name, value) VALUES ($1, $2)
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+        )
+        .bind(name)
+        .bind(value)
+        .execute(pool)
+        .await
+        .unwrap(),
+        None => sqlx::query("DELETE FROM tivio.tivio_settings WHERE name = $1")
+            .bind(name)
+            .execute(pool)
+            .await
+            .unwrap(),
+    };
+}
+
+async fn set_switch(pool: &PgPool, name: &str, on: bool) {
+    let mut conn = pool.acquire().await.unwrap();
+    tivio::tivio_settings::set_in(&mut conn, name, on)
+        .await
+        .unwrap();
+}
+
+/// `behaviorHints.tivio.only_tivio`: on exactly while "Infos liefern" and
+/// "Kataloge und Suche liefern" are both on, as `tivio.only_tivio_addon()`.
+#[tokio::test]
+async fn manifest_says_only_tivio_while_catalogs_are_served() {
+    let Some(db_url) = common::db_url("manifest_says_only_tivio_while_catalogs_are_served") else {
+        return;
+    };
+    let _turn = LOCK.lock().await;
+    let pool = common::pool(&db_url).await;
+    let app = tivio::app(
+        common::state(&db_url, "http://127.0.0.1:9").await,
+        Router::new(),
+    );
+    let before = (
+        stored(&pool, SERVE_SERIES_META).await,
+        stored(&pool, SERVE_CATALOGS).await,
+    );
+    let flag = || async {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get("/addon/irgendwas/manifest.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let manifest: Value = serde_json::from_str(&body_text(response).await).unwrap();
+        let rule: bool = sqlx::query_scalar("SELECT tivio.only_tivio_addon()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let flag = manifest["behaviorHints"]["tivio"]["only_tivio"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{manifest}"));
+        assert_eq!(flag, rule, "manifest and database disagree: {manifest}");
+        flag
+    };
+
+    set_switch(&pool, SERVE_SERIES_META, false).await;
+    assert!(!flag().await);
+    set_switch(&pool, SERVE_SERIES_META, true).await;
+    set_switch(&pool, SERVE_CATALOGS, false).await;
+    assert!(!flag().await);
+    set_switch(&pool, SERVE_CATALOGS, true).await;
+    assert!(flag().await);
+    set_switch(&pool, SERVE_SERIES_META, false).await;
+    assert!(!flag().await);
+
+    restore(&pool, SERVE_SERIES_META, before.0).await;
+    restore(&pool, SERVE_CATALOGS, before.1).await;
+}
+
+const INTEGRATIONS: &str = "/manage/verwaltung/integrationen";
+
+/// One account's add-ons: the Tivio row and a catalog add-on in profile 1,
+/// another add-on in profile 2.
+async fn seed_addons(db_url: &str, user: UserId) {
+    let admin = common::admin_pool(db_url).await;
+    sqlx::query("DELETE FROM public.addons WHERE user_id = $1")
+        .bind(user)
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO public.addons (user_id, profile_id, url, name, sort_order, managed_by) VALUES
+           ($1, 1, 'https://tivio.example/addon/k/manifest.json', 'Tivio', 0, 'tivio'),
+           ($1, 1, 'https://catalog.example/manifest.json', 'Catalog', 1, NULL),
+           ($1, 2, 'https://other.example/manifest.json', 'Other', 0, NULL)",
+    )
+    .bind(user)
+    .execute(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
+}
+
+async fn addon_names(pool: &PgPool, user: UserId) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT name FROM public.addons WHERE user_id = $1 ORDER BY profile_id, sort_order",
+    )
+    .bind(user)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+fn encode(fields: &[(String, String)]) -> String {
+    let mut form = form_urlencoded::Serializer::new(String::new());
+    for (name, value) in fields {
+        form.append_pair(name, value);
+    }
+    form.finish()
+}
+
+/// Root's integrations page: the warning next to the switch; saving it on
+/// asks first (nothing changes without the answer), the answer deletes
+/// every other add-on of every profile in the same save, audited with the
+/// number; the Tivio rows stay. Off again restores nothing.
+#[tokio::test]
+async fn switching_catalogs_on_deletes_the_other_addons_after_a_question() {
+    let Some(db_url) =
+        common::db_url("switching_catalogs_on_deletes_the_other_addons_after_a_question")
+    else {
+        return;
+    };
+    let _turn = LOCK.lock().await;
+    let pool = common::pool(&db_url).await;
+    let before = (
+        stored(&pool, SERVE_SERIES_META).await,
+        stored(&pool, SERVE_CATALOGS).await,
+    );
+    set_switch(&pool, SERVE_SERIES_META, false).await;
+    let gotrue = MockServer::start().await;
+    let app = tivio::app(common::state(&db_url, &gotrue.uri()).await, web::routes());
+    let root = common::root_browser(&pool).await;
+    let (user, _) = common::create_user(&db_url).await;
+    seed_addons(&db_url, user).await;
+    let since: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM tivio.audit_log")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let send = |request: Request<Body>| {
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let location = response
+                .headers()
+                .get(header::LOCATION)
+                .map(|l| l.to_str().unwrap().to_owned());
+            (status, body_text(response).await, location)
+        }
+    };
+    let get = || {
+        Request::get(INTEGRATIONS)
+            .header(header::COOKIE, &root.cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let post = |fields: Vec<(String, String)>| {
+        let mut all = vec![("csrf".to_owned(), root.csrf.clone())];
+        all.extend(fields.into_iter().filter(|(n, _)| n != "csrf"));
+        Request::post(INTEGRATIONS)
+            .header(header::COOKIE, &root.cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(encode(&all)))
+            .unwrap()
+    };
+    let switched_on = |mut form: Vec<(String, String)>| {
+        for name in [SERVE_SERIES_META, SERVE_CATALOGS] {
+            form.push((format!("f:{name}"), "1".to_owned()));
+        }
+        form
+    };
+
+    let (status, html, _) = send(get()).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(
+        html.contains("Beim Einschalten werden alle anderen Add-ons aller Profile gelöscht."),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"data-confirm-switch="f:serve_catalogs" data-confirm-was-on="0""#),
+        "{html}"
+    );
+
+    // Without the answer: the question, nothing saved or deleted.
+    let form = switched_on(common::browser_form(&html));
+    let (status, html, _) = send(post(form)).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("data-catalogs-confirm"), "{html}");
+    assert!(html.contains(r#"name="confirmed" value="1""#), "{html}");
+    assert!(!tivio::tivio_settings::enabled(&pool, SERVE_CATALOGS).await);
+    assert_eq!(
+        addon_names(&pool, user).await,
+        ["Tivio", "Catalog", "Other"]
+    );
+
+    // The question's own form (the submitted values, confirmed).
+    let (status, _, location) = send(post(common::browser_form(&html))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        location.as_deref(),
+        Some(&*format!("{INTEGRATIONS}?ergebnis=tivio"))
+    );
+    assert!(tivio::tivio_settings::enabled(&pool, SERVE_CATALOGS).await);
+    assert_eq!(addon_names(&pool, user).await, ["Tivio"]);
+    let foreign: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.addons WHERE managed_by IS DISTINCT FROM 'tivio'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(foreign, 0);
+    let details: Value = sqlx::query_scalar(
+        "SELECT details FROM tivio.audit_log
+          WHERE id > $1 AND action = 'integrations.update' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(since)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        details["addons_deleted"].as_u64().is_some_and(|n| n >= 2),
+        "{details}"
+    );
+    assert_eq!(
+        details["tivio_settings"][SERVE_CATALOGS],
+        json!(true),
+        "{details}"
+    );
+
+    // Already on: saving asks nothing and deletes nothing more.
+    let (_, html, _) = send(get()).await;
+    assert!(html.contains(r#"data-confirm-was-on="1""#), "{html}");
+
+    // Off again: nothing comes back.
+    set_switch(&pool, SERVE_SERIES_META, false).await;
+    assert_eq!(addon_names(&pool, user).await, ["Tivio"]);
+
+    restore(&pool, SERVE_SERIES_META, before.0).await;
+    restore(&pool, SERVE_CATALOGS, before.1).await;
+}

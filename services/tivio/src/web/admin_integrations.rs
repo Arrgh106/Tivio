@@ -50,8 +50,14 @@
 //! transaction, write-only like the other keys. It also holds Tivio's
 //! switch "Infos liefern"
 //! ([`tivio_settings::SERVE_SERIES_META`], default off), saved and audited
-//! with them. Its connection test
-//! ([`TVDB_TEST_PATH`], htmx) checks the saved access; TMDB and MDBList
+//! with them, and "Kataloge und Suche liefern"
+//! ([`tivio_settings::SERVE_CATALOGS`]). Switching that on makes Tivio's
+//! add-on the only one ("Nur das Tivio-Add-on", migration 35): the same
+//! save deletes every other add-on of every profile
+//! ([`crate::addon_rows::delete_foreign_in`], audited as `addons_deleted`),
+//! so it asks first (`confirm()` in `settings-form.js` with script, else
+//! the submitted form comes back with the question and `confirmed=1`).
+//! TVDB's connection test ([`TVDB_TEST_PATH`], htmx) checks the saved access; TMDB and MDBList
 //! have one too ([`KeyTest`]), for the saved standard key.
 //!
 //! Saving and resetting go through the bar of unsaved changes
@@ -492,6 +498,7 @@ fn serve_catalogs_switch(
 ) -> FieldView {
     let mut row = FieldView::blank(SERVE_CATALOGS, t.serve_catalogs, "toggle");
     row.help = Some(t.serve_catalogs_help);
+    row.note = Some(t.serve_catalogs_delete_warning);
     row.checked = info_on && switch_shown(SERVE_CATALOGS, stored, shown);
     row.disabled = !info_on;
     row.needs = Some(SERVE_SERIES_META.to_owned());
@@ -753,6 +760,13 @@ struct IntegrationsTemplate<'a> {
     /// The tab's badge: how many profiles differ (`None`: none).
     deviation_badge: Option<(usize, String)>,
     dialogs: Vec<ResetDialog>,
+    /// The form name of "Kataloge und Suche liefern" and whether it is
+    /// stored on: `settings-form.js` asks before a save switches it on.
+    catalogs_switch: String,
+    catalogs_stored: bool,
+    /// The no-script confirmation step of switching it on (the submitted
+    /// form is shown again with this question and `confirmed=1`).
+    confirm_catalogs: bool,
 }
 
 /// The badge of the tab "Abweichungen": the number of differing profiles and
@@ -785,6 +799,10 @@ struct Outcome {
     /// `1`: Tivio's own keys (TVDB) changed.
     #[serde(default)]
     tivio: Option<String>,
+    /// Not from the query: the save waits for the question before
+    /// "Kataloge und Suche liefern" goes on (no-script step).
+    #[serde(skip)]
+    confirm_catalogs: bool,
 }
 
 impl Outcome {
@@ -900,6 +918,9 @@ async fn render(
         deviations,
         deviation_badge,
         dialogs,
+        catalogs_switch: format!("f:{SERVE_CATALOGS}"),
+        catalogs_stored: serve_catalogs,
+        confirm_catalogs: outcome.confirm_catalogs,
     });
     (
         status,
@@ -945,6 +966,8 @@ async fn save(
 ) -> Response {
     let t = lang.texts();
     let secret = &state.config.secret_key;
+    // The answer to the question before "Kataloge und Suche liefern" goes on.
+    let confirmed = form.iter().any(|(n, v)| n == "confirmed" && v == "1");
     let submitted = Submitted::read(form);
     let standards = match store::load(&state.db, secret).await {
         Ok(standards) => standards,
@@ -1091,6 +1114,27 @@ async fn save(
         )
         .await;
     }
+    // Switching "Kataloge und Suche liefern" on deletes every other add-on
+    // of every profile ("Nur das Tivio-Add-on", migration 35): only after
+    // the question was answered. Unanswered, nothing is saved and the
+    // submitted form comes back with the question.
+    let delete_addons = catalogs_now && !catalogs_stored;
+    if delete_addons && !confirmed {
+        let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
+        return render(
+            &state,
+            lang,
+            &root,
+            StatusCode::OK,
+            &shown,
+            &Outcome {
+                confirm_catalogs: true,
+                ..Outcome::default()
+            },
+            None,
+        )
+        .await;
+    }
     if values.is_empty()
         && keys.is_empty()
         && own_keys.is_empty()
@@ -1140,12 +1184,16 @@ async fn save(
         if let Some(languages) = &new_languages {
             tivio_settings::set_subtitle_languages_in(&mut tx, languages).await?;
         }
+        if delete_addons {
+            let deleted = crate::addon_rows::delete_foreign_in(&mut tx).await?;
+            details["addons_deleted"] = json!(deleted);
+        }
         db::audit(
             &mut *tx,
             &root.actor,
             "integrations.update",
             AUDIT_TARGET,
-            details,
+            details.take(),
         )
         .await?;
         tx.commit().await?;
@@ -1586,6 +1634,7 @@ mod tests {
             konflikte: Some("1".into()),
             fehler: None,
             tivio: None,
+            confirm_catalogs: false,
         };
         let (notice, warning) = saved.texts(t);
         assert!(notice.unwrap().contains('3'));

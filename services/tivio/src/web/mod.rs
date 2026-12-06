@@ -376,9 +376,6 @@ impl FromRequestParts<AppState> for Account {
         let stored = active_profile::read(&parts.headers, &state.config.secret_key, &session_id);
         let profiles = active_profile::load(state, &actor, lang.texts()).await;
         let active = active_profile::resolve(&profiles, stored);
-        if let Some(slot) = parts.extensions.get::<active_profile::AddonSourceSlot>() {
-            slot.set(active_profile::addon_source(&profiles, active));
-        }
         // Only a page the user opened from Tivio itself (or typed in, or a
         // bookmark) may change the stored choice: a link from another site
         // shows its `?profil=N` for that page only. Browsers without Fetch

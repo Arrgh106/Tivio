@@ -1936,10 +1936,6 @@ pub struct SyncSummary {
     pub profile_avatar: super::avatar::Avatar,
     pub last_sync: String,
     pub counters: Vec<Counter>,
-    /// The profile whose add-on list applies and its add-on count (the
-    /// visible ones, as on the add-ons page).
-    pub addon_source: i16,
-    pub addon_count: i64,
 }
 
 #[derive(Deserialize)]
@@ -1952,14 +1948,13 @@ struct SessionRow {
 }
 
 /// Counters of profile `requested` (profile 1 when the account has no such
-/// profile), as the Nuvio dashboard's overview shows them: the add-ons of
-/// the profile whose list applies, the rest of the profile itself.
+/// profile), as the Nuvio dashboard's overview shows them, without the
+/// add-ons (Tivio does not show or manage add-ons).
 /// "Letzte App-Aktivität" is the latest activity of a Nuvio app session other
 /// than the current one (`list_my_sessions`); the dashboard's "Last Sync" is
 /// the time of its own last action, which means nothing here.
 pub async fn overview_summary(
     api: &UserApi<'_>,
-    user: crate::db::UserId,
     lang: Lang,
     tz: &TimeZone,
     requested: i16,
@@ -2000,28 +1995,9 @@ pub async fn overview_summary(
     let collection_count = collection_rows["collections_json"]
         .as_array()
         .map_or(0, |c| c.len() as i64);
-    let addons_of = if profile.uses_primary_addons {
-        1
-    } else {
-        index
-    };
-    // `get_sync_overview` counts the managed Tivio add-on too, which the
-    // add-ons page does not list; count the visible ones instead.
-    let addon_count = api
-        .count(
-            "addons",
-            &super::sync_list::visible_addons_query(user, addons_of),
-        )
-        .await?
-        .map_or(0, |n| i64::try_from(n).unwrap_or(i64::MAX));
     // The pages show the active profile, which this one is (or becomes).
     let link = |path: &str| path.to_owned();
     let counters = vec![
-        Counter {
-            label: t.nav_addons,
-            value: addon_count,
-            href: link("/manage/addons"),
-        },
         Counter {
             label: t.nav_progress,
             value: count("watch_progress", index),
@@ -2049,8 +2025,6 @@ pub async fn overview_summary(
         profile_name: profile.name,
         last_sync,
         counters,
-        addon_source: addons_of,
-        addon_count,
     })
 }
 

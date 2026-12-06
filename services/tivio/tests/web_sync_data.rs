@@ -1589,32 +1589,18 @@ async fn pages_show_tvdb_episode_title() {
 // Übersicht
 // ---------------------------------------------------------------------------
 
-/// The visible (not managed) add-ons of `profile`: `total`.
-async fn mount_addon_count(s: &Setup, profile: u8, total: u64) {
-    Mock::given(method("GET"))
-        .and(path("/rest/v1/addons"))
-        .and(query_param("select", "id"))
-        .and(query_param("user_id", format!("eq.{}", s.user)))
-        .and(query_param("profile_id", format!("eq.{profile}")))
-        .and(query_param("managed_by", "is.null"))
-        .and(has_header("prefer", "count=exact"))
-        .and(has_header("range", "0-0"))
-        .and(has_header("apikey", "anon-key"))
-        .and(has_header("authorization", s.b.bearer().as_str()))
-        .respond_with(
-            ResponseTemplate::new(206)
-                .insert_header("content-range", format!("0-0/{total}").as_str())
-                .set_body_json(json!([{"id": "a1"}])),
-        )
+/// Tivio shows no add-ons (part C): nothing reads the add-on table.
+async fn forbid_addon_reads(s: &Setup) {
+    Mock::given(path("/rest/v1/addons"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
         .mount(&s.gateway)
         .await;
 }
 
 async fn mount_overview(s: &Setup) {
     s.profiles().await;
-    // `get_sync_overview` counts the managed Tivio add-on too (4); the tile
-    // shows the visible ones (3), as the add-ons page does.
-    mount_addon_count(s, 1, 3).await;
+    forbid_addon_reads(s).await;
     s.rpc(
         "get_sync_overview",
         json!({}),
@@ -1672,7 +1658,12 @@ async fn overview_shows_sync_counters_and_last_sync() {
     // Plugins were removed: no tile, no link.
     assert!(!html.contains("Plugins"), "{html}");
     assert!(!html.contains("/manage/plugins"), "{html}");
-    assert!(counter(&html, "Add-ons", 3), "{html}");
+    // Tivio shows no add-ons (part C): no tile, no link, no count.
+    assert!(
+        !html.contains(r#"<span class="stat-label">Add-ons</span>"#),
+        "{html}"
+    );
+    assert!(!html.contains("/manage/addons"), "{html}");
     assert!(counter(&html, "Fortschritt", 3), "{html}");
     assert!(counter(&html, "Bibliothek", 11), "{html}");
     assert!(counter(&html, "Sammlungen", 2), "{html}");
@@ -1684,23 +1675,10 @@ async fn overview_shows_sync_counters_and_last_sync() {
     assert!(html.contains(r#"href="/manage/fortschritt""#), "{html}");
     // The Tivio parts are still there.
     assert!(html.contains(r#"id="profiles-heading""#));
-    // The sidebar shows the tile's add-on count without a second request.
-    assert!(html.contains(r#"data-addon-badge="3""#), "{html}");
-    let addon_requests = |requests: Vec<wiremock::Request>| {
-        requests
-            .iter()
-            .filter(|r| r.url.path() == "/rest/v1/addons")
-            .count()
-    };
-    assert_eq!(
-        addon_requests(s.gateway.received_requests().await.unwrap()),
-        1
-    );
+    assert!(!html.contains("data-addon-badge"), "{html}");
 
-    // Profile 3 uses profile 1's add-ons.
     let html = body_text(s.send(s.b.get("/manage?profil=3")).await).await;
     assert!(html.contains("Gast"), "{html}");
-    assert!(counter(&html, "Add-ons", 3), "{html}");
     assert!(counter(&html, "Fortschritt", 9), "{html}");
     assert!(counter(&html, "Bibliothek", 5), "{html}");
     assert!(counter(&html, "Sammlungen", 0), "{html}");
@@ -2684,37 +2662,6 @@ async fn logout_clears_the_active_profile() {
             .any(|v| v.starts_with("tivio_profile=; Max-Age=0;") && v.contains("Path=/manage")),
         "{cleared:?}"
     );
-}
-
-#[tokio::test]
-async fn sidebar_addon_count_follows_the_active_profile() {
-    let Some(s) = setup("sidebar_addon_count_follows_the_active_profile").await else {
-        return;
-    };
-    insert_profiles(s.user, &[(2, "Kinder"), (3, "Gast")]).await;
-    mount_addon_count(&s, 1, 3).await;
-    mount_addon_count(&s, 2, 7).await;
-    let badge = |html: &str, n: u64| html.contains(&format!(r#"data-addon-badge="{n}""#));
-
-    let html = body_text(s.send(s.b.get("/manage/quellen")).await).await;
-    assert!(badge(&html, 3), "{html}");
-    // A page without its own count (sources) counts the active profile's list.
-    let pair = s.switch(&s.b, "2").await;
-    let html = body_text(s.send(s.b.with(&pair).get("/manage/quellen")).await).await;
-    assert!(badge(&html, 7), "{html}");
-    // "Gast" uses profile 1's add-ons.
-    let pool = common::pool(&common::db_url("x").unwrap()).await;
-    sqlx::query(
-        "UPDATE public.profiles SET uses_primary_addons = true
-          WHERE user_id = $1 AND profile_index = 3",
-    )
-    .bind(s.user)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let pair = s.switch(&s.b, "3").await;
-    let html = body_text(s.send(s.b.with(&pair).get("/manage/quellen")).await).await;
-    assert!(badge(&html, 3), "{html}");
 }
 
 #[tokio::test]

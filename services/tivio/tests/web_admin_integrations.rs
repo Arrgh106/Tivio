@@ -2272,9 +2272,15 @@ async fn catalogs_need_info_switch() {
     assert!(!tivio::tivio_settings::enabled(&ctx.pool, INFO).await);
     assert_eq!(ctx.audit().await.len(), before);
 
-    // Both at once (script enabled the toggle after "Infos liefern"): fine.
+    // Both at once (script enabled the toggle after "Infos liefern"): fine,
+    // once the question about deleting the other add-ons is answered
+    // (`tests/web_addons_only_tivio.rs`).
     let (status, ..) = ctx
-        .save(&[(&format!("f:{INFO}"), "1"), (&format!("f:{CATALOGS}"), "1")])
+        .save(&[
+            (&format!("f:{INFO}"), "1"),
+            (&format!("f:{CATALOGS}"), "1"),
+            ("confirmed", "1"),
+        ])
         .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert!(tivio::tivio_settings::enabled(&ctx.pool, INFO).await);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-33) against one database:
+# Checks the tivio schema (migrations 12-35) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -1853,5 +1853,194 @@ END $$;
 ROLLBACK;
 SQL
 ok "Sammlungen verteilen"
+
+# 22. Nur das Tivio-Add-on (migration 35): while Tivio serves its catalogs
+#     (serve_series_meta and serve_catalogs both on), an app
+#     (authenticated) sees only the managed Tivio row; its writes change
+#     nothing and raise nothing (sync_push_addons returns, REST inserts are
+#     dropped, updates and deletes find no row), so no other add-on can
+#     come back. Otherwise the apps read and write as before. (Deleting the
+#     other rows when Root switches the catalogs on is the service's job,
+#     tests/web_addons_only_tivio.rs.) tivio_app is not affected;
+#     authenticated reaches only the helper in schema tivio, no table.
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'addons'
+        AND permissive = 'RESTRICTIVE' AND roles = '{authenticated}') <> 4 THEN
+    RAISE EXCEPTION 'FAIL expected four restrictive policies for authenticated on public.addons';
+  END IF;
+  IF NOT (SELECT provolatile = 's' AND prosecdef
+            AND proconfig::text LIKE '%search_path=%'
+            FROM pg_proc WHERE oid = 'tivio.only_tivio_addon()'::regprocedure) THEN
+    RAISE EXCEPTION 'FAIL tivio.only_tivio_addon() is not STABLE SECURITY DEFINER with a fixed search_path';
+  END IF;
+  IF (SELECT string_agg(p.proname, ' ' ORDER BY p.proname) FROM pg_proc p
+       WHERE p.pronamespace = 'tivio'::regnamespace
+         AND has_function_privilege('authenticated', p.oid, 'EXECUTE'))
+     IS DISTINCT FROM 'only_tivio_addon' THEN
+    RAISE EXCEPTION 'FAIL authenticated may execute other tivio functions than only_tivio_addon';
+  END IF;
+  IF has_function_privilege('anon', 'tivio.only_tivio_addon()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL anon may execute tivio.only_tivio_addon()';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'tivio'::regnamespace
+               AND c.relkind IN ('r', 'v', 'm', 'S', 'p')
+               AND has_table_privilege('authenticated', c.oid, 'SELECT,INSERT,UPDATE,DELETE')) THEN
+    RAISE EXCEPTION 'FAIL authenticated has a privilege on a table in schema tivio';
+  END IF;
+END $$;
+
+DELETE FROM tivio.tivio_settings WHERE name IN ('serve_series_meta', 'serve_catalogs');
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-0000000000d5', 'tivio-d5@example.test');
+-- Without the default add-ons the new account got.
+DELETE FROM public.addons WHERE user_id = '00000000-0000-0000-0000-0000000000d5';
+INSERT INTO public.addons (user_id, profile_id, url, name, enabled, sort_order, managed_by) VALUES
+  ('00000000-0000-0000-0000-0000000000d5', 1, 'https://tivio/addon/k/manifest.json', 'Tivio', true, 0, 'tivio'),
+  ('00000000-0000-0000-0000-0000000000d5', 1, 'https://cinemeta/manifest.json', 'Cinemeta', true, 1, NULL),
+  ('00000000-0000-0000-0000-0000000000d5', 1, 'https://other/manifest.json', 'Other', true, 2, NULL);
+
+CREATE FUNCTION pg_temp.app_sees() RETURNS text
+LANGUAGE sql AS $$
+  SELECT coalesce(string_agg(name, ' ' ORDER BY sort_order), '') FROM public.addons
+   WHERE user_id = '00000000-0000-0000-0000-0000000000d5' AND profile_id = 1
+$$;
+GRANT EXECUTE ON FUNCTION pg_temp.app_sees() TO authenticated;
+
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000d5', true);
+
+-- No switch row: the app sees all rows.
+SET LOCAL ROLE authenticated;
+DO $$
+BEGIN
+  IF tivio.only_tivio_addon() THEN
+    RAISE EXCEPTION 'FAIL only_tivio_addon() is on without the switches';
+  END IF;
+  IF pg_temp.app_sees() <> 'Tivio Cinemeta Other' THEN
+    RAISE EXCEPTION 'FAIL catalogs off: app sees %', pg_temp.app_sees();
+  END IF;
+END $$;
+RESET ROLE;
+
+-- Catalogs on without "Infos liefern" (not a state the page allows): still off.
+INSERT INTO tivio.tivio_settings (name, value) VALUES ('serve_catalogs', 'true');
+SET LOCAL ROLE authenticated;
+DO $$
+BEGIN
+  IF pg_temp.app_sees() <> 'Tivio Cinemeta Other' THEN
+    RAISE EXCEPTION 'FAIL catalogs without infos: app sees %', pg_temp.app_sees();
+  END IF;
+END $$;
+RESET ROLE;
+
+-- Both on: only the Tivio row; writes change nothing and raise nothing.
+INSERT INTO tivio.tivio_settings (name, value) VALUES ('serve_series_meta', 'true');
+SET LOCAL ROLE authenticated;
+DO $$
+DECLARE
+  n integer;
+BEGIN
+  IF NOT tivio.only_tivio_addon() THEN
+    RAISE EXCEPTION 'FAIL only_tivio_addon() is off with both switches on';
+  END IF;
+  IF pg_temp.app_sees() <> 'Tivio' THEN
+    RAISE EXCEPTION 'FAIL catalogs on: app sees %', pg_temp.app_sees();
+  END IF;
+
+  -- The app pushes its (filtered) list: success, nothing changes.
+  PERFORM public.sync_push_addons('[{"url":"https://tivio/addon/k/manifest.json","name":"Tivio"}]'::jsonb, 1);
+  PERFORM public.sync_push_addons('[{"url":"https://neu/manifest.json","name":"Neu"}]'::jsonb, 1, 'client-x');
+
+  -- Direct REST writes: no error, no effect.
+  INSERT INTO public.addons (user_id, profile_id, url, name)
+  VALUES ('00000000-0000-0000-0000-0000000000d5', 1, 'https://direkt/manifest.json', 'Direkt');
+  INSERT INTO public.addons (user_id, profile_id, url, name, managed_by)
+  VALUES ('00000000-0000-0000-0000-0000000000d5', 1, 'https://falsch/manifest.json', 'Falsch', 'tivio');
+  UPDATE public.addons SET name = 'Umbenannt' WHERE user_id = '00000000-0000-0000-0000-0000000000d5';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL catalogs on: an app update changed % rows', n;
+  END IF;
+  DELETE FROM public.addons WHERE user_id = '00000000-0000-0000-0000-0000000000d5';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL catalogs on: an app delete removed % rows', n;
+  END IF;
+END $$;
+RESET ROLE;
+
+DO $$
+BEGIN
+  IF (SELECT string_agg(name || ':' || sort_order, ' ' ORDER BY sort_order) FROM public.addons
+       WHERE user_id = '00000000-0000-0000-0000-0000000000d5')
+     <> 'Tivio:0 Cinemeta:1 Other:2' THEN
+    RAISE EXCEPTION 'FAIL catalogs on: the stored rows changed';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.sync_push_audit_logs
+              WHERE user_id = '00000000-0000-0000-0000-0000000000d5') THEN
+    RAISE EXCEPTION 'FAIL catalogs on: sync_push_addons wrote an audit row';
+  END IF;
+END $$;
+
+-- A new account or profile (SECURITY DEFINER triggers) gets no default
+-- add-ons.
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-0000000000d6', 'tivio-d6@example.test');
+INSERT INTO public.profiles (user_id, profile_index, name)
+VALUES ('00000000-0000-0000-0000-0000000000d5', 4, 'Neu');
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.addons
+              WHERE user_id = '00000000-0000-0000-0000-0000000000d6'
+                 OR (user_id = '00000000-0000-0000-0000-0000000000d5' AND profile_id = 4)) THEN
+    RAISE EXCEPTION 'FAIL catalogs on: a new account or profile got default add-ons';
+  END IF;
+END $$;
+
+-- tivio_app is not filtered and still writes.
+SET LOCAL ROLE tivio_app;
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.addons WHERE user_id = '00000000-0000-0000-0000-0000000000d5') <> 3 THEN
+    RAISE EXCEPTION 'FAIL catalogs on: tivio_app does not see all rows';
+  END IF;
+  INSERT INTO public.addons (user_id, profile_id, url, name, sort_order)
+  VALUES ('00000000-0000-0000-0000-0000000000d5', 2, 'https://tivio-app/manifest.json', 'TivioApp', 0);
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'FAIL catalogs on: tivio_app cannot insert';
+  END IF;
+  DELETE FROM public.addons WHERE url = 'https://tivio-app/manifest.json';
+  UPDATE public.addons SET name = 'Tivio' WHERE user_id = '00000000-0000-0000-0000-0000000000d5'
+     AND managed_by = 'tivio';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'FAIL catalogs on: tivio_app cannot update the managed row';
+  END IF;
+END $$;
+RESET ROLE;
+
+-- Catalogs off again: every row is back and the app's writes work as before.
+UPDATE tivio.tivio_settings SET value = 'false' WHERE name = 'serve_catalogs';
+SET LOCAL ROLE authenticated;
+DO $$
+BEGIN
+  IF pg_temp.app_sees() <> 'Tivio Cinemeta Other' THEN
+    RAISE EXCEPTION 'FAIL catalogs off again: app sees %', pg_temp.app_sees();
+  END IF;
+  PERFORM public.sync_push_addons('[{"url":"https://cinemeta/manifest.json","name":"Cinemeta"}]'::jsonb, 1);
+  IF pg_temp.app_sees() <> 'Tivio Cinemeta' THEN
+    RAISE EXCEPTION 'FAIL catalogs off again: push did not apply, app sees %', pg_temp.app_sees();
+  END IF;
+  INSERT INTO public.addons (user_id, profile_id, url, name, sort_order)
+  VALUES ('00000000-0000-0000-0000-0000000000d5', 1, 'https://direkt/manifest.json', 'Direkt', 5);
+  IF pg_temp.app_sees() <> 'Tivio Cinemeta Direkt' THEN
+    RAISE EXCEPTION 'FAIL catalogs off again: direct insert did not apply, app sees %', pg_temp.app_sees();
+  END IF;
+END $$;
+RESET ROLE;
+ROLLBACK;
+SQL
+ok "Nur das Tivio-Add-on"
 
 echo "tivio schema checks passed"

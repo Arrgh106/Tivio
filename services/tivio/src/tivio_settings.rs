@@ -15,6 +15,11 @@ pub const SERVE_SERIES_META: &str = "serve_series_meta";
 /// The add-on serves catalogs and search. Only effective while
 /// [`SERVE_SERIES_META`] is on; switching that off switches this off too
 /// ([`set_in`]).
+///
+/// While both are on, the apps get Tivio's add-on only ("Nur das
+/// Tivio-Add-on", migration 35: `tivio.only_tivio_addon()` hides every
+/// other add-on row from them and ignores their add-on writes; the
+/// manifest says so in `behaviorHints.tivio.only_tivio`).
 pub const SERVE_CATALOGS: &str = "serve_catalogs";
 
 /// The add-on serves subtitles ([`crate::subtitles`]); independent of the
@@ -24,9 +29,6 @@ pub const SERVE_SUBTITLES: &str = "serve_subtitles";
 /// The languages of the subtitles (JSON array of ISO 639-1 codes, see
 /// [`subtitle_languages`]).
 pub const SUBTITLE_LANGUAGES: &str = "subtitle_languages";
-
-/// Apps are to use Tivio's add-on only (UI follows with its task).
-pub const ONLY_TIVIO_ADDON: &str = "only_tivio_addon";
 
 /// Whether the switch `name` is on; `false` without a row, for a value
 /// that is no boolean and when the database cannot be read (logged).

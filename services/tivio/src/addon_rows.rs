@@ -22,6 +22,26 @@ fn manifest_url(public_url: &str, key: &str) -> String {
     )
 }
 
+/// Deletes every add-on row that is not Tivio's own (`managed_by` other
+/// than `tivio`), of every profile of every account, inside the caller's
+/// transaction; returns how many. Called when Root switches "Kataloge und
+/// Suche liefern" on ("Nur das Tivio-Add-on", migration 35): from then on
+/// the apps cannot add any again while the switch stays on. Locks the table
+/// against app pushes first (`SHARE ROW EXCLUSIVE`; `sync_push_addons` takes
+/// `ROW EXCLUSIVE` before it checks the switch), so a push running now
+/// cannot bring a row back after the caller commits.
+pub async fn delete_foreign_in(conn: &mut PgConnection) -> Result<u64, Error> {
+    sqlx::query("LOCK TABLE public.addons IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *conn)
+        .await?;
+    let deleted = sqlx::query("DELETE FROM public.addons WHERE managed_by IS DISTINCT FROM $1")
+        .bind(MANAGED_BY)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    Ok(deleted)
+}
+
 /// [`sync_profile_addon_in`] in its own transaction.
 pub async fn sync_profile_addon(
     db: &PgPool,
