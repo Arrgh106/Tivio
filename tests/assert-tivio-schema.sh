@@ -1765,30 +1765,36 @@ ROLLBACK;
 SQL
 ok "Sammlungen"
 
-# 21. Sammlungen verteilen (migration 34): tivio.collections_set_managed is
-# SECURITY DEFINER with the fixed search_path, only tivio_app may call it; it
-# replaces the tivio- entries in place (else at the front), keeps the other
-# entries and writes only on a change.
+# 21. Sammlungen verteilen (migration 34): tivio.collections_set_managed and
+# tivio.collections_with_managed are SECURITY DEFINER with the fixed
+# search_path and only tivio_app may call them; the first replaces the tivio-
+# entries in place (else at the front), keeps the other entries and writes
+# only on a change, the second lists the profiles holding tivio- entries.
 psql_admin -q >/dev/null <<'SQL'
 BEGIN;
 DO $$
 DECLARE
-  v_fn text := 'tivio.collections_set_managed(uuid,integer,jsonb)';
+  v_fn text;
 BEGIN
-  IF to_regprocedure(v_fn) IS NULL THEN
-    RAISE EXCEPTION 'FAIL % is missing', v_fn;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regprocedure(v_fn) AND prosecdef
-                   AND proconfig = ARRAY['search_path=pg_catalog, public, auth, extensions, pg_temp']) THEN
-    RAISE EXCEPTION 'FAIL % is not SECURITY DEFINER with the fixed search_path', v_fn;
-  END IF;
-  IF NOT has_function_privilege('tivio_app', v_fn, 'EXECUTE') THEN
-    RAISE EXCEPTION 'FAIL tivio_app may not call %', v_fn;
-  END IF;
-  IF has_function_privilege('anon', v_fn, 'EXECUTE')
-     OR has_function_privilege('authenticated', v_fn, 'EXECUTE') THEN
-    RAISE EXCEPTION 'FAIL anon or authenticated may call %', v_fn;
-  END IF;
+  FOREACH v_fn IN ARRAY ARRAY[
+    'tivio.collections_set_managed(uuid,integer,jsonb)',
+    'tivio.collections_with_managed()'
+  ] LOOP
+    IF to_regprocedure(v_fn) IS NULL THEN
+      RAISE EXCEPTION 'FAIL % is missing', v_fn;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regprocedure(v_fn) AND prosecdef
+                     AND proconfig = ARRAY['search_path=pg_catalog, public, auth, extensions, pg_temp']) THEN
+      RAISE EXCEPTION 'FAIL % is not SECURITY DEFINER with the fixed search_path', v_fn;
+    END IF;
+    IF NOT has_function_privilege('tivio_app', v_fn, 'EXECUTE') THEN
+      RAISE EXCEPTION 'FAIL tivio_app may not call %', v_fn;
+    END IF;
+    IF has_function_privilege('anon', v_fn, 'EXECUTE')
+       OR has_function_privilege('authenticated', v_fn, 'EXECUTE') THEN
+      RAISE EXCEPTION 'FAIL anon or authenticated may call %', v_fn;
+    END IF;
+  END LOOP;
 END $$;
 
 INSERT INTO auth.users (id, email) VALUES
@@ -1797,9 +1803,16 @@ INSERT INTO public.collections (user_id, profile_id, collections_json, updated_a
   ('00000000-0000-0000-0000-0000000000c1', 1,
    '[{"id":"a"},{"id":"tivio-old"},{"id":"b"},{"id":"tivio-old2"}]', '2020-01-01T00:00:00Z');
 
+INSERT INTO public.collections (user_id, profile_id, collections_json) VALUES
+  ('00000000-0000-0000-0000-0000000000c1', 2, '[{"id":"mine"}]');
+
 SET LOCAL ROLE tivio_app;
 DO $$
 BEGIN
+  IF (SELECT string_agg(profile_id::text, ' ' ORDER BY profile_id) FROM tivio.collections_with_managed()
+       WHERE user_id = '00000000-0000-0000-0000-0000000000c1') IS DISTINCT FROM '1' THEN
+    RAISE EXCEPTION 'FAIL collections_with_managed does not list exactly the profile with tivio- entries';
+  END IF;
   IF NOT tivio.collections_set_managed('00000000-0000-0000-0000-0000000000c1', 1,
        '[{"id":"tivio-x"},{"id":"tivio-y"}]') THEN
     RAISE EXCEPTION 'FAIL collections_set_managed did not report its write';
@@ -1808,7 +1821,7 @@ BEGIN
        '[{"id":"tivio-x"},{"id":"tivio-y"}]') THEN
     RAISE EXCEPTION 'FAIL collections_set_managed wrote an unchanged list';
   END IF;
-  IF tivio.collections_set_managed('00000000-0000-0000-0000-0000000000c1', 2, '[]') THEN
+  IF tivio.collections_set_managed('00000000-0000-0000-0000-0000000000c1', 3, '[]') THEN
     RAISE EXCEPTION 'FAIL collections_set_managed created a row for nothing';
   END IF;
   BEGIN

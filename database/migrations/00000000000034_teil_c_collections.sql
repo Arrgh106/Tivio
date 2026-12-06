@@ -134,6 +134,27 @@ REVOKE ALL ON FUNCTION tivio.collections_set_managed(uuid, integer, jsonb)
     FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION tivio.collections_set_managed(uuid, integer, jsonb) TO tivio_app;
 
+-- The profiles whose collections_json still holds a `tivio-` entry: Tivio
+-- removes them where the profile is no longer served (no enabled Tivio
+-- add-on row), so no stale entries stay behind.
+CREATE OR REPLACE FUNCTION tivio.collections_with_managed()
+RETURNS TABLE (user_id uuid, profile_id integer)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path = pg_catalog, public, auth, extensions, pg_temp
+    AS $$
+    SELECT c.user_id, c.profile_id
+      FROM public.collections AS c
+     WHERE jsonb_typeof(c.collections_json) = 'array'
+       AND EXISTS (
+           SELECT 1 FROM jsonb_array_elements(c.collections_json) AS e(value)
+            WHERE jsonb_typeof(e.value) = 'object'
+              AND starts_with(coalesce(e.value->>'id', ''), 'tivio-'))
+     ORDER BY c.user_id, c.profile_id;
+$$;
+
+REVOKE ALL ON FUNCTION tivio.collections_with_managed() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION tivio.collections_with_managed() TO tivio_app;
+
 INSERT INTO tivio_migrations.schema_migrations (version)
 VALUES ('00000000000034')
 ON CONFLICT (version) DO NOTHING;

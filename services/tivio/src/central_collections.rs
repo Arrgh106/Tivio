@@ -267,10 +267,12 @@ async fn serving_catalogs(db: &PgPool) -> Result<bool, sqlx::Error> {
     Ok(on == 2)
 }
 
-/// Puts the collections active on `today` into every profile with the Tivio
-/// add-on row (`tivio.collections_set_managed`): its `tivio-` entries become
-/// [`managed_entries`], in the place of the earlier ones (else at the
-/// front); without catalogs (see [`serving_catalogs`]) they are removed. A
+/// Puts the collections active on `today` into every profile with an
+/// enabled Tivio add-on row (`tivio.collections_set_managed`): its `tivio-`
+/// entries become [`managed_entries`], in the place of the earlier ones
+/// (else at the front); without catalogs (see [`serving_catalogs`]) they are
+/// removed. Profiles not served (no enabled Tivio row) that still hold
+/// `tivio-` entries (`tivio.collections_with_managed`) lose them. A
 /// profile is written only when its list changes. Returns the profiles
 /// written. One profile failing does not stop the others; the first error
 /// is returned after all were tried.
@@ -284,21 +286,32 @@ pub async fn deliver(db: &PgPool, today: Date) -> Result<u32, Error> {
     } else {
         Value::Array(Vec::new())
     };
-    let profiles: Vec<(Uuid, i32)> = sqlx::query_as(
+    let served: Vec<(Uuid, i32)> = sqlx::query_as(
         "SELECT DISTINCT user_id, profile_id FROM public.addons
-          WHERE managed_by = 'tivio' AND profile_id BETWEEN 1 AND 6
+          WHERE managed_by = 'tivio' AND enabled AND profile_id BETWEEN 1 AND 6
           ORDER BY user_id, profile_id",
     )
     .fetch_all(db)
     .await?;
+    let holding: Vec<(Uuid, i32)> =
+        sqlx::query_as("SELECT user_id, profile_id FROM tivio.collections_with_managed()")
+            .fetch_all(db)
+            .await?;
+    let none = Value::Array(Vec::new());
+    let stale = holding.into_iter().filter(|p| !served.contains(p));
+    let profiles = served
+        .iter()
+        .map(|&p| (p, &managed))
+        .chain(stale.map(|p| (p, &none)))
+        .collect::<Vec<_>>();
     let mut written = 0;
     let mut first_error = None;
-    for (user, profile) in profiles {
+    for ((user, profile), entries) in profiles {
         let result: Result<bool, sqlx::Error> =
             sqlx::query_scalar("SELECT tivio.collections_set_managed($1, $2, $3)")
                 .bind(user)
                 .bind(profile)
-                .bind(&managed)
+                .bind(entries)
                 .fetch_one(db)
                 .await;
         match result {

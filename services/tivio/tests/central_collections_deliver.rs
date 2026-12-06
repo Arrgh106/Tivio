@@ -360,3 +360,52 @@ async fn catalogs_off_removes_managed() {
     assert_eq!(stored, json!([user_entry("a")]));
     set_switch(&s.pool, tivio::tivio_settings::SERVE_CATALOGS, true).await;
 }
+
+#[tokio::test]
+async fn unserved_profile_loses_managed_entries() {
+    let _guard = LOCK.lock().await;
+    let Some(s) = setup("unserved_profile_loses_managed_entries").await else {
+        return;
+    };
+
+    // The Tivio row is switched off: the profile is not served any more.
+    s.store(json!([
+        user_entry("a"),
+        s.christmas_entry(),
+        user_entry("b")
+    ]))
+    .await;
+    sqlx::query("UPDATE public.addons SET enabled = false WHERE user_id = $1")
+        .bind(s.user)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    deliver(&s.pool, DECEMBER).await.unwrap();
+    let (stored, _) = s.stored().await;
+    assert_eq!(stored, json!([user_entry("a"), user_entry("b")]));
+
+    // The Tivio row is gone: stale entries are removed as well.
+    s.store(json!([s.always_entry(), user_entry("a")])).await;
+    sqlx::query("DELETE FROM public.addons WHERE user_id = $1")
+        .bind(s.user)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    deliver(&s.pool, DECEMBER).await.unwrap();
+    let (stored, updated_at) = s.stored().await;
+    assert_eq!(stored, json!([user_entry("a")]));
+    assert_ne!(updated_at, "2020-01-01 00:00:00+00");
+
+    // Nothing left to remove: no further write.
+    sqlx::query(
+        "UPDATE public.collections SET updated_at = '2020-01-01T00:00:00Z'
+          WHERE user_id = $1 AND profile_id = 1",
+    )
+    .bind(s.user)
+    .execute(&s.admin)
+    .await
+    .unwrap();
+    deliver(&s.pool, DECEMBER).await.unwrap();
+    let (_, updated_at) = s.stored().await;
+    assert_eq!(updated_at, "2020-01-01 00:00:00+00");
+}

@@ -496,8 +496,11 @@ pub async fn run_once_at(db: &PgPool, secret: &[u8; 32], today: Date) -> Result<
     let _turn = lock_rounds().await;
     let round = round(db, secret, None).await;
     let collections = crate::central_collections::deliver(db, today).await;
-    if collections.is_err() {
-        tracing::warn!("Sammlungen: Verteilen für einzelne Profile fehlgeschlagen");
+    if let Err(e) = &collections {
+        tracing::warn!(
+            error = %error_class(e),
+            "Sammlungen: Verteilen für einzelne Profile fehlgeschlagen"
+        );
     }
     let mut report = round?;
     report.collections = usize::try_from(collections?).unwrap_or(usize::MAX);
