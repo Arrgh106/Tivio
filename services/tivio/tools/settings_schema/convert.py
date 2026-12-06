@@ -50,7 +50,7 @@ REPLACED_EN = {
         "Full settings, layout controls, catalog order, collections, and diagnostics.",
     # Tivio instead of Nuvio (clear cut, 2026-12-06): the apps' own names.
     # The stored values (NUVIO, NUVIO_SYNC) stay as the apps store them.
-    "Nuvio Library": "Tivio library",
+    "Nuvio Library": "Tivio Library",
     "Nuvio Sync": "Tivio Sync",
     "Nuvio Focus Scrolling": "Tivio Focus Scrolling",
     "Use Nuvio's custom global focus scroll animation and positioning.":
