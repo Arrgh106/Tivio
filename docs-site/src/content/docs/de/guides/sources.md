@@ -163,9 +163,12 @@ Jellyfin · 1080p · DE
 Plex · 2160p HDR · DE, EN
 ```
 
-In der Add-on-Liste der Weboberfläche ist das Add-on ausgeblendet, weil Tivio
-es selbst verwaltet. In den Apps kannst du es verschieben oder deaktivieren,
-die Synchronisation löscht es aber nicht.
+Tivio verwaltet das Add-on selbst; die Weboberfläche hat keine
+Add-on-Liste. In den Apps kannst du es verschieben oder deaktivieren, die
+Synchronisation löscht es aber nicht. Solange Root **Kataloge und Suche
+liefern** eingeschaltet hat, ist es das einzige Add-on jedes Profils, und die
+Apps können es nicht ändern (siehe
+[Was Tivio an die Apps liefert](/Tivio/de/guides/administration/#was-tivio-an-die-apps-liefert)).
 
 Profile mit dem Recht zum Anfragen bekommen das Add-on auch ohne Quelle,
 solange Radarr oder Sonarr eingerichtet ist. Hat keine ihrer Quellen einen
@@ -215,8 +218,9 @@ Serie selbst (die Ressource `meta`, siehe
 enthält alle Folgen, die TVDB kennt, in der Reihenfolge der Serie, jede mit der
 Kennzeichnung **vorhanden** oder nicht. Jede Folge hat eine feste Kennung, die
 App spielt also genau die Folge, die sie zeigt. Die Apps bekommen diese Listen
-erst, wenn Root **Folgenlisten an Apps liefern** einschaltet (Integrationen →
-TVDB, anfangs aus; siehe [Verwaltung](/Tivio/de/guides/administration/#tvdb)).
+erst, wenn Root **Infos liefern** einschaltet (Integrationen → TVDB, anfangs
+aus; siehe
+[Verwaltung](/Tivio/de/guides/administration/#was-tivio-an-die-apps-liefert)).
 
 - **Reihenfolge erkennen.** Tivio vergleicht die Bibliothek aller Jellyfin- und
   Plex-Quellen der Instanz (Staffel, Folge, TVDB-ID) mit den Reihenfolgen von
@@ -250,9 +254,28 @@ TVDB, anfangs aus; siehe [Verwaltung](/Tivio/de/guides/administration/#tvdb)).
   Profils (Jellyfin, Plex, Xtream) berechnet und kann einige Stunden alt sein
   (6 Stunden zwischengespeichert, 2 Minuten, wenn eine Quelle nicht lesbar
   war).
-- Ohne TVDB-Zugang, bei unbekannter Serie, TVDB-Fehler oder nach 4 Sekunden
-  antwortet das Add-on auf `meta` mit 404, und die App weicht auf ihr nächstes
-  Metadaten-Add-on aus.
+- **Ohne TVDB.** Ohne TVDB-Zugang und bei einer Serie, die TVDB nicht kennt,
+  liefert das Add-on stattdessen TMDBs Folgenliste (Staffeln und Nummern von
+  TMDB, zentraler TMDB-Schlüssel von Root). Ihre Folgen findet Tivio in den
+  Quellen über das Ausstrahlungsdatum: über die passende TVDB-Folge, wo es
+  eine gibt, sonst Jellyfin und Plex nur, wenn ihr Datum höchstens einen Tag
+  von TMDBs abweicht, Xtream über TMDBs Nummern. Lieber kein Stream als ein
+  falscher.
+- Bei einem TVDB-Fehler oder nach 4 Sekunden antwortet das Add-on auf `meta`
+  mit 404, und die App weicht auf ihr nächstes Metadaten-Add-on aus, falls sie
+  eines hat.
+
+### Infos, Kataloge und Untertitel
+
+Außer Streams und Folgenlisten kann das Tivio-Add-on auch die Infoseiten von
+Filmen (TMDB), die Reihen der Startseite und die Suche (TMDB), saisonale
+Sammlungen und Untertitel (OpenSubtitles v3) liefern. Root schaltet jedes
+davon unter **Verwaltung → Integrationen** ein; siehe
+[Was Tivio an die Apps liefert](/Tivio/de/guides/administration/#was-tivio-an-die-apps-liefert).
+Die Quellen liefern weiterhin nur die Streams: Reihen und Suche zeigen, was
+TMDB führt, und die Infoseite kennzeichnet, ob eine Quelle des Profils den
+Titel hat (**vorhanden**). Untertitel findet Tivio über die IMDb-ID des
+Titels und bei Folgen über Staffel und Folge.
 
 ### Wann neue Titel erscheinen
 

@@ -155,9 +155,11 @@ Jellyfin · 1080p · DE
 Plex · 2160p HDR · DE, EN
 ```
 
-The add-on is hidden from the add-on list in the web UI, because Tivio manages
-it automatically. In the apps you can reorder or disable it, but sync does not
-delete it.
+Tivio manages the add-on automatically; the web UI has no add-on list. In
+the apps you can reorder or disable it, but sync does not delete it. While
+Root has **Serve catalogs and search** on, it is the only add-on of every
+profile and the apps cannot change it (see
+[What Tivio delivers to the apps](/Tivio/guides/administration/#what-tivio-delivers-to-the-apps)).
 
 Profiles with the right to request also get the add-on without a source, as
 long as Radarr or Sonarr is set up. If none of their sources has a title, the
@@ -206,8 +208,8 @@ series itself (the `meta` resource, see the
 holds every episode TVDB knows, in the order of the series, each marked
 **available** or not. Every episode has a fixed id, so the app plays exactly
 the episode it shows. The apps get these lists only once Root turns on
-**Serve episode lists to apps** (Integrations → TVDB, off at first; see
-[Administration](/Tivio/guides/administration/#tvdb)).
+**Serve info** (Integrations → TVDB, off at first; see
+[Administration](/Tivio/guides/administration/#what-tivio-delivers-to-the-apps)).
 
 - **Order detection.** Tivio compares the library of all Jellyfin and Plex
   sources of the instance (season, episode, TVDB id) with TVDB's orders
@@ -238,9 +240,26 @@ the episode it shows. The apps get these lists only once Root turns on
 - **Available.** The mark is computed per profile from the profile's own
   sources (Jellyfin, Plex, Xtream) and may be a few hours old (cached, 6
   hours; 2 minutes if a source could not be read).
-- Without a TVDB access, with an unknown series, a TVDB error or after 4
-  seconds the add-on answers `meta` with 404, and the app falls back to its
-  next metadata add-on.
+- **Without TVDB.** Without a TVDB access, and for a series TVDB does not
+  know, the add-on delivers TMDB's episode list instead (TMDB's seasons and
+  numbers, central TMDB key of Root). Its episodes are found in the sources
+  by air date: through the matching TVDB episode where there is one, else
+  Jellyfin and Plex only when their air date matches TMDB's within a day,
+  Xtream by TMDB's numbers. No stream rather than a wrong one.
+- With a TVDB error or after 4 seconds the add-on answers `meta` with 404,
+  and the app falls back to its next metadata add-on, if it has one.
+
+### Info, catalogs and subtitles
+
+Besides streams and episode lists, the Tivio add-on can also deliver the
+info pages of movies (TMDB), the home screen rows and search (TMDB), seasonal
+collections and subtitles (OpenSubtitles v3). Root switches each on under
+**Administration → Integrations**; see
+[What Tivio delivers to the apps](/Tivio/guides/administration/#what-tivio-delivers-to-the-apps).
+The sources still only deliver the streams: rows and search show what TMDB
+lists, and the info page marks whether a source of the profile has the title
+(**available**). Subtitles are found by the title's IMDb id and, for
+episodes, by season and episode.
 
 ### When new titles show up
 

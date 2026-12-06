@@ -8,20 +8,30 @@ folgt, um **Tivios Folgenliste** einer Serie zu zeigen und genau die Folge
 abzuspielen, die sie zeigt. Voraussetzung ist ein TVDB-Zugang von Root, siehe
 [Folgenlisten von Serien](/Tivio/de/guides/sources/#folgenlisten-von-serien).
 
+:::note[Geändert durch Teil C]
+Seit Teil C liefert das Add-on auch Filminfos, Kataloge, Suche, Sammlungen und
+Untertitel, und Serien, die TVDB nicht kennt, bekommen TMDBs Folgenliste. Das
+beschreibt der
+[App-Vertrag für Kataloge, Infos und Untertitel](/Tivio/de/reference/app-contract-teil-c/);
+wo beide abweichen, gilt er. Die Änderungen auf dieser Seite sind mit
+„Teil C“ markiert.
+:::
+
 ## Manifest
 
 Das Add-on-Manifest unter `/addon/{key}/manifest.json` führt
 
 ```json
-"resources": ["stream", {"name": "meta", "types": ["series"], "idPrefixes": ["tt", "tvdb:"]}],
+"resources": ["stream", {"name": "meta", "types": ["movie", "series"], "idPrefixes": ["tt", "tmdb:", "tvdb:"]}],
 "idPrefixes": ["tt", "tmdb:", "tvdb:"]
 ```
 
-und `series` unter den Typen. Das Manifest ist für jeden Schlüssel gleich, auch
+und `series` unter den Typen (Teil C: `meta` auch für Filme und
+`tmdb:`-Kennungen; mit weiteren Schaltern auch `catalog` und `subtitles`). Das Manifest ist für jeden Schlüssel gleich, auch
 ohne TVDB-Zugang, weil Apps es zwischenspeichern.
 
-Die Ressource `meta` steht **nur drin, solange Roots Schalter „Folgenlisten an
-Apps liefern“ an ist** (Integrationen → TVDB, anfangs aus, siehe
+Die Ressource `meta` steht **nur drin, solange Roots Schalter „Infos liefern“
+(früher „Folgenlisten an Apps liefern“) an ist** (Integrationen → TVDB, anfangs aus, siehe
 [Verwaltung](/Tivio/de/guides/administration/#tvdb)). Ist er aus, führt das
 Manifest `"resources": ["stream"]` (die `idPrefixes` bleiben, Streams mit
 fester Folgenkennung funktionieren also weiter) und der Meta-Endpunkt
@@ -30,14 +40,21 @@ eine App muss mit beidem zurechtkommen.
 
 ## Meta-Endpunkt
 
-`GET /addon/{key}/meta/series/{id}.json`, wobei `{id}` `tt…` (IMDb) oder
-`tvdb:<Serien-ID>` ist. Jede andere ID, ein anderer Typ oder ein unbekannter
+`GET /addon/{key}/meta/series/{id}.json`, wobei `{id}` `tt…` (IMDb),
+`tvdb:<Serien-ID>` oder (Teil C) `tmdb:<Serien-ID>` ist. Jede andere ID, ein anderer Typ oder ein unbekannter
 Schlüssel ergibt 404 ohne Details, ebenso jede Anfrage, solange Roots Schalter
 aus ist.
 
-**404** kommt auch, wenn Root keinen TVDB-Zugang hinterlegt hat, wenn TVDB
-ausfällt und nach **4 Sekunden**. Die App muss dann ohne Fehler auf ihr nächstes
-`meta`-Add-on ausweichen (zum Beispiel Cinemeta).
+**404** kommt auch, wenn TVDB ausfällt und nach **4 Sekunden**. Die App muss
+dann ohne Fehler auf ihr nächstes `meta`-Add-on ausweichen (zum Beispiel
+Cinemeta), falls sie eines hat.
+
+**Teil C:** Ohne TVDB-Zugang und bei einer Serie, die TVDB nicht kennt, kommt
+nicht mehr 404, sondern TMDBs Folgenliste (`order: "tmdb"`, Folgenkennungen
+`<Serie>:tmdb:<TMDB-Folgen-ID>`, Hinweis von TMDB); siehe
+[Serie](/Tivio/de/reference/app-contract-teil-c/#serie). Eine `tmdb:`-Serie,
+die TVDB kennt (über TMDB gefunden), bekommt TVDBs Liste wie hier
+beschrieben.
 
 ### Antwort
 
@@ -110,10 +127,12 @@ Titel und Beschreibungen stammen aus einer Testvorlage. Die Folge `7497869`
 
 ```
 Folgenkennung = Serienkennung ":tvdb:" TVDB-Folgen-ID
-Serienkennung = "tt" Ziffern | "tvdb:" Ziffern
+              | Serienkennung ":tmdb:" TMDB-Folgen-ID    (Teil C, TMDB-Listen)
+Serienkennung = "tt" Ziffern | "tvdb:" Ziffern | "tmdb:" Ziffern   (tmdb: seit Teil C)
 ```
 
-Beispiele: `tt0118480:tvdb:7497869`, `tvdb:72449:tvdb:7497869`. Der Serienteil ist
+Beispiele: `tt0118480:tvdb:7497869`, `tvdb:72449:tvdb:7497869`,
+`tmdb:4629:tvdb:7497869`, `tt0118480:tmdb:334079`. Der Serienteil ist
 die ID, mit der die App `meta` gefragt hat. Eine Folgenkennung ändert ihre
 Bedeutung nie, weder mit der Reihenfolge noch mit dem Absender.
 
@@ -131,7 +150,8 @@ Bedeutung nie, weder mit der Reihenfolge noch mit dem Absender.
   Reihenfolge gibt, entfallen sie.
 - **Alt:** `tt…:S:E` bleibt wie bisher und bedeutet immer Ausstrahlung. Es wird
   nicht umgedeutet.
-- Nicht gültig: `tvdb:<Serie>` ohne `:tvdb:<Folge>`, `tmdb:…:tvdb:…`.
+- Nicht gültig: `tvdb:<Serie>` ohne `:tvdb:<Folge>`. (`tmdb:…:tvdb:…` ist seit
+  Teil C gültig.)
 
 ## Gesehen- und Fortschritt-Abgleich
 
@@ -157,7 +177,9 @@ Alle Funktionen ruft die App als angemeldeter Benutzer über die Sync-Schnittste
   mit `video_id`.
 - `video_id` (Push und Löschen) zählt nur als feste Folgenkennung
   (`tt<Ziffern>:tvdb:<Ziffern>` oder `tvdb:<Ziffern>:tvdb:<Ziffern>`, Leerzeichen
-  am Rand werden entfernt). Alles andere gilt als nicht angegeben: Ein Push
+  am Rand werden entfernt; seit Teil C jede von `tt…`, `tvdb:…`, `tmdb:…`
+  gefolgt von `:tvdb:<Ziffern>` oder `:tmdb:<Ziffern>`, siehe
+  [Gesehen und Fortschritt](/Tivio/de/reference/app-contract-teil-c/#gesehen-und-fortschritt)). Alles andere gilt als nicht angegeben: Ein Push
   speichert den Eintrag nach Nummern, ein Löschschlüssel löscht nach Nummern
   wie oben.
 - **Fortschritt:** Die App speichert die Folgenkennung im `video_id` des
@@ -170,12 +192,15 @@ Alle Funktionen ruft die App als angemeldeter Benutzer über die Sync-Schnittste
   anderen Reihenfolge gehören. Beide können nebeneinander bestehen.
 
 Die Web-Seiten Fortschritt und Gesehen von Tivio zeigen bei Einträgen mit
-Folgenkennung Titel und Nummer aus Tivios zwischengespeichertem `meta`.
+Folgenkennung Titel und Nummer aus Tivios zwischengespeichertem `meta`
+(Teil C: bei `:tmdb:`-Kennungen noch nicht).
 
 ## Quellenhinweis (Pflicht)
 
 Die App muss den Hinweis aus `behaviorHints.tivio.attribution` mit Link auf
-`attribution_url` auf der Serienseite anzeigen (Lizenz von TheTVDB).
+`attribution_url` auf der Serienseite anzeigen (Lizenz von TheTVDB). Teil C:
+Bei TMDB-Listen (`order: "tmdb"`) lautet er „Daten von TMDB“ (Lizenz von
+TMDB); angezeigt wird, was kommt.
 
 ## Regeln für die App
 
@@ -191,5 +216,6 @@ Die App muss den Hinweis aus `behaviorHints.tivio.attribution` mit Link auf
 6. Folgen mit `available: false` als nicht vorhanden zeigen; sie lassen sich
    anfragen, und die Kennzeichnung kann einige Stunden alt sein.
 7. Trakt (optional): Folge über `tvdb_id` melden, oder über `aired_season` und
-   `aired_episode`, wenn vorhanden; beide sind optional.
-8. Den Hinweis auf TheTVDB anzeigen.
+   `aired_episode`, wenn vorhanden; beide sind optional. TMDB-Listen haben
+   keines von beiden.
+8. Den Quellenhinweis anzeigen (TheTVDB oder TMDB).

@@ -1,0 +1,436 @@
+---
+title: App-Vertrag für Kataloge, Infos und Untertitel
+description: Die Schnittstelle zwischen dem Tivio-Add-on und einer App seit Teil C – Manifest, Kennungen, meta für Filme und Serien, Kataloge, Suche, Sammlungen, Untertitel, Add-on-Regeln, Begrenzung und Verhalten bei Fehlern.
+---
+
+Seit Teil C liefert das Tivio-Add-on alles, was eine App braucht: die Reihen
+der Startseite, die Suche, die Infoseiten von Filmen und Serien, saisonale
+Sammlungen, Untertitel und – wie bisher – die Streams. Diese Seite ist der
+Vertrag, dem eine App (oder jeder Stremio-kompatible Client) folgt. Sie
+ergänzt den [App-Vertrag für Serien](/Tivio/de/reference/app-contract-series/),
+der für TVDB-Folgenlisten, Stream-Kennungen und den Gesehen-Abgleich weiter
+gilt.
+
+Alles hier hängt an Roots Schaltern unter **Verwaltung → Integrationen**
+(anfangs alle **aus**, siehe
+[Verwaltung](/Tivio/de/guides/administration/#was-tivio-an-die-apps-liefert)):
+
+| Schalter | Schaltet ein |
+| --- | --- |
+| **Infos liefern** (Zeile TVDB) | `meta` für Filme und Serien. |
+| **Kataloge und Suche liefern** (Zeile TVDB) | `catalog` (Reihen, Sammlungsordner, Suche), die Sammlungen in `collections_json` und die Regel „nur das Tivio-Add-on“. Nur solange **Infos liefern** an ist; schaltet man das aus, geht auch dieser Schalter aus. |
+| **Untertitel liefern** (Zeile OpenSubtitles) | `subtitles`. Unabhängig von den anderen. |
+
+Die Schalter sind vorläufig, für die Einführung und zum Testen. Geplant ist,
+dass Tivio später immer alles liefert und die Schalter wegfallen. Eine App
+muss jetzt mit jeder Kombination zurechtkommen und darf sich auf keinen
+Schalter verlassen.
+
+## Manifest
+
+`GET /addon/{key}/manifest.json`. Für jeden Schlüssel (gültig oder nicht)
+dieselbe Antwort, das Manifest verrät also nichts über einen Schlüssel. Mit
+allen Schaltern an:
+
+```json
+{
+  "id": "org.tivio.sources",
+  "version": "…",
+  "name": "Tivio",
+  "description": "Filme und Serien aus deinen Medienquellen",
+  "resources": [
+    "stream",
+    {"name": "meta", "types": ["movie", "series"], "idPrefixes": ["tt", "tmdb:", "tvdb:"]},
+    "catalog",
+    {"name": "subtitles", "types": ["movie", "series"], "idPrefixes": ["tt", "tmdb:", "tvdb:"]}
+  ],
+  "types": ["movie", "series"],
+  "idPrefixes": ["tt", "tmdb:", "tvdb:"],
+  "catalogs": [
+    {"type": "movie", "id": "tivio-row-movie-trending", "name": "Im Trend",
+     "extra": [{"name": "skip"}, {"name": "genre", "options": ["Action", "Abenteuer", "…"]}]},
+    {"type": "movie", "id": "tivio-row-movie-now-playing", "name": "Neu im Kino",
+     "extra": [{"name": "skip"}]},
+    {"type": "movie", "id": "tivio-coll-0b6f…", "name": "Weihnachtsfilme",
+     "extra": [{"name": "skip"}]},
+    {"type": "movie", "id": "tivio-search", "name": "Suche",
+     "extra": [{"name": "search", "isRequired": true}]},
+    {"type": "series", "id": "tivio-search", "name": "Suche",
+     "extra": [{"name": "search", "isRequired": true}]}
+  ],
+  "behaviorHints": {"tivio": {"only_tivio": true}}
+}
+```
+
+- `resources`: `stream` immer. `meta` nur, solange **Infos liefern** an ist.
+  `catalog` nur, solange **Infos liefern** und **Kataloge und Suche liefern**
+  an sind. `subtitles` nur, solange **Untertitel liefern** an ist.
+- `catalogs`: leer, solange `catalog` fehlt. Reihenfolge: die eingeschalteten
+  Reihen in Roots Reihenfolge (`tivio-row-<Reihen-ID>`), dann die Ordner der
+  heute aktiven Sammlungen (`tivio-coll-<Ordner-UUID>`), dann je Typ eine
+  Suche (`tivio-search`, dieselbe ID für `movie` und `series`). Die Namen
+  sind die von Root (die Suche heißt immer `Suche`).
+- `extra` einer Reihe: `skip`, dazu `genre` nur bei Reihen, die sich nach
+  Genre einschränken lassen – nicht bei den Listen mit Zeitfenster (im Kino,
+  demnächst, heute im TV, laufende Serien). `options` sind die Genre-Namen von
+  TMDB in Roots TMDB-Sprache; antwortet TMDB nicht (und ist noch keine Liste
+  bekannt), kommt `genre` ohne `options`. Ein Ordner hat nur `skip`. Außer
+  `search` ist nichts `isRequired`.
+- `behaviorHints.tivio.only_tivio`: `true` genau dann, wenn beide
+  Katalog-Schalter an sind, siehe [Add-on-Regeln](#add-on-regeln).
+- Das Manifest ändert sich, wenn Root Reihen ändert oder der Zeitraum einer
+  Sammlung beginnt oder endet. Beim App-Start und bei der Rückkehr in den
+  Vordergrund neu laden, nicht tagelang aufheben.
+
+## Kennungen
+
+| Form | Bedeutung |
+| --- | --- |
+| `tt<Ziffern>` | Film oder Serie per IMDb-ID. Überall, wo TMDB die IMDb-ID kennt. |
+| `tmdb:<id>` | Film oder Serie, zu der TMDB keine IMDb-ID kennt. Filme und Serien haben bei TMDB getrennte Nummernkreise; der Typ der Anfrage sagt, welcher gemeint ist. |
+| `tvdb:<id>` | Serie per TVDB-ID (Teil B; Kataloge liefern sie nicht). |
+| `<Serie>:tvdb:<TVDB-Folgen-ID>` | Folge einer TVDB-Folgenliste. `<Serie>` ist `tt…`, `tvdb:…` oder (neu) `tmdb:…`. Beispiel `tmdb:4629:tvdb:7497869`. |
+| `<Serie>:tmdb:<TMDB-Folgen-ID>` | (Neu) Folge einer TMDB-Folgenliste (Serie ohne TVDB-Daten). Beispiel `tt0118480:tmdb:334079`, `tmdb:4629:tmdb:334079`. |
+| `tt…:S:E`, `tmdb:…:S:E` | Alte Form, Staffel und Folge in **TVDBs Ausstrahlungsreihenfolge**. Für Streams weiter gültig, wird nie umgedeutet. Tivios `meta` erzeugt sie nie. |
+
+Der Serienteil einer Folgenkennung ist immer die ID, mit der die App `meta`
+gefragt hat. Eine Folgenkennung ändert ihre Bedeutung nie. Kataloge und
+Suche geben einem Titel jedes Mal dieselbe ID (`tt…`, wo TMDB sie kennt); ein
+Titel kann von `tmdb:<id>` zu `tt…` wechseln, sobald TMDB seine IMDb-ID
+kennt.
+
+## Meta
+
+`GET /addon/{key}/meta/movie/{id}.json` (`tt…`, `tmdb:…`) und
+`GET /addon/{key}/meta/series/{id}.json` (`tt…`, `tmdb:…`, `tvdb:…`). `id`
+in der Antwort ist die angefragte ID. Texte in Roots TMDB-Sprachstandard
+(Integrationen → TMDB), sonst Deutsch. Leere Felder fehlen, nie `null`. Tivio
+sendet kein `imdbRating`.
+
+### Film
+
+```json
+{"meta": {
+  "id": "tt0133093", "type": "movie", "name": "Matrix",
+  "description": "…", "poster": "https://image.tmdb.org/t/p/w500/….jpg",
+  "background": "https://image.tmdb.org/t/p/w1280/….jpg",
+  "logo": "https://image.tmdb.org/t/p/w500/….png",
+  "releaseInfo": "1999", "released": "1999-03-30T00:00:00.000Z",
+  "runtime": "136 min", "genres": ["Action", "Science Fiction"],
+  "cast": ["Keanu Reeves", "…"], "director": ["Lana Wachowski", "Lilly Wachowski"],
+  "trailers": [{"source": "vKQi3bBA1y8", "type": "Trailer"}],
+  "links": [],
+  "behaviorHints": {"tivio": {
+    "available": true,
+    "rating": {"source": "tmdb", "value": 8.2},
+    "attribution": "Daten von TMDB", "attribution_url": "https://www.themoviedb.org"
+  }}
+}}
+```
+
+- `name` immer; `genres`, `trailers` und `links` immer (eventuell leer); der
+  Rest nur, wenn TMDB ihn hat. `cast` höchstens 10 Namen, `trailers`
+  höchstens 3 YouTube-Schlüssel (offizielle zuerst). `logo` in der Sprache,
+  sonst eines ohne Sprache.
+- `behaviorHints.tivio.available`: `true`, wenn eine Quelle **dieses
+  Profils** (Jellyfin, Plex, Xtream) einen Stream zum Film hat. Je Profil 6
+  Stunden zwischengespeichert (2 Minuten, wenn eine Quelle nicht antwortete),
+  kann also einige Stunden alt sein. Anfragen laufen weiter über die
+  Streamliste (Anfrage-Einträge), wie bisher.
+- `behaviorHints.tivio.rating`: TMDB-Durchschnitt mit einer Nachkommastelle,
+  mit Quelle. Fehlt, wenn TMDB keine Bewertung hat. Als TMDB beschriften, nie
+  als IMDb.
+
+### Serie
+
+Es gibt zwei Arten von Serienantworten. Die App unterscheidet sie an
+`behaviorHints.tivio.order`.
+
+- **TVDB-Liste** (TVDB-Zugang hinterlegt und TVDB kennt die Serie): genau wie
+  im [App-Vertrag für Serien](/Tivio/de/reference/app-contract-series/), mit
+  `order` `aired`, `dvd` oder `absolute`, `order_source` `auto` oder `admin`,
+  Folgenkennungen `<Serie>:tvdb:<id>`, `tvdb_id`, optional `aired_season` /
+  `aired_episode` und dem Hinweis von TheTVDB. Neu: Eine `tmdb:<id>`-Serie
+  sucht Tivio über TMDB bei TVDB und liefert TVDBs Liste, wenn TVDB sie kennt
+  (Kennungen `tmdb:<id>:tvdb:<Folge>`); eine `tt…`-Serie, die TVDB nicht über
+  die IMDb-ID findet, wird ebenso versucht.
+- **TMDB-Liste** (kein TVDB-Zugang oder TVDB kennt die Serie nicht): Staffeln
+  und Folgen von TMDB, `order` und `order_source` beide `"tmdb"`, Hinweis von
+  TMDB:
+
+```json
+{"meta": {
+  "id": "tmdb:4629", "type": "series", "name": "…", "description": "…",
+  "poster": "…", "background": "…", "logo": "…", "releaseInfo": "1997",
+  "genres": ["Sci-Fi & Fantasy"], "runtime": "44 min",
+  "videos": [
+    {"id": "tmdb:4629:tmdb:334079", "title": "Das Tor zum Universum", "season": 1, "episode": 1,
+     "released": "1997-07-27T00:00:00.000Z", "overview": "…", "thumbnail": "…", "runtime": 92,
+     "available": true, "tmdb_id": 334079}
+  ],
+  "behaviorHints": {"tivio": {"order": "tmdb", "order_source": "tmdb",
+    "attribution": "Daten von TMDB", "attribution_url": "https://www.themoviedb.org"}}
+}}
+```
+
+- `videos[]` nach Staffel und Folge sortiert, TMDBs Nummern (Staffel 0 sind
+  TMDBs Specials). `title` notfalls `Folge N` (Deutsch) oder `Episode N`.
+  `tmdb_id` ist TMDBs Folgen-ID. Es gibt **keine** Felder `tvdb_id` und
+  `aired_*`; Trakt lässt sich so eine Folge nicht per TVDB-ID melden.
+- `available` je Folge und Profil, wie bei TVDB-Listen. Streams einer solchen
+  Folge findet Tivio über das Ausstrahlungsdatum: mit TVDB-Gegenstück über
+  dessen TVDB-Folge, sonst Jellyfin/Plex nur, wenn ihr Datum höchstens einen
+  Tag von TMDBs abweicht, Xtream über TMDBs Nummern. Lieber kein Stream als
+  ein falscher.
+- Serienantworten haben kein `rating`.
+
+### Fehler bei Meta
+
+- **404** ohne Details: Schalter **Infos liefern** aus, anderer Typ, ID in
+  anderer Form, unbekannter Schlüssel, gesperrtes Konto, ein Titel, den TMDB
+  (bei Serien auch TVDB) nicht kennt, ein TVDB-Fehler oder Zeitlimit bei
+  einer Serie, die TVDB kennt (wie in Teil B), und ein TMDB-Fehler **ohne**
+  letzte gute Antwort.
+- Ein TMDB-Fehler, ein TMDB-Zeitlimit (4 Sekunden) und ein abgelehnter oder
+  fehlender zentraler TMDB-Schlüssel ergeben die **letzte gute Antwort**
+  (7 Tage nach dem letzten Abruf aufgehoben) statt 404.
+- **429** siehe [Begrenzung](#begrenzung).
+- Bei 404 nimmt die App ihr nächstes `meta`-Add-on, falls sie noch eines hat;
+  mit `only_tivio` hat sie keines und zeigt schlicht „keine Details“.
+
+## Katalog
+
+`GET /addon/{key}/catalog/{type}/{id}.json` und
+`GET /addon/{key}/catalog/{type}/{id}/{extra}.json`, `extra` wie Stremio es
+schreibt (`skip=100`, `genre=Action`, `search=matrix`, mit `&` verbunden,
+prozentkodiert). Die Antwort ist immer **200** mit `{"metas": [...]}`:
+
+```json
+{"metas": [
+  {"id": "tt0133093", "type": "movie", "name": "Matrix", "poster": "…",
+   "releaseInfo": "1999", "description": "…"}
+]}
+```
+
+Jeder Eintrag hat `id`, `type`, `name` sowie `poster`, `releaseInfo`,
+`description`, wenn TMDB sie hat. Geöffnet wird ein Eintrag mit Tivios
+`meta` über seine `id`.
+
+- **Reihen** (`tivio-row-<id>`): eine geordnete Liste ohne Doppelte, höchstens
+  500 Titel, aus TMDB so weit aufgebaut, wie Anfragen es brauchen. Eine Seite
+  ist **genau** die Titel `[skip, skip + 100)` dieser Liste, egal welches
+  `skip` (jede Zahl, nicht nur Vielfache von 100). Eine Seite mit weniger als
+  100 Titeln ist die letzte; dahinter ist die Liste leer. Solange eine Liste
+  lebt, wird sie nur hinten verlängert: Kein Titel rutscht, Blättern ergibt
+  weder Wiederholungen noch Lücken. Nach 3 Stunden beginnt die nächste
+  Anfrage eine neue Liste (eventuell anders sortiert); wer länger blättert,
+  kann einen Titel doppelt sehen.
+- **Genre** (`genre=<Name>`): nur bei Reihen, deren Manifest-Eintrag es
+  anbietet; die anderen ignorieren es. Der Name wird mit TMDBs Genre-Namen
+  verglichen (Groß-/Kleinschreibung egal); ein unbekannter Name ergibt eine
+  leere Liste. Jedes Genre ist eine eigene Liste mit eigenem Blättern.
+- **Sammlungsordner** (`tivio-coll-<UUID>`): dieselben Regeln, höchstens 300
+  Titel: zuerst Roots ergänzte Titel in Roots Reihenfolge, dann das Ergebnis
+  der Regel ohne die ausgeschlossenen Titel. Nur, solange die Sammlung aktiv
+  ist; sonst leer.
+- **Suche** (`tivio-search`, `search=<Text>`): TMDBs beste 20 Treffer für den
+  Typ, in TMDBs Reihenfolge. Eine weitere Seite gibt es nicht: `skip` wird
+  ignoriert (das Manifest bietet es nicht an). Ein leerer Text ergibt eine
+  leere Liste; genutzt werden höchstens 200 Zeichen. Antworten gelten
+  15 Minuten.
+- **Leere Liste** (200) auch bei: Schalter aus, unbekannter Schlüssel,
+  gesperrtes Konto, unbekannte oder ausgeschaltete Reihe, Ordner einer nicht
+  aktiven Sammlung, Katalog-ID in anderer Form, anderer Typ und TMDB-Fehler
+  ohne frühere Liste. Fällt TMDB aus, kommt die letzte gute Liste (bis 7 Tage
+  nach ihrem Aufbau). Einen Fehlerstatus bekommt die App für Kataloge nie,
+  außer **429**.
+
+## Sammlungen
+
+Solange **Kataloge und Suche liefern** an ist, schreibt Tivio Roots saisonale
+Sammlungen in `collections_json` jedes Profils, das die eingeschaltete
+Tivio-Add-on-Zeile hat – etwa einmal pro Minute und sofort, wenn Root
+speichert. Außerhalb des Zeitraums einer Sammlung (Roots Tage, jedes Jahr,
+Zeitzone des Servers) nimmt Tivio sie wieder heraus; geht der Schalter aus,
+alle.
+
+Tivios Einträge erkennt man am **ID-Präfix `tivio-`**, bei der Sammlung und
+bei jedem Ordner:
+
+```json
+{
+  "id": "tivio-9d3c…", "title": "Weihnachten",
+  "backdropImageUrl": "https://…",
+  "focusGlowEnabled": false, "pinToTop": false, "viewMode": "TABBED_GRID", "showAllTab": true,
+  "folders": [{
+    "id": "tivio-0b6f…", "title": "Weihnachtsfilme",
+    "tileShape": "POSTER", "hideTitle": false, "focusGifEnabled": false,
+    "sources": [{"provider": "addon", "addonId": "org.tivio.sources",
+                 "type": "movie", "catalogId": "tivio-coll-0b6f…"}],
+    "catalogSources": [{"addonId": "org.tivio.sources", "type": "movie",
+                        "catalogId": "tivio-coll-0b6f…"}]
+  }]
+}
+```
+
+`backdropImageUrl` nur, wenn Root ein Bild gesetzt hat. Eine Sammlung ohne
+Ordner wird nicht geliefert.
+
+Regeln für die App:
+
+1. **Jeder Eintrag, dessen ID mit `tivio-` beginnt, gehört Tivio.** Anzeigen
+   ja, aber nicht bearbeiten, verschieben oder löschen lassen (oder damit
+   leben, dass die Änderung binnen einer Minute zurückgenommen wird).
+2. **Diese Einträge unverändert lassen.** Keine Felder eines `tivio-`-Eintrags
+   ergänzen, weglassen, umbenennen oder normalisieren (keine Standardwerte,
+   kein Neuschreiben von `catalogSources`, keine andere ID). Tivio schreibt
+   nur, wenn die gespeicherte Liste von dem abweicht, was es liefern würde;
+   schreibt eine App die Einträge um, schreibt Tivio erneut, und beide wären
+   ewig abwechselnd dran.
+3. Tivios Einträge bilden einen Block: Er ersetzt die bisherigen
+   `tivio-`-Einträge an der Stelle des ersten (neue stehen vorn). Die eigenen
+   Einträge des Nutzers bleiben genau, wie sie sind.
+4. Schiebt die App `collections_json` hoch, nimmt sie Tivios Einträge
+   unverändert mit. Lokale, noch nicht hochgeschobene Änderungen nicht
+   zugunsten der Server-Liste verwerfen; zusammenführen wie jede andere
+   Änderung.
+5. Die Quelle eines Ordners zeigt auf einen Tivio-Katalog. Führt das Manifest
+   diesen Katalog nicht mehr (Zeitraum gerade vorbei), zeigt der Ordner eine
+   leere Liste, bis die nächste Runde die Sammlung entfernt.
+
+## Untertitel
+
+`GET /addon/{key}/subtitles/{type}/{id}.json` und `…/{id}/{extra}.json`
+(`extra` wie Stremio es schreibt, z. B. `videoHash=…&videoSize=…&filename=…`).
+Immer **200**:
+
+```json
+{"subtitles": [
+  {"id": "1952466", "lang": "ger", "url": "https://subs5.strem.io/…"},
+  {"id": "1823311", "lang": "eng", "url": "https://subs5.strem.io/…"}
+]}
+```
+
+- Tivio fragt das öffentliche Stremio-Add-on **OpenSubtitles v3** und reicht
+  dessen Antwort weiter. Die `url`s sind die des Upstreams, unverändert: Die
+  App lädt die Datei dort, nicht bei Tivio.
+- Nur Roots Sprachen (Integrationen → OpenSubtitles; Vorgabe Deutsch und
+  Englisch), höchstens 10 je Sprache, in der Reihenfolge von Roots Sprachen.
+  `lang` ist der Code des Upstreams (ISO 639-2, etwa `ger`, `eng`).
+- Kennungen: `tt…` und `tt…:S:E` gehen unverändert weiter. Tivios eigene
+  übersetzt Tivio: einen Film `tmdb:<id>` in seine IMDb-ID;
+  `<Serie>:tvdb:<id>` in `tt…:S:E` mit TVDBs Ausstrahlungsnummern (braucht den
+  TVDB-Zugang); `<Serie>:tmdb:<id>` in `tt…:S:E` mit TMDBs Nummern. Ohne
+  IMDb-ID (auch `tmdb:…:S:E`) bleibt die Liste leer. Das Übersetzen dauert
+  höchstens 2 Sekunden.
+- `extra` geht nur weiter, wenn es eine schlichte Query ist. Antworten gelten
+  6 Stunden je (Typ, ID, extra); fällt der Upstream aus (4 Sekunden), kommt
+  die letzte gute Liste desselben Titels (7 Tage) oder eine leere Liste.
+
+## Add-on-Regeln
+
+Solange **Kataloge und Suche liefern** an ist (und damit auch **Infos
+liefern**), ist Tivios Add-on das einzige:
+
+- Schaltet Root den Schalter ein, löscht Tivio alle anderen Add-ons aller
+  Profile. Späteres Ausschalten stellt nichts wieder her.
+- `public.addons` zeigt den Apps nur die verwaltete Tivio-Zeile
+  (`managed_by = 'tivio'`).
+- Schreibvorgänge der App wirken nicht und lösen keinen Fehler aus:
+  `sync_push_addons` kehrt sofort zurück, ein Insert wird verworfen, Updates
+  und Deletes finden keine Zeile. Auch die Tivio-Zeile kann eine App dann
+  nicht ändern.
+- Das Manifest meldet `behaviorHints.tivio.only_tivio: true`.
+
+**Erkennung:** Die App behandelt das Konto als „nur Tivio“, wenn die
+Add-on-Liste nur die verwaltete Tivio-Zeile enthält **und** deren Manifest
+`behaviorHints.tivio.only_tivio = true` meldet. Dann blendet sie die
+Add-on-Verwaltung aus (installieren, entfernen, sortieren,
+Katalog-Einstellungen von Add-ons) und bietet keine anderen Add-ons an. Bei
+`only_tivio = false` verhält sich die App wie bisher.
+
+**Profiloption „Add-ons von Profil 1 nutzen“** (`uses_primary_addons`):
+entfällt, unabhängig von den Schaltern. Der Server speichert für jedes Profil
+`false`, egal was eine App schreibt. Die App blendet den Schalter aus und
+nutzt immer die eigene Add-on-Liste des Profils.
+
+## Begrenzung
+
+`catalog`, `meta` und `subtitles` sind je Add-on-Schlüssel begrenzt: ein Eimer
+mit 120 Einheiten, der sich mit 2 Einheiten pro Sekunde auffüllt. Eine
+Katalogseite oder Suche kostet 2, ein `meta` 1, eine Untertitelliste 1.
+Schlüssel, die zu keinem Profil gehören, teilen sich einen Eimer. Ist der
+Eimer leer, kommt **429 Too Many Requests** mit `Retry-After: <Sekunden>` und
+leerem Inhalt.
+
+- Normales Stöbern erreicht die Grenze nie; ein Schwall (etwa Dutzende Reihen
+  auf einmal laden) kann es.
+- Bei 429 `Retry-After` Sekunden warten und erneut versuchen; keinen Fehler
+  zeigen und es nicht als „kein meta“ behandeln (kein Ausweichen, kein
+  Zwischenspeichern).
+- **Streams sind nie begrenzt** (ebenso wenig Abspiel-, Anfrage- und
+  Anfragestand-Links).
+- Die Grenze wird nach den Schaltern geprüft: Eine Anfrage an eine
+  abgeschaltete Ressource bekommt ihre übliche leere Antwort oder 404, nie
+  429.
+
+## Verhalten bei Fehlern
+
+| Anfrage | Problem | Antwort |
+| --- | --- | --- |
+| `catalog` | alles (Schalter aus, unbekannter Schlüssel, TMDB weg) | 200 `{"metas": []}` oder die letzte gute Liste |
+| `meta` | Schalter aus, unbekannter Schlüssel, unbekannter Titel | 404 |
+| `meta` | TMDB weg, langsam oder Schlüssel abgelehnt | letzte gute Antwort (7 Tage), sonst 404 |
+| `meta` Serie mit TVDB-Liste | TVDB weg oder langsamer als 4 s | 404 (wie in Teil B) |
+| `subtitles` | alles | 200 `{"subtitles": []}` oder die letzte gute Liste |
+| alle drei | Eimer leer | 429 + `Retry-After` |
+| `stream` | alles | 200 `{"streams": []}` (wie bisher) |
+
+Die Zwischenspeicher liegen im Arbeitsspeicher des Servers: Nach einem
+Neustart bauen die ersten Anfragen die Listen neu auf (die erste Seite einer
+Reihe dauert ein paar Sekunden), und einen letzten guten Stand gibt es erst,
+wenn einmal etwas abgerufen wurde. Schaltet Root die Kataloge ein, bereitet
+Tivio die erste Seite jeder Reihe und jedes Ordners im Hintergrund vor.
+
+## Gesehen und Fortschritt
+
+`video_id` (Gesehen-Einträge, Löschschlüssel, Fortschritt) zählt, wenn sie
+nach dem Entfernen von Leerzeichen am Rand passt auf
+
+```
+^(tt[0-9]+|tvdb:[0-9]+|tmdb:[0-9]+):(tvdb|tmdb):[0-9]+$
+```
+
+Damit zählen alle Folgenkennungen dieser Seite: `tt…:tvdb:…`,
+`tvdb:…:tvdb:…`, `tmdb:…:tvdb:…`, `tt…:tmdb:…`, `tmdb:…:tmdb:…` (und
+`tvdb:…:tmdb:…`). Alles andere gilt als fehlend, genau wie im
+[App-Vertrag für Serien](/Tivio/de/reference/app-contract-series/#gesehen--und-fortschritt-abgleich)
+beschrieben. Für Abspielen, Fortschritt und Gesehen die `id` der Folge aus
+`videos[]` nehmen, wie dort.
+
+## Quellenhinweis (Pflicht)
+
+`behaviorHints.tivio.attribution`, verlinkt mit `attribution_url`, auf der
+Seite jedes Films und jeder Serie zeigen, die ihn mitbringt: „Daten von TMDB“
+bei Filmen und TMDB-Listen, „Daten von TheTVDB.com“ bei TVDB-Listen. Katalog-
+und Suchtreffer tragen keinen Hinweis; dafür genügt ein TMDB-Hinweis auf der
+Info-Seite der App.
+
+## Prüfliste für die App
+
+1. Das Manifest beim Start und bei der Rückkehr in den Vordergrund lesen; die
+   Startseite aus `catalogs` in deren Reihenfolge aufbauen.
+2. Reihen und Ordner mit `skip` = Anzahl der schon gezeigten Titel blättern;
+   bei einer Seite mit weniger als 100 Titeln aufhören. `genre` nur senden, wo
+   angeboten. Die Suche nicht blättern.
+3. Jeden Titel zuerst mit Tivios `meta` öffnen; `videos[].id` für alles
+   nehmen.
+4. TVDB- und TMDB-Folgenlisten an `order` unterscheiden; bei `order: "tmdb"`
+   kein Trakt per TVDB-ID.
+5. `rating` als TMDB zeigen, `available` wie geliefert, und den
+   Quellenhinweis.
+6. `tivio-`-Sammlungen unverändert und schreibgeschützt halten.
+7. Mit `only_tivio` die Add-on-Verwaltung ausblenden; „Add-ons von Profil 1
+   nutzen“ immer ausblenden.
+8. 429 und `Retry-After` beachten; eine leere Katalogliste nie als Fehler
+   werten.

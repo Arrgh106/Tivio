@@ -16,7 +16,7 @@ from the container log; see [First setup](#first-setup).
 
 | Role | Can |
 | --- | --- |
-| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Connect Radarr and Sonarr and decide which profiles may request titles. Set the defaults of the integrations (TMDB, MDBList, Anime Skip, IntroDB) for all profiles and enter Tivio's TVDB access. Root cannot sign in to the Nuvio apps. |
+| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Connect Radarr and Sonarr and decide which profiles may request titles. Set the defaults of the integrations (TMDB, MDBList, Anime Skip, IntroDB) for all profiles and enter Tivio's TVDB access. Decide what Tivio delivers to the apps (info, catalogs and search, subtitles), and maintain the home screen rows (Catalogs) and the seasonal collections. Root cannot sign in to the Nuvio apps. |
 | Account owner | Manage their own profiles and sources, add accesses, grant them to themselves and assign them to their profiles, submit a source to Root or withdraw it, and assign sources granted to them to their profiles. |
 | Profile (in the app) | Gets streams only from the accesses assigned to it, through the add-on. |
 
@@ -250,22 +250,84 @@ episodes in Jellyfin and Plex (see
   fetching a known series. The result is “Connected (Breaking Bad)” or an
   error text (key or PIN not accepted, TVDB not reachable, unexpected
   answer, no key stored). So save newly entered values first.
-- **Serve episode lists to apps** (switch, **off at first**): only while it
-  is on does the Tivio add-on offer the apps its episode lists (the `meta`
-  resource in the manifest, see
-  [App contract for series](/Tivio/reference/app-contract-series/)). Off:
-  the manifest names no `meta`, episode list requests get 404 and the apps
-  show their own episode lists; streams by fixed episode id (`…:tvdb:…`)
-  still work. **Only turn it on once all apps are updated** – older apps
-  could show wrong episodes with Tivio's lists. The switch is not handed
-  out to profiles; a change is logged as `integrations.update` with
-  `tivio_settings`.
+- The row also holds the switches **Serve info** and **Serve catalogs and
+  search**, see the next section.
+
+### What Tivio delivers to the apps
+
+Three switches of Root decide what the Tivio add-on delivers besides the
+streams. All three are **off at first**, are not handed out to profiles, and
+a change is logged as `integrations.update` with `tivio_settings`. The
+interface the apps follow is the
+[app contract for catalogs, info and subtitles](/Tivio/reference/app-contract-teil-c/).
+
+:::note[Temporary]
+The switches exist for the rollout and for testing. The plan is that Tivio
+later always delivers everything and the switches go away.
+:::
+
+- **Serve info** (row **TVDB**, formerly “Serve episode lists to apps”):
+  Tivio gives the apps the info pages of movies and series (description,
+  cast, pictures, trailers, TMDB rating, whether a source of the profile has
+  the title) and, for series, the episode list in the order of your library
+  (see [Series episode lists](/Tivio/guides/sources/#series-episode-lists)).
+  Series TVDB does not know – or all series, without a TVDB access – get
+  TMDB's episode list. Off: the manifest names no `meta`, info requests get
+  404 and the apps keep their own info and episode lists; streams by fixed
+  episode id still work. **Only turn it on once all apps are updated** –
+  older apps could show wrong episodes with Tivio's lists.
+- **Serve catalogs and search** (row **TVDB**): Tivio gives the apps the home
+  screen rows (page [Catalogs](#catalogs)), the search for movies and series
+  and the seasonal [collections](#collections). Works only while **Serve
+  info** is on; turning that off turns this off too. See the warning below.
+- **Serve subtitles** (row **OpenSubtitles**, independent of the other
+  switches): Tivio gives the apps subtitles for movies and episodes. They
+  come from the public Stremio add-on OpenSubtitles v3 – no account, no key;
+  Tivio only passes the addresses on and downloads nothing itself.
+  **Subtitle languages**: tick the languages (default German and English);
+  at most ten subtitles per language, in the order of the list. Off: the
+  apps use their own subtitle sources.
+
+:::danger[Serve catalogs and search deletes all other add-ons]
+Switching it on **deletes every other add-on of every profile** (for
+example Cinemeta, Nuvio Catalog, OpenSubtitles), in the same save; Tivio
+asks first. While the switch is on, the apps cannot add add-ons again (they
+see only Tivio's add-on), and updated apps hide their add-on management.
+Switching it off later restores nothing; from then on the apps can add
+add-ons again. If an app is syncing its add-ons at that moment, nothing is
+saved and the page asks to try again.
+:::
+
+Right after **Serve catalogs and search** is switched on, Tivio prepares the
+first page of every row and collection folder in the background, so the
+first home screen does not wait for TMDB. The collections reach the profiles
+within a minute.
+
+Profiles **without** the Tivio add-on (no source assigned and no right to
+request) then have no add-on at all: no rows, no search, no info. Give every
+profile that should browse at least one source or the right to request.
+
+Tivio asks TMDB for all of this with Root's **central TMDB key** (else
+`TMDB_API_KEY`), in Root's TMDB language (else German), and paces its
+requests (about 40 per second). Each add-on key may ask a limited number of
+catalog pages, info pages and subtitle lists per second (a short burst is
+fine); streams are never limited. Answers are cached: rows and collection
+folders 3 hours, info 1 day, search 15 minutes, subtitles 6 hours.
+
+**When TMDB fails** – down, too slow, or the key is rejected – Tivio serves
+the last good state (rows, folders, info, up to 7 days old) instead of an
+empty page. The same happens when you **remove the central TMDB key on
+purpose** (and no `TMDB_API_KEY` is set): the apps keep the last good
+state for up to 7 days, new titles get nothing. The caches are in memory: a
+restart of the container starts empty, and the first home screen afterwards
+takes a little longer.
 
 ### Tivio's own TMDB key
 
 Tivio itself (requests, mapping IMDb ids) takes the TMDB key in this order:
 the profile's key, Root's central key, the key of profile 1 of the same
-account, `TMDB_API_KEY`.
+account, `TMDB_API_KEY`. Info, catalogs, search and collections (see above)
+use only Root's central key, else `TMDB_API_KEY`.
 
 The audit log has `integrations.update` (Root saved) and `integrations.reset`
 (profiles reset) for this, without key contents.
@@ -295,6 +357,62 @@ can fix it for all accounts.
   instance after bigger changes in Jellyfin or Plex. Tivio detects each
   series anew the next time it is opened (until then the previous order
   applies); orders set stay. Audit log: `series_order.redetect`.
+
+## Catalogs
+
+The page **Catalogs** (`/manage/verwaltung/kataloge`, under Administration)
+sets the rows of the apps' home screen. They are the same for all profiles
+and appear only while **Serve catalogs and search** is on (see
+[What Tivio delivers to the apps](#what-tivio-delivers-to-the-apps)); the
+content comes from TMDB, not from your libraries (those deliver the
+streams).
+
+- Two cards, **Movies** and **Series**, each with its rows in the order of
+  the apps. Ten default rows come with Tivio (trending, popular, in cinemas,
+  upcoming, top rated; for series also on the air and airing today).
+- Per row: **Name** (as the apps show it), **Show** (switch), arrows to move
+  it within its card, and **Delete** (after a confirmation). Default rows
+  cannot be deleted, only switched off.
+- **Add row** from a template: **Year** (from/to), **Language** (original
+  language, two-letter code such as `ko` or `ja`), **Provider** (streaming
+  service in Germany, from TMDB's list) or **Genre**, each for movies or
+  series. Only the field of the chosen template counts. At most 100 rows.
+- The apps can narrow every row by genre, except the lists with a date
+  window (in cinemas, upcoming, airing today, on the air).
+- A row holds at most 500 titles, a page 100. Saving works through the bar
+  of unsaved changes; every change drops the row's cached pages and is
+  logged (`catalog_row.update`, `.create`, `.delete`).
+
+## Collections
+
+The page **Collections** (`/manage/verwaltung/sammlungen`, under
+Administration) holds seasonal collections, for example Christmas in
+December. They appear in the apps as a collection on the home screen with
+folders, only while **Serve catalogs and search** is on, and only inside
+their window.
+
+- **Collection:** **Title**, **Background picture** (an `https://` or
+  `http://` address, optional), **From** and **To** as `DD.MM.` (every year
+  between these two days, inclusive, also across the turn of the year, such
+  as 01.12. to 06.01.; both empty: always) and **Show**. The days follow the
+  server's time zone (`TIVIO_TIMEZONE`). A collection without folders does
+  not appear.
+- **Folder:** **Name** and **Type** (movies or series; fixed once created –
+  to change it, create the folder again). Its rule: **Year from/to**,
+  **Order** (popularity, rating – only titles with enough votes – or newest,
+  up to today), **Genres** and **Keywords** (search TMDB's keywords such as
+  “christmas” on the page; a title must have all chosen keywords).
+- **Add titles** (always first, in this order) and **Exclude titles** (never
+  shown): search a title on the page; at most 100 each. A folder lists at
+  most 300 titles.
+- **Preview** shows the first 20 titles of the saved state.
+- Limits: 50 collections, 30 folders per collection, 20 keywords per folder.
+- Saving puts the collections into all profiles at once (later changes
+  within a minute). Tivio owns these collections in the profiles: the web UI
+  of the accounts shows them as “Managed by the server” and read-only, and a
+  change an app makes to them is replaced in the next round. Everything is logged
+  (`central_collection.create`, `.update`, `.delete`, `.folder_create`,
+  `.folder_update`, `.folder_delete`).
 
 ## Audit log
 

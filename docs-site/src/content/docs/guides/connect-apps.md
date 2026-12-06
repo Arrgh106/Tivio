@@ -69,8 +69,6 @@ If a profile shows no Tivio streams:
 
 - Check on the source page that the profile is ticked and uses an access
   (“Uses: …”). Nothing is assigned automatically.
-- Check that the profile uses its own add-ons in the app, not those of
-  profile 1. The overview in the web UI shows a warning otherwise.
 - New titles appear after at most 15 minutes on Jellyfin and Plex. See
   [When new titles show up](/Tivio/guides/sources/#when-new-titles-show-up).
 

@@ -78,8 +78,7 @@ Passwort ist die einzige Absicherung.
 
 Die Seite **Profile** listet bis zu 6 Profile. Profil 1 ist das Hauptprofil
 und kann nicht gelöscht werden. Jedes Profil hat einen Namen, eine
-Avatarfarbe, eine optionale PIN-Sperre und eigene Quellen, Add-ons und
-App-Daten.
+Avatarfarbe, eine optionale PIN-Sperre und eigene Quellen und App-Daten.
 
 Als Avatar bietet der Katalog einige neutrale Bilder an. Ein Profil kann auch
 seine Initialen zeigen oder ein Bild von einer eigenen https://-Adresse.
@@ -87,26 +86,26 @@ seine Initialen zeigen oder ein Bild von einer eigenen https://-Adresse.
 Löschst du ein Profil, verschwinden seine Quellen-Zuweisungen, sein
 Add-on-Schlüssel und alle seine App-Daten.
 
-:::caution[Eigene Add-ons pro Profil]
-Die Apps können die Profile 2 bis 6 die Add-ons von Profil 1 mitbenutzen
-lassen. Ein solches Profil sieht sein eigenes Tivio-Add-on nicht, die Streams
-seiner Quellen erscheinen also nicht. Weist du eine Quelle zu, schaltet Tivio
-das Profil auf eine eigene Add-on-Liste um. Stellt die App das später wieder
-zurück, zeigen die Übersicht und die Profilseite eine Warnung. Schalte dann in
-der App eigene Add-ons für dieses Profil ein.
+:::note[Jedes Profil nutzt seine eigenen Add-ons]
+Die frühere App-Option, Profile 2 bis 6 die Add-ons von Profil 1 mitbenutzen
+zu lassen, gibt es nicht mehr: Der Server hält sie für jedes Profil aus, egal
+was eine App sendet. Jedes Profil bekommt immer sein eigenes Tivio-Add-on.
 :::
 
 ## Sync-Daten der Apps
 
 Unter **Sync-Daten** zeigt die Weboberfläche, was die Apps pro Profil
-speichern: Add-ons, Fortschritt, Gesehenes, Bibliothek, Sammlungen und
+speichern: Fortschritt, Gesehenes, Bibliothek, Sammlungen und
 **Tracking** (die Trakt-Optionen eines Profils, für TV und Handy zugleich;
 die Anmeldung bei Trakt erfolgt in der App).
 Plugins der Nuvio-Apps synchronisiert Tivio nicht, es speichert sie nicht. Unter **System** findest du die TV- und Mobile-Einstellungen,
 unter **Konto** die Geräte. Diese Einträge kannst du ansehen und bearbeiten.
 
-Das von Tivio verwaltete Add-on steht nicht in der Add-on-Liste. Tivio legt
-es selbst an, aktualisiert und entfernt es.
+Add-ons werden nicht angezeigt: Tivio legt sein verwaltetes Add-on selbst
+an, aktualisiert und entfernt es (siehe
+[So erscheinen Streams in den Apps](/Tivio/de/guides/sources/#so-erscheinen-streams-in-den-apps)).
+Sammlungen, die Root an alle Profile verteilt, sind als **Vom Server
+verwaltet** markiert; sie lassen sich hier ansehen, aber nicht ändern.
 
 ### Integrationen
 

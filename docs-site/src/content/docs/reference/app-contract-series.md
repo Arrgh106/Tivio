@@ -8,34 +8,51 @@ show **Tivio's episode list** of a series and to play exactly the episode it
 shows. It needs a TVDB access stored by Root; see
 [Series episode lists](/Tivio/guides/sources/#series-episode-lists).
 
+:::note[Changed by part C]
+Since part C the add-on also delivers movie info, catalogs, search,
+collections and subtitles, and series TVDB does not know get TMDB's episode
+list. That is described in the
+[app contract for catalogs, info and subtitles](/Tivio/reference/app-contract-teil-c/);
+it takes precedence where the two differ. The changes to this page are
+marked “Part C”.
+:::
+
 ## Manifest
 
 The add-on manifest at `/addon/{key}/manifest.json` lists
 
 ```json
-"resources": ["stream", {"name": "meta", "types": ["series"], "idPrefixes": ["tt", "tvdb:"]}],
+"resources": ["stream", {"name": "meta", "types": ["movie", "series"], "idPrefixes": ["tt", "tmdb:", "tvdb:"]}],
 "idPrefixes": ["tt", "tmdb:", "tvdb:"]
 ```
 
-and `series` among the types. The manifest is the same for every key, even
+and `series` among the types (Part C: `meta` also for movies and `tmdb:`
+ids; with further switches also `catalog` and `subtitles`). The manifest is the same for every key, even
 without a TVDB access, because apps cache it.
 
-The `meta` resource is listed **only while Root's switch “Serve episode
-lists to apps” is on** (Integrations → TVDB, off at first, see
-[Administration](/Tivio/guides/administration/#tvdb)). While it is off, the
+The `meta` resource is listed **only while Root's switch “Serve info”
+(formerly “Serve episode lists to apps”) is on** (Integrations → TVDB, off at
+first, see [Administration](/Tivio/guides/administration/#tvdb)). While it is off, the
 manifest lists `"resources": ["stream"]` (the `idPrefixes` stay, so streams by
 fixed episode id keep working) and the meta endpoint answers 404. Root turns
 it on once the apps follow this contract; an app must cope with both.
 
 ## Meta endpoint
 
-`GET /addon/{key}/meta/series/{id}.json`, where `{id}` is `tt…` (IMDb) or
-`tvdb:<series id>`. Any other id, another type or an unknown key gives 404
-without details, and so does every request while Root's switch is off.
+`GET /addon/{key}/meta/series/{id}.json`, where `{id}` is `tt…` (IMDb),
+`tvdb:<series id>` or (Part C) `tmdb:<series id>`. Any other id, another type
+or an unknown key gives 404 without details, and so does every request while
+Root's switch is off.
 
-**404** is also the answer when Root stored no TVDB access, when TVDB fails
-and after **4 seconds**. The app must then fall back to its next `meta` add-on
-(for example Cinemeta) without an error.
+**404** is also the answer when TVDB fails and after **4 seconds**. The app
+must then fall back to its next `meta` add-on (for example Cinemeta) without
+an error, if it has one.
+
+**Part C:** without a TVDB access, and for a series TVDB does not know, the
+answer is no longer 404 but TMDB's episode list (`order: "tmdb"`, episode ids
+`<series>:tmdb:<TMDB episode id>`, TMDB attribution); see
+[Series](/Tivio/reference/app-contract-teil-c/#series). A `tmdb:` series that
+TVDB knows (found through TMDB) gets TVDB's list as described here.
 
 ### Answer
 
@@ -107,10 +124,12 @@ The title and overview texts here come from a test fixture. Episode `7497869`
 
 ```
 video id   = series id ":tvdb:" tvdb episode id
-series id  = "tt" digits | "tvdb:" digits
+           | series id ":tmdb:" tmdb episode id     (Part C, TMDB lists)
+series id  = "tt" digits | "tvdb:" digits | "tmdb:" digits   (tmdb: since Part C)
 ```
 
-Examples: `tt0118480:tvdb:7497869`, `tvdb:72449:tvdb:7497869`. The series part
+Examples: `tt0118480:tvdb:7497869`, `tvdb:72449:tvdb:7497869`,
+`tmdb:4629:tvdb:7497869`, `tt0118480:tmdb:334079`. The series part
 is the id the app asked `meta` for. A video id never changes its meaning with
 the order or the sender.
 
@@ -127,7 +146,8 @@ the order or the sender.
   numbers; for episodes that exist only in DVD or absolute order there are none.
 - **Old:** `tt…:S:E` stays as before and always means the aired order. It is
   not reinterpreted.
-- Not valid: `tvdb:<series>` without `:tvdb:<episode>`, `tmdb:…:tvdb:…`.
+- Not valid: `tvdb:<series>` without `:tvdb:<episode>`. (`tmdb:…:tvdb:…` is
+  valid since Part C.)
 
 ## Watched and progress sync
 
@@ -152,7 +172,9 @@ All functions are called as the signed-in user over the sync API.
   order); an entry with `video_id` stays. New apps delete with `video_id`.
 - `video_id` (push and delete) counts only as a fixed episode id
   (`tt<digits>:tvdb:<digits>` or `tvdb:<digits>:tvdb:<digits>`, surrounding
-  spaces removed). Anything else is treated as missing: a push stores the
+  spaces removed; since Part C any of `tt…`, `tvdb:…`, `tmdb:…` followed by
+  `:tvdb:<digits>` or `:tmdb:<digits>`, see
+  [Watched and progress](/Tivio/reference/app-contract-teil-c/#watched-and-progress)). Anything else is treated as missing: a push stores the
   entry by its numbers, a delete key deletes by numbers as above.
 - **Progress:** the app stores the video id in the progress entry's
   `video_id`. When the progress completes (90 %), Tivio creates the watched
@@ -164,12 +186,15 @@ All functions are called as the signed-in user over the sync API.
   exist side by side.
 
 The Tivio web pages for progress and watched show title and number from
-Tivio's cached `meta` for entries with a video id.
+Tivio's cached `meta` for entries with a video id (Part C: not yet for
+`:tmdb:` ids).
 
 ## Attribution (required)
 
 The app must show the note from `behaviorHints.tivio.attribution`, linked to
-`attribution_url`, on the series page (TheTVDB licence).
+`attribution_url`, on the series page (TheTVDB licence). Part C: for TMDB
+lists (`order: "tmdb"`) the note is “Daten von TMDB” (TMDB licence); show
+whichever comes.
 
 ## Rules for the app
 
@@ -185,5 +210,5 @@ The app must show the note from `behaviorHints.tivio.attribution`, linked to
 6. Show episodes with `available: false` as not available; they can be
    requested, and the flag may be a few hours old.
 7. Trakt (optional): report an episode by `tvdb_id`, or by `aired_season` and
-   `aired_episode` when present; both are optional.
-8. Show the TheTVDB attribution.
+   `aired_episode` when present; both are optional. TMDB lists have neither.
+8. Show the attribution (TheTVDB or TMDB).

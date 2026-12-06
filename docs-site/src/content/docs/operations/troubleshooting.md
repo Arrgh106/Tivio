@@ -87,8 +87,6 @@ This is expected with `ENABLE_ANONYMOUS_USERS=false`. Use the E-Mail tab. See
 
 - The profile has no source assigned, or its access is missing
   (“Assigned · no access, no streams”).
-- The profile uses the add-ons of profile 1 in the app. The overview shows a
-  warning. Turn on separate add-ons for the profile in the app.
 - The title is new. Jellyfin and Plex titles appear after at most 15 minutes,
   Xtream titles after at most 6 hours.
 - The app asks by IMDb id and the source only knows the TMDB id. Enter a

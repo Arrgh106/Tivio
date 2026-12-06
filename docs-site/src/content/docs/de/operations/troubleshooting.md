@@ -88,8 +88,6 @@ E-Mail. Siehe
 
 - Dem Profil ist keine Quelle zugewiesen, oder sein Zugang fehlt
   („Zugewiesen · ohne Zugang, keine Streams“).
-- Das Profil nutzt in der App die Add-ons von Profil 1. Die Übersicht zeigt
-  eine Warnung. Schalte in der App eigene Add-ons für das Profil ein.
 - Der Titel ist neu. Titel von Jellyfin und Plex erscheinen nach spätestens
   15 Minuten, Xtream-Titel nach spätestens 6 Stunden.
 - Die App fragt per IMDb-ID an, und die Quelle kennt nur die TMDB-ID. Trag

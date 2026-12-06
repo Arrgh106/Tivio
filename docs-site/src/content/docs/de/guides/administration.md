@@ -18,7 +18,7 @@ Einrichtungscode aus dem Container-Log; siehe
 
 | Rolle | Darf |
 | --- | --- |
-| Root | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen. Eigene Quellen (Root-Quellen) anlegen, ihre Zugänge anlegen und an beliebige Konten vergeben. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Radarr und Sonarr anbinden und festlegen, welche Profile Titel anfragen dürfen. Standards für die Integrationen (TMDB, MDBList, Anime Skip, IntroDB) für alle Profile festlegen und Tivios TVDB-Zugang eintragen. Root kann sich nicht in den Nuvio-Apps anmelden. |
+| Root | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen. Eigene Quellen (Root-Quellen) anlegen, ihre Zugänge anlegen und an beliebige Konten vergeben. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Radarr und Sonarr anbinden und festlegen, welche Profile Titel anfragen dürfen. Standards für die Integrationen (TMDB, MDBList, Anime Skip, IntroDB) für alle Profile festlegen und Tivios TVDB-Zugang eintragen. Festlegen, was Tivio den Apps liefert (Infos, Kataloge und Suche, Untertitel), und die Reihen der Startseite (Kataloge) und die saisonalen Sammlungen pflegen. Root kann sich nicht in den Nuvio-Apps anmelden. |
 | Kontoinhaber | Die eigenen Profile und Quellen verwalten, Zugänge anlegen, an sich selbst vergeben und den eigenen Profilen zuweisen, eine Quelle bei Root einreichen oder zurückziehen und ihm vergebene Quellen den eigenen Profilen zuweisen. |
 | Profil (in der App) | Bekommt über das Add-on nur Streams aus den Zugängen, die ihm zugewiesen sind. |
 
@@ -267,22 +267,93 @@ den Zugang, um Folgen in Jellyfin und Plex zuzuordnen (siehe
   oder ein Fehlertext (Schlüssel oder PIN nicht akzeptiert, TVDB nicht
   erreichbar, unerwartete Antwort, kein Schlüssel hinterlegt). Neu
   eingetragene Werte also erst speichern.
-- **Folgenlisten an Apps liefern** (Schalter, **anfangs aus**): Erst wenn er
-  an ist, bietet das Tivio-Add-on den Apps seine Folgenlisten an (die
-  Ressource `meta` im Manifest, siehe
-  [App-Vertrag für Serien](/Tivio/de/reference/app-contract-series/)). Aus:
-  Das Manifest nennt kein `meta`, Folgenlisten-Anfragen ergeben 404 und die
-  Apps zeigen ihre bisherigen Folgenlisten; Streams mit fester Folgenkennung
-  (`…:tvdb:…`) funktionieren trotzdem. **Erst einschalten, wenn alle Apps
-  aktualisiert sind** – ältere Apps können mit Tivios Folgenlisten falsche
-  Folgen zeigen. Der Schalter wird nicht an Profile verteilt; eine Änderung
-  steht als `integrations.update` mit `tivio_settings` im Protokoll.
+- In der Zeile stehen auch die Schalter **Infos liefern** und **Kataloge und
+  Suche liefern**, siehe nächster Abschnitt.
+
+### Was Tivio an die Apps liefert
+
+Drei Schalter von Root legen fest, was das Tivio-Add-on außer den Streams
+liefert. Alle drei sind **anfangs aus**, werden nicht an Profile verteilt,
+und eine Änderung steht als `integrations.update` mit `tivio_settings` im
+Protokoll. Die Schnittstelle, der die Apps folgen, ist der
+[App-Vertrag für Kataloge, Infos und Untertitel](/Tivio/de/reference/app-contract-teil-c/).
+
+:::note[Vorläufig]
+Die Schalter gibt es für die Einführung und zum Testen. Geplant ist, dass
+Tivio später immer alles liefert und die Schalter wegfallen.
+:::
+
+- **Infos liefern** (Zeile **TVDB**, früher „Folgenlisten an Apps liefern“):
+  Tivio liefert den Apps die Infoseiten von Filmen und Serien (Beschreibung,
+  Besetzung, Bilder, Trailer, TMDB-Bewertung, ob eine Quelle des Profils den
+  Titel hat) und bei Serien die Folgenliste in der Reihenfolge eurer
+  Bibliothek (siehe
+  [Folgenlisten von Serien](/Tivio/de/guides/sources/#folgenlisten-von-serien)).
+  Serien, die TVDB nicht kennt – ohne TVDB-Zugang alle Serien –, bekommen
+  TMDBs Folgenliste. Aus: Das Manifest nennt kein `meta`, Info-Anfragen
+  ergeben 404 und die Apps behalten ihre bisherigen Infos und Folgenlisten;
+  Streams mit fester Folgenkennung funktionieren trotzdem. **Erst
+  einschalten, wenn alle Apps aktualisiert sind** – ältere Apps können mit
+  Tivios Folgenlisten falsche Folgen zeigen.
+- **Kataloge und Suche liefern** (Zeile **TVDB**): Tivio liefert den Apps die
+  Reihen der Startseite (Seite [Kataloge](#kataloge)), die Suche nach Filmen
+  und Serien und die saisonalen [Sammlungen](#sammlungen). Geht nur, solange
+  **Infos liefern** an ist; schaltet man das aus, geht auch dieser Schalter
+  aus. Siehe die Warnung unten.
+- **Untertitel liefern** (Zeile **OpenSubtitles**, unabhängig von den anderen
+  Schaltern): Tivio liefert den Apps Untertitel zu Filmen und Serienfolgen.
+  Sie kommen vom öffentlichen Stremio-Add-on OpenSubtitles v3 – ohne Konto
+  und ohne Schlüssel; Tivio reicht die Adressen nur weiter und lädt selbst
+  nichts herunter. **Sprachen der Untertitel**: die Sprachen ankreuzen
+  (Vorgabe Deutsch und Englisch); höchstens zehn Untertitel je Sprache, in
+  der Reihenfolge der Liste. Aus: Die Apps nutzen ihre eigenen
+  Untertitelquellen.
+
+:::danger[Kataloge und Suche liefern löscht alle anderen Add-ons]
+Beim Einschalten werden **alle anderen Add-ons aller Profile gelöscht** (etwa
+Cinemeta, Nuvio Catalog, OpenSubtitles), im selben Speichern; Tivio fragt
+vorher nach. Solange der Schalter an ist, können die Apps keine Add-ons
+wieder hinzufügen (sie sehen nur Tivios Add-on), und aktualisierte Apps
+blenden ihre Add-on-Verwaltung aus. Späteres Ausschalten stellt nichts
+wieder her; ab dann können die Apps wieder Add-ons hinzufügen.
+Synchronisiert gerade eine App ihre Add-ons, wird nichts gespeichert, und
+die Seite bittet, es gleich noch einmal zu versuchen.
+:::
+
+Direkt nach dem Einschalten von **Kataloge und Suche liefern** bereitet Tivio
+im Hintergrund die erste Seite jeder Reihe und jedes Sammlungsordners vor,
+damit die erste Startseite nicht auf TMDB wartet. Die Sammlungen erreichen
+die Profile binnen einer Minute.
+
+Profile **ohne** Tivio-Add-on (keine Quelle zugewiesen und kein Recht zum
+Anfragen) haben dann gar kein Add-on mehr: keine Reihen, keine Suche, keine
+Infos. Jedes Profil, das stöbern soll, braucht mindestens eine Quelle oder
+das Recht zum Anfragen.
+
+Tivio fragt TMDB für all das mit Roots **zentralem TMDB-Schlüssel** (sonst
+`TMDB_API_KEY`), in Roots TMDB-Sprache (sonst Deutsch), und taktet seine
+Anfragen (etwa 40 pro Sekunde). Jeder Add-on-Schlüssel darf nur eine
+begrenzte Zahl von Katalogseiten, Infoseiten und Untertitellisten pro
+Sekunde abrufen (ein kurzer Schwall ist in Ordnung); Streams sind nie
+begrenzt. Antworten werden zwischengespeichert: Reihen und Sammlungsordner
+3 Stunden, Infos 1 Tag, Suche 15 Minuten, Untertitel 6 Stunden.
+
+**Fällt TMDB aus** – nicht erreichbar, zu langsam oder Schlüssel abgelehnt –,
+liefert Tivio den letzten guten Stand (Reihen, Ordner, Infos, bis zu 7 Tage
+alt) statt einer leeren Seite. Dasselbe gilt, wenn du den **zentralen
+TMDB-Schlüssel absichtlich entfernst** (und kein `TMDB_API_KEY` gesetzt
+ist): Die Apps behalten bis zu 7 Tage den letzten guten Stand, neue Titel
+bekommen nichts. Die Zwischenspeicher liegen im Arbeitsspeicher: Ein
+Neustart des Containers beginnt leer, und die erste Startseite danach dauert
+etwas länger.
 
 ### Tivios eigener TMDB-Schlüssel
 
 Tivio selbst (Anfragen, Umrechnen von IMDb-IDs) nimmt den TMDB-Schlüssel in
 dieser Reihenfolge: Schlüssel des Profils, zentraler Schlüssel von Root,
-Schlüssel von Profil 1 desselben Kontos, `TMDB_API_KEY`.
+Schlüssel von Profil 1 desselben Kontos, `TMDB_API_KEY`. Infos, Kataloge,
+Suche und Sammlungen (siehe oben) nutzen nur Roots zentralen Schlüssel,
+sonst `TMDB_API_KEY`.
 
 Das Protokoll kennt dazu `integrations.update` (Root hat gespeichert) und
 `integrations.reset` (Profile zurückgesetzt), ohne Schlüsselinhalte.
@@ -316,6 +387,64 @@ hier kann Root sie für alle Konten festlegen.
   neu, sobald sie das nächste Mal geöffnet wird (bis dahin gilt die bisherige
   Reihenfolge); festgelegte Reihenfolgen bleiben. Protokoll:
   `series_order.redetect`.
+
+## Kataloge
+
+Die Seite **Kataloge** (`/manage/verwaltung/kataloge`, unter Verwaltung) legt
+die Reihen der Startseite in den Apps fest. Sie sind für alle Profile gleich
+und erscheinen nur, solange **Kataloge und Suche liefern** an ist (siehe
+[Was Tivio an die Apps liefert](#was-tivio-an-die-apps-liefert)); die Inhalte
+kommen aus TMDB, nicht aus euren Bibliotheken (die liefern die Streams).
+
+- Zwei Karten, **Filme** und **Serien**, jede mit ihren Reihen in der
+  Reihenfolge der Apps. Zehn Standardreihen bringt Tivio mit (im Trend,
+  beliebt, im Kino, demnächst, bestbewertet; bei Serien auch laufende Serien
+  und heute im TV).
+- Je Reihe: **Name** (wie die Apps ihn zeigen), **Anzeigen** (Schalter),
+  Pfeile zum Verschieben innerhalb der Karte und **Löschen** (nach
+  Rückfrage). Standardreihen lassen sich nicht löschen, nur ausschalten.
+- **Reihe hinzufügen** aus einer Vorlage: **Jahr** (von/bis), **Sprache**
+  (Originalsprache, zweistelliger Code wie `ko` oder `ja`), **Anbieter**
+  (Streamingdienst in Deutschland, aus TMDBs Liste) oder **Genre**, jeweils
+  für Filme oder Serien. Nur die Angabe zur gewählten Vorlage zählt.
+  Höchstens 100 Reihen.
+- Die Apps können jede Reihe nach Genre einschränken, außer den Listen mit
+  Zeitfenster (im Kino, demnächst, heute im TV, laufende Serien).
+- Eine Reihe hat höchstens 500 Titel, eine Seite 100. Gespeichert wird über
+  die Leiste für ungespeicherte Änderungen; jede Änderung verwirft die
+  zwischengespeicherten Seiten der Reihe und steht im Protokoll
+  (`catalog_row.update`, `.create`, `.delete`).
+
+## Sammlungen
+
+Die Seite **Sammlungen** (`/manage/verwaltung/sammlungen`, unter Verwaltung)
+enthält saisonale Sammlungen, zum Beispiel Weihnachten im Dezember. Sie
+erscheinen in den Apps als Sammlung mit Ordnern auf der Startseite – nur,
+solange **Kataloge und Suche liefern** an ist, und nur in ihrem Zeitraum.
+
+- **Sammlung:** **Titel**, **Hintergrundbild** (Adresse mit `https://` oder
+  `http://`, optional), **Von** und **Bis** als `TT.MM.` (jedes Jahr zwischen
+  diesen beiden Tagen einschließlich, auch über den Jahreswechsel, etwa
+  01.12. bis 06.01.; beide leer: immer) und **Anzeigen**. Die Tage richten
+  sich nach der Zeitzone des Servers (`TIVIO_TIMEZONE`). Eine Sammlung ohne
+  Ordner erscheint nicht.
+- **Ordner:** **Name** und **Art** (Filme oder Serien; nach dem Anlegen fest –
+  zum Ändern den Ordner neu anlegen). Seine Regel: **Jahr von/bis**,
+  **Sortierung** (Beliebtheit, Bewertung – nur Titel mit genug Stimmen – oder
+  Neu, bis heute), **Genres** und **Stichwörter** (TMDB-Stichwörter wie
+  „christmas“ auf der Seite suchen; ein Titel muss alle gewählten
+  Stichwörter haben).
+- **Titel ergänzen** (stehen immer vorn, in dieser Reihenfolge) und **Titel
+  ausschließen** (erscheinen nie): Titel auf der Seite suchen; je höchstens
+  100. Ein Ordner zeigt höchstens 300 Titel.
+- **Vorschau** zeigt die ersten 20 Titel des gespeicherten Stands.
+- Grenzen: 50 Sammlungen, 30 Ordner je Sammlung, 20 Stichwörter je Ordner.
+- Speichern bringt die Sammlungen sofort in alle Profile (spätere Änderungen
+  binnen einer Minute). Diese Sammlungen gehören in den Profilen Tivio: Die
+  Weboberfläche der Konten zeigt sie als „Vom Server verwaltet“ und nur zum
+  Ansehen, und eine Änderung durch eine App ersetzt Tivio in der nächsten
+  Runde. Alles steht im Protokoll (`central_collection.create`, `.update`,
+  `.delete`, `.folder_create`, `.folder_update`, `.folder_delete`).
 
 ## Protokoll
 

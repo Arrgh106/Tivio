@@ -76,7 +76,7 @@ new address; the current password is the only safeguard.
 
 The **Profiles** page lists up to 6 profiles. Profile 1 is the primary profile
 and cannot be deleted. Each profile has a name, an avatar colour and an
-optional PIN lock, and its own sources, add-ons and app data.
+optional PIN lock, and its own sources and app data.
 
 For the avatar, the catalog offers a few neutral images. A profile can also
 show its initials or an image from its own https:// address.
@@ -84,26 +84,27 @@ show its initials or an image from its own https:// address.
 Deleting a profile removes its source assignments, its add-on key and all of
 its app data.
 
-:::caution[Separate add-ons per profile]
-The apps can let profiles 2 to 6 use the add-ons of profile 1. Such a profile
-does not see its own Tivio add-on, so the streams of its sources do not show
-up. Assigning a source switches the profile to its own add-on list. If the app
-switches it back later, the overview and the profile page show a warning.
-Turn on separate add-ons for that profile in the app.
+:::note[Each profile uses its own add-ons]
+The former app option to let profiles 2 to 6 use the add-ons of profile 1 is
+gone: the server keeps it off for every profile, whatever an app sends. Each
+profile always gets its own Tivio add-on.
 :::
 
 ## App sync data
 
 Under **Sync data** the web UI shows what the apps store per profile:
-add-ons, watch progress, watched items, library, collections and
+watch progress, watched items, library, collections and
 **Tracking** (the Trakt options of a profile, for TV and phone together;
 signing in to Trakt happens in the app). Plugins
 of the Nuvio apps are not synced: Tivio does not store them.
 Under **System** you find the TV and mobile settings, and under **Account**
 the devices. You can view and edit these entries.
 
-The add-on managed by Tivio is not shown in the add-on list. Tivio creates,
-updates and removes it by itself.
+Add-ons are not shown: Tivio creates, updates and removes its managed
+add-on by itself (see
+[How streams appear in the apps](/Tivio/guides/sources/#how-streams-appear-in-the-apps)).
+Collections that Root delivers to all profiles are marked **Managed by the
+server**; they can be viewed but not changed here.
 
 ### Integrations
 
