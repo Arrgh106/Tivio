@@ -194,10 +194,11 @@ jedes Profil einzeln pflegen musste.
 - **Drei Reiter.** **Zugänge** enthält nur Zugangsdaten: die Schlüssel der
   Integrationen und Tivios TVDB-Zugang, jeweils mit **Verbindung testen**.
   **Einstellungen** (früher „Standards für Apps“; alte Links auf
-  `#standards` führen dorthin) zeigt oben die Karte **Tivio liefert** mit
-  Tivios eigenen Schaltern (siehe
-  [Was Tivio an die Apps liefert](#was-tivio-an-die-apps-liefert)) und
-  darunter je Integration eine Karte mit ihren Standards für die Apps.
+  `#standards` führen dorthin) zeigt je Integration eine aufklappbare Karte
+  mit ihren Standards für die Apps, darunter die Karten **TVDB** und
+  **OpenSubtitles** mit Tivios eigenen Schaltern (siehe
+  [Was Tivio an die Apps liefert](#was-tivio-an-die-apps-liefert));
+  zugeklappt zeigt jede Karte eine Zusammenfassung wie „an · Deutsch, English“.
   **Abweichungen** listet die Profile, die gerade anders eingestellt sind.
   Ohne JavaScript stehen die drei Teile untereinander.
 - **Schalter und Auswahllisten wie in den Einstellungen.** Jede Einstellung
@@ -279,7 +280,7 @@ den Zugang, um Folgen in Jellyfin und Plex zuzuordnen (siehe
 
 ### Was Tivio an die Apps liefert
 
-Zwei Schalter von Root in der Karte **Tivio liefert** (Reiter
+Zwei Schalter von Root in den Karten **TVDB** und **OpenSubtitles** (Reiter
 **Einstellungen**) legen fest, was das Tivio-Add-on außer den Streams
 liefert. Beide sind **anfangs aus**, werden nicht an Profile verteilt, und
 eine Änderung steht als `integrations.update` mit `tivio_settings` im

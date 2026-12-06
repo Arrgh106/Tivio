@@ -185,9 +185,11 @@ item, which every profile had to maintain on its own.
 - **Three tabs.** **Access** holds only credentials: the integrations' keys
   and Tivio's TVDB access, each with **Test connection**. **Settings**
   (formerly “Defaults for apps”; old links to `#standards` lead there)
-  shows the card **Tivio serves** with Tivio's own switches at the top (see
-  [What Tivio delivers to the apps](#what-tivio-delivers-to-the-apps)) and
-  below it a card per integration with its standards for the apps.
+  shows one folding card per integration with its standards for the apps,
+  among them the cards **TVDB** and **OpenSubtitles** with Tivio's own
+  switches (see
+  [What Tivio delivers to the apps](#what-tivio-delivers-to-the-apps));
+  closed, each card shows a summary such as “on · Deutsch, English”.
   **Differences** lists the profiles set differently right now. Without
   JavaScript the three parts are shown one below the other.
 - **Switches and lists as in the settings.** Every setting is a plain switch
@@ -261,7 +263,7 @@ episodes in Jellyfin and Plex (see
 
 ### What Tivio delivers to the apps
 
-Two switches of Root in the card **Tivio serves** (tab **Settings**) decide
+Two switches of Root in the cards **TVDB** and **OpenSubtitles** (tab **Settings**) decide
 what the Tivio add-on delivers besides the streams. Both are **off at
 first**, are not handed out to profiles, and a change is logged as
 `integrations.update` with `tivio_settings`. The

@@ -1,7 +1,8 @@
 // Root's page "Integrationen": the closed cards of "Einstellungen"
 // show a summary; it follows the values while editing, built as the server
 // builds it: the main switch (the card's first setting) and, while it is
-// on, the chosen language ("an · Deutsch", "aus"). The tabs are tabs.js.
+// on, the chosen language ("an · Deutsch", "aus") or the chosen languages
+// of a tick list (at most three names, then "+N"). The tabs are tabs.js.
 // A static file, because the Content-Security-Policy allows no inline
 // scripts.
 (function () {
@@ -14,7 +15,18 @@
     for (var i = 0; i < rows.length; i++) {
       var toggle = rows[i].querySelector('input[type="checkbox"]');
       var choice = rows[i].querySelector("select");
-      if (i === 0 && toggle) {
+      var ticks = rows[i].querySelectorAll("input.tile-input");
+      if (ticks.length) {
+        var names = [];
+        for (var j = 0; j < ticks.length; j++) {
+          if (ticks[j].checked) names.push(ticks[j].parentNode.textContent.trim());
+        }
+        if (names.length) {
+          var text = names.slice(0, 3).join(", ");
+          if (names.length > 3) text += " +" + (names.length - 3);
+          parts.push(text);
+        }
+      } else if (i === 0 && toggle) {
         if (!toggle.checked) return texts.getAttribute("data-off");
         parts.push(texts.getAttribute("data-on"));
       } else if (choice && choice.selectedIndex >= 0) {

@@ -980,13 +980,16 @@ fn tvdb_card(html: &str) -> &str {
     &html[start..end]
 }
 
-/// The card "Tivio liefert" on the tab "Einstellungen".
+/// The cards TVDB and OpenSubtitles on the tab "Einstellungen" (between
+/// TMDB and MDBList).
 fn serves_card(html: &str) -> &str {
-    let start = html
-        .find("data-tivio-serves")
-        .unwrap_or_else(|| panic!("card \"Tivio liefert\" missing: {html}"));
-    let end = start + html[start..].find("</section>").unwrap();
-    &html[start..end]
+    let panel = part_of(html, "einstellungen");
+    let start = panel
+        .find(r#"<span class="sr-only">TVDB</span>"#)
+        .unwrap_or_else(|| panic!("card TVDB missing: {panel}"));
+    let second = start + panel[start..].find("</details>").unwrap() + 1;
+    let end = second + panel[second..].find("</details>").unwrap();
+    &panel[start..end]
 }
 
 #[tokio::test]
@@ -1462,8 +1465,8 @@ async fn page_has_three_tabs_with_anchors() {
     assert_eq!(access.matches(r#"name="f:"#).count(), 0, "{access}");
     assert!(!access.contains(r#"class="switch""#), "{access}");
     assert!(!access.contains("OpenSubtitles"), "{access}");
-    // "Einstellungen": first the card "Tivio liefert" with Tivio's own
-    // switches and the language boxes (22), then the integrations' standards.
+    // "Einstellungen": TMDB, then the folding cards TVDB and OpenSubtitles
+    // with Tivio's own switches and the language boxes (22), then the rest.
     let settings = part_of(&html, "einstellungen");
     assert!(
         settings.starts_with(r#"<section id="einstellungen""#),
@@ -1474,15 +1477,20 @@ async fn page_has_three_tabs_with_anchors() {
         "{settings}"
     );
     let serves = serves_card(&html);
-    assert!(serves.contains(">Tivio liefert</h3>"), "{serves}");
+    assert_eq!(serves.matches("data-int-summary>").count(), 2, "{serves}");
+    assert!(serves.contains(">OpenSubtitles</h3>"), "{serves}");
+    assert!(
+        !serves.contains("<details class=\"int-card\" data-int-card open"),
+        "{serves}"
+    );
     assert_eq!(serves.matches(r#"name="f:"#).count(), 24, "{serves}");
     for name in ["serve_series_meta", "serve_subtitles", "subtitle_languages"] {
         assert!(serves.contains(&format!(r#"name="f:{name}""#)), "{name}");
     }
-    assert!(
-        settings.find("data-tivio-serves").unwrap()
-            < settings.find(r#"name="f:tmdb_enabled""#).unwrap()
-    );
+    let tmdb_at = settings.find(r#"name="f:tmdb_enabled""#).unwrap();
+    let tvdb_at = settings.find(r#"name="f:serve_series_meta""#).unwrap();
+    let mdb_at = settings.find(r#"name="f:mdblist_enabled""#).unwrap();
+    assert!(tmdb_at < tvdb_at && tvdb_at < mdb_at, "{settings}");
     assert!(settings.contains(r#"name="f:animeskip_enabled""#));
     assert!(!settings.contains(r#"name="k:"#), "{settings}");
     // The former switch "Kataloge und Suche liefern" is gone.
@@ -1535,7 +1543,7 @@ async fn page_has_three_tabs_with_anchors() {
     for label in [">Access<", ">Settings<", ">Differences<"] {
         assert!(tabs.contains(label), "{label}: {tabs}");
     }
-    assert!(serves_card(&en).contains(">Tivio serves</h3>"), "{en}");
+    assert!(serves_card(&en).contains("Serve subtitles"), "{en}");
     assert!(!en.contains("catalogs and search"), "{en}");
     ctx.done().await;
 }
@@ -1710,14 +1718,18 @@ async fn cards_show_a_summary() {
     let Some(ctx) = setup("cards_show_a_summary").await else {
         return;
     };
+    sqlx::query("DELETE FROM tivio.tivio_settings WHERE name IN ('serve_series_meta', 'serve_subtitles', 'subtitle_languages')")
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
     let html = ctx.page().await;
-    // TMDB, MDBList, Anime Skip (IntroDB has only its key); closed. Nothing
-    // set: the defaults.
-    assert_eq!(summaries(&html), vec!["aus"; 3]);
+    // TMDB, TVDB, OpenSubtitles, MDBList, Anime Skip (IntroDB has only its
+    // key); closed. Nothing set: the defaults.
+    assert_eq!(summaries(&html), vec!["aus"; 5]);
     assert_eq!(
         html.matches(r#"<details class="int-card" data-int-card>"#)
             .count(),
-        3
+        5
     );
     let (status, _, _) = ctx
         .save(&[
@@ -1731,7 +1743,13 @@ async fn cards_show_a_summary() {
     let html = ctx.page().await;
     assert_eq!(
         summaries(&html),
-        vec!["an · Deutsch".to_owned(), "aus".to_owned(), "an".to_owned()]
+        vec![
+            "an · Deutsch".to_owned(),
+            "aus".to_owned(),
+            "aus".to_owned(),
+            "aus".to_owned(),
+            "an".to_owned()
+        ]
     );
     // The texts the script builds them from.
     assert!(
@@ -1747,7 +1765,10 @@ async fn cards_show_a_summary() {
             .unwrap(),
     )
     .await;
-    assert_eq!(summaries(&en), vec!["on · German", "off", "on"]);
+    assert_eq!(
+        summaries(&en),
+        vec!["on · German", "off", "off", "off", "on"]
+    );
     // A refused value: its card comes back open.
     let (status, html, _) = ctx.save(&[("f:mdblist_enabled", "ja")]).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -2200,7 +2221,7 @@ async fn addon_meta_state(app: &Router) -> (Value, StatusCode) {
 
 /// "Infos liefern": off by default (no `meta` resource, no
 /// meta, streams by `tvdb:` ids still accepted); Root turns it on in the
-/// card "Tivio liefert" (tab "Einstellungen"), after the question about
+/// card TVDB (tab "Einstellungen"), after the question about
 /// deleting the other add-ons; the save is audited, the manifest offers
 /// `meta` and the catalogs again. Off again: no question.
 #[tokio::test]
@@ -2288,7 +2309,7 @@ async fn serve_meta_switch_default_off() {
     ctx.done().await;
 }
 
-/// "Untertitel liefern" and the languages (card "Tivio liefert"): off with
+/// "Untertitel liefern" and the languages (cards TVDB and OpenSubtitles): off with
 /// German and English by default; saved, audited and effective in the
 /// manifest; no language is refused.
 #[tokio::test]
@@ -2310,6 +2331,7 @@ async fn subtitles_switch_and_languages() {
     assert!(card.contains("OpenSubtitles v3"), "{card}");
     assert!(card.contains("Sprachen der Untertitel"), "{card}");
     assert!(!switched_on(&html, SWITCH));
+    assert!(card.contains(r#"data-int-summary>aus<"#), "{card}");
     let ticked = |html: &str, code: &str| {
         let id = format!(r#"id="s-subtitle-languages-{code}""#);
         let at = html.find(&id).unwrap_or_else(|| panic!("{code}: {html}"));
@@ -2329,6 +2351,11 @@ async fn subtitles_switch_and_languages() {
     assert_eq!(
         tivio::tivio_settings::subtitle_languages(&ctx.pool).await,
         ["de", "en"]
+    );
+    let html = ctx.page().await;
+    assert!(
+        serves_card(&html).contains("an · Deutsch, English"),
+        "{html}"
     );
     let audit = ctx.audit().await;
     let last = audit

@@ -857,9 +857,7 @@ pub struct Texts {
     pub integrations_tab_access: &'static str,
     /// The tab "Einstellungen" (formerly "Standards für Apps").
     pub integrations_tab_settings: &'static str,
-    /// The card "Tivio liefert" on it: Tivio's own switches.
-    pub integrations_serves_title: &'static str,
-    pub integrations_serves_intro: &'static str,
+    /// The cards TVDB and OpenSubtitles on it: Tivio's own switches.
     pub integrations_access_hint: &'static str,
     pub integrations_standards_hint: &'static str,
     pub integrations_use_apps_tivio: &'static str,

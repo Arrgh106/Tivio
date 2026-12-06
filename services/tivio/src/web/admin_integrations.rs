@@ -14,8 +14,8 @@
 //! The page has three tabs (`tabs.js`; without script they are
 //! anchors and all three parts are shown one below the other): "Zugänge"
 //! (only credentials: every access key in one card, a row per provider,
-//! TVDB last, with their connection tests), "Einstellungen" (the card
-//! "Tivio liefert" with Tivio's own switches, then a folding card per
+//! TVDB last, with their connection tests), "Einstellungen" (folding
+//! cards for Tivio's own switches (TVDB, OpenSubtitles), then one per
 //! integration with its standards for the apps, closed with a summary) and
 //! "Abweichungen" (the differing profiles, with a badge). The tab
 //! "Einstellungen" was called "Standards für Apps" (`#standards`); that
@@ -51,8 +51,8 @@
 //!
 //! The row TVDB is not from `services.json`: its API key and PIN are
 //! Tivio's own ([`tivio_keys`], never handed out), saved in the same
-//! transaction, write-only like the other keys. The card "Tivio liefert"
-//! holds Tivio's switches "Infos liefern"
+//! transaction, write-only like the other keys. The cards TVDB and
+//! OpenSubtitles hold Tivio's switches "Infos liefern"
 //! ([`tivio_settings::SERVE_SERIES_META`], default off; the catalogs,
 //! search and collections come with it) and "Untertitel liefern" with its
 //! languages, saved and audited with the rest. Switching "Infos liefern" on
@@ -467,7 +467,7 @@ async fn tvdb_states(state: &AppState) -> Result<[KeyState; 2], db::Error> {
     ])
 }
 
-/// The switch "Infos liefern" (card "Tivio liefert"): the stored state, or
+/// The switch "Infos liefern" (card "TVDB"): the stored state, or
 /// the submitted one of a refused form. While it is stored off, the note
 /// says that switching it on deletes the other add-ons.
 fn serve_meta_switch(stored: bool, shown: &Shown, t: &'static Texts) -> FieldView {
@@ -536,19 +536,76 @@ fn tvdb_row(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> AccessR
     }
 }
 
-/// The card "Tivio liefert" on the tab "Einstellungen": Tivio's own
-/// switches "Infos liefern" and "Untertitel liefern" and the subtitle
-/// languages (stored states; a refused form shows what it held).
-fn serves_fields(
+/// The folding cards TVDB ("Infos liefern") and OpenSubtitles ("Untertitel
+/// liefern" with its languages) on the tab "Einstellungen": Tivio's own
+/// switches, built like the cards of the integrations (stored states; a
+/// refused form shows what it held and opens its card).
+fn serve_cards(
     serve_meta: bool,
     serve_subtitles: bool,
     languages: &[String],
     shown: &Shown,
     t: &'static Texts,
-) -> Vec<FieldView> {
-    let mut fields = vec![serve_meta_switch(serve_meta, shown, t)];
-    fields.extend(subtitle_fields(serve_subtitles, languages, shown, t));
-    fields
+) -> Vec<StandardCard> {
+    let meta = serve_meta_switch(serve_meta, shown, t);
+    let meta_open = meta.error.is_some();
+    let meta_on = meta.checked;
+    let [switch, picker] = subtitle_fields(serve_subtitles, languages, shown, t);
+    let subtitles_open = switch.error.is_some() || picker.error.is_some();
+    let subtitles_summary = if switch.checked {
+        let names: Vec<&str> = picker
+            .options
+            .iter()
+            .filter(|o| o.checked)
+            .map(|o| o.label.as_str())
+            .collect();
+        subtitle_summary(&names, t)
+    } else {
+        t.integrations_summary_off.to_owned()
+    };
+    vec![
+        StandardCard {
+            label: "TVDB",
+            logo: Some(own_ids(TVDB_LOGO)),
+            icon: None,
+            image: None,
+            monogram: None,
+            parts: vec![PartView::new(None, false, vec![meta])],
+            summary: if meta_on {
+                t.integrations_summary_on
+            } else {
+                t.integrations_summary_off
+            }
+            .to_owned(),
+            open: meta_open,
+        },
+        StandardCard {
+            label: "OpenSubtitles",
+            logo: None,
+            icon: None,
+            image: None,
+            monogram: Some("OS"),
+            parts: vec![PartView::new(None, false, vec![switch, picker])],
+            summary: subtitles_summary,
+            open: subtitles_open,
+        },
+    ]
+}
+
+/// "an · Deutsch, English": the chosen languages of the card
+/// OpenSubtitles, at most three names, then "+N" (`integrations.js` builds
+/// it the same way).
+fn subtitle_summary(names: &[&str], t: &'static Texts) -> String {
+    let mut text = t.integrations_summary_on.to_owned();
+    if names.is_empty() {
+        return text;
+    }
+    text.push_str(" · ");
+    text.push_str(&names[..names.len().min(3)].join(", "));
+    if names.len() > 3 {
+        text.push_str(&format!(" +{}", names.len() - 3));
+    }
+    text
 }
 
 /// Tivio's switch "Untertitel liefern" (from the public add-on
@@ -719,8 +776,6 @@ struct IntegrationsTemplate<'a> {
     reset_action: &'static str,
     /// Tab "Zugänge": the keys, TVDB last.
     access: Vec<AccessRow>,
-    /// Tab "Einstellungen", card "Tivio liefert": Tivio's own switches.
-    serves: Vec<FieldView>,
     /// Tab "Einstellungen": the standards of the integrations.
     standards: Vec<StandardCard>,
     static_prefix: &'static str,
@@ -867,12 +922,21 @@ async fn render(
         Ok(states) => states,
         Err(e) => return internal(lang, e),
     };
-    let (mut access, cards) = sections(&standards, shown, t, lang);
+    let (mut access, standard_cards) = sections(&standards, shown, t, lang);
     access.push(tvdb_row(&tvdb, shown, t));
     let serve_meta = tivio_settings::enabled(&state.db, SERVE_SERIES_META).await;
     let serve_subtitles = tivio_settings::enabled(&state.db, SERVE_SUBTITLES).await;
     let languages = tivio_settings::subtitle_languages(&state.db).await;
-    let serves = serves_fields(serve_meta, serve_subtitles, &languages, shown, t);
+    // TMDB first, then Tivio's own cards (TVDB, OpenSubtitles), then the rest.
+    let mut cards = standard_cards;
+    let at = cards
+        .iter()
+        .position(|c| c.label == "TMDB")
+        .map_or(0, |i| i + 1);
+    cards.splice(
+        at..at,
+        serve_cards(serve_meta, serve_subtitles, &languages, shown, t),
+    );
     let deviation_badge = deviations
         .as_deref()
         .and_then(|rows| deviation_badge(rows, t));
@@ -884,7 +948,6 @@ async fn render(
         action: INTEGRATIONS_PATH,
         reset_action: RESET_PATH,
         access,
-        serves,
         standards: cards,
         static_prefix: STATIC_PREFIX,
         asset_version: asset_version(),

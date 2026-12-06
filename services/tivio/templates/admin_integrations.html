@@ -1,6 +1,6 @@
 {#- Root's integrations: three tabs (tabs.js; without script anchors,
     the three parts one below the other). "Zugänge" holds only credentials;
-    "Einstellungen" the card "Tivio liefert" (Tivio's own switches) and the
+    "Einstellungen" the cards TVDB and OpenSubtitles (Tivio's own switches) and the
     standards for the apps (formerly "Standards für Apps": the old anchor
     #standards is an alias of the tab and a target inside it). One form
     holds both; "Abweichungen" has its own reset forms. Saving and
@@ -84,19 +84,6 @@
   <section id="einstellungen" class="tab-panel" aria-labelledby="einstellungen-title" data-tab-panel>
     <span id="standards" class="tab-alias" aria-hidden="true"></span>
     <h2 id="einstellungen-title" class="tab-panel-title">{{ t.integrations_tab_settings }}</h2>
-    <section class="int-card int-serves" aria-labelledby="serves-title" data-tivio-serves>
-      <div class="int-serves-head">
-        <h3 id="serves-title" class="int-serves-title">{{ t.integrations_serves_title }}</h3>
-        <p class="int-serves-intro">{{ t.integrations_serves_intro }}</p>
-      </div>
-      <div class="int-rows">
-        <div class="settings-rows">
-          {% for f in serves %}
-          {% include "setting_row.html" %}
-          {% endfor %}
-        </div>
-      </div>
-    </section>
     <div class="int-cards" data-int-summary-texts data-on="{{ t.integrations_summary_on }}" data-off="{{ t.integrations_summary_off }}">
       {% for group in standards %}
       <details class="int-card" data-int-card{% if group.open %} open{% endif %}>
