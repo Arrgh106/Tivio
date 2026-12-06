@@ -67,6 +67,8 @@ esac
 
 user_id=$(query "select id from auth.users where email = '$email'")
 [ -n "$user_id" ] || { echo "Fixture user was not created" >&2; exit 1; }
+# Two add-ons of the fixture (a new account gets none since migration 37).
+query "insert into public.addons (user_id, profile_id, url, name, enabled, sort_order) values ('$user_id', 1, 'https://addon-a.example.invalid/manifest.json', 'Fixture A', true, 0), ('$user_id', 1, 'https://addon-b.example.invalid/manifest.json', 'Fixture B', true, 1)" >/dev/null
 
 tivio_exec storage sh \
     -c "printf 'restore fixture' > /var/lib/storage/$sentinel"

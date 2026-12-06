@@ -24,7 +24,7 @@ case "$1" in
     storage) curl -fsS -o /dev/null http://127.0.0.1:5000/status ;;
     # wget (User-Agent Wget) like the gateway healthcheck, which the gateway
     # does not log.
-    gateway) wget -q -O /dev/null http://127.0.0.1:8000/.well-known/nuvio ;;
+    gateway) wget -q -O /dev/null http://127.0.0.1:8000/.well-known/tivio ;;
     # Any HTTP answer: the port accepts.
     functions) curl -s -o /dev/null http://127.0.0.1:9000/ ;;
     tivio)

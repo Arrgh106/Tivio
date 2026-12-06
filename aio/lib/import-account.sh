@@ -350,7 +350,7 @@ tivio_import_account() {
     esac
 
     jq -e '
-        .format == "nuvio_account_backup" and
+        (.format == "nuvio_account_backup" or .format == "tivio_account_backup") and
         .version == 1 and
         (.data | type) == "object" and
         (.counts | type) == "object"

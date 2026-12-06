@@ -94,7 +94,6 @@ assert_denied "$access_token" consume_tv_login_session \
     '{"p_code":"not-a-code","p_device_nonce":"not-a-nonce"}'
 assert_denied "$access_token" emit_sync_invalidation \
     "{\"p_user_id\":\"$user_id\",\"p_profile_id\":1,\"p_surface\":\"forbidden\",\"p_metadata\":{}}"
-assert_denied "$access_token" tivio_default_catalog_url '{}'
 assert_denied "$access_token" sync_normalize_media_server '{"p_server":{}}'
 assert_denied "$access_token" normalize_tv_subtitle_colors '{"p_settings":{}}'
 
@@ -304,7 +303,7 @@ expect_json '.status == "healthy"'
 for path in \
     /auth/v1/health /auth/v1/verify /rest/v1/rpc/health_ping /graphql/v1 \
     /realtime/v1/websocket /storage/v1/bucket /functions/v1/health-check \
-    /.well-known/nuvio /.well-known/oauth-authorization-server
+    /.well-known/tivio /.well-known/oauth-authorization-server
 do
     gw OPTIONS "$path" -H "Origin: https://app.example.invalid" \
         -H "Access-Control-Request-Method: POST" \

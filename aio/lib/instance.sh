@@ -212,24 +212,11 @@ tivio_check_extensions() {
     die "$check_message"
 }
 
-# tivio_configure_instance DB_NAME CATALOG_URL TIVIO_DB_PASSWORD: store the
-# default catalog URL and set the tivio_app role's password.
+# tivio_configure_instance DB_NAME TIVIO_DB_PASSWORD: set the tivio_app
+# role's password. (No default catalog any more: migration 37.)
 tivio_configure_instance() {
     db_name=$1
-    catalog_url=$2
-    tivio_db_password=$3
-
-    tivio_psql \
-        -v ON_ERROR_STOP=1 \
-        -v "catalog_url=$catalog_url" \
-        -U supabase_admin \
-        -d "$db_name" <<'SQL'
-INSERT INTO tivio_private.instance_settings (key, value, updated_at)
-VALUES ('default_catalog_url', :'catalog_url', now())
-ON CONFLICT (key) DO UPDATE
-SET value = excluded.value,
-    updated_at = excluded.updated_at;
-SQL
+    tivio_db_password=$2
 
     # Migration 12 creates the role without a password; Tivio logs in with
     # TIVIO_DB_PASSWORD.
@@ -429,11 +416,11 @@ tivio_check_services() {
     curl -fsS -o /dev/null "${checked_tivio_url%/}/manage/healthz"
     echo "OK  Tivio"
 
-    if ! discovery_response=$(curl -fsS "${checked_backend_url%/}/.well-known/nuvio"); then
+    if ! discovery_response=$(curl -fsS "${checked_backend_url%/}/.well-known/tivio"); then
         die "Backend discovery endpoint is unavailable"
     fi
     printf '%s' "$discovery_response" | grep -Fq '"version":1' || die "Backend discovery version is invalid"
-    printf '%s' "$discovery_response" | grep -Fq '"service":"nuvio"' || die "Backend discovery service is invalid"
+    printf '%s' "$discovery_response" | grep -Fq '"service":"tivio"' || die "Backend discovery service is invalid"
     printf '%s' "$discovery_response" | grep -Fq "\"backend_url\":\"$expected_discovery_url\"" || die "Backend discovery URL does not match SUPABASE_PUBLIC_URL"
     printf '%s' "$discovery_response" | grep -Fq "\"publishable_key\":\"$expected_discovery_key\"" || die "Backend discovery publishable key is invalid"
     echo "OK  Backend Discovery"

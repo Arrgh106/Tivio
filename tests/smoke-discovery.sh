@@ -11,7 +11,7 @@ env_value() {
 }
 
 public_url=$(env_value SUPABASE_PUBLIC_URL)
-request_url=${DISCOVERY_TEST_URL:-${public_url%/}/.well-known/nuvio}
+request_url=${DISCOVERY_TEST_URL:-${public_url%/}/.well-known/tivio}
 expected_key=$(env_value ANON_KEY)
 configured_publishable_key=$(env_value SUPABASE_PUBLISHABLE_KEY 2>/dev/null || true)
 configured_secret_key=$(env_value SUPABASE_SECRET_KEY 2>/dev/null || true)
@@ -47,7 +47,7 @@ jq -e \
             "version"
         ]
         and .version == 1
-        and .service == "nuvio"
+        and .service == "tivio"
         and .self_hosted == true
         and .backend_url == $backend_url
         and .publishable_key == $publishable_key
@@ -77,7 +77,7 @@ head_status=$(curl -sS -o /dev/null -w '%{http_code}' --head "$request_url")
 
 # A plain OPTIONS request (no preflight) gets the document as well.
 curl --fail-with-body -sS -X OPTIONS "$request_url" > "$response"
-jq -e '.service == "nuvio" and .version == 1' "$response" >/dev/null
+jq -e '.service == "tivio" and .version == 1' "$response" >/dev/null
 
 # CORS preflight: answered by the gateway with an empty body.
 preflight_status=$(curl -sS -o "$response" -D "$headers" -w '%{http_code}' \
@@ -97,5 +97,17 @@ preflight_status=$(curl -sS -o "$response" -D "$headers" -w '%{http_code}' \
 tr -d '\r' < "$headers" | grep -Fqi 'access-control-allow-origin: *'
 tr -d '\r' < "$headers" | grep -Fqi 'access-control-allow-methods: GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS,TRACE,CONNECT'
 tr -d '\r' < "$headers" | grep -Fqi 'access-control-allow-headers: x-client-info'
+
+# The old Nuvio address is gone (clear cut, no transition): the public URL
+# answers it with 404, the gateway sends no discovery document.
+old_status=$(curl -sS -o "$response" -w '%{http_code}' "${public_url%/}/.well-known/nuvio")
+[ "$old_status" = 404 ] || {
+    echo "Old discovery address /.well-known/nuvio returned HTTP $old_status, expected 404" >&2
+    exit 1
+}
+if grep -Fq '"publishable_key"' "$response"; then
+    echo "Old discovery address /.well-known/nuvio returned a discovery document" >&2
+    exit 1
+fi
 
 echo "OK  unauthenticated backend discovery contract"

@@ -69,7 +69,6 @@ docker run -d --name "$AIO_NAME" \
     -e TIVIO_PUBLIC_URL=http://127.0.0.1 \
     -e TIVIO_PROXY_HOPS=1 \
     -e DISABLE_SIGNUP=false \
-    -e DEFAULT_CATALOG_URL=https://catalog.selfhost.test/manifest.json \
     "$AIO_IMAGE" >/dev/null
 
 tries=0

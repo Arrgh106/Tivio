@@ -207,7 +207,7 @@ doctor() {
             "$ANON_KEY" "$SUPABASE_PUBLIC_URL" "$ANON_KEY"
         echo "OK  Public URL ($SUPABASE_PUBLIC_URL)"
     else
-        echo "Public URL not checked from inside the container: run tivio doctor --public, or open $SUPABASE_PUBLIC_URL/.well-known/nuvio from another device."
+        echo "Public URL not checked from inside the container: run tivio doctor --public, or open $SUPABASE_PUBLIC_URL/.well-known/tivio from another device."
     fi
     tivio_check_signup "${DISABLE_SIGNUP:-}" \
         "Set DISABLE_SIGNUP=true as a container variable or in /config/overrides.env and restart the container"
@@ -218,7 +218,7 @@ credentials() {
     load_runtime_env
     echo "Tivio web UI:      ${SUPABASE_PUBLIC_URL%/}/manage"
     echo "Backend URL:       $SUPABASE_PUBLIC_URL"
-    echo "Discovery endpoint: ${SUPABASE_PUBLIC_URL%/}/.well-known/nuvio"
+    echo "Discovery endpoint: ${SUPABASE_PUBLIC_URL%/}/.well-known/tivio"
     echo "Publishable key:   $ANON_KEY"
 }
 

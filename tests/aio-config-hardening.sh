@@ -200,7 +200,7 @@ until [ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME")" = healthy ] ||
 ok "S1 start with hostile secrets.env healthy" "running healthy" "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$NAME")"
 ok "S1 no planted program ran" "" "$(ls "$CFG" | grep PWNED)"
 ok "S1 runtime.env has none of the hostile keys" "0" "$(docker exec "$NAME" sh -c "grep -cE '^(TIVIO_PATH|PATH|LD_PRELOAD|ENV|TIVIO_RUN)=' /run/tivio/runtime.env")"
-ok "S1 legitimate secrets still load (discovery key = ANON_KEY)" "$anon" "$(docker exec "$NAME" wget -q -O - http://127.0.0.1:8000/.well-known/nuvio | sed -n 's/.*"publishable_key":"\([^"]*\)".*/\1/p')"
+ok "S1 legitimate secrets still load (discovery key = ANON_KEY)" "$anon" "$(docker exec "$NAME" wget -q -O - http://127.0.0.1:8000/.well-known/tivio | sed -n 's/.*"publishable_key":"\([^"]*\)".*/\1/p')"
 ok "S1 Tivio healthy with the stored secrets" "200" "$(docker exec "$NAME" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:80/manage/healthz)"
 echo "warnings:"; docker logs --since "$since" "$NAME" 2>&1 | grep "only secrets belong there" | sed 's/^/  /'
 ok "S1 warned about the five keys" "5" "$(docker logs --since "$since" "$NAME" 2>&1 | grep -c 'only secrets belong there')"

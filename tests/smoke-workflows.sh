@@ -64,9 +64,17 @@ curl --fail-with-body -sS \
 access_token=$(jq -er '.access_token' "$signup_response")
 user_id=$(jq -er '.user.id' "$signup_response")
 
-device_registered=$(rpc register_current_device '{"p_installation_id":"workflow-smoke-device-123456","p_client_name":"Nuvio Mobile","p_client_version":"smoke","p_platform":"test","p_device_name":"Workflow Smoke"}')
+device_registered=$(rpc register_current_device '{"p_installation_id":"workflow-smoke-device-123456","p_client_name":"Tivio Mobile","p_client_version":"smoke","p_platform":"test","p_device_name":"Workflow Smoke"}')
 printf '%s' "$device_registered" | jq -e '. == true' >/dev/null
-echo "OK  device registration"
+session_registered=$(rpc register_current_session '{"p_client_name":"Tivio TV","p_client_version":"smoke","p_platform":"test","p_device_name":"Workflow Smoke TV"}')
+printf '%s' "$session_registered" | jq -e '. == true' >/dev/null
+# Clear cut (migration 37): the Nuvio client names are refused.
+nuvio_status=$(curl -sS -o "$signup_response" -w '%{http_code}'     -X POST     -H "apikey: $anon_key"     -H "Authorization: Bearer $access_token"     -H "Content-Type: application/json"     --data '{"p_client_name":"Nuvio TV","p_client_version":"smoke","p_platform":"test","p_device_name":"Workflow Smoke TV"}'     "$public_url/rest/v1/rpc/register_current_session")
+[ "$nuvio_status" = 400 ] && jq -e '.message == "Unsupported Tivio client"' "$signup_response" >/dev/null || {
+    echo "register_current_session with Nuvio TV: expected 400 Unsupported Tivio client, got HTTP $nuvio_status: $(cat "$signup_response")" >&2
+    exit 1
+}
+echo "OK  device registration (Tivio names only)"
 
 rpc sync_push_profiles '{"p_profiles":[{"profile_index":1,"name":"Smoke Profile","avatar_color_hex":"#336699","uses_primary_addons":false,"uses_primary_plugins":false}],"p_client_max_profiles":6,"p_origin_client_id":"selfhost-smoke"}' >/dev/null
 profiles=$(rpc sync_pull_profiles '{}')
@@ -165,11 +173,17 @@ printf '%s' "$media_servers" | jq -e '.[0].servers_json[0].id == "smoke-server" 
 echo "OK  media server sync"
 
 account_backup=$(rpc sync_export_account_backup '{}')
-printf '%s' "$account_backup" | jq -e '.format == "nuvio_account_backup" and .version == 1 and .counts.profiles == 1 and .counts.library_items == 1' >/dev/null
-echo "OK  account export"
+printf '%s' "$account_backup" | jq -e '.format == "tivio_account_backup" and .version == 1 and .counts.profiles == 1 and .counts.library_items == 1' >/dev/null
+# The restore takes Tivio's format and Nuvio's (accounts that move over).
+for backup_format in tivio_account_backup nuvio_account_backup; do
+    restore_body=$(printf '%s' "$account_backup" | jq -c --arg f "$backup_format" '{p_backup: (.format = $f), p_mode: "replace"}')
+    rpc sync_restore_account_backup "$restore_body" >/dev/null
+    rpc sync_export_account_backup '{}' | jq -e '.counts.profiles == 1 and .counts.library_items == 1' >/dev/null
+done
+echo "OK  account export (tivio_account_backup), restore of both formats"
 
 tv_nonce="smoke-tv-device-nonce-123456"
-tv_start=$(rpc_anon start_tv_login_session "{\"p_device_nonce\":\"$tv_nonce\",\"p_redirect_base_url\":\"https://nuvio.tv/tv-login\",\"p_device_name\":\"Smoke TV\"}")
+tv_start=$(rpc_anon start_tv_login_session "{\"p_device_nonce\":\"$tv_nonce\",\"p_redirect_base_url\":\"https://tivio.example.invalid/tv-login\",\"p_device_name\":\"Smoke TV\"}")
 tv_code=$(printf '%s' "$tv_start" | jq -er '.[0].code')
 rpc approve_tv_login_session "{\"p_code\":\"$tv_code\"}" >/dev/null
 tv_exchange=$(curl --fail-with-body -sS \
@@ -197,7 +211,7 @@ printf '%s' "$device_exchange" | jq -e '.access_token | type == "string" and len
 echo "OK  device link with user code"
 
 tracker_nonce="smoke-tracker-device-123456"
-tracker_start=$(rpc start_tracker_tv_login_session "{\"p_tracker\":\"anilist\",\"p_device_nonce\":\"$tracker_nonce\",\"p_redirect_base_url\":\"https://nuvio.tv/tracker-login\"}")
+tracker_start=$(rpc start_tracker_tv_login_session "{\"p_tracker\":\"anilist\",\"p_device_nonce\":\"$tracker_nonce\",\"p_redirect_base_url\":\"https://tivio.example.invalid/tracker-login\"}")
 tracker_code=$(printf '%s' "$tracker_start" | jq -er '.[0].code')
 tracker_exchange=$(curl --fail-with-body -sS \
     -X POST \

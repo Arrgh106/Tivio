@@ -38,15 +38,17 @@ user_id=""
 plugin_source_installed=0
 
 # The official Nuvio backend still exports plugins (Tivio dropped them in
-# migration 26). To stand in for it, the export of this server is wrapped
-# for one import run: it adds a plugins section and count to the backup.
+# migration 26) and its own format nuvio_account_backup (Tivio's is
+# tivio_account_backup since migration 37). To stand in for it, the export
+# of this server is wrapped for one import run: it adds a plugins section and
+# count to the backup and sets Nuvio's format.
 install_plugin_source() {
     query "ALTER FUNCTION public.sync_export_account_backup() RENAME TO sync_export_account_backup_smoke_orig;
 CREATE FUNCTION public.sync_export_account_backup() RETURNS jsonb
     LANGUAGE sql SECURITY DEFINER
     SET search_path = pg_catalog, public, auth, extensions, pg_temp
     AS \$\$
-    SELECT jsonb_set(jsonb_set(b, '{data,plugins}',
+    SELECT jsonb_set(jsonb_set(jsonb_set(b, '{format}', '\"nuvio_account_backup\"'), '{data,plugins}',
              '[{\"profile_id\":1,\"url\":\"https://repo.example/plugins.json\",\"name\":\"A\",\"enabled\":true,\"sort_order\":0,\"repo_type\":\"nuvio\"},
                {\"profile_id\":1,\"url\":\"https://repo-b.example/plugins.json\",\"name\":\"B\",\"enabled\":true,\"sort_order\":1,\"repo_type\":null}]'),
            '{counts,plugins}', '2')
@@ -115,10 +117,10 @@ profile_payload=$(jq -cn --arg avatar_url "$avatar_url" '{
 rpc "$access_token" sync_push_profiles "$profile_payload" >/dev/null
 rpc "$access_token" sync_push_library '{"p_items":[{"content_id":"tt-import-smoke","content_type":"movie","name":"Imported Movie","poster_shape":"POSTER","genres":["Drama"],"added_at":1760000000000}],"p_profile_id":1,"p_origin_client_id":"account-import-smoke"}' >/dev/null
 
-# Make the trigger-seeded rows observably different from fresh defaults. A
-# replace restore must preserve these exact values instead of colliding with or
-# silently retaining defaults created by the restored profile insert.
-query "update public.addons set name = 'Imported ' || name, enabled = false, sort_order = sort_order + 10 where user_id = '$user_id'" >/dev/null
+# An add-on row of the account (new accounts get none since migration 37). A
+# replace restore must preserve these exact values. While "Nur das
+# Tivio-Add-on" holds, the insert is dropped and the set stays empty.
+query "insert into public.addons (user_id, profile_id, url, name, enabled, sort_order) values ('$user_id', 1, 'https://addon.example.invalid/manifest.json', 'Imported Add-on', false, 10)" >/dev/null
 source_addons=$(query "select coalesce(jsonb_agg(jsonb_build_array(profile_id, url, name, enabled, sort_order) order by profile_id, sort_order, url), '[]'::jsonb)::text from public.addons where user_id = '$user_id'")
 
 printf '%s\n' "$password" | tivio_cli import-account \

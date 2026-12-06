@@ -47,14 +47,9 @@ esac
 user_id=$(query "select id from auth.users where email = '$email'")
 [ -n "$user_id" ] || { echo "Signup did not create an auth user" >&2; exit 1; }
 
-addon_count=$(query "select count(*) from public.addons where user_id = '$user_id'")
-[ "$addon_count" = "2" ] || { echo "Expected 2 default addons, got $addon_count" >&2; exit 1; }
+# No default add-ons (migration 37): a new account gets none but Tivio's own
+# row, which Tivio adds to profiles, not to a bare sign-up.
+addon_count=$(query "select count(*) from public.addons where user_id = '$user_id' and managed_by is distinct from 'tivio'")
+[ "$addon_count" = "0" ] || { echo "Expected no default add-ons, got $addon_count" >&2; exit 1; }
 
-expected_catalog_url=$(env_value DEFAULT_CATALOG_URL)
-actual_catalog_url=$(query "select url from public.addons where user_id = '$user_id' and name = 'Nuvio Catalog Addon'")
-[ "$actual_catalog_url" = "$expected_catalog_url" ] || {
-    echo "Expected catalog URL $expected_catalog_url, got $actual_catalog_url" >&2
-    exit 1
-}
-
-echo "OK  signup and default addons"
+echo "OK  signup without default add-ons"

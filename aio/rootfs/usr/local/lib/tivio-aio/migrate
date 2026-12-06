@@ -15,8 +15,6 @@ s6-setuidgid postgres chmod 0700 /config/postgres/data
 
 tivio_migrate "$TIVIO_SHARE/database/migrations" "$POSTGRES_DB"
 
-catalog_url=${DEFAULT_CATALOG_URL:-https://catalog.nuvio.tv/manifest.json}
-validate_http_url "$catalog_url" "DEFAULT_CATALOG_URL"
 tivio_secret_missing "${TIVIO_DB_PASSWORD:-}" && die "TIVIO_DB_PASSWORD is not configured"
-tivio_configure_instance "$POSTGRES_DB" "$catalog_url" "$TIVIO_DB_PASSWORD"
+tivio_configure_instance "$POSTGRES_DB" "$TIVIO_DB_PASSWORD"
 info "migrations and instance settings applied"
