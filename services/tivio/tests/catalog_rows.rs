@@ -50,6 +50,11 @@ async fn set_central_language(pool: &PgPool, lang: Option<&str>) {
 
 /// The ten builtin rows, all on, in their order; no other rows.
 async fn reset_rows(pool: &PgPool) {
+    // Collection folders are catalogs of the manifest too.
+    sqlx::query("DELETE FROM tivio.central_collections")
+        .execute(pool)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM tivio.catalog_rows WHERE NOT builtin")
         .execute(pool)
         .await

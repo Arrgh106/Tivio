@@ -209,7 +209,10 @@ async fn catalog(
         _ => return Json(crate::catalog::empty()),
     };
     let row_id = id.strip_prefix(crate::catalog::ROW_PREFIX);
-    if (id != crate::catalog::SEARCH_ID && row_id.is_none())
+    let folder_id = id
+        .strip_prefix(crate::central_collections::FOLDER_PREFIX)
+        .and_then(|f| f.parse::<uuid::Uuid>().ok());
+    if (id != crate::catalog::SEARCH_ID && row_id.is_none() && folder_id.is_none())
         || !serve_meta(&state).await
         || !serve_catalogs(&state).await
     {
@@ -225,6 +228,19 @@ async fn catalog(
     }
     let extra = crate::catalog::parse_extra(&extra);
     let lang = crate::tmdb_discover::central_language(&state).await;
+    if let Some(folder_id) = folder_id {
+        let folder = match crate::central_collections::active_folder(&state, folder_id, kind).await
+        {
+            Ok(Some(folder)) => folder,
+            Ok(None) => return Json(crate::catalog::empty()),
+            Err(_) => {
+                tracing::warn!(error = "database", "Add-on: Sammlungen nicht lesbar");
+                return Json(crate::catalog::empty());
+            }
+        };
+        let skip = extra.get("skip").and_then(|s| s.parse().ok()).unwrap_or(0);
+        return Json(crate::central_collections::page(&state, &folder, skip, &lang).await);
+    }
     if let Some(row_id) = row_id {
         let rows = match crate::catalog::rows(&state.db).await {
             Ok(rows) => rows,

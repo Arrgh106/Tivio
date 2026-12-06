@@ -1709,4 +1709,55 @@ ROLLBACK;
 SQL
 ok "Katalog-Reihen"
 
+# 20. Sammlungen (migration 34): both tables exist, only tivio_app reaches
+# them, the checks hold and folders go with their collection.
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+  v_priv text;
+  v_table text;
+  v_id uuid;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM tivio_migrations.schema_migrations WHERE version = '00000000000034') THEN
+    RAISE EXCEPTION 'FAIL migration 34 not recorded';
+  END IF;
+  FOREACH v_table IN ARRAY ARRAY['tivio.central_collections', 'tivio.central_collection_folders'] LOOP
+    FOREACH v_priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] LOOP
+      IF NOT has_table_privilege('tivio_app', v_table, v_priv) THEN
+        RAISE EXCEPTION 'FAIL tivio_app lacks % on %', v_priv, v_table;
+      END IF;
+    END LOOP;
+    IF has_table_privilege('anon', v_table, 'SELECT')
+       OR has_table_privilege('authenticated', v_table, 'SELECT') THEN
+      RAISE EXCEPTION 'FAIL anon or authenticated may read %', v_table;
+    END IF;
+  END LOOP;
+  BEGIN
+    INSERT INTO tivio.central_collections (title, window_start, window_end) VALUES ('X', '1-1', '12-01');
+    RAISE EXCEPTION 'FAIL central_collections accepted a malformed window';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.central_collections (title, window_start) VALUES ('X', '12-01');
+    RAISE EXCEPTION 'FAIL central_collections accepted half a window';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  INSERT INTO tivio.central_collections (title, window_start, window_end) VALUES ('Weihnachten', '12-01', '01-06')
+    RETURNING id INTO v_id;
+  BEGIN
+    INSERT INTO tivio.central_collection_folders (collection_id, title, kind, rule) VALUES (v_id, 'X', 'episode', '{}');
+    RAISE EXCEPTION 'FAIL folders accepted an unknown kind';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  INSERT INTO tivio.central_collection_folders (collection_id, title, kind, rule) VALUES (v_id, 'Filme', 'movie', '{"keywords": [207317]}');
+  DELETE FROM tivio.central_collections WHERE id = v_id;
+  IF EXISTS (SELECT 1 FROM tivio.central_collection_folders WHERE collection_id = v_id) THEN
+    RAISE EXCEPTION 'FAIL folders survived their collection';
+  END IF;
+END $$;
+ROLLBACK;
+SQL
+ok "Sammlungen"
+
 echo "tivio schema checks passed"

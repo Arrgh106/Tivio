@@ -30,8 +30,8 @@ const PAGE_TTL: Duration = Duration::from_secs(3 * 3600);
 const LAST_GOOD_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 const PAGE_CACHE_MAX: usize = 512;
 /// Titles per catalog answer, and the TMDB pages (20 titles) they take.
-const PAGE_SIZE: u32 = 100;
-const TMDB_PAGE_SIZE: u32 = 20;
+pub(crate) const PAGE_SIZE: u32 = 100;
+pub(crate) const TMDB_PAGE_SIZE: u32 = 20;
 /// The first part of a row's catalog id.
 pub const ROW_PREFIX: &str = "tivio-row-";
 /// Longest query handed on to TMDB (characters).
@@ -42,7 +42,7 @@ type SearchKey = (Kind, String, String);
 static SEARCHES: Mutex<Option<TtlCache<SearchKey, Value>>> = Mutex::new(None);
 
 /// (row id, kind, template, row parameters, skip, genre, language) -> (page, when stored).
-type PageKey = (String, String, String, String, u32, String, String);
+pub(crate) type PageKey = (String, String, String, String, u32, String, String);
 
 static PAGES: Mutex<Option<TtlCache<PageKey, (Value, Instant)>>> = Mutex::new(None);
 
@@ -98,8 +98,8 @@ pub fn forget_row(id: &str) {
 }
 
 /// The manifest's catalogs: the enabled rows in `position` order (with the
-/// genre names of TMDB as options when TMDB answers), then one search per
-/// type.
+/// genre names of TMDB as options when TMDB answers), the folders of the
+/// active collections, then one search per type.
 pub async fn manifest_catalogs(state: &AppState, lang: &str) -> Vec<Value> {
     let rows = match rows(&state.db).await {
         Ok(rows) => rows,
@@ -137,6 +137,7 @@ pub async fn manifest_catalogs(state: &AppState, lang: &str) -> Vec<Value> {
             "extra": extra,
         }));
     }
+    catalogs.extend(crate::central_collections::manifest_catalogs(state).await);
     for kind in ["movie", "series"] {
         catalogs.push(json!({
             "type": kind,
@@ -256,6 +257,20 @@ pub async fn page_at(
         genre.map(str::to_lowercase).unwrap_or_default(),
         lang.to_owned(),
     );
+    cached_page(key, now, &row.id, fetch_page(state, row, skip, genre, lang)).await
+}
+
+/// The page cache around one fetch: a page is reused for [`PAGE_TTL`]; when
+/// the fetch fails the last good page is served for up to [`LAST_GOOD_TTL`],
+/// else `{"metas": []}`. A page that is not conclusive is served but not
+/// kept. Shared by the rows and the collection folders
+/// ([`crate::central_collections`]); `name` is only for the log.
+pub(crate) async fn cached_page(
+    key: PageKey,
+    now: Instant,
+    name: &str,
+    fetch: impl std::future::Future<Output = Result<(Value, bool), discover::TmdbError>>,
+) -> Value {
     let stored = PAGES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -266,7 +281,7 @@ pub async fn page_at(
     {
         return answer.clone();
     }
-    match fetch_page(state, row, skip, genre, lang).await {
+    match fetch.await {
         Ok((answer, conclusive)) => {
             if conclusive {
                 PAGES
@@ -278,7 +293,7 @@ pub async fn page_at(
             answer
         }
         Err(e) => {
-            tracing::debug!(error = %e, row = %row.id, "Katalog: Reihe nicht lesbar");
+            tracing::debug!(error = %e, row = %name, "Katalog: Reihe nicht lesbar");
             stored.map_or_else(empty, |(answer, _)| answer)
         }
     }
@@ -308,10 +323,29 @@ async fn fetch_page(
         }
     };
     let source = source_of(row, genre_id).ok_or(discover::TmdbError::NotFound)?;
+    let items = fetch_items(state, kind, &source, skip, lang).await?;
+    let (ids, conclusive) = discover::stremio_ids_checked(state, &items).await;
+    let metas: Vec<Value> = items
+        .iter()
+        .zip(&ids)
+        .map(|(item, id)| meta_preview(item, id))
+        .collect();
+    Ok((json!({ "metas": metas }), conclusive))
+}
+
+/// The (up to) [`PAGE_SIZE`] titles of `source` from `skip` on (a multiple of
+/// 20), fetched as TMDB pages in parallel, without duplicates.
+pub(crate) async fn fetch_items(
+    state: &AppState,
+    kind: Kind,
+    source: &Source,
+    skip: u32,
+    lang: &str,
+) -> Result<Vec<Item>, discover::TmdbError> {
     let first = skip / TMDB_PAGE_SIZE + 1;
     let pages = futures_util::future::join_all(
         (first..(first + PAGE_SIZE / TMDB_PAGE_SIZE).min(discover::MAX_PAGE + 1))
-            .map(|p| discover::list(state, kind, &source, p, lang)),
+            .map(|p| discover::list(state, kind, source, p, lang)),
     )
     .await;
     let mut items: Vec<Item> = Vec::new();
@@ -325,13 +359,7 @@ async fn fetch_page(
     }
     let mut seen = std::collections::HashSet::new();
     items.retain(|item| seen.insert(item.tmdb));
-    let (ids, conclusive) = discover::stremio_ids_checked(state, &items).await;
-    let metas: Vec<Value> = items
-        .iter()
-        .zip(&ids)
-        .map(|(item, id)| meta_preview(item, id))
-        .collect();
-    Ok((json!({ "metas": metas }), conclusive))
+    Ok(items)
 }
 
 /// The id of the search catalog.
@@ -393,7 +421,7 @@ pub fn empty() -> Value {
 }
 
 /// One entry of a catalog; absent values are left out.
-fn meta_preview(item: &Item, id: &str) -> Value {
+pub(crate) fn meta_preview(item: &Item, id: &str) -> Value {
     let mut meta = Map::new();
     meta.insert("id".into(), json!(id));
     meta.insert("type".into(), json!(item.kind.as_stremio()));

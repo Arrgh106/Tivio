@@ -338,6 +338,53 @@ pub async fn list(
         .collect())
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Found {
+    movie_results: Vec<Raw>,
+    tv_results: Vec<Raw>,
+}
+
+/// The title a Stremio id (`tt...` or `tmdb:<id>`) names, for a catalog
+/// entry. `Ok(None)`: TMDB does not know it (or the id is of no use);
+/// `Err`: TMDB could not be asked.
+pub(crate) async fn item_of_stremio_id(
+    state: &AppState,
+    kind: Kind,
+    id: &str,
+    lang: &str,
+) -> Result<Option<Item>, TmdbError> {
+    let key = api_key(state).await?;
+    let query = [("language", lang)];
+    if let Some(tmdb) = id.strip_prefix("tmdb:") {
+        if tmdb.is_empty() || !tmdb.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(None);
+        }
+        let raw: Option<Raw> = state
+            .tmdb
+            .get_json(&["3", kind.tmdb_path(), tmdb], &query, &key)
+            .await?;
+        return Ok(raw.and_then(|r| r.into_item(kind)));
+    }
+    let valid =
+        id.len() > 2 && id.starts_with("tt") && id[2..].bytes().all(|b| b.is_ascii_alphanumeric());
+    if !valid {
+        return Ok(None);
+    }
+    let query = [("language", lang), ("external_source", "imdb_id")];
+    let found: Option<Found> = state
+        .tmdb
+        .get_json(&["3", "find", id], &query, &key)
+        .await?;
+    Ok(found.and_then(|f| {
+        let results = match kind {
+            Kind::Movie => f.movie_results,
+            Kind::Series => f.tv_results,
+        };
+        results.into_iter().find_map(|r| r.into_item(kind))
+    }))
+}
+
 // --- Genres and keywords -------------------------------------------------------
 
 type GenreKey = (Kind, String);
