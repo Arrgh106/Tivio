@@ -11,7 +11,7 @@ contract an app (or any Stremio-compatible client) follows. It extends the
 valid for TVDB episode lists, stream ids and watched sync.
 
 Everything here sits behind Root's two switches on **Administration →
-Integrations → Settings**, card **Tivio serves** (both **off** at first, see
+Integrations → Settings**, cards **TVDB** and **OpenSubtitles** (both **off** at first, see
 [Administration](/Tivio/guides/administration/#what-tivio-delivers-to-the-apps)):
 
 | Switch | Turns on |
@@ -304,7 +304,7 @@ Rules for the app:
 - Tivio asks the public Stremio add-on **OpenSubtitles v3** and passes its
   answer on. The `url`s are the upstream's, unchanged: the app loads the
   file from there, not from Tivio.
-- Only Root's languages (Integrations → Settings → Tivio serves; default German and
+- Only Root's languages (Integrations → Settings → OpenSubtitles; default German and
   English), at most 10 per language, in the order of Root's languages.
   `lang` is the upstream's code (ISO 639-2, such as `ger`, `eng`).
 - Ids: `tt…` and `tt…:S:E` go up as they are. Tivio translates its own ids:

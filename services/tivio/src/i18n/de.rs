@@ -831,7 +831,7 @@ pub const TEXTS: Texts = Texts {
     tvdb_help: "Grundlage für Serien-Metadaten und Folgen-Reihenfolgen (Ausstrahlung, DVD, absolut); nur Tivio – wird nicht an Apps verteilt.",
     tvdb_tivio_only: "nur Tivio",
     tvdb_serve_meta: "Infos liefern",
-    tvdb_serve_meta_help: "Tivio liefert den Apps die Infos zu Filmen und Serien, bei Serien die Folgenliste in der Reihenfolge eurer Bibliothek, dazu die Reihen der Startseite, die Suche und Tivios Sammlungen. Tivio ist dann das einzige Add-on der Apps. Erst einschalten, wenn alle Apps aktualisiert sind. Aus: Apps nutzen ihre bisherigen Infos; gelöschte Add-ons kommen nicht zurück.",
+    tvdb_serve_meta_help: "Tivio liefert den Apps die Infos zu Filmen und Serien, bei Serien die Folgenliste in der Reihenfolge eurer Bibliothek, dazu die Reihen der Startseite, die Suche und Tivios Sammlungen. Tivio ist dann das einzige Add-on der Apps. Erst einschalten, wenn alle Apps aktualisiert sind – ältere Apps zeigen sonst falsche Folgen. Aus: Apps nutzen ihre bisherigen Infos; gelöschte Add-ons kommen nicht zurück.",
     serve_meta_delete_warning: "Beim Einschalten werden alle anderen Add-ons aller Profile gelöscht.",
     serve_meta_confirm: "„Infos liefern“ einschalten? Dabei werden alle anderen Add-ons aller Profile gelöscht. Das lässt sich nicht rückgängig machen.",
     serve_meta_confirm_yes: "Einschalten und Add-ons löschen",

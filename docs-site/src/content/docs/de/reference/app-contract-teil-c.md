@@ -12,7 +12,7 @@ der für TVDB-Folgenlisten, Stream-Kennungen und den Gesehen-Abgleich weiter
 gilt.
 
 Alles hier hängt an Roots zwei Schaltern unter **Verwaltung → Integrationen
-→ Einstellungen**, Karte **Tivio liefert** (anfangs beide **aus**, siehe
+→ Einstellungen**, Karten **TVDB** und **OpenSubtitles** (anfangs beide **aus**, siehe
 [Verwaltung](/Tivio/de/guides/administration/#was-tivio-an-die-apps-liefert)):
 
 | Schalter | Schaltet ein |
@@ -314,7 +314,7 @@ Immer **200**:
 - Tivio fragt das öffentliche Stremio-Add-on **OpenSubtitles v3** und reicht
   dessen Antwort weiter. Die `url`s sind die des Upstreams, unverändert: Die
   App lädt die Datei dort, nicht bei Tivio.
-- Nur Roots Sprachen (Integrationen → Einstellungen → Tivio liefert; Vorgabe Deutsch und
+- Nur Roots Sprachen (Integrationen → Einstellungen → OpenSubtitles; Vorgabe Deutsch und
   Englisch), höchstens 10 je Sprache, in der Reihenfolge von Roots Sprachen.
   `lang` ist der Code des Upstreams (ISO 639-2, etwa `ger`, `eng`).
 - Kennungen: `tt…` und `tt…:S:E` gehen unverändert weiter. Tivios eigene

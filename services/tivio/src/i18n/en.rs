@@ -831,7 +831,7 @@ pub const TEXTS: Texts = Texts {
     tvdb_help: "Basis for series metadata and episode orders (aired, DVD, absolute); Tivio only – not handed out to apps.",
     tvdb_tivio_only: "Tivio only",
     tvdb_serve_meta: "Serve info",
-    tvdb_serve_meta_help: "Tivio gives the apps the info of movies and series, for series the episode list in your library's order, and also the home screen rows, the search and Tivio's collections. Tivio is then the apps' only add-on. Only turn on once all apps are updated. Off: apps keep their own info; deleted add-ons do not come back.",
+    tvdb_serve_meta_help: "Tivio gives the apps the info of movies and series, for series the episode list in your library's order, and also the home screen rows, the search and Tivio's collections. Tivio is then the apps' only add-on. Only turn on once all apps are updated – older apps would show wrong episodes. Off: apps keep their own info; deleted add-ons do not come back.",
     serve_meta_delete_warning: "Switching this on deletes all other add-ons of all profiles.",
     serve_meta_confirm: "Turn on \"Serve info\"? This deletes all other add-ons of all profiles. It cannot be undone.",
     serve_meta_confirm_yes: "Turn on and delete add-ons",
