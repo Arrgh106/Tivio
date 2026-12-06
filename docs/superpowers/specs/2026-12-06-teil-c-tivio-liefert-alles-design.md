@@ -107,3 +107,7 @@ Nach Teil C liefert das Tivio-Add-on all das selbst. Die übrigen Add-ons werden
 5. **„Nur das Tivio-Add-on“:** Solange der Schalter an ist, **ignoriert das Backend Add-on-Listen, die Apps hochschicken** (die gespeicherten Fremd-Add-ons bleiben unangetastet). So stellt „aus“ den alten Zustand garantiert wieder her.
 6. **Regel einer Sammlung:** Ein Ordner ist **entweder Filme oder Serien**. Stichwörter wählt Root über eine TMDB-Stichwortsuche auf der Seite (gespeichert werden TMDB-Stichwort-Nummern), dazu Genres, Jahre, Sortierung; plus ergänzte und ausgeschlossene Titel.
 7. **Filme in `meta`:** wie Serien in Teil B mit `available` (vorhanden in einer Quelle des Profils) und der Anfrage-Funktion (Radarr). Bewertung **nicht** in `imdbRating`, sondern in `behaviorHints.tivio.rating` mit Quelle (`"tmdb"`).
+
+## Änderung 2026-12-06: Untertitel ohne Konto
+
+Die offizielle OpenSubtitles-API verlangt einen API-Schlüssel, den der Betreiber nur mit VIP bekäme. Entschieden: Tivio holt Untertitel beim öffentlichen Stremio-Add-on **OpenSubtitles v3** und reicht sie über das Tivio-Add-on weiter (Sprachfilter durch Root). Kein Konto, keine Integrationen-Gruppe, kein Kontingent. Abschnitt 4, Ziel 4 und Entscheidung 4 oben sind dadurch ersetzt. Ein späterer Umstieg auf die offizielle API bleibt möglich.
