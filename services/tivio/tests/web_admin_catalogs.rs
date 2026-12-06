@@ -576,6 +576,19 @@ async fn refusals_explain_and_keep_input() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(html.contains("zweistellige"), "{html}");
+    // ISO 639-1 only: three letters (ISO 639-2) and one are refused.
+    for code in ["kor", "k", "k1"] {
+        let (status, html, _) = refuse(vec![
+            ("aktion", "hinzufuegen"),
+            ("kind", "movie"),
+            ("template", "language"),
+            ("language", code),
+            ("name", "x"),
+        ])
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{code}");
+        assert!(html.contains("zweistellige"), "{html}");
+    }
     let (status, html, _) = refuse(vec![
         ("aktion", "hinzufuegen"),
         ("kind", "movie"),

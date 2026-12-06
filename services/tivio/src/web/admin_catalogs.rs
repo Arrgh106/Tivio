@@ -737,8 +737,9 @@ fn new_params(
             Ok(Value::Object(params))
         }
         "language" => {
+            // ISO 639-1: exactly two letters (TMDB's `with_original_language`).
             let code = text("language").to_lowercase();
-            let ok = (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase());
+            let ok = code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase());
             if ok {
                 Ok(json!({"language": code}))
             } else {
