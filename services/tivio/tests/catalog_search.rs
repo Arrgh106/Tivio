@@ -70,7 +70,6 @@ async fn setup(test: &str, tmdb: &MockServer) -> Option<Setup> {
         .unwrap();
     set_central_language(&pool, None).await;
     set_switch(&pool, tivio::tivio_settings::SERVE_SERIES_META, true).await;
-    set_switch(&pool, tivio::tivio_settings::SERVE_CATALOGS, true).await;
     for id in [880101_i64, 880102, 880103] {
         sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb = $1")
             .bind(id)
@@ -340,10 +339,10 @@ async fn catalogs_off_manifest_has_no_catalogs() {
             .unwrap()
             .contains(&json!("catalog"))
     );
-    // Catalogs off: none, and the catalog route is empty. From here on not
+    // "Infos liefern" off: no catalogs, and the catalog route is empty. From here on not
     // a single TMDB request (the manifest above may have asked for genres).
     let before = tmdb.received_requests().await.unwrap().len();
-    set_switch(&s.pool, tivio::tivio_settings::SERVE_CATALOGS, false).await;
+    set_switch(&s.pool, tivio::tivio_settings::SERVE_SERIES_META, false).await;
     let off = manifest(&s).await;
     assert_eq!(off["catalogs"], json!([]));
     assert!(
@@ -361,10 +360,15 @@ async fn catalogs_off_manifest_has_no_catalogs() {
     )
     .await;
     assert_eq!((status, body), (StatusCode::OK, json!({"metas": []})));
-    // Info off wins over a stored catalogs switch.
-    set_switch(&s.pool, tivio::tivio_settings::SERVE_CATALOGS, true).await;
-    set_switch(&s.pool, tivio::tivio_settings::SERVE_SERIES_META, false).await;
-    assert!(!tivio::tivio_settings::enabled(&s.pool, tivio::tivio_settings::SERVE_CATALOGS).await);
+    // A leftover row of the former switch "Kataloge und Suche liefern"
+    // changes nothing (migration 36 deletes it).
+    sqlx::query(
+        "INSERT INTO tivio.tivio_settings (name, value) VALUES ('serve_catalogs', 'true')
+         ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+    )
+    .execute(&s.pool)
+    .await
+    .unwrap();
     assert_eq!(manifest(&s).await["catalogs"], json!([]));
     let (_, body) = get(
         &s.app,
@@ -376,6 +380,10 @@ async fn catalogs_off_manifest_has_no_catalogs() {
     .await;
     assert_eq!(body, json!({"metas": []}));
     assert_eq!(tmdb.received_requests().await.unwrap().len(), before);
+    sqlx::query("DELETE FROM tivio.tivio_settings WHERE name = 'serve_catalogs'")
+        .execute(&s.pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

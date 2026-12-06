@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-35) against one database:
+# Checks the tivio schema (migrations 12-36) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -1857,14 +1857,15 @@ ROLLBACK;
 SQL
 ok "Sammlungen verteilen"
 
-# 22. Nur das Tivio-Add-on (migration 35): while Tivio serves its catalogs
-#     (serve_series_meta and serve_catalogs both on), an app
+# 22. Nur das Tivio-Add-on (migrations 35 and 36): while Tivio serves its
+#     infos and with them its catalogs (serve_series_meta on), an app
 #     (authenticated) sees only the managed Tivio row; its writes change
 #     nothing and raise nothing (sync_push_addons returns, REST inserts are
 #     dropped, updates and deletes find no row), so no other add-on can
 #     come back. Otherwise the apps read and write as before. (Deleting the
-#     other rows when Root switches the catalogs on is the service's job,
-#     tests/web_addons_only_tivio.rs.) tivio_app is not affected; other
+#     other rows when Root switches "Infos liefern" on is the service's
+#     job, tests/web_addons_only_tivio.rs; migration 36's own deletion is
+#     section 23.) tivio_app is not affected; other
 #     roles insert without errors. authenticated reaches only the helper in
 #     schema tivio_rls and nothing in schema tivio. "Add-ons von Profil 1
 #     nutzen" stays false. A backup restore keeps Tivio's managed rows and
@@ -1914,7 +1915,7 @@ BEGIN
   END IF;
 END $$;
 
-DELETE FROM tivio.tivio_settings WHERE name IN ('serve_series_meta', 'serve_catalogs');
+DELETE FROM tivio.tivio_settings WHERE name = 'serve_series_meta';
 INSERT INTO auth.users (id, email) VALUES
   ('00000000-0000-0000-0000-0000000000d5', 'tivio-d5@example.test');
 -- Without the default add-ons the new account got.
@@ -1970,26 +1971,28 @@ SET LOCAL ROLE authenticated;
 DO $$
 BEGIN
   IF tivio_rls.only_tivio_addon() THEN
-    RAISE EXCEPTION 'FAIL only_tivio_addon() is on without the switches';
+    RAISE EXCEPTION 'FAIL only_tivio_addon() is on without the switch';
   END IF;
   IF pg_temp.app_sees() <> 'Tivio Cinemeta Other' THEN
-    RAISE EXCEPTION 'FAIL catalogs off: app sees %', pg_temp.app_sees();
+    RAISE EXCEPTION 'FAIL rule off: app sees %', pg_temp.app_sees();
   END IF;
 END $$;
 RESET ROLE;
 
--- Catalogs on without "Infos liefern" (not a state the page allows): still off.
+-- The former switch "Kataloge und Suche liefern" alone does nothing.
 INSERT INTO tivio.tivio_settings (name, value) VALUES ('serve_catalogs', 'true');
 SET LOCAL ROLE authenticated;
 DO $$
 BEGIN
   IF pg_temp.app_sees() <> 'Tivio Cinemeta Other' THEN
-    RAISE EXCEPTION 'FAIL catalogs without infos: app sees %', pg_temp.app_sees();
+    RAISE EXCEPTION 'FAIL serve_catalogs without infos: app sees %', pg_temp.app_sees();
   END IF;
 END $$;
 RESET ROLE;
+DELETE FROM tivio.tivio_settings WHERE name = 'serve_catalogs';
 
--- Both on: only the Tivio row; writes change nothing and raise nothing.
+-- "Infos liefern" on: only the Tivio row; writes change nothing and raise
+-- nothing.
 INSERT INTO tivio.tivio_settings (name, value) VALUES ('serve_series_meta', 'true');
 SET LOCAL ROLE authenticated;
 DO $$
@@ -1997,10 +2000,10 @@ DECLARE
   n integer;
 BEGIN
   IF NOT tivio_rls.only_tivio_addon() THEN
-    RAISE EXCEPTION 'FAIL only_tivio_addon() is off with both switches on';
+    RAISE EXCEPTION 'FAIL only_tivio_addon() is off with Infos liefern on';
   END IF;
   IF pg_temp.app_sees() <> 'Tivio' THEN
-    RAISE EXCEPTION 'FAIL catalogs on: app sees %', pg_temp.app_sees();
+    RAISE EXCEPTION 'FAIL rule on: app sees %', pg_temp.app_sees();
   END IF;
 
   -- The app pushes its (filtered) list: success, nothing changes.
@@ -2015,12 +2018,12 @@ BEGIN
   UPDATE public.addons SET name = 'Umbenannt' WHERE user_id = '00000000-0000-0000-0000-0000000000d5';
   GET DIAGNOSTICS n = ROW_COUNT;
   IF n <> 0 THEN
-    RAISE EXCEPTION 'FAIL catalogs on: an app update changed % rows', n;
+    RAISE EXCEPTION 'FAIL rule on: an app update changed % rows', n;
   END IF;
   DELETE FROM public.addons WHERE user_id = '00000000-0000-0000-0000-0000000000d5';
   GET DIAGNOSTICS n = ROW_COUNT;
   IF n <> 0 THEN
-    RAISE EXCEPTION 'FAIL catalogs on: an app delete removed % rows', n;
+    RAISE EXCEPTION 'FAIL rule on: an app delete removed % rows', n;
   END IF;
 END $$;
 RESET ROLE;
@@ -2030,11 +2033,11 @@ BEGIN
   IF (SELECT string_agg(name || ':' || sort_order, ' ' ORDER BY sort_order) FROM public.addons
        WHERE user_id = '00000000-0000-0000-0000-0000000000d5')
      <> 'Tivio:0 Cinemeta:1 Other:2' THEN
-    RAISE EXCEPTION 'FAIL catalogs on: the stored rows changed';
+    RAISE EXCEPTION 'FAIL rule on: the stored rows changed';
   END IF;
   IF EXISTS (SELECT 1 FROM public.sync_push_audit_logs
               WHERE user_id = '00000000-0000-0000-0000-0000000000d5') THEN
-    RAISE EXCEPTION 'FAIL catalogs on: sync_push_addons wrote an audit row';
+    RAISE EXCEPTION 'FAIL rule on: sync_push_addons wrote an audit row';
   END IF;
 END $$;
 
@@ -2049,7 +2052,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.addons
               WHERE user_id = '00000000-0000-0000-0000-0000000000d6'
                  OR (user_id = '00000000-0000-0000-0000-0000000000d5' AND profile_id = 4)) THEN
-    RAISE EXCEPTION 'FAIL catalogs on: a new account or profile got default add-ons';
+    RAISE EXCEPTION 'FAIL rule on: a new account or profile got default add-ons';
   END IF;
 END $$;
 
@@ -2061,7 +2064,7 @@ RESET ROLE;
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM public.addons WHERE url = 'https://sr/manifest.json') THEN
-    RAISE EXCEPTION 'FAIL catalogs on: a service_role insert brought another add-on back';
+    RAISE EXCEPTION 'FAIL rule on: a service_role insert brought another add-on back';
   END IF;
 END $$;
 
@@ -2070,43 +2073,43 @@ SET LOCAL ROLE tivio_app;
 DO $$
 BEGIN
   IF (SELECT count(*) FROM public.addons WHERE user_id = '00000000-0000-0000-0000-0000000000d5') <> 3 THEN
-    RAISE EXCEPTION 'FAIL catalogs on: tivio_app does not see all rows';
+    RAISE EXCEPTION 'FAIL rule on: tivio_app does not see all rows';
   END IF;
   INSERT INTO public.addons (user_id, profile_id, url, name, sort_order)
   VALUES ('00000000-0000-0000-0000-0000000000d5', 2, 'https://tivio-app/manifest.json', 'TivioApp', 0);
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'FAIL catalogs on: tivio_app cannot insert';
+    RAISE EXCEPTION 'FAIL rule on: tivio_app cannot insert';
   END IF;
   DELETE FROM public.addons WHERE url = 'https://tivio-app/manifest.json';
   UPDATE public.addons SET name = 'Tivio' WHERE user_id = '00000000-0000-0000-0000-0000000000d5'
      AND managed_by = 'tivio';
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'FAIL catalogs on: tivio_app cannot update the managed row';
+    RAISE EXCEPTION 'FAIL rule on: tivio_app cannot update the managed row';
   END IF;
 END $$;
 RESET ROLE;
 
--- Catalogs off again: every row is back and the app's writes work as before.
-UPDATE tivio.tivio_settings SET value = 'false' WHERE name = 'serve_catalogs';
+-- "Infos liefern" off again: every row is back and the app's writes work as before.
+UPDATE tivio.tivio_settings SET value = 'false' WHERE name = 'serve_series_meta';
 SET LOCAL ROLE authenticated;
 DO $$
 BEGIN
   IF pg_temp.app_sees() <> 'Tivio Cinemeta Other' THEN
-    RAISE EXCEPTION 'FAIL catalogs off again: app sees %', pg_temp.app_sees();
+    RAISE EXCEPTION 'FAIL rule off again: app sees %', pg_temp.app_sees();
   END IF;
   PERFORM public.sync_push_addons('[{"url":"https://cinemeta/manifest.json","name":"Cinemeta"}]'::jsonb, 1);
   IF pg_temp.app_sees() <> 'Tivio Cinemeta' THEN
-    RAISE EXCEPTION 'FAIL catalogs off again: push did not apply, app sees %', pg_temp.app_sees();
+    RAISE EXCEPTION 'FAIL rule off again: push did not apply, app sees %', pg_temp.app_sees();
   END IF;
   INSERT INTO public.addons (user_id, profile_id, url, name, sort_order)
   VALUES ('00000000-0000-0000-0000-0000000000d5', 1, 'https://direkt/manifest.json', 'Direkt', 5);
   IF pg_temp.app_sees() <> 'Tivio Cinemeta Direkt' THEN
-    RAISE EXCEPTION 'FAIL catalogs off again: direct insert did not apply, app sees %', pg_temp.app_sees();
+    RAISE EXCEPTION 'FAIL rule off again: direct insert did not apply, app sees %', pg_temp.app_sees();
   END IF;
 END $$;
 RESET ROLE;
 
-UPDATE tivio.tivio_settings SET value = 'true' WHERE name = 'serve_catalogs';
+UPDATE tivio.tivio_settings SET value = 'true' WHERE name = 'serve_series_meta';
 -- A backup restore with the rule on keeps the managed row, the add-on key
 -- and the request right of a profile the backup has; the backup's other
 -- add-ons stay out. Profile 2 is in the backup (created above).
@@ -2142,7 +2145,7 @@ END $$;
 -- A restore with the rule off brings the backup's add-ons back, next to the
 -- kept managed row (no conflict with the backup's copy of its URL), Tivio
 -- first; a profile the backup lacks loses Tivio's rows.
-UPDATE tivio.tivio_settings SET value = 'false' WHERE name = 'serve_catalogs';
+UPDATE tivio.tivio_settings SET value = 'false' WHERE name = 'serve_series_meta';
 INSERT INTO tivio.profile_request_rights (user_id, profile_index)
 VALUES ('00000000-0000-0000-0000-0000000000d5', 3);
 SET LOCAL ROLE authenticated;
@@ -2183,5 +2186,95 @@ END $$;
 ROLLBACK;
 SQL
 ok "Nur das Tivio-Add-on"
+
+# 23. Kataloge immer mit "Infos liefern" (migration 36), run again inside
+#     a rolled-back transaction: the stored serve_catalogs row goes either
+#     way. With "Infos liefern" off it deletes no add-on and writes no audit
+#     entry; with it on it deletes every add-on row that is not Tivio's own
+#     (every account and profile), keeps Tivio's rows and writes one audit
+#     entry (actor Root, addons_deleted); a further run changes nothing.
+MIGRATION_36="$ROOT/database/migrations/00000000000036_teil_c_catalogs_always.sql"
+migration_36_body() { sed -e '/^BEGIN;$/d' -e '/^COMMIT;$/d' "$MIGRATION_36"; }
+{
+cat <<'SQL'
+BEGIN;
+SET LOCAL client_min_messages = warning;
+DELETE FROM tivio.tivio_settings WHERE name IN ('serve_series_meta', 'serve_catalogs');
+INSERT INTO tivio.tivio_settings (name, value) VALUES ('serve_catalogs', 'true');
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-0000000000e1', 'tivio-e1@example.test'),
+  ('00000000-0000-0000-0000-0000000000e2', 'tivio-e2@example.test');
+INSERT INTO public.addons (user_id, profile_id, url, name, enabled, sort_order, managed_by) VALUES
+  ('00000000-0000-0000-0000-0000000000e1', 1, 'https://tivio/addon/e1/manifest.json', 'Tivio', true, 0, 'tivio'),
+  ('00000000-0000-0000-0000-0000000000e1', 1, 'https://e1-other/manifest.json', 'Other', true, 1, NULL),
+  ('00000000-0000-0000-0000-0000000000e1', 3, 'https://e1-three/manifest.json', 'Three', true, 0, NULL),
+  ('00000000-0000-0000-0000-0000000000e2', 2, 'https://e2-two/manifest.json', 'Two', true, 0, 'someone-else');
+CREATE TEMP TABLE m36 (foreign_rows bigint, audits bigint) ON COMMIT DROP;
+INSERT INTO m36 SELECT
+  (SELECT count(*) FROM public.addons WHERE managed_by IS DISTINCT FROM 'tivio'),
+  (SELECT count(*) FROM tivio.audit_log);
+SQL
+migration_36_body
+cat <<'SQL'
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM tivio.tivio_settings WHERE name = 'serve_catalogs') THEN
+    RAISE EXCEPTION 'FAIL migration 36 kept the serve_catalogs row';
+  END IF;
+  IF tivio.only_tivio_addon() THEN
+    RAISE EXCEPTION 'FAIL migration 36: rule on with "Infos liefern" off';
+  END IF;
+  IF (SELECT count(*) FROM public.addons WHERE managed_by IS DISTINCT FROM 'tivio')
+     <> (SELECT foreign_rows FROM m36) THEN
+    RAISE EXCEPTION 'FAIL migration 36 deleted add-ons with "Infos liefern" off';
+  END IF;
+  IF (SELECT count(*) FROM tivio.audit_log) <> (SELECT audits FROM m36) THEN
+    RAISE EXCEPTION 'FAIL migration 36 wrote an audit entry with "Infos liefern" off';
+  END IF;
+END $$;
+INSERT INTO tivio.tivio_settings (name, value) VALUES ('serve_series_meta', 'true');
+SQL
+migration_36_body
+cat <<'SQL'
+DO $$
+DECLARE
+  v_entry jsonb;
+BEGIN
+  IF NOT tivio.only_tivio_addon() THEN
+    RAISE EXCEPTION 'FAIL migration 36: rule off with "Infos liefern" on';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.addons WHERE managed_by IS DISTINCT FROM 'tivio') THEN
+    RAISE EXCEPTION 'FAIL migration 36 kept another add-on with "Infos liefern" on';
+  END IF;
+  IF (SELECT string_agg(name, ' ') FROM public.addons
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e1') IS DISTINCT FROM 'Tivio' THEN
+    RAISE EXCEPTION 'FAIL migration 36 removed Tivio''s row';
+  END IF;
+  IF (SELECT count(*) FROM tivio.audit_log) <> (SELECT audits FROM m36) + 1 THEN
+    RAISE EXCEPTION 'FAIL migration 36 did not write one audit entry';
+  END IF;
+  SELECT to_jsonb(l) INTO v_entry FROM tivio.audit_log l ORDER BY id DESC LIMIT 1;
+  IF v_entry->>'actor_kind' <> 'root' OR v_entry->>'action' <> 'integrations.update'
+     OR (v_entry->'details'->>'addons_deleted')::bigint <> (SELECT foreign_rows FROM m36) THEN
+    RAISE EXCEPTION 'FAIL migration 36 audit entry: %', v_entry;
+  END IF;
+END $$;
+SQL
+migration_36_body
+cat <<'SQL'
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM tivio.audit_log) <> (SELECT audits FROM m36) + 1 THEN
+    RAISE EXCEPTION 'FAIL migration 36 run again wrote another audit entry';
+  END IF;
+  IF (SELECT count(*) FROM public.addons
+       WHERE user_id = '00000000-0000-0000-0000-0000000000e1') <> 1 THEN
+    RAISE EXCEPTION 'FAIL migration 36 run again changed the rows';
+  END IF;
+END $$;
+ROLLBACK;
+SQL
+} | psql_admin -q >/dev/null || fail "Kataloge immer mit Infos liefern (migration 36)"
+ok "Kataloge immer mit Infos liefern (migration 36)"
 
 echo "tivio schema checks passed"

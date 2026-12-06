@@ -855,7 +855,11 @@ pub struct Texts {
     /// columns of the differences.
     pub integrations_tabs_label: &'static str,
     pub integrations_tab_access: &'static str,
-    pub integrations_tab_standards: &'static str,
+    /// The tab "Einstellungen" (formerly "Standards für Apps").
+    pub integrations_tab_settings: &'static str,
+    /// The card "Tivio liefert" on it: Tivio's own switches.
+    pub integrations_serves_title: &'static str,
+    pub integrations_serves_intro: &'static str,
     pub integrations_access_hint: &'static str,
     pub integrations_standards_hint: &'static str,
     pub integrations_use_apps_tivio: &'static str,
@@ -873,20 +877,15 @@ pub struct Texts {
     /// Root's switch: the add-on serves its episode lists (`meta`).
     pub tvdb_serve_meta: &'static str,
     pub tvdb_serve_meta_help: &'static str,
-    pub serve_catalogs: &'static str,
-    pub serve_catalogs_help: &'static str,
-    pub serve_catalogs_needs_info: &'static str,
-    /// Next to "Kataloge und Suche liefern": switching on deletes the
+    /// Next to "Infos liefern" while it is off: switching on deletes the
     /// other add-ons ("Nur das Tivio-Add-on").
-    pub serve_catalogs_delete_warning: &'static str,
+    pub serve_meta_delete_warning: &'static str,
     /// The question before switching it on (script and no-script step).
-    pub serve_catalogs_confirm: &'static str,
-    pub serve_catalogs_confirm_yes: &'static str,
+    pub serve_meta_confirm: &'static str,
+    pub serve_meta_confirm_yes: &'static str,
     /// Deleting the other add-ons waited too long for an app's sync.
-    pub serve_catalogs_busy: &'static str,
+    pub serve_meta_busy: &'static str,
     /// Root's switch and language choice for the subtitles (OpenSubtitles v3).
-    pub subtitles_usage: &'static str,
-    pub subtitles_help: &'static str,
     pub serve_subtitles: &'static str,
     pub serve_subtitles_help: &'static str,
     pub subtitle_languages: &'static str,

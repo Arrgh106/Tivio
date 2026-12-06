@@ -171,7 +171,6 @@ async fn setup(test: &str) -> Option<Ctx> {
         .await
         .unwrap();
     set_switch(&pool, tivio::tivio_settings::SERVE_SERIES_META, true).await;
-    set_switch(&pool, tivio::tivio_settings::SERVE_CATALOGS, true).await;
     let (owner, _) = common::create_user(&url).await;
     sqlx::query(
         "INSERT INTO public.addons (user_id, profile_id, url, name, managed_by)
@@ -808,11 +807,11 @@ async fn hint_when_catalogs_are_off() {
         return;
     };
     assert!(!ctx.page().await.contains("data-catalogs-off"));
-    set_switch(&ctx.pool, tivio::tivio_settings::SERVE_CATALOGS, false).await;
+    set_switch(&ctx.pool, tivio::tivio_settings::SERVE_SERIES_META, false).await;
     let html = ctx.page().await;
     assert!(html.contains("data-catalogs-off"), "{html}");
-    assert!(html.contains("Kataloge und Suche liefern"), "{html}");
-    set_switch(&ctx.pool, tivio::tivio_settings::SERVE_CATALOGS, true).await;
+    assert!(html.contains("Infos liefern"), "{html}");
+    set_switch(&ctx.pool, tivio::tivio_settings::SERVE_SERIES_META, true).await;
     ctx.done().await;
 }
 

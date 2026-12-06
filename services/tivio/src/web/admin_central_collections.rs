@@ -1211,7 +1211,7 @@ async fn render(state: &AppState, lang: Lang, root: &super::Root, view: View<'_>
         notice: view.notice,
         error: view.error,
         confirm,
-        catalogs_off: !tivio_settings::enabled(&state.db, tivio_settings::SERVE_CATALOGS).await,
+        catalogs_off: !tivio_settings::enabled(&state.db, tivio_settings::SERVE_SERIES_META).await,
         can_add: count < MAX_COLLECTIONS,
         new_title: form
             .and_then(|f| form_value(f, "newc_title"))

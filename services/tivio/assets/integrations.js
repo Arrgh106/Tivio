@@ -1,4 +1,4 @@
-// Root's page "Integrationen": the closed cards of "Standards für Apps"
+// Root's page "Integrationen": the closed cards of "Einstellungen"
 // show a summary; it follows the values while editing, built as the server
 // builds it: the main switch (the card's first setting) and, while it is
 // on, the chosen language ("an · Deutsch", "aus"). The tabs are tabs.js.

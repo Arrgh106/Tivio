@@ -1,12 +1,11 @@
 //! "Nur das Tivio-Add-on" (part C): Tivio no longer shows or manages
 //! add-ons. No sidebar entry, no overview tile, no count; the old page and
 //! its forms lead to the overview without touching the gateway. While Tivio
-//! serves its catalogs ("Infos liefern" and "Kataloge und Suche liefern"),
-//! the manifest tells the apps they get Tivio's add-on only (the database
-//! keeps every other row away from them, migration 35, checked in
-//! `tests/assert-tivio-schema.sh`). Root switching "Kataloge und Suche
-//! liefern" on deletes every other add-on of every profile, after a
-//! question.
+//! serves its infos ("Infos liefern"; the catalogs come with it), the
+//! manifest tells the apps they get Tivio's add-on only (the database keeps
+//! every other row away from them, migrations 35 and 36, checked in
+//! `tests/assert-tivio-schema.sh`). Root switching "Infos liefern" on
+//! deletes every other add-on of every profile, after a question.
 //!
 //! The switches are global rows, so those tests hold [`LOCK`] and put them
 //! back as they found them.
@@ -21,7 +20,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tivio::session::{self, SessionData, Tokens};
-use tivio::tivio_settings::{SERVE_CATALOGS, SERVE_SERIES_META};
+use tivio::tivio_settings::SERVE_SERIES_META;
 use tivio::{UserId, web};
 use tower::ServiceExt;
 use wiremock::matchers::path;
@@ -217,11 +216,17 @@ async fn set_switch(pool: &PgPool, name: &str, on: bool) {
         .unwrap();
 }
 
-/// `behaviorHints.tivio.only_tivio`: on exactly while "Infos liefern" and
-/// "Kataloge und Suche liefern" are both on, as `tivio.only_tivio_addon()`.
+/// The former switch "Kataloge und Suche liefern" (`serve_catalogs`): a row
+/// a database may still hold (migration 36 deletes it).
+const FORMER_CATALOGS: &str = "serve_catalogs";
+
+/// `behaviorHints.tivio.only_tivio`: on exactly while "Infos liefern" is
+/// on, as `tivio.only_tivio_addon()`; a leftover row of the former catalogs
+/// switch changes nothing. With "Infos liefern" come the `catalog`
+/// resource and the search catalogs.
 #[tokio::test]
-async fn manifest_says_only_tivio_while_catalogs_are_served() {
-    let Some(db_url) = common::db_url("manifest_says_only_tivio_while_catalogs_are_served") else {
+async fn manifest_says_only_tivio_while_infos_are_served() {
+    let Some(db_url) = common::db_url("manifest_says_only_tivio_while_infos_are_served") else {
         return;
     };
     let _turn = LOCK.lock().await;
@@ -232,7 +237,7 @@ async fn manifest_says_only_tivio_while_catalogs_are_served() {
     );
     let before = (
         stored(&pool, SERVE_SERIES_META).await,
-        stored(&pool, SERVE_CATALOGS).await,
+        stored(&pool, FORMER_CATALOGS).await,
     );
     let flag = || async {
         let response = app
@@ -254,21 +259,35 @@ async fn manifest_says_only_tivio_while_catalogs_are_served() {
             .as_bool()
             .unwrap_or_else(|| panic!("{manifest}"));
         assert_eq!(flag, rule, "manifest and database disagree: {manifest}");
+        let catalog = manifest["resources"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("catalog"));
+        assert_eq!(catalog, flag, "{manifest}");
+        let search = manifest["catalogs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "tivio-search");
+        assert_eq!(search, flag, "{manifest}");
         flag
     };
 
     set_switch(&pool, SERVE_SERIES_META, false).await;
     assert!(!flag().await);
-    set_switch(&pool, SERVE_SERIES_META, true).await;
-    set_switch(&pool, SERVE_CATALOGS, false).await;
+    restore(&pool, FORMER_CATALOGS, Some(json!(true))).await;
     assert!(!flag().await);
-    set_switch(&pool, SERVE_CATALOGS, true).await;
+    set_switch(&pool, SERVE_SERIES_META, true).await;
+    assert!(flag().await);
+    restore(&pool, FORMER_CATALOGS, Some(json!(false))).await;
+    assert!(flag().await);
+    restore(&pool, FORMER_CATALOGS, None).await;
     assert!(flag().await);
     set_switch(&pool, SERVE_SERIES_META, false).await;
     assert!(!flag().await);
 
     restore(&pool, SERVE_SERIES_META, before.0).await;
-    restore(&pool, SERVE_CATALOGS, before.1).await;
+    restore(&pool, FORMER_CATALOGS, before.1).await;
 }
 
 const INTEGRATIONS: &str = "/manage/verwaltung/integrationen";
@@ -313,23 +332,21 @@ fn encode(fields: &[(String, String)]) -> String {
     form.finish()
 }
 
-/// Root's integrations page: the warning next to the switch; saving it on
-/// asks first (nothing changes without the answer), the answer deletes
-/// every other add-on of every profile in the same save, audited with the
-/// number; the Tivio rows stay. Off again restores nothing.
+/// Root's integrations page: the warning next to "Infos liefern" (tab
+/// "Einstellungen"); saving it on asks first (nothing changes without the
+/// answer), the answer deletes every other add-on of every profile in the
+/// same save, audited with the number; the Tivio rows stay. Off again
+/// (saved on the page) restores nothing.
 #[tokio::test]
-async fn switching_catalogs_on_deletes_the_other_addons_after_a_question() {
+async fn switching_info_on_deletes_the_other_addons_after_a_question() {
     let Some(db_url) =
-        common::db_url("switching_catalogs_on_deletes_the_other_addons_after_a_question")
+        common::db_url("switching_info_on_deletes_the_other_addons_after_a_question")
     else {
         return;
     };
     let _turn = LOCK.lock().await;
     let pool = common::pool(&db_url).await;
-    let before = (
-        stored(&pool, SERVE_SERIES_META).await,
-        stored(&pool, SERVE_CATALOGS).await,
-    );
+    let before = stored(&pool, SERVE_SERIES_META).await;
     set_switch(&pool, SERVE_SERIES_META, false).await;
     let gotrue = MockServer::start().await;
     let app = tivio::app(common::state(&db_url, &gotrue.uri()).await, web::routes());
@@ -372,9 +389,7 @@ async fn switching_catalogs_on_deletes_the_other_addons_after_a_question() {
             .unwrap()
     };
     let switched_on = |mut form: Vec<(String, String)>| {
-        for name in [SERVE_SERIES_META, SERVE_CATALOGS] {
-            form.push((format!("f:{name}"), "1".to_owned()));
-        }
+        form.push((format!("f:{SERVE_SERIES_META}"), "1".to_owned()));
         form
     };
 
@@ -384,17 +399,18 @@ async fn switching_catalogs_on_deletes_the_other_addons_after_a_question() {
         html.contains("Beim Einschalten werden alle anderen Add-ons aller Profile gelöscht."),
         "{html}"
     );
-    // The help names everything the switch delivers, and the deletion.
+    // The help names everything the switch delivers, catalogs included.
     assert!(
         html.contains(concat!(
-            "Tivio liefert den Apps die Reihen der Startseite, die Suche nach Filmen und ",
-            "Serien und Tivios Sammlungen (Daten von TMDB) und ist dann ihr einziges ",
-            "Add-on: Beim Einschalten werden alle anderen Add-ons aller Profile gelöscht."
+            "dazu die Reihen der Startseite, die Suche und Tivios Sammlungen ",
+            "(Daten von TMDB). Tivio ist dann das einzige Add-on der Apps."
         )),
         "{html}"
     );
+    assert!(!html.contains("Kataloge und Suche liefern"), "{html}");
+    assert!(!html.contains("serve_catalogs"), "{html}");
     assert!(
-        html.contains(r#"data-confirm-switch="f:serve_catalogs" data-confirm-was-on="0""#),
+        html.contains(r#"data-confirm-switch="f:serve_series_meta" data-confirm-was-on="0""#),
         "{html}"
     );
 
@@ -402,9 +418,10 @@ async fn switching_catalogs_on_deletes_the_other_addons_after_a_question() {
     let form = switched_on(common::browser_form(&html));
     let (status, html, _) = send(post(form)).await;
     assert_eq!(status, StatusCode::OK, "{html}");
-    assert!(html.contains("data-catalogs-confirm"), "{html}");
+    assert!(html.contains("data-info-confirm"), "{html}");
+    assert!(html.contains("„Infos liefern“ einschalten?"), "{html}");
     assert!(html.contains(r#"name="confirmed" value="1""#), "{html}");
-    assert!(!tivio::tivio_settings::enabled(&pool, SERVE_CATALOGS).await);
+    assert!(!tivio::tivio_settings::enabled(&pool, SERVE_SERIES_META).await);
     assert_eq!(
         addon_names(&pool, user).await,
         ["Tivio", "Catalog", "Other"]
@@ -421,8 +438,8 @@ async fn switching_catalogs_on_deletes_the_other_addons_after_a_question() {
     holder.rollback().await.unwrap();
     assert_eq!(status, StatusCode::CONFLICT, "{busy}");
     assert!(busy.contains("synchronisiert eine App"), "{busy}");
-    assert!(busy.contains("data-catalogs-confirm"), "{busy}");
-    assert!(!tivio::tivio_settings::enabled(&pool, SERVE_CATALOGS).await);
+    assert!(busy.contains("data-info-confirm"), "{busy}");
+    assert!(!tivio::tivio_settings::enabled(&pool, SERVE_SERIES_META).await);
     assert_eq!(
         addon_names(&pool, user).await,
         ["Tivio", "Catalog", "Other"]
@@ -435,7 +452,7 @@ async fn switching_catalogs_on_deletes_the_other_addons_after_a_question() {
         location.as_deref(),
         Some(&*format!("{INTEGRATIONS}?ergebnis=tivio"))
     );
-    assert!(tivio::tivio_settings::enabled(&pool, SERVE_CATALOGS).await);
+    assert!(tivio::tivio_settings::enabled(&pool, SERVE_SERIES_META).await);
     // Profile 2 had no Tivio row (no sources): it got one in the same save,
     // profile 1's row (seeded without a key) a working key.
     assert_eq!(addon_names(&pool, user).await, ["Tivio", "Tivio"]);
@@ -479,21 +496,31 @@ async fn switching_catalogs_on_deletes_the_other_addons_after_a_question() {
         "{details}"
     );
     assert_eq!(
-        details["tivio_settings"][SERVE_CATALOGS],
+        details["tivio_settings"][SERVE_SERIES_META],
         json!(true),
         "{details}"
     );
 
-    // Already on: saving asks nothing and deletes nothing more.
+    // Already on: saving asks nothing and deletes nothing more; the
+    // warning is gone.
     let (_, html, _) = send(get()).await;
     assert!(html.contains(r#"data-confirm-was-on="1""#), "{html}");
+    assert!(
+        !html.contains("Beim Einschalten werden alle anderen Add-ons aller Profile gelöscht."),
+        "{html}"
+    );
 
-    // Off again: nothing comes back.
-    set_switch(&pool, SERVE_SERIES_META, false).await;
+    // Off again, saved on the page without a question: nothing comes back.
+    let off: Vec<(String, String)> = common::browser_form(&html)
+        .into_iter()
+        .filter(|(n, _)| *n != format!("f:{SERVE_SERIES_META}"))
+        .collect();
+    let (status, html, _) = send(post(off)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{html}");
+    assert!(!tivio::tivio_settings::enabled(&pool, SERVE_SERIES_META).await);
     assert_eq!(addon_names(&pool, user).await, ["Tivio", "Tivio"]);
 
-    restore(&pool, SERVE_SERIES_META, before.0).await;
-    restore(&pool, SERVE_CATALOGS, before.1).await;
+    restore(&pool, SERVE_SERIES_META, before).await;
 }
 
 async fn add_profile(db_url: &str, user: UserId, profile: i32) {
@@ -539,10 +566,7 @@ async fn every_profile_has_the_tivio_addon_while_it_is_the_only_one() {
     };
     let _turn = LOCK.lock().await;
     let pool = common::pool(&db_url).await;
-    let before = (
-        stored(&pool, SERVE_SERIES_META).await,
-        stored(&pool, SERVE_CATALOGS).await,
-    );
+    let before = stored(&pool, SERVE_SERIES_META).await;
     let state = common::state(&db_url, "http://127.0.0.1:9").await;
     let public_url = state.config.public_url.clone();
     let app = tivio::app(state, Router::new());
@@ -560,15 +584,15 @@ async fn every_profile_has_the_tivio_addon_while_it_is_the_only_one() {
     };
 
     // Rule off: the round adds nothing.
-    set_switch(&pool, SERVE_SERIES_META, true).await;
-    set_switch(&pool, SERVE_CATALOGS, false).await;
+    set_switch(&pool, SERVE_SERIES_META, false).await;
     tivio::addon_rows::ensure_all_rows(&pool, &public_url)
         .await
         .unwrap();
     assert!(rows(pool.clone()).await.is_empty());
 
-    // Rule on: profile 1 (without a profiles row) and profile 3 get theirs.
-    set_switch(&pool, SERVE_CATALOGS, true).await;
+    // Rule on ("Infos liefern"): profile 1 (without a profiles row) and
+    // profile 3 get theirs.
+    set_switch(&pool, SERVE_SERIES_META, true).await;
     let added = tivio::addon_rows::ensure_all_rows(&pool, &public_url)
         .await
         .unwrap();
@@ -620,12 +644,11 @@ async fn every_profile_has_the_tivio_addon_while_it_is_the_only_one() {
     }
 
     // Rule off again: the next sync of a profile without sources removes it.
-    set_switch(&pool, SERVE_CATALOGS, false).await;
+    set_switch(&pool, SERVE_SERIES_META, false).await;
     tivio::addon_rows::sync_profile_addon(&pool, &public_url, p3)
         .await
         .unwrap();
     assert_eq!(rows(pool.clone()).await, [1, 2]);
 
-    restore(&pool, SERVE_SERIES_META, before.0).await;
-    restore(&pool, SERVE_CATALOGS, before.1).await;
+    restore(&pool, SERVE_SERIES_META, before).await;
 }

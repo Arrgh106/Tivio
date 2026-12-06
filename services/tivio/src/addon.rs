@@ -175,27 +175,26 @@ fn limited(key: &str, known: bool, cost: u32) -> Option<Response> {
 /// TVDB, `meta` answers 404). The `meta` resource only while Root's switch
 /// [`crate::tivio_settings::SERVE_SERIES_META`] is on (default off: apps
 /// not yet updated keep their own episode lists); the stream ids `tvdb:…`
-/// are accepted either way. `behaviorHints.tivio.only_tivio`: whether the
-/// apps get Tivio's add-on only (see [`crate::tivio_settings::SERVE_CATALOGS`]).
+/// are accepted either way. With it come the `catalog` resource and the
+/// catalogs (rows, search, collections). `behaviorHints.tivio.only_tivio`:
+/// whether the apps get Tivio's add-on only, also exactly while that switch
+/// is on (see [`crate::tivio_settings::SERVE_SERIES_META`]).
 async fn manifest(State(state): State<AppState>) -> Json<Value> {
     let mut resources = vec![json!("stream")];
     let mut catalogs = Vec::new();
     // "Nur das Tivio-Add-on": the same rule as `tivio.only_tivio_addon()`
-    // (migration 35), so apps hide their add-on management exactly while
+    // (migration 36), so apps hide their add-on management exactly while
     // they see no other add-on.
-    let mut only_tivio = false;
-    if serve_meta(&state).await {
+    let only_tivio = serve_meta(&state).await;
+    if only_tivio {
         resources.push(json!({
             "name": "meta",
             "types": ["movie", "series"],
             "idPrefixes": ["tt", "tmdb:", "tvdb:"],
         }));
-        if serve_catalogs(&state).await {
-            only_tivio = true;
-            resources.push(json!("catalog"));
-            let lang = crate::tmdb_discover::central_language(&state).await;
-            catalogs = crate::catalog::manifest_catalogs(&state, &lang).await;
-        }
+        resources.push(json!("catalog"));
+        let lang = crate::tmdb_discover::central_language(&state).await;
+        catalogs = crate::catalog::manifest_catalogs(&state, &lang).await;
     }
     if serve_subtitles(&state).await {
         resources.push(json!({
@@ -275,11 +274,6 @@ async fn subtitles(
     Json(crate::subtitles::list(&state, &kind, &upstream, &extra, &langs).await).into_response()
 }
 
-/// Root's switch "Kataloge und Suche liefern" (only with the info switch).
-async fn serve_catalogs(state: &AppState) -> bool {
-    crate::tivio_settings::enabled(&state.db, crate::tivio_settings::SERVE_CATALOGS).await
-}
-
 /// `catalog` (`/catalog/{type}/{id}.json` or `.../{extra}.json`, extra as
 /// Stremio writes it: `search=...&skip=...`). Always `200` with
 /// `{"metas": [...]}`: an unknown key, a locked account, a switch that is
@@ -317,7 +311,6 @@ async fn catalog(State(state): State<AppState>, params: axum::extract::RawPathPa
         .and_then(|f| f.parse::<uuid::Uuid>().ok());
     if (id != crate::catalog::SEARCH_ID && row_id.is_none() && folder_id.is_none())
         || !serve_meta(&state).await
-        || !serve_catalogs(&state).await
     {
         return Json(crate::catalog::empty()).into_response();
     }

@@ -152,11 +152,8 @@ async fn setup(test: &str) -> Option<Ctx> {
         .unwrap();
     reset_rows(&pool).await;
     let mut conn = pool.acquire().await.unwrap();
-    // Catalogs need the info switch.
+    // The catalogs come with the info switch.
     tivio::tivio_settings::set_in(&mut conn, tivio::tivio_settings::SERVE_SERIES_META, true)
-        .await
-        .unwrap();
-    tivio::tivio_settings::set_in(&mut conn, tivio::tivio_settings::SERVE_CATALOGS, true)
         .await
         .unwrap();
     drop(conn);

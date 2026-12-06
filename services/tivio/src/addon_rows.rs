@@ -3,7 +3,8 @@
 //! Every profile with at least one assigned source, or with the right to
 //! request while Radarr or Sonarr is completely set up
 //! ([`crate::db::requests`]), gets one row; while Tivio's add-on is the only
-//! one ("Nur das Tivio-Add-on", `tivio.only_tivio_addon()`, migration 35)
+//! one ("Nur das Tivio-Add-on", `tivio.only_tivio_addon()`, migrations 35
+//! and 36: while "Infos liefern" is on)
 //! every profile of every account gets it ([`ensure_all_rows`]), also
 //! without sources: Tivio then delivers its infos, catalogs, search,
 //! collections and subtitles, the streams simply stay empty. The row is
@@ -28,8 +29,8 @@ fn manifest_url(public_url: &str, key: &str) -> String {
 
 /// Deletes every add-on row that is not Tivio's own (`managed_by` other
 /// than `tivio`), of every profile of every account, inside the caller's
-/// transaction; returns how many. Called when Root switches "Kataloge und
-/// Suche liefern" on ("Nur das Tivio-Add-on", migration 35): from then on
+/// transaction; returns how many. Called when Root switches "Infos
+/// liefern" on ("Nur das Tivio-Add-on", migration 36): from then on
 /// the apps cannot add any again while the switch stays on. Locks the table
 /// against app pushes first (`SHARE ROW EXCLUSIVE`; `sync_push_addons` takes
 /// `ROW EXCLUSIVE` before it checks the switch), so a push running now
@@ -154,8 +155,7 @@ pub async fn sync_profile_addon_in(
 }
 
 /// Whether Tivio's add-on is the only one now (`tivio.only_tivio_addon()`:
-/// "Infos liefern" and "Kataloge und Suche liefern" both on, as the
-/// caller's transaction sees them).
+/// "Infos liefern" on, as the caller's transaction sees it).
 pub async fn only_tivio_in(conn: &mut PgConnection) -> Result<bool, Error> {
     Ok(sqlx::query_scalar("SELECT tivio.only_tivio_addon()")
         .fetch_one(&mut *conn)
@@ -201,7 +201,7 @@ async fn profiles_without_row(conn: &mut PgConnection) -> Result<Vec<ProfileRef>
 /// profile of every account that lacks it its managed row (and key),
 /// inside the caller's transaction; returns how many profiles got one.
 /// Nothing while the rule is off. Called right after
-/// [`delete_foreign_in`] when Root switches the catalogs on.
+/// [`delete_foreign_in`] when Root switches "Infos liefern" on.
 pub async fn ensure_all_rows_in(conn: &mut PgConnection, public_url: &str) -> Result<usize, Error> {
     if !only_tivio_in(conn).await? {
         return Ok(0);

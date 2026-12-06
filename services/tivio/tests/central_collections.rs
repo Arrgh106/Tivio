@@ -92,7 +92,6 @@ async fn setup(test: &str, tmdb: &MockServer) -> Option<Setup> {
         .await
         .unwrap();
     set_switch(&pool, tivio::tivio_settings::SERVE_SERIES_META, true).await;
-    set_switch(&pool, tivio::tivio_settings::SERVE_CATALOGS, true).await;
     for id in [880101_i64, 880102, 880103] {
         sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb = $1")
             .bind(id)
@@ -401,8 +400,8 @@ async fn inactive_collection_not_in_manifest() {
     let (status, body) = get(&s.app, folder_uri(&s, later, "")).await;
     assert_eq!((status, body), (StatusCode::OK, json!({"metas": []})));
     assert_eq!(tmdb.received_requests().await.unwrap().len(), asked);
-    // With the catalogs switch off no folder is listed.
-    set_switch(&s.pool, tivio::tivio_settings::SERVE_CATALOGS, false).await;
+    // With "Infos liefern" off no folder is listed.
+    set_switch(&s.pool, tivio::tivio_settings::SERVE_SERIES_META, false).await;
     let m = manifest(&s).await;
     assert!(
         !ids(&m).iter().any(|id| id.starts_with("tivio-coll-")),

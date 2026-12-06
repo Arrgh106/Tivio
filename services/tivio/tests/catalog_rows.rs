@@ -96,7 +96,6 @@ async fn setup(test: &str, tmdb: &MockServer) -> Option<Setup> {
         .await
         .unwrap();
     set_switch(&pool, tivio::tivio_settings::SERVE_SERIES_META, true).await;
-    set_switch(&pool, tivio::tivio_settings::SERVE_CATALOGS, true).await;
     for id in [880101_i64, 880102, 880103] {
         sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb = $1")
             .bind(id)
@@ -341,8 +340,8 @@ async fn disabled_row_not_in_manifest() {
             .iter()
             .any(|r| r.url.path().contains("popular"))
     );
-    // Catalogs off: no rows at all.
-    set_switch(&s.pool, tivio::tivio_settings::SERVE_CATALOGS, false).await;
+    // "Infos liefern" off: no rows at all.
+    set_switch(&s.pool, tivio::tivio_settings::SERVE_SERIES_META, false).await;
     assert_eq!(manifest(&s).await["catalogs"], json!([]));
     let (_, body) = get(&s.app, row_uri(&s, "movie-trending", "")).await;
     assert_eq!(body, json!({"metas": []}));
@@ -989,11 +988,11 @@ async fn warm_up_at_start_only_while_catalogs_are_served() {
         .execute(&s.pool)
         .await
         .unwrap();
-    set_switch(&s.pool, tivio::tivio_settings::SERVE_CATALOGS, false).await;
+    set_switch(&s.pool, tivio::tivio_settings::SERVE_SERIES_META, false).await;
     let state = state_for(test, &tmdb).await;
     assert!(!tivio::catalog::warm_up_at_start(state.clone()).await);
     assert!(tmdb.received_requests().await.unwrap().is_empty());
-    set_switch(&s.pool, tivio::tivio_settings::SERVE_CATALOGS, true).await;
+    set_switch(&s.pool, tivio::tivio_settings::SERVE_SERIES_META, true).await;
     assert!(tivio::catalog::warm_up_at_start(state).await);
     let reqs = tmdb.received_requests().await.unwrap();
     assert_eq!(count(reqs.clone(), "/3/movie/popular"), 5);
@@ -1089,7 +1088,7 @@ async fn manifest_keeps_last_known_genre_options() {
     set_central_language(&s.pool, None).await;
 }
 
-/// Catalogs off (info on): the manifest and every catalog route answer
+/// "Infos liefern" off: the manifest and every catalog route answer
 /// without a single TMDB request.
 #[tokio::test]
 async fn catalogs_off_asks_tmdb_nothing() {
@@ -1098,7 +1097,7 @@ async fn catalogs_off_asks_tmdb_nothing() {
     let Some(s) = setup("catalogs_off_asks_tmdb_nothing", &tmdb).await else {
         return;
     };
-    set_switch(&s.pool, tivio::tivio_settings::SERVE_CATALOGS, false).await;
+    set_switch(&s.pool, tivio::tivio_settings::SERVE_SERIES_META, false).await;
     let m = manifest(&s).await;
     assert_eq!(m["catalogs"], json!([]));
     for uri in [

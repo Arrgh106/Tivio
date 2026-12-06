@@ -305,14 +305,14 @@ fn unescape(text: &str) -> String {
         .replace("&gt;", ">")
 }
 
-/// Turns "Kataloge und Suche liefern" off, so "Nur das Tivio-Add-on"
-/// (`tivio.only_tivio_addon()`) does not hold: for tests of the managed
-/// add-on rows' usual behaviour (a profile without sources has none),
-/// which another test binary may have left switched on.
+/// Turns "Infos liefern" off, so "Nur das Tivio-Add-on"
+/// (`tivio.only_tivio_addon()`, migration 36) does not hold: for tests of
+/// the managed add-on rows' usual behaviour (a profile without sources has
+/// none), which another test binary may have left switched on.
 pub async fn only_tivio_off(db_url: &str) {
     let pool = pool(db_url).await;
     let mut conn = pool.acquire().await.expect("connection");
-    tivio::tivio_settings::set_in(&mut conn, tivio::tivio_settings::SERVE_CATALOGS, false)
+    tivio::tivio_settings::set_in(&mut conn, tivio::tivio_settings::SERVE_SERIES_META, false)
         .await
-        .expect("switch catalogs off");
+        .expect("switch infos off");
 }

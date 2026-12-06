@@ -9,18 +9,15 @@ use sqlx::{PgConnection, PgPool};
 /// otherwise switch to Tivio's lists on deploy. Root turns it on on the
 /// Integrationen page once the apps are updated.
 ///
-/// Since Teil C the switch covers movies and series ("Infos liefern").
-pub const SERVE_SERIES_META: &str = "serve_series_meta";
-
-/// The add-on serves catalogs and search. Only effective while
-/// [`SERVE_SERIES_META`] is on; switching that off switches this off too
-/// ([`set_in`]).
+/// Since Teil C the switch covers movies and series ("Infos liefern"), and
+/// with it the add-on also serves its catalogs, search and collections
+/// (they need the infos; their own switch is gone, migration 36).
 ///
-/// While both are on, the apps get Tivio's add-on only ("Nur das
-/// Tivio-Add-on", migration 35: `tivio.only_tivio_addon()` hides every
-/// other add-on row from them and ignores their add-on writes; the
+/// While it is on, the apps get Tivio's add-on only ("Nur das
+/// Tivio-Add-on", migrations 35 and 36: `tivio.only_tivio_addon()` hides
+/// every other add-on row from them and ignores their add-on writes; the
 /// manifest says so in `behaviorHints.tivio.only_tivio`).
-pub const SERVE_CATALOGS: &str = "serve_catalogs";
+pub const SERVE_SERIES_META: &str = "serve_series_meta";
 
 /// The add-on serves subtitles ([`crate::subtitles`]); independent of the
 /// other switches.
@@ -88,16 +85,7 @@ pub async fn set_subtitle_languages_in(
 }
 
 /// Sets the switch `name`, in the caller's transaction or connection.
-/// Switching [`SERVE_SERIES_META`] off switches [`SERVE_CATALOGS`] off too.
 pub async fn set_in(conn: &mut PgConnection, name: &str, on: bool) -> Result<(), sqlx::Error> {
-    write(&mut *conn, name, on).await?;
-    if name == SERVE_SERIES_META && !on {
-        write(conn, SERVE_CATALOGS, false).await?;
-    }
-    Ok(())
-}
-
-async fn write(conn: &mut PgConnection, name: &str, on: bool) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO tivio.tivio_settings (name, value) VALUES ($1, $2)
          ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated_at = now()",

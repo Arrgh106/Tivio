@@ -970,12 +970,22 @@ async fn shows_brand_headers() {
 /// logo inline.
 const TVDB_HEAD: &str = r#"<h3 class="settings-group-title settings-group-brand"><span class="sr-only">TVDB</span><svg xmlns="http://www.w3.org/2000/svg" class="service-logo" aria-hidden="true" focusable="false" viewBox="0 0 100 54">"#;
 
-/// The TVDB card: from its heading to the end of the page's form.
+/// The TVDB card: from its heading to the end of the tab "Zugänge" (it is
+/// the last row there).
 fn tvdb_card(html: &str) -> &str {
     let start = html
         .find(TVDB_HEAD)
         .unwrap_or_else(|| panic!("TVDB card missing: {html}"));
-    let end = start + html[start..].find("</form>").unwrap();
+    let end = start + html[start..].find("</section>").unwrap();
+    &html[start..end]
+}
+
+/// The card "Tivio liefert" on the tab "Einstellungen".
+fn serves_card(html: &str) -> &str {
+    let start = html
+        .find("data-tivio-serves")
+        .unwrap_or_else(|| panic!("card \"Tivio liefert\" missing: {html}"));
+    let end = start + html[start..].find("</section>").unwrap();
     &html[start..end]
 }
 
@@ -1073,7 +1083,7 @@ async fn tvdb_key_saved_sealed_and_never_rendered() {
     let (_, html, _) = send(&ctx.app, ctx.root.get(&location)).await;
     assert!(html.contains("data-own-keys-saved"), "{html}");
     assert!(
-        html.contains("TVDB-Einstellungen gespeichert (nur Tivio)."),
+        html.contains("Tivios eigene Zugänge und Einstellungen gespeichert (nur Tivio)."),
         "{html}"
     );
     assert!(!html.contains("data-integrations-saved"), "{html}");
@@ -1388,7 +1398,7 @@ fn part_of<'a>(html: &'a str, id: &str) -> &'a str {
     &html[start..end]
 }
 
-/// The summaries of the cards on the tab "Standards für Apps", in order.
+/// The summaries of the cards on the tab "Einstellungen", in order.
 fn summaries(html: &str) -> Vec<String> {
     html.split("data-int-summary>")
         .skip(1)
@@ -1404,14 +1414,20 @@ async fn page_has_three_tabs_with_anchors() {
     let html = ctx.page().await;
     let tabs = tab_bar(&html);
     // Three links to the parts, in this order; the parts in the same order.
+    // "Einstellungen" was "Standards für Apps": its old anchor is an alias.
     let mut last_tab = 0;
     let mut last_part = 0;
-    for (id, label) in [
-        ("zugaenge", "Zugänge"),
-        ("standards", "Standards für Apps"),
-        ("abweichungen", "Abweichungen"),
+    for (id, attrs, label) in [
+        ("zugaenge", "", "Zugänge"),
+        (
+            "einstellungen",
+            r#" data-tab-alias="standards""#,
+            "Einstellungen",
+        ),
+        ("abweichungen", "", "Abweichungen"),
     ] {
-        let link = format!(r##"<a href="#{id}" class="settings-tab" data-tab="{id}">{label}"##);
+        let link =
+            format!(r##"<a href="#{id}" class="settings-tab" data-tab="{id}"{attrs}>{label}"##);
         let at = tabs.find(&link).unwrap_or_else(|| panic!("{link}: {tabs}"));
         assert!(at >= last_tab, "{tabs}");
         last_tab = at;
@@ -1419,8 +1435,10 @@ async fn page_has_three_tabs_with_anchors() {
         assert!(part > last_part, "{id}");
         last_part = part;
     }
-    // The keys on "Zugänge" (TVDB last), the values on "Standards"; both in
-    // the one form, the differences after it (they have their own forms).
+    assert!(!tabs.contains("Standards für Apps"), "{tabs}");
+    // The keys on "Zugänge" (TVDB last), the values on "Einstellungen";
+    // both in the one form, the differences after it (they have their own
+    // forms).
     let access = part_of(&html, "zugaenge");
     for key in [
         "tmdb",
@@ -1440,24 +1458,41 @@ async fn page_has_three_tabs_with_anchors() {
         );
     }
     assert!(access.find(">IntroDB</h3>").unwrap() < access.find(TVDB_HEAD).unwrap());
-    // No standard for apps there; only Tivio's own switches (TVDB card).
-    // The subtitles card has the switch and the language boxes (22).
-    assert_eq!(access.matches(r#"name="f:"#).count(), 25, "{access}");
-    assert!(access.contains(r#"name="f:serve_subtitles""#), "{access}");
+    // Only credentials there: no setting, no switch, no subtitles row.
+    assert_eq!(access.matches(r#"name="f:"#).count(), 0, "{access}");
+    assert!(!access.contains(r#"class="switch""#), "{access}");
+    assert!(!access.contains("OpenSubtitles"), "{access}");
+    // "Einstellungen": first the card "Tivio liefert" with Tivio's own
+    // switches and the language boxes (22), then the integrations' standards.
+    let settings = part_of(&html, "einstellungen");
     assert!(
-        access.contains(r#"name="f:subtitle_languages""#),
-        "{access}"
+        settings.starts_with(r#"<section id="einstellungen""#),
+        "{settings}"
     );
-    assert!(access.contains(r#"name="f:serve_series_meta""#), "{access}");
-    assert!(access.contains(r#"name="f:serve_catalogs""#), "{access}");
-    let standards = part_of(&html, "standards");
-    assert!(standards.contains(r#"name="f:tmdb_enabled""#));
-    assert!(standards.contains(r#"name="f:animeskip_enabled""#));
-    assert!(!standards.contains(r#"name="k:"#), "{standards}");
+    assert!(
+        settings.contains(r#"<span id="standards" class="tab-alias" aria-hidden="true"></span>"#),
+        "{settings}"
+    );
+    let serves = serves_card(&html);
+    assert!(serves.contains(">Tivio liefert</h3>"), "{serves}");
+    assert_eq!(serves.matches(r#"name="f:"#).count(), 24, "{serves}");
+    for name in ["serve_series_meta", "serve_subtitles", "subtitle_languages"] {
+        assert!(serves.contains(&format!(r#"name="f:{name}""#)), "{name}");
+    }
+    assert!(
+        settings.find("data-tivio-serves").unwrap()
+            < settings.find(r#"name="f:tmdb_enabled""#).unwrap()
+    );
+    assert!(settings.contains(r#"name="f:animeskip_enabled""#));
+    assert!(!settings.contains(r#"name="k:"#), "{settings}");
+    // The former switch "Kataloge und Suche liefern" is gone.
+    assert!(!html.contains("serve_catalogs"), "{html}");
+    assert!(!html.contains("Kataloge und Suche"), "{html}");
     let form = &html[html.find(r#"<form id="settings-form""#).unwrap()..];
     let form = &form[..form.find("</form>").unwrap()];
     assert!(
-        form.contains(r#"<section id="zugaenge""#) && form.contains(r#"<section id="standards""#)
+        form.contains(r#"<section id="zugaenge""#)
+            && form.contains(r#"<section id="einstellungen""#)
     );
     assert!(!form.contains(r#"<section id="abweichungen""#));
     // Usage of each key.
@@ -1468,7 +1503,7 @@ async fn page_has_three_tabs_with_anchors() {
     // summaries.
     for script in ["tabs.js", "integrations.js"] {
         assert!(html.contains(&format!("/{script}?v=")), "{html}");
-        let (status, _, _) = send(
+        let (status, body, _) = send(
             &ctx.app,
             Request::get(format!(
                 "/manage/static/{}/{script}",
@@ -1479,6 +1514,10 @@ async fn page_has_three_tabs_with_anchors() {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{script}");
+        if script == "tabs.js" {
+            // Old links (#standards) open the renamed tab.
+            assert!(body.contains("data-tab-alias"), "{body}");
+        }
     }
     // No profile differs: no badge.
     assert!(!tabs.contains("data-deviation-count"), "{tabs}");
@@ -1493,9 +1532,11 @@ async fn page_has_three_tabs_with_anchors() {
     )
     .await;
     let tabs = tab_bar(&en);
-    for label in [">Access<", ">Defaults for apps<", ">Differences<"] {
+    for label in [">Access<", ">Settings<", ">Differences<"] {
         assert!(tabs.contains(label), "{label}: {tabs}");
     }
+    assert!(serves_card(&en).contains(">Tivio serves</h3>"), "{en}");
+    assert!(!en.contains("catalogs and search"), "{en}");
     ctx.done().await;
 }
 
@@ -1586,7 +1627,7 @@ async fn sub_settings_follow_their_main_switch() {
         );
     }
     // The sub-switches are a grid; the main switch and the language not.
-    let standards = part_of(&html, "standards");
+    let standards = part_of(&html, "einstellungen");
     assert_eq!(
         standards.matches("settings-rows int-switch-grid").count(),
         3
@@ -2159,14 +2200,16 @@ async fn addon_meta_state(app: &Router) -> (Value, StatusCode) {
 
 /// "Infos liefern": off by default (no `meta` resource, no
 /// meta, streams by `tvdb:` ids still accepted); Root turns it on in the
-/// TVDB card, the save is audited, the manifest offers `meta` again.
+/// card "Tivio liefert" (tab "Einstellungen"), after the question about
+/// deleting the other add-ons; the save is audited, the manifest offers
+/// `meta` and the catalogs again. Off again: no question.
 #[tokio::test]
 async fn serve_meta_switch_default_off() {
     let Some(ctx) = setup("serve_meta_switch_default_off").await else {
         return;
     };
     const SWITCH: &str = "serve_series_meta";
-    sqlx::query("DELETE FROM tivio.tivio_settings WHERE name IN ($1, 'serve_catalogs')")
+    sqlx::query("DELETE FROM tivio.tivio_settings WHERE name = $1")
         .bind(SWITCH)
         .execute(&ctx.pool)
         .await
@@ -2176,26 +2219,47 @@ async fn serve_meta_switch_default_off() {
     assert_eq!(meta, StatusCode::NOT_FOUND);
 
     let html = ctx.page().await;
-    let card = tvdb_card(&html);
+    let card = serves_card(&html);
     assert!(card.contains("Infos liefern"), "{card}");
     assert!(
         card.contains("Erst einschalten, wenn alle Apps aktualisiert sind"),
         "{card}"
     );
+    assert!(
+        card.contains("Beim Einschalten werden alle anderen Add-ons aller Profile gelöscht."),
+        "{card}"
+    );
+    assert!(!tvdb_card(&html).contains("Infos liefern"), "{html}");
     assert!(!switched_on(&html, SWITCH));
 
-    let (status, _, location) = ctx.save(&[(&format!("f:{SWITCH}"), "1")]).await;
+    // Without the answer: the question, nothing saved.
+    let before = ctx.audit().await.len();
+    let (status, body, _) = ctx.save(&[(&format!("f:{SWITCH}"), "1")]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("data-info-confirm"), "{body}");
+    assert!(!tivio::tivio_settings::enabled(&ctx.pool, SWITCH).await);
+    assert_eq!(ctx.audit().await.len(), before);
+
+    let (status, _, location) = ctx
+        .save(&[(&format!("f:{SWITCH}"), "1"), ("confirmed", "1")])
+        .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(
         location.as_deref(),
         Some(&*format!("{PAGE}?ergebnis=tivio"))
     );
     assert!(tivio::tivio_settings::enabled(&ctx.pool, SWITCH).await);
-    assert!(switched_on(&ctx.page().await, SWITCH));
+    let html = ctx.page().await;
+    assert!(switched_on(&html, SWITCH));
+    // On: the warning is gone.
+    assert!(
+        !serves_card(&html).contains("Beim Einschalten werden"),
+        "{html}"
+    );
     let (resources, _) = addon_meta_state(&ctx.app).await;
     assert_eq!(
         resources,
-        json!(["stream", {"name": "meta", "types": ["movie", "series"], "idPrefixes": ["tt", "tmdb:", "tvdb:"]}])
+        json!(["stream", {"name": "meta", "types": ["movie", "series"], "idPrefixes": ["tt", "tmdb:", "tvdb:"]}, "catalog"])
     );
     let audit = ctx.audit().await;
     let last = audit
@@ -2203,6 +2267,7 @@ async fn serve_meta_switch_default_off() {
         .rfind(|(a, _, _)| a == "integrations.update")
         .unwrap();
     assert_eq!(last.2["tivio_settings"], json!({SWITCH: true}), "{audit:?}");
+    assert!(last.2["addons_deleted"].is_u64(), "{audit:?}");
 
     // Unchanged: nothing written; off again.
     let before = ctx.audit().await.len();
@@ -2223,110 +2288,7 @@ async fn serve_meta_switch_default_off() {
     ctx.done().await;
 }
 
-/// Whether the switch of setting `id` is rendered disabled.
-fn switch_disabled(html: &str, id: &str) -> bool {
-    let row = row_of(html, id);
-    let tag = row
-        .split("<input ")
-        .skip(1)
-        .filter_map(|tag| tag.find('>').map(|end| &tag[..end]))
-        .find(|tag| tag.contains(r#"class="switch""#))
-        .unwrap_or_else(|| panic!("{id}: no switch: {row}"));
-    tag.contains(" disabled ")
-}
-
-async fn set_switch(ctx: &Ctx, name: &str, on: bool) {
-    let mut conn = ctx.pool.acquire().await.unwrap();
-    tivio::tivio_settings::set_in(&mut conn, name, on)
-        .await
-        .unwrap();
-}
-
-/// "Kataloge und Suche liefern" only goes on with "Infos liefern": the
-/// toggle is disabled (and shown off) while that is off, even without
-/// script; a save that sets it anyway is refused and nothing is saved.
-#[tokio::test]
-async fn catalogs_need_info_switch() {
-    let Some(ctx) = setup("catalogs_need_info_switch").await else {
-        return;
-    };
-    const INFO: &str = "serve_series_meta";
-    const CATALOGS: &str = "serve_catalogs";
-    set_switch(&ctx, INFO, false).await;
-    set_switch(&ctx, CATALOGS, false).await;
-    let html = ctx.page().await;
-    assert!(tvdb_card(&html).contains("Kataloge und Suche liefern"));
-    assert!(
-        switch_disabled(&html, CATALOGS),
-        "{}",
-        row_of(&html, CATALOGS)
-    );
-    assert!(!switched_on(&html, CATALOGS));
-    assert!(!switch_disabled(&html, INFO));
-
-    let before = ctx.audit().await.len();
-    let (status, body, _) = ctx.save(&[(&format!("f:{CATALOGS}"), "1")]).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert!(body.contains("Geht nur mit"), "{body}");
-    assert!(!tivio::tivio_settings::enabled(&ctx.pool, CATALOGS).await);
-    assert!(!tivio::tivio_settings::enabled(&ctx.pool, INFO).await);
-    assert_eq!(ctx.audit().await.len(), before);
-
-    // Both at once (script enabled the toggle after "Infos liefern"): fine,
-    // once the question about deleting the other add-ons is answered
-    // (`tests/web_addons_only_tivio.rs`).
-    let (status, ..) = ctx
-        .save(&[
-            (&format!("f:{INFO}"), "1"),
-            (&format!("f:{CATALOGS}"), "1"),
-            ("confirmed", "1"),
-        ])
-        .await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    assert!(tivio::tivio_settings::enabled(&ctx.pool, INFO).await);
-    assert!(tivio::tivio_settings::enabled(&ctx.pool, CATALOGS).await);
-    let html = ctx.page().await;
-    assert!(switched_on(&html, CATALOGS));
-    assert!(!switch_disabled(&html, CATALOGS));
-    // The switches are global rows: leave them off.
-    set_switch(&ctx, INFO, false).await;
-    ctx.done().await;
-}
-
-/// Switching "Infos liefern" off switches the catalogs off too (also when
-/// the form still sends the catalogs toggle ticked), audited.
-#[tokio::test]
-async fn info_off_turns_catalogs_off() {
-    let Some(ctx) = setup("info_off_turns_catalogs_off").await else {
-        return;
-    };
-    const INFO: &str = "serve_series_meta";
-    const CATALOGS: &str = "serve_catalogs";
-    set_switch(&ctx, INFO, true).await;
-    set_switch(&ctx, CATALOGS, true).await;
-    let (status, ..) = ctx.save(&[(&format!("f:{INFO}"), UNCHECK)]).await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    assert!(!tivio::tivio_settings::enabled(&ctx.pool, INFO).await);
-    assert!(!tivio::tivio_settings::enabled(&ctx.pool, CATALOGS).await);
-    let audit = ctx.audit().await;
-    assert_eq!(
-        audit.last().unwrap().2["tivio_settings"],
-        json!({INFO: false, CATALOGS: false}),
-        "{audit:?}"
-    );
-    let html = ctx.page().await;
-    assert!(!switched_on(&html, CATALOGS));
-    assert!(switch_disabled(&html, CATALOGS));
-
-    // The store alone does it as well (any caller of `set_in`).
-    set_switch(&ctx, INFO, true).await;
-    set_switch(&ctx, CATALOGS, true).await;
-    set_switch(&ctx, INFO, false).await;
-    assert!(!tivio::tivio_settings::enabled(&ctx.pool, CATALOGS).await);
-    ctx.done().await;
-}
-
-/// "Untertitel liefern" and the languages (OpenSubtitles card): off with
+/// "Untertitel liefern" and the languages (card "Tivio liefert"): off with
 /// German and English by default; saved, audited and effective in the
 /// manifest; no language is refused.
 #[tokio::test]
@@ -2343,8 +2305,9 @@ async fn subtitles_switch_and_languages() {
         .await
         .unwrap();
     let html = ctx.page().await;
-    let card = &html[html.find(">OpenSubtitles<").expect("OpenSubtitles card")..];
+    let card = serves_card(&html);
     assert!(card.contains("Untertitel liefern"), "{card}");
+    assert!(card.contains("OpenSubtitles v3"), "{card}");
     assert!(card.contains("Sprachen der Untertitel"), "{card}");
     assert!(!switched_on(&html, SWITCH));
     let ticked = |html: &str, code: &str| {

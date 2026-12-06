@@ -19,6 +19,13 @@
   var ids = tabs.map(function (tab) {
     return tab.getAttribute("data-tab");
   });
+  // A tab's former name (data-tab-alias): an old link (#<alias>) still
+  // opens it.
+  var aliases = {};
+  tabs.forEach(function (tab) {
+    var alias = tab.getAttribute("data-tab-alias");
+    if (alias) aliases[alias] = tab.getAttribute("data-tab");
+  });
 
   function panel(id) {
     return document.getElementById(id);
@@ -50,6 +57,7 @@
 
   function fromHash() {
     var id = window.location.hash.slice(1);
+    if (Object.prototype.hasOwnProperty.call(aliases, id)) id = aliases[id];
     return ids.indexOf(id) >= 0 ? id : null;
   }
 

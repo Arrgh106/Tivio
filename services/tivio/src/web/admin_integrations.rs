@@ -13,10 +13,14 @@
 //!
 //! The page has three tabs (`tabs.js`; without script they are
 //! anchors and all three parts are shown one below the other): "Zugänge"
-//! (every access key in one card, a row per provider, TVDB last),
-//! "Standards für Apps" (a folding card per integration, closed with a
-//! summary) and "Abweichungen" (the differing profiles, with a badge). One
-//! form holds the first two: saving saves both.
+//! (only credentials: every access key in one card, a row per provider,
+//! TVDB last, with their connection tests), "Einstellungen" (the card
+//! "Tivio liefert" with Tivio's own switches, then a folding card per
+//! integration with its standards for the apps, closed with a summary) and
+//! "Abweichungen" (the differing profiles, with a badge). The tab
+//! "Einstellungen" was called "Standards für Apps" (`#standards`); that
+//! anchor still leads to it. One form holds the first two: saving saves
+//! both.
 //! The cards share the Tracking page's card and condition code
 //! ([`super::service_cards::group_card`],
 //! [`super::service_cards::item_conditions`]; subheadings, "nur TV"/"nur
@@ -47,18 +51,19 @@
 //!
 //! The row TVDB is not from `services.json`: its API key and PIN are
 //! Tivio's own ([`tivio_keys`], never handed out), saved in the same
-//! transaction, write-only like the other keys. It also holds Tivio's
-//! switch "Infos liefern"
-//! ([`tivio_settings::SERVE_SERIES_META`], default off), saved and audited
-//! with them, and "Kataloge und Suche liefern"
-//! ([`tivio_settings::SERVE_CATALOGS`]). Switching that on makes Tivio's
-//! add-on the only one ("Nur das Tivio-Add-on", migration 35): the same
-//! save deletes every other add-on of every profile
+//! transaction, write-only like the other keys. The card "Tivio liefert"
+//! holds Tivio's switches "Infos liefern"
+//! ([`tivio_settings::SERVE_SERIES_META`], default off; the catalogs,
+//! search and collections come with it) and "Untertitel liefern" with its
+//! languages, saved and audited with the rest. Switching "Infos liefern" on
+//! makes Tivio's add-on the only one ("Nur das Tivio-Add-on", migrations
+//! 35 and 36): the same save deletes every other add-on of every profile
 //! ([`crate::addon_rows::delete_foreign_in`], audited as `addons_deleted`)
 //! and gives every profile Tivio's add-on
 //! ([`crate::addon_rows::ensure_all_rows_in`], `tivio_addons_added`),
 //! so it asks first (`confirm()` in `settings-form.js` with script, else
 //! the submitted form comes back with the question and `confirmed=1`).
+//! Switching it off restores nothing.
 //! TVDB's connection test ([`TVDB_TEST_PATH`], htmx) checks the saved access; TMDB and MDBList
 //! have one too ([`KeyTest`]), for the saved standard key.
 //!
@@ -98,9 +103,7 @@ use crate::settings_schema::services::{self, Item, Section, ServiceGroup, Servic
 use crate::settings_schema::{self as schema, CondOp, InputError, Kind, Platform};
 use crate::subtitles;
 use crate::tivio_keys::{self, KeyState, TVDB_APIKEY, TVDB_PIN};
-use crate::tivio_settings::{
-    self, SERVE_CATALOGS, SERVE_SERIES_META, SERVE_SUBTITLES, SUBTITLE_LANGUAGES,
-};
+use crate::tivio_settings::{self, SERVE_SERIES_META, SERVE_SUBTITLES, SUBTITLE_LANGUAGES};
 use crate::tvdb::{Credentials, TvdbError};
 
 pub const INTEGRATIONS_PATH: &str = "/manage/verwaltung/integrationen";
@@ -273,9 +276,9 @@ fn key_row(
     row
 }
 
-/// A provider on the tab "Zugänge": its mark (named as in a group card, for
-/// `service_brand.html`), what its key is used for, its key fields and, for
-/// TMDB, MDBList and TVDB, the connection test.
+/// A provider on the tab "Zugänge" (credentials only): its mark (named as in
+/// a group card, for `service_brand.html`), what its key is used for, its
+/// key fields and, for TMDB, MDBList and TVDB, the connection test.
 struct AccessRow {
     label: &'static str,
     logo: Option<&'static str>,
@@ -289,11 +292,9 @@ struct AccessRow {
     help: Option<&'static str>,
     keys: Vec<FieldView>,
     test: Option<GroupTest>,
-    /// Tivio's own switches (TVDB: "Infos liefern").
-    switches: Vec<FieldView>,
 }
 
-/// An integration on the tab "Standards für Apps": a card that folds, closed
+/// An integration on the tab "Einstellungen": a card that folds, closed
 /// with its summary ([`summary`]); open when it holds a refused value.
 struct StandardCard {
     label: &'static str,
@@ -365,7 +366,7 @@ fn switch_grid(fields: &[FieldView]) -> bool {
 }
 
 /// The rows of the tab "Zugänge" (without TVDB, see [`tvdb_row`]) and the
-/// cards of the tab "Standards für Apps", from the groups of `services.json`:
+/// integration cards of the tab "Einstellungen", from the groups of `services.json`:
 /// a group's keys go to its row, its settings to its card.
 fn sections(
     standards: &Standards,
@@ -437,7 +438,6 @@ fn sections(
                 help: None,
                 keys,
                 test: KeyTest::of(key.provider).map(|test| test.view(t)),
-                switches: Vec::new(),
             });
         }
         if !parts.is_empty() {
@@ -467,12 +467,17 @@ async fn tvdb_states(state: &AppState) -> Result<[KeyState; 2], db::Error> {
     ])
 }
 
-/// The switch "Infos liefern": the stored state, or the
-/// submitted one of a refused form.
+/// The switch "Infos liefern" (card "Tivio liefert"): the stored state, or
+/// the submitted one of a refused form. While it is stored off, the note
+/// says that switching it on deletes the other add-ons.
 fn serve_meta_switch(stored: bool, shown: &Shown, t: &'static Texts) -> FieldView {
     let mut row = FieldView::blank(SERVE_SERIES_META, t.tvdb_serve_meta, "toggle");
     row.help = Some(t.tvdb_serve_meta_help);
+    row.note = (!stored).then_some(t.serve_meta_delete_warning);
     row.checked = switch_shown(SERVE_SERIES_META, stored, shown);
+    if let Shown::Submitted(_, errors) = shown {
+        row.error = errors.get(SERVE_SERIES_META).cloned();
+    }
     let original = if stored { "1" } else { "" };
     row.originals = vec![original.to_owned()];
     row
@@ -489,39 +494,9 @@ fn switch_shown(name: &str, stored: bool, shown: &Shown) -> bool {
     }
 }
 
-/// The switch "Kataloge und Suche liefern": only on together with "Infos
-/// liefern". Off and disabled (server-side, so without script too) while
-/// that is off.
-fn serve_catalogs_switch(
-    stored: bool,
-    info_on: bool,
-    shown: &Shown,
-    t: &'static Texts,
-) -> FieldView {
-    let mut row = FieldView::blank(SERVE_CATALOGS, t.serve_catalogs, "toggle");
-    row.help = Some(t.serve_catalogs_help);
-    row.note = Some(t.serve_catalogs_delete_warning);
-    row.checked = info_on && switch_shown(SERVE_CATALOGS, stored, shown);
-    row.disabled = !info_on;
-    row.needs = Some(SERVE_SERIES_META.to_owned());
-    if let Shown::Submitted(_, errors) = shown {
-        row.error = errors.get(SERVE_CATALOGS).cloned();
-    }
-    let original = if stored { "1" } else { "" };
-    row.originals = vec![original.to_owned()];
-    row
-}
-
 /// TVDB's row on the tab "Zugänge": API key and PIN (write-only, "nur
-/// Tivio"), the connection test and the switch "Infos
-/// liefern" (`serve_meta`: stored state).
-fn tvdb_row(
-    states: &[KeyState; 2],
-    serve_meta: bool,
-    serve_catalogs: bool,
-    shown: &Shown,
-    t: &'static Texts,
-) -> AccessRow {
+/// Tivio") and the connection test.
+fn tvdb_row(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> AccessRow {
     let rows = [(t.tvdb_apikey, None), (t.tvdb_pin, Some(t.tvdb_pin_help))];
     let fields = TVDB_KEYS
         .into_iter()
@@ -558,22 +533,33 @@ fn tvdb_row(
             result: "tvdb-test-result",
             hint: Some(t.tvdb_test_hint),
         }),
-        switches: vec![
-            serve_meta_switch(serve_meta, shown, t),
-            serve_catalogs_switch(
-                serve_catalogs,
-                switch_shown(SERVE_SERIES_META, serve_meta, shown),
-                shown,
-                t,
-            ),
-        ],
     }
 }
 
-/// The row "OpenSubtitles" on the tab "Zugänge": no key (the public add-on
-/// needs none), only Tivio's switch "Untertitel liefern" and the choice of
-/// languages (`languages`: ISO 639-1 codes stored).
-fn subtitles_row(serve: bool, languages: &[String], shown: &Shown, t: &'static Texts) -> AccessRow {
+/// The card "Tivio liefert" on the tab "Einstellungen": Tivio's own
+/// switches "Infos liefern" and "Untertitel liefern" and the subtitle
+/// languages (stored states; a refused form shows what it held).
+fn serves_fields(
+    serve_meta: bool,
+    serve_subtitles: bool,
+    languages: &[String],
+    shown: &Shown,
+    t: &'static Texts,
+) -> Vec<FieldView> {
+    let mut fields = vec![serve_meta_switch(serve_meta, shown, t)];
+    fields.extend(subtitle_fields(serve_subtitles, languages, shown, t));
+    fields
+}
+
+/// Tivio's switch "Untertitel liefern" (from the public add-on
+/// OpenSubtitles v3, which needs no key) and the choice of languages
+/// (`languages`: ISO 639-1 codes stored).
+fn subtitle_fields(
+    serve: bool,
+    languages: &[String],
+    shown: &Shown,
+    t: &'static Texts,
+) -> [FieldView; 2] {
     let mut switch = FieldView::blank(SERVE_SUBTITLES, t.serve_subtitles, "toggle");
     switch.help = Some(t.serve_subtitles_help);
     switch.checked = switch_shown(SERVE_SUBTITLES, serve, shown);
@@ -609,19 +595,7 @@ fn subtitles_row(serve: bool, languages: &[String], shown: &Shown, t: &'static T
     if let Shown::Submitted(_, errors) = shown {
         picker.error = errors.get(SUBTITLE_LANGUAGES).cloned();
     }
-    AccessRow {
-        label: "OpenSubtitles",
-        logo: None,
-        icon: None,
-        image: None,
-        monogram: Some("OS"),
-        usage: t.subtitles_usage,
-        badge: None,
-        help: Some(t.subtitles_help),
-        keys: Vec::new(),
-        test: None,
-        switches: vec![switch, picker],
-    }
+    [switch, picker]
 }
 
 /// The subtitle languages stored, as the page knows them: only those Root
@@ -745,7 +719,9 @@ struct IntegrationsTemplate<'a> {
     reset_action: &'static str,
     /// Tab "Zugänge": the keys, TVDB last.
     access: Vec<AccessRow>,
-    /// Tab "Standards für Apps".
+    /// Tab "Einstellungen", card "Tivio liefert": Tivio's own switches.
+    serves: Vec<FieldView>,
+    /// Tab "Einstellungen": the standards of the integrations.
     standards: Vec<StandardCard>,
     static_prefix: &'static str,
     asset_version: &'static str,
@@ -762,13 +738,13 @@ struct IntegrationsTemplate<'a> {
     /// The tab's badge: how many profiles differ (`None`: none).
     deviation_badge: Option<(usize, String)>,
     dialogs: Vec<ResetDialog>,
-    /// The form name of "Kataloge und Suche liefern" and whether it is
-    /// stored on: `settings-form.js` asks before a save switches it on.
-    catalogs_switch: String,
-    catalogs_stored: bool,
+    /// The form name of "Infos liefern" and whether it is stored on:
+    /// `settings-form.js` asks before a save switches it on.
+    confirm_switch: String,
+    confirm_was_on: bool,
     /// The no-script confirmation step of switching it on (the submitted
     /// form is shown again with this question and `confirmed=1`).
-    confirm_catalogs: bool,
+    confirm_info: bool,
 }
 
 /// The badge of the tab "Abweichungen": the number of differing profiles and
@@ -802,9 +778,9 @@ struct Outcome {
     #[serde(default)]
     tivio: Option<String>,
     /// Not from the query: the save waits for the question before
-    /// "Kataloge und Suche liefern" goes on (no-script step).
+    /// "Infos liefern" goes on (no-script step).
     #[serde(skip)]
-    confirm_catalogs: bool,
+    confirm_info: bool,
 }
 
 impl Outcome {
@@ -891,13 +867,12 @@ async fn render(
         Ok(states) => states,
         Err(e) => return internal(lang, e),
     };
-    let serve_meta = tivio_settings::enabled(&state.db, SERVE_SERIES_META).await;
     let (mut access, cards) = sections(&standards, shown, t, lang);
-    let serve_catalogs = tivio_settings::enabled(&state.db, SERVE_CATALOGS).await;
-    access.push(tvdb_row(&tvdb, serve_meta, serve_catalogs, shown, t));
+    access.push(tvdb_row(&tvdb, shown, t));
+    let serve_meta = tivio_settings::enabled(&state.db, SERVE_SERIES_META).await;
     let serve_subtitles = tivio_settings::enabled(&state.db, SERVE_SUBTITLES).await;
     let languages = tivio_settings::subtitle_languages(&state.db).await;
-    access.push(subtitles_row(serve_subtitles, &languages, shown, t));
+    let serves = serves_fields(serve_meta, serve_subtitles, &languages, shown, t);
     let deviation_badge = deviations
         .as_deref()
         .and_then(|rows| deviation_badge(rows, t));
@@ -909,6 +884,7 @@ async fn render(
         action: INTEGRATIONS_PATH,
         reset_action: RESET_PATH,
         access,
+        serves,
         standards: cards,
         static_prefix: STATIC_PREFIX,
         asset_version: asset_version(),
@@ -920,9 +896,9 @@ async fn render(
         deviations,
         deviation_badge,
         dialogs,
-        catalogs_switch: format!("f:{SERVE_CATALOGS}"),
-        catalogs_stored: serve_catalogs,
-        confirm_catalogs: outcome.confirm_catalogs,
+        confirm_switch: format!("f:{SERVE_SERIES_META}"),
+        confirm_was_on: serve_meta,
+        confirm_info: outcome.confirm_info,
     });
     (
         status,
@@ -968,7 +944,7 @@ async fn save(
 ) -> Response {
     let t = lang.texts();
     let secret = &state.config.secret_key;
-    // The answer to the question before "Kataloge und Suche liefern" goes on.
+    // The answer to the question before "Infos liefern" goes on.
     let confirmed = form.iter().any(|(n, v)| n == "confirmed" && v == "1");
     let submitted = Submitted::read(form);
     let standards = match store::load(&state.db, secret).await {
@@ -1044,7 +1020,7 @@ async fn save(
             }
         }
     }
-    // Tivio's own switch: only a change of the stored state is saved.
+    // Tivio's own switches: only a change of the stored state is saved.
     let mut own_switches: Vec<(&'static str, bool)> = Vec::new();
     let info_stored = tivio_settings::enabled(&state.db, SERVE_SERIES_META).await;
     let info_now = if submitted.has(SERVE_SERIES_META) {
@@ -1054,26 +1030,6 @@ async fn save(
     };
     if info_now != info_stored {
         own_switches.push((SERVE_SERIES_META, info_now));
-    }
-    let catalogs_stored = tivio_settings::enabled(&state.db, SERVE_CATALOGS).await;
-    let mut catalogs_now = if submitted.has(SERVE_CATALOGS) {
-        submitted.inputs(SERVE_CATALOGS).contains(&"1")
-    } else {
-        catalogs_stored
-    };
-    if catalogs_now && !info_now && !info_stored {
-        // Only together with "Infos liefern": refused, nothing is saved.
-        errors.insert(
-            SERVE_CATALOGS.to_owned(),
-            t.serve_catalogs_needs_info.to_owned(),
-        );
-    }
-    if !info_now {
-        // "Infos liefern" off (also in this very save) switches it off too.
-        catalogs_now = false;
-    }
-    if catalogs_now != catalogs_stored {
-        own_switches.push((SERVE_CATALOGS, catalogs_now));
     }
     let subtitles_stored = tivio_settings::enabled(&state.db, SERVE_SUBTITLES).await;
     let subtitles_now = if submitted.has(SERVE_SUBTITLES) {
@@ -1116,11 +1072,11 @@ async fn save(
         )
         .await;
     }
-    // Switching "Kataloge und Suche liefern" on deletes every other add-on
-    // of every profile ("Nur das Tivio-Add-on", migration 35): only after
+    // Switching "Infos liefern" on deletes every other add-on of every
+    // profile ("Nur das Tivio-Add-on", migrations 35 and 36): only after
     // the question was answered. Unanswered, nothing is saved and the
     // submitted form comes back with the question.
-    let delete_addons = catalogs_now && !catalogs_stored;
+    let delete_addons = info_now && !info_stored;
     if delete_addons && !confirmed {
         let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
         return render(
@@ -1130,7 +1086,7 @@ async fn save(
             StatusCode::OK,
             &shown,
             &Outcome {
-                confirm_catalogs: true,
+                confirm_info: true,
                 ..Outcome::default()
             },
             None,
@@ -1219,17 +1175,18 @@ async fn save(
                 StatusCode::CONFLICT,
                 &shown,
                 &Outcome {
-                    confirm_catalogs: true,
+                    confirm_info: true,
                     ..Outcome::default()
                 },
-                Some(t.serve_catalogs_busy),
+                Some(t.serve_meta_busy),
             )
             .await;
         }
         return internal(lang, e);
     }
-    // Catalogs just switched on: the first page of every row and folder is
-    // built in the background (paced), the save does not wait for it.
+    // "Infos liefern" just switched on, and the catalogs with it: the first
+    // page of every row and folder is built in the background (paced), the
+    // save does not wait for it.
     if delete_addons {
         tokio::spawn(crate::catalog::warm_up(state.clone()));
     }
@@ -1664,7 +1621,7 @@ mod tests {
             konflikte: Some("1".into()),
             fehler: None,
             tivio: None,
-            confirm_catalogs: false,
+            confirm_info: false,
         };
         let (notice, warning) = saved.texts(t);
         assert!(notice.unwrap().contains('3'));

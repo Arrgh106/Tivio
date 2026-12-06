@@ -1605,8 +1605,24 @@
   .int-access-test {
     @apply flex flex-wrap items-center gap-3;
   }
-  /* "Standards für Apps": a card per integration that folds; closed it shows
-     its summary. */
+  /* "Einstellungen", card "Tivio liefert": Tivio's own switches, always
+     open; its head names it, the rows are those of the folding cards. */
+  .int-serves-head {
+    @apply border-b border-line-soft px-4 py-3.5 sm:px-5;
+  }
+  .int-serves-title {
+    @apply text-sm font-semibold text-fg;
+  }
+  .int-serves-intro {
+    @apply mt-1 max-w-2xl text-xs leading-relaxed text-muted;
+  }
+  /* A wide row (the subtitle languages): the choices below the label, at
+     full width. */
+  .int-rows .setting-row-wide > :last-child {
+    @apply ml-0 basis-full;
+  }
+  /* "Einstellungen": below "Tivio liefert", a card per integration that
+     folds; closed it shows its summary. */
   .int-cards {
     @apply space-y-3;
   }

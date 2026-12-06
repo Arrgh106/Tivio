@@ -2,7 +2,7 @@
 //! folders that is active inside a yearly window (`MM-DD`, inclusive, may
 //! span the year change; no window = always). Each folder of an active
 //! collection is one catalog of the add-on manifest (`tivio-coll-<folder
-//! id>`), served only with Root's catalogs switch.
+//! id>`), served only while Root's switch "Infos liefern" is on.
 //!
 //! A folder page is built from the folder's rule (a TMDB discover query
 //! stored as JSON) and two lists of Stremio ids: `include` titles come first,
@@ -255,22 +255,18 @@ pub fn managed_entries(collections: &[Collection]) -> Value {
     model::to_value(&entries)
 }
 
-/// Whether the add-on serves catalogs now: Root's catalogs switch and the
-/// info switch it needs. Unlike [`crate::tivio_settings::enabled`] a
+/// Whether the add-on serves catalogs now: Root's switch "Infos liefern"
+/// (the catalogs come with it). Unlike [`crate::tivio_settings::enabled`] a
 /// database error is an error here, so a failed read never removes the
 /// collections from the profiles.
 async fn serving_catalogs(db: &PgPool) -> Result<bool, sqlx::Error> {
-    let on: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM tivio.tivio_settings
-          WHERE name = ANY($1) AND value = 'true'::jsonb",
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM tivio.tivio_settings
+                         WHERE name = $1 AND value = 'true'::jsonb)",
     )
-    .bind([
-        crate::tivio_settings::SERVE_SERIES_META,
-        crate::tivio_settings::SERVE_CATALOGS,
-    ])
+    .bind(crate::tivio_settings::SERVE_SERIES_META)
     .fetch_one(db)
-    .await?;
-    Ok(on == 2)
+    .await
 }
 
 /// Puts the collections active on `today` into every profile with an

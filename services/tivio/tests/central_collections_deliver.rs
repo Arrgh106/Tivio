@@ -84,7 +84,6 @@ async fn setup(test: &str) -> Option<Setup> {
         .await
         .unwrap();
     set_switch(&pool, tivio::tivio_settings::SERVE_SERIES_META, true).await;
-    set_switch(&pool, tivio::tivio_settings::SERVE_CATALOGS, true).await;
     let christmas = add_collection(
         &pool,
         "Weihnachten",
@@ -352,13 +351,13 @@ async fn catalogs_off_removes_managed() {
         s.always_entry()
     ]))
     .await;
-    set_switch(&s.pool, tivio::tivio_settings::SERVE_CATALOGS, false).await;
+    set_switch(&s.pool, tivio::tivio_settings::SERVE_SERIES_META, false).await;
 
     deliver(&s.pool, DECEMBER).await.unwrap();
 
     let (stored, _) = s.stored().await;
     assert_eq!(stored, json!([user_entry("a")]));
-    set_switch(&s.pool, tivio::tivio_settings::SERVE_CATALOGS, true).await;
+    set_switch(&s.pool, tivio::tivio_settings::SERVE_SERIES_META, true).await;
 }
 
 #[tokio::test]

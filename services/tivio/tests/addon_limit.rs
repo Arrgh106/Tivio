@@ -228,17 +228,16 @@ async fn valid_key(url: &str) -> String {
     key
 }
 
-const SWITCHES: [&str; 3] = [
+const SWITCHES: [&str; 2] = [
     tivio::tivio_settings::SERVE_SERIES_META,
-    tivio::tivio_settings::SERVE_CATALOGS,
     tivio::tivio_settings::SERVE_SUBTITLES,
 ];
 
 /// Sets the switches (`SWITCHES` order) and returns the values before:
 /// other test binaries share the rows.
-async fn set_switches(url: &str, on: [bool; 3]) -> [bool; 3] {
+async fn set_switches(url: &str, on: [bool; 2]) -> [bool; 2] {
     let pool = common::pool(url).await;
-    let mut before = [false; 3];
+    let mut before = [false; 2];
     for (i, name) in SWITCHES.iter().enumerate() {
         before[i] = tivio::tivio_settings::enabled(&pool, name).await;
     }
@@ -260,7 +259,7 @@ async fn streams_never_limited() {
         return;
     };
     addon_limit::reset();
-    let before = set_switches(&url, [true; 3]).await;
+    let before = set_switches(&url, [true; 2]).await;
     let app = tivio::app(
         common::state(&url, "http://127.0.0.1:9").await,
         Router::new(),
@@ -315,7 +314,7 @@ async fn random_keys_share_one_bucket() {
         return;
     };
     addon_limit::reset();
-    let before = set_switches(&url, [true; 3]).await;
+    let before = set_switches(&url, [true; 2]).await;
     let app = tivio::app(
         common::state(&url, "http://127.0.0.1:9").await,
         Router::new(),

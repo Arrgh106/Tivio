@@ -1,6 +1,9 @@
 {#- Root's integrations: three tabs (tabs.js; without script anchors,
-    the three parts one below the other). One form holds "Zugänge" and
-    "Standards für Apps"; "Abweichungen" has its own reset forms. Saving and
+    the three parts one below the other). "Zugänge" holds only credentials;
+    "Einstellungen" the card "Tivio liefert" (Tivio's own switches) and the
+    standards for the apps (formerly "Standards für Apps": the old anchor
+    #standards is an alias of the tab and a target inside it). One form
+    holds both; "Abweichungen" has its own reset forms. Saving and
     resetting go through the bar of unsaved changes; without script (no bar)
     the form has its own save button. -#}
 <div class="settings-page space-y-7" data-settings-page>
@@ -26,19 +29,19 @@
 
 <nav class="settings-tabs" aria-label="{{ t.integrations_tabs_label }}" data-tabs>
   <a href="#zugaenge" class="settings-tab" data-tab="zugaenge">{{ t.integrations_tab_access }}</a>
-  <a href="#standards" class="settings-tab" data-tab="standards">{{ t.integrations_tab_standards }}</a>
+  <a href="#einstellungen" class="settings-tab" data-tab="einstellungen" data-tab-alias="standards">{{ t.integrations_tab_settings }}</a>
   <a href="#abweichungen" class="settings-tab" data-tab="abweichungen">{{ t.integrations_deviations }}{% if let Some((count, label)) = deviation_badge %}<span class="tab-badge" aria-hidden="true" data-deviation-count>{{ count }}</span><span class="sr-only"> ({{ label }})</span>{% endif %}</a>
 </nav>
 
-<form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off"{% if edited %} data-unsaved-initial="1"{% endif %} data-confirm-switch="{{ catalogs_switch }}" data-confirm-was-on="{% if catalogs_stored %}1{% else %}0{% endif %}" data-confirm-text="{{ t.serve_catalogs_confirm }}" data-reset-hidden>
+<form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off"{% if edited %} data-unsaved-initial="1"{% endif %} data-confirm-switch="{{ confirm_switch }}" data-confirm-was-on="{% if confirm_was_on %}1{% else %}0{% endif %}" data-confirm-text="{{ t.serve_meta_confirm }}" data-reset-hidden>
   <input type="hidden" name="csrf" value="{{ csrf }}">
-  {#- Switching "Kataloge und Suche liefern" on deletes the other add-ons:
-      the no-script question (the submitted form again, confirmed). -#}
-  {% if confirm_catalogs %}
-  <div role="alertdialog" aria-labelledby="catalogs-confirm-text" class="alert-warning flex flex-wrap items-center gap-3" data-catalogs-confirm>
+  {#- Switching "Infos liefern" on deletes the other add-ons: the
+      no-script question (the submitted form again, confirmed). -#}
+  {% if confirm_info %}
+  <div role="alertdialog" aria-labelledby="info-confirm-text" class="alert-warning flex flex-wrap items-center gap-3" data-info-confirm>
     <input type="hidden" name="confirmed" value="1">
-    <p id="catalogs-confirm-text" class="min-w-0 flex-1 text-sm font-semibold">{{ t.serve_catalogs_confirm }}</p>
-    <button type="submit" class="btn btn-danger-solid">{{ t.serve_catalogs_confirm_yes }}</button>
+    <p id="info-confirm-text" class="min-w-0 flex-1 text-sm font-semibold">{{ t.serve_meta_confirm }}</p>
+    <button type="submit" class="btn btn-danger-solid">{{ t.serve_meta_confirm_yes }}</button>
     <a href="{{ action }}" class="btn">{{ t.cancel }}</a>
   </div>
   {% endif %}
@@ -71,9 +74,6 @@
           </div>
           {% if let Some(hint) = test.hint %}<p class="field-hint">{{ hint }}</p>{% endif %}
           {% endif %}
-          {% for f in group.switches %}
-          {% include "setting_row.html" %}
-          {% endfor %}
         </div>
       </div>
       {% endfor %}
@@ -81,8 +81,22 @@
     <p class="int-hint">{{ t.integrations_access_hint }}</p>
   </section>
 
-  <section id="standards" class="tab-panel" aria-labelledby="standards-title" data-tab-panel>
-    <h2 id="standards-title" class="tab-panel-title">{{ t.integrations_tab_standards }}</h2>
+  <section id="einstellungen" class="tab-panel" aria-labelledby="einstellungen-title" data-tab-panel>
+    <span id="standards" class="tab-alias" aria-hidden="true"></span>
+    <h2 id="einstellungen-title" class="tab-panel-title">{{ t.integrations_tab_settings }}</h2>
+    <section class="int-card int-serves" aria-labelledby="serves-title" data-tivio-serves>
+      <div class="int-serves-head">
+        <h3 id="serves-title" class="int-serves-title">{{ t.integrations_serves_title }}</h3>
+        <p class="int-serves-intro">{{ t.integrations_serves_intro }}</p>
+      </div>
+      <div class="int-rows">
+        <div class="settings-rows">
+          {% for f in serves %}
+          {% include "setting_row.html" %}
+          {% endfor %}
+        </div>
+      </div>
+    </section>
     <div class="int-cards" data-int-summary-texts data-on="{{ t.integrations_summary_on }}" data-off="{{ t.integrations_summary_off }}">
       {% for group in standards %}
       <details class="int-card" data-int-card{% if group.open %} open{% endif %}>
