@@ -154,7 +154,7 @@ only makes the display lag; requests keep working.
 
 ### In other apps
 
-Apps that do not know the marker (the original Nuvio apps) show the same
+Apps that do not know the marker (older app versions) show the same
 entries as ordinary streams. Tapping one plays a **short silent clip** that
 carries out the request and tells you the result, for example “Requested”.
 The clip is in the profile's language and shows a heading with one line

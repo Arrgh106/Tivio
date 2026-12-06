@@ -1,9 +1,9 @@
 ---
 title: Apps verbinden
-description: Die Nuvio-Apps auf deinen Tivio-Server einstellen und mit E-Mail und Passwort anmelden.
+description: Die Tivio-Apps auf deinen Tivio-Server einstellen und mit E-Mail und Passwort anmelden.
 ---
 
-Die Nuvio-Apps sprechen mit dem Backend deines Tivio-Servers. Sie brauchen
+Die Tivio-Apps sprechen mit dem Backend deines Tivio-Servers. Sie brauchen
 zwei Werte, die `docker exec tivio tivio credentials` ausgibt:
 
 ```text
@@ -21,13 +21,13 @@ ein, wie sie ausgegeben wurde. Unterstützte Apps holen sich den Publishable
 Key und die verfügbaren Funktionen dann selbst vom Discovery-Endpunkt:
 
 ```text
-https://tivio.example.com/.well-known/nuvio
+https://tivio.example.com/.well-known/tivio
 ```
 
 ```json
 {
   "version": 1,
-  "service": "nuvio",
+  "service": "tivio",
   "self_hosted": true,
   "backend_url": "https://tivio.example.com",
   "publishable_key": "<PUBLIC_CLIENT_KEY>",
@@ -75,34 +75,18 @@ Zeigt ein Profil keine Tivio-Streams:
 - Neue Titel erscheinen bei Jellyfin und Plex nach spätestens 15 Minuten.
   Siehe [Wann neue Titel erscheinen](/Tivio/de/guides/sources/#wann-neue-titel-erscheinen).
 
-## Die Apps selbst bauen
+## Nur Tivio-Apps
 
-Baust du eine Nuvio-App aus dem Quellcode, kannst du den Server fest
-einbauen, statt ihn in der App einzugeben. Der Build enthält dann beide
-Werte. Änderst du einen davon, musst du neu bauen und neu installieren.
+Der Server antwortet nur den Tivio-Apps (TV, Mobile, Web, Desktop): Die
+Verbindungseinstellungen gibt es nur unter `/.well-known/tivio`, und Geräte
+melden sich nur mit den Namen `Tivio TV`, `Tivio Mobile`, `Tivio Web` und
+`Tivio Desktop` an. Die Nuvio-Apps finden den Server nicht und können keine
+Sitzung anlegen; eine Übergangszeit gibt es nicht.
 
-| App-Quellcode | Konfiguration |
-| --- | --- |
-| `NuvioMedia/NuvioTV` | `local.properties` im Hauptordner (und `local.dev.properties` für Debug-Builds) |
-| `NuvioMedia/NuvioMobile` | `local.properties` im Hauptordner oder Umgebungsvariablen des Builds |
-| `NuvioMedia/NuvioDesktop` | `local.properties` im Hauptordner oder Umgebungsvariablen des Builds |
-| `NuvioMedia/NuvioWeb` | `local.properties` im Hauptordner, für Web-, Tizen- und webOS-Builds |
-
-Das sind Einstellungen der Apps, deshalb behalten sie die `NUVIO_`-Namen. Für
-Android TV:
-
-```properties
-SELF_HOSTED=true
-NUVIO_SUPABASE_URL=<BACKEND_URL>
-NUVIO_SUPABASE_ANON_KEY=<PUBLISHABLE_KEY>
-NUVIO_SUPABASE_FALLBACK_URL=
-AVATAR_PUBLIC_BASE_URL=<BACKEND_URL>/storage/v1/object/public/avatars
-```
-
-Mobile und Desktop nutzen die ersten drei `NUVIO_SUPABASE_*`-Zeilen. Die
-Web-App nutzt `SUPABASE_URL`, `SUPABASE_ANON_KEY`,
-`TV_LOGIN_REDIRECT_BASE_URL` und optional `AVATAR_PUBLIC_BASE_URL`. Die
-Build-Befehle stehen in der Dokumentation der jeweiligen App.
+Kommst du von Nuvio, übernimmst du dein Konto aus der offiziellen Nuvio Cloud
+mit `docker exec -it tivio tivio import-account`. Eine Kontosicherung, die
+eine Nuvio-App exportiert hat (Format `nuvio_account_backup`), spielt Tivio
+ebenso ein wie seine eigene (`tivio_account_backup`).
 
 ## Den Server prüfen
 

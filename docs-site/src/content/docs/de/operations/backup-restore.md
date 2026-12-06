@@ -201,5 +201,5 @@ Geheimnisse bei seinem **ersten** Start übernehmen: Hat er einmal seine eigene
    docker exec tivio tivio doctor --public
    ```
 
-   Melde dich unter `/manage` an und öffne eine Nuvio-App: Sie sollte noch
+   Melde dich unter `/manage` an und öffne eine Tivio-App: Sie sollte noch
    angemeldet sein und ihre Profile und ihren Fortschritt zeigen.

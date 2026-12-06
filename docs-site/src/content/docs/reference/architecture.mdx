@@ -6,14 +6,14 @@ description: How requests move through the Tivio container, where data is stored
 import Mermaid from '../../../components/Mermaid.astro';
 
 Tivio runs as one container (`ghcr.io/arrgh106/tivio`, container name
-`tivio`). The backend that the Nuvio apps talk to is a Supabase stack. Tivio
+`tivio`). The backend that the Tivio apps talk to is a Supabase stack. Tivio
 is one Rust service next to it. All of them run as processes in the
 container, started and supervised by s6.
 
 <Mermaid
 	label="Request flow of a Tivio installation"
 	code={`flowchart TB
-    apps["Nuvio apps"] --> caddy["Caddy (HTTPS)"]
+    apps["Tivio apps"] --> caddy["Caddy (HTTPS)"]
     browser["Browser"] --> caddy
     caddy -->|"API routes"| gateway["API gateway (Caddy)"]
     gateway --> gotrue["GoTrue"]
@@ -36,7 +36,7 @@ container, started and supervised by s6.
 | --- | --- |
 | `caddy` | The edge proxy, the only listener reachable from outside. Serves plain HTTP on port `80` to your reverse proxy, or terminates HTTPS on `80`/`443` in HTTPS mode. Routes API paths to the API gateway and everything else to Tivio. |
 | `tivio` | Web UI (`/manage`) and add-on (`/addon`). |
-| `gateway` | API gateway (Caddy) in front of the Supabase services: checks the API key, routes `/auth/v1`, `/rest/v1`, `/storage/v1`, `/functions/v1` and answers `/.well-known/nuvio`. |
+| `gateway` | API gateway (Caddy) in front of the Supabase services: checks the API key, routes `/auth/v1`, `/rest/v1`, `/storage/v1`, `/functions/v1` and answers `/.well-known/tivio`. |
 | `auth` | GoTrue: sign-in, accounts, tokens. |
 | `rest` | PostgREST: the database API the apps use. |
 | `storage`, `imgproxy` | File storage for avatars and covers. |
@@ -50,7 +50,7 @@ Each service runs as its own user. All of them write to the container's log
 
 The apps use one Backend URL for sign-in, sync, file storage and supporting
 functions. They fetch their public connection settings from
-`/.well-known/nuvio` without signing in.
+`/.well-known/tivio` without signing in.
 
 - **Proxy mode (default):** your reverse proxy terminates HTTPS and sends all
   traffic to the container's port `80`.
@@ -80,7 +80,7 @@ server to the app.
 | `/manage/healthz` | Health check of Tivio and its database |
 | `/addon/<key>/manifest.json`, `/addon/<key>/stream/…` | Add-on for the apps, one key per profile |
 | `/health` | Health check of the edge Caddy (`caddy`) |
-| `/.well-known/nuvio` | Discovery for the apps |
+| `/.well-known/tivio` | Discovery for the apps |
 
 ## Data
 

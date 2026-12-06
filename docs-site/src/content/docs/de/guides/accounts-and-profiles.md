@@ -6,7 +6,7 @@ description: Root und Konten, Einladungs- und Reset-Links, Passwörter und die b
 Ein **Konto** gehört einer Person und meldet sich mit E-Mail und Passwort
 an. Root, das Verwaltungskonto, lädt die Leute ein; danach verwaltet jeder
 Kontoinhaber sein Konto selbst. Jedes Konto hat bis zu **6 Profile**, dieselben Profile,
-die auch die Nuvio-Apps zeigen. Quellen werden pro Profil zugewiesen, und
+die auch die Tivio-Apps zeigen. Quellen werden pro Profil zugewiesen, und
 zwar nur den Profilen, die du anhakst.
 
 Konten sehen sich gegenseitig nie. Die Liste der Konten sieht nur Root.
@@ -98,7 +98,7 @@ Unter **Sync-Daten** zeigt die Weboberfläche, was die Apps pro Profil
 speichern: Fortschritt, Gesehenes, Bibliothek, Sammlungen und
 **Tracking** (die Trakt-Optionen eines Profils, für TV und Handy zugleich;
 die Anmeldung bei Trakt erfolgt in der App).
-Plugins der Nuvio-Apps synchronisiert Tivio nicht, es speichert sie nicht. Unter **System** findest du die TV- und Mobile-Einstellungen,
+Plugins synchronisiert Tivio nicht, es speichert sie nicht. Unter **System** findest du die TV- und Mobile-Einstellungen,
 unter **Konto** die Geräte. Diese Einträge kannst du ansehen und bearbeiten.
 
 Add-ons werden nicht angezeigt: Tivio legt sein verwaltetes Add-on selbst

@@ -6,14 +6,14 @@ description: Wie Anfragen durch den Tivio-Container laufen, wo die Daten liegen 
 import Mermaid from '../../../../components/Mermaid.astro';
 
 Tivio läuft als ein Container (`ghcr.io/arrgh106/tivio`, Containername
-`tivio`). Das Backend, mit dem die Nuvio-Apps sprechen, ist ein
+`tivio`). Das Backend, mit dem die Tivio-Apps sprechen, ist ein
 Supabase-Stack. Tivio ist ein einzelner Rust-Dienst daneben. Alle laufen als
 Prozesse im Container, gestartet und überwacht von s6.
 
 <Mermaid
 	label="Anfragefluss einer Tivio-Installation"
 	code={`flowchart TB
-    apps["Nuvio-Apps"] --> caddy["Caddy (HTTPS)"]
+    apps["Tivio-Apps"] --> caddy["Caddy (HTTPS)"]
     browser["Browser"] --> caddy
     caddy -->|"API-Routen"| gateway["API-Gateway (Caddy)"]
     gateway --> gotrue["GoTrue"]
@@ -36,7 +36,7 @@ Prozesse im Container, gestartet und überwacht von s6.
 | --- | --- |
 | `caddy` | Der vordere Proxy, der einzige von außen erreichbare Listener. Liefert auf Port `80` unverschlüsseltes HTTP an deinen Reverse Proxy oder beendet im HTTPS-Modus HTTPS auf `80`/`443`. Leitet API-Pfade an das API-Gateway und alles andere an Tivio. |
 | `tivio` | Weboberfläche (`/manage`) und Add-on (`/addon`). |
-| `gateway` | API-Gateway (Caddy) vor den Supabase-Diensten: prüft den API-Schlüssel, leitet `/auth/v1`, `/rest/v1`, `/storage/v1`, `/functions/v1` weiter und beantwortet `/.well-known/nuvio`. |
+| `gateway` | API-Gateway (Caddy) vor den Supabase-Diensten: prüft den API-Schlüssel, leitet `/auth/v1`, `/rest/v1`, `/storage/v1`, `/functions/v1` weiter und beantwortet `/.well-known/tivio`. |
 | `auth` | GoTrue: Anmeldung, Konten, Tokens. |
 | `rest` | PostgREST: die Datenbank-API, die die Apps nutzen. |
 | `storage`, `imgproxy` | Dateispeicher für Avatare und Cover. |
@@ -50,7 +50,7 @@ Containers (`docker logs tivio`).
 
 Die Apps nutzen eine einzige Backend-URL für Anmeldung, Synchronisation,
 Dateispeicher und Hilfsfunktionen. Ihre öffentlichen Verbindungseinstellungen
-holen sie ohne Anmeldung von `/.well-known/nuvio`.
+holen sie ohne Anmeldung von `/.well-known/tivio`.
 
 - **Proxy-Modus (Standard):** Dein Reverse Proxy beendet HTTPS und schickt den
   gesamten Verkehr an Port `80` des Containers.
@@ -80,7 +80,7 @@ Authentifizierung. Das Video läuft direkt vom Medienserver zur App.
 | `/manage/healthz` | Gesundheitsprüfung von Tivio und seiner Datenbank |
 | `/addon/<key>/manifest.json`, `/addon/<key>/stream/…` | Add-on für die Apps, ein Schlüssel pro Profil |
 | `/health` | Gesundheitsprüfung des vorderen Caddy (`caddy`) |
-| `/.well-known/nuvio` | Discovery für die Apps |
+| `/.well-known/tivio` | Discovery für die Apps |
 
 ## Daten
 

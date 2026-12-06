@@ -46,7 +46,7 @@ body:
     id: client
     attributes:
       label: App and device (if relevant)
-      placeholder: e.g. Nuvio on Android TV, Safari on iPhone
+      placeholder: e.g. Tivio TV on Apple TV, Safari on iPhone
     validations:
       required: false
   - type: textarea

@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Self-hosted backend for the Nuvio apps – for your family, your friends, or anyone you share your media with.</strong>
+  <strong>Self-hosted backend for the Tivio apps – for your family, your friends, or anyone you share your media with.</strong>
 </p>
 
 <p align="center">
@@ -35,7 +35,7 @@
   </picture>
 </p>
 
-Tivio runs the backend for the Nuvio apps on your own server. You invite the
+Tivio runs the backend for the Tivio apps on your own server. You invite the
 people you share with, each of them gets an account with profiles, and every
 profile sees exactly the Jellyfin, Plex and IPTV sources chosen for it. The
 apps pick up those sources by themselves, so there is nothing to set up on
@@ -122,7 +122,7 @@ sources; see
 
 ```mermaid
 flowchart LR
-    apps["Nuvio apps"] --> caddy["Caddy (HTTPS)"]
+    apps["Tivio apps"] --> caddy["Caddy (HTTPS)"]
     browser["Browser"] --> caddy
     caddy -->|"API routes"| gateway["API gateway (Caddy)"]
     gateway --> gotrue["GoTrue"]
@@ -168,7 +168,7 @@ terms are listed in [NOTICE](NOTICE).
 ## Credits & license
 
 Tivio is based on [NuvioMedia/self-host](https://github.com/NuvioMedia/self-host)
-and works with the Nuvio apps. It is licensed under the Apache License 2.0.
+and works with the Tivio apps. It is licensed under the Apache License 2.0.
 See [LICENSE](LICENSE), and [NOTICE](NOTICE) for the upstream copyright and
 attributions.
 

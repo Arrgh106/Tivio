@@ -11,5 +11,5 @@
 - [ ] Tests pass locally (`cargo test`, `cargo fmt --check`, `cargo clippy`) or the change does not touch Rust code
 - [ ] `services/tivio/assets/app.css` is rebuilt and committed if templates or styles changed
 - [ ] Documentation is updated (English and German) if behaviour or settings changed
-- [ ] No change to the database schema, functions or Edge Function paths that the Nuvio apps use
+- [ ] No change to the database schema, functions or Edge Function paths that the Tivio apps use
 - [ ] No secrets, real names, addresses or domains in code, screenshots or logs

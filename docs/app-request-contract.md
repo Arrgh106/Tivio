@@ -16,7 +16,7 @@ The offer comes as extra entries in the add-on's normal stream list
 - **One status entry** ("Downloading – 45 % · 12 min left", "Requested –
   searching", …) once it is requested.
 
-Apps that do not know this contract (original Nuvio apps) play the entry's
+Apps that do not know this contract (older app versions) play the entry's
 `url`: a short silent clip that carries out the request and says what
 happened ("fallback"). Tivio apps instead recognise the entry by its marker,
 show it as a button and a live status, request with a `POST` in the

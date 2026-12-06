@@ -44,17 +44,22 @@ start of the container
 | Health check `/health` | `{"service":"tivio-backend","status":"ok"}` |
 | Storage bucket and tenant | `tivio` (`GLOBAL_S3_BUCKET`, `STORAGE_TENANT_ID`) |
 
-Names the Nuvio apps rely on keep their Nuvio spelling: the tables, views and
+Names the apps rely on keep their upstream spelling: the tables, views and
 functions in the `public` schema that the apps reach through PostgREST, the Edge
-Function paths and storage buckets, the discovery endpoint `/.well-known/nuvio`
-with its `"service":"nuvio"` answer, and app values such as `NUVIO_SYNC` and the
-client names (`Nuvio TV`, `Nuvio Mobile`, …).
+Function paths and storage buckets, and stored app values such as `NUVIO` and
+`NUVIO_SYNC`. Since the clear cut (migration 37,
+`docs/superpowers/specs/2026-12-06-tivio-cut-design.md`) the app-facing names
+are Tivio's: the discovery endpoint `/.well-known/tivio` with its
+`"service":"tivio"` answer, the client names (`Tivio TV`, `Tivio Mobile`,
+`Tivio Web`, `Tivio Desktop`), session ids `tivio-session-…` and the account
+backup format `tivio_account_backup` (the restore also takes Nuvio's
+`nuvio_account_backup`). `/.well-known/nuvio` is gone (404).
 
 ## Request flow
 
-The Nuvio apps use one backend URL for sign-in, synchronization, file storage,
-and supporting functions. Supported clients fetch public connection settings
-from `/.well-known/nuvio`. The request does not require authentication.
+The Tivio apps use one backend URL for sign-in, synchronization, file storage,
+and supporting functions. They fetch public connection settings
+from `/.well-known/tivio`. The request does not require authentication.
 
 A browser that opens the public backend URL is redirected to the Tivio web
 interface under `/manage`; `/addon` serves Tivio's add-on to the apps.

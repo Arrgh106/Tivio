@@ -1,11 +1,11 @@
 ---
 title: Was ist Tivio?
-description: Selbst gehostetes Backend für die Nuvio-Apps – für deine Familie, deine Freunde oder alle, mit denen du deine Medien teilst.
+description: Selbst gehostetes Backend für die Tivio-Apps – für deine Familie, deine Freunde oder alle, mit denen du deine Medien teilst.
 ---
 
-Selbst gehostetes Backend für die Nuvio-Apps – für deine Familie, deine Freunde oder alle, mit denen du deine Medien teilst.
+Selbst gehostetes Backend für die Tivio-Apps – für deine Familie, deine Freunde oder alle, mit denen du deine Medien teilst.
 
-Tivio betreibt das Backend für die Nuvio-Apps auf deinem eigenen Server. Es
+Tivio betreibt das Backend für die Tivio-Apps auf deinem eigenen Server. Es
 passt für eine Familie, einen Freundeskreis oder einen kleinen privaten
 Anbieter gleichermaßen. Du lädst die Leute ein, mit denen du teilst. Jede
 Person bekommt ein Konto mit Profilen, und jedes Profil sieht genau die
@@ -41,7 +41,7 @@ nichts einrichten.
   verschlossen.
 - **Sync-Daten der Apps.** Add-ons, Fortschritt, Bibliothek,
   Sammlungen, Gesehenes, TV- und Mobile-Einstellungen und Geräte der
-  Nuvio-Apps bleiben auf deinem Server. Du kannst sie in der Weboberfläche
+  Tivio-Apps bleiben auf deinem Server. Du kannst sie in der Weboberfläche
   ansehen und bearbeiten.
 
 ## Wie die Apps an deine Medien kommen
@@ -88,5 +88,8 @@ die deutschen Bezeichnungen.
 ## Verhältnis zu Nuvio
 
 Tivio basiert auf [NuvioMedia/self-host](https://github.com/NuvioMedia/self-host)
-und funktioniert mit den Nuvio-Apps. Es ist ein unabhängiges Projekt und weder
-mit Nuvio verbunden noch von Nuvio unterstützt.
+und funktioniert mit den Tivio-Apps. Die Nuvio-Apps verbinden sich nicht mit
+einem Tivio-Server. Ein Konto aus der offiziellen Nuvio Cloud übernimmst du
+mit `tivio import-account`; eine Kontosicherung im Nuvio-Format
+(`nuvio_account_backup`) lässt sich einspielen. Tivio ist ein unabhängiges
+Projekt und weder mit Nuvio verbunden noch von Nuvio unterstützt.

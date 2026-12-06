@@ -183,5 +183,5 @@ ignores an `import.env`.
    docker exec tivio tivio doctor --public
    ```
 
-   Sign in to `/manage` and open a Nuvio app: it should still be signed in
+   Sign in to `/manage` and open a Tivio app: it should still be signed in
    and show its profiles and progress.

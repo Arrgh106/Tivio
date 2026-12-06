@@ -4,7 +4,7 @@ description: Root, the one administration account, manages accounts, invitation 
 ---
 
 A Tivio server is administered by exactly one **Root** account (super admin).
-Root is not a Nuvio account: it signs in only to the web UI, with a user name
+Root is not an app account: it signs in only to the web UI, with a user name
 instead of an e-mail address, and has no profiles, no app data and no sources
 to watch. All other accounts are ordinary accounts with profiles and have no
 administration rights at all.
@@ -16,7 +16,7 @@ from the container log; see [First setup](#first-setup).
 
 | Role | Can |
 | --- | --- |
-| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Connect Radarr and Sonarr and decide which profiles may request titles. Set the defaults of the integrations (TMDB, MDBList, Anime Skip, IntroDB) for all profiles and enter Tivio's TVDB access. Decide what Tivio delivers to the apps (info with catalogs and search, subtitles), and maintain the home screen rows (Catalogs) and the seasonal collections. Root cannot sign in to the Nuvio apps. |
+| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Connect Radarr and Sonarr and decide which profiles may request titles. Set the defaults of the integrations (TMDB, MDBList, Anime Skip, IntroDB) for all profiles and enter Tivio's TVDB access. Decide what Tivio delivers to the apps (info with catalogs and search, subtitles), and maintain the home screen rows (Catalogs) and the seasonal collections. Root cannot sign in to the Tivio apps. |
 | Account owner | Manage their own profiles and sources, add accesses, grant them to themselves and assign them to their profiles, submit a source to Root or withdraw it, and assign sources granted to them to their profiles. |
 | Profile (in the app) | Gets streams only from the accesses assigned to it, through the add-on. |
 
@@ -488,5 +488,5 @@ There is no way back to the old admin model.
   removes them. The import deletes and recreates the account's profiles and
   add-ons, and deleting a profile also deletes its assignments and add-on key.
   Assign the sources again afterwards.
-- Deleting an account from inside a Nuvio app bypasses Tivio. Root is not an
+- Deleting an account from inside a Tivio app bypasses Tivio. Root is not an
   app account and is never affected.

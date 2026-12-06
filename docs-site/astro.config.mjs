@@ -10,7 +10,7 @@ export default defineConfig({
 		starlight({
 			title: 'Tivio',
 			description:
-				'Self-hosted backend for the Nuvio apps – for your family, your friends, or anyone you share your media with.',
+				'Self-hosted backend for the Tivio apps – for your family, your friends, or anyone you share your media with.',
 			logo: {
 				light: './src/assets/tivio-logo-light.svg',
 				dark: './src/assets/tivio-logo-dark.svg',

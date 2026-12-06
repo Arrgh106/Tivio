@@ -4,7 +4,7 @@ description: Root, das eine Verwaltungskonto, verwaltet Konten, Einladungs- und 
 ---
 
 Ein Tivio-Server wird von genau einem **Root**-Konto (Super-Admin)
-verwaltet. Root ist kein Nuvio-Konto: Es meldet sich nur in der
+verwaltet. Root ist kein App-Konto: Es meldet sich nur in der
 Weboberfläche an, mit einem Benutzernamen statt einer E-Mail-Adresse, und hat
 keine Profile, keine App-Daten und keine Quellen zum Schauen. Alle anderen
 Konten sind normale Konten mit Profilen und haben keinerlei
@@ -18,7 +18,7 @@ Einrichtungscode aus dem Container-Log; siehe
 
 | Rolle | Darf |
 | --- | --- |
-| Root | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen. Eigene Quellen (Root-Quellen) anlegen, ihre Zugänge anlegen und an beliebige Konten vergeben. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Radarr und Sonarr anbinden und festlegen, welche Profile Titel anfragen dürfen. Standards für die Integrationen (TMDB, MDBList, Anime Skip, IntroDB) für alle Profile festlegen und Tivios TVDB-Zugang eintragen. Festlegen, was Tivio den Apps liefert (Infos samt Katalogen und Suche, Untertitel), und die Reihen der Startseite (Kataloge) und die saisonalen Sammlungen pflegen. Root kann sich nicht in den Nuvio-Apps anmelden. |
+| Root | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen. Eigene Quellen (Root-Quellen) anlegen, ihre Zugänge anlegen und an beliebige Konten vergeben. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Radarr und Sonarr anbinden und festlegen, welche Profile Titel anfragen dürfen. Standards für die Integrationen (TMDB, MDBList, Anime Skip, IntroDB) für alle Profile festlegen und Tivios TVDB-Zugang eintragen. Festlegen, was Tivio den Apps liefert (Infos samt Katalogen und Suche, Untertitel), und die Reihen der Startseite (Kataloge) und die saisonalen Sammlungen pflegen. Root kann sich nicht in den Tivio-Apps anmelden. |
 | Kontoinhaber | Die eigenen Profile und Quellen verwalten, Zugänge anlegen, an sich selbst vergeben und den eigenen Profilen zuweisen, eine Quelle bei Root einreichen oder zurückziehen und ihm vergebene Quellen den eigenen Profilen zuweisen. |
 | Profil (in der App) | Bekommt über das Add-on nur Streams aus den Zugängen, die ihm zugewiesen sind. |
 
@@ -518,5 +518,5 @@ Einen Weg zurück zum alten Admin-Modell gibt es nicht.
   entfernt diese. Der Import löscht die Profile und Add-ons des Kontos und
   legt sie neu an, und mit einem Profil verschwinden auch seine Zuweisungen
   und sein Add-on-Schlüssel. Weise die Quellen danach erneut zu.
-- Löschst du ein Konto in einer Nuvio-App, geht das an Tivio vorbei. Root ist
+- Löschst du ein Konto in einer Tivio-App, geht das an Tivio vorbei. Root ist
   kein App-Konto und davon nie betroffen.

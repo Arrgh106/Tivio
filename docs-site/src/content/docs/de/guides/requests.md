@@ -161,7 +161,7 @@ Anzeige nur träger; Anfragen funktionieren weiter.
 
 ### In anderen Apps
 
-Apps, die die Markierung nicht kennen (die originalen Nuvio-Apps), zeigen
+Apps, die die Markierung nicht kennen (ältere App-Versionen), zeigen
 dieselben Einträge als gewöhnliche Streams. Antippen spielt einen **kurzen
 stummen Clip** ab, der die Anfrage ausführt und das Ergebnis nennt, zum
 Beispiel „Angefragt“. Den Clip gibt es in der Sprache des Profils; er zeigt

@@ -12,14 +12,14 @@ Security problems go through a private advisory, not a public issue. See
 | Path | What it is |
 | --- | --- |
 | `aio/` | The image (`ghcr.io/arrgh106/tivio`): Dockerfile, s6 services, init and the `tivio` tool, shell library (`aio/lib`), settings defaults (`aio/defaults.env`), gateway and edge Caddyfiles, database init scripts, Edge Functions; `aio/dev/` is the local developer mode |
-| `database/` | Migrations of the backend database (the schema the Nuvio apps use, plus Tivio's own) |
+| `database/` | Migrations of the backend database (the schema the Tivio apps use, plus Tivio's own) |
 | `services/tivio/` | The Tivio service (Rust): web UI `/manage` and add-on `/addon` |
 | `tests/` | Shell unit tests and smoke tests used by CI |
 | `docs/` | Developer documentation |
 | `docs-site/` | The documentation site (Astro Starlight) |
 
 The tables, views and functions in the `public` schema and the Edge Function
-paths are the API of the Nuvio apps. Do not rename them. Internal schemas
+paths are the API of the Tivio apps. Do not rename them. Internal schemas
 (`tivio`, `tivio_private`, `tivio_migrations`) are Tivio's own.
 
 ## Develop Tivio locally

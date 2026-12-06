@@ -22,7 +22,7 @@ Please do not open a public issue for security problems.
 - Avoid host networking: it puts the internal service ports on the host's
   loopback interface. Postgres is never published.
 - Use the publishable key shown by `docker exec tivio tivio credentials` in
-  the Nuvio apps. Keep `SERVICE_ROLE_KEY` and the database passwords on the
+  the Tivio apps. Keep `SERVICE_ROLE_KEY` and the database passwords on the
   server.
 - Keep public sign-up off on a public domain (`DISABLE_SIGNUP=true`, the
   default); `tivio doctor` warns otherwise.

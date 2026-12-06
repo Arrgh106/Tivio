@@ -1,11 +1,11 @@
 ---
 title: What is Tivio?
-description: Self-hosted backend for the Nuvio apps – for your family, your friends, or anyone you share your media with.
+description: Self-hosted backend for the Tivio apps – for your family, your friends, or anyone you share your media with.
 ---
 
-Self-hosted backend for the Nuvio apps – for your family, your friends, or anyone you share your media with.
+Self-hosted backend for the Tivio apps – for your family, your friends, or anyone you share your media with.
 
-Tivio runs the backend for the Nuvio apps on your own server. It suits a
+Tivio runs the backend for the Tivio apps on your own server. It suits a
 family, a circle of friends or a small private provider alike. You invite
 the people you share with, each of them gets an account with profiles, and
 every profile sees exactly the Jellyfin, Plex and IPTV sources chosen for it.
@@ -35,7 +35,7 @@ on the TV or the phone.
   sources and grants their accesses, manages the profiles, sources, grants
   and profile assignments of every account and reads the audit log. Only the apps' private sync data stays out of reach.
 - **App sync data.** Add-ons, watch progress, library, collections,
-  watched items, TV and mobile settings and devices of the Nuvio apps stay on
+  watched items, TV and mobile settings and devices of the Tivio apps stay on
   your server. You can view and edit them in the web UI.
 
 ## How the apps get your media
@@ -80,5 +80,8 @@ labels.
 ## Relation to Nuvio
 
 Tivio is based on [NuvioMedia/self-host](https://github.com/NuvioMedia/self-host)
-and works with the Nuvio apps. It is an independent project and is not
-affiliated with or endorsed by Nuvio.
+and works with the Tivio apps. The Nuvio apps do not connect to a Tivio
+server. Import an account from the official Nuvio Cloud with
+`tivio import-account`; an account backup in Nuvio's format
+(`nuvio_account_backup`) can be restored. Tivio is an independent project and
+is not affiliated with or endorsed by Nuvio.

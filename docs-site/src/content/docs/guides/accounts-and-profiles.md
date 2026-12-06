@@ -6,7 +6,7 @@ description: Root and accounts, invitation and reset links, passwords and the up
 An **account** belongs to one person and signs in with e-mail and password.
 Root, the administration account, invites people; each account owner then
 manages their own account.
-Each account has up to **6 profiles**, the same profiles the Nuvio apps show.
+Each account has up to **6 profiles**, the same profiles the Tivio apps show.
 Sources are assigned per profile, and only to the profiles you tick.
 
 Accounts never see each other. Only Root sees the list of accounts.
@@ -96,7 +96,7 @@ Under **Sync data** the web UI shows what the apps store per profile:
 watch progress, watched items, library, collections and
 **Tracking** (the Trakt options of a profile, for TV and phone together;
 signing in to Trakt happens in the app). Plugins
-of the Nuvio apps are not synced: Tivio does not store them.
+are not synced: Tivio does not store them.
 Under **System** you find the TV and mobile settings, and under **Account**
 the devices. You can view and edit these entries.
 
