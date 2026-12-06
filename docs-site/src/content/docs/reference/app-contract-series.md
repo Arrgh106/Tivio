@@ -27,12 +27,12 @@ The add-on manifest at `/addon/{key}/manifest.json` lists
 ```
 
 and `series` among the types (Part C: `meta` also for movies and `tmdb:`
-ids; with further switches also `catalog` and `subtitles`). The manifest is the same for every key, even
+ids, with it also `catalog`; with “Serve subtitles” also `subtitles`). The manifest is the same for every key, even
 without a TVDB access, because apps cache it.
 
 The `meta` resource is listed **only while Root's switch “Serve info”
-(formerly “Serve episode lists to apps”) is on** (Integrations → TVDB, off at
-first, see [Administration](/Tivio/guides/administration/#tvdb)). While it is off, the
+(formerly “Serve episode lists to apps”) is on** (Integrations → Settings, off at
+first, see [Administration](/Tivio/guides/administration/#what-tivio-delivers-to-the-apps)). While it is off, the
 manifest lists `"resources": ["stream"]` (the `idPrefixes` stay, so streams by
 fixed episode id keep working) and the meta endpoint answers 404. Root turns
 it on once the apps follow this contract; an app must cope with both.

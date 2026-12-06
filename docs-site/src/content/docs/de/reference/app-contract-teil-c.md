@@ -11,20 +11,19 @@ ergänzt den [App-Vertrag für Serien](/Tivio/de/reference/app-contract-series/)
 der für TVDB-Folgenlisten, Stream-Kennungen und den Gesehen-Abgleich weiter
 gilt.
 
-Alles hier hängt an Roots Schaltern unter **Verwaltung → Integrationen**
-(anfangs alle **aus**, siehe
+Alles hier hängt an Roots zwei Schaltern unter **Verwaltung → Integrationen
+→ Einstellungen**, Karte **Tivio liefert** (anfangs beide **aus**, siehe
 [Verwaltung](/Tivio/de/guides/administration/#was-tivio-an-die-apps-liefert)):
 
 | Schalter | Schaltet ein |
 | --- | --- |
-| **Infos liefern** (Zeile TVDB) | `meta` für Filme und Serien. |
-| **Kataloge und Suche liefern** (Zeile TVDB) | `catalog` (Reihen, Sammlungsordner, Suche), die Sammlungen in `collections_json` und die Regel „nur das Tivio-Add-on“. Nur solange **Infos liefern** an ist; schaltet man das aus, geht auch dieser Schalter aus. |
-| **Untertitel liefern** (Zeile OpenSubtitles) | `subtitles`. Unabhängig von den anderen. |
+| **Infos liefern** | `meta` für Filme und Serien und mit ihm immer `catalog` (Reihen, Sammlungsordner, Suche), die Sammlungen in `collections_json` und die Regel „nur das Tivio-Add-on“. Kataloge und Suche haben keinen eigenen Schalter. |
+| **Untertitel liefern** | `subtitles`. Unabhängig von **Infos liefern**. |
 
 Die Schalter sind vorläufig, für die Einführung und zum Testen. Geplant ist,
 dass Tivio später immer alles liefert und die Schalter wegfallen. Eine App
-muss jetzt mit jeder Kombination zurechtkommen und darf sich auf keinen
-Schalter verlassen.
+muss jetzt mit beiden Schaltern in jeder Stellung zurechtkommen und darf
+sich auf keinen verlassen.
 
 ## Manifest
 
@@ -62,9 +61,8 @@ allen Schaltern an:
 }
 ```
 
-- `resources`: `stream` immer. `meta` nur, solange **Infos liefern** an ist.
-  `catalog` nur, solange **Infos liefern** und **Kataloge und Suche liefern**
-  an sind. `subtitles` nur, solange **Untertitel liefern** an ist.
+- `resources`: `stream` immer. `meta` und `catalog` nur, solange **Infos
+  liefern** an ist. `subtitles` nur, solange **Untertitel liefern** an ist.
 - `catalogs`: leer, solange `catalog` fehlt. Reihenfolge: die eingeschalteten
   Reihen in Roots Reihenfolge (`tivio-row-<Reihen-ID>`), dann die Ordner der
   heute aktiven Sammlungen (`tivio-coll-<Ordner-UUID>`), dann je Typ eine
@@ -76,8 +74,8 @@ allen Schaltern an:
   TMDB in Roots TMDB-Sprache; antwortet TMDB nicht (und ist noch keine Liste
   bekannt), kommt `genre` ohne `options`. Ein Ordner hat nur `skip`. Außer
   `search` ist nichts `isRequired`.
-- `behaviorHints.tivio.only_tivio`: `true` genau dann, wenn beide
-  Katalog-Schalter an sind, siehe [Add-on-Regeln](#add-on-regeln).
+- `behaviorHints.tivio.only_tivio`: `true` genau dann, wenn **Infos
+  liefern** an ist, siehe [Add-on-Regeln](#add-on-regeln).
 - Das Manifest ändert sich, wenn Root Reihen ändert oder der Zeitraum einer
   Sammlung beginnt oder endet. Beim App-Start und bei der Rückkehr in den
   Vordergrund neu laden, nicht tagelang aufheben.
@@ -249,7 +247,7 @@ Jeder Eintrag hat `id`, `type`, `name` sowie `poster`, `releaseInfo`,
 
 ## Sammlungen
 
-Solange **Kataloge und Suche liefern** an ist, schreibt Tivio Roots saisonale
+Solange **Infos liefern** an ist, schreibt Tivio Roots saisonale
 Sammlungen in `collections_json` jedes Profils, das die eingeschaltete
 Tivio-Add-on-Zeile hat – etwa einmal pro Minute und sofort, wenn Root
 speichert. Außerhalb des Zeitraums einer Sammlung (Roots Tage, jedes Jahr,
@@ -316,7 +314,7 @@ Immer **200**:
 - Tivio fragt das öffentliche Stremio-Add-on **OpenSubtitles v3** und reicht
   dessen Antwort weiter. Die `url`s sind die des Upstreams, unverändert: Die
   App lädt die Datei dort, nicht bei Tivio.
-- Nur Roots Sprachen (Integrationen → OpenSubtitles; Vorgabe Deutsch und
+- Nur Roots Sprachen (Integrationen → Einstellungen → Tivio liefert; Vorgabe Deutsch und
   Englisch), höchstens 10 je Sprache, in der Reihenfolge von Roots Sprachen.
   `lang` ist der Code des Upstreams (ISO 639-2, etwa `ger`, `eng`).
 - Kennungen: `tt…` und `tt…:S:E` gehen unverändert weiter. Tivios eigene
@@ -331,11 +329,11 @@ Immer **200**:
 
 ## Add-on-Regeln
 
-Solange **Kataloge und Suche liefern** an ist (und damit auch **Infos
-liefern**), ist Tivios Add-on das einzige:
+Solange **Infos liefern** an ist, ist Tivios Add-on das einzige:
 
 - Schaltet Root den Schalter ein, löscht Tivio alle anderen Add-ons aller
-  Profile. Späteres Ausschalten stellt nichts wieder her.
+  Profile. War er beim Update auf diese Version schon an, löscht Tivio sie
+  beim Update. Späteres Ausschalten stellt nichts wieder her.
 - `public.addons` zeigt den Apps nur die verwaltete Tivio-Zeile
   (`managed_by = 'tivio'`).
 - Jedes Profil hat diese Zeile, auch eines ohne Quellen (seine Streams sind

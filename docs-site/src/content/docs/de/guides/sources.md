@@ -165,8 +165,8 @@ Plex · 2160p HDR · DE, EN
 
 Tivio verwaltet das Add-on selbst; die Weboberfläche hat keine
 Add-on-Liste. In den Apps kannst du es verschieben oder deaktivieren, die
-Synchronisation löscht es aber nicht. Solange Root **Kataloge und Suche
-liefern** eingeschaltet hat, ist es das einzige Add-on jedes Profils, und die
+Synchronisation löscht es aber nicht. Solange Root **Infos liefern**
+eingeschaltet hat, ist es das einzige Add-on jedes Profils, und die
 Apps können es nicht ändern (siehe
 [Was Tivio an die Apps liefert](/Tivio/de/guides/administration/#was-tivio-an-die-apps-liefert)).
 
@@ -218,8 +218,8 @@ Serie selbst (die Ressource `meta`, siehe
 enthält alle Folgen, die TVDB kennt, in der Reihenfolge der Serie, jede mit der
 Kennzeichnung **vorhanden** oder nicht. Jede Folge hat eine feste Kennung, die
 App spielt also genau die Folge, die sie zeigt. Die Apps bekommen diese Listen
-erst, wenn Root **Infos liefern** einschaltet (Integrationen → TVDB, anfangs
-aus; siehe
+erst, wenn Root **Infos liefern** einschaltet (Integrationen → Einstellungen,
+anfangs aus; siehe
 [Verwaltung](/Tivio/de/guides/administration/#was-tivio-an-die-apps-liefert)).
 
 - **Reihenfolge erkennen.** Tivio vergleicht die Bibliothek aller Jellyfin- und
@@ -269,8 +269,9 @@ aus; siehe
 
 Außer Streams und Folgenlisten kann das Tivio-Add-on auch die Infoseiten von
 Filmen (TMDB), die Reihen der Startseite und die Suche (TMDB), saisonale
-Sammlungen und Untertitel (OpenSubtitles v3) liefern. Root schaltet jedes
-davon unter **Verwaltung → Integrationen** ein; siehe
+Sammlungen und Untertitel (OpenSubtitles v3) liefern. Root schaltet die
+Infos (und mit ihnen Reihen, Suche und Sammlungen) und die Untertitel unter
+**Verwaltung → Integrationen → Einstellungen** ein; siehe
 [Was Tivio an die Apps liefert](/Tivio/de/guides/administration/#was-tivio-an-die-apps-liefert).
 Die Quellen liefern weiterhin nur die Streams: Reihen und Suche zeigen, was
 TMDB führt, und die Infoseite kennzeichnet, ob eine Quelle des Profils den

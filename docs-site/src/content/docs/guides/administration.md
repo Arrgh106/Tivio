@@ -16,7 +16,7 @@ from the container log; see [First setup](#first-setup).
 
 | Role | Can |
 | --- | --- |
-| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Connect Radarr and Sonarr and decide which profiles may request titles. Set the defaults of the integrations (TMDB, MDBList, Anime Skip, IntroDB) for all profiles and enter Tivio's TVDB access. Decide what Tivio delivers to the apps (info, catalogs and search, subtitles), and maintain the home screen rows (Catalogs) and the seasonal collections. Root cannot sign in to the Nuvio apps. |
+| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Connect Radarr and Sonarr and decide which profiles may request titles. Set the defaults of the integrations (TMDB, MDBList, Anime Skip, IntroDB) for all profiles and enter Tivio's TVDB access. Decide what Tivio delivers to the apps (info with catalogs and search, subtitles), and maintain the home screen rows (Catalogs) and the seasonal collections. Root cannot sign in to the Nuvio apps. |
 | Account owner | Manage their own profiles and sources, add accesses, grant them to themselves and assign them to their profiles, submit a source to Root or withdraw it, and assign sources granted to them to their profiles. |
 | Profile (in the app) | Gets streams only from the accesses assigned to it, through the add-on. |
 
@@ -182,6 +182,14 @@ the integrations TMDB, MDBList, Anime Skip and IntroDB once for **all
 profiles of all accounts**. The page replaces the former *Services* menu
 item, which every profile had to maintain on its own.
 
+- **Three tabs.** **Access** holds only credentials: the integrations' keys
+  and Tivio's TVDB access, each with **Test connection**. **Settings**
+  (formerly “Defaults for apps”; old links to `#standards` lead there)
+  shows the card **Tivio serves** with Tivio's own switches at the top (see
+  [What Tivio delivers to the apps](#what-tivio-delivers-to-the-apps)) and
+  below it a card per integration with its standards for the apps.
+  **Differences** lists the profiles set differently right now. Without
+  JavaScript the three parts are shown one below the other.
 - **Switches and lists as in the settings.** Every setting is a plain switch
   (on/off) or a choice list. A value Root has never changed shows the apps'
   default; Tivio does not hand it out. Only a value Root changes and saves
@@ -250,14 +258,13 @@ episodes in Jellyfin and Plex (see
   fetching a known series. The result is “Connected (Breaking Bad)” or an
   error text (key or PIN not accepted, TVDB not reachable, unexpected
   answer, no key stored). So save newly entered values first.
-- The row also holds the switches **Serve info** and **Serve catalogs and
-  search**, see the next section.
 
 ### What Tivio delivers to the apps
 
-Three switches of Root decide what the Tivio add-on delivers besides the
-streams. All three are **off at first**, are not handed out to profiles, and
-a change is logged as `integrations.update` with `tivio_settings`. The
+Two switches of Root in the card **Tivio serves** (tab **Settings**) decide
+what the Tivio add-on delivers besides the streams. Both are **off at
+first**, are not handed out to profiles, and a change is logged as
+`integrations.update` with `tivio_settings`. The
 interface the apps follow is the
 [app contract for catalogs, info and subtitles](/Tivio/reference/app-contract-teil-c/).
 
@@ -266,29 +273,28 @@ The switches exist for the rollout and for testing. The plan is that Tivio
 later always delivers everything and the switches go away.
 :::
 
-- **Serve info** (row **TVDB**, formerly “Serve episode lists to apps”):
+- **Serve info** (formerly “Serve episode lists to apps” in the row TVDB):
   Tivio gives the apps the info pages of movies and series (description,
   cast, pictures, trailers, TMDB rating, whether a source of the profile has
   the title) and, for series, the episode list in the order of your library
   (see [Series episode lists](/Tivio/guides/sources/#series-episode-lists)).
   Series TVDB does not know – or all series, without a TVDB access – get
-  TMDB's episode list. Off: the manifest names no `meta`, info requests get
-  404 and the apps keep their own info and episode lists; streams by fixed
-  episode id still work. **Only turn it on once all apps are updated** –
-  older apps could show wrong episodes with Tivio's lists.
-- **Serve catalogs and search** (row **TVDB**): Tivio gives the apps the home
-  screen rows (page [Catalogs](#catalogs)), the search for movies and series
-  and the seasonal [collections](#collections). Works only while **Serve
-  info** is on; turning that off turns this off too. See the warning below.
-- **Serve subtitles** (row **OpenSubtitles**, independent of the other
-  switches): Tivio gives the apps subtitles for movies and episodes. They
+  TMDB's episode list. With the info Tivio always also gives the home screen
+  rows (page [Catalogs](#catalogs)), the search for movies and series and
+  the seasonal [collections](#collections); they need the info and have no
+  switch of their own. Tivio is then the apps' only add-on, see the warning
+  below. Off: the manifest names neither `meta` nor `catalog`, info
+  requests get 404 and the apps keep their own info and episode lists;
+  streams by fixed episode id still work. **Only turn it on once all apps
+  are updated** – older apps could show wrong episodes with Tivio's lists.
+- **Serve subtitles** (independent of **Serve info**): Tivio gives the apps subtitles for movies and episodes. They
   come from the public Stremio add-on OpenSubtitles v3 – no account, no key;
   Tivio only passes the addresses on and downloads nothing itself.
   **Subtitle languages**: tick the languages (default German and English);
   at most ten subtitles per language, in the order of the list. Off: the
   apps use their own subtitle sources.
 
-:::danger[Serve catalogs and search deletes all other add-ons]
+:::danger[Serve info deletes all other add-ons]
 Switching it on **deletes every other add-on of every profile** (for
 example Cinemeta, Nuvio Catalog, OpenSubtitles), in the same save; Tivio
 asks first. While the switch is on, the apps cannot add add-ons again (they
@@ -296,9 +302,15 @@ see only Tivio's add-on), and updated apps hide their add-on management.
 Switching it off later restores nothing; from then on the apps can add
 add-ons again. If an app is syncing its add-ons at that moment, nothing is
 saved and the page asks to try again.
+
+**On update:** if **Serve info** is already on, this holds from the update
+on: Tivio deletes the other add-ons of all profiles right when the new
+version starts (audit log `integrations.update` with `addons_deleted`),
+without asking, and every profile gets the Tivio add-on within a minute.
+With the switch off nothing is deleted.
 :::
 
-Right after **Serve catalogs and search** is switched on, and after every
+Right after **Serve info** is switched on, and after every
 start of the container while it is on, Tivio prepares the first page of
 every row and collection folder in the background, so the first home screen
 does not wait for TMDB. A row older than 3 hours is still served at once
@@ -372,7 +384,7 @@ can fix it for all accounts.
 
 The page **Catalogs** (`/manage/verwaltung/kataloge`, under Administration)
 sets the rows of the apps' home screen. They are the same for all profiles
-and appear only while **Serve catalogs and search** is on (see
+and appear only while **Serve info** is on (see
 [What Tivio delivers to the apps](#what-tivio-delivers-to-the-apps)); the
 content comes from TMDB, not from your libraries (those deliver the
 streams).
@@ -398,7 +410,7 @@ streams).
 The page **Collections** (`/manage/verwaltung/sammlungen`, under
 Administration) holds seasonal collections, for example Christmas in
 December. They appear in the apps as a collection on the home screen with
-folders, only while **Serve catalogs and search** is on, and only inside
+folders, only while **Serve info** is on, and only inside
 their window.
 
 - **Collection:** **Title**, **Background picture** (an `https://` or

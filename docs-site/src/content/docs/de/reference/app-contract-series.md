@@ -27,12 +27,12 @@ Das Add-on-Manifest unter `/addon/{key}/manifest.json` führt
 ```
 
 und `series` unter den Typen (Teil C: `meta` auch für Filme und
-`tmdb:`-Kennungen; mit weiteren Schaltern auch `catalog` und `subtitles`). Das Manifest ist für jeden Schlüssel gleich, auch
+`tmdb:`-Kennungen, mit ihm auch `catalog`; mit „Untertitel liefern“ auch `subtitles`). Das Manifest ist für jeden Schlüssel gleich, auch
 ohne TVDB-Zugang, weil Apps es zwischenspeichern.
 
 Die Ressource `meta` steht **nur drin, solange Roots Schalter „Infos liefern“
-(früher „Folgenlisten an Apps liefern“) an ist** (Integrationen → TVDB, anfangs aus, siehe
-[Verwaltung](/Tivio/de/guides/administration/#tvdb)). Ist er aus, führt das
+(früher „Folgenlisten an Apps liefern“) an ist** (Integrationen → Einstellungen, anfangs aus, siehe
+[Verwaltung](/Tivio/de/guides/administration/#was-tivio-an-die-apps-liefert)). Ist er aus, führt das
 Manifest `"resources": ["stream"]` (die `idPrefixes` bleiben, Streams mit
 fester Folgenkennung funktionieren also weiter) und der Meta-Endpunkt
 antwortet 404. Root schaltet ihn ein, sobald die Apps diesem Vertrag folgen;

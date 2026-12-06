@@ -157,7 +157,7 @@ Plex · 2160p HDR · DE, EN
 
 Tivio manages the add-on automatically; the web UI has no add-on list. In
 the apps you can reorder or disable it, but sync does not delete it. While
-Root has **Serve catalogs and search** on, it is the only add-on of every
+Root has **Serve info** on, it is the only add-on of every
 profile and the apps cannot change it (see
 [What Tivio delivers to the apps](/Tivio/guides/administration/#what-tivio-delivers-to-the-apps)).
 
@@ -208,7 +208,7 @@ series itself (the `meta` resource, see the
 holds every episode TVDB knows, in the order of the series, each marked
 **available** or not. Every episode has a fixed id, so the app plays exactly
 the episode it shows. The apps get these lists only once Root turns on
-**Serve info** (Integrations → TVDB, off at first; see
+**Serve info** (Integrations → Settings, off at first; see
 [Administration](/Tivio/guides/administration/#what-tivio-delivers-to-the-apps)).
 
 - **Order detection.** Tivio compares the library of all Jellyfin and Plex
@@ -253,8 +253,9 @@ the episode it shows. The apps get these lists only once Root turns on
 
 Besides streams and episode lists, the Tivio add-on can also deliver the
 info pages of movies (TMDB), the home screen rows and search (TMDB), seasonal
-collections and subtitles (OpenSubtitles v3). Root switches each on under
-**Administration → Integrations**; see
+collections and subtitles (OpenSubtitles v3). Root switches on the info
+(and with it rows, search and collections) and the subtitles under
+**Administration → Integrations → Settings**; see
 [What Tivio delivers to the apps](/Tivio/guides/administration/#what-tivio-delivers-to-the-apps).
 The sources still only deliver the streams: rows and search show what TMDB
 lists, and the info page marks whether a source of the profile has the title

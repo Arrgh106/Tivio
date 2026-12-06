@@ -10,20 +10,19 @@ contract an app (or any Stremio-compatible client) follows. It extends the
 [app contract for series](/Tivio/reference/app-contract-series/), which stays
 valid for TVDB episode lists, stream ids and watched sync.
 
-Everything here sits behind Root's switches on **Administration →
-Integrations** (all **off** at first, see
+Everything here sits behind Root's two switches on **Administration →
+Integrations → Settings**, card **Tivio serves** (both **off** at first, see
 [Administration](/Tivio/guides/administration/#what-tivio-delivers-to-the-apps)):
 
 | Switch | Turns on |
 | --- | --- |
-| **Serve info** (row TVDB) | `meta` for movies and series. |
-| **Serve catalogs and search** (row TVDB) | `catalog` (rows, collection folders, search), the collections in `collections_json` and the rule “only the Tivio add-on”. Only while **Serve info** is on; turning that off turns this off too. |
-| **Serve subtitles** (row OpenSubtitles) | `subtitles`. Independent of the others. |
+| **Serve info** | `meta` for movies and series and with it always `catalog` (rows, collection folders, search), the collections in `collections_json` and the rule “only the Tivio add-on”. Catalogs and search have no switch of their own. |
+| **Serve subtitles** | `subtitles`. Independent of **Serve info**. |
 
 The switches are temporary, for the rollout and for testing. The plan is
 that Tivio later always delivers everything and the switches go away. An
-app must work with every combination now and must not rely on any of them
-staying.
+app must work with both switches in every position now and must not rely
+on either of them staying.
 
 ## Manifest
 
@@ -60,9 +59,8 @@ not), so the manifest tells nothing about a key. With all switches on:
 }
 ```
 
-- `resources`: `stream` always. `meta` only while **Serve info** is on.
-  `catalog` only while **Serve info** and **Serve catalogs and search** are
-  on. `subtitles` only while **Serve subtitles** is on.
+- `resources`: `stream` always. `meta` and `catalog` only while **Serve
+  info** is on. `subtitles` only while **Serve subtitles** is on.
 - `catalogs`: empty unless `catalog` is listed. Order: the enabled rows in
   Root's order (`tivio-row-<row id>`), then the folders of the collections
   active today (`tivio-coll-<folder uuid>`), then one search per type
@@ -74,8 +72,8 @@ not), so the manifest tells nothing about a key. With all switches on:
   language; while TMDB does not answer (and no list is known yet) the
   `genre` extra comes without `options`. A folder has `skip` only. Nothing
   is `isRequired` except `search`.
-- `behaviorHints.tivio.only_tivio`: `true` exactly while both catalog
-  switches are on, see [Add-on rules](#add-on-rules).
+- `behaviorHints.tivio.only_tivio`: `true` exactly while **Serve info** is
+  on, see [Add-on rules](#add-on-rules).
 - The manifest changes when Root changes rows or a collection's window
   begins or ends. Load it again at app start and when the app returns to
   the foreground; do not keep it for days.
@@ -242,7 +240,7 @@ Each entry has `id`, `type`, `name`, and `poster`, `releaseInfo`,
 
 ## Collections
 
-While **Serve catalogs and search** is on, Tivio writes Root's seasonal
+While **Serve info** is on, Tivio writes Root's seasonal
 collections into `collections_json` of every profile that has the enabled
 Tivio add-on row, about once a minute and right after Root saves. Outside a
 collection's window (Root's dates, every year, time zone of the server) the
@@ -306,7 +304,7 @@ Rules for the app:
 - Tivio asks the public Stremio add-on **OpenSubtitles v3** and passes its
   answer on. The `url`s are the upstream's, unchanged: the app loads the
   file from there, not from Tivio.
-- Only Root's languages (Integrations → OpenSubtitles; default German and
+- Only Root's languages (Integrations → Settings → Tivio serves; default German and
   English), at most 10 per language, in the order of Root's languages.
   `lang` is the upstream's code (ISO 639-2, such as `ger`, `eng`).
 - Ids: `tt…` and `tt…:S:E` go up as they are. Tivio translates its own ids:
@@ -320,11 +318,11 @@ Rules for the app:
 
 ## Add-on rules
 
-While **Serve catalogs and search** is on (and thus also **Serve info**),
-Tivio's add-on is the only one:
+While **Serve info** is on, Tivio's add-on is the only one:
 
 - When Root switches it on, Tivio deletes every other add-on of every
-  profile. Switching it off later restores nothing.
+  profile. If it was already on when updating to this version, Tivio deletes
+  them during the update. Switching it off later restores nothing.
 - `public.addons` shows the apps only the managed Tivio row
   (`managed_by = 'tivio'`).
 - Every profile has that row, also one without sources (its streams are
