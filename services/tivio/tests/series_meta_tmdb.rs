@@ -709,6 +709,50 @@ async fn tmdb_bad_key_serves_last_good_list() {
     assert_eq!(other_status, StatusCode::NOT_FOUND);
 }
 
+/// The database failing while Tivio reads its TVDB access is no "no TVDB
+/// access": no TMDB list (its ids would flip back to TVDB's later), the
+/// meta is unavailable (404) and TMDB is not asked.
+#[tokio::test]
+async fn tvdb_access_db_error_is_no_tmdb_list() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    let Some(url) = common::db_url("tvdb_access_db_error_is_no_tmdb_list") else {
+        return;
+    };
+    tivio::series_meta::forget_all();
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    state.tvdb = Arc::new(tivio::tvdb::Tvdb::new(
+        tvdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    state.tmdb = Arc::new(tivio::tmdb::Tmdb::with_base_url(
+        Some("tmdb-key".to_owned()),
+        format!("{}/", tmdb.uri()).parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    // Every query fails from now on.
+    state.db.close().await;
+    let profile = ProfileRef {
+        user_id: uuid::Uuid::new_v4(),
+        profile_index: 1,
+    };
+    let key = tivio::series_meta::SeriesKey::parse(LOCAL_IMDB).unwrap();
+    let result = tivio::series_meta::build(&state, &key, profile).await;
+    assert_eq!(
+        result.err(),
+        Some(tivio::series_meta::MetaError::Unavailable)
+    );
+    let asked = tmdb.received_requests().await.unwrap_or_default();
+    assert!(
+        asked.is_empty(),
+        "TMDB asked: {:?}",
+        asked
+            .iter()
+            .map(|r| r.url.path().to_owned())
+            .collect::<Vec<_>>()
+    );
+}
+
 /// TVDB with SG-1's IMDb id answering `remote` for the remote-id search and
 /// `info` for the series' details, after `delay`.
 async fn tvdb_failing(remote: u16, info: u16, delay: std::time::Duration) -> MockServer {

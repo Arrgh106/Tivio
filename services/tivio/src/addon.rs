@@ -1111,23 +1111,40 @@ fn matches_by_tvdb(a: &Assignment) -> bool {
 }
 
 /// Tivio's TVDB access from [`tivio_keys`]: `None` when the API key is not
-/// stored, or key or PIN do not open (then TVDB is not asked at all).
+/// stored, or key or PIN do not open (then TVDB is not asked at all), and
+/// when the database fails (see [`tvdb_access`] to tell that apart).
 pub(crate) async fn tvdb_credentials(state: &AppState) -> Option<Credentials> {
+    tvdb_access(state).await.ok().flatten()
+}
+
+/// The database failed while reading Tivio's TVDB access: whether there is
+/// access is unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AccessUnknown;
+
+/// Tivio's TVDB access like [`tvdb_credentials`], but a database failure is
+/// `Err` (no answer), never "no access": a caller that would take another
+/// way without access (TMDB's list) must not take it on a failure.
+pub(crate) async fn tvdb_access(state: &AppState) -> Result<Option<Credentials>, AccessUnknown> {
     let (db, secret) = (&state.db, &state.config.secret_key);
     let read = |name| async move {
         match tivio_keys::get(db, secret, name).await {
-            Ok(KeyState::Present(value)) => Some(Some(value)),
-            Ok(KeyState::Missing) => Some(None),
-            Ok(KeyState::Unreadable) => None,
+            Ok(KeyState::Present(value)) => Ok(Some(Some(value))),
+            Ok(KeyState::Missing) => Ok(Some(None)),
+            Ok(KeyState::Unreadable) => Ok(None),
             Err(_) => {
                 tracing::warn!(error = "database", "Add-on: TVDB-Zugang nicht lesbar");
-                None
+                Err(AccessUnknown)
             }
         }
     };
-    let apikey = read(TVDB_APIKEY).await??;
-    let pin = read(TVDB_PIN).await?;
-    Some(Credentials { apikey, pin })
+    let Some(Some(apikey)) = read(TVDB_APIKEY).await? else {
+        return Ok(None);
+    };
+    let Some(pin) = read(TVDB_PIN).await? else {
+        return Ok(None);
+    };
+    Ok(Some(Credentials { apikey, pin }))
 }
 
 /// The profile behind an add-on key and whether its account is a home

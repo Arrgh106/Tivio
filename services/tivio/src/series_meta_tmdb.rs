@@ -574,7 +574,11 @@ enum Libraries {
 }
 
 async fn libraries(state: &AppState, built: &Built, deadline: Instant) -> Libraries {
-    let Some(creds) = crate::addon::tvdb_credentials(state).await else {
+    // A database failure reading the access is no "no TVDB": unknown.
+    let Ok(creds) = crate::addon::tvdb_access(state).await else {
+        return Libraries::Unknown;
+    };
+    let Some(creds) = creds else {
         return Libraries::Numbers;
     };
     let Some(tvdb) = built.tvdb else {

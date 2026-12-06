@@ -390,8 +390,11 @@ async fn shared(
     series_key: &SeriesKey,
     deadline: Instant,
 ) -> Result<Arc<Built>, MetaError> {
-    let creds = crate::addon::tvdb_credentials(state)
+    // No access: TMDB's list. A database failure is no answer (Teil B's
+    // 404), never TMDB's list: its ids would flip back later.
+    let creds = crate::addon::tvdb_access(state)
         .await
+        .map_err(|_| MetaError::Unavailable)?
         .ok_or(MetaError::NoAccess)?;
     let lang = central_language(state).await;
     let cache_key: MetaKey = (series_key.as_id(), lang.tvdb);
