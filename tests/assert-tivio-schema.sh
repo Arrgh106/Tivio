@@ -1564,7 +1564,7 @@ ok "TMDB-Zuordnung"
 
 # 18. Weitere Folgen-Kennungen (migration 32): the fixed episode ids of
 #     Tivio's own lists, `tmdb:<series>:tvdb:<episode>` and
-#     `<series>:tmdb:<episode>` (series tt…, tvdb:… or tmdb:…), are kept
+#     `<series>:tmdb:<episode>` (series ttâ€¦, tvdb:â€¦ or tmdb:â€¦), are kept
 #     like migration 30's: push, pull, delta, delete by id and a completed
 #     progress; other forms still count as none.
 psql_admin -q >/dev/null <<'SQL'
