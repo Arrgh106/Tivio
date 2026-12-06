@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-36) against one database:
+# Checks the tivio schema (migrations 12-37) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -459,8 +459,8 @@ SQL
 ok "TMDB-Schlüssel des Profils"
 
 # 10. Tivio-Clients auf der Geräteseite (migration 23): register_current_session
-#     (through register_current_device) accepts 'Tivio Web' and 'Tivio TV',
-#     still refuses other names, and list_my_sessions lists the Tivio rows.
+#     (through register_current_device) accepts 'Tivio Web' and 'Tivio TV'
+#     (migration 37: only the four Tivio names), refuses other names, and list_my_sessions lists the Tivio rows.
 #     Tivio's browser id (installation 'tivio-web-<id>'): a new login of the
 #     same browser takes over its row and ends the older GoTrue session; a
 #     second browser gets a row of its own.
@@ -2276,5 +2276,168 @@ ROLLBACK;
 SQL
 } | psql_admin -q >/dev/null || fail "Kataloge immer mit Infos liefern (migration 36)"
 ok "Kataloge immer mit Infos liefern (migration 36)"
+
+# 24. Klarer Schnitt Tivio statt Nuvio (migration 37): only the Tivio apps
+#     register a session ('Tivio Mobile' new, 'Nuvio TV' refused with
+#     'Unsupported Tivio client', the table's CHECK too), session ids start
+#     with 'tivio-session-'; a new account and a new profile get no
+#     add-on; the default catalog setting and its function are gone; the
+#     export writes 'tivio_account_backup' and the restore takes it and
+#     Nuvio's 'nuvio_account_backup', nothing else. Then migration 37 runs
+#     again inside the rolled-back transaction on rows with the old names:
+#     'Nuvio X' becomes 'Tivio X', 'nuvio-session-' becomes 'tivio-session-'.
+#     auth.sessions and auth.jwt() are completed as in section 10.
+MIGRATION_37="$ROOT/database/migrations/00000000000037_tivio_cut.sql"
+migration_37_body() { sed -e '/^BEGIN;$/d' -e '/^COMMIT;$/d' "$MIGRATION_37"; }
+{
+cat <<'SQL'
+BEGIN;
+SET LOCAL client_min_messages = warning;
+ALTER TABLE auth.sessions
+  ADD COLUMN IF NOT EXISTS user_id uuid,
+  ADD COLUMN IF NOT EXISTS created_at timestamptz DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS updated_at timestamptz DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS refreshed_at timestamp,
+  ADD COLUMN IF NOT EXISTS not_after timestamptz,
+  ADD COLUMN IF NOT EXISTS user_agent text;
+DO $$
+BEGIN
+  IF to_regprocedure('auth.jwt()') IS NULL THEN
+    CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE
+      AS $f$ select nullif(current_setting('request.jwt.claims', true), '')::jsonb $f$;
+    GRANT EXECUTE ON FUNCTION auth.jwt() TO PUBLIC;
+  END IF;
+END $$;
+
+-- No default add-ons, no default catalog.
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-000000003701', 'tivio-cut@example.test');
+INSERT INTO public.profiles (user_id, profile_index, profile_id, name, uses_primary_addons) VALUES
+  ('00000000-0000-0000-0000-000000003701', 1, 1, 'Haupt', true),
+  ('00000000-0000-0000-0000-000000003701', 2, 2, 'Eigene', false);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.addons
+       WHERE user_id = '00000000-0000-0000-0000-000000003701') <> 0 THEN
+    RAISE EXCEPTION 'FAIL a new account or profile got add-ons: %',
+      (SELECT jsonb_agg(name) FROM public.addons
+        WHERE user_id = '00000000-0000-0000-0000-000000003701');
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_trigger
+              WHERE tgname IN ('on_auth_user_created_addons', 'on_profile_created_addons'))
+     OR to_regprocedure('public.handle_new_user_default_addons()') IS NOT NULL
+     OR to_regprocedure('public.handle_new_profile_default_addons()') IS NOT NULL
+     OR to_regprocedure('public.tivio_default_catalog_url()') IS NOT NULL
+     OR EXISTS (SELECT 1 FROM tivio_private.instance_settings WHERE key = 'default_catalog_url') THEN
+    RAISE EXCEPTION 'FAIL the default add-on triggers or the default catalog setting still exist';
+  END IF;
+END $$;
+
+-- Sessions: the four Tivio names, nothing else.
+INSERT INTO auth.sessions (id, user_id) VALUES
+  ('00000000-0000-0000-0000-0000000037f1', '00000000-0000-0000-0000-000000003701'),
+  ('00000000-0000-0000-0000-0000000037f2', '00000000-0000-0000-0000-000000003701');
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000003701', true),
+       set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-000000003701","role":"authenticated","session_id":"00000000-0000-0000-0000-0000000037f1"}', true);
+SELECT public.register_current_session('Tivio Mobile', '1.0', 'iOS 26', 'iPhone');
+SELECT set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-000000003701","role":"authenticated","session_id":"00000000-0000-0000-0000-0000000037f2"}', true);
+SELECT public.register_current_device('tivio-tv-installation-0001', 'Tivio TV', '1.0', 'tvOS 26', 'Wohnzimmer');
+DO $$
+DECLARE
+  v_name text;
+  v_message text;
+BEGIN
+  FOREACH v_name IN ARRAY ARRAY['Nuvio TV', 'Nuvio Mobile', 'Nuvio Web', 'Nuvio Desktop'] LOOP
+    BEGIN
+      PERFORM public.register_current_session(v_name, '1', 'Android', 'x');
+      RAISE EXCEPTION 'FAIL register_current_session accepted %', v_name;
+    EXCEPTION WHEN invalid_parameter_value THEN
+      GET STACKED DIAGNOSTICS v_message = MESSAGE_TEXT;
+      IF v_message <> 'Unsupported Tivio client' THEN
+        RAISE EXCEPTION 'FAIL refusal of % says %', v_name, v_message;
+      END IF;
+    END;
+  END LOOP;
+  IF (SELECT string_agg(client_name, ',' ORDER BY client_name) FROM public.list_my_sessions())
+     IS DISTINCT FROM 'Tivio Mobile,Tivio TV' THEN
+    RAISE EXCEPTION 'FAIL list_my_sessions lists %',
+      (SELECT string_agg(client_name, ',') FROM public.list_my_sessions());
+  END IF;
+END $$;
+RESET ROLE;
+DO $$
+BEGIN
+  IF (SELECT installation_id FROM public.user_session_devices
+       WHERE session_id = '00000000-0000-0000-0000-0000000037f1')
+     IS DISTINCT FROM 'tivio-session-000000000000000000000000000037f1' THEN
+    RAISE EXCEPTION 'FAIL register_current_session installation id %',
+      (SELECT installation_id FROM public.user_session_devices
+        WHERE session_id = '00000000-0000-0000-0000-0000000037f1');
+  END IF;
+  BEGIN
+    UPDATE public.user_session_devices SET client_name = 'Nuvio TV'
+     WHERE session_id = '00000000-0000-0000-0000-0000000037f2';
+    RAISE EXCEPTION 'FAIL the table accepts the client name Nuvio TV';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+END $$;
+
+-- Account backup: Tivio's format out, both formats in.
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000003701', true);
+SET LOCAL ROLE authenticated;
+SELECT public.sync_push_watched_items('[{"content_id":"tt0903747","content_type":"series","season":1,"episode":1,"watched_at":5}]'::jsonb, 1);
+DO $$
+DECLARE
+  v_backup jsonb;
+  v_format text;
+BEGIN
+  v_backup := public.sync_export_account_backup();
+  IF v_backup->>'format' IS DISTINCT FROM 'tivio_account_backup' OR (v_backup->>'version')::int <> 1 THEN
+    RAISE EXCEPTION 'FAIL export format % version %', v_backup->>'format', v_backup->>'version';
+  END IF;
+  FOREACH v_format IN ARRAY ARRAY['tivio_account_backup', 'nuvio_account_backup'] LOOP
+    PERFORM public.sync_restore_account_backup(jsonb_set(v_backup, '{format}', to_jsonb(v_format)), 'replace');
+    IF (SELECT count(*) FROM public.sync_pull_watched_items(1) WHERE content_id = 'tt0903747') <> 1 THEN
+      RAISE EXCEPTION 'FAIL restore of a % backup lost the watched item', v_format;
+    END IF;
+  END LOOP;
+  BEGIN
+    PERFORM public.sync_restore_account_backup(jsonb_set(v_backup, '{format}', '"other_backup"'), 'replace');
+    RAISE EXCEPTION 'FAIL restore accepted the format other_backup';
+  EXCEPTION WHEN invalid_parameter_value THEN NULL;
+  END;
+END $$;
+RESET ROLE;
+
+-- Migration 37 again, on rows with the old names (the CHECK of migration 23
+-- put back for the seed).
+ALTER TABLE public.user_session_devices DROP CONSTRAINT user_session_devices_official_client;
+UPDATE public.user_session_devices SET client_name = 'Nuvio Mobile',
+       installation_id = 'nuvio-session-000000000000000000000000000037f1'
+ WHERE session_id = '00000000-0000-0000-0000-0000000037f1';
+UPDATE public.user_session_devices SET client_name = 'Nuvio TV'
+ WHERE session_id = '00000000-0000-0000-0000-0000000037f2';
+ALTER TABLE public.user_session_devices ADD CONSTRAINT user_session_devices_official_client
+  CHECK (client_name = ANY (ARRAY['Nuvio Web', 'Nuvio Mobile', 'Nuvio TV', 'Nuvio Desktop', 'Tivio Web', 'Tivio TV']));
+SQL
+migration_37_body
+cat <<'SQL'
+DO $$
+BEGIN
+  IF (SELECT string_agg(client_name || '|' || installation_id, ',' ORDER BY client_name)
+        FROM public.user_session_devices
+       WHERE user_id = '00000000-0000-0000-0000-000000003701')
+     IS DISTINCT FROM 'Tivio Mobile|tivio-session-000000000000000000000000000037f1,Tivio TV|tivio-tv-installation-0001' THEN
+    RAISE EXCEPTION 'FAIL migration 37 renamed the rows to %',
+      (SELECT string_agg(client_name || '|' || installation_id, ',')
+         FROM public.user_session_devices
+        WHERE user_id = '00000000-0000-0000-0000-000000003701');
+  END IF;
+END $$;
+ROLLBACK;
+SQL
+} | psql_admin -q >/dev/null || fail "Klarer Schnitt Tivio statt Nuvio (migration 37)"
+ok "Klarer Schnitt Tivio statt Nuvio (migration 37)"
 
 echo "tivio schema checks passed"
