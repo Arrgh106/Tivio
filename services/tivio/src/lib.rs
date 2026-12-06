@@ -4,6 +4,7 @@ pub mod addon;
 pub mod addon_rows;
 pub mod authz;
 pub mod avatars;
+pub mod catalog;
 pub mod collections_model;
 pub mod config;
 pub mod crypto;

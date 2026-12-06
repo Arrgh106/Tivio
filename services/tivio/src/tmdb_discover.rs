@@ -537,11 +537,17 @@ pub async fn stremio_id(state: &AppState, kind: Kind, tmdb: u64) -> String {
 
 /// [`stremio_id`] of every item, at most 8 requests at a time, in order.
 pub async fn stremio_ids(state: &AppState, items: &[Item]) -> Vec<String> {
-    futures_util::stream::iter(items)
-        .map(|item| stremio_id(state, item.kind, item.tmdb))
-        .buffered(MAX_CONCURRENT)
-        .collect()
-        .await
+    // The futures are built first: a closure over `&Item` would not be
+    // `Send` for every lifetime where a handler awaits this.
+    futures_util::stream::iter(
+        items
+            .iter()
+            .map(|item| stremio_id(state, item.kind, item.tmdb))
+            .collect::<Vec<_>>(),
+    )
+    .buffered(MAX_CONCURRENT)
+    .collect()
+    .await
 }
 
 /// The TVDB id of a series (stored with the IMDb mapping).

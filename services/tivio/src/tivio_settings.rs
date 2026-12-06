@@ -8,7 +8,20 @@ use sqlx::{PgConnection, PgPool};
 /// Default off: an app that does not know the fixed episode ids yet would
 /// otherwise switch to Tivio's lists on deploy. Root turns it on on the
 /// Integrationen page once the apps are updated.
+///
+/// Since Teil C the switch covers movies and series ("Infos liefern").
 pub const SERVE_SERIES_META: &str = "serve_series_meta";
+
+/// The add-on serves catalogs and search. Only effective while
+/// [`SERVE_SERIES_META`] is on; switching that off switches this off too
+/// ([`set_in`]).
+pub const SERVE_CATALOGS: &str = "serve_catalogs";
+
+/// The add-on serves subtitles (UI follows with the subtitle task).
+pub const SERVE_SUBTITLES: &str = "serve_subtitles";
+
+/// Apps are to use Tivio's add-on only (UI follows with its task).
+pub const ONLY_TIVIO_ADDON: &str = "only_tivio_addon";
 
 /// Whether the switch `name` is on; `false` without a row, for a value
 /// that is no boolean and when the database cannot be read (logged).
@@ -28,7 +41,16 @@ pub async fn enabled(db: &PgPool, name: &str) -> bool {
 }
 
 /// Sets the switch `name`, in the caller's transaction or connection.
+/// Switching [`SERVE_SERIES_META`] off switches [`SERVE_CATALOGS`] off too.
 pub async fn set_in(conn: &mut PgConnection, name: &str, on: bool) -> Result<(), sqlx::Error> {
+    write(&mut *conn, name, on).await?;
+    if name == SERVE_SERIES_META && !on {
+        write(conn, SERVE_CATALOGS, false).await?;
+    }
+    Ok(())
+}
+
+async fn write(conn: &mut PgConnection, name: &str, on: bool) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO tivio.tivio_settings (name, value) VALUES ($1, $2)
          ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated_at = now()",

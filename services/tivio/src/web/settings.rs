@@ -1273,6 +1273,8 @@ pub(super) fn field_view(row: Row<'_>, shown: &Shown, t: &'static Texts, lang: L
         compact: false,
         hidden: false,
         show_if: None,
+        disabled: false,
+        needs: None,
     }
 }
 
@@ -1755,6 +1757,11 @@ pub(super) struct FieldView {
     pub(super) hidden: bool,
     /// The conditions for `settings-form.js` (see [`visibility`]).
     pub(super) show_if: Option<String>,
+    /// A switch that cannot be changed now (rendered `disabled`).
+    pub(super) disabled: bool,
+    /// The field name (`f:<name>`) of the switch this one depends on:
+    /// `settings-form.js` disables it and unticks it while that is off.
+    pub(super) needs: Option<String>,
 }
 
 impl FieldView {
@@ -1788,6 +1795,8 @@ impl FieldView {
             compact: false,
             hidden: false,
             show_if: None,
+            disabled: false,
+            needs: None,
         }
     }
 
@@ -1951,6 +1960,8 @@ mod tests {
             compact: false,
             hidden,
             show_if: None,
+            disabled: false,
+            needs: None,
         }
     }
 

@@ -912,6 +912,9 @@ pub struct Texts {
     /// Root's switch: the add-on serves its episode lists (`meta`).
     pub tvdb_serve_meta: &'static str,
     pub tvdb_serve_meta_help: &'static str,
+    pub serve_catalogs: &'static str,
+    pub serve_catalogs_help: &'static str,
+    pub serve_catalogs_needs_info: &'static str,
     pub tvdb_apikey: &'static str,
     pub tvdb_pin: &'static str,
     pub tvdb_pin_help: &'static str,

@@ -1440,9 +1440,10 @@ async fn page_has_three_tabs_with_anchors() {
         );
     }
     assert!(access.find(">IntroDB</h3>").unwrap() < access.find(TVDB_HEAD).unwrap());
-    // No standard for apps there; only Tivio's own switch (TVDB card).
-    assert_eq!(access.matches(r#"name="f:"#).count(), 1, "{access}");
+    // No standard for apps there; only Tivio's own switches (TVDB card).
+    assert_eq!(access.matches(r#"name="f:"#).count(), 2, "{access}");
     assert!(access.contains(r#"name="f:serve_series_meta""#), "{access}");
+    assert!(access.contains(r#"name="f:serve_catalogs""#), "{access}");
     let standards = part_of(&html, "standards");
     assert!(standards.contains(r#"name="f:tmdb_enabled""#));
     assert!(standards.contains(r#"name="f:animeskip_enabled""#));
@@ -2150,7 +2151,7 @@ async fn addon_meta_state(app: &Router) -> (Value, StatusCode) {
     (manifest["resources"].clone(), meta)
 }
 
-/// "Folgenlisten an Apps liefern": off by default (no `meta` resource, no
+/// "Infos liefern": off by default (no `meta` resource, no
 /// meta, streams by `tvdb:` ids still accepted); Root turns it on in the
 /// TVDB card, the save is audited, the manifest offers `meta` again.
 #[tokio::test]
@@ -2159,7 +2160,7 @@ async fn serve_meta_switch_default_off() {
         return;
     };
     const SWITCH: &str = "serve_series_meta";
-    sqlx::query("DELETE FROM tivio.tivio_settings WHERE name = $1")
+    sqlx::query("DELETE FROM tivio.tivio_settings WHERE name IN ($1, 'serve_catalogs')")
         .bind(SWITCH)
         .execute(&ctx.pool)
         .await
@@ -2170,7 +2171,7 @@ async fn serve_meta_switch_default_off() {
 
     let html = ctx.page().await;
     let card = tvdb_card(&html);
-    assert!(card.contains("Folgenlisten an Apps liefern"), "{card}");
+    assert!(card.contains("Infos liefern"), "{card}");
     assert!(
         card.contains("Erst einschalten, wenn alle Apps aktualisiert sind"),
         "{card}"
@@ -2188,7 +2189,7 @@ async fn serve_meta_switch_default_off() {
     let (resources, _) = addon_meta_state(&ctx.app).await;
     assert_eq!(
         resources,
-        json!(["stream", {"name": "meta", "types": ["series"], "idPrefixes": ["tt", "tvdb:"]}])
+        json!(["stream", {"name": "meta", "types": ["movie", "series"], "idPrefixes": ["tt", "tmdb:", "tvdb:"]}])
     );
     let audit = ctx.audit().await;
     let last = audit
@@ -2213,5 +2214,102 @@ async fn serve_meta_switch_default_off() {
         audit.last().unwrap().2["tivio_settings"],
         json!({SWITCH: false})
     );
+    ctx.done().await;
+}
+
+/// Whether the switch of setting `id` is rendered disabled.
+fn switch_disabled(html: &str, id: &str) -> bool {
+    let row = row_of(html, id);
+    let tag = row
+        .split("<input ")
+        .skip(1)
+        .filter_map(|tag| tag.find('>').map(|end| &tag[..end]))
+        .find(|tag| tag.contains(r#"class="switch""#))
+        .unwrap_or_else(|| panic!("{id}: no switch: {row}"));
+    tag.contains(" disabled ")
+}
+
+async fn set_switch(ctx: &Ctx, name: &str, on: bool) {
+    let mut conn = ctx.pool.acquire().await.unwrap();
+    tivio::tivio_settings::set_in(&mut conn, name, on)
+        .await
+        .unwrap();
+}
+
+/// "Kataloge und Suche liefern" only goes on with "Infos liefern": the
+/// toggle is disabled (and shown off) while that is off, even without
+/// script; a save that sets it anyway is refused and nothing is saved.
+#[tokio::test]
+async fn catalogs_need_info_switch() {
+    let Some(ctx) = setup("catalogs_need_info_switch").await else {
+        return;
+    };
+    const INFO: &str = "serve_series_meta";
+    const CATALOGS: &str = "serve_catalogs";
+    set_switch(&ctx, INFO, false).await;
+    set_switch(&ctx, CATALOGS, false).await;
+    let html = ctx.page().await;
+    assert!(tvdb_card(&html).contains("Kataloge und Suche liefern"));
+    assert!(
+        switch_disabled(&html, CATALOGS),
+        "{}",
+        row_of(&html, CATALOGS)
+    );
+    assert!(!switched_on(&html, CATALOGS));
+    assert!(!switch_disabled(&html, INFO));
+
+    let before = ctx.audit().await.len();
+    let (status, body, _) = ctx.save(&[(&format!("f:{CATALOGS}"), "1")]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("Geht nur mit"), "{body}");
+    assert!(!tivio::tivio_settings::enabled(&ctx.pool, CATALOGS).await);
+    assert!(!tivio::tivio_settings::enabled(&ctx.pool, INFO).await);
+    assert_eq!(ctx.audit().await.len(), before);
+
+    // Both at once (script enabled the toggle after "Infos liefern"): fine.
+    let (status, ..) = ctx
+        .save(&[(&format!("f:{INFO}"), "1"), (&format!("f:{CATALOGS}"), "1")])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(tivio::tivio_settings::enabled(&ctx.pool, INFO).await);
+    assert!(tivio::tivio_settings::enabled(&ctx.pool, CATALOGS).await);
+    let html = ctx.page().await;
+    assert!(switched_on(&html, CATALOGS));
+    assert!(!switch_disabled(&html, CATALOGS));
+    // The switches are global rows: leave them off.
+    set_switch(&ctx, INFO, false).await;
+    ctx.done().await;
+}
+
+/// Switching "Infos liefern" off switches the catalogs off too (also when
+/// the form still sends the catalogs toggle ticked), audited.
+#[tokio::test]
+async fn info_off_turns_catalogs_off() {
+    let Some(ctx) = setup("info_off_turns_catalogs_off").await else {
+        return;
+    };
+    const INFO: &str = "serve_series_meta";
+    const CATALOGS: &str = "serve_catalogs";
+    set_switch(&ctx, INFO, true).await;
+    set_switch(&ctx, CATALOGS, true).await;
+    let (status, ..) = ctx.save(&[(&format!("f:{INFO}"), UNCHECK)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(!tivio::tivio_settings::enabled(&ctx.pool, INFO).await);
+    assert!(!tivio::tivio_settings::enabled(&ctx.pool, CATALOGS).await);
+    let audit = ctx.audit().await;
+    assert_eq!(
+        audit.last().unwrap().2["tivio_settings"],
+        json!({INFO: false, CATALOGS: false}),
+        "{audit:?}"
+    );
+    let html = ctx.page().await;
+    assert!(!switched_on(&html, CATALOGS));
+    assert!(switch_disabled(&html, CATALOGS));
+
+    // The store alone does it as well (any caller of `set_in`).
+    set_switch(&ctx, INFO, true).await;
+    set_switch(&ctx, CATALOGS, true).await;
+    set_switch(&ctx, INFO, false).await;
+    assert!(!tivio::tivio_settings::enabled(&ctx.pool, CATALOGS).await);
     ctx.done().await;
 }

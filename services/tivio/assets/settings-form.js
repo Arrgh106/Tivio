@@ -101,6 +101,18 @@
     }
   }
 
+  // A switch with data-needs="f:<name>" works only while that switch is on:
+  // otherwise it is unticked and disabled (the server renders the same).
+  function applyNeeds(form) {
+    var boxes = form.querySelectorAll("[data-needs]");
+    for (var i = 0; i < boxes.length; i++) {
+      var need = form.querySelector('[name="' + boxes[i].getAttribute("data-needs") + '"]');
+      var off = !need || !need.checked;
+      if (off) boxes[i].checked = false;
+      boxes[i].disabled = off;
+    }
+  }
+
   function applyVisibility(form) {
     var reset = form.hasAttribute("data-reset-hidden");
     var rows = form.querySelectorAll("[data-show-if]");
@@ -175,6 +187,7 @@
   function update() {
     var form = document.getElementById("settings-form");
     if (form) {
+      applyNeeds(form);
       applyVisibility(form);
       syncSecrets(form);
     }

@@ -48,7 +48,7 @@
 //! The row TVDB is not from `services.json`: its API key and PIN are
 //! Tivio's own ([`tivio_keys`], never handed out), saved in the same
 //! transaction, write-only like the other keys. It also holds Tivio's
-//! switch "Folgenlisten an Apps liefern"
+//! switch "Infos liefern"
 //! ([`tivio_settings::SERVE_SERIES_META`], default off), saved and audited
 //! with them. Its connection test
 //! ([`TVDB_TEST_PATH`], htmx) checks the saved access; TMDB and MDBList
@@ -89,7 +89,7 @@ use crate::key_check::CheckError;
 use crate::settings_schema::services::{self, Item, Section, ServiceGroup, ServiceSetting};
 use crate::settings_schema::{self as schema, CondOp, InputError, Kind, Platform};
 use crate::tivio_keys::{self, KeyState, TVDB_APIKEY, TVDB_PIN};
-use crate::tivio_settings::{self, SERVE_SERIES_META};
+use crate::tivio_settings::{self, SERVE_CATALOGS, SERVE_SERIES_META};
 use crate::tvdb::{Credentials, TvdbError};
 
 pub const INTEGRATIONS_PATH: &str = "/manage/verwaltung/integrationen";
@@ -278,7 +278,7 @@ struct AccessRow {
     help: Option<&'static str>,
     keys: Vec<FieldView>,
     test: Option<GroupTest>,
-    /// Tivio's own switches (TVDB: "Folgenlisten an Apps liefern").
+    /// Tivio's own switches (TVDB: "Infos liefern").
     switches: Vec<FieldView>,
 }
 
@@ -456,28 +456,57 @@ async fn tvdb_states(state: &AppState) -> Result<[KeyState; 2], db::Error> {
     ])
 }
 
-/// The switch "Folgenlisten an Apps liefern": the stored state, or the
+/// The switch "Infos liefern": the stored state, or the
 /// submitted one of a refused form.
 fn serve_meta_switch(stored: bool, shown: &Shown, t: &'static Texts) -> FieldView {
     let mut row = FieldView::blank(SERVE_SERIES_META, t.tvdb_serve_meta, "toggle");
     row.help = Some(t.tvdb_serve_meta_help);
-    row.checked = match shown {
-        Shown::Submitted(submitted, _) if submitted.has(SERVE_SERIES_META) => {
-            submitted.inputs(SERVE_SERIES_META).contains(&"1")
+    row.checked = switch_shown(SERVE_SERIES_META, stored, shown);
+    let original = if stored { "1" } else { "" };
+    row.originals = vec![original.to_owned()];
+    row
+}
+
+/// The state a switch shows: the submitted one of a refused form, else
+/// the stored one.
+fn switch_shown(name: &str, stored: bool, shown: &Shown) -> bool {
+    match shown {
+        Shown::Submitted(submitted, _) if submitted.has(name) => {
+            submitted.inputs(name).contains(&"1")
         }
         _ => stored,
-    };
+    }
+}
+
+/// The switch "Kataloge und Suche liefern": only on together with "Infos
+/// liefern". Off and disabled (server-side, so without script too) while
+/// that is off.
+fn serve_catalogs_switch(
+    stored: bool,
+    info_on: bool,
+    shown: &Shown,
+    t: &'static Texts,
+) -> FieldView {
+    let mut row = FieldView::blank(SERVE_CATALOGS, t.serve_catalogs, "toggle");
+    row.help = Some(t.serve_catalogs_help);
+    row.checked = info_on && switch_shown(SERVE_CATALOGS, stored, shown);
+    row.disabled = !info_on;
+    row.needs = Some(SERVE_SERIES_META.to_owned());
+    if let Shown::Submitted(_, errors) = shown {
+        row.error = errors.get(SERVE_CATALOGS).cloned();
+    }
     let original = if stored { "1" } else { "" };
     row.originals = vec![original.to_owned()];
     row
 }
 
 /// TVDB's row on the tab "Zugänge": API key and PIN (write-only, "nur
-/// Tivio"), the connection test and the switch "Folgenlisten an Apps
+/// Tivio"), the connection test and the switch "Infos
 /// liefern" (`serve_meta`: stored state).
 fn tvdb_row(
     states: &[KeyState; 2],
     serve_meta: bool,
+    serve_catalogs: bool,
     shown: &Shown,
     t: &'static Texts,
 ) -> AccessRow {
@@ -517,7 +546,15 @@ fn tvdb_row(
             result: "tvdb-test-result",
             hint: Some(t.tvdb_test_hint),
         }),
-        switches: vec![serve_meta_switch(serve_meta, shown, t)],
+        switches: vec![
+            serve_meta_switch(serve_meta, shown, t),
+            serve_catalogs_switch(
+                serve_catalogs,
+                switch_shown(SERVE_SERIES_META, serve_meta, shown),
+                shown,
+                t,
+            ),
+        ],
     }
 }
 
@@ -769,7 +806,8 @@ async fn render(
     };
     let serve_meta = tivio_settings::enabled(&state.db, SERVE_SERIES_META).await;
     let (mut access, cards) = sections(&standards, shown, t, lang);
-    access.push(tvdb_row(&tvdb, serve_meta, shown, t));
+    let serve_catalogs = tivio_settings::enabled(&state.db, SERVE_CATALOGS).await;
+    access.push(tvdb_row(&tvdb, serve_meta, serve_catalogs, shown, t));
     let deviation_badge = deviations
         .as_deref()
         .and_then(|rows| deviation_badge(rows, t));
@@ -913,11 +951,34 @@ async fn save(
     }
     // Tivio's own switch: only a change of the stored state is saved.
     let mut own_switches: Vec<(&'static str, bool)> = Vec::new();
-    if submitted.has(SERVE_SERIES_META) {
-        let on = submitted.inputs(SERVE_SERIES_META).contains(&"1");
-        if on != tivio_settings::enabled(&state.db, SERVE_SERIES_META).await {
-            own_switches.push((SERVE_SERIES_META, on));
-        }
+    let info_stored = tivio_settings::enabled(&state.db, SERVE_SERIES_META).await;
+    let info_now = if submitted.has(SERVE_SERIES_META) {
+        submitted.inputs(SERVE_SERIES_META).contains(&"1")
+    } else {
+        info_stored
+    };
+    if info_now != info_stored {
+        own_switches.push((SERVE_SERIES_META, info_now));
+    }
+    let catalogs_stored = tivio_settings::enabled(&state.db, SERVE_CATALOGS).await;
+    let mut catalogs_now = if submitted.has(SERVE_CATALOGS) {
+        submitted.inputs(SERVE_CATALOGS).contains(&"1")
+    } else {
+        catalogs_stored
+    };
+    if catalogs_now && !info_now && !info_stored {
+        // Only together with "Infos liefern": refused, nothing is saved.
+        errors.insert(
+            SERVE_CATALOGS.to_owned(),
+            t.serve_catalogs_needs_info.to_owned(),
+        );
+    }
+    if !info_now {
+        // "Infos liefern" off (also in this very save) switches it off too.
+        catalogs_now = false;
+    }
+    if catalogs_now != catalogs_stored {
+        own_switches.push((SERVE_CATALOGS, catalogs_now));
     }
     if !errors.is_empty() {
         let shown = Shown::Submitted(Box::new(submitted), errors);

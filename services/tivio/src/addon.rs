@@ -7,7 +7,7 @@
 //!   (TVDB's episode list in the library's order, see
 //!   [`crate::series_meta`], else TMDB's, see [`crate::series_meta_tmdb`]);
 //!   404 when there is none, and always while
-//!   Root's switch "Folgenlisten an Apps liefern"
+//!   Root's switch "Infos liefern"
 //!   ([`crate::tivio_settings::SERVE_SERIES_META`]) is off
 //! - `GET`/`HEAD /addon/{key}/play/{blob}` (play links of home network
 //!   accounts, see [`play_link`])
@@ -91,6 +91,14 @@ pub fn routes() -> Router<AppState> {
             "/addon/{key}/meta/{kind}/{id}",
             get(meta).options(preflight),
         )
+        .route(
+            "/addon/{key}/catalog/{kind}/{id}",
+            get(catalog).options(preflight),
+        )
+        .route(
+            "/addon/{key}/catalog/{kind}/{id}/{extra}",
+            get(catalog).options(preflight),
+        )
         .route("/addon/{key}/play/{blob}", get(play))
         .route(
             "/addon/{key}/anfrage/{blob}",
@@ -136,12 +144,17 @@ async fn preflight() -> StatusCode {
 /// are accepted either way.
 async fn manifest(State(state): State<AppState>) -> Json<Value> {
     let mut resources = vec![json!("stream")];
+    let mut catalogs = Vec::new();
     if serve_meta(&state).await {
         resources.push(json!({
             "name": "meta",
             "types": ["movie", "series"],
             "idPrefixes": ["tt", "tmdb:", "tvdb:"],
         }));
+        if serve_catalogs(&state).await {
+            resources.push(json!("catalog"));
+            catalogs = crate::catalog::manifest_catalogs();
+        }
     }
     Json(json!({
         "id": "org.tivio.sources",
@@ -151,11 +164,70 @@ async fn manifest(State(state): State<AppState>) -> Json<Value> {
         "resources": resources,
         "types": ["movie", "series"],
         "idPrefixes": ["tt", "tmdb:", "tvdb:"],
-        "catalogs": [],
+        "catalogs": catalogs,
     }))
 }
 
-/// Root's switch "Folgenlisten an Apps liefern".
+/// Root's switch "Kataloge und Suche liefern" (only with the info switch).
+async fn serve_catalogs(state: &AppState) -> bool {
+    crate::tivio_settings::enabled(&state.db, crate::tivio_settings::SERVE_CATALOGS).await
+}
+
+/// `catalog` (`/catalog/{type}/{id}.json` or `.../{extra}.json`, extra as
+/// Stremio writes it: `search=...&skip=...`). Always `200` with
+/// `{"metas": [...]}`: an unknown key, a locked account, a switch that is
+/// off, another type or catalog, a missing search term and a TMDB failure
+/// all give the empty list, so the answer tells nothing about a key.
+async fn catalog(
+    State(state): State<AppState>,
+    params: axum::extract::RawPathParams,
+) -> Json<Value> {
+    // Raw (not yet decoded) segments: the extra is decoded once, by itself.
+    let segment = |name: &str| {
+        params
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.to_owned())
+    };
+    let (Some(key), Some(kind), Some(id)) = (segment("key"), segment("kind"), segment("id")) else {
+        return Json(crate::catalog::empty());
+    };
+    let (id, extra) = match segment("extra") {
+        Some(extra) => (Some(id), extra.strip_suffix(".json").map(str::to_owned)),
+        None => (
+            id.strip_suffix(".json").map(str::to_owned),
+            Some(String::new()),
+        ),
+    };
+    let (Some(id), Some(extra)) = (id, extra) else {
+        return Json(crate::catalog::empty());
+    };
+    let kind = match kind.as_str() {
+        "movie" => crate::tmdb_discover::Kind::Movie,
+        "series" => crate::tmdb_discover::Kind::Series,
+        _ => return Json(crate::catalog::empty()),
+    };
+    if id != crate::catalog::SEARCH_ID || !serve_meta(&state).await || !serve_catalogs(&state).await
+    {
+        return Json(crate::catalog::empty());
+    }
+    match profile_for_key(&state.db, &key).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return Json(crate::catalog::empty()),
+        Err(_) => {
+            tracing::warn!(error = "database", "Add-on: Schlüssel nicht prüfbar");
+            return Json(crate::catalog::empty());
+        }
+    }
+    let extra = crate::catalog::parse_extra(&extra);
+    let Some(query) = extra.get("search") else {
+        return Json(crate::catalog::empty());
+    };
+    let lang = crate::tmdb_discover::central_language(&state).await;
+    Json(crate::catalog::search(&state, kind, query, &lang).await)
+}
+
+/// Root's switch "Infos liefern".
 async fn serve_meta(state: &AppState) -> bool {
     crate::tivio_settings::enabled(&state.db, crate::tivio_settings::SERVE_SERIES_META).await
 }

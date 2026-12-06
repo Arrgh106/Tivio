@@ -34,7 +34,7 @@
   </div>
   <div class="min-w-0">
     {% if f.widget == "toggle" %}
-    <label class="switch-row flex justify-end"><span class="switch-state switch-state-on" aria-hidden="true">{{ t.settings_switch_on }}</span><span class="switch-state switch-state-off" aria-hidden="true">{{ t.settings_switch_off }}</span><input type="checkbox" class="switch" id="{{ f.id }}" aria-labelledby="{{ f.id }}-label" name="f:{{ f.name }}" value="1"{% if f.checked %} checked{% endif %}></label>
+    <label class="switch-row flex justify-end"><span class="switch-state switch-state-on" aria-hidden="true">{{ t.settings_switch_on }}</span><span class="switch-state switch-state-off" aria-hidden="true">{{ t.settings_switch_off }}</span><input type="checkbox" class="switch" id="{{ f.id }}" aria-labelledby="{{ f.id }}-label"{% if let Some(needs) = f.needs %} data-needs="f:{{ needs }}"{% endif %}{% if f.disabled %} disabled{% endif %} name="f:{{ f.name }}" value="1"{% if f.checked %} checked{% endif %}></label>
     {% else if f.widget == "tiles" || f.widget == "swatches" %}
     <div role="radiogroup" aria-labelledby="{{ f.id }}-label" class="tile-grid">
       {% for o in f.options %}
