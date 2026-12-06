@@ -27,6 +27,7 @@ pub mod series_meta_tmdb;
 pub mod series_order;
 pub mod session;
 pub mod settings_schema;
+pub mod subtitles;
 pub mod sync_api;
 pub mod time;
 pub mod tivio_keys;
@@ -79,6 +80,8 @@ pub struct AppState {
     pub tvdb: Arc<Tvdb>,
     /// MDBList, only for the connection test of Root's standard key.
     pub mdblist: Arc<Mdblist>,
+    /// The upstream add-on of the subtitles (and its cache).
+    pub subtitles: Arc<subtitles::Upstream>,
     /// The avatar catalog (`get_avatar_catalog`), cached.
     pub avatar_catalog: Arc<avatars::CatalogCache>,
     /// Home network detection (private, own public IPs, `TIVIO_HOME_NETWORKS`).
@@ -124,6 +127,7 @@ impl AppState {
             tmdb,
             tvdb,
             mdblist,
+            subtitles: Arc::new(subtitles::Upstream::standard()),
             avatar_catalog: Arc::default(),
             home,
             index_warm_up: Arc::default(),

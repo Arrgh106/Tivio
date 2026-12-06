@@ -102,6 +102,14 @@ pub fn routes() -> Router<AppState> {
             "/addon/{key}/catalog/{kind}/{id}/{extra}",
             get(catalog).options(preflight),
         )
+        .route(
+            "/addon/{key}/subtitles/{kind}/{id}",
+            get(subtitles).options(preflight),
+        )
+        .route(
+            "/addon/{key}/subtitles/{kind}/{id}/{extra}",
+            get(subtitles).options(preflight),
+        )
         .route("/addon/{key}/play/{blob}", get(play))
         .route(
             "/addon/{key}/anfrage/{blob}",
@@ -160,6 +168,13 @@ async fn manifest(State(state): State<AppState>) -> Json<Value> {
             catalogs = crate::catalog::manifest_catalogs(&state, &lang).await;
         }
     }
+    if serve_subtitles(&state).await {
+        resources.push(json!({
+            "name": "subtitles",
+            "types": ["movie", "series"],
+            "idPrefixes": ["tt", "tmdb:", "tvdb:"],
+        }));
+    }
     Json(json!({
         "id": ADDON_ID,
         "version": env!("CARGO_PKG_VERSION"),
@@ -170,6 +185,59 @@ async fn manifest(State(state): State<AppState>) -> Json<Value> {
         "idPrefixes": ["tt", "tmdb:", "tvdb:"],
         "catalogs": catalogs,
     }))
+}
+
+/// Root's switch "Untertitel liefern" (independent of the others).
+async fn serve_subtitles(state: &AppState) -> bool {
+    crate::tivio_settings::enabled(&state.db, crate::tivio_settings::SERVE_SUBTITLES).await
+}
+
+/// `subtitles` (`/subtitles/{type}/{id}.json` or `.../{extra}.json`, extra
+/// as Stremio writes it: `videoHash=...&videoSize=...`). Always `200` with
+/// `{"subtitles": [...]}`: a switch that is off, an unknown key or locked
+/// account, another type, an id without an IMDb number and any upstream
+/// failure all give the empty list ([`crate::subtitles`]).
+async fn subtitles(
+    State(state): State<AppState>,
+    params: axum::extract::RawPathParams,
+) -> Json<Value> {
+    let segment = |name: &str| {
+        params
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.to_owned())
+    };
+    let (Some(key), Some(kind), Some(id)) = (segment("key"), segment("kind"), segment("id")) else {
+        return Json(crate::subtitles::empty());
+    };
+    let (id, extra) = match segment("extra") {
+        Some(extra) => (Some(id), extra.strip_suffix(".json").map(str::to_owned)),
+        None => (
+            id.strip_suffix(".json").map(str::to_owned),
+            Some(String::new()),
+        ),
+    };
+    let (Some(id), Some(extra)) = (id, extra) else {
+        return Json(crate::subtitles::empty());
+    };
+    // Ids come with their colons, sometimes percent-encoded.
+    let id = id.replace("%3A", ":").replace("%3a", ":");
+    if !serve_subtitles(&state).await {
+        return Json(crate::subtitles::empty());
+    }
+    let profile = match profile_for_key(&state.db, &key).await {
+        Ok(Some(account)) => account.profile,
+        Ok(None) => return Json(crate::subtitles::empty()),
+        Err(_) => {
+            tracing::warn!(error = "database", "Add-on: Schlüssel nicht prüfbar");
+            return Json(crate::subtitles::empty());
+        }
+    };
+    let Some(upstream) = crate::subtitles::upstream_id(&state, &kind, &id, profile).await else {
+        return Json(crate::subtitles::empty());
+    };
+    let langs = crate::tivio_settings::subtitle_languages(&state.db).await;
+    Json(crate::subtitles::list(&state, &kind, &upstream, &extra, &langs).await)
 }
 
 /// Root's switch "Kataloge und Suche liefern" (only with the info switch).

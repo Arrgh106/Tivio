@@ -74,8 +74,8 @@ use super::admin::{Admin, internal};
 use super::layout::{self, Nav};
 use super::service_cards::{group_card, item_conditions, key_definition};
 use super::settings::{
-    Cond, FieldView, GroupTest, KeyChange, PartView, Row, Shown, ShownOption, Submitted,
-    field_view, key_change, key_tail, message, user_changed, visibility,
+    Cond, FieldView, GroupTest, KeyChange, OptionView, PartView, Row, Shown, ShownOption,
+    Submitted, field_view, key_change, key_tail, message, user_changed, visibility,
 };
 use super::sources::see_other;
 use super::{Root, STATIC_PREFIX, asset_version};
@@ -88,8 +88,11 @@ use crate::integrations::store;
 use crate::key_check::CheckError;
 use crate::settings_schema::services::{self, Item, Section, ServiceGroup, ServiceSetting};
 use crate::settings_schema::{self as schema, CondOp, InputError, Kind, Platform};
+use crate::subtitles;
 use crate::tivio_keys::{self, KeyState, TVDB_APIKEY, TVDB_PIN};
-use crate::tivio_settings::{self, SERVE_CATALOGS, SERVE_SERIES_META};
+use crate::tivio_settings::{
+    self, SERVE_CATALOGS, SERVE_SERIES_META, SERVE_SUBTITLES, SUBTITLE_LANGUAGES,
+};
 use crate::tvdb::{Credentials, TvdbError};
 
 pub const INTEGRATIONS_PATH: &str = "/manage/verwaltung/integrationen";
@@ -558,6 +561,70 @@ fn tvdb_row(
     }
 }
 
+/// The row "OpenSubtitles" on the tab "Zugänge": no key (the public add-on
+/// needs none), only Tivio's switch "Untertitel liefern" and the choice of
+/// languages (`languages`: ISO 639-1 codes stored).
+fn subtitles_row(serve: bool, languages: &[String], shown: &Shown, t: &'static Texts) -> AccessRow {
+    let mut switch = FieldView::blank(SERVE_SUBTITLES, t.serve_subtitles, "toggle");
+    switch.help = Some(t.serve_subtitles_help);
+    switch.checked = switch_shown(SERVE_SUBTITLES, serve, shown);
+    switch.originals = vec![if serve { "1" } else { "" }.to_owned()];
+
+    let chosen: Vec<&str> = match shown {
+        Shown::Submitted(submitted, _) if submitted.has(SUBTITLE_LANGUAGES) => {
+            submitted.inputs(SUBTITLE_LANGUAGES)
+        }
+        _ => languages.iter().map(String::as_str).collect(),
+    };
+    let stored: Vec<&str> = languages.iter().map(String::as_str).collect();
+    let mut picker = FieldView::blank(SUBTITLE_LANGUAGES, t.subtitle_languages, "checkboxes");
+    picker.help = Some(t.subtitle_languages_help);
+    picker.wide = true;
+    picker.options = subtitles::LANGUAGES
+        .iter()
+        .map(|(code, name, _)| OptionView {
+            id: format!("{}-{code}", picker.id),
+            value: (*code).to_owned(),
+            label: (*name).to_owned(),
+            help: None,
+            color: None,
+            checked: chosen.contains(code),
+            hidden: false,
+        })
+        .collect();
+    picker.originals = stored
+        .iter()
+        .filter(|code| subtitles::is_language(code))
+        .map(|code| (*code).to_owned())
+        .collect();
+    if let Shown::Submitted(_, errors) = shown {
+        picker.error = errors.get(SUBTITLE_LANGUAGES).cloned();
+    }
+    AccessRow {
+        label: "OpenSubtitles",
+        logo: None,
+        icon: None,
+        image: None,
+        monogram: Some("OS"),
+        usage: t.subtitles_usage,
+        badge: None,
+        help: Some(t.subtitles_help),
+        keys: Vec::new(),
+        test: None,
+        switches: vec![switch, picker],
+    }
+}
+
+/// The subtitle languages stored, as the page knows them: only those Root
+/// can choose, in the page's order.
+fn known_languages(stored: &[String]) -> Vec<String> {
+    subtitles::LANGUAGES
+        .iter()
+        .filter(|(code, _, _)| stored.iter().any(|s| s == code))
+        .map(|(code, _, _)| (*code).to_owned())
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Differences
 // ---------------------------------------------------------------------------
@@ -808,6 +875,9 @@ async fn render(
     let (mut access, cards) = sections(&standards, shown, t, lang);
     let serve_catalogs = tivio_settings::enabled(&state.db, SERVE_CATALOGS).await;
     access.push(tvdb_row(&tvdb, serve_meta, serve_catalogs, shown, t));
+    let serve_subtitles = tivio_settings::enabled(&state.db, SERVE_SUBTITLES).await;
+    let languages = tivio_settings::subtitle_languages(&state.db).await;
+    access.push(subtitles_row(serve_subtitles, &languages, shown, t));
     let deviation_badge = deviations
         .as_deref()
         .and_then(|rows| deviation_badge(rows, t));
@@ -980,6 +1050,34 @@ async fn save(
     if catalogs_now != catalogs_stored {
         own_switches.push((SERVE_CATALOGS, catalogs_now));
     }
+    let subtitles_stored = tivio_settings::enabled(&state.db, SERVE_SUBTITLES).await;
+    let subtitles_now = if submitted.has(SERVE_SUBTITLES) {
+        submitted.inputs(SERVE_SUBTITLES).contains(&"1")
+    } else {
+        subtitles_stored
+    };
+    if subtitles_now != subtitles_stored {
+        own_switches.push((SERVE_SUBTITLES, subtitles_now));
+    }
+    // The chosen languages, in the page's order; only a change is saved.
+    let mut new_languages: Option<Vec<String>> = None;
+    if submitted.has(SUBTITLE_LANGUAGES) {
+        let chosen = submitted.inputs(SUBTITLE_LANGUAGES);
+        let now: Vec<String> = subtitles::LANGUAGES
+            .iter()
+            .filter(|(code, _, _)| chosen.contains(code))
+            .map(|(code, _, _)| (*code).to_owned())
+            .collect();
+        let stored = known_languages(&tivio_settings::subtitle_languages(&state.db).await);
+        if now.is_empty() {
+            errors.insert(
+                SUBTITLE_LANGUAGES.to_owned(),
+                t.subtitle_languages_none.to_owned(),
+            );
+        } else if now != stored {
+            new_languages = Some(now);
+        }
+    }
     if !errors.is_empty() {
         let shown = Shown::Submitted(Box::new(submitted), errors);
         return render(
@@ -993,7 +1091,12 @@ async fn save(
         )
         .await;
     }
-    if values.is_empty() && keys.is_empty() && own_keys.is_empty() && own_switches.is_empty() {
+    if values.is_empty()
+        && keys.is_empty()
+        && own_keys.is_empty()
+        && own_switches.is_empty()
+        && new_languages.is_none()
+    {
         return see_other(INTEGRATIONS_PATH);
     }
     let mut details = json!({
@@ -1011,12 +1114,15 @@ async fn save(
             })
             .collect::<serde_json::Map<String, Value>>(),
     });
-    if !own_switches.is_empty() {
-        details["tivio_settings"] = own_switches
+    if !own_switches.is_empty() || new_languages.is_some() {
+        let mut own: serde_json::Map<String, Value> = own_switches
             .iter()
             .map(|(name, on)| ((*name).to_owned(), json!(on)))
-            .collect::<serde_json::Map<String, Value>>()
-            .into();
+            .collect();
+        if let Some(languages) = &new_languages {
+            own.insert(SUBTITLE_LANGUAGES.to_owned(), json!(languages));
+        }
+        details["tivio_settings"] = own.into();
     }
     // Values, keys, switches and the audit entry: all or nothing.
     let saved = async {
@@ -1030,6 +1136,9 @@ async fn save(
         }
         for (name, on) in &own_switches {
             tivio_settings::set_in(&mut tx, name, *on).await?;
+        }
+        if let Some(languages) = &new_languages {
+            tivio_settings::set_subtitle_languages_in(&mut tx, languages).await?;
         }
         db::audit(
             &mut *tx,
@@ -1057,7 +1166,7 @@ async fn save(
         );
     });
     let mut url = Outcome::url("gespeichert", &round);
-    if !own_keys.is_empty() || !own_switches.is_empty() {
+    if !own_keys.is_empty() || !own_switches.is_empty() || new_languages.is_some() {
         url.push_str("&tivio=1");
     }
     see_other(&url)

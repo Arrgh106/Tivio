@@ -610,6 +610,22 @@ fn tvdb_partner(built: &Built, aired: &[Episode], e: &TmdbEpisode) -> Option<u64
     }
 }
 
+/// The IMDb series id and TMDB's own season and episode number of the TMDB
+/// episode `tmdb_episode` of `series_key`; `None` when TMDB's list cannot be
+/// had, does not hold the episode or the series has no IMDb id (for the
+/// subtitles, which the upstream indexes by IMDb series id and
+/// season/episode).
+pub async fn imdb_numbers(
+    state: &AppState,
+    series_key: &SeriesKey,
+    tmdb_episode: u64,
+) -> Option<(String, u32, u32)> {
+    let lang = tmdb_discover::central_language(state).await;
+    let built = shared(state, series_key, &lang).await.ok()?;
+    let e = built.episodes.iter().find(|e| e.id == tmdb_episode)?;
+    Some((built.imdb.clone()?, e.season, e.number))
+}
+
 // --- Streams ----------------------------------------------------------------
 
 /// What the stream search asks the sources for a `<series>:tmdb:<episode>`

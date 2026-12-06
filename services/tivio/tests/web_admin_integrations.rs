@@ -1441,7 +1441,13 @@ async fn page_has_three_tabs_with_anchors() {
     }
     assert!(access.find(">IntroDB</h3>").unwrap() < access.find(TVDB_HEAD).unwrap());
     // No standard for apps there; only Tivio's own switches (TVDB card).
-    assert_eq!(access.matches(r#"name="f:"#).count(), 2, "{access}");
+    // The subtitles card has the switch and the language boxes (22).
+    assert_eq!(access.matches(r#"name="f:"#).count(), 25, "{access}");
+    assert!(access.contains(r#"name="f:serve_subtitles""#), "{access}");
+    assert!(
+        access.contains(r#"name="f:subtitle_languages""#),
+        "{access}"
+    );
     assert!(access.contains(r#"name="f:serve_series_meta""#), "{access}");
     assert!(access.contains(r#"name="f:serve_catalogs""#), "{access}");
     let standards = part_of(&html, "standards");
@@ -2311,5 +2317,106 @@ async fn info_off_turns_catalogs_off() {
     set_switch(&ctx, CATALOGS, true).await;
     set_switch(&ctx, INFO, false).await;
     assert!(!tivio::tivio_settings::enabled(&ctx.pool, CATALOGS).await);
+    ctx.done().await;
+}
+
+/// "Untertitel liefern" and the languages (OpenSubtitles card): off with
+/// German and English by default; saved, audited and effective in the
+/// manifest; no language is refused.
+#[tokio::test]
+async fn subtitles_switch_and_languages() {
+    let Some(ctx) = setup("subtitles_switch_and_languages").await else {
+        return;
+    };
+    const SWITCH: &str = "serve_subtitles";
+    const LANGS: &str = "subtitle_languages";
+    sqlx::query("DELETE FROM tivio.tivio_settings WHERE name IN ($1, $2)")
+        .bind(SWITCH)
+        .bind(LANGS)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+    let html = ctx.page().await;
+    let card = &html[html.find(">OpenSubtitles<").expect("OpenSubtitles card")..];
+    assert!(card.contains("Untertitel liefern"), "{card}");
+    assert!(card.contains("Sprachen der Untertitel"), "{card}");
+    assert!(!switched_on(&html, SWITCH));
+    let ticked = |html: &str, code: &str| {
+        let id = format!(r#"id="s-subtitle-languages-{code}""#);
+        let at = html.find(&id).unwrap_or_else(|| panic!("{code}: {html}"));
+        let tag = &html[at..at + html[at..].find('>').unwrap()];
+        tag.ends_with(" checked")
+    };
+    assert!(ticked(&html, "de") && ticked(&html, "en") && !ticked(&html, "fr"));
+
+    // Switch on, languages as shown: only the switch is saved.
+    let (status, _, location) = ctx.save(&[(&format!("f:{SWITCH}"), "1")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        location.as_deref(),
+        Some(&*format!("{PAGE}?ergebnis=tivio"))
+    );
+    assert!(tivio::tivio_settings::enabled(&ctx.pool, SWITCH).await);
+    assert_eq!(
+        tivio::tivio_settings::subtitle_languages(&ctx.pool).await,
+        ["de", "en"]
+    );
+    let audit = ctx.audit().await;
+    let last = audit
+        .iter()
+        .rfind(|(a, _, _)| a == "integrations.update")
+        .unwrap();
+    assert_eq!(last.2["tivio_settings"], json!({SWITCH: true}), "{audit:?}");
+    let manifest = send(
+        &ctx.app,
+        Request::get("/addon/irgendwas/manifest.json")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .1;
+    assert!(manifest.contains(r#""subtitles""#), "{manifest}");
+
+    // Another language: stored in the page's order, audited.
+    let (status, ..) = ctx
+        .save(&[
+            (&format!("f:{LANGS}"), UNCHECK),
+            (&format!("f:{LANGS}"), "fr"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        tivio::tivio_settings::subtitle_languages(&ctx.pool).await,
+        ["fr"]
+    );
+    let html = ctx.page().await;
+    assert!(ticked(&html, "fr") && !ticked(&html, "de"));
+    let audit = ctx.audit().await;
+    assert_eq!(
+        audit.last().unwrap().2["tivio_settings"],
+        json!({LANGS: ["fr"]}),
+        "{audit:?}"
+    );
+
+    // None: refused, nothing saved.
+    let before = ctx.audit().await.len();
+    let (status, body, _) = ctx.save(&[(&format!("f:{LANGS}"), UNCHECK)]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("Mindestens eine Sprache"), "{body}");
+    assert_eq!(
+        tivio::tivio_settings::subtitle_languages(&ctx.pool).await,
+        ["fr"]
+    );
+    assert_eq!(ctx.audit().await.len(), before);
+
+    // Off again; the languages stay.
+    let (status, ..) = ctx.save(&[(&format!("f:{SWITCH}"), UNCHECK)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(!tivio::tivio_settings::enabled(&ctx.pool, SWITCH).await);
+    sqlx::query("DELETE FROM tivio.tivio_settings WHERE name = $1")
+        .bind(LANGS)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
     ctx.done().await;
 }

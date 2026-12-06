@@ -320,6 +320,42 @@ pub fn cached_episode(video_id: &str) -> Option<CachedEpisode> {
     })
 }
 
+/// The IMDb series id and the aired-order numbers of the episode with the
+/// fixed id `video_id` ([`video_id`]), from a list already cached only (see
+/// [`cached_episode`]). Used for the subtitles, which the upstream indexes
+/// by IMDb series and aired season/episode. `None` for other ids, an
+/// episode the list does not have, a series without an IMDb id and an
+/// episode of another order that the aired list does not hold (a DVD
+/// double episode).
+pub fn cached_aired_episode(video_id: &str) -> Option<(String, u32, u32)> {
+    let (series_key, tvdb_episode) = parse_video_id(video_id)?;
+    let id = series_key.as_id();
+    let now = Instant::now();
+    let built = with_cache(&META, |c| {
+        LANGS.iter().find_map(|(_, lang)| {
+            c.get(&(id.clone(), *lang), now)
+                .and_then(|cached| cached.result.ok())
+        })
+    })?;
+    let imdb = built.imdb.clone()?;
+    let videos = built.meta["meta"]["videos"].as_array()?;
+    let video = videos
+        .iter()
+        .find(|v| v["tvdb_id"].as_u64() == Some(tvdb_episode))?;
+    let number = |season: &str, episode: &str| {
+        Some((
+            u32::try_from(video[season].as_u64()?).ok()?,
+            u32::try_from(video[episode].as_u64()?).ok()?,
+        ))
+    };
+    let (season, episode) = if built.order.order == Order::Aired {
+        number("season", "episode")?
+    } else {
+        number("aired_season", "aired_episode")?
+    };
+    Some((imdb, season, episode))
+}
+
 /// How much longer the availability of a series for `profile` stays
 /// cached; `None` when it is not (for checks and tests).
 pub fn available_cached_for(tvdb_series: u64, profile: ProfileRef) -> Option<Duration> {
