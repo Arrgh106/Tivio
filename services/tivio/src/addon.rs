@@ -16,8 +16,9 @@
 //!   (the app contract's `requestUrl` and `statusUrl`), see
 //!   [`crate::requests::web`]
 //!
-//! `catalog`, `meta` and `subtitles` are limited per add-on key
-//! ([`crate::addon_limit`], `429` with `Retry-After`); streams never are.
+//! `catalog`, `meta` and `subtitles` are limited per add-on key (after the
+//! key is checked; [`crate::addon_limit`], `429` with `Retry-After`); streams
+//! never are.
 //!
 //! The add-on key in the path is the only authentication (it is looked up by
 //! its SHA-256 hash). Unknown keys, removed profiles, locked accounts and
@@ -151,12 +152,17 @@ async fn preflight() -> StatusCode {
 }
 
 /// The limit per add-on key ([`crate::addon_limit`]): `Some(429)` with
-/// `Retry-After` when the key's bucket has not `cost` units left. Checked
-/// before the key is looked up, the same for every key, so a `429` tells
-/// nothing about a key's validity.
-fn limited(key: &str, cost: u32) -> Option<Response> {
-    let hash = crate::addon_limit::key_hash(key);
-    let wait = crate::addon_limit::check_at(&hash, cost, Instant::now()).err()?;
+/// `Retry-After` when the bucket has not `cost` units left. `known`: the key
+/// belongs to a profile (its own bucket); any other key uses the shared
+/// bucket, so random keys cannot fill the table or reset a key's bucket.
+fn limited(key: &str, known: bool, cost: u32) -> Option<Response> {
+    let now = Instant::now();
+    let checked = if known {
+        crate::addon_limit::check_at(&crate::addon_limit::key_hash(key), cost, now)
+    } else {
+        crate::addon_limit::check_unknown_at(cost, now)
+    };
+    let wait = checked.err()?;
     let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
     response
         .headers_mut()
@@ -234,9 +240,6 @@ async fn subtitles(
     let (Some(key), Some(kind), Some(id)) = (segment("key"), segment("kind"), segment("id")) else {
         return Json(crate::subtitles::empty()).into_response();
     };
-    if let Some(limited) = limited(&key, crate::addon_limit::COST_SUBTITLES) {
-        return limited;
-    }
     let (id, extra) = match segment("extra") {
         Some(extra) => (Some(id), extra.strip_suffix(".json").map(str::to_owned)),
         None => (
@@ -252,14 +255,19 @@ async fn subtitles(
     if !serve_subtitles(&state).await {
         return Json(crate::subtitles::empty()).into_response();
     }
-    match profile_for_key(&state.db, &key).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return Json(crate::subtitles::empty()).into_response(),
+    let known = match profile_for_key(&state.db, &key).await {
+        Ok(found) => found.is_some(),
         Err(_) => {
             tracing::warn!(error = "database", "Add-on: Schlüssel nicht prüfbar");
-            return Json(crate::subtitles::empty()).into_response();
+            false
         }
     };
+    if let Some(limited) = limited(&key, known, crate::addon_limit::COST_SUBTITLES) {
+        return limited;
+    }
+    if !known {
+        return Json(crate::subtitles::empty()).into_response();
+    }
     let Some(upstream) = crate::subtitles::upstream_id(&state, &kind, &id).await else {
         return Json(crate::subtitles::empty()).into_response();
     };
@@ -288,9 +296,6 @@ async fn catalog(State(state): State<AppState>, params: axum::extract::RawPathPa
     let (Some(key), Some(kind), Some(id)) = (segment("key"), segment("kind"), segment("id")) else {
         return Json(crate::catalog::empty()).into_response();
     };
-    if let Some(limited) = limited(&key, crate::addon_limit::COST_CATALOG) {
-        return limited;
-    }
     let (id, extra) = match segment("extra") {
         Some(extra) => (Some(id), extra.strip_suffix(".json").map(str::to_owned)),
         None => (
@@ -316,13 +321,18 @@ async fn catalog(State(state): State<AppState>, params: axum::extract::RawPathPa
     {
         return Json(crate::catalog::empty()).into_response();
     }
-    match profile_for_key(&state.db, &key).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return Json(crate::catalog::empty()).into_response(),
+    let known = match profile_for_key(&state.db, &key).await {
+        Ok(found) => found.is_some(),
         Err(_) => {
             tracing::warn!(error = "database", "Add-on: Schlüssel nicht prüfbar");
-            return Json(crate::catalog::empty()).into_response();
+            false
         }
+    };
+    if let Some(limited) = limited(&key, known, crate::addon_limit::COST_CATALOG) {
+        return limited;
+    }
+    if !known {
+        return Json(crate::catalog::empty()).into_response();
     }
     let extra = crate::catalog::parse_extra(&extra);
     let lang = crate::tmdb_discover::central_language(&state).await;
@@ -381,9 +391,6 @@ async fn meta(
     State(state): State<AppState>,
     Path((key, kind, id)): Path<(String, String, String)>,
 ) -> Response {
-    if let Some(limited) = limited(&key, crate::addon_limit::COST_META) {
-        return limited;
-    }
     if !serve_meta(&state).await {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -397,12 +404,17 @@ async fn meta(
         return StatusCode::NOT_FOUND.into_response();
     }
     let profile = match profile_for_key(&state.db, &key).await {
-        Ok(Some(account)) => account.profile,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Ok(found) => found.map(|account| account.profile),
         Err(_) => {
             tracing::warn!(error = "database", "Add-on: Schlüssel nicht prüfbar");
-            return StatusCode::NOT_FOUND.into_response();
+            None
         }
+    };
+    if let Some(limited) = limited(&key, profile.is_some(), crate::addon_limit::COST_META) {
+        return limited;
+    }
+    let Some(profile) = profile else {
+        return StatusCode::NOT_FOUND.into_response();
     };
     // `available` counts only the sources of this key's profile.
     let built = match &series {

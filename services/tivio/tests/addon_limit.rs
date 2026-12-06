@@ -1,8 +1,10 @@
 //! The limit per add-on key ([`tivio::addon_limit`]): a token bucket of 120
-//! units per key hash, refilled at 2 units per second. Catalog pages and
-//! searches cost 2, `meta` and subtitle lists 1; streams are never limited.
+//! units per valid key hash, refilled at 2 units per second. Catalog pages
+//! and searches cost 2, `meta` and subtitle lists 1; streams are never
+//! limited. Keys that belong to no profile share one bucket.
 //!
-//! The buckets are process-wide: every test uses its own random keys.
+//! The table is process-wide: the tests run one at a time ([`LOCK`]) and
+//! start from an empty table.
 
 mod common;
 
@@ -14,13 +16,21 @@ use axum::http::{Request, StatusCode};
 use tivio::addon_limit::{self, COST_CATALOG, COST_META, COST_SUBTITLES};
 use tower::ServiceExt;
 
+static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn random_key() -> String {
     tivio::crypto::new_addon_key().0
 }
 
+fn random_hash() -> [u8; 32] {
+    addon_limit::key_hash(&random_key())
+}
+
 #[test]
 fn normal_browsing_never_limited() {
-    let hash = addon_limit::key_hash(&random_key());
+    let _lock = LOCK.blocking_lock();
+    addon_limit::reset();
+    let hash = random_hash();
     let start = Instant::now();
     // One catalog page per second for a minute, plus a few infos and
     // subtitle lists in between.
@@ -39,7 +49,9 @@ fn normal_browsing_never_limited() {
 
 #[test]
 fn burst_is_limited_then_recovers() {
-    let hash = addon_limit::key_hash(&random_key());
+    let _lock = LOCK.blocking_lock();
+    addon_limit::reset();
+    let hash = random_hash();
     let now = Instant::now();
     // 120 units: 60 catalog pages at once.
     for i in 0..60 {
@@ -56,7 +68,7 @@ fn burst_is_limited_then_recovers() {
     let later = now + Duration::from_secs(1);
     assert!(addon_limit::check_at(&hash, COST_CATALOG, later).is_ok());
     assert!(addon_limit::check_at(&hash, COST_CATALOG, later).is_err());
-    // After a minute the bucket is full again (never more than 120).
+    // Later the bucket is full again (never more than 120).
     let full = now + Duration::from_secs(600);
     for i in 0..60 {
         assert!(
@@ -69,25 +81,66 @@ fn burst_is_limited_then_recovers() {
 
 #[test]
 fn different_keys_independent() {
-    let a = addon_limit::key_hash(&random_key());
-    let b = addon_limit::key_hash(&random_key());
+    let _lock = LOCK.blocking_lock();
+    addon_limit::reset();
+    let a = random_hash();
+    let b = random_hash();
     let now = Instant::now();
     while addon_limit::check_at(&a, COST_CATALOG, now).is_ok() {}
     assert!(addon_limit::check_at(&a, COST_META, now).is_err());
     assert!(addon_limit::check_at(&b, COST_CATALOG, now).is_ok());
+    // The shared bucket of unknown keys is another one again.
+    assert!(addon_limit::check_unknown_at(COST_CATALOG, now).is_ok());
     // `allow` is the same bucket at the current time.
     assert!(!addon_limit::allow(&a, COST_CATALOG));
     assert!(addon_limit::allow(&b, COST_CATALOG));
 }
 
 #[test]
-fn bucket_count_is_bounded() {
+fn unknown_keys_cannot_reset_a_drained_bucket() {
+    let _lock = LOCK.blocking_lock();
+    addon_limit::reset();
+    let valid = random_hash();
     let now = Instant::now();
-    for _ in 0..(addon_limit::MAX_BUCKETS + 50) {
-        let hash = addon_limit::key_hash(&random_key());
-        assert!(addon_limit::check_at(&hash, COST_META, now).is_ok());
+    while addon_limit::check_at(&valid, COST_CATALOG, now).is_ok() {}
+    // A flood of random keys: they all share one bucket, none gets its own.
+    let mut refused = 0;
+    for _ in 0..(addon_limit::MAX_BUCKETS * 2) {
+        if addon_limit::check_unknown_at(COST_META, now).is_err() {
+            refused += 1;
+        }
     }
-    assert!(addon_limit::bucket_count() <= addon_limit::MAX_BUCKETS);
+    assert_eq!(refused, addon_limit::MAX_BUCKETS * 2 - 120);
+    assert_eq!(addon_limit::bucket_count(), 1);
+    // The valid key's bucket is still empty.
+    assert!(addon_limit::check_at(&valid, COST_META, now).is_err());
+}
+
+#[test]
+fn full_table_uses_shared_bucket_and_keeps_drained_ones() {
+    let _lock = LOCK.blocking_lock();
+    addon_limit::reset();
+    let now = Instant::now();
+    let drained = random_hash();
+    while addon_limit::check_at(&drained, COST_CATALOG, now).is_ok() {}
+    // The table fills with buckets that are in use (not full).
+    for _ in 0..(addon_limit::MAX_BUCKETS - 1) {
+        assert!(addon_limit::check_at(&random_hash(), COST_META, now).is_ok());
+    }
+    assert_eq!(addon_limit::bucket_count(), addon_limit::MAX_BUCKETS);
+    // A new key goes to the shared bucket: nothing is dropped for it.
+    let newcomer = random_hash();
+    for _ in 0..60 {
+        assert!(addon_limit::check_at(&newcomer, COST_CATALOG, now).is_ok());
+    }
+    assert!(addon_limit::check_at(&newcomer, COST_CATALOG, now).is_err());
+    assert!(addon_limit::check_unknown_at(COST_META, now).is_err());
+    assert_eq!(addon_limit::bucket_count(), addon_limit::MAX_BUCKETS);
+    assert!(addon_limit::check_at(&drained, COST_META, now).is_err());
+    // Once the buckets have refilled they may go, and a new key gets its own.
+    let later = now + Duration::from_secs(120);
+    assert!(addon_limit::check_at(&random_hash(), COST_CATALOG, later).is_ok());
+    assert!(addon_limit::bucket_count() < addon_limit::MAX_BUCKETS);
 }
 
 async fn status_of(app: &Router, uri: &str) -> (StatusCode, Option<String>) {
@@ -100,19 +153,54 @@ async fn status_of(app: &Router, uri: &str) -> (StatusCode, Option<String>) {
     (resp.status(), retry)
 }
 
+/// An add-on key of profile 1 of a new account.
+async fn valid_key(url: &str) -> String {
+    let pool = common::pool(url).await;
+    let (user, _) = common::create_user(url).await;
+    let (key, hash) = tivio::crypto::new_addon_key();
+    sqlx::query(
+        "INSERT INTO tivio.profile_addon_keys (user_id, profile_index, key_hash)
+         VALUES ($1, 1, $2)",
+    )
+    .bind(user)
+    .bind(hash)
+    .execute(&pool)
+    .await
+    .unwrap();
+    key
+}
+
+async fn set_switches(url: &str, on: bool) {
+    let pool = common::pool(url).await;
+    let mut conn = pool.acquire().await.unwrap();
+    for name in [
+        tivio::tivio_settings::SERVE_SERIES_META,
+        tivio::tivio_settings::SERVE_CATALOGS,
+        tivio::tivio_settings::SERVE_SUBTITLES,
+    ] {
+        tivio::tivio_settings::set_in(&mut conn, name, on)
+            .await
+            .unwrap();
+    }
+}
+
 /// The routes: catalog, meta and subtitles answer `429` with `Retry-After`
-/// once the bucket is empty; streams of the same key go on.
+/// once the key's bucket is empty; streams of the same key go on.
 #[tokio::test]
 async fn streams_never_limited() {
+    let _lock = LOCK.lock().await;
     let Some(url) = common::db_url("streams_never_limited") else {
         return;
     };
+    addon_limit::reset();
+    set_switches(&url, true).await;
     let app = tivio::app(
         common::state(&url, "http://127.0.0.1:9").await,
         Router::new(),
     );
-    let key = random_key();
-    let catalog = format!("/addon/{key}/catalog/movie/tivio-search/search=matrix.json");
+    let key = valid_key(&url).await;
+    // A blank search asks TMDB for nothing.
+    let catalog = format!("/addon/{key}/catalog/movie/tivio-search/search=.json");
     for i in 0..60 {
         let (status, _) = status_of(&app, &catalog).await;
         assert_eq!(status, StatusCode::OK, "{i}");
@@ -133,12 +221,48 @@ async fn streams_never_limited() {
             status_of(&app, &format!("/addon/{key}/stream/movie/tt0133093.json")).await;
         assert_eq!(status, StatusCode::OK, "{i}");
     }
-    // Another key is not affected.
-    let other = random_key();
-    let (status, _) = status_of(
-        &app,
-        &format!("/addon/{other}/catalog/movie/tivio-search/search=matrix.json"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    // Another valid key and unknown keys are not affected.
+    let other = valid_key(&url).await;
+    for k in [other, random_key()] {
+        let (status, _) = status_of(
+            &app,
+            &format!("/addon/{k}/catalog/movie/tivio-search/search=.json"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    set_switches(&url, false).await;
+}
+
+/// Random keys share one bucket: a flood of them cannot reset a valid
+/// key's drained bucket, and their answer stays the same as before.
+#[tokio::test]
+async fn random_keys_share_one_bucket() {
+    let _lock = LOCK.lock().await;
+    let Some(url) = common::db_url("random_keys_share_one_bucket") else {
+        return;
+    };
+    addon_limit::reset();
+    set_switches(&url, true).await;
+    let app = tivio::app(
+        common::state(&url, "http://127.0.0.1:9").await,
+        Router::new(),
+    );
+    let key = valid_key(&url).await;
+    let uri = |k: &str| format!("/addon/{k}/catalog/movie/tivio-search/search=.json");
+    while status_of(&app, &uri(&key)).await.0 == StatusCode::OK {}
+    let mut limited = 0;
+    for _ in 0..80 {
+        let (status, _) = status_of(&app, &uri(&random_key())).await;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            limited += 1;
+        }
+    }
+    assert_eq!(limited, 20, "60 pages of the shared bucket, then 429");
+    assert_eq!(addon_limit::bucket_count(), 1);
+    assert_eq!(
+        status_of(&app, &uri(&key)).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    set_switches(&url, false).await;
 }
