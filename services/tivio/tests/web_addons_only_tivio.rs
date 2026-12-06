@@ -402,8 +402,8 @@ async fn switching_info_on_deletes_the_other_addons_after_a_question() {
     // The help names everything the switch delivers, catalogs included.
     assert!(
         html.contains(concat!(
-            "dazu die Reihen der Startseite, die Suche und Tivios Sammlungen ",
-            "(Daten von TMDB). Tivio ist dann das einzige Add-on der Apps."
+            "dazu die Reihen der Startseite, die Suche und Tivios Sammlungen. ",
+            "Tivio ist dann das einzige Add-on der Apps."
         )),
         "{html}"
     );
