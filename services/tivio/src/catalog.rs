@@ -3,7 +3,8 @@
 //!
 //! Titles are named by their IMDb id (`tt...`) where TMDB knows it, else by
 //! `tmdb:<id>`. Search answers are kept for [`SEARCH_TTL`] (answers only; a
-//! TMDB failure is an empty list and is not remembered). Nothing here
+//! TMDB failure is an empty list and is not remembered, nor is an answer
+//! in which an id lookup failed). Nothing here
 //! carries a key or an add-on key.
 
 use std::collections::HashMap;
@@ -77,10 +78,15 @@ pub async fn search(state: &AppState, kind: Kind, query: &str, lang: &str) -> Va
             return empty();
         }
     };
-    let ids = discover::stremio_ids(state, &items).await;
+    let (ids, conclusive) = discover::stremio_ids_checked(state, &items).await;
     let answer = json!({
         "metas": items.iter().zip(&ids).map(|(item, id)| meta_preview(item, id)).collect::<Vec<_>>(),
     });
+    // An id lookup failed: a `tmdb:<id>` here may be a `tt...` on the next
+    // request, so the answer is not kept.
+    if !conclusive {
+        return answer;
+    }
     SEARCHES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -71,7 +71,7 @@ async fn setup(test: &str, tmdb: &MockServer) -> Option<Setup> {
     set_central_language(&pool, None).await;
     set_switch(&pool, tivio::tivio_settings::SERVE_SERIES_META, true).await;
     set_switch(&pool, tivio::tivio_settings::SERVE_CATALOGS, true).await;
-    for id in [880101_i64, 880102] {
+    for id in [880101_i64, 880102, 880103] {
         sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb = $1")
             .bind(id)
             .execute(&pool)
@@ -224,6 +224,57 @@ async fn search_returns_tt_ids() {
     // Cached: TMDB's search was asked once (`expect(1)`), the answer is the same.
     let (_, again) = get(&s.app, uri).await;
     assert_eq!(again, body);
+}
+
+/// An id lookup that failed (`external_ids` 500) gives `tmdb:<id>` for that
+/// answer, which is not kept: the next request asks again and gets `tt…`.
+#[tokio::test]
+async fn search_with_failed_id_lookup_is_not_cached() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/search/movie"))
+        .and(query_param("query", "Nur einmal kaputt"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+            {"id": 880103, "title": "Kaputt", "release_date": "2001-01-01"}
+        ]})))
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/880103/external_ids"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/880103/external_ids"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"id": 880103, "imdb_id": "tt0880103"})),
+        )
+        .mount(&tmdb)
+        .await;
+    let Some(s) = setup("search_with_failed_id_lookup_is_not_cached", &tmdb).await else {
+        return;
+    };
+    let uri = format!(
+        "/addon/{}/catalog/movie/tivio-search/search=Nur%20einmal%20kaputt.json",
+        s.key
+    );
+    let (status, first) = get(&s.app, uri.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first["metas"][0]["id"], "tmdb:880103", "{first}");
+    let (_, second) = get(&s.app, uri.clone()).await;
+    assert_eq!(second["metas"][0]["id"], "tt0880103", "{second}");
+    // A complete answer is kept: no further search at TMDB.
+    let searches = |reqs: Vec<wiremock::Request>| {
+        reqs.iter()
+            .filter(|r| r.url.path() == "/3/search/movie")
+            .count()
+    };
+    let before = searches(tmdb.received_requests().await.unwrap());
+    let (_, third) = get(&s.app, uri).await;
+    assert_eq!(third, second);
+    assert_eq!(searches(tmdb.received_requests().await.unwrap()), before);
 }
 
 #[tokio::test]

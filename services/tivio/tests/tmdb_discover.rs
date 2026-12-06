@@ -436,3 +436,89 @@ async fn series_row_without_tvdb_is_rechecked_after_30_days() {
         Some(4242)
     );
 }
+
+/// A stale row (a series without TVDB id is asked again) whose recheck gets
+/// TMDB's 404 keeps the known IMDb id; the check time moves on.
+#[tokio::test]
+async fn recheck_404_keeps_known_imdb() {
+    let Some(url) = common::db_url("recheck_404_keeps_known_imdb") else {
+        return;
+    };
+    forget(&url, 880_031).await;
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/880031/external_ids"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    sqlx::query(
+        "INSERT INTO tivio.tmdb_ids (kind, tmdb, imdb, tvdb, checked_at)
+         VALUES ('series', 880031, 'tt0880031', NULL, now() - interval '40 days')",
+    )
+    .execute(&state.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        discover::stremio_id(&state, Kind::Series, 880_031).await,
+        "tt0880031"
+    );
+    let row: (Option<String>, bool) = sqlx::query_as(
+        "SELECT imdb, checked_at > now() - interval '1 day'
+           FROM tivio.tmdb_ids WHERE kind = 'series' AND tmdb = 880031",
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    assert_eq!(row, (Some("tt0880031".to_owned()), true));
+    // Rechecked now: no second request within the 30 days.
+    assert_eq!(
+        discover::stremio_id(&state, Kind::Series, 880_031).await,
+        "tt0880031"
+    );
+}
+
+/// `stremio_ids_checked` tells whether every lookup was an answer: TMDB's
+/// 200 and 404 are, a 500 (nothing stored) is not.
+#[tokio::test]
+async fn stremio_ids_checked_reports_failed_lookups() {
+    let Some(url) = common::db_url("stremio_ids_checked_reports_failed_lookups") else {
+        return;
+    };
+    for id in 880_040..880_043 {
+        forget(&url, id).await;
+    }
+    let tmdb = MockServer::start().await;
+    for (id, status) in [(880_040, 200), (880_041, 404), (880_042, 500)] {
+        Mock::given(method("GET"))
+            .and(path(format!("/3/movie/{id}/external_ids")))
+            .respond_with(
+                ResponseTemplate::new(status).set_body_json(json!({"imdb_id": "tt1000040"})),
+            )
+            .mount(&tmdb)
+            .await;
+    }
+    let state = state_with(&url, &tmdb).await;
+    let item = |tmdb| discover::Item {
+        tmdb,
+        kind: Kind::Movie,
+        name: "x".into(),
+        poster: None,
+        background: None,
+        year: None,
+        overview: None,
+        rating: None,
+    };
+    assert_eq!(
+        discover::stremio_ids_checked(&state, &[item(880_040), item(880_041)]).await,
+        (vec!["tt1000040".to_owned(), "tmdb:880041".to_owned()], true)
+    );
+    assert_eq!(
+        discover::stremio_ids_checked(&state, &[item(880_040), item(880_042)]).await,
+        (
+            vec!["tt1000040".to_owned(), "tmdb:880042".to_owned()],
+            false
+        )
+    );
+}

@@ -482,8 +482,10 @@ async fn store(state: &AppState, kind: Kind, tmdb: i64, ids: &Ids) {
 }
 
 /// Asks TMDB for the external ids and stores the answer. A 404 is stored as
-/// "no IMDb id" too; a rejected key or an unreachable TMDB is not stored.
-async fn fetch_ids(state: &AppState, kind: Kind, tmdb: i64) -> Option<Ids> {
+/// "no IMDb id" too, but keeps what `old` (the stored row) already knew: a
+/// title TMDB no longer finds does not lose its known IMDb or TVDB id. A
+/// rejected key or an unreachable TMDB is not stored.
+async fn fetch_ids(state: &AppState, kind: Kind, tmdb: i64, old: Option<&Ids>) -> Option<Ids> {
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct External {
@@ -497,62 +499,107 @@ async fn fetch_ids(state: &AppState, kind: Kind, tmdb: i64) -> Option<Ids> {
         .get_json(&["3", kind.tmdb_path(), &id, "external_ids"], &[], &key)
         .await
         .ok()?;
-    let body = body.unwrap_or_default();
-    let ids = Ids {
-        imdb: body
-            .imdb_id
-            .map(|i| i.trim().to_ascii_lowercase())
-            .filter(|i| {
-                i.strip_prefix("tt")
-                    .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-            }),
-        tvdb: match kind {
-            Kind::Series => body.tvdb_id.filter(|t| *t > 0),
-            Kind::Movie => None,
+    let ids = match body {
+        Some(body) => Ids {
+            imdb: body
+                .imdb_id
+                .map(|i| i.trim().to_ascii_lowercase())
+                .filter(|i| {
+                    i.strip_prefix("tt")
+                        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+                }),
+            tvdb: match kind {
+                Kind::Series => body.tvdb_id.filter(|t| *t > 0),
+                Kind::Movie => None,
+            },
         },
+        None => old.cloned().unwrap_or_default(),
     };
     store(state, kind, tmdb, &ids).await;
     Some(ids)
 }
 
-async fn ids_of(state: &AppState, kind: Kind, tmdb: u64) -> Option<Ids> {
-    let id = db_id(tmdb)?;
+/// What an id lookup found. `conclusive` is false when TMDB had to be asked
+/// and could not be (no key, a rejected key, a failure): `ids` is then the
+/// stored row that no longer counts, if any, and an answer built on it must
+/// not be kept.
+struct Lookup {
+    ids: Option<Ids>,
+    conclusive: bool,
+}
+
+async fn ids_of(state: &AppState, kind: Kind, tmdb: u64) -> Lookup {
+    let Some(id) = db_id(tmdb) else {
+        // No usable TMDB id: nothing to look up, now or later.
+        return Lookup {
+            ids: None,
+            conclusive: true,
+        };
+    };
     let old = stored(state, kind, id).await;
     if let Some((ids, true)) = old {
-        return Some(ids);
+        return Lookup {
+            ids: Some(ids),
+            conclusive: true,
+        };
     }
-    fetch_ids(state, kind, id)
-        .await
-        .or_else(|| old.map(|(ids, _)| ids))
+    let old = old.map(|(ids, _)| ids);
+    match fetch_ids(state, kind, id, old.as_ref()).await {
+        Some(ids) => Lookup {
+            ids: Some(ids),
+            conclusive: true,
+        },
+        None => Lookup {
+            ids: old,
+            conclusive: false,
+        },
+    }
 }
 
 /// The title's id for the apps: `tt...` when known (stored or asked from
 /// TMDB), else `tmdb:<id>`.
 pub async fn stremio_id(state: &AppState, kind: Kind, tmdb: u64) -> String {
-    ids_of(state, kind, tmdb)
-        .await
+    stremio_id_checked(state, kind, tmdb).await.0
+}
+
+/// [`stremio_id`] and whether the lookup was conclusive (`false`: TMDB had
+/// to be asked and failed, the id may change on the next request).
+async fn stremio_id_checked(state: &AppState, kind: Kind, tmdb: u64) -> (String, bool) {
+    let lookup = ids_of(state, kind, tmdb).await;
+    let id = lookup
+        .ids
         .and_then(|ids| ids.imdb)
-        .unwrap_or_else(|| format!("tmdb:{tmdb}"))
+        .unwrap_or_else(|| format!("tmdb:{tmdb}"));
+    (id, lookup.conclusive)
 }
 
 /// [`stremio_id`] of every item, at most 8 requests at a time, in order.
 pub async fn stremio_ids(state: &AppState, items: &[Item]) -> Vec<String> {
+    stremio_ids_checked(state, items).await.0
+}
+
+/// [`stremio_ids`] and whether every lookup was conclusive. An answer with
+/// an inconclusive id (a `tmdb:<id>` that may be a `tt...` on the next
+/// request) must not be cached.
+pub async fn stremio_ids_checked(state: &AppState, items: &[Item]) -> (Vec<String>, bool) {
     // The futures are built first: a closure over `&Item` would not be
     // `Send` for every lifetime where a handler awaits this.
-    futures_util::stream::iter(
+    let found: Vec<(String, bool)> = futures_util::stream::iter(
         items
             .iter()
-            .map(|item| stremio_id(state, item.kind, item.tmdb))
+            .map(|item| stremio_id_checked(state, item.kind, item.tmdb))
             .collect::<Vec<_>>(),
     )
     .buffered(MAX_CONCURRENT)
     .collect()
-    .await
+    .await;
+    let conclusive = found.iter().all(|(_, conclusive)| *conclusive);
+    (found.into_iter().map(|(id, _)| id).collect(), conclusive)
 }
 
 /// The TVDB id of a series (stored with the IMDb mapping).
 pub async fn tvdb_for_tmdb_series(state: &AppState, tmdb: u64) -> Option<u64> {
-    ids_of(state, Kind::Series, tmdb).await?.tvdb
+    ids_of(state, Kind::Series, tmdb).await.ids?.tvdb
 }
 
 /// [`tvdb_for_tmdb_series`] that tells "TMDB names no TVDB id" (`Ok(None)`)
@@ -565,6 +612,7 @@ pub async fn tvdb_for_tmdb_series_checked(
     db_id(tmdb).ok_or(TmdbError::NotFound)?;
     ids_of(state, Kind::Series, tmdb)
         .await
+        .ids
         .map(|ids| ids.tvdb)
         .ok_or(TmdbError::Unreachable)
 }
