@@ -13,19 +13,25 @@
 //! holds [`MAX_BUCKETS`] buckets that are all still in use, a new key uses
 //! the shared bucket too.
 //!
-//! Normal browsing (a catalog page per second) never empties a bucket; a
+//! Normal browsing (a catalog page per second) and an app loading the
+//! infos of a whole home screen at its start never empty a bucket; a long
 //! burst does, and recovers within seconds.
+//!
+//! A refused request is logged (`info`) at most once a minute per bucket,
+//! naming the bucket by the first 8 hex digits of the key's hash only
+//! (`shared` for the shared bucket), never the key.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
 /// Units of a full bucket.
-pub const CAPACITY: f64 = 120.0;
+pub const CAPACITY: f64 = 300.0;
 /// Units that come back per second.
-pub const REFILL_PER_SEC: f64 = 2.0;
+pub const REFILL_PER_SEC: f64 = 5.0;
 /// A catalog page (row, folder) or a search.
 pub const COST_CATALOG: u32 = 2;
 /// The details of a title.
@@ -37,12 +43,19 @@ pub const MAX_BUCKETS: usize = 10_000;
 /// Full buckets are swept out at most this often (the sweep walks the
 /// table; between sweeps a full table sends new keys to the shared bucket).
 const SWEEP_EVERY: Duration = Duration::from_secs(1);
+/// A bucket's refusals are logged at most this often.
+const LOG_EVERY: Duration = Duration::from_secs(60);
+
+/// Refusals logged so far (for the tests of the log bound).
+static LOGGED: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy)]
 struct Bucket {
     tokens: f64,
     /// When `tokens` was computed.
     at: Instant,
+    /// When a refusal of this bucket was last logged.
+    logged: Option<Instant>,
 }
 
 impl Bucket {
@@ -50,7 +63,35 @@ impl Bucket {
         Bucket {
             tokens: CAPACITY,
             at: now,
+            logged: None,
         }
+    }
+
+    /// [`Bucket::take`], logging a refusal at most every [`LOG_EVERY`];
+    /// `name` tells the bucket in the log.
+    fn take_logged(
+        &mut self,
+        cost: u32,
+        now: Instant,
+        name: impl FnOnce() -> String,
+    ) -> Result<(), u64> {
+        let taken = self.take(cost, now);
+        if let Err(retry_after) = taken {
+            let due = self
+                .logged
+                .is_none_or(|at| now.saturating_duration_since(at) >= LOG_EVERY);
+            if due {
+                self.logged = Some(now);
+                LOGGED.fetch_add(1, Ordering::Relaxed);
+                tracing::info!(
+                    bucket = %name(),
+                    cost,
+                    retry_after,
+                    "Add-on: Begrenzung greift (429)"
+                );
+            }
+        }
+        taken
     }
 
     /// The units at `now`.
@@ -125,21 +166,35 @@ pub fn check_at(key_hash: &[u8; 32], cost: u32, now: Instant) -> Result<(), u64>
                 table.keys.retain(|_, b| b.refilled(now) < CAPACITY);
             }
             if table.keys.len() >= MAX_BUCKETS {
-                return table.shared.take(cost, now);
+                return table.shared.take_logged(cost, now, || "shared".to_owned());
             }
         }
         table
             .keys
             .entry(*key_hash)
             .or_insert_with(|| Bucket::full(now))
-            .take(cost, now)
+            .take_logged(cost, now, || hash_prefix(key_hash))
     })
+}
+
+/// The first 8 hex digits of a key's hash: enough to tell buckets apart in
+/// the log, nothing to find the key by.
+fn hash_prefix(key_hash: &[u8; 32]) -> String {
+    key_hash[..4].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The shared bucket of all keys that belong to no profile, at the time
 /// `now` (see [`check_at`]).
 pub fn check_unknown_at(cost: u32, now: Instant) -> Result<(), u64> {
-    with_table(now, |table| table.shared.take(cost, now))
+    with_table(now, |table| {
+        table.shared.take_logged(cost, now, || "shared".to_owned())
+    })
+}
+
+/// The number of refusals logged so far (for the tests of the log bound).
+#[doc(hidden)]
+pub fn logged_refusals() -> usize {
+    LOGGED.load(Ordering::Relaxed)
 }
 
 /// The number of buckets of their own (for the tests of the bound).

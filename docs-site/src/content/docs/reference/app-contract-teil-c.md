@@ -348,14 +348,16 @@ the profile's own add-on list.
 
 ## Rate limit
 
-`catalog`, `meta` and `subtitles` are limited per add-on key: a bucket of 120
-units that refills 2 units per second. A catalog page or a search costs 2, a
+`catalog`, `meta` and `subtitles` are limited per add-on key: a bucket of 300
+units that refills 5 units per second. A catalog page or a search costs 2, a
 `meta` 1, a subtitle list 1. Keys that belong to no profile share one bucket.
 An empty bucket gives **429 Too Many Requests** with `Retry-After: <seconds>`
 and an empty body.
 
-- Normal browsing never reaches the limit; a burst (for example loading
-  dozens of rows at once) can.
+- Normal browsing never reaches the limit, nor does loading the infos of a
+  whole home screen at the app's start (up to about 250 `meta` at once); a
+  longer burst (for example well over a hundred rows at once) can. Spread
+  prefetching out rather than firing everything at once.
 - On 429, wait `Retry-After` seconds and try again; do not show an error and
   do not treat it as “no meta” (no fallback, no cache entry).
 - **Streams are never limited** (nor play, request and request status

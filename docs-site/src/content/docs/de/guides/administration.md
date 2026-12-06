@@ -338,7 +338,9 @@ Tivio fragt TMDB für all das mit Roots **zentralem TMDB-Schlüssel** (sonst
 Anfragen (etwa 40 pro Sekunde). Jeder Add-on-Schlüssel darf nur eine
 begrenzte Zahl von Katalogseiten, Infoseiten und Untertitellisten pro
 Sekunde abrufen (ein kurzer Schwall ist in Ordnung); Streams sind nie
-begrenzt. Antworten werden zwischengespeichert: Reihen und Sammlungsordner
+begrenzt. Stößt ein Schlüssel an die Grenze, steht das im Container-Log
+(„Begrenzung greift“, höchstens einmal pro Minute und Schlüssel, nur mit den
+ersten Ziffern des Schlüssel-Hashs). Antworten werden zwischengespeichert: Reihen und Sammlungsordner
 3 Stunden, Infos 1 Tag, Suche 15 Minuten, Untertitel 6 Stunden.
 
 **Fällt TMDB aus** – nicht erreichbar, zu langsam oder Schlüssel abgelehnt –,

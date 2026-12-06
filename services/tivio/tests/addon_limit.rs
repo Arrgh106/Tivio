@@ -1,5 +1,5 @@
-//! The limit per add-on key ([`tivio::addon_limit`]): a token bucket of 120
-//! units per valid key hash, refilled at 2 units per second. Catalog pages
+//! The limit per add-on key ([`tivio::addon_limit`]): a token bucket of 300
+//! units per valid key hash, refilled at 5 units per second. Catalog pages
 //! and searches cost 2, `meta` and subtitle lists 1; streams are never
 //! limited. Keys that belong to no profile share one bucket.
 //!
@@ -24,6 +24,63 @@ fn random_key() -> String {
 
 fn random_hash() -> [u8; 32] {
     addon_limit::key_hash(&random_key())
+}
+
+/// Catalog pages a full bucket allows at once.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+const PAGES: usize = addon_limit::CAPACITY as usize / COST_CATALOG as usize;
+
+#[test]
+fn numbers() {
+    assert!((addon_limit::CAPACITY - 300.0).abs() < f64::EPSILON);
+    assert!((addon_limit::REFILL_PER_SEC - 5.0).abs() < f64::EPSILON);
+    assert_eq!((COST_CATALOG, COST_META, COST_SUBTITLES), (2, 1, 1));
+}
+
+/// An app's start: the infos of a whole home screen (250 titles) at once
+/// and a few rows pass.
+#[test]
+fn start_of_an_app_not_limited() {
+    let _lock = LOCK.blocking_lock();
+    addon_limit::reset();
+    let hash = random_hash();
+    let now = Instant::now();
+    for i in 0..250 {
+        assert!(addon_limit::check_at(&hash, COST_META, now).is_ok(), "{i}");
+    }
+    for i in 0..20 {
+        assert!(
+            addon_limit::check_at(&hash, COST_CATALOG, now).is_ok(),
+            "{i}"
+        );
+    }
+}
+
+/// A refused request is logged once a minute per bucket at most.
+#[test]
+fn refusals_logged_once_a_minute_per_bucket() {
+    let _lock = LOCK.blocking_lock();
+    addon_limit::reset();
+    let a = random_hash();
+    let b = random_hash();
+    let now = Instant::now();
+    let logged = addon_limit::logged_refusals();
+    while addon_limit::check_at(&a, COST_CATALOG, now).is_ok() {}
+    for _ in 0..50 {
+        assert!(addon_limit::check_at(&a, COST_CATALOG, now).is_err());
+    }
+    assert_eq!(addon_limit::logged_refusals(), logged + 1);
+    // Another bucket is logged on its own.
+    while addon_limit::check_at(&b, COST_CATALOG, now).is_ok() {}
+    assert_eq!(addon_limit::logged_refusals(), logged + 2);
+    // Drained again within the minute: not logged again.
+    let soon = now + Duration::from_secs(30);
+    while addon_limit::check_at(&a, COST_CATALOG, soon).is_ok() {}
+    assert_eq!(addon_limit::logged_refusals(), logged + 2);
+    // A minute after the first: logged again.
+    let later = now + Duration::from_secs(61);
+    while addon_limit::check_at(&a, COST_CATALOG, later).is_ok() {}
+    assert_eq!(addon_limit::logged_refusals(), logged + 3);
 }
 
 #[test]
@@ -53,24 +110,25 @@ fn burst_is_limited_then_recovers() {
     addon_limit::reset();
     let hash = random_hash();
     let now = Instant::now();
-    // 120 units: 60 catalog pages at once.
-    for i in 0..60 {
+    // 300 units: 150 catalog pages at once.
+    for i in 0..PAGES {
         assert!(
             addon_limit::check_at(&hash, COST_CATALOG, now).is_ok(),
             "{i}"
         );
     }
     let retry = addon_limit::check_at(&hash, COST_CATALOG, now).unwrap_err();
-    assert_eq!(retry, 1, "2 units come back within a second");
+    assert_eq!(retry, 1, "5 units come back within a second");
     // A cheaper request is refused too: the bucket is empty.
     assert!(addon_limit::check_at(&hash, COST_META, now).is_err());
-    // One second later two units are back: one page.
+    // One second later five units are back: two pages.
     let later = now + Duration::from_secs(1);
     assert!(addon_limit::check_at(&hash, COST_CATALOG, later).is_ok());
+    assert!(addon_limit::check_at(&hash, COST_CATALOG, later).is_ok());
     assert!(addon_limit::check_at(&hash, COST_CATALOG, later).is_err());
-    // Later the bucket is full again (never more than 120).
+    // Later the bucket is full again (never more than 300).
     let full = now + Duration::from_secs(600);
-    for i in 0..60 {
+    for i in 0..PAGES {
         assert!(
             addon_limit::check_at(&hash, COST_CATALOG, full).is_ok(),
             "{i}"
@@ -110,7 +168,7 @@ fn unknown_keys_cannot_reset_a_drained_bucket() {
             refused += 1;
         }
     }
-    assert_eq!(refused, addon_limit::MAX_BUCKETS * 2 - 120);
+    assert_eq!(refused, addon_limit::MAX_BUCKETS * 2 - 300);
     assert_eq!(addon_limit::bucket_count(), 1);
     // The valid key's bucket is still empty.
     assert!(addon_limit::check_at(&valid, COST_META, now).is_err());
@@ -130,7 +188,7 @@ fn full_table_uses_shared_bucket_and_keeps_drained_ones() {
     assert_eq!(addon_limit::bucket_count(), addon_limit::MAX_BUCKETS);
     // A new key goes to the shared bucket: nothing is dropped for it.
     let newcomer = random_hash();
-    for _ in 0..60 {
+    for _ in 0..PAGES {
         assert!(addon_limit::check_at(&newcomer, COST_CATALOG, now).is_ok());
     }
     assert!(addon_limit::check_at(&newcomer, COST_CATALOG, now).is_err());
@@ -208,16 +266,21 @@ async fn streams_never_limited() {
         Router::new(),
     );
     let key = valid_key(&url).await;
-    // A blank search asks TMDB for nothing.
+    // A blank search asks TMDB for nothing. The bucket refills while the
+    // test runs (5 units a second): drained by pages, then by subtitle
+    // lists (1 unit), and checked right away.
     let catalog = format!("/addon/{key}/catalog/movie/tivio-search/search=.json");
-    for i in 0..60 {
-        let (status, _) = status_of(&app, &catalog).await;
-        assert_eq!(status, StatusCode::OK, "{i}");
+    let subtitles = format!("/addon/{key}/subtitles/movie/tt0133093.json");
+    let mut pages = 0;
+    while status_of(&app, &catalog).await.0 == StatusCode::OK {
+        pages += 1;
     }
+    assert!(pages >= PAGES, "{pages}");
+    while status_of(&app, &subtitles).await.0 == StatusCode::OK {}
     for uri in [
         catalog.clone(),
         format!("/addon/{key}/meta/movie/tt0133093.json"),
-        format!("/addon/{key}/subtitles/movie/tt0133093.json"),
+        subtitles.clone(),
     ] {
         let (status, retry) = status_of(&app, &uri).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{uri}");
@@ -261,17 +324,20 @@ async fn random_keys_share_one_bucket() {
     let uri = |k: &str| format!("/addon/{k}/catalog/movie/tivio-search/search=.json");
     while status_of(&app, &uri(&key)).await.0 == StatusCode::OK {}
     let mut limited = 0;
-    for _ in 0..80 {
+    for _ in 0..PAGES + 20 {
         let (status, _) = status_of(&app, &uri(&random_key())).await;
         if status == StatusCode::TOO_MANY_REQUESTS {
             limited += 1;
         }
     }
-    assert_eq!(limited, 20, "60 pages of the shared bucket, then 429");
+    // 150 pages of the shared bucket (a few more while it refills), then 429.
+    assert!((10..=20).contains(&limited), "{limited}");
     assert_eq!(addon_limit::bucket_count(), 1);
-    assert_eq!(
-        status_of(&app, &uri(&key)).await.0,
-        StatusCode::TOO_MANY_REQUESTS
-    );
+    // The valid key's bucket was not reset: only what came back meanwhile.
+    let mut pages = 0;
+    while status_of(&app, &uri(&key)).await.0 == StatusCode::OK {
+        pages += 1;
+    }
+    assert!(pages < PAGES / 3, "{pages}");
     set_switches(&url, before).await;
 }

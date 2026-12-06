@@ -315,7 +315,9 @@ Tivio asks TMDB for all of this with Root's **central TMDB key** (else
 `TMDB_API_KEY`), in Root's TMDB language (else German), and paces its
 requests (about 40 per second). Each add-on key may ask a limited number of
 catalog pages, info pages and subtitle lists per second (a short burst is
-fine); streams are never limited. Answers are cached: rows and collection
+fine); streams are never limited. When a key hits the limit, the container log says
+so (“Begrenzung greift”, at most once a minute per key, naming only the
+first digits of the key's hash). Answers are cached: rows and collection
 folders 3 hours, info 1 day, search 15 minutes, subtitles 6 hours.
 
 **When TMDB fails** – down, too slow, or the key is rejected – Tivio serves

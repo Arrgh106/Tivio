@@ -362,14 +362,16 @@ nutzt immer die eigene Add-on-Liste des Profils.
 ## Begrenzung
 
 `catalog`, `meta` und `subtitles` sind je Add-on-Schlüssel begrenzt: ein Eimer
-mit 120 Einheiten, der sich mit 2 Einheiten pro Sekunde auffüllt. Eine
+mit 300 Einheiten, der sich mit 5 Einheiten pro Sekunde auffüllt. Eine
 Katalogseite oder Suche kostet 2, ein `meta` 1, eine Untertitelliste 1.
 Schlüssel, die zu keinem Profil gehören, teilen sich einen Eimer. Ist der
 Eimer leer, kommt **429 Too Many Requests** mit `Retry-After: <Sekunden>` und
 leerem Inhalt.
 
-- Normales Stöbern erreicht die Grenze nie; ein Schwall (etwa Dutzende Reihen
-  auf einmal laden) kann es.
+- Normales Stöbern erreicht die Grenze nie, ebenso wenig das Laden der Infos
+  einer ganzen Startseite beim Start der App (bis etwa 250 `meta` auf
+  einmal); ein längerer Schwall (etwa weit über hundert Reihen auf einmal)
+  kann es. Vorausladen lieber verteilen als alles auf einmal abfeuern.
 - Bei 429 `Retry-After` Sekunden warten und erneut versuchen; keinen Fehler
   zeigen und es nicht als „kein meta“ behandeln (kein Ausweichen, kein
   Zwischenspeichern).
