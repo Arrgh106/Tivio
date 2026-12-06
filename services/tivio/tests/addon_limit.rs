@@ -170,18 +170,27 @@ async fn valid_key(url: &str) -> String {
     key
 }
 
-async fn set_switches(url: &str, on: bool) {
+const SWITCHES: [&str; 3] = [
+    tivio::tivio_settings::SERVE_SERIES_META,
+    tivio::tivio_settings::SERVE_CATALOGS,
+    tivio::tivio_settings::SERVE_SUBTITLES,
+];
+
+/// Sets the switches (`SWITCHES` order) and returns the values before:
+/// other test binaries share the rows.
+async fn set_switches(url: &str, on: [bool; 3]) -> [bool; 3] {
     let pool = common::pool(url).await;
+    let mut before = [false; 3];
+    for (i, name) in SWITCHES.iter().enumerate() {
+        before[i] = tivio::tivio_settings::enabled(&pool, name).await;
+    }
     let mut conn = pool.acquire().await.unwrap();
-    for name in [
-        tivio::tivio_settings::SERVE_SERIES_META,
-        tivio::tivio_settings::SERVE_CATALOGS,
-        tivio::tivio_settings::SERVE_SUBTITLES,
-    ] {
+    for (name, on) in SWITCHES.iter().zip(on) {
         tivio::tivio_settings::set_in(&mut conn, name, on)
             .await
             .unwrap();
     }
+    before
 }
 
 /// The routes: catalog, meta and subtitles answer `429` with `Retry-After`
@@ -193,7 +202,7 @@ async fn streams_never_limited() {
         return;
     };
     addon_limit::reset();
-    set_switches(&url, true).await;
+    let before = set_switches(&url, [true; 3]).await;
     let app = tivio::app(
         common::state(&url, "http://127.0.0.1:9").await,
         Router::new(),
@@ -231,7 +240,7 @@ async fn streams_never_limited() {
         .await;
         assert_eq!(status, StatusCode::OK);
     }
-    set_switches(&url, false).await;
+    set_switches(&url, before).await;
 }
 
 /// Random keys share one bucket: a flood of them cannot reset a valid
@@ -243,7 +252,7 @@ async fn random_keys_share_one_bucket() {
         return;
     };
     addon_limit::reset();
-    set_switches(&url, true).await;
+    let before = set_switches(&url, [true; 3]).await;
     let app = tivio::app(
         common::state(&url, "http://127.0.0.1:9").await,
         Router::new(),
@@ -264,5 +273,5 @@ async fn random_keys_share_one_bucket() {
         status_of(&app, &uri(&key)).await.0,
         StatusCode::TOO_MANY_REQUESTS
     );
-    set_switches(&url, false).await;
+    set_switches(&url, before).await;
 }
