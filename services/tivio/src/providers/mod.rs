@@ -77,7 +77,8 @@ pub enum MediaRef {
         /// TVDB's air date (`YYYY-MM-DD`) of that episode, when known:
         /// without an episode carrying the id, Jellyfin and Plex look for
         /// the one episode of the series aired that day (a double episode
-        /// holding both parts).
+        /// holding both parts). Without `tvdb_episode` it is TMDB's date of
+        /// an episode asked by TMDB's numbers (see [`date_fits`]).
         tvdb_aired: Option<String>,
         /// TVDB's id of the episode just before it when both aired the same
         /// day (see [`crate::tvdb_match::TvdbIds::previous`]): a double
@@ -568,6 +569,25 @@ pub(crate) fn within_a_day(a: jiff::civil::Date, b: jiff::civil::Date) -> bool {
     let after = b.yesterday().map_or(true, |y| a >= y);
     let before = b.tomorrow().map_or(true, |t| a <= t);
     after && before
+}
+
+/// Whether a library episode aired `aired` may be taken by the numbers of
+/// a request without TVDB id that carries a date (TMDB's, of a
+/// `<series>:tmdb:<episode>` id by TMDB's numbers): not when it aired more
+/// than a day off (another episode at the same numbers); an episode or a
+/// request without date always may.
+pub(crate) fn date_fits(
+    tvdb_episode: Option<u64>,
+    wanted: Option<&str>,
+    aired: Option<&str>,
+) -> bool {
+    if tvdb_episode.is_some() {
+        return true;
+    }
+    match (wanted.and_then(day), aired.and_then(day)) {
+        (Some(wanted), Some(aired)) => within_a_day(aired, wanted),
+        _ => true,
+    }
 }
 
 #[async_trait]

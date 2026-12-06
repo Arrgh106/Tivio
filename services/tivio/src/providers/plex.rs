@@ -531,7 +531,14 @@ impl StreamProvider for Plex {
                         _ => true,
                     };
                     for ep in leaves.metadata.iter().filter(|e| {
-                        e.parent_index == Some(*season) && e.index == Some(*episode) && may_take(e)
+                        e.parent_index == Some(*season)
+                            && e.index == Some(*episode)
+                            && may_take(e)
+                            && super::date_fits(
+                                *tvdb_episode,
+                                tvdb_aired.as_deref(),
+                                e.originally_available_at.as_deref(),
+                            )
                     }) {
                         out.extend(self.item_candidates(&ep.rating_key).await?);
                     }

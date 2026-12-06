@@ -125,6 +125,24 @@ fn with_cache<R>(f: impl FnOnce(&mut Seasons) -> R) -> R {
     f(guard.get_or_insert_with(|| TtlCache::new(MAX_CACHED)))
 }
 
+/// The other way round: the TVDB episodes (aired order, `aired_list`) that
+/// [`pick`] maps to TMDB's episode `number` of `season` (`tmdb_season`, its
+/// whole list). One id is a clear partner; none (TMDB's own episode) or
+/// several (TMDB merged parts) is no clear one.
+pub fn tvdb_partners(
+    season: u32,
+    number: u32,
+    aired_list: &[Episode],
+    tmdb_season: &[SeasonEpisode],
+) -> Vec<u64> {
+    aired_list
+        .iter()
+        .filter(|e| e.season == season)
+        .filter(|e| pick(e, aired_list, tmdb_season) == Some(number))
+        .map(|e| e.id)
+        .collect()
+}
+
 /// The TMDB episode number of `ep` in its TMDB `season` (see the module
 /// documentation); `None` without a clear match.
 ///

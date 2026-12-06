@@ -16,9 +16,15 @@
 //! over the cached list. [`forget`] (called by [`series_order::forget`],
 //! e.g. when Root changes the order) drops both.
 //!
-//! Without a readable TVDB access, for a series TVDB does not know, on a
-//! TVDB failure and past [`META_BUDGET`] there is no meta ([`MetaError`]):
-//! the add-on answers 404 and the app asks the next meta add-on.
+//! Without a readable TVDB access and for a series TVDB does not know, the
+//! list comes from TMDB instead ([`crate::series_meta_tmdb`], episode ids
+//! `<series id>:tmdb:<TMDB episode id>`). On a TVDB failure and past
+//! [`META_BUDGET`] there is no meta ([`MetaError`]): the add-on answers 404
+//! and the app asks the next meta add-on.
+//!
+//! A `tmdb:<id>` series is looked up at TVDB through TMDB's `external_ids`
+//! ([`crate::tmdb_discover::tvdb_for_tmdb_series`]); with a TVDB id it gets
+//! TVDB's list like any other series (ids `tmdb:<id>:tvdb:<episode>`).
 //!
 //! `logo` comes from TMDB with Root's central key only; without it, it is
 //! left out. No key, token or address reaches logs or answers.
@@ -67,10 +73,13 @@ pub enum SeriesKey {
     Imdb(String),
     /// `tvdb:<series id>`
     Tvdb(u64),
+    /// `tmdb:<series id>` (a series TMDB knows no IMDb id for)
+    Tmdb(u64),
 }
 
 impl SeriesKey {
-    /// `tt0118480` or `tvdb:72449`; anything else (episode ids too) is `None`.
+    /// `tt0118480`, `tvdb:72449` or `tmdb:4629`; anything else (episode ids
+    /// too) is `None`.
     pub fn parse(id: &str) -> Option<SeriesKey> {
         let digits = |s: &str| {
             (!s.is_empty() && s.len() <= 12 && s.bytes().all(|b| b.is_ascii_digit()))
@@ -80,21 +89,33 @@ impl SeriesKey {
         if let Some(n) = id.strip_prefix("tvdb:") {
             return digits(n).filter(|n| *n > 0).map(SeriesKey::Tvdb);
         }
+        if let Some(n) = id.strip_prefix("tmdb:") {
+            return digits(n).filter(|n| *n > 0).map(SeriesKey::Tmdb);
+        }
         let n = id.strip_prefix("tt")?;
         digits(n).map(|_| SeriesKey::Imdb(id.to_owned()))
     }
 
-    /// The id as requested (`tt…`, `tvdb:…`).
+    /// The id as requested (`tt…`, `tvdb:…`, `tmdb:…`).
     pub fn as_id(&self) -> String {
         match self {
             SeriesKey::Imdb(imdb) => imdb.clone(),
             SeriesKey::Tvdb(id) => format!("tvdb:{id}"),
+            SeriesKey::Tmdb(id) => format!("tmdb:{id}"),
+        }
+    }
+
+    /// The TMDB id of a `tmdb:` series.
+    pub fn tmdb(&self) -> Option<u64> {
+        match self {
+            SeriesKey::Tmdb(id) => Some(*id),
+            _ => None,
         }
     }
 }
 
 /// The fixed id of an episode: `tt0118480:tvdb:7497869`,
-/// `tvdb:72449:tvdb:7497869`.
+/// `tvdb:72449:tvdb:7497869`, `tmdb:4629:tvdb:7497869`.
 pub fn video_id(series_key: &SeriesKey, tvdb_episode: u64) -> String {
     format!("{}:tvdb:{tvdb_episode}", series_key.as_id())
 }
@@ -225,10 +246,12 @@ pub fn forget(tvdb_series: u64) {
     with_cache(&AVAILABLE, |c| c.retain(|(s, _), _| *s != tvdb_series));
 }
 
-/// Drops every cached list and availability (Root's "Alle neu erkennen").
+/// Drops every cached list and availability (Root's "Alle neu erkennen"),
+/// also those of TMDB's lists ([`crate::series_meta_tmdb::forget_all`]).
 pub fn forget_all() {
     with_cache(&META, |c| c.retain(|_, _| false));
     with_cache(&AVAILABLE, |c| c.retain(|_, _| false));
+    crate::series_meta_tmdb::forget_all();
 }
 
 /// Drops the cached list of `series_key` in every language, also a
@@ -257,8 +280,8 @@ pub struct CachedEpisode {
 }
 
 /// The series and TVDB episode of a fixed episode id ([`video_id`]):
-/// `tt0118480:tvdb:7497869`, `tvdb:72449:tvdb:7497869`; anything else is
-/// `None`.
+/// `tt0118480:tvdb:7497869`, `tvdb:72449:tvdb:7497869`,
+/// `tmdb:4629:tvdb:7497869`; anything else is `None`.
 pub fn parse_video_id(id: &str) -> Option<(SeriesKey, u64)> {
     let (series, episode) = id.rsplit_once(":tvdb:")?;
     if episode.is_empty() || episode.len() > 12 || !episode.bytes().all(|b| b.is_ascii_digit()) {
@@ -307,20 +330,27 @@ pub fn available_cached_for(tvdb_series: u64, profile: ProfileRef) -> Option<Dur
 
 /// The `{"meta": …}` answer for a series as `profile` gets it (see the
 /// spec's "Schnittstelle"): the shared list with `available` from the
-/// profile's own sources.
+/// profile's own sources. Without TVDB access and for a series TVDB does
+/// not know, TMDB's list ([`crate::series_meta_tmdb::build`]).
 pub async fn build(
     state: &AppState,
     series_key: &SeriesKey,
     profile: ProfileRef,
 ) -> Result<Value, MetaError> {
     let deadline = Instant::now() + META_BUDGET;
-    let built = shared(state, series_key, deadline).await?;
+    let built = match shared(state, series_key, deadline).await {
+        Ok(built) => built,
+        Err(MetaError::NoAccess | MetaError::NotFound) => {
+            return crate::series_meta_tmdb::build(state, series_key, profile).await;
+        }
+        Err(e) => return Err(e),
+    };
     let available = available_until(
         state,
         profile,
         built.tvdb_series,
         built.imdb.as_deref(),
-        None,
+        series_key.tmdb(),
         &built.order,
         available_deadline(deadline),
     )
@@ -406,6 +436,11 @@ async fn fresh(
 ) -> (Option<u64>, Result<Built, MetaError>) {
     let (tvdb_series, imdb) = match series_key {
         SeriesKey::Tvdb(id) => (*id, None),
+        // TMDB's `external_ids` (stored for good once known).
+        SeriesKey::Tmdb(id) => match crate::tmdb_discover::tvdb_for_tmdb_series(state, *id).await {
+            Some(tvdb) => (tvdb, None),
+            None => return (None, Err(MetaError::NotFound)),
+        },
         SeriesKey::Imdb(imdb) => {
             // The IMDb way only: no TMDB id, so no TMDB key is used.
             let ids = SeriesIds {

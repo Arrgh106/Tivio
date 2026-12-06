@@ -488,7 +488,15 @@ impl StreamProvider for Jellyfin {
                     out.extend(
                         r.items
                             .iter()
-                            .filter(|i| i.index_number == Some(*episode) && may_take(i))
+                            .filter(|i| {
+                                i.index_number == Some(*episode)
+                                    && may_take(i)
+                                    && super::date_fits(
+                                        *tvdb_episode,
+                                        tvdb_aired.as_deref(),
+                                        i.premiere_date.as_deref(),
+                                    )
+                            })
                             .flat_map(|i| self.candidates(i)),
                     );
                 }

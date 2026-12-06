@@ -21,6 +21,7 @@ pub mod providers;
 pub mod redact;
 pub mod requests;
 pub mod series_meta;
+pub mod series_meta_tmdb;
 pub mod series_order;
 pub mod session;
 pub mod settings_schema;

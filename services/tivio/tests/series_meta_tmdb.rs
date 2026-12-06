@@ -1,0 +1,684 @@
+//! The add-on's `meta` for series without TVDB (`tivio::series_meta_tmdb`):
+//! without TVDB access or for a series TVDB does not know, TMDB's episode
+//! list with ids `<series>:tmdb:<TMDB episode id>`; a `tmdb:` series with a
+//! TVDB id gets TVDB's list; streams by TMDB episode id go by air date.
+//!
+//! The TVDB access, the TMDB key and the switch are global rows: the tests
+//! run one at a time ([`LOCK`]) and start without any assignment.
+
+mod common;
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, SourceType};
+use tivio::tivio_keys::{self, TVDB_APIKEY, TVDB_PIN};
+use tower::ServiceExt;
+use wiremock::matchers::{method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const KEY: [u8; 32] = common::SECRET_KEY;
+const PUBLIC_URL: &str = "https://tivio.example";
+/// Stargate SG-1 at TVDB, IMDb and TMDB.
+const SG1: u64 = 72449;
+const SG1_IMDB: &str = "tt0118480";
+const SG1_TMDB: u64 = 4629;
+/// The pilot's two parts and "The Enemy Within" in TVDB's aired order.
+const PILOT_1: u64 = 85750;
+const PILOT_2: u64 = 85751;
+const ENEMY: u64 = 85752;
+const EMANCIPATION: u64 = 85753;
+/// TMDB's episodes of SG-1's season 1: the pilot as one episode, "The
+/// Enemy Within" as S1E2, "Emancipation" as S1E3.
+const TMDB_PILOT: u64 = 46291;
+const TMDB_ENEMY: u64 = 46292;
+const TMDB_EMANCIPATION: u64 = 46293;
+/// A series TVDB does not know.
+const LOCAL_IMDB: &str = "tt7777777";
+const LOCAL_TMDB: u64 = 7001;
+
+static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+// --- TVDB --------------------------------------------------------------------
+
+/// TVDB knowing SG-1 in aired order only (the pilot in two parts), and not
+/// knowing [`LOCAL_IMDB`].
+async fn tvdb_server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": {"token": "tvdb-token"}})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/search/remoteid/{SG1_IMDB}")))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": [{"series": {"id": SG1}}]})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/search/remoteid/{LOCAL_IMDB}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/series/{SG1}/extended")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {
+            "id": SG1, "name": "Stargate SG-1", "overview": "A team.", "year": "1997",
+            "genres": [{"name": "Science Fiction"}],
+            "remoteIds": [{"id": SG1_IMDB, "sourceName": "IMDB"}],
+            "seasonTypes": [{"type": "default"}],
+            "translations": {
+                "nameTranslations": [{"language": "deu", "name": "Stargate – Kommando SG-1"}],
+                "overviewTranslations": [{"language": "deu", "overview": "Ein Team."}]
+            }
+        }})))
+        .mount(&server)
+        .await;
+    let aired = [
+        (PILOT_1, 1, "1997-07-27"),
+        (PILOT_2, 2, "1997-07-27"),
+        (ENEMY, 3, "1997-08-01"),
+        (EMANCIPATION, 4, "1997-08-08"),
+    ];
+    let eps: Vec<Value> = aired
+        .iter()
+        .map(|(id, n, day)| {
+            json!({"id": id, "seasonNumber": 1, "number": n, "name": format!("Folge {id}"),
+                   "aired": day, "runtime": 44})
+        })
+        .collect();
+    for lang in ["deu", "eng"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/series/{SG1}/episodes/default/{lang}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"data": {"episodes": eps}, "links": {"next": null}})),
+            )
+            .mount(&server)
+            .await;
+        for order in ["dvd", "absolute"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/series/{SG1}/episodes/{order}/{lang}")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"data": {"episodes": []}, "links": {"next": null}})),
+                )
+                .mount(&server)
+                .await;
+        }
+    }
+    server
+}
+
+// --- TMDB --------------------------------------------------------------------
+
+/// TMDB knowing SG-1 (as [`SG1_TMDB`], without IMDb id but with TVDB's) and
+/// [`LOCAL_IMDB`] (as [`LOCAL_TMDB`], without TVDB id), in German.
+async fn tmdb_server() -> MockServer {
+    let server = MockServer::start().await;
+    let find = |imdb: &str, tmdb: u64| {
+        Mock::given(method("GET"))
+            .and(path(format!("/3/find/{imdb}")))
+            .and(query_param("external_source", "imdb_id"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"tv_results": [{"id": tmdb}], "movie_results": []})),
+            )
+    };
+    find(SG1_IMDB, SG1_TMDB).mount(&server).await;
+    find(LOCAL_IMDB, LOCAL_TMDB).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/tv/{SG1_TMDB}/external_ids")))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"imdb_id": null, "tvdb_id": SG1})),
+        )
+        .mount(&server)
+        .await;
+    series(
+        &server,
+        SG1_TMDB,
+        json!({"name": "Stargate – Kommando SG-1", "first_air_date": "1997-07-27",
+               "external_ids": {"imdb_id": null, "tvdb_id": SG1}}),
+        json!([
+            {"id": TMDB_PILOT, "season_number": 1, "episode_number": 1,
+             "name": "Das Tor zum Universum", "air_date": "1997-07-27", "runtime": 92},
+            {"id": TMDB_ENEMY, "season_number": 1, "episode_number": 2,
+             "name": "Der Feind in seinem Körper", "air_date": "1997-08-01", "runtime": 44},
+            {"id": TMDB_EMANCIPATION, "season_number": 1, "episode_number": 3,
+             "name": "Emanzipation", "air_date": "1997-08-08", "runtime": 44}
+        ]),
+    )
+    .await;
+    series(
+        &server,
+        LOCAL_TMDB,
+        json!({"name": "Ohne TVDB", "overview": "Eine kleine Serie.",
+               "first_air_date": "2020-01-05", "poster_path": "/p.jpg",
+               "genres": [{"id": 18, "name": "Drama"}], "episode_run_time": [30],
+               "external_ids": {"imdb_id": LOCAL_IMDB, "tvdb_id": null},
+               "images": {"logos": [{"file_path": "/de.png", "iso_639_1": "de"}]}}),
+        json!([
+            {"id": 70011, "season_number": 1, "episode_number": 1, "name": "Anfang",
+             "overview": "Es beginnt.", "air_date": "2020-01-05", "runtime": 31,
+             "still_path": "/s1.jpg"},
+            {"id": 70012, "season_number": 1, "episode_number": 2, "name": "",
+             "air_date": "2020-01-12", "runtime": null}
+        ]),
+    )
+    .await;
+    server
+}
+
+/// `/3/tv/{tmdb}` (German, with season 1) and its season 1 `episodes`.
+async fn series(server: &MockServer, tmdb: u64, mut details: Value, episodes: Value) {
+    details["id"] = json!(tmdb);
+    details["seasons"] = json!([{"season_number": 1}]);
+    Mock::given(method("GET"))
+        .and(path(format!("/3/tv/{tmdb}")))
+        .and(query_param("language", "de-DE"))
+        .and(query_param("append_to_response", "external_ids,images"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(details))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/tv/{tmdb}/season/1")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"episodes": episodes})))
+        .mount(server)
+        .await;
+}
+
+// --- Sources -------------------------------------------------------------------
+
+/// An Xtream source holding `tmdb`'s season 1 episodes 1..=`count` like
+/// TMDB counts (stream ids 9001..).
+async fn xtream(tmdb: u64, count: u32) -> MockServer {
+    let server = MockServer::start().await;
+    let api = |action: &str| {
+        Mock::given(method("GET"))
+            .and(path("/player_api.php"))
+            .and(query_param("action", action))
+    };
+    api("get_vod_streams")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    api("get_series")
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!([{"series_id": 70, "name": "S", "tmdb": tmdb.to_string()}])),
+        )
+        .mount(&server)
+        .await;
+    let eps: Vec<Value> = (1..=count)
+        .map(|n| json!({"id": 9000 + n, "episode_num": n, "container_extension": "mkv"}))
+        .collect();
+    api("get_series_info")
+        .and(query_param("series_id", "70"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"episodes": {"1": eps}})))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Season, number, TVDB id, premiere, file name (also the item id).
+type Playable = (u32, u32, Option<u64>, &'static str, &'static str);
+
+/// A Jellyfin holding SG-1 (IMDb, TVDB and TMDB id) with `episodes`.
+async fn jellyfin(episodes: &[Playable]) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("includeItemTypes", "Movie,Series"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items": [
+            {"Id": "ser1", "Type": "Series",
+             "ProviderIds": {"Tvdb": SG1.to_string(), "Imdb": SG1_IMDB,
+                             "Tmdb": SG1_TMDB.to_string()}}
+        ]})))
+        .mount(&server)
+        .await;
+    let item = |(s, n, id, premiere, file): &Playable| {
+        let ids = id.map_or(json!({}), |id| json!({"Tvdb": id.to_string()}));
+        json!({"Id": file, "Type": "Episode", "ParentIndexNumber": s, "IndexNumber": n,
+               "ProviderIds": ids, "PremiereDate": premiere,
+               "RunTimeTicks": 44u64 * 600_000_000,
+               "MediaSources": [{"Id": file, "Path": format!("/data/{file}.mkv"),
+                                 "MediaStreams": []}]})
+    };
+    let items: Vec<Value> = episodes.iter().map(item).collect();
+    Mock::given(method("GET"))
+        .and(path("/Shows/ser1/Episodes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items": items})))
+        .mount(&server)
+        .await;
+    for e in episodes {
+        Mock::given(method("GET"))
+            .and(path("/Items"))
+            .and(query_param("ids", e.4))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items": [item(e)]})))
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+/// SG-1 numbered like TVDB's broadcast, with TVDB ids.
+fn aired_library() -> Vec<Playable> {
+    vec![
+        (1, 1, Some(PILOT_1), "1997-07-27T00:00:00.0000000Z", "a1"),
+        (1, 2, Some(PILOT_2), "1997-07-27T00:00:00.0000000Z", "a2"),
+        (1, 3, Some(ENEMY), "1997-08-01T00:00:00.0000000Z", "a3"),
+        (
+            1,
+            4,
+            Some(EMANCIPATION),
+            "1997-08-08T00:00:00.0000000Z",
+            "a4",
+        ),
+    ]
+}
+
+// --- Setup ---------------------------------------------------------------------
+
+async fn set_tvdb_key(pool: &PgPool, apikey: Option<&str>) {
+    let mut conn = pool.acquire().await.unwrap();
+    tivio_keys::set_in(&mut conn, &KEY, TVDB_APIKEY, apikey)
+        .await
+        .unwrap();
+    tivio_keys::set_in(&mut conn, &KEY, TVDB_PIN, None)
+        .await
+        .unwrap();
+}
+
+async fn set_central_tmdb_key(pool: &PgPool, key: Option<&str>) {
+    tivio::integrations::store::save_key(pool, &KEY, "tmdb", "api_key", key)
+        .await
+        .unwrap();
+}
+
+struct Setup {
+    app: Router,
+    key: String,
+    pool: PgPool,
+}
+
+/// The app with TVDB and TMDB (`TMDB_API_KEY` `tmdb-key`) at the mocks, no
+/// TVDB access, no central TMDB key, the switch on and one profile with
+/// the sources at `xtream` and `jelly`.
+async fn setup(
+    test: &str,
+    tvdb: &MockServer,
+    tmdb: &MockServer,
+    xtream: &MockServer,
+    jelly: Option<&MockServer>,
+) -> Option<Setup> {
+    let url = common::db_url(test)?;
+    let pool = common::pool(&url).await;
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    state.tvdb = Arc::new(tivio::tvdb::Tvdb::new(
+        tvdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    state.tmdb = Arc::new(tivio::tmdb::Tmdb::with_base_url(
+        Some("tmdb-key".to_owned()),
+        format!("{}/", tmdb.uri()).parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    sqlx::query("DELETE FROM tivio.profile_sources")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM tivio.series_order WHERE tvdb_series = $1")
+        .bind(SG1 as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM tivio.integration_standards WHERE setting_id = 'tmdb_language'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    tivio::series_order::forget(SG1);
+    tivio::series_meta::forget_all();
+    set_tvdb_key(&pool, None).await;
+    set_central_tmdb_key(&pool, None).await;
+    {
+        let mut conn = pool.acquire().await.unwrap();
+        tivio::tivio_settings::set_in(&mut conn, tivio::tivio_settings::SERVE_SERIES_META, true)
+            .await
+            .unwrap();
+    }
+    let (owner, _) = common::create_user(&url).await;
+    let profile = ProfileRef {
+        user_id: owner,
+        profile_index: 1,
+    };
+    add_source(&pool, profile, xtream, SourceType::Xtream).await;
+    if let Some(jelly) = jelly {
+        add_source(&pool, profile, jelly, SourceType::Jellyfin).await;
+    }
+    let url: String = sqlx::query_scalar(
+        "SELECT url FROM public.addons
+          WHERE user_id = $1 AND profile_id = $2 AND managed_by = 'tivio'",
+    )
+    .bind(profile.user_id)
+    .bind(i32::from(profile.profile_index))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let key = url
+        .strip_prefix(&format!("{PUBLIC_URL}/addon/"))
+        .and_then(|rest| rest.strip_suffix("/manifest.json"))
+        .unwrap()
+        .to_owned();
+    Some(Setup {
+        app: tivio::app(state, Router::new()),
+        key,
+        pool,
+    })
+}
+
+async fn add_source(pool: &PgPool, profile: ProfileRef, server: &MockServer, kind: SourceType) {
+    let owner = profile.user_id;
+    let actor = Actor::User(owner);
+    let credential = match kind {
+        SourceType::Xtream => AccessCredential::Xtream {
+            username: "uschi".into(),
+            password: "p4ss".into(),
+        },
+        _ => AccessCredential::Jellyfin {
+            user_id: "u1".into(),
+            token: "JT".into(),
+        },
+    };
+    let source = db::create_source(
+        pool,
+        &KEY,
+        &actor,
+        Some(owner),
+        NewSource {
+            kind,
+            name: format!("quelle-{}", uuid::Uuid::new_v4()),
+            internal_url: Some(server.uri()),
+            home_url: None,
+            public_url: "https://media.example".to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap();
+    let access = db::create_access(pool, &KEY, &actor, source.id, "zugang", &credential)
+        .await
+        .unwrap();
+    db::grant_access(pool, &actor, access, owner).await.unwrap();
+    db::assign_profile(pool, PUBLIC_URL, &actor, profile, access)
+        .await
+        .unwrap();
+}
+
+/// `GET /addon/{key}/meta/series/{id}.json`: status and body.
+async fn meta(app: &Router, key: &str, id: &str) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .uri(format!("/addon/{key}/meta/series/{id}.json"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// `GET /addon/{key}/stream/series/{id}.json`: the file names of the
+/// streams (Xtream's is the last part of the URL), sorted.
+async fn stream_files(app: &Router, key: &str, id: &str) -> Vec<String> {
+    let req = Request::builder()
+        .uri(format!("/addon/{key}/stream/series/{id}.json"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    let mut files: Vec<String> = body["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| match s["behaviorHints"]["filename"].as_str() {
+            Some(f) => Some(f.to_owned()),
+            None => Some(s["url"].as_str()?.rsplit('/').next()?.to_owned()),
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn video_ids(body: &Value) -> Vec<String> {
+    body["meta"]["videos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn tmdb_hints() -> Value {
+    json!({"tivio": {"order": "tmdb", "order_source": "tmdb",
+        "attribution": "Daten von TMDB", "attribution_url": "https://www.themoviedb.org"}})
+}
+
+// --- Tests -----------------------------------------------------------------------
+
+/// TVDB does not know the series: TMDB's list (German), every episode with
+/// a `tmdb:` id, TMDB's numbers and attribution, `available` from Xtream.
+#[tokio::test]
+async fn unknown_to_tvdb_falls_back_to_tmdb() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    let x = xtream(LOCAL_TMDB, 1).await;
+    let Some(s) = setup("unknown_to_tvdb_falls_back_to_tmdb", &tvdb, &tmdb, &x, None).await else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let (status, body) = meta(&s.app, &s.key, LOCAL_IMDB).await;
+    let first = stream_files(&s.app, &s.key, "tt7777777:tmdb:70011").await;
+    let second = stream_files(&s.app, &s.key, "tt7777777:tmdb:70012").await;
+    let unknown = stream_files(&s.app, &s.key, "tt7777777:tmdb:99").await;
+    set_tvdb_key(&s.pool, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let m = &body["meta"];
+    assert_eq!(m["id"], LOCAL_IMDB);
+    assert_eq!(m["type"], "series");
+    assert_eq!(m["name"], "Ohne TVDB");
+    assert_eq!(m["description"], "Eine kleine Serie.");
+    assert_eq!(m["releaseInfo"], "2020");
+    assert_eq!(m["genres"], json!(["Drama"]));
+    assert_eq!(m["poster"], "https://image.tmdb.org/t/p/w500/p.jpg");
+    assert_eq!(m["logo"], "https://image.tmdb.org/t/p/w500/de.png");
+    assert_eq!(m["runtime"], "31 min");
+    assert!(m.get("imdbRating").is_none(), "{m}");
+    assert_eq!(m["behaviorHints"], tmdb_hints());
+    assert_eq!(
+        m["videos"],
+        json!([
+            {"id": "tt7777777:tmdb:70011", "title": "Anfang", "season": 1, "episode": 1,
+             "released": "2020-01-05T00:00:00.000Z", "overview": "Es beginnt.",
+             "thumbnail": "https://image.tmdb.org/t/p/w500/s1.jpg", "runtime": 31,
+             "available": true, "tmdb_id": 70011},
+            {"id": "tt7777777:tmdb:70012", "title": "Folge 2", "season": 1, "episode": 2,
+             "released": "2020-01-12T00:00:00.000Z", "available": false, "tmdb_id": 70012}
+        ])
+    );
+    assert_eq!(first, ["9001.mkv"]);
+    assert!(second.is_empty(), "{second:?}");
+    assert!(unknown.is_empty(), "{unknown:?}");
+}
+
+/// Without TVDB access a series TVDB knows gets TMDB's list, TVDB is not
+/// asked at all.
+#[tokio::test]
+async fn no_tvdb_access_falls_back_to_tmdb() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    let x = xtream(SG1_TMDB, 3).await;
+    let Some(s) = setup("no_tvdb_access_falls_back_to_tmdb", &tvdb, &tmdb, &x, None).await else {
+        return;
+    };
+    let (status, body) = meta(&s.app, &s.key, SG1_IMDB).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["meta"]["id"], SG1_IMDB);
+    assert_eq!(body["meta"]["name"], "Stargate – Kommando SG-1");
+    assert_eq!(
+        video_ids(&body),
+        [
+            "tt0118480:tmdb:46291",
+            "tt0118480:tmdb:46292",
+            "tt0118480:tmdb:46293"
+        ]
+    );
+    assert_eq!(body["meta"]["videos"][1]["season"], 1);
+    assert_eq!(body["meta"]["videos"][1]["episode"], 2);
+    assert_eq!(body["meta"]["behaviorHints"], tmdb_hints());
+    assert!(tvdb.received_requests().await.unwrap().is_empty());
+}
+
+/// A `tmdb:` series TMDB has a TVDB id for gets TVDB's list (ids
+/// `tmdb:<series>:tvdb:<episode>`, TVDB's attribution); a stream by such an
+/// id plays the TVDB episode (Xtream through TMDB's dates).
+#[tokio::test]
+async fn tmdb_series_with_tvdb_uses_tvdb_list() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    let x = xtream(SG1_TMDB, 3).await;
+    let Some(s) = setup(
+        "tmdb_series_with_tvdb_uses_tvdb_list",
+        &tvdb,
+        &tmdb,
+        &x,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    set_central_tmdb_key(&s.pool, Some("central-key")).await;
+    let (status, body) = meta(&s.app, &s.key, "tmdb:4629").await;
+    let enemy = stream_files(&s.app, &s.key, "tmdb:4629:tvdb:85752").await;
+    set_central_tmdb_key(&s.pool, None).await;
+    set_tvdb_key(&s.pool, None).await;
+    tivio::series_order::forget(SG1);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["meta"]["id"], "tmdb:4629");
+    assert_eq!(
+        video_ids(&body),
+        [
+            "tmdb:4629:tvdb:85750",
+            "tmdb:4629:tvdb:85751",
+            "tmdb:4629:tvdb:85752",
+            "tmdb:4629:tvdb:85753"
+        ]
+    );
+    let tivio = &body["meta"]["behaviorHints"]["tivio"];
+    assert_eq!(tivio["order"], "aired");
+    assert_eq!(tivio["attribution"], "Daten von TheTVDB.com");
+    assert_eq!(enemy, ["9002.mkv"]);
+}
+
+/// A stream by TMDB episode id: with TVDB the episode maps by its air date
+/// to TVDB's aired list ("The Enemy Within", TMDB's S1E2, is the library's
+/// aired S1E3); TMDB's pilot holds both TVDB parts, so only Xtream plays
+/// it. Without TVDB the library goes by TMDB's numbers, but not to an
+/// episode aired on another day.
+#[tokio::test]
+async fn tmdb_episode_stream_by_air_date() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    let x = xtream(SG1_TMDB, 3).await;
+    let jelly = jellyfin(&aired_library()).await;
+    let Some(s) = setup(
+        "tmdb_episode_stream_by_air_date",
+        &tvdb,
+        &tmdb,
+        &x,
+        Some(&jelly),
+    )
+    .await
+    else {
+        return;
+    };
+    // Served without TVDB access: TMDB's list.
+    let (status, body) = meta(&s.app, &s.key, "tmdb:4629").await;
+    let enemy_by_numbers = stream_files(&s.app, &s.key, "tmdb:4629:tmdb:46292").await;
+    let emancipation_by_numbers = stream_files(&s.app, &s.key, "tmdb:4629:tmdb:46293").await;
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let enemy = stream_files(&s.app, &s.key, "tmdb:4629:tmdb:46292").await;
+    let pilot = stream_files(&s.app, &s.key, "tmdb:4629:tmdb:46291").await;
+    let from_imdb = stream_files(&s.app, &s.key, "tt0118480:tmdb:46292").await;
+    set_tvdb_key(&s.pool, None).await;
+    tivio::series_order::forget(SG1);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["meta"]["behaviorHints"], tmdb_hints());
+    // The library's S1E2 is the pilot's second part (another day).
+    assert_eq!(enemy_by_numbers, ["9002.mkv"]);
+    // The library's S1E3 aired 1997-08-01, TMDB's S1E3 1997-08-08.
+    assert_eq!(emancipation_by_numbers, ["9003.mkv"]);
+    assert_eq!(enemy, ["9002.mkv", "a3.mkv"]);
+    assert_eq!(pilot, ["9001.mkv"]);
+    assert_eq!(from_imdb, ["9002.mkv", "a3.mkv"]);
+}
+
+/// `tt…:S:E` keeps meaning TVDB's aired numbers after TMDB's list was
+/// served for the series: S1E3 is "The Enemy Within" (TMDB's S1E2).
+#[tokio::test]
+async fn aired_triplet_unchanged() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    let x = xtream(SG1_TMDB, 3).await;
+    let jelly = jellyfin(&aired_library()).await;
+    let Some(s) = setup("aired_triplet_unchanged", &tvdb, &tmdb, &x, Some(&jelly)).await else {
+        return;
+    };
+    let (status, _) = meta(&s.app, &s.key, SG1_IMDB).await;
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let third = stream_files(&s.app, &s.key, "tt0118480:1:3").await;
+    set_tvdb_key(&s.pool, None).await;
+    let third_without_tvdb = stream_files(&s.app, &s.key, "tt0118480:1:3").await;
+    tivio::series_order::forget(SG1);
+    assert_eq!(status, StatusCode::OK);
+    // Xtream by the aired numbers as before (Step A).
+    assert_eq!(third, ["9003.mkv", "a3.mkv"]);
+    assert_eq!(third_without_tvdb, ["9003.mkv", "a3.mkv"]);
+}
+
+/// TMDB fails once the day is over: the last good list is served.
+#[tokio::test]
+async fn tmdb_failure_serves_last_good_list() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    let x = xtream(LOCAL_TMDB, 1).await;
+    let Some(s) = setup("tmdb_failure_serves_last_good_list", &tvdb, &tmdb, &x, None).await else {
+        return;
+    };
+    let (status, body) = meta(&s.app, &s.key, LOCAL_IMDB).await;
+    tivio::series_meta_tmdb::expire_fresh(LOCAL_IMDB);
+    tmdb.reset().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&tmdb)
+        .await;
+    let (stale_status, stale) = meta(&s.app, &s.key, LOCAL_IMDB).await;
+    let (other_status, _) = meta(&s.app, &s.key, "tmdb:999001").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(stale_status, StatusCode::OK);
+    assert_eq!(video_ids(&stale), video_ids(&body));
+    // Nothing good yet: 404, never 5xx.
+    assert_eq!(other_status, StatusCode::NOT_FOUND);
+}

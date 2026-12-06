@@ -57,8 +57,15 @@ fn video_ids() {
         Some(SeriesKey::Imdb("tt0118480".into()))
     );
     assert_eq!(SeriesKey::parse("tvdb:72449"), Some(SeriesKey::Tvdb(SG1)));
+    // A series TMDB knows no IMDb id for (Teil C).
+    assert_eq!(SeriesKey::parse("tmdb:4629"), Some(SeriesKey::Tmdb(4629)));
+    assert_eq!(
+        video_id(&SeriesKey::Tmdb(4629), PILOT_DVD),
+        "tmdb:4629:tvdb:7497869"
+    );
     for bad in [
-        "", "tt", "ttx", "tvdb:", "tvdb:0", "tvdb:-1", "tvdb:1:2", "tt1:1:2", "tmdb:1", "72449",
+        "", "tt", "ttx", "tvdb:", "tvdb:0", "tvdb:-1", "tvdb:1:2", "tt1:1:2", "tmdb:", "tmdb:0",
+        "tmdb:1:2", "72449",
     ] {
         assert_eq!(SeriesKey::parse(bad), None, "{bad:?}");
     }
@@ -723,13 +730,14 @@ async fn meta_without_tvdb_access_is_404() {
         return;
     };
     set_tvdb_key(&s.pool, None).await;
+    // No TMDB key either, so no TMDB list (`series_meta_tmdb`).
     let (status, _) = meta(&s.app, &s.key, "tt0118480").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(tvdb.received_requests().await.unwrap().is_empty());
 }
 
-/// A series TVDB does not know: 404 at once, and the next request within
-/// two minutes asks TVDB nothing.
+/// A series TVDB does not know (and no TMDB key for TMDB's list): 404 at
+/// once, and the next request within two minutes asks TVDB nothing.
 #[tokio::test]
 async fn meta_unknown_series_404_fast_and_remembered() {
     let _lock = LOCK.lock().await;
