@@ -11,7 +11,8 @@
 //! state use the cache of [`crate::catalog`] (3 h, last good 7 days); a TMDB
 //! failure gives `{"metas": []}`, never an error status.
 
-use std::time::Instant;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use jiff::civil::Date;
 use serde_json::{Value, json};
@@ -20,6 +21,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::catalog::{self, PageKey};
+use crate::tmdb::TtlCache;
 use crate::tmdb_discover::{self as discover, DiscoverQuery, Item, Kind, Source, TmdbError};
 
 /// The first part of a folder's catalog id.
@@ -252,9 +254,24 @@ pub fn query_of(rule: &Value) -> DiscoverQuery {
     }
 }
 
+/// Titles per catalog answer.
+const PAGE_SIZE: usize = catalog::PAGE_SIZE as usize;
+/// Titles of a whole folder: the included ones, then the rule's result.
+const MAX_TITLES: usize = 300;
+/// Included titles taken into account (the rest is ignored; saving a folder
+/// refuses more).
+const MAX_INCLUDE: usize = 100;
+/// How long the details of an included title are reused.
+const INCLUDE_TTL: Duration = Duration::from_secs(24 * 3600);
+const INCLUDE_CACHE_MAX: usize = 512;
+
+type IncludeKey = (Kind, String, String);
+
+static INCLUDES: Mutex<Option<TtlCache<IncludeKey, Option<Item>>>> = Mutex::new(None);
+
 /// One page (100 titles, from `skip`) of a folder as `{"metas": [...]}`.
-/// The included titles come with the first page (`skip` 0) and are not
-/// counted in the rule's `skip` of the later ones.
+/// The folder is one ordered list (see [`list_at`]); `skip` counts into it,
+/// so a page is exactly `[skip, skip + 100)`, empty past the end.
 pub async fn page(state: &AppState, folder: &Folder, skip: u32, lang: &str) -> Value {
     page_at(state, folder, skip, lang, Instant::now()).await
 }
@@ -267,24 +284,37 @@ pub async fn page_at(
     lang: &str,
     now: Instant,
 ) -> Value {
+    let list = list_at(state, folder, lang, now).await;
+    let metas: Vec<Value> = list
+        .get("metas")
+        .and_then(Value::as_array)
+        .map(|all| {
+            all.iter()
+                .skip(skip as usize)
+                .take(PAGE_SIZE)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({ "metas": metas })
+}
+
+/// The whole folder as `{"metas": [...]}` (at most [`MAX_TITLES`]): the
+/// included titles in their order, then the rule's result without excluded
+/// titles and without duplicates. Kept for 3 h; when TMDB fails (also an
+/// invalid key, or an included title that cannot be looked up) the last
+/// good list is served for up to 7 days, else the empty list. A list in
+/// which an id lookup failed is served but not kept.
+async fn list_at(state: &AppState, folder: &Folder, lang: &str, now: Instant) -> Value {
     let Some(kind) = folder.kind() else {
         return catalog::empty();
     };
-    let first = skip == 0;
-    // The apps count the included titles in their `skip`.
-    let included = u32::try_from(distinct(&folder.include).len()).unwrap_or(u32::MAX);
-    let rule_skip = skip.saturating_sub(included);
-    // TMDB pages hold 20 titles; a skip between two of them rounds down.
-    let rule_skip = rule_skip / catalog::TMDB_PAGE_SIZE * catalog::TMDB_PAGE_SIZE;
-    if rule_skip / catalog::TMDB_PAGE_SIZE + 1 > discover::MAX_PAGE {
-        return catalog::empty();
-    }
     let key: PageKey = (
         cache_name(folder.id),
         folder.kind.clone(),
-        if first { "folder-first" } else { "folder" }.to_owned(),
+        "folder".to_owned(),
         json!([folder.rule, folder.include, folder.exclude]).to_string(),
-        rule_skip,
+        0,
         String::new(),
         lang.to_owned(),
     );
@@ -292,60 +322,95 @@ pub async fn page_at(
         key,
         now,
         &cache_name(folder.id),
-        fetch_page(state, folder, kind, rule_skip, first, lang),
+        fetch_list(state, folder, kind, lang, now),
     )
     .await
 }
 
-/// The ids once each, in order.
+/// The ids once each, in order, at most [`MAX_INCLUDE`].
 fn distinct(ids: &[String]) -> Vec<&str> {
     let mut seen = std::collections::HashSet::new();
     ids.iter()
         .map(String::as_str)
         .filter(|id| seen.insert(*id))
+        .take(MAX_INCLUDE)
         .collect()
 }
 
-/// Asks TMDB; `true` when every id lookup (of the page and of the included
-/// titles) was conclusive.
-async fn fetch_page(
+/// An included title (details cached for [`INCLUDE_TTL`]; only answers).
+async fn include_item(
+    state: &AppState,
+    kind: Kind,
+    id: &str,
+    lang: &str,
+    now: Instant,
+) -> Result<Option<Item>, TmdbError> {
+    let key = (kind, id.to_owned(), lang.to_owned());
+    let cached = INCLUDES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+        .and_then(|c| c.get(&key, now));
+    if let Some(item) = cached {
+        return Ok(item);
+    }
+    let item = discover::item_of_stremio_id(state, kind, id, lang).await?;
+    INCLUDES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(|| TtlCache::new(INCLUDE_CACHE_MAX))
+        .insert(key, item.clone(), INCLUDE_TTL, now);
+    Ok(item)
+}
+
+/// Asks TMDB for the whole list; `true` when every id lookup was conclusive.
+/// Fails (so the last good list is served) when an included title could not
+/// be looked up: a list without it would be wrong.
+async fn fetch_list(
     state: &AppState,
     folder: &Folder,
     kind: Kind,
-    rule_skip: u32,
-    first: bool,
     lang: &str,
+    now: Instant,
 ) -> Result<(Value, bool), TmdbError> {
+    use futures_util::StreamExt;
     let source = Source::Discover(query_of(&folder.rule));
-    let found = catalog::fetch_items(state, kind, &source, rule_skip, lang).await?;
-    let mut conclusive = true;
+    let mut found: Vec<Item> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut skip = 0;
+    // The rule's titles in order, a hundred at a time, until there are
+    // enough (some are dropped below), the rule is exhausted or TMDB's page
+    // cap is reached.
+    while found.len() < MAX_TITLES && skip / catalog::TMDB_PAGE_SIZE < discover::MAX_PAGE {
+        let chunk = match catalog::fetch_items(state, kind, &source, skip, lang).await {
+            Ok(chunk) => chunk,
+            Err(TmdbError::NotFound) if skip > 0 => break,
+            Err(e) => return Err(e),
+        };
+        if chunk.is_empty() {
+            break;
+        }
+        found.extend(chunk.into_iter().filter(|i| seen.insert(i.tmdb)));
+        skip += catalog::PAGE_SIZE;
+    }
+    let lookups = futures_util::stream::iter(
+        distinct(&folder.include)
+            .into_iter()
+            .map(|id| include_item(state, kind, id, lang, now))
+            .collect::<Vec<_>>(),
+    )
+    .buffered(MAX_CONCURRENT);
     let mut included: Vec<Item> = Vec::new();
-    if first {
-        let lookups = futures_util::stream::iter(
-            distinct(&folder.include)
-                .into_iter()
-                .map(|id| discover::item_of_stremio_id(state, kind, id, lang))
-                .collect::<Vec<_>>(),
-        )
-        .buffered(MAX_CONCURRENT);
-        use futures_util::StreamExt;
-        for lookup in lookups.collect::<Vec<_>>().await {
-            match lookup {
-                Ok(Some(item)) => included.push(item),
-                // TMDB does not know the title: it is left out.
-                Ok(None) => {}
-                // The key does not work: nothing can be served.
-                Err(TmdbError::Unauthorized) => return Err(TmdbError::Unauthorized),
-                // Left out for now; the page is not kept.
-                Err(_) => conclusive = false,
-            }
+    for lookup in lookups.collect::<Vec<_>>().await {
+        // Not known to TMDB: left out; any failure fails the list.
+        if let Some(item) = lookup? {
+            included.push(item);
         }
     }
     let included_count = included.len();
     let mut items = included;
     items.extend(found);
-    let (ids, ids_conclusive) = discover::stremio_ids_checked(state, &items).await;
-    conclusive &= ids_conclusive;
+    let (ids, conclusive) = discover::stremio_ids_checked(state, &items).await;
 
     let listed = |id: &str| folder.include.iter().any(|i| i == id);
     let excluded = |id: &str| folder.exclude.iter().any(|e| e == id);
@@ -357,17 +422,17 @@ async fn fetch_page(
         .enumerate()
         .filter(|(i, (item, id))| {
             let by_tmdb = format!("tmdb:{}", item.tmdb);
-            let from_rule = *i >= included_count;
-            // The rule's titles give way to the included and excluded ones.
-            if from_rule && (excluded(id) || excluded(&by_tmdb)) {
-                return false;
-            }
-            if from_rule && !first && (listed(id) || listed(&by_tmdb)) {
+            // The rule's titles give way to the excluded ones, and to the
+            // included ones the rule found again.
+            if *i >= included_count
+                && (excluded(id) || excluded(&by_tmdb) || listed(id) || listed(&by_tmdb))
+            {
                 return false;
             }
             seen_ids.insert((*id).clone()) && seen_tmdb.insert(item.tmdb)
         })
         .map(|(_, (item, id))| catalog::meta_preview(item, id))
+        .take(MAX_TITLES)
         .collect();
     Ok((json!({ "metas": metas }), conclusive))
 }

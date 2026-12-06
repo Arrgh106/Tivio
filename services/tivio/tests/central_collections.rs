@@ -62,6 +62,7 @@ async fn reset_rows(pool: &PgPool) {
 
 struct Setup {
     app: Router,
+    state: tivio::AppState,
     key: String,
     pool: PgPool,
 }
@@ -152,7 +153,8 @@ async fn setup(test: &str, tmdb: &MockServer) -> Option<Setup> {
         .unwrap()
         .to_owned();
     Some(Setup {
-        app: tivio::app(state, Router::new()),
+        app: tivio::app(state.clone(), Router::new()),
+        state,
         key,
         pool,
     })
@@ -506,8 +508,11 @@ async fn folder_page_dedups() {
     unique.dedup();
     assert_eq!(unique.len(), ids.len(), "{ids:?}");
     assert_eq!(&ids[..2], ["tt7000500", "tt7000003"]);
-    // 100 rule titles, one of them already included, plus two included.
-    assert_eq!(ids.len(), 101);
+    // 100 rule titles, one of them already included, plus two included: a
+    // list of 101, so the second page holds the last one.
+    assert_eq!(ids.len(), 100);
+    let (_, rest) = get(&s.app, folder_uri(&s, folder, "skip=100")).await;
+    assert_eq!(ids_of(&rest), ["tt7000100"]);
     clear(&s.pool).await;
 }
 
@@ -524,6 +529,129 @@ async fn folder_page_tmdb_failure_is_empty_200() {
     };
     let folder = collection(&s.pool, "Kaputt", None, json!({}), &[], &[]).await;
     let (status, body) = get(&s.app, folder_uri(&s, folder, "")).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"metas": []})));
+    clear(&s.pool).await;
+}
+
+#[tokio::test]
+async fn folder_paging_has_no_repeats_or_gaps() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    mount_pages(&tmdb, "/3/discover/movie", 1..=10).await;
+    mount_ids(&tmdb, false).await;
+    for (find, id) in [("tt7000600", 7000600_u64), ("tt7000601", 7000601)] {
+        Mock::given(method("GET"))
+            .and(path(format!("/3/find/{find}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "movie_results": [{"id": id, "title": format!("Titel {id}")}], "tv_results": []
+            })))
+            .mount(&tmdb)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/3/movie/7000003"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": 7000003, "title": "Titel 7000003"})),
+        )
+        .mount(&tmdb)
+        .await;
+    let Some(s) = setup("folder_paging_has_no_repeats_or_gaps", &tmdb).await else {
+        return;
+    };
+    let folder = collection(
+        &s.pool,
+        "Seiten",
+        None,
+        json!({"genres": [35]}),
+        &["tt7000600", "tmdb:7000003", "tt7000601"],
+        &["tt7000002", "tt7000010", "tmdb:7000011"],
+    )
+    .await;
+    let mut all: Vec<String> = Vec::new();
+    for skip in [0, 100] {
+        let extra = if skip == 0 {
+            String::new()
+        } else {
+            format!("skip={skip}")
+        };
+        let (_, page) = get(&s.app, folder_uri(&s, folder, &extra)).await;
+        let ids = ids_of(&page);
+        // Whole pages of 100, the last one shorter.
+        assert_eq!(ids.len(), [100, 99][skip / 100], "skip {skip}");
+        all.extend(ids.iter().map(|i| (*i).to_owned()));
+    }
+    // 3 included + 200 rule titles - 3 excluded - 1 found twice = 199.
+    let mut expected = vec![
+        "tt7000600".to_owned(),
+        "tt7000003".to_owned(),
+        "tt7000601".to_owned(),
+    ];
+    expected.extend(
+        (1..=200_u64)
+            .filter(|n| ![2, 3, 10, 11].contains(n))
+            .map(|n| format!("tt{:07}", 7_000_000 + n)),
+    );
+    assert_eq!(all, expected);
+    // Past the end: empty.
+    let (status, past) = get(&s.app, folder_uri(&s, folder, "skip=199")).await;
+    assert_eq!((status, past), (StatusCode::OK, json!({"metas": []})));
+    clear(&s.pool).await;
+}
+
+fn later(hours: u64) -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(hours * 3600)
+}
+
+/// The last good list is served when TMDB fails afterwards (here: much
+/// later, so neither the page nor the include details are still fresh).
+#[tokio::test]
+async fn folder_serves_last_good_when_include_lookup_or_key_fails() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    mount_folder_tmdb(&tmdb).await;
+    let Some(s) = setup("folder_serves_last_good_when_include_lookup_fails", &tmdb).await else {
+        return;
+    };
+    let id = collection(
+        &s.pool,
+        "Gut",
+        None,
+        json!({"genres": [18]}),
+        &["tt7000500"],
+        &[],
+    )
+    .await;
+    let folder =
+        tivio::central_collections::active_folder(&s.state, id, tivio::tmdb_discover::Kind::Movie)
+            .await
+            .unwrap()
+            .unwrap();
+    let good = tivio::central_collections::page_at(&s.state, &folder, 0, "de-DE", later(0)).await;
+    assert_eq!(ids_of(&good)[0], "tt7000500");
+    // Discover still works, but the included title cannot be looked up:
+    // a list without it must not be served.
+    tmdb.reset().await;
+    mount_pages(&tmdb, "/3/discover/movie", 1..=5).await;
+    mount_ids(&tmdb, false).await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt7000500"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&tmdb)
+        .await;
+    let page = tivio::central_collections::page_at(&s.state, &folder, 0, "de-DE", later(30)).await;
+    assert_eq!(page, good);
+    // TMDB rejects the key: the same.
+    tmdb.reset().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&tmdb)
+        .await;
+    let page = tivio::central_collections::page_at(&s.state, &folder, 0, "de-DE", later(60)).await;
+    assert_eq!(page, good);
+    // A folder that was never good answers the empty list.
+    let fresh = collection(&s.pool, "Neu", None, json!({"genres": [27]}), &[], &[]).await;
+    let (status, body) = get(&s.app, folder_uri(&s, fresh, "")).await;
     assert_eq!((status, body), (StatusCode::OK, json!({"metas": []})));
     clear(&s.pool).await;
 }

@@ -1739,6 +1739,11 @@ BEGIN
   EXCEPTION WHEN check_violation THEN NULL;
   END;
   BEGIN
+    INSERT INTO tivio.central_collections (title, window_start, window_end) VALUES ('X', '13-45', '12-01');
+    RAISE EXCEPTION 'FAIL central_collections accepted month 13';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
     INSERT INTO tivio.central_collections (title, window_start) VALUES ('X', '12-01');
     RAISE EXCEPTION 'FAIL central_collections accepted half a window';
   EXCEPTION WHEN check_violation THEN NULL;

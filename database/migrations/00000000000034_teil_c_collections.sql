@@ -18,8 +18,8 @@ CREATE TABLE IF NOT EXISTS tivio.central_collections (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     title text NOT NULL CHECK (btrim(title) <> '' AND char_length(title) <= 100),
     backdrop_url text,
-    window_start text CHECK (window_start ~ '^\d{2}-\d{2}$'),
-    window_end text CHECK (window_end ~ '^\d{2}-\d{2}$'),
+    window_start text CHECK (window_start ~ '^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'),
+    window_end text CHECK (window_end ~ '^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'),
     position int NOT NULL DEFAULT 0,
     enabled boolean NOT NULL DEFAULT true,
     CHECK ((window_start IS NULL) = (window_end IS NULL))
