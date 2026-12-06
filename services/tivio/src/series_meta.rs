@@ -18,9 +18,11 @@
 //!
 //! Without a readable TVDB access and for a series TVDB does not know, the
 //! list comes from TMDB instead ([`crate::series_meta_tmdb`], episode ids
-//! `<series id>:tmdb:<TMDB episode id>`). On a TVDB failure and past
-//! [`META_BUDGET`] there is no meta ([`MetaError`]): the add-on answers 404
-//! and the app asks the next meta add-on.
+//! `<series id>:tmdb:<TMDB episode id>`). On a TVDB failure (also a
+//! rejected or unreadable access) and past [`META_BUDGET`] the last list
+//! TVDB gave for the series is served, for up to [`LAST_GOOD_TTL`]; also
+//! when the access was removed, so the episode ids do not flip to TMDB's.
+//! Without one there is no meta ([`MetaError`]): the add-on answers 404.
 //!
 //! A `tmdb:<id>` series is looked up at TVDB through TMDB's `external_ids`
 //! ([`crate::tmdb_discover::tvdb_for_tmdb_series`]); with a TVDB id it gets
@@ -62,6 +64,8 @@ pub const META_TTL: Duration = Duration::from_secs(24 * 3600);
 pub const AVAILABLE_TTL: Duration = Duration::from_secs(6 * 3600);
 /// A failure, "not found" or an incomplete availability is kept this long.
 pub const FAILURE_TTL: Duration = Duration::from_secs(120);
+/// The last good list is served on a TVDB failure for this long.
+pub const LAST_GOOD_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Entries kept in memory at most (per cache).
 const MAX_CACHED: usize = 2_000;
 /// TVDB's attribution, shown by the app on the series page (licence).
@@ -228,6 +232,10 @@ type MetaKey = (String, &'static str);
 type AvailableKey = (u64, ProfileRef);
 
 static META: Mutex<Option<TtlCache<MetaKey, Cached>>> = Mutex::new(None);
+/// The last list TVDB gave (settled order only), served on any later
+/// failure for [`LAST_GOOD_TTL`]; survives [`forget`] and [`forget_all`]
+/// (the fixed episode ids do not depend on the order).
+static LAST_GOOD: Mutex<Option<TtlCache<MetaKey, Arc<Built>>>> = Mutex::new(None);
 static AVAILABLE: Mutex<Option<TtlCache<AvailableKey, Arc<HashSet<u64>>>>> = Mutex::new(None);
 
 fn with_cache<K: Eq + std::hash::Hash + Clone, V: Clone, R>(
@@ -254,6 +262,13 @@ pub fn forget_all() {
     with_cache(&META, |c| c.retain(|_, _| false));
     with_cache(&AVAILABLE, |c| c.retain(|_, _| false));
     crate::series_meta_tmdb::forget_all();
+}
+
+/// Drops every last good list (for tests: a list another test fetched must
+/// not stand in for a failure they expect).
+#[doc(hidden)]
+pub fn forget_last_good() {
+    with_cache(&LAST_GOOD, |c| c.retain(|_, _| false));
 }
 
 /// Drops the cached list of `series_key` in every language, also a
@@ -429,14 +444,16 @@ async fn shared(
     series_key: &SeriesKey,
     deadline: Instant,
 ) -> Result<Arc<Built>, MetaError> {
-    // No access: TMDB's list. A database failure is no answer (Teil B's
-    // 404), never TMDB's list: its ids would flip back later.
-    let creds = crate::addon::tvdb_access(state)
-        .await
-        .map_err(|_| MetaError::Unavailable)?
-        .ok_or(MetaError::NoAccess)?;
     let lang = central_language(state).await;
     let cache_key: MetaKey = (series_key.as_id(), lang.tvdb);
+    // No access: the last good list, else TMDB's list. A database failure
+    // is no answer (Teil B's 404) unless there is a last good list, never
+    // TMDB's list: its ids would flip back later.
+    let creds = match crate::addon::tvdb_access(state).await {
+        Ok(Some(creds)) => creds,
+        Ok(None) => return last_good_or(&cache_key, MetaError::NoAccess),
+        Err(_) => return last_good_or(&cache_key, MetaError::Unavailable),
+    };
     if let Some(hit) = with_cache(&META, |c| c.get(&cache_key, Instant::now())) {
         return hit.result;
     }
@@ -446,10 +463,37 @@ async fn shared(
         Err(_) => (None, Err(MetaError::Unavailable)),
     };
     let result = result.map(Arc::new);
+    let now = Instant::now();
+    let mut stand_in = false;
+    let result = match result {
+        Ok(built) => {
+            // Only a list in a settled order: one in the fallback order of
+            // an incomplete detection may carry another order's numbers.
+            if built.order.complete {
+                with_cache(&LAST_GOOD, |c| {
+                    c.insert(cache_key.clone(), Arc::clone(&built), LAST_GOOD_TTL, now)
+                });
+            }
+            Ok(built)
+        }
+        // TVDB does not know the series: an answer (TMDB's list then).
+        Err(MetaError::NotFound) => Err(MetaError::NotFound),
+        // Any other failure (TVDB down, rejected, too slow): the last good
+        // list, kept as briefly as a failure, so TVDB is asked again soon.
+        Err(e) => match with_cache(&LAST_GOOD, |c| c.get(&cache_key, now)) {
+            Some(old) => {
+                tracing::warn!("Serien-Meta: TVDB nicht erreichbar, letzter guter Stand");
+                stand_in = true;
+                Ok(old)
+            }
+            None => Err(e),
+        },
+    };
     // A list in the fallback order of an incomplete detection is kept only
     // as briefly as that fallback: its ids may be those of another order.
+    // A last good list stands in for a failure: kept as briefly.
     let ttl = match &result {
-        Ok(built) if built.order.complete => META_TTL,
+        Ok(built) if built.order.complete && !stand_in => META_TTL,
         _ => FAILURE_TTL,
     };
     with_cache(&META, |c| {
@@ -464,6 +508,18 @@ async fn shared(
         )
     });
     result
+}
+
+/// The last good list of `cache_key`, else `e`. Not cached: the access is
+/// read again with the next request.
+fn last_good_or(cache_key: &MetaKey, e: MetaError) -> Result<Arc<Built>, MetaError> {
+    match with_cache(&LAST_GOOD, |c| c.get(cache_key, Instant::now())) {
+        Some(old) => {
+            tracing::warn!(error = %e, "Serien-Meta: kein TVDB-Zugang, letzter guter Stand");
+            Ok(old)
+        }
+        None => Err(e),
+    }
 }
 
 /// The list of a series fresh from TVDB; also the TVDB series when it was

@@ -46,7 +46,9 @@ Root's switch is off.
 
 **404** is also the answer when TVDB fails and after **4 seconds**. The app
 must then fall back to its next `meta` add-on (for example Cinemeta) without
-an error, if it has one.
+an error, if it has one. Since Part C, Tivio first serves the last list TVDB
+gave for the series (up to 7 days), also when the TVDB access is rejected or
+removed; 404 only comes without one.
 
 **Part C:** without a TVDB access, and for a series TVDB does not know, the
 answer is no longer 404 but TMDB's episode list (`order: "tmdb"`, episode ids

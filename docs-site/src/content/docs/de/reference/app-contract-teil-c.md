@@ -188,12 +188,14 @@ Es gibt zwei Arten von Serienantworten. Die App unterscheidet sie an
 
 - **404** ohne Details: Schalter **Infos liefern** aus, anderer Typ, ID in
   anderer Form, unbekannter Schlüssel, gesperrtes Konto, ein Titel, den TMDB
-  (bei Serien auch TVDB) nicht kennt, ein TVDB-Fehler oder Zeitlimit bei
-  einer Serie, die TVDB kennt (wie in Teil B), und ein TMDB-Fehler **ohne**
-  letzte gute Antwort.
+  (bei Serien auch TVDB) nicht kennt, und ein TMDB- oder TVDB-Fehler
+  **ohne** letzte gute Antwort.
 - Ein TMDB-Fehler, ein TMDB-Zeitlimit (4 Sekunden) und ein abgelehnter oder
   fehlender zentraler TMDB-Schlüssel ergeben die **letzte gute Antwort**
-  (7 Tage nach dem letzten Abruf aufgehoben) statt 404.
+  (7 Tage nach dem letzten Abruf aufgehoben) statt 404. Ebenso bei einer
+  Serie mit TVDB-Liste: Ein TVDB-Fehler oder -Zeitlimit, ein abgelehnter und
+  ein entfernter TVDB-Zugang ergeben ihre letzte TVDB-Liste (dieselben
+  Folgen-IDs), nicht die von TMDB.
 - **429** siehe [Begrenzung](#begrenzung).
 - Bei 404 nimmt die App ihr nächstes `meta`-Add-on, falls sie noch eines hat;
   mit `only_tivio` hat sie keines und zeigt schlicht „keine Details“.
@@ -336,6 +338,9 @@ liefern**), ist Tivios Add-on das einzige:
   Profile. Späteres Ausschalten stellt nichts wieder her.
 - `public.addons` zeigt den Apps nur die verwaltete Tivio-Zeile
   (`managed_by = 'tivio'`).
+- Jedes Profil hat diese Zeile, auch eines ohne Quellen (seine Streams sind
+  leer, alles andere geht). Ein Profil, das die App anlegt, bekommt sie
+  binnen einer Minute; bis dahin ist seine Add-on-Liste leer.
 - Schreibvorgänge der App wirken nicht und lösen keinen Fehler aus:
   `sync_push_addons` kehrt sofort zurück, ein Insert wird verworfen, Updates
   und Deletes finden keine Zeile. Auch die Tivio-Zeile kann eine App dann
@@ -381,7 +386,7 @@ leerem Inhalt.
 | `catalog` | alles (Schalter aus, unbekannter Schlüssel, TMDB weg) | 200 `{"metas": []}` oder die letzte gute Liste |
 | `meta` | Schalter aus, unbekannter Schlüssel, unbekannter Titel | 404 |
 | `meta` | TMDB weg, langsam oder Schlüssel abgelehnt | letzte gute Antwort (7 Tage), sonst 404 |
-| `meta` Serie mit TVDB-Liste | TVDB weg oder langsamer als 4 s | 404 (wie in Teil B) |
+| `meta` Serie mit TVDB-Liste | TVDB weg, langsamer als 4 s oder Zugang abgelehnt/entfernt | letzte TVDB-Liste (7 Tage), sonst 404 |
 | `subtitles` | alles | 200 `{"subtitles": []}` oder die letzte gute Liste |
 | alle drei | Eimer leer | 429 + `Retry-After` |
 | `stream` | alles | 200 `{"streams": []}` (wie bisher) |

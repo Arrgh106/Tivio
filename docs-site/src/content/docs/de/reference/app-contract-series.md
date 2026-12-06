@@ -47,7 +47,9 @@ aus ist.
 
 **404** kommt auch, wenn TVDB ausfällt und nach **4 Sekunden**. Die App muss
 dann ohne Fehler auf ihr nächstes `meta`-Add-on ausweichen (zum Beispiel
-Cinemeta), falls sie eines hat.
+Cinemeta), falls sie eines hat. Seit Teil C liefert Tivio vorher die letzte
+Liste, die TVDB für die Serie gab (bis zu 7 Tage), auch wenn der TVDB-Zugang
+abgelehnt oder entfernt ist; 404 kommt nur ohne sie.
 
 **Teil C:** Ohne TVDB-Zugang und bei einer Serie, die TVDB nicht kennt, kommt
 nicht mehr 404, sondern TMDBs Folgenliste (`order: "tmdb"`, Folgenkennungen

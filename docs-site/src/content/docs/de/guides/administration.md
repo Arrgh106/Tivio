@@ -325,10 +325,13 @@ im Hintergrund die erste Seite jeder Reihe und jedes Sammlungsordners vor,
 damit die erste Startseite nicht auf TMDB wartet. Die Sammlungen erreichen
 die Profile binnen einer Minute.
 
-Profile **ohne** Tivio-Add-on (keine Quelle zugewiesen und kein Recht zum
-Anfragen) haben dann gar kein Add-on mehr: keine Reihen, keine Suche, keine
-Infos. Jedes Profil, das stöbern soll, braucht mindestens eine Quelle oder
-das Recht zum Anfragen.
+Solange der Schalter an ist, hat **jedes Profil jedes Kontos das
+Tivio-Add-on**, auch eines ohne Quelle und ohne Recht zum Anfragen: Dasselbe
+Speichern gibt es jedem Profil, dem es fehlte, und Profile, die später in
+einer App angelegt werden, bekommen es binnen einer Minute. Ein solches
+Profil bekommt Reihen, Suche, Infos, Sammlungen und Untertitel; es findet
+nur keine Streams. Wieder ausgeschaltet, verliert ein Profil ohne Quelle und
+ohne Recht zum Anfragen das Add-on bei seiner nächsten Änderung, wie bisher.
 
 Tivio fragt TMDB für all das mit Roots **zentralem TMDB-Schlüssel** (sonst
 `TMDB_API_KEY`), in Roots TMDB-Sprache (sonst Deutsch), und taktet seine
@@ -343,7 +346,9 @@ liefert Tivio den letzten guten Stand (Reihen, Ordner, Infos, bis zu 7 Tage
 alt) statt einer leeren Seite. Dasselbe gilt, wenn du den **zentralen
 TMDB-Schlüssel absichtlich entfernst** (und kein `TMDB_API_KEY` gesetzt
 ist): Die Apps behalten bis zu 7 Tage den letzten guten Stand, neue Titel
-bekommen nichts. Die Zwischenspeicher liegen im Arbeitsspeicher: Ein
+bekommen nichts. Ebenso die Folgenlisten von TVDB: Fällt TVDB aus oder ist
+der Zugang abgelehnt oder entfernt, behält eine Serie die letzte Liste, die
+TVDB gab (bis zu 7 Tage). Die Zwischenspeicher liegen im Arbeitsspeicher: Ein
 Neustart des Containers beginnt leer, und die erste Startseite danach dauert
 etwas länger.
 

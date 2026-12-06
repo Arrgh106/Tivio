@@ -303,9 +303,13 @@ first page of every row and collection folder in the background, so the
 first home screen does not wait for TMDB. The collections reach the profiles
 within a minute.
 
-Profiles **without** the Tivio add-on (no source assigned and no right to
-request) then have no add-on at all: no rows, no search, no info. Give every
-profile that should browse at least one source or the right to request.
+While the switch is on, **every profile of every account has the Tivio
+add-on**, also one without a source or the right to request: the same save
+gives it to every profile that lacked it, and profiles created later in an
+app get it within a minute. Such a profile gets rows, search, info,
+collections and subtitles; it just finds no streams. Switched off again,
+a profile without a source or the right to request loses the add-on with
+its next change, as before.
 
 Tivio asks TMDB for all of this with Root's **central TMDB key** (else
 `TMDB_API_KEY`), in Root's TMDB language (else German), and paces its
@@ -318,7 +322,9 @@ folders 3 hours, info 1 day, search 15 minutes, subtitles 6 hours.
 the last good state (rows, folders, info, up to 7 days old) instead of an
 empty page. The same happens when you **remove the central TMDB key on
 purpose** (and no `TMDB_API_KEY` is set): the apps keep the last good
-state for up to 7 days, new titles get nothing. The caches are in memory: a
+state for up to 7 days, new titles get nothing. TVDB's episode lists
+behave alike: when TVDB fails or its access is rejected or removed, a
+series keeps the last list TVDB gave (up to 7 days). The caches are in memory: a
 restart of the container starts empty, and the first home screen afterwards
 takes a little longer.
 

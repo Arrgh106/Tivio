@@ -183,11 +183,13 @@ There are two kinds of series answers. The app tells them apart by
 
 - **404** without details: switch **Serve info** off, another type, an id
   of another form, an unknown key, a locked account, a title TMDB (and, for
-  series, TVDB) does not know, a TVDB failure or time-out for a series TVDB
-  knows (as in Teil B), and a TMDB failure **without** a last good answer.
+  series, TVDB) does not know, and a TMDB or TVDB failure **without** a
+  last good answer.
 - A TMDB failure, a TMDB time-out (4 seconds) and a rejected or missing
   central TMDB key give the **last good answer** (kept 7 days after it was
-  last fetched) instead of 404.
+  last fetched) instead of 404. The same holds for a series with a TVDB
+  list: a TVDB failure or time-out, a rejected TVDB access and a removed
+  TVDB access give its last TVDB list (same episode ids), not TMDB's.
 - **429** see [Rate limit](#rate-limit).
 - On 404 the app uses its next `meta` add-on, if it still has one; with
   `only_tivio` it has none and shows a plain “no details” state.
@@ -325,6 +327,9 @@ Tivio's add-on is the only one:
   profile. Switching it off later restores nothing.
 - `public.addons` shows the apps only the managed Tivio row
   (`managed_by = 'tivio'`).
+- Every profile has that row, also one without sources (its streams are
+  empty, everything else works). A profile the app creates gets it within
+  a minute; until then its add-on list is empty.
 - App writes have no effect and raise no error: `sync_push_addons` returns
   at once, an insert is dropped, updates and deletes find no row. Even the
   Tivio row cannot be changed by an app then.
@@ -365,7 +370,7 @@ and an empty body.
 | `catalog` | anything (switch off, unknown key, TMDB down) | 200 `{"metas": []}`, or the last good list |
 | `meta` | switch off, unknown key, unknown title | 404 |
 | `meta` | TMDB down, slow or key rejected | last good answer (7 days), else 404 |
-| `meta` series with TVDB list | TVDB down or slower than 4 s | 404 (as in Teil B) |
+| `meta` series with TVDB list | TVDB down, slower than 4 s or access rejected/removed | last TVDB list (7 days), else 404 |
 | `subtitles` | anything | 200 `{"subtitles": []}`, or the last good list |
 | any of the three | bucket empty | 429 + `Retry-After` |
 | `stream` | anything | 200 `{"streams": []}` (as before) |

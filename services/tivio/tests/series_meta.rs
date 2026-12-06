@@ -343,6 +343,8 @@ where
         .await
         .unwrap();
     tivio::series_order::forget(SG1);
+    // A list an earlier test fetched must not stand in for a failure.
+    tivio::series_meta::forget_last_good();
     set_central_language(&pool, None).await;
     set_serve_meta(&pool, true).await;
     let (owner, _) = common::create_user(&url).await;
@@ -789,6 +791,80 @@ async fn meta_slow_tvdb_404_after_4s() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(elapsed >= Duration::from_millis(3900), "{elapsed:?}");
     assert!(elapsed < Duration::from_millis(4800), "{elapsed:?}");
+}
+
+/// TVDB fails after it gave the list once (rejected access, an error,
+/// the access removed): the last good list is served, kept only briefly,
+/// with the same fixed episode ids; never a 404.
+#[tokio::test]
+async fn meta_tvdb_failure_serves_the_last_good_list() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let jelly = jellyfin(&dvd_library()).await;
+    let Some(s) = setup("meta_tvdb_failure_serves_the_last_good_list", &tvdb, &jelly).await else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let series = SeriesKey::Imdb(SG1_IMDB.into());
+    let (status, good) = meta(&s.app, &s.key, SG1_IMDB).await;
+    assert_eq!(status, StatusCode::OK, "{good}");
+    let ids = |m: &Value| -> Vec<Value> {
+        m["meta"]["videos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["id"].clone())
+            .collect()
+    };
+
+    // A TVDB client of its own (TVDB's answers it cached would hide the
+    // failure) at a TVDB answering `code` to everything.
+    let failing = |code: u16| {
+        let url = s.url.clone();
+        async move {
+            let server = MockServer::start().await;
+            Mock::given(wiremock::matchers::any())
+                .respond_with(ResponseTemplate::new(code))
+                .mount(&server)
+                .await;
+            let mut state = common::state(&url, "http://127.0.0.1:9").await;
+            state.tvdb = std::sync::Arc::new(tivio::tvdb::Tvdb::new(
+                server.uri().parse().unwrap(),
+                tivio::net::NetPolicy::AllowPrivate,
+            ));
+            (tivio::app(state, Router::new()), server)
+        }
+    };
+
+    let mut answers = Vec::new();
+    // TVDB rejects the access (`Unauthorized`), then fails outright.
+    for code in [401, 500] {
+        forget_key(&series);
+        let (app, server) = failing(code).await;
+        let (status, body) = meta(&app, &s.key, SG1_IMDB).await;
+        let kept = cached_for(&series, "deu");
+        let asked = server.received_requests().await.unwrap().len();
+        answers.push((code, status, body, kept, asked));
+    }
+    // The access removed: the last good list, TVDB not asked.
+    forget_key(&series);
+    set_tvdb_key(&s.pool, None).await;
+    let (app, server) = failing(500).await;
+    let (removed, removed_body) = meta(&app, &s.key, SG1_IMDB).await;
+    let asked = server.received_requests().await.unwrap().len();
+    forget_key(&series);
+    tivio::series_meta::forget_last_good();
+
+    for (code, status, body, kept, asked) in answers {
+        assert!(asked > 0, "{code}: TVDB not asked");
+        assert_eq!(status, StatusCode::OK, "{code}: {body}");
+        assert_eq!(ids(&body), ids(&good), "{code}");
+        assert_eq!(body["meta"]["name"], good["meta"]["name"], "{code}");
+        assert!(kept.is_some_and(|d| d <= FAILURE_TTL), "{code}: {kept:?}");
+    }
+    assert_eq!(removed, StatusCode::OK, "{removed_body}");
+    assert_eq!(ids(&removed_body), ids(&good));
+    assert_eq!(asked, 0);
 }
 
 /// An unknown key gets 404 like any other failure; TVDB is not asked.
