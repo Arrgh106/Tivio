@@ -34,8 +34,8 @@ const RECHECK_AFTER_DAYS: i32 = 30;
 const DEFAULT_LANGUAGE: &str = "de-DE";
 /// Longest overview and title kept (characters).
 const MAX_TEXT_CHARS: usize = 1000;
-/// Region of the streaming-provider filter.
-const WATCH_REGION: &str = "DE";
+/// Region of the cinema lists and the streaming-provider filter.
+const REGION: &str = "DE";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -90,6 +90,9 @@ pub struct DiscoverQuery {
     pub sort: String,
 }
 
+/// A list of titles. `NowPlaying` and `Upcoming` exist for movies only,
+/// `AiringToday` and `OnTheAir` for series only: [`list`] answers
+/// [`TmdbError::NotFound`] for the other pairs without asking TMDB.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
     Trending,
@@ -247,8 +250,14 @@ fn request_of(kind: Kind, source: &Source) -> (Vec<&'static str>, Vec<(String, S
     let path = match source {
         Source::Trending => vec!["3", "trending", t, "week"],
         Source::Popular => vec!["3", t, "popular"],
-        Source::NowPlaying => vec!["3", t, "now_playing"],
-        Source::Upcoming => vec!["3", t, "upcoming"],
+        Source::NowPlaying => {
+            query.push(("region".to_owned(), REGION.to_owned()));
+            vec!["3", t, "now_playing"]
+        }
+        Source::Upcoming => {
+            query.push(("region".to_owned(), REGION.to_owned()));
+            vec!["3", t, "upcoming"]
+        }
         Source::TopRated => vec!["3", t, "top_rated"],
         Source::AiringToday => vec!["3", t, "airing_today"],
         Source::OnTheAir => vec!["3", t, "on_the_air"],
@@ -281,7 +290,7 @@ fn request_of(kind: Kind, source: &Source) -> (Vec<&'static str>, Vec<(String, S
             }
             if !d.providers.is_empty() {
                 query.push(("with_watch_providers".to_owned(), join("|", &d.providers)));
-                query.push(("watch_region".to_owned(), WATCH_REGION.to_owned()));
+                query.push(("watch_region".to_owned(), REGION.to_owned()));
             }
             if !d.sort.is_empty() {
                 query.push(("sort_by".to_owned(), d.sort.clone()));
@@ -292,6 +301,15 @@ fn request_of(kind: Kind, source: &Source) -> (Vec<&'static str>, Vec<(String, S
     (path, query)
 }
 
+/// Whether TMDB has the list for the kind (see [`Source`]).
+fn fits(kind: Kind, source: &Source) -> bool {
+    !matches!(
+        (kind, source),
+        (Kind::Series, Source::NowPlaying | Source::Upcoming)
+            | (Kind::Movie, Source::AiringToday | Source::OnTheAir)
+    )
+}
+
 /// One page (20 titles) of a source. Titles without a name are left out.
 pub async fn list(
     state: &AppState,
@@ -300,6 +318,9 @@ pub async fn list(
     page: u32,
     lang: &str,
 ) -> Result<Vec<Item>, TmdbError> {
+    if !fits(kind, source) {
+        return Err(TmdbError::NotFound);
+    }
     let key = api_key(state).await?;
     let (path, extra) = request_of(kind, source);
     let page = page.clamp(1, MAX_PAGE).to_string();
@@ -343,7 +364,7 @@ pub async fn genres(
     let cache_key = (kind, lang.to_owned());
     let cached = GENRES
         .lock()
-        .unwrap()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_mut()
         .and_then(|c| c.get(&cache_key, Instant::now()));
     if let Some(hit) = cached {
@@ -362,7 +383,7 @@ pub async fn genres(
     let genres: Vec<(u32, String)> = body.genres.into_iter().map(|g| (g.id, g.name)).collect();
     GENRES
         .lock()
-        .unwrap()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get_or_insert_with(|| TtlCache::new(64))
         .insert(cache_key, genres.clone(), GENRES_TTL, Instant::now());
     Ok(genres)
@@ -395,7 +416,7 @@ pub async fn search_keywords(state: &AppState, q: &str) -> Result<Vec<(u64, Stri
 
 // --- IMDb and TVDB ids ---------------------------------------------------------
 
-type StoredRow = (Option<String>, Option<i64>);
+type StoredRow = (Option<String>, Option<i64>, bool);
 
 /// What `tivio.tmdb_ids` knows of a title.
 #[derive(Debug, Clone, Default)]
@@ -408,13 +429,16 @@ fn db_id(tmdb: u64) -> Option<i64> {
     i64::try_from(tmdb).ok().filter(|id| *id > 0)
 }
 
-/// The stored row when it still counts: with an IMDb id always, without one
-/// until [`RECHECK_AFTER_DAYS`] days after the check.
-async fn stored(state: &AppState, kind: Kind, tmdb: i64) -> Option<Ids> {
+/// The stored row and whether it still counts. It counts for good with an
+/// IMDb id (a series also needs its TVDB id); otherwise until
+/// [`RECHECK_AFTER_DAYS`] days after the check. A row that no longer counts
+/// is still the answer when TMDB cannot be asked.
+async fn stored(state: &AppState, kind: Kind, tmdb: i64) -> Option<(Ids, bool)> {
     let row: Result<Option<StoredRow>, sqlx::Error> = sqlx::query_as(
-        "SELECT imdb, tvdb FROM tivio.tmdb_ids
-          WHERE kind = $1 AND tmdb = $2
-            AND (imdb IS NOT NULL OR checked_at > now() - make_interval(days => $3))",
+        "SELECT imdb, tvdb,
+                (checked_at > now() - make_interval(days => $3)
+                 OR (imdb IS NOT NULL AND (kind <> 'series' OR tvdb IS NOT NULL)))
+           FROM tivio.tmdb_ids WHERE kind = $1 AND tmdb = $2",
     )
     .bind(kind.as_stremio())
     .bind(tmdb)
@@ -422,9 +446,14 @@ async fn stored(state: &AppState, kind: Kind, tmdb: i64) -> Option<Ids> {
     .fetch_optional(&state.db)
     .await;
     match row {
-        Ok(row) => row.map(|(imdb, tvdb)| Ids {
-            imdb,
-            tvdb: tvdb.and_then(|t| u64::try_from(t).ok()),
+        Ok(row) => row.map(|(imdb, tvdb, fresh)| {
+            (
+                Ids {
+                    imdb,
+                    tvdb: tvdb.and_then(|t| u64::try_from(t).ok()),
+                },
+                fresh,
+            )
         }),
         Err(_) => {
             tracing::warn!(error = "database", "IMDb-Zuordnung nicht lesbar");
@@ -488,10 +517,13 @@ async fn fetch_ids(state: &AppState, kind: Kind, tmdb: i64) -> Option<Ids> {
 
 async fn ids_of(state: &AppState, kind: Kind, tmdb: u64) -> Option<Ids> {
     let id = db_id(tmdb)?;
-    if let Some(ids) = stored(state, kind, id).await {
+    let old = stored(state, kind, id).await;
+    if let Some((ids, true)) = old {
         return Some(ids);
     }
-    fetch_ids(state, kind, id).await
+    fetch_ids(state, kind, id)
+        .await
+        .or_else(|| old.map(|(ids, _)| ids))
 }
 
 /// The title's id for the apps: `tt...` when known (stored or asked from

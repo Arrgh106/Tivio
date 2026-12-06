@@ -320,3 +320,119 @@ async fn unauthorized_is_not_cached() {
         Err(TmdbError::Unauthorized)
     );
 }
+
+#[tokio::test]
+async fn cinema_lists_ask_for_region_de() {
+    let Some(url) = common::db_url("cinema_lists_ask_for_region_de") else {
+        return;
+    };
+    let tmdb = MockServer::start().await;
+    for p in ["/3/movie/now_playing", "/3/movie/upcoming"] {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .and(query_param("region", "DE"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": []})))
+            .expect(1)
+            .mount(&tmdb)
+            .await;
+    }
+    let state = state_with(&url, &tmdb).await;
+    for source in [Source::NowPlaying, Source::Upcoming] {
+        discover::list(&state, Kind::Movie, &source, 1, "de-DE")
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn impossible_kind_source_pairs_are_not_found_without_request() {
+    let Some(url) = common::db_url("impossible_kind_source_pairs") else {
+        return;
+    };
+    let tmdb = MockServer::start().await;
+    let state = state_with(&url, &tmdb).await;
+    for (kind, source) in [
+        (Kind::Series, Source::NowPlaying),
+        (Kind::Series, Source::Upcoming),
+        (Kind::Movie, Source::AiringToday),
+        (Kind::Movie, Source::OnTheAir),
+    ] {
+        assert_eq!(
+            discover::list(&state, kind, &source, 1, "de-DE").await,
+            Err(TmdbError::NotFound)
+        );
+    }
+    assert!(tmdb.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn central_language_is_stored_standard_else_german() {
+    let Some(url) = common::db_url("central_language") else {
+        return;
+    };
+    let tmdb = MockServer::start().await;
+    let state = state_with(&url, &tmdb).await;
+    let admin = common::admin_pool(&url).await;
+    let before: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT value FROM tivio.integration_standards WHERE setting_id = 'tmdb_language'",
+    )
+    .fetch_optional(&admin)
+    .await
+    .unwrap();
+    async fn set(state: &AppState, value: Option<serde_json::Value>) {
+        let changes = [("tmdb_language".to_owned(), value)];
+        tivio::integrations::store::save_values(&state.db, &changes)
+            .await
+            .unwrap();
+    }
+    set(&state, None).await;
+    assert_eq!(discover::central_language(&state).await, "de-DE");
+    set(&state, Some(json!("en-US"))).await;
+    assert_eq!(discover::central_language(&state).await, "en-US");
+    set(&state, before).await;
+}
+
+#[tokio::test]
+async fn series_row_without_tvdb_is_rechecked_after_30_days() {
+    let Some(url) = common::db_url("series_row_without_tvdb") else {
+        return;
+    };
+    forget(&url, 880_030).await;
+    let admin = common::admin_pool(&url).await;
+    sqlx::query(
+        "INSERT INTO tivio.tmdb_ids (kind, tmdb, imdb, tvdb, checked_at)
+         VALUES ('series', 880030, 'tt0000030', NULL, now())",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/880030/external_ids"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"imdb_id": "tt0000030", "tvdb_id": 4242})),
+        )
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    // Checked just now: TMDB is not asked again.
+    assert_eq!(discover::tvdb_for_tmdb_series(&state, 880_030).await, None);
+    assert!(tmdb.received_requests().await.unwrap().is_empty());
+    // Older than 30 days: asked again, the TVDB id is stored.
+    sqlx::query(
+        "UPDATE tivio.tmdb_ids SET checked_at = now() - interval '31 days' WHERE tmdb = 880030",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        discover::tvdb_for_tmdb_series(&state, 880_030).await,
+        Some(4242)
+    );
+    assert_eq!(
+        discover::tvdb_for_tmdb_series(&state, 880_030).await,
+        Some(4242)
+    );
+}
