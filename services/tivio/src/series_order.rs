@@ -372,7 +372,17 @@ fn start_detection(
     tokio::spawn(async move {
         let deadline = Instant::now() + DETECTION_BUDGET;
         let found = detect(&state, series, imdb.as_deref(), deadline).await;
-        if let Some(d) = &found {
+        // Stored only if not forgotten meanwhile (Root fixed the order or
+        // asked to detect anew while this one ran on older data).
+        let current = || {
+            RUNNING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(|map| map.get(&series))
+                .is_some_and(|rx| rx.same_channel(&mine))
+        };
+        if let Some(d) = found.as_ref().filter(|_| current()) {
             store_detection(&state.db, series, d.order).await;
         }
         let (d, ttl) = match found {
