@@ -189,7 +189,7 @@ fn results(base: u64, page: u64, series: bool) -> Value {
 async fn mount_ids(tmdb: &MockServer, series: bool) {
     let kind = if series { "tv" } else { "movie" };
     Mock::given(method("GET"))
-        .and(path_regex(format!(r"^/3/{kind}/70\d{{5}}/external_ids$")))
+        .and(path_regex(format!(r"^/3/{kind}/7\d{{6}}/external_ids$")))
         .respond_with(|req: &wiremock::Request| {
             let id: u64 = req.url.path().split('/').nth(3).unwrap().parse().unwrap();
             ResponseTemplate::new(200).set_body_json(json!({"id": id, "imdb_id": imdb_of(id)}))
@@ -286,6 +286,10 @@ async fn default_rows_in_manifest_in_order() {
             {"name": "genre", "options": ["Action", "Science Fiction"]}
         ])
     );
+    // The date-window rows offer no genre.
+    for i in [2, 3, 7, 8] {
+        assert_eq!(catalogs[i]["extra"], json!([{"name": "skip"}]), "{i}");
+    }
     assert_eq!(catalogs[5]["extra"][1]["options"], json!(["Drama"]));
     // The searches stay (two of them, after the rows).
     assert_eq!(
@@ -606,5 +610,126 @@ async fn same_title_same_id_as_trakt_form() {
     assert_eq!(
         tivio::tmdb_discover::stremio_id(&state, Kind::Series, 7400001).await,
         id
+    );
+}
+
+async fn state_for(test: &str, tmdb: &MockServer) -> tivio::AppState {
+    let mut state = common::state(&common::db_url(test).unwrap(), "http://127.0.0.1:9").await;
+    state.tmdb = Arc::new(tivio::tmdb::Tmdb::with_base_url(
+        Some("tmdb-key".to_owned()),
+        tmdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    state
+}
+
+fn count(reqs: Vec<wiremock::Request>, p: &str) -> usize {
+    reqs.iter().filter(|r| r.url.path() == p).count()
+}
+
+#[tokio::test]
+async fn genre_on_date_window_row_is_ignored() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    mount_pages(&tmdb, "/3/movie/now_playing", 1..=5).await;
+    mount_ids(&tmdb, false).await;
+    let Some(s) = setup("genre_on_date_window_row_is_ignored", &tmdb).await else {
+        return;
+    };
+    let (_, body) = get(&s.app, row_uri(&s, "movie-now-playing", "genre=Action")).await;
+    assert_eq!(body["metas"].as_array().unwrap().len(), 100, "{body}");
+    let reqs = tmdb.received_requests().await.unwrap();
+    assert!(!reqs.iter().any(|r| r.url.path().contains("discover")));
+}
+
+#[tokio::test]
+async fn skip_past_tmdb_page_cap_is_empty() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    mount_pages(&tmdb, "/3/trending/movie/week", 496..=500).await;
+    mount_ids(&tmdb, false).await;
+    let Some(s) = setup("skip_past_tmdb_page_cap_is_empty", &tmdb).await else {
+        return;
+    };
+    let (_, last) = get(&s.app, row_uri(&s, "movie-trending", "skip=9900")).await;
+    assert_eq!(last["metas"].as_array().unwrap().len(), 100, "{last}");
+    let before = tmdb.received_requests().await.unwrap().len();
+    for skip in ["10000", "50000"] {
+        let (status, body) = get(
+            &s.app,
+            row_uri(&s, "movie-trending", &format!("skip={skip}")),
+        )
+        .await;
+        assert_eq!((status, body), (StatusCode::OK, json!({"metas": []})));
+    }
+    assert_eq!(tmdb.received_requests().await.unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn page_cache_follows_row_template() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    for (p, base) in [
+        ("/3/movie/popular", 7_600_000),
+        ("/3/movie/top_rated", 7_610_000),
+    ] {
+        for page in 1..=5_u64 {
+            Mock::given(method("GET"))
+                .and(path(p))
+                .and(query_param("page", page.to_string()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(results(base, page, false)))
+                .mount(&tmdb)
+                .await;
+        }
+    }
+    mount_ids(&tmdb, false).await;
+    let Some(s) = setup("page_cache_follows_row_template", &tmdb).await else {
+        return;
+    };
+    let state = state_for("page_cache_follows_row_template", &tmdb).await;
+    let rows = tivio::catalog::rows(&s.pool).await.unwrap();
+    let mut row = rows
+        .iter()
+        .find(|r| r.id == "movie-popular")
+        .unwrap()
+        .clone();
+    let now = std::time::Instant::now();
+    let a = tivio::catalog::page_at(&state, &row, 0, None, "en-US", now).await;
+    row.template = "top_rated".to_owned();
+    let b = tivio::catalog::page_at(&state, &row, 0, None, "en-US", now).await;
+    assert_eq!(a["metas"][0]["id"], "tt7600001");
+    assert_eq!(b["metas"][0]["id"], "tt7610001", "{b}");
+}
+
+#[tokio::test]
+async fn page_with_failed_id_lookup_is_not_cached() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    mount_pages(&tmdb, "/3/movie/popular", 1..=5).await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/7000001/external_ids"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .mount(&tmdb)
+        .await;
+    mount_ids(&tmdb, false).await;
+    let Some(s) = setup("page_with_failed_id_lookup_is_not_cached", &tmdb).await else {
+        return;
+    };
+    let (_, first) = get(&s.app, row_uri(&s, "movie-popular", "")).await;
+    assert_eq!(first["metas"][0]["id"], "tmdb:7000001", "{first}");
+    let asked = count(tmdb.received_requests().await.unwrap(), "/3/movie/popular");
+    let (_, second) = get(&s.app, row_uri(&s, "movie-popular", "")).await;
+    assert_eq!(second["metas"][0]["id"], "tt7000001", "{second}");
+    assert_eq!(
+        count(tmdb.received_requests().await.unwrap(), "/3/movie/popular"),
+        asked * 2
+    );
+    // Complete now: kept.
+    let (_, third) = get(&s.app, row_uri(&s, "movie-popular", "")).await;
+    assert_eq!(third, second);
+    assert_eq!(
+        count(tmdb.received_requests().await.unwrap(), "/3/movie/popular"),
+        asked * 2
     );
 }

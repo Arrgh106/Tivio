@@ -41,8 +41,8 @@ type SearchKey = (Kind, String, String);
 
 static SEARCHES: Mutex<Option<TtlCache<SearchKey, Value>>> = Mutex::new(None);
 
-/// (row id, row parameters, skip, genre, language) -> (page, when stored).
-type PageKey = (String, String, u32, String, String);
+/// (row id, kind, template, row parameters, skip, genre, language) -> (page, when stored).
+type PageKey = (String, String, String, String, u32, String, String);
 
 static PAGES: Mutex<Option<TtlCache<PageKey, (Value, Instant)>>> = Mutex::new(None);
 
@@ -110,15 +110,19 @@ pub async fn manifest_catalogs(state: &AppState, lang: &str) -> Vec<Value> {
             };
             genre_names.insert(kind.as_stremio(), names);
         }
-        let mut genre = json!({"name": "genre"});
-        if let Some(Some(names)) = genre_names.get(row.kind.as_str()) {
-            genre["options"] = json!(names);
+        let mut extra = vec![json!({"name": "skip"})];
+        if takes_genre(&row.template) {
+            let mut genre = json!({"name": "genre"});
+            if let Some(Some(names)) = genre_names.get(row.kind.as_str()) {
+                genre["options"] = json!(names);
+            }
+            extra.push(genre);
         }
         catalogs.push(json!({
             "type": row.kind,
             "id": row.catalog_id(),
             "name": row.name,
-            "extra": [{"name": "skip"}, genre],
+            "extra": extra,
         }));
     }
     for kind in ["movie", "series"] {
@@ -188,6 +192,16 @@ fn source_of(row: &CatalogRow, genre: Option<u32>) -> Option<Source> {
     Some(Source::Discover(query))
 }
 
+/// Whether the `genre` extra applies to a row. The date-window lists (cinema,
+/// upcoming, airing) would lose their window as a plain discover query, so
+/// they offer no genre and ignore one.
+fn takes_genre(template: &str) -> bool {
+    !matches!(
+        template,
+        "now_playing" | "upcoming" | "airing_today" | "on_the_air"
+    )
+}
+
 /// One page (100 titles, from `skip`) of a row as `{"metas": [...]}`; see
 /// [`page_at`].
 pub async fn page(
@@ -213,10 +227,18 @@ pub async fn page_at(
     now: Instant,
 ) -> Value {
     // TMDB pages hold 20 titles; a skip between two of them rounds down.
-    let skip = (skip / TMDB_PAGE_SIZE * TMDB_PAGE_SIZE).min(9_900);
-    let genre = genre.map(str::trim).filter(|g| !g.is_empty());
+    let skip = skip / TMDB_PAGE_SIZE * TMDB_PAGE_SIZE;
+    // TMDB has no page past its cap: the list ends there.
+    if skip / TMDB_PAGE_SIZE + 1 > discover::MAX_PAGE {
+        return empty();
+    }
+    let genre = genre
+        .map(str::trim)
+        .filter(|g| !g.is_empty() && takes_genre(&row.template));
     let key: PageKey = (
         row.id.clone(),
+        row.kind.clone(),
+        row.template.clone(),
         row.params.to_string(),
         skip,
         genre.map(str::to_lowercase).unwrap_or_default(),
@@ -276,7 +298,7 @@ async fn fetch_page(
     let source = source_of(row, genre_id).ok_or(discover::TmdbError::NotFound)?;
     let first = skip / TMDB_PAGE_SIZE + 1;
     let pages = futures_util::future::join_all(
-        (first..first + PAGE_SIZE / TMDB_PAGE_SIZE)
+        (first..(first + PAGE_SIZE / TMDB_PAGE_SIZE).min(discover::MAX_PAGE + 1))
             .map(|p| discover::list(state, kind, &source, p, lang)),
     )
     .await;

@@ -24,7 +24,7 @@ use crate::tmdb::{Failure, TtlCache};
 pub(crate) const POSTER_BASE: &str = "https://image.tmdb.org/t/p/w500";
 pub(crate) const BACKGROUND_BASE: &str = "https://image.tmdb.org/t/p/w1280";
 /// TMDB answers pages up to 500.
-const MAX_PAGE: u32 = 500;
+pub(crate) const MAX_PAGE: u32 = 500;
 /// Concurrent `external_ids` requests of [`stremio_ids`].
 const MAX_CONCURRENT: usize = 8;
 const GENRES_TTL: Duration = Duration::from_secs(24 * 3600);
