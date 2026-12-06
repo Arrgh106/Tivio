@@ -180,8 +180,17 @@ async fn shared(state: &AppState, movie: &MovieKey, lang: &str) -> Result<Arc<Bu
         }
         // TMDB does not know the movie: that is an answer, not a failure.
         Err(MetaError::NotFound) => (Err(MetaError::NotFound), META_TTL),
-        // A rejected or missing key may be fixed any moment: never kept.
-        Err(MetaError::NoAccess | MetaError::BadId) => return Err(MetaError::NoAccess),
+        // A rejected or missing key may be fixed any moment: the last good
+        // state is served (kept for FAILURE_TTL only), the error never kept.
+        Err(MetaError::NoAccess | MetaError::BadId) => {
+            match with_cache(&LAST_GOOD, |c| c.get(&cache_key, now)) {
+                Some(old) => {
+                    tracing::warn!("Film-Meta: kein TMDB-Zugang, letzter guter Stand");
+                    (Ok(old), FAILURE_TTL)
+                }
+                None => return Err(MetaError::NoAccess),
+            }
+        }
         Err(e) => match with_cache(&LAST_GOOD, |c| c.get(&cache_key, now)) {
             Some(old) => {
                 tracing::warn!("Film-Meta: TMDB nicht erreichbar, letzter guter Stand");

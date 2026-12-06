@@ -209,8 +209,15 @@ async fn shared(state: &AppState, series_key: &SeriesKey, lang: &str) -> Shared 
         }
         // TMDB does not know the series: that is an answer, not a failure.
         Err(MetaError::NotFound) => (Err(MetaError::NotFound), META_TTL),
-        // A missing or rejected key may be fixed any moment: never kept.
-        Err(MetaError::NoAccess) => return Err(MetaError::NoAccess),
+        // A missing or rejected key may be fixed any moment: the last good
+        // list is served (kept for FAILURE_TTL only), the error never kept.
+        Err(MetaError::NoAccess) => match with_cache(&LAST_GOOD, |c| c.get(&cache_key, now)) {
+            Some(old) => {
+                tracing::warn!("Serien-Meta: kein TMDB-Zugang, letzter guter Stand");
+                (Ok(old), FAILURE_TTL)
+            }
+            None => return Err(MetaError::NoAccess),
+        },
         Err(e) => match with_cache(&LAST_GOOD, |c| c.get(&cache_key, now)) {
             Some(old) => {
                 tracing::warn!("Serien-Meta: TMDB nicht erreichbar, letzter guter Stand");

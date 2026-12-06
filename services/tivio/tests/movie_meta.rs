@@ -366,3 +366,29 @@ async fn movie_meta_tmdb_down_serves_last_good() {
     let (status, _) = meta(&s.app, &s.key, "tmdb:999").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn movie_meta_bad_key_serves_last_good() {
+    let _lock = LOCK.lock().await;
+    let tmdb = tmdb_matrix().await;
+    let Some(s) = setup("movie_meta_bad_key_serves_last_good", &tmdb, None).await else {
+        return;
+    };
+    tivio::movie_meta::forget_all();
+    let (status, first) = meta(&s.app, &s.key, "tmdb:603").await;
+    assert_eq!(status, StatusCode::OK);
+    // The central key becomes invalid (401) once the 24 h cache is over:
+    // the last good content stays, no 404.
+    tmdb.reset().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&tmdb)
+        .await;
+    tivio::movie_meta::expire_fresh("tmdb:603");
+    let (status, again) = meta(&s.app, &s.key, "tmdb:603").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again, first);
+    // Never seen: 404, not 5xx.
+    let (status, _) = meta(&s.app, &s.key, "tmdb:999").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

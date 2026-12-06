@@ -683,6 +683,32 @@ async fn tmdb_failure_serves_last_good_list() {
     assert_eq!(other_status, StatusCode::NOT_FOUND);
 }
 
+/// The central TMDB key becomes invalid (401) once the day is over: the
+/// last good list is served, not 404.
+#[tokio::test]
+async fn tmdb_bad_key_serves_last_good_list() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    let x = xtream(LOCAL_TMDB, 1).await;
+    let Some(s) = setup("tmdb_bad_key_serves_last_good_list", &tvdb, &tmdb, &x, None).await else {
+        return;
+    };
+    let (status, body) = meta(&s.app, &s.key, LOCAL_IMDB).await;
+    tivio::series_meta_tmdb::expire_fresh(LOCAL_IMDB);
+    tmdb.reset().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&tmdb)
+        .await;
+    let (stale_status, stale) = meta(&s.app, &s.key, LOCAL_IMDB).await;
+    let (other_status, _) = meta(&s.app, &s.key, "tmdb:999001").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(stale_status, StatusCode::OK, "{stale}");
+    assert_eq!(video_ids(&stale), video_ids(&body));
+    // Nothing good yet: 404, never 5xx.
+    assert_eq!(other_status, StatusCode::NOT_FOUND);
+}
+
 /// TVDB with SG-1's IMDb id answering `remote` for the remote-id search and
 /// `info` for the series' details, after `delay`.
 async fn tvdb_failing(remote: u16, info: u16, delay: std::time::Duration) -> MockServer {
