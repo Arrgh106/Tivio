@@ -16,6 +16,9 @@
 //!   (the app contract's `requestUrl` and `statusUrl`), see
 //!   [`crate::requests::web`]
 //!
+//! `catalog`, `meta` and `subtitles` are limited per add-on key
+//! ([`crate::addon_limit`], `429` with `Retry-After`); streams never are.
+//!
 //! The add-on key in the path is the only authentication (it is looked up by
 //! its SHA-256 hash). Unknown keys, removed profiles, locked accounts and
 //! unusable ids all get the same answer (manifest, or an empty stream list),
@@ -147,6 +150,20 @@ async fn preflight() -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
+/// The limit per add-on key ([`crate::addon_limit`]): `Some(429)` with
+/// `Retry-After` when the key's bucket has not `cost` units left. Checked
+/// before the key is looked up, the same for every key, so a `429` tells
+/// nothing about a key's validity.
+fn limited(key: &str, cost: u32) -> Option<Response> {
+    let hash = crate::addon_limit::key_hash(key);
+    let wait = crate::addon_limit::check_at(&hash, cost, Instant::now()).err()?;
+    let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(wait));
+    Some(response)
+}
+
 /// The same manifest for every key: no information about its validity,
 /// and none about the TVDB access either (apps cache the manifest; without
 /// TVDB, `meta` answers 404). The `meta` resource only while Root's switch
@@ -207,7 +224,7 @@ async fn serve_subtitles(state: &AppState) -> bool {
 async fn subtitles(
     State(state): State<AppState>,
     params: axum::extract::RawPathParams,
-) -> Json<Value> {
+) -> Response {
     let segment = |name: &str| {
         params
             .iter()
@@ -215,8 +232,11 @@ async fn subtitles(
             .map(|(_, v)| v.to_owned())
     };
     let (Some(key), Some(kind), Some(id)) = (segment("key"), segment("kind"), segment("id")) else {
-        return Json(crate::subtitles::empty());
+        return Json(crate::subtitles::empty()).into_response();
     };
+    if let Some(limited) = limited(&key, crate::addon_limit::COST_SUBTITLES) {
+        return limited;
+    }
     let (id, extra) = match segment("extra") {
         Some(extra) => (Some(id), extra.strip_suffix(".json").map(str::to_owned)),
         None => (
@@ -225,26 +245,26 @@ async fn subtitles(
         ),
     };
     let (Some(id), Some(extra)) = (id, extra) else {
-        return Json(crate::subtitles::empty());
+        return Json(crate::subtitles::empty()).into_response();
     };
     // Ids come with their colons, sometimes percent-encoded.
     let id = id.replace("%3A", ":").replace("%3a", ":");
     if !serve_subtitles(&state).await {
-        return Json(crate::subtitles::empty());
+        return Json(crate::subtitles::empty()).into_response();
     }
     match profile_for_key(&state.db, &key).await {
         Ok(Some(_)) => {}
-        Ok(None) => return Json(crate::subtitles::empty()),
+        Ok(None) => return Json(crate::subtitles::empty()).into_response(),
         Err(_) => {
             tracing::warn!(error = "database", "Add-on: Schlüssel nicht prüfbar");
-            return Json(crate::subtitles::empty());
+            return Json(crate::subtitles::empty()).into_response();
         }
     };
     let Some(upstream) = crate::subtitles::upstream_id(&state, &kind, &id).await else {
-        return Json(crate::subtitles::empty());
+        return Json(crate::subtitles::empty()).into_response();
     };
     let langs = crate::tivio_settings::subtitle_languages(&state.db).await;
-    Json(crate::subtitles::list(&state, &kind, &upstream, &extra, &langs).await)
+    Json(crate::subtitles::list(&state, &kind, &upstream, &extra, &langs).await).into_response()
 }
 
 /// Root's switch "Kataloge und Suche liefern" (only with the info switch).
@@ -257,10 +277,7 @@ async fn serve_catalogs(state: &AppState) -> bool {
 /// `{"metas": [...]}`: an unknown key, a locked account, a switch that is
 /// off, another type or catalog, a missing search term and a TMDB failure
 /// all give the empty list, so the answer tells nothing about a key.
-async fn catalog(
-    State(state): State<AppState>,
-    params: axum::extract::RawPathParams,
-) -> Json<Value> {
+async fn catalog(State(state): State<AppState>, params: axum::extract::RawPathParams) -> Response {
     // Raw (not yet decoded) segments: the extra is decoded once, by itself.
     let segment = |name: &str| {
         params
@@ -269,8 +286,11 @@ async fn catalog(
             .map(|(_, v)| v.to_owned())
     };
     let (Some(key), Some(kind), Some(id)) = (segment("key"), segment("kind"), segment("id")) else {
-        return Json(crate::catalog::empty());
+        return Json(crate::catalog::empty()).into_response();
     };
+    if let Some(limited) = limited(&key, crate::addon_limit::COST_CATALOG) {
+        return limited;
+    }
     let (id, extra) = match segment("extra") {
         Some(extra) => (Some(id), extra.strip_suffix(".json").map(str::to_owned)),
         None => (
@@ -279,12 +299,12 @@ async fn catalog(
         ),
     };
     let (Some(id), Some(extra)) = (id, extra) else {
-        return Json(crate::catalog::empty());
+        return Json(crate::catalog::empty()).into_response();
     };
     let kind = match kind.as_str() {
         "movie" => crate::tmdb_discover::Kind::Movie,
         "series" => crate::tmdb_discover::Kind::Series,
-        _ => return Json(crate::catalog::empty()),
+        _ => return Json(crate::catalog::empty()).into_response(),
     };
     let row_id = id.strip_prefix(crate::catalog::ROW_PREFIX);
     let folder_id = id
@@ -294,14 +314,14 @@ async fn catalog(
         || !serve_meta(&state).await
         || !serve_catalogs(&state).await
     {
-        return Json(crate::catalog::empty());
+        return Json(crate::catalog::empty()).into_response();
     }
     match profile_for_key(&state.db, &key).await {
         Ok(Some(_)) => {}
-        Ok(None) => return Json(crate::catalog::empty()),
+        Ok(None) => return Json(crate::catalog::empty()).into_response(),
         Err(_) => {
             tracing::warn!(error = "database", "Add-on: Schlüssel nicht prüfbar");
-            return Json(crate::catalog::empty());
+            return Json(crate::catalog::empty()).into_response();
         }
     }
     let extra = crate::catalog::parse_extra(&extra);
@@ -310,37 +330,38 @@ async fn catalog(
         let folder = match crate::central_collections::active_folder(&state, folder_id, kind).await
         {
             Ok(Some(folder)) => folder,
-            Ok(None) => return Json(crate::catalog::empty()),
+            Ok(None) => return Json(crate::catalog::empty()).into_response(),
             Err(_) => {
                 tracing::warn!(error = "database", "Add-on: Sammlungen nicht lesbar");
-                return Json(crate::catalog::empty());
+                return Json(crate::catalog::empty()).into_response();
             }
         };
         let skip = extra.get("skip").and_then(|s| s.parse().ok()).unwrap_or(0);
-        return Json(crate::central_collections::page(&state, &folder, skip, &lang).await);
+        return Json(crate::central_collections::page(&state, &folder, skip, &lang).await)
+            .into_response();
     }
     if let Some(row_id) = row_id {
         let rows = match crate::catalog::rows(&state.db).await {
             Ok(rows) => rows,
             Err(_) => {
                 tracing::warn!(error = "database", "Add-on: Katalogreihen nicht lesbar");
-                return Json(crate::catalog::empty());
+                return Json(crate::catalog::empty()).into_response();
             }
         };
         let Some(row) = rows
             .iter()
             .find(|r| r.id == row_id && r.enabled && r.kind == kind.as_stremio())
         else {
-            return Json(crate::catalog::empty());
+            return Json(crate::catalog::empty()).into_response();
         };
         let skip = extra.get("skip").and_then(|s| s.parse().ok()).unwrap_or(0);
         let genre = extra.get("genre").map(String::as_str);
-        return Json(crate::catalog::page(&state, row, skip, genre, &lang).await);
+        return Json(crate::catalog::page(&state, row, skip, genre, &lang).await).into_response();
     }
     let Some(query) = extra.get("search") else {
-        return Json(crate::catalog::empty());
+        return Json(crate::catalog::empty()).into_response();
     };
-    Json(crate::catalog::search(&state, kind, query, &lang).await)
+    Json(crate::catalog::search(&state, kind, query, &lang).await).into_response()
 }
 
 /// Root's switch "Infos liefern".
@@ -360,6 +381,9 @@ async fn meta(
     State(state): State<AppState>,
     Path((key, kind, id)): Path<(String, String, String)>,
 ) -> Response {
+    if let Some(limited) = limited(&key, crate::addon_limit::COST_META) {
+        return limited;
+    }
     if !serve_meta(&state).await {
         return StatusCode::NOT_FOUND.into_response();
     }
