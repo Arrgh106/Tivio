@@ -67,6 +67,7 @@ async fn assign(pool: &PgPool, owner: UserId, source: uuid::Uuid, p: ProfileRef)
 
 async fn setup(test: &str) -> Option<(String, PgPool)> {
     let url = common::db_url(test)?;
+    common::only_tivio_off(&url).await;
     let pool = common::pool(&url).await;
     Some((url, pool))
 }

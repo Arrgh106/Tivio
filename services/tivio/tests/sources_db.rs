@@ -65,6 +65,7 @@ fn jf_access(token: &str) -> AccessCredential {
 
 async fn setup(test: &str) -> Option<(String, PgPool)> {
     let url = common::db_url(test)?;
+    common::only_tivio_off(&url).await;
     let pool = common::pool(&url).await;
     Some((url, pool))
 }

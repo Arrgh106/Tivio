@@ -122,6 +122,7 @@ impl RootAdmin {
 
 async fn setup(test: &str) -> Option<(String, MockServer, tivio::AppState)> {
     let db_url = common::db_url(test)?;
+    common::only_tivio_off(&db_url).await;
     let gotrue = MockServer::start().await;
     let state = common::state(&db_url, &gotrue.uri()).await;
     Some((db_url, gotrue, state))

@@ -87,6 +87,7 @@ impl Browser {
 
 async fn setup(test: &str) -> Option<(String, tivio::AppState)> {
     let db_url = common::db_url(test)?;
+    common::only_tivio_off(&db_url).await;
     let state = common::state(&db_url, "http://127.0.0.1:9").await;
     Some((db_url, state))
 }
