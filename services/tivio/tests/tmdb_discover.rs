@@ -1,0 +1,322 @@
+//! The TMDB discover client (`tivio::tmdb_discover`) against a wiremock TMDB:
+//! field mapping, the persistent IMDb mapping and the key handling.
+
+mod common;
+
+use std::sync::Arc;
+
+use serde_json::json;
+use tivio::AppState;
+use tivio::net::NetPolicy;
+use tivio::tmdb::Tmdb;
+use tivio::tmdb_discover::{self as discover, Kind, Source, TmdbError};
+use wiremock::matchers::{method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+async fn state_with(db_url: &str, tmdb: &MockServer) -> AppState {
+    let mut state = common::state(db_url, "http://127.0.0.1:9").await;
+    state.tmdb = Arc::new(Tmdb::with_base_url(
+        Some("test-key".to_owned()),
+        tmdb.uri().parse().unwrap(),
+        NetPolicy::AllowPrivate,
+    ));
+    state
+}
+
+async fn forget(db_url: &str, tmdb: i64) {
+    sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb = $1")
+        .bind(tmdb)
+        .execute(&common::admin_pool(db_url).await)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn list_trending_movies_maps_fields() {
+    let Some(url) = common::db_url("list_trending_movies_maps_fields") else {
+        return;
+    };
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/trending/movie/week"))
+        .and(query_param("language", "de-DE"))
+        .and(query_param("page", "2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+            {"id": 603, "title": "Matrix", "poster_path": "/m.jpg", "backdrop_path": "/mb.jpg",
+             "release_date": "1999-03-30", "overview": "Neo.", "vote_average": 8.2},
+            {"id": 604, "title": "Nur Titel", "poster_path": null, "release_date": ""},
+            {"id": 605, "title": "  "}
+        ]})))
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    let items = discover::list(&state, Kind::Movie, &Source::Trending, 2, "de-DE")
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].tmdb, 603);
+    assert_eq!(items[0].name, "Matrix");
+    assert_eq!(
+        items[0].poster.as_deref(),
+        Some("https://image.tmdb.org/t/p/w500/m.jpg")
+    );
+    assert_eq!(
+        items[0].background.as_deref(),
+        Some("https://image.tmdb.org/t/p/w1280/mb.jpg")
+    );
+    assert_eq!(items[0].year.as_deref(), Some("1999"));
+    assert_eq!(items[0].overview.as_deref(), Some("Neo."));
+    assert_eq!(items[0].rating, Some(8.2));
+    assert_eq!(items[1].poster, None);
+    assert_eq!(items[1].year, None);
+}
+
+#[tokio::test]
+async fn discover_passes_filters() {
+    let Some(url) = common::db_url("discover_passes_filters") else {
+        return;
+    };
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/discover/tv"))
+        .and(query_param("with_genres", "18,35"))
+        .and(query_param("with_keywords", "9"))
+        .and(query_param("first_air_date.gte", "2010-01-01"))
+        .and(query_param("first_air_date.lte", "2019-12-31"))
+        .and(query_param("with_original_language", "ko"))
+        .and(query_param("with_watch_providers", "8|9"))
+        .and(query_param("sort_by", "vote_average.desc"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+            {"id": 1, "name": "Serie", "first_air_date": "2015-01-01"}
+        ]})))
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    let query = discover::DiscoverQuery {
+        genres: vec![18, 35],
+        keywords: vec![9],
+        year_from: Some(2010),
+        year_to: Some(2019),
+        language: Some("ko".into()),
+        providers: vec![8, 9],
+        sort: "vote_average.desc".into(),
+    };
+    let items = discover::list(&state, Kind::Series, &Source::Discover(query), 1, "de-DE")
+        .await
+        .unwrap();
+    assert_eq!(items[0].name, "Serie");
+    assert_eq!(items[0].year.as_deref(), Some("2015"));
+}
+
+#[tokio::test]
+async fn search_passes_query_and_language() {
+    let Some(url) = common::db_url("search_passes_query_and_language") else {
+        return;
+    };
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/search/tv"))
+        .and(query_param("query", "Stargate & Co"))
+        .and(query_param("language", "fr-FR"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+            {"id": 4629, "name": "Stargate SG-1", "first_air_date": "1997-07-27"}
+        ]})))
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    let items = discover::list(
+        &state,
+        Kind::Series,
+        &Source::Search("Stargate & Co".into()),
+        1,
+        "fr-FR",
+    )
+    .await
+    .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, Kind::Series);
+}
+
+#[tokio::test]
+async fn genres_are_cached_and_keywords_searched() {
+    let Some(url) = common::db_url("genres_are_cached_and_keywords_searched") else {
+        return;
+    };
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/genre/movie/list"))
+        .and(query_param("language", "it-IT"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"genres": [
+            {"id": 28, "name": "Azione"}
+        ]})))
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/search/keyword"))
+        .and(query_param("query", "space"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+            {"id": 9882, "name": "space"}
+        ]})))
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    for _ in 0..2 {
+        let genres = discover::genres(&state, Kind::Movie, "it-IT")
+            .await
+            .unwrap();
+        assert_eq!(genres, vec![(28, "Azione".to_owned())]);
+    }
+    let keywords = discover::search_keywords(&state, "space").await.unwrap();
+    assert_eq!(keywords, vec![(9882, "space".to_owned())]);
+}
+
+#[tokio::test]
+async fn stremio_id_resolves_and_persists() {
+    let Some(url) = common::db_url("stremio_id_resolves_and_persists") else {
+        return;
+    };
+    forget(&url, 880_001).await;
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/880001/external_ids"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"imdb_id": "tt0118480", "tvdb_id": 72449})),
+        )
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    assert_eq!(
+        discover::stremio_id(&state, Kind::Series, 880_001).await,
+        "tt0118480"
+    );
+    assert_eq!(
+        discover::stremio_id(&state, Kind::Series, 880_001).await,
+        "tt0118480"
+    );
+    assert_eq!(
+        discover::tvdb_for_tmdb_series(&state, 880_001).await,
+        Some(72449)
+    );
+    let row: (Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT imdb, tvdb FROM tivio.tmdb_ids WHERE kind = 'series' AND tmdb = 880001",
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    assert_eq!(row, (Some("tt0118480".to_owned()), Some(72449)));
+    // The mock's expect(1) is checked when it is dropped: no second request.
+}
+
+#[tokio::test]
+async fn stremio_id_without_imdb_is_tmdb_prefix() {
+    let Some(url) = common::db_url("stremio_id_without_imdb_is_tmdb_prefix") else {
+        return;
+    };
+    forget(&url, 603).await;
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/603/external_ids"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"imdb_id": ""})))
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    assert_eq!(
+        discover::stremio_id(&state, Kind::Movie, 603).await,
+        "tmdb:603"
+    );
+    // "No IMDb id" is remembered (NULL with the check time): no new request.
+    assert_eq!(
+        discover::stremio_id(&state, Kind::Movie, 603).await,
+        "tmdb:603"
+    );
+    let row: (Option<String>,) =
+        sqlx::query_as("SELECT imdb FROM tivio.tmdb_ids WHERE kind = 'movie' AND tmdb = 603")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(row.0, None);
+}
+
+#[tokio::test]
+async fn stremio_ids_keep_order() {
+    let Some(url) = common::db_url("stremio_ids_keep_order") else {
+        return;
+    };
+    for id in 880_010..880_013 {
+        forget(&url, id).await;
+    }
+    let tmdb = MockServer::start().await;
+    for (id, imdb) in [(880_010, "tt1000010"), (880_012, "tt1000012")] {
+        Mock::given(method("GET"))
+            .and(path(format!("/3/movie/{id}/external_ids")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"imdb_id": imdb})))
+            .mount(&tmdb)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/3/movie/880011/external_ids"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    let items: Vec<discover::Item> = (880_010..880_013)
+        .map(|tmdb| discover::Item {
+            tmdb,
+            kind: Kind::Movie,
+            name: "x".into(),
+            poster: None,
+            background: None,
+            year: None,
+            overview: None,
+            rating: None,
+        })
+        .collect();
+    assert_eq!(
+        discover::stremio_ids(&state, &items).await,
+        vec!["tt1000010", "tmdb:880011", "tt1000012"]
+    );
+}
+
+#[tokio::test]
+async fn unauthorized_is_not_cached() {
+    let Some(url) = common::db_url("unauthorized_is_not_cached") else {
+        return;
+    };
+    forget(&url, 880_020).await;
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/880020/external_ids"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(2)
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/popular"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    for _ in 0..2 {
+        assert_eq!(
+            discover::stremio_id(&state, Kind::Movie, 880_020).await,
+            "tmdb:880020"
+        );
+    }
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM tivio.tmdb_ids WHERE tmdb = 880020")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+    assert_eq!(
+        discover::list(&state, Kind::Movie, &Source::Popular, 1, "de-DE").await,
+        Err(TmdbError::Unauthorized)
+    );
+}

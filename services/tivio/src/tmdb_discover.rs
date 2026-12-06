@@ -1,0 +1,548 @@
+//! TMDB "discover" client for the catalogs Tivio delivers itself: lists
+//! (trending, popular, ...), the free discover query, search, genres and
+//! keywords, and the mapping of a TMDB id to the IMDb id the apps use as the
+//! title's id.
+//!
+//! The requests use the instance-wide TMDB key (Root's standard key, else
+//! `TMDB_API_KEY`), not a profile's. The key is part of the request URL, so
+//! errors never carry it (see [`crate::tmdb`]). A rejected key (401/403) is
+//! never remembered.
+//!
+//! The mapping TMDB id -> IMDb id (and TVDB id of a series) is kept in
+//! `tivio.tmdb_ids` (migration 31): a title without IMDb id is asked again
+//! after [`RECHECK_AFTER_DAYS`] days. Genre lists are cached for a day.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use futures_util::StreamExt;
+use serde::Deserialize;
+
+use crate::AppState;
+use crate::tmdb::{Failure, TtlCache};
+
+const POSTER_BASE: &str = "https://image.tmdb.org/t/p/w500";
+const BACKGROUND_BASE: &str = "https://image.tmdb.org/t/p/w1280";
+/// TMDB answers pages up to 500.
+const MAX_PAGE: u32 = 500;
+/// Concurrent `external_ids` requests of [`stremio_ids`].
+const MAX_CONCURRENT: usize = 8;
+const GENRES_TTL: Duration = Duration::from_secs(24 * 3600);
+/// A title TMDB has no IMDb id for is asked again after this many days.
+const RECHECK_AFTER_DAYS: i32 = 30;
+/// Used when Root has set no TMDB language.
+const DEFAULT_LANGUAGE: &str = "de-DE";
+/// Longest overview and title kept (characters).
+const MAX_TEXT_CHARS: usize = 1000;
+/// Region of the streaming-provider filter.
+const WATCH_REGION: &str = "DE";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Movie,
+    Series,
+}
+
+impl Kind {
+    /// The type in the add-on protocol.
+    pub fn as_stremio(self) -> &'static str {
+        match self {
+            Kind::Movie => "movie",
+            Kind::Series => "series",
+        }
+    }
+
+    /// The path segment at TMDB.
+    pub fn tmdb_path(self) -> &'static str {
+        match self {
+            Kind::Movie => "movie",
+            Kind::Series => "tv",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub tmdb: u64,
+    pub kind: Kind,
+    pub name: String,
+    /// Full image URL (width 500).
+    pub poster: Option<String>,
+    /// Full image URL (width 1280).
+    pub background: Option<String>,
+    /// Four-digit year of the release or first air date.
+    pub year: Option<String>,
+    pub overview: Option<String>,
+    pub rating: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DiscoverQuery {
+    pub genres: Vec<u32>,
+    pub keywords: Vec<u64>,
+    pub year_from: Option<u16>,
+    pub year_to: Option<u16>,
+    /// Original language (ISO 639-1).
+    pub language: Option<String>,
+    /// Streaming providers (TMDB provider ids), any of them.
+    pub providers: Vec<u32>,
+    /// TMDB's `sort_by`, e.g. `popularity.desc`; empty = TMDB's default.
+    pub sort: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Trending,
+    Popular,
+    NowPlaying,
+    Upcoming,
+    TopRated,
+    AiringToday,
+    OnTheAir,
+    Discover(DiscoverQuery),
+    Search(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TmdbError {
+    /// Neither Root's standard key nor `TMDB_API_KEY`.
+    NoKey,
+    /// TMDB does not accept the key (401/403).
+    Unauthorized,
+    /// Unreachable, another error status or an unreadable answer.
+    Unreachable,
+    NotFound,
+}
+
+impl std::fmt::Display for TmdbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            TmdbError::NoKey => "kein TMDB-Schlüssel",
+            TmdbError::Unauthorized => "TMDB-Schlüssel nicht akzeptiert",
+            TmdbError::Unreachable => "TMDB nicht erreichbar",
+            TmdbError::NotFound => "bei TMDB nicht gefunden",
+        })
+    }
+}
+
+impl std::error::Error for TmdbError {}
+
+impl From<Failure> for TmdbError {
+    fn from(f: Failure) -> Self {
+        match f {
+            Failure::Unauthorized => TmdbError::Unauthorized,
+            Failure::Failed => TmdbError::Unreachable,
+        }
+    }
+}
+
+/// Root's TMDB language standard (`tmdb_language`), else `de-DE`.
+pub async fn central_language(state: &AppState) -> String {
+    let value: Result<Option<serde_json::Value>, sqlx::Error> = sqlx::query_scalar(
+        "SELECT value FROM tivio.integration_standards WHERE setting_id = 'tmdb_language'",
+    )
+    .fetch_optional(&state.db)
+    .await;
+    let value = value.unwrap_or_else(|_| {
+        tracing::warn!(error = "database", "TMDB-Sprache nicht lesbar");
+        None
+    });
+    value
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && l.len() <= 10)
+        .map_or_else(|| DEFAULT_LANGUAGE.to_owned(), str::to_owned)
+}
+
+/// The key of the instance-wide lookups: Root's standard key, else
+/// `TMDB_API_KEY`.
+async fn api_key(state: &AppState) -> Result<String, TmdbError> {
+    let central =
+        match crate::integrations::store::tmdb_key(&state.db, &state.config.secret_key).await {
+            Ok(key) => key,
+            Err(_) => {
+                tracing::warn!(error = "database", "TMDB-Standardschlüssel nicht lesbar");
+                None
+            }
+        };
+    [central.as_deref(), state.tmdb.fallback_key()]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|k| !k.is_empty())
+        .map(str::to_owned)
+        .ok_or(TmdbError::NoKey)
+}
+
+// --- Lists --------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Page {
+    results: Vec<Raw>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Raw {
+    id: u64,
+    title: Option<String>,
+    name: Option<String>,
+    poster_path: Option<String>,
+    backdrop_path: Option<String>,
+    release_date: Option<String>,
+    first_air_date: Option<String>,
+    overview: Option<String>,
+    vote_average: Option<f32>,
+}
+
+fn clean(text: Option<String>) -> Option<String> {
+    text.map(|t| t.trim().chars().take(MAX_TEXT_CHARS).collect::<String>())
+        .filter(|t| !t.is_empty())
+}
+
+fn image(base: &str, path: Option<String>) -> Option<String> {
+    path.filter(|p| p.starts_with('/') && !p.contains(['?', '#', ' ']))
+        .map(|p| format!("{base}{p}"))
+}
+
+fn year_of(date: Option<&str>) -> Option<String> {
+    let year = date?.get(..4)?;
+    year.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| year.to_owned())
+}
+
+impl Raw {
+    fn into_item(self, kind: Kind) -> Option<Item> {
+        let name = clean(match kind {
+            Kind::Movie => self.title.or(self.name),
+            Kind::Series => self.name.or(self.title),
+        })?;
+        if self.id == 0 {
+            return None;
+        }
+        let date = match kind {
+            Kind::Movie => self.release_date,
+            Kind::Series => self.first_air_date,
+        };
+        Some(Item {
+            tmdb: self.id,
+            kind,
+            name,
+            poster: image(POSTER_BASE, self.poster_path),
+            background: image(BACKGROUND_BASE, self.backdrop_path),
+            year: year_of(date.as_deref()),
+            overview: clean(self.overview),
+            rating: self.vote_average.filter(|r| r.is_finite() && *r > 0.0),
+        })
+    }
+}
+
+/// Path segments and extra query of a source.
+fn request_of(kind: Kind, source: &Source) -> (Vec<&'static str>, Vec<(String, String)>) {
+    let t = kind.tmdb_path();
+    let mut query = Vec::new();
+    let path = match source {
+        Source::Trending => vec!["3", "trending", t, "week"],
+        Source::Popular => vec!["3", t, "popular"],
+        Source::NowPlaying => vec!["3", t, "now_playing"],
+        Source::Upcoming => vec!["3", t, "upcoming"],
+        Source::TopRated => vec!["3", t, "top_rated"],
+        Source::AiringToday => vec!["3", t, "airing_today"],
+        Source::OnTheAir => vec!["3", t, "on_the_air"],
+        Source::Search(q) => {
+            query.push(("query".to_owned(), q.clone()));
+            vec!["3", "search", t]
+        }
+        Source::Discover(d) => {
+            fn join<T: ToString>(sep: &str, ids: &[T]) -> String {
+                ids.iter().map(T::to_string).collect::<Vec<_>>().join(sep)
+            }
+            if !d.genres.is_empty() {
+                query.push(("with_genres".to_owned(), join(",", &d.genres)));
+            }
+            if !d.keywords.is_empty() {
+                query.push(("with_keywords".to_owned(), join(",", &d.keywords)));
+            }
+            let date = match kind {
+                Kind::Movie => "primary_release_date",
+                Kind::Series => "first_air_date",
+            };
+            if let Some(y) = d.year_from {
+                query.push((format!("{date}.gte"), format!("{y}-01-01")));
+            }
+            if let Some(y) = d.year_to {
+                query.push((format!("{date}.lte"), format!("{y}-12-31")));
+            }
+            if let Some(l) = d.language.as_deref().filter(|l| !l.is_empty()) {
+                query.push(("with_original_language".to_owned(), l.to_owned()));
+            }
+            if !d.providers.is_empty() {
+                query.push(("with_watch_providers".to_owned(), join("|", &d.providers)));
+                query.push(("watch_region".to_owned(), WATCH_REGION.to_owned()));
+            }
+            if !d.sort.is_empty() {
+                query.push(("sort_by".to_owned(), d.sort.clone()));
+            }
+            vec!["3", "discover", t]
+        }
+    };
+    (path, query)
+}
+
+/// One page (20 titles) of a source. Titles without a name are left out.
+pub async fn list(
+    state: &AppState,
+    kind: Kind,
+    source: &Source,
+    page: u32,
+    lang: &str,
+) -> Result<Vec<Item>, TmdbError> {
+    let key = api_key(state).await?;
+    let (path, extra) = request_of(kind, source);
+    let page = page.clamp(1, MAX_PAGE).to_string();
+    let mut query: Vec<(&str, &str)> = vec![("language", lang), ("page", &page)];
+    query.extend(extra.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    let body: Page = state
+        .tmdb
+        .get_json(&path, &query, &key)
+        .await?
+        .ok_or(TmdbError::NotFound)?;
+    Ok(body
+        .results
+        .into_iter()
+        .filter_map(|r| r.into_item(kind))
+        .collect())
+}
+
+// --- Genres and keywords -------------------------------------------------------
+
+type GenreKey = (Kind, String);
+type GenreList = Vec<(u32, String)>;
+
+static GENRES: Mutex<Option<TtlCache<GenreKey, GenreList>>> = Mutex::new(None);
+
+/// The genres of a kind in `lang`, cached for a day (only answers).
+pub async fn genres(
+    state: &AppState,
+    kind: Kind,
+    lang: &str,
+) -> Result<Vec<(u32, String)>, TmdbError> {
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Genres {
+        genres: Vec<Genre>,
+    }
+    #[derive(Deserialize)]
+    struct Genre {
+        id: u32,
+        name: String,
+    }
+    let cache_key = (kind, lang.to_owned());
+    let cached = GENRES
+        .lock()
+        .unwrap()
+        .as_mut()
+        .and_then(|c| c.get(&cache_key, Instant::now()));
+    if let Some(hit) = cached {
+        return Ok(hit);
+    }
+    let key = api_key(state).await?;
+    let body: Genres = state
+        .tmdb
+        .get_json(
+            &["3", "genre", kind.tmdb_path(), "list"],
+            &[("language", lang)],
+            &key,
+        )
+        .await?
+        .ok_or(TmdbError::NotFound)?;
+    let genres: Vec<(u32, String)> = body.genres.into_iter().map(|g| (g.id, g.name)).collect();
+    GENRES
+        .lock()
+        .unwrap()
+        .get_or_insert_with(|| TtlCache::new(64))
+        .insert(cache_key, genres.clone(), GENRES_TTL, Instant::now());
+    Ok(genres)
+}
+
+/// Keywords matching `q` (first page, not cached).
+pub async fn search_keywords(state: &AppState, q: &str) -> Result<Vec<(u64, String)>, TmdbError> {
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Keywords {
+        results: Vec<Keyword>,
+    }
+    #[derive(Deserialize)]
+    struct Keyword {
+        id: u64,
+        name: String,
+    }
+    let key = api_key(state).await?;
+    let body: Keywords = state
+        .tmdb
+        .get_json(
+            &["3", "search", "keyword"],
+            &[("query", q), ("page", "1")],
+            &key,
+        )
+        .await?
+        .ok_or(TmdbError::NotFound)?;
+    Ok(body.results.into_iter().map(|k| (k.id, k.name)).collect())
+}
+
+// --- IMDb and TVDB ids ---------------------------------------------------------
+
+type StoredRow = (Option<String>, Option<i64>);
+
+/// What `tivio.tmdb_ids` knows of a title.
+#[derive(Debug, Clone, Default)]
+struct Ids {
+    imdb: Option<String>,
+    tvdb: Option<u64>,
+}
+
+fn db_id(tmdb: u64) -> Option<i64> {
+    i64::try_from(tmdb).ok().filter(|id| *id > 0)
+}
+
+/// The stored row when it still counts: with an IMDb id always, without one
+/// until [`RECHECK_AFTER_DAYS`] days after the check.
+async fn stored(state: &AppState, kind: Kind, tmdb: i64) -> Option<Ids> {
+    let row: Result<Option<StoredRow>, sqlx::Error> = sqlx::query_as(
+        "SELECT imdb, tvdb FROM tivio.tmdb_ids
+          WHERE kind = $1 AND tmdb = $2
+            AND (imdb IS NOT NULL OR checked_at > now() - make_interval(days => $3))",
+    )
+    .bind(kind.as_stremio())
+    .bind(tmdb)
+    .bind(RECHECK_AFTER_DAYS)
+    .fetch_optional(&state.db)
+    .await;
+    match row {
+        Ok(row) => row.map(|(imdb, tvdb)| Ids {
+            imdb,
+            tvdb: tvdb.and_then(|t| u64::try_from(t).ok()),
+        }),
+        Err(_) => {
+            tracing::warn!(error = "database", "IMDb-Zuordnung nicht lesbar");
+            None
+        }
+    }
+}
+
+async fn store(state: &AppState, kind: Kind, tmdb: i64, ids: &Ids) {
+    let tvdb = ids.tvdb.and_then(|t| i64::try_from(t).ok());
+    let done = sqlx::query(
+        "INSERT INTO tivio.tmdb_ids (kind, tmdb, imdb, tvdb, checked_at)
+         VALUES ($1, $2, $3, $4, now())
+         ON CONFLICT (kind, tmdb) DO UPDATE
+            SET imdb = EXCLUDED.imdb, tvdb = EXCLUDED.tvdb, checked_at = now()",
+    )
+    .bind(kind.as_stremio())
+    .bind(tmdb)
+    .bind(&ids.imdb)
+    .bind(tvdb)
+    .execute(&state.db)
+    .await;
+    if done.is_err() {
+        tracing::warn!(error = "database", "IMDb-Zuordnung nicht gespeichert");
+    }
+}
+
+/// Asks TMDB for the external ids and stores the answer. A 404 is stored as
+/// "no IMDb id" too; a rejected key or an unreachable TMDB is not stored.
+async fn fetch_ids(state: &AppState, kind: Kind, tmdb: i64) -> Option<Ids> {
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct External {
+        imdb_id: Option<String>,
+        tvdb_id: Option<u64>,
+    }
+    let key = api_key(state).await.ok()?;
+    let id = tmdb.to_string();
+    let body: Option<External> = state
+        .tmdb
+        .get_json(&["3", kind.tmdb_path(), &id, "external_ids"], &[], &key)
+        .await
+        .ok()?;
+    let body = body.unwrap_or_default();
+    let ids = Ids {
+        imdb: body
+            .imdb_id
+            .map(|i| i.trim().to_ascii_lowercase())
+            .filter(|i| {
+                i.strip_prefix("tt")
+                    .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+            }),
+        tvdb: match kind {
+            Kind::Series => body.tvdb_id.filter(|t| *t > 0),
+            Kind::Movie => None,
+        },
+    };
+    store(state, kind, tmdb, &ids).await;
+    Some(ids)
+}
+
+async fn ids_of(state: &AppState, kind: Kind, tmdb: u64) -> Option<Ids> {
+    let id = db_id(tmdb)?;
+    if let Some(ids) = stored(state, kind, id).await {
+        return Some(ids);
+    }
+    fetch_ids(state, kind, id).await
+}
+
+/// The title's id for the apps: `tt...` when known (stored or asked from
+/// TMDB), else `tmdb:<id>`.
+pub async fn stremio_id(state: &AppState, kind: Kind, tmdb: u64) -> String {
+    ids_of(state, kind, tmdb)
+        .await
+        .and_then(|ids| ids.imdb)
+        .unwrap_or_else(|| format!("tmdb:{tmdb}"))
+}
+
+/// [`stremio_id`] of every item, at most 8 requests at a time, in order.
+pub async fn stremio_ids(state: &AppState, items: &[Item]) -> Vec<String> {
+    futures_util::stream::iter(items)
+        .map(|item| stremio_id(state, item.kind, item.tmdb))
+        .buffered(MAX_CONCURRENT)
+        .collect()
+        .await
+}
+
+/// The TVDB id of a series (stored with the IMDb mapping).
+pub async fn tvdb_for_tmdb_series(state: &AppState, tmdb: u64) -> Option<u64> {
+    ids_of(state, Kind::Series, tmdb).await?.tvdb
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kind_names() {
+        assert_eq!(Kind::Movie.as_stremio(), "movie");
+        assert_eq!(Kind::Series.as_stremio(), "series");
+        assert_eq!(Kind::Movie.tmdb_path(), "movie");
+        assert_eq!(Kind::Series.tmdb_path(), "tv");
+    }
+
+    #[test]
+    fn item_fields() {
+        let raw: Raw = serde_json::from_str(
+            r#"{"id":1,"name":"S","first_air_date":"2020-05-01","poster_path":"/p.jpg","backdrop_path":"/b.jpg","vote_average":0}"#,
+        )
+        .unwrap();
+        let item = raw.into_item(Kind::Series).unwrap();
+        assert_eq!(item.year.as_deref(), Some("2020"));
+        assert_eq!(
+            item.poster.as_deref(),
+            Some("https://image.tmdb.org/t/p/w500/p.jpg")
+        );
+        assert_eq!(item.rating, None);
+        assert_eq!(year_of(Some("")), None);
+        assert_eq!(year_of(Some("abcd-01-01")), None);
+    }
+}

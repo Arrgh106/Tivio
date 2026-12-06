@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-30) against one database:
+# Checks the tivio schema (migrations 12-31) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -1509,5 +1509,57 @@ RESET ROLE;
 ROLLBACK;
 SQL
 ok "Folgen-Kennung beim Fortschritt-Abschluss und in Sicherungen"
+
+# 17. TMDB-Zuordnung (migration 31): tivio.tmdb_ids exists, tivio_app has the
+#     four table rights, anon and authenticated none; kind and the IMDb id
+#     are checked, the primary key is (kind, tmdb), imdb is indexed.
+exists=$(psql_admin -Atc "select count(*) from information_schema.tables where table_schema = 'tivio' and table_name = 'tmdb_ids'")
+[ "$exists" = "1" ] || fail "expected tivio.tmdb_ids, got $exists"
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+  v_priv text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM tivio_migrations.schema_migrations WHERE version = '00000000000031') THEN
+    RAISE EXCEPTION 'FAIL migration 31 is not recorded';
+  END IF;
+  FOREACH v_priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] LOOP
+    IF NOT has_table_privilege('tivio_app', 'tivio.tmdb_ids', v_priv) THEN
+      RAISE EXCEPTION 'FAIL tivio_app lacks % on tivio.tmdb_ids', v_priv;
+    END IF;
+  END LOOP;
+  IF has_table_privilege('anon', 'tivio.tmdb_ids', 'SELECT')
+     OR has_table_privilege('authenticated', 'tivio.tmdb_ids', 'SELECT') THEN
+    RAISE EXCEPTION 'FAIL anon or authenticated may read tivio.tmdb_ids';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_indexes
+                  WHERE schemaname = 'tivio' AND tablename = 'tmdb_ids' AND indexdef LIKE '%(imdb)%') THEN
+    RAISE EXCEPTION 'FAIL tivio.tmdb_ids has no index on imdb';
+  END IF;
+  INSERT INTO tivio.tmdb_ids (kind, tmdb, imdb, tvdb) VALUES ('series', 1, 'tt0118480', 72449);
+  INSERT INTO tivio.tmdb_ids (kind, tmdb) VALUES ('movie', 1);
+  BEGIN
+    INSERT INTO tivio.tmdb_ids (kind, tmdb) VALUES ('series', 1);
+    RAISE EXCEPTION 'FAIL tmdb_ids accepted a duplicate (kind, tmdb)';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.tmdb_ids (kind, tmdb) VALUES ('episode', 2);
+    RAISE EXCEPTION 'FAIL tmdb_ids accepted an unknown kind';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.tmdb_ids (kind, tmdb, imdb) VALUES ('movie', 3, 'nm123');
+    RAISE EXCEPTION 'FAIL tmdb_ids accepted a bad IMDb id';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+ROLLBACK;
+SQL
+ok "TMDB-Zuordnung"
 
 echo "tivio schema checks passed"

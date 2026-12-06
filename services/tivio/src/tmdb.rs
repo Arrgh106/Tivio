@@ -103,7 +103,7 @@ pub async fn profile_key(
 }
 
 /// How a TMDB request ended when it brought no usable answer.
-enum Failure {
+pub(crate) enum Failure {
     /// 401/403: the key is not accepted. Never cached.
     Unauthorized,
     /// Unreachable, another error status or an unreadable body.
@@ -305,6 +305,11 @@ impl Tmdb {
         Ok(())
     }
 
+    /// `TMDB_API_KEY`, the last resort of the instance-wide lookups.
+    pub(crate) fn fallback_key(&self) -> Option<&str> {
+        self.fallback.as_deref()
+    }
+
     /// Whether `TMDB_API_KEY` is set (profiles without a key use it).
     pub fn has_fallback(&self) -> bool {
         self.fallback.is_some()
@@ -461,7 +466,7 @@ impl Tmdb {
     /// GET `segments` with `query` and the API key: `Ok(Some(body))` on
     /// success, `Ok(None)` on 404, otherwise the failure (logged without the
     /// URL, which carries the key).
-    async fn get_json<T: serde::de::DeserializeOwned>(
+    pub(crate) async fn get_json<T: serde::de::DeserializeOwned>(
         &self,
         segments: &[&str],
         query: &[(&str, &str)],
