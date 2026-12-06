@@ -169,6 +169,12 @@ async fn back_to_automatic_detects_anew() {
         .await
         .unwrap();
     set_override(&state.db, SERIES, None).await.unwrap();
+    // While an order is fixed, a late detection does not store over it.
+    set_override(&state.db, SERIES, Some(Order::Absolute))
+        .await
+        .unwrap();
+    tivio::series_order::store_detection_for_test(&state.db, SERIES, Order::Dvd).await;
+    set_override(&state.db, SERIES, None).await.unwrap();
     // The stored DVD detection is gone: detected anew (no TVDB access,
     // no library: aired), not the old result.
     let e = effective(&state, SERIES, None).await;

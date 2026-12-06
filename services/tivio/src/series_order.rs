@@ -376,13 +376,22 @@ fn start_detection(
     rx
 }
 
+/// Stores a detection, as a finished detection task does (for tests).
+#[doc(hidden)]
+pub async fn store_detection_for_test(db: &PgPool, series: u64, order: Order) {
+    store_detection(db, series, order).await;
+}
+
 async fn store_detection(db: &PgPool, series: u64, order: Order) {
     let stored = sqlx::query(
         "INSERT INTO tivio.series_order (tvdb_series, detected, detected_at)
          VALUES ($1, $2, now())
          ON CONFLICT (tvdb_series)
          DO UPDATE SET detected = excluded.detected, detected_at = excluded.detected_at,
-                       updated_at = now()",
+                       updated_at = now()
+         -- A detection still running when Root fixed the order must not
+         -- store its (possibly outdated) result over the cleared one.
+         WHERE series_order.override IS NULL",
     )
     .bind(series as i64)
     .bind(order.as_str())
