@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-31) against one database:
+# Checks the tivio schema (migrations 12-32) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -1331,7 +1331,7 @@ END $$;
 SELECT public.sync_push_watched_items('[{"content_id":"tt0118480","content_type":"series","season":2,"episode":1,"watched_at":500,"video_id":"  tt0118480:tvdb:85770 "},
                                         {"content_id":"tvdb:72449","content_type":"series","season":2,"episode":2,"watched_at":500,"video_id":"tvdb:72449:tvdb:85771"},
                                         {"content_id":"tt0118480","content_type":"series","season":2,"episode":3,"watched_at":500,"video_id":"tt0118480:2:3"},
-                                        {"content_id":"tt0118480","content_type":"series","season":2,"episode":4,"watched_at":500,"video_id":"tmdb:4629:tvdb:85773"},
+                                        {"content_id":"tt0118480","content_type":"series","season":2,"episode":4,"watched_at":500,"video_id":"kitsu:4629:tvdb:85773"},
                                         {"content_id":"tt0118480","content_type":"series","season":2,"episode":5,"watched_at":500,"video_id":"tt0118480:tvdb:85774x"}]'::jsonb, 1);
 DO $$
 BEGIN
@@ -1561,5 +1561,103 @@ END $$;
 ROLLBACK;
 SQL
 ok "TMDB-Zuordnung"
+
+# 18. Weitere Folgen-Kennungen (migration 32): the fixed episode ids of
+#     Tivio's own lists, `tmdb:<series>:tvdb:<episode>` and
+#     `<series>:tmdb:<episode>` (series tt…, tvdb:… or tmdb:…), are kept
+#     like migration 30's: push, pull, delta, delete by id and a completed
+#     progress; other forms still count as none.
+psql_admin -q >/dev/null <<'SQL'
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM tivio_migrations.schema_migrations WHERE version = '00000000000032') THEN
+    RAISE EXCEPTION 'FAIL migration 32 is not recorded';
+  END IF;
+END $$;
+SQL
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-0000000000f8', 'tivio-f8@example.test');
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000f8', true);
+SET LOCAL ROLE authenticated;
+
+-- new_forms_roundtrip: each form is kept (trimmed) by push, comes back from
+-- pull and delta; same numbers, so only the id tells them apart.
+SELECT public.sync_push_watched_items('[{"content_id":"tmdb:4629","content_type":"series","season":1,"episode":1,"watched_at":100,"video_id":" tmdb:4629:tvdb:7497869 "},
+                                        {"content_id":"tt0118480","content_type":"series","season":1,"episode":1,"watched_at":100,"video_id":"tt0118480:tmdb:62085"},
+                                        {"content_id":"tvdb:72449","content_type":"series","season":1,"episode":1,"watched_at":100,"video_id":"tvdb:72449:tmdb:62086"},
+                                        {"content_id":"tmdb:4629","content_type":"series","season":1,"episode":1,"watched_at":100,"video_id":"tmdb:4629:tmdb:62087"},
+                                        {"content_id":"tmdb:4629","content_type":"series","season":1,"episode":2,"watched_at":100,"video_id":"tmdb:4629:imdb:62088"},
+                                        {"content_id":"tmdb:4629","content_type":"series","season":1,"episode":3,"watched_at":100,"video_id":"tmdb:4629:tmdb:x"}]'::jsonb, 1);
+DO $$
+DECLARE
+  v_id text;
+BEGIN
+  FOREACH v_id IN ARRAY ARRAY['tmdb:4629:tvdb:7497869', 'tt0118480:tmdb:62085',
+                              'tvdb:72449:tmdb:62086', 'tmdb:4629:tmdb:62087'] LOOP
+    IF (SELECT count(*) FROM public.sync_pull_watched_items(1) WHERE video_id = v_id) <> 1 THEN
+      RAISE EXCEPTION 'FAIL new_forms_roundtrip: % not kept by push/pull: %', v_id,
+        (SELECT jsonb_agg(to_jsonb(w)) FROM public.sync_pull_watched_items(1) w);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.sync_pull_watched_items_delta(1, 0, 1000)
+                     WHERE operation = 'upsert' AND video_id = v_id) THEN
+      RAISE EXCEPTION 'FAIL new_forms_roundtrip: % missing in delta', v_id;
+    END IF;
+  END LOOP;
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1)
+        WHERE content_id = 'tmdb:4629' AND season = 1 AND episode IN (2, 3) AND video_id IS NULL) <> 2 THEN
+    RAISE EXCEPTION 'FAIL new_forms_roundtrip: another form was kept';
+  END IF;
+END $$;
+
+-- new_forms_delete: a key with each new form deletes exactly its record and
+-- names it in the delete event.
+SELECT public.sync_delete_watched_items('[{"content_id":"tmdb:4629","season":1,"episode":1,"video_id":"tmdb:4629:tvdb:7497869"},
+                                          {"content_id":"tt0118480","season":1,"episode":1,"video_id":" tt0118480:tmdb:62085 "},
+                                          {"content_id":"tvdb:72449","season":1,"episode":1,"video_id":"tvdb:72449:tmdb:62086"}]'::jsonb, 1);
+DO $$
+DECLARE
+  v_id text;
+BEGIN
+  FOREACH v_id IN ARRAY ARRAY['tmdb:4629:tvdb:7497869', 'tt0118480:tmdb:62085', 'tvdb:72449:tmdb:62086'] LOOP
+    IF EXISTS (SELECT 1 FROM public.sync_pull_watched_items(1) WHERE video_id = v_id) THEN
+      RAISE EXCEPTION 'FAIL new_forms_delete: % not deleted', v_id;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.sync_pull_watched_items_delta(1, 0, 1000)
+                     WHERE operation = 'delete' AND video_id = v_id) THEN
+      RAISE EXCEPTION 'FAIL new_forms_delete: delete event without %', v_id;
+    END IF;
+  END LOOP;
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1) WHERE video_id = 'tmdb:4629:tmdb:62087') <> 1 THEN
+    RAISE EXCEPTION 'FAIL new_forms_delete: deleted another record';
+  END IF;
+END $$;
+SELECT public.sync_delete_watched_items('[{"content_id":"tmdb:4629","season":1,"episode":1,"video_id":"tmdb:4629:tmdb:62087"}]'::jsonb, 1);
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.sync_pull_watched_items(1) WHERE video_id = 'tmdb:4629:tmdb:62087') THEN
+    RAISE EXCEPTION 'FAIL new_forms_delete: tmdb:4629:tmdb:62087 not deleted';
+  END IF;
+END $$;
+
+-- new_forms_progress: a completed progress with a new form marks the
+-- episode watched under that id, once.
+SELECT public.sync_push_watch_progress('[{"content_id":"tt0118480","content_type":"series","video_id":"tt0118480:tmdb:62090","season":3,"episode":1,"position":5500000,"duration":5800000,"last_watched":1795000000000}]'::jsonb, 1);
+SELECT public.sync_push_watch_progress('[{"content_id":"tmdb:4629","content_type":"series","video_id":"tmdb:4629:tvdb:7497870","season":3,"episode":2,"position":5500000,"duration":5800000,"last_watched":1795000000000}]'::jsonb, 1);
+SELECT public.sync_push_watch_progress('[{"content_id":"tt0118480","content_type":"series","video_id":"tt0118480:tmdb:62090","season":3,"episode":1,"position":5600000,"duration":5800000,"last_watched":1795000100000}]'::jsonb, 1);
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.sync_pull_watched_items(1) WHERE content_id = 'tt0118480' AND season = 3) <> 1
+     OR (SELECT count(*) FROM public.sync_pull_watched_items(1) WHERE video_id = 'tt0118480:tmdb:62090') <> 1
+     OR (SELECT count(*) FROM public.sync_pull_watched_items(1) WHERE video_id = 'tmdb:4629:tvdb:7497870') <> 1 THEN
+    RAISE EXCEPTION 'FAIL new_forms_progress: %',
+      (SELECT jsonb_agg(to_jsonb(w)) FROM public.sync_pull_watched_items(1) w WHERE season = 3);
+  END IF;
+END $$;
+RESET ROLE;
+ROLLBACK;
+SQL
+ok "Weitere Folgen-Kennungen"
 
 echo "tivio schema checks passed"
