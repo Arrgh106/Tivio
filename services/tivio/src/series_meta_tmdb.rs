@@ -23,10 +23,12 @@
 //!   ([`crate::tmdb_episode_map::tvdb_partners`]). One partner: a request by
 //!   that TVDB episode (as `<series>:tvdb:<id>`, Xtream with TMDB's own
 //!   numbers). None or several: Xtream only, by TMDB's numbers.
-//! - No TVDB to compare (no access, no TVDB id, TVDB does not know the
-//!   series): every source by TMDB's numbers; Jellyfin and Plex skip an
-//!   episode at those numbers whose air date lies more than a day off.
-//! - TVDB failed: Xtream only.
+//! - No TVDB to compare (no access, no TVDB id, TVDB answers 404 for the
+//!   series): every source by TMDB's numbers; Jellyfin and Plex take the
+//!   episode at those numbers only when both its and TMDB's air date are
+//!   known and lie within a day ([`crate::providers::date_fits`]), else
+//!   they give none.
+//! - TVDB failed (any other error): Xtream only.
 //!
 //! `available` follows the same ways, per profile, cached for
 //! [`AVAILABLE_TTL`] (incomplete: [`FAILURE_TTL`]).
@@ -578,9 +580,13 @@ async fn libraries(state: &AppState, built: &Built, deadline: Instant) -> Librar
         .await;
     match aired {
         Ok(aired) if !aired.is_empty() => Libraries::ByTvdb { tvdb, aired },
-        // TVDB does not know the series (or no episode of it).
-        Ok(_) | Err(TvdbError::Unexpected) => Libraries::Numbers,
-        Err(TvdbError::Unreachable | TvdbError::Unauthorized) => Libraries::Unknown,
+        // TVDB answered: it has no episode of the series (a 404 is an empty
+        // list, see `Tvdb::series_episodes`).
+        Ok(_) | Err(TvdbError::NotFound) => Libraries::Numbers,
+        // Another status, an unreadable answer, no connection: unknown.
+        Err(TvdbError::Unexpected | TvdbError::Unreachable | TvdbError::Unauthorized) => {
+            Libraries::Unknown
+        }
     }
 }
 
@@ -616,6 +622,10 @@ pub async fn episode_request(
     let built = shared(state, series_key, &lang).await.ok()?;
     let e = built.episodes.iter().find(|e| e.id == tmdb_episode)?;
     let deadline = Instant::now() + crate::addon::TVDB_LOOKUP_BUDGET;
+    let dated = e
+        .air_date
+        .as_deref()
+        .is_some_and(|d| crate::providers::day(d).is_some());
     let numbers = |date: bool| MediaRef::Episode {
         imdb: built.imdb.clone(),
         tmdb: Some(built.tmdb),
@@ -623,8 +633,8 @@ pub async fn episode_request(
         episode: e.number,
         tvdb_series: None,
         tvdb_episode: None,
-        // TMDB's date: a library episode at the numbers that aired more
-        // than a day off is another one.
+        // TMDB's date: a library episode at the numbers is taken only when
+        // it aired within a day of it (`providers::date_fits`).
         tvdb_aired: e.air_date.clone().filter(|_| date),
         tvdb_previous: None,
         tvdb_aired_ids: None,
@@ -654,9 +664,10 @@ pub async fn episode_request(
                 libraries: false,
             },
         },
+        // Without TMDB's air date the libraries' numbers cannot be checked.
         Libraries::Numbers => EpisodeRequest {
-            media: numbers(true),
-            libraries: true,
+            media: numbers(dated),
+            libraries: dated,
         },
         Libraries::Unknown => EpisodeRequest {
             media: numbers(false),
@@ -714,13 +725,13 @@ async fn available_now(
     let mut complete = true;
     let mut found = HashSet::new();
     // Xtream counts like TMDB.
-    let (held, answered) = source_numbers(state, profile, built, &assignments, true).await;
+    let (held, answered) = xtream_numbers(state, profile, built, &assignments).await;
     complete &= answered;
     let has_library = assignments
         .iter()
         .any(|a| matches!(a.source.kind, SourceType::Jellyfin | SourceType::Plex));
     let deadline = Instant::now() + AVAILABLE_BUDGET;
-    let mut library_numbers = HashSet::new();
+    let mut library_dated: Vec<crate::providers::DatedEpisode> = Vec::new();
     let mut by_tvdb: Option<(Vec<Episode>, HashSet<u64>)> = None;
     if has_library {
         match libraries(state, built, deadline).await {
@@ -736,10 +747,9 @@ async fn available_now(
                 by_tvdb = Some((aired, ids));
             }
             Libraries::Numbers => {
-                let (numbers, answered) =
-                    source_numbers(state, profile, built, &assignments, false).await;
+                let (dated, answered) = library_episodes(state, built, &assignments).await;
                 complete &= answered;
-                library_numbers = numbers;
+                library_dated = dated;
             }
             Libraries::Unknown => complete = false,
         }
@@ -748,7 +758,12 @@ async fn available_now(
         let at = (e.season, e.number);
         let in_library = match &by_tvdb {
             Some((aired, ids)) => tvdb_partner(built, aired, e).is_some_and(|id| ids.contains(&id)),
-            None => library_numbers.contains(&at),
+            // As the stream search: the numbers, confirmed by both dates.
+            None => library_dated.iter().any(|(season, number, aired)| {
+                (*season, *number) == at
+                    && e.air_date.is_some()
+                    && crate::providers::date_fits(None, e.air_date.as_deref(), aired.as_deref())
+            }),
         };
         if held.contains(&at) || in_library {
             found.insert(e.id);
@@ -757,15 +772,13 @@ async fn available_now(
     (found, complete)
 }
 
-/// The `(season, episode)` numbers the Xtream sources (`xtream`) or the
-/// Jellyfin and Plex sources (else) of `assignments` hold of the series,
-/// with whether every one answered.
-async fn source_numbers(
+/// The `(season, episode)` numbers the Xtream sources of `assignments`
+/// hold of the series, with whether every one answered.
+async fn xtream_numbers(
     state: &AppState,
     profile: ProfileRef,
     built: &Built,
     assignments: &[Assignment],
-    xtream: bool,
 ) -> (HashSet<(u32, u32)>, bool) {
     let scoped = state
         .tmdb
@@ -779,32 +792,17 @@ async fn source_numbers(
     let mut seen = HashSet::new();
     let mut held = HashSet::new();
     let mut complete = true;
-    for a in assignments.iter().filter(|a| seen.insert(a.source.id)) {
-        let wanted = match a.source.kind {
-            SourceType::Xtream => xtream,
-            SourceType::Jellyfin | SourceType::Plex => !xtream,
-            SourceType::M3u => false,
-        };
-        if !wanted {
-            continue;
-        }
+    for a in assignments
+        .iter()
+        .filter(|a| a.source.kind == SourceType::Xtream && seen.insert(a.source.id))
+    {
         let Ok(Some(provider)) = crate::addon::provider_for(state, a, scoped.clone()) else {
             continue;
         };
-        let read = if xtream {
-            provider
-                .episode_numbers(built.imdb.as_deref(), Some(built.tmdb))
-                .await
-        } else if built.imdb.is_some() || built.tvdb.is_some() {
-            // The library index finds a series by its IMDb or TVDB id.
-            provider
-                .series_episodes_with_tvdb(built.imdb.as_deref(), built.tvdb.unwrap_or(0))
-                .await
-                .map(|list| list.into_iter().map(|(s, n, _)| (s, n)).collect())
-        } else {
-            Ok(Vec::new())
-        };
-        match read {
+        match provider
+            .episode_numbers(built.imdb.as_deref(), Some(built.tmdb))
+            .await
+        {
             Ok(numbers) => held.extend(numbers),
             Err(_) => {
                 tracing::warn!(source_id = %a.source.id, "Serien-Meta: Quelle nicht lesbar");
@@ -813,6 +811,38 @@ async fn source_numbers(
         }
     }
     (held, complete)
+}
+
+/// The episodes (with air date) the Jellyfin and Plex sources of
+/// `assignments` hold of the series, with whether every one answered.
+async fn library_episodes(
+    state: &AppState,
+    built: &Built,
+    assignments: &[Assignment],
+) -> (Vec<crate::providers::DatedEpisode>, bool) {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut complete = true;
+    for a in assignments.iter().filter(|a| {
+        matches!(a.source.kind, SourceType::Jellyfin | SourceType::Plex) && seen.insert(a.source.id)
+    }) {
+        // Finding a series in the library index needs no TMDB key.
+        let Ok(Some(provider)) = crate::addon::provider_for(state, a, state.tmdb.scoped(None))
+        else {
+            continue;
+        };
+        let read = provider
+            .series_episodes_dated(built.imdb.as_deref(), Some(built.tmdb), built.tvdb)
+            .await;
+        match read {
+            Ok(list) => out.extend(list),
+            Err(_) => {
+                tracing::warn!(source_id = %a.source.id, "Serien-Meta: Quelle nicht lesbar");
+                complete = false;
+            }
+        }
+    }
+    (out, complete)
 }
 
 #[cfg(test)]

@@ -120,6 +120,10 @@ pub enum TvdbError {
     /// Another error status or an unreadable answer.
     #[error("unerwartete Antwort von TVDB")]
     Unexpected,
+    /// TVDB answered 404 for the series' details: it does not know it
+    /// ([`Tvdb::series_info`] only).
+    #[error("Serie bei TVDB nicht gefunden")]
+    NotFound,
 }
 
 /// One episode of a list in a given order.
@@ -435,7 +439,7 @@ impl Tvdb {
                 &[("meta", "translations")],
             )
             .await?
-            .ok_or(TvdbError::Unexpected)?;
+            .ok_or(TvdbError::NotFound)?;
         body.data
             .and_then(|raw| raw.into_info(series_id, lang))
             .ok_or_else(|| {

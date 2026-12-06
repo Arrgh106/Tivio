@@ -441,6 +441,26 @@ impl StreamProvider for Plex {
         Ok(out)
     }
 
+    async fn series_episodes_dated(
+        &self,
+        imdb: Option<&str>,
+        tmdb: Option<u64>,
+        tvdb: Option<u64>,
+    ) -> anyhow::Result<Vec<super::DatedEpisode>> {
+        let mut out = Vec::new();
+        for show in self.find_keys(true, imdb, tmdb, tvdb).await? {
+            let leaves = self
+                .get(&["library", "metadata", &show, "allLeaves"], &[])
+                .await?;
+            for e in leaves.metadata {
+                if let (Some(season), Some(episode)) = (e.parent_index, e.index) {
+                    out.push((season, episode, e.originally_available_at));
+                }
+            }
+        }
+        Ok(out)
+    }
+
     async fn refresh_index(&self) {
         if self.cache.0.mark_stale(&self.internal, &self.token) {
             // The index exists, so this serves it and only starts the refresh.

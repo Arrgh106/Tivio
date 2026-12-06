@@ -549,6 +549,20 @@ pub async fn tvdb_for_tmdb_series(state: &AppState, tmdb: u64) -> Option<u64> {
     ids_of(state, Kind::Series, tmdb).await?.tvdb
 }
 
+/// [`tvdb_for_tmdb_series`] that tells "TMDB names no TVDB id" (`Ok(None)`)
+/// from "nothing stored and TMDB could not be asked" (`Err`: no key, a
+/// rejected key, a failure).
+pub async fn tvdb_for_tmdb_series_checked(
+    state: &AppState,
+    tmdb: u64,
+) -> Result<Option<u64>, TmdbError> {
+    db_id(tmdb).ok_or(TmdbError::NotFound)?;
+    ids_of(state, Kind::Series, tmdb)
+        .await
+        .map(|ids| ids.tvdb)
+        .ok_or(TmdbError::Unreachable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

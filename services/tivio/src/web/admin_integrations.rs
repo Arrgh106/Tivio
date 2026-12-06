@@ -1018,7 +1018,7 @@ fn tvdb_error_text(t: &'static Texts, e: TvdbError) -> &'static str {
     match e {
         TvdbError::Unauthorized => t.tvdb_test_unauthorized,
         TvdbError::Unreachable => t.tvdb_test_unreachable,
-        TvdbError::Unexpected => t.tvdb_test_unexpected,
+        TvdbError::Unexpected | TvdbError::NotFound => t.tvdb_test_unexpected,
     }
 }
 

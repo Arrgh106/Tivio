@@ -412,6 +412,23 @@ impl StreamProvider for Jellyfin {
         Ok(out)
     }
 
+    async fn series_episodes_dated(
+        &self,
+        imdb: Option<&str>,
+        tmdb: Option<u64>,
+        tvdb: Option<u64>,
+    ) -> anyhow::Result<Vec<super::DatedEpisode>> {
+        let mut out = Vec::new();
+        for series in self.find_ids(true, imdb, tmdb, tvdb).await? {
+            for i in self.episode_list(&series).await?.items {
+                if let (Some(season), Some(episode)) = (i.parent_index_number, i.index_number) {
+                    out.push((season, episode, i.premiere_date.clone()));
+                }
+            }
+        }
+        Ok(out)
+    }
+
     async fn refresh_index(&self) {
         if self.cache.0.mark_stale(&self.internal, &self.token) {
             // The index exists, so this serves it and only starts the refresh.

@@ -682,3 +682,115 @@ async fn tmdb_failure_serves_last_good_list() {
     // Nothing good yet: 404, never 5xx.
     assert_eq!(other_status, StatusCode::NOT_FOUND);
 }
+
+/// TVDB with SG-1's IMDb id answering `remote` for the remote-id search and
+/// `info` for the series' details, after `delay`.
+async fn tvdb_failing(remote: u16, info: u16, delay: std::time::Duration) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data": {"token": "tvdb-token"}}))
+                .set_delay(delay),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/search/remoteid/{SG1_IMDB}")))
+        .respond_with(
+            ResponseTemplate::new(remote).set_body_json(json!({"data": [{"series": {"id": SG1}}]})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/series/{SG1}/extended")))
+        .respond_with(ResponseTemplate::new(info))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// TVDB failing (an error status, too slow) is no "TVDB does not know the
+/// series": no TMDB list (its ids would flip back to TVDB's later), 404 as
+/// in Teil B. Likewise TMDB failing on a `tmdb:` series' TVDB id.
+#[tokio::test]
+async fn tvdb_failure_is_no_tmdb_list() {
+    let _lock = LOCK.lock().await;
+    let tmdb = tmdb_server().await;
+    // A `tmdb:` series whose `external_ids` fail (nothing stored yet).
+    Mock::given(method("GET"))
+        .and(path("/3/tv/4630/external_ids"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&tmdb)
+        .await;
+    let x = xtream(SG1_TMDB, 3).await;
+    let cases = [
+        (
+            "search 500",
+            tvdb_failing(500, 200, std::time::Duration::ZERO).await,
+        ),
+        (
+            "details 500",
+            tvdb_failing(200, 500, std::time::Duration::ZERO).await,
+        ),
+        (
+            "too slow",
+            tvdb_failing(200, 200, std::time::Duration::from_secs(10)).await,
+        ),
+    ];
+    for (case, tvdb) in &cases {
+        let Some(s) = setup("tvdb_failure_is_no_tmdb_list", tvdb, &tmdb, &x, None).await else {
+            return;
+        };
+        sqlx::query("DELETE FROM tivio.tmdb_ids WHERE kind = 'series' AND tmdb = 4630")
+            .execute(&s.pool)
+            .await
+            .unwrap();
+        set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+        let (status, body) = meta(&s.app, &s.key, SG1_IMDB).await;
+        let (by_tmdb, by_tmdb_body) = meta(&s.app, &s.key, "tmdb:4630").await;
+        set_tvdb_key(&s.pool, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{case}: {body}");
+        assert_eq!(by_tmdb, StatusCode::NOT_FOUND, "{case}: {by_tmdb_body}");
+    }
+}
+
+/// By TMDB's numbers a library episode is taken only on TMDB's air date:
+/// one without a date gives no stream (and does not count as available),
+/// one with the same date does.
+#[tokio::test]
+async fn library_episode_without_air_date_gives_no_stream() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    let x = xtream(SG1_TMDB, 1).await;
+    let jelly = jellyfin(&[
+        (1, 2, None, "", "b2"),
+        (1, 3, None, "1997-08-08T00:00:00.0000000Z", "b3"),
+    ])
+    .await;
+    let Some(s) = setup(
+        "library_episode_without_air_date_gives_no_stream",
+        &tvdb,
+        &tmdb,
+        &x,
+        Some(&jelly),
+    )
+    .await
+    else {
+        return;
+    };
+    let (status, body) = meta(&s.app, &s.key, "tmdb:4629").await;
+    let enemy = stream_files(&s.app, &s.key, "tmdb:4629:tmdb:46292").await;
+    let emancipation = stream_files(&s.app, &s.key, "tmdb:4629:tmdb:46293").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let available: Vec<bool> = body["meta"]["videos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["available"].as_bool().unwrap())
+        .collect();
+    assert_eq!(available, [true, false, true]);
+    assert!(enemy.is_empty(), "{enemy:?}");
+    assert_eq!(emancipation, ["b3.mkv"]);
+}

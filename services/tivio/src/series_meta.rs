@@ -44,7 +44,6 @@ use crate::series_order::{self, Effective, Order, OrderSource};
 use crate::tmdb::{MediaKind, TtlCache};
 use crate::tmdb_episode_map::Mapping;
 use crate::tvdb::{Credentials, Episode, SeriesInfo, TvdbError};
-use crate::tvdb_match::{self, SeriesIds};
 
 /// A `meta` request waits this long at most (TVDB, detection, library).
 pub const META_BUDGET: Duration = Duration::from_secs(4);
@@ -436,33 +435,37 @@ async fn fresh(
 ) -> (Option<u64>, Result<Built, MetaError>) {
     let (tvdb_series, imdb) = match series_key {
         SeriesKey::Tvdb(id) => (*id, None),
-        // TMDB's `external_ids` (stored for good once known).
-        SeriesKey::Tmdb(id) => match crate::tmdb_discover::tvdb_for_tmdb_series(state, *id).await {
-            Some(tvdb) => (tvdb, None),
-            None => return (None, Err(MetaError::NotFound)),
-        },
-        SeriesKey::Imdb(imdb) => {
-            // The IMDb way only: no TMDB id, so no TMDB key is used.
-            let ids = SeriesIds {
-                imdb: Some(imdb),
-                tmdb: None,
-            };
-            let tmdb = state.tmdb.scoped(None);
-            match tvdb_match::series_id(&state.tvdb, creds, &tmdb, ids, deadline).await {
-                Some(id) => (id, Some(imdb.clone())),
-                None => return (None, Err(MetaError::NotFound)),
+        // TMDB's `external_ids` (stored for good once known). Only a
+        // confirmed "no TVDB id" is "not found" (TMDB's list then); a
+        // failure is no answer (the ids must not flip between the lists).
+        SeriesKey::Tmdb(id) => {
+            match crate::tmdb_discover::tvdb_for_tmdb_series_checked(state, *id).await {
+                Ok(Some(tvdb)) => (tvdb, None),
+                Ok(None) => return (None, Err(MetaError::NotFound)),
+                Err(_) => return (None, Err(MetaError::Unavailable)),
             }
         }
+        // The IMDb way only (TVDB's remote-id search): no TMDB id, so no
+        // TMDB key is used. Likewise only a confirmed "none" is "not found".
+        SeriesKey::Imdb(imdb) => match state.tvdb.series_for_remote_id(creds, imdb, deadline).await
+        {
+            Ok(Some(id)) => (id, Some(imdb.clone())),
+            Ok(None) => return (None, Err(MetaError::NotFound)),
+            Err(_) => return (None, Err(MetaError::Unavailable)),
+        },
     };
     let result = series_meta(state, creds, series_key, tvdb_series, imdb, lang, deadline).await;
     (Some(tvdb_series), result)
 }
 
-/// The series' details: unknown to TVDB is "not found".
+/// The series' details: only TVDB's 404 is "not found" (TMDB's list then);
+/// any other failure is no answer.
 fn info_error(e: TvdbError) -> MetaError {
     match e {
-        TvdbError::Unexpected => MetaError::NotFound,
-        TvdbError::Unreachable | TvdbError::Unauthorized => MetaError::Unavailable,
+        TvdbError::NotFound => MetaError::NotFound,
+        TvdbError::Unexpected | TvdbError::Unreachable | TvdbError::Unauthorized => {
+            MetaError::Unavailable
+        }
     }
 }
 

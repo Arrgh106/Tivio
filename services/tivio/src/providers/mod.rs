@@ -573,9 +573,10 @@ pub(crate) fn within_a_day(a: jiff::civil::Date, b: jiff::civil::Date) -> bool {
 
 /// Whether a library episode aired `aired` may be taken by the numbers of
 /// a request without TVDB id that carries a date (TMDB's, of a
-/// `<series>:tmdb:<episode>` id by TMDB's numbers): not when it aired more
-/// than a day off (another episode at the same numbers); an episode or a
-/// request without date always may.
+/// `<series>:tmdb:<episode>` id by TMDB's numbers): only when both dates
+/// are known and lie within a day (the numbering may be another's, so the
+/// numbers alone are a guess). A request without date (any other request
+/// by numbers) is not affected.
 pub(crate) fn date_fits(
     tvdb_episode: Option<u64>,
     wanted: Option<&str>,
@@ -584,9 +585,12 @@ pub(crate) fn date_fits(
     if tvdb_episode.is_some() {
         return true;
     }
-    match (wanted.and_then(day), aired.and_then(day)) {
+    let Some(wanted) = wanted else {
+        return true;
+    };
+    match (day(wanted), aired.and_then(day)) {
         (Some(wanted), Some(aired)) => within_a_day(aired, wanted),
-        _ => true,
+        _ => false,
     }
 }
 
@@ -630,7 +634,25 @@ pub trait StreamProvider: Send + Sync {
     ) -> anyhow::Result<Vec<(u32, u32)>> {
         Ok(Vec::new())
     }
+    /// The episodes of a series of this library as `(season, episode, air
+    /// date)`, found through the library index by the IMDb, TMDB or TVDB
+    /// id (all library copies). Empty when the library does not have the
+    /// series, and for providers that are no library (Xtream, M3U). Serves
+    /// `available` of TMDB's lists ([`crate::series_meta_tmdb`]), which
+    /// takes an episode by numbers only on its air date ([`date_fits`]).
+    async fn series_episodes_dated(
+        &self,
+        _imdb: Option<&str>,
+        _tmdb: Option<u64>,
+        _tvdb: Option<u64>,
+    ) -> anyhow::Result<Vec<DatedEpisode>> {
+        Ok(Vec::new())
+    }
 }
+
+/// An episode of a library: season, episode number, air date as the
+/// source gives it (date first: `YYYY-MM-DD…`).
+pub type DatedEpisode = (u32, u32, Option<String>);
 
 /// An episode of a library: season, episode number, TVDB id when it has one.
 pub type LibraryEpisode = (u32, u32, Option<u64>);
