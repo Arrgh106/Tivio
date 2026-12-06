@@ -10,6 +10,11 @@
 //! and without anything already listed. The rule's pages and the last good
 //! state use the cache of [`crate::catalog`] (3 h, last good 7 days); a TMDB
 //! failure gives `{"metas": []}`, never an error status.
+//!
+//! [`deliver`] puts the active collections into every profile that has the
+//! Tivio add-on row: as the entries of its `collections_json` whose id
+//! starts with `tivio-` (Tivio owns them, an app's change to one is replaced
+//! in the next round); the profile's own entries stay as they are.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -21,11 +26,16 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::catalog::{self, PageKey};
+use crate::collections_model as model;
+use crate::db::Error;
 use crate::tmdb::TtlCache;
 use crate::tmdb_discover::{self as discover, DiscoverQuery, Item, Kind, Source, TmdbError};
 
 /// The first part of a folder's catalog id.
 pub const FOLDER_PREFIX: &str = "tivio-coll-";
+/// The first part of the ids of the collections and folders Tivio delivers
+/// into the profiles (`tivio-<id>`).
+pub const MANAGED_PREFIX: &str = "tivio-";
 /// Included titles looked up at the same time.
 const MAX_CONCURRENT: usize = 8;
 
@@ -205,6 +215,111 @@ pub async fn active_folder(
         .into_iter()
         .flat_map(|c| c.folders)
         .find(|f| f.id == id && f.kind == kind.as_stremio()))
+}
+
+/// The profile entries for `collections` in the shape of
+/// [`crate::collections_model`]: ids `tivio-<id>`, poster tiles, each
+/// folder with its catalog of the Tivio add-on as its one source. Folders of
+/// an unknown kind are left out, and so are collections without folders.
+pub fn managed_entries(collections: &[Collection]) -> Value {
+    let entries: Vec<model::Collection> = collections
+        .iter()
+        .filter_map(|c| {
+            let folders: Vec<model::Folder> = c
+                .folders
+                .iter()
+                .filter(|f| f.kind().is_some())
+                .map(|f| {
+                    let source =
+                        model::Source::addon(crate::addon::ADDON_ID, &f.kind, &f.catalog_id());
+                    let mut folder = model::Folder::new(&f.title, "POSTER", vec![source]);
+                    folder.id = format!("{MANAGED_PREFIX}{}", f.id);
+                    folder
+                })
+                .collect();
+            if folders.is_empty() {
+                return None;
+            }
+            let mut entry = model::Collection::new(&c.title, folders);
+            entry.id = format!("{MANAGED_PREFIX}{}", c.id);
+            entry.set_backdrop(c.backdrop_url.clone());
+            Some(entry)
+        })
+        .collect();
+    model::to_value(&entries)
+}
+
+/// Whether the add-on serves catalogs now: Root's catalogs switch and the
+/// info switch it needs. Unlike [`crate::tivio_settings::enabled`] a
+/// database error is an error here, so a failed read never removes the
+/// collections from the profiles.
+async fn serving_catalogs(db: &PgPool) -> Result<bool, sqlx::Error> {
+    let on: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tivio.tivio_settings
+          WHERE name = ANY($1) AND value = 'true'::jsonb",
+    )
+    .bind([
+        crate::tivio_settings::SERVE_SERIES_META,
+        crate::tivio_settings::SERVE_CATALOGS,
+    ])
+    .fetch_one(db)
+    .await?;
+    Ok(on == 2)
+}
+
+/// Puts the collections active on `today` into every profile with the Tivio
+/// add-on row (`tivio.collections_set_managed`): its `tivio-` entries become
+/// [`managed_entries`], in the place of the earlier ones (else at the
+/// front); without catalogs (see [`serving_catalogs`]) they are removed. A
+/// profile is written only when its list changes. Returns the profiles
+/// written. One profile failing does not stop the others; the first error
+/// is returned after all were tried.
+///
+/// The caller holds the turn of the rounds
+/// ([`crate::integrations::reconcile::lock_rounds`]), so an older list
+/// never overwrites a newer one.
+pub async fn deliver(db: &PgPool, today: Date) -> Result<u32, Error> {
+    let managed = if serving_catalogs(db).await? {
+        managed_entries(&active(db, today).await?)
+    } else {
+        Value::Array(Vec::new())
+    };
+    let profiles: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT DISTINCT user_id, profile_id FROM public.addons
+          WHERE managed_by = 'tivio' AND profile_id BETWEEN 1 AND 6
+          ORDER BY user_id, profile_id",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut written = 0;
+    let mut first_error = None;
+    for (user, profile) in profiles {
+        let result: Result<bool, sqlx::Error> =
+            sqlx::query_scalar("SELECT tivio.collections_set_managed($1, $2, $3)")
+                .bind(user)
+                .bind(profile)
+                .bind(&managed)
+                .fetch_one(db)
+                .await;
+        match result {
+            Ok(true) => written += 1,
+            Ok(false) => {}
+            Err(e) => {
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    match first_error {
+        Some(e) => Err(e.into()),
+        None => Ok(written),
+    }
+}
+
+/// [`deliver`] right away (after Root saved a collection), in the turn of
+/// the rounds.
+pub async fn deliver_now(state: &AppState) -> Result<u32, Error> {
+    let _turn = crate::integrations::reconcile::lock_rounds().await;
+    deliver(&state.db, today(state)).await
 }
 
 /// Drops the cached pages of a folder (also the last good ones): called

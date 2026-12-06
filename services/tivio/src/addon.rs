@@ -63,6 +63,9 @@ use crate::tmdb::{MediaKind, ScopedTmdb, TitleId};
 use crate::tvdb::Credentials;
 use crate::tvdb_match::{self, SeriesIds};
 
+/// The add-on's id in its manifest (also in the collections Tivio delivers).
+pub const ADDON_ID: &str = "org.tivio.sources";
+
 /// Hard limit for one source's whole lookup (index build, TMDB mapping,
 /// detail requests). A first index build keeps running in the background.
 pub const SOURCE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -158,7 +161,7 @@ async fn manifest(State(state): State<AppState>) -> Json<Value> {
         }
     }
     Json(json!({
-        "id": "org.tivio.sources",
+        "id": ADDON_ID,
         "version": env!("CARGO_PKG_VERSION"),
         "name": "Tivio",
         "description": "Filme und Serien aus deinen Medienquellen",

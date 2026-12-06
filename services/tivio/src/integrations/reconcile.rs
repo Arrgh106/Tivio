@@ -28,11 +28,16 @@
 //! process-wide lock suffices; it needs no database connection of its own
 //! and is released when a round is dropped (shutdown).
 //!
+//! The background round ([`run_once_at`]) also delivers the seasonal
+//! collections to the profiles ([`crate::central_collections::deliver`]),
+//! in the same turn.
+//!
 //! Logs carry counts only, never values or keys.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
+use jiff::civil::Date;
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -58,6 +63,8 @@ pub struct Report {
     pub keys_put: usize,
     /// Keys deleted after Root removed their standard.
     pub keys_deleted: usize,
+    /// Profiles whose collections were written ([`run_once_at`] only).
+    pub collections: usize,
 }
 
 /// A profile whose values differ from the standards now.
@@ -479,6 +486,22 @@ pub fn error_class(e: &Error) -> String {
 pub async fn run_once(db: &PgPool, secret: &[u8; 32]) -> Result<Report, Error> {
     let _turn = lock_rounds().await;
     round(db, secret, None).await
+}
+
+/// [`run_once`] and then, in the same turn, the seasonal collections active
+/// on `today` ([`crate::central_collections::deliver`]): the round every
+/// [`INTEGRATIONS_EVERY`]. The collections are delivered even when the
+/// integrations failed for a profile; the first error is returned.
+pub async fn run_once_at(db: &PgPool, secret: &[u8; 32], today: Date) -> Result<Report, Error> {
+    let _turn = lock_rounds().await;
+    let round = round(db, secret, None).await;
+    let collections = crate::central_collections::deliver(db, today).await;
+    if collections.is_err() {
+        tracing::warn!("Sammlungen: Verteilen für einzelne Profile fehlgeschlagen");
+    }
+    let mut report = round?;
+    report.collections = usize::try_from(collections?).unwrap_or(usize::MAX);
+    Ok(report)
 }
 
 /// Delivers the standards again to one profile (`Some((user, profile))`)

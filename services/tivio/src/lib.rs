@@ -165,8 +165,9 @@ impl AppState {
 
     /// Starts the integrations task: delivers Root's changes now and every
     /// [`integrations::reconcile::INTEGRATIONS_EVERY`]
-    /// ([`integrations::reconcile::run_once`]), so new profiles and device
-    /// states get them shortly after the app's first sync. A failed round
+    /// ([`integrations::reconcile::run_once_at`], with the seasonal
+    /// collections active today), so new profiles and device states get
+    /// them shortly after the app's first sync. A failed round
     /// is logged (counts and error class only) and the next one tries
     /// again. Ends with [`AppState::stop_integrations`], also in the middle
     /// of a round (what was written and not yet remembered as delivered is
@@ -182,7 +183,11 @@ impl AppState {
                     _ = ticks.tick() => {}
                     _ = stop.wait_for(|stopped| *stopped) => break,
                 }
-                let round = integrations::reconcile::run_once(&state.db, &state.config.secret_key);
+                let round = integrations::reconcile::run_once_at(
+                    &state.db,
+                    &state.config.secret_key,
+                    central_collections::today(&state),
+                );
                 let result = tokio::select! {
                     result = round => result,
                     _ = stop.wait_for(|stopped| *stopped) => break,
@@ -194,6 +199,7 @@ impl AppState {
                         conflicts = report.conflicts,
                         keys_put = report.keys_put,
                         keys_deleted = report.keys_deleted,
+                        collections = report.collections,
                         "Integrationen: Standards verteilt"
                     ),
                     Err(e) => tracing::warn!(

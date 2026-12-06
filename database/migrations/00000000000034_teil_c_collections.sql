@@ -42,6 +42,98 @@ CREATE INDEX IF NOT EXISTS central_collection_folders_collection_idx
 GRANT SELECT, INSERT, UPDATE, DELETE
     ON tivio.central_collections, tivio.central_collection_folders TO tivio_app;
 
+-- Delivery into the profiles: the active collections are the profile's
+-- entries of collections_json whose id starts with `tivio-` (Tivio owns
+-- them; an app's change to one is replaced in the next round). They take
+-- the place of the first earlier `tivio-` entry, else the front; every
+-- other entry stays exactly as it is. Written (and updated_at moved) only
+-- when the list really changes; no row and nothing to deliver writes
+-- nothing. A collections_json that is no list is left alone. Returns
+-- whether it wrote. The row is locked, so an app's push in between is not
+-- lost.
+CREATE OR REPLACE FUNCTION tivio.collections_set_managed(
+    p_user_id uuid,
+    p_profile_id integer,
+    p_managed jsonb
+)
+RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path = pg_catalog, public, auth, extensions, pg_temp
+    AS $$
+DECLARE
+    v_managed jsonb := coalesce(p_managed, '[]'::jsonb);
+    v_old jsonb;
+    v_new jsonb;
+    v_first bigint;
+BEGIN
+    IF p_user_id IS NULL OR p_profile_id IS NULL OR p_profile_id < 1 OR p_profile_id > 6 THEN
+        RAISE EXCEPTION 'Invalid profile id' USING ERRCODE = '22023';
+    END IF;
+    IF jsonb_typeof(v_managed) <> 'array' OR EXISTS (
+        SELECT 1 FROM jsonb_array_elements(v_managed) AS e(value)
+         WHERE jsonb_typeof(e.value) <> 'object'
+            OR jsonb_typeof(e.value->'id') IS DISTINCT FROM 'string'
+            OR NOT starts_with(e.value->>'id', 'tivio-')
+    ) THEN
+        RAISE EXCEPTION 'Managed collections must be objects with a tivio- id'
+            USING ERRCODE = '22023';
+    END IF;
+
+    SELECT c.collections_json INTO v_old
+      FROM public.collections AS c
+     WHERE c.user_id = p_user_id AND c.profile_id = p_profile_id
+       FOR UPDATE;
+
+    IF NOT FOUND THEN
+        IF jsonb_array_length(v_managed) = 0 THEN
+            RETURN false;
+        END IF;
+        INSERT INTO public.collections (user_id, profile_id, collections_json, updated_at)
+        VALUES (p_user_id, p_profile_id, v_managed, now())
+        ON CONFLICT (user_id, profile_id) DO NOTHING;
+        -- An app created the row meanwhile: the next round merges.
+        RETURN FOUND;
+    END IF;
+
+    IF jsonb_typeof(v_old) = 'null' THEN
+        v_old := '[]'::jsonb;
+    ELSIF jsonb_typeof(v_old) <> 'array' THEN
+        RETURN false;
+    END IF;
+
+    SELECT min(e.ord) INTO v_first
+      FROM jsonb_array_elements(v_old) WITH ORDINALITY AS e(value, ord)
+     WHERE jsonb_typeof(e.value) = 'object'
+       AND starts_with(coalesce(e.value->>'id', ''), 'tivio-');
+
+    -- Own entries keep their places; the managed ones sit at the first
+    -- earlier managed entry (or before everything: 0).
+    SELECT coalesce(jsonb_agg(item.value ORDER BY item.place, item.sub), '[]'::jsonb)
+      INTO v_new
+      FROM (
+        SELECT e.value, e.ord AS place, 0::bigint AS sub
+          FROM jsonb_array_elements(v_old) WITH ORDINALITY AS e(value, ord)
+         WHERE NOT (jsonb_typeof(e.value) = 'object'
+                    AND starts_with(coalesce(e.value->>'id', ''), 'tivio-'))
+        UNION ALL
+        SELECT m.value, coalesce(v_first, 0), m.ord
+          FROM jsonb_array_elements(v_managed) WITH ORDINALITY AS m(value, ord)
+      ) AS item;
+
+    IF v_new = v_old THEN
+        RETURN false;
+    END IF;
+    UPDATE public.collections AS c
+       SET collections_json = v_new, updated_at = now()
+     WHERE c.user_id = p_user_id AND c.profile_id = p_profile_id;
+    RETURN true;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION tivio.collections_set_managed(uuid, integer, jsonb)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION tivio.collections_set_managed(uuid, integer, jsonb) TO tivio_app;
+
 INSERT INTO tivio_migrations.schema_migrations (version)
 VALUES ('00000000000034')
 ON CONFLICT (version) DO NOTHING;

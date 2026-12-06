@@ -1765,4 +1765,80 @@ ROLLBACK;
 SQL
 ok "Sammlungen"
 
+# 21. Sammlungen verteilen (migration 34): tivio.collections_set_managed is
+# SECURITY DEFINER with the fixed search_path, only tivio_app may call it; it
+# replaces the tivio- entries in place (else at the front), keeps the other
+# entries and writes only on a change.
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+  v_fn text := 'tivio.collections_set_managed(uuid,integer,jsonb)';
+BEGIN
+  IF to_regprocedure(v_fn) IS NULL THEN
+    RAISE EXCEPTION 'FAIL % is missing', v_fn;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regprocedure(v_fn) AND prosecdef
+                   AND proconfig = ARRAY['search_path=pg_catalog, public, auth, extensions, pg_temp']) THEN
+    RAISE EXCEPTION 'FAIL % is not SECURITY DEFINER with the fixed search_path', v_fn;
+  END IF;
+  IF NOT has_function_privilege('tivio_app', v_fn, 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL tivio_app may not call %', v_fn;
+  END IF;
+  IF has_function_privilege('anon', v_fn, 'EXECUTE')
+     OR has_function_privilege('authenticated', v_fn, 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL anon or authenticated may call %', v_fn;
+  END IF;
+END $$;
+
+INSERT INTO auth.users (id, email) VALUES
+  ('00000000-0000-0000-0000-0000000000c1', 'tivio-c1@example.test');
+INSERT INTO public.collections (user_id, profile_id, collections_json, updated_at) VALUES
+  ('00000000-0000-0000-0000-0000000000c1', 1,
+   '[{"id":"a"},{"id":"tivio-old"},{"id":"b"},{"id":"tivio-old2"}]', '2020-01-01T00:00:00Z');
+
+SET LOCAL ROLE tivio_app;
+DO $$
+BEGIN
+  IF NOT tivio.collections_set_managed('00000000-0000-0000-0000-0000000000c1', 1,
+       '[{"id":"tivio-x"},{"id":"tivio-y"}]') THEN
+    RAISE EXCEPTION 'FAIL collections_set_managed did not report its write';
+  END IF;
+  IF tivio.collections_set_managed('00000000-0000-0000-0000-0000000000c1', 1,
+       '[{"id":"tivio-x"},{"id":"tivio-y"}]') THEN
+    RAISE EXCEPTION 'FAIL collections_set_managed wrote an unchanged list';
+  END IF;
+  IF tivio.collections_set_managed('00000000-0000-0000-0000-0000000000c1', 2, '[]') THEN
+    RAISE EXCEPTION 'FAIL collections_set_managed created a row for nothing';
+  END IF;
+  BEGIN
+    PERFORM tivio.collections_set_managed('00000000-0000-0000-0000-0000000000c1', 1, '[{"id":"mine"}]');
+    RAISE EXCEPTION 'FAIL collections_set_managed accepted an entry without the tivio- id';
+  EXCEPTION WHEN invalid_parameter_value THEN NULL;
+  END;
+  BEGIN
+    PERFORM tivio.collections_set_managed('00000000-0000-0000-0000-0000000000c1', 7, '[]');
+    RAISE EXCEPTION 'FAIL collections_set_managed accepted profile 7';
+  EXCEPTION WHEN invalid_parameter_value THEN NULL;
+  END;
+END $$;
+RESET ROLE;
+
+DO $$
+BEGIN
+  IF (SELECT collections_json FROM public.collections
+       WHERE user_id = '00000000-0000-0000-0000-0000000000c1' AND profile_id = 1)
+     <> '[{"id":"a"},{"id":"tivio-x"},{"id":"tivio-y"},{"id":"b"}]' THEN
+    RAISE EXCEPTION 'FAIL collections_set_managed did not replace the tivio- entries in place';
+  END IF;
+  IF (SELECT updated_at FROM public.collections
+       WHERE user_id = '00000000-0000-0000-0000-0000000000c1' AND profile_id = 1)
+     = '2020-01-01T00:00:00Z' THEN
+    RAISE EXCEPTION 'FAIL collections_set_managed did not move updated_at';
+  END IF;
+END $$;
+ROLLBACK;
+SQL
+ok "Sammlungen verteilen"
+
 echo "tivio schema checks passed"
