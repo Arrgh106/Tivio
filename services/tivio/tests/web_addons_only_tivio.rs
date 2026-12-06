@@ -335,6 +335,9 @@ async fn switching_catalogs_on_deletes_the_other_addons_after_a_question() {
     let app = tivio::app(common::state(&db_url, &gotrue.uri()).await, web::routes());
     let root = common::root_browser(&pool).await;
     let (user, _) = common::create_user(&db_url).await;
+    // Profile 2 first: creating it brings the apps' default add-ons, which
+    // the seed replaces.
+    add_profile(&db_url, user, 2).await;
     seed_addons(&db_url, user).await;
     let since: i64 = sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM tivio.audit_log")
         .fetch_one(&pool)
@@ -424,7 +427,23 @@ async fn switching_catalogs_on_deletes_the_other_addons_after_a_question() {
         Some(&*format!("{INTEGRATIONS}?ergebnis=tivio"))
     );
     assert!(tivio::tivio_settings::enabled(&pool, SERVE_CATALOGS).await);
-    assert_eq!(addon_names(&pool, user).await, ["Tivio"]);
+    // Profile 2 had no Tivio row (no sources): it got one in the same save,
+    // profile 1's row (seeded without a key) a working key.
+    assert_eq!(addon_names(&pool, user).await, ["Tivio", "Tivio"]);
+    for profile in [1, 2] {
+        let key = tivio_key(&pool, user, profile).await;
+        let resolves: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM tivio.profile_addon_keys
+                             WHERE user_id = $1 AND profile_index = $2 AND key_hash = $3)",
+        )
+        .bind(user)
+        .bind(i16::try_from(profile).unwrap())
+        .bind(tivio::crypto::hash_addon_key(&key))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(resolves, "profile {profile}");
+    }
     let foreign: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM public.addons WHERE managed_by IS DISTINCT FROM 'tivio'",
     )
@@ -444,6 +463,12 @@ async fn switching_catalogs_on_deletes_the_other_addons_after_a_question() {
         details["addons_deleted"].as_u64().is_some_and(|n| n >= 2),
         "{details}"
     );
+    assert!(
+        details["tivio_addons_added"]
+            .as_u64()
+            .is_some_and(|n| n >= 2),
+        "{details}"
+    );
     assert_eq!(
         details["tivio_settings"][SERVE_CATALOGS],
         json!(true),
@@ -456,7 +481,141 @@ async fn switching_catalogs_on_deletes_the_other_addons_after_a_question() {
 
     // Off again: nothing comes back.
     set_switch(&pool, SERVE_SERIES_META, false).await;
-    assert_eq!(addon_names(&pool, user).await, ["Tivio"]);
+    assert_eq!(addon_names(&pool, user).await, ["Tivio", "Tivio"]);
+
+    restore(&pool, SERVE_SERIES_META, before.0).await;
+    restore(&pool, SERVE_CATALOGS, before.1).await;
+}
+
+async fn add_profile(db_url: &str, user: UserId, profile: i32) {
+    let admin = common::admin_pool(db_url).await;
+    sqlx::query(
+        "INSERT INTO public.profiles (user_id, profile_index, name) VALUES ($1, $2, 'Kind')",
+    )
+    .bind(user)
+    .bind(profile)
+    .execute(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
+}
+
+/// The add-on key in the URL of the managed row of `profile`.
+async fn tivio_key(pool: &PgPool, user: UserId, profile: i32) -> String {
+    let url: String = sqlx::query_scalar(
+        "SELECT url FROM public.addons
+          WHERE user_id = $1 AND profile_id = $2 AND managed_by = 'tivio'",
+    )
+    .bind(user)
+    .bind(profile)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    url.strip_suffix("/manifest.json")
+        .and_then(|u| u.rsplit('/').next())
+        .unwrap()
+        .to_owned()
+}
+
+/// While Tivio's add-on is the only one, every profile has it: the round
+/// every minute gives a profile without sources (also one an app created
+/// later) its row, losing the last source or the right to request keeps
+/// it, and its key answers the manifest and streams (empty, no error).
+/// With the rule off again the old behaviour holds: no sources, no row.
+#[tokio::test]
+async fn every_profile_has_the_tivio_addon_while_it_is_the_only_one() {
+    let Some(db_url) = common::db_url("every_profile_has_the_tivio_addon_while_it_is_the_only_one")
+    else {
+        return;
+    };
+    let _turn = LOCK.lock().await;
+    let pool = common::pool(&db_url).await;
+    let before = (
+        stored(&pool, SERVE_SERIES_META).await,
+        stored(&pool, SERVE_CATALOGS).await,
+    );
+    let state = common::state(&db_url, "http://127.0.0.1:9").await;
+    let public_url = state.config.public_url.clone();
+    let app = tivio::app(state, Router::new());
+    let (user, _) = common::create_user(&db_url).await;
+    add_profile(&db_url, user, 3).await;
+    let rows = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, i32>(
+            "SELECT profile_id FROM public.addons
+              WHERE user_id = $1 AND managed_by = 'tivio' ORDER BY profile_id",
+        )
+        .bind(user)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+
+    // Rule off: the round adds nothing.
+    set_switch(&pool, SERVE_SERIES_META, true).await;
+    set_switch(&pool, SERVE_CATALOGS, false).await;
+    tivio::addon_rows::ensure_all_rows(&pool, &public_url)
+        .await
+        .unwrap();
+    assert!(rows(pool.clone()).await.is_empty());
+
+    // Rule on: profile 1 (without a profiles row) and profile 3 get theirs.
+    set_switch(&pool, SERVE_CATALOGS, true).await;
+    let added = tivio::addon_rows::ensure_all_rows(&pool, &public_url)
+        .await
+        .unwrap();
+    assert!(added >= 2, "{added}");
+    assert_eq!(rows(pool.clone()).await, [1, 3]);
+    // A second round has nothing left to do for this account.
+    tivio::addon_rows::ensure_all_rows(&pool, &public_url)
+        .await
+        .unwrap();
+    assert_eq!(rows(pool.clone()).await, [1, 3]);
+
+    // An app adds profile 2 later: the next round covers it.
+    add_profile(&db_url, user, 2).await;
+    tivio::addon_rows::ensure_all_rows(&pool, &public_url)
+        .await
+        .unwrap();
+    assert_eq!(rows(pool.clone()).await, [1, 2, 3]);
+
+    // A sync after the last source or right went away keeps the row.
+    let p3 = tivio::db::ProfileRef {
+        user_id: user,
+        profile_index: 3,
+    };
+    let key3 = tivio_key(&pool, user, 3).await;
+    assert_eq!(
+        tivio::addon_rows::sync_profile_addon(&pool, &public_url, p3)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(tivio_key(&pool, user, 3).await, key3);
+
+    // The key works without any source: manifest, and streams empty.
+    for uri in [
+        format!("/addon/{key3}/manifest.json"),
+        format!("/addon/{key3}/stream/movie/tt0133093.json"),
+        format!("/addon/{key3}/stream/series/tt0944947:1:1.json"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::get(&uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
+        if uri.contains("/stream/") {
+            assert_eq!(body, json!({"streams": []}), "{uri}");
+        }
+    }
+
+    // Rule off again: the next sync of a profile without sources removes it.
+    set_switch(&pool, SERVE_CATALOGS, false).await;
+    tivio::addon_rows::sync_profile_addon(&pool, &public_url, p3)
+        .await
+        .unwrap();
+    assert_eq!(rows(pool.clone()).await, [1, 2]);
 
     restore(&pool, SERVE_SERIES_META, before.0).await;
     restore(&pool, SERVE_CATALOGS, before.1).await;

@@ -2,7 +2,11 @@
 //!
 //! Every profile with at least one assigned source, or with the right to
 //! request while Radarr or Sonarr is completely set up
-//! ([`crate::db::requests`]), gets one row
+//! ([`crate::db::requests`]), gets one row; while Tivio's add-on is the only
+//! one ("Nur das Tivio-Add-on", `tivio.only_tivio_addon()`, migration 35)
+//! every profile of every account gets it ([`ensure_all_rows`]), also
+//! without sources: Tivio then delivers its infos, catalogs, search,
+//! collections and subtitles, the streams simply stay empty. The row is
 //! `{public_url}/addon/{key}/manifest.json` with `managed_by = 'tivio'`; the
 //! apps' `sync_push_addons` leaves such rows alone. Only the key's SHA-256
 //! hash is kept in `tivio.profile_addon_keys`. The key travels to the apps in
@@ -74,7 +78,8 @@ pub async fn sync_profile_addon(
 
 /// Brings the managed add-on row of `p` in line with its assignments and its
 /// right to request, inside the caller's transaction. The profile needs a
-/// row if it has an assignment, or the right to request while at least one
+/// row if it has an assignment, while Tivio's add-on is the only one
+/// ([`only_tivio_in`]), or with the right to request while at least one
 /// request service is complete ("needs a row" below):
 /// - needs a row, but has no row or no key: new key, hash stored, row created or
 ///   pointed at the new key (since migration 35 a profile no longer uses
@@ -99,7 +104,8 @@ pub async fn sync_profile_addon_in(
     .bind(p.profile_index)
     .fetch_one(&mut *conn)
     .await?;
-    let needs_row = assigned || may_request_with_service(conn, p).await?;
+    let needs_row =
+        assigned || only_tivio_in(conn).await? || may_request_with_service(conn, p).await?;
     if !needs_row {
         remove(conn, p).await?;
         return Ok(None);
@@ -145,6 +151,84 @@ pub async fn sync_profile_addon_in(
     write_row(conn, public_url, p, &key).await?;
     order_rows(conn, p).await?;
     Ok(Some(key))
+}
+
+/// Whether Tivio's add-on is the only one now (`tivio.only_tivio_addon()`:
+/// "Infos liefern" and "Kataloge und Suche liefern" both on, as the
+/// caller's transaction sees them).
+pub async fn only_tivio_in(conn: &mut PgConnection) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar("SELECT tivio.only_tivio_addon()")
+        .fetch_one(&mut *conn)
+        .await?)
+}
+
+/// Every profile of every account that is not deleted (profile 1 always,
+/// also without a `public.profiles` row; profiles 2 to 6 with one) that
+/// lacks its managed row or its key, in a fixed order.
+async fn profiles_without_row(conn: &mut PgConnection) -> Result<Vec<ProfileRef>, Error> {
+    let rows: Vec<(crate::db::UserId, i16)> = sqlx::query_as(
+        "WITH profiles AS (
+             SELECT u.id AS user_id, 1::int2 AS profile_index
+               FROM auth.users u WHERE u.deleted_at IS NULL
+             UNION
+             SELECT p.user_id, p.profile_index::int2
+               FROM public.profiles p JOIN auth.users u ON u.id = p.user_id
+              WHERE u.deleted_at IS NULL AND p.profile_index BETWEEN 2 AND 6
+         )
+         SELECT x.user_id, x.profile_index FROM profiles x
+          WHERE NOT EXISTS (SELECT 1 FROM public.addons a
+                             WHERE a.user_id = x.user_id
+                               AND a.profile_id = x.profile_index
+                               AND a.managed_by = $1)
+             OR NOT EXISTS (SELECT 1 FROM tivio.profile_addon_keys k
+                             WHERE k.user_id = x.user_id
+                               AND k.profile_index = x.profile_index)
+          ORDER BY x.user_id, x.profile_index",
+    )
+    .bind(MANAGED_BY)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(user_id, profile_index)| ProfileRef {
+            user_id,
+            profile_index,
+        })
+        .collect())
+}
+
+/// While Tivio's add-on is the only one ([`only_tivio_in`]): gives every
+/// profile of every account that lacks it its managed row (and key),
+/// inside the caller's transaction; returns how many profiles got one.
+/// Nothing while the rule is off. Called right after
+/// [`delete_foreign_in`] when Root switches the catalogs on.
+pub async fn ensure_all_rows_in(conn: &mut PgConnection, public_url: &str) -> Result<usize, Error> {
+    if !only_tivio_in(conn).await? {
+        return Ok(0);
+    }
+    let missing = profiles_without_row(conn).await?;
+    for &p in &missing {
+        sync_profile_addon_in(conn, public_url, p).await?;
+    }
+    Ok(missing.len())
+}
+
+/// [`ensure_all_rows_in`] for the round every minute, one transaction per
+/// profile (a profile an app created since gets its row within a minute);
+/// returns how many profiles got one.
+pub async fn ensure_all_rows(db: &PgPool, public_url: &str) -> Result<usize, Error> {
+    let mut conn = db.acquire().await?;
+    if !only_tivio_in(&mut conn).await? {
+        return Ok(0);
+    }
+    let missing = profiles_without_row(&mut conn).await?;
+    drop(conn);
+    for &p in &missing {
+        // `sync_profile_addon_in` checks the rule again under the profile's
+        // lock: switched off meanwhile, a profile without sources gets none.
+        sync_profile_addon(db, public_url, p).await?;
+    }
+    Ok(missing.len())
 }
 
 /// Whether `p` has the right to request and at least one request service is

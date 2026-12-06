@@ -54,7 +54,9 @@
 //! ([`tivio_settings::SERVE_CATALOGS`]). Switching that on makes Tivio's
 //! add-on the only one ("Nur das Tivio-Add-on", migration 35): the same
 //! save deletes every other add-on of every profile
-//! ([`crate::addon_rows::delete_foreign_in`], audited as `addons_deleted`),
+//! ([`crate::addon_rows::delete_foreign_in`], audited as `addons_deleted`)
+//! and gives every profile Tivio's add-on
+//! ([`crate::addon_rows::ensure_all_rows_in`], `tivio_addons_added`),
 //! so it asks first (`confirm()` in `settings-form.js` with script, else
 //! the submitted form comes back with the question and `confirmed=1`).
 //! TVDB's connection test ([`TVDB_TEST_PATH`], htmx) checks the saved access; TMDB and MDBList
@@ -1187,6 +1189,11 @@ async fn save(
         if delete_addons {
             let deleted = crate::addon_rows::delete_foreign_in(&mut tx).await?;
             details["addons_deleted"] = json!(deleted);
+            // From now on Tivio is the only add-on: every profile gets its
+            // row, also one without sources (streams stay empty there).
+            let added =
+                crate::addon_rows::ensure_all_rows_in(&mut tx, &state.config.public_url).await?;
+            details["tivio_addons_added"] = json!(added);
         }
         db::audit(
             &mut *tx,

@@ -174,7 +174,9 @@ impl AppState {
     /// [`integrations::reconcile::INTEGRATIONS_EVERY`]
     /// ([`integrations::reconcile::run_once_at`], with the seasonal
     /// collections active today), so new profiles and device states get
-    /// them shortly after the app's first sync. A failed round
+    /// them shortly after the app's first sync. While Tivio's add-on is the
+    /// only one, the round also gives every profile without it its row
+    /// ([`crate::addon_rows::ensure_all_rows`]). A failed round
     /// is logged (counts and error class only) and the next one tries
     /// again. Ends with [`AppState::stop_integrations`], also in the middle
     /// of a round (what was written and not yet remembered as delivered is
@@ -199,6 +201,17 @@ impl AppState {
                     result = round => result,
                     _ = stop.wait_for(|stopped| *stopped) => break,
                 };
+                // While Tivio's add-on is the only one, every profile has
+                // it, also one an app created since the last round.
+                match crate::addon_rows::ensure_all_rows(&state.db, &state.config.public_url).await
+                {
+                    Ok(0) => {}
+                    Ok(added) => tracing::info!(added, "Tivio-Add-on für weitere Profile angelegt"),
+                    Err(_) => tracing::warn!(
+                        error = "database",
+                        "Tivio-Add-on: Profile nicht abgleichbar; neuer Versuch in 60 s"
+                    ),
+                }
                 match result {
                     Ok(report) if report == integrations::reconcile::Report::default() => {}
                     Ok(report) => tracing::info!(
