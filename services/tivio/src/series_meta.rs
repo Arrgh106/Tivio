@@ -24,7 +24,10 @@
 //!
 //! A `tmdb:<id>` series is looked up at TVDB through TMDB's `external_ids`
 //! ([`crate::tmdb_discover::tvdb_for_tmdb_series`]); with a TVDB id it gets
-//! TVDB's list like any other series (ids `tmdb:<id>:tvdb:<episode>`).
+//! TVDB's list like any other series (ids `tmdb:<id>:tvdb:<episode>`). A
+//! `tt…` series TVDB's remote-id search does not find is looked up the same
+//! way after TMDB's IMDb lookup
+//! ([`crate::tmdb_discover::tvdb_for_imdb_series_checked`]).
 //!
 //! `logo` comes from TMDB with Root's central key only; without it, it is
 //! left out. No key, token or address reaches logs or answers.
@@ -448,12 +451,20 @@ async fn fresh(
                 Err(_) => return (None, Err(MetaError::Unavailable)),
             }
         }
-        // The IMDb way only (TVDB's remote-id search): no TMDB id, so no
-        // TMDB key is used. Likewise only a confirmed "none" is "not found".
+        // TVDB's remote-id search first; when it finds nothing, the TVDB id
+        // TMDB names (as for a `tmdb:` series). Only a confirmed "none" from
+        // both is "not found" (TMDB's list then); a failure of either is no
+        // answer (the ids must not flip between the lists).
         SeriesKey::Imdb(imdb) => match state.tvdb.series_for_remote_id(creds, imdb, deadline).await
         {
             Ok(Some(id)) => (id, Some(imdb.clone())),
-            Ok(None) => return (None, Err(MetaError::NotFound)),
+            Ok(None) => {
+                match crate::tmdb_discover::tvdb_for_imdb_series_checked(state, imdb).await {
+                    Ok(Some(id)) => (id, Some(imdb.clone())),
+                    Ok(None) => return (None, Err(MetaError::NotFound)),
+                    Err(_) => return (None, Err(MetaError::Unavailable)),
+                }
+            }
             Err(_) => return (None, Err(MetaError::Unavailable)),
         },
     };

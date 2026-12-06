@@ -592,6 +592,106 @@ async fn tmdb_series_with_tvdb_uses_tvdb_list() {
     assert_eq!(enemy, ["9002.mkv"]);
 }
 
+/// A `tt…` series TVDB's remote-id search does not find, but TMDB names its
+/// TVDB id: TVDB's list (by that id), not TMDB's. TMDB failing on that way
+/// (the IMDb lookup or `external_ids`) is no answer: 404, no TMDB list.
+#[tokio::test]
+async fn imdb_series_found_through_tmdb_tvdb_id() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    for imdb in ["tt8888881", "tt8888882", "tt8888883"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/search/remoteid/{imdb}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+            .mount(&tvdb)
+            .await;
+    }
+    // tt8888881: TMDB 4631 with SG-1's TVDB id.
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt8888881"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"tv_results": [{"id": 4631}], "movie_results": []})),
+        )
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/4631/external_ids"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"imdb_id": null, "tvdb_id": SG1})),
+        )
+        .mount(&tmdb)
+        .await;
+    // tt8888882: TMDB 4632, whose `external_ids` fail.
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt8888882"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"tv_results": [{"id": 4632}], "movie_results": []})),
+        )
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/4632/external_ids"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&tmdb)
+        .await;
+    // Its TMDB list exists: it must not be served on that failure.
+    series(
+        &tmdb,
+        4632,
+        json!({"name": "Fehlschlag", "external_ids": {"imdb_id": "tt8888882", "tvdb_id": SG1}}),
+        json!([{"id": 46321, "season_number": 1, "episode_number": 1, "name": "Eins",
+                "air_date": "2020-01-01"}]),
+    )
+    .await;
+    // tt8888883: TMDB's IMDb lookup fails.
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt8888883"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&tmdb)
+        .await;
+    let x = xtream(SG1_TMDB, 3).await;
+    let Some(s) = setup(
+        "imdb_series_found_through_tmdb_tvdb_id",
+        &tvdb,
+        &tmdb,
+        &x,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    sqlx::query("DELETE FROM tivio.tmdb_ids WHERE kind = 'series' AND tmdb IN (4631, 4632)")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let (status, body) = meta(&s.app, &s.key, "tt8888881").await;
+    let (failed_ids, failed_ids_body) = meta(&s.app, &s.key, "tt8888882").await;
+    let (failed_find, failed_find_body) = meta(&s.app, &s.key, "tt8888883").await;
+    set_tvdb_key(&s.pool, None).await;
+    tivio::series_order::forget(SG1);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["meta"]["id"], "tt8888881");
+    assert_eq!(
+        video_ids(&body),
+        [
+            "tt8888881:tvdb:85750",
+            "tt8888881:tvdb:85751",
+            "tt8888881:tvdb:85752",
+            "tt8888881:tvdb:85753"
+        ]
+    );
+    assert_eq!(
+        body["meta"]["behaviorHints"]["tivio"]["attribution"],
+        "Daten von TheTVDB.com"
+    );
+    assert_eq!(failed_ids, StatusCode::NOT_FOUND, "{failed_ids_body}");
+    assert_eq!(failed_find, StatusCode::NOT_FOUND, "{failed_find_body}");
+}
+
 /// A stream by TMDB episode id: with TVDB the episode maps by its air date
 /// to TVDB's aired list ("The Enemy Within", TMDB's S1E2, is the library's
 /// aired S1E3); TMDB's pilot holds both TVDB parts, so only Xtream plays

@@ -617,6 +617,49 @@ pub async fn tvdb_for_tmdb_series_checked(
         .ok_or(TmdbError::Unreachable)
 }
 
+/// The TVDB id TMDB names for the series with IMDb id `imdb`: a stored
+/// mapping first, else TMDB's IMDb lookup (`/3/find`) and
+/// [`tvdb_for_tmdb_series_checked`]. `Ok(None)`: TMDB does not know the
+/// series or names no TVDB id; `Err`: it could not be told (no key, a
+/// rejected key, a failure, the database).
+pub async fn tvdb_for_imdb_series_checked(
+    state: &AppState,
+    imdb: &str,
+) -> Result<Option<u64>, TmdbError> {
+    // A stored mapping with a TVDB id first; else the TMDB id it names.
+    let row: Option<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT tmdb, tvdb FROM tivio.tmdb_ids
+          WHERE kind = 'series' AND imdb = $1
+          ORDER BY (tvdb IS NULL), checked_at DESC
+          LIMIT 1",
+    )
+    .bind(imdb)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| {
+        tracing::warn!(error = "database", "IMDb-Zuordnung nicht lesbar");
+        TmdbError::Unreachable
+    })?;
+    let tmdb = match row {
+        Some((_, Some(tvdb))) => return Ok(u64::try_from(tvdb).ok()),
+        Some((tmdb, None)) => u64::try_from(tmdb).map_err(|_| TmdbError::Unreachable)?,
+        None => {
+            let key = api_key(state).await?;
+            match state
+                .tmdb
+                .scoped(Some(key))
+                .imdb_to_tmdb_checked(imdb, crate::tmdb::MediaKind::Series)
+                .await
+            {
+                Ok(Some(tmdb)) => tmdb,
+                Ok(None) => return Ok(None),
+                Err(_) => return Err(TmdbError::Unreachable),
+            }
+        }
+    };
+    tvdb_for_tmdb_series_checked(state, tmdb).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
