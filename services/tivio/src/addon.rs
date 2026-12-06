@@ -2,10 +2,12 @@
 //!
 //! - `GET /addon/{key}/manifest.json`
 //! - `GET /addon/{key}/stream/{type}/{id}.json`
-//! - `GET /addon/{key}/meta/series/{id}.json` (TVDB's episode list in the
-//!   library's order, see [`crate::series_meta`]; 404 when there is none,
-//!   and always while Root's switch "Folgenlisten an Apps liefern"
-//!   ([`crate::tivio_settings::SERVE_SERIES_META`]) is off)
+//! - `GET /addon/{key}/meta/movie/{id}.json` (TMDB's details, see
+//!   [`crate::movie_meta`]) and `GET /addon/{key}/meta/series/{id}.json`
+//!   (TVDB's episode list in the library's order, see
+//!   [`crate::series_meta`]); 404 when there is none, and always while
+//!   Root's switch "Folgenlisten an Apps liefern"
+//!   ([`crate::tivio_settings::SERVE_SERIES_META`]) is off
 //! - `GET`/`HEAD /addon/{key}/play/{blob}` (play links of home network
 //!   accounts, see [`play_link`])
 //! - `GET`/`HEAD /addon/{key}/anfrage/{blob}.mp4` (request links), `POST
@@ -134,7 +136,11 @@ async fn preflight() -> StatusCode {
 async fn manifest(State(state): State<AppState>) -> Json<Value> {
     let mut resources = vec![json!("stream")];
     if serve_meta(&state).await {
-        resources.push(json!({"name": "meta", "types": ["series"], "idPrefixes": ["tt", "tvdb:"]}));
+        resources.push(json!({
+            "name": "meta",
+            "types": ["movie", "series"],
+            "idPrefixes": ["tt", "tmdb:", "tvdb:"],
+        }));
     }
     Json(json!({
         "id": "org.tivio.sources",
@@ -153,10 +159,13 @@ async fn serve_meta(state: &AppState) -> bool {
     crate::tivio_settings::enabled(&state.db, crate::tivio_settings::SERVE_SERIES_META).await
 }
 
-/// `meta` of a series (`tt…`, `tvdb:…`) for a valid key; 404 without
-/// details for anything else: Root's switch off, another type, an unusable
-/// id, an unknown key or locked account, no TVDB access, a series TVDB does
-/// not know, a TVDB failure or the time limit ([`crate::series_meta`]).
+/// `meta` of a movie (`tt…`, `tmdb:…`) or series (`tt…`, `tvdb:…`) for a
+/// valid key; 404 without details for anything else: Root's switch off,
+/// another type, an unusable id, an unknown key or locked account, and for
+/// a series no TVDB access, a series TVDB does not know, a TVDB failure or
+/// the time limit ([`crate::series_meta`]), for a movie a title TMDB does
+/// not know or a TMDB failure without a last good state
+/// ([`crate::movie_meta`]).
 async fn meta(
     State(state): State<AppState>,
     Path((key, kind, id)): Path<(String, String, String)>,
@@ -164,13 +173,15 @@ async fn meta(
     if !serve_meta(&state).await {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let series = id
-        .strip_suffix(".json")
-        .filter(|_| kind == "series")
-        .and_then(crate::series_meta::SeriesKey::parse);
-    let Some(series) = series else {
+    let Some(id) = id.strip_suffix(".json") else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let series = (kind == "series")
+        .then(|| crate::series_meta::SeriesKey::parse(id))
+        .flatten();
+    if series.is_none() && kind != "movie" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let profile = match profile_for_key(&state.db, &key).await {
         Ok(Some(account)) => account.profile,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -180,10 +191,18 @@ async fn meta(
         }
     };
     // `available` counts only the sources of this key's profile.
-    match crate::series_meta::build(&state, &series, profile).await {
+    let built = match &series {
+        Some(series) => crate::series_meta::build(&state, series, profile)
+            .await
+            .map_err(|e| e.to_string()),
+        None => crate::movie_meta::build(&state, id, profile)
+            .await
+            .map_err(|e| e.to_string()),
+    };
+    match built {
         Ok(meta) => Json(meta).into_response(),
         Err(e) => {
-            tracing::debug!(error = %e, "Add-on: keine Serien-Meta");
+            tracing::debug!(error = %e, "Add-on: keine Meta");
             StatusCode::NOT_FOUND.into_response()
         }
     }

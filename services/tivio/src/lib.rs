@@ -15,6 +15,7 @@ pub mod i18n;
 pub mod integrations;
 pub mod key_check;
 pub mod mdblist;
+pub mod movie_meta;
 pub mod net;
 pub mod providers;
 pub mod redact;

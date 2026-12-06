@@ -21,8 +21,8 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::tmdb::{Failure, TtlCache};
 
-const POSTER_BASE: &str = "https://image.tmdb.org/t/p/w500";
-const BACKGROUND_BASE: &str = "https://image.tmdb.org/t/p/w1280";
+pub(crate) const POSTER_BASE: &str = "https://image.tmdb.org/t/p/w500";
+pub(crate) const BACKGROUND_BASE: &str = "https://image.tmdb.org/t/p/w1280";
 /// TMDB answers pages up to 500.
 const MAX_PAGE: u32 = 500;
 /// Concurrent `external_ids` requests of [`stremio_ids`].
@@ -160,7 +160,7 @@ pub async fn central_language(state: &AppState) -> String {
 
 /// The key of the instance-wide lookups: Root's standard key, else
 /// `TMDB_API_KEY`.
-async fn api_key(state: &AppState) -> Result<String, TmdbError> {
+pub(crate) async fn api_key(state: &AppState) -> Result<String, TmdbError> {
     let central =
         match crate::integrations::store::tmdb_key(&state.db, &state.config.secret_key).await {
             Ok(key) => key,
@@ -200,17 +200,17 @@ struct Raw {
     vote_average: Option<f32>,
 }
 
-fn clean(text: Option<String>) -> Option<String> {
+pub(crate) fn clean(text: Option<String>) -> Option<String> {
     text.map(|t| t.trim().chars().take(MAX_TEXT_CHARS).collect::<String>())
         .filter(|t| !t.is_empty())
 }
 
-fn image(base: &str, path: Option<String>) -> Option<String> {
+pub(crate) fn image(base: &str, path: Option<String>) -> Option<String> {
     path.filter(|p| p.starts_with('/') && !p.contains(['?', '#', ' ']))
         .map(|p| format!("{base}{p}"))
 }
 
-fn year_of(date: Option<&str>) -> Option<String> {
+pub(crate) fn year_of(date: Option<&str>) -> Option<String> {
     let year = date?.get(..4)?;
     year.bytes()
         .all(|b| b.is_ascii_digit())
