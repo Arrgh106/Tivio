@@ -317,8 +317,16 @@ async fn catalogs_off_manifest_has_no_catalogs() {
     };
     // Info on, catalogs on: one search per type.
     let on = manifest(&s).await;
+    // The home-screen rows come first (tests/catalog_rows.rs).
+    let searches: Vec<Value> = on["catalogs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["id"] == "tivio-search")
+        .cloned()
+        .collect();
     assert_eq!(
-        on["catalogs"],
+        Value::Array(searches),
         json!([
             {"type": "movie", "id": "tivio-search", "name": "Suche",
              "extra": [{"name": "search", "isRequired": true}]},
@@ -356,7 +364,14 @@ async fn catalogs_off_manifest_has_no_catalogs() {
     set_switch(&s.pool, tivio::tivio_settings::SERVE_SERIES_META, false).await;
     assert!(!tivio::tivio_settings::enabled(&s.pool, tivio::tivio_settings::SERVE_CATALOGS).await);
     assert_eq!(manifest(&s).await["catalogs"], json!([]));
-    assert!(tmdb.received_requests().await.unwrap().is_empty());
+    assert!(
+        !tmdb
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.url.path().starts_with("/3/search"))
+    );
 }
 
 #[tokio::test]

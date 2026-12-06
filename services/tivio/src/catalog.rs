@@ -1,25 +1,39 @@
-//! The add-on's `catalog` answers: search (Stremio's `search` extra) over
-//! TMDB, in the central TMDB language ([`crate::tmdb_discover`]).
+//! The add-on's `catalog` answers over TMDB, in the central TMDB language
+//! ([`crate::tmdb_discover`]): search (Stremio's `search` extra) and the
+//! home-screen rows (`tivio.catalog_rows`, catalog id `tivio-row-<id>`:
+//! pages of 100, optionally filtered by the `genre` extra).
 //!
 //! Titles are named by their IMDb id (`tt...`) where TMDB knows it, else by
 //! `tmdb:<id>`. Search answers are kept for [`SEARCH_TTL`] (answers only; a
 //! TMDB failure is an empty list and is not remembered, nor is an answer
-//! in which an id lookup failed). Nothing here
-//! carries a key or an add-on key.
+//! in which an id lookup failed). Row pages are kept for [`PAGE_TTL`]; when
+//! TMDB fails the last good page is served for up to [`LAST_GOOD_TTL`], else
+//! the empty list. Nothing here carries a key or an add-on key.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
+use sqlx::PgPool;
 
 use crate::AppState;
 use crate::tmdb::TtlCache;
-use crate::tmdb_discover::{self as discover, Item, Kind, Source};
+use crate::tmdb_discover::{self as discover, DiscoverQuery, Item, Kind, Source};
 
 /// How long a search answer is reused.
 const SEARCH_TTL: Duration = Duration::from_secs(15 * 60);
 const SEARCH_CACHE_MAX: usize = 256;
+/// How long a row page is reused without asking TMDB.
+const PAGE_TTL: Duration = Duration::from_secs(3 * 3600);
+/// How long a row page is kept to serve while TMDB fails.
+const LAST_GOOD_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
+const PAGE_CACHE_MAX: usize = 512;
+/// Titles per catalog answer, and the TMDB pages (20 titles) they take.
+const PAGE_SIZE: u32 = 100;
+const TMDB_PAGE_SIZE: u32 = 20;
+/// The first part of a row's catalog id.
+pub const ROW_PREFIX: &str = "tivio-row-";
 /// Longest query handed on to TMDB (characters).
 const MAX_QUERY_CHARS: usize = 200;
 
@@ -27,19 +41,263 @@ type SearchKey = (Kind, String, String);
 
 static SEARCHES: Mutex<Option<TtlCache<SearchKey, Value>>> = Mutex::new(None);
 
-/// The manifest's catalogs: one search per type.
-pub fn manifest_catalogs() -> Vec<Value> {
-    ["movie", "series"]
-        .into_iter()
-        .map(|kind| {
-            json!({
-                "type": kind,
-                "id": SEARCH_ID,
-                "name": "Suche",
-                "extra": [{"name": "search", "isRequired": true}],
+/// (row id, row parameters, skip, genre, language) -> (page, when stored).
+type PageKey = (String, String, u32, String, String);
+
+static PAGES: Mutex<Option<TtlCache<PageKey, (Value, Instant)>>> = Mutex::new(None);
+
+/// One catalog row (`tivio.catalog_rows`).
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct CatalogRow {
+    pub id: String,
+    /// `movie` or `series`.
+    pub kind: String,
+    pub template: String,
+    pub params: Value,
+    pub name: String,
+    pub position: i32,
+    pub enabled: bool,
+    pub builtin: bool,
+}
+
+impl CatalogRow {
+    fn kind(&self) -> Option<Kind> {
+        match self.kind.as_str() {
+            "movie" => Some(Kind::Movie),
+            "series" => Some(Kind::Series),
+            _ => None,
+        }
+    }
+
+    /// The row's catalog id in the manifest.
+    pub fn catalog_id(&self) -> String {
+        format!("{ROW_PREFIX}{}", self.id)
+    }
+}
+
+/// All rows (also the disabled ones) in `position` order.
+pub async fn rows(db: &PgPool) -> Result<Vec<CatalogRow>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, kind, template, params, name, position, enabled, builtin
+           FROM tivio.catalog_rows ORDER BY position, id",
+    )
+    .fetch_all(db)
+    .await
+}
+
+/// The manifest's catalogs: the enabled rows in `position` order (with the
+/// genre names of TMDB as options when TMDB answers), then one search per
+/// type.
+pub async fn manifest_catalogs(state: &AppState, lang: &str) -> Vec<Value> {
+    let rows = match rows(&state.db).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            tracing::warn!(error = "database", "Katalog: Reihen nicht lesbar");
+            Vec::new()
+        }
+    };
+    let mut genre_names: HashMap<&str, Option<Vec<String>>> = HashMap::new();
+    let mut catalogs = Vec::new();
+    for row in rows.iter().filter(|r| r.enabled) {
+        let Some(kind) = row.kind() else { continue };
+        if !genre_names.contains_key(row.kind.as_str()) {
+            let names = match discover::genres(state, kind, lang).await {
+                Ok(genres) => Some(genres.into_iter().map(|(_, name)| name).collect()),
+                Err(e) => {
+                    tracing::debug!(error = %e, "Katalog: Genres nicht lesbar");
+                    None
+                }
+            };
+            genre_names.insert(kind.as_stremio(), names);
+        }
+        let mut genre = json!({"name": "genre"});
+        if let Some(Some(names)) = genre_names.get(row.kind.as_str()) {
+            genre["options"] = json!(names);
+        }
+        catalogs.push(json!({
+            "type": row.kind,
+            "id": row.catalog_id(),
+            "name": row.name,
+            "extra": [{"name": "skip"}, genre],
+        }));
+    }
+    for kind in ["movie", "series"] {
+        catalogs.push(json!({
+            "type": kind,
+            "id": SEARCH_ID,
+            "name": "Suche",
+            "extra": [{"name": "search", "isRequired": true}],
+        }));
+    }
+    catalogs
+}
+
+/// The TMDB source of a row, narrowed to `genre` when given. `None` for a
+/// template this code does not know. A genre turns a list into a discover
+/// query sorted like the list (best rated, else most popular).
+fn source_of(row: &CatalogRow, genre: Option<u32>) -> Option<Source> {
+    let list = match row.template.as_str() {
+        "trending" => Some(Source::Trending),
+        "popular" => Some(Source::Popular),
+        "now_playing" => Some(Source::NowPlaying),
+        "upcoming" => Some(Source::Upcoming),
+        "top_rated" => Some(Source::TopRated),
+        "airing_today" => Some(Source::AiringToday),
+        "on_the_air" => Some(Source::OnTheAir),
+        "year" | "language" | "provider" | "genre" => None,
+        _ => return None,
+    };
+    let mut query = DiscoverQuery::default();
+    if let Some(list) = list {
+        let Some(genre) = genre else {
+            return Some(list);
+        };
+        query.genres.push(genre);
+        query.sort = if list == Source::TopRated {
+            "vote_average.desc"
+        } else {
+            "popularity.desc"
+        }
+        .to_owned();
+        return Some(Source::Discover(query));
+    }
+    let params = &row.params;
+    let number = |name: &str| params.get(name).and_then(Value::as_u64);
+    let ids = |name: &str| -> Vec<u32> {
+        params
+            .get(name)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_u64)
+                    .filter_map(|n| u32::try_from(n).ok())
+                    .collect()
             })
-        })
-        .collect()
+            .unwrap_or_default()
+    };
+    query.year_from = number("year_from").and_then(|y| u16::try_from(y).ok());
+    query.year_to = number("year_to").and_then(|y| u16::try_from(y).ok());
+    query.language = params
+        .get("language")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    query.providers = ids("providers");
+    query.genres = ids("genres");
+    query.genres.extend(genre);
+    query.sort = "popularity.desc".to_owned();
+    Some(Source::Discover(query))
+}
+
+/// One page (100 titles, from `skip`) of a row as `{"metas": [...]}`; see
+/// [`page_at`].
+pub async fn page(
+    state: &AppState,
+    row: &CatalogRow,
+    skip: u32,
+    genre: Option<&str>,
+    lang: &str,
+) -> Value {
+    page_at(state, row, skip, genre, lang, Instant::now()).await
+}
+
+/// [`page`] at the time `now`. A page is reused for [`PAGE_TTL`]; when TMDB
+/// fails the last good page is served for up to [`LAST_GOOD_TTL`], else
+/// `{"metas": []}`. A page in which an id lookup failed is served but not
+/// kept (a `tmdb:<id>` in it may be a `tt...` on the next request).
+pub async fn page_at(
+    state: &AppState,
+    row: &CatalogRow,
+    skip: u32,
+    genre: Option<&str>,
+    lang: &str,
+    now: Instant,
+) -> Value {
+    // TMDB pages hold 20 titles; a skip between two of them rounds down.
+    let skip = (skip / TMDB_PAGE_SIZE * TMDB_PAGE_SIZE).min(9_900);
+    let genre = genre.map(str::trim).filter(|g| !g.is_empty());
+    let key: PageKey = (
+        row.id.clone(),
+        row.params.to_string(),
+        skip,
+        genre.map(str::to_lowercase).unwrap_or_default(),
+        lang.to_owned(),
+    );
+    let stored = PAGES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+        .and_then(|c| c.get(&key, now));
+    if let Some((answer, at)) = &stored
+        && now.saturating_duration_since(*at) < PAGE_TTL
+    {
+        return answer.clone();
+    }
+    match fetch_page(state, row, skip, genre, lang).await {
+        Ok((answer, conclusive)) => {
+            if conclusive {
+                PAGES
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get_or_insert_with(|| TtlCache::new(PAGE_CACHE_MAX))
+                    .insert(key, (answer.clone(), now), LAST_GOOD_TTL, now);
+            }
+            answer
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, row = %row.id, "Katalog: Reihe nicht lesbar");
+            stored.map_or_else(empty, |(answer, _)| answer)
+        }
+    }
+}
+
+/// Asks TMDB for the page; `true` when every id lookup was conclusive.
+async fn fetch_page(
+    state: &AppState,
+    row: &CatalogRow,
+    skip: u32,
+    genre: Option<&str>,
+    lang: &str,
+) -> Result<(Value, bool), discover::TmdbError> {
+    let kind = row.kind().ok_or(discover::TmdbError::NotFound)?;
+    let genre_id = match genre {
+        None => None,
+        Some(name) => {
+            let genres = discover::genres(state, kind, lang).await?;
+            match genres
+                .iter()
+                .find(|(_, g)| g.to_lowercase() == name.to_lowercase())
+            {
+                Some((id, _)) => Some(*id),
+                // A genre TMDB does not have: nothing matches it.
+                None => return Ok((empty(), true)),
+            }
+        }
+    };
+    let source = source_of(row, genre_id).ok_or(discover::TmdbError::NotFound)?;
+    let first = skip / TMDB_PAGE_SIZE + 1;
+    let pages = futures_util::future::join_all(
+        (first..first + PAGE_SIZE / TMDB_PAGE_SIZE)
+            .map(|p| discover::list(state, kind, &source, p, lang)),
+    )
+    .await;
+    let mut items: Vec<Item> = Vec::new();
+    for (i, page) in pages.into_iter().enumerate() {
+        match page {
+            Ok(page) => items.extend(page),
+            // Past the last page TMDB may answer 404: the list ends there.
+            Err(discover::TmdbError::NotFound) if i > 0 => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|item| seen.insert(item.tmdb));
+    let (ids, conclusive) = discover::stremio_ids_checked(state, &items).await;
+    let metas: Vec<Value> = items
+        .iter()
+        .zip(&ids)
+        .map(|(item, id)| meta_preview(item, id))
+        .collect();
+    Ok((json!({ "metas": metas }), conclusive))
 }
 
 /// The id of the search catalog.

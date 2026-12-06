@@ -153,7 +153,8 @@ async fn manifest(State(state): State<AppState>) -> Json<Value> {
         }));
         if serve_catalogs(&state).await {
             resources.push(json!("catalog"));
-            catalogs = crate::catalog::manifest_catalogs();
+            let lang = crate::tmdb_discover::central_language(&state).await;
+            catalogs = crate::catalog::manifest_catalogs(&state, &lang).await;
         }
     }
     Json(json!({
@@ -207,7 +208,10 @@ async fn catalog(
         "series" => crate::tmdb_discover::Kind::Series,
         _ => return Json(crate::catalog::empty()),
     };
-    if id != crate::catalog::SEARCH_ID || !serve_meta(&state).await || !serve_catalogs(&state).await
+    let row_id = id.strip_prefix(crate::catalog::ROW_PREFIX);
+    if (id != crate::catalog::SEARCH_ID && row_id.is_none())
+        || !serve_meta(&state).await
+        || !serve_catalogs(&state).await
     {
         return Json(crate::catalog::empty());
     }
@@ -220,10 +224,28 @@ async fn catalog(
         }
     }
     let extra = crate::catalog::parse_extra(&extra);
+    let lang = crate::tmdb_discover::central_language(&state).await;
+    if let Some(row_id) = row_id {
+        let rows = match crate::catalog::rows(&state.db).await {
+            Ok(rows) => rows,
+            Err(_) => {
+                tracing::warn!(error = "database", "Add-on: Katalogreihen nicht lesbar");
+                return Json(crate::catalog::empty());
+            }
+        };
+        let Some(row) = rows
+            .iter()
+            .find(|r| r.id == row_id && r.enabled && r.kind == kind.as_stremio())
+        else {
+            return Json(crate::catalog::empty());
+        };
+        let skip = extra.get("skip").and_then(|s| s.parse().ok()).unwrap_or(0);
+        let genre = extra.get("genre").map(String::as_str);
+        return Json(crate::catalog::page(&state, row, skip, genre, &lang).await);
+    }
     let Some(query) = extra.get("search") else {
         return Json(crate::catalog::empty());
     };
-    let lang = crate::tmdb_discover::central_language(&state).await;
     Json(crate::catalog::search(&state, kind, query, &lang).await)
 }
 

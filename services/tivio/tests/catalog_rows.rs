@@ -1,0 +1,610 @@
+//! The add-on's home-screen catalog rows (`tivio-row-<id>`): the manifest in
+//! `position` order, pages of 100 with `tt...` ids, the genre extra and the
+//! last good state when TMDB fails.
+//!
+//! The switches and the language standard are global rows, so the tests
+//! run one at a time ([`LOCK`]).
+
+mod common;
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, SourceType};
+use tivio::tmdb_discover::Kind;
+use tower::ServiceExt;
+use wiremock::matchers::{method, path, path_regex, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const KEY: [u8; 32] = common::SECRET_KEY;
+const PUBLIC_URL: &str = "https://tivio.example";
+
+static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn set_switch(pool: &PgPool, name: &str, on: bool) {
+    let mut conn = pool.acquire().await.unwrap();
+    tivio::tivio_settings::set_in(&mut conn, name, on)
+        .await
+        .unwrap();
+}
+
+async fn set_central_language(pool: &PgPool, lang: Option<&str>) {
+    sqlx::query("DELETE FROM tivio.integration_standards WHERE setting_id = 'tmdb_language'")
+        .execute(pool)
+        .await
+        .unwrap();
+    if let Some(lang) = lang {
+        tivio::integrations::store::save_values(
+            pool,
+            &[("tmdb_language".to_owned(), Some(json!(lang)))],
+        )
+        .await
+        .unwrap();
+    }
+}
+
+/// The ten builtin rows, all on, in their order; no other rows.
+async fn reset_rows(pool: &PgPool) {
+    sqlx::query("DELETE FROM tivio.catalog_rows WHERE NOT builtin")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tivio.catalog_rows SET enabled = true")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+struct Setup {
+    app: Router,
+    key: String,
+    pool: PgPool,
+}
+
+/// The app with TMDB at `tmdb` (fallback key `tmdb-key`) and one profile.
+async fn setup(test: &str, tmdb: &MockServer) -> Option<Setup> {
+    let url = common::db_url(test)?;
+    let pool = common::pool(&url).await;
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    state.tmdb = Arc::new(tivio::tmdb::Tmdb::with_base_url(
+        Some("tmdb-key".to_owned()),
+        tmdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    sqlx::query("DELETE FROM tivio.profile_sources")
+        .execute(&pool)
+        .await
+        .unwrap();
+    set_central_language(&pool, None).await;
+    reset_rows(&pool).await;
+    sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb BETWEEN 7000000 AND 7999999")
+        .execute(&pool)
+        .await
+        .unwrap();
+    set_switch(&pool, tivio::tivio_settings::SERVE_SERIES_META, true).await;
+    set_switch(&pool, tivio::tivio_settings::SERVE_CATALOGS, true).await;
+    for id in [880101_i64, 880102, 880103] {
+        sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let (owner, _) = common::create_user(&url).await;
+    let profile = ProfileRef {
+        user_id: owner,
+        profile_index: 1,
+    };
+    let actor = Actor::User(owner);
+    // A source (any) creates the add-on key; Jellyfin when wanted.
+    let server = tmdb;
+    let source = db::create_source(
+        &pool,
+        &KEY,
+        &actor,
+        Some(owner),
+        NewSource {
+            kind: SourceType::Jellyfin,
+            name: format!("quelle-{}", uuid::Uuid::new_v4()),
+            internal_url: Some(server.uri()),
+            home_url: None,
+            public_url: "https://media.example".to_owned(),
+            config: json!({}),
+            secret: None,
+        },
+    )
+    .await
+    .unwrap();
+    let credential = AccessCredential::Jellyfin {
+        user_id: "u1".into(),
+        token: "JT".into(),
+    };
+    let access = db::create_access(&pool, &KEY, &actor, source.id, "zugang", &credential)
+        .await
+        .unwrap();
+    db::grant_access(&pool, &actor, access, owner)
+        .await
+        .unwrap();
+    db::assign_profile(&pool, PUBLIC_URL, &actor, profile, access)
+        .await
+        .unwrap();
+    let key: String = sqlx::query_scalar(
+        "SELECT url FROM public.addons
+          WHERE user_id = $1 AND profile_id = $2 AND managed_by = 'tivio'",
+    )
+    .bind(profile.user_id)
+    .bind(i32::from(profile.profile_index))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let key = key
+        .strip_prefix(&format!("{PUBLIC_URL}/addon/"))
+        .and_then(|rest| rest.strip_suffix("/manifest.json"))
+        .unwrap()
+        .to_owned();
+    Some(Setup {
+        app: tivio::app(state, Router::new()),
+        key,
+        pool,
+    })
+}
+
+async fn get(app: &Router, uri: String) -> (StatusCode, Value) {
+    let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    assert_eq!(resp.headers()["cache-control"], "no-store");
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+async fn manifest(s: &Setup) -> Value {
+    let (status, body) = get(&s.app, format!("/addon/{}/manifest.json", s.key)).await;
+    assert_eq!(status, StatusCode::OK);
+    body
+}
+
+fn imdb_of(tmdb: u64) -> String {
+    format!("tt{tmdb:07}")
+}
+
+/// Twenty titles with the ids `base + 1 + 20 * (page - 1) ..` on a page.
+fn results(base: u64, page: u64, series: bool) -> Value {
+    let name = if series { "name" } else { "title" };
+    let items: Vec<Value> = (0..20)
+        .map(|i| {
+            let id = base + 20 * (page - 1) + i + 1;
+            json!({"id": id, name: format!("Titel {id}"), "poster_path": "/p.jpg"})
+        })
+        .collect();
+    json!({"results": items})
+}
+
+/// `external_ids` of every title in 7000001..7000999 (`tt` + the id).
+async fn mount_ids(tmdb: &MockServer, series: bool) {
+    let kind = if series { "tv" } else { "movie" };
+    Mock::given(method("GET"))
+        .and(path_regex(format!(r"^/3/{kind}/70\d{{5}}/external_ids$")))
+        .respond_with(|req: &wiremock::Request| {
+            let id: u64 = req.url.path().split('/').nth(3).unwrap().parse().unwrap();
+            ResponseTemplate::new(200).set_body_json(json!({"id": id, "imdb_id": imdb_of(id)}))
+        })
+        .mount(tmdb)
+        .await;
+}
+
+async fn mount_pages(tmdb: &MockServer, path_: &str, pages: std::ops::RangeInclusive<u64>) {
+    for page in pages {
+        Mock::given(method("GET"))
+            .and(path(path_))
+            .and(query_param("page", page.to_string()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(results(7_000_000, page, false)))
+            .mount(tmdb)
+            .await;
+    }
+}
+
+fn row_uri(s: &Setup, row: &str, extra: &str) -> String {
+    if extra.is_empty() {
+        format!("/addon/{}/catalog/movie/tivio-row-{row}.json", s.key)
+    } else {
+        format!(
+            "/addon/{}/catalog/movie/tivio-row-{row}/{extra}.json",
+            s.key
+        )
+    }
+}
+
+#[tokio::test]
+async fn default_rows_in_manifest_in_order() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/genre/movie/list"))
+        .and(query_param("language", "de-DE"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"genres": [{"id": 28, "name": "Action"}, {"id": 878, "name": "Science Fiction"}]}),
+        ))
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/genre/tv/list"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"genres": [{"id": 18, "name": "Drama"}]})),
+        )
+        .mount(&tmdb)
+        .await;
+    let Some(s) = setup("default_rows_in_manifest_in_order", &tmdb).await else {
+        return;
+    };
+    let m = manifest(&s).await;
+    let catalogs = m["catalogs"].as_array().unwrap();
+    let rows: Vec<(&str, &str, &str)> = catalogs
+        .iter()
+        .filter(|c| c["id"] != "tivio-search")
+        .map(|c| {
+            (
+                c["type"].as_str().unwrap(),
+                c["id"].as_str().unwrap(),
+                c["name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("movie", "tivio-row-movie-trending", "Im Trend"),
+            ("movie", "tivio-row-movie-popular", "Beliebte Filme"),
+            ("movie", "tivio-row-movie-now-playing", "Neu im Kino"),
+            ("movie", "tivio-row-movie-upcoming", "Demnächst"),
+            ("movie", "tivio-row-movie-top-rated", "Bestbewertete Filme"),
+            ("series", "tivio-row-series-trending", "Serien im Trend"),
+            ("series", "tivio-row-series-popular", "Beliebte Serien"),
+            (
+                "series",
+                "tivio-row-series-on-the-air",
+                "Neue und laufende Serien"
+            ),
+            ("series", "tivio-row-series-airing-today", "Heute im TV"),
+            (
+                "series",
+                "tivio-row-series-top-rated",
+                "Bestbewertete Serien"
+            ),
+        ]
+    );
+    assert_eq!(
+        catalogs[0]["extra"],
+        json!([
+            {"name": "skip"},
+            {"name": "genre", "options": ["Action", "Science Fiction"]}
+        ])
+    );
+    assert_eq!(catalogs[5]["extra"][1]["options"], json!(["Drama"]));
+    // The searches stay (two of them, after the rows).
+    assert_eq!(
+        catalogs
+            .iter()
+            .filter(|c| c["id"] == "tivio-search")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn disabled_row_not_in_manifest() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    let Some(s) = setup("disabled_row_not_in_manifest", &tmdb).await else {
+        return;
+    };
+    sqlx::query("UPDATE tivio.catalog_rows SET enabled = false WHERE id = 'movie-popular'")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let m = manifest(&s).await;
+    let ids: Vec<&str> = m["catalogs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert!(!ids.contains(&"tivio-row-movie-popular"), "{ids:?}");
+    assert!(ids.contains(&"tivio-row-movie-trending"));
+    // A disabled row answers the empty list, TMDB is not asked.
+    let (status, body) = get(&s.app, row_uri(&s, "movie-popular", "")).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"metas": []})));
+    assert!(
+        !tmdb
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.url.path().contains("popular"))
+    );
+    // Catalogs off: no rows at all.
+    set_switch(&s.pool, tivio::tivio_settings::SERVE_CATALOGS, false).await;
+    assert_eq!(manifest(&s).await["catalogs"], json!([]));
+    let (_, body) = get(&s.app, row_uri(&s, "movie-trending", "")).await;
+    assert_eq!(body, json!({"metas": []}));
+}
+
+#[tokio::test]
+async fn row_page_has_100_tt_ids_skip_100_next() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    mount_pages(&tmdb, "/3/trending/movie/week", 1..=10).await;
+    mount_ids(&tmdb, false).await;
+    let Some(s) = setup("row_page_has_100_tt_ids_skip_100_next", &tmdb).await else {
+        return;
+    };
+    let (status, first) = get(&s.app, row_uri(&s, "movie-trending", "")).await;
+    assert_eq!(status, StatusCode::OK);
+    let metas = first["metas"].as_array().unwrap();
+    assert_eq!(metas.len(), 100, "{first}");
+    assert_eq!(metas[0]["id"], "tt7000001");
+    assert_eq!(metas[0]["type"], "movie");
+    assert_eq!(metas[0]["name"], "Titel 7000001");
+    assert_eq!(metas[99]["id"], "tt7000100");
+    let (_, next) = get(&s.app, row_uri(&s, "movie-trending", "skip=100")).await;
+    let metas = next["metas"].as_array().unwrap();
+    assert_eq!(metas.len(), 100);
+    assert_eq!(metas[0]["id"], "tt7000101");
+    assert_eq!(metas[99]["id"], "tt7000200");
+    // A row of another type, an unknown row and an unknown key are empty.
+    for uri in [
+        format!(
+            "/addon/{}/catalog/series/tivio-row-movie-trending.json",
+            s.key
+        ),
+        row_uri(&s, "nonsense", ""),
+        "/addon/unknown/catalog/movie/tivio-row-movie-trending.json".to_owned(),
+    ] {
+        let (status, body) = get(&s.app, uri).await;
+        assert_eq!((status, body), (StatusCode::OK, json!({"metas": []})));
+    }
+}
+
+#[tokio::test]
+async fn genre_extra_filters() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/genre/movie/list"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"genres": [{"id": 28, "name": "Action"}, {"id": 878, "name": "Science Fiction"}]}),
+        ))
+        .mount(&tmdb)
+        .await;
+    for page in 1..=5_u64 {
+        Mock::given(method("GET"))
+            .and(path("/3/discover/movie"))
+            .and(query_param("with_genres", "878"))
+            .and(query_param("page", page.to_string()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(results(7_100_000, page, false)))
+            .mount(&tmdb)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/3/movie/71\d{5}/external_ids$"))
+        .respond_with(|req: &wiremock::Request| {
+            let id: u64 = req.url.path().split('/').nth(3).unwrap().parse().unwrap();
+            ResponseTemplate::new(200).set_body_json(json!({"id": id, "imdb_id": imdb_of(id)}))
+        })
+        .mount(&tmdb)
+        .await;
+    let Some(s) = setup("genre_extra_filters", &tmdb).await else {
+        return;
+    };
+    sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb BETWEEN 7100000 AND 7100999")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let (_, body) = get(
+        &s.app,
+        row_uri(&s, "movie-popular", "genre=Science%20Fiction"),
+    )
+    .await;
+    let metas = body["metas"].as_array().unwrap();
+    assert_eq!(metas.len(), 100, "{body}");
+    assert_eq!(metas[0]["id"], "tt7100001");
+    // An unknown genre name is the empty list.
+    let (status, body) = get(&s.app, row_uri(&s, "movie-popular", "genre=Nope")).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"metas": []})));
+}
+
+#[tokio::test]
+async fn template_rows_ask_discover() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/discover/movie"))
+        .and(query_param("primary_release_date.gte", "1990-01-01"))
+        .and(query_param("primary_release_date.lte", "1999-12-31"))
+        .and(query_param("with_original_language", "ko"))
+        .and(query_param("with_watch_providers", "8|337"))
+        .and(query_param("watch_region", "DE"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(results(7_200_000, 1, false)))
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/3/movie/72\d{5}/external_ids$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 1, "imdb_id": null})))
+        .mount(&tmdb)
+        .await;
+    let Some(s) = setup("template_rows_ask_discover", &tmdb).await else {
+        return;
+    };
+    sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb BETWEEN 7200000 AND 7200999")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    // One row combining the parameters of the four templates is not what
+    // the admin page creates, but the parameters are independent.
+    sqlx::query(
+        "INSERT INTO tivio.catalog_rows (id, kind, template, params, name, position, builtin)
+         VALUES ('t-year', 'movie', 'year', $1, 'Neunziger', 50, false)",
+    )
+    .bind(json!({"year_from": 1990, "year_to": 1999, "language": "ko", "providers": [8, 337]}))
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    let (_, body) = get(&s.app, row_uri(&s, "t-year", "")).await;
+    let metas = body["metas"].as_array().unwrap();
+    assert_eq!(metas[0]["id"], "tmdb:7200001", "{body}");
+    assert!(!metas.is_empty());
+}
+
+#[tokio::test]
+async fn tmdb_down_serves_last_good_page() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    // Five pages once, then TMDB fails.
+    for page in 1..=5_u64 {
+        Mock::given(method("GET"))
+            .and(path("/3/movie/top_rated"))
+            .and(query_param("page", page.to_string()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(results(7_300_000, page, false)))
+            .up_to_n_times(1)
+            .mount(&tmdb)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/3/movie/top_rated"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/3/movie/73\d{5}/external_ids$"))
+        .respond_with(|req: &wiremock::Request| {
+            let id: u64 = req.url.path().split('/').nth(3).unwrap().parse().unwrap();
+            ResponseTemplate::new(200).set_body_json(json!({"id": id, "imdb_id": imdb_of(id)}))
+        })
+        .mount(&tmdb)
+        .await;
+    let Some(s) = setup("tmdb_down_serves_last_good_page", &tmdb).await else {
+        return;
+    };
+    sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb BETWEEN 7300000 AND 7300999")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let state = common::state(
+        &common::db_url("tmdb_down_serves_last_good_page").unwrap(),
+        "http://127.0.0.1:9",
+    )
+    .await;
+    let mut state = state;
+    state.tmdb = Arc::new(tivio::tmdb::Tmdb::with_base_url(
+        Some("tmdb-key".to_owned()),
+        tmdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    let rows = tivio::catalog::rows(&s.pool).await.unwrap();
+    let row = rows.iter().find(|r| r.id == "movie-top-rated").unwrap();
+    let now = std::time::Instant::now();
+    let good = tivio::catalog::page_at(&state, row, 0, None, "de-DE", now).await;
+    assert_eq!(good["metas"].as_array().unwrap().len(), 100, "{good}");
+    // Within 3 h: the cache answers. Later: TMDB fails, the last good one
+    // is served up to 7 days, then the empty list.
+    let hours = |h: u64| now + std::time::Duration::from_secs(h * 3600);
+    assert_eq!(
+        tivio::catalog::page_at(&state, row, 0, None, "de-DE", hours(2)).await,
+        good
+    );
+    assert_eq!(
+        tivio::catalog::page_at(&state, row, 0, None, "de-DE", hours(4)).await,
+        good
+    );
+    assert_eq!(
+        tivio::catalog::page_at(&state, row, 0, None, "de-DE", hours(24 * 6)).await,
+        good
+    );
+    assert_eq!(
+        tivio::catalog::page_at(&state, row, 0, None, "de-DE", hours(24 * 8)).await,
+        json!({"metas": []})
+    );
+}
+
+#[tokio::test]
+async fn tmdb_down_without_last_good_is_empty_200() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&tmdb)
+        .await;
+    let Some(s) = setup("tmdb_down_without_last_good_is_empty_200", &tmdb).await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO tivio.catalog_rows (id, kind, template, params, name, position, builtin)
+         VALUES ('t-down', 'movie', 'year', '{\"year_from\": 1801}', 'Nie gelaufen', 51, false)",
+    )
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    let (status, body) = get(&s.app, row_uri(&s, "t-down", "")).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"metas": []})));
+}
+
+#[tokio::test]
+async fn same_title_same_id_as_trakt_form() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/trending/tv/week"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+            {"id": 7400001, "name": "Breaking Bad", "first_air_date": "2008-01-20"}
+        ]})))
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/7400001/external_ids"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": 7400001, "imdb_id": "tt0903747", "tvdb_id": 81189})),
+        )
+        .mount(&tmdb)
+        .await;
+    let Some(s) = setup("same_title_same_id_as_trakt_form", &tmdb).await else {
+        return;
+    };
+    sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb = 7400001")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let (_, body) = get(
+        &s.app,
+        format!(
+            "/addon/{}/catalog/series/tivio-row-series-trending.json",
+            s.key
+        ),
+    )
+    .await;
+    let id = body["metas"][0]["id"].as_str().unwrap();
+    // The form progress and the sync use for the title: `tt...`.
+    assert_eq!(id, "tt0903747");
+    assert_eq!(body["metas"][0]["type"], "series");
+    let state = common::state(
+        &common::db_url("same_title_same_id_as_trakt_form").unwrap(),
+        "http://127.0.0.1:9",
+    )
+    .await;
+    let mut state = state;
+    state.tmdb = Arc::new(tivio::tmdb::Tmdb::with_base_url(
+        Some("tmdb-key".to_owned()),
+        tmdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    assert_eq!(
+        tivio::tmdb_discover::stremio_id(&state, Kind::Series, 7400001).await,
+        id
+    );
+}

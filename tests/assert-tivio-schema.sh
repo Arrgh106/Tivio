@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-32) against one database:
+# Checks the tivio schema (migrations 12-33) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -1659,5 +1659,54 @@ RESET ROLE;
 ROLLBACK;
 SQL
 ok "Weitere Folgen-Kennungen"
+
+# 19. Katalog-Reihen (migration 33): tivio.catalog_rows exists with the ten
+# builtin rows in order, only tivio_app reaches it, checks hold.
+psql_admin -q >/dev/null <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+  v_priv text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM tivio_migrations.schema_migrations WHERE version = '00000000000033') THEN
+    RAISE EXCEPTION 'FAIL migration 33 not recorded';
+  END IF;
+  FOREACH v_priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] LOOP
+    IF NOT has_table_privilege('tivio_app', 'tivio.catalog_rows', v_priv) THEN
+      RAISE EXCEPTION 'FAIL tivio_app lacks % on tivio.catalog_rows', v_priv;
+    END IF;
+  END LOOP;
+  IF has_table_privilege('anon', 'tivio.catalog_rows', 'SELECT')
+     OR has_table_privilege('authenticated', 'tivio.catalog_rows', 'SELECT') THEN
+    RAISE EXCEPTION 'FAIL anon or authenticated may read tivio.catalog_rows';
+  END IF;
+  IF (SELECT string_agg(id, ',' ORDER BY position) FROM tivio.catalog_rows WHERE builtin) NOT LIKE
+     'movie-trending,movie-popular,movie-now-playing,movie-upcoming,movie-top-rated,series-trending,series-popular,series-on-the-air,series-airing-today,series-top-rated%' THEN
+    RAISE EXCEPTION 'FAIL builtin catalog rows: %', (SELECT string_agg(id, ',' ORDER BY position) FROM tivio.catalog_rows);
+  END IF;
+  BEGIN
+    INSERT INTO tivio.catalog_rows (id, kind, template, name, position, builtin) VALUES ('x', 'movie', 'nonsense', 'X', 99, false);
+    RAISE EXCEPTION 'FAIL catalog_rows accepted an unknown template';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.catalog_rows (id, kind, template, name, position, builtin) VALUES ('x', 'episode', 'year', 'X', 99, false);
+    RAISE EXCEPTION 'FAIL catalog_rows accepted an unknown kind';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.catalog_rows (id, kind, template, params, name, position, builtin) VALUES ('x', 'movie', 'year', '[]', 'X', 99, false);
+    RAISE EXCEPTION 'FAIL catalog_rows accepted non-object params';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.catalog_rows (id, kind, template, name, position, builtin) VALUES ('movie-trending', 'movie', 'year', 'X', 99, false);
+    RAISE EXCEPTION 'FAIL catalog_rows accepted a duplicate id';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+END $$;
+ROLLBACK;
+SQL
+ok "Katalog-Reihen"
 
 echo "tivio schema checks passed"
