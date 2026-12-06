@@ -1201,6 +1201,24 @@ async fn save(
     }
     .await;
     if let Err(e) = saved {
+        // An app's sync held the add-on table too long: nothing is saved;
+        // the form (still answered) comes back to try again.
+        if delete_addons && crate::addon_rows::is_lock_timeout(&e) {
+            let shown = Shown::Submitted(Box::new(submitted), HashMap::new());
+            return render(
+                &state,
+                lang,
+                &root,
+                StatusCode::CONFLICT,
+                &shown,
+                &Outcome {
+                    confirm_catalogs: true,
+                    ..Outcome::default()
+                },
+                Some(t.serve_catalogs_busy),
+            )
+            .await;
+        }
         return internal(lang, e);
     }
     // Only Tivio's own keys and switches: nothing to hand out.

@@ -314,9 +314,12 @@ async fn managed_row_goes_first_and_others_shift() {
     assert!(enabled);
 }
 
+/// "Add-ons von Profil 1 nutzen" is gone (migration 35): the flag stays
+/// false whoever sets it, and a profile getting its Tivio row never gets a
+/// copy of profile 1's other add-ons.
 #[tokio::test]
-async fn uses_primary_addons_is_resolved() {
-    let Some((url, pool)) = setup("uses_primary_addons_is_resolved").await else {
+async fn primary_addons_are_never_copied() {
+    let Some((url, pool)) = setup("primary_addons_are_never_copied").await else {
         return;
     };
     let (a, _) = common::create_user(&url).await;
@@ -362,14 +365,8 @@ async fn uses_primary_addons_is_resolved() {
         .collect();
     assert_eq!(
         summary,
-        vec![
-            (Some("Tivio".to_owned()), 0, Some("tivio".to_owned())),
-            (Some("X".to_owned()), 1, None),
-            (Some("Y".to_owned()), 2, None),
-        ]
+        vec![(Some("Tivio".to_owned()), 0, Some("tivio".to_owned()))]
     );
-    assert_eq!(rows[1].0, "https://x.example/manifest.json");
-    assert_eq!(rows[2].0, "https://y.example/manifest.json");
     // Profile 3 has its own key, not profile 1's.
     assert_ne!(
         managed_rows(&pool, p3).await[0].0,

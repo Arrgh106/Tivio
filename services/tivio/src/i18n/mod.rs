@@ -118,7 +118,6 @@ pub struct Texts {
     pub profile_fallback: &'static str,
     pub tag_primary: &'static str,
     pub tag_granted: &'static str,
-    pub warning_primary_addons: &'static str,
     pub profiles_title: &'static str,
     pub profiles_count_of: &'static str,
     pub profiles_hint: &'static str,
@@ -189,10 +188,6 @@ pub struct Texts {
     pub avatar_category_linear: &'static str,
     pub avatar_category_movie: &'static str,
     pub avatar_category_tv: &'static str,
-    pub profile_section_shared: &'static str,
-    pub shared_addons: &'static str,
-    pub shared_addons_hint: &'static str,
-    pub shared_addons_sources_hint: &'static str,
     pub avatar_unusable_hint: &'static str,
     pub pin_set: &'static str,
     pub pin_change: &'static str,
@@ -887,6 +882,8 @@ pub struct Texts {
     /// The question before switching it on (script and no-script step).
     pub serve_catalogs_confirm: &'static str,
     pub serve_catalogs_confirm_yes: &'static str,
+    /// Deleting the other add-ons waited too long for an app's sync.
+    pub serve_catalogs_busy: &'static str,
     /// Root's switch and language choice for the subtitles (OpenSubtitles v3).
     pub subtitles_usage: &'static str,
     pub subtitles_help: &'static str,

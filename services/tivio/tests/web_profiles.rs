@@ -241,7 +241,7 @@ async fn create_and_edit_validate_input() {
     // and switches leaves those alone.
     s.expect_rpc(
         "sync_patch_profile",
-        patch_body(1, "Papa", "#AABBCC", Value::Null, None, false, None, false),
+        patch_body(1, "Papa", "#AABBCC", None, false, None, false),
         patched(1, false),
     )
     .await;
@@ -260,16 +260,7 @@ async fn create_and_edit_validate_input() {
     // A refusal of the RPC is a friendly message, not the upstream text.
     s.expect_rpc(
         "sync_patch_profile",
-        patch_body(
-            1,
-            "Papa 2",
-            "#000000",
-            Value::Null,
-            None,
-            false,
-            None,
-            false,
-        ),
+        patch_body(1, "Papa 2", "#000000", None, false, None, false),
         ResponseTemplate::new(400)
             .set_body_json(json!({"message": "Profile name cannot be empty"})),
     )
@@ -560,97 +551,6 @@ async fn overview_shows_profiles() {
     assert!(!html.contains(" style="), "inline styles would be blocked");
 }
 
-/// A profile that (again) uses profile 1's add-ons in the app does not see
-/// its own managed add-on: overview and profile page warn about it, but only
-/// when it has Tivio sources.
-#[tokio::test]
-async fn warns_when_profile_with_sources_uses_primary_addons() {
-    let Some((db_url, state)) = setup("warns_when_profile_with_sources_uses_primary_addons").await
-    else {
-        return;
-    };
-    let (user, _) = common::create_user(&db_url).await;
-    insert_profile(&state.db, user, 2, "Lea").await;
-    insert_profile(&state.db, user, 3, "Gast").await;
-    let actor = Actor::User(user);
-    let source = db::create_source(
-        &state.db,
-        &common::SECRET_KEY,
-        &actor,
-        Some(user),
-        NewSource {
-            kind: SourceType::Plex,
-            name: "Wohnzimmer-Plex".to_owned(),
-            internal_url: None,
-            home_url: None,
-            public_url: "https://plex.example".to_owned(),
-            config: json!({}),
-            secret: None,
-        },
-    )
-    .await
-    .unwrap();
-    for index in [1, 2] {
-        assign_plex(
-            &state.db,
-            &actor,
-            source.id,
-            ProfileRef {
-                user_id: user,
-                profile_index: index,
-            },
-        )
-        .await;
-    }
-    let app = app(state.clone());
-    let warning_de = "nutzt in der App die Add-ons von Profil 1";
-    let get = |uri: &'static str, lang: &'static str| {
-        let app = app.clone();
-        let mut request = browser(user).get(uri);
-        request
-            .headers_mut()
-            .insert(header::ACCEPT_LANGUAGE, lang.parse().unwrap());
-        async move { body_text(app.oneshot(request).await.unwrap()).await }
-    };
-
-    // The assignment switched the profile to its own add-ons: no warning.
-    for uri in ["/manage", "/manage/profile"] {
-        let html = get(uri, "de").await;
-        assert!(!html.contains(warning_de), "{uri}: {html}");
-    }
-
-    // The app switches profiles 2 (with sources) and 3 (without) back.
-    sqlx::query(
-        "UPDATE public.profiles SET uses_primary_addons = true
-          WHERE user_id = $1 AND profile_index IN (2, 3)",
-    )
-    .bind(user)
-    .execute(&state.db)
-    .await
-    .unwrap();
-    for uri in ["/manage", "/manage/profile"] {
-        let html = get(uri, "de").await;
-        assert_eq!(html.matches(warning_de).count(), 1, "{uri}: {html}");
-        assert!(
-            html.contains(r#"data-primary-addons-warning="2""#),
-            "{uri}: {html}"
-        );
-        assert!(
-            !html.contains(r#"data-primary-addons-warning="3""#),
-            "{uri}: {html}"
-        );
-        assert!(
-            !html.contains(r#"data-primary-addons-warning="1""#),
-            "{uri}: {html}"
-        );
-        let html = get(uri, "en").await;
-        assert!(
-            html.contains("uses the add-ons of profile 1 in the app"),
-            "{uri}: {html}"
-        );
-    }
-}
-
 #[tokio::test]
 async fn foreign_account_profile_route_404_for_non_admin() {
     let Some((db_url, state)) = setup("foreign_account_profile_route_404_for_non_admin").await
@@ -905,14 +805,14 @@ async fn mount_catalog(gateway: &MockServer) {
 }
 
 /// The body the Nuvio dashboard sends to `sync_patch_profile`. Tivio has no
-/// plugins (migration 26): `p_uses_primary_plugins` is always `null` (left as
-/// stored, so a change of nothing stays a no-op of the RPC).
+/// plugins (migration 26) and no shared add-ons (migration 35):
+/// `p_uses_primary_plugins` and `p_uses_primary_addons` are always `null`
+/// (left as stored, so a change of nothing stays a no-op of the RPC).
 #[allow(clippy::too_many_arguments)]
 fn patch_body(
     index: i32,
     name: &str,
     color: &str,
-    addons: Value,
     url: Option<&str>,
     url_provided: bool,
     id: Option<&str>,
@@ -922,7 +822,8 @@ fn patch_body(
         "p_profile_id": index,
         "p_name": name,
         "p_avatar_color_hex": color,
-        "p_uses_primary_addons": addons,
+        // "Add-ons von Profil 1 nutzen" is gone (migration 35).
+        "p_uses_primary_addons": null,
         "p_uses_primary_plugins": null,
         "p_avatar_url": url,
         "p_avatar_url_provided": url_provided,
@@ -1024,7 +925,6 @@ async fn catalog_avatar_is_saved_through_the_rpc_and_shown() {
             2,
             "Lea",
             "#FF8800",
-            json!(false),
             None,
             true,
             Some("avatar_linear_man_purple"),
@@ -1101,7 +1001,6 @@ async fn custom_avatar_url_must_be_https() {
             2,
             "Lea",
             "#123456",
-            Value::Null,
             Some("https://bilder.example/lea.png"),
             true,
             None,
@@ -1184,7 +1083,7 @@ async fn initials_clear_avatar_id_and_url() {
     // before the RPC, which needs the row.
     s.expect_rpc(
         "sync_patch_profile",
-        patch_body(1, "Papa", "#AABBCC", Value::Null, None, true, None, true),
+        patch_body(1, "Papa", "#AABBCC", None, true, None, true),
         patched(1, false),
     )
     .await;
@@ -1195,7 +1094,7 @@ async fn initials_clear_avatar_id_and_url() {
                 ("name", "Papa"),
                 ("avatar_color", "#aabbcc"),
                 ("avatar", "initials"),
-                // Profile 1 has no shared setup; the switches are ignored.
+                // Fields of an old form: ignored (no shared setup any more).
                 ("shared", "1"),
                 ("uses_primary_addons", "1"),
             ],
@@ -1323,12 +1222,13 @@ async fn plex_source(pool: &PgPool, actor: &Actor, owner: UserId) -> uuid::Uuid 
     .id
 }
 
-/// R19: switching "use the primary profile's add-ons" must leave the
-/// managed add-on row of profiles 2–6 right: it stays while the switch is on
-/// (the profile page warns), and is there again once the switch is off.
+/// "Add-ons von Profil 1 nutzen" is gone (migration 35): the edit dialog
+/// has no such switch, a field of an old form is ignored, the flag stays
+/// false, and every save keeps the managed add-on row right (puts it back
+/// when it went missing; none without sources).
 #[tokio::test]
-async fn shared_setup_switches_keep_the_managed_addon_row() {
-    let Some(s) = setup_gateway("shared_setup_switches_keep_the_managed_addon_row").await else {
+async fn shared_setup_is_gone() {
+    let Some(s) = setup_gateway("shared_setup_is_gone").await else {
         return;
     };
     mount_catalog(&s.gateway).await;
@@ -1352,59 +1252,56 @@ async fn shared_setup_switches_keep_the_managed_addon_row() {
 
     let a = root(&s.state.db).await;
     let base = format!("/manage/konten/{other}/profile");
-    // Every save also sends the plugins switch of an old form: it is
-    // ignored, the flag stays false (Tivio has no plugins).
-    let save = |index: i32, addons: bool| {
-        let mut fields = vec![
-            ("name", "Name"),
-            ("avatar_color", "#123456"),
-            ("shared", "1"),
-            ("uses_primary_plugins", "1"),
-        ];
-        if addons {
-            fields.push(("uses_primary_addons", "1"));
-        }
-        a.post(&format!("{base}/{index}"), &fields)
-    };
-
-    // On: the switch is stored, the managed row and its key stay as they
-    // are (the app just does not read them now), the page warns.
-    let response = s.send(save(2, true)).await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(shared_flags(&s.state.db, other, 2).await, (true, false));
-    assert_eq!(managed_rows(&s.state.db, other, 2).await, row);
     let html = body_text(s.send(a.get(&base)).await).await;
-    assert!(
-        html.contains(r#"data-primary-addons-warning="2""#),
-        "{html}"
-    );
-
-    // Off again: the same row is in place.
-    let response = s.send(save(2, false)).await;
+    assert!(!html.contains(r#"name="uses_primary_addons""#), "{html}");
+    assert!(!html.contains("data-primary-addons-warning"), "{html}");
+    // Every save sends the switches of an old form: ignored.
+    let save = |index: i32| {
+        a.post(
+            &format!("{base}/{index}"),
+            &[
+                ("name", "Name"),
+                ("avatar_color", "#123456"),
+                ("shared", "1"),
+                ("uses_primary_addons", "1"),
+                ("uses_primary_plugins", "1"),
+            ],
+        )
+    };
+    let response = s.send(save(2)).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(shared_flags(&s.state.db, other, 2).await, (false, false));
     assert_eq!(managed_rows(&s.state.db, other, 2).await, row);
 
-    // Off while the row went missing: Tivio puts it back.
+    // An app sets the flag: it stays false.
+    sqlx::query(
+        "UPDATE public.profiles SET uses_primary_addons = true
+          WHERE user_id = $1 AND profile_index = 2",
+    )
+    .bind(other)
+    .execute(&s.state.db)
+    .await
+    .unwrap();
+    assert_eq!(shared_flags(&s.state.db, other, 2).await, (false, false));
+
+    // The row went missing: the next save puts it back.
     sqlx::query("DELETE FROM public.addons WHERE user_id = $1 AND managed_by = 'tivio'")
         .bind(other)
         .execute(&s.state.db)
         .await
         .unwrap();
-    let response = s.send(save(2, false)).await;
+    let response = s.send(save(2)).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(managed_rows(&s.state.db, other, 2).await.len(), 1);
 
-    // A profile without sources gets no managed row either way.
-    for on in [true, false] {
-        let response = s.send(save(3, on)).await;
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
-        assert_eq!(shared_flags(&s.state.db, other, 3).await, (on, false));
-        assert!(managed_rows(&s.state.db, other, 3).await.is_empty());
-    }
+    // A profile without sources gets no managed row.
+    let response = s.send(save(3)).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(shared_flags(&s.state.db, other, 3).await, (false, false));
+    assert!(managed_rows(&s.state.db, other, 3).await.is_empty());
 
-    // The owner's switches go through the RPC; when the answer says the
-    // profile uses its own add-ons, Tivio checks its managed row.
+    // The owner saves through the RPC (the flag left as stored: null);
+    // Tivio checks the managed row after it.
     let me = Actor::User(s.user);
     insert_profile(&s.state.db, s.user, 2, "Lea").await;
     let source = plex_source(&s.state.db, &me, s.user).await;
@@ -1425,30 +1322,7 @@ async fn shared_setup_switches_keep_the_managed_addon_row() {
         .unwrap();
     s.expect_rpc(
         "sync_patch_profile",
-        patch_body(2, "Lea", "#123456", json!(true), None, false, None, false),
-        patched(2, true),
-    )
-    .await;
-    let response = s
-        .send(s.b.post(
-            "/manage/profile/2",
-            &[
-                ("name", "Lea"),
-                ("avatar_color", "#123456"),
-                ("shared", "1"),
-                ("uses_primary_addons", "1"),
-            ],
-        ))
-        .await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    // Switched on: nothing is copied or rebuilt (that would undo the switch).
-    assert!(managed_rows(&s.state.db, s.user, 2).await.is_empty());
-    s.gateway.verify().await;
-    s.gateway.reset().await;
-    mount_catalog(&s.gateway).await;
-    s.expect_rpc(
-        "sync_patch_profile",
-        patch_body(2, "Lea", "#123456", json!(false), None, false, None, false),
+        patch_body(2, "Lea", "#123456", None, false, None, false),
         patched(2, false),
     )
     .await;
@@ -1459,6 +1333,7 @@ async fn shared_setup_switches_keep_the_managed_addon_row() {
                 ("name", "Lea"),
                 ("avatar_color", "#123456"),
                 ("shared", "1"),
+                ("uses_primary_addons", "1"),
             ],
         ))
         .await;
@@ -1693,7 +1568,8 @@ async fn admin_edits_avatar_and_switches_but_cannot_set_pin() {
         html.contains(r#"value="id:avatar_linear_man_purple""#),
         "{html}"
     );
-    assert!(html.contains(r#"name="uses_primary_addons""#), "{html}");
+    // "Add-ons von Profil 1 nutzen" is gone (migration 35).
+    assert!(!html.contains(r#"name="uses_primary_addons""#), "{html}");
     // Plugins were removed: no switch for profile 1's plugins.
     assert!(!html.contains("uses_primary_plugins"), "{html}");
     assert!(!html.contains("Plugins"), "{html}");
@@ -1737,7 +1613,7 @@ async fn admin_edits_avatar_and_switches_but_cannot_set_pin() {
         avatar_columns(&s.state.db, other, 2).await,
         (Some("avatar_linear_man_purple".to_owned()), None)
     );
-    assert_eq!(shared_flags(&s.state.db, other, 2).await, (true, false));
+    assert_eq!(shared_flags(&s.state.db, other, 2).await, (false, false));
     let response = s
         .send(a.post(&format!("{base}/2/pin-zuruecksetzen"), &[]))
         .await;
@@ -2000,16 +1876,7 @@ async fn app_http_avatar_does_not_block_saving() {
     assert!(!html.contains(http_url), "{html}");
     s.expect_rpc(
         "sync_patch_profile",
-        patch_body(
-            2,
-            "Lea neu",
-            "#123456",
-            Value::Null,
-            None,
-            false,
-            None,
-            false,
-        ),
+        patch_body(2, "Lea neu", "#123456", None, false, None, false),
         patched(2, false),
     )
     .await;

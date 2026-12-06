@@ -1885,9 +1885,6 @@ pub struct Profile {
     pub avatar_color_hex: String,
     pub pin_enabled: bool,
     pub stored: bool,
-    /// Profile 2..=6 uses profile 1's add-ons in the apps, so its own
-    /// managed add-on (and with it its Tivio sources) does not reach them.
-    pub uses_primary_addons: bool,
     /// Catalog figure (`public.avatar_catalog.id`), if chosen.
     pub avatar_id: Option<String>,
     /// Own image URL; wins over `avatar_id` in the apps.
@@ -1926,13 +1923,6 @@ impl AvatarChoice {
     }
 }
 
-/// The "shared setup" switch of profiles 2..=6. Tivio has no plugins
-/// (migration 26): `uses_primary_plugins` is always written `false`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SharedSetup {
-    pub uses_primary_addons: bool,
-}
-
 /// One edit of a profile; `None` leaves the part as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileChange {
@@ -1940,8 +1930,6 @@ pub struct ProfileChange {
     /// Valid `#RRGGBB`.
     pub color: String,
     pub avatar: Option<AvatarChoice>,
-    /// Ignored for profile 1, which never uses another profile's setup.
-    pub shared: Option<SharedSetup>,
 }
 
 impl ProfileChange {
@@ -1950,9 +1938,6 @@ impl ProfileChange {
         let mut details = serde_json::json!({ "name": self.name, "avatar_color": self.color });
         if let Some(avatar) = &self.avatar {
             details["avatar"] = avatar.audit_label().into();
-        }
-        if let Some(shared) = self.shared {
-            details["uses_primary_addons"] = shared.uses_primary_addons.into();
         }
         details
     }
@@ -2010,8 +1995,6 @@ pub async fn list_profiles(
     let mut profiles: Vec<Profile> = sqlx::query_as(
         "SELECT profile_index::int2 AS profile_index, name, avatar_color_hex, pin_enabled,
                 true AS stored,
-                (profile_index > 1 AND coalesce(uses_primary_addons, false))
-                    AS uses_primary_addons,
                 nullif(btrim(avatar_id), '') AS avatar_id,
                 nullif(btrim(avatar_url), '') AS avatar_url
            FROM public.profiles
@@ -2031,7 +2014,6 @@ pub async fn list_profiles(
                 avatar_color_hex: DEFAULT_AVATAR_COLOR.to_owned(),
                 pin_enabled: false,
                 stored: false,
-                uses_primary_addons: false,
                 avatar_id: None,
                 avatar_url: None,
             },
@@ -2178,17 +2160,17 @@ pub async fn update_profile(
         .avatar
         .as_ref()
         .map_or((None, None), AvatarChoice::columns);
-    let uses_primary_addons: Option<bool> = sqlx::query_scalar(
+    // "Add-ons von Profil 1 nutzen" is gone (migration 35): always false.
+    let updated: Option<i32> = sqlx::query_scalar(
         "UPDATE public.profiles
             SET name = $3, avatar_color_hex = $4,
                 avatar_id = CASE WHEN $5 THEN $6 ELSE avatar_id END,
                 avatar_url = CASE WHEN $5 THEN $7 ELSE avatar_url END,
-                uses_primary_addons = CASE WHEN profile_index = 1 THEN false
-                                           ELSE coalesce($8, uses_primary_addons) END,
+                uses_primary_addons = false,
                 uses_primary_plugins = false,
                 updated_at = now()
           WHERE user_id = $1 AND profile_index = $2
-         RETURNING uses_primary_addons",
+         RETURNING profile_index",
     )
     .bind(user)
     .bind(i32::from(index))
@@ -2197,19 +2179,16 @@ pub async fn update_profile(
     .bind(change.avatar.is_some())
     .bind(avatar_id)
     .bind(avatar_url)
-    .bind(change.shared.map(|s| s.uses_primary_addons))
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(uses_primary_addons) = uses_primary_addons else {
+    if updated.is_none() {
         return Err(Error::NotFound);
-    };
-    if !uses_primary_addons {
-        let profile = ProfileRef {
-            user_id: user,
-            profile_index: index,
-        };
-        crate::addon_rows::sync_profile_addon_in(&mut tx, public_url, profile).await?;
     }
+    let profile = ProfileRef {
+        user_id: user,
+        profile_index: index,
+    };
+    crate::addon_rows::sync_profile_addon_in(&mut tx, public_url, profile).await?;
     audit(
         &mut *tx,
         actor,

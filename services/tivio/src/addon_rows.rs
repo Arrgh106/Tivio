@@ -31,7 +31,16 @@ fn manifest_url(public_url: &str, key: &str) -> String {
 /// `ROW EXCLUSIVE` before it checks the switch), so a push running now
 /// cannot bring a row back after the caller commits.
 pub async fn delete_foreign_in(conn: &mut PgConnection) -> Result<u64, Error> {
+    // An app push holds the table only briefly; do not hang the save behind
+    // a stuck one. A timeout fails the caller's transaction
+    // ([`is_lock_timeout`]); the setting ends with it.
+    sqlx::query("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut *conn)
+        .await?;
     sqlx::query("LOCK TABLE public.addons IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("SET LOCAL lock_timeout = DEFAULT")
         .execute(&mut *conn)
         .await?;
     let deleted = sqlx::query("DELETE FROM public.addons WHERE managed_by IS DISTINCT FROM $1")
@@ -40,6 +49,15 @@ pub async fn delete_foreign_in(conn: &mut PgConnection) -> Result<u64, Error> {
         .await?
         .rows_affected();
     Ok(deleted)
+}
+
+/// Whether `e` is [`delete_foreign_in`] giving up on the table lock
+/// (`lock_not_available`, SQLSTATE 55P03).
+pub fn is_lock_timeout(e: &Error) -> bool {
+    match e {
+        Error::Db(sqlx::Error::Database(db)) => db.code().as_deref() == Some("55P03"),
+        _ => false,
+    }
 }
 
 /// [`sync_profile_addon_in`] in its own transaction.
@@ -59,15 +77,14 @@ pub async fn sync_profile_addon(
 /// row if it has an assignment, or the right to request while at least one
 /// request service is complete ("needs a row" below):
 /// - needs a row, but has no row or no key: new key, hash stored, row created or
-///   pointed at the new key; a profile that used profile 1's add-ons
-///   (`uses_primary_addons`) first gets a copy of profile 1's unmanaged
-///   add-ons and the switch turned off;
+///   pointed at the new key (since migration 35 a profile no longer uses
+///   profile 1's add-ons, so nothing is copied from there);
 /// - in both cases the managed row ends up enabled at `sort_order` 0, ahead of
 ///   the profile's other add-ons, which are renumbered after it;
 /// - needs no row: row and key are removed.
 ///
 /// Returns the plaintext key only when a new one was made. Whether a
-/// `public.profiles` row exists does not matter, except for the copy step.
+/// `public.profiles` row exists does not matter.
 pub async fn sync_profile_addon_in(
     conn: &mut PgConnection,
     public_url: &str,
@@ -90,18 +107,6 @@ pub async fn sync_profile_addon_in(
 
     // public.addons is keyed by (user_id, profile_id) alone; the managed row
     // does not need a public.profiles row (profile 1 often has none).
-    let uses_primary: Option<bool> = sqlx::query_scalar(
-        "SELECT uses_primary_addons FROM public.profiles
-          WHERE user_id = $1 AND profile_index = $2 FOR UPDATE",
-    )
-    .bind(p.user_id)
-    .bind(i32::from(p.profile_index))
-    .fetch_optional(&mut *conn)
-    .await?;
-    if uses_primary == Some(true) && p.profile_index > 1 {
-        copy_primary_addons(conn, p).await?;
-    }
-
     let has_key: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM tivio.profile_addon_keys
                          WHERE user_id = $1 AND profile_index = $2)",
@@ -219,31 +224,6 @@ async fn remove(conn: &mut PgConnection, p: ProfileRef) -> Result<(), Error> {
         .bind(p.profile_index)
         .execute(&mut *conn)
         .await?;
-    Ok(())
-}
-
-/// Copies profile 1's unmanaged add-ons (URL, name, state, order) into `p`
-/// and turns `uses_primary_addons` off.
-async fn copy_primary_addons(conn: &mut PgConnection, p: ProfileRef) -> Result<(), Error> {
-    sqlx::query(
-        "INSERT INTO public.addons (user_id, profile_id, url, name, enabled, sort_order)
-         SELECT user_id, $2, url, name, enabled, sort_order FROM public.addons
-          WHERE user_id = $1 AND profile_id = 1 AND managed_by IS NULL
-          ORDER BY sort_order
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(p.user_id)
-    .bind(i32::from(p.profile_index))
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query(
-        "UPDATE public.profiles SET uses_primary_addons = false
-          WHERE user_id = $1 AND profile_index = $2",
-    )
-    .bind(p.user_id)
-    .bind(i32::from(p.profile_index))
-    .execute(&mut *conn)
-    .await?;
     Ok(())
 }
 

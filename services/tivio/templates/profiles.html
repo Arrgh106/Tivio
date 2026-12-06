@@ -58,9 +58,6 @@
         <dd class="info-value">{% if p.pin_enabled %}{{ t.pin_on }}{% else %}{{ t.pin_off }}{% endif %}</dd>
       </div>
     </dl>
-    {% if p.primary_addons_warning %}
-    <p role="status" class="alert-warning mt-4 text-sm" data-primary-addons-warning="{{ p.index }}">{{ t.warning_primary_addons }}</p>
-    {% endif %}
 
     <div id="profile-edit-{{ p.index }}" popover class="dialog dialog-wide">
       <h3 class="dialog-title">{{ t.profile_edit_heading }}</h3>
@@ -107,20 +104,6 @@
           <input id="avatar-url-{{ p.index }}" name="avatar_url" type="url" inputmode="url" maxlength="2048" value="{{ p.avatar_url }}" placeholder="https://" aria-label="{{ t.avatar_custom_url }}" class="field-input mt-2">
           <p class="field-hint">{{ t.avatar_custom_url_hint }}</p>
         </fieldset>
-
-        {% if p.index != 1 %}
-        <fieldset class="dialog-section">
-          <legend class="dialog-section-title">{{ t.profile_section_shared }}</legend>
-          <input type="hidden" name="shared" value="1">
-          <label class="switch-field">
-            <span class="min-w-0">
-              <span class="block text-sm font-semibold">{{ t.shared_addons }}</span>
-              <span class="field-hint block">{{ t.shared_addons_hint }}{% if !p.sources.is_empty() %} {{ t.shared_addons_sources_hint }}{% endif %}</span>
-            </span>
-            <input type="checkbox" class="switch" name="uses_primary_addons" value="1"{% if p.uses_primary_addons %} checked{% endif %}>
-          </label>
-        </fieldset>
-        {% endif %}
 
         <div class="dialog-actions">
           <button type="button" class="btn" popovertarget="profile-edit-{{ p.index }}" popovertargetaction="hide">{{ t.cancel }}</button>

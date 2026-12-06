@@ -530,7 +530,6 @@ fn menu_profile(index: i16, name: &str) -> web::active_profile::MenuProfile {
             initial: name[..1].to_owned(),
             image: None,
         },
-        uses_primary_addons: false,
     }
 }
 

@@ -398,6 +398,24 @@ async fn switching_catalogs_on_deletes_the_other_addons_after_a_question() {
         ["Tivio", "Catalog", "Other"]
     );
 
+    // An app's sync holds the table: after the lock timeout nothing is
+    // saved, the answered form comes back with a message.
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE public.addons IN ROW EXCLUSIVE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let (status, busy, _) = send(post(common::browser_form(&html))).await;
+    holder.rollback().await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{busy}");
+    assert!(busy.contains("synchronisiert eine App"), "{busy}");
+    assert!(busy.contains("data-catalogs-confirm"), "{busy}");
+    assert!(!tivio::tivio_settings::enabled(&pool, SERVE_CATALOGS).await);
+    assert_eq!(
+        addon_names(&pool, user).await,
+        ["Tivio", "Catalog", "Other"]
+    );
+
     // The question's own form (the submitted values, confirmed).
     let (status, _, location) = send(post(common::browser_form(&html))).await;
     assert_eq!(status, StatusCode::SEE_OTHER);

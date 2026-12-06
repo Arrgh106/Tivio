@@ -46,10 +46,10 @@ root_tables=$(psql_admin -Atc "select count(*) from information_schema.tables wh
 ok "Root account tables in tivio_private"
 
 # 2. tivio is not exposed through PostgREST.
-if grep -E '^PGRST_DB_SCHEMAS=' "$ROOT/aio/defaults.env" | grep -qw tivio; then
-    fail "tivio is listed in PGRST_DB_SCHEMAS"
+if grep -E '^PGRST_DB_SCHEMAS=' "$ROOT/aio/defaults.env" | grep -qwE 'tivio|tivio_rls'; then
+    fail "tivio or tivio_rls is listed in PGRST_DB_SCHEMAS"
 fi
-ok "tivio not in PGRST_DB_SCHEMAS"
+ok "tivio and tivio_rls not in PGRST_DB_SCHEMAS"
 
 # 2b. Root account: at most one row, a user name without '@'; tivio_app reads
 #     and writes the two Root tables but nothing else in tivio_private.
@@ -603,7 +603,9 @@ BEGIN
        WHERE oid = 'public.sync_restore_account_backup(jsonb,text)'::regprocedure
          AND prosecdef
          AND proconfig = ARRAY['search_path=pg_catalog, public, auth, extensions, pg_temp',
-                               'tivio.skip_profile_defaults=on']) THEN
+                               'tivio.skip_profile_defaults=on',
+                               'tivio.restore_keeps_tivio=on']) THEN
+    -- tivio.restore_keeps_tivio since migration 35.
     RAISE EXCEPTION 'FAIL the account restore lost SECURITY DEFINER, its search_path or skip_profile_defaults';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc AS p, unnest(p.proargnames) AS a(name)
@@ -642,7 +644,8 @@ BEGIN
                     ORDER BY profile_index)
     INTO v_flags
     FROM public.sync_pull_profiles();
-  IF v_flags IS DISTINCT FROM '1:false:false 2:true:false' THEN
+  -- Since migration 35 the add-ons flag is always false too.
+  IF v_flags IS DISTINCT FROM '1:false:false 2:false:false' THEN
     RAISE EXCEPTION 'FAIL the profile flag for plugins is not always false: %', v_flags;
   END IF;
   IF public.get_sync_overview() ? 'plugins'
@@ -1861,8 +1864,11 @@ ok "Sammlungen verteilen"
 #     dropped, updates and deletes find no row), so no other add-on can
 #     come back. Otherwise the apps read and write as before. (Deleting the
 #     other rows when Root switches the catalogs on is the service's job,
-#     tests/web_addons_only_tivio.rs.) tivio_app is not affected;
-#     authenticated reaches only the helper in schema tivio, no table.
+#     tests/web_addons_only_tivio.rs.) tivio_app is not affected; other
+#     roles insert without errors. authenticated reaches only the helper in
+#     schema tivio_rls and nothing in schema tivio. "Add-ons von Profil 1
+#     nutzen" stays false. A backup restore keeps Tivio's managed rows and
+#     per-profile rows (also with the rule on).
 psql_admin -q >/dev/null <<'SQL'
 BEGIN;
 DO $$
@@ -1876,14 +1882,30 @@ BEGIN
             FROM pg_proc WHERE oid = 'tivio.only_tivio_addon()'::regprocedure) THEN
     RAISE EXCEPTION 'FAIL tivio.only_tivio_addon() is not STABLE SECURITY DEFINER with a fixed search_path';
   END IF;
-  IF (SELECT string_agg(p.proname, ' ' ORDER BY p.proname) FROM pg_proc p
-       WHERE p.pronamespace = 'tivio'::regnamespace
-         AND has_function_privilege('authenticated', p.oid, 'EXECUTE'))
-     IS DISTINCT FROM 'only_tivio_addon' THEN
-    RAISE EXCEPTION 'FAIL authenticated may execute other tivio functions than only_tivio_addon';
+  IF has_schema_privilege('authenticated', 'tivio', 'USAGE')
+     OR has_schema_privilege('anon', 'tivio_rls', 'USAGE') THEN
+    RAISE EXCEPTION 'FAIL schema tivio open to authenticated or tivio_rls to anon';
   END IF;
-  IF has_function_privilege('anon', 'tivio.only_tivio_addon()', 'EXECUTE') THEN
-    RAISE EXCEPTION 'FAIL anon may execute tivio.only_tivio_addon()';
+  IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'tivio'::regnamespace
+               AND has_function_privilege('authenticated', p.oid, 'EXECUTE')) THEN
+    RAISE EXCEPTION 'FAIL authenticated may execute a function in schema tivio';
+  END IF;
+  IF (SELECT string_agg(p.proname, ' ' ORDER BY p.proname) FROM pg_proc p
+       WHERE p.pronamespace = 'tivio_rls'::regnamespace)
+     IS DISTINCT FROM 'only_tivio_addon' THEN
+    RAISE EXCEPTION 'FAIL schema tivio_rls holds more than only_tivio_addon';
+  END IF;
+  IF NOT has_function_privilege('authenticated', 'tivio_rls.only_tivio_addon()', 'EXECUTE')
+     OR has_function_privilege('anon', 'tivio_rls.only_tivio_addon()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL tivio_rls.only_tivio_addon() grants';
+  END IF;
+  IF NOT (SELECT prosecdef FROM pg_proc WHERE oid = 'tivio.drop_app_addon_insert()'::regprocedure) THEN
+    RAISE EXCEPTION 'FAIL tivio.drop_app_addon_insert() is not SECURITY DEFINER';
+  END IF;
+  IF NOT ((SELECT proconfig FROM pg_proc
+            WHERE oid = 'public.sync_restore_account_backup(jsonb,text)'::regprocedure)
+           @> ARRAY['tivio.restore_keeps_tivio=on']) THEN
+    RAISE EXCEPTION 'FAIL sync_restore_account_backup does not keep Tivio''s rows';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'tivio'::regnamespace
                AND c.relkind IN ('r', 'v', 'm', 'S', 'p')
@@ -1911,11 +1933,43 @@ GRANT EXECUTE ON FUNCTION pg_temp.app_sees() TO authenticated;
 
 SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000d5', true);
 
+-- "Add-ons von Profil 1 nutzen" stays false, whoever writes it.
+INSERT INTO public.profiles (user_id, profile_index, name, uses_primary_addons)
+VALUES ('00000000-0000-0000-0000-0000000000d5', 2, 'Zwei', true);
+UPDATE public.profiles SET uses_primary_addons = true
+ WHERE user_id = '00000000-0000-0000-0000-0000000000d5';
+-- Without the default add-ons the new profile got.
+DELETE FROM public.addons WHERE user_id = '00000000-0000-0000-0000-0000000000d5' AND profile_id = 2;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.profiles WHERE uses_primary_addons) THEN
+    RAISE EXCEPTION 'FAIL uses_primary_addons became true';
+  END IF;
+END $$;
+
+-- Rule off: other roles insert as before (the trigger needs no rights).
+SET LOCAL ROLE service_role;
+INSERT INTO public.addons (user_id, profile_id, url, name, sort_order)
+VALUES ('00000000-0000-0000-0000-0000000000d5', 5, 'https://sr/manifest.json', 'SR', 0);
+RESET ROLE;
+SET LOCAL ROLE postgres;
+INSERT INTO public.addons (user_id, profile_id, url, name, sort_order)
+VALUES ('00000000-0000-0000-0000-0000000000d5', 5, 'https://pg/manifest.json', 'PG', 1);
+RESET ROLE;
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM public.addons WHERE profile_id = 5
+        AND user_id = '00000000-0000-0000-0000-0000000000d5') <> 2 THEN
+    RAISE EXCEPTION 'FAIL rule off: service_role or postgres insert missing';
+  END IF;
+  DELETE FROM public.addons WHERE profile_id = 5 AND user_id = '00000000-0000-0000-0000-0000000000d5';
+END $$;
+
 -- No switch row: the app sees all rows.
 SET LOCAL ROLE authenticated;
 DO $$
 BEGIN
-  IF tivio.only_tivio_addon() THEN
+  IF tivio_rls.only_tivio_addon() THEN
     RAISE EXCEPTION 'FAIL only_tivio_addon() is on without the switches';
   END IF;
   IF pg_temp.app_sees() <> 'Tivio Cinemeta Other' THEN
@@ -1942,7 +1996,7 @@ DO $$
 DECLARE
   n integer;
 BEGIN
-  IF NOT tivio.only_tivio_addon() THEN
+  IF NOT tivio_rls.only_tivio_addon() THEN
     RAISE EXCEPTION 'FAIL only_tivio_addon() is off with both switches on';
   END IF;
   IF pg_temp.app_sees() <> 'Tivio' THEN
@@ -1999,6 +2053,18 @@ BEGIN
   END IF;
 END $$;
 
+-- Rule on: other roles insert without an error; another add-on is dropped.
+SET LOCAL ROLE service_role;
+INSERT INTO public.addons (user_id, profile_id, url, name, sort_order)
+VALUES ('00000000-0000-0000-0000-0000000000d5', 5, 'https://sr/manifest.json', 'SR', 0);
+RESET ROLE;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.addons WHERE url = 'https://sr/manifest.json') THEN
+    RAISE EXCEPTION 'FAIL catalogs on: a service_role insert brought another add-on back';
+  END IF;
+END $$;
+
 -- tivio_app is not filtered and still writes.
 SET LOCAL ROLE tivio_app;
 DO $$
@@ -2039,6 +2105,81 @@ BEGIN
   END IF;
 END $$;
 RESET ROLE;
+
+UPDATE tivio.tivio_settings SET value = 'true' WHERE name = 'serve_catalogs';
+-- A backup restore with the rule on keeps the managed row, the add-on key
+-- and the request right of a profile the backup has; the backup's other
+-- add-ons stay out. Profile 2 is in the backup (created above).
+INSERT INTO tivio.profile_addon_keys (user_id, profile_index, key_hash)
+VALUES ('00000000-0000-0000-0000-0000000000d5', 1, 'hash-d5-1');
+INSERT INTO tivio.profile_request_rights (user_id, profile_index)
+VALUES ('00000000-0000-0000-0000-0000000000d5', 2);
+SET LOCAL ROLE authenticated;
+DO $$
+DECLARE
+  v_backup jsonb;
+BEGIN
+  v_backup := public.sync_export_account_backup();
+  v_backup := jsonb_set(v_backup, '{data,addons}', (v_backup->'data'->'addons')
+    || '[{"profile_id":1,"url":"https://aus-sicherung/manifest.json","name":"Sicherung","sort_order":5}]');
+  PERFORM public.sync_restore_account_backup(v_backup, 'replace');
+END $$;
+RESET ROLE;
+DO $$
+BEGIN
+  IF (SELECT string_agg(name, ' ' ORDER BY sort_order) FROM public.addons
+       WHERE user_id = '00000000-0000-0000-0000-0000000000d5') IS DISTINCT FROM 'Tivio' THEN
+    RAISE EXCEPTION 'FAIL restore with the rule on: %', (SELECT string_agg(name || ':' || coalesce(managed_by, '-'), ' ')
+      FROM public.addons WHERE user_id = '00000000-0000-0000-0000-0000000000d5');
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM tivio.profile_addon_keys WHERE key_hash = 'hash-d5-1')
+     OR NOT EXISTS (SELECT 1 FROM tivio.profile_request_rights
+                     WHERE user_id = '00000000-0000-0000-0000-0000000000d5' AND profile_index = 2) THEN
+    RAISE EXCEPTION 'FAIL restore lost Tivio''s per-profile rows';
+  END IF;
+END $$;
+
+-- A restore with the rule off brings the backup's add-ons back, next to the
+-- kept managed row (no conflict with the backup's copy of its URL), Tivio
+-- first; a profile the backup lacks loses Tivio's rows.
+UPDATE tivio.tivio_settings SET value = 'false' WHERE name = 'serve_catalogs';
+INSERT INTO tivio.profile_request_rights (user_id, profile_index)
+VALUES ('00000000-0000-0000-0000-0000000000d5', 3);
+SET LOCAL ROLE authenticated;
+DO $$
+DECLARE
+  v_backup jsonb;
+BEGIN
+  v_backup := public.sync_export_account_backup();
+  v_backup := jsonb_set(v_backup, '{data,addons}', (v_backup->'data'->'addons')
+    || '[{"profile_id":1,"url":"https://aus-sicherung/manifest.json","name":"Sicherung","sort_order":0}]');
+  PERFORM public.sync_restore_account_backup(v_backup, 'replace');
+END $$;
+RESET ROLE;
+DO $$
+BEGIN
+  IF (SELECT string_agg(name || ':' || coalesce(managed_by, '-') || ':' || sort_order, ' ' ORDER BY sort_order)
+        FROM public.addons WHERE user_id = '00000000-0000-0000-0000-0000000000d5')
+     IS DISTINCT FROM 'Tivio:tivio:0 Sicherung:-:1' THEN
+    RAISE EXCEPTION 'FAIL restore with the rule off: %', (SELECT string_agg(name || ':' || coalesce(managed_by, '-') || ':' || sort_order, ' ')
+      FROM public.addons WHERE user_id = '00000000-0000-0000-0000-0000000000d5');
+  END IF;
+  IF EXISTS (SELECT 1 FROM tivio.profile_request_rights
+              WHERE user_id = '00000000-0000-0000-0000-0000000000d5' AND profile_index = 3) THEN
+    RAISE EXCEPTION 'FAIL restore kept Tivio''s rows of a profile the backup lacks';
+  END IF;
+  DELETE FROM public.addons WHERE url = 'https://aus-sicherung/manifest.json';
+END $$;
+-- Outside a restore, deleting a profile still removes Tivio's rows of it.
+DELETE FROM public.profiles
+ WHERE user_id = '00000000-0000-0000-0000-0000000000d5' AND profile_index = 2;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM tivio.profile_request_rights
+              WHERE user_id = '00000000-0000-0000-0000-0000000000d5' AND profile_index = 2) THEN
+    RAISE EXCEPTION 'FAIL deleting a profile kept Tivio''s rows of it';
+  END IF;
+END $$;
 ROLLBACK;
 SQL
 ok "Nur das Tivio-Add-on"

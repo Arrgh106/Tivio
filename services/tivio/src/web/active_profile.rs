@@ -87,8 +87,6 @@ pub struct MenuProfile {
     /// Display name: the stored one, or "Profil n".
     pub name: String,
     pub avatar: Avatar,
-    /// Uses profile 1's add-ons in the apps (for the sidebar's add-on count).
-    pub uses_primary_addons: bool,
 }
 
 /// The signed-in account's own profiles (never another account's), from the
@@ -124,7 +122,6 @@ pub async fn load(state: &AppState, actor: &Actor, t: &Texts) -> Vec<MenuProfile
                     &catalog,
                 ),
                 name,
-                uses_primary_addons: p.uses_primary_addons,
             }
         })
         .collect()
@@ -283,7 +280,6 @@ mod tests {
                 initial: "P".to_owned(),
                 image: None,
             },
-            uses_primary_addons: false,
         }
     }
 

@@ -8,8 +8,8 @@
 //! account gets `404`) and only for existing accounts.
 //!
 //! The edit dialog follows the Nuvio dashboard: name and colour, avatar
-//! (initials, catalog figure or own image URL) and, for profiles 2–6, the
-//! shared setup. The owner writes through the dashboard's RPCs as the
+//! (initials, catalog figure or own image URL); the shared setup ("Add-ons
+//! von Profil 1 nutzen") is gone since migration 35. The owner writes through the dashboard's RPCs as the
 //! signed-in user (R28): `sync_patch_profile`, and `set_profile_pin`,
 //! `clear_profile_pin`, `clear_profile_pin_with_account_password` for the
 //! PIN. The super-admin edits another account's profiles in the database
@@ -38,7 +38,7 @@ use crate::AppState;
 use crate::avatars::{self, Catalog, Figure};
 use crate::db::{
     self, AvatarChoice, MAX_PROFILES, Profile, ProfileChange, ProfileRef, ProfileSourceName,
-    SharedSetup, SourceType, UserId,
+    SourceType, UserId,
 };
 use crate::i18n::{Lang, Texts};
 use crate::session::{RootSession, SessionData, UserSession};
@@ -261,10 +261,6 @@ struct ProfileView {
     avatar_unusable: bool,
     pin_enabled: bool,
     sources: Vec<SourceTag>,
-    uses_primary_addons: bool,
-    /// Has Tivio sources but uses profile 1's add-ons in the app: its
-    /// managed add-on, and so its streams, do not reach the app.
-    primary_addons_warning: bool,
     /// The source preselected in "Einstellungen kopieren": profile 1, for
     /// profile 1 the first other one.
     copy_default: i16,
@@ -383,8 +379,6 @@ fn views(
                 avatar_url,
                 avatar_unusable,
                 pin_enabled: p.pin_enabled,
-                uses_primary_addons: p.uses_primary_addons,
-                primary_addons_warning: p.uses_primary_addons && !sources.is_empty(),
                 copy_default: if p.profile_index == 1 { first_other } else { 1 },
                 copy_heading: t.copy_heading.replace("{name}", &name),
                 copy_overwrite: t.copy_overwrite.replace("{name}", &name),
@@ -625,12 +619,6 @@ pub struct ProfileForm {
     avatar: Option<String>,
     #[serde(default)]
     avatar_url: String,
-    /// Present when the form shows the shared-setup switch; only then does
-    /// a missing switch mean "off".
-    #[serde(default)]
-    shared: Option<String>,
-    #[serde(default)]
-    uses_primary_addons: Option<String>,
 }
 
 impl ProfileForm {
@@ -647,13 +635,12 @@ impl ProfileForm {
         Ok((name.to_owned(), color))
     }
 
-    /// The whole edit of profile `index`; a catalog id must be in the
-    /// current catalog, an own URL plain `https://`.
+    /// The whole edit of a profile; a catalog id must be in the current
+    /// catalog, an own URL plain `https://`.
     async fn change(
         &self,
         state: &AppState,
         t: &'static Texts,
-        index: i16,
     ) -> Result<ProfileChange, &'static str> {
         let (name, color) = self.validate(t)?;
         let avatar = match self.avatar.as_deref().map(str::trim) {
@@ -669,14 +656,10 @@ impl ProfileForm {
                 Some(AvatarChoice::Catalog(figure.id.clone()))
             }
         };
-        let shared = (index > 1 && self.shared.is_some()).then(|| SharedSetup {
-            uses_primary_addons: self.uses_primary_addons.is_some(),
-        });
         Ok(ProfileChange {
             name,
             color,
             avatar,
-            shared,
         })
     }
 }
@@ -732,7 +715,7 @@ pub async fn update(
     Form(form): Form<ProfileForm>,
 ) -> Response {
     let t = lang.texts();
-    let change = match form.change(&state, t, index).await {
+    let change = match form.change(&state, t).await {
         Ok(change) => change,
         Err(message) => {
             return profiles_page(
@@ -865,7 +848,8 @@ async fn update_own(
         "p_profile_id": index,
         "p_name": change.name,
         "p_avatar_color_hex": change.color,
-        "p_uses_primary_addons": change.shared.map(|s| s.uses_primary_addons),
+        // "Add-ons von Profil 1 nutzen" is gone (migration 35: always false).
+        "p_uses_primary_addons": null,
         // Tivio has no plugins (migration 26): left as stored (a trigger keeps
         // it false), so the RPC still sees a change of nothing as one.
         "p_uses_primary_plugins": null,
@@ -886,13 +870,8 @@ async fn update_own(
         Ok(answer) => answer,
         Err(e) => return rpc_failure(state, lang, scope, api, e, None).await,
     };
-    let own_addons = answer
-        .as_array()
-        .and_then(|rows| rows.first())
-        .and_then(|row| row.get("uses_primary_addons"))
-        .and_then(serde_json::Value::as_bool)
-        == Some(false);
-    if own_addons {
+    let patched = answer.as_array().is_some_and(|rows| !rows.is_empty());
+    if patched {
         let profile = ProfileRef {
             user_id: scope.target,
             profile_index: index,
