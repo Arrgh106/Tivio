@@ -29,9 +29,18 @@ const NEGATIVE_TTL: Duration = Duration::from_secs(24 * 3600);
 /// A failed metadata lookup is not retried for this long, so a page does not
 /// wait for an unreachable TMDB on every load.
 const FAILURE_TTL: Duration = Duration::from_secs(120);
-/// Concurrent TMDB requests of this client, all lookups together (TMDB
-/// allows ~50/s).
-const MAX_CONCURRENT: usize = 8;
+/// Concurrent TMDB requests of the interactive lookups (streams, infos,
+/// subtitles, search): their own slots, so they never wait behind a
+/// catalog build.
+const INTERACTIVE_SLOTS: usize = 4;
+/// Concurrent TMDB requests of the bulk work (catalog rows, collection
+/// folders, the lists of the admin pages).
+const BULK_SLOTS: usize = 6;
+/// TMDB requests per second of this client, all lanes together (TMDB
+/// allows about 50).
+const REQUESTS_PER_SEC: u32 = 40;
+/// Requests that may go out at once before the pacing starts.
+const PACER_BURST: u32 = 8;
 /// Longest wait before asking again after TMDB's `429`.
 const RATE_LIMIT_WAIT: Duration = Duration::from_secs(2);
 const IMAGE_BASE: &str = "https://image.tmdb.org/t/p/w185";
@@ -132,7 +141,18 @@ pub struct Tmdb {
     /// One lock per metadata lookup in flight: concurrent requests for the
     /// same title wait for the first one and then read its cached result.
     in_flight: Mutex<HashMap<MetaKey, Arc<tokio::sync::Mutex<()>>>>,
-    permits: tokio::sync::Semaphore,
+    interactive: tokio::sync::Semaphore,
+    bulk: tokio::sync::Semaphore,
+    /// The pacer's next free send time (a GCRA "theoretical arrival time").
+    pacer: Mutex<Instant>,
+}
+
+/// Which slots a request takes (see [`INTERACTIVE_SLOTS`], [`BULK_SLOTS`]);
+/// both are paced together ([`REQUESTS_PER_SEC`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lane {
+    Interactive,
+    Bulk,
 }
 
 impl std::fmt::Debug for Tmdb {
@@ -277,7 +297,9 @@ impl Tmdb {
             cache: Mutex::new(TtlCache::new(MAX_ENTRIES)),
             meta_cache: Mutex::new(TtlCache::new(MAX_ENTRIES)),
             in_flight: Mutex::new(HashMap::new()),
-            permits: tokio::sync::Semaphore::new(MAX_CONCURRENT),
+            interactive: tokio::sync::Semaphore::new(INTERACTIVE_SLOTS),
+            bulk: tokio::sync::Semaphore::new(BULK_SLOTS),
+            pacer: Mutex::new(Instant::now()),
         }
     }
 
@@ -389,7 +411,7 @@ impl Tmdb {
             if let Some(hit) = self.cached_meta(id, kind, language) {
                 hit
             } else {
-                // The request itself waits for a slot (see `get_json`).
+                // The request itself waits for a slot (see `get_json_in`).
                 let (value, ttl) = match self.fetch_meta(api_key, id, kind, language).await {
                     Ok(Some(meta)) => (Some(meta), Some(POSITIVE_TTL)),
                     Ok(None) => (None, Some(NEGATIVE_TTL)),
@@ -475,20 +497,35 @@ impl Tmdb {
 
     /// GET `segments` with `query` and the API key: `Ok(Some(body))` on
     /// success, `Ok(None)` on 404, otherwise the failure (logged without the
-    /// URL, which carries the key). Every request of this client waits for
-    /// one of [`MAX_CONCURRENT`] slots, so a cold home screen cannot fire
-    /// hundreds at once. TMDB's `429` is asked once more after its
-    /// `Retry-After` (at most [`RATE_LIMIT_WAIT`], without holding a slot);
-    /// a second `429` is a failure ([`Failure::Failed`]), never "unknown".
+    /// URL, which carries the key). An interactive request; see
+    /// [`Tmdb::get_json_in`].
     pub(crate) async fn get_json<T: serde::de::DeserializeOwned>(
         &self,
         segments: &[&str],
         query: &[(&str, &str)],
         api_key: &str,
     ) -> Result<Option<T>, Failure> {
+        self.get_json_in(Lane::Interactive, segments, query, api_key)
+            .await
+    }
+
+    /// [`Tmdb::get_json`] in `lane`: every request waits for one of the
+    /// lane's slots and for the pacer ([`REQUESTS_PER_SEC`] for the whole
+    /// client), so a cold home screen cannot exceed TMDB's limit. A slot is
+    /// held for one HTTP request only, never while waiting for another one.
+    /// TMDB's `429` is asked once more after its `Retry-After` (at most
+    /// [`RATE_LIMIT_WAIT`], without holding a slot); a second `429` is a
+    /// failure ([`Failure::Failed`]), never "unknown".
+    pub(crate) async fn get_json_in<T: serde::de::DeserializeOwned>(
+        &self,
+        lane: Lane,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        api_key: &str,
+    ) -> Result<Option<T>, Failure> {
         let mut retried = false;
         loop {
-            match self.get_json_once(segments, query, api_key).await {
+            match self.get_json_once(lane, segments, query, api_key).await {
                 Err(Attempt::RateLimited(wait)) if !retried => {
                     retried = true;
                     tokio::time::sleep(wait).await;
@@ -503,17 +540,40 @@ impl Tmdb {
         }
     }
 
+    /// Waits until the pacer lets one more request go.
+    async fn pace(&self) {
+        let interval = Duration::from_secs(1) / REQUESTS_PER_SEC;
+        let wait = {
+            let mut next = self.pacer.lock().unwrap();
+            let now = Instant::now();
+            let start = (*next).max(now);
+            *next = start + interval;
+            // Up to `PACER_BURST` requests go out without waiting.
+            start
+                .saturating_duration_since(now)
+                .saturating_sub(interval * PACER_BURST)
+        };
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+    }
+
     async fn get_json_once<T: serde::de::DeserializeOwned>(
         &self,
+        lane: Lane,
         segments: &[&str],
         query: &[(&str, &str)],
         api_key: &str,
     ) -> Result<Option<T>, Attempt> {
-        let _permit = self
-            .permits
+        let slots = match lane {
+            Lane::Interactive => &self.interactive,
+            Lane::Bulk => &self.bulk,
+        };
+        let _slot = slots
             .acquire()
             .await
             .map_err(|_| Attempt::Failed(Failure::Failed))?;
+        self.pace().await;
         let mut url = self.base.clone();
         url.set_query(None);
         url.path_segments_mut()
@@ -624,7 +684,6 @@ impl Tmdb {
             .collect();
         let languages = format!("{lang},en,null");
         let id = tmdb.to_string();
-        let _permit = self.permits.acquire().await.ok()?;
         let body: LogosAnswer = self
             .get_json(
                 &["3", "tv", &id, "images"],
@@ -654,7 +713,6 @@ impl Tmdb {
             air_date: Option<String>,
         }
         let (id, season) = (tmdb.to_string(), season.to_string());
-        let _permit = self.permits.acquire().await.ok()?;
         let body: Option<Season> = self
             .get_json(&["3", "tv", &id, "season", &season], &[], key)
             .await

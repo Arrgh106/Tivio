@@ -842,7 +842,7 @@ async fn page_cache_follows_row_template() {
 }
 
 #[tokio::test]
-async fn page_with_failed_id_lookup_is_not_cached() {
+async fn page_with_failed_id_lookup_is_kept_briefly() {
     let _lock = LOCK.lock().await;
     let tmdb = MockServer::start().await;
     mount_pages(&tmdb, "/3/movie/popular", 1..=5).await;
@@ -853,30 +853,124 @@ async fn page_with_failed_id_lookup_is_not_cached() {
         .mount(&tmdb)
         .await;
     mount_ids(&tmdb, false).await;
-    let Some(s) = setup("page_with_failed_id_lookup_is_not_cached", &tmdb).await else {
+    let Some(s) = setup("page_with_failed_id_lookup_is_kept_briefly", &tmdb).await else {
+        return;
+    };
+    let state = state_for("page_with_failed_id_lookup_is_kept_briefly", &tmdb).await;
+    let rows = tivio::catalog::rows(&s.pool).await.unwrap();
+    let row = rows.iter().find(|r| r.id == "movie-popular").unwrap();
+    let now = std::time::Instant::now();
+    let at = |secs: u64| now + std::time::Duration::from_secs(secs);
+    let first = tivio::catalog::page_at(&state, row, 0, None, "de-DE", now).await;
+    assert_eq!(first["metas"][0]["id"], "tmdb:7000001", "{first}");
+    let asked = tmdb.received_requests().await.unwrap().len();
+    // Kept for a minute (no TMDB request), then built again.
+    let again = tivio::catalog::page_at(&state, row, 0, None, "de-DE", at(30)).await;
+    assert_eq!(again, first);
+    assert_eq!(tmdb.received_requests().await.unwrap().len(), asked);
+    let later = tivio::catalog::page_at(&state, row, 0, None, "de-DE", at(61)).await;
+    assert_eq!(later["metas"][0]["id"], "tt7000001", "{later}");
+    // Complete now: kept for hours.
+    let asked = tmdb.received_requests().await.unwrap().len();
+    let kept = tivio::catalog::page_at(&state, row, 0, None, "de-DE", at(3600)).await;
+    assert_eq!(kept, later);
+    assert_eq!(tmdb.received_requests().await.unwrap().len(), asked);
+}
+
+/// A cold row asks TMDB only for what its first page needs (five TMDB
+/// pages); the next page extends the same list.
+#[tokio::test]
+async fn first_page_asks_only_five_tmdb_pages() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    mount_pages(&tmdb, "/3/movie/popular", 1..=30).await;
+    mount_ids(&tmdb, false).await;
+    let Some(s) = setup("first_page_asks_only_five_tmdb_pages", &tmdb).await else {
         return;
     };
     let (_, first) = get(&s.app, row_uri(&s, "movie-popular", "")).await;
-    assert_eq!(first["metas"][0]["id"], "tmdb:7000001", "{first}");
-    let asked = count(tmdb.received_requests().await.unwrap(), "/3/movie/popular");
-    // The list is kept, the page is not: its ids are asked again.
-    let (_, second) = get(&s.app, row_uri(&s, "movie-popular", "")).await;
-    assert_eq!(second["metas"][0]["id"], "tt7000001", "{second}");
+    assert_eq!(first["metas"].as_array().unwrap().len(), 100);
+    let reqs = tmdb.received_requests().await.unwrap();
+    assert_eq!(count(reqs.clone(), "/3/movie/popular"), 5);
+    let lookups = reqs
+        .iter()
+        .filter(|r| r.url.path().ends_with("/external_ids"))
+        .count();
+    assert_eq!(lookups, 100);
+    let (_, second) = get(&s.app, row_uri(&s, "movie-popular", "skip=100")).await;
+    assert_eq!(second["metas"][0]["id"], "tt7000101");
     assert_eq!(
         count(tmdb.received_requests().await.unwrap(), "/3/movie/popular"),
-        asked
+        10
     );
-    let lookups = || async {
+}
+
+/// A list cut short by a TMDB failure is kept as far as it got, and the
+/// failure is remembered: the next requests do not ask TMDB again.
+#[tokio::test]
+async fn cut_short_list_is_recorded() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    mount_pages(&tmdb, "/3/movie/top_rated", 1..=5).await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/top_rated"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&tmdb)
+        .await;
+    mount_ids(&tmdb, false).await;
+    let Some(s) = setup("cut_short_list_is_recorded", &tmdb).await else {
+        return;
+    };
+    let (_, first) = get(&s.app, row_uri(&s, "movie-top-rated", "")).await;
+    assert_eq!(first["metas"].as_array().unwrap().len(), 100);
+    for _ in 0..3 {
+        let (status, body) = get(&s.app, row_uri(&s, "movie-top-rated", "skip=100")).await;
+        assert_eq!((status, body), (StatusCode::OK, json!({"metas": []})));
+    }
+    // Pages 1-5, then one failed chunk (pages 6-10 at once), and no more.
+    assert_eq!(
         count(
             tmdb.received_requests().await.unwrap(),
-            "/3/movie/7000001/external_ids",
-        )
+            "/3/movie/top_rated"
+        ),
+        10
+    );
+    let (_, again) = get(&s.app, row_uri(&s, "movie-top-rated", "")).await;
+    assert_eq!(again, first);
+}
+
+/// Switching the catalogs on warms every enabled row up: afterwards the
+/// first pages are answered without asking TMDB.
+#[tokio::test]
+async fn warm_up_builds_first_pages() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    for p in [
+        "/3/trending/movie/week",
+        "/3/movie/popular",
+        "/3/movie/now_playing",
+        "/3/movie/upcoming",
+        "/3/movie/top_rated",
+    ] {
+        mount_pages(&tmdb, p, 1..=5).await;
+    }
+    mount_ids(&tmdb, false).await;
+    let Some(s) = setup("warm_up_builds_first_pages", &tmdb).await else {
+        return;
     };
-    assert_eq!(lookups().await, 2);
-    // Complete now: kept.
-    let (_, third) = get(&s.app, row_uri(&s, "movie-popular", "")).await;
-    assert_eq!(third, second);
-    assert_eq!(lookups().await, 2);
+    sqlx::query("UPDATE tivio.catalog_rows SET enabled = (kind = 'movie')")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let state = state_for("warm_up_builds_first_pages", &tmdb).await;
+    tivio::catalog::warm_up(state).await;
+    let before = tmdb.received_requests().await.unwrap().len();
+    assert!(before >= 25, "{before}");
+    for row in ["movie-trending", "movie-popular", "movie-top-rated"] {
+        let (_, body) = get(&s.app, row_uri(&s, row, "")).await;
+        assert_eq!(body["metas"].as_array().unwrap().len(), 100, "{row}");
+    }
+    assert_eq!(tmdb.received_requests().await.unwrap().len(), before);
 }
 
 /// TMDB slow: the manifest waits at most about two seconds for the genre

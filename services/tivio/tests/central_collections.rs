@@ -687,6 +687,8 @@ async fn folder_looks_up_only_titles_it_can_keep() {
         .iter()
         .filter(|r| r.url.path().ends_with("/external_ids"))
         .count();
-    assert_eq!(lookups, 302);
+    // 300 titles, plus a few that may give way to the 2 excluded ones in
+    // the last chunk (not the ~100 of a whole further chunk).
+    assert!((302..=304).contains(&lookups), "{lookups}");
     clear(&s.pool).await;
 }

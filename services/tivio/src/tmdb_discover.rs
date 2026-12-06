@@ -21,7 +21,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 
 use crate::AppState;
-use crate::tmdb::{Failure, TtlCache};
+use crate::tmdb::{Failure, Lane, TtlCache};
 
 pub(crate) const POSTER_BASE: &str = "https://image.tmdb.org/t/p/w500";
 pub(crate) const BACKGROUND_BASE: &str = "https://image.tmdb.org/t/p/w1280";
@@ -334,9 +334,22 @@ fn fits(kind: Kind, source: &Source) -> bool {
     )
 }
 
-/// One page (20 titles) of a source. Titles without a name are left out.
+/// One page (20 titles) of a source, as bulk work (catalog rows, folders;
+/// see [`crate::tmdb::Lane`]). Titles without a name are left out.
 pub async fn list(
     state: &AppState,
+    kind: Kind,
+    source: &Source,
+    page: u32,
+    lang: &str,
+) -> Result<Vec<Item>, TmdbError> {
+    list_in(state, Lane::Bulk, kind, source, page, lang).await
+}
+
+/// [`list`] in `lane`.
+pub(crate) async fn list_in(
+    state: &AppState,
+    lane: Lane,
     kind: Kind,
     source: &Source,
     page: u32,
@@ -355,7 +368,7 @@ pub async fn list(
     query.extend(extra.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     let body: Page = state
         .tmdb
-        .get_json(&path, &query, &key)
+        .get_json_in(lane, &path, &query, &key)
         .await?
         .ok_or(TmdbError::NotFound)?;
     Ok(body
@@ -389,7 +402,7 @@ pub(crate) async fn item_of_stremio_id(
         }
         let raw: Option<Raw> = state
             .tmdb
-            .get_json(&["3", kind.tmdb_path(), tmdb], &query, &key)
+            .get_json_in(Lane::Bulk, &["3", kind.tmdb_path(), tmdb], &query, &key)
             .await?;
         return Ok(raw.and_then(|r| r.into_item(kind)));
     }
@@ -401,7 +414,7 @@ pub(crate) async fn item_of_stremio_id(
     let query = [("language", lang), ("external_source", "imdb_id")];
     let found: Option<Found> = state
         .tmdb
-        .get_json(&["3", "find", id], &query, &key)
+        .get_json_in(Lane::Bulk, &["3", "find", id], &query, &key)
         .await?;
     Ok(found.and_then(|f| {
         let results = match kind {
@@ -488,7 +501,8 @@ pub fn expire_list_caches() {
 /// The genre names of a kind for the manifest, waiting at most `wait`: the
 /// current list when TMDB answers in time, else the last list it gave
 /// (`None`: never known). A slow request goes on in the background and
-/// fills the cache for the next manifest.
+/// fills the cache for the next manifest; concurrent manifests share it
+/// ([`genres`] is single-flight per kind and language).
 pub async fn genre_names_within(
     state: &AppState,
     kind: Kind,
@@ -509,6 +523,19 @@ pub async fn genre_names_within(
             .and_then(|m| m.get(&(kind, lang.to_owned())).cloned()),
     };
     list.map(|l| l.into_iter().map(|(_, name)| name).collect())
+}
+
+/// [`genres`], else the last list TMDB gave for the kind and language
+/// (`None`: none known).
+pub async fn known_genres(state: &AppState, kind: Kind, lang: &str) -> Option<GenreList> {
+    match genres(state, kind, lang).await {
+        Ok(list) => Some(list),
+        Err(_) => LAST_GENRES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|m| m.get(&(kind, lang.to_owned())).cloned()),
+    }
 }
 
 /// The genres of a kind in `lang`, cached for a day (only answers); a
@@ -532,11 +559,17 @@ pub async fn genres(
     if let Some(known) = cached_or_failed(&GENRES, &GENRE_FAILURES, &cache_key, Instant::now()) {
         return known;
     }
+    // One request per list at a time; the others read its result.
+    let _flight = crate::flight::single_flight(format!("genres:{kind:?}:{lang}")).await;
+    if let Some(known) = cached_or_failed(&GENRES, &GENRE_FAILURES, &cache_key, Instant::now()) {
+        return known;
+    }
     let fetched = async {
         let key = api_key(state).await?;
         let body: Genres = state
             .tmdb
-            .get_json(
+            .get_json_in(
+                Lane::Bulk,
                 &["3", "genre", kind.tmdb_path(), "list"],
                 &[("language", lang)],
                 &key,
@@ -589,7 +622,8 @@ pub async fn search_keywords(state: &AppState, q: &str) -> Result<Vec<(u64, Stri
     let key = api_key(state).await?;
     let body: Keywords = state
         .tmdb
-        .get_json(
+        .get_json_in(
+            Lane::Bulk,
             &["3", "search", "keyword"],
             &[("query", q), ("page", "1")],
             &key,
@@ -670,7 +704,13 @@ async fn store(state: &AppState, kind: Kind, tmdb: i64, ids: &Ids) {
 /// "no IMDb id" too, but keeps what `old` (the stored row) already knew: a
 /// title TMDB no longer finds does not lose its known IMDb or TVDB id. A
 /// rejected key or an unreachable TMDB is not stored.
-async fn fetch_ids(state: &AppState, kind: Kind, tmdb: i64, old: Option<&Ids>) -> Option<Ids> {
+async fn fetch_ids(
+    state: &AppState,
+    lane: Lane,
+    kind: Kind,
+    tmdb: i64,
+    old: Option<&Ids>,
+) -> Option<Ids> {
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct External {
@@ -681,7 +721,12 @@ async fn fetch_ids(state: &AppState, kind: Kind, tmdb: i64, old: Option<&Ids>) -
     let id = tmdb.to_string();
     let body: Option<External> = state
         .tmdb
-        .get_json(&["3", kind.tmdb_path(), &id, "external_ids"], &[], &key)
+        .get_json_in(
+            lane,
+            &["3", kind.tmdb_path(), &id, "external_ids"],
+            &[],
+            &key,
+        )
         .await
         .ok()?;
     let ids = match body {
@@ -713,7 +758,7 @@ struct Lookup {
     conclusive: bool,
 }
 
-async fn ids_of(state: &AppState, kind: Kind, tmdb: u64) -> Lookup {
+async fn ids_of(state: &AppState, lane: Lane, kind: Kind, tmdb: u64) -> Lookup {
     let Some(id) = db_id(tmdb) else {
         // No usable TMDB id: nothing to look up, now or later.
         return Lookup {
@@ -729,7 +774,7 @@ async fn ids_of(state: &AppState, kind: Kind, tmdb: u64) -> Lookup {
         };
     }
     let old = old.map(|(ids, _)| ids);
-    match fetch_ids(state, kind, id, old.as_ref()).await {
+    match fetch_ids(state, lane, kind, id, old.as_ref()).await {
         Some(ids) => Lookup {
             ids: Some(ids),
             conclusive: true,
@@ -744,13 +789,15 @@ async fn ids_of(state: &AppState, kind: Kind, tmdb: u64) -> Lookup {
 /// The title's id for the apps: `tt...` when known (stored or asked from
 /// TMDB), else `tmdb:<id>`.
 pub async fn stremio_id(state: &AppState, kind: Kind, tmdb: u64) -> String {
-    stremio_id_checked(state, kind, tmdb).await.0
+    stremio_id_checked(state, Lane::Interactive, kind, tmdb)
+        .await
+        .0
 }
 
 /// [`stremio_id`] and whether the lookup was conclusive (`false`: TMDB had
 /// to be asked and failed, the id may change on the next request).
-async fn stremio_id_checked(state: &AppState, kind: Kind, tmdb: u64) -> (String, bool) {
-    let lookup = ids_of(state, kind, tmdb).await;
+async fn stremio_id_checked(state: &AppState, lane: Lane, kind: Kind, tmdb: u64) -> (String, bool) {
+    let lookup = ids_of(state, lane, kind, tmdb).await;
     let id = lookup
         .ids
         .and_then(|ids| ids.imdb)
@@ -767,12 +814,21 @@ pub async fn stremio_ids(state: &AppState, items: &[Item]) -> Vec<String> {
 /// an inconclusive id (a `tmdb:<id>` that may be a `tt...` on the next
 /// request) must not be cached.
 pub async fn stremio_ids_checked(state: &AppState, items: &[Item]) -> (Vec<String>, bool) {
+    stremio_ids_checked_in(state, Lane::Bulk, items).await
+}
+
+/// [`stremio_ids_checked`] in `lane`.
+pub(crate) async fn stremio_ids_checked_in(
+    state: &AppState,
+    lane: Lane,
+    items: &[Item],
+) -> (Vec<String>, bool) {
     // The futures are built first: a closure over `&Item` would not be
     // `Send` for every lifetime where a handler awaits this.
     let found: Vec<(String, bool)> = futures_util::stream::iter(
         items
             .iter()
-            .map(|item| stremio_id_checked(state, item.kind, item.tmdb))
+            .map(|item| stremio_id_checked(state, lane, item.kind, item.tmdb))
             .collect::<Vec<_>>(),
     )
     .buffered(MAX_CONCURRENT)
@@ -784,7 +840,10 @@ pub async fn stremio_ids_checked(state: &AppState, items: &[Item]) -> (Vec<Strin
 
 /// The TVDB id of a series (stored with the IMDb mapping).
 pub async fn tvdb_for_tmdb_series(state: &AppState, tmdb: u64) -> Option<u64> {
-    ids_of(state, Kind::Series, tmdb).await.ids?.tvdb
+    ids_of(state, Lane::Interactive, Kind::Series, tmdb)
+        .await
+        .ids?
+        .tvdb
 }
 
 /// [`tvdb_for_tmdb_series`] that tells "TMDB names no TVDB id" (`Ok(None)`)
@@ -795,7 +854,7 @@ pub async fn tvdb_for_tmdb_series_checked(
     tmdb: u64,
 ) -> Result<Option<u64>, TmdbError> {
     db_id(tmdb).ok_or(TmdbError::NotFound)?;
-    ids_of(state, Kind::Series, tmdb)
+    ids_of(state, Lane::Interactive, Kind::Series, tmdb)
         .await
         .ids
         .map(|ids| ids.tvdb)
@@ -874,11 +933,16 @@ pub async fn providers(state: &AppState, kind: Kind) -> Result<Vec<(u32, String)
     if let Some(known) = cached_or_failed(&PROVIDERS, &PROVIDER_FAILURES, &kind, Instant::now()) {
         return known;
     }
+    let _flight = crate::flight::single_flight(format!("providers:{kind:?}")).await;
+    if let Some(known) = cached_or_failed(&PROVIDERS, &PROVIDER_FAILURES, &kind, Instant::now()) {
+        return known;
+    }
     let fetched = async {
         let key = api_key(state).await?;
         state
             .tmdb
-            .get_json::<Providers>(
+            .get_json_in::<Providers>(
+                Lane::Bulk,
                 &["3", "watch", "providers", kind.tmdb_path()],
                 &[("watch_region", REGION)],
                 &key,

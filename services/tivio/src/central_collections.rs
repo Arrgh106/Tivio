@@ -25,7 +25,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::catalog::{self, PageKey};
+use crate::catalog;
 use crate::collections_model as model;
 use crate::db::Error;
 use crate::tmdb::TtlCache;
@@ -388,8 +388,6 @@ pub fn query_of(rule: &Value) -> DiscoverQuery {
     }
 }
 
-/// Titles per catalog answer.
-const PAGE_SIZE: usize = catalog::PAGE_SIZE as usize;
 /// Titles of a whole folder: the included ones, then the rule's result.
 const MAX_TITLES: usize = 300;
 /// Included titles taken into account (the rest is ignored; saving a folder
@@ -404,13 +402,17 @@ type IncludeKey = (Kind, String, String);
 static INCLUDES: Mutex<Option<TtlCache<IncludeKey, Option<Item>>>> = Mutex::new(None);
 
 /// One page (100 titles, from `skip`) of a folder as `{"metas": [...]}`.
-/// The folder is one ordered list (see [`list_at`]); `skip` counts into it,
+/// The folder is one ordered list (see [`page_at`]); `skip` counts into it,
 /// so a page is exactly `[skip, skip + 100)`, empty past the end.
 pub async fn page(state: &AppState, folder: &Folder, skip: u32, lang: &str) -> Value {
     page_at(state, folder, skip, lang, Instant::now()).await
 }
 
-/// [`page`] at the time `now`.
+/// [`page`] at the time `now`. The folder is at most [`MAX_TITLES`] titles:
+/// the included ones in their order, then the rule's result without
+/// excluded titles and without duplicates, built lazily and kept as
+/// described in [`crate::catalog_list`] (an included title that cannot be
+/// looked up fails the build: the last list is served, else the empty one).
 pub async fn page_at(
     state: &AppState,
     folder: &Folder,
@@ -418,32 +420,10 @@ pub async fn page_at(
     lang: &str,
     now: Instant,
 ) -> Value {
-    let list = list_at(state, folder, lang, now).await;
-    let metas: Vec<Value> = list
-        .get("metas")
-        .and_then(Value::as_array)
-        .map(|all| {
-            all.iter()
-                .skip(skip as usize)
-                .take(PAGE_SIZE)
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    json!({ "metas": metas })
-}
-
-/// The whole folder as `{"metas": [...]}` (at most [`MAX_TITLES`]): the
-/// included titles in their order, then the rule's result without excluded
-/// titles and without duplicates. Kept for 3 h; when TMDB fails (also an
-/// invalid key, or an included title that cannot be looked up) the last
-/// good list is served for up to 7 days, else the empty list. A list in
-/// which an id lookup failed is served but not kept.
-async fn list_at(state: &AppState, folder: &Folder, lang: &str, now: Instant) -> Value {
     let Some(kind) = folder.kind() else {
         return catalog::empty();
     };
-    let key: PageKey = (
+    let key: crate::catalog_list::ListKey = (
         cache_name(folder.id),
         folder.kind.clone(),
         "folder".to_owned(),
@@ -452,10 +432,36 @@ async fn list_at(state: &AppState, folder: &Folder, lang: &str, now: Instant) ->
         String::new(),
         lang.to_owned(),
     );
-    catalog::cached_page(key, now, &cache_name(folder.id), || {
-        fetch_list(state, folder, kind, lang, now)
+    let spec = crate::catalog_list::Spec {
+        kind,
+        source: Source::Discover(query_of(&folder.rule)),
+        lang,
+        max: MAX_TITLES,
+        include: &folder.include,
+        exclude: &folder.exclude,
+    };
+    crate::catalog_list::page(state, key, &spec, skip as usize, now, || {
+        included_items(state, folder, kind, lang, now)
     })
     .await
+}
+
+/// The first page of every folder of the active collections (see
+/// [`catalog::warm_up`]); the number of folders.
+pub(crate) async fn warm_up(state: &AppState, lang: &str) -> u32 {
+    let collections = match active(&state.db, today(state)).await {
+        Ok(collections) => collections,
+        Err(_) => {
+            tracing::warn!(error = "database", "Sammlungen nicht lesbar");
+            return 0;
+        }
+    };
+    let mut count = 0;
+    for folder in collections.iter().flat_map(|c| &c.folders) {
+        page(state, folder, 0, lang).await;
+        count += 1;
+    }
+    count
 }
 
 /// The ids once each, in order, at most [`MAX_INCLUDE`].
@@ -494,27 +500,17 @@ async fn include_item(
     Ok(item)
 }
 
-/// Asks TMDB for the whole list; `true` when every id lookup was conclusive.
-/// Fails (so the last good list is served) when an included title could not
-/// be looked up: a list without it would be wrong.
-async fn fetch_list(
+/// The included titles in their order (those TMDB does not know are left
+/// out); any failure fails the folder's build: a list without an included
+/// title would be wrong.
+async fn included_items(
     state: &AppState,
     folder: &Folder,
     kind: Kind,
     lang: &str,
     now: Instant,
-) -> Result<(Value, bool), TmdbError> {
+) -> Result<Vec<Item>, TmdbError> {
     use futures_util::StreamExt;
-    let source = Source::Discover(query_of(&folder.rule));
-    // The rule's titles that can end up in the list: excluded ones and the
-    // included ones the rule finds again give way, so no more than
-    // `MAX_TITLES` plus the excluded ones are looked up below.
-    let wanted = MAX_TITLES + distinct(&folder.exclude).len();
-    let (found, complete) = catalog::fetch_ordered(state, kind, &source, wanted, lang).await?;
-    if !complete {
-        // A list cut short by a TMDB failure is not the folder.
-        return Err(TmdbError::Unreachable);
-    }
     let lookups = futures_util::stream::iter(
         distinct(&folder.include)
             .into_iter()
@@ -524,37 +520,9 @@ async fn fetch_list(
     .buffered(MAX_CONCURRENT);
     let mut included: Vec<Item> = Vec::new();
     for lookup in lookups.collect::<Vec<_>>().await {
-        // Not known to TMDB: left out; any failure fails the list.
         if let Some(item) = lookup? {
             included.push(item);
         }
     }
-    let included_count = included.len();
-    let mut items = included;
-    items.extend(found);
-    let (ids, conclusive) = discover::stremio_ids_checked(state, &items).await;
-
-    let listed = |id: &str| folder.include.iter().any(|i| i == id);
-    let excluded = |id: &str| folder.exclude.iter().any(|e| e == id);
-    let mut seen_ids = std::collections::HashSet::new();
-    let mut seen_tmdb = std::collections::HashSet::new();
-    let metas: Vec<Value> = items
-        .iter()
-        .zip(&ids)
-        .enumerate()
-        .filter(|(i, (item, id))| {
-            let by_tmdb = format!("tmdb:{}", item.tmdb);
-            // The rule's titles give way to the excluded ones, and to the
-            // included ones the rule found again.
-            if *i >= included_count
-                && (excluded(id) || excluded(&by_tmdb) || listed(id) || listed(&by_tmdb))
-            {
-                return false;
-            }
-            seen_ids.insert((*id).clone()) && seen_tmdb.insert(item.tmdb)
-        })
-        .map(|(_, (item, id))| catalog::meta_preview(item, id))
-        .take(MAX_TITLES)
-        .collect();
-    Ok((json!({ "metas": metas }), conclusive))
+    Ok(included)
 }

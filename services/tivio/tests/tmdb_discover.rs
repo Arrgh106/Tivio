@@ -672,8 +672,8 @@ async fn rate_limited_request_is_asked_again_never_unknown() {
 }
 
 #[tokio::test]
-async fn requests_share_eight_slots() {
-    let Some(url) = common::db_url("requests_share_eight_slots") else {
+async fn bulk_requests_share_six_slots() {
+    let Some(url) = common::db_url("bulk_requests_share_six_slots") else {
         return;
     };
     let tmdb = MockServer::start().await;
@@ -689,13 +689,81 @@ async fn requests_share_eight_slots() {
     let state = state_with(&url, &tmdb).await;
     let start = std::time::Instant::now();
     let all = futures_util::future::join_all(
-        (1..=16).map(|p| discover::list(&state, Kind::Movie, &Source::Popular, p, "de-DE")),
+        (1..=12).map(|p| discover::list(&state, Kind::Movie, &Source::Popular, p, "de-DE")),
     )
     .await;
     assert!(all.iter().all(Result::is_ok));
-    // 16 requests of 400 ms through 8 slots: two rounds at least.
+    // 12 requests of 400 ms through 6 slots: two rounds at least.
     assert!(
         start.elapsed() >= std::time::Duration::from_millis(790),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// Bulk work (a catalog build) fills its slots; an interactive lookup (a
+/// stream's id mapping) does not wait behind it.
+#[tokio::test]
+async fn interactive_lookups_do_not_wait_behind_bulk() {
+    let Some(url) = common::db_url("interactive_lookups_do_not_wait_behind_bulk") else {
+        return;
+    };
+    forget(&url, 880_030).await;
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/popular"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"results": []}))
+                .set_delay(std::time::Duration::from_secs(2)),
+        )
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/880030/external_ids"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"id": 880030, "imdb_id": "tt8800300"})),
+        )
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    let bulk = futures_util::future::join_all(
+        (1..=12).map(|p| discover::list(&state, Kind::Movie, &Source::Popular, p, "de-DE")),
+    );
+    let interactive = async {
+        // Let the bulk requests take their slots first.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let start = std::time::Instant::now();
+        let id = discover::stremio_id(&state, Kind::Movie, 880_030).await;
+        (id, start.elapsed())
+    };
+    let (_, (id, took)) = tokio::join!(bulk, interactive);
+    assert_eq!(id, "tt8800300");
+    assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
+}
+
+/// All requests together stay under ~40 per second (after a small burst).
+#[tokio::test]
+async fn requests_are_paced() {
+    let Some(url) = common::db_url("requests_are_paced") else {
+        return;
+    };
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/upcoming"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": []})))
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    let start = std::time::Instant::now();
+    let all = futures_util::future::join_all(
+        (1..=48).map(|p| discover::list(&state, Kind::Movie, &Source::Upcoming, p, "de-DE")),
+    )
+    .await;
+    assert!(all.iter().all(Result::is_ok));
+    // 48 requests, 8 at once, the other 40 at 40 per second: about 1 s.
+    assert!(
+        start.elapsed() >= std::time::Duration::from_millis(900),
         "{:?}",
         start.elapsed()
     );

@@ -1221,6 +1221,11 @@ async fn save(
         }
         return internal(lang, e);
     }
+    // Catalogs just switched on: the first page of every row and folder is
+    // built in the background (paced), the save does not wait for it.
+    if delete_addons {
+        tokio::spawn(crate::catalog::warm_up(state.clone()));
+    }
     // Only Tivio's own keys and switches: nothing to hand out.
     if values.is_empty() && keys.is_empty() {
         return see_other(&format!("{INTEGRATIONS_PATH}?ergebnis=tivio"));

@@ -306,3 +306,42 @@ async fn tvdb_ids_are_found_and_cached() {
     // Without key: nothing asked.
     assert_eq!(tmdb(&server, None).tvdb_id(1399).await, None);
 }
+
+/// Logos and season lists hold no slot of their own while their request
+/// waits for one: more concurrent lookups than slots all finish.
+#[tokio::test]
+async fn many_concurrent_logo_and_season_lookups_finish() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path_regex(r"^/3/tv/\d+/images$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"logos": []}))
+                .set_delay(std::time::Duration::from_millis(50)),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path_regex(r"^/3/tv/\d+/season/\d+$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"episodes": [{"episode_number": 1}]}))
+                .set_delay(std::time::Duration::from_millis(50)),
+        )
+        .mount(&server)
+        .await;
+    let t = tmdb(&server, Some("k"));
+    let logos = futures_util::future::join_all((1..=20).map(|id| t.series_logo(id, "de")));
+    let seasons = futures_util::future::join_all((1..=20).map(|id| t.season_episodes(id, 1)));
+    let (logos, seasons) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(logos, seasons)
+    })
+    .await
+    .expect("no deadlock");
+    assert_eq!(logos.len(), 20);
+    assert!(
+        seasons
+            .iter()
+            .all(|s| s.as_ref().is_some_and(|e| e.len() == 1))
+    );
+}
