@@ -225,6 +225,12 @@ pub fn forget(tvdb_series: u64) {
     with_cache(&AVAILABLE, |c| c.retain(|(s, _), _| *s != tvdb_series));
 }
 
+/// Drops every cached list and availability (Root's "Alle neu erkennen").
+pub fn forget_all() {
+    with_cache(&META, |c| c.retain(|_, _| false));
+    with_cache(&AVAILABLE, |c| c.retain(|_, _| false));
+}
+
 /// Drops the cached list of `series_key` in every language, also a
 /// remembered failure whose series was never resolved (which [`forget`]
 /// cannot tell apart).

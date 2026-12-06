@@ -291,6 +291,10 @@ can fix it for all accounts.
   once to all accounts; the cached episode list is dropped. So is the
   remembered detection: when Root sets a series back to **Automatic**, Tivio
   detects it anew, for instance after its ids were fixed in Jellyfin or Plex.
+- **Detect all again** drops the remembered detections of every series, for
+  instance after bigger changes in Jellyfin or Plex. Tivio detects each
+  series anew the next time it is opened (until then the previous order
+  applies); orders set stay. Audit log: `series_order.redetect`.
 
 ## Audit log
 

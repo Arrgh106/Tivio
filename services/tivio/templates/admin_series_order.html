@@ -28,6 +28,12 @@
 <p role="status" class="alert-warning" data-no-tvdb>{{ t.series_order_no_tvdb }}</p>
 {% endif %}
 
+<form method="post" action="{{ action }}" class="int-card flex flex-wrap items-center justify-between gap-3 p-4 max-w-2xl" data-series-redetect>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <p class="text-sm text-muted min-w-0 flex-1">{{ t.series_order_redetect_help }}</p>
+  <button type="submit" name="neu_erkennen" value="1" class="btn">{{ t.series_order_redetect }}</button>
+</form>
+
 <form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="q" value="{{ query }}">

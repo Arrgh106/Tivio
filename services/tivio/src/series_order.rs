@@ -193,6 +193,24 @@ pub fn forget(tvdb_series: u64) {
     crate::series_meta::forget(tvdb_series);
 }
 
+/// Root's "Alle neu erkennen": every stored detection counts as outdated
+/// and every remembered one is dropped, so each series is detected anew
+/// the next time it is asked for (no detection is started here). The
+/// stored order stays as the fallback while a series is being detected;
+/// Root's fixed orders are untouched. Returns the number of series.
+pub async fn redetect_all(db: &PgPool) -> Result<u64, sqlx::Error> {
+    let done = sqlx::query(
+        "UPDATE tivio.series_order SET detected_at = NULL, updated_at = now()
+          WHERE detected IS NOT NULL",
+    )
+    .execute(db)
+    .await?;
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).take();
+    crate::series_meta::forget_all();
+    Ok(done.rows_affected())
+}
+
 /// Sets (`Some`) or removes (`None`, automatic) Root's order of a series.
 /// Also drops the stored detection: back on automatic, the series is
 /// detected anew instead of reusing a detection made before Root stepped

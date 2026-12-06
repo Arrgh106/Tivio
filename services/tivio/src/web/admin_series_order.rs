@@ -56,6 +56,8 @@ const MAX_QUERY_CHARS: usize = 100;
 const LOOKUP_BUDGET: Duration = Duration::from_secs(6);
 /// Audit action of a change; the target is `series:{tvdb id}`.
 const AUDIT_ACTION: &str = "series_order.update";
+/// Audit action of "Alle neu erkennen"; the target is `series:*`.
+const AUDIT_REDETECT: &str = "series_order.redetect";
 
 pub fn routes() -> Router<AppState> {
     Router::new().route(SERIES_ORDER_PATH, get(page).post(save))
@@ -68,6 +70,9 @@ struct PageQuery {
     /// Series changed by the save this page follows.
     #[serde(default)]
     gespeichert: Option<u32>,
+    /// Follows "Alle neu erkennen".
+    #[serde(default)]
+    neu: Option<u32>,
 }
 
 struct ChoiceView {
@@ -303,13 +308,15 @@ async fn page(
     .flatten()
     .collect();
     let saved = params.gespeichert;
-    let notice = saved.map(|n| {
-        if n == 0 {
-            t.series_order_unchanged.to_owned()
-        } else {
-            t.series_order_saved.replace("{n}", &n.to_string())
-        }
-    });
+    let notice = saved
+        .map(|n| {
+            if n == 0 {
+                t.series_order_unchanged.to_owned()
+            } else {
+                t.series_order_saved.replace("{n}", &n.to_string())
+            }
+        })
+        .or_else(|| params.neu.map(|_| t.series_order_redetected.to_owned()));
     let body = layout::render(&SeriesOrderTemplate {
         t,
         csrf: &root.csrf,
@@ -346,6 +353,9 @@ async fn save(
     Form(form): Form<Vec<(String, String)>>,
 ) -> Response {
     let bad = || StatusCode::BAD_REQUEST.into_response();
+    if form.iter().any(|(n, _)| n == "neu_erkennen") {
+        return redetect(&state, lang, &root).await;
+    }
     let mut wanted: Vec<(u64, Option<Order>)> = Vec::new();
     let mut seen = HashSet::new();
     let values: HashMap<&str, &str> = form
@@ -435,4 +445,24 @@ async fn save(
     }
     next.append_pair("gespeichert", &changed.to_string());
     see_other(&format!("{SERIES_ORDER_PATH}?{}", next.finish()))
+}
+
+/// "Alle neu erkennen": see [`series_order::redetect_all`].
+async fn redetect(state: &AppState, lang: Lang, root: &super::Root) -> Response {
+    let series = match series_order::redetect_all(&state.db).await {
+        Ok(n) => n,
+        Err(e) => return internal(lang, e),
+    };
+    if let Err(e) = db::audit(
+        &state.db,
+        &root.actor,
+        AUDIT_REDETECT,
+        "series:*",
+        json!({"series": series}),
+    )
+    .await
+    {
+        return internal(lang, e);
+    }
+    see_other(&format!("{SERIES_ORDER_PATH}?neu=1"))
 }

@@ -311,6 +311,11 @@ hier kann Root sie für alle Konten festlegen.
   Auch die gemerkte Erkennung wird verworfen: Stellt Root eine Serie zurück
   auf **Automatisch**, erkennt Tivio sie neu, etwa nachdem die Kennungen in
   Jellyfin oder Plex korrigiert wurden.
+- **Alle neu erkennen** verwirft die gemerkten Erkennungen aller Serien, etwa
+  nach größeren Änderungen in Jellyfin oder Plex. Tivio erkennt jede Serie
+  neu, sobald sie das nächste Mal geöffnet wird (bis dahin gilt die bisherige
+  Reihenfolge); festgelegte Reihenfolgen bleiben. Protokoll:
+  `series_order.redetect`.
 
 ## Protokoll
 

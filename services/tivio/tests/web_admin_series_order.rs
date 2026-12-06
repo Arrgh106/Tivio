@@ -504,6 +504,36 @@ async fn save_override_changes_next_meta() {
     ctx.done().await;
 }
 
+/// "Alle neu erkennen": an outdated stored detection is no longer used,
+/// the series is detected anew from the library (DVD); audited.
+#[tokio::test]
+async fn redetect_all_drops_outdated_detection() {
+    let Some(ctx) = setup("so_redetect_all", true).await else {
+        return;
+    };
+    assert_eq!(ctx.meta_order().await, ("dvd".into(), "auto".into()));
+    // An outdated detection, as from library ids fixed since.
+    sqlx::query(
+        "UPDATE tivio.series_order SET detected = 'aired', detected_at = now()
+          WHERE tvdb_series = $1",
+    )
+    .bind(SG1 as i64)
+    .execute(&ctx.pool)
+    .await
+    .unwrap();
+    tivio::series_order::forget(SG1);
+    assert_eq!(ctx.meta_order().await, ("aired".into(), "auto".into()));
+    let (status, _, location) = send(&ctx.app, ctx.root.post(&[("neu_erkennen", "1")], true)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(location.unwrap().ends_with("?neu=1"));
+    assert_eq!(ctx.meta_order().await, ("dvd".into(), "auto".into()));
+    let audit = ctx.audit().await;
+    assert_eq!(audit.len(), 1, "{audit:?}");
+    assert_eq!(audit[0].0, "series_order.redetect");
+    assert!(ctx.page("").await.contains("data-series-redetect"));
+    ctx.done().await;
+}
+
 #[tokio::test]
 async fn reset_to_auto() {
     let Some(ctx) = setup("so_reset_to_auto", true).await else {
