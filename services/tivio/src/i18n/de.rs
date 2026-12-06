@@ -833,7 +833,7 @@ pub const TEXTS: Texts = Texts {
     tvdb_serve_meta: "Infos liefern",
     tvdb_serve_meta_help: "Tivio liefert den Apps die Infos zu Filmen und Serien (Beschreibung, Besetzung, Bilder) und bei Serien die Folgenliste in der Reihenfolge eurer Bibliothek (Ausstrahlung, DVD, absolut), mit festen Folgen-Kennungen. Erst einschalten, wenn alle Apps aktualisiert sind – ältere Apps zeigen sonst falsche Folgen an. Aus: Apps nutzen ihre bisherigen Infos und Folgenlisten.",
     serve_catalogs: "Kataloge und Suche liefern",
-    serve_catalogs_help: "Tivio liefert den Apps die Suche nach Filmen und Serien (Daten von TMDB). Geht nur, solange „Infos liefern“ an ist; schaltet ihr dieses aus, geht auch dieser Schalter aus.",
+    serve_catalogs_help: "Tivio liefert den Apps die Reihen der Startseite, die Suche nach Filmen und Serien und Tivios Sammlungen (Daten von TMDB) und ist dann ihr einziges Add-on: Beim Einschalten werden alle anderen Add-ons aller Profile gelöscht. Geht nur, solange „Infos liefern“ an ist; schaltet ihr dieses aus, geht auch dieser Schalter aus.",
     serve_catalogs_needs_info: "Geht nur mit „Infos liefern“. Zuerst diesen Schalter einschalten.",
     serve_catalogs_delete_warning: "Beim Einschalten werden alle anderen Add-ons aller Profile gelöscht.",
     serve_catalogs_confirm: "„Kataloge und Suche liefern“ einschalten? Dabei werden alle anderen Add-ons aller Profile gelöscht. Das lässt sich nicht rückgängig machen.",

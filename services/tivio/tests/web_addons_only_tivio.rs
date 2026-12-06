@@ -384,6 +384,15 @@ async fn switching_catalogs_on_deletes_the_other_addons_after_a_question() {
         html.contains("Beim Einschalten werden alle anderen Add-ons aller Profile gelöscht."),
         "{html}"
     );
+    // The help names everything the switch delivers, and the deletion.
+    assert!(
+        html.contains(concat!(
+            "Tivio liefert den Apps die Reihen der Startseite, die Suche nach Filmen und ",
+            "Serien und Tivios Sammlungen (Daten von TMDB) und ist dann ihr einziges ",
+            "Add-on: Beim Einschalten werden alle anderen Add-ons aller Profile gelöscht."
+        )),
+        "{html}"
+    );
     assert!(
         html.contains(r#"data-confirm-switch="f:serve_catalogs" data-confirm-was-on="0""#),
         "{html}"

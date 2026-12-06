@@ -833,7 +833,7 @@ pub const TEXTS: Texts = Texts {
     tvdb_serve_meta: "Serve info",
     tvdb_serve_meta_help: "Tivio gives the apps the info of movies and series (description, cast, images) and, for series, the episode list in your library's order (aired, DVD, absolute), with fixed episode ids. Only turn on once all apps are updated – older apps would show wrong episodes otherwise. Off: apps keep their own info and episode lists.",
     serve_catalogs: "Serve catalogs and search",
-    serve_catalogs_help: "Tivio gives the apps the search for movies and series (data from TMDB). Works only while \"Serve info\" is on; turning that off turns this off too.",
+    serve_catalogs_help: "Tivio gives the apps the home screen rows, the search for movies and series and Tivio's collections (data from TMDB) and is then their only add-on: switching this on deletes all other add-ons of all profiles. Works only while \"Serve info\" is on; turning that off turns this off too.",
     serve_catalogs_needs_info: "Works only with \"Serve info\". Turn that switch on first.",
     serve_catalogs_delete_warning: "Switching this on deletes all other add-ons of all profiles.",
     serve_catalogs_confirm: "Turn on \"Serve catalogs and search\"? This deletes all other add-ons of all profiles. It cannot be undone.",
