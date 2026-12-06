@@ -2,11 +2,13 @@
     its settings rows, the three lists (keywords, added and excluded titles)
     with their search, and the preview. The buttons submit the whole form, so
     edits are saved with the step. -#}
-<div class="ccoll-folder" id="folder-{{ f.id }}" data-folder="{{ f.id }}">
-  <div class="ccoll-head">
-    <div class="ccoll-title">
-      <h4 class="text-sm font-semibold">{{ f.heading }} <span class="tag">{{ f.kind_label }}</span></h4>
-    </div>
+<details class="ccoll-folder" id="folder-{{ f.id }}" data-folder="{{ f.id }}"{% if f.open %} open{% endif %}>
+  <summary class="ccoll-fsum">
+    <span class="ccoll-chev" aria-hidden="true"></span>
+    <h4 class="min-w-0 text-sm font-semibold">{{ f.heading }}</h4>
+    <span class="int-summary">{{ f.summary }}</span>
+  </summary>
+  <div class="ccoll-head ccoll-actions">
     <div class="flex shrink-0 items-center gap-2">
       <button type="submit" name="step" value="preview:{{ f.id }}" class="btn btn-sm">{{ t.ccoll_preview }}</button>
       <button type="submit" name="step" value="up:f:{{ f.id }}" class="btn btn-sm" aria-label="{{ t.catalogs_up }}: {{ f.heading }}" title="{{ t.catalogs_up }}"{% if f.first %} disabled{% endif %}>&uarr;</button>
@@ -20,12 +22,19 @@
       <label class="setting-label" for="ftitle-{{ f.id }}">{{ t.ccoll_title_label }}</label>
       <input class="field-input w-full" id="ftitle-{{ f.id }}" name="ftitle:{{ f.id }}" type="text" value="{{ f.title }}" maxlength="100" required>
     </div>
+    <div class="setting-row">
+      <div class="min-w-0">
+        <span class="setting-label">{{ t.ccoll_kind }}</span>
+        <p class="setting-help">{{ t.ccoll_kind_fixed }}</p>
+      </div>
+      <span class="tag" data-kind-fixed>{{ f.kind_label }}</span>
+    </div>
     <div class="setting-row" data-setting>
       <span class="setting-label" id="fyears-{{ f.id }}">{{ t.ccoll_year_from }} / {{ t.ccoll_year_to }}</span>
       <div class="ccoll-ctl flex items-center gap-2" role="group" aria-labelledby="fyears-{{ f.id }}">
-        <input class="field-input w-24" name="fyfrom:{{ f.id }}" type="text" inputmode="numeric" maxlength="4" value="{{ f.year_from }}" placeholder="1980" aria-label="{{ t.ccoll_year_from }}">
+        <input class="field-input w-32" name="fyfrom:{{ f.id }}" type="text" inputmode="numeric" maxlength="4" value="{{ f.year_from }}" placeholder="{{ t.ccoll_eg }} 1980" aria-label="{{ t.ccoll_year_from }}">
         <span aria-hidden="true">&ndash;</span>
-        <input class="field-input w-24" name="fyto:{{ f.id }}" type="text" inputmode="numeric" maxlength="4" value="{{ f.year_to }}" placeholder="2024" aria-label="{{ t.ccoll_year_to }}">
+        <input class="field-input w-32" name="fyto:{{ f.id }}" type="text" inputmode="numeric" maxlength="4" value="{{ f.year_to }}" placeholder="{{ t.ccoll_eg }} 2024" aria-label="{{ t.ccoll_year_to }}">
       </div>
     </div>
     <div class="setting-row" data-setting>
@@ -104,4 +113,4 @@
     {% endif %}
   </div>
   {% endif %}
-</div>
+</details>

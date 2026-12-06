@@ -87,6 +87,7 @@ async fn discover_passes_filters() {
         .and(query_param("with_original_language", "ko"))
         .and(query_param("with_watch_providers", "8|9"))
         .and(query_param("sort_by", "vote_average.desc"))
+        .and(query_param("vote_count.gte", "100"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
             {"id": 1, "name": "Serie", "first_air_date": "2015-01-01"}
         ]})))
@@ -108,6 +109,70 @@ async fn discover_passes_filters() {
         .unwrap();
     assert_eq!(items[0].name, "Serie");
     assert_eq!(items[0].year.as_deref(), Some("2015"));
+}
+
+/// Sorted by rating a vote floor applies (200 movies); sorted by release
+/// date the list ends today, or at `year_to` when that is earlier.
+#[tokio::test]
+async fn discover_sort_floor_and_release_cap() {
+    let Some(url) = common::db_url("discover_sort_floor_and_release_cap") else {
+        return;
+    };
+    let tmdb = MockServer::start().await;
+    let empty = ResponseTemplate::new(200).set_body_json(json!({"results": []}));
+    Mock::given(method("GET"))
+        .and(path("/3/discover/movie"))
+        .and(query_param("sort_by", "vote_average.desc"))
+        .and(query_param("vote_count.gte", "200"))
+        .respond_with(empty.clone())
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    let state = state_with(&url, &tmdb).await;
+    let rating = discover::DiscoverQuery {
+        sort: "vote_average.desc".into(),
+        ..Default::default()
+    };
+    discover::list(&state, Kind::Movie, &Source::Discover(rating), 1, "de-DE")
+        .await
+        .unwrap();
+    tmdb.reset().await;
+
+    let today = jiff::Timestamp::now()
+        .to_zoned(state.config.timezone.clone())
+        .date()
+        .to_string();
+    Mock::given(method("GET"))
+        .and(path("/3/discover/movie"))
+        .and(query_param("sort_by", "primary_release_date.desc"))
+        .and(query_param("primary_release_date.lte", today.as_str()))
+        .respond_with(empty.clone())
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/discover/tv"))
+        .and(query_param("sort_by", "first_air_date.desc"))
+        .and(query_param("first_air_date.lte", "1999-12-31"))
+        .respond_with(empty)
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    let new = discover::DiscoverQuery {
+        sort: "primary_release_date.desc".into(),
+        ..Default::default()
+    };
+    discover::list(&state, Kind::Movie, &Source::Discover(new), 1, "de-DE")
+        .await
+        .unwrap();
+    let early = discover::DiscoverQuery {
+        sort: "first_air_date.desc".into(),
+        year_to: Some(1999),
+        ..Default::default()
+    };
+    discover::list(&state, Kind::Series, &Source::Discover(early), 1, "de-DE")
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

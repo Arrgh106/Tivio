@@ -103,6 +103,9 @@ struct PageQuery {
     /// The folder whose preview to show.
     #[serde(default)]
     vorschau: String,
+    /// The collection or folder to show open.
+    #[serde(default)]
+    offen: String,
 }
 
 // --- What a request may do -----------------------------------------------------
@@ -349,8 +352,36 @@ fn keyword_id(item: &str) -> Option<u64> {
     item.parse::<u64>().ok().filter(|n| *n > 0)
 }
 
+/// A day typed as `TT.MM.` (also `1.12.`, `01.12`, `1.12`) as the stored
+/// `MM-DD`; `None` unless it is a real day of the yearly window.
+fn day_of_input(text: &str) -> Option<String> {
+    let text = text.trim().trim_end_matches('.');
+    let (d, m) = text.split_once('.')?;
+    let part = |p: &str| {
+        (!p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| p.parse::<u8>().ok())
+            .flatten()
+    };
+    let stored = format!("{:02}-{:02}", part(m)?, part(d)?);
+    central_collections::is_month_day(&stored).then_some(stored)
+}
+
+/// A stored `MM-DD` as the field shows it (`01.12.`); `short` without the
+/// leading zeros (`1.12.`).
+fn day_for_input(stored: &str, short: bool) -> String {
+    match stored.split_once('-') {
+        Some((m, d)) if short => format!(
+            "{}.{}.",
+            d.trim_start_matches('0'),
+            m.trim_start_matches('0')
+        ),
+        Some((m, d)) => format!("{d}.{m}."),
+        None => stored.to_owned(),
+    }
+}
+
 /// The yearly window of a collection from its two fields: both empty
-/// (always), or two real `MM-DD` days.
+/// (always), or two real days (`TT.MM.`), stored as `MM-DD`.
 fn window(
     t: &'static Texts,
     from: &str,
@@ -359,13 +390,10 @@ fn window(
     let (from, to) = (from.trim(), to.trim());
     match (from.is_empty(), to.is_empty()) {
         (true, true) => Ok((None, None)),
-        (false, false) => {
-            if central_collections::is_month_day(from) && central_collections::is_month_day(to) {
-                Ok((Some(from.to_owned()), Some(to.to_owned())))
-            } else {
-                Err(t.ccoll_err_window_bad)
-            }
-        }
+        (false, false) => match (day_of_input(from), day_of_input(to)) {
+            (Some(from), Some(to)) => Ok((Some(from), Some(to))),
+            _ => Err(t.ccoll_err_window_bad),
+        },
         _ => Err(t.ccoll_err_window_half),
     }
 }
@@ -435,6 +463,14 @@ struct FolderEdit {
     rule: Value,
 }
 
+/// The checked edits of a request, and the first row (if known) that failed
+/// with its message. A row that fails is left out.
+struct Edits {
+    collections: Vec<CollectionEdit>,
+    folders: Vec<FolderEdit>,
+    error: Option<(Option<Uuid>, &'static str)>,
+}
+
 /// The submitted collections and folders, checked. Rows the form does not
 /// carry are left alone. `genres` holds the TMDB lists by kind (a kind
 /// without a list keeps its folders' stored genres).
@@ -443,51 +479,75 @@ fn read_edits(
     form: &[(String, String)],
     stored: &[Collection],
     genres: &HashMap<&'static str, Vec<(u32, String)>>,
-) -> Result<(Vec<CollectionEdit>, Vec<FolderEdit>), &'static str> {
-    let text = |name: &str| form_value(form, name).map(str::trim).unwrap_or_default();
-    let mut collections = Vec::new();
-    let mut folders = Vec::new();
+) -> Edits {
+    let mut edits = Edits {
+        collections: Vec::new(),
+        folders: Vec::new(),
+        error: None,
+    };
     let mut seen = HashSet::new();
     for (name, value) in form {
-        match name.as_str() {
-            "coll" => {
-                let id = Uuid::parse_str(value).map_err(|_| t.ccoll_err_bad)?;
-                if !seen.insert(id) {
-                    continue;
-                }
-                if !stored.iter().any(|c| c.id == id) {
-                    return Err(t.ccoll_err_gone);
-                }
-                let title = clean_title(text(&format!("ctitle:{id}"))).ok_or(t.ccoll_err_title)?;
-                let backdrop = match text(&format!("cimg:{id}")) {
-                    "" => None,
-                    url => Some(valid_url(url, false).ok_or(t.ccoll_err_backdrop)?),
-                };
-                let (start, end) =
-                    window(t, text(&format!("cfrom:{id}")), text(&format!("cto:{id}")))?;
-                collections.push(CollectionEdit {
-                    id,
-                    title,
-                    backdrop,
-                    start,
-                    end,
-                    enabled: form_has(form, &format!("con:{id}")),
-                });
+        if name != "coll" && name != "folder" {
+            continue;
+        }
+        let mut fail = |row: Option<Uuid>, message: &'static str| {
+            edits.error.get_or_insert((row, message));
+        };
+        let Ok(id) = Uuid::parse_str(value) else {
+            fail(None, t.ccoll_err_bad);
+            continue;
+        };
+        if !seen.insert(id) {
+            continue;
+        }
+        if name == "coll" {
+            if !stored.iter().any(|c| c.id == id) {
+                fail(None, t.ccoll_err_gone);
+                continue;
             }
-            "folder" => {
-                let id = Uuid::parse_str(value).map_err(|_| t.ccoll_err_bad)?;
-                if !seen.insert(id) {
-                    continue;
+            match read_collection(t, form, id) {
+                Ok(edit) => edits.collections.push(edit),
+                Err(message) => {
+                    edits.error.get_or_insert((Some(id), message));
                 }
-                let Some((_, folder)) = find_folder(stored, id) else {
-                    return Err(t.ccoll_err_gone);
-                };
-                folders.push(read_folder(t, form, folder, genres)?);
             }
-            _ => {}
+        } else {
+            let Some((_, folder)) = find_folder(stored, id) else {
+                fail(None, t.ccoll_err_gone);
+                continue;
+            };
+            match read_folder(t, form, folder, genres) {
+                Ok(edit) => edits.folders.push(edit),
+                Err(message) => {
+                    edits.error.get_or_insert((Some(id), message));
+                }
+            }
         }
     }
-    Ok((collections, folders))
+    edits
+}
+
+/// One submitted collection: title, picture, window and switch.
+fn read_collection(
+    t: &'static Texts,
+    form: &[(String, String)],
+    id: Uuid,
+) -> Result<CollectionEdit, &'static str> {
+    let text = |name: &str| form_value(form, name).map(str::trim).unwrap_or_default();
+    let title = clean_title(text(&format!("ctitle:{id}"))).ok_or(t.ccoll_err_title)?;
+    let backdrop = match text(&format!("cimg:{id}")) {
+        "" => None,
+        url => Some(valid_url(url, false).ok_or(t.ccoll_err_backdrop)?),
+    };
+    let (start, end) = window(t, text(&format!("cfrom:{id}")), text(&format!("cto:{id}")))?;
+    Ok(CollectionEdit {
+        id,
+        title,
+        backdrop,
+        start,
+        end,
+        enabled: form_has(form, &format!("con:{id}")),
+    })
 }
 
 /// One submitted folder: its title and its rule with the years, the order
@@ -604,6 +664,9 @@ struct FolderView {
     id: String,
     kind_label: &'static str,
     heading: String,
+    /// "Filme · Bewertung · 1 Stichwort, ...", the line of the folded folder.
+    summary: String,
+    open: bool,
     title: String,
     year_from: String,
     year_to: String,
@@ -624,6 +687,7 @@ struct CollectionView {
     id: String,
     heading: String,
     summary: String,
+    open: bool,
     title: String,
     backdrop: String,
     from: String,
@@ -682,6 +746,8 @@ struct View<'a> {
     status: Option<StatusCode>,
     search: Option<SearchAsk>,
     preview: Option<Uuid>,
+    /// Collections and folders shown open (the rest is folded).
+    open: Vec<Uuid>,
 }
 
 async fn page(
@@ -722,6 +788,7 @@ async fn page(
             notice,
             search,
             preview: Uuid::parse_str(&params.vorschau).ok(),
+            open: Uuid::parse_str(&params.offen).into_iter().collect(),
             ..View::default()
         },
     )
@@ -732,15 +799,20 @@ fn summary(t: &'static Texts, c: &Collection) -> String {
     let when = match (&c.window_start, &c.window_end) {
         (Some(from), Some(to)) => t
             .ccoll_window_range
-            .replace("{from}", from)
-            .replace("{to}", to),
+            .replace("{from}", &day_for_input(from, true))
+            .replace("{to}", &day_for_input(to, true)),
         _ => t.ccoll_always.to_owned(),
     };
     let folders = match c.folders.len() {
         1 => t.ccoll_folders_count_one.to_owned(),
         n => t.ccoll_folders_count.replace("{n}", &n.to_string()),
     };
-    format!("{when} · {folders}")
+    let on = if c.enabled {
+        t.settings_switch_on
+    } else {
+        t.settings_switch_off
+    };
+    format!("{when} · {folders} · {on}")
 }
 
 /// The TMDB genre lists of the kinds in use (a kind that fails is missing).
@@ -867,6 +939,7 @@ async fn render(state: &AppState, lang: Lang, root: &super::Root, view: View<'_>
         let submitted = in_form("coll", cid);
         let folder_count = c.folders.len();
         let mut folders = Vec::new();
+        let mut folder_open = false;
         for (fi, f) in c.folders.iter().enumerate() {
             let fid = f.id;
             let submitted = in_form("folder", fid);
@@ -992,7 +1065,28 @@ async fn render(state: &AppState, lang: Lang, root: &super::Root, view: View<'_>
             } else {
                 None
             };
+            let kind_text = if f.kind == "series" {
+                t.catalogs_kind_series
+            } else {
+                t.catalogs_kind_movie
+            };
+            let sort_text = match sort {
+                "rating" => t.ccoll_sort_rating,
+                "new" => t.ccoll_sort_new,
+                _ => t.ccoll_sort_popularity,
+            };
+            let counts = t
+                .ccoll_sum_counts
+                .replace("{k}", &rule_keywords(&f.rule).len().to_string())
+                .replace("{i}", &f.include.len().to_string())
+                .replace("{e}", &f.exclude.len().to_string());
+            let open = view.open.contains(&fid)
+                || view.search.as_ref().is_some_and(|a| a.folder == fid)
+                || view.preview == Some(fid);
+            folder_open |= open;
             folders.push(FolderView {
+                summary: format!("{kind_text} · {sort_text} · {counts}"),
+                open,
                 id: fid.to_string(),
                 kind_label: if f.kind == "series" {
                     t.catalogs_kind_series
@@ -1043,8 +1137,14 @@ async fn render(state: &AppState, lang: Lang, root: &super::Root, view: View<'_>
             )
         } else {
             (
-                c.window_start.clone().unwrap_or_default(),
-                c.window_end.clone().unwrap_or_default(),
+                c.window_start
+                    .as_deref()
+                    .map(|d| day_for_input(d, false))
+                    .unwrap_or_default(),
+                c.window_end
+                    .as_deref()
+                    .map(|d| day_for_input(d, false))
+                    .unwrap_or_default(),
                 c.enabled,
             )
         };
@@ -1052,6 +1152,7 @@ async fn render(state: &AppState, lang: Lang, root: &super::Root, view: View<'_>
             id: cid.to_string(),
             heading: c.title.clone(),
             summary: summary(t, c),
+            open: folder_open || view.open.contains(&cid),
             title: if submitted {
                 shown(&format!("ctitle:{cid}"), "")
             } else {
@@ -1134,12 +1235,14 @@ async fn refuse(
     root: &super::Root,
     form: &[(String, String)],
     error: &'static str,
+    open: Vec<Uuid>,
 ) -> Response {
     render(
         state,
         lang,
         root,
         View {
+            open,
             error: Some(error),
             submitted: Some(form),
             status: Some(StatusCode::BAD_REQUEST),
@@ -1155,6 +1258,8 @@ async fn refuse(
 struct Done {
     /// `hinweis` and anchor of the page that follows.
     location: String,
+    /// The collection or folder the page shows open.
+    open: Option<Uuid>,
     /// The edits or the step wrote something.
     wrote: bool,
     /// Folders whose cached pages are dropped.
@@ -1168,12 +1273,12 @@ async fn save(
     Form(form): Form<Vec<(String, String)>>,
 ) -> Response {
     let t = lang.texts();
-    let refuse = |error| refuse(&state, lang, &root, &form, error);
+    let refuse = |error, open| refuse(&state, lang, &root, &form, error, open);
     if form.len() > MAX_FIELDS {
-        return refuse(t.ccoll_err_bad).await;
+        return refuse(t.ccoll_err_bad, Vec::new()).await;
     }
     let Some(step) = parse_step(form_value(&form, "step").unwrap_or_default()) else {
-        return refuse(t.ccoll_err_bad).await;
+        return refuse(t.ccoll_err_bad, Vec::new()).await;
     };
     let stored = match load(&state.db).await {
         Ok(stored) => stored,
@@ -1197,7 +1302,7 @@ async fn save(
         | Step::Preview(folder) => find_folder(&stored, *folder).is_some(),
     };
     if !known {
-        return refuse(t.ccoll_err_gone).await;
+        return refuse(t.ccoll_err_gone, Vec::new()).await;
     }
     // Deleting asks first: without the confirmation nothing is written and
     // the page shows the question (script asks itself and confirms for us).
@@ -1221,46 +1326,66 @@ async fn save(
     } else {
         HashMap::new()
     };
-    let (collection_edits, folder_edits) = match read_edits(t, &form, &stored, &genres) {
-        Ok(edits) => edits,
-        Err(message) => return refuse(message).await,
-    };
+    let edits = read_edits(t, &form, &stored, &genres);
+    // A move or a delete does not wait for an invalid edit elsewhere on the
+    // form: that edit is simply not saved.
+    let lenient = matches!(step, Step::Move { .. } | Step::Delete { .. });
+    if let Some((row, message)) = edits.error
+        && !lenient
+    {
+        return refuse(message, row.into_iter().collect()).await;
+    }
     let result = write(
         &state,
         t,
         &root,
         &form,
         &stored,
-        (&collection_edits, &folder_edits),
+        (&edits.collections, &edits.folders),
         &step,
     )
     .await;
     let done = match result {
         Ok(done) => done,
-        Err(Fail::Refuse(message)) => return refuse(message).await,
+        Err(Fail::Refuse(message)) => return refuse(message, step_rows(&step)).await,
         Err(Fail::Db(e)) => return internal(lang, e),
     };
     for id in &done.forget {
         central_collections::forget_folder(*id);
     }
     let mut location = done.location;
+    if let Some(open) = done.open {
+        location = with_param(&location, "offen", &open.to_string());
+    }
     if done.wrote
         && let Err(e) = central_collections::deliver_now(&state).await
     {
         tracing::warn!(error = %e, "Sammlungen: Verteilung fehlgeschlagen");
-        location = with_warning(&location);
+        location = with_param(&location, "warn", "1");
     }
     see_other(&location)
 }
 
-/// `path?a=b#anchor` with `warn=1` among the parameters.
-fn with_warning(location: &str) -> String {
+/// `path?a=b#anchor` with `name=value` among the parameters.
+fn with_param(location: &str, name: &str, value: &str) -> String {
     let (path, anchor) = match location.split_once('#') {
         Some((path, anchor)) => (path, format!("#{anchor}")),
         None => (location, String::new()),
     };
     let join = if path.contains('?') { '&' } else { '?' };
-    format!("{path}{join}warn=1{anchor}")
+    format!("{path}{join}{name}={value}{anchor}")
+}
+
+/// The collection or folder a step is about (shown open).
+fn step_rows(step: &Step) -> Vec<Uuid> {
+    match step {
+        Step::Save | Step::AddCollection => Vec::new(),
+        Step::AddFolder(id) | Step::Preview(id) => vec![*id],
+        Step::Move { id, .. } | Step::Delete { id, .. } => vec![*id],
+        Step::Add { folder, .. } | Step::Remove { folder, .. } | Step::Search { folder, .. } => {
+            vec![*folder]
+        }
+    }
 }
 
 /// The edits and the step in one transaction. A refusal rolls everything
@@ -1344,21 +1469,25 @@ async fn write(
         changed += 1;
     }
     let mut wrote = changed > 0;
+    let mut open = None;
     let location = match step {
         Step::Save => format!("{COLLECTIONS_PATH}?hinweis=saved&n={changed}"),
         Step::AddCollection => {
             let id = add_collection(&mut tx, t, root, form).await?;
             wrote = true;
+            open = Some(id);
             format!("{COLLECTIONS_PATH}?hinweis=added_coll#coll-{id}")
         }
         Step::AddFolder(collection) => {
             let id = add_folder(&mut tx, t, root, form, *collection).await?;
             wrote = true;
+            open = Some(id);
             format!("{COLLECTIONS_PATH}?hinweis=added_folder#folder-{id}")
         }
         Step::Move { folder, up, id } => {
             let moved = move_row(&mut tx, root, *folder, *up, *id).await?;
             wrote |= moved;
+            open = Some(*id);
             let anchor = if *folder { "folder" } else { "coll" };
             format!("{COLLECTIONS_PATH}?hinweis=moved#{anchor}-{id}")
         }
@@ -1367,6 +1496,7 @@ async fn write(
             wrote = true;
             if *folder {
                 let collection = find_folder(stored, *id).map(|(c, _)| c.id);
+                open = collection;
                 match collection {
                     Some(c) => format!("{COLLECTIONS_PATH}?hinweis=deleted_folder#coll-{c}"),
                     None => format!("{COLLECTIONS_PATH}?hinweis=deleted_folder"),
@@ -1381,12 +1511,14 @@ async fn write(
             change_list(&mut tx, t, root, *list, *folder, item, label, true).await?;
             forget.push(*folder);
             wrote = true;
+            open = Some(*folder);
             format!("{COLLECTIONS_PATH}?hinweis=changed#folder-{folder}")
         }
         Step::Remove { list, folder, item } => {
             change_list(&mut tx, t, root, *list, *folder, item, None, false).await?;
             forget.push(*folder);
             wrote = true;
+            open = Some(*folder);
             format!("{COLLECTIONS_PATH}?hinweis=changed#folder-{folder}")
         }
         Step::Search { list, folder } => {
@@ -1398,16 +1530,21 @@ async fn write(
             }
             let q: String = q.chars().take(100).collect();
             let q: String = form_urlencoded::byte_serialize(q.as_bytes()).collect();
+            open = Some(*folder);
             format!(
                 "{COLLECTIONS_PATH}?suche={}:{folder}&q={q}#folder-{folder}",
                 list.key()
             )
         }
-        Step::Preview(folder) => format!("{COLLECTIONS_PATH}?vorschau={folder}#folder-{folder}"),
+        Step::Preview(folder) => {
+            open = Some(*folder);
+            format!("{COLLECTIONS_PATH}?vorschau={folder}#folder-{folder}")
+        }
     };
     tx.commit().await?;
     Ok(Done {
         location,
+        open,
         wrote,
         forget,
     })

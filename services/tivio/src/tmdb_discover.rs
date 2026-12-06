@@ -244,7 +244,11 @@ impl Raw {
 }
 
 /// Path segments and extra query of a source.
-fn request_of(kind: Kind, source: &Source) -> (Vec<&'static str>, Vec<(String, String)>) {
+fn request_of(
+    kind: Kind,
+    source: &Source,
+    today: jiff::civil::Date,
+) -> (Vec<&'static str>, Vec<(String, String)>) {
     let t = kind.tmdb_path();
     let mut query = Vec::new();
     let path = match source {
@@ -282,8 +286,15 @@ fn request_of(kind: Kind, source: &Source) -> (Vec<&'static str>, Vec<(String, S
             if let Some(y) = d.year_from {
                 query.push((format!("{date}.gte"), format!("{y}-01-01")));
             }
-            if let Some(y) = d.year_to {
-                query.push((format!("{date}.lte"), format!("{y}-12-31")));
+            // Sorted by release date, titles not out yet would come first:
+            // the list ends today (or at `year_to`, when that is earlier).
+            let mut until = d.year_to.map(|y| format!("{y}-12-31"));
+            if d.sort.starts_with(date) {
+                let today = today.to_string();
+                until = Some(until.map_or(today.clone(), |u| u.min(today)));
+            }
+            if let Some(until) = until {
+                query.push((format!("{date}.lte"), until));
             }
             if let Some(l) = d.language.as_deref().filter(|l| !l.is_empty()) {
                 query.push(("with_original_language".to_owned(), l.to_owned()));
@@ -294,6 +305,15 @@ fn request_of(kind: Kind, source: &Source) -> (Vec<&'static str>, Vec<(String, S
             }
             if !d.sort.is_empty() {
                 query.push(("sort_by".to_owned(), d.sort.clone()));
+            }
+            // Sorted by rating, titles with a handful of votes (rated 10.0)
+            // would come first.
+            if d.sort.starts_with("vote_average") {
+                let floor = match kind {
+                    Kind::Movie => "200",
+                    Kind::Series => "100",
+                };
+                query.push(("vote_count.gte".to_owned(), floor.to_owned()));
             }
             vec!["3", "discover", t]
         }
@@ -322,7 +342,10 @@ pub async fn list(
         return Err(TmdbError::NotFound);
     }
     let key = api_key(state).await?;
-    let (path, extra) = request_of(kind, source);
+    let today = jiff::Timestamp::now()
+        .to_zoned(state.config.timezone.clone())
+        .date();
+    let (path, extra) = request_of(kind, source, today);
     let page = page.clamp(1, MAX_PAGE).to_string();
     let mut query: Vec<(&str, &str)> = vec![("language", lang), ("page", &page)];
     query.extend(extra.iter().map(|(k, v)| (k.as_str(), v.as_str())));

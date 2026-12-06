@@ -43,12 +43,13 @@
 
   {% for c in collections %}
   <section class="int-cards" id="coll-{{ c.id }}" aria-labelledby="ccoll-{{ c.id }}-title" data-collection="{{ c.id }}">
-    <div class="int-card">
-      <div class="ccoll-head">
-        <div class="ccoll-title">
-          <h2 class="settings-group-title" id="ccoll-{{ c.id }}-title">{{ c.heading }}</h2>
-          <p class="setting-help">{{ c.summary }}</p>
-        </div>
+    <details class="int-card"{% if c.open %} open{% endif %}>
+      <summary class="int-card-head">
+        <span class="int-chevron" aria-hidden="true"></span>
+        <h2 class="settings-group-title" id="ccoll-{{ c.id }}-title">{{ c.heading }}</h2>
+        <span class="int-summary">{{ c.summary }}</span>
+      </summary>
+      <div class="ccoll-head ccoll-actions">
         <div class="flex shrink-0 items-center gap-2">
           <button type="submit" name="step" value="up:c:{{ c.id }}" class="btn btn-sm" aria-label="{{ t.catalogs_up }}: {{ c.heading }}" title="{{ t.catalogs_up }}"{% if c.first %} disabled{% endif %}>&uarr;</button>
           <button type="submit" name="step" value="down:c:{{ c.id }}" class="btn btn-sm" aria-label="{{ t.catalogs_down }}: {{ c.heading }}" title="{{ t.catalogs_down }}"{% if c.last %} disabled{% endif %}>&darr;</button>
@@ -78,9 +79,9 @@
             <p class="setting-help">{{ t.ccoll_window_help }}</p>
           </div>
           <div class="ccoll-ctl flex items-center gap-2" role="group" aria-labelledby="cwin-{{ c.id }}">
-            <input class="field-input w-24" name="cfrom:{{ c.id }}" type="text" maxlength="5" autocapitalize="none" spellcheck="false" value="{{ c.from }}" placeholder="12-01" aria-label="{{ t.ccoll_window_from }}">
+            <input class="field-input w-32" name="cfrom:{{ c.id }}" type="text" maxlength="6" autocapitalize="none" spellcheck="false" value="{{ c.from }}" placeholder="{{ t.ccoll_eg }} 01.12." aria-label="{{ t.ccoll_window_from }}">
             <span aria-hidden="true">&ndash;</span>
-            <input class="field-input w-24" name="cto:{{ c.id }}" type="text" maxlength="5" autocapitalize="none" spellcheck="false" value="{{ c.to }}" placeholder="01-06" aria-label="{{ t.ccoll_window_to }}">
+            <input class="field-input w-32" name="cto:{{ c.id }}" type="text" maxlength="6" autocapitalize="none" spellcheck="false" value="{{ c.to }}" placeholder="{{ t.ccoll_eg }} 06.01." aria-label="{{ t.ccoll_window_to }}">
           </div>
         </div>
       </div>
@@ -110,7 +111,7 @@
         </div>
       </div>
       {% endif %}
-    </div>
+    </details>
   </section>
   {% endfor %}
 

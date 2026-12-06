@@ -1033,8 +1033,28 @@
   .ccoll-head {
     @apply flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-5;
   }
-  .ccoll-title {
-    @apply min-w-40 flex-1;
+  .ccoll-actions {
+    @apply justify-end pt-2 pb-0;
+  }
+  .ccoll-fsum {
+    @apply flex min-h-12 cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 select-none hover:bg-fg/[0.025] sm:px-5;
+  }
+  .ccoll-fsum::-webkit-details-marker {
+    display: none;
+  }
+  .ccoll-fsum:focus-visible {
+    outline: 2px solid var(--color-fg);
+    outline-offset: -2px;
+  }
+  .ccoll-chev {
+    @apply grid size-6 shrink-0 place-items-center rounded-md bg-fg/6 text-fg/70;
+  }
+  .ccoll-chev::before {
+    content: "";
+    @apply size-1.5 -translate-x-px -rotate-45 border-r-2 border-b-2 border-current transition-transform;
+  }
+  details[open] > .ccoll-fsum > .ccoll-chev::before {
+    @apply -translate-y-px translate-x-0 rotate-45;
   }
   .int-rows .setting-row > .ccoll-ctl:last-child {
     @apply max-w-full min-w-0 shrink;

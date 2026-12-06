@@ -377,8 +377,8 @@ async fn create_christmas_collection_with_keyword() {
         [
             "Weihnachten",
             "https://img.example/xmas.jpg",
-            "12-01",
-            "01-06",
+            "01.12.",
+            "6.1",
             "1",
         ],
     );
@@ -552,14 +552,15 @@ async fn invalid_window_rejected() {
     let names = collection_names(id);
     let id_text = id.to_string();
     for (from, to) in [
-        ("31-02", "01-06"),
-        ("12-01", "13-01"),
-        ("02-31", "03-01"),
-        ("04-31", "05-01"),
-        ("1-5", "01-06"),
-        ("12-01", ""),
-        ("", "01-06"),
-        ("12.01", "06.01"),
+        ("31.02.", "06.01."),
+        ("01.12.", "01.13."),
+        ("31.02", "01.03."),
+        ("31.04.", "01.05."),
+        ("1-5", "06.01."),
+        ("12-01", "01-06"),
+        ("1.2.3.", "06.01."),
+        ("01.12.", ""),
+        ("", "06.01."),
     ] {
         let fields = collection_fields(&id_text, &names, ["Neu", "", from, to, "1"]);
         let (status, body, _) = ctx.post(&fields).await;
@@ -578,13 +579,17 @@ async fn invalid_window_rejected() {
         assert_eq!((start, end), (None, None));
     }
     // 29 February is a real day of the yearly window; so is "always".
-    let fields = collection_fields(&id_text, &names, ["Fest", "", "02-29", "03-01", "1"]);
+    let fields = collection_fields(&id_text, &names, ["Fest", "", "29.02.", "1.3", "1"]);
     ctx.post_ok(&fields).await;
     let (_, _, start, end, _) = ctx.collection(id).await;
     assert_eq!(
         (start.as_deref(), end.as_deref()),
         (Some("02-29"), Some("03-01"))
     );
+    // The field shows the German form again.
+    let html = ctx.page().await;
+    assert!(html.contains(r#"value="29.02.""#), "{html}");
+    assert!(html.contains(r#"value="01.03.""#), "{html}");
     let fields = collection_fields(&id_text, &names, ["Fest", "", "", "", "1"]);
     ctx.post_ok(&fields).await;
     let (_, _, start, end, _) = ctx.collection(id).await;
@@ -822,5 +827,88 @@ async fn preview_lists_first_titles() {
     assert!(location.contains("vorschau="), "{location}");
     let html = ctx.page_at(&location).await;
     assert!(html.contains("Kevin allein zu Haus"), "{html}");
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn delete_and_move_ignore_invalid_edits_elsewhere() {
+    let Some(ctx) = setup("kc_delete_move_lenient").await else {
+        return;
+    };
+    let a = ctx.add_collection("Alpha").await;
+    let b = ctx.add_collection("Beta").await;
+    let names = collection_names(a);
+    let a_text = a.to_string();
+    // Alpha's edit is invalid (no title, half a window).
+    let mut fields = collection_fields(&a_text, &names, ["", "", "01.12.", "", "1"]);
+    let step = format!("down:c:{a}");
+    fields.push(("step", &step));
+    ctx.post_ok(&fields).await;
+    let order: Vec<String> =
+        sqlx::query_scalar("SELECT title FROM tivio.central_collections ORDER BY position, id")
+            .fetch_all(&ctx.pool)
+            .await
+            .unwrap();
+    assert_eq!(order, ["Beta", "Alpha"]);
+    // The invalid edit was not saved.
+    assert_eq!(ctx.collection(a).await.0, "Alpha");
+    let mut fields = collection_fields(&a_text, &names, ["", "", "01.12.", "", "1"]);
+    let step = format!("del:c:{b}");
+    fields.push(("step", &step));
+    fields.push(("confirmed", "1"));
+    ctx.post_ok(&fields).await;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tivio.central_collections")
+        .fetch_one(&ctx.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn cards_are_folded_unless_they_matter() {
+    let Some(ctx) = setup("kc_folded").await else {
+        return;
+    };
+    let a = ctx.add_collection("Alpha").await;
+    let f = ctx.add_folder(a, "Filme", "movie").await;
+    let b = ctx.add_collection("Beta").await;
+    let html = ctx.page().await;
+    assert_eq!(html.matches("<details").count(), 3, "{html}");
+    assert!(!html.contains("<details class=\"int-card\" open"), "{html}");
+    assert!(
+        !html.contains(&format!("data-folder=\"{f}\" open")),
+        "{html}"
+    );
+    // "immer" and the folder count in the summary; the kind is a label.
+    assert!(html.contains("immer · 1 Ordner · An"), "{html}");
+    assert!(html.contains("data-kind-fixed"), "{html}");
+    assert!(html.contains("Die Art lässt sich nicht ändern"), "{html}");
+    // Open: a folder named by `offen` (with its collection), a refused row.
+    let html = ctx.page_at(&format!("{PAGE}?offen={f}")).await;
+    assert_eq!(
+        html.matches("<details class=\"int-card\" open>").count(),
+        1,
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!("data-folder=\"{f}\" open")),
+        "{html}"
+    );
+    let names = collection_names(b);
+    let b_text = b.to_string();
+    let fields = collection_fields(&b_text, &names, ["Beta", "", "31.02.", "06.01.", "1"]);
+    let (status, body, _) = ctx.post(&fields).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body.matches("<details class=\"int-card\" open>").count(),
+        1,
+        "{body}"
+    );
+    // A new collection leads to the page with it open.
+    let location = ctx
+        .post_ok(&[("step", "addcoll"), ("newc_title", "Gamma")])
+        .await;
+    assert!(location.contains("offen="), "{location}");
     ctx.done().await;
 }
