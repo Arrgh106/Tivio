@@ -131,8 +131,8 @@ function sessions() {
   const at = (minutes) => new Date(now() - minutes * MINUTE).toISOString();
   return [
     { session_id: 's0', created_at: at(2), last_active_at: at(0), client_name: 'Tivio', platform: 'web', is_current: true },
-    { session_id: 's1', created_at: at(90 * 1440), last_active_at: at(14), client_name: 'Nuvio TV', client_version: '1.4.0', platform: 'android-tv', device_name: 'Wohnzimmer', is_current: false },
-    { session_id: 's2', created_at: at(40 * 1440), last_active_at: at(180), client_name: 'Nuvio Mobile', client_version: '1.4.0', platform: 'ios', device_name: 'iPhone', is_current: false },
+    { session_id: 's1', created_at: at(90 * 1440), last_active_at: at(14), client_name: 'Tivio TV', client_version: '1.4.0', platform: 'android-tv', device_name: 'Wohnzimmer', is_current: false },
+    { session_id: 's2', created_at: at(40 * 1440), last_active_at: at(180), client_name: 'Tivio Mobile', client_version: '1.4.0', platform: 'ios', device_name: 'iPhone', is_current: false },
   ];
 }
 

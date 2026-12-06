@@ -1,10 +1,10 @@
 //! `/manage/geraete` (Nuvio dashboard section "Devices"): the browsers and
-//! Nuvio apps signed in to the account, one sign-out per device and "sign out
+//! Tivio apps signed in to the account, one sign-out per device and "sign out
 //! all other devices".
 //!
 //! The same interfaces the dashboard uses, with the user's own access token
-//! (ruling R28): `list_my_sessions` (the official Nuvio clients, as the
-//! dashboard filters them, and Tivio's own, migration 23),
+//! (ruling R28): `list_my_sessions` (the Tivio apps and Tivio's own browser
+//! sessions; migration 37 accepts only the Tivio names),
 //! `revoke_my_session {p_session_id}` and GoTrue's
 //! `POST /logout?scope=others`. `list_my_sessions` marks the session of the
 //! calling token (`session_id` claim) as `is_current`. Tivio's own browser
@@ -35,15 +35,13 @@ use crate::session;
 use crate::sync_api::SyncError;
 
 const PATH: &str = "/manage/geraete";
-/// The clients the dashboard shows (`eE` in its bundle), plus Tivio's own
-/// browser sessions and the Tivio tvOS app (migration 23).
+/// The clients the page shows: the Tivio apps and Tivio's own browser
+/// sessions (`list_my_sessions`, migration 37: the Nuvio names are gone).
 const APP_CLIENTS: &[&str] = &[
-    "Nuvio Web",
-    "Nuvio Mobile",
-    "Nuvio TV",
-    "Nuvio Desktop",
     super::browser_device::CLIENT_NAME,
+    "Tivio Mobile",
     "Tivio TV",
+    "Tivio Desktop",
 ];
 
 pub fn routes() -> Router<AppState> {
@@ -446,11 +444,9 @@ mod tests {
 
     #[test]
     fn icons_follow_the_client() {
-        assert_eq!(kind("Nuvio TV"), "tv");
-        assert_eq!(kind("Nuvio Mobile"), "mobile");
-        assert_eq!(kind("Nuvio Web"), "screen");
-        assert_eq!(kind("Nuvio Desktop"), "screen");
-        assert_eq!(kind("Tivio Web"), "screen");
         assert_eq!(kind("Tivio TV"), "tv");
+        assert_eq!(kind("Tivio Mobile"), "mobile");
+        assert_eq!(kind("Tivio Web"), "screen");
+        assert_eq!(kind("Tivio Desktop"), "screen");
     }
 }

@@ -2191,12 +2191,12 @@
               "label_en": "Badge URLs",
               "label_de": "Badge-Adressen",
               "help_en": "Import Fusion-style stream badge JSON from a URL.",
-              "help_de": "Stream-Badges im Fusion-Format als JSON (im Nuvio-Dashboard über eine Adresse importiert).",
+              "help_de": "Stream-Badges im Fusion-Format als JSON (im Dashboard über eine Adresse importiert).",
               "default": "",
               "maxlen": 65536,
               "json_store": "string",
               "note_en": "The dashboard imports these rules from a URL; Tivio shows the stored JSON for editing.",
-              "note_de": "Das Nuvio-Dashboard lädt diese Regeln über eine Adresse; Tivio zeigt das gespeicherte JSON zum Bearbeiten."
+              "note_de": "Das Dashboard lädt diese Regeln über eine Adresse; Tivio zeigt das gespeicherte JSON zum Bearbeiten."
             }
           ]
         }
@@ -2901,8 +2901,8 @@
                 },
                 {
                   "value": "NUVIO_SYNC",
-                  "label_en": "Nuvio Sync",
-                  "label_de": "Nuvio-Sync"
+                  "label_en": "Tivio Sync",
+                  "label_de": "Tivio-Sync"
                 }
               ]
             },

@@ -1189,7 +1189,7 @@ async fn login_succeeds_when_the_registration_fails() {
     // An older database refuses the name (22023 → 400), or the gateway fails.
     for answer in [
         ResponseTemplate::new(400).set_body_json(json!({
-            "code": "22023", "message": "Unsupported Nuvio client"
+            "code": "22023", "message": "Unsupported Tivio client"
         })),
         ResponseTemplate::new(500),
     ] {

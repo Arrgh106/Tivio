@@ -694,12 +694,12 @@
               "label_en": "Fusion badge URLs",
               "label_de": "Fusion-Badge-Adressen",
               "help_en": "Import Fusion-style stream badge JSON from a URL.",
-              "help_de": "Stream-Badges im Fusion-Format als JSON (im Nuvio-Dashboard über eine Adresse importiert).",
+              "help_de": "Stream-Badges im Fusion-Format als JSON (im Dashboard über eine Adresse importiert).",
               "default": "",
               "maxlen": 65536,
               "json_store": "string",
               "note_en": "The dashboard imports these rules from a URL; Tivio shows the stored JSON for editing.",
-              "note_de": "Das Nuvio-Dashboard lädt diese Regeln über eine Adresse; Tivio zeigt das gespeicherte JSON zum Bearbeiten.",
+              "note_de": "Das Dashboard lädt diese Regeln über eine Adresse; Tivio zeigt das gespeicherte JSON zum Bearbeiten.",
               "advanced": true
             }
           ]
@@ -2713,8 +2713,8 @@
                 },
                 {
                   "value": "NUVIO",
-                  "label_en": "Nuvio Library",
-                  "label_de": "Nuvio-Bibliothek"
+                  "label_en": "Tivio library",
+                  "label_de": "Tivio-Bibliothek"
                 }
               ]
             },
@@ -2737,8 +2737,8 @@
                 },
                 {
                   "value": "NUVIO_SYNC",
-                  "label_en": "Nuvio Sync",
-                  "label_de": "Nuvio-Sync"
+                  "label_en": "Tivio Sync",
+                  "label_de": "Tivio-Sync"
                 }
               ]
             },
@@ -2914,10 +2914,10 @@
               "blob_type": "boolean",
               "type": "bool",
               "widget": "toggle",
-              "label_en": "Nuvio Focus Scrolling",
-              "label_de": "Nuvio-Fokus-Scrollen",
-              "help_en": "Use Nuvio's custom global focus scroll animation and positioning.",
-              "help_de": "Nuvios eigene Scroll-Animation und Positionierung beim Fokuswechsel verwenden.",
+              "label_en": "Tivio Focus Scrolling",
+              "label_de": "Tivio-Fokus-Scrollen",
+              "help_en": "Use Tivio's custom global focus scroll animation and positioning.",
+              "help_de": "Tivios eigene Scroll-Animation und Positionierung beim Fokuswechsel verwenden.",
               "default": true
             },
             {

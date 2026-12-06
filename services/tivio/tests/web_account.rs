@@ -198,7 +198,7 @@ fn session_rows() -> Value {
             "session_id": TV_SESSION,
             "created_at": "2026-11-20T18:05:00+00:00",
             "last_active_at": "2026-11-27T19:17:00+00:00",
-            "client_name": "Nuvio TV",
+            "client_name": "Tivio TV",
             "client_version": "0.8.1",
             "platform": "Android TV",
             "device_name": "Wohnzimmer-Shield",
@@ -209,11 +209,11 @@ fn session_rows() -> Value {
             "session_id": PHONE_SESSION,
             "created_at": "2026-07-01T10:00:00+00:00",
             "last_active_at": null,
-            "client_name": "Nuvio Mobile",
+            "client_name": "Tivio Mobile",
             "client_version": "",
             "platform": "iOS",
             "device_name": null,
-            "user_agent": "NuvioMobile/0.3.0",
+            "user_agent": "Tivio/0.3.0",
             "is_current": false
         },
         {
@@ -225,6 +225,17 @@ fn session_rows() -> Value {
             "platform": "Linux",
             "device_name": "nicht zeigen",
             "user_agent": "curl/8",
+            "is_current": false
+        },
+        {
+            "session_id": "11111111-2222-4333-8444-666666666666",
+            "created_at": "2026-11-01T10:00:00+00:00",
+            "last_active_at": "2026-11-01T10:00:00+00:00",
+            "client_name": "Nuvio TV",
+            "client_version": "0.8.0",
+            "platform": "Android TV",
+            "device_name": "alte App nicht zeigen",
+            "user_agent": "okhttp/4.12.0",
             "is_current": false
         }
     ])
@@ -245,17 +256,18 @@ async fn devices_lists_the_sessions_like_the_dashboard() {
     let html = body_text(response).await;
     assert!(html.contains("Geräte"), "{html}");
     assert!(html.contains("Kontosicherheit"), "{html}");
-    // Only Nuvio clients, as in the dashboard.
+    // Only the Tivio apps (no foreign client, no Nuvio name).
     assert!(html.contains("2 Geräte"), "{html}");
     assert!(!html.contains("nicht zeigen"), "{html}");
+    assert!(!html.contains("Nuvio TV"), "{html}");
     // Device name, then app · version · system.
     assert!(html.contains("Wohnzimmer-Shield"), "{html}");
     assert!(
-        html.contains("Nuvio TV · Version 0.8.1 · Android TV"),
+        html.contains("Tivio TV · Version 0.8.1 · Android TV"),
         "{html}"
     );
     // Without a device name the app is the title.
-    assert!(html.contains("Nuvio Mobile"), "{html}");
+    assert!(html.contains("Tivio Mobile"), "{html}");
     // Times in Europe/Berlin (R40).
     assert!(html.contains("Angemeldet seit 20.11.2026, 19:05"), "{html}");
     assert!(html.contains("Zuletzt aktiv"), "{html}");
@@ -268,7 +280,7 @@ async fn devices_lists_the_sessions_like_the_dashboard() {
     assert!(html.contains("Alle anderen Geräte abmelden"), "{html}");
     assert!(html.contains(&format!("value=\"{TV_SESSION}\"")), "{html}");
     assert!(html.contains("popovertarget=\"geraete-andere\""), "{html}");
-    // Tivio's own browser session is no registered Nuvio client.
+    // Tivio's own browser session is not registered (no row of its own).
     assert!(!html.contains("Dieses Gerät<"), "{html}");
     assert!(
         html.contains("Diese Tivio-Sitzung erscheint gerade nicht"),
@@ -288,7 +300,7 @@ async fn the_current_session_is_marked_and_comes_first() {
         "session_id": OWN_SESSION,
         "created_at": "2026-11-27T19:35:00+00:00",
         "last_active_at": "2026-11-27T19:36:00+00:00",
-        "client_name": "Nuvio Web",
+        "client_name": "Tivio Web",
         "client_version": "1.5.12",
         "platform": "Windows",
         "device_name": "Google Chrome on Windows",
@@ -488,12 +500,12 @@ async fn a_failed_registration_is_not_repeated() {
     let Some(s) = setup("a_failed_registration_is_not_repeated").await else {
         return;
     };
-    // The database refuses the name (before migration 23): one attempt, no
+    // The database refuses the name (an older database): one attempt, no
     // second list.
     s.sessions_times(session_rows(), 1).await;
     s.registration(
         ResponseTemplate::new(400).set_body_json(json!({
-            "code": "22023", "message": "Unsupported Nuvio client"
+            "code": "22023", "message": "Unsupported Tivio client"
         })),
         1,
     )
@@ -917,7 +929,7 @@ async fn password_card_has_the_form() {
     assert!(card.contains("autocomplete=\"new-password\""), "{card}");
     // Changing it signs out the apps; the page says so before submitting.
     assert!(
-        card.contains("alle anderen Geräte abgemeldet, auch die Nuvio-Apps"),
+        card.contains("alle anderen Geräte abgemeldet, auch die Tivio-Apps"),
         "{card}"
     );
     assert!(card.contains("Diese Sitzung bleibt angemeldet."), "{card}");

@@ -1629,9 +1629,9 @@ async fn mount_overview(s: &Setup) {
         "list_my_sessions",
         json!({}),
         json!([
-            {"session_id": "s0", "last_active_at": "2026-11-27T21:00:00+00:00", "client_name": "Nuvio Web", "is_current": true},
-            {"session_id": "s1", "last_active_at": "2026-11-27T19:17:38.5+00:00", "client_name": "Nuvio TV", "is_current": false},
-            {"session_id": "s2", "last_active_at": "2026-11-26T08:00:00+00:00", "client_name": "Nuvio Mobile"}
+            {"session_id": "s0", "last_active_at": "2026-11-27T21:00:00+00:00", "client_name": "Tivio Web", "is_current": true},
+            {"session_id": "s1", "last_active_at": "2026-11-27T19:17:38.5+00:00", "client_name": "Tivio TV", "is_current": false},
+            {"session_id": "s2", "last_active_at": "2026-11-26T08:00:00+00:00", "client_name": "Tivio Mobile"}
         ]),
     )
     .await;

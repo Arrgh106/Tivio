@@ -48,6 +48,13 @@ REPLACED_EN = {
         "Full settings, layout controls, catalog order, collections, and diagnostics.",
     "Full settings, layout controls, catalog order, collections, plugins, and diagnostics.":
         "Full settings, layout controls, catalog order, collections, and diagnostics.",
+    # Tivio instead of Nuvio (clear cut, 2026-12-06): the apps' own names.
+    # The stored values (NUVIO, NUVIO_SYNC) stay as the apps store them.
+    "Nuvio Library": "Tivio library",
+    "Nuvio Sync": "Tivio Sync",
+    "Nuvio Focus Scrolling": "Tivio Focus Scrolling",
+    "Use Nuvio's custom global focus scroll animation and positioning.":
+        "Use Tivio's custom global focus scroll animation and positioning.",
 }
 
 
@@ -166,7 +173,7 @@ def options(raw, field):
     for o in out:
         if o["value"] == PLUGINS_ONLY:
             continue
-        opt = {"value": o["value"], "label_en": o["label"], "label_de": tr(o["label"]) if not re.fullmatch(r"\d+s", str(o["label"])) else o["label"].replace("s", " s")}
+        opt = {"value": o["value"], "label_en": en(o["label"]), "label_de": tr(en(o["label"])) if not re.fullmatch(r"\d+s", str(o["label"])) else o["label"].replace("s", " s")}
         if o.get("description"):
             opt["help_en"] = en(o["description"])
             opt["help_de"] = tr(en(o["description"]))
@@ -201,8 +208,8 @@ def convert_field(f, platform, excluded, stats):
         typ = "int" if f["type"] in ("int", "long") else "float"
     out["type"] = typ
     out["widget"] = WIDGET_OF[control]
-    out["label_en"] = f["title"]
-    out["label_de"] = tr(f["title"])
+    out["label_en"] = en(f["title"])
+    out["label_de"] = tr(en(f["title"]))
     if f.get("description"):
         out["help_en"] = en(f["description"])
         out["help_de"] = tr(en(f["description"]))
@@ -231,7 +238,7 @@ def convert_field(f, platform, excluded, stats):
         out["json_store"] = "value" if out["storage"] == "payload" else "string"
         if control == "fusion_badge_rules":
             out["note_en"] = "The dashboard imports these rules from a URL; Tivio shows the stored JSON for editing."
-            out["note_de"] = "Das Nuvio-Dashboard lädt diese Regeln über eine Adresse; Tivio zeigt das gespeicherte JSON zum Bearbeiten."
+            out["note_de"] = "Das Dashboard lädt diese Regeln über eine Adresse; Tivio zeigt das gespeicherte JSON zum Bearbeiten."
     if f.get("runtimeOptions"):
         out["runtime_options"] = f["runtimeOptions"]
     if "visibleWhen" in f:

@@ -1950,7 +1950,7 @@ struct SessionRow {
 /// Counters of profile `requested` (profile 1 when the account has no such
 /// profile), as the Nuvio dashboard's overview shows them, without the
 /// add-ons (Tivio does not show or manage add-ons).
-/// "Letzte App-Aktivität" is the latest activity of a Nuvio app session other
+/// "Letzte App-Aktivität" is the latest activity of a Tivio app session other
 /// than the current one (`list_my_sessions`); the dashboard's "Last Sync" is
 /// the time of its own last action, which means nothing here.
 pub async fn overview_summary(
