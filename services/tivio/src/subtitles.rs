@@ -20,9 +20,8 @@ use reqwest::{Client, Url};
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::db::ProfileRef;
 use crate::net::NetPolicy;
-use crate::series_meta;
+use crate::series_meta::{self, SeriesKey};
 use crate::tmdb::TtlCache;
 
 /// The public OpenSubtitles v3 add-on.
@@ -120,8 +119,15 @@ impl Upstream {
     }
 
     /// The upstream's subtitles for the page; empty on any failure.
+    ///
+    /// The answer is cached per (type, id, extra): `extra` carries the
+    /// file's hash and name, so only the same file hits. The last good
+    /// answer, the fallback for a failure, is kept per (type, id) only: a
+    /// file of another extra gets the list of the same title (right
+    /// episode, without the hash-matched ranking) instead of nothing.
     async fn get(&self, kind: &str, id: &str, extra: &str) -> Arc<Vec<Item>> {
         let key: Key = (kind.to_owned(), id.to_owned(), extra.to_owned());
+        let title: Key = (kind.to_owned(), id.to_owned(), String::new());
         let now = Instant::now();
         if let Some(hit) = lock(&self.fresh).get(&key, now) {
             return hit;
@@ -129,12 +135,12 @@ impl Upstream {
         match self.request(kind, id, extra).await {
             Ok(items) => {
                 let items = Arc::new(items);
-                lock(&self.last_good).insert(key.clone(), Arc::clone(&items), LAST_GOOD_TTL, now);
+                lock(&self.last_good).insert(title, Arc::clone(&items), LAST_GOOD_TTL, now);
                 lock(&self.fresh).insert(key, Arc::clone(&items), FRESH_TTL, now);
                 items
             }
             Err(class) => {
-                let old = lock(&self.last_good).get(&key, now);
+                let old = lock(&self.last_good).get(&title, now);
                 tracing::warn!(
                     error = class,
                     last_good = old.is_some(),
@@ -264,47 +270,123 @@ fn extra_is_safe(extra: &str) -> bool {
         })
 }
 
+/// How long the whole id translation may take; past it the list is empty.
+pub const TRANSLATE_BUDGET: Duration = Duration::from_secs(2);
+
 /// The id the upstream knows for Tivio's `id` of the page `kind`: `tt…` and
-/// `tt…:S:E` unchanged; for a series the fixed episode ids
-/// `<series>:tvdb:<episode>` (aired season and episode of TVDB's list, see
-/// [`series_meta::cached_aired_episode`]) and `<series>:tmdb:<episode>`
-/// (TMDB's own season and episode: such ids are only made when there is no
-/// TVDB list, and TMDB's numbering follows the aired one for nearly every
+/// `tt…:S:E` unchanged; a movie `tmdb:<id>` by TMDB's stored IMDb mapping;
+/// for a series the fixed episode ids `<series>:tvdb:<episode>` (aired
+/// season and episode of TVDB's list) and `<series>:tmdb:<episode>` (TMDB's
+/// own season and episode: such ids are only made when there is no TVDB
+/// list, and TMDB's numbering follows the aired one for nearly every
 /// series) become `tt…:S:E` of the series' IMDb id. `None` without an IMDb
-/// number or for anything else.
+/// number, without TVDB access for a TVDB id, and when the translation takes
+/// longer than [`TRANSLATE_BUDGET`].
 ///
-/// A list not cached yet is built for `profile` (the page's add-on key).
-pub async fn upstream_id(
-    state: &AppState,
-    kind: &str,
-    id: &str,
-    profile: ProfileRef,
-) -> Option<String> {
+/// Cheap by design: never builds the app's episode list (no library scan);
+/// a TVDB episode id is looked up in the cached list, else in TVDB's aired
+/// episode list alone.
+pub async fn upstream_id(state: &AppState, kind: &str, id: &str) -> Option<String> {
     if is_upstream_id(id) {
         return Some(id.to_owned());
     }
-    if kind != "series" {
+    let work = async {
+        match kind {
+            "movie" => movie_imdb(state, id).await,
+            "series" => episode_triplet(state, id).await,
+            _ => None,
+        }
+    };
+    tokio::time::timeout(TRANSLATE_BUDGET, work)
+        .await
+        .ok()
+        .flatten()
+        .filter(|id| is_upstream_id(id))
+}
+
+/// `tmdb:<id>` of a movie as `tt…`.
+async fn movie_imdb(state: &AppState, id: &str) -> Option<String> {
+    let tmdb = id.strip_prefix("tmdb:")?;
+    if tmdb.is_empty() || tmdb.len() > 12 || !tmdb.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let triplet = |(imdb, season, episode): (String, u32, u32)| {
-        Some(format!("{imdb}:{season}:{episode}")).filter(|id| is_upstream_id(id))
+    let tmdb = tmdb.parse::<u64>().ok().filter(|n| *n > 0)?;
+    let found =
+        crate::tmdb_discover::stremio_id(state, crate::tmdb_discover::Kind::Movie, tmdb).await;
+    found.starts_with("tt").then_some(found)
+}
+
+async fn episode_triplet(state: &AppState, id: &str) -> Option<String> {
+    let (imdb, season, episode) = if let Some((series, ep)) = series_meta::parse_video_id(id) {
+        aired_of_tvdb_episode(state, id, &series, ep).await?
+    } else {
+        let (series, ep) = crate::series_meta_tmdb::parse_video_id(id)?;
+        crate::series_meta_tmdb::imdb_numbers(state, &series, ep).await?
     };
-    if let Some((series, _)) = series_meta::parse_video_id(id) {
-        let cached = series_meta::cached_aired_episode(id);
-        let found = match cached {
-            Some(found) => Some(found),
-            None => {
-                // Warms the list; its outcome is read from the cache.
-                let _ = series_meta::build(state, &series, profile).await;
-                series_meta::cached_aired_episode(id)
-            }
-        };
-        return found.and_then(triplet);
+    Some(format!("{imdb}:{season}:{episode}"))
+}
+
+/// IMDb series id and aired numbers of the TVDB episode `tvdb_episode`:
+/// from the cached list of the add-on, else from TVDB's aired list of the
+/// series alone (TVDB's own caches apply). Needs the TVDB access.
+async fn aired_of_tvdb_episode(
+    state: &AppState,
+    video_id: &str,
+    series: &SeriesKey,
+    tvdb_episode: u64,
+) -> Option<(String, u32, u32)> {
+    if let Some(found) = series_meta::cached_aired_episode(video_id) {
+        return Some(found);
     }
-    let (series, episode) = crate::series_meta_tmdb::parse_video_id(id)?;
-    crate::series_meta_tmdb::imdb_numbers(state, &series, episode)
+    let creds = crate::addon::tvdb_access(state).await.ok().flatten()?;
+    let deadline = Instant::now() + TRANSLATE_BUDGET;
+    let lang = crate::tmdb_discover::central_language(state).await;
+    let lang = series_meta::tvdb_language(&lang).unwrap_or("deu");
+    let (tvdb_series, mut imdb) = match series {
+        SeriesKey::Tvdb(id) => (*id, None),
+        SeriesKey::Tmdb(id) => (
+            crate::tmdb_discover::tvdb_for_tmdb_series_checked(state, *id)
+                .await
+                .ok()??,
+            None,
+        ),
+        SeriesKey::Imdb(imdb) => {
+            let found = match state
+                .tvdb
+                .series_for_remote_id(&creds, imdb, deadline)
+                .await
+            {
+                Ok(Some(id)) => id,
+                Ok(None) => crate::tmdb_discover::tvdb_for_imdb_series_checked(state, imdb)
+                    .await
+                    .ok()??,
+                Err(_) => return None,
+            };
+            (found, Some(imdb.clone()))
+        }
+    };
+    let list = state
+        .tvdb
+        .series_episodes(
+            &creds,
+            tvdb_series,
+            crate::series_order::Order::Aired.as_tvdb(),
+            lang,
+            deadline,
+        )
         .await
-        .and_then(triplet)
+        .ok()?;
+    let ep = list.iter().find(|e| e.id == tvdb_episode)?;
+    let (season, number) = (ep.season, ep.number);
+    if imdb.is_none() {
+        imdb = state
+            .tvdb
+            .series_info(&creds, tvdb_series, lang, deadline)
+            .await
+            .ok()?
+            .imdb;
+    }
+    Some((imdb.filter(|i| is_upstream_id(i))?, season, number))
 }
 
 #[cfg(test)]

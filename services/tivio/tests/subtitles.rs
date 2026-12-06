@@ -201,6 +201,11 @@ fn tvdb_list(episodes: &[(u64, u32, u32)]) -> ResponseTemplate {
 
 /// TVDB knowing SG-1 in aired and DVD order.
 async fn tvdb_server() -> MockServer {
+    tvdb_server_slow(std::time::Duration::ZERO).await
+}
+
+/// [`tvdb_server`] whose episode lists answer after `delay`.
+async fn tvdb_server_slow(delay: std::time::Duration) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/login"))
@@ -232,7 +237,7 @@ async fn tvdb_server() -> MockServer {
             Mock::given(method("GET"))
                 .and(path(format!("/series/{SG1}/episodes/{order}/{lang}")))
                 .and(query_param("page", "0"))
-                .respond_with(tvdb_list(&list))
+                .respond_with(tvdb_list(&list).set_delay(delay))
                 .mount(&server)
                 .await;
         }
@@ -584,6 +589,12 @@ async fn tvdb_episode_id_translated_to_aired_triplet() {
         assert_eq!((status, n(&body)), (StatusCode::OK, 0), "{id}");
     }
 
+    // The translation is cheap: no library was asked, no list was built.
+    assert!(
+        jelly.received_requests().await.unwrap().is_empty(),
+        "{:?}",
+        jelly.received_requests().await
+    );
     let mut asked = requested(&upstream.received_requests().await.unwrap());
     asked.sort();
     // Both ids of the same episode share one cached upstream page.
@@ -649,4 +660,124 @@ async fn tmdb_episode_id_uses_tmdb_numbers() {
         ]
     );
     set_serve(&s.pool, false).await;
+}
+
+#[tokio::test]
+async fn slow_tvdb_is_an_empty_list_within_the_budget() {
+    let _turn = LOCK.lock().await;
+    let (tvdb, tmdb, jelly, upstream) = (
+        tvdb_server_slow(std::time::Duration::from_secs(6)).await,
+        tmdb_server().await,
+        empty_jellyfin().await,
+        MockServer::start().await,
+    );
+    Mock::given(method("GET"))
+        .respond_with(answer(many("ger", 1)))
+        .mount(&upstream)
+        .await;
+    let Some(s) = setup(
+        "slow_tvdb_is_an_empty_list_within_the_budget",
+        &tvdb,
+        &tmdb,
+        &jelly,
+        &upstream,
+        true,
+    )
+    .await
+    else {
+        return;
+    };
+    set_serve(&s.pool, true).await;
+    let started = std::time::Instant::now();
+    let (status, body) = get(
+        &s.app,
+        &format!(
+            "/addon/{}/subtitles/series/{SG1_IMDB}:tvdb:{ENEMY}.json",
+            s.key
+        ),
+    )
+    .await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"subtitles": []})));
+    assert!(started.elapsed() < std::time::Duration::from_millis(3500));
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+    assert!(jelly.received_requests().await.unwrap().is_empty());
+    // Without TVDB access the translation is skipped altogether.
+    set_serve(&s.pool, false).await;
+}
+
+#[tokio::test]
+async fn tmdb_movie_id_uses_the_stored_imdb_mapping() {
+    let _turn = LOCK.lock().await;
+    let (tvdb, tmdb, jelly, upstream) = (
+        tvdb_server().await,
+        tmdb_server().await,
+        empty_jellyfin().await,
+        MockServer::start().await,
+    );
+    Mock::given(method("GET"))
+        .respond_with(answer(many("eng", 1)))
+        .mount(&upstream)
+        .await;
+    let Some(s) = setup(
+        "tmdb_movie_id_uses_the_stored_imdb_mapping",
+        &tvdb,
+        &tmdb,
+        &jelly,
+        &upstream,
+        false,
+    )
+    .await
+    else {
+        return;
+    };
+    set_serve(&s.pool, true).await;
+    sqlx::query(
+        "INSERT INTO tivio.tmdb_ids (kind, tmdb, imdb, checked_at)
+         VALUES ('movie', 603, 'tt0133093', now())
+         ON CONFLICT (kind, tmdb) DO UPDATE SET imdb = 'tt0133093', checked_at = now()",
+    )
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    let (_, body) = get(
+        &s.app,
+        &format!("/addon/{}/subtitles/movie/tmdb:603.json", s.key),
+    )
+    .await;
+    assert_eq!(body["subtitles"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(
+        requested(&upstream.received_requests().await.unwrap()),
+        ["/subtitles/movie/tt0133093.json"]
+    );
+    // No mapping and nothing to ask: empty, upstream not asked.
+    let (_, body) = get(
+        &s.app,
+        &format!("/addon/{}/subtitles/movie/tmdb:999999.json", s.key),
+    )
+    .await;
+    assert_eq!(body, json!({"subtitles": []}));
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
+    set_serve(&s.pool, false).await;
+}
+
+#[tokio::test]
+async fn last_good_is_kept_per_title_not_per_file() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/subtitles/movie/tt0111161/videoHash=a.json"))
+        .respond_with(answer(many("eng", 2)))
+        .up_to_n_times(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&upstream)
+        .await;
+    let state = state_for(&upstream);
+    let en = names(&["en"]);
+    let first = tivio::subtitles::list(&state, "movie", "tt0111161", "videoHash=a", &en).await;
+    assert_eq!(first["subtitles"].as_array().unwrap().len(), 2);
+    // Another file of the title while the upstream fails: the last good list.
+    let other = tivio::subtitles::list(&state, "movie", "tt0111161", "videoHash=b", &en).await;
+    assert_eq!(other, first);
 }

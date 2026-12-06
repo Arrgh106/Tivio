@@ -225,15 +225,15 @@ async fn subtitles(
     if !serve_subtitles(&state).await {
         return Json(crate::subtitles::empty());
     }
-    let profile = match profile_for_key(&state.db, &key).await {
-        Ok(Some(account)) => account.profile,
+    match profile_for_key(&state.db, &key).await {
+        Ok(Some(_)) => {}
         Ok(None) => return Json(crate::subtitles::empty()),
         Err(_) => {
             tracing::warn!(error = "database", "Add-on: Schlüssel nicht prüfbar");
             return Json(crate::subtitles::empty());
         }
     };
-    let Some(upstream) = crate::subtitles::upstream_id(&state, &kind, &id, profile).await else {
+    let Some(upstream) = crate::subtitles::upstream_id(&state, &kind, &id).await else {
         return Json(crate::subtitles::empty());
     };
     let langs = crate::tivio_settings::subtitle_languages(&state.db).await;
