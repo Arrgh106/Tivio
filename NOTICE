@@ -37,6 +37,10 @@ endorsement by or affiliation with these providers:
   TheTVDB logo, lettering colour adapted to the page theme (the white "db"
   drawn in the text colour, currentColor; the green unchanged) and the SVG
   markup adapted for inline use. The TVDB mark belongs to its owner.
+- opensubtitles.svg: OpenSubtitles mark (film strip with "OS", as on
+  https://www.opensubtitles.org), redrawn as a simple symbol in the text
+  colour (currentColor) to refer to the OpenSubtitles service. The
+  OpenSubtitles mark belongs to its owner.
 - radarr.svg: Radarr logo, from the official Radarr repository
   (https://github.com/Radarr/Radarr, Logo/Radarr.svg; the project is
   licensed under GPL-3.0), used to refer to the Radarr service on the

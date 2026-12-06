@@ -114,6 +114,7 @@ const MDBLIST_TEST_PATH: &str = "/manage/verwaltung/integrationen/mdblist/test";
 
 /// TheTVDB's logo, inline: the lettering in the text colour (NOTICE).
 const TVDB_LOGO: &str = include_str!("../../assets/logos/tvdb.svg");
+const OPENSUBTITLES_ICON: &str = include_str!("../../assets/logos/opensubtitles.svg");
 
 /// TVDB's keys, as named in the store and the form.
 const TVDB_KEYS: [&str; 2] = [TVDB_APIKEY, TVDB_PIN];
@@ -582,9 +583,9 @@ fn serve_cards(
         StandardCard {
             label: "OpenSubtitles",
             logo: None,
-            icon: None,
+            icon: Some(OPENSUBTITLES_ICON),
             image: None,
-            monogram: Some("OS"),
+            monogram: None,
             parts: vec![PartView::new(None, false, vec![switch, picker])],
             summary: subtitles_summary,
             open: subtitles_open,
