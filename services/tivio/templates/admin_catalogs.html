@@ -1,0 +1,142 @@
+{#- Root's home-screen rows: one form (POST) with a row per catalog row; saving
+    goes through the bar of unsaved changes (settings-form.js), without script
+    the form has its own save button. The buttons up/down/delete submit the
+    same form (the edits are saved first). The first button is a hidden save
+    button, so that Enter in a text field saves instead of moving a row.
+    A second form below adds a row. -#}
+<div class="settings-page space-y-7" data-settings-page>
+<div class="page-head">
+  <div class="settings-head-text">
+    <h1 class="page-title">{{ t.catalogs_title }}</h1>
+    <p class="page-subtitle max-w-2xl">{{ t.catalogs_intro }}</p>
+  </div>
+</div>
+
+{% if let Some(notice) = notice %}
+<p role="status" class="alert-ok" data-catalogs-notice>{{ notice }}</p>
+{% endif %}
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger">{{ error }}</p>
+{% endif %}
+
+<form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">{{ t.save }}</button>
+
+  <section class="int-cards" aria-labelledby="catalogs-rows-title" data-catalog-rows>
+    <div class="int-card">
+      <h2 class="settings-group-head settings-group-title" id="catalogs-rows-title">{{ t.catalogs_rows }}</h2>
+      <div class="settings-rows int-rows">
+        {% for r in rows %}
+        <div class="setting-row" data-setting data-row="{{ r.id }}" data-enabled="{{ r.enabled }}" data-builtin="{{ r.builtin }}">
+          <input type="hidden" name="row" value="{{ r.id }}">
+          <div class="min-w-0">
+            <label class="setting-label" for="name-{{ r.id }}">{{ t.catalogs_name }}</label>
+            <input class="field-input mt-1.5 w-full" id="name-{{ r.id }}" name="name:{{ r.id }}" type="text" value="{{ r.name }}" maxlength="100" required>
+            <p class="setting-help">{{ r.summary }}{% if r.builtin %} · {{ t.catalogs_builtin }}{% endif %}</p>
+          </div>
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <label class="switch-row mr-auto" for="on-{{ r.id }}"><span class="switch-state switch-state-on" aria-hidden="true">{{ t.settings_switch_on }}</span><span class="switch-state switch-state-off" aria-hidden="true">{{ t.settings_switch_off }}</span><input type="checkbox" class="switch" id="on-{{ r.id }}" name="on:{{ r.id }}" value="1" aria-label="{{ t.catalogs_enabled }}: {{ r.name }}"{% if r.enabled %} checked{% endif %}></label>
+            <button type="submit" name="move" value="up:{{ r.id }}" class="btn btn-sm" aria-label="{{ t.catalogs_up }}: {{ r.name }}" title="{{ t.catalogs_up }}"{% if r.first %} disabled{% endif %}>&uarr;</button>
+            <button type="submit" name="move" value="down:{{ r.id }}" class="btn btn-sm" aria-label="{{ t.catalogs_down }}: {{ r.name }}" title="{{ t.catalogs_down }}"{% if r.last %} disabled{% endif %}>&darr;</button>
+            {% if !r.builtin %}
+            <button type="submit" name="delete" value="{{ r.id }}" class="btn btn-sm btn-danger" aria-label="{{ t.catalogs_delete }}: {{ r.name }}">{{ t.catalogs_delete }}</button>
+            {% endif %}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+
+  <noscript>
+    <div class="flex justify-end">
+      <button type="submit" class="btn-primary">{{ t.save }}</button>
+    </div>
+  </noscript>
+</form>
+
+{% if can_add %}
+<form method="post" action="{{ action }}" class="settings-form" autocomplete="off" data-catalog-add>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="aktion" value="hinzufuegen">
+  <section class="int-cards" aria-labelledby="catalogs-add-title">
+    <div class="int-card">
+      <h2 class="settings-group-head settings-group-title" id="catalogs-add-title">{{ t.catalogs_add_title }}</h2>
+      <div class="settings-rows int-rows">
+        <div class="setting-row">
+          <label class="setting-label" for="add-name">{{ t.catalogs_name }}</label>
+          <input class="field-input w-full" id="add-name" name="name" type="text" maxlength="100" required>
+        </div>
+        <div class="setting-row">
+          <label class="setting-label" for="add-kind">{{ t.catalogs_kind }}</label>
+          <select class="field-input field-select" id="add-kind" name="kind">
+            <option value="movie">{{ t.catalogs_kind_movie }}</option>
+            <option value="series">{{ t.catalogs_kind_series }}</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label class="setting-label" for="add-template">{{ t.catalogs_template }}</label>
+          <select class="field-input field-select" id="add-template" name="template">
+            <option value="year">{{ t.catalogs_tpl_year }}</option>
+            <option value="language">{{ t.catalogs_tpl_language }}</option>
+            <option value="provider">{{ t.catalogs_tpl_provider }}</option>
+            <option value="genre">{{ t.catalogs_tpl_genre }}</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label class="setting-label" for="add-year-from">{{ t.catalogs_year_from }}</label>
+          <input class="field-input w-full" id="add-year-from" name="year_from" type="number" inputmode="numeric" min="1900" max="2100" placeholder="1990">
+        </div>
+        <div class="setting-row">
+          <label class="setting-label" for="add-year-to">{{ t.catalogs_year_to }}</label>
+          <input class="field-input w-full" id="add-year-to" name="year_to" type="number" inputmode="numeric" min="1900" max="2100" placeholder="1999">
+        </div>
+        <div class="setting-row">
+          <label class="setting-label" for="add-language">{{ t.catalogs_language }}</label>
+          <input class="field-input w-full" id="add-language" name="language" type="text" maxlength="3" autocapitalize="none" spellcheck="false" placeholder="ko">
+        </div>
+        <div class="setting-row">
+          <label class="setting-label" for="add-provider">{{ t.catalogs_provider }}</label>
+          <select class="field-input field-select" id="add-provider" name="provider">
+            <option value="">{{ t.catalogs_choose }}</option>
+            {% for g in providers %}
+            <optgroup label="{{ g.label }}">
+              {% for o in g.options %}<option value="{{ o.value }}">{{ o.label }}</option>{% endfor %}
+            </optgroup>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="setting-row">
+          <label class="setting-label" for="add-genre">{{ t.catalogs_genre }}</label>
+          <select class="field-input field-select" id="add-genre" name="genre">
+            <option value="">{{ t.catalogs_choose }}</option>
+            {% for g in genres %}
+            <optgroup label="{{ g.label }}">
+              {% for o in g.options %}<option value="{{ o.value }}">{{ o.label }}</option>{% endfor %}
+            </optgroup>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+    </div>
+  </section>
+  <p class="int-hint">{{ t.catalogs_add_help }}</p>
+  {% if lists_unavailable %}<p role="status" class="alert-warning" data-lists-unavailable>{{ t.catalogs_lists_unavailable }}</p>{% endif %}
+  <div class="flex justify-end">
+    <button type="submit" class="btn-primary">{{ t.catalogs_add_button }}</button>
+  </div>
+</form>
+{% endif %}
+
+<div class="unsaved-bar" data-unsaved-bar hidden>
+  <span class="unsaved-bar-count" data-unsaved-count aria-hidden="true"></span>
+  <div class="unsaved-bar-text">
+    <p class="unsaved-bar-title">{{ t.settings_unsaved_title }}</p>
+    <p class="unsaved-bar-sub" data-unsaved-text data-one="{{ t.settings_unsaved_count_one }}" data-many="{{ t.settings_unsaved_count_many }}"></p>
+  </div>
+  <button type="button" class="unsaved-bar-reset" data-unsaved-reset>{{ t.settings_unsaved_reset }}</button>
+  <button type="submit" form="settings-form" class="btn-primary unsaved-bar-save">{{ t.settings_unsaved_save }}</button>
+</div>
+</div>
+<script src="{{ static_prefix }}/settings-form.js?v={{ asset_version }}" defer></script>

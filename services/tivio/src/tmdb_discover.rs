@@ -660,6 +660,64 @@ pub async fn tvdb_for_imdb_series_checked(
     tvdb_for_tmdb_series_checked(state, tmdb).await
 }
 
+// --- Streaming providers ---------------------------------------------------------
+
+type ProviderKey = Kind;
+/// (TMDB provider id, name), most important first.
+type ProviderList = Vec<(u32, String)>;
+
+static PROVIDERS: Mutex<Option<TtlCache<ProviderKey, ProviderList>>> = Mutex::new(None);
+
+/// The streaming providers TMDB lists for `kind` in the region [`REGION`],
+/// cached for a day (only answers), most important first.
+pub async fn providers(state: &AppState, kind: Kind) -> Result<Vec<(u32, String)>, TmdbError> {
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Providers {
+        results: Vec<Provider>,
+    }
+    #[derive(Deserialize)]
+    struct Provider {
+        provider_id: u32,
+        provider_name: String,
+        #[serde(default)]
+        display_priority: Option<u32>,
+    }
+    let cached = PROVIDERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+        .and_then(|c| c.get(&kind, Instant::now()));
+    if let Some(hit) = cached {
+        return Ok(hit);
+    }
+    let key = api_key(state).await?;
+    let body: Providers = state
+        .tmdb
+        .get_json(
+            &["3", "watch", "providers", kind.tmdb_path()],
+            &[("watch_region", REGION)],
+            &key,
+        )
+        .await?
+        .ok_or(TmdbError::NotFound)?;
+    let mut list = body.results;
+    list.sort_by(|a, b| {
+        (a.display_priority.unwrap_or(u32::MAX), &a.provider_name)
+            .cmp(&(b.display_priority.unwrap_or(u32::MAX), &b.provider_name))
+    });
+    let list: ProviderList = list
+        .into_iter()
+        .map(|p| (p.provider_id, p.provider_name))
+        .collect();
+    PROVIDERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(|| TtlCache::new(8))
+        .insert(kind, list.clone(), GENRES_TTL, Instant::now());
+    Ok(list)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

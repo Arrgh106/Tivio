@@ -85,6 +85,18 @@ pub async fn rows(db: &PgPool) -> Result<Vec<CatalogRow>, sqlx::Error> {
     .await
 }
 
+/// Drops the cached pages of row `id` (also the last good ones): called when
+/// Root changes or deletes the row.
+pub fn forget_row(id: &str) {
+    if let Some(cache) = PAGES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        cache.retain(|key, _| key.0 != id);
+    }
+}
+
 /// The manifest's catalogs: the enabled rows in `position` order (with the
 /// genre names of TMDB as options when TMDB answers), then one search per
 /// type.
