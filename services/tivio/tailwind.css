@@ -1027,6 +1027,52 @@
   .folder-chip {
     @apply max-w-full truncate rounded bg-fg/[0.04] px-2 py-0.5 text-xs font-medium text-muted;
   }
+  /* Root's seasonal collections: a head line per collection and folder, the
+     wide rows (genres, keyword and title lists) with the control below the
+     label, chips with a remove button, search results and the preview. */
+  .ccoll-head {
+    @apply flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-5;
+  }
+  .ccoll-title {
+    @apply min-w-40 flex-1;
+  }
+  .int-rows .setting-row > .ccoll-ctl:last-child {
+    @apply max-w-full min-w-0 shrink;
+  }
+  .ccoll-sub {
+    @apply border-t border-line-soft px-4 pt-4 pb-1 text-xs font-semibold tracking-wide text-muted uppercase sm:px-5;
+  }
+  .ccoll-folder {
+    @apply border-t border-line-soft;
+  }
+  .int-rows .setting-row.ccoll-wide {
+    @apply block;
+  }
+  .int-rows .setting-row.ccoll-wide > :last-child {
+    @apply mt-3 ml-0 shrink;
+  }
+  .ccoll-checks {
+    @apply flex flex-wrap gap-x-5 gap-y-2;
+  }
+  .ccoll-check {
+    @apply inline-flex min-h-8 items-center gap-2 text-sm;
+  }
+  .ccoll-chip {
+    @apply inline-flex items-center gap-1;
+  }
+  .ccoll-chip button {
+    @apply -mr-1 grid size-6 shrink-0 place-items-center rounded text-base leading-none hover:bg-fg/10;
+  }
+  .ccoll-results,
+  .ccoll-preview {
+    @apply space-y-2 rounded-xl bg-fg/[0.03] p-3;
+  }
+  .ccoll-preview {
+    @apply mx-4 mb-4 sm:mx-5;
+  }
+  .ccoll-titles {
+    @apply list-decimal space-y-0.5 pl-5 text-sm;
+  }
   .template-card {
     @apply flex min-w-0 flex-col rounded-2xl border border-line bg-panel p-5 sm:p-6;
   }

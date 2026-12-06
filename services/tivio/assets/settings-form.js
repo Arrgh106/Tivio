@@ -362,3 +362,19 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
 })();
+
+// A search field with a search button (data-search-input / data-search-button,
+// Root's collections): Enter searches instead of saving the page. Without
+// script Enter saves (the first button of the form), the button searches.
+(function () {
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Enter" || !event.target.closest) return;
+    var input = event.target.closest("[data-search-input]");
+    if (!input) return;
+    var row = input.parentElement;
+    var button = row ? row.querySelector("[data-search-button]") : null;
+    if (!button) return;
+    event.preventDefault();
+    button.click();
+  });
+})();

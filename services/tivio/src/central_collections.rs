@@ -93,6 +93,12 @@ struct CollectionRow {
     enabled: bool,
 }
 
+/// Whether `text` is a real day of the yearly window (`MM-DD`; 29 February
+/// counts).
+pub fn is_month_day(text: &str) -> bool {
+    month_day(text).is_some()
+}
+
 /// `MM-DD` as (month, day); `None` for anything else (also a day the month
 /// never has; 29 February counts).
 fn month_day(text: &str) -> Option<(u8, u8)> {

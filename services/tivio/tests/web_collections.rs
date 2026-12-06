@@ -1513,3 +1513,118 @@ async fn manifests_are_cached_between_page_views() {
         assert!(html.contains("Demo · Top-Filme"), "{uri}: {html}");
     }
 }
+
+/// A collection Tivio delivers (`tivio-` id) with a field the page does not
+/// know.
+fn managed_entry() -> Value {
+    json!({
+        "id": "tivio-6a0b1c2d",
+        "title": "Weihnachten",
+        "futureFlag": 1,
+        "folders": [{"id": "tivio-f1", "title": "Filme", "tileShape": "POSTER", "sources": [
+            {"provider": "addon", "addonId": "org.tivio.sources", "type": "movie",
+             "catalogId": "tivio-coll-f1"}
+        ]}],
+    })
+}
+
+#[tokio::test]
+async fn tivio_entries_are_read_only() {
+    let Some(s) = setup("tivio_entries_are_read_only").await else {
+        return;
+    };
+    s.profiles().await;
+    let both = json!([managed_entry(), stored()[1]]);
+    s.collections(1, Some(both.clone())).await;
+    let stand = fingerprint(&both);
+
+    // Listed with its mark, but without edit and delete.
+    let html = body_text(s.send(s.b.get("/manage/sammlungen")).await).await;
+    assert!(html.contains("Weihnachten"), "{html}");
+    assert!(html.contains("data-managed"), "{html}");
+    assert!(html.contains("Vom Server verwaltet"), "{html}");
+    assert!(
+        !html.contains("/manage/sammlungen/tivio-6a0b1c2d"),
+        "{html}"
+    );
+    assert!(
+        !html.contains(r#"popovertarget="sammlung-delete-0""#),
+        "{html}"
+    );
+    // The user's own entry keeps both.
+    assert!(
+        html.contains(r#"popovertarget="sammlung-delete-1""#),
+        "{html}"
+    );
+
+    // Its edit page and every change lead back to the list; nothing is pushed.
+    s.forbid_push().await;
+    let response = s
+        .send(s.b.get("/manage/sammlungen/tivio-6a0b1c2d?profil=1"))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage/sammlungen?profil=1");
+    for action in ["bearbeiten", "loeschen", "ordner-neu"] {
+        let response = s
+            .send(s.b.post(
+                &format!("/manage/sammlungen/tivio-6a0b1c2d/{action}?profil=1"),
+                &[("stand", &stand), ("titel", "Anders")],
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{action}");
+        assert_eq!(location(&response), "/manage/sammlungen?profil=1");
+    }
+    let response = s
+        .send(s.b.post(
+            "/manage/sammlungen/tivio-6a0b1c2d/ordner/0/loeschen?profil=1",
+            &[("stand", &stand)],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/manage/sammlungen?profil=1");
+}
+
+#[tokio::test]
+async fn delete_all_and_import_keep_tivio_entries() {
+    let Some(s) = setup("delete_all_and_import_keep_tivio_entries").await else {
+        return;
+    };
+    s.profiles().await;
+    let both = json!([managed_entry(), stored()[1]]);
+    s.collections(1, Some(both.clone())).await;
+    let stand = fingerprint(&both);
+    // "Delete all" leaves the managed entry, unchanged; an import brings its
+    // own entries behind it and none that claims a `tivio-` id.
+    let imported = json!([
+        {"id": "imp-1", "title": "Neu", "folders": []},
+        {"id": "tivio-fake", "title": "Falsch", "folders": []}
+    ]);
+    s.expect_push(1, json!([managed_entry()]), 1).await;
+    s.expect_push(
+        1,
+        json!([
+            managed_entry(),
+            {"id": "imp-1", "title": "Neu", "folders": []}
+        ]),
+        1,
+    )
+    .await;
+
+    let response = s
+        .send(s.b.post(
+            "/manage/sammlungen/alle-loeschen?profil=1",
+            &[("stand", &stand)],
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let data = imported.to_string();
+    let response = s
+        .send(s.b.upload(
+            "/manage/sammlungen/import/bestaetigen?profil=1",
+            &[("daten", &data), ("stand", &stand)],
+            None,
+            true,
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}

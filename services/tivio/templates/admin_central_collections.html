@@ -1,0 +1,151 @@
+{#- Root's seasonal collections: one form (POST) with a card per collection and
+    its folders; saving goes through the bar of unsaved changes
+    (settings-form.js), without script the form has its own save button. The
+    buttons (move, delete, choose, search, preview, add) submit the same form
+    (the edits are saved first). The first button is a hidden save button, so
+    that Enter in a text field saves instead of moving a row. -#}
+<div class="settings-page space-y-7" data-settings-page>
+<div class="page-head">
+  <div class="settings-head-text">
+    <h1 class="page-title">{{ t.ccoll_title }}</h1>
+    <p class="page-subtitle max-w-2xl">{{ t.ccoll_intro }}</p>
+  </div>
+</div>
+
+{% if let Some(notice) = notice %}
+<p role="status" class="alert-ok" data-ccoll-notice>{{ notice }}</p>
+{% endif %}
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger">{{ error }}</p>
+{% endif %}
+{% if catalogs_off %}
+<p role="status" class="alert-warning" data-catalogs-off>{{ t.ccoll_off_hint }}</p>
+{% endif %}
+
+{% if let Some(c) = confirm %}
+<form method="post" action="{{ action }}" class="int-card flex flex-wrap items-center gap-3 p-4 max-w-2xl" role="alertdialog" aria-labelledby="ccoll-confirm-text" data-collection-confirm>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="step" value="{{ c.step }}">
+  <input type="hidden" name="confirmed" value="1">
+  <p id="ccoll-confirm-text" class="min-w-0 flex-1 text-sm font-semibold">{{ c.message }}</p>
+  <button type="submit" class="btn btn-danger-solid">{{ t.catalogs_delete_yes }}</button>
+  <a href="{{ action }}" class="btn">{{ t.catalogs_cancel }}</a>
+</form>
+{% endif %}
+
+<form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off"{% if refused %} data-unsaved-initial{% endif %}>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">{{ t.save }}</button>
+
+  {% if collections.is_empty() %}
+  <p class="int-hint" data-ccoll-empty>{{ t.ccoll_empty }}</p>
+  {% endif %}
+
+  {% for c in collections %}
+  <section class="int-cards" id="coll-{{ c.id }}" aria-labelledby="ccoll-{{ c.id }}-title" data-collection="{{ c.id }}">
+    <div class="int-card">
+      <div class="ccoll-head">
+        <div class="ccoll-title">
+          <h2 class="settings-group-title" id="ccoll-{{ c.id }}-title">{{ c.heading }}</h2>
+          <p class="setting-help">{{ c.summary }}</p>
+        </div>
+        <div class="flex shrink-0 items-center gap-2">
+          <button type="submit" name="step" value="up:c:{{ c.id }}" class="btn btn-sm" aria-label="{{ t.catalogs_up }}: {{ c.heading }}" title="{{ t.catalogs_up }}"{% if c.first %} disabled{% endif %}>&uarr;</button>
+          <button type="submit" name="step" value="down:c:{{ c.id }}" class="btn btn-sm" aria-label="{{ t.catalogs_down }}: {{ c.heading }}" title="{{ t.catalogs_down }}"{% if c.last %} disabled{% endif %}>&darr;</button>
+          <button type="submit" name="step" value="del:c:{{ c.id }}" class="btn btn-sm btn-danger ml-2" data-confirm="{{ c.confirm }}" aria-label="{{ t.catalogs_delete }}: {{ c.heading }}">{{ t.catalogs_delete }}</button>
+        </div>
+      </div>
+      <div class="settings-rows int-rows">
+        <div class="setting-row" data-setting>
+          <input type="hidden" name="coll" value="{{ c.id }}">
+          <div class="min-w-0">
+            <label class="setting-label" for="ctitle-{{ c.id }}">{{ t.ccoll_title_label }}</label>
+          </div>
+          <div class="ccoll-ctl flex items-center gap-3">
+            <input class="field-input min-w-0 flex-1" id="ctitle-{{ c.id }}" name="ctitle:{{ c.id }}" type="text" value="{{ c.title }}" maxlength="100" required>
+            <label class="switch-row shrink-0" for="con-{{ c.id }}"><span class="switch-state switch-state-on" aria-hidden="true">{{ t.settings_switch_on }}</span><span class="switch-state switch-state-off" aria-hidden="true">{{ t.settings_switch_off }}</span><input type="checkbox" class="switch" id="con-{{ c.id }}" name="con:{{ c.id }}" value="1" aria-label="{{ t.ccoll_enabled }}: {{ c.heading }}"{% if c.enabled %} checked{% endif %}></label>
+          </div>
+        </div>
+        <div class="setting-row" data-setting>
+          <div class="min-w-0">
+            <label class="setting-label" for="cimg-{{ c.id }}">{{ t.ccoll_backdrop }}</label>
+          </div>
+          <input class="field-input w-full" id="cimg-{{ c.id }}" name="cimg:{{ c.id }}" type="url" inputmode="url" autocapitalize="none" spellcheck="false" value="{{ c.backdrop }}" placeholder="https://">
+        </div>
+        <div class="setting-row" data-setting>
+          <div class="min-w-0">
+            <span class="setting-label" id="cwin-{{ c.id }}">{{ t.ccoll_window_from }} / {{ t.ccoll_window_to }}</span>
+            <p class="setting-help">{{ t.ccoll_window_help }}</p>
+          </div>
+          <div class="ccoll-ctl flex items-center gap-2" role="group" aria-labelledby="cwin-{{ c.id }}">
+            <input class="field-input w-24" name="cfrom:{{ c.id }}" type="text" maxlength="5" autocapitalize="none" spellcheck="false" value="{{ c.from }}" placeholder="12-01" aria-label="{{ t.ccoll_window_from }}">
+            <span aria-hidden="true">&ndash;</span>
+            <input class="field-input w-24" name="cto:{{ c.id }}" type="text" maxlength="5" autocapitalize="none" spellcheck="false" value="{{ c.to }}" placeholder="01-06" aria-label="{{ t.ccoll_window_to }}">
+          </div>
+        </div>
+      </div>
+
+      <h3 class="ccoll-sub">{{ t.ccoll_folders }}</h3>
+      {% if c.folders.is_empty() %}
+      <p class="int-hint px-4 pb-3 sm:px-5">{{ t.ccoll_no_folders }}</p>
+      {% endif %}
+      {% for f in c.folders %}
+      {% include "admin_central_collections_folder.html" %}
+      {% endfor %}
+
+      {% if c.can_add_folder %}
+      <div class="settings-rows int-rows ccoll-folder">
+        <div class="setting-row">
+          <div class="min-w-0">
+            <label class="setting-label" for="newf-{{ c.id }}">{{ t.ccoll_new_folder_title }}</label>
+          </div>
+          <div class="ccoll-ctl flex flex-wrap items-center gap-2">
+            <input class="field-input min-w-0 flex-1" id="newf-{{ c.id }}" name="newf_title:{{ c.id }}" type="text" value="{{ c.new_folder_title }}" maxlength="100" placeholder="{{ t.ccoll_name }}">
+            <select class="field-input field-select" name="newf_kind:{{ c.id }}" aria-label="{{ t.ccoll_kind }}">
+              <option value="movie"{% if c.new_folder_kind == "movie" %} selected{% endif %}>{{ t.catalogs_kind_movie }}</option>
+              <option value="series"{% if c.new_folder_kind == "series" %} selected{% endif %}>{{ t.catalogs_kind_series }}</option>
+            </select>
+            <button type="submit" name="step" value="addfolder:{{ c.id }}" class="btn btn-sm">{{ t.ccoll_new_folder_button }}</button>
+          </div>
+        </div>
+      </div>
+      {% endif %}
+    </div>
+  </section>
+  {% endfor %}
+
+  {% if can_add %}
+  <section class="int-cards" aria-labelledby="ccoll-add-title">
+    <div class="int-card">
+      <h2 class="settings-group-head settings-group-title" id="ccoll-add-title">{{ t.ccoll_new_coll_title }}</h2>
+      <div class="settings-rows int-rows">
+        <div class="setting-row">
+          <label class="setting-label" for="newc-title">{{ t.ccoll_title_label }}</label>
+          <div class="ccoll-ctl flex flex-wrap items-center gap-2">
+            <input class="field-input min-w-0 flex-1" id="newc-title" name="newc_title" type="text" value="{{ new_title }}" maxlength="100">
+            <button type="submit" name="step" value="addcoll" class="btn btn-sm">{{ t.ccoll_new_coll_button }}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+  {% endif %}
+
+  <noscript>
+    <div class="flex justify-end">
+      <button type="submit" class="btn-primary">{{ t.save }}</button>
+    </div>
+  </noscript>
+</form>
+
+<div class="unsaved-bar" data-unsaved-bar hidden>
+  <span class="unsaved-bar-count" data-unsaved-count aria-hidden="true"></span>
+  <div class="unsaved-bar-text">
+    <p class="unsaved-bar-title">{{ t.settings_unsaved_title }}</p>
+    <p class="unsaved-bar-sub" data-unsaved-text data-one="{{ t.settings_unsaved_count_one }}" data-many="{{ t.settings_unsaved_count_many }}"></p>
+  </div>
+  <button type="button" class="unsaved-bar-reset" data-unsaved-reset{% if refused %} data-reload="{{ action }}"{% endif %}>{{ t.settings_unsaved_reset }}</button>
+  <button type="submit" form="settings-form" class="btn-primary unsaved-bar-save">{{ t.settings_unsaved_save }}</button>
+</div>
+</div>
+<script src="{{ static_prefix }}/settings-form.js?v={{ asset_version }}" defer></script>

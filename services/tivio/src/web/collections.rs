@@ -46,6 +46,13 @@ use crate::sync_api::SyncError;
 use crate::time;
 
 const BASE: &str = "/manage/sammlungen";
+
+/// Whether Tivio manages the collection (`tivio-` id, delivered from Root's
+/// page "Sammlungen"): shown read-only, never changed or deleted here, and
+/// kept by "delete all" and by an import.
+fn managed(id: &str) -> bool {
+    id.starts_with(crate::central_collections::MANAGED_PREFIX)
+}
 const TITLE_MAX_CHARS: usize = 200;
 /// Catalog ids and add-on ids of a source.
 const REF_MAX_CHARS: usize = 300;
@@ -398,7 +405,15 @@ impl<'a> Ctx<'a> {
                 if let Some(response) = self.stale(&fields.stand) {
                     return response;
                 }
-                return self.push(&[], self.list_url()).await;
+                // Tivio's own collections stay.
+                let kept: Vec<Collection> = self
+                    .collections
+                    .iter()
+                    .flatten()
+                    .filter(|c| managed(&c.id))
+                    .cloned()
+                    .collect();
+                return self.push(&kept, self.list_url()).await;
             }
             Op::Missing(missing) => {
                 let message = match missing {
@@ -419,6 +434,9 @@ impl<'a> Ctx<'a> {
         match op {
             Op::List => self.list_page(StatusCode::OK, None),
             Op::New => self.new_page(StatusCode::OK, None, None).await,
+            Op::Edit(cid) | Op::Change(cid, ..) if managed(&cid) => {
+                Redirect::to(&self.list_url()).into_response()
+            }
             Op::Edit(cid) => match position(&collections, &cid) {
                 Some(ci) => self.edit_page(ci, StatusCode::OK, None, &Kept::None).await,
                 None => self
@@ -679,7 +697,18 @@ impl<'a> Ctx<'a> {
             return response;
         }
         match model::parse_import(upload.field("daten").as_bytes()) {
-            Ok(imported) => self.push(&imported, self.list_url()).await,
+            Ok(imported) => {
+                // Tivio's own collections stay; the file cannot bring any.
+                let mut all: Vec<Collection> = self
+                    .collections
+                    .iter()
+                    .flatten()
+                    .filter(|c| managed(&c.id))
+                    .cloned()
+                    .collect();
+                all.extend(imported.into_iter().filter(|c| !managed(&c.id)));
+                self.push(&all, self.list_url()).await
+            }
             Err(e) => {
                 let message = import_message(t, &e);
                 self.list_page(StatusCode::UNPROCESSABLE_ENTITY, Some(&message))
@@ -711,6 +740,7 @@ impl<'a> Ctx<'a> {
                 title: display_title(&c.title, &c.id),
                 id: c.id.clone(),
                 href: self.edit_url(&c.id),
+                managed: managed(&c.id),
                 delete_action: format!(
                     "{BASE}/{}/loeschen?profil={}",
                     segment(&c.id),
@@ -1355,6 +1385,8 @@ fn catalog_choices(catalogs: &[Catalog], selected: &str) -> Vec<Choice> {
 }
 
 struct CollectionCard {
+    /// Delivered by Tivio: read-only.
+    managed: bool,
     index: usize,
     title: String,
     id: String,

@@ -43,6 +43,7 @@ pub enum Nav {
     AdminIntegrations,
     AdminSeriesOrder,
     AdminCatalogs,
+    AdminCollections,
     AdminAudit,
     Devices,
     Advanced,
@@ -161,7 +162,7 @@ fn groups(t: &'static Texts, is_root: bool, active: Nav) -> Vec<NavGroup> {
 type Label = fn(&'static Texts) -> &'static str;
 
 /// The administration's pages, in the sidebar and in the Root menu.
-fn admin_links() -> [(Nav, &'static str, Label); 9] {
+fn admin_links() -> [(Nav, &'static str, Label); 10] {
     [
         (Nav::AdminOverview, super::ROOT_HOME, |t| {
             t.nav_admin_overview
@@ -196,6 +197,11 @@ fn admin_links() -> [(Nav, &'static str, Label); 9] {
             Nav::AdminCatalogs,
             super::admin_catalogs::CATALOGS_PATH,
             |t| t.nav_admin_catalogs,
+        ),
+        (
+            Nav::AdminCollections,
+            super::admin_central_collections::COLLECTIONS_PATH,
+            |t| t.nav_admin_ccoll,
         ),
         (Nav::AdminAudit, "/manage/verwaltung/protokoll", |t| {
             t.nav_admin_audit
