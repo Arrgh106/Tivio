@@ -1,96 +1,83 @@
 ---
-title: Terms of use
-description: Terms of use for a privately run Tivio server and the Tivio apps.
+title: Terms of use and disclaimer
+description: Tivio is open-source software for self-hosting. The project runs no service and provides no content; whoever runs a Tivio server is responsible for it.
 ---
 
-:::caution[Draft – have it reviewed before publishing]
-This text is a draft for a privately run Tivio server and not legal advice.
-Replace the details in square brackets. Whoever runs their own server
-publishes the adapted version and points `/terms` to it with
-`TIVIO_TERMS_URL` (see [Configuration](/Tivio/reference/configuration/#tivio)).
-The German version is authoritative.
+:::note[Did you get here from a Tivio app?]
+Then the server your app is connected to is **not** part of the Tivio
+project. It is run by someone else, who alone is responsible for it. If they
+have not set up their own terms, please contact them directly with any
+question.
 :::
+
+The German version of this page is authoritative.
 
 Last updated: [DD.MM.YYYY]
 
-## 1. Provider and scope
+## 1. What Tivio is
 
-Tivio is run privately by [first and last name], [address], e-mail:
-[e-mail address] ("operator") for family and friends. These terms apply to
-the use of the Tivio server, the web interface and the Tivio apps. By
-signing up or signing in you accept them.
+Tivio is **free, open-source software** under the
+[Apache License 2.0](https://github.com/Arrgh106/Tivio/blob/main/LICENSE).
+It consists of a server for self-hosting and matching apps. Anyone can
+download it, install it on their own hardware and run it for themselves.
 
-## 2. What Tivio is
+Tivio is **not a service and not a platform**:
 
-Tivio is a private, non-commercial media service. With Tivio you can watch
-films and series from the operator's media sources, sync your progress and
-library between devices, manage profiles and – if the operator allows it –
-request titles.
+- The Tivio project runs no servers for users, creates no accounts and has
+  no access to other people's Tivio servers.
+- The Tivio project provides **no content** – no films, series, channels or
+  streams – and does not broker, collect or link to any.
+- Tivio is non-commercial. Nobody makes money from the project; there are no
+  fees, no advertising and nothing for sale.
 
-Use is free of charge. There is no advertising and no right to be admitted,
-to use the service or to particular content.
+## 2. Responsibility of operators
 
-## 3. Account
+Whoever installs and runs Tivio ("operator") decides alone and on their own
+responsibility about their server and is solely responsible for it, in
+particular for
 
-1. You only get an account by invitation from the operator; there is no open
-   sign-up.
-2. An account is meant for you and your household. Do not pass your sign-in
-   details on to others unless the operator expressly allows it.
-3. Keep your password secret. Only confirm a sign-in with a code if the
-   device is right in front of you. Sign out devices you no longer use under
-   **Devices**.
-4. Tell the operator if you suspect that someone else is using your account.
+- the media sources they connect (e.g. their own libraries in Jellyfin or
+  Plex, network shares or IPTV subscriptions) and the rights to the content
+  stored there or accessible through them,
+- the people they give access to and the rules for them,
+- complying with applicable law, in particular copyright and data protection
+  law,
+- their own terms of use and privacy policy for their server (configurable
+  in Tivio with `TIVIO_TERMS_URL` and `TIVIO_PRIVACY_URL`, see
+  [Configuration](/Tivio/reference/configuration/#tivio)),
+- complying with the terms of the services they connect with their own keys
+  (e.g. TMDB, TheTVDB).
 
-## 4. Permitted use
+The Tivio project has no influence on any of this and takes no
+responsibility for it. Tivio is not meant to infringe the rights of others;
+whoever uses the software for that does so on their own responsibility.
 
-1. Tivio is for private, non-commercial use only.
-2. The content comes from the operator's sources. You may only watch it
-   within Tivio; recording, downloading on a larger scale, passing it on or
-   showing it publicly is not allowed.
-3. Also not allowed: automated mass requests, attempts to get around
-   protective measures or to use other people's accounts, and any use that
-   disrupts the service or breaks the law.
-4. Requests for titles are wishes; the operator decides freely whether and
-   when to fulfil them.
+## 3. Third-party services
 
-## 5. Availability and changes
+Depending on how the operator sets it up, Tivio can fetch information about
+films and series from TMDB and TheTVDB and subtitles through OpenSubtitles.
+The Tivio project is not affiliated with these services and has no influence
+on what they offer. Their terms apply. All names and trademarks mentioned
+belong to their respective owners.
 
-The operator provides Tivio voluntarily and without warranty. They may
-change the service at any time, interrupt it temporarily (for example for
-updates or maintenance) or discontinue it. There is no right to a particular
-availability, content or feature.
+## 4. No warranty, no liability
 
-## 6. Suspension and end of use
+Tivio is provided free of charge and **"as is"**, without any warranty of
+function, freedom from errors, security or fitness for a particular purpose
+(see sections 7 and 8 of the Apache License 2.0).
 
-1. You can delete your account at any time in the web interface under
-   **Account** or ask the operator to do so.
-2. The operator may suspend or delete accounts, in particular for breaches
-   of these terms or when discontinuing the service. They will let you know
-   beforehand where reasonable.
+To the extent permitted by law, the contributors to the Tivio project are
+not liable for any damage arising from using or running the software, in
+particular not for data loss, outages or the actions of operators and their
+users. Liability that cannot be excluded by law, such as for intent,
+remains unaffected.
 
-## 7. Liability
+## 5. Contributing and contact
 
-1. The operator is liable without limitation for intent and gross negligence
-   and for injury to life, body or health.
-2. Otherwise liability is excluded as far as the law permits. This applies
-   in particular to outages of the service and the loss of progress,
-   histories or settings.
-3. The operator gives no warranty for content and services of third parties
-   (e.g. information from TMDB or TheTVDB, subtitles from OpenSubtitles).
+Questions, bug reports and contributions to the software go through
+[GitHub](https://github.com/Arrgh106/Tivio) in public. Please report
+security issues as described in the
+[security policy](https://github.com/Arrgh106/Tivio/blob/main/SECURITY.md).
 
-## 8. Privacy
-
-Which data Tivio processes and what rights you have is described in the
-[privacy policy](/Tivio/privacy/).
-
-## 9. Changes to these terms
-
-The operator may change these terms. They will inform you of significant
-changes in good time beforehand, for example by e-mail. If you keep using
-Tivio after they take effect, the new terms apply; otherwise you can delete
-your account.
-
-## 10. Final provisions
-
-The law of the Federal Republic of Germany applies. If a provision is
-invalid, the others remain valid.
+Anything concerning a particular Tivio server – account, content, data – is
+solely a matter for its operator.

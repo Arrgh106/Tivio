@@ -101,9 +101,10 @@ Die Apps verlinken `<backend_url>/terms` (bei der Registrierung) und
 Adressen an die Seiten weiter, die du mit `TIVIO_TERMS_URL` und
 `TIVIO_PRIVACY_URL` einstellst (siehe
 [Einstellungen](/Tivio/de/reference/configuration/#tivio)). Ohne Einstellung
-sind es die Vorlagen [Nutzungsbedingungen](/Tivio/de/terms/) und
-[Datenschutz](/Tivio/de/privacy/) dieser Dokumentation; pass sie an und
-veröffentliche deine eigenen Seiten.
+sind es die Seiten [Nutzungsbedingungen](/Tivio/de/terms/) und
+[Datenschutzhinweise](/Tivio/de/privacy/) des Tivio-Projekts. Sie erklären
+nur, dass der Server nicht zum Projekt gehört und sein Betreiber
+verantwortlich ist – als Betreiber veröffentlichst du deine eigenen Seiten.
 
 ## Nach der Anmeldung
 

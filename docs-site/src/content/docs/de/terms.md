@@ -1,99 +1,83 @@
 ---
-title: Nutzungsbedingungen
-description: Nutzungsbedingungen für einen privat betriebenen Tivio-Server und die Tivio-Apps.
+title: Nutzungsbedingungen und Haftungsausschluss
+description: Tivio ist Open-Source-Software zum Selbsthosten. Das Projekt betreibt keinen Dienst und stellt keine Inhalte bereit; verantwortlich ist, wer einen Tivio-Server betreibt.
 ---
 
-:::caution[Entwurf – vor der Veröffentlichung prüfen lassen]
-Dieser Text ist ein Entwurf für einen privat betriebenen Tivio-Server und
-keine Rechtsberatung. Angaben in eckigen Klammern sind zu ersetzen. Wer
-einen eigenen Server betreibt, veröffentlicht die angepasste Fassung und
-lässt `/terms` mit `TIVIO_TERMS_URL` darauf zeigen (siehe
-[Einstellungen](/Tivio/de/reference/configuration/#tivio)).
+:::note[Du bist über eine Tivio-App hier gelandet?]
+Dann gehört der Server, mit dem deine App verbunden ist, **nicht** zum
+Tivio-Projekt. Er wird von einer anderen Person betrieben, die dafür allein
+verantwortlich ist. Hat sie keine eigenen Nutzungsbedingungen hinterlegt,
+wende dich mit allen Fragen direkt an sie.
 :::
 
 Stand: [TT.MM.JJJJ]
 
-## 1. Anbieter und Geltung
+## 1. Was Tivio ist
 
-Tivio wird privat von [Vor- und Nachname], [Anschrift], E-Mail:
-[E-Mail-Adresse] („Betreiber“) für Familie und Freunde betrieben. Diese
-Bedingungen gelten für die Nutzung des Tivio-Servers, der Weboberfläche und
-der Tivio-Apps. Mit der Registrierung oder Anmeldung erkennst du sie an.
+Tivio ist **freie Open-Source-Software** unter der
+[Apache-Lizenz 2.0](https://github.com/Arrgh106/Tivio/blob/main/LICENSE).
+Sie besteht aus einem Server zum Selbsthosten und dazu passenden Apps. Jede
+Person kann sie herunterladen, auf eigener Hardware installieren und für
+sich selbst betreiben.
 
-## 2. Was Tivio ist
+Tivio ist **kein Dienst und keine Plattform**:
 
-Tivio ist ein privater, nicht gewerblicher Mediendienst. Über Tivio kannst
-du Filme und Serien aus den Medienquellen des Betreibers ansehen, deinen
-Fortschritt und deine Bibliothek zwischen Geräten abgleichen, Profile
-verwalten und – wenn der Betreiber es freigibt – Titel anfragen.
+- Das Tivio-Projekt betreibt keine Server für Nutzerinnen und Nutzer, legt
+  keine Konten an und hat keinen Zugriff auf Tivio-Server anderer Personen.
+- Das Tivio-Projekt stellt **keine Inhalte** bereit – keine Filme, Serien,
+  Sender oder Streams – und vermittelt, sammelt oder verlinkt auch keine.
+- Tivio ist nicht kommerziell. Niemand verdient am Projekt Geld; es gibt
+  keine Gebühren, keine Werbung und keinen Verkauf.
 
-Die Nutzung ist kostenlos. Es gibt keine Werbung und keinen Anspruch auf
-Aufnahme, Nutzung oder bestimmte Inhalte.
+## 2. Verantwortung der Betreiber
 
-## 3. Konto
+Wer Tivio installiert und betreibt („Betreiber“), entscheidet allein und
+eigenverantwortlich über seinen Server und ist dafür allein verantwortlich,
+insbesondere für
 
-1. Ein Konto erhältst du nur auf Einladung des Betreibers; eine offene
-   Registrierung gibt es nicht.
-2. Ein Konto ist für dich und deinen Haushalt bestimmt. Gib deine
-   Zugangsdaten nicht an andere weiter, es sei denn, der Betreiber erlaubt
-   es ausdrücklich.
-3. Halte dein Passwort geheim. Bestätige eine Anmeldung per Code nur, wenn
-   das Gerät gerade vor dir liegt. Melde nicht mehr genutzte Geräte unter
-   **Geräte** ab.
-4. Informiere den Betreiber, wenn du vermutest, dass jemand Fremdes dein
-   Konto nutzt.
+- die Medienquellen, die er anbindet (z. B. eigene Mediatheken in Jellyfin
+  oder Plex, Netzwerkfreigaben oder IPTV-Zugänge), und die Rechte an den
+  dort abgelegten oder abrufbaren Inhalten,
+- die Personen, denen er Zugang gibt, und die Regeln für sie,
+- die Einhaltung des geltenden Rechts, insbesondere des Urheber- und
+  Datenschutzrechts,
+- eigene Nutzungsbedingungen und eine eigene Datenschutzerklärung für seinen
+  Server (in Tivio einstellbar über `TIVIO_TERMS_URL` und
+  `TIVIO_PRIVACY_URL`, siehe
+  [Einstellungen](/Tivio/de/reference/configuration/#tivio)),
+- die Einhaltung der Bedingungen der Dienste, die er mit eigenen Schlüsseln
+  einbindet (z. B. TMDB, TheTVDB).
 
-## 4. Erlaubte Nutzung
+Das Tivio-Projekt hat auf all das keinen Einfluss und übernimmt dafür keine
+Verantwortung. Tivio ist nicht dafür gedacht, Rechte Dritter zu verletzen;
+wer die Software dafür nutzt, tut das auf eigene Verantwortung.
 
-1. Tivio ist nur für private, nicht kommerzielle Zwecke bestimmt.
-2. Die Inhalte stammen aus den Quellen des Betreibers. Du darfst sie nur
-   innerhalb von Tivio ansehen; Aufzeichnen, Herunterladen in größerem
-   Umfang, Weitergeben oder öffentliches Vorführen ist nicht erlaubt.
-3. Nicht erlaubt sind außerdem: automatisierte Massenabrufe, Versuche,
-   Schutzmaßnahmen zu umgehen oder fremde Konten zu nutzen, sowie jede
-   Nutzung, die den Betrieb stört oder gegen geltendes Recht verstößt.
-4. Anfragen nach Titeln sind Wünsche; der Betreiber entscheidet frei, ob und
-   wann er ihnen nachkommt.
+## 3. Dienste Dritter
 
-## 5. Verfügbarkeit und Änderungen
+Tivio kann – je nach Einrichtung durch den Betreiber – Informationen zu
+Filmen und Serien von TMDB und TheTVDB sowie Untertitel über OpenSubtitles
+abrufen. Das Tivio-Projekt steht mit diesen Diensten in keiner Verbindung
+und hat keinen Einfluss auf deren Angebot. Es gelten deren Bedingungen.
+Alle genannten Namen und Marken gehören ihren jeweiligen Inhabern.
 
-Der Betreiber stellt Tivio freiwillig und ohne Gewähr bereit. Er kann den
-Dienst jederzeit ändern, vorübergehend unterbrechen (etwa für Updates oder
-Wartung) oder ganz einstellen. Ein Anspruch auf eine bestimmte Verfügbarkeit,
-auf bestimmte Inhalte oder Funktionen besteht nicht.
+## 4. Keine Gewährleistung, keine Haftung
 
-## 6. Sperrung und Ende der Nutzung
+Tivio wird unentgeltlich und **„wie besehen“** zur Verfügung gestellt, ohne
+Gewähr für Funktion, Fehlerfreiheit, Sicherheit oder Eignung für einen
+bestimmten Zweck (siehe Abschnitte 7 und 8 der Apache-Lizenz 2.0).
 
-1. Du kannst dein Konto jederzeit in der Weboberfläche unter **Konto**
-   löschen oder den Betreiber darum bitten.
-2. Der Betreiber kann Konten sperren oder löschen, insbesondere bei Verstößen
-   gegen diese Bedingungen oder wenn er den Dienst einstellt. Er informiert
-   dich vorher, soweit das zumutbar ist.
+Die Mitwirkenden am Tivio-Projekt haften – soweit gesetzlich zulässig –
+nicht für Schäden, die aus der Nutzung oder dem Betrieb der Software
+entstehen, insbesondere nicht für Datenverluste, Ausfälle oder für
+Handlungen der Betreiber und ihrer Nutzer. Unberührt bleibt die gesetzlich
+zwingende Haftung, etwa für Vorsatz.
 
-## 7. Haftung
+## 5. Mitwirken und Kontakt
 
-1. Der Betreiber haftet unbeschränkt für Vorsatz und grobe Fahrlässigkeit
-   sowie für Schäden aus der Verletzung von Leben, Körper oder Gesundheit.
-2. Im Übrigen ist die Haftung ausgeschlossen, soweit das Gesetz dies zulässt.
-   Das gilt insbesondere für Ausfälle des Dienstes und den Verlust von
-   Fortschritt, Verläufen oder Einstellungen.
-3. Für Inhalte und Dienste Dritter (z. B. Informationen von TMDB oder
-   TheTVDB, Untertitel von OpenSubtitles) übernimmt der Betreiber keine
-   Gewähr.
+Fragen, Fehlerberichte und Beiträge zur Software laufen öffentlich über
+[GitHub](https://github.com/Arrgh106/Tivio). Sicherheitslücken bitte wie in
+der [Sicherheitsrichtlinie](https://github.com/Arrgh106/Tivio/blob/main/SECURITY.md)
+beschrieben melden.
 
-## 8. Datenschutz
-
-Welche Daten Tivio verarbeitet und welche Rechte du hast, steht in der
-[Datenschutzerklärung](/Tivio/de/privacy/).
-
-## 9. Änderungen dieser Bedingungen
-
-Der Betreiber kann diese Bedingungen ändern. Über wesentliche Änderungen
-informiert er dich rechtzeitig vorher, etwa per E-Mail. Nutzt du Tivio nach
-dem Inkrafttreten weiter, gelten die neuen Bedingungen; andernfalls kannst
-du dein Konto löschen.
-
-## 10. Schlussbestimmungen
-
-Es gilt das Recht der Bundesrepublik Deutschland. Sollte eine Bestimmung
-unwirksam sein, bleiben die übrigen wirksam.
+Für alles, was einen bestimmten Tivio-Server betrifft – Konto, Inhalte,
+Daten –, ist ausschließlich dessen Betreiber zuständig.

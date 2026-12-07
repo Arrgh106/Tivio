@@ -86,8 +86,8 @@ siehe
 | --- | --- | --- |
 | `TIVIO_TIMEZONE` | `Europe/Berlin` (oder `TZ`) | IANA-Zone, in der die Weboberfläche alle Zeiten zeigt und annimmt. Gespeichert und übertragen wird UTC. Ein unbekannter Name verhindert den Start. |
 | `TMDB_API_KEY` | leer | TMDB-API-Schlüssel (v3). Ordnet die IMDb-IDs der Apps beim Suchen von Titeln TMDB-IDs zu. Optional; letzter Rückfall, wenn weder das Profil noch Root (**Verwaltung → Integrationen**) noch Profil 1 einen TMDB-Schlüssel hat. |
-| `TIVIO_TERMS_URL` | leer: `https://arrgh106.github.io/Tivio/de/terms/` | Wohin `<öffentliche Adresse>/terms` weiterleitet (die Apps verlinken es bei der Registrierung). Eine `http(s)`-Adresse; alles andere verhindert den Start. Ohne Einstellung die [Vorlage](/Tivio/de/terms/) dieser Dokumentation, die du durch deine eigene Seite ersetzen solltest. Unter Unraid: **Terms page (optional)**. |
-| `TIVIO_PRIVACY_URL` | leer: `https://arrgh106.github.io/Tivio/de/privacy/` | Wohin `<öffentliche Adresse>/privacy` weiterleitet (die Apps verlinken es unter Einstellungen → Über). Wie `TIVIO_TERMS_URL`; ohne Einstellung die [Vorlage](/Tivio/de/privacy/). Unter Unraid: **Privacy page (optional)**. |
+| `TIVIO_TERMS_URL` | leer: `https://arrgh106.github.io/Tivio/de/terms/` | Wohin `<öffentliche Adresse>/terms` weiterleitet (die Apps verlinken es bei der Registrierung). Eine `http(s)`-Adresse; alles andere verhindert den Start. Ohne Einstellung die [Projektseite](/Tivio/de/terms/), die erklärt, dass der Server nicht zum Tivio-Projekt gehört und du als Betreiber verantwortlich bist; als Betreiber solltest du eigene Bedingungen veröffentlichen. Unter Unraid: **Terms page (optional)**. |
+| `TIVIO_PRIVACY_URL` | leer: `https://arrgh106.github.io/Tivio/de/privacy/` | Wohin `<öffentliche Adresse>/privacy` weiterleitet (die Apps verlinken es unter Einstellungen → Über). Wie `TIVIO_TERMS_URL`; ohne Einstellung die [Projektseite](/Tivio/de/privacy/) mit demselben Hinweis. Unter Unraid: **Privacy page (optional)**. |
 
 Das Root-Konto braucht keine Einstellung: Es wird in der Weboberfläche mit dem
 Einrichtungscode aus dem Container-Log eingerichtet, siehe

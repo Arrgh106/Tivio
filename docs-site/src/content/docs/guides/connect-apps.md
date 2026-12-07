@@ -97,9 +97,10 @@ The apps link `<backend_url>/terms` (at sign-up) and `<backend_url>/privacy`
 (under Settings → About). Tivio redirects both to the pages you set with
 `TIVIO_TERMS_URL` and `TIVIO_PRIVACY_URL` (see
 [Configuration](/Tivio/reference/configuration/#tivio)). Without a setting
-they are the templates [Terms of use](/Tivio/terms/) and
-[Privacy](/Tivio/privacy/) of this documentation; adapt them and publish
-your own pages.
+they are the Tivio project's [Terms of use](/Tivio/terms/) and
+[Privacy notice](/Tivio/privacy/) pages. They only explain that the server
+is not part of the project and that its operator is responsible – as an
+operator you publish your own pages.
 
 ## After signing in
 

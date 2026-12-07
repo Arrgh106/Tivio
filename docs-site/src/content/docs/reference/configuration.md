@@ -81,8 +81,8 @@ without the proxy, so keep that port closed to them, see
 | --- | --- | --- |
 | `TIVIO_TIMEZONE` | `Europe/Berlin` (or `TZ`) | IANA zone in which the web UI shows and accepts all times. Stored and sent as UTC. An unknown name stops the start. |
 | `TMDB_API_KEY` | empty | TMDB v3 API key. Maps the IMDb ids the apps send to TMDB ids when looking up titles. Optional; last fallback when neither the profile nor Root (**Administration → Integrations**) nor profile 1 has a TMDB key. |
-| `TIVIO_TERMS_URL` | empty: `https://arrgh106.github.io/Tivio/de/terms/` | Where `<public URL>/terms` redirects (the apps link it at sign-up). An `http(s)` URL; anything else stops the start. Without a setting the [template](/Tivio/terms/) of this documentation (German version), which you should replace with your own page. On Unraid: **Terms page (optional)**. |
-| `TIVIO_PRIVACY_URL` | empty: `https://arrgh106.github.io/Tivio/de/privacy/` | Where `<public URL>/privacy` redirects (the apps link it under Settings → About). Like `TIVIO_TERMS_URL`; without a setting the [template](/Tivio/privacy/) (German version). On Unraid: **Privacy page (optional)**. |
+| `TIVIO_TERMS_URL` | empty: `https://arrgh106.github.io/Tivio/de/terms/` | Where `<public URL>/terms` redirects (the apps link it at sign-up). An `http(s)` URL; anything else stops the start. Without a setting the [project page](/Tivio/terms/) (German version), which explains that the server is not part of the Tivio project and that you as the operator are responsible; as an operator you should publish your own terms. On Unraid: **Terms page (optional)**. |
+| `TIVIO_PRIVACY_URL` | empty: `https://arrgh106.github.io/Tivio/de/privacy/` | Where `<public URL>/privacy` redirects (the apps link it under Settings → About). Like `TIVIO_TERMS_URL`; without a setting the [project page](/Tivio/privacy/) (German version) with the same notice. On Unraid: **Privacy page (optional)**. |
 
 The Root account needs no setting: it is set up in the web UI with the setup
 code from the container log, see
