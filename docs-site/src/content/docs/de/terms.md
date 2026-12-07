@@ -10,7 +10,7 @@ verantwortlich ist. Hat sie keine eigenen Nutzungsbedingungen hinterlegt,
 wende dich mit allen Fragen direkt an sie.
 :::
 
-Stand: [TT.MM.JJJJ]
+Stand: 07.12.2026
 
 ## 1. Was Tivio ist
 

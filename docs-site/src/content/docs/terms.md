@@ -12,7 +12,7 @@ question.
 
 The German version of this page is authoritative.
 
-Last updated: [DD.MM.YYYY]
+Last updated: 07.12.2026
 
 ## 1. What Tivio is
 

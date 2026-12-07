@@ -10,7 +10,7 @@ betreibt. Sie hat keine eigene Datenschutzerklärung hinterlegt – wende dich
 mit Fragen und Anliegen zu deinen Daten direkt an sie.
 :::
 
-Stand: [TT.MM.JJJJ]
+Stand: 07.12.2026
 
 ## 1. Das Tivio-Projekt erhebt keine Daten
 

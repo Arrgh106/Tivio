@@ -12,7 +12,7 @@ questions and requests about your data.
 
 The German version of this page is authoritative.
 
-Last updated: [DD.MM.YYYY]
+Last updated: 07.12.2026
 
 ## 1. The Tivio project collects no data
 
