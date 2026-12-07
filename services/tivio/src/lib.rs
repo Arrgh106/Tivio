@@ -35,6 +35,7 @@ pub mod settings_schema;
 pub mod subtitles;
 pub mod sync_api;
 pub mod time;
+pub mod title_facts;
 pub mod tivio_keys;
 pub mod tivio_settings;
 pub mod tmdb;
@@ -87,6 +88,8 @@ pub struct AppState {
     pub mdblist: Arc<Mdblist>,
     /// Lists kept at MDBList, Trakt and TMDB ([`lists`]).
     pub lists: Arc<lists::Lists>,
+    /// Wikidata's SPARQL endpoint, for age ratings ([`title_facts`]).
+    pub wikidata: Arc<title_facts::Wikidata>,
     /// The upstream add-on of the subtitles (and its cache).
     pub subtitles: Arc<subtitles::Upstream>,
     /// The avatar catalog (`get_avatar_catalog`), cached.
@@ -135,6 +138,7 @@ impl AppState {
             tvdb,
             mdblist,
             lists: Arc::new(lists::Lists::standard()),
+            wikidata: Arc::new(title_facts::Wikidata::standard()),
             subtitles: Arc::new(subtitles::Upstream::standard()),
             avatar_catalog: Arc::default(),
             home,
