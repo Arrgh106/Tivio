@@ -151,11 +151,14 @@ Bedeutung nie, weder mit der Reihenfolge noch mit dem Absender.
   Die Anfrage selbst nutzt die Ausstrahlungsnummern (so zählt Sonarr), die
   Beschriftung („Folge 2 anfragen“, „Staffel 1 anfragen“, auch das `label` im
   Anfragestand) nennt die Nummern der Reihenfolge, in der `meta` die Serie
-  zeigt. Beispiel SG-1 in DVD-Reihenfolge: DVD S1E2 (Ausstrahlung S1E3) heißt
+  zeigt. Zeigt `meta` die Folge in einer anderen Staffel als der
+  Ausstrahlungsstaffel, entfällt der Staffel-Eintrag (er würde eine andere
+  Staffel anfragen, als er nennt); es bleibt nur der Folgen-Eintrag. Beispiel
+  SG-1 in DVD-Reihenfolge: DVD S1E2 (Ausstrahlung S1E3) heißt
   „Folge 2 anfragen“ / „Staffel 1 anfragen“; das TVDB-Special Ausstrahlung
-  S0E7, gezeigt als DVD S10E21, heißt „Folge 21 anfragen“ / „Staffel 10
-  anfragen“ und fragt bei Sonarr S0E7 bzw. Staffel 0 an. Für Folgen, die es
-  nur in DVD- oder absoluter Reihenfolge gibt, entfallen die Einträge.
+  S0E7, gezeigt als DVD S10E21, hat nur „Folge 21 anfragen“ und fragt bei
+  Sonarr S0E7 an. Für Folgen, die es nur in DVD- oder absoluter Reihenfolge
+  gibt, entfallen die Einträge.
 - **Alt:** `tt…:S:E` bleibt wie bisher und bedeutet immer Ausstrahlung. Es wird
   nicht umgedeutet.
 - Nicht gültig: `tvdb:<Serie>` ohne `:tvdb:<Folge>`. (`tmdb:…:tvdb:…` ist seit

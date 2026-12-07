@@ -425,12 +425,10 @@ points; the operator decided so:
 
 1. **Attribution:** “Daten von TMDB” and “Daten von TheTVDB.com” (with logo
    and link) are shown only under **Settings → Licences & notices**, not on
-   the movie and series pages. Tivio still delivers `attribution` and
-   `attribution_url`. TMDB's API terms ask for the notice with logo in an
-   “About” or “Credits” type section, which that page is. TheTVDB asks for a
-   visible notice with a link to TheTVDB.com; whether a notice in the
-   settings alone is enough is for the operator to check against TheTVDB's
-   current licence terms (no legal advice).
+   the movie and series pages. The operator decided so; Tivio still
+   delivers `attribution` and `attribution_url`. Note: TMDB's API terms name
+   an “About” or “Credits” type section, TheTVDB's terms ask for the notice
+   where their data is shown.
 2. **`available: false`** is not marked on movies and episodes. Only the
    request entry in the stream list hints at it.
 3. **Home screen:** Tivio rows and Tivio collections always appear in Root's

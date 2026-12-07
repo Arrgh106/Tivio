@@ -147,12 +147,14 @@ the order or the sender.
 - Stream pages by video id keep the **request** entries (Sonarr): the request
   itself uses the aired numbers (Sonarr counts that way), the labels
   (“Request episode 2”, “Request season 1”, also the `label` of the request
-  status) name the numbers of the order `meta` shows the series in. Example
-  SG-1 in DVD order: DVD S1E2 (aired S1E3) is “Request episode 2” /
-  “Request season 1”; the TVDB special aired S0E7, shown as DVD S10E21, is
-  “Request episode 21” / “Request season 10” and requests S0E7 or season 0
-  from Sonarr. For episodes that exist only in DVD or absolute order there
-  are none.
+  status) name the numbers of the order `meta` shows the series in. When
+  `meta` shows the episode in another season than the aired one, there is
+  no season entry (it would request another season than it names); only the
+  episode entry remains. Example SG-1 in DVD order: DVD S1E2 (aired S1E3) is
+  “Request episode 2” / “Request season 1”; the TVDB special aired S0E7,
+  shown as DVD S10E21, has only “Request episode 21” and requests S0E7 from
+  Sonarr. For episodes that exist only in DVD or absolute order there are
+  none.
 - **Old:** `tt…:S:E` stays as before and always means the aired order. It is
   not reinterpreted.
 - Not valid: `tvdb:<series>` without `:tvdb:<episode>`. (`tmdb:…:tvdb:…` is

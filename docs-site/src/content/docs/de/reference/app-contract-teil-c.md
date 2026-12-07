@@ -443,13 +443,11 @@ der Betreiber hat es so entschieden:
 
 1. **Quellenhinweis:** „Daten von TMDB“ und „Daten von TheTVDB.com“ (mit Logo
    und Link) stehen nur unter **Einstellungen → Lizenzen & Hinweise**, nicht
-   auf den Film- und Serienseiten. `attribution` und `attribution_url`
-   liefert Tivio trotzdem weiter. TMDBs API-Bedingungen verlangen den
-   Hinweis mit Logo in einem Bereich wie „Über“ oder „Credits“; das erfüllt
-   die Seite. TheTVDB verlangt einen sichtbaren Hinweis mit Link auf
-   TheTVDB.com; ob ein Hinweis nur in den Einstellungen dafür reicht, prüft
-   der Betreiber anhand der aktuellen Lizenzbedingungen von TheTVDB (keine
-   Rechtsberatung).
+   auf den Film- und Serienseiten. Das hat der Betreiber so entschieden;
+   `attribution` und `attribution_url` liefert Tivio trotzdem weiter.
+   Hinweis: TMDBs API-Bedingungen nennen einen Bereich wie „Über“ oder
+   „Credits“, TheTVDBs Bedingungen bitten um den Hinweis dort, wo ihre Daten
+   gezeigt werden.
 2. **`available: false`** markiert die App bei Filmen und Folgen nicht.
    Darauf deutet nur der Anfrage-Eintrag in der Streamliste hin.
 3. **Startseite:** Tivio-Reihen und Tivio-Sammlungen stehen immer in Roots

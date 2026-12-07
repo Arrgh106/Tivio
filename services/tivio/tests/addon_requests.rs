@@ -2970,7 +2970,8 @@ async fn tvdb_in_dvd_order() -> MockServer {
 
 /// A request by fixed id of a series shown in DVD order: the entries name
 /// the numbers the app shows (DVD), the links keep the aired numbers
-/// Sonarr counts in (feedback 3.2: SG-1 S1E2 and the special S10E21).
+/// Sonarr counts in (feedback 3.2: SG-1 S1E2 and the special S10E21, which
+/// gets no season entry).
 #[tokio::test]
 async fn by_id_request_entries_name_the_shown_order() {
     let tmdb = MockServer::start().await;
@@ -3023,22 +3024,18 @@ async fn by_id_request_entries_name_the_shown_order() {
     );
     assert_eq!(episode.i, format!("series/{UNKNOWN}:1:2"));
 
-    assert_eq!(special.len(), 2, "{special:?}");
+    // Shown in another season than the aired one: no season entry.
+    assert_eq!(special.len(), 1, "{special:?}");
     assert_eq!(special[0]["title"], "Request episode 21\nGame of Thrones");
-    assert_eq!(special[1]["title"], "Request season 10\nGame of Thrones");
     assert_eq!(
         marker(&special[0])["label"],
         json!("Request episode 21"),
         "{special:?}"
     );
-    let (episode, season) = (target_of(&special[0], &key), target_of(&special[1], &key));
+    let episode = target_of(&special[0], &key);
     assert_eq!(
         (episode.s, episode.e, episode.ls, episode.le),
         (Some(0), Some(7), Some(10), Some(21))
     );
     assert_eq!(episode.i, format!("series/{UNKNOWN}:0:7"));
-    assert_eq!(
-        (season.k, season.s, season.ls),
-        (RequestKind::Season, Some(0), Some(10))
-    );
 }

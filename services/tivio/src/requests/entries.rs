@@ -47,12 +47,19 @@ pub struct EntryContext<'a> {
 }
 
 /// The entries for `status`: request entries while requestable (movie: one;
-/// episode: the episode, then its season), else one status entry.
+/// episode: the episode, then its season unless the app shows the episode
+/// in another season, see [`EntryContext::shown`]), else one status entry.
 pub fn entries(ctx: &EntryContext, status: &RequestStatus) -> Vec<Value> {
     let status_blob = seal_request(ctx.secret, ctx.key, &target(ctx, RequestKind::Status));
     let status_url = status_link(ctx.public_url, ctx.key, &status_blob);
     let kinds: Vec<RequestKind> = match (status, ctx.season, ctx.episode) {
         (RequestStatus::Requestable, None, _) => vec![RequestKind::Movie],
+        // No season entry when the app shows the episode in another
+        // season than the aired one Sonarr would get (DVD S10E21 = aired
+        // special S0E7): its label could not say what it requests.
+        (RequestStatus::Requestable, Some(_), Some(_)) if other_season(ctx) => {
+            vec![RequestKind::Episode]
+        }
         (RequestStatus::Requestable, Some(_), Some(_)) => {
             vec![RequestKind::Episode, RequestKind::Season]
         }
@@ -83,8 +90,11 @@ fn target(ctx: &EntryContext, kind: RequestKind) -> RequestTarget {
             RequestKind::Movie => None,
             _ => label_numbers(ctx).map(|(s, _)| s),
         },
+        // A status link names the episode when the app shows it in
+        // another season (its season would not say what it is about).
         le: match kind {
             RequestKind::Episode => label_numbers(ctx).map(|(_, e)| e),
+            RequestKind::Status if other_season(ctx) => label_numbers(ctx).map(|(_, e)| e),
             _ => None,
         },
         u: ctx.profile.user_id,
@@ -109,6 +119,10 @@ fn entry(
         Some((s, e)) => (Some(s), Some(e)),
         None => (ctx.season, ctx.episode),
     };
+    let episode = match kind {
+        RequestKind::Status if !other_season(ctx) => None,
+        _ => episode,
+    };
     let label = label(ctx.lang, kind, status, season, episode);
     let title = match ctx.title_name {
         Some(name) => format!("{label}\n{name}"),
@@ -129,6 +143,12 @@ fn entry(
         "url": request_link(ctx.public_url, ctx.key, &blob),
         "behaviorHints": { "tivioRequest": marker },
     })
+}
+
+/// The app shows the episode in another season than the aired one: no
+/// season entry, and a status link names the episode.
+fn other_season(ctx: &EntryContext) -> bool {
+    label_numbers(ctx).is_some_and(|(shown, _)| Some(shown) != ctx.season)
 }
 
 /// The shown numbers when they differ from the requested ones
@@ -167,6 +187,9 @@ pub fn label(
             RequestKind::Movie => t.request_movie.to_owned(),
             RequestKind::Episode => t.request_episode.replace("{n}", &number(episode)),
             RequestKind::Season => season_text(season),
+            RequestKind::Status if episode.is_some() => {
+                t.request_episode.replace("{n}", &number(episode))
+            }
             RequestKind::Status if season.is_some() => season_text(season),
             RequestKind::Status => t.request_movie.to_owned(),
         },
@@ -364,25 +387,22 @@ mod tests {
         c.episode = Some(7);
         c.shown = Some((10, 21));
         let list = entries(&c, &RequestStatus::Requestable);
+        // Only the episode: a season entry would request aired season 0.
+        assert_eq!(list.len(), 1);
         assert_eq!(list[0]["title"], "Folge 21 anfragen");
-        assert_eq!(list[1]["title"], "Staffel 10 anfragen");
         assert_eq!(
             list[0]["behaviorHints"]["tivioRequest"]["label"],
             "Folge 21 anfragen"
         );
-        let (episode, season) = (target_of(&list[0]), target_of(&list[1]));
+        let episode = target_of(&list[0]);
         assert_eq!(
             (episode.s, episode.e, episode.ls, episode.le),
             (Some(0), Some(7), Some(10), Some(21))
         );
         assert_eq!(episode.scope(), "episode:1399:0:7");
-        assert_eq!(
-            (season.s, season.e, season.ls, season.le),
-            (Some(0), None, Some(10), None)
-        );
-        assert_eq!(season.scope(), "season:1399:0");
         let answer = crate::requests::web::contract_json(&episode, &RequestStatus::Requestable);
         assert_eq!(answer["label"], "Folge 21 anfragen");
+        // The status link (about aired season 0) names the shown episode.
         let status_url = list[0]["behaviorHints"]["tivioRequest"]["statusUrl"]
             .as_str()
             .unwrap();
@@ -395,8 +415,22 @@ mod tests {
             NOW,
         )
         .unwrap();
+        assert_eq!(
+            (status.s, status.ls, status.le),
+            (Some(0), Some(10), Some(21))
+        );
         let answer = crate::requests::web::contract_json(&status, &RequestStatus::Requestable);
-        assert_eq!(answer["label"], "Staffel 10 anfragen");
+        assert_eq!(answer["label"], "Folge 21 anfragen");
+
+        // Same season, other number (DVD S1E3 = aired S1E2): both entries.
+        let mut c = ctx(Lang::De, Some(1), None);
+        c.shown = Some((1, 3));
+        let list = entries(&c, &RequestStatus::Requestable);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["title"], "Folge 3 anfragen");
+        assert_eq!(list[1]["title"], "Staffel 1 anfragen");
+        let season = target_of(&list[1]);
+        assert_eq!((season.s, season.ls), (Some(1), Some(1)));
 
         // Equal numbers (aired order) leave the links as they were.
         let mut c = ctx(Lang::De, Some(1), None);
