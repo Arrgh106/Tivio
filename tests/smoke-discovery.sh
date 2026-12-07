@@ -11,6 +11,8 @@ env_value() {
 }
 
 public_url=$(env_value SUPABASE_PUBLIC_URL)
+# The All-in-One serves Tivio (add-on) at the backend's address.
+addon_origin=${public_url%/}
 request_url=${DISCOVERY_TEST_URL:-${public_url%/}/.well-known/tivio}
 expected_key=$(env_value ANON_KEY)
 configured_publishable_key=$(env_value SUPABASE_PUBLISHABLE_KEY 2>/dev/null || true)
@@ -34,11 +36,12 @@ curl --fail-with-body -sS \
     > "$response"
 
 jq -e \
-    --arg backend_url "$public_url" \
+    --arg backend_url "$public_url"     --arg addon_origin "$addon_origin" \
     --arg publishable_key "$expected_key" \
     '
         type == "object"
         and (keys | sort) == [
+            "addon_origin",
             "backend_url",
             "capabilities",
             "publishable_key",
@@ -50,6 +53,7 @@ jq -e \
         and .service == "tivio"
         and .self_hosted == true
         and .backend_url == $backend_url
+        and .addon_origin == $addon_origin
         and .publishable_key == $publishable_key
         and .capabilities == {
             "email_password_auth": true,

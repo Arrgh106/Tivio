@@ -9,6 +9,11 @@ use anyhow::{Context, anyhow, bail};
 pub const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
 /// Caddy is the one reverse proxy in front of the service by default.
 const DEFAULT_PROXY_HOPS: u8 = 1;
+/// Where `/terms` leads without `TIVIO_TERMS_URL`: the template on the
+/// documentation site.
+pub const DEFAULT_TERMS_URL: &str = "https://arrgh106.github.io/Tivio/de/terms/";
+/// Where `/privacy` leads without `TIVIO_PRIVACY_URL`.
+pub const DEFAULT_PRIVACY_URL: &str = "https://arrgh106.github.io/Tivio/de/privacy/";
 
 pub struct Config {
     pub database_url: String,
@@ -45,6 +50,12 @@ pub struct Config {
     /// (`TIVIO_HOME_NETWORKS`, CIDR, comma-separated), e.g. an IPv6 prefix;
     /// empty when unset. See [`crate::home`].
     pub home_networks: Vec<ipnet::IpNet>,
+    /// Where `/terms` redirects (`TIVIO_TERMS_URL`, an `http(s)` URL;
+    /// default [`DEFAULT_TERMS_URL`]). The apps link `<backend_url>/terms`.
+    pub terms_url: String,
+    /// Where `/privacy` redirects (`TIVIO_PRIVACY_URL`; default
+    /// [`DEFAULT_PRIVACY_URL`]).
+    pub privacy_url: String,
 }
 
 impl Config {
@@ -112,6 +123,16 @@ impl Config {
                 })?
             },
             home_networks: parse_home_networks(optional("TIVIO_HOME_NETWORKS").as_deref())?,
+            terms_url: page_url(
+                "TIVIO_TERMS_URL",
+                optional("TIVIO_TERMS_URL"),
+                DEFAULT_TERMS_URL,
+            )?,
+            privacy_url: page_url(
+                "TIVIO_PRIVACY_URL",
+                optional("TIVIO_PRIVACY_URL"),
+                DEFAULT_PRIVACY_URL,
+            )?,
         })
     }
 }
@@ -132,6 +153,21 @@ fn parse_home_networks(value: Option<&str>) -> anyhow::Result<Vec<ipnet::IpNet>>
             })
         })
         .collect()
+}
+
+/// An address of a page the apps link (`/terms`, `/privacy`): an absolute
+/// `http(s)` URL; unset: `default`.
+fn page_url(name: &str, value: Option<String>, default: &str) -> anyhow::Result<String> {
+    let Some(value) = value else {
+        return Ok(default.to_owned());
+    };
+    let value = value.trim();
+    match url::Url::parse(value) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") && url.host().is_some() => {
+            Ok(url.to_string())
+        }
+        _ => bail!("{name} muss eine http(s)-Adresse sein"),
+    }
 }
 
 fn parse_secret_key(hex_key: &str) -> anyhow::Result<[u8; 32]> {
@@ -161,6 +197,8 @@ impl fmt::Debug for Config {
             .field("allow_private_sources", &self.allow_private_sources)
             .field("timezone", &self.timezone.iana_name())
             .field("home_networks", &self.home_networks)
+            .field("terms_url", &self.terms_url)
+            .field("privacy_url", &self.privacy_url)
             .finish_non_exhaustive()
     }
 }
@@ -250,6 +288,31 @@ mod tests {
         for bad in ["kaputt", "192.168.0.0/16, x", "10.0.0.1", "2a02:8070::/200"] {
             let err = load(&env(&[("TIVIO_HOME_NETWORKS", bad)])).unwrap_err();
             assert!(err.to_string().contains("TIVIO_HOME_NETWORKS"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn terms_and_privacy_urls_default_and_override() {
+        let config = load(&env(&[])).unwrap();
+        assert_eq!(config.terms_url, DEFAULT_TERMS_URL);
+        assert_eq!(config.privacy_url, DEFAULT_PRIVACY_URL);
+        let config = load(&env(&[
+            ("TIVIO_TERMS_URL", " https://example.org/agb "),
+            ("TIVIO_PRIVACY_URL", "http://example.org/datenschutz?x=1"),
+        ]))
+        .unwrap();
+        assert_eq!(config.terms_url, "https://example.org/agb");
+        assert_eq!(config.privacy_url, "http://example.org/datenschutz?x=1");
+        for bad in [
+            "example.org/agb",
+            "javascript:alert(1)",
+            "ftp://example.org/",
+            "/agb",
+        ] {
+            let err = load(&env(&[("TIVIO_TERMS_URL", bad)])).unwrap_err();
+            assert!(err.to_string().contains("TIVIO_TERMS_URL"), "{bad}");
+            let err = load(&env(&[("TIVIO_PRIVACY_URL", bad)])).unwrap_err();
+            assert!(err.to_string().contains("TIVIO_PRIVACY_URL"), "{bad}");
         }
     }
 

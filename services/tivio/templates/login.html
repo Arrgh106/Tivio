@@ -6,6 +6,10 @@
   </header>
 
   <form method="post" action="/manage/anmelden" class="auth-form">
+    {% if !weiter.is_empty() %}
+    <input type="hidden" name="weiter" value="{{ weiter }}">
+    <p role="note" class="alert-ok">{{ t.link_login_hint }}</p>
+    {% endif %}
     {% if let Some(error) = error %}
     <p role="alert" class="alert-danger">{{ error }}</p>
     {% endif %}

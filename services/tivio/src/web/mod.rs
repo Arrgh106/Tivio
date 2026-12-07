@@ -13,6 +13,7 @@ pub mod admin_sources;
 pub mod avatar;
 pub mod browser_device;
 pub mod collections;
+pub mod device_link;
 pub mod devices;
 pub mod invite;
 pub mod layout;
@@ -21,6 +22,7 @@ pub mod nav_count;
 pub mod origin;
 mod profile_copy;
 pub mod profiles;
+pub mod public;
 mod service_cards;
 pub mod settings;
 mod settings_diag;
@@ -67,6 +69,7 @@ pub fn routes() -> Router<AppState> {
         .merge(settings::routes())
         .merge(tracking::routes())
         .merge(devices::routes())
+        .merge(device_link::routes())
         .merge(account::routes())
         .merge(active_profile::routes())
         .route(

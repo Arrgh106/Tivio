@@ -1,0 +1,58 @@
+<section class="link-page" aria-labelledby="link-title">
+  <header class="auth-intro">
+    <h1 id="link-title" class="auth-title">{% if tv %}{{ t.link_tv_title }}{% else %}{{ t.link_title }}{% endif %}</h1>
+    <p class="auth-description">{{ t.link_subtitle }}</p>
+  </header>
+
+  {% match view %}
+  {% when View::Enter with { code, error } %}
+  {% if let Some(error) = error %}
+  <p role="alert" class="alert-danger mt-7">{{ error }}</p>
+  {% endif %}
+  <form method="get" action="{{ action }}" class="auth-form">
+    <div>
+      <label for="code" class="field-label">{{ t.link_code_label }}</label>
+      <input id="code" name="code" type="text" required maxlength="64" value="{{ code }}"
+             autocomplete="one-time-code" autocapitalize="characters" spellcheck="false"
+             aria-describedby="code-hint" class="field-input field-input-auth link-code-input" autofocus>
+      <p id="code-hint" class="field-hint">{% if tv %}{{ t.link_tv_code_hint }}{% else %}{{ t.link_code_hint }}{% endif %}</p>
+    </div>
+    <div class="pt-3">
+      <button type="submit" class="btn-block">{{ t.link_enter_submit }}</button>
+    </div>
+  </form>
+
+  {% when View::Confirm with { code, shown_code, device, detail, expires, question } %}
+  <div class="link-card mt-7">
+    <p class="field-label">{{ t.link_code_label }}</p>
+    <p class="link-code">{{ shown_code }}</p>
+    <p class="link-device">{{ device }}</p>
+    {% if let Some(detail) = detail %}<p class="link-meta">{{ detail }}</p>{% endif %}
+    {% if let Some(expires) = expires %}<p class="link-meta">{{ expires }}</p>{% endif %}
+  </div>
+  <p class="mt-5 text-sm text-soft text-pretty">{{ question }}</p>
+  <form method="post" action="{{ action }}" class="auth-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="code" value="{{ code }}">
+    <button type="submit" class="btn-block">{{ t.link_approve }}</button>
+    <a href="{{ self.cancel_href() }}" class="btn-block-quiet">{{ t.link_cancel }}</a>
+  </form>
+
+  {% when View::Approved with { device } %}
+  <p role="status" class="alert-ok mt-7">{{ t.link_approved }}</p>
+  {% if let Some(device) = device %}<p class="link-device mt-5">{{ device }}</p>{% endif %}
+  <p class="mt-7"><a href="{{ self.overview() }}" class="btn-block-quiet">{{ t.link_back }}</a></p>
+
+  {% when View::Cancelled %}
+  <p role="status" class="alert-ok mt-7">{{ t.link_cancelled }}</p>
+  <p class="mt-7"><a href="{{ self.overview() }}" class="btn-block-quiet">{{ t.link_back }}</a></p>
+
+  {% when View::Root with { weiter } %}
+  <p role="alert" class="alert-danger mt-7">{{ t.link_root_text }}</p>
+  <form method="post" action="/manage/abmelden" class="auth-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="weiter" value="{{ weiter }}">
+    <button type="submit" class="btn-block">{{ t.link_root_switch }}</button>
+  </form>
+  {% endmatch %}
+</section>

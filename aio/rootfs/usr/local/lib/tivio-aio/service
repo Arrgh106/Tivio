@@ -192,6 +192,9 @@ case "$name" in
         export XDG_CONFIG_HOME="$TIVIO_RUN/gateway/config"
         export TIVIO_GATEWAY_CONFIG_VERSION=caddy-v1
         export SUPABASE_PUBLIC_URL ANON_KEY SERVICE_ROLE_KEY
+        # Tivio's public URL (as for the tivio service): its origin is the
+        # discovery's addon_origin.
+        export TIVIO_PUBLIC_URL="$SUPABASE_PUBLIC_URL"
         export SUPABASE_PUBLISHABLE_KEY="${SUPABASE_PUBLISHABLE_KEY-}"
         export SUPABASE_SECRET_KEY="${SUPABASE_SECRET_KEY-}"
         # aio/gateway/Caddyfile, bound to loopback only, so the
@@ -235,6 +238,8 @@ case "$name" in
         export TIVIO_PROXY_HOPS="${TIVIO_PROXY_HOPS:-1}"
         export TIVIO_TIMEZONE="${TIVIO_TIMEZONE:-Europe/Berlin}"
         export TIVIO_HOME_NETWORKS="${TIVIO_HOME_NETWORKS:-}"
+        export TIVIO_TERMS_URL="${TIVIO_TERMS_URL:-}"
+        export TIVIO_PRIVACY_URL="${TIVIO_PRIVACY_URL:-}"
         export TMDB_API_KEY="${TMDB_API_KEY:-}"
         # Until Root is set up: the setup code (also in docker logs), read by
         # "tivio setup-code". In tivio-tivio's own tree, outside the backups

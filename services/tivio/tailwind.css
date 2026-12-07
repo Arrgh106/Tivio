@@ -425,6 +425,29 @@
     @apply mt-5 max-w-[42ch] text-[13px] leading-[1.55] text-fg/58 min-[480px]:mt-6;
   }
 
+  /* ---- Sign-in by code (/manage/verbinden): the login's column ---- */
+  .link-page {
+    @apply mx-auto grid w-full max-w-md py-2 sm:py-8;
+  }
+  .link-card {
+    @apply grid gap-1 rounded-xl border border-fg/12 bg-panel px-5 py-4;
+  }
+  .link-code {
+    @apply font-mono text-[1.75rem] font-semibold leading-tight tracking-[0.12em] break-all;
+  }
+  .link-code-input {
+    @apply font-mono tracking-[0.08em];
+  }
+  .link-device {
+    @apply mt-2 text-base font-semibold break-words;
+  }
+  .link-meta {
+    @apply text-sm text-soft;
+  }
+  .btn-block-quiet {
+    @apply flex min-h-12 w-full cursor-pointer items-center justify-center rounded-pill border border-fg/16 bg-transparent px-[1.375rem] text-[0.9375rem] font-semibold leading-none text-fg transition-colors hover:border-fg/30 hover:bg-raised;
+  }
+
   /* ---- Page heads ---- */
   .page-head {
     @apply flex flex-wrap items-start justify-between gap-4;

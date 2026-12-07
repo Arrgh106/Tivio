@@ -182,7 +182,10 @@
 		handle @discovery {
 			header >Access-Control-Allow-Origin *
 			header Content-Type "application/json; charset=utf-8"
-			respond `{"version":1,"service":"tivio","self_hosted":true,"backend_url":"{$SUPABASE_PUBLIC_URL}","publishable_key":"{$ANON_KEY}","capabilities":{"email_password_auth":true,"tv_login":true}}` 200
+			# addon_origin: the origin (scheme://host[:port]) of Tivio's
+			# add-on (TIVIO_PUBLIC_URL); the apps treat an add-on as Tivio's
+			# only when its manifest and transport URL have this origin.
+			respond `{"version":1,"service":"tivio","self_hosted":true,"backend_url":"{$SUPABASE_PUBLIC_URL}","addon_origin":"{$TIVIO_PUBLIC_URL}","publishable_key":"{$ANON_KEY}","capabilities":{"email_password_auth":true,"tv_login":true}}` 200
 		}
 
 		# Open routes: CORS only. Kong's path handling v0 puts a slash

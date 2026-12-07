@@ -4,10 +4,14 @@
 //! e-mail address and goes to GoTrue, one without is the Root user name and
 //! is checked against the Root account (`session::root`). Both answer a
 //! failure with the same message and share the login brake.
+//!
+//! `?weiter=` (a hidden field of the form) leads an account back to the
+//! confirmation page of a sign-in by code after the login
+//! ([`super::device_link::return_target`]; nothing else is accepted).
 
 use askama::Template;
 use axum::Form;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
 use serde::Deserialize;
@@ -25,23 +29,65 @@ struct LoginTemplate<'a> {
     /// Kept in the field after a failed attempt; the password never is.
     email: &'a str,
     error: Option<&'a str>,
+    /// Where a successful login leads (a valid `weiter`), else empty.
+    weiter: &'a str,
 }
 
-fn login_page(lang: Lang, status: StatusCode, email: &str, error: Option<&str>) -> Response {
+/// Where the login leads back to: a valid `weiter`, else empty.
+fn return_to(weiter: &str) -> String {
+    super::device_link::return_target(weiter).unwrap_or_default()
+}
+
+fn login_page(
+    lang: Lang,
+    status: StatusCode,
+    email: &str,
+    error: Option<&str>,
+    weiter: &str,
+) -> Response {
     let t = lang.texts();
-    let body = layout::render(&LoginTemplate { t, email, error });
+    let body = layout::render(&LoginTemplate {
+        t,
+        email,
+        error,
+        weiter,
+    });
     (status, layout::page(lang, t.login_title, None, body)).into_response()
 }
 
-/// The login form; signed-in accounts go straight to their start page.
-pub async fn form(lang: Lang, root: Option<RootSession>, user: Option<CurrentUser>) -> Response {
+#[derive(Deserialize)]
+pub struct LoginQuery {
+    #[serde(default)]
+    weiter: String,
+}
+
+/// The login form; signed-in accounts go straight to their start page (or
+/// back to the page of `weiter`; for Root that page explains that it cannot
+/// sign in devices).
+pub async fn form(
+    lang: Lang,
+    root: Option<RootSession>,
+    user: Option<CurrentUser>,
+    query: Result<Query<LoginQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let weiter = return_to(&query.map(|Query(q)| q.weiter).unwrap_or_default());
     if root.is_some() {
-        return Redirect::to(ROOT_HOME).into_response();
+        let target = if weiter.is_empty() {
+            ROOT_HOME
+        } else {
+            &weiter
+        };
+        return Redirect::to(target).into_response();
     }
     if user.is_some() {
-        return Redirect::to(OVERVIEW_PATH).into_response();
+        let target = if weiter.is_empty() {
+            OVERVIEW_PATH
+        } else {
+            &weiter
+        };
+        return Redirect::to(target).into_response();
     }
-    login_page(lang, StatusCode::OK, "", None)
+    login_page(lang, StatusCode::OK, "", None, &weiter)
 }
 
 #[derive(Deserialize)]
@@ -51,6 +97,9 @@ pub struct LoginForm {
     email: String,
     #[serde(default)]
     password: String,
+    /// See the module text.
+    #[serde(default)]
+    weiter: String,
 }
 
 pub async fn submit(
@@ -62,14 +111,22 @@ pub async fn submit(
     Form(form): Form<LoginForm>,
 ) -> Response {
     let t = lang.texts();
+    let weiter = return_to(&form.weiter);
+    let weiter = weiter.as_str();
     // Login CSRF: a foreign page must not log the browser into another account.
     if !origin::is_same_origin(&headers, &state.config.public_url) {
         tracing::info!(%ip, "Anmeldung von fremder Seite abgewiesen");
-        return login_page(lang, StatusCode::FORBIDDEN, "", Some(t.request_rejected));
+        return login_page(
+            lang,
+            StatusCode::FORBIDDEN,
+            "",
+            Some(t.request_rejected),
+            weiter,
+        );
     }
     let email = form.email.trim();
     if email.is_empty() || form.password.is_empty() {
-        return login_page(lang, StatusCode::OK, email, Some(t.login_failed));
+        return login_page(lang, StatusCode::OK, email, Some(t.login_failed), weiter);
     }
     if !email.contains('@') {
         let login = RootLogin {
@@ -77,6 +134,7 @@ pub async fn submit(
             password: &form.password,
             user_tokens,
             headers: &headers,
+            weiter,
         };
         return root_login(&state, lang, ip, login).await;
     }
@@ -87,6 +145,7 @@ pub async fn submit(
             StatusCode::TOO_MANY_REQUESTS,
             email,
             Some(t.login_rate_limited),
+            weiter,
         );
     };
     match state.gotrue.password_login(email, &form.password).await {
@@ -104,7 +163,11 @@ pub async fn submit(
                     (header::SET_COOKIE, cookie),
                     (header::SET_COOKIE, root::clear_cookie()),
                 ]),
-                Redirect::to(OVERVIEW_PATH),
+                Redirect::to(if weiter.is_empty() {
+                    OVERVIEW_PATH
+                } else {
+                    weiter
+                }),
             )
                 .into_response();
             super::browser_device::append_cookie(&mut response, device);
@@ -114,7 +177,7 @@ pub async fn submit(
             // Dropping the reservation counts it as a failed attempt.
             drop(attempt);
             tracing::info!(%ip, %status, "Anmeldung abgelehnt");
-            login_page(lang, StatusCode::OK, email, Some(t.login_failed))
+            login_page(lang, StatusCode::OK, email, Some(t.login_failed), weiter)
         }
         Err(e) => {
             // Not the user's fault: give the attempt back.
@@ -125,6 +188,7 @@ pub async fn submit(
                 StatusCode::SERVICE_UNAVAILABLE,
                 email,
                 Some(t.login_unavailable),
+                weiter,
             )
         }
     }
@@ -138,6 +202,8 @@ struct RootLogin<'a> {
     user_tokens: Option<session::Tokens>,
     /// The request's headers: a Root session it carries is replaced.
     headers: &'a HeaderMap,
+    /// A valid `weiter` (kept in the form after a failure), else empty.
+    weiter: &'a str,
 }
 
 /// Login with the Root user name. A wrong name and a wrong password get the
@@ -164,6 +230,7 @@ async fn root_login(
             StatusCode::SERVICE_UNAVAILABLE,
             login.name,
             Some(t.login_unavailable),
+            login.weiter,
         )
     };
     if let Err(e) = state.root.sync_login_brake(&state.db).await {
@@ -176,6 +243,7 @@ async fn root_login(
             StatusCode::TOO_MANY_REQUESTS,
             login.name,
             Some(t.login_rate_limited),
+            login.weiter,
         )
     };
     // Reserve before checking, so parallel guesses cannot pass the limit.
@@ -195,7 +263,15 @@ async fn root_login(
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;
     }
-    let failed = || login_page(lang, StatusCode::OK, login.name, Some(t.login_failed));
+    let failed = || {
+        login_page(
+            lang,
+            StatusCode::OK,
+            login.name,
+            Some(t.login_failed),
+            login.weiter,
+        )
+    };
     let marker = match root::check_login(&state.db, login.name, login.password).await {
         Ok(Some(marker)) => {
             attempt.succeeded();
@@ -262,13 +338,23 @@ fn root_signed_in(token: &str) -> Response {
         .into_response()
 }
 
+#[derive(Deserialize, Default)]
+pub struct LogoutForm {
+    /// Leads to the login with this `weiter` (Root switching to an account
+    /// on the page of a sign-in by code).
+    #[serde(default)]
+    weiter: String,
+}
+
 /// Ends the session (Root: its row; a user: in GoTrue, best effort) and
 /// removes the cookies.
 pub async fn logout(
     State(state): State<AppState>,
     root: Option<RootSession>,
     SessionTokens(tokens): SessionTokens,
+    form: Result<Form<LogoutForm>, axum::extract::rejection::FormRejection>,
 ) -> Response {
+    let weiter = return_to(&form.map(|Form(f)| f.weiter).unwrap_or_default());
     if let Some(root) = root
         && let Err(e) = root.end(&state.db).await
     {
@@ -285,7 +371,16 @@ pub async fn logout(
             (header::SET_COOKIE, super::active_profile::clear_cookie()),
             (header::SET_COOKIE, root::clear_cookie()),
         ]),
-        Redirect::to(session::LOGIN_PATH),
+        Redirect::to(&login_path(&weiter)),
     )
         .into_response()
+}
+
+/// The login page, leading back to `weiter` (already checked) if not empty.
+pub(super) fn login_path(weiter: &str) -> String {
+    if weiter.is_empty() {
+        return session::LOGIN_PATH.to_owned();
+    }
+    let encoded: String = form_urlencoded::byte_serialize(weiter.as_bytes()).collect();
+    format!("{}?weiter={encoded}", session::LOGIN_PATH)
 }

@@ -11,7 +11,7 @@ die() {
     exit 1
 }
 
-for name in ANON_KEY SERVICE_ROLE_KEY SUPABASE_PUBLIC_URL; do
+for name in ANON_KEY SERVICE_ROLE_KEY SUPABASE_PUBLIC_URL TIVIO_PUBLIC_URL; do
     eval "value=\${$name:-}"
     [ -n "$value" ] || die "$name is not set"
 done
@@ -25,6 +25,16 @@ done
 
 case "$SUPABASE_PUBLIC_URL" in
     *[[:space:]\"{}\`]*) die "SUPABASE_PUBLIC_URL contains characters that are not allowed in a URL" ;;
+esac
+
+# The discovery publishes TIVIO_PUBLIC_URL as addon_origin: scheme://host[:port]
+# without a path (as init derives it).
+case "$TIVIO_PUBLIC_URL" in
+    http://*|https://*) ;;
+    *) die "TIVIO_PUBLIC_URL must start with http:// or https://" ;;
+esac
+case "${TIVIO_PUBLIC_URL#*://}" in
+    */*|*[!A-Za-z0-9.:-]*|"") die "TIVIO_PUBLIC_URL must be scheme://host[:port] without a path" ;;
 esac
 
 if [ -n "${SUPABASE_PUBLISHABLE_KEY:-}" ] || [ -n "${SUPABASE_SECRET_KEY:-}" ]; then

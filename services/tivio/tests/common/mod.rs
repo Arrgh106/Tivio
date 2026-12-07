@@ -60,6 +60,8 @@ pub fn config(db_url: &str, gotrue_url: &str) -> Config {
         allow_private_sources: true,
         timezone: tivio::time::zone("Europe/Berlin").unwrap(),
         home_networks: Vec::new(),
+        terms_url: tivio::config::DEFAULT_TERMS_URL.to_owned(),
+        privacy_url: tivio::config::DEFAULT_PRIVACY_URL.to_owned(),
     }
 }
 

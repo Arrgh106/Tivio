@@ -34,9 +34,10 @@
 		}
 	}
 
-	# Tivio: web UI, add-on and the domain root (spec 7.9). Everything not
+	# Tivio: web UI, add-on, the addresses the apps link (/terms, /privacy,
+	# /link, /tv-login) and the domain root (spec 7.9). Everything not
 	# matched above goes to Tivio too, which answers unknown paths with 404.
-	@tivio path /manage /manage/* /addon/*
+	@tivio path /manage /manage/* /addon/* /terms /privacy /link /tv-login
 	handle @tivio {
 		reverse_proxy tivio:8080
 	}

@@ -264,6 +264,7 @@ pub fn app(state: AppState, manage: Router<AppState>) -> Router {
         .merge(web::static_routes())
         .merge(web::storage_routes())
         .merge(addon::routes())
+        .merge(web::public::routes())
         // The domain root belongs to Tivio (spec 7.9); Caddy redirects it
         // too, this covers the local mode without Caddy.
         .route("/", get(|| async { Redirect::to(web::OVERVIEW_PATH) }))
