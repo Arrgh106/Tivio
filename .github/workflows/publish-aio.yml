@@ -75,7 +75,7 @@ jobs:
 
       # Lets aio/build.sh (docker buildx bake) use the GitHub Actions cache.
       - name: Expose the GitHub Actions runtime for the build cache
-        uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4.0.0
+        uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
