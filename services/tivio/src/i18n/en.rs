@@ -981,6 +981,7 @@ pub const TEXTS: Texts = Texts {
     home_f_genres: "Genres",
     home_f_genres_help: "“with”: at least one of them; “without”: none of them.",
     home_f_genres_out_help: "“without”: none of them. The wanted genres are part of the rule above.",
+    home_f_genres_rule_help: "“with”: titles with all chosen genres; “without”: none of them.",
     home_genre_any: "–",
     home_genre_in: "with",
     home_genre_out: "without",

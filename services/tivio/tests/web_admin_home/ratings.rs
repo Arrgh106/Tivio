@@ -80,6 +80,8 @@ async fn unrated_titles_can_be_rated_and_reset() {
         "{row}"
     );
     assert!(!row.contains(r#"" selected>FSK"#), "{row}");
+    // The same control size as the other admin fields.
+    assert!(row.contains("home-control"), "{row}");
 
     // Root only, with CSRF.
     let tmdb = TMDB.to_string();

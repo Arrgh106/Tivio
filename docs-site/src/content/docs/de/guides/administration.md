@@ -596,11 +596,12 @@ an ist, und nur in ihrem Zeitraum.
   anlegen). Die Quelle wählst du beim Anlegen wie bei den Reihen: eine
   **TMDB-Regel** oder eine **Liste** per Adresse. Die Regel hat **Jahr
   von/bis**, **Sortierung** (Beliebtheit, Bewertung – nur Titel mit genug
-  Stimmen – oder Neu, bis heute), **Genres** und **Stichwörter**
+  Stimmen – oder Neu, bis heute), **Genres** (je Genre **mit** – der Titel
+  hat alle so gewählten – oder **ohne**) und **Stichwörter**
   (TMDB-Stichwörter wie „christmas“ auf der Seite suchen; ein Titel muss
-  alle gewählten Stichwörter haben). Bei einem Ordner mit Regel bleiben
-  Jahre, gewünschte Genres und Sortierung in der Regel; die Filter bieten
-  dann nur die übrigen an.
+  alle gewählten Stichwörter haben). Bei einem Ordner mit Regel stehen
+  Jahre, Genres und Sortierung nur in der Regel; die Filter bieten dann nur
+  die übrigen an.
 - **Filter** wie bei den Reihen, aber nur für die Titel der Quelle: Ergänzte
   Titel erscheinen immer, ausgeschlossene nie.
 - **Titel ergänzen** (stehen immer vorn, in dieser Reihenfolge) und **Titel

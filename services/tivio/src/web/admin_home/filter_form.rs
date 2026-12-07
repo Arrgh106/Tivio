@@ -10,7 +10,8 @@
 //!
 //! What a card offers depends on its source ([`Shape`]): the order only for
 //! TMDB discover queries, the release only where movies are shown, years
-//! and wanted genres not for a folder's TMDB rule (it has them itself).
+//! and genres not in a folder's TMDB rule's filters (the rule's own genre
+//! row offers wanted and excluded genres).
 //! A field a card does not offer keeps its stored value.
 
 use super::form_value;
@@ -26,7 +27,9 @@ pub(crate) struct Shape {
     pub sort: bool,
     /// Years.
     pub years: bool,
-    /// Wanted genres (excluded genres are always offered).
+    /// Genres at all (a folder's TMDB rule shows them in its own row).
+    pub genres: bool,
+    /// Wanted genres, else only excluded ones.
     pub genres_in: bool,
 }
 
@@ -146,7 +149,8 @@ pub(crate) fn read(
         "" => None,
         l => Some(l.to_owned()),
     };
-    if let Some(list) = genres
+    if shape.genres
+        && let Some(list) = genres
         && super::form_has(form, &format!("fgs:{key}"))
     {
         let (mut wanted, mut excluded) = (Vec::new(), Vec::new());
@@ -350,6 +354,7 @@ mod tests {
         release: true,
         sort: true,
         years: true,
+        genres: true,
         genres_in: true,
     };
 
@@ -450,6 +455,7 @@ mod tests {
             release: false,
             sort: false,
             years: false,
+            genres: true,
             genres_in: false,
         };
         let genres = vec![(35, "Komödie".to_owned())];

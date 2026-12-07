@@ -92,44 +92,44 @@
       {% endfor %}
 
       {% if c.can_add_folder %}
-      <div class="settings-rows int-rows ccoll-folder">
+      <div class="ccoll-folder" data-folder-add="{{ c.id }}">
+      <h4 class="ccoll-sub">{{ t.ccoll_new_folder_title }}</h4>
+      <div class="settings-rows int-rows">
         <div class="setting-row">
-          <div class="min-w-0">
-            <label class="setting-label" for="newf-{{ c.id }}">{{ t.ccoll_new_folder_title }}</label>
-          </div>
-          <div class="ccoll-ctl flex flex-wrap items-center gap-2">
-            <input class="field-input min-w-0 flex-1" id="newf-{{ c.id }}" name="newf_title:{{ c.id }}" type="text" value="{{ c.new_folder_title }}" maxlength="100" placeholder="{{ t.ccoll_name }}">
-          </div>
+          <label class="setting-label" for="newf-src-{{ c.id }}">{{ t.home_new_folder_source }}</label>
+          <select class="field-input field-select" id="newf-src-{{ c.id }}" name="newf_src:{{ c.id }}">
+            <option value="tmdb"{% if c.new_folder_src == "tmdb" %} selected{% endif %}>{{ t.home_source_rule }}</option>
+            <option value="list"{% if c.new_folder_src == "list" %} selected{% endif %}>{{ t.home_source_list }} (MDBList, Trakt, TMDB)</option>
+          </select>
         </div>
         <div class="setting-row">
           <div class="min-w-0">
-            <label class="setting-label" for="newf-src-{{ c.id }}">{{ t.home_new_folder_source }}</label>
+            <label class="setting-label" for="newf-url-{{ c.id }}">{{ t.home_list_url }}</label>
             <p class="setting-help">{{ t.home_list_url_help }}</p>
             {% for hint in access_hints %}<p class="setting-help text-warning" role="status" data-access-hint>{{ hint }} <a href="{{ access_path }}">{{ t.home_access_link }}</a></p>{% endfor %}
           </div>
-          <div class="ccoll-ctl flex flex-wrap items-center gap-2">
-            <select class="field-input field-select" id="newf-src-{{ c.id }}" name="newf_src:{{ c.id }}">
-              <option value="tmdb"{% if c.new_folder_src == "tmdb" %} selected{% endif %}>{{ t.home_source_rule }}</option>
-              <option value="list"{% if c.new_folder_src == "list" %} selected{% endif %}>{{ t.home_source_list }}</option>
-            </select>
-            <input class="field-input min-w-0 flex-1" name="newf_url:{{ c.id }}" type="text" inputmode="url" autocapitalize="none" spellcheck="false" value="{{ c.new_folder_url }}" maxlength="500" placeholder="https://trakt.tv/users/…/lists/…" aria-label="{{ t.home_list_url }}">
-          </div>
+          <input class="field-input w-full" id="newf-url-{{ c.id }}" name="newf_url:{{ c.id }}" type="text" inputmode="url" autocapitalize="none" spellcheck="false" value="{{ c.new_folder_url }}" maxlength="500" placeholder="https://trakt.tv/users/…/lists/…">
+        </div>
+        <div class="setting-row">
+          <label class="setting-label" for="newf-{{ c.id }}">{{ t.ccoll_name }}</label>
+          <input class="field-input w-full" id="newf-{{ c.id }}" name="newf_title:{{ c.id }}" type="text" value="{{ c.new_folder_title }}" maxlength="100">
         </div>
         <div class="setting-row">
           <div class="min-w-0">
             <label class="setting-label" for="newf-kind-{{ c.id }}">{{ t.ccoll_kind }}</label>
             <p class="setting-help">{{ t.home_kind_help }} {{ t.home_mixed_hint }}</p>
           </div>
-          <div class="ccoll-ctl flex flex-wrap items-center gap-2">
-            <select class="field-input field-select" id="newf-kind-{{ c.id }}" name="newf_kind:{{ c.id }}">
-              <option value="movie"{% if c.new_folder_kind == "movie" %} selected{% endif %}>{{ t.catalogs_kind_movie }}</option>
-              <option value="series"{% if c.new_folder_kind == "series" %} selected{% endif %}>{{ t.catalogs_kind_series }}</option>
-              <option value="split"{% if c.new_folder_kind == "split" %} selected{% endif %}>{{ t.home_kind_split_folder }}</option>
-              <option value="mixed"{% if c.new_folder_kind == "mixed" %} selected{% endif %}>{{ t.home_kind_mixed_option }}</option>
-            </select>
-            <button type="submit" name="step" value="addfolder:{{ c.id }}" class="btn btn-sm">{{ t.ccoll_new_folder_button }}</button>
-          </div>
+          <select class="field-input field-select" id="newf-kind-{{ c.id }}" name="newf_kind:{{ c.id }}">
+            <option value="movie"{% if c.new_folder_kind == "movie" %} selected{% endif %}>{{ t.catalogs_kind_movie }}</option>
+            <option value="series"{% if c.new_folder_kind == "series" %} selected{% endif %}>{{ t.catalogs_kind_series }}</option>
+            <option value="split"{% if c.new_folder_kind == "split" %} selected{% endif %}>{{ t.home_kind_split_folder }}</option>
+            <option value="mixed"{% if c.new_folder_kind == "mixed" %} selected{% endif %}>{{ t.home_kind_mixed_option }}</option>
+          </select>
         </div>
+      </div>
+      <div class="home-add-actions">
+        <button type="submit" name="step" value="addfolder:{{ c.id }}" class="btn-primary">{{ t.ccoll_new_folder_button }}</button>
+      </div>
       </div>
       {% endif %}
     </details>

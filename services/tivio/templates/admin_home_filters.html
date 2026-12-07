@@ -47,6 +47,7 @@
   </div>
   <input class="field-input w-28" id="flang-{{ fl.key }}" name="flang:{{ fl.key }}" type="text" maxlength="2" autocapitalize="none" spellcheck="false" value="{{ fl.language }}" placeholder="ko">
 </div>
+{% if fl.shape.genres %}
 <div class="setting-row ccoll-wide" data-setting>
   <div class="min-w-0">
     <span class="setting-label" id="fgen-{{ fl.key }}">{{ t.home_f_genres }}</span>
@@ -68,6 +69,7 @@
   </div>
   {% endif %}
 </div>
+{% endif %}
 {% if fl.shape.sort %}
 <div class="setting-row" data-setting>
   <label class="setting-label" for="fso-{{ fl.key }}">{{ t.home_f_sort }}</label>

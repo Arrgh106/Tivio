@@ -1119,6 +1119,17 @@
   /* Root's page "Startseite": the filter part of a card, the genre grid
      (a choice per genre), and the titles of the tab "Ohne Freigabe" with
      their rating form. */
+  /* A card head: the source's mark (as on Integrationen) before the name. */
+  .home-brand {
+    @apply flex shrink-0 items-center;
+  }
+  .home-brand .service-logo {
+    @apply max-w-none;
+  }
+  /* The add-a-folder part of a collection: its button bottom right. */
+  .home-add-actions {
+    @apply flex justify-end px-4 pt-2 pb-4 sm:px-5;
+  }
   .home-sub {
     @apply border-t border-line-soft px-4 pt-4 pb-1 text-xs font-semibold tracking-wide text-muted uppercase sm:px-5;
   }
@@ -1146,6 +1157,14 @@
   }
   .home-title-form {
     @apply flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap;
+  }
+  /* The controls of the tab "Ohne Freigabe" sit outside setting rows: the
+     same size as the setting fields (16px on touch, see above). */
+  .home-control {
+    @apply min-h-9 rounded-lg border-fg/10 bg-panel/80 px-3 py-2 text-sm hover:border-fg/24 dark:bg-black/25;
+  }
+  .home-control.field-select {
+    @apply pr-10;
   }
   /* Wide enough for the placeholder "— Freigabe wählen —". */
   .home-fsk {
@@ -1534,6 +1553,7 @@
      screens the setting fields (keys, text, selects) therefore use 16px. */
   @media (pointer: coarse) {
     .setting-row .field-input,
+    .home-control,
     .int-key-input,
     .settings-secret {
       font-size: 1rem;

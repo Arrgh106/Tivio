@@ -199,6 +199,21 @@ impl CheckedList {
     }
 }
 
+/// The marks of the sources (inline, as on Integrationen).
+const TMDB_LOGO: &str = include_str!("../../../assets/logos/tmdb.svg");
+const MDBLIST_LOGO: &str = include_str!("../../../assets/logos/mdblist.svg");
+const TRAKT_LOGO: &str = include_str!("../../../assets/logos/trakt.svg");
+
+/// The mark of a card's source: the list's provider, else TMDB (templates
+/// and rules).
+pub(crate) fn source_logo(provider: Option<ListProvider>) -> &'static str {
+    match provider {
+        Some(ListProvider::Mdblist) => MDBLIST_LOGO,
+        Some(ListProvider::Trakt) => TRAKT_LOGO,
+        Some(ListProvider::Tmdb) | None => TMDB_LOGO,
+    }
+}
+
 /// The provider's name as shown.
 pub(crate) fn provider_label(provider: ListProvider) -> &'static str {
     match provider {

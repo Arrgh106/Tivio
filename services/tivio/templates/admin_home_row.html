@@ -4,6 +4,7 @@
 <details class="ccoll-folder" id="row-{{ r.id }}" data-row="{{ r.id }}" data-enabled="{{ r.enabled }}" data-builtin="{{ r.builtin }}"{% if r.open %} open{% endif %}>
   <summary class="ccoll-fsum">
     <span class="ccoll-chev" aria-hidden="true"></span>
+    <span class="home-brand" aria-hidden="true">{{ r.logo|safe }}</span>
     <h3 class="min-w-0 text-sm font-semibold">{{ r.heading }}</h3>
     <span class="int-summary">{{ r.summary }}</span>
   </summary>

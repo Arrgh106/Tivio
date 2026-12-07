@@ -100,6 +100,8 @@ struct ListView {
 }
 
 struct RowView {
+    /// The source's mark (inline SVG).
+    logo: &'static str,
     id: String,
     /// The stored name (the card's head).
     heading: String,
@@ -343,6 +345,7 @@ fn shape_of(row: &CatalogRow) -> Shape {
         release: row.kind != "series",
         sort: is_discover(&row.template),
         years: true,
+        genres: true,
         genres_in: true,
     }
 }
@@ -563,7 +566,12 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
             } else {
                 None
             };
+            let logo = super::source_logo(match row.home_source() {
+                Ok(Source::List { provider, .. }) => Some(provider),
+                _ => None,
+            });
             views.push(RowView {
+                logo,
                 id: row.id.clone(),
                 heading: row.name.clone(),
                 confirm: t.catalogs_delete_confirm.replace("{name}", &row.name),

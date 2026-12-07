@@ -1036,6 +1036,7 @@ pub struct Texts {
     pub home_f_genres: &'static str,
     pub home_f_genres_help: &'static str,
     pub home_f_genres_out_help: &'static str,
+    pub home_f_genres_rule_help: &'static str,
     pub home_genre_any: &'static str,
     pub home_genre_in: &'static str,
     pub home_genre_out: &'static str,

@@ -15,7 +15,7 @@
     <input type="hidden" name="tmdb" value="{{ x.tmdb }}">
     <input type="hidden" name="q" value="{{ q }}">
     <input type="hidden" name="art" value="{{ art }}">
-    <select class="field-input field-select home-fsk" name="fsk" required aria-label="{{ t.home_rate_fsk }}: {{ x.name }}">
+    <select class="field-input field-select home-control home-fsk" name="fsk" required aria-label="{{ t.home_rate_fsk }}: {{ x.name }}">
       {% if x.manual.is_none() %}<option value="" selected disabled>{{ t.home_rate_choose }}</option>{% endif %}
       {% for c in x.fsks %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>FSK {{ c.value }}</option>{% endfor %}
     </select>
@@ -53,11 +53,11 @@
   <div class="int-card">
     <h2 class="settings-group-head settings-group-title" id="rate-search-title">{{ t.home_rate_search_title }}</h2>
     <form method="get" action="{{ action }}" class="home-search" role="search">
-      <select class="field-input field-select home-search-kind" name="art" aria-label="{{ t.catalogs_kind }}">
+      <select class="field-input field-select home-control home-search-kind" name="art" aria-label="{{ t.catalogs_kind }}">
         <option value="movie"{% if art == "movie" %} selected{% endif %}>{{ t.catalogs_kind_movie }}</option>
         <option value="series"{% if art == "series" %} selected{% endif %}>{{ t.catalogs_kind_series }}</option>
       </select>
-      <input class="field-input home-search-q" name="q" type="search" value="{{ q }}" maxlength="100" placeholder="{{ t.home_rate_search_placeholder }}" aria-label="{{ t.home_rate_search_placeholder }}">
+      <input class="field-input home-control home-search-q" name="q" type="search" value="{{ q }}" maxlength="100" placeholder="{{ t.home_rate_search_placeholder }}" aria-label="{{ t.home_rate_search_placeholder }}">
       <button type="submit" class="btn btn-sm">{{ t.ccoll_search }}</button>
     </form>
     {% if let Some(results) = results %}

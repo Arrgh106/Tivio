@@ -1120,6 +1120,22 @@ async fn folder_address_and_filters_are_saved_or_refused() {
         !html.contains(&format!("name=\"fyfrom:{list_folder}\"")),
         "{html}"
     );
+    // Genres once: a rule's own row (with and without), not again in its
+    // filters; a list folder has them in its filters.
+    assert!(
+        html.contains(&format!("name=\"fgsel:{rule_folder}:35\"")),
+        "{html}"
+    );
+    assert!(
+        !html.contains(&format!("name=\"fg:{rule_folder}:35\"")),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!("name=\"fg:{list_folder}:35\"")),
+        "{html}"
+    );
+    // Each card shows its source's mark.
+    assert!(html.contains("class=\"home-brand\""), "{html}");
 
     // Filters of the rule folder: saved, its source copy written along.
     let (f, t, ff, ffsk, fmr) = (
@@ -1139,6 +1155,30 @@ async fn folder_address_and_filters_are_saved_or_refused() {
     .await;
     let folders = folders_of(&ctx.pool, id).await;
     assert_eq!(folders[0].3, json!({"max_fsk": 12, "min_rating": 7.0}));
+    // The rule's genre row: "mit" → the rule, "ohne" → the filters.
+    let (fgs, g_in, g_out) = (
+        format!("fgenres:{rule_folder}"),
+        format!("fgsel:{rule_folder}:35"),
+        format!("fgsel:{rule_folder}:10751"),
+    );
+    ctx.post_ok(&[
+        ("folder", &f),
+        (&t, "Regel"),
+        (&ff, "1"),
+        (&ffsk, "12"),
+        (&fmr, "7"),
+        (&fgs, "1"),
+        (&g_in, "in"),
+        (&g_out, "out"),
+    ])
+    .await;
+    let (rule, ..) = ctx.folder(rule_folder).await;
+    assert_eq!(rule["genres"], json!([35]));
+    let folders = folders_of(&ctx.pool, id).await;
+    assert_eq!(
+        folders[0].3,
+        json!({"max_fsk": 12, "min_rating": 7.0, "genres_out": [10751]})
+    );
     assert_eq!(folders[0].2["type"], "tmdb");
     assert_eq!(folders[0].2["template"], "discover");
     // Refused: message, input kept, the folder open, nothing written.

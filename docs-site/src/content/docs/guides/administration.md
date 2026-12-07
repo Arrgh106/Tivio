@@ -556,9 +556,10 @@ on, and only in their period.
   again). You choose the source when adding it, as for rows: a **TMDB rule**
   or a **list** by address. The rule has **Year from/to**, **Sort**
   (popularity, rating - only titles with enough votes - or newest, up to
-  today), **Genres** and **Keywords** (search TMDB keywords such as
+  today), **Genres** (per genre **with** - the title has all genres chosen
+  so - or **without**) and **Keywords** (search TMDB keywords such as
   "christmas" on the page; a title must have all chosen keywords). For a
-  folder with a rule, years, wanted genres and sort stay in the rule; the
+  folder with a rule, years, genres and sort appear only in the rule; the
   filters then offer only the others.
 - **Filters** as for rows, but only for the source's titles: added titles
   always appear, excluded ones never.

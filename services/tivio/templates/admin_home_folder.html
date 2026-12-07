@@ -6,6 +6,7 @@
 <details class="ccoll-folder" id="folder-{{ f.id }}" data-folder="{{ f.id }}"{% if f.open %} open{% endif %}>
   <summary class="ccoll-fsum">
     <span class="ccoll-chev" aria-hidden="true"></span>
+    <span class="home-brand" aria-hidden="true">{{ f.logo|safe }}</span>
     <h4 class="min-w-0 text-sm font-semibold">{{ f.heading }}</h4>
     <span class="int-summary">{{ f.summary }}</span>
   </summary>
@@ -58,13 +59,20 @@
     <div class="setting-row ccoll-wide" data-setting>
       <div class="min-w-0">
         <span class="setting-label" id="fgenres-{{ f.id }}">{{ t.ccoll_genres }}</span>
+        <p class="setting-help">{{ t.home_f_genres_rule_help }}</p>
         {% if f.genres_unavailable %}<p class="setting-help" role="status">{{ t.ccoll_genres_unavailable }}</p>{% endif %}
       </div>
       {% if f.genres_shown %}
-      <div class="ccoll-checks" role="group" aria-labelledby="fgenres-{{ f.id }}">
+      <div class="home-genres" role="group" aria-labelledby="fgenres-{{ f.id }}">
         <input type="hidden" name="fgenres:{{ f.id }}" value="1">
         {% for g in f.genres %}
-        <label class="ccoll-check"><input type="checkbox" name="fgenre:{{ f.id }}" value="{{ g.id }}"{% if g.checked %} checked{% endif %}> <span>{{ g.name }}</span></label>
+        <label class="home-genre"><span class="min-w-0 truncate">{{ g.name }}</span>
+          <select class="field-input field-select home-genre-select" name="fgsel:{{ f.id }}:{{ g.id }}" aria-label="{{ g.name }}">
+            <option value=""{% if g.state == "" %} selected{% endif %}>{{ t.home_genre_any }}</option>
+            <option value="in"{% if g.state == "in" %} selected{% endif %}>{{ t.home_genre_in }}</option>
+            <option value="out"{% if g.state == "out" %} selected{% endif %}>{{ t.home_genre_out }}</option>
+          </select>
+        </label>
         {% endfor %}
       </div>
       {% endif %}

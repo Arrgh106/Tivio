@@ -581,7 +581,7 @@ fn read_folder(
     let title = clean_title(text(&format!("ftitle:{id}"))).ok_or(t.ccoll_err_title)?;
     let key = id.to_string();
     let stored_filters = folder.home_filters().unwrap_or_default();
-    let filters = if form_has(form, &format!("ff:{id}")) {
+    let mut filters = if form_has(form, &format!("ff:{id}")) {
         let list = genres_of(genres, &folder.kind);
         filter_form::read(
             t,
@@ -641,10 +641,39 @@ fn read_folder(
             rule.insert("sort".to_owned(), json!(new));
         }
     }
-    // Genres: only what the form showed, only what TMDB lists.
+    // Genres: only what the form showed, only what TMDB lists. A choice per
+    // genre (`fgsel:<folder>:<genre>`: `in` → the rule's wanted genres, `out`
+    // → the filters' excluded ones); the older ticks (`fgenre:<folder>`,
+    // wanted only) are still read.
     if form_has(form, &format!("fgenres:{id}"))
         && let Some(list) = genres.get(folder.kind.as_str())
     {
+        let prefix = format!("fgsel:{id}:");
+        if form.iter().any(|(n, _)| n.starts_with(&prefix)) {
+            let (mut wanted, mut excluded) = (Vec::new(), Vec::new());
+            for (genre, _) in list {
+                match form_value(form, &format!("{prefix}{genre}")).unwrap_or_default() {
+                    "" => {}
+                    "in" => wanted.push(*genre),
+                    "out" => excluded.push(*genre),
+                    _ => return Err(t.ccoll_err_genre),
+                }
+            }
+            if wanted.is_empty() {
+                rule.remove("genres");
+            } else {
+                rule.insert("genres".to_owned(), json!(wanted));
+            }
+            filters.genres_out = excluded;
+            return Ok(FolderEdit {
+                id,
+                title,
+                rule: Value::Object(rule),
+                filters,
+                list_url: None,
+                list: None,
+            });
+        }
         let mut chosen: Vec<u32> = Vec::new();
         for (name, value) in form {
             if *name != format!("fgenre:{id}") {
@@ -690,6 +719,7 @@ fn shape_of(folder: &Folder) -> Shape {
         release: folder.kind != "series",
         sort: false,
         years: list,
+        genres: list,
         genres_in: list,
     }
 }
@@ -747,10 +777,13 @@ struct ChoiceView {
 struct GenreView {
     id: u32,
     name: String,
-    checked: bool,
+    /// `in` (the rule's), `out` (the filters' excluded) or empty.
+    state: &'static str,
 }
 
 struct FolderView {
+    /// The source's mark (inline SVG).
+    logo: &'static str,
     id: String,
     kind_label: &'static str,
     heading: String,
@@ -1084,13 +1117,22 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(Value::as_u64).collect())
                 .unwrap_or_default();
-            let chosen = |genre: u32| match form
-                .filter(|f| submitted && form_has(f, &format!("fgenres:{fid}")))
-            {
-                Some(form) => form
-                    .iter()
-                    .any(|(n, v)| *n == format!("fgenre:{fid}") && *v == genre.to_string()),
-                None => stored_genres.contains(&u64::from(genre)),
+            let excluded = f.home_filters().unwrap_or_default().genres_out;
+            let chosen = |genre: u32| -> &'static str {
+                let value =
+                    match form.filter(|f| submitted && form_has(f, &format!("fgenres:{fid}"))) {
+                        Some(form) => {
+                            form_value(form, &format!("fgsel:{fid}:{genre}")).unwrap_or_default()
+                        }
+                        None if stored_genres.contains(&u64::from(genre)) => "in",
+                        None if excluded.contains(&genre) => "out",
+                        None => "",
+                    };
+                match value {
+                    "in" => "in",
+                    "out" => "out",
+                    _ => "",
+                }
             };
             let labels = labels_of(&f.rule);
             let chips = |list: List| -> Vec<Chip> {
@@ -1239,7 +1281,12 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
                 }
                 None => format!("{kind_text} · {sort_text} · {counts} · {}", filters.summary),
             };
+            let logo = super::source_logo(match f.home_source() {
+                Ok(Source::List { provider, .. }) => Some(provider),
+                _ => None,
+            });
             folders.push(FolderView {
+                logo,
                 summary,
                 open,
                 id: key,
@@ -1271,7 +1318,7 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
                             .map(|(id, name)| GenreView {
                                 id: *id,
                                 name: name.clone(),
-                                checked: chosen(*id),
+                                state: chosen(*id),
                             })
                             .collect()
                     })
