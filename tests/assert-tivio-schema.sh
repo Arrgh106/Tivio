@@ -2441,7 +2441,8 @@ SQL
 ok "Klarer Schnitt Tivio statt Nuvio (migration 37)"
 
 # 25. Startseite (migration 38): rows and folders have source and filters,
-#     kind also 'mixed', the checks hold; tivio.title_ratings and
+#     kind also 'mixed', template also 'list' (only with a list source), the
+#     checks hold; tivio.title_ratings and
 #     tivio.title_facts exist and only tivio_app reaches them. Every builtin
 #     row's source is the TMDB source of its template and params. Then
 #     migration 38 runs again inside the rolled-back transaction: a row and
@@ -2482,8 +2483,28 @@ BEGIN
          FROM tivio.catalog_rows WHERE builtin);
   END IF;
   INSERT INTO tivio.catalog_rows (id, kind, template, name, position, builtin, source)
-  VALUES ('m38-mixed', 'mixed', 'popular', 'Gemischt', 99, false,
+  VALUES ('m38-mixed', 'mixed', 'list', 'Gemischt', 99, false,
           '{"type": "list", "provider": "trakt", "id": "u/x", "url": "https://trakt.tv/users/u/lists/x", "name": "X"}');
+  BEGIN
+    INSERT INTO tivio.catalog_rows (id, kind, template, name, position, builtin) VALUES ('m38-x', 'movie', 'list', 'X', 99, false);
+    RAISE EXCEPTION 'FAIL catalog_rows accepted the template list without a source';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.catalog_rows (id, kind, template, name, position, builtin, source) VALUES ('m38-x', 'movie', 'list', 'X', 99, false, '{"type": "tmdb", "template": "popular", "params": {}}');
+    RAISE EXCEPTION 'FAIL catalog_rows accepted the template list with a TMDB source';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.catalog_rows (id, kind, template, name, position, builtin) VALUES ('m38-x', 'movie', 'nonsense', 'X', 99, false);
+    RAISE EXCEPTION 'FAIL catalog_rows accepted an unknown template';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    UPDATE tivio.catalog_rows SET source = NULL WHERE id = 'm38-mixed';
+    RAISE EXCEPTION 'FAIL catalog_rows let a list row lose its source';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
   BEGIN
     INSERT INTO tivio.catalog_rows (id, kind, template, name, position, builtin) VALUES ('m38-x', 'episode', 'popular', 'X', 99, false);
     RAISE EXCEPTION 'FAIL catalog_rows accepted an unknown kind';
@@ -2573,7 +2594,7 @@ BEGIN
     RAISE EXCEPTION 'FAIL migration 38 derived the builtin source %',
       (SELECT source FROM tivio.catalog_rows WHERE id = 'movie-popular');
   END IF;
-  IF (SELECT source->>'type' FROM tivio.catalog_rows WHERE id = 'm38-mixed') IS DISTINCT FROM 'list' THEN
+  IF (SELECT source->>'type' || '/' || template FROM tivio.catalog_rows WHERE id = 'm38-mixed') IS DISTINCT FROM 'list/list' THEN
     RAISE EXCEPTION 'FAIL migration 38 replaced a stored list source';
   END IF;
   IF (SELECT f.source FROM tivio.central_collection_folders AS f WHERE f.title = 'Alt')

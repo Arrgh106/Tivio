@@ -30,14 +30,14 @@ const LIMIT_MAX: u32 = 500;
 
 /// Where the titles of a row or folder come from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
     /// A TMDB template (`trending`, `popular`, ..., `year`, `language`,
     /// `provider`, `genre`; [`FOLDER_TEMPLATE`] for a folder's rule) with its
-    /// parameters (a JSON object).
+    /// parameters (a JSON object; anything else is refused when read).
     Tmdb {
         template: String,
-        #[serde(default = "empty_object")]
+        #[serde(default = "empty_object", deserialize_with = "object")]
         params: Value,
     },
     /// A list kept at `provider`: `id` as [`parse_list_url`] gives it, `url`
@@ -53,6 +53,11 @@ pub enum Source {
 
 fn empty_object() -> Value {
     Value::Object(Map::new())
+}
+
+/// A JSON object, nothing else.
+fn object<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
+    Map::<String, Value>::deserialize(deserializer).map(Value::Object)
 }
 
 impl Source {
@@ -107,19 +112,25 @@ impl ListProvider {
 ///
 /// With or without `https://`/`http://` and `www.`; a trailing slash, query
 /// and fragment are ignored. User and list names are letters, digits, `-`,
-/// `_` and `.`. Anything else is `None`.
+/// `_` and `.` (not only dots); a TMDB id loses its leading zeros and is not
+/// 0. Anything else is `None`.
 pub fn parse_list_url(url: &str) -> Option<(ListProvider, String)> {
     let url = url.trim();
     if url.is_empty() {
         return None;
     }
-    let lower = url.to_ascii_lowercase();
-    let with_scheme = if lower.starts_with("https://") || lower.starts_with("http://") {
-        url.to_owned()
-    } else if lower.contains("://") {
-        return None;
-    } else {
-        format!("https://{url}")
+    // A scheme is what comes before `://` ahead of the first `/`, `?` or
+    // `#` (a `://` further on belongs to the path or query).
+    let head_end = url.find(['/', '?', '#']).unwrap_or(url.len());
+    let with_scheme = match url.find("://") {
+        Some(at) if at < head_end => {
+            let scheme = url[..at].to_ascii_lowercase();
+            if scheme != "https" && scheme != "http" {
+                return None;
+            }
+            url.to_owned()
+        }
+        _ => format!("https://{url}"),
     };
     let parsed = url::Url::parse(&with_scheme).ok()?;
     if parsed.port().is_some() || !parsed.username().is_empty() || parsed.password().is_some() {
@@ -137,6 +148,7 @@ pub fn parse_list_url(url: &str) -> Option<(ListProvider, String)> {
             && s.len() <= 100
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            && s.bytes().any(|b| b != b'.')
     };
     match (host, segments.as_slice()) {
         ("mdblist.com", ["lists", user, list]) if name_ok(user) && name_ok(list) => {
@@ -149,10 +161,11 @@ pub fn parse_list_url(url: &str) -> Option<(ListProvider, String)> {
         }
         ("themoviedb.org", ["list", id]) => {
             let number = id.split_once('-').map_or(*id, |(n, _)| n);
-            let valid = !number.is_empty()
-                && number.len() <= 12
-                && number.bytes().all(|b| b.is_ascii_digit())
-                && number.bytes().any(|b| b != b'0');
+            if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let number = number.trim_start_matches('0');
+            let valid = !number.is_empty() && number.len() <= 12;
             valid.then(|| (ListProvider::Tmdb, number.to_owned()))
         }
         _ => None,
@@ -187,15 +200,16 @@ pub enum Sort {
 }
 
 /// The filters of a row or folder. The default filters nothing and is
-/// stored as `{}` (fields at their default are left out).
+/// stored as `{}` (fields at their default are left out). An unknown field
+/// is an error, so a misspelled filter never reads as "no filter".
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Filters {
     #[serde(skip_serializing_if = "is_default")]
     pub release: ReleaseStatus,
-    /// Lowest TMDB rating (0-10).
+    /// Lowest TMDB rating (0-10). `f64`, so that 7.1 is stored as 7.1.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub min_rating: Option<f32>,
+    pub min_rating: Option<f64>,
     /// Fewest TMDB votes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_votes: Option<u32>,

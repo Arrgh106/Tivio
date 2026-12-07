@@ -58,6 +58,28 @@ fn list_addresses_of_the_three_providers() {
             ListProvider::Tmdb,
             "123",
         ),
+        ("themoviedb.org/list/000123", ListProvider::Tmdb, "123"),
+        (
+            "HTTPS://themoviedb.org/list/0042-x",
+            ListProvider::Tmdb,
+            "42",
+        ),
+        // A `://` in the query is no scheme.
+        (
+            "mdblist.com/lists/u/x?next=https://example.test/",
+            ListProvider::Mdblist,
+            "u/x",
+        ),
+        (
+            "https://trakt.tv/users/u/lists/x?ref=http://example.test",
+            ListProvider::Trakt,
+            "u/x",
+        ),
+        (
+            "mdblist.com/lists/u.v/x..y",
+            ListProvider::Mdblist,
+            "u.v/x..y",
+        ),
     ];
     for (url, provider, id) in cases {
         assert_eq!(
@@ -91,6 +113,14 @@ fn other_addresses_are_no_list() {
         "themoviedb.org/list/",
         "themoviedb.org/list/abc",
         "themoviedb.org/list/0",
+        "themoviedb.org/list/000",
+        "themoviedb.org/list/-x",
+        "themoviedb.org/list/12a",
+        "mdblist.com/lists/.../x",
+        "mdblist.com/lists/u/...",
+        "trakt.tv/users/..../lists/x",
+        "data://mdblist.com/lists/u/x",
+        "file:///mdblist.com/lists/u/x",
         "themoviedb.org/movie/123",
         "themoviedb.org/list/1234567890123",
     ] {
@@ -165,7 +195,7 @@ fn filters_are_checked() {
             "FSK {fsk}"
         );
     }
-    for rating in [-0.1, 10.1, f32::NAN, f32::INFINITY] {
+    for rating in [-0.1, 10.1, f64::NAN, f64::INFINITY] {
         assert_eq!(
             refused(Filters {
                 min_rating: Some(rating),
@@ -264,6 +294,17 @@ fn filters_round_trip_and_none_is_empty_object() {
     // A value this version does not know is an error, not "no filter".
     assert!(serde_json::from_value::<Filters>(json!({"release": "soon"})).is_err());
     assert!(serde_json::from_value::<Filters>(json!({"max_fsk": "12"})).is_err());
+    // A misspelled key is an error too.
+    assert!(serde_json::from_value::<Filters>(json!({"max_fks": 12})).is_err());
+    assert!(serde_json::from_value::<Filters>(json!({"sort": "rating", "limt": 10})).is_err());
+
+    // The rating is stored as written.
+    let rating = Filters {
+        min_rating: Some(7.1),
+        ..Filters::default()
+    };
+    assert_eq!(rating.to_json(), json!({"min_rating": 7.1}));
+    assert_eq!(rating.to_json().to_string(), r#"{"min_rating":7.1}"#);
 }
 
 #[test]
@@ -311,6 +352,28 @@ fn sources_round_trip() {
         assert_eq!(provider.as_str(), name);
     }
     assert!(serde_json::from_value::<Source>(json!({"type": "addon", "url": "x"})).is_err());
+    // Unknown keys and non-object params are refused.
+    assert!(
+        serde_json::from_value::<Source>(
+            json!({"type": "tmdb", "template": "popular", "parms": {}})
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<Source>(
+            json!({"type": "list", "provider": "trakt", "id": "u/x", "url": "x", "nme": "X"})
+        )
+        .is_err()
+    );
+    for params in [json!([]), json!("x"), json!(1), Value::Null] {
+        assert!(
+            serde_json::from_value::<Source>(
+                json!({"type": "tmdb", "template": "year", "params": params})
+            )
+            .is_err(),
+            "{params}"
+        );
+    }
     assert!(
         serde_json::from_value::<Source>(
             json!({"type": "list", "provider": "imdb", "id": "x", "url": "x"})

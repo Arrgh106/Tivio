@@ -191,6 +191,7 @@ fn source_of(row: &CatalogRow, genre: Option<u32>) -> Option<Source> {
         "airing_today" => Some(Source::AiringToday),
         "on_the_air" => Some(Source::OnTheAir),
         "year" | "language" | "provider" | "genre" => None,
+        // A list row: not built from TMDB here.
         _ => return None,
     };
     let mut query = DiscoverQuery::default();
@@ -236,11 +237,12 @@ fn source_of(row: &CatalogRow, genre: Option<u32>) -> Option<Source> {
 
 /// Whether the `genre` extra applies to a row. The date-window lists (cinema,
 /// upcoming, airing) would lose their window as a plain discover query, so
-/// they offer no genre and ignore one.
+/// they offer no genre and ignore one; a list row (template `list`) offers
+/// none either.
 fn takes_genre(template: &str) -> bool {
     !matches!(
         template,
-        "now_playing" | "upcoming" | "airing_today" | "on_the_air"
+        "now_playing" | "upcoming" | "airing_today" | "on_the_air" | "list"
     )
 }
 
@@ -462,4 +464,33 @@ pub(crate) fn meta_preview(item: &Item, id: &str) -> Value {
         meta.insert("description".into(), json!(overview));
     }
     Value::Object(meta)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(template: &str) -> CatalogRow {
+        CatalogRow {
+            id: "r".to_owned(),
+            kind: "movie".to_owned(),
+            template: template.to_owned(),
+            params: json!({}),
+            name: "R".to_owned(),
+            position: 1,
+            enabled: true,
+            builtin: false,
+            source: None,
+            filters: json!({}),
+        }
+    }
+
+    #[test]
+    fn a_list_row_offers_no_genre_and_no_tmdb_source() {
+        assert!(!takes_genre("list"));
+        assert!(takes_genre("popular"));
+        assert_eq!(source_of(&row("list"), None), None);
+        assert_eq!(source_of(&row("list"), Some(28)), None);
+        assert_eq!(source_of(&row("popular"), None), Some(Source::Popular));
+    }
 }

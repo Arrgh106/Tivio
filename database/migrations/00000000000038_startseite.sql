@@ -15,6 +15,8 @@ BEGIN;
 --    and folder behaves exactly as before.
 --  - kind: also 'mixed' (one row of movies and series, each entry with its
 --    own type).
+--  - catalog_rows.template: also 'list', the template of a row whose source
+--    is a list (and only of such a row).
 --  - tivio.title_ratings: age ratings (German FSK) set by Root per title;
 --    they win over TMDB and Wikidata.
 --  - tivio.title_facts: lasting cache of a title's facts from TMDB (release
@@ -43,10 +45,17 @@ UPDATE tivio.central_collection_folders
 
 ALTER TABLE tivio.catalog_rows
     DROP CONSTRAINT IF EXISTS catalog_rows_kind_check,
+    DROP CONSTRAINT IF EXISTS catalog_rows_template_check,
+    DROP CONSTRAINT IF EXISTS catalog_rows_list_source_check,
     DROP CONSTRAINT IF EXISTS catalog_rows_source_check,
     DROP CONSTRAINT IF EXISTS catalog_rows_filters_check;
 ALTER TABLE tivio.catalog_rows
     ADD CONSTRAINT catalog_rows_kind_check CHECK (kind IN ('movie', 'series', 'mixed')),
+    ADD CONSTRAINT catalog_rows_template_check CHECK (template IN (
+        'trending', 'popular', 'now_playing', 'upcoming', 'top_rated',
+        'airing_today', 'on_the_air', 'year', 'language', 'provider', 'genre', 'list')),
+    ADD CONSTRAINT catalog_rows_list_source_check CHECK (
+        template <> 'list' OR coalesce(source->>'type', '') = 'list'),
     ADD CONSTRAINT catalog_rows_source_check CHECK (
         source IS NULL OR (jsonb_typeof(source) = 'object' AND source->>'type' IN ('tmdb', 'list'))),
     ADD CONSTRAINT catalog_rows_filters_check CHECK (jsonb_typeof(filters) = 'object');
