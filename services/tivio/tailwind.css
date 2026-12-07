@@ -1116,6 +1116,46 @@
   .ccoll-titles {
     @apply list-decimal space-y-0.5 pl-5 text-sm;
   }
+  /* Root's page "Startseite": the filter part of a card, the genre grid
+     (a choice per genre), and the titles of the tab "Ohne Freigabe" with
+     their rating form. */
+  .home-sub {
+    @apply border-t border-line-soft px-4 pt-4 pb-1 text-xs font-semibold tracking-wide text-muted uppercase sm:px-5;
+  }
+  .home-genres {
+    @apply grid grid-cols-1 gap-x-5 gap-y-2 min-[480px]:grid-cols-2 lg:grid-cols-3;
+  }
+  .home-genre {
+    @apply flex min-w-0 items-center justify-between gap-3 text-sm;
+  }
+  .home-genre > span {
+    @apply flex-1;
+  }
+  /* Wins over the card's select widths (also the full width on phones). */
+  .int-rows .home-genres .home-genre-select {
+    @apply w-28 max-w-none min-w-0 shrink-0;
+  }
+  .home-titles {
+    @apply divide-y divide-line-soft border-t border-line-soft;
+  }
+  .home-title {
+    @apply flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 sm:flex-nowrap sm:px-5;
+  }
+  .home-poster {
+    @apply h-15 w-10 shrink-0 rounded bg-fg/6 object-cover;
+  }
+  .home-title-form {
+    @apply flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap;
+  }
+  .home-fsk {
+    @apply w-28;
+  }
+  .home-search {
+    @apply flex flex-wrap items-center gap-2 px-4 pb-4 sm:flex-nowrap sm:px-5;
+  }
+  .home-search select {
+    @apply w-32;
+  }
   .template-card {
     @apply flex min-w-0 flex-col rounded-2xl border border-line bg-panel p-5 sm:p-6;
   }

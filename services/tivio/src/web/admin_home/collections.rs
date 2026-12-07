@@ -1,9 +1,11 @@
-//! Root's page "Sammlungen" under `/manage/verwaltung/sammlungen`: the
-//! seasonal collections ([`crate::central_collections`], tables
+//! The tab "Sammlungen" of Root's page "Startseite" ([`COLLECTIONS_PATH`]):
+//! the seasonal collections ([`crate::central_collections`], tables
 //! `tivio.central_collections` and `.central_collection_folders`).
 //!
 //! One form holds every collection (title, picture, yearly window `MM-DD`
-//! to `MM-DD`, switch) and every folder (title, years, order, genres); it
+//! to `MM-DD`, switch) and every folder (title; for a TMDB rule years, order,
+//! genres and keywords; for a list its address; the filters of
+//! [`super::filter_form`], which never apply to added titles); it
 //! saves through the bar of unsaved changes (`settings-form.js`; without
 //! script it has a save button of its own). All other buttons (`step`:
 //! move, delete, choose or drop a keyword or title, search, preview, add)
@@ -12,6 +14,11 @@
 //! results; choosing a result stores a number (keyword) or a Stremio id
 //! (`tt...`, `tmdb:<id>`; titles) together with its name, kept in the
 //! folder's rule (`labels`) so the page needs no lookup to show it.
+//!
+//! A folder's source is chosen when it is added: a TMDB rule (filled from
+//! TMDB as before) or a list address (MDBList, Trakt, TMDB), checked at its
+//! provider; a list can be shown as movies, series, both as two folders or
+//! both in one (mixed).
 //!
 //! Deleting asks first (`confirm()` with script, else a confirmation step on
 //! the page). Every change has an audit entry (`central_collection.create`,
@@ -38,20 +45,21 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::admin::{Admin, internal};
-use super::layout::{self, Nav};
-use super::sources::see_other;
-use super::sync_list::valid_url;
-use super::{STATIC_PREFIX, asset_version};
+use super::filter_form::{self, FilterView, Shape};
+use super::{COLLECTIONS_PATH, CheckedList, KindChoice, PreviewItem, Tab, check_list};
 use crate::AppState;
 use crate::catalog;
 use crate::central_collections::{self, Collection, Folder};
 use crate::db;
+use crate::home_source::{Filters, Source};
 use crate::i18n::{Lang, Texts};
 use crate::tivio_settings;
 use crate::tmdb_discover::{self as discover, Kind};
-
-pub const COLLECTIONS_PATH: &str = "/manage/verwaltung/sammlungen";
+use crate::web::admin::{Admin, internal};
+use crate::web::layout::{self, Nav};
+use crate::web::sources::see_other;
+use crate::web::sync_list::valid_url;
+use crate::web::{STATIC_PREFIX, asset_version};
 
 /// Collections the page allows at most.
 const MAX_COLLECTIONS: usize = 50;
@@ -69,8 +77,6 @@ const MAX_LABEL_CHARS: usize = 100;
 const MAX_REF_CHARS: usize = 40;
 /// Form fields a request may carry at most.
 const MAX_FIELDS: usize = 4000;
-/// Titles of a preview.
-const PREVIEW_TITLES: usize = 20;
 /// Years a folder accepts.
 const YEARS: std::ops::RangeInclusive<u16> = 1900..=2100;
 
@@ -420,6 +426,14 @@ fn choice_of(sort: &str) -> &'static str {
     }
 }
 
+fn kind_label(t: &'static Texts, kind: &str) -> &'static str {
+    match kind {
+        "series" => t.catalogs_kind_series,
+        "mixed" => t.home_kind_mixed,
+        _ => t.catalogs_kind_movie,
+    }
+}
+
 fn kind_of(folder: &Folder) -> Kind {
     if folder.kind == "series" {
         Kind::Series
@@ -461,6 +475,10 @@ struct FolderEdit {
     id: Uuid,
     title: String,
     rule: Value,
+    filters: Filters,
+    /// A new list address (checked in [`save`] before anything is written).
+    list_url: Option<String>,
+    list: Option<CheckedList>,
 }
 
 /// The checked edits of a request, and the first row (if known) that failed
@@ -561,6 +579,36 @@ fn read_folder(
     let id = folder.id;
     let text = |name: &str| form_value(form, name).map(str::trim).unwrap_or_default();
     let title = clean_title(text(&format!("ftitle:{id}"))).ok_or(t.ccoll_err_title)?;
+    let key = id.to_string();
+    let stored_filters = folder.home_filters().unwrap_or_default();
+    let filters = if form_has(form, &format!("ff:{id}")) {
+        let list = genres_of(genres, &folder.kind);
+        filter_form::read(
+            t,
+            form,
+            &key,
+            &stored_filters,
+            shape_of(folder),
+            list.as_deref(),
+        )?
+    } else {
+        stored_filters
+    };
+    // A list folder: its address (checked later), the rule stays.
+    if let Some(url) = list_url_of(folder) {
+        let list_url = form_value(form, &format!("furl:{id}"))
+            .map(str::trim)
+            .filter(|new| *new != url)
+            .map(str::to_owned);
+        return Ok(FolderEdit {
+            id,
+            title,
+            rule: folder.rule.clone(),
+            filters,
+            list_url,
+            list: None,
+        });
+    }
     let year = |name: &str| -> Result<Option<u16>, &'static str> {
         match text(&format!("{name}:{id}")) {
             "" => Ok(None),
@@ -620,7 +668,49 @@ fn read_folder(
         id,
         title,
         rule: Value::Object(rule),
+        filters,
+        list_url: None,
+        list: None,
     })
+}
+
+/// The stored address of a list folder; `None` for a TMDB rule.
+fn list_url_of(folder: &Folder) -> Option<String> {
+    match folder.home_source() {
+        Ok(Source::List { url, .. }) => Some(url),
+        _ => None,
+    }
+}
+
+/// The filter fields a folder offers: a TMDB rule has its own years, order
+/// and genres; the order is only a rule's.
+fn shape_of(folder: &Folder) -> Shape {
+    let list = list_url_of(folder).is_some();
+    Shape {
+        release: folder.kind != "series",
+        sort: false,
+        years: list,
+        genres_in: list,
+    }
+}
+
+/// The genres a folder of `kind` can filter by (both lists for a mixed one).
+fn genres_of(
+    genres: &HashMap<&'static str, Vec<(u32, String)>>,
+    kind: &str,
+) -> Option<Vec<(u32, String)>> {
+    if kind != "mixed" {
+        return genres.get(kind).cloned();
+    }
+    let mut all: Vec<(u32, String)> = Vec::new();
+    for kind in ["movie", "series"] {
+        for (id, name) in genres.get(kind)? {
+            if !all.iter().any(|(i, _)| i == id) {
+                all.push((*id, name.clone()));
+            }
+        }
+    }
+    Some(all)
 }
 
 // --- Page ----------------------------------------------------------------------
@@ -679,8 +769,26 @@ struct FolderView {
     first: bool,
     last: bool,
     confirm: String,
-    /// The titles of a preview.
-    preview: Option<Vec<String>>,
+    /// A list folder's source.
+    list: Option<FolderList>,
+    mixed: bool,
+    filters: FilterView,
+    preview_shown: bool,
+    /// The preview took too long.
+    preview_late: bool,
+    preview: Vec<PreviewItem>,
+}
+
+/// A list folder's source as shown.
+struct FolderList {
+    provider: &'static str,
+    name: String,
+    /// The address field's value.
+    url: String,
+    /// The stored address (a link to the list).
+    link: String,
+    /// The provider lacks its key.
+    access_hint: Option<&'static str>,
 }
 
 struct CollectionView {
@@ -700,6 +808,8 @@ struct CollectionView {
     can_add_folder: bool,
     new_folder_title: String,
     new_folder_kind: String,
+    new_folder_src: String,
+    new_folder_url: String,
 }
 
 /// A delete waiting for its confirmation (the no-script step).
@@ -709,9 +819,13 @@ struct ConfirmView {
 }
 
 #[derive(Template)]
-#[template(path = "admin_central_collections.html")]
+#[template(path = "admin_home_collections.html")]
 struct CollectionsTemplate<'a> {
     t: &'static Texts,
+    head: String,
+    /// Providers whose key is missing.
+    access_hints: Vec<&'static str>,
+    access_path: &'static str,
     csrf: &'a str,
     action: &'static str,
     static_prefix: &'static str,
@@ -825,7 +939,7 @@ async fn genre_lists(
         collections
             .iter()
             .flat_map(|c| &c.folders)
-            .any(|f| f.kind == kind.as_stremio())
+            .any(|f| f.kind == kind.as_stremio() || f.kind == "mixed")
     };
     // Both kinds at once (each cached, a failure for two minutes).
     let list_of = |kind: Kind| async move {
@@ -903,36 +1017,18 @@ async fn search_results(
     }
 }
 
-/// The titles of a folder's preview (the first [`PREVIEW_TITLES`]).
-async fn preview_titles(state: &AppState, lang: &str, folder: &Folder) -> Vec<String> {
-    let page = central_collections::page_at(state, folder, 0, lang, Instant::now()).await;
-    page.get("metas")
-        .and_then(Value::as_array)
-        .map(|metas| {
-            metas
-                .iter()
-                .take(PREVIEW_TITLES)
-                .filter_map(|m| {
-                    let name = m.get("name")?.as_str()?;
-                    Some(match m.get("releaseInfo").and_then(Value::as_str) {
-                        Some(year) if !year.is_empty() => format!("{name} ({year})"),
-                        _ => name.to_owned(),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// The page with `view`.
-async fn render(state: &AppState, lang: Lang, root: &super::Root, view: View<'_>) -> Response {
+async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: View<'_>) -> Response {
     let t = lang.texts();
     let collections = match load(&state.db).await {
         Ok(collections) => collections,
         Err(e) => return internal(lang, e),
     };
     let tmdb_lang = discover::central_language(state).await;
-    let genres = genre_lists(state, &tmdb_lang, &collections).await;
+    let (genres, missing) = tokio::join!(
+        genre_lists(state, &tmdb_lang, &collections),
+        super::missing_access(state, t)
+    );
     let form = view.submitted;
     // The value a field shows: the one of a refused request, else the stored.
     let shown = |name: &str, stored: &str| -> String {
@@ -1069,15 +1165,54 @@ async fn render(state: &AppState, lang: Lang, root: &super::Root, view: View<'_>
                     failed,
                 });
             }
-            let preview = if view.preview == Some(fid) {
-                Some(preview_titles(state, &tmdb_lang, f).await)
+            let preview_asked = view.preview == Some(fid);
+            let preview = if preview_asked {
+                super::preview(
+                    t,
+                    f.kind == "mixed",
+                    central_collections::page_at(state, f, 0, &tmdb_lang, Instant::now()),
+                )
+                .await
             } else {
                 None
             };
-            let kind_text = if f.kind == "series" {
-                t.catalogs_kind_series
-            } else {
-                t.catalogs_kind_movie
+            let kind_text = kind_label(t, &f.kind);
+            let key = fid.to_string();
+            let stored_filters = f.home_filters().unwrap_or_default();
+            let filter_genres = genres_of(&genres, &f.kind);
+            let filters = filter_form::view(
+                t,
+                &key,
+                &stored_filters,
+                shape_of(f),
+                filter_genres.as_deref(),
+                form.filter(|_| submitted),
+            );
+            let list_view = match f.home_source() {
+                Ok(Source::List {
+                    provider,
+                    url,
+                    name,
+                    ..
+                }) => Some(FolderList {
+                    provider: super::provider_label(provider),
+                    name,
+                    url: if submitted {
+                        shown(&format!("furl:{fid}"), &url)
+                    } else {
+                        url.clone()
+                    },
+                    link: if url.starts_with("http") {
+                        url
+                    } else {
+                        format!("https://{url}")
+                    },
+                    access_hint: missing
+                        .iter()
+                        .find(|(p, _)| *p == provider)
+                        .map(|(_, m)| *m),
+                }),
+                _ => None,
             };
             let sort_text = match sort {
                 "rating" => t.ccoll_sort_rating,
@@ -1093,15 +1228,27 @@ async fn render(state: &AppState, lang: Lang, root: &super::Root, view: View<'_>
                 || view.search.as_ref().is_some_and(|a| a.folder == fid)
                 || view.preview == Some(fid);
             folder_open |= open;
+            let summary = match &list_view {
+                Some(l) => {
+                    let name = if l.name.is_empty() {
+                        l.provider.to_owned()
+                    } else {
+                        format!("{} · {}", l.provider, l.name)
+                    };
+                    format!("{kind_text} · {name} · {}", filters.summary)
+                }
+                None => format!("{kind_text} · {sort_text} · {counts} · {}", filters.summary),
+            };
             folders.push(FolderView {
-                summary: format!("{kind_text} · {sort_text} · {counts}"),
+                summary,
                 open,
-                id: fid.to_string(),
-                kind_label: if f.kind == "series" {
-                    t.catalogs_kind_series
-                } else {
-                    t.catalogs_kind_movie
-                },
+                id: key,
+                kind_label: kind_text,
+                mixed: f.kind == "mixed",
+                list: list_view,
+                filters,
+                preview_shown: preview_asked,
+                preview_late: preview_asked && preview.is_none(),
                 heading: f.title.clone(),
                 title: show("ftitle", &f.title),
                 year_from: show("fyfrom", &year("year_from")),
@@ -1135,7 +1282,7 @@ async fn render(state: &AppState, lang: Lang, root: &super::Root, view: View<'_>
                 first: fi == 0,
                 last: fi + 1 == folder_count,
                 confirm: t.ccoll_delete_folder_confirm.replace("{name}", &f.title),
-                preview,
+                preview: preview.unwrap_or_default(),
             });
         }
         let (from, to, enabled) = if submitted {
@@ -1181,6 +1328,8 @@ async fn render(state: &AppState, lang: Lang, root: &super::Root, view: View<'_>
             can_add_folder: folder_count < MAX_FOLDERS,
             new_folder_title: shown(&format!("newf_title:{cid}"), ""),
             new_folder_kind: shown(&format!("newf_kind:{cid}"), "movie"),
+            new_folder_src: shown(&format!("newf_src:{cid}"), "tmdb"),
+            new_folder_url: shown(&format!("newf_url:{cid}"), ""),
             folders,
         });
     }
@@ -1203,6 +1352,9 @@ async fn render(state: &AppState, lang: Lang, root: &super::Root, view: View<'_>
     });
     let body = layout::render(&CollectionsTemplate {
         t,
+        head: super::head(t, Tab::Collections),
+        access_hints: missing.iter().map(|(_, m)| *m).collect(),
+        access_path: super::ACCESS_PATH,
         csrf: &root.csrf,
         action: COLLECTIONS_PATH,
         static_prefix: STATIC_PREFIX,
@@ -1223,8 +1375,8 @@ async fn render(state: &AppState, lang: Lang, root: &super::Root, view: View<'_>
         view.status.unwrap_or(StatusCode::OK),
         layout::page(
             lang,
-            t.nav_admin_ccoll,
-            Some(root.viewer(Nav::AdminCollections)),
+            t.nav_admin_home,
+            Some(root.viewer(Nav::AdminHome)),
             body,
         ),
     )
@@ -1241,7 +1393,7 @@ fn form_value_is(form: &[(String, String)], marker: &str, id: Uuid) -> bool {
 async fn refuse(
     state: &AppState,
     lang: Lang,
-    root: &super::Root,
+    root: &crate::web::Root,
     form: &[(String, String)],
     error: &'static str,
     open: Vec<Uuid>,
@@ -1330,12 +1482,15 @@ async fn save(
         .await;
     }
     let tmdb_lang = discover::central_language(&state).await;
-    let genres = if form.iter().any(|(n, _)| n.starts_with("fgenres:")) {
+    let genres = if form
+        .iter()
+        .any(|(n, _)| n.starts_with("fgenres:") || n.starts_with("fgs:"))
+    {
         genre_lists(&state, &tmdb_lang, &stored).await
     } else {
         HashMap::new()
     };
-    let edits = read_edits(t, &form, &stored, &genres);
+    let mut edits = read_edits(t, &form, &stored, &genres);
     // A move or a delete does not wait for an invalid edit elsewhere on the
     // form: that edit is simply not saved.
     let lenient = matches!(step, Step::Move { .. } | Step::Delete { .. });
@@ -1344,6 +1499,42 @@ async fn save(
     {
         return refuse(message, row.into_iter().collect()).await;
     }
+    // Changed list addresses are checked at their provider (not for a move
+    // or a delete: those keep the stored address).
+    for edit in &mut edits.folders {
+        let Some(url) = edit.list_url.take() else {
+            continue;
+        };
+        if lenient {
+            continue;
+        }
+        let kind = find_folder(&stored, edit.id)
+            .and_then(|(_, f)| KindChoice::parse(&f.kind))
+            .unwrap_or(KindChoice::Mixed);
+        match check_list(&state, t, &url, kind).await {
+            Ok(checked) => edit.list = Some(checked),
+            Err(message) => return refuse(message, vec![edit.id]).await,
+        }
+    }
+    // A new folder from a list: the list is checked before anything is
+    // written.
+    let new_list = match &step {
+        Step::AddFolder(collection)
+            if form_value(&form, &format!("newf_src:{collection}")) == Some("list") =>
+        {
+            let kind =
+                form_value(&form, &format!("newf_kind:{collection}")).and_then(KindChoice::parse);
+            let Some(kind) = kind else {
+                return refuse(t.ccoll_err_kind, vec![*collection]).await;
+            };
+            let url = form_value(&form, &format!("newf_url:{collection}")).unwrap_or_default();
+            match check_list(&state, t, url, kind).await {
+                Ok(checked) => Some((checked, kind)),
+                Err(message) => return refuse(message, vec![*collection]).await,
+            }
+        }
+        _ => None,
+    };
     let result = write(
         &state,
         t,
@@ -1352,6 +1543,7 @@ async fn save(
         &stored,
         (&edits.collections, &edits.folders),
         &step,
+        new_list.as_ref(),
     )
     .await;
     let done = match result {
@@ -1398,15 +1590,17 @@ fn step_rows(step: &Step) -> Vec<Uuid> {
 }
 
 /// The edits and the step in one transaction. A refusal rolls everything
-/// back.
+/// back. `new_list` is the checked list of a new folder from a list.
+#[allow(clippy::too_many_arguments)]
 async fn write(
     state: &AppState,
     t: &'static Texts,
-    root: &super::Root,
+    root: &crate::web::Root,
     form: &[(String, String)],
     stored: &[Collection],
     (collection_edits, folder_edits): (&[CollectionEdit], &[FolderEdit]),
     step: &Step,
+    new_list: Option<&(CheckedList, KindChoice)>,
 ) -> Result<Done, Fail> {
     let mut tx = state.db.begin().await?;
     let mut forget = Vec::new();
@@ -1455,23 +1649,49 @@ async fn write(
         let Some((_, old)) = find_folder(stored, edit.id) else {
             continue;
         };
-        if old.title == edit.title && old.rule == edit.rule {
+        let filters = edit.filters.to_json();
+        let filters_changed = old.home_filters().map(|f| f.to_json()).ok() != Some(filters.clone());
+        if old.title == edit.title
+            && old.rule == edit.rule
+            && !filters_changed
+            && edit.list.is_none()
+        {
             continue;
         }
+        // A TMDB folder keeps its rule as source; its stored copy is written
+        // along.
+        let source = match &edit.list {
+            Some(list) => list.source(),
+            None => match old.home_source() {
+                Ok(list @ Source::List { .. }) => list,
+                _ => Source::of_folder(&edit.rule),
+            },
+        };
         sqlx::query(
-            "UPDATE tivio.central_collection_folders SET title = $2, rule = $3 WHERE id = $1",
+            "UPDATE tivio.central_collection_folders
+                SET title = $2, rule = $3, filters = $4, source = $5
+              WHERE id = $1",
         )
         .bind(edit.id)
         .bind(&edit.title)
         .bind(&edit.rule)
+        .bind(&filters)
+        .bind(source.to_json())
         .execute(&mut *tx)
         .await?;
+        let mut details = json!({"title": edit.title, "rule": edit.rule});
+        if filters_changed {
+            details["filters"] = filters;
+        }
+        if edit.list.is_some() {
+            details["source"] = source.to_json();
+        }
         db::audit(
             &mut *tx,
             &root.actor,
             AUDIT_FOLDER_UPDATE,
             &format!("central_collection_folder:{}", edit.id),
-            json!({"title": edit.title, "rule": edit.rule}),
+            details,
         )
         .await?;
         forget.push(edit.id);
@@ -1488,7 +1708,7 @@ async fn write(
             format!("{COLLECTIONS_PATH}?hinweis=added_coll#coll-{id}")
         }
         Step::AddFolder(collection) => {
-            let id = add_folder(&mut tx, t, root, form, *collection).await?;
+            let id = add_folder(&mut tx, t, root, form, *collection, new_list).await?;
             wrote = true;
             open = Some(id);
             format!("{COLLECTIONS_PATH}?hinweis=added_folder#folder-{id}")
@@ -1563,7 +1783,7 @@ async fn write(
 async fn add_collection(
     tx: &mut PgConnection,
     t: &'static Texts,
-    root: &super::Root,
+    root: &crate::web::Root,
     form: &[(String, String)],
 ) -> Result<Uuid, Fail> {
     let title = form_value(form, "newc_title")
@@ -1595,58 +1815,110 @@ async fn add_collection(
 }
 
 /// "Ordner anlegen": a new folder at the end of `collection`, with an empty
-/// rule (TMDB's default order).
+/// rule (TMDB's default order), or from the checked list `new_list` (two
+/// folders, "… (Filme)" and "… (Serien)", for a list shown as both apart).
+/// Returns the (first) new folder.
 async fn add_folder(
     tx: &mut PgConnection,
     t: &'static Texts,
-    root: &super::Root,
+    root: &crate::web::Root,
     form: &[(String, String)],
     collection: Uuid,
+    new_list: Option<&(CheckedList, KindChoice)>,
 ) -> Result<Uuid, Fail> {
-    let title = form_value(form, &format!("newf_title:{collection}"))
-        .and_then(clean_title)
-        .ok_or(Fail::Refuse(t.ccoll_err_title))?;
-    let kind = form_value(form, &format!("newf_kind:{collection}")).unwrap_or_default();
-    if !matches!(kind, "movie" | "series") {
-        return Err(Fail::Refuse(t.ccoll_err_kind));
-    }
+    let typed = form_value(form, &format!("newf_title:{collection}")).unwrap_or_default();
+    let new: Vec<(String, &str, Source)> = match new_list {
+        Some((list, kind)) => {
+            // No title typed: the list's name.
+            let title = if typed.trim().is_empty() {
+                clean_title(&list.name).unwrap_or_else(|| {
+                    format!("{} {}", super::provider_label(list.provider), list.id)
+                })
+            } else {
+                clean_title(typed).ok_or(Fail::Refuse(t.ccoll_err_title))?
+            };
+            let source = list.source();
+            match kind {
+                KindChoice::Movie => vec![(title, "movie", source)],
+                KindChoice::Series => vec![(title, "series", source)],
+                KindChoice::Mixed => vec![(title, "mixed", source)],
+                KindChoice::Split => vec![
+                    (
+                        with_suffix(&title, t.home_suffix_movies),
+                        "movie",
+                        source.clone(),
+                    ),
+                    (with_suffix(&title, t.home_suffix_series), "series", source),
+                ],
+            }
+        }
+        None => {
+            let title = clean_title(typed).ok_or(Fail::Refuse(t.ccoll_err_title))?;
+            let kind = form_value(form, &format!("newf_kind:{collection}")).unwrap_or_default();
+            let kind = match kind {
+                "movie" => "movie",
+                "series" => "series",
+                "split" | "mixed" => return Err(Fail::Refuse(t.home_err_kind_list)),
+                _ => return Err(Fail::Refuse(t.ccoll_err_kind)),
+            };
+            vec![(title, kind, Source::of_folder(&json!({})))]
+        }
+    };
     let total: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM tivio.central_collection_folders WHERE collection_id = $1",
     )
     .bind(collection)
     .fetch_one(&mut *tx)
     .await?;
-    if usize::try_from(total).unwrap_or(usize::MAX) >= MAX_FOLDERS {
+    if usize::try_from(total).unwrap_or(usize::MAX) + new.len() > MAX_FOLDERS {
         return Err(Fail::Refuse(t.ccoll_err_limit_folder));
     }
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO tivio.central_collection_folders (collection_id, title, kind, rule, position)
-         VALUES ($1, $2, $3, '{}'::jsonb,
-                 (SELECT coalesce(max(position), 0) + 1
-                    FROM tivio.central_collection_folders WHERE collection_id = $1))
-         RETURNING id",
-    )
-    .bind(collection)
-    .bind(&title)
-    .bind(kind)
-    .fetch_one(&mut *tx)
-    .await?;
-    db::audit(
-        &mut *tx,
-        &root.actor,
-        AUDIT_FOLDER_CREATE,
-        &format!("central_collection_folder:{id}"),
-        json!({"collection": collection, "title": title, "kind": kind}),
-    )
-    .await?;
-    Ok(id)
+    let mut first = None;
+    for (title, kind, source) in new {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO tivio.central_collection_folders
+                    (collection_id, title, kind, rule, position, source, filters)
+             VALUES ($1, $2, $3, '{}'::jsonb,
+                     (SELECT coalesce(max(position), 0) + 1
+                        FROM tivio.central_collection_folders WHERE collection_id = $1),
+                     $4, '{}'::jsonb)
+             RETURNING id",
+        )
+        .bind(collection)
+        .bind(&title)
+        .bind(kind)
+        .bind(source.to_json())
+        .fetch_one(&mut *tx)
+        .await?;
+        let mut details = json!({"collection": collection, "title": title, "kind": kind});
+        if let Source::List { .. } = source {
+            details["source"] = source.to_json();
+        }
+        db::audit(
+            &mut *tx,
+            &root.actor,
+            AUDIT_FOLDER_CREATE,
+            &format!("central_collection_folder:{id}"),
+            details,
+        )
+        .await?;
+        first.get_or_insert(id);
+    }
+    first.ok_or(Fail::Refuse(t.ccoll_err_bad))
+}
+
+/// `title` and `suffix`, the title cut so that both fit [`MAX_TITLE_CHARS`].
+fn with_suffix(title: &str, suffix: &str) -> String {
+    let room = MAX_TITLE_CHARS.saturating_sub(suffix.chars().count() + 1);
+    let head: String = title.chars().take(room).collect();
+    format!("{} {suffix}", head.trim_end())
 }
 
 /// Moves a collection (or a folder within its collection) one step and
 /// renumbers its neighbours 1..n. Returns whether the order changed.
 async fn move_row(
     tx: &mut PgConnection,
-    root: &super::Root,
+    root: &crate::web::Root,
     folder: bool,
     up: bool,
     id: Uuid,
@@ -1725,7 +1997,7 @@ async fn move_row(
 async fn delete_row(
     tx: &mut PgConnection,
     t: &'static Texts,
-    root: &super::Root,
+    root: &crate::web::Root,
     stored: &[Collection],
     folder: bool,
     id: Uuid,
@@ -1773,7 +2045,7 @@ async fn delete_row(
 async fn change_list(
     tx: &mut PgConnection,
     t: &'static Texts,
-    root: &super::Root,
+    root: &crate::web::Root,
     list: List,
     folder: Uuid,
     item: &str,

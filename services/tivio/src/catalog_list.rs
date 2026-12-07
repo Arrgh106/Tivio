@@ -869,8 +869,18 @@ async fn passes(state: &AppState, f: &Filters, item: &Item, today: jiff::civil::
         let id = format!("tmdb:{}", item.tmdb);
         match title_facts::fsk_checked(state, item.kind, &id, item.tmdb).await {
             Ok(Some((fsk, _))) if fsk <= max => {}
-            // Too high, or no source has a rating: never shown.
-            Ok(_) => return Verdict::Fail,
+            Ok(Some(_)) => return Verdict::Fail,
+            // No source has a rating: never shown, and listed for Root.
+            Ok(None) => {
+                title_facts::note_unrated(title_facts::Unrated {
+                    kind: item.kind,
+                    tmdb: item.tmdb,
+                    name: item.name.clone(),
+                    year: item.year.clone(),
+                    poster: item.poster.clone(),
+                });
+                return Verdict::Fail;
+            }
             Err(title_facts::FskUnknown) => return Verdict::Unknown,
         }
     }

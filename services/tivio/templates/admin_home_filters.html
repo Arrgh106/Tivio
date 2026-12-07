@@ -1,0 +1,89 @@
+{#- The filter fields of a row's or folder's card (`fl`: FilterView, see
+    web/admin_home/filter_form.rs). What a card offers depends on its source
+    (`fl.shape`). -#}
+<h5 class="home-sub">{{ t.home_filters }}</h5>
+<input type="hidden" name="ff:{{ fl.key }}" value="1">
+{% if fl.shape.release %}
+<div class="setting-row" data-setting>
+  <div class="min-w-0">
+    <label class="setting-label" for="frel-{{ fl.key }}">{{ t.home_f_release }}</label>
+    <p class="setting-help">{{ t.home_f_release_help }}</p>
+  </div>
+  <select class="field-input field-select" id="frel-{{ fl.key }}" name="frel:{{ fl.key }}">
+    {% for c in fl.releases %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}
+  </select>
+</div>
+{% endif %}
+<div class="setting-row" data-setting>
+  <div class="min-w-0">
+    <label class="setting-label" for="ffsk-{{ fl.key }}">{{ t.home_f_fsk }}</label>
+    <p class="setting-help">{{ t.home_f_fsk_help }}</p>
+  </div>
+  <select class="field-input field-select" id="ffsk-{{ fl.key }}" name="ffsk:{{ fl.key }}">
+    {% for c in fl.fsks %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}
+  </select>
+</div>
+<div class="setting-row" data-setting>
+  <span class="setting-label" id="fscore-{{ fl.key }}">{{ t.home_f_rating }} / {{ t.home_f_votes }}</span>
+  <div class="ccoll-ctl flex items-center gap-2" role="group" aria-labelledby="fscore-{{ fl.key }}">
+    <input class="field-input w-28" name="fmr:{{ fl.key }}" type="text" inputmode="decimal" maxlength="4" value="{{ fl.min_rating }}" placeholder="{{ t.ccoll_eg }} 7,0" aria-label="{{ t.home_f_rating }}">
+    <input class="field-input w-28" name="fmv:{{ fl.key }}" type="text" inputmode="numeric" maxlength="7" value="{{ fl.min_votes }}" placeholder="{{ t.ccoll_eg }} 200" aria-label="{{ t.home_f_votes }}">
+  </div>
+</div>
+{% if fl.shape.years %}
+<div class="setting-row" data-setting>
+  <span class="setting-label" id="fyears2-{{ fl.key }}">{{ t.home_f_years }}</span>
+  <div class="ccoll-ctl flex items-center gap-2" role="group" aria-labelledby="fyears2-{{ fl.key }}">
+    <input class="field-input w-28" name="fyf:{{ fl.key }}" type="text" inputmode="numeric" maxlength="4" value="{{ fl.year_from }}" placeholder="{{ t.ccoll_eg }} 1980" aria-label="{{ t.ccoll_year_from }}">
+    <span aria-hidden="true">&ndash;</span>
+    <input class="field-input w-28" name="fyt:{{ fl.key }}" type="text" inputmode="numeric" maxlength="4" value="{{ fl.year_to }}" placeholder="{{ t.ccoll_eg }} 2024" aria-label="{{ t.ccoll_year_to }}">
+  </div>
+</div>
+{% endif %}
+<div class="setting-row" data-setting>
+  <div class="min-w-0">
+    <label class="setting-label" for="flang-{{ fl.key }}">{{ t.home_f_language }}</label>
+    <p class="setting-help">{{ t.home_f_language_help }}</p>
+  </div>
+  <input class="field-input w-28" id="flang-{{ fl.key }}" name="flang:{{ fl.key }}" type="text" maxlength="2" autocapitalize="none" spellcheck="false" value="{{ fl.language }}" placeholder="ko">
+</div>
+<div class="setting-row ccoll-wide" data-setting>
+  <div class="min-w-0">
+    <span class="setting-label" id="fgen-{{ fl.key }}">{{ t.home_f_genres }}</span>
+    <p class="setting-help">{% if fl.shape.genres_in %}{{ t.home_f_genres_help }}{% else %}{{ t.home_f_genres_out_help }}{% endif %}</p>
+    {% if !fl.genres_shown %}<p class="setting-help" role="status">{{ t.home_genres_unavailable }}</p>{% endif %}
+  </div>
+  {% if fl.genres_shown %}
+  <div class="home-genres" role="group" aria-labelledby="fgen-{{ fl.key }}">
+    <input type="hidden" name="fgs:{{ fl.key }}" value="1">
+    {% for g in fl.genres %}
+    <label class="home-genre"><span class="min-w-0 truncate">{{ g.name }}</span>
+      <select class="field-input field-select home-genre-select" name="fg:{{ fl.key }}:{{ g.id }}" aria-label="{{ g.name }}">
+        <option value=""{% if g.state == "" %} selected{% endif %}>{{ t.home_genre_any }}</option>
+        {% if fl.shape.genres_in %}<option value="in"{% if g.state == "in" %} selected{% endif %}>{{ t.home_genre_in }}</option>{% endif %}
+        <option value="out"{% if g.state == "out" %} selected{% endif %}>{{ t.home_genre_out }}</option>
+      </select>
+    </label>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% if fl.shape.sort %}
+<div class="setting-row" data-setting>
+  <label class="setting-label" for="fso-{{ fl.key }}">{{ t.home_f_sort }}</label>
+  <select class="field-input field-select" id="fso-{{ fl.key }}" name="fso:{{ fl.key }}">
+    {% for c in fl.sorts %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}
+  </select>
+</div>
+{% endif %}
+<div class="setting-row" data-setting>
+  <div class="min-w-0">
+    <label class="setting-label" for="flim-{{ fl.key }}">{{ t.home_f_limit }}</label>
+    <p class="setting-help">{{ t.home_f_limit_help }}</p>
+  </div>
+  <input class="field-input w-28" id="flim-{{ fl.key }}" name="flim:{{ fl.key }}" type="text" inputmode="numeric" maxlength="3" value="{{ fl.limit }}" placeholder="500">
+</div>
+<div class="setting-row" data-setting>
+  <label class="setting-label" for="fnp-{{ fl.key }}">{{ t.home_f_no_poster }}</label>
+  <label class="switch-row shrink-0" for="fnp-{{ fl.key }}"><span class="switch-state switch-state-on" aria-hidden="true">{{ t.settings_switch_on }}</span><span class="switch-state switch-state-off" aria-hidden="true">{{ t.settings_switch_off }}</span><input type="checkbox" class="switch" id="fnp-{{ fl.key }}" name="fnp:{{ fl.key }}" value="1"{% if fl.no_poster %} checked{% endif %}></label>
+</div>

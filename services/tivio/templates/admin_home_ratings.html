@@ -1,0 +1,89 @@
+{#- The tab "Ohne Freigabe" of Root's page "Startseite": titles left out of
+    age-filtered rows for want of a rating, a search to rate any title, and
+    Root's own ratings. Every title is a small form of its own (works
+    without script). -#}
+{%- macro title_row(t, csrf, action, x) -%}
+<li class="home-title" data-title="{{ x.kind }}:{{ x.tmdb }}">
+  {% if let Some(poster) = x.poster %}<img class="home-poster" src="{{ poster }}" alt="" loading="lazy" width="40" height="60">{% else %}<span class="home-poster home-poster-none" aria-hidden="true"></span>{% endif %}
+  <div class="min-w-0 flex-1">
+    <p class="truncate text-sm font-semibold">{{ x.name }}</p>
+    <p class="text-xs text-muted">{{ x.detail }}{% if let Some(fsk) = x.manual %} · FSK {{ fsk }}{% if !x.set_info.is_empty() %}, {{ x.set_info }}{% endif %}{% endif %}</p>
+  </div>
+  <form method="post" action="{{ action }}" class="home-title-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="kind" value="{{ x.kind }}">
+    <input type="hidden" name="tmdb" value="{{ x.tmdb }}">
+    <select class="field-input field-select home-fsk" name="fsk" aria-label="{{ t.home_rate_fsk }}: {{ x.name }}">
+      {% for c in x.fsks %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>FSK {{ c.value }}</option>{% endfor %}
+    </select>
+    <button type="submit" name="aktion" value="set" class="btn btn-sm">{{ t.home_rate_save }}</button>
+    {% if x.manual.is_some() %}<button type="submit" name="aktion" value="clear" class="btn btn-sm btn-danger">{{ t.home_rate_clear }}</button>{% endif %}
+  </form>
+</li>
+{%- endmacro -%}
+<div class="settings-page space-y-7" data-settings-page>
+{{ head|safe }}
+
+<p class="int-hint max-w-2xl">{{ t.home_ratings_intro }}</p>
+
+{% if let Some(notice) = notice %}
+<p role="status" class="alert-ok" data-ratings-notice>{{ notice }}</p>
+{% endif %}
+{% if let Some(error) = error %}
+<p role="alert" class="alert-danger" data-home-error>{{ error }}</p>
+{% endif %}
+
+<section class="int-cards" aria-labelledby="unrated-title" data-unrated>
+  <div class="int-card">
+    <h2 class="settings-group-head settings-group-title" id="unrated-title">{{ t.home_unrated_title }}</h2>
+    {% if unrated.is_empty() %}
+    <p class="int-hint px-4 pb-4 sm:px-5" data-unrated-empty>{{ t.home_unrated_empty }}</p>
+    {% else %}
+    <ul class="home-titles">
+      {% for x in unrated %}{% call title_row(t, csrf, action, x) %}{% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+</section>
+
+<section class="int-cards" aria-labelledby="rate-search-title" data-rate-search>
+  <div class="int-card">
+    <h2 class="settings-group-head settings-group-title" id="rate-search-title">{{ t.home_rate_search_title }}</h2>
+    <form method="get" action="{{ action }}" class="home-search" role="search">
+      <select class="field-input field-select" name="art" aria-label="{{ t.catalogs_kind }}">
+        <option value="movie"{% if art == "movie" %} selected{% endif %}>{{ t.catalogs_kind_movie }}</option>
+        <option value="series"{% if art == "series" %} selected{% endif %}>{{ t.catalogs_kind_series }}</option>
+      </select>
+      <input class="field-input min-w-0 flex-1" name="q" type="search" value="{{ q }}" maxlength="100" placeholder="{{ t.home_rate_search_placeholder }}" aria-label="{{ t.home_rate_search_placeholder }}">
+      <button type="submit" class="btn btn-sm">{{ t.ccoll_search }}</button>
+    </form>
+    {% if let Some(results) = results %}
+    <div data-results>
+      {% if search_failed %}
+      <p class="int-hint px-4 pb-4 sm:px-5" role="status">{{ t.ccoll_search_failed }}</p>
+      {% else if results.is_empty() %}
+      <p class="int-hint px-4 pb-4 sm:px-5">{{ t.ccoll_no_results }}</p>
+      {% else %}
+      <ul class="home-titles">
+        {% for x in results %}{% call title_row(t, csrf, action, x) %}{% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+</section>
+
+<section class="int-cards" aria-labelledby="manual-title" data-manual>
+  <div class="int-card">
+    <h2 class="settings-group-head settings-group-title" id="manual-title">{{ t.home_manual_title }}</h2>
+    {% if names_late %}<p class="int-hint px-4 sm:px-5" role="status">{{ t.home_names_late }}</p>{% endif %}
+    {% if manual.is_empty() %}
+    <p class="int-hint px-4 pb-4 sm:px-5" data-manual-empty>{{ t.home_manual_empty }}</p>
+    {% else %}
+    <ul class="home-titles">
+      {% for x in manual %}{% call title_row(t, csrf, action, x) %}{% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+</section>
+</div>

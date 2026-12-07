@@ -708,6 +708,72 @@ pub async fn clear_rating(db: &PgPool, kind: Kind, tmdb: u64) -> Result<bool, sq
     Ok(done.rows_affected() > 0)
 }
 
+// --- Titles without a rating --------------------------------------------------
+
+/// Titles remembered as seen without any rating (the most recent first).
+pub const UNRATED_MAX: usize = 200;
+
+/// A title an age-filtered row or folder left out because no source has a
+/// rating for it (Root's page "Ohne Freigabe" lists them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unrated {
+    pub kind: Kind,
+    pub tmdb: u64,
+    pub name: String,
+    pub year: Option<String>,
+    pub poster: Option<String>,
+}
+
+static UNRATED: Mutex<std::collections::VecDeque<Unrated>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+/// Remembers a title left out for want of any rating (in memory, at most
+/// [`UNRATED_MAX`], the most recent first; after a restart the list fills
+/// again as the filtered rows are built).
+pub fn note_unrated(title: Unrated) {
+    let mut list = locked(&UNRATED);
+    list.retain(|u| (u.kind, u.tmdb) != (title.kind, title.tmdb));
+    list.push_front(title);
+    list.truncate(UNRATED_MAX);
+}
+
+/// The remembered titles without a rating, the most recent first.
+pub fn unrated() -> Vec<Unrated> {
+    locked(&UNRATED).iter().cloned().collect()
+}
+
+/// Forgets a remembered title (Root rated it).
+pub fn forget_unrated(kind: Kind, tmdb: u64) {
+    locked(&UNRATED).retain(|u| (u.kind, u.tmdb) != (kind, tmdb));
+}
+
+/// Root's ratings, newest first: (kind, TMDB id, rating, who, when as
+/// Unix seconds); at most `limit`.
+pub async fn manual_ratings(
+    db: &PgPool,
+    limit: i64,
+) -> Result<Vec<(Kind, u64, u8, String, i64)>, sqlx::Error> {
+    let rows: Vec<(String, String, i16, String, i64)> = sqlx::query_as(
+        "SELECT kind, stremio_id, fsk, set_by, extract(epoch FROM set_at)::bigint
+           FROM tivio.title_ratings ORDER BY set_at DESC, stremio_id LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(kind, id, fsk, by, at)| {
+            let kind = match kind.as_str() {
+                "movie" => Kind::Movie,
+                "series" => Kind::Series,
+                _ => return None,
+            };
+            let tmdb = id.strip_prefix("tmdb:")?.parse().ok()?;
+            Some((kind, tmdb, u8::try_from(fsk).ok()?, by, at))
+        })
+        .collect())
+}
+
 // --- Wikidata --------------------------------------------------------------------
 
 /// Wikidata's answer for a title, kept in its `title_facts` row.

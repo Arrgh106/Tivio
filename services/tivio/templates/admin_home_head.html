@@ -1,0 +1,13 @@
+{#- The head of Root's page "Startseite": title, intro and the three tabs
+    (each its own address, so they work without script). -#}
+<div class="page-head">
+  <div class="settings-head-text">
+    <h1 class="page-title">{{ t.home_title }}</h1>
+    <p class="page-subtitle max-w-2xl">{{ t.home_intro }}</p>
+  </div>
+</div>
+<nav class="settings-tabs" aria-label="{{ t.home_tabs_label }}" data-home-tabs>
+  {%- for tab in tabs %}
+  <a href="{{ tab.href }}" class="settings-tab{% if tab.active %} settings-tab-active{% endif %}"{% if tab.active %} aria-current="page"{% endif %}>{{ tab.label }}{% if let Some(n) = tab.badge %}<span class="tab-badge" data-unrated-count>{{ n }}</span>{% endif %}</a>
+  {%- endfor %}
+</nav>

@@ -1,22 +1,20 @@
-{#- Root's home-screen rows: one form (POST) with a row per catalog row; saving
-    goes through the bar of unsaved changes (settings-form.js), without script
-    the form has its own save button. The buttons up/down/delete submit the
-    same form (the edits are saved first). The first button is a hidden save
-    button, so that Enter in a text field saves instead of moving a row.
-    A second form below adds a row. -#}
+{#- The tab "Reihen" of Root's page "Startseite": one form (POST) with a card
+    per kind (movies, series, mixed) holding a folding card per row; saving
+    goes through the bar of unsaved changes (settings-form.js), without
+    script the form has its own save button. The buttons preview/up/down/
+    delete submit the same form (the edits are saved first). The first
+    button is a hidden save button, so that Enter in a text field saves
+    instead of moving a row. A second form below adds a row. -#}
 <div class="settings-page space-y-7" data-settings-page>
-<div class="page-head">
-  <div class="settings-head-text">
-    <h1 class="page-title">{{ t.catalogs_title }}</h1>
-    <p class="page-subtitle max-w-2xl">{{ t.catalogs_intro }}</p>
-  </div>
-</div>
+{{ head|safe }}
+
+<p class="int-hint max-w-2xl">{{ t.home_rows_intro }}</p>
 
 {% if let Some(notice) = notice %}
 <p role="status" class="alert-ok" data-catalogs-notice>{{ notice }}</p>
 {% endif %}
 {% if let Some(error) = error %}
-<p role="alert" class="alert-danger">{{ error }}</p>
+<p role="alert" class="alert-danger" data-home-error>{{ error }}</p>
 {% endif %}
 
 {% if let Some(c) = confirm %}
@@ -30,7 +28,7 @@
 </form>
 {% endif %}
 
-<form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off">
+<form id="settings-form" method="post" action="{{ action }}" class="settings-form" autocomplete="off"{% if refused %} data-unsaved-initial{% endif %}>
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">{{ t.save }}</button>
 
@@ -38,11 +36,10 @@
   <section class="int-cards" aria-labelledby="catalogs-{{ g.id }}-title" data-catalog-rows="{{ g.id }}">
     <div class="int-card">
       <h2 class="settings-group-head settings-group-title" id="catalogs-{{ g.id }}-title">{{ g.title }}</h2>
-      <div class="settings-rows int-rows">
-        {% for r in g.rows %}
-        {% include "admin_catalogs_row.html" %}
-        {% endfor %}
-      </div>
+      {% if g.id == "mixed" %}<p class="int-hint px-4 pb-2 sm:px-5" data-mixed-hint>{{ t.home_mixed_hint }}</p>{% endif %}
+      {% for r in g.rows %}
+      {% include "admin_home_row.html" %}
+      {% endfor %}
     </div>
   </section>
   {% endfor %}
@@ -63,23 +60,38 @@
       <h2 class="settings-group-head settings-group-title" id="catalogs-add-title">{{ t.catalogs_add_title }}</h2>
       <div class="settings-rows int-rows">
         <div class="setting-row">
-          <label class="setting-label" for="add-name">{{ t.catalogs_name }}</label>
-          <input class="field-input w-full" id="add-name" name="name" type="text" value="{{ add.name }}" maxlength="100" required>
+          <label class="setting-label" for="add-template">{{ t.home_source }}</label>
+          <select class="field-input field-select" id="add-template" name="template">
+            <option value="list"{% if add.template == "list" %} selected{% endif %}>{{ t.home_source_list }} (MDBList, Trakt, TMDB)</option>
+            <option value="year"{% if add.template == "year" %} selected{% endif %}>{{ t.home_source_tmdb }}: {{ t.catalogs_tpl_year }}</option>
+            <option value="language"{% if add.template == "language" %} selected{% endif %}>{{ t.home_source_tmdb }}: {{ t.catalogs_tpl_language }}</option>
+            <option value="provider"{% if add.template == "provider" %} selected{% endif %}>{{ t.home_source_tmdb }}: {{ t.catalogs_tpl_provider }}</option>
+            <option value="genre"{% if add.template == "genre" %} selected{% endif %}>{{ t.home_source_tmdb }}: {{ t.catalogs_tpl_genre }}</option>
+          </select>
+        </div>
+        <div class="setting-row" data-tpl="list">
+          <div class="min-w-0">
+            <label class="setting-label" for="add-url">{{ t.home_list_url }}</label>
+            <p class="setting-help" data-tpl-hint>{{ hint_list }}</p>
+            <p class="setting-help">{{ t.home_list_url_help }}</p>
+            {% for hint in access_hints %}<p class="setting-help text-warning" role="status" data-access-hint>{{ hint }} <a href="{{ access_path }}">{{ t.home_access_link }}</a></p>{% endfor %}
+          </div>
+          <input class="field-input w-full" id="add-url" name="url" type="url" inputmode="url" autocapitalize="none" spellcheck="false" value="{{ add.url }}" maxlength="500" placeholder="https://mdblist.com/lists/…">
         </div>
         <div class="setting-row">
-          <label class="setting-label" for="add-kind">{{ t.catalogs_kind }}</label>
+          <label class="setting-label" for="add-name">{{ t.catalogs_name }}</label>
+          <input class="field-input w-full" id="add-name" name="name" type="text" value="{{ add.name }}" maxlength="100">
+        </div>
+        <div class="setting-row">
+          <div class="min-w-0">
+            <label class="setting-label" for="add-kind">{{ t.catalogs_kind }}</label>
+            <p class="setting-help">{{ t.home_kind_help }} {{ t.home_mixed_hint }}</p>
+          </div>
           <select class="field-input field-select" id="add-kind" name="kind">
             <option value="movie"{% if add.kind == "movie" %} selected{% endif %}>{{ t.catalogs_kind_movie }}</option>
             <option value="series"{% if add.kind == "series" %} selected{% endif %}>{{ t.catalogs_kind_series }}</option>
-          </select>
-        </div>
-        <div class="setting-row">
-          <label class="setting-label" for="add-template">{{ t.catalogs_template }}</label>
-          <select class="field-input field-select" id="add-template" name="template">
-            <option value="year"{% if add.template == "year" %} selected{% endif %}>{{ t.catalogs_tpl_year }}</option>
-            <option value="language"{% if add.template == "language" %} selected{% endif %}>{{ t.catalogs_tpl_language }}</option>
-            <option value="provider"{% if add.template == "provider" %} selected{% endif %}>{{ t.catalogs_tpl_provider }}</option>
-            <option value="genre"{% if add.template == "genre" %} selected{% endif %}>{{ t.catalogs_tpl_genre }}</option>
+            <option value="split"{% if add.kind == "split" %} selected{% endif %}>{{ t.home_kind_split }}</option>
+            <option value="mixed"{% if add.kind == "mixed" %} selected{% endif %}>{{ t.home_kind_mixed_option }}</option>
           </select>
         </div>
         <div class="setting-row" data-tpl="year">
@@ -145,7 +157,7 @@
     <p class="unsaved-bar-title">{{ t.settings_unsaved_title }}</p>
     <p class="unsaved-bar-sub" data-unsaved-text data-one="{{ t.settings_unsaved_count_one }}" data-many="{{ t.settings_unsaved_count_many }}"></p>
   </div>
-  <button type="button" class="unsaved-bar-reset" data-unsaved-reset>{{ t.settings_unsaved_reset }}</button>
+  <button type="button" class="unsaved-bar-reset" data-unsaved-reset{% if refused %} data-reload="{{ action }}"{% endif %}>{{ t.settings_unsaved_reset }}</button>
   <button type="submit" form="settings-form" class="btn-primary unsaved-bar-save">{{ t.settings_unsaved_save }}</button>
 </div>
 </div>

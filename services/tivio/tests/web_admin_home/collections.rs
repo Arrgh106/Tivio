@@ -1,11 +1,13 @@
-//! Root's page "Sammlungen" (`/manage/verwaltung/sammlungen`): the seasonal
-//! collections and their folders (`tivio.central_collections`).
+//! The tab "Sammlungen" of Root's page "Startseite"
+//! (`/manage/verwaltung/startseite/sammlungen`, formerly its own page): the
+//! seasonal collections and their folders (`tivio.central_collections`).
 //!
-//! The tables are global, so the tests run one at a time ([`LOCK`]).
-
-mod common;
+//! The tables are global, so the tests run one at a time ([`LOCK`], shared
+//! by the whole test binary).
 
 use std::sync::Arc;
+
+use crate::{LOCK, common};
 
 use axum::Router;
 use axum::body::Body;
@@ -20,9 +22,7 @@ use uuid::Uuid;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const PAGE: &str = "/manage/verwaltung/sammlungen";
-
-static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+const PAGE: &str = "/manage/verwaltung/startseite/sammlungen";
 
 /// TMDB with the genre list, the keyword search "christmas", the title
 /// search "matrix" and the external ids of its two results.
@@ -32,7 +32,8 @@ async fn tmdb_server() -> MockServer {
         Mock::given(method("GET"))
             .and(path(format!("/3/genre/{kind}/list")))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"genres": [
-                {"id": 35, "name": "Komödie"}, {"id": 10751, "name": "Familie"}
+                {"id": 878, "name": "Science Fiction"}, {"id": 35, "name": "Komödie"},
+                {"id": 10751, "name": "Familie"}
             ]})))
             .mount(&server)
             .await;
@@ -356,7 +357,7 @@ async fn only_root() {
         .unwrap();
     assert_eq!(count, 0);
     let html = ctx.page().await;
-    assert!(html.contains("/manage/verwaltung/sammlungen"), "{html}");
+    assert!(html.contains(&format!("action=\"{PAGE}\"")), "{html}");
     ctx.done().await;
 }
 

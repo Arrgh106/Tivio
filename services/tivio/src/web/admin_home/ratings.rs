@@ -1,0 +1,364 @@
+//! The tab "Ohne Freigabe" of Root's page "Startseite" ([`RATINGS_PATH`]):
+//! German age ratings (FSK) set by Root.
+//!
+//! A row or folder filtered by age rating leaves out every title no source
+//! rates (TMDB DE, Wikidata, Root); those seen lately are listed here
+//! ([`title_facts::unrated`], the latest [`title_facts::UNRATED_MAX`], kept
+//! in memory: after a restart the list fills again as the filtered rows are
+//! built). Root can rate them, rate any title found by a TMDB search, and
+//! change or remove the ratings set before. Every title has a small form of
+//! its own (works without script); saving drops the cached lists of all
+//! age-filtered rows and folders ([`catalog::forget_age_filtered`]), so the
+//! rating counts at once. Audit entries `title_rating.set` and
+//! `title_rating.clear` (target `title:{kind}:tmdb:{id}`).
+//! Root only ([`Admin`]): `404` for user sessions.
+
+use std::time::{Duration, Instant};
+
+use askama::Template;
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Form, Router};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::{RATINGS_PATH, Tab, form_value};
+use crate::AppState;
+use crate::catalog;
+use crate::db;
+use crate::home_source::FSK_VALUES;
+use crate::i18n::{Lang, Texts};
+use crate::title_facts;
+use crate::tmdb::Lane;
+use crate::tmdb_discover::{self as discover, Kind};
+use crate::web::admin::{Admin, internal};
+use crate::web::layout::{self, Nav};
+use crate::web::sources::see_other;
+
+/// Root's ratings listed at most.
+const MAX_MANUAL: i64 = 100;
+/// How long the names of Root's ratings may take together.
+const NAMES_WAIT: Duration = Duration::from_secs(4);
+/// Longest search query (characters).
+const MAX_QUERY_CHARS: usize = 100;
+const AUDIT_SET: &str = "title_rating.set";
+const AUDIT_CLEAR: &str = "title_rating.clear";
+
+pub fn routes() -> Router<AppState> {
+    Router::new().route(RATINGS_PATH, get(page).post(save))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PageQuery {
+    /// What the request this page follows did: `set`, `cleared`.
+    #[serde(default)]
+    hinweis: String,
+    /// A search for a title to rate, and its kind (`movie`, `series`).
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    art: String,
+}
+
+struct FskChoice {
+    value: u8,
+    selected: bool,
+}
+
+/// One title with its rating form.
+struct TitleView {
+    kind: &'static str,
+    tmdb: u64,
+    name: String,
+    /// "1999 · Film".
+    detail: String,
+    poster: Option<String>,
+    fsks: Vec<FskChoice>,
+    /// Root's rating (then "zurücksetzen" is offered).
+    manual: Option<u8>,
+    /// "gesetzt am 07.12.2026".
+    set_info: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin_home_ratings.html")]
+struct RatingsTemplate<'a> {
+    t: &'static Texts,
+    head: String,
+    csrf: &'a str,
+    action: &'static str,
+    notice: Option<&'static str>,
+    error: Option<&'static str>,
+    unrated: Vec<TitleView>,
+    manual: Vec<TitleView>,
+    q: String,
+    art: &'static str,
+    /// The results of a search (`None`: no search).
+    results: Option<Vec<TitleView>>,
+    search_failed: bool,
+    /// Root's ratings could not all be named in time.
+    names_late: bool,
+}
+
+fn kind_of(value: &str) -> Option<Kind> {
+    match value {
+        "movie" => Some(Kind::Movie),
+        "series" => Some(Kind::Series),
+        _ => None,
+    }
+}
+
+fn kind_label(t: &'static Texts, kind: Kind) -> &'static str {
+    match kind {
+        Kind::Movie => t.home_kind_one_movie,
+        Kind::Series => t.home_kind_one_series,
+    }
+}
+
+fn fsks(current: Option<u8>) -> Vec<FskChoice> {
+    FSK_VALUES
+        .iter()
+        .map(|v| FskChoice {
+            value: *v,
+            selected: Some(*v) == current,
+        })
+        .collect()
+}
+
+fn title_view(
+    t: &'static Texts,
+    kind: Kind,
+    tmdb: u64,
+    name: String,
+    year: Option<&str>,
+    poster: Option<String>,
+    manual: Option<u8>,
+) -> TitleView {
+    let mut detail = Vec::new();
+    if let Some(year) = year.filter(|y| !y.is_empty()) {
+        detail.push(year.to_owned());
+    }
+    detail.push(kind_label(t, kind).to_owned());
+    TitleView {
+        kind: kind.as_stremio(),
+        tmdb,
+        name,
+        detail: detail.join(" · "),
+        poster,
+        fsks: fsks(manual),
+        manual,
+        set_info: String::new(),
+    }
+}
+
+async fn page(
+    State(state): State<AppState>,
+    lang: Lang,
+    Admin(root): Admin,
+    Query(params): Query<PageQuery>,
+) -> Response {
+    let t = lang.texts();
+    let notice = match params.hinweis.as_str() {
+        "set" => Some(t.home_rating_set),
+        "cleared" => Some(t.home_rating_cleared),
+        _ => None,
+    };
+    render(&state, lang, &root, notice, None, &params).await
+}
+
+async fn render(
+    state: &AppState,
+    lang: Lang,
+    root: &crate::web::Root,
+    notice: Option<&'static str>,
+    error: Option<&'static str>,
+    params: &PageQuery,
+) -> Response {
+    let t = lang.texts();
+    let manual_rows = match title_facts::manual_ratings(&state.db, MAX_MANUAL).await {
+        Ok(rows) => rows,
+        Err(e) => return internal(lang, e),
+    };
+    let tmdb_lang = discover::central_language(state).await;
+    // The names of Root's ratings (cached details), all within NAMES_WAIT.
+    let deadline = Instant::now() + NAMES_WAIT;
+    let mut names_late = false;
+    let mut manual = Vec::new();
+    for (kind, tmdb, fsk, _by, at) in &manual_rows {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let item = if left.is_zero() {
+            None
+        } else {
+            let lookup = crate::catalog_list::item_of(
+                state,
+                *kind,
+                format!("tmdb:{tmdb}"),
+                &tmdb_lang,
+                Instant::now(),
+            );
+            tokio::time::timeout(left, lookup).await.ok()
+        };
+        let item = match item {
+            Some(Ok(item)) => item,
+            Some(Err(_)) => None,
+            None => {
+                names_late = true;
+                None
+            }
+        };
+        let (name, year, poster) = match item {
+            Some(item) => (item.name, item.year, item.poster),
+            None => (format!("TMDB {tmdb}"), None, None),
+        };
+        let mut view = title_view(t, *kind, *tmdb, name, year.as_deref(), poster, Some(*fsk));
+        view.set_info = jiff::Timestamp::from_second(*at)
+            .map(|ts| {
+                let day = ts.to_zoned(jiff::tz::TimeZone::UTC).date();
+                t.home_rating_set_on.replace(
+                    "{date}",
+                    &format!("{:02}.{:02}.{}", day.day(), day.month(), day.year()),
+                )
+            })
+            .unwrap_or_default();
+        manual.push(view);
+    }
+    let unrated = title_facts::unrated()
+        .into_iter()
+        .map(|u| title_view(t, u.kind, u.tmdb, u.name, u.year.as_deref(), u.poster, None))
+        .collect();
+    let art = match kind_of(&params.art) {
+        Some(Kind::Series) => "series",
+        _ => "movie",
+    };
+    let q: String = params.q.trim().chars().take(MAX_QUERY_CHARS).collect();
+    let (results, search_failed) = if q.is_empty() {
+        (None, false)
+    } else {
+        let kind = kind_of(art).unwrap_or(Kind::Movie);
+        let source = discover::Source::Search(q.clone());
+        match discover::list_in(state, Lane::Interactive, kind, &source, 1, &tmdb_lang).await {
+            Ok(items) => {
+                let mut views = Vec::new();
+                for item in items.into_iter().take(20) {
+                    let current = title_facts::manual_rating(&state.db, kind, item.tmdb)
+                        .await
+                        .ok()
+                        .flatten();
+                    views.push(title_view(
+                        t,
+                        kind,
+                        item.tmdb,
+                        item.name,
+                        item.year.as_deref(),
+                        item.poster,
+                        current,
+                    ));
+                }
+                (Some(views), false)
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, "Ohne Freigabe: Suche ohne Ergebnis");
+                (Some(Vec::new()), true)
+            }
+        }
+    };
+    let body = layout::render(&RatingsTemplate {
+        t,
+        head: super::head(t, Tab::Ratings),
+        csrf: &root.csrf,
+        action: RATINGS_PATH,
+        notice,
+        error,
+        unrated,
+        manual,
+        q,
+        art,
+        results,
+        search_failed,
+        names_late,
+    });
+    (
+        if error.is_some() {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::OK
+        },
+        layout::page(
+            lang,
+            t.nav_admin_home,
+            Some(root.viewer(Nav::AdminHome)),
+            body,
+        ),
+    )
+        .into_response()
+}
+
+/// `set` (with `fsk`) or `clear` the rating of `kind`/`tmdb`.
+async fn save(
+    State(state): State<AppState>,
+    lang: Lang,
+    Admin(root): Admin,
+    Form(form): Form<Vec<(String, String)>>,
+) -> Response {
+    let t = lang.texts();
+    let params = PageQuery::default();
+    let refuse = |error| render(&state, lang, &root, None, Some(error), &params);
+    let kind = form_value(&form, "kind").and_then(kind_of);
+    let tmdb = form_value(&form, "tmdb")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|v| *v > 0);
+    let (Some(kind), Some(tmdb)) = (kind, tmdb) else {
+        return refuse(t.home_rating_err_bad).await;
+    };
+    let target = format!("title:{}:tmdb:{tmdb}", kind.as_stremio());
+    let hint = match form_value(&form, "aktion") {
+        Some("set") => {
+            let fsk = form_value(&form, "fsk")
+                .and_then(|v| v.parse::<u8>().ok())
+                .filter(|v| FSK_VALUES.contains(v));
+            let Some(fsk) = fsk else {
+                return refuse(t.home_filter_err_fsk).await;
+            };
+            match title_facts::set_rating(&state.db, kind, tmdb, fsk, db::ROOT_LABEL).await {
+                Ok(()) => {}
+                Err(title_facts::RatingError::Invalid) => {
+                    return refuse(t.home_rating_err_bad).await;
+                }
+                Err(e) => return internal(lang, e),
+            }
+            if let Err(e) = db::audit(
+                &state.db,
+                &root.actor,
+                AUDIT_SET,
+                &target,
+                json!({"fsk": fsk}),
+            )
+            .await
+            {
+                return internal(lang, e);
+            }
+            title_facts::forget_unrated(kind, tmdb);
+            "set"
+        }
+        Some("clear") => {
+            match title_facts::clear_rating(&state.db, kind, tmdb).await {
+                Ok(true) => {
+                    if let Err(e) =
+                        db::audit(&state.db, &root.actor, AUDIT_CLEAR, &target, json!({})).await
+                    {
+                        return internal(lang, e);
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => return internal(lang, e),
+            }
+            "cleared"
+        }
+        _ => return refuse(t.home_rating_err_bad).await,
+    };
+    // The rating may move the title into or out of any age-filtered list.
+    catalog::forget_age_filtered();
+    see_other(&format!("{RATINGS_PATH}?hinweis={hint}"))
+}

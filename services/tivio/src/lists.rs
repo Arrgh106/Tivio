@@ -280,6 +280,12 @@ fn last_good(key: &CacheKey, error: ListError) -> Result<ListPage, ListError> {
     }
 }
 
+/// Whether Tivio has what `provider` needs to read lists (MDBList's key,
+/// Trakt's client id, TMDB's key); for Root's hints.
+pub async fn has_key(state: &AppState, provider: ListProvider) -> bool {
+    key_of(state, provider).await.is_some()
+}
+
 /// The saved key of `provider`; `None` without one.
 async fn key_of(state: &AppState, provider: ListProvider) -> Option<String> {
     let secret = &state.config.secret_key;

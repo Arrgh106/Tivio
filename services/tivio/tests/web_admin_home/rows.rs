@@ -1,11 +1,13 @@
-//! Root's page "Kataloge" (`/manage/verwaltung/kataloge`): switch rows on or
-//! off, rename, reorder, add and delete rows of the add-on's home screen.
+//! The tab "Reihen" of Root's page "Startseite" (`/manage/verwaltung/startseite`,
+//! formerly "Kataloge"): switch rows on or off, rename, reorder, add and
+//! delete rows of the add-on's home screen; sources and filters.
 //!
-//! The rows are global, so the tests run one at a time ([`LOCK`]).
-
-mod common;
+//! The rows are global, so the tests run one at a time ([`LOCK`], shared by
+//! the whole test binary).
 
 use std::sync::Arc;
+
+use crate::{LOCK, common};
 
 use axum::Router;
 use axum::body::Body;
@@ -20,11 +22,9 @@ use tower::ServiceExt;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const PAGE: &str = "/manage/verwaltung/kataloge";
+const PAGE: &str = "/manage/verwaltung/startseite";
 const KEY: [u8; 32] = common::SECRET_KEY;
 const PUBLIC_URL: &str = "https://tivio.example";
-
-static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// TMDB with the genre and provider lists the page offers.
 async fn tmdb_server() -> MockServer {
@@ -33,7 +33,8 @@ async fn tmdb_server() -> MockServer {
         Mock::given(method("GET"))
             .and(path(format!("/3/genre/{kind}/list")))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"genres": [
-                {"id": 878, "name": "Science Fiction"}, {"id": 35, "name": "Komödie"}
+                {"id": 878, "name": "Science Fiction"}, {"id": 35, "name": "Komödie"},
+                {"id": 10751, "name": "Familie"}
             ]})))
             .mount(&server)
             .await;
@@ -47,15 +48,54 @@ async fn tmdb_server() -> MockServer {
             .mount(&server)
             .await;
     }
+    // The popular movies behind a preview.
+    Mock::given(method("GET"))
+        .and(path("/3/movie/popular"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+            {"id": 880201, "title": "Beliebter Film", "release_date": "2020-01-01", "poster_path": "/p.jpg"}
+        ]})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/880201/external_ids"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"id": 880201, "imdb_id": "tt8802010"})),
+        )
+        .mount(&server)
+        .await;
+    // TMDB lists: movies and series; empty; movies only. Others are 404.
+    Mock::given(method("GET"))
+        .and(path("/3/list/4242"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "Oscars", "items": [
+                {"id": 603, "media_type": "movie"}, {"id": 1396, "media_type": "tv"}
+            ]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/list/4243"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"name": "Leer", "items": []})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/list/4245"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "Nur Filme", "items": [{"id": 603, "media_type": "movie"}]
+        })))
+        .mount(&server)
+        .await;
     server
 }
 
-struct Browser {
-    cookie: String,
-    csrf: String,
+pub(crate) struct Browser {
+    pub(crate) cookie: String,
+    pub(crate) csrf: String,
 }
 
-fn user_browser(user: UserId) -> Browser {
+pub(crate) fn user_browser(user: UserId) -> Browser {
     let session = SessionData::new(Tokens {
         access_token: common::access_token(user, 3600),
         refresh_token: "rt".to_owned(),
@@ -69,7 +109,7 @@ fn user_browser(user: UserId) -> Browser {
 }
 
 impl Browser {
-    fn get(&self, uri: &str) -> Request<Body> {
+    pub(crate) fn get(&self, uri: &str) -> Request<Body> {
         Request::get(uri)
             .header(header::COOKIE, &self.cookie)
             .body(Body::empty())
@@ -77,6 +117,11 @@ impl Browser {
     }
 
     fn post(&self, fields: &[(&str, &str)], csrf: bool) -> Request<Body> {
+        self.post_to(PAGE, fields, csrf)
+    }
+
+    /// A form sent to `uri`, with the CSRF token when `csrf`.
+    pub(crate) fn post_to(&self, uri: &str, fields: &[(&str, &str)], csrf: bool) -> Request<Body> {
         let mut form = form_urlencoded::Serializer::new(String::new());
         if csrf {
             form.append_pair("csrf", &self.csrf);
@@ -84,7 +129,7 @@ impl Browser {
         for (name, value) in fields {
             form.append_pair(name, value);
         }
-        Request::post(PAGE)
+        Request::post(uri)
             .header(header::COOKIE, &self.cookie)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(form.finish()))
@@ -92,7 +137,10 @@ impl Browser {
     }
 }
 
-async fn send(app: &Router, request: Request<Body>) -> (StatusCode, String, Option<String>) {
+pub(crate) async fn send(
+    app: &Router,
+    request: Request<Body>,
+) -> (StatusCode, String, Option<String>) {
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let location = response
@@ -103,11 +151,11 @@ async fn send(app: &Router, request: Request<Body>) -> (StatusCode, String, Opti
     (status, String::from_utf8(bytes.to_vec()).unwrap(), location)
 }
 
-struct Ctx {
-    app: Router,
-    pool: PgPool,
-    root: Browser,
-    owner: UserId,
+pub(crate) struct Ctx {
+    pub(crate) app: Router,
+    pub(crate) pool: PgPool,
+    pub(crate) root: Browser,
+    pub(crate) owner: UserId,
     key: String,
     since: i64,
     _tmdb: MockServer,
@@ -121,7 +169,7 @@ async fn reset_rows(pool: &PgPool) {
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE tivio.catalog_rows SET enabled = true, position = v.p, name = v.n
+        "UPDATE tivio.catalog_rows SET enabled = true, position = v.p, name = v.n, filters = '{}'
            FROM (VALUES ('movie-trending', 1, 'Im Trend'), ('movie-popular', 2, 'Beliebte Filme'),
                  ('movie-now-playing', 3, 'Neu im Kino'), ('movie-upcoming', 4, 'Demnächst'),
                  ('movie-top-rated', 5, 'Bestbewertete Filme'), ('series-trending', 6, 'Serien im Trend'),
@@ -135,7 +183,7 @@ async fn reset_rows(pool: &PgPool) {
     .unwrap();
 }
 
-async fn setup(test: &str) -> Option<Ctx> {
+pub(crate) async fn setup(test: &str) -> Option<Ctx> {
     let url = common::db_url(test)?;
     let lock = LOCK.lock().await;
     let tmdb = tmdb_server().await;
@@ -143,6 +191,12 @@ async fn setup(test: &str) -> Option<Ctx> {
     let mut state = common::state(&url, "http://127.0.0.1:9").await;
     state.tmdb = Arc::new(tivio::tmdb::Tmdb::with_base_url(
         Some("tmdb-key".to_owned()),
+        tmdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    // MDBList and Trakt are never reached for real.
+    state.lists = Arc::new(tivio::lists::Lists::new(
+        tmdb.uri().parse().unwrap(),
         tmdb.uri().parse().unwrap(),
         tivio::net::NetPolicy::AllowPrivate,
     ));
@@ -229,7 +283,11 @@ async fn setup(test: &str) -> Option<Ctx> {
 
 impl Ctx {
     async fn page(&self) -> String {
-        let (status, html, _) = send(&self.app, self.root.get(PAGE)).await;
+        self.page_at(PAGE).await
+    }
+
+    pub(crate) async fn page_at(&self, uri: &str) -> String {
+        let (status, html, _) = send(&self.app, self.root.get(uri)).await;
         assert_eq!(status, StatusCode::OK, "{html}");
         html
     }
@@ -270,7 +328,7 @@ impl Ctx {
         .unwrap()
     }
 
-    async fn done(self) {
+    pub(crate) async fn done(self) {
         reset_rows(&self.pool).await;
         let _ = self.owner;
     }
@@ -655,5 +713,402 @@ async fn moves_stay_within_kind() {
     let rows = ctx.manifest_rows().await;
     assert_eq!(ids(&rows)[5], "series-popular");
     assert_eq!(ids(&rows)[6], "series-trending");
+    ctx.done().await;
+}
+
+/// (kind, template, source, filters) of the row named `name`.
+async fn row_named(pool: &PgPool, name: &str) -> (String, String, Value, Value) {
+    sqlx::query_as("SELECT kind, template, source, filters FROM tivio.catalog_rows WHERE name = $1")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn list_row_is_checked_and_split_makes_two_rows() {
+    let Some(ctx) = setup("kt_list_split").await else {
+        return;
+    };
+    let (status, location) = ctx
+        .post(&[
+            ("aktion", "hinzufuegen"),
+            ("template", "list"),
+            ("url", "https://www.themoviedb.org/list/4242-oscars"),
+            ("kind", "split"),
+            ("name", ""),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let location = location.unwrap();
+    assert!(
+        location.starts_with(&format!("{PAGE}?hinweis=added_two")),
+        "{location}"
+    );
+    let source = json!({
+        "type": "list", "provider": "tmdb", "id": "4242",
+        "url": "https://www.themoviedb.org/list/4242-oscars", "name": "Oscars"
+    });
+    let movies = row_named(&ctx.pool, "Oscars (Filme)").await;
+    assert_eq!(
+        movies,
+        ("movie".into(), "list".into(), source.clone(), json!({}))
+    );
+    let series = row_named(&ctx.pool, "Oscars (Serien)").await;
+    assert_eq!(series, ("series".into(), "list".into(), source, json!({})));
+    // Both rows are in the manifest; the page names the list it found.
+    let rows = ctx.manifest_rows().await;
+    assert_eq!(rows.len(), 12);
+    let html = ctx.page_at(&location).await;
+    assert!(html.contains("data-list-detected"), "{html}");
+    assert!(html.contains("TMDB · „Oscars“"), "{html}");
+    assert!(html.contains("Zwei Reihen hinzugefügt"), "{html}");
+    // A list row offers no order (the source decides) but the release.
+    let id: String =
+        sqlx::query_scalar("SELECT id FROM tivio.catalog_rows WHERE name = 'Oscars (Filme)'")
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+    assert!(!html.contains(&format!("name=\"fso:{id}\"")), "{html}");
+    assert!(html.contains(&format!("name=\"frel:{id}\"")), "{html}");
+    let audit = ctx.audit().await;
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[0].2["source"]["provider"], "tmdb");
+
+    // Mixed: one row, with the hint for the apps.
+    let (status, _) = ctx
+        .post(&[
+            ("aktion", "hinzufuegen"),
+            ("template", "list"),
+            ("url", "themoviedb.org/list/4242"),
+            ("kind", "mixed"),
+            ("name", "Alles von den Oscars"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (kind, ..) = row_named(&ctx.pool, "Alles von den Oscars").await;
+    assert_eq!(kind, "mixed");
+    let html = ctx.page().await;
+    assert!(html.contains("data-catalog-rows=\"mixed\""), "{html}");
+    assert!(html.contains("erst nach einem App-Update"), "{html}");
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn list_refusals_explain_and_keep_input() {
+    let Some(ctx) = setup("kt_list_refusals").await else {
+        return;
+    };
+    let cases = [
+        (
+            "https://example.com/lists/a/b",
+            "movie",
+            "keine bekannte Liste",
+        ),
+        ("", "movie", "Adresse der Liste angeben"),
+        (
+            "https://www.themoviedb.org/list/4243",
+            "movie",
+            "Die Liste ist leer",
+        ),
+        (
+            "https://www.themoviedb.org/list/4244",
+            "movie",
+            "gibt es beim Anbieter nicht",
+        ),
+        (
+            "https://www.themoviedb.org/list/4245",
+            "series",
+            "enthält keine Serien",
+        ),
+        (
+            "https://www.themoviedb.org/list/4245",
+            "split",
+            "enthält keine Serien",
+        ),
+    ];
+    for (url, kind, message) in cases {
+        let (status, html, _) = send(
+            &ctx.app,
+            ctx.root.post(
+                &[
+                    ("aktion", "hinzufuegen"),
+                    ("template", "list"),
+                    ("url", url),
+                    ("kind", kind),
+                    ("name", "Meine Liste"),
+                ],
+                true,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{url}");
+        assert!(html.contains(message), "{url}: {html}");
+        assert!(html.contains(r#"value="Meine Liste""#), "{html}");
+        if !url.is_empty() {
+            assert!(html.contains(&format!(r#"value="{url}""#)), "{html}");
+        }
+    }
+    // "Apart" and "mixed" are for lists only.
+    let (status, html, _) = send(
+        &ctx.app,
+        ctx.root.post(
+            &[
+                ("aktion", "hinzufuegen"),
+                ("template", "year"),
+                ("year_from", "1990"),
+                ("kind", "split"),
+                ("name", "x"),
+            ],
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("nur bei Listen"), "{html}");
+    assert_eq!(ctx.manifest_rows().await.len(), 10);
+    assert!(ctx.audit().await.is_empty());
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn changed_list_address_is_checked() {
+    let Some(ctx) = setup("kt_list_address").await else {
+        return;
+    };
+    ctx.post(&[
+        ("aktion", "hinzufuegen"),
+        ("template", "list"),
+        ("url", "https://www.themoviedb.org/list/4242"),
+        ("kind", "movie"),
+        ("name", "Liste"),
+    ])
+    .await;
+    let id: String = sqlx::query_scalar("SELECT id FROM tivio.catalog_rows WHERE name = 'Liste'")
+        .fetch_one(&ctx.pool)
+        .await
+        .unwrap();
+    let (name, url) = (format!("name:{id}"), format!("url:{id}"));
+    // An empty list is refused, the typed address stays, the card is open.
+    let (status, html, _) = send(
+        &ctx.app,
+        ctx.root.post(
+            &[
+                ("row", &id),
+                (&name, "Liste"),
+                (&url, "https://www.themoviedb.org/list/4243"),
+            ],
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("Die Liste ist leer"), "{html}");
+    assert!(
+        html.contains(r#"value="https://www.themoviedb.org/list/4243""#),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!("data-row=\"{id}\""))
+            && html.contains("data-builtin=\"false\" open"),
+        "{html}"
+    );
+    // A list with movies is taken.
+    let (status, _) = ctx
+        .post(&[
+            ("row", &id),
+            (&name, "Liste"),
+            (&url, "https://www.themoviedb.org/list/4245"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (_, _, source, _) = row_named(&ctx.pool, "Liste").await;
+    assert_eq!(source["id"], "4245");
+    assert_eq!(source["name"], "Nur Filme");
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn filters_are_saved_validated_and_refused() {
+    let Some(ctx) = setup("kt_filters").await else {
+        return;
+    };
+    let id = "movie-popular";
+    let f = |name: &str| format!("{name}:{id}");
+    let (ff, frel, fmr, ffsk, fnp, flim, fgs, fg) = (
+        f("ff"),
+        f("frel"),
+        f("fmr"),
+        f("ffsk"),
+        f("fnp"),
+        f("flim"),
+        f("fgs"),
+        format!("fg:{id}:878"),
+    );
+    let (status, _) = ctx
+        .post(&[
+            ("row", id),
+            ("name:movie-popular", "Beliebte Filme"),
+            ("on:movie-popular", "1"),
+            (&ff, "1"),
+            (&frel, "released"),
+            (&fmr, "7,5"),
+            (&ffsk, "12"),
+            (&fnp, "1"),
+            (&flim, "40"),
+            (&fgs, "1"),
+            (&fg, "out"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (_, _, source, filters) = row_named(&ctx.pool, "Beliebte Filme").await;
+    assert_eq!(
+        filters,
+        json!({"release": "released", "min_rating": 7.5, "max_fsk": 12,
+               "hide_without_poster": true, "limit": 40, "genres_out": [878]})
+    );
+    // The builtin row keeps its TMDB source; its copy is written along.
+    assert_eq!(
+        source,
+        json!({"type": "tmdb", "template": "popular", "params": {}})
+    );
+    let audit = ctx.audit().await;
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].2["filters"]["max_fsk"], 12);
+    // The card shows them; a fixed TMDB list offers no order.
+    let html = ctx.page().await;
+    assert!(html.contains("bis FSK 12"), "{html}");
+    assert!(!html.contains("name=\"fso:movie-popular\""), "{html}");
+    // Invalid: refused with a message, nothing written, input kept.
+    let (status, html, _) = send(
+        &ctx.app,
+        ctx.root.post(
+            &[
+                ("row", id),
+                ("name:movie-popular", "Neu"),
+                ("on:movie-popular", "1"),
+                (&ff, "1"),
+                (&fmr, "11"),
+            ],
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("zwischen 0 und 10"), "{html}");
+    assert!(html.contains(r#"value="11""#), "{html}");
+    assert!(html.contains(r#"value="Neu""#), "{html}");
+    assert!(html.contains("data-builtin=\"true\" open"), "{html}");
+    assert_eq!(ctx.audit().await.len(), 1);
+    for (field, value) in [(&ffsk, "14"), (&flim, "0"), (&frel, "sometimes")] {
+        let (status, _) = ctx
+            .post(&[
+                ("row", id),
+                ("name:movie-popular", "Beliebte Filme"),
+                (&ff, "1"),
+                (field, value),
+            ])
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}={value}");
+    }
+    assert_eq!(ctx.audit().await.len(), 1);
+    // A year row (a discover query) offers the order.
+    ctx.post(&[
+        ("aktion", "hinzufuegen"),
+        ("kind", "movie"),
+        ("template", "year"),
+        ("year_from", "1990"),
+        ("name", "Ab 1990"),
+    ])
+    .await;
+    let html = ctx.page().await;
+    let year_id: String =
+        sqlx::query_scalar("SELECT id FROM tivio.catalog_rows WHERE name = 'Ab 1990'")
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+    assert!(html.contains(&format!("name=\"fso:{year_id}\"")), "{html}");
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn preview_shows_first_titles() {
+    let Some(ctx) = setup("kt_preview").await else {
+        return;
+    };
+    let (status, location) = ctx
+        .post(&[
+            ("row", "movie-popular"),
+            ("name:movie-popular", "Beliebte Filme"),
+            ("on:movie-popular", "1"),
+            ("preview", "movie-popular"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let location = location.unwrap();
+    assert!(location.contains("vorschau=movie-popular"), "{location}");
+    let html = ctx.page_at(&location).await;
+    assert!(html.contains("data-preview"), "{html}");
+    assert!(html.contains("Beliebter Film"), "{html}");
+    assert!(html.contains("data-builtin=\"true\" open"), "{html}");
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn old_addresses_lead_to_the_tabs() {
+    let Some(ctx) = setup("kt_old_addresses").await else {
+        return;
+    };
+    for (old, new) in [
+        (
+            "/manage/verwaltung/kataloge?hinweis=saved&n=1",
+            "/manage/verwaltung/startseite?hinweis=saved&n=1",
+        ),
+        (
+            "/manage/verwaltung/sammlungen",
+            "/manage/verwaltung/startseite/sammlungen",
+        ),
+    ] {
+        let (status, _, location) = send(&ctx.app, ctx.root.get(old)).await;
+        assert_eq!(status, StatusCode::PERMANENT_REDIRECT, "{old}");
+        assert_eq!(location.as_deref(), Some(new));
+        // A form sent there writes nothing and leads to the tab.
+        let path = old.split('?').next().unwrap();
+        let (status, _, location) = send(
+            &ctx.app,
+            ctx.root
+                .post_to(path, &[("move", "up:movie-popular")], true),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{old}");
+        assert!(
+            new.starts_with(location.as_deref().unwrap()),
+            "{location:?}"
+        );
+        // Root only.
+        let user = user_browser(ctx.owner);
+        let (status, ..) = send(&ctx.app, user.get(old)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(ctx.manifest_rows().await[0].0, "movie-trending");
+    // One menu entry "Startseite", three tabs, no old page linked.
+    let html = ctx.page().await;
+    assert!(
+        html.contains("href=\"/manage/verwaltung/startseite\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("href=\"/manage/verwaltung/startseite/sammlungen\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("href=\"/manage/verwaltung/startseite/ohne-freigabe\""),
+        "{html}"
+    );
+    assert!(!html.contains("/manage/verwaltung/kataloge"), "{html}");
+    assert!(
+        !html.contains("href=\"/manage/verwaltung/sammlungen\""),
+        "{html}"
+    );
     ctx.done().await;
 }
