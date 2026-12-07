@@ -476,3 +476,92 @@ async fn failure_is_remembered_briefly_and_forget_clears_it() {
         .unwrap();
     assert_eq!(page.items.len(), 1);
 }
+
+#[tokio::test]
+async fn tmdb_pages_without_total_pages() {
+    let (m, t, d) = servers().await;
+    let id = (uuid::Uuid::new_v4().as_u128() % 9_000_000 + 1_000_000).to_string();
+    for (page, from, count) in [(1u64, 1u64, 20u64), (2, 21, 20), (3, 41, 5)] {
+        let items: Vec<Value> = (from..from + count)
+            .map(|i| json!({"id": i, "media_type": "movie"}))
+            .collect();
+        Mock::given(method("GET"))
+            .and(path(format!("/3/list/{id}")))
+            .and(query_param("page", page.to_string()))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"name": "L", "items": items})),
+            )
+            .expect(1)
+            .mount(&d)
+            .await;
+    }
+    // The page after the last one is empty.
+    Mock::given(method("GET"))
+        .and(path(format!("/3/list/{id}")))
+        .and(query_param("page", "4"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"name": "L", "items": []})))
+        .expect(1)
+        .mount(&d)
+        .await;
+    let s = state(&m, &t, &d);
+    let page = lists::fetch_with(&s, ListProvider::Tmdb, &id, Some(KEY), soon())
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 45);
+}
+
+#[tokio::test]
+async fn tmdb_item_count_stops_paging() {
+    let (m, t, d) = servers().await;
+    let id = (uuid::Uuid::new_v4().as_u128() % 9_000_000 + 1_000_000).to_string();
+    Mock::given(method("GET"))
+        .and(path(format!("/3/list/{id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "L", "item_count": 2,
+            "items": [{"id": 1, "media_type": "movie"}, {"id": 2, "media_type": "tv"}]
+        })))
+        .expect(1)
+        .mount(&d)
+        .await;
+    let s = state(&m, &t, &d);
+    let page = lists::fetch_with(&s, ListProvider::Tmdb, &id, Some(KEY), soon())
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 2);
+}
+
+#[tokio::test]
+async fn forget_failures_allows_a_new_ask() {
+    let (m, t, d) = servers().await;
+    let slug = unique("denied-then-ok");
+    let id = format!("anna/{slug}");
+    Mock::given(method("GET"))
+        .and(path(format!("/lists/anna/{slug}/items")))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&m)
+        .await;
+    let s = state(&m, &t, &d);
+    let e = lists::fetch_with(&s, ListProvider::Mdblist, &id, Some(KEY), soon())
+        .await
+        .unwrap_err();
+    assert_eq!(e, ListError::NoAccess);
+    m.reset().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/lists/anna/{slug}/items")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "movies": [{"id": 1, "rank": 1}], "shows": []
+        })))
+        .mount(&m)
+        .await;
+    // Still remembered.
+    assert!(
+        lists::fetch_with(&s, ListProvider::Mdblist, &id, Some(KEY), soon())
+            .await
+            .is_err()
+    );
+    lists::forget_failures(ListProvider::Mdblist);
+    let page = lists::fetch_with(&s, ListProvider::Mdblist, &id, Some(KEY), soon())
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+}

@@ -149,6 +149,14 @@ fn failed(key: &CacheKey, now: Instant) -> Option<ListError> {
         .get(key, now)
 }
 
+/// Drops the remembered failures (the 60 s memo) of all lists of `provider`,
+/// e.g. after Root saved its key; stored lists stay.
+pub fn forget_failures(provider: ListProvider) {
+    if let Some(cache) = locked(&FAILURES).as_mut() {
+        cache.retain(|key, _| key.0 != provider);
+    }
+}
+
 /// Drops the stored list (also the last good one) and failure of a list, so
 /// the next [`fetch`] asks the provider.
 pub fn forget(provider: ListProvider, id: &str) {
@@ -613,7 +621,9 @@ async fn trakt_name(lists: &Lists, user: &str, slug: &str, headers: HeaderMap) -
 struct TmdbList {
     name: String,
     items: Vec<TmdbEntry>,
-    total_pages: u32,
+    /// Not documented for lists; used only when present.
+    total_pages: Option<u32>,
+    item_count: Option<usize>,
 }
 
 #[derive(Deserialize, Default)]
@@ -627,6 +637,8 @@ async fn tmdb(state: &AppState, id: &str, key: &str) -> Result<ListPage, ListErr
     let mut name = String::new();
     let mut items = Vec::new();
     let mut page = 1u32;
+    // Entries read, of any kind (`item_count` counts them all).
+    let mut read = 0usize;
     loop {
         let page_text = page.to_string();
         let body: TmdbList = state
@@ -639,6 +651,7 @@ async fn tmdb(state: &AppState, id: &str, key: &str) -> Result<ListPage, ListErr
             name = clean_name(&body.name);
         }
         let empty = body.items.is_empty();
+        read += body.items.len();
         items.extend(body.items.iter().filter_map(|e| {
             let kind = match e.media_type.as_str() {
                 "movie" => Kind::Movie,
@@ -654,7 +667,8 @@ async fn tmdb(state: &AppState, id: &str, key: &str) -> Result<ListPage, ListErr
             })
         }));
         if empty
-            || page >= body.total_pages
+            || body.total_pages.is_some_and(|total| page >= total)
+            || body.item_count.is_some_and(|count| read >= count)
             || items.len() >= MAX_ITEMS
             || page as usize >= MAX_PAGES
         {
