@@ -4,10 +4,12 @@
 //! collection is one catalog of the add-on manifest (`tivio-coll-<folder
 //! id>`), served only while Root's switch "Infos liefern" is on.
 //!
-//! A folder page is built from the folder's rule (a TMDB discover query
-//! stored as JSON) and two lists of Stremio ids: `include` titles come first,
-//! in their order; the rule's result follows without the `exclude` titles
-//! and without anything already listed. The rule's pages and the last good
+//! A folder page is built from the folder's source (its rule, a TMDB
+//! discover query stored as JSON, or a list kept elsewhere) and two lists of
+//! Stremio ids: `include` titles come first, in their order; the source's
+//! titles follow without the `exclude` titles and without anything already
+//! listed. The folder's filters apply to the source's titles only, never to
+//! the included ones. The rule's pages and the last good
 //! state use the cache of [`crate::catalog`] (3 h, last good 7 days); a TMDB
 //! failure gives `{"metas": []}`, never an error status.
 //!
@@ -16,8 +18,7 @@
 //! starts with `tivio-` (Tivio owns them, an app's change to one is replaced
 //! in the next round); the profile's own entries stay as they are.
 
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use jiff::civil::Date;
 use serde_json::{Value, json};
@@ -26,10 +27,10 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::catalog;
+use crate::catalog_list::{FILTERED_MAX_PAGES, Origin, RowKind};
 use crate::collections_model as model;
 use crate::db::Error;
 use crate::home_source;
-use crate::tmdb::TtlCache;
 use crate::tmdb_discover::{self as discover, DiscoverQuery, Item, Kind, Source, TmdbError};
 
 /// The first part of a folder's catalog id.
@@ -59,7 +60,7 @@ pub struct Folder {
     pub id: Uuid,
     pub collection_id: Uuid,
     pub title: String,
-    /// `movie` or `series`.
+    /// `movie`, `series` or `mixed` (a list's movies and series).
     pub kind: String,
     /// A [`DiscoverQuery`] as JSON.
     pub rule: Value,
@@ -74,12 +75,13 @@ pub struct Folder {
 }
 
 impl Folder {
-    fn kind(&self) -> Option<Kind> {
-        match self.kind.as_str() {
-            "movie" => Some(Kind::Movie),
-            "series" => Some(Kind::Series),
-            _ => None,
-        }
+    fn kind(&self) -> Option<RowKind> {
+        RowKind::parse(&self.kind)
+    }
+
+    /// The `type` of the folder's catalog (a mixed folder's is `movie`).
+    fn catalog_type(&self) -> Option<&'static str> {
+        self.kind().map(RowKind::catalog_type)
     }
 
     /// The folder's catalog id in the manifest.
@@ -223,10 +225,10 @@ pub async fn manifest_catalogs(state: &AppState) -> Vec<Value> {
     collections
         .iter()
         .flat_map(|c| &c.folders)
-        .filter(|f| f.kind().is_some())
-        .map(|f| {
+        .filter_map(|f| Some((f, f.catalog_type()?)))
+        .map(|(f, kind)| {
             json!({
-                "type": f.kind,
+                "type": kind,
                 "id": f.catalog_id(),
                 "name": f.title,
                 "extra": [{"name": "skip"}],
@@ -235,7 +237,8 @@ pub async fn manifest_catalogs(state: &AppState) -> Vec<Value> {
         .collect()
 }
 
-/// The folder `id` of an active collection, when it is of `kind`.
+/// The folder `id` of an active collection, when it serves `kind` (a mixed
+/// folder serves either).
 pub async fn active_folder(
     state: &AppState,
     id: Uuid,
@@ -245,7 +248,7 @@ pub async fn active_folder(
         .await?
         .into_iter()
         .flat_map(|c| c.folders)
-        .find(|f| f.id == id && f.kind == kind.as_stremio()))
+        .find(|f| f.id == id && f.kind().is_some_and(|k| k.serves(kind))))
 }
 
 /// The profile entries for `collections` in the shape of
@@ -259,10 +262,10 @@ pub fn managed_entries(collections: &[Collection]) -> Value {
             let folders: Vec<model::Folder> = c
                 .folders
                 .iter()
-                .filter(|f| f.kind().is_some())
-                .map(|f| {
+                .filter_map(|f| Some((f, f.catalog_type()?)))
+                .map(|(f, kind)| {
                     let source =
-                        model::Source::addon(crate::addon::ADDON_ID, &f.kind, &f.catalog_id());
+                        model::Source::addon(crate::addon::ADDON_ID, kind, &f.catalog_id());
                     let mut folder = model::Folder::new(&f.title, "POSTER", vec![source]);
                     folder.id = format!("{MANAGED_PREFIX}{}", f.id);
                     folder
@@ -406,6 +409,7 @@ pub fn query_of(rule: &Value) -> DiscoverQuery {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
+        ..DiscoverQuery::default()
     }
 }
 
@@ -414,13 +418,6 @@ const MAX_TITLES: usize = 300;
 /// Included titles taken into account (the rest is ignored; saving a folder
 /// refuses more).
 const MAX_INCLUDE: usize = 100;
-/// How long the details of an included title are reused.
-const INCLUDE_TTL: Duration = Duration::from_secs(24 * 3600);
-const INCLUDE_CACHE_MAX: usize = 512;
-
-type IncludeKey = (Kind, String, String);
-
-static INCLUDES: Mutex<Option<TtlCache<IncludeKey, Option<Item>>>> = Mutex::new(None);
 
 /// One page (100 titles, from `skip`) of a folder as `{"metas": [...]}`.
 /// The folder is one ordered list (see [`page_at`]); `skip` counts into it,
@@ -430,10 +427,13 @@ pub async fn page(state: &AppState, folder: &Folder, skip: u32, lang: &str) -> V
 }
 
 /// [`page`] at the time `now`. The folder is at most [`MAX_TITLES`] titles:
-/// the included ones in their order, then the rule's result without
-/// excluded titles and without duplicates, built lazily and kept as
-/// described in [`crate::catalog_list`] (an included title that cannot be
-/// looked up fails the build: the last list is served, else the empty one).
+/// the included ones in their order, then the source's titles (passing the
+/// folder's filters, at most `limit` of them) without excluded titles and
+/// without duplicates, built lazily and kept as described in
+/// [`crate::catalog_list`] (an included title that cannot be looked up
+/// fails the build: the last list is served, else the empty one). A source
+/// or filters that cannot be read, and filters no title can pass, leave
+/// the included titles only.
 pub async fn page_at(
     state: &AppState,
     folder: &Folder,
@@ -441,30 +441,98 @@ pub async fn page_at(
     lang: &str,
     now: Instant,
 ) -> Value {
-    let Some(kind) = folder.kind() else {
+    let Some(row_kind) = folder.kind() else {
         return catalog::empty();
+    };
+    let (source, filters, readable) = match (folder.home_source(), folder.home_filters()) {
+        (Ok(source), Ok(filters)) => (source, filters, true),
+        _ => {
+            tracing::warn!(folder = %folder.id, "Sammlung: Quelle oder Filter des Ordners nicht lesbar");
+            let none = home_source::Filters::default();
+            (home_source::Source::of_folder(&folder.rule), none, false)
+        }
+    };
+    let included = distinct(&folder.include).len();
+    let max = filters.limit.map_or(MAX_TITLES, |l| {
+        (l as usize).saturating_add(included).min(MAX_TITLES)
+    });
+    let (origin, check, part) = match &source {
+        home_source::Source::List { provider, id, .. } => (
+            Origin::List {
+                provider: *provider,
+                id: id.clone(),
+                kind: row_kind.only(),
+            },
+            crate::catalog_list::list_check(&filters),
+            json!([source.to_json(), filters.to_json()]),
+        ),
+        home_source::Source::Tmdb { .. } => {
+            let RowKind::One(kind) = row_kind else {
+                return catalog::empty();
+            };
+            let mut tmdb = Source::Discover(query_of(&folder.rule));
+            if !readable {
+                // Nothing of the source: the included titles only.
+                (
+                    Origin::Tmdb {
+                        kind,
+                        source: tmdb,
+                        max_pages: 0,
+                    },
+                    None,
+                    json!("unreadable"),
+                )
+            } else if filters.is_empty() {
+                (
+                    Origin::Tmdb {
+                        kind,
+                        source: tmdb,
+                        max_pages: discover::MAX_PAGE,
+                    },
+                    None,
+                    folder.rule.clone(),
+                )
+            } else {
+                let rest = crate::catalog_list::push_filters(kind, &mut tmdb, &filters);
+                // Filters no title passes: the included titles only.
+                let pages = if rest.is_some() {
+                    FILTERED_MAX_PAGES
+                } else {
+                    0
+                };
+                (
+                    Origin::Tmdb {
+                        kind,
+                        source: tmdb,
+                        max_pages: pages,
+                    },
+                    rest.filter(|r| !r.is_empty()),
+                    json!([folder.rule, filters.to_json()]),
+                )
+            }
+        }
     };
     let key: crate::catalog_list::ListKey = (
         cache_name(folder.id),
         folder.kind.clone(),
         "folder".to_owned(),
-        json!([folder.rule, folder.include, folder.exclude]).to_string(),
+        json!([part, folder.include, folder.exclude]).to_string(),
         0,
         String::new(),
         lang.to_owned(),
     );
     let spec = crate::catalog_list::Spec {
-        kind,
-        source: Source::Discover(query_of(&folder.rule)),
+        origin,
+        check,
         lang,
-        max: MAX_TITLES,
+        max,
         include: &folder.include,
         exclude: &folder.exclude,
     };
     // Owned: a rebuild may run in the background ([`crate::catalog_list`]).
     let (owned_state, owned_folder, owned_lang) = (state.clone(), folder.clone(), lang.to_owned());
     crate::catalog_list::page(state, key, &spec, skip as usize, now, move || async move {
-        included_items(&owned_state, &owned_folder, kind, &owned_lang, now).await
+        included_items(&owned_state, &owned_folder, row_kind, &owned_lang, now).await
     })
     .await
 }
@@ -497,30 +565,23 @@ fn distinct(ids: &[String]) -> Vec<&str> {
         .collect()
 }
 
-/// An included title (details cached for [`INCLUDE_TTL`]; only answers).
+/// An included title (details cached, see [`crate::catalog_list::item_of`]);
+/// in a mixed folder the movie of that id, else the series.
 async fn include_item(
     state: &AppState,
-    kind: Kind,
+    kind: RowKind,
     id: &str,
     lang: &str,
     now: Instant,
 ) -> Result<Option<Item>, TmdbError> {
-    let key = (kind, id.to_owned(), lang.to_owned());
-    let cached = INCLUDES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_mut()
-        .and_then(|c| c.get(&key, now));
-    if let Some(item) = cached {
-        return Ok(item);
+    let item_of = |kind| crate::catalog_list::item_of(state, kind, id.to_owned(), lang, now);
+    match kind {
+        RowKind::One(kind) => item_of(kind).await,
+        RowKind::Mixed => match item_of(Kind::Movie).await? {
+            Some(item) => Ok(Some(item)),
+            None => item_of(Kind::Series).await,
+        },
     }
-    let item = discover::item_of_stremio_id(state, kind, id, lang).await?;
-    INCLUDES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get_or_insert_with(|| TtlCache::new(INCLUDE_CACHE_MAX))
-        .insert(key, item.clone(), INCLUDE_TTL, now);
-    Ok(item)
 }
 
 /// The included titles in their order (those TMDB does not know are left
@@ -529,7 +590,7 @@ async fn include_item(
 async fn included_items(
     state: &AppState,
     folder: &Folder,
-    kind: Kind,
+    kind: RowKind,
     lang: &str,
     now: Instant,
 ) -> Result<Vec<Item>, TmdbError> {

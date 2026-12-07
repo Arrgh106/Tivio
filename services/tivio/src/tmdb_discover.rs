@@ -78,10 +78,17 @@ pub struct Item {
     pub year: Option<String>,
     pub overview: Option<String>,
     pub rating: Option<f32>,
+    /// TMDB's vote count, when the answer had one.
+    pub votes: Option<u32>,
+    /// TMDB genre ids, when the answer had them.
+    pub genres: Option<Vec<u32>>,
+    /// Original language (ISO 639-1, lower case), when the answer had one.
+    pub original_language: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DiscoverQuery {
+    /// TMDB genre ids, all of them (any of them with [`Self::any_genre`]).
     pub genres: Vec<u32>,
     pub keywords: Vec<u64>,
     pub year_from: Option<u16>,
@@ -92,12 +99,30 @@ pub struct DiscoverQuery {
     pub providers: Vec<u32>,
     /// TMDB's `sort_by`, e.g. `popularity.desc`; empty = TMDB's default.
     pub sort: String,
+    /// `genres` are alternatives (`with_genres` joined by `|`).
+    pub any_genre: bool,
+    /// TMDB genre ids none of which a title may have (`without_genres`).
+    pub without_genres: Vec<u32>,
+    /// Movies only: a release of one of these TMDB release types in
+    /// [`REGION`] on or before today (`with_release_type`, `region`,
+    /// `release_date.lte`; the primary release on or before today too).
+    pub release_types: Vec<u8>,
+    /// With `release_types`: the release at most this many days ago
+    /// (`release_date.gte`).
+    pub release_within_days: Option<i32>,
+    /// Lowest TMDB rating (`vote_average.gte`).
+    pub min_rating: Option<f64>,
+    /// Fewest TMDB votes (`vote_count.gte`).
+    pub min_votes: Option<u32>,
+    /// Movies only: highest German certification (`certification_country`
+    /// DE, `certification.lte`).
+    pub max_certification: Option<u8>,
 }
 
 /// A list of titles. `NowPlaying` and `Upcoming` exist for movies only,
 /// `AiringToday` and `OnTheAir` for series only: [`list`] answers
 /// [`TmdbError::NotFound`] for the other pairs without asking TMDB.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Source {
     Trending,
     Popular,
@@ -202,6 +227,18 @@ struct Raw {
     first_air_date: Option<String>,
     overview: Option<String>,
     vote_average: Option<f32>,
+    vote_count: Option<u32>,
+    /// In lists and search answers.
+    genre_ids: Option<Vec<u32>>,
+    /// In a title's details.
+    genres: Option<Vec<RawGenre>>,
+    original_language: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawGenre {
+    id: u32,
 }
 
 pub(crate) fn clean(text: Option<String>) -> Option<String> {
@@ -243,6 +280,14 @@ impl Raw {
             year: year_of(date.as_deref()),
             overview: clean(self.overview),
             rating: self.vote_average.filter(|r| r.is_finite() && *r > 0.0),
+            votes: self.vote_count,
+            genres: self
+                .genre_ids
+                .or_else(|| self.genres.map(|g| g.into_iter().map(|g| g.id).collect())),
+            original_language: self
+                .original_language
+                .map(|l| l.trim().to_ascii_lowercase())
+                .filter(|l| !l.is_empty()),
         })
     }
 }
@@ -278,7 +323,11 @@ fn request_of(
                 ids.iter().map(T::to_string).collect::<Vec<_>>().join(sep)
             }
             if !d.genres.is_empty() {
-                query.push(("with_genres".to_owned(), join(",", &d.genres)));
+                let sep = if d.any_genre { "|" } else { "," };
+                query.push(("with_genres".to_owned(), join(sep, &d.genres)));
+            }
+            if !d.without_genres.is_empty() {
+                query.push(("without_genres".to_owned(), join(",", &d.without_genres)));
             }
             if !d.keywords.is_empty() {
                 query.push(("with_keywords".to_owned(), join(",", &d.keywords)));
@@ -292,13 +341,25 @@ fn request_of(
             }
             // Sorted by release date, titles not out yet would come first:
             // the list ends today (or at `year_to`, when that is earlier).
+            // So does a release filter: only titles out by now.
+            let released_only = kind == Kind::Movie && !d.release_types.is_empty();
             let mut until = d.year_to.map(|y| format!("{y}-12-31"));
-            if d.sort.starts_with(date) {
+            if d.sort.starts_with(date) || released_only {
                 let today = today.to_string();
                 until = Some(until.map_or(today.clone(), |u| u.min(today)));
             }
             if let Some(until) = until {
                 query.push((format!("{date}.lte"), until));
+            }
+            if released_only {
+                query.push(("with_release_type".to_owned(), join("|", &d.release_types)));
+                query.push(("region".to_owned(), REGION.to_owned()));
+                query.push(("release_date.lte".to_owned(), today.to_string()));
+                if let Some(days) = d.release_within_days
+                    && let Ok(since) = today.checked_sub(jiff::Span::new().days(days))
+                {
+                    query.push(("release_date.gte".to_owned(), since.to_string()));
+                }
             }
             if let Some(l) = d.language.as_deref().filter(|l| !l.is_empty()) {
                 query.push(("with_original_language".to_owned(), l.to_owned()));
@@ -312,12 +373,23 @@ fn request_of(
             }
             // Sorted by rating, titles with a handful of votes (rated 10.0)
             // would come first.
-            if d.sort.starts_with("vote_average") {
-                let floor = match kind {
-                    Kind::Movie => "200",
-                    Kind::Series => "100",
-                };
-                query.push(("vote_count.gte".to_owned(), floor.to_owned()));
+            let floor = match kind {
+                _ if !d.sort.starts_with("vote_average") => 0,
+                Kind::Movie => 200,
+                Kind::Series => 100,
+            };
+            let votes = d.min_votes.unwrap_or(0).max(floor);
+            if votes > 0 {
+                query.push(("vote_count.gte".to_owned(), votes.to_string()));
+            }
+            if let Some(rating) = d.min_rating {
+                query.push(("vote_average.gte".to_owned(), rating.to_string()));
+            }
+            if kind == Kind::Movie
+                && let Some(fsk) = d.max_certification
+            {
+                query.push(("certification_country".to_owned(), REGION.to_owned()));
+                query.push(("certification.lte".to_owned(), fsk.to_string()));
             }
             vec!["3", "discover", t]
         }

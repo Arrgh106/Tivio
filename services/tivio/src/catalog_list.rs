@@ -2,8 +2,15 @@
 //! the collection folders ([`crate::central_collections`]), built lazily.
 //!
 //! A list is the included titles (folders only), then the source's titles in
-//! TMDB's order without duplicates and without the excluded ones, at most
-//! `max` titles. It is built only as far as a request needs (`skip + 100`):
+//! the source's order (TMDB's pages, or a list kept at MDBList, Trakt or
+//! TMDB, see [`crate::lists`]) without duplicates and without the excluded
+//! ones, at most `max` titles. With filters ([`Spec::check`]) only the
+//! source's titles that pass them are taken (the included ones never are
+//! filtered): the list is filled up from further source titles until it
+//! holds what the request needs or the source ends, at most
+//! [`FILTERED_MAX_PAGES`] TMDB pages (a list source has at most
+//! [`crate::lists::MAX_ITEMS`] titles anyway). It is built only as far as a
+//! request needs (`skip + 100`):
 //! the first page of a cold list costs one chunk of five TMDB pages and its
 //! id lookups. Later requests extend it by appending only, so a title never
 //! moves and every page is exactly `[skip, skip + 100)` of the same list.
@@ -17,18 +24,23 @@
 //! by the failure is served as far as it got). A list with a failed id
 //! lookup (a `tmdb:<id>` that may be a `tt...` later) is fresh for
 //! [`FAILURE_TTL`] only. One build or
-//! extension per list at a time ([`crate::flight`]).
+//! extension per list at a time ([`crate::flight`]). Lists filtered by age
+//! rating are dropped when Root changes a rating ([`forget_age_filtered`]).
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::catalog::{self, PAGE_SIZE};
+use crate::home_source::{Filters, ListProvider, ReleaseStatus, Sort};
+use crate::lists::{ListError, ListItem};
+use crate::title_facts;
 use crate::tmdb::TtlCache;
-use crate::tmdb_discover::{self as discover, Item, Kind, Source, TmdbError};
+use crate::tmdb_discover::{self as discover, DiscoverQuery, Item, Kind, Source, TmdbError};
 
 /// How long a list is used without asking TMDB.
 pub(crate) const FRESH_TTL: Duration = Duration::from_secs(3 * 3600);
@@ -38,6 +50,15 @@ pub(crate) const LAST_GOOD_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 pub(crate) const FAILURE_TTL: Duration = Duration::from_secs(60);
 /// Lists kept (rows x genres asked, folders).
 const CACHE_MAX: usize = 128;
+/// Most TMDB pages read to fill up a filtered list (500 titles).
+pub(crate) const FILTERED_MAX_PAGES: u32 = 25;
+/// Titles looked up or checked at the same time.
+const MAX_CONCURRENT: usize = 8;
+/// Longest wait for a list kept at a provider.
+const LIST_WAIT: Duration = Duration::from_secs(30);
+/// How long the details of a title named by a Stremio id are reused.
+const ITEM_TTL: Duration = Duration::from_secs(24 * 3600);
+const ITEM_CACHE_MAX: usize = 1024;
 
 /// (list id, kind, template, parameters, 0, genre, language): the list's
 /// cache key; the first part names the row or folder ([`forget`]).
@@ -46,7 +67,7 @@ pub(crate) type ListKey = (String, String, String, String, u32, String, String);
 #[derive(Clone)]
 struct Entry {
     metas: Arc<Vec<Value>>,
-    seen_tmdb: Arc<HashSet<u64>>,
+    seen_tmdb: Arc<HashSet<(Kind, u64)>>,
     seen_ids: Arc<HashSet<String>>,
     /// Where the next chunk of the source starts (titles).
     next_skip: u32,
@@ -54,19 +75,87 @@ struct Entry {
     done: bool,
     built: Instant,
     fresh_until: Instant,
+    /// Filtered by age rating (see [`forget_age_filtered`]).
+    age_filtered: bool,
 }
 
 static LISTS: Mutex<Option<TtlCache<ListKey, Entry>>> = Mutex::new(None);
-static FAILURES: Mutex<Option<TtlCache<ListKey, ()>>> = Mutex::new(None);
+/// Failures remembered, with whether the list is filtered by age rating.
+static FAILURES: Mutex<Option<TtlCache<ListKey, bool>>> = Mutex::new(None);
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The kind of a row or folder: one kind, or movies and series together
+/// (each entry carries its own `type`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowKind {
+    One(Kind),
+    Mixed,
+}
+
+impl RowKind {
+    /// `movie`, `series` or `mixed`; anything else is `None`.
+    pub(crate) fn parse(kind: &str) -> Option<RowKind> {
+        match kind {
+            "movie" => Some(RowKind::One(Kind::Movie)),
+            "series" => Some(RowKind::One(Kind::Series)),
+            "mixed" => Some(RowKind::Mixed),
+            _ => None,
+        }
+    }
+
+    /// The catalog's `type` in the manifest: a mixed catalog is announced
+    /// as `movie` (its entries carry their own `type`).
+    pub(crate) fn catalog_type(self) -> &'static str {
+        match self {
+            RowKind::One(kind) => kind.as_stremio(),
+            RowKind::Mixed => "movie",
+        }
+    }
+
+    /// Whether a catalog request of type `kind` is answered (a mixed one
+    /// under either type).
+    pub(crate) fn serves(self, kind: Kind) -> bool {
+        match self {
+            RowKind::One(own) => own == kind,
+            RowKind::Mixed => true,
+        }
+    }
+
+    /// The one kind; `None` when mixed.
+    pub(crate) fn only(self) -> Option<Kind> {
+        match self {
+            RowKind::One(kind) => Some(kind),
+            RowKind::Mixed => None,
+        }
+    }
+}
+
+/// Where the source's titles of a list come from.
+#[derive(Debug, Clone)]
+pub(crate) enum Origin {
+    /// TMDB's pages of `source`, at most `max_pages` of them.
+    Tmdb {
+        kind: Kind,
+        source: Source,
+        max_pages: u32,
+    },
+    /// A list kept at `provider`; only its titles of `kind` (`None`: all).
+    List {
+        provider: ListProvider,
+        id: String,
+        kind: Option<Kind>,
+    },
+}
+
 /// What a list is made of.
 pub(crate) struct Spec<'a> {
-    pub kind: Kind,
-    pub source: Source,
+    pub origin: Origin,
+    /// What every title of the source must pass ([`passes`]; `None`:
+    /// nothing to check). Its `sort` and `limit` play no part here.
+    pub check: Option<Filters>,
     pub lang: &'a str,
     /// Longest list.
     pub max: usize,
@@ -84,6 +173,18 @@ pub(crate) fn forget(id: &str) {
     }
     if let Some(cache) = locked(&FAILURES).as_mut() {
         cache.retain(|key, _| key.0 != id);
+    }
+}
+
+/// Drops every list filtered by age rating (also the last good ones) and
+/// their failures: any of them may hold, or lack, a title whose rating Root
+/// just set or cleared. The next request builds them anew.
+pub(crate) fn forget_age_filtered() {
+    if let Some(cache) = locked(&LISTS).as_mut() {
+        cache.retain(|_, entry| !entry.age_filtered);
+    }
+    if let Some(cache) = locked(&FAILURES).as_mut() {
+        cache.retain(|_, age_filtered| !age_filtered);
     }
 }
 
@@ -202,8 +303,8 @@ fn rebuild_in_background<F, Fut>(
 
 /// A [`Spec`] that owns its parts (for [`rebuild_in_background`]).
 struct OwnedSpec {
-    kind: Kind,
-    source: Source,
+    origin: Origin,
+    check: Option<Filters>,
     lang: String,
     max: usize,
     include: Vec<String>,
@@ -213,8 +314,8 @@ struct OwnedSpec {
 impl OwnedSpec {
     fn of(spec: &Spec<'_>) -> Self {
         OwnedSpec {
-            kind: spec.kind,
-            source: spec.source.clone(),
+            origin: spec.origin.clone(),
+            check: spec.check.clone(),
             lang: spec.lang.to_owned(),
             max: spec.max,
             include: spec.include.to_vec(),
@@ -224,8 +325,8 @@ impl OwnedSpec {
 
     fn spec(&self) -> Spec<'_> {
         Spec {
-            kind: self.kind,
-            source: self.source.clone(),
+            origin: self.origin.clone(),
+            check: self.check.clone(),
             lang: &self.lang,
             max: self.max,
             include: &self.include,
@@ -260,7 +361,7 @@ where
         None => match begin(state, spec, now, start).await {
             Ok(begun) => begun,
             Err(e) => {
-                fail(&key, now, &e);
+                fail(&key, spec, now, &e);
                 return stored;
             }
         },
@@ -278,11 +379,11 @@ where
         && is_new
         && entry.metas.is_empty()
     {
-        fail(&key, now, e);
+        fail(&key, spec, now, e);
         return stored;
     }
     if let Some(e) = &failed {
-        fail(&key, now, e);
+        fail(&key, spec, now, e);
     }
     // A `tmdb:<id>` of a failed lookup may be a `tt...` soon: rebuilt
     // after a minute. (A failure is remembered above; the list as far as it
@@ -297,11 +398,15 @@ where
     Some(entry)
 }
 
-fn fail(key: &ListKey, now: Instant, e: &TmdbError) {
+fn fail(key: &ListKey, spec: &Spec<'_>, now: Instant, e: &TmdbError) {
     tracing::debug!(error = %e, list = %key.0, "Katalog: Liste nicht lesbar");
     locked(&FAILURES)
         .get_or_insert_with(|| TtlCache::new(CACHE_MAX))
-        .insert(key.clone(), (), FAILURE_TTL, now);
+        .insert(key.clone(), age_filtered(spec), FAILURE_TTL, now);
+}
+
+fn age_filtered(spec: &Spec<'_>) -> bool {
+    spec.check.as_ref().is_some_and(|f| f.max_fsk.is_some())
 }
 
 /// A new list with the included titles; `true` when their ids are sure.
@@ -324,14 +429,17 @@ where
         done: false,
         built: now,
         fresh_until: now + FRESH_TTL,
+        age_filtered: age_filtered(spec),
     };
     let conclusive = append(state, spec, &mut entry, included, false).await;
     Ok((entry, conclusive))
 }
 
 /// Appends the source's titles until the list holds `need` titles, ends or
-/// reaches `max`. `Ok(false)`: an id lookup failed. `Err`: TMDB failed;
-/// what was appended before stays.
+/// reaches `max` (a TMDB source also ends after its `max_pages`).
+/// `Ok(false)`: an id lookup failed. `Err`: the source failed; what was
+/// appended before stays, and the chunk that failed is asked again on the
+/// next extension.
 async fn extend(
     state: &AppState,
     spec: &Spec<'_>,
@@ -340,46 +448,150 @@ async fn extend(
 ) -> Result<bool, TmdbError> {
     let mut conclusive = true;
     while !entry.done && entry.metas.len() < need {
-        if entry.next_skip / catalog::TMDB_PAGE_SIZE >= discover::MAX_PAGE {
+        if let Origin::Tmdb { max_pages, .. } = &spec.origin
+            && entry.next_skip / catalog::TMDB_PAGE_SIZE >= *max_pages
+        {
             entry.done = true;
             break;
         }
-        let chunk =
-            match catalog::fetch_items(state, spec.kind, &spec.source, entry.next_skip, spec.lang)
-                .await
-            {
-                Ok(chunk) => chunk,
-                // Past the last page TMDB may answer 404: the list ends there.
-                Err(TmdbError::NotFound) if entry.next_skip > 0 => {
-                    entry.done = true;
-                    break;
-                }
-                Err(e) => return Err(e),
-            };
-        entry.next_skip += PAGE_SIZE;
-        // At most the titles that can still fit (the excluded and included
-        // ones may give way): no id lookups for titles past `max`.
-        let room =
-            spec.max.saturating_sub(entry.metas.len()) + spec.exclude.len() + spec.include.len();
-        let new: Vec<Item> = {
-            let seen = Arc::make_mut(&mut entry.seen_tmdb);
-            chunk
-                .into_iter()
-                .filter(|i| seen.insert(i.tmdb))
-                .take(room)
-                .collect()
+        let Some(chunk) = source_chunk(state, spec, entry.next_skip).await? else {
+            // The source ended.
+            entry.done = true;
+            break;
         };
+        // At most the titles that can still fit (the excluded and included
+        // ones may give way): no id lookups for titles past `max`. Filtered
+        // titles may give way too, so with filters every new title counts.
+        let room = if spec.check.is_some() {
+            usize::MAX
+        } else {
+            spec.max.saturating_sub(entry.metas.len()) + spec.exclude.len() + spec.include.len()
+        };
+        let mut once = HashSet::new();
+        let new: Vec<Item> = chunk
+            .into_iter()
+            .filter(|i| {
+                !entry.seen_tmdb.contains(&(i.kind, i.tmdb)) && once.insert((i.kind, i.tmdb))
+            })
+            .take(room)
+            .collect();
         // Nothing new (an empty chunk, or TMDB repeating itself): the end.
-        if new.is_empty() {
+        // (A chunk of a list may hold none of the row's kind and the list
+        // still go on: it ends when its titles do.)
+        if new.is_empty() && matches!(spec.origin, Origin::Tmdb { .. }) {
             entry.done = true;
             break;
         }
-        conclusive &= append(state, spec, entry, new, true).await;
+        let keys: Vec<(Kind, u64)> = new.iter().map(|i| (i.kind, i.tmdb)).collect();
+        // Filtered before the id lookups: none for titles left out.
+        let kept = match &spec.check {
+            Some(check) => passing(state, check, new).await?,
+            None => new,
+        };
+        conclusive &= append(state, spec, entry, kept, true).await;
+        // Seen, taken or not: not asked for again.
+        Arc::make_mut(&mut entry.seen_tmdb).extend(keys);
+        entry.next_skip += PAGE_SIZE;
     }
     if entry.metas.len() >= spec.max {
         entry.done = true;
     }
     Ok(conclusive)
+}
+
+/// The source's titles from `skip` on: a chunk of [`PAGE_SIZE`] titles
+/// (TMDB's pages, or the list's entries of the row's kind); `None` past the
+/// end of the source.
+async fn source_chunk(
+    state: &AppState,
+    spec: &Spec<'_>,
+    skip: u32,
+) -> Result<Option<Vec<Item>>, TmdbError> {
+    match &spec.origin {
+        Origin::Tmdb { kind, source, .. } => {
+            match catalog::fetch_items(state, *kind, source, skip, spec.lang).await {
+                Ok(chunk) => Ok(Some(chunk)),
+                // Past the last page TMDB may answer 404: the list ends there.
+                Err(TmdbError::NotFound) if skip > 0 => Ok(None),
+                Err(e) => Err(e),
+            }
+        }
+        Origin::List { provider, id, kind } => {
+            let list = crate::lists::fetch(state, *provider, id, Instant::now() + LIST_WAIT)
+                .await
+                .map_err(|e| match e {
+                    ListError::NoAccess => TmdbError::Unauthorized,
+                    ListError::NotFound => TmdbError::NotFound,
+                    ListError::Unreachable => TmdbError::Unreachable,
+                })?;
+            let start = skip as usize;
+            if start >= list.items.len() {
+                return Ok(None);
+            }
+            let entries: Vec<&ListItem> = list.items[start..]
+                .iter()
+                .take(PAGE_SIZE as usize)
+                .filter(|i| kind.is_none_or(|k| i.kind == k))
+                .collect();
+            items_of_list(state, &entries, spec.lang).await.map(Some)
+        }
+    }
+}
+
+/// The titles of list entries, in order: looked up at TMDB by their TMDB
+/// id, else their IMDb id (an entry TMDB does not know is left out). Any
+/// other failure fails them all.
+async fn items_of_list(
+    state: &AppState,
+    entries: &[&ListItem],
+    lang: &str,
+) -> Result<Vec<Item>, TmdbError> {
+    let now = Instant::now();
+    let lookups: Vec<_> = entries
+        .iter()
+        .filter_map(|e| {
+            let id = match (e.tmdb, &e.imdb) {
+                (Some(tmdb), _) => format!("tmdb:{tmdb}"),
+                (None, Some(imdb)) => imdb.clone(),
+                (None, None) => return None,
+            };
+            Some(item_of(state, e.kind, id, lang, now))
+        })
+        .collect();
+    let found: Vec<Result<Option<Item>, TmdbError>> = futures_util::stream::iter(lookups)
+        .buffered(MAX_CONCURRENT)
+        .collect()
+        .await;
+    let mut items = Vec::new();
+    for item in found {
+        items.extend(item?);
+    }
+    Ok(items)
+}
+
+type ItemKey = (Kind, String, String);
+
+static ITEMS: Mutex<Option<TtlCache<ItemKey, Option<Item>>>> = Mutex::new(None);
+
+/// The title a Stremio id (`tt...`, `tmdb:<id>`) names as a catalog entry,
+/// details cached for [`ITEM_TTL`] (only answers; `None`: TMDB does not
+/// know it).
+pub(crate) async fn item_of(
+    state: &AppState,
+    kind: Kind,
+    id: String,
+    lang: &str,
+    now: Instant,
+) -> Result<Option<Item>, TmdbError> {
+    let key = (kind, id, lang.to_owned());
+    if let Some(item) = locked(&ITEMS).as_mut().and_then(|c| c.get(&key, now)) {
+        return Ok(item);
+    }
+    let item = discover::item_of_stremio_id(state, kind, &key.1, lang).await?;
+    locked(&ITEMS)
+        .get_or_insert_with(|| TtlCache::new(ITEM_CACHE_MAX))
+        .insert(key, item.clone(), ITEM_TTL, now);
+    Ok(item)
 }
 
 /// Looks up the ids of `items` and appends the ones that belong in the list
@@ -406,11 +618,246 @@ async fn append(
         if from_source && (excluded(&id) || excluded(&by_tmdb) || listed(&id) || listed(&by_tmdb)) {
             continue;
         }
-        seen_tmdb.insert(item.tmdb);
+        seen_tmdb.insert((item.kind, item.tmdb));
         if !seen_ids.insert(id.clone()) {
             continue;
         }
         metas.push(catalog::meta_preview(item, &id));
     }
     conclusive
+}
+
+/// The titles of `items` that pass the filters `f` ([`passes`]), in order.
+/// `Err` when one of them could not be checked.
+async fn passing(state: &AppState, f: &Filters, items: Vec<Item>) -> Result<Vec<Item>, TmdbError> {
+    let today = crate::central_collections::today(state);
+    let checks: Vec<_> = items
+        .iter()
+        .map(|item| passes(state, f, item, today))
+        .collect();
+    let passed: Vec<Result<bool, TmdbError>> = futures_util::stream::iter(checks)
+        .buffered(MAX_CONCURRENT)
+        .collect()
+        .await;
+    let passed: Vec<bool> = passed.into_iter().collect::<Result<_, _>>()?;
+    Ok(items
+        .into_iter()
+        .zip(passed)
+        .filter_map(|(item, passed)| passed.then_some(item))
+        .collect())
+}
+
+/// What [`passes`] compares; `None` where not known.
+struct Known {
+    rating: Option<f32>,
+    votes: Option<u32>,
+    year: Option<u16>,
+    language: Option<String>,
+    genres: Option<Vec<u32>>,
+}
+
+impl Known {
+    fn of_item(item: &Item) -> Known {
+        Known {
+            rating: item.rating,
+            votes: item.votes,
+            year: item.year.as_deref().and_then(|y| y.parse().ok()),
+            language: item.original_language.clone(),
+            genres: item.genres.clone(),
+        }
+    }
+
+    /// Fills in what the item did not tell from its facts.
+    fn complete(mut self, facts: &title_facts::Facts) -> Known {
+        // TMDB's list answers carry 32-bit ratings: compared as such.
+        self.rating = self.rating.or(facts.rating.map(|r| r as f32));
+        self.votes = self.votes.or(Some(facts.votes));
+        self.year = self.year.or(facts.year);
+        self.language = self.language.or_else(|| facts.original_language.clone());
+        self.genres = self.genres.or_else(|| Some(facts.genres.clone()));
+        self
+    }
+
+    /// Whether a filter is sure to fail: a known value fails it, and with
+    /// `complete` also a missing one.
+    fn fails(&self, f: &Filters, complete: bool) -> bool {
+        fn check<T>(value: &Option<T>, complete: bool, ok: impl FnOnce(&T) -> bool) -> bool {
+            match value {
+                Some(v) => !ok(v),
+                None => complete,
+            }
+        }
+        // 7.1 as a 32-bit number: a rating of 7.1 passes "at least 7.1".
+        f.min_rating
+            .is_some_and(|min| check(&self.rating, complete, |r| *r >= min as f32))
+            || f.min_votes
+                .is_some_and(|min| check(&self.votes, complete, |v| *v >= min))
+            || f.year_from
+                .is_some_and(|from| check(&self.year, complete, |y| *y >= from))
+            || f.year_to
+                .is_some_and(|to| check(&self.year, complete, |y| *y <= to))
+            || f.language
+                .as_ref()
+                .is_some_and(|l| check(&self.language, complete, |own| own == l))
+            || (!f.genres_in.is_empty()
+                && check(&self.genres, complete, |g| {
+                    g.iter().any(|g| f.genres_in.contains(g))
+                }))
+            || (!f.genres_out.is_empty()
+                && check(&self.genres, complete, |g| {
+                    !g.iter().any(|g| f.genres_out.contains(g))
+                }))
+    }
+}
+
+/// Whether a source's title passes the filters `f`: first by what TMDB's
+/// answer told (poster, rating, votes, year, language, genres); then, when
+/// still needed, by the title's facts ([`title_facts::facts`]: the release
+/// of a movie and what the answer lacked); last by the age rating
+/// ([`title_facts::fsk`]; a title without any known rating never passes an
+/// age filter). `Err`: TMDB could not tell.
+async fn passes(
+    state: &AppState,
+    f: &Filters,
+    item: &Item,
+    today: jiff::civil::Date,
+) -> Result<bool, TmdbError> {
+    if f.hide_without_poster && item.poster.is_none() {
+        return Ok(false);
+    }
+    let known = Known::of_item(item);
+    if known.fails(f, false) {
+        return Ok(false);
+    }
+    let release = item.kind == Kind::Movie && f.release != ReleaseStatus::Any;
+    let missing = (f.min_rating.is_some() && known.rating.is_none())
+        || (f.min_votes.is_some() && known.votes.is_none())
+        || ((f.year_from.is_some() || f.year_to.is_some()) && known.year.is_none())
+        || (f.language.is_some() && known.language.is_none())
+        || ((!f.genres_in.is_empty() || !f.genres_out.is_empty()) && known.genres.is_none());
+    if release || missing {
+        let facts = match title_facts::facts(state, item.kind, item.tmdb).await {
+            Ok(facts) => facts,
+            // A title TMDB does not know passes no filter.
+            Err(TmdbError::NotFound) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        if known.complete(&facts).fails(f, true) {
+            return Ok(false);
+        }
+        if release
+            && !title_facts::release_matches(f.release, title_facts::release_status(&facts, today))
+        {
+            return Ok(false);
+        }
+    }
+    if let Some(max) = f.max_fsk {
+        // By TMDB id: the rating resolves the IMDb id itself (Wikidata).
+        let id = format!("tmdb:{}", item.tmdb);
+        let fsk = title_facts::fsk(state, item.kind, &id, item.tmdb).await;
+        if !fsk.is_some_and(|fsk| fsk <= max) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The filters of a row or folder whose source is a list kept elsewhere,
+/// all checked per title (`None`: nothing to check).
+pub(crate) fn list_check(filters: &Filters) -> Option<Filters> {
+    Some(Filters {
+        sort: Sort::Source,
+        limit: None,
+        ..filters.clone()
+    })
+    .filter(|f| !f.is_empty())
+}
+
+/// The filters of a row or folder whose source is TMDB's `source`: what
+/// TMDB's discover query can filter goes into the query (a list such as
+/// trending cannot filter anything), the rest is returned to be checked per
+/// title ([`passes`]; the age rating always is, as TMDB's certification
+/// filter knows the German rating of TMDB only). `None`: nothing can match
+/// (the filters contradict the template's own year or language).
+pub(crate) fn push_filters(kind: Kind, source: &mut Source, filters: &Filters) -> Option<Filters> {
+    let mut rest = Filters {
+        sort: Sort::Source,
+        limit: None,
+        ..filters.clone()
+    };
+    // Series have no release filter.
+    if kind == Kind::Series {
+        rest.release = ReleaseStatus::Any;
+    }
+    let Source::Discover(query) = source else {
+        return Some(rest);
+    };
+    push_into(kind, query, &mut rest, filters.sort)?;
+    Some(rest)
+}
+
+fn push_into(kind: Kind, query: &mut DiscoverQuery, rest: &mut Filters, sort: Sort) -> Option<()> {
+    if kind == Kind::Movie {
+        match rest.release {
+            ReleaseStatus::Any => {}
+            ReleaseStatus::Released => {
+                query.release_types = vec![4, 5, 6];
+                rest.release = ReleaseStatus::Any;
+            }
+            ReleaseStatus::ReleasedOrCinema => {
+                query.release_types = vec![2, 3, 4, 5, 6];
+                rest.release = ReleaseStatus::Any;
+            }
+            // TMDB can narrow it to a recent cinema start; "not out yet
+            // otherwise" is checked per title.
+            ReleaseStatus::CinemaOnly => {
+                query.release_types = vec![2, 3];
+                query.release_within_days = Some(title_facts::CINEMA_RUN_DAYS);
+            }
+        }
+        query.max_certification = rest.max_fsk;
+    }
+    if let Some(min) = rest.min_rating.take() {
+        query.min_rating = Some(min);
+    }
+    if let Some(min) = rest.min_votes.take() {
+        query.min_votes = Some(min);
+    }
+    if let Some(from) = rest.year_from.take() {
+        query.year_from = Some(query.year_from.map_or(from, |y| y.max(from)));
+    }
+    if let Some(to) = rest.year_to.take() {
+        query.year_to = Some(query.year_to.map_or(to, |y| y.min(to)));
+    }
+    if let (Some(from), Some(to)) = (query.year_from, query.year_to)
+        && from > to
+    {
+        return None;
+    }
+    if let Some(wanted) = rest.language.take() {
+        match query.language.as_deref().filter(|l| !l.is_empty()) {
+            Some(own) if own != wanted => return None,
+            _ => query.language = Some(wanted),
+        }
+    }
+    query.without_genres = std::mem::take(&mut rest.genres_out);
+    // Wanted genres are alternatives: as such only into a query without
+    // genres of its own (one wanted genre also next to them).
+    if query.genres.is_empty() {
+        query.genres = std::mem::take(&mut rest.genres_in);
+        query.any_genre = true;
+    } else if rest.genres_in.len() == 1 {
+        query.genres.append(&mut rest.genres_in);
+    }
+    let by = match (sort, kind) {
+        (Sort::Source, _) => None,
+        (Sort::Popularity, _) => Some("popularity.desc"),
+        (Sort::Rating, _) => Some("vote_average.desc"),
+        (Sort::ReleaseDate, Kind::Movie) => Some("primary_release_date.desc"),
+        (Sort::ReleaseDate, Kind::Series) => Some("first_air_date.desc"),
+    };
+    if let Some(by) = by {
+        query.sort = by.to_owned();
+    }
+    Some(())
 }

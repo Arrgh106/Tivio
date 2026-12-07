@@ -3,6 +3,13 @@
 //! home-screen rows (`tivio.catalog_rows`, catalog id `tivio-row-<id>`:
 //! pages of 100, optionally filtered by the `genre` extra).
 //!
+//! A row's source is a TMDB template or a list kept elsewhere
+//! ([`home_source::Source`]), narrowed by its filters
+//! ([`home_source::Filters`]): a TMDB discover query takes what it can as
+//! query parameters, the rest is checked per title (see
+//! [`crate::catalog_list::push_filters`]). A row of kind `mixed` (a list
+//! only) holds movies and series, each entry with its own `type`.
+//!
 //! Titles are named by their IMDb id (`tt...`) where TMDB knows it, else by
 //! `tmdb:<id>`. Search answers are kept for [`SEARCH_TTL`] (answers only; a
 //! TMDB failure is an empty list and is not remembered, nor is an answer
@@ -25,6 +32,7 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
 use crate::AppState;
+use crate::catalog_list::{FILTERED_MAX_PAGES, Origin, RowKind};
 use crate::home_source;
 use crate::tmdb::TtlCache;
 use crate::tmdb_discover::{self as discover, DiscoverQuery, Item, Kind, Source};
@@ -52,7 +60,7 @@ static SEARCHES: Mutex<Option<TtlCache<SearchKey, Value>>> = Mutex::new(None);
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct CatalogRow {
     pub id: String,
-    /// `movie` or `series`.
+    /// `movie`, `series` or `mixed` (a list's movies and series).
     pub kind: String,
     pub template: String,
     pub params: Value,
@@ -68,12 +76,14 @@ pub struct CatalogRow {
 }
 
 impl CatalogRow {
-    fn kind(&self) -> Option<Kind> {
-        match self.kind.as_str() {
-            "movie" => Some(Kind::Movie),
-            "series" => Some(Kind::Series),
-            _ => None,
-        }
+    fn kind(&self) -> Option<RowKind> {
+        RowKind::parse(&self.kind)
+    }
+
+    /// Whether the row answers a catalog request of type `kind` (a mixed
+    /// row answers either).
+    pub fn serves(&self, kind: Kind) -> bool {
+        self.kind().is_some_and(|k| k.serves(kind))
     }
 
     /// The row's catalog id in the manifest.
@@ -117,6 +127,13 @@ pub fn forget_row(id: &str) {
     crate::catalog_list::forget(id);
 }
 
+/// Drops the cached lists (also the last good ones) of every row and folder
+/// filtered by age rating: called when Root sets or clears a title's rating,
+/// which may move it into or out of any of them.
+pub fn forget_age_filtered() {
+    crate::catalog_list::forget_age_filtered();
+}
+
 /// The manifest's catalogs: the enabled rows in `position` order (with the
 /// genre names of TMDB as options: the current ones when TMDB answers
 /// within [`GENRES_WAIT`], else the last known ones, else none), the
@@ -134,7 +151,7 @@ pub async fn manifest_catalogs(state: &AppState, lang: &str) -> Vec<Value> {
     // `discover::genre_names_within`).
     let wanted = |kind: Kind| {
         rows.iter()
-            .any(|r| r.enabled && r.kind() == Some(kind) && takes_genre(&r.template))
+            .any(|r| r.enabled && r.kind() == Some(RowKind::One(kind)) && takes_genre(&r.template))
     };
     let names_of = |kind: Kind| async move {
         if wanted(kind) {
@@ -148,11 +165,11 @@ pub async fn manifest_catalogs(state: &AppState, lang: &str) -> Vec<Value> {
         HashMap::from([("movie", movie), ("series", series)]);
     let mut catalogs = Vec::new();
     for row in rows.iter().filter(|r| r.enabled) {
-        if row.kind().is_none() {
+        let Some(kind) = row.kind() else {
             continue;
-        }
+        };
         let mut extra = vec![json!({"name": "skip"})];
-        if takes_genre(&row.template) {
+        if kind.only().is_some() && takes_genre(&row.template) {
             let mut genre = json!({"name": "genre"});
             if let Some(Some(names)) = genre_names.get(row.kind.as_str()) {
                 genre["options"] = json!(names);
@@ -160,7 +177,7 @@ pub async fn manifest_catalogs(state: &AppState, lang: &str) -> Vec<Value> {
             extra.push(genre);
         }
         catalogs.push(json!({
-            "type": row.kind,
+            "type": kind.catalog_type(),
             "id": row.catalog_id(),
             "name": row.name,
             "extra": extra,
@@ -261,7 +278,8 @@ pub async fn page(
 /// [`page`] at the time `now`: exactly `[skip, skip + 100)` of the row's
 /// list (see [`crate::catalog_list`]), empty past its end. A genre that is
 /// not one of TMDB's (or while no genre list is known) gives the empty list
-/// without asking for titles and without a cache entry.
+/// without asking for titles and without a cache entry; so do filters no
+/// title can pass and a source or filters that cannot be read.
 pub async fn page_at(
     state: &AppState,
     row: &CatalogRow,
@@ -271,13 +289,54 @@ pub async fn page_at(
     now: Instant,
 ) -> Value {
     let skip = skip as usize;
-    let Some(kind) = row.kind() else {
+    let Some(row_kind) = row.kind() else {
         return empty();
     };
     // Past the longest list: nothing to ask for.
     if skip >= MAX_ROW_TITLES {
         return empty();
     }
+    let (source, filters) = match (row.home_source(), row.home_filters()) {
+        (Ok(source), Ok(filters)) => (source, filters),
+        _ => {
+            tracing::warn!(row = %row.id, "Katalog: Quelle oder Filter der Reihe nicht lesbar");
+            return empty();
+        }
+    };
+    let max = filters
+        .limit
+        .map_or(MAX_ROW_TITLES, |l| (l as usize).min(MAX_ROW_TITLES));
+    if let home_source::Source::List { provider, id, .. } = &source {
+        let key: crate::catalog_list::ListKey = (
+            row.id.clone(),
+            row.kind.clone(),
+            row.template.clone(),
+            json!([source.to_json(), filters.to_json()]).to_string(),
+            0,
+            String::new(),
+            lang.to_owned(),
+        );
+        let spec = crate::catalog_list::Spec {
+            origin: Origin::List {
+                provider: *provider,
+                id: id.clone(),
+                kind: row_kind.only(),
+            },
+            check: crate::catalog_list::list_check(&filters),
+            lang,
+            max,
+            include: &[],
+            exclude: &[],
+        };
+        return crate::catalog_list::page(state, key, &spec, skip, now, || async {
+            Ok(Vec::new())
+        })
+        .await;
+    }
+    // A TMDB source names one kind.
+    let RowKind::One(kind) = row_kind else {
+        return empty();
+    };
     let genre = genre
         .map(str::trim)
         .filter(|g| !g.is_empty() && takes_genre(&row.template));
@@ -297,23 +356,40 @@ pub async fn page_at(
             }
         }
     };
-    let Some(source) = source_of(row, genre_id) else {
+    let Some(mut source) = source_of(row, genre_id) else {
         return empty();
+    };
+    let (check, max_pages, params) = if filters.is_empty() {
+        (None, discover::MAX_PAGE, row.params.to_string())
+    } else {
+        let Some(rest) = crate::catalog_list::push_filters(kind, &mut source, &filters) else {
+            // The filters contradict the template: nothing matches.
+            return empty();
+        };
+        (
+            Some(rest).filter(|r| !r.is_empty()),
+            FILTERED_MAX_PAGES,
+            json!([row.params, filters.to_json()]).to_string(),
+        )
     };
     let key: crate::catalog_list::ListKey = (
         row.id.clone(),
         row.kind.clone(),
         row.template.clone(),
-        row.params.to_string(),
+        params,
         0,
         genre_id.map(|g| g.to_string()).unwrap_or_default(),
         lang.to_owned(),
     );
     let spec = crate::catalog_list::Spec {
-        kind,
-        source,
+        origin: Origin::Tmdb {
+            kind,
+            source,
+            max_pages,
+        },
+        check,
         lang,
-        max: MAX_ROW_TITLES,
+        max,
         include: &[],
         exclude: &[],
     };

@@ -750,7 +750,7 @@ const TODAY: Date = date(2026, 12, 7);
 
 #[test]
 fn release_status_matrix() {
-    let cases: [(&[Dated], ReleaseState); 12] = [
+    let cases: [(&[Dated], ReleaseState); 14] = [
         (&[("DE", 1, "2026-01-01")], ReleaseState::Upcoming),
         (&[("DE", 3, "2027-01-01")], ReleaseState::Upcoming),
         (&[("DE", 4, "2027-01-01")], ReleaseState::Upcoming),
@@ -769,6 +769,16 @@ fn release_status_matrix() {
         // Cinema run ended (CINEMA_RUN_DAYS = 365) without any other date.
         (&[("DE", 3, "2025-12-07")], ReleaseState::Released),
         (&[("DE", 3, "2025-12-08")], ReleaseState::Cinema),
+        // A re-release still to come does not reopen an ended run.
+        (
+            &[("DE", 3, "2020-01-01"), ("DE", 3, "2027-03-01")],
+            ReleaseState::Released,
+        ),
+        // Nor prolong a running one: the last start on or before today.
+        (
+            &[("DE", 3, "2026-11-01"), ("DE", 3, "2027-03-01")],
+            ReleaseState::Cinema,
+        ),
         // The last cinema start counts (a wide start after a limited one).
         (
             &[("DE", 2, "2025-01-01"), ("DE", 3, "2026-06-01")],

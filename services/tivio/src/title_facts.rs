@@ -481,7 +481,8 @@ fn dates_of(facts: &Facts, kinds: &[u8]) -> Vec<Date> {
 /// ([`dates_of`]: Germany, else the USA, else any): digital (4), disc (5)
 /// or TV (6) on or before `today` is released; else a cinema start (2, 3)
 /// on or before `today` is cinema, or released when the last cinema start
-/// is [`CINEMA_RUN_DAYS`] days or more ago (the run has ended). Premieres (1)
+/// on or before `today` is [`CINEMA_RUN_DAYS`] days or more ago (the run has
+/// ended; a future re-release does not count). Premieres (1)
 /// do not count. Without any such date the year decides: before last year
 /// released, else upcoming.
 pub fn release_status(facts: &Facts, today: Date) -> ReleaseState {
@@ -490,10 +491,12 @@ pub fn release_status(facts: &Facts, today: Date) -> ReleaseState {
         return ReleaseState::Released;
     }
     let cinema = dates_of(facts, &[2, 3]);
-    if let Some(last) = cinema.iter().max() {
-        if !cinema.iter().any(|d| *d <= today) {
+    if !cinema.is_empty() {
+        // The last start on or before today: a re-release still to come
+        // does not reopen (or prolong) a run.
+        let Some(last) = cinema.iter().filter(|d| **d <= today).max() else {
             return ReleaseState::Upcoming;
-        }
+        };
         let run_end = last
             .checked_add(jiff::Span::new().days(CINEMA_RUN_DAYS))
             .unwrap_or(Date::MAX);

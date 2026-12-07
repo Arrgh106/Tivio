@@ -353,7 +353,7 @@ async fn catalog(State(state): State<AppState>, params: axum::extract::RawPathPa
         };
         let Some(row) = rows
             .iter()
-            .find(|r| r.id == row_id && r.enabled && r.kind == kind.as_stremio())
+            .find(|r| r.id == row_id && r.enabled && r.serves(kind))
         else {
             return Json(crate::catalog::empty()).into_response();
         };

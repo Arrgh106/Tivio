@@ -103,6 +103,7 @@ async fn discover_passes_filters() {
         language: Some("ko".into()),
         providers: vec![8, 9],
         sort: "vote_average.desc".into(),
+        ..Default::default()
     };
     let items = discover::list(&state, Kind::Series, &Source::Discover(query), 1, "de-DE")
         .await
@@ -342,6 +343,9 @@ async fn stremio_ids_keep_order() {
             year: None,
             overview: None,
             rating: None,
+            votes: None,
+            genres: None,
+            original_language: None,
         })
         .collect();
     assert_eq!(
@@ -574,6 +578,9 @@ async fn stremio_ids_checked_reports_failed_lookups() {
         year: None,
         overview: None,
         rating: None,
+        votes: None,
+        genres: None,
+        original_language: None,
     };
     assert_eq!(
         discover::stremio_ids_checked(&state, &[item(880_040), item(880_041)]).await,
