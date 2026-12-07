@@ -30,6 +30,7 @@ https://tivio.example.com/.well-known/tivio
   "service": "tivio",
   "self_hosted": true,
   "backend_url": "https://tivio.example.com",
+  "addon_origin": "https://tivio.example.com",
   "publishable_key": "<PUBLIC_CLIENT_KEY>",
   "capabilities": {
     "email_password_auth": true,
@@ -38,7 +39,11 @@ https://tivio.example.com/.well-known/tivio
 }
 ```
 
-The endpoint needs no sign-in and returns no secrets.
+The endpoint needs no sign-in and returns no secrets. `addon_origin` is the
+origin (scheme, host, port) of Tivio's add-on, that is of
+`TIVIO_PUBLIC_URL`; in the All-in-One installation it equals `backend_url`.
+The apps treat an add-on as Tivio's only when its addresses have this
+origin.
 
 Use the public HTTPS address for phones and TVs. A `localhost` address only
 works on the server itself or through an SSH tunnel.
@@ -58,6 +63,43 @@ from the internet: GoTrue refuses them whenever `DISABLE_SIGNUP=true`, so you
 would need `DISABLE_SIGNUP=false` and `ENABLE_ANONYMOUS_USERS=true`. That
 opens public sign-up again and lets anyone create empty anonymous accounts.
 :::
+
+## Sign in with a code
+
+Instead of typing e-mail and password into the app, a device can sign in
+with a code you confirm in the browser:
+
+- **Mobile app** (phone, tablet): the app shows a six-character code and
+  opens `<backend_url>/link?code=<code>` in the browser (function
+  `start_device_login_session` with `p_redirect_base_url =
+  "<backend_url>/link"`).
+- **TV app**: the app shows a code or QR code for
+  `<backend_url>/tv-login?code=<code>` (function `start_tv_login_session`,
+  whose address must contain `/tv-login`).
+
+Both addresses lead to the confirmation page of the web UI
+(`/manage/verbinden`, `/manage/verbinden/tv`). If you are not signed in
+there, you sign in with your Tivio account first and come back with the
+code. The page shows the code and (for the mobile app) the device; **Allow
+sign-in** signs the device in to your account, **Cancel** lets the code
+expire (after five minutes). Without a code in the address you can type it
+there.
+
+Root cannot sign in devices: Root manages Tivio but is not an app account.
+The page offers Root to sign out and sign in with an account.
+
+After five wrong codes in five minutes your account takes no codes of the
+mobile app for five minutes.
+
+## Terms and privacy
+
+The apps link `<backend_url>/terms` (at sign-up) and `<backend_url>/privacy`
+(under Settings → About). Tivio redirects both to the pages you set with
+`TIVIO_TERMS_URL` and `TIVIO_PRIVACY_URL` (see
+[Configuration](/Tivio/reference/configuration/#tivio)). Without a setting
+they are the templates [Terms of use](/Tivio/terms/) and
+[Privacy](/Tivio/privacy/) of this documentation; adapt them and publish
+your own pages.
 
 ## After signing in
 

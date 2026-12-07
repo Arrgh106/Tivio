@@ -306,7 +306,7 @@ Immer **200**:
 
 ```json
 {"subtitles": [
-  {"id": "1952466", "lang": "ger", "url": "https://subs5.strem.io/…"},
+  {"id": "1952466", "lang": "deu", "url": "https://subs5.strem.io/…"},
   {"id": "1823311", "lang": "eng", "url": "https://subs5.strem.io/…"}
 ]}
 ```
@@ -316,7 +316,12 @@ Immer **200**:
   App lädt die Datei dort, nicht bei Tivio.
 - Nur Roots Sprachen (Integrationen → Einstellungen → OpenSubtitles; Vorgabe Deutsch und
   Englisch), höchstens 10 je Sprache, in der Reihenfolge von Roots Sprachen.
-  `lang` ist der Code des Upstreams (ISO 639-2, etwa `ger`, `eng`).
+  `lang` ist der Code, den der Upstream liefert, **unverändert** (ISO 639-2):
+  für Deutsch derzeit `deu`, möglich ist auch `ger`; für Englisch `eng`. Tivio
+  nimmt für eine Sprache Roots beide ISO-639-2-Formen (bibliografisch und
+  terminologisch, etwa `ger`/`deu`, `fre`/`fra`) und den ISO-639-1-Code (`de`)
+  an und schreibt keinen davon um. Die App versteht deshalb jede dieser
+  Formen.
 - Kennungen: `tt…` und `tt…:S:E` gehen unverändert weiter. Tivios eigene
   übersetzt Tivio: einen Film `tmdb:<id>` in seine IMDb-ID;
   `<Serie>:tvdb:<id>` in `tt…:S:E` mit TVDBs Ausstrahlungsnummern (braucht den
@@ -347,7 +352,14 @@ Solange **Infos liefern** an ist, ist Tivios Add-on das einzige:
 
 **Erkennung:** Die App behandelt das Konto als „nur Tivio“, wenn die
 Add-on-Liste nur die verwaltete Tivio-Zeile enthält **und** deren Manifest
-`behaviorHints.tivio.only_tivio = true` meldet. Dann blendet sie die
+`behaviorHints.tivio.only_tivio = true` meldet. Die Tivio-Zeile erkennt sie
+an der Manifest-ID `org.tivio.sources` **und** daran, dass Manifest- und
+Transport-URL den Ursprung (Schema, Host, Port) haben, den die Discovery als
+`addon_origin` nennt (siehe
+[Apps verbinden](/Tivio/de/guides/connect-apps/#einen-selbst-gehosteten-server-nutzen));
+fehlt `addon_origin` (älterer Server), ist es der Ursprung von `backend_url`.
+In der All-in-One-Installation sind beide gleich. `managed_by` muss die App
+nicht lesen. Dann blendet sie die
 Add-on-Verwaltung aus (installieren, entfernen, sortieren,
 Katalog-Einstellungen von Add-ons) und bietet keine anderen Add-ons an. Bei
 `only_tivio = false` verhält sich die App wie bisher.
@@ -424,19 +436,42 @@ bei Filmen und TMDB-Listen, „Daten von TheTVDB.com“ bei TVDB-Listen. Katalog
 und Suchtreffer tragen keinen Hinweis; dafür genügt ein TMDB-Hinweis auf der
 Info-Seite der App.
 
+## Entscheidungen des Betreibers (mobile App)
+
+Die mobile Tivio-App weicht in drei Punkten bewusst von diesem Vertrag ab;
+der Betreiber hat es so entschieden:
+
+1. **Quellenhinweis:** „Daten von TMDB“ und „Daten von TheTVDB.com“ (mit Logo
+   und Link) stehen nur unter **Einstellungen → Lizenzen & Hinweise**, nicht
+   auf den Film- und Serienseiten. `attribution` und `attribution_url`
+   liefert Tivio trotzdem weiter. TMDBs API-Bedingungen verlangen den
+   Hinweis mit Logo in einem Bereich wie „Über“ oder „Credits“; das erfüllt
+   die Seite. TheTVDB verlangt einen sichtbaren Hinweis mit Link auf
+   TheTVDB.com; ob ein Hinweis nur in den Einstellungen dafür reicht, prüft
+   der Betreiber anhand der aktuellen Lizenzbedingungen von TheTVDB (keine
+   Rechtsberatung).
+2. **`available: false`** markiert die App bei Filmen und Folgen nicht.
+   Darauf deutet nur der Anfrage-Eintrag in der Streamliste hin.
+3. **Startseite:** Tivio-Reihen und Tivio-Sammlungen stehen immer in Roots
+   Reihenfolge, die Sammlungen als fester Block oben. Nutzer können sie in der
+   App weder ausblenden noch verschieben.
+
 ## Prüfliste für die App
 
 1. Das Manifest beim Start und bei der Rückkehr in den Vordergrund lesen; die
    Startseite aus `catalogs` in deren Reihenfolge aufbauen.
-2. Reihen und Ordner mit `skip` = Anzahl der schon gezeigten Titel blättern;
-   bei einer Seite mit weniger als 100 Titeln aufhören. `genre` nur senden, wo
+2. Reihen und Ordner mit `skip` = Anzahl der bisher **gelieferten** Titel
+   blättern (Position in Tivios Liste, nicht die Zahl der gezeigten: blendet
+   die App Titel aus, etwa unveröffentlichte, würden sich die Seiten sonst
+   überlappen); bei einer Seite mit weniger als 100 Titeln aufhören. `genre` nur senden, wo
    angeboten. Die Suche nicht blättern.
 3. Jeden Titel zuerst mit Tivios `meta` öffnen; `videos[].id` für alles
    nehmen.
 4. TVDB- und TMDB-Folgenlisten an `order` unterscheiden; bei `order: "tmdb"`
    kein Trakt per TVDB-ID.
 5. `rating` als TMDB zeigen, `available` wie geliefert, und den
-   Quellenhinweis.
+   Quellenhinweis (zu beidem siehe
+   [Entscheidungen des Betreibers](#entscheidungen-des-betreibers-mobile-app)).
 6. `tivio-`-Sammlungen unverändert und schreibgeschützt halten.
 7. Mit `only_tivio` die Add-on-Verwaltung ausblenden; „Add-ons von Profil 1
    nutzen“ immer ausblenden.

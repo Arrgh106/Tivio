@@ -296,7 +296,7 @@ Rules for the app:
 
 ```json
 {"subtitles": [
-  {"id": "1952466", "lang": "ger", "url": "https://subs5.strem.io/…"},
+  {"id": "1952466", "lang": "deu", "url": "https://subs5.strem.io/…"},
   {"id": "1823311", "lang": "eng", "url": "https://subs5.strem.io/…"}
 ]}
 ```
@@ -306,7 +306,12 @@ Rules for the app:
   file from there, not from Tivio.
 - Only Root's languages (Integrations → Settings → OpenSubtitles; default German and
   English), at most 10 per language, in the order of Root's languages.
-  `lang` is the upstream's code (ISO 639-2, such as `ger`, `eng`).
+  `lang` is the code the upstream delivers, **unchanged** (ISO 639-2): for
+  German currently `deu`, `ger` is possible too; for English `eng`. For a
+  language of Root's, Tivio accepts both ISO 639-2 forms (bibliographic and
+  terminological, such as `ger`/`deu`, `fre`/`fra`) and the ISO 639-1 code
+  (`de`) and rewrites none of them. The app therefore understands each of
+  these forms.
 - Ids: `tt…` and `tt…:S:E` go up as they are. Tivio translates its own ids:
   a movie `tmdb:<id>` to its IMDb id; `<series>:tvdb:<id>` to `tt…:S:E` in
   TVDB's aired numbers (needs the TVDB access); `<series>:tmdb:<id>` to
@@ -335,7 +340,13 @@ While **Serve info** is on, Tivio's add-on is the only one:
 
 **Detection:** the app treats the account as “only Tivio” when the add-on
 list holds only the managed Tivio row **and** its manifest has
-`behaviorHints.tivio.only_tivio = true`. Then it hides the add-on management
+`behaviorHints.tivio.only_tivio = true`. It recognises the Tivio row by the
+manifest id `org.tivio.sources` **and** by manifest and transport URL having
+the origin (scheme, host, port) the discovery names as `addon_origin` (see
+[Connect the apps](/Tivio/guides/connect-apps/#use-a-self-hosted-server));
+without `addon_origin` (an older server) it is the origin of `backend_url`.
+In the All-in-One installation both are the same. The app need not read
+`managed_by`. Then it hides the add-on management
 (install, remove, reorder, catalog settings of add-ons) and does not offer
 other add-ons. When `only_tivio` is `false` the app behaves as before.
 
@@ -407,18 +418,40 @@ movies and TMDB lists, “Daten von TheTVDB.com” for TVDB lists. Catalog and
 search entries carry no attribution; a TMDB note in the app's about page
 covers them.
 
+## Operator decisions (mobile app)
+
+The mobile Tivio app deliberately departs from this contract in three
+points; the operator decided so:
+
+1. **Attribution:** “Daten von TMDB” and “Daten von TheTVDB.com” (with logo
+   and link) are shown only under **Settings → Licences & notices**, not on
+   the movie and series pages. Tivio still delivers `attribution` and
+   `attribution_url`. TMDB's API terms ask for the notice with logo in an
+   “About” or “Credits” type section, which that page is. TheTVDB asks for a
+   visible notice with a link to TheTVDB.com; whether a notice in the
+   settings alone is enough is for the operator to check against TheTVDB's
+   current licence terms (no legal advice).
+2. **`available: false`** is not marked on movies and episodes. Only the
+   request entry in the stream list hints at it.
+3. **Home screen:** Tivio rows and Tivio collections always appear in Root's
+   order, the collections as a fixed block at the top. Users can neither
+   hide nor move them in the app.
+
 ## Checklist for the app
 
 1. Read the manifest at start and on return to the foreground; build the
    home screen from `catalogs` in their order.
-2. Page rows and folders with `skip` = number of titles already shown; stop
-   at a page shorter than 100. Send `genre` only where offered. Do not page
+2. Page rows and folders with `skip` = number of titles **delivered** so far
+   (the position in Tivio's list, not the number shown: if the app hides
+   titles, such as unreleased ones, pages would overlap otherwise); stop at a
+   page shorter than 100. Send `genre` only where offered. Do not page
    search.
 3. Open every title with Tivio's `meta` first; use `videos[].id` for
    everything.
 4. Tell TVDB and TMDB series lists apart by `order`; no Trakt by TVDB id for
    `order: "tmdb"`.
-5. Show `rating` as TMDB, `available` as given, and the attribution.
+5. Show `rating` as TMDB, `available` as given, and the attribution (for
+   both see [Operator decisions](#operator-decisions-mobile-app)).
 6. Keep `tivio-` collections verbatim and read-only.
 7. With `only_tivio`, hide the add-on management; always hide
    “use the add-ons of profile 1”.

@@ -67,6 +67,11 @@ export default defineConfig({
 					translations: { de: 'Referenz' },
 					items: ['reference/configuration', 'reference/architecture', 'reference/security', 'reference/app-contract-series', 'reference/app-contract-teil-c'],
 				},
+				{
+					label: 'Legal',
+					translations: { de: 'Rechtliches' },
+					items: ['terms', 'privacy'],
+				},
 			],
 		}),
 	],
