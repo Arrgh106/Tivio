@@ -144,8 +144,15 @@ the order or the sender.
   mapping is unclear or TMDB fails, there is **no** Xtream stream (no stream
   beats a wrong one); aired numbers are used only when no TMDB mapping is
   possible at all.
-- Stream pages by video id keep the **request** entries (Sonarr) with aired
-  numbers; for episodes that exist only in DVD or absolute order there are none.
+- Stream pages by video id keep the **request** entries (Sonarr): the request
+  itself uses the aired numbers (Sonarr counts that way), the labels
+  (“Request episode 2”, “Request season 1”, also the `label` of the request
+  status) name the numbers of the order `meta` shows the series in. Example
+  SG-1 in DVD order: DVD S1E2 (aired S1E3) is “Request episode 2” /
+  “Request season 1”; the TVDB special aired S0E7, shown as DVD S10E21, is
+  “Request episode 21” / “Request season 10” and requests S0E7 or season 0
+  from Sonarr. For episodes that exist only in DVD or absolute order there
+  are none.
 - **Old:** `tt…:S:E` stays as before and always means the aired order. It is
   not reinterpreted.
 - Not valid: `tvdb:<series>` without `:tvdb:<episode>`. (`tmdb:…:tvdb:…` is

@@ -35,6 +35,11 @@ pub struct EntryContext<'a> {
     pub season: Option<u32>,
     /// The opened episode's number; `None` for a movie.
     pub episode: Option<u32>,
+    /// Season and episode as the app shows them, when they differ from
+    /// `season`/`episode` (a series in DVD or absolute order: the request
+    /// keeps the aired numbers Sonarr counts in, the labels name the shown
+    /// ones). `None`: the labels name `season`/`episode`.
+    pub shown: Option<(u32, u32)>,
     /// The title's name, if TMDB told it.
     pub title_name: Option<&'a str>,
     /// Unix seconds (issue time of the links).
@@ -74,6 +79,14 @@ fn target(ctx: &EntryContext, kind: RequestKind) -> RequestTarget {
             RequestKind::Episode => ctx.episode,
             _ => None,
         },
+        ls: match kind {
+            RequestKind::Movie => None,
+            _ => label_numbers(ctx).map(|(s, _)| s),
+        },
+        le: match kind {
+            RequestKind::Episode => label_numbers(ctx).map(|(_, e)| e),
+            _ => None,
+        },
         u: ctx.profile.user_id,
         p: ctx.profile.profile_index,
         l: lang_code(ctx.lang).to_owned(),
@@ -92,7 +105,11 @@ fn entry(
         RequestKind::Status => status_blob.to_owned(),
         _ => seal_request(ctx.secret, ctx.key, &target(ctx, kind)),
     };
-    let label = label(ctx.lang, kind, status, ctx.season, ctx.episode);
+    let (season, episode) = match label_numbers(ctx) {
+        Some((s, e)) => (Some(s), Some(e)),
+        None => (ctx.season, ctx.episode),
+    };
+    let label = label(ctx.lang, kind, status, season, episode);
     let title = match ctx.title_name {
         Some(name) => format!("{label}\n{name}"),
         None => label.clone(),
@@ -112,6 +129,13 @@ fn entry(
         "url": request_link(ctx.public_url, ctx.key, &blob),
         "behaviorHints": { "tivioRequest": marker },
     })
+}
+
+/// The shown numbers when they differ from the requested ones
+/// ([`EntryContext::shown`]).
+fn label_numbers(ctx: &EntryContext) -> Option<(u32, u32)> {
+    ctx.shown
+        .filter(|&shown| ctx.season.is_some() && Some(shown) != ctx.season.zip(ctx.episode))
 }
 
 /// The `kind` of the marker: a status entry is about the movie or the
@@ -234,6 +258,7 @@ mod tests {
             tmdb: if season.is_some() { 1399 } else { 603 },
             season,
             episode: season.map(|_| 2),
+            shown: None,
             title_name,
             now: NOW,
         }
@@ -328,6 +353,58 @@ mod tests {
             list.iter()
                 .all(|e| e["behaviorHints"]["tivioRequest"]["kind"] != "series")
         );
+    }
+
+    /// A series shown in DVD order: the labels name the shown numbers, the
+    /// links keep the aired ones (Sonarr); the status link's label too.
+    #[test]
+    fn shown_numbers_label_the_entries_of_aired_numbers() {
+        // Aired S0E7 (a TVDB special), shown as DVD S10E21.
+        let mut c = ctx(Lang::De, Some(0), None);
+        c.episode = Some(7);
+        c.shown = Some((10, 21));
+        let list = entries(&c, &RequestStatus::Requestable);
+        assert_eq!(list[0]["title"], "Folge 21 anfragen");
+        assert_eq!(list[1]["title"], "Staffel 10 anfragen");
+        assert_eq!(
+            list[0]["behaviorHints"]["tivioRequest"]["label"],
+            "Folge 21 anfragen"
+        );
+        let (episode, season) = (target_of(&list[0]), target_of(&list[1]));
+        assert_eq!(
+            (episode.s, episode.e, episode.ls, episode.le),
+            (Some(0), Some(7), Some(10), Some(21))
+        );
+        assert_eq!(episode.scope(), "episode:1399:0:7");
+        assert_eq!(
+            (season.s, season.e, season.ls, season.le),
+            (Some(0), None, Some(10), None)
+        );
+        assert_eq!(season.scope(), "season:1399:0");
+        let answer = crate::requests::web::contract_json(&episode, &RequestStatus::Requestable);
+        assert_eq!(answer["label"], "Folge 21 anfragen");
+        let status_url = list[0]["behaviorHints"]["tivioRequest"]["statusUrl"]
+            .as_str()
+            .unwrap();
+        let status = open_request(
+            &SECRET,
+            "KEY",
+            status_url
+                .strip_prefix("https://tivio.example/addon/KEY/anfrage-stand/")
+                .unwrap(),
+            NOW,
+        )
+        .unwrap();
+        let answer = crate::requests::web::contract_json(&status, &RequestStatus::Requestable);
+        assert_eq!(answer["label"], "Staffel 10 anfragen");
+
+        // Equal numbers (aired order) leave the links as they were.
+        let mut c = ctx(Lang::De, Some(1), None);
+        c.shown = Some((1, 2));
+        let list = entries(&c, &RequestStatus::Requestable);
+        assert_eq!(list[0]["title"], "Folge 2 anfragen");
+        let episode = target_of(&list[0]);
+        assert_eq!((episode.ls, episode.le), (None, None));
     }
 
     #[test]

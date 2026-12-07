@@ -43,6 +43,14 @@ pub struct RequestTarget {
     /// lack it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub e: Option<u32>,
+    /// Season and episode the label names when the app shows the episode
+    /// under other numbers than `s`/`e` (a series in DVD or absolute
+    /// order; `s`/`e` stay the aired numbers Sonarr counts in). `None`:
+    /// the label names `s`/`e`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ls: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub le: Option<u32>,
     /// Account and profile the entry was listed for.
     pub u: uuid::Uuid,
     pub p: i16,
@@ -142,6 +150,8 @@ mod tests {
             m: Some(1399),
             s: Some(1),
             e: (k == RequestKind::Episode).then_some(2),
+            ls: None,
+            le: None,
             u: uuid::Uuid::from_u128(42),
             p: 2,
             l: "de".to_owned(),

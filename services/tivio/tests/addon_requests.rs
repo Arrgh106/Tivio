@@ -935,6 +935,8 @@ async fn foreign_expired_or_revoked_links_are_404() {
         m: Some(MOVIE_TMDB),
         s: None,
         e: None,
+        ls: None,
+        le: None,
         u: p.user_id,
         p: p.profile_index,
         l: "en".to_owned(),
@@ -1619,6 +1621,8 @@ async fn post_rate_limited_after_twenty() {
             m: Some(tmdb),
             s: None,
             e: None,
+            ls: None,
+            le: None,
             u: p.user_id,
             p: p.profile_index,
             l: "en".to_owned(),
@@ -1931,6 +1935,8 @@ fn season_request_path(p: ProfileRef, key: &str, season: u32) -> String {
         m: Some(SERIES_TMDB),
         s: Some(season),
         e: None,
+        ls: None,
+        le: None,
         u: p.user_id,
         p: p.profile_index,
         l: "en".to_owned(),
@@ -2262,6 +2268,8 @@ async fn status_url_refreshes_the_index() {
         m: Some(MOVIE_TMDB),
         s: None,
         e: None,
+        ls: None,
+        le: None,
         u: p.user_id,
         p: p.profile_index,
         l: "en".to_owned(),
@@ -2563,6 +2571,8 @@ async fn live_status_available_soon_refreshes_the_index() {
         m: Some(MOVIE_TMDB),
         s: None,
         e: None,
+        ls: None,
+        le: None,
         u: p.user_id,
         p: p.profile_index,
         l: "en".to_owned(),
@@ -2920,4 +2930,115 @@ async fn by_id_request_entries_use_aired_numbers() {
     assert_eq!(episode.i, format!("series/{UNKNOWN}:1:2"));
     assert_eq!(target_of(&list[1], &key).k, RequestKind::Season);
     assert!(dvd_only.is_empty(), "{dvd_only:?}");
+}
+
+/// TVDB knowing [`UNKNOWN`] as series 9300, shown in DVD order: aired S1E2
+/// (5002) is DVD S1E3, aired special S0E7 (5007) is DVD S10E21.
+async fn tvdb_in_dvd_order() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(ok(json!({"data": {"token": "tvdb-token"}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/search/remoteid/{UNKNOWN}")))
+        .respond_with(ok(json!({"data": [{"series": {"id": 9300}}]})))
+        .mount(&server)
+        .await;
+    let list = |eps: Value| ok(json!({"data": {"episodes": eps}, "links": {"next": null}}));
+    Mock::given(method("GET"))
+        .and(path("/series/9300/episodes/default/eng"))
+        .respond_with(list(json!([
+            {"id": 5001, "seasonNumber": 1, "number": 1, "aired": "2011-04-17"},
+            {"id": 5002, "seasonNumber": 1, "number": 2, "aired": "2011-04-24"},
+            {"id": 5007, "seasonNumber": 0, "number": 7, "aired": "2011-05-01"}
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/series/9300/episodes/dvd/eng"))
+        .respond_with(list(json!([
+            {"id": 5001, "seasonNumber": 1, "number": 1, "aired": "2011-04-17"},
+            {"id": 5002, "seasonNumber": 1, "number": 3, "aired": "2011-04-24"},
+            {"id": 5007, "seasonNumber": 10, "number": 21, "aired": "2011-05-01"}
+        ])))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A request by fixed id of a series shown in DVD order: the entries name
+/// the numbers the app shows (DVD), the links keep the aired numbers
+/// Sonarr counts in (feedback 3.2: SG-1 S1E2 and the special S10E21).
+#[tokio::test]
+async fn by_id_request_entries_name_the_shown_order() {
+    let tmdb = MockServer::start().await;
+    mount_tmdb(&tmdb).await;
+    let tvdb = tvdb_in_dvd_order().await;
+    let Some(url) = common::db_url("by_id_request_entries_name_the_shown_order") else {
+        return;
+    };
+    let pool = common::pool(&url).await;
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    state.tmdb = Arc::new(Tmdb::with_base_url(
+        None,
+        tmdb.uri().parse().unwrap(),
+        NetPolicy::AllowPrivate,
+    ));
+    state.tvdb = Arc::new(tivio::tvdb::Tvdb::new(
+        tvdb.uri().parse().unwrap(),
+        NetPolicy::AllowPrivate,
+    ));
+    let app = tivio::app(state, Router::new());
+    let _turn = SERVICE_LOCK.lock().await;
+    let sonarr = MockServer::start().await;
+    sonarr_without_series(&sonarr, 0, Duration::ZERO).await;
+    only_sonarr(&pool, &sonarr).await;
+    let (_, key) = requesting_profile(&url, &pool).await;
+    use tivio::series_order::{Order, set_override};
+    set_override(&pool, 9300, Some(Order::Dvd)).await.unwrap();
+    let set_tvdb_key = |apikey: Option<&'static str>| {
+        let pool = pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            tivio::tivio_keys::set_in(&mut conn, &KEY, tivio::tivio_keys::TVDB_APIKEY, apikey)
+                .await
+                .unwrap();
+        }
+    };
+    set_tvdb_key(Some("tvdb-key")).await;
+    let regular = streams(&app, &key, "series", &format!("{UNKNOWN}:tvdb:5002")).await;
+    let special = streams(&app, &key, "series", &format!("{UNKNOWN}:tvdb:5007")).await;
+    set_tvdb_key(None).await;
+    set_override(&pool, 9300, None).await.unwrap();
+
+    assert_eq!(regular.len(), 2, "{regular:?}");
+    assert_eq!(regular[0]["title"], "Request episode 3\nGame of Thrones");
+    assert_eq!(regular[1]["title"], "Request season 1\nGame of Thrones");
+    let episode = target_of(&regular[0], &key);
+    assert_eq!(
+        (episode.k, episode.s, episode.e, episode.ls, episode.le),
+        (RequestKind::Episode, Some(1), Some(2), Some(1), Some(3))
+    );
+    assert_eq!(episode.i, format!("series/{UNKNOWN}:1:2"));
+
+    assert_eq!(special.len(), 2, "{special:?}");
+    assert_eq!(special[0]["title"], "Request episode 21\nGame of Thrones");
+    assert_eq!(special[1]["title"], "Request season 10\nGame of Thrones");
+    assert_eq!(
+        marker(&special[0])["label"],
+        json!("Request episode 21"),
+        "{special:?}"
+    );
+    let (episode, season) = (target_of(&special[0], &key), target_of(&special[1], &key));
+    assert_eq!(
+        (episode.s, episode.e, episode.ls, episode.le),
+        (Some(0), Some(7), Some(10), Some(21))
+    );
+    assert_eq!(episode.i, format!("series/{UNKNOWN}:0:7"));
+    assert_eq!(
+        (season.k, season.s, season.ls),
+        (RequestKind::Season, Some(0), Some(10))
+    );
 }

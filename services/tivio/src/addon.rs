@@ -571,12 +571,17 @@ async fn streams_for_key(
         }
     };
     // A request by fixed id gets the request entries of its aired numbers
-    // (`tt…:S:E`, as the request links and their status re-read them);
-    // none for an id TVDB's aired list does not hold.
+    // (`tt…:S:E`, as the request links and their status re-read them),
+    // labelled with the numbers the app shows (the series' order); none
+    // for an id TVDB's aired list does not hold.
     let request_page = match media {
         MediaRef::Episode { by_id: Some(_), .. } => search.aired_page(),
         _ if by_tmdb_numbers => None,
-        _ => Some((title.to_owned(), media.clone())),
+        _ => Some(RequestPage {
+            title: title.to_owned(),
+            media: media.clone(),
+            shown: None,
+        }),
     };
     let nothing_found = search.all_answered && !search.found();
     // Assignments come in profile order; within a source, best quality first.
@@ -596,15 +601,15 @@ async fn streams_for_key(
             })
         })
         .collect();
-    if nothing_found && let Some((title, media)) = &request_page {
-        let (title, media) = (title.as_str(), media);
+    if nothing_found && let Some(page) = &request_page {
+        let (title, media, shown) = (page.title.as_str(), &page.media, page.shown);
         let kind = match media {
             MediaRef::Movie { .. } => ServiceKind::Radarr,
             MediaRef::Episode { .. } => ServiceKind::Sonarr,
         };
         if let Some(svc) = crate::requests::web::service_for(state, profile, kind).await {
             let (entries, status) =
-                request_entries(state, key, profile, title, media, headers, &svc).await;
+                request_entries(state, key, profile, (title, shown), media, headers, &svc).await;
             // Radarr/Sonarr has the file, the sources' indexes do not know it yet.
             if status == Some(RequestStatus::AvailableSoon) {
                 search.refresh_indexes(state).await;
@@ -627,12 +632,15 @@ async fn streams_for_key(
 /// series, a TVDB id). Everything TMDB and the service are asked (IMDb
 /// mapping, TVDB id, state, title name) shares one deadline of
 /// [`STATUS_TIMEOUT`]: past it, request entries when the TMDB id is known,
-/// none when it is not. Also returns the state the entries show, if any.
+/// none when it is not. `page` is the page's Stremio type and id and, when
+/// the app shows the episode under other numbers than `media`'s (DVD or
+/// absolute order), those numbers for the labels. Also returns the state
+/// the entries show, if any.
 async fn request_entries(
     state: &AppState,
     key: &str,
     profile: ProfileRef,
-    title: &str,
+    (title, shown): (&str, Option<(u32, u32)>),
     media: &MediaRef,
     headers: &HeaderMap,
     svc: &RequestService,
@@ -713,10 +721,22 @@ async fn request_entries(
         tmdb,
         season,
         episode,
+        shown,
         title_name: name.as_deref(),
         now: unix_now(),
     };
     (entries(&ctx, &status), Some(status))
+}
+
+/// The page whose request entries a stream list gets.
+struct RequestPage {
+    /// Stremio type and id (`series/tt…:S:E`).
+    title: String,
+    /// What is requested (aired numbers for an episode).
+    media: MediaRef,
+    /// The numbers the app shows the episode under, when they differ (the
+    /// labels).
+    shown: Option<(u32, u32)>,
 }
 
 /// The answer of one source.
@@ -737,12 +757,16 @@ pub(crate) struct SourceSearch {
     /// A request by fixed id: the series' IMDb id and the episode's aired
     /// numbers, when TVDB's aired list holds it ([`resolve_by_id`]).
     pub aired: Option<(String, u32, u32)>,
+    /// A request by fixed id: the episode's numbers in the order the
+    /// series is shown in (`meta`), when that list holds it.
+    pub shown: Option<(u32, u32)>,
 }
 
 impl SourceSearch {
     /// The page `series/tt…:S:E` and its request of the aired numbers of a
-    /// request by fixed id ([`SourceSearch::aired`]).
-    fn aired_page(&self) -> Option<(String, MediaRef)> {
+    /// request by fixed id ([`SourceSearch::aired`]), with the numbers the
+    /// app shows ([`SourceSearch::shown`]) for the labels.
+    fn aired_page(&self) -> Option<RequestPage> {
         let (imdb, season, episode) = self.aired.clone()?;
         let title = format!("series/{imdb}:{season}:{episode}");
         let media = MediaRef::Episode {
@@ -757,7 +781,11 @@ impl SourceSearch {
             tvdb_aired_ids: None,
             by_id: None,
         };
-        Some((title, media))
+        Some(RequestPage {
+            title,
+            media,
+            shown: self.shown,
+        })
     }
 
     /// Whether some source has the title.
@@ -834,7 +862,7 @@ async fn search_sources_in(
             profile.profile_index,
         )
         .await;
-    let mut aired = None;
+    let (mut aired, mut shown) = (None, None);
     let answers = if matches!(media, MediaRef::Episode { by_id: Some(_), .. }) {
         // Resolved once (TVDB, episode order, TMDB); every source waits for
         // it and gets the episode in its own counting.
@@ -844,7 +872,8 @@ async fn search_sources_in(
             lookup(state, a, &tmdb, async move { resolved.await.for_source(a) })
         }))
         .await;
-        aired = resolved.await.aired.clone();
+        let resolved = resolved.await;
+        (aired, shown) = (resolved.aired.clone(), resolved.shown);
         answers
     } else {
         // Looked up once, shared by the sources that match by TVDB.
@@ -877,6 +906,7 @@ async fn search_sources_in(
         hits,
         all_answered,
         aired,
+        shown,
     })
 }
 
@@ -959,6 +989,9 @@ struct ByIdLookup {
     tmdb_series: Option<u64>,
     /// The series' IMDb id and the episode's aired numbers (request entries).
     aired: Option<(String, u32, u32)>,
+    /// The episode's numbers in the order the series is shown in (the
+    /// labels of the request entries).
+    shown: Option<(u32, u32)>,
 }
 
 struct SourceNumbers {
@@ -977,6 +1010,7 @@ impl ByIdLookup {
             xtream: None,
             tmdb_series: None,
             aired: None,
+            shown: None,
         }
     }
 
@@ -1133,20 +1167,18 @@ async fn by_id_numbers(
         *tvdb_aired_ids = aired.as_deref().map(|l| sorted_ids(l, &[]));
     }
 
+    // No detection here (too little time, and it would read every library
+    // source): only what is stored or remembered; else the fallback
+    // without per-source orders (`own_order` false).
+    let order = series_order::known(state, series).await;
+    let mut lists: HashMap<Order, Option<Vec<crate::tvdb::Episode>>> = HashMap::new();
+    lists.insert(Order::Aired, aired.clone());
     let library: Vec<&Assignment> = assignments.iter().filter(|a| matches_by_tvdb(a)).collect();
     if !library.is_empty() {
-        // No detection here (too little time, and it would read every
-        // library source): only what is stored or remembered; else the
-        // fallback without per-source orders (`own_order` false).
-        let order = series_order::known(state, series).await;
-        let mut lists: HashMap<Order, Option<Vec<crate::tvdb::Episode>>> = HashMap::new();
         for a in library {
             let o = crate::series_meta::source_order(&order, a.source.id);
             if let std::collections::hash_map::Entry::Vacant(slot) = lists.entry(o) {
-                slot.insert(match o {
-                    Order::Aired => aired.clone(),
-                    _ => list(o).await,
-                });
+                slot.insert(list(o).await);
             }
             let in_order = lists[&o].as_deref();
             let at = in_order
@@ -1184,6 +1216,15 @@ async fn by_id_numbers(
     };
     if let (Some(imdb), Some(e)) = (&imdb, found) {
         out.aired = Some((imdb.clone(), e.season, e.number));
+        // The labels name the numbers the app shows: those of the series'
+        // order (Teil C: DVD S1E2 is "episode 2", not aired S1E3).
+        if let std::collections::hash_map::Entry::Vacant(slot) = lists.entry(order.order) {
+            slot.insert(list(order.order).await);
+        }
+        out.shown = lists[&order.order]
+            .as_deref()
+            .and_then(|l| l.iter().find(|e| e.id == wanted))
+            .map(|e| (e.season, e.number));
     }
     if let (true, Some((t, numbers))) = (has_xtream, tmdb_numbers) {
         out.tmdb_series = Some(t);

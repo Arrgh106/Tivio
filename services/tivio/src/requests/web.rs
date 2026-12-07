@@ -395,8 +395,8 @@ pub(super) fn contract_json(target: &RequestTarget, status: &RequestStatus) -> s
         lang_from_code(&target.l),
         target.k,
         status,
-        target.s,
-        target.e,
+        target.ls.or(target.s),
+        target.le.or(target.e),
     );
     status_json(status, &text)
 }

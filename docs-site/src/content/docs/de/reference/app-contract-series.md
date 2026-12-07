@@ -147,9 +147,15 @@ Bedeutung nie, weder mit der Reihenfolge noch mit dem Absender.
   (zentraler TMDB-Schlüssel). Ist diese Zuordnung unklar oder scheitert TMDB,
   gibt es **keinen** Xtream-Stream (kein Stream ist besser als ein falscher);
   Ausstrahlungsnummern gelten nur, wenn gar keine TMDB-Zuordnung möglich ist.
-- Streamseiten mit Folgenkennung behalten die **Anfrage**-Einträge (Sonarr) mit
-  Ausstrahlungsnummern; für Folgen, die es nur in DVD- oder absoluter
-  Reihenfolge gibt, entfallen sie.
+- Streamseiten mit Folgenkennung behalten die **Anfrage**-Einträge (Sonarr):
+  Die Anfrage selbst nutzt die Ausstrahlungsnummern (so zählt Sonarr), die
+  Beschriftung („Folge 2 anfragen“, „Staffel 1 anfragen“, auch das `label` im
+  Anfragestand) nennt die Nummern der Reihenfolge, in der `meta` die Serie
+  zeigt. Beispiel SG-1 in DVD-Reihenfolge: DVD S1E2 (Ausstrahlung S1E3) heißt
+  „Folge 2 anfragen“ / „Staffel 1 anfragen“; das TVDB-Special Ausstrahlung
+  S0E7, gezeigt als DVD S10E21, heißt „Folge 21 anfragen“ / „Staffel 10
+  anfragen“ und fragt bei Sonarr S0E7 bzw. Staffel 0 an. Für Folgen, die es
+  nur in DVD- oder absoluter Reihenfolge gibt, entfallen die Einträge.
 - **Alt:** `tt…:S:E` bleibt wie bisher und bedeutet immer Ausstrahlung. Es wird
   nicht umgedeutet.
 - Nicht gültig: `tvdb:<Serie>` ohne `:tvdb:<Folge>`. (`tmdb:…:tvdb:…` ist seit
