@@ -28,6 +28,7 @@ use crate::AppState;
 use crate::catalog;
 use crate::collections_model as model;
 use crate::db::Error;
+use crate::home_source;
 use crate::tmdb::TtlCache;
 use crate::tmdb_discover::{self as discover, DiscoverQuery, Item, Kind, Source, TmdbError};
 
@@ -65,6 +66,11 @@ pub struct Folder {
     pub include: Vec<String>,
     pub exclude: Vec<String>,
     pub position: i32,
+    /// The stored [`home_source::Source`] as JSON (`NULL` for folders
+    /// written without one); see [`Folder::home_source`].
+    pub source: Option<Value>,
+    /// The stored [`home_source::Filters`] as JSON (`{}` = none).
+    pub filters: Value,
 }
 
 impl Folder {
@@ -79,6 +85,25 @@ impl Folder {
     /// The folder's catalog id in the manifest.
     pub fn catalog_id(&self) -> String {
         format!("{FOLDER_PREFIX}{}", self.id)
+    }
+
+    /// The folder's source: a list when one is stored; else the TMDB source
+    /// of `rule`, which stays authoritative for TMDB folders (Root's page
+    /// writes it, a stored TMDB source is only its copy). An unreadable
+    /// stored source is an error.
+    pub fn home_source(&self) -> Result<home_source::Source, serde_json::Error> {
+        let derived = || home_source::Source::of_folder(&self.rule);
+        match home_source::stored_source(self.source.as_ref(), derived)? {
+            list @ home_source::Source::List { .. } => Ok(list),
+            home_source::Source::Tmdb { .. } => Ok(derived()),
+        }
+    }
+
+    /// The folder's filters (`{}` = none); they apply to the source's titles
+    /// only, never to the included ones. Unreadable stored filters are an
+    /// error, never "no filters".
+    pub fn home_filters(&self) -> Result<home_source::Filters, serde_json::Error> {
+        home_source::stored_filters(&self.filters)
     }
 }
 
@@ -159,7 +184,7 @@ pub async fn active(db: &PgPool, today: Date) -> Result<Vec<Collection>, sqlx::E
         .collect();
     let ids: Vec<Uuid> = active.iter().map(|c| c.id).collect();
     let folders: Vec<Folder> = sqlx::query_as(
-        "SELECT id, collection_id, title, kind, rule, include, exclude, position
+        "SELECT id, collection_id, title, kind, rule, include, exclude, position, source, filters
            FROM tivio.central_collection_folders
           WHERE collection_id = ANY($1) ORDER BY position, id",
     )

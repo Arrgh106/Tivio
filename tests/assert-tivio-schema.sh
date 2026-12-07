@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-37) against one database:
+# Checks the tivio schema (migrations 12-38) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -2439,5 +2439,178 @@ ROLLBACK;
 SQL
 } | psql_admin -q >/dev/null || fail "Klarer Schnitt Tivio statt Nuvio (migration 37)"
 ok "Klarer Schnitt Tivio statt Nuvio (migration 37)"
+
+# 25. Startseite (migration 38): rows and folders have source and filters,
+#     kind also 'mixed', the checks hold; tivio.title_ratings and
+#     tivio.title_facts exist and only tivio_app reaches them. Every builtin
+#     row's source is the TMDB source of its template and params. Then
+#     migration 38 runs again inside the rolled-back transaction: a row and
+#     a folder without source (written by an older service) get the source
+#     of their template/params resp. rule and no filters, a stored list
+#     source stays, and a further run changes nothing.
+MIGRATION_38="$ROOT/database/migrations/00000000000038_startseite.sql"
+migration_38_body() { sed -e '/^BEGIN;$/d' -e '/^COMMIT;$/d' "$MIGRATION_38"; }
+{
+cat <<'SQL'
+BEGIN;
+SET LOCAL client_min_messages = warning;
+DO $$
+DECLARE
+  v_priv text;
+  v_table text;
+  v_id uuid;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM tivio_migrations.schema_migrations WHERE version = '00000000000038') THEN
+    RAISE EXCEPTION 'FAIL migration 38 not recorded';
+  END IF;
+  FOREACH v_table IN ARRAY ARRAY['tivio.title_ratings', 'tivio.title_facts'] LOOP
+    FOREACH v_priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] LOOP
+      IF NOT has_table_privilege('tivio_app', v_table, v_priv) THEN
+        RAISE EXCEPTION 'FAIL tivio_app lacks % on %', v_priv, v_table;
+      END IF;
+    END LOOP;
+    IF has_table_privilege('anon', v_table, 'SELECT')
+       OR has_table_privilege('authenticated', v_table, 'SELECT') THEN
+      RAISE EXCEPTION 'FAIL anon or authenticated may read %', v_table;
+    END IF;
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM tivio.catalog_rows
+              WHERE builtin
+                AND source IS DISTINCT FROM jsonb_build_object('type', 'tmdb', 'template', template, 'params', params)) THEN
+    RAISE EXCEPTION 'FAIL builtin rows with another source: %',
+      (SELECT string_agg(id || '=' || coalesce(source::text, 'NULL'), ', ')
+         FROM tivio.catalog_rows WHERE builtin);
+  END IF;
+  INSERT INTO tivio.catalog_rows (id, kind, template, name, position, builtin, source)
+  VALUES ('m38-mixed', 'mixed', 'popular', 'Gemischt', 99, false,
+          '{"type": "list", "provider": "trakt", "id": "u/x", "url": "https://trakt.tv/users/u/lists/x", "name": "X"}');
+  BEGIN
+    INSERT INTO tivio.catalog_rows (id, kind, template, name, position, builtin) VALUES ('m38-x', 'episode', 'popular', 'X', 99, false);
+    RAISE EXCEPTION 'FAIL catalog_rows accepted an unknown kind';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.catalog_rows (id, kind, template, name, position, builtin, source) VALUES ('m38-x', 'movie', 'popular', 'X', 99, false, '{"type": "addon"}');
+    RAISE EXCEPTION 'FAIL catalog_rows accepted an unknown source type';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.catalog_rows (id, kind, template, name, position, builtin, source) VALUES ('m38-x', 'movie', 'popular', 'X', 99, false, '[]');
+    RAISE EXCEPTION 'FAIL catalog_rows accepted a non-object source';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.catalog_rows (id, kind, template, name, position, builtin, filters) VALUES ('m38-x', 'movie', 'popular', 'X', 99, false, '[]');
+    RAISE EXCEPTION 'FAIL catalog_rows accepted non-object filters';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  INSERT INTO tivio.central_collections (title) VALUES ('M38') RETURNING id INTO v_id;
+  INSERT INTO tivio.central_collection_folders (collection_id, title, kind, rule) VALUES (v_id, 'Gemischt', 'mixed', '{}');
+  BEGIN
+    INSERT INTO tivio.central_collection_folders (collection_id, title, kind, rule) VALUES (v_id, 'X', 'episode', '{}');
+    RAISE EXCEPTION 'FAIL folders accepted an unknown kind';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.central_collection_folders (collection_id, title, kind, rule, source) VALUES (v_id, 'X', 'movie', '{}', '{"type": "addon"}');
+    RAISE EXCEPTION 'FAIL folders accepted an unknown source type';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.central_collection_folders (collection_id, title, kind, rule, filters) VALUES (v_id, 'X', 'movie', '{}', '"x"');
+    RAISE EXCEPTION 'FAIL folders accepted non-object filters';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  INSERT INTO tivio.title_ratings (kind, stremio_id, fsk, set_by) VALUES ('movie', 'tt0111161', 12, 'root'), ('series', 'tmdb:1399', 16, 'root');
+  BEGIN
+    INSERT INTO tivio.title_ratings (kind, stremio_id, fsk, set_by) VALUES ('movie', 'tt0068646', 7, 'root');
+    RAISE EXCEPTION 'FAIL title_ratings accepted FSK 7';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.title_ratings (kind, stremio_id, fsk, set_by) VALUES ('movie', 'imdb:x', 12, 'root');
+    RAISE EXCEPTION 'FAIL title_ratings accepted a malformed id';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.title_ratings (kind, stremio_id, fsk, set_by) VALUES ('movie', 'tt0111161', 16, 'root');
+    RAISE EXCEPTION 'FAIL title_ratings accepted a second rating of one title';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+  INSERT INTO tivio.title_facts (kind, tmdb, facts) VALUES ('movie', 278, '{"rating": 8.7}');
+  BEGIN
+    INSERT INTO tivio.title_facts (kind, tmdb, facts) VALUES ('movie', 0, '{}');
+    RAISE EXCEPTION 'FAIL title_facts accepted tmdb 0';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.title_facts (kind, tmdb, facts) VALUES ('mixed', 278, '{}');
+    RAISE EXCEPTION 'FAIL title_facts accepted the kind mixed';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+END $$;
+
+-- Rows and a folder as an older service writes them (no source), one
+-- builtin row's source taken away.
+INSERT INTO tivio.catalog_rows (id, kind, template, params, name, position, builtin)
+VALUES ('m38-old', 'movie', 'year', '{"year_from": 1990, "year_to": 1999}', 'Die 90er', 98, false);
+UPDATE tivio.catalog_rows SET source = NULL WHERE id = 'movie-popular';
+INSERT INTO tivio.central_collection_folders (collection_id, title, kind, rule)
+SELECT id, 'Alt', 'movie', '{"keywords": [207317], "sort": "popularity.desc"}'
+  FROM tivio.central_collections WHERE title = 'M38';
+SQL
+migration_38_body
+cat <<'SQL'
+DO $$
+BEGIN
+  IF (SELECT source FROM tivio.catalog_rows WHERE id = 'm38-old')
+     IS DISTINCT FROM '{"type": "tmdb", "template": "year", "params": {"year_from": 1990, "year_to": 1999}}'::jsonb THEN
+    RAISE EXCEPTION 'FAIL migration 38 derived the row source %',
+      (SELECT source FROM tivio.catalog_rows WHERE id = 'm38-old');
+  END IF;
+  IF (SELECT source FROM tivio.catalog_rows WHERE id = 'movie-popular')
+     IS DISTINCT FROM '{"type": "tmdb", "template": "popular", "params": {}}'::jsonb THEN
+    RAISE EXCEPTION 'FAIL migration 38 derived the builtin source %',
+      (SELECT source FROM tivio.catalog_rows WHERE id = 'movie-popular');
+  END IF;
+  IF (SELECT source->>'type' FROM tivio.catalog_rows WHERE id = 'm38-mixed') IS DISTINCT FROM 'list' THEN
+    RAISE EXCEPTION 'FAIL migration 38 replaced a stored list source';
+  END IF;
+  IF (SELECT f.source FROM tivio.central_collection_folders AS f WHERE f.title = 'Alt')
+     IS DISTINCT FROM '{"type": "tmdb", "template": "discover", "params": {"keywords": [207317], "sort": "popularity.desc"}}'::jsonb THEN
+    RAISE EXCEPTION 'FAIL migration 38 derived the folder source %',
+      (SELECT f.source FROM tivio.central_collection_folders AS f WHERE f.title = 'Alt');
+  END IF;
+  IF EXISTS (SELECT 1 FROM tivio.catalog_rows WHERE source IS NULL)
+     OR EXISTS (SELECT 1 FROM tivio.central_collection_folders WHERE source IS NULL)
+     OR (SELECT filters FROM tivio.catalog_rows WHERE id = 'm38-old') <> '{}'::jsonb
+     OR (SELECT f.filters FROM tivio.central_collection_folders AS f WHERE f.title = 'Alt') <> '{}'::jsonb THEN
+    RAISE EXCEPTION 'FAIL migration 38 left a source NULL or set filters';
+  END IF;
+  IF (SELECT count(*) FROM tivio.title_ratings WHERE stremio_id IN ('tt0111161', 'tmdb:1399')) <> 2
+     OR NOT EXISTS (SELECT 1 FROM tivio.title_facts WHERE kind = 'movie' AND tmdb = 278) THEN
+    RAISE EXCEPTION 'FAIL migration 38 lost stored ratings or facts';
+  END IF;
+END $$;
+CREATE TEMP TABLE m38 (rows_state jsonb, folders_state jsonb) ON COMMIT DROP;
+INSERT INTO m38 SELECT
+  (SELECT jsonb_agg(jsonb_build_array(id, kind, source, filters) ORDER BY id) FROM tivio.catalog_rows),
+  (SELECT jsonb_agg(jsonb_build_array(id, kind, source, filters) ORDER BY id) FROM tivio.central_collection_folders);
+SQL
+migration_38_body
+cat <<'SQL'
+DO $$
+BEGIN
+  IF (SELECT jsonb_agg(jsonb_build_array(id, kind, source, filters) ORDER BY id) FROM tivio.catalog_rows)
+       IS DISTINCT FROM (SELECT rows_state FROM m38)
+     OR (SELECT jsonb_agg(jsonb_build_array(id, kind, source, filters) ORDER BY id) FROM tivio.central_collection_folders)
+       IS DISTINCT FROM (SELECT folders_state FROM m38) THEN
+    RAISE EXCEPTION 'FAIL migration 38 changed something on a further run';
+  END IF;
+END $$;
+ROLLBACK;
+SQL
+} | psql_admin -q >/dev/null || fail "Startseite (migration 38)"
+ok "Startseite (migration 38)"
 
 echo "tivio schema checks passed"

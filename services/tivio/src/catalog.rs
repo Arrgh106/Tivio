@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 
 use crate::AppState;
+use crate::home_source;
 use crate::tmdb::TtlCache;
 use crate::tmdb_discover::{self as discover, DiscoverQuery, Item, Kind, Source};
 
@@ -59,6 +60,11 @@ pub struct CatalogRow {
     pub position: i32,
     pub enabled: bool,
     pub builtin: bool,
+    /// The stored [`home_source::Source`] as JSON (`NULL` for rows written
+    /// without one); see [`CatalogRow::home_source`].
+    pub source: Option<Value>,
+    /// The stored [`home_source::Filters`] as JSON (`{}` = none).
+    pub filters: Value,
 }
 
 impl CatalogRow {
@@ -74,12 +80,30 @@ impl CatalogRow {
     pub fn catalog_id(&self) -> String {
         format!("{ROW_PREFIX}{}", self.id)
     }
+
+    /// The row's source: a list when one is stored; else the TMDB source of
+    /// `template` and `params`, which stay authoritative for TMDB rows (Root's
+    /// page writes them, a stored TMDB source is only their copy). An
+    /// unreadable stored source is an error.
+    pub fn home_source(&self) -> Result<home_source::Source, serde_json::Error> {
+        let derived = || home_source::Source::of_row(&self.template, &self.params);
+        match home_source::stored_source(self.source.as_ref(), derived)? {
+            list @ home_source::Source::List { .. } => Ok(list),
+            home_source::Source::Tmdb { .. } => Ok(derived()),
+        }
+    }
+
+    /// The row's filters (`{}` = none). Unreadable stored filters are an
+    /// error, never "no filters".
+    pub fn home_filters(&self) -> Result<home_source::Filters, serde_json::Error> {
+        home_source::stored_filters(&self.filters)
+    }
 }
 
 /// All rows (also the disabled ones) in `position` order.
 pub async fn rows(db: &PgPool) -> Result<Vec<CatalogRow>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT id, kind, template, params, name, position, enabled, builtin
+        "SELECT id, kind, template, params, name, position, enabled, builtin, source, filters
            FROM tivio.catalog_rows ORDER BY position, id",
     )
     .fetch_all(db)

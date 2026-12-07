@@ -16,6 +16,7 @@ pub(crate) mod flight;
 pub mod gotrue;
 pub mod healthcheck;
 pub mod home;
+pub mod home_source;
 pub mod i18n;
 pub mod integrations;
 pub mod key_check;

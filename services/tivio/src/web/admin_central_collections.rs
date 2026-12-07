@@ -265,7 +265,7 @@ async fn load(db: &PgPool) -> Result<Vec<Collection>, sqlx::Error> {
     .fetch_all(db)
     .await?;
     let folders: Vec<Folder> = sqlx::query_as(
-        "SELECT id, collection_id, title, kind, rule, include, exclude, position
+        "SELECT id, collection_id, title, kind, rule, include, exclude, position, source, filters
            FROM tivio.central_collection_folders ORDER BY position, id",
     )
     .fetch_all(db)
