@@ -100,14 +100,25 @@ pub async fn load(db: &PgPool, secret: &[u8; 32]) -> Result<Standards, Error> {
 /// with `secret` (changed `TIVIO_SECRET_KEY`). One row is read, nothing
 /// else is opened.
 pub async fn tmdb_key(db: &PgPool, secret: &[u8; 32]) -> Result<Option<String>, Error> {
+    standard_key(db, secret, "tmdb").await
+}
+
+/// Root's standard key of `provider` (`tmdb`, `mdblist`), `None` without
+/// one or when it does not open with `secret`. One row is read.
+pub async fn standard_key(
+    db: &PgPool,
+    secret: &[u8; 32],
+    provider: &str,
+) -> Result<Option<String>, Error> {
     let sealed: Option<Vec<u8>> = sqlx::query_scalar(
         "SELECT sealed FROM tivio.integration_standard_keys
-          WHERE provider = 'tmdb' AND NOT removed",
+          WHERE provider = $1 AND NOT removed",
     )
+    .bind(provider)
     .fetch_optional(db)
     .await?;
     Ok(sealed.and_then(|sealed| {
-        crypto::open(secret, &key_aad("tmdb"), &sealed)
+        crypto::open(secret, &key_aad(provider), &sealed)
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .filter(|key| !key.trim().is_empty())

@@ -12,6 +12,10 @@ pub const TVDB_APIKEY: &str = "tvdb_apikey";
 /// TVDB's subscriber PIN (optional).
 pub const TVDB_PIN: &str = "tvdb_pin";
 
+/// The Trakt client id (public API key) for reading lists
+/// ([`crate::lists`]).
+pub const TRAKT_CLIENT_ID: &str = "trakt_client_id";
+
 /// What the store holds for a key.
 #[derive(PartialEq, Eq)]
 pub enum KeyState {

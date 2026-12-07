@@ -20,6 +20,7 @@ pub mod home_source;
 pub mod i18n;
 pub mod integrations;
 pub mod key_check;
+pub mod lists;
 pub mod mdblist;
 pub mod movie_meta;
 pub mod net;
@@ -84,6 +85,8 @@ pub struct AppState {
     pub tvdb: Arc<Tvdb>,
     /// MDBList, only for the connection test of Root's standard key.
     pub mdblist: Arc<Mdblist>,
+    /// Lists kept at MDBList, Trakt and TMDB ([`lists`]).
+    pub lists: Arc<lists::Lists>,
     /// The upstream add-on of the subtitles (and its cache).
     pub subtitles: Arc<subtitles::Upstream>,
     /// The avatar catalog (`get_avatar_catalog`), cached.
@@ -131,6 +134,7 @@ impl AppState {
             tmdb,
             tvdb,
             mdblist,
+            lists: Arc::new(lists::Lists::standard()),
             subtitles: Arc::new(subtitles::Upstream::standard()),
             avatar_catalog: Arc::default(),
             home,
