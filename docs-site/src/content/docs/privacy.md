@@ -21,18 +21,40 @@ runs no servers for users and has no access to other people's Tivio servers.
 
 - Neither the Tivio server nor the Tivio apps send data to the Tivio
   project: no telemetry, no usage statistics, no crash reports, no
-  advertising.
-- The apps only connect to the server whose address you enter yourself, and
-  to the services that server specifies.
+  advertising. The apps read no advertising or device identifiers.
+- To the server whose address you enter, the apps send your account data
+  plus an installation identifier created by the app, app name and version,
+  system and device model.
 
-## 2. Who is responsible for your data
+## 2. Direct connections of the apps to third parties
+
+Besides the server and the services it specifies, the apps connect directly
+to third parties when you use a feature that needs it. These see your IP
+address and the details listed:
+
+| Feature | Provider | When | What is sent |
+| --- | --- | --- | --- |
+| Images (posters, backgrounds, cast) | TMDB (`image.tmdb.org`), other image hosts from the server's data (e.g. TheTVDB) | when shown | image address |
+| Subtitle files | OpenSubtitles via Stremio (e.g. `subs5.strem.io`) | when a subtitle is loaded | file address |
+| Age rating notices | tiffara.com | during playback; on by default, can be turned off in the settings | IMDb number of the title |
+| Anime intro times | aniskip.com | when playing anime; "skip intro" on by default | MyAnimeList number, episode |
+| Trailers | YouTube | when you play a trailer or trailers are shown | video ID; YouTube may set cookies |
+| Audio subtitle sync | GitHub or Hugging Face (speech model), OpenSubtitles | only when you start the feature | model download; title and episode identifiers |
+| P2P streams | public BitTorrent trackers and other peers | only when playing such a stream | info hash; your IP address is visible to other peers |
+| Check for updates (Android) | GitHub | on tap, or if you turn on automatic checks | request for the latest version |
+| Anime Skip, MDBList, TMDB, Trakt, Simkl | the respective provider | only if you connect them or enter a key yourself | credentials, title identifiers, for Trakt and Simkl watched and progress data |
+
+Their privacy policies apply. The Tivio project receives nothing from these
+connections.
+
+## 3. Who is responsible for your data
 
 All data that arises when using a Tivio server – account, profiles,
 progress, devices, logs – is stored only on that server. The **controller**
 within the meaning of the GDPR is solely whoever runs it. Address requests
 for access, erasure and anything else to them.
 
-## 3. Notes for operators
+## 4. Notes for operators
 
 As the operator of a Tivio server you are responsible for data protection on
 your server and should publish your own privacy policy (configurable in
@@ -56,7 +78,7 @@ services. Users may optionally link services such as Trakt themselves. Which
 of this applies to your server, how long you keep data and backups, and
 where your server is located is up to you.
 
-## 4. This website
+## 5. This website
 
 This documentation is served through GitHub Pages. When you visit it, GitHub
 processes technically necessary data such as your IP address; the
@@ -64,7 +86,7 @@ processes technically necessary data such as your IP address; the
 applies. The Tivio project uses no cookies, no analytics and no embedded
 third-party services on this website.
 
-## 5. Contacting the project
+## 6. Contacting the project
 
 Questions about the software itself go through
 [GitHub](https://github.com/Arrgh106/Tivio) in public. The project cannot
