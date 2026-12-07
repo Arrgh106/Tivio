@@ -796,7 +796,12 @@ pub async fn stremio_id(state: &AppState, kind: Kind, tmdb: u64) -> String {
 
 /// [`stremio_id`] and whether the lookup was conclusive (`false`: TMDB had
 /// to be asked and failed, the id may change on the next request).
-async fn stremio_id_checked(state: &AppState, lane: Lane, kind: Kind, tmdb: u64) -> (String, bool) {
+pub(crate) async fn stremio_id_checked(
+    state: &AppState,
+    lane: Lane,
+    kind: Kind,
+    tmdb: u64,
+) -> (String, bool) {
     let lookup = ids_of(state, lane, kind, tmdb).await;
     let id = lookup
         .ids

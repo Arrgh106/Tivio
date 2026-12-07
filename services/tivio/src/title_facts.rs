@@ -5,16 +5,20 @@
 //! release_dates`, `tv/{id}?append_to_response=content_ratings`) through the
 //! shared client's bulk lane and pacer, with the instance-wide key. They are
 //! kept in `tivio.title_facts` (migration 38) and asked again after
-//! [`REFRESH_AFTER_DAYS`] days; while TMDB fails, the stored facts are used
-//! however old they are.
+//! [`REFRESH_AFTER_DAYS`] days, or after [`UNSETTLED_REFRESH_DAYS`] days
+//! while they may still change soon (no age rating known yet, a movie not
+//! released or released within [`RECENT_RELEASE_DAYS`] days); while TMDB
+//! fails, the stored facts are used however old they are.
 //!
 //! The age rating ([`fsk`]) comes, in this order, from Root's own rating
-//! (`tivio.title_ratings`), TMDB's German rating, and Wikidata's FSK rating
-//! (P1981) of the item with the title's IMDb id (P345). Wikidata's answer,
-//! also "no rating", is kept in the title's `title_facts` row next to the
-//! TMDB facts and asked again after [`REFRESH_AFTER_DAYS`] days; a failed
-//! query is not kept, and Wikidata is not asked for [`WIKIDATA_PAUSE`] after
-//! one.
+//! (`tivio.title_ratings`, one per kind and TMDB id, stored under the id
+//! `tmdb:<id>`), TMDB's German rating, and Wikidata's FSK rating (P1981) of
+//! the item with the title's IMDb id (P345). Wikidata's answer, also "no
+//! rating", is kept in the title's `title_facts` row next to the TMDB facts
+//! and asked again after [`REFRESH_AFTER_DAYS`] days (a rating) or
+//! [`UNSETTLED_REFRESH_DAYS`] days (none); a failed query is not kept, and
+//! Wikidata is not asked for [`WIKIDATA_PAUSE`] (or its `Retry-After`, if
+//! longer) after one.
 //!
 //! Stored row: `facts = {"tmdb": <Facts>, "wikidata": <WikidataEntry>}`,
 //! either part may be missing; `fetched_at` is the time of the TMDB part.
@@ -38,8 +42,20 @@ use crate::tmdb_discover::{self as discover, Kind, TmdbError};
 
 /// Facts (TMDB and Wikidata) are asked again after this many days.
 pub const REFRESH_AFTER_DAYS: i32 = 30;
-/// How long Wikidata is not asked after a failed query.
+/// Facts that may still change soon are asked again after this many days.
+pub const UNSETTLED_REFRESH_DAYS: i32 = 3;
+/// A movie released within this many days counts as unsettled.
+pub const RECENT_RELEASE_DAYS: i32 = 90;
+/// A movie whose last cinema start is this many days ago counts as released
+/// (its cinema run has ended), also without a digital, disc or TV date.
+pub const CINEMA_RUN_DAYS: i32 = 365;
+/// How long Wikidata is not asked after a failed query (at least).
 pub const WIKIDATA_PAUSE: Duration = Duration::from_secs(60);
+/// Longest `Retry-After` of Wikidata honoured.
+const WIKIDATA_MAX_PAUSE: Duration = Duration::from_secs(3600);
+/// Longest wait for Wikidata's single slot; past it the query fails (the
+/// title stays without a rating for now, nothing is stored or paused).
+pub const WIKIDATA_QUEUE_WAIT: Duration = Duration::from_secs(2);
 /// Least time between two Wikidata queries.
 const WIKIDATA_GAP: Duration = Duration::from_millis(500);
 /// One Wikidata query.
@@ -90,19 +106,20 @@ pub struct Facts {
     pub year: Option<u16>,
 }
 
-/// The facts of a title: from `tivio.title_facts` while they are younger
-/// than [`REFRESH_AFTER_DAYS`] days, else from TMDB (and stored), else
-/// (TMDB failing, no key) the stored facts of any age. `NotFound`: TMDB
-/// does not know the title (or `tmdb` is no id).
+/// The facts of a title: from `tivio.title_facts` while they are fresh
+/// ([`REFRESH_AFTER_DAYS`] or, unsettled, [`UNSETTLED_REFRESH_DAYS`] days),
+/// else from TMDB (and stored), else (TMDB failing, no key) the stored facts
+/// of any age. `NotFound`: TMDB does not know the title (or `tmdb` is no id).
 pub async fn facts(state: &AppState, kind: Kind, tmdb: u64) -> Result<Facts, TmdbError> {
     let id = db_id(tmdb).ok_or(TmdbError::NotFound)?;
-    if let Some((Some(facts), true)) = load_tmdb(&state.db, kind, id).await {
+    let today = crate::central_collections::today(state);
+    if let Some((Some(facts), true)) = load_tmdb(&state.db, kind, id, today).await {
         return Ok(facts);
     }
     let _flight =
         crate::flight::single_flight(format!("title-facts:{}:{tmdb}", kind.as_stremio())).await;
     // The request we waited for may have stored them.
-    let stored = load_tmdb(&state.db, kind, id).await;
+    let stored = load_tmdb(&state.db, kind, id, today).await;
     if let Some((Some(facts), true)) = &stored {
         return Ok(facts.clone());
     }
@@ -120,31 +137,83 @@ fn db_id(tmdb: u64) -> Option<i64> {
     i64::try_from(tmdb).ok().filter(|id| *id > 0)
 }
 
-/// The stored row's `facts` and whether its TMDB part is fresh.
-async fn load_row(db: &PgPool, kind: Kind, id: i64) -> Option<(Value, bool)> {
-    let row: Result<Option<(Value, bool)>, sqlx::Error> = sqlx::query_as(
-        "SELECT facts, fetched_at > now() - make_interval(days => $3)
+/// A stored row.
+struct Row {
+    facts: Value,
+    /// The TMDB part is younger than [`REFRESH_AFTER_DAYS`] days.
+    fresh: bool,
+    /// The TMDB part is younger than [`UNSETTLED_REFRESH_DAYS`] days.
+    fresh_unsettled: bool,
+}
+
+async fn load_row(db: &PgPool, kind: Kind, id: i64) -> Option<Row> {
+    let row: Result<Option<(Value, bool, bool)>, sqlx::Error> = sqlx::query_as(
+        "SELECT facts,
+                fetched_at > now() - make_interval(days => $3),
+                fetched_at > now() - make_interval(days => $4)
            FROM tivio.title_facts WHERE kind = $1 AND tmdb = $2",
     )
     .bind(kind.as_stremio())
     .bind(id)
     .bind(REFRESH_AFTER_DAYS)
+    .bind(UNSETTLED_REFRESH_DAYS)
     .fetch_optional(db)
     .await;
-    row.unwrap_or_else(|_| {
+    let row = row.unwrap_or_else(|_| {
         tracing::warn!(error = "database", "Titel-Fakten nicht lesbar");
         None
+    })?;
+    Some(Row {
+        facts: row.0,
+        fresh: row.1,
+        fresh_unsettled: row.2,
     })
 }
 
 /// The stored TMDB facts (`None` when missing or unreadable) and whether
-/// they are fresh; `None` without a row.
-async fn load_tmdb(db: &PgPool, kind: Kind, id: i64) -> Option<(Option<Facts>, bool)> {
-    let (facts, fresh) = load_row(db, kind, id).await?;
-    let tmdb = facts
+/// they are fresh on `today`; `None` without a row.
+async fn load_tmdb(db: &PgPool, kind: Kind, id: i64, today: Date) -> Option<(Option<Facts>, bool)> {
+    let row = load_row(db, kind, id).await?;
+    let tmdb = row
+        .facts
         .get("tmdb")
         .and_then(|v| serde_json::from_value::<Facts>(v.clone()).ok());
+    let wikidata_fsk = row
+        .facts
+        .get("wikidata")
+        .and_then(|v| serde_json::from_value::<WikidataEntry>(v.clone()).ok())
+        .and_then(|e| e.fsk);
+    let fresh = match &tmdb {
+        Some(facts) if settled(kind, facts, wikidata_fsk, today) => row.fresh,
+        Some(_) => row.fresh_unsettled,
+        None => false,
+    };
     Some((tmdb, fresh))
+}
+
+/// Whether facts are unlikely to change soon: an age rating is known (from
+/// TMDB or Wikidata) and a movie has been released for more than
+/// [`RECENT_RELEASE_DAYS`] days (no release date of any country since).
+pub fn settled(kind: Kind, facts: &Facts, wikidata_fsk: Option<u8>, today: Date) -> bool {
+    if facts.fsk_de.is_none() && wikidata_fsk.is_none() {
+        return false;
+    }
+    match kind {
+        Kind::Series => true,
+        Kind::Movie => {
+            let since = today
+                .checked_sub(jiff::Span::new().days(RECENT_RELEASE_DAYS))
+                .unwrap_or(today);
+            release_status(facts, today) == ReleaseState::Released
+                && !facts
+                    .release
+                    .values()
+                    .flatten()
+                    .filter(|r| (2..=6).contains(&r.kind))
+                    .filter_map(|r| day(&r.date))
+                    .any(|d| d > since)
+        }
+    }
 }
 
 /// Stores `value` as the part `part` of the row (the other part stays).
@@ -390,35 +459,57 @@ pub enum ReleaseState {
     Upcoming,
 }
 
-/// A movie's state on `today`, by its German releases; without any, by the
-/// American ones; without those, by the earliest of every country (all
-/// countries together). Only theatrical (2, 3), digital (4), physical (5)
-/// and TV (6) releases count; premieres (1) do not.
-pub fn release_status(facts: &Facts, today: Date) -> ReleaseState {
-    let usable = |releases: &[Release]| -> Vec<(u8, Date)> {
+/// The dates of the release types `kinds`: the German ones; without any,
+/// the American ones; without those, the ones of every country together.
+fn dates_of(facts: &Facts, kinds: &[u8]) -> Vec<Date> {
+    let of = |releases: &[Release]| -> Vec<Date> {
         releases
             .iter()
-            .filter(|r| (2..=6).contains(&r.kind))
-            .filter_map(|r| Some((r.kind, day(&r.date)?)))
+            .filter(|r| kinds.contains(&r.kind))
+            .filter_map(|r| day(&r.date))
             .collect()
     };
-    let chosen = ["DE", "US"]
+    ["DE", "US"]
         .iter()
         .filter_map(|c| facts.release.get(*c))
-        .map(|r| usable(r))
+        .map(|r| of(r))
         .find(|dates| !dates.is_empty())
-        .unwrap_or_else(|| facts.release.values().flat_map(|r| usable(r)).collect());
-    let started = |kinds: &[u8]| {
-        chosen
-            .iter()
-            .any(|(kind, date)| kinds.contains(kind) && *date <= today)
-    };
-    if started(&[4, 5, 6]) {
-        ReleaseState::Released
-    } else if started(&[2, 3]) {
-        ReleaseState::Cinema
-    } else {
-        ReleaseState::Upcoming
+        .unwrap_or_else(|| facts.release.values().flat_map(|r| of(r)).collect())
+}
+
+/// A movie's state on `today`. The country is chosen per kind of release
+/// ([`dates_of`]: Germany, else the USA, else any): digital (4), disc (5)
+/// or TV (6) on or before `today` is released; else a cinema start (2, 3)
+/// on or before `today` is cinema, or released when the last cinema start
+/// is [`CINEMA_RUN_DAYS`] days or more ago (the run has ended). Premieres (1)
+/// do not count. Without any such date the year decides: before last year
+/// released, else upcoming.
+pub fn release_status(facts: &Facts, today: Date) -> ReleaseState {
+    let released = dates_of(facts, &[4, 5, 6]);
+    if released.iter().any(|d| *d <= today) {
+        return ReleaseState::Released;
+    }
+    let cinema = dates_of(facts, &[2, 3]);
+    if let Some(last) = cinema.iter().max() {
+        if !cinema.iter().any(|d| *d <= today) {
+            return ReleaseState::Upcoming;
+        }
+        let run_end = last
+            .checked_add(jiff::Span::new().days(CINEMA_RUN_DAYS))
+            .unwrap_or(Date::MAX);
+        return if run_end <= today {
+            ReleaseState::Released
+        } else {
+            ReleaseState::Cinema
+        };
+    }
+    if !released.is_empty() {
+        // Only future digital, disc or TV dates.
+        return ReleaseState::Upcoming;
+    }
+    match facts.year {
+        Some(year) if i32::from(year) < i32::from(today.year()) - 1 => ReleaseState::Released,
+        _ => ReleaseState::Upcoming,
     }
 }
 
@@ -448,7 +539,8 @@ pub enum FskSource {
 /// The German age rating of a title, `None` when no source has one (or
 /// Root's ratings cannot be read, or TMDB cannot be asked): such a title is
 /// hidden by an FSK filter. `stremio_id` is the title's id in the apps
-/// (`tt…` or `tmdb:…`); Wikidata is only asked with an IMDb id.
+/// (`tt…` or `tmdb:…`); for a `tmdb:` id the IMDb id Wikidata needs is
+/// looked up ([`discover`]'s stored mapping, else TMDB's external ids).
 pub async fn fsk(state: &AppState, kind: Kind, stremio_id: &str, tmdb: u64) -> Option<u8> {
     fsk_with_source(state, kind, stremio_id, tmdb)
         .await
@@ -462,7 +554,7 @@ pub async fn fsk_with_source(
     stremio_id: &str,
     tmdb: u64,
 ) -> Option<(u8, FskSource)> {
-    match manual_rating(&state.db, kind, stremio_id).await {
+    match manual_rating(&state.db, kind, tmdb).await {
         Ok(Some(fsk)) => return Some((fsk, FskSource::Manual)),
         Ok(None) => {}
         Err(_) => {
@@ -483,7 +575,14 @@ pub async fn fsk_with_source(
         // from a later source.
         Err(_) => return None,
     }
-    let imdb = imdb_id(stremio_id)?;
+    db_id(tmdb)?;
+    let imdb = match imdb_id(stremio_id) {
+        Some(imdb) => imdb,
+        None => {
+            let (id, _) = discover::stremio_id_checked(state, Lane::Bulk, kind, tmdb).await;
+            imdb_id(&id)?
+        }
+    };
     wikidata_fsk(state, kind, tmdb, &imdb)
         .await
         .map(|fsk| (fsk, FskSource::Wikidata))
@@ -497,21 +596,15 @@ fn imdb_id(stremio_id: &str) -> Option<String> {
         .then_some(id)
 }
 
-/// A valid id of `tivio.title_ratings`: `tt…` or `tmdb:…`, 1-12 digits.
-fn rating_id(stremio_id: &str) -> Option<String> {
-    let id = stremio_id.trim().to_ascii_lowercase();
-    let digits = id.strip_prefix("tt").or_else(|| id.strip_prefix("tmdb:"))?;
-    (!digits.is_empty() && digits.len() <= 12 && digits.bytes().all(|b| b.is_ascii_digit()))
-        .then_some(id)
+/// The key of Root's rating of a title in `tivio.title_ratings`: its TMDB id
+/// as `tmdb:<id>`, whichever id the apps use for it (one rating per title).
+fn rating_id(tmdb: u64) -> Option<String> {
+    (tmdb > 0 && tmdb < 1_000_000_000_000).then(|| format!("tmdb:{tmdb}"))
 }
 
 /// Root's rating of a title.
-pub async fn manual_rating(
-    db: &PgPool,
-    kind: Kind,
-    stremio_id: &str,
-) -> Result<Option<u8>, sqlx::Error> {
-    let Some(id) = rating_id(stremio_id) else {
+pub async fn manual_rating(db: &PgPool, kind: Kind, tmdb: u64) -> Result<Option<u8>, sqlx::Error> {
+    let Some(id) = rating_id(tmdb) else {
         return Ok(None);
     };
     let fsk: Option<i16> = sqlx::query_scalar(
@@ -526,7 +619,7 @@ pub async fn manual_rating(
 
 #[derive(Debug)]
 pub enum RatingError {
-    /// Not a title id, not an FSK value, or no name of who set it.
+    /// Not a TMDB id, not an FSK value, or no name of who set it.
     Invalid,
     Database(sqlx::Error),
 }
@@ -547,11 +640,11 @@ impl std::error::Error for RatingError {}
 pub async fn set_rating(
     db: &PgPool,
     kind: Kind,
-    stremio_id: &str,
+    tmdb: u64,
     fsk: u8,
     set_by: &str,
 ) -> Result<(), RatingError> {
-    let id = rating_id(stremio_id).ok_or(RatingError::Invalid)?;
+    let id = rating_id(tmdb).ok_or(RatingError::Invalid)?;
     let set_by = set_by.trim();
     if !FSK_VALUES.contains(&fsk) || set_by.is_empty() || set_by.chars().count() > 100 {
         return Err(RatingError::Invalid);
@@ -573,8 +666,8 @@ pub async fn set_rating(
 }
 
 /// Removes Root's rating of a title; `true` when there was one.
-pub async fn clear_rating(db: &PgPool, kind: Kind, stremio_id: &str) -> Result<bool, sqlx::Error> {
-    let Some(id) = rating_id(stremio_id) else {
+pub async fn clear_rating(db: &PgPool, kind: Kind, tmdb: u64) -> Result<bool, sqlx::Error> {
+    let Some(id) = rating_id(tmdb) else {
         return Ok(false);
     };
     let done = sqlx::query("DELETE FROM tivio.title_ratings WHERE kind = $1 AND stremio_id = $2")
@@ -599,13 +692,19 @@ struct WikidataEntry {
 }
 
 /// Wikidata's rating of the title, from the stored answer while it is
-/// younger than [`REFRESH_AFTER_DAYS`] days, else asked (and stored). `None`
+/// younger than [`REFRESH_AFTER_DAYS`] days (a rating) or
+/// [`UNSETTLED_REFRESH_DAYS`] days (none), else asked (and stored). `None`
 /// also when Wikidata cannot be asked (nothing stored then).
 async fn wikidata_fsk(state: &AppState, kind: Kind, tmdb: u64, imdb: &str) -> Option<u8> {
     let id = db_id(tmdb)?;
     let fresh = |entry: &WikidataEntry| {
         let age = jiff::Timestamp::now().as_second() - entry.checked_at;
-        entry.imdb == imdb && (0..i64::from(REFRESH_AFTER_DAYS) * 86_400).contains(&age)
+        let days = if entry.fsk.is_some() {
+            REFRESH_AFTER_DAYS
+        } else {
+            UNSETTLED_REFRESH_DAYS
+        };
+        entry.imdb == imdb && (0..i64::from(days) * 86_400).contains(&age)
     };
     if let Some(entry) = load_wikidata(&state.db, kind, id).await.filter(fresh) {
         return entry.fsk;
@@ -625,12 +724,23 @@ async fn wikidata_fsk(state: &AppState, kind: Kind, tmdb: u64, imdb: &str) -> Op
 }
 
 async fn load_wikidata(db: &PgPool, kind: Kind, id: i64) -> Option<WikidataEntry> {
-    let (facts, _) = load_row(db, kind, id).await?;
-    serde_json::from_value(facts.get("wikidata")?.clone()).ok()
+    let row = load_row(db, kind, id).await?;
+    serde_json::from_value(row.facts.get("wikidata")?.clone()).ok()
 }
 
+/// Wikidata's FSK rating items (P1981 values) and their ages.
+const FSK_ITEMS: [(&str, u8); 5] = [
+    ("Q20644794", 0),
+    ("Q20644795", 6),
+    ("Q20644796", 12),
+    ("Q20644797", 16),
+    ("Q20644798", 18),
+];
+
 /// Wikidata's SPARQL endpoint: one query at a time, at least
-/// [`WIKIDATA_GAP`] apart, none for [`WIKIDATA_PAUSE`] after a failure.
+/// [`WIKIDATA_GAP`] apart, none for [`WIKIDATA_PAUSE`] (or a longer
+/// `Retry-After`) after a failure; a query that waits for its turn longer
+/// than [`WIKIDATA_QUEUE_WAIT`] fails.
 pub struct Wikidata {
     base: Url,
     client: Client,
@@ -679,19 +789,32 @@ impl Wikidata {
     }
 
     fn paused(&self) -> bool {
-        locked(&self.paused_until).is_some_and(|until| Instant::now() < until)
+        !self.pause_left().is_zero()
+    }
+
+    /// How long no query is sent any more (zero: not paused).
+    pub fn pause_left(&self) -> Duration {
+        locked(&self.paused_until)
+            .map(|until| until.saturating_duration_since(Instant::now()))
+            .unwrap_or_default()
     }
 
     /// The FSK rating (P1981) of the item with IMDb id `imdb` (P345);
-    /// `Ok(None)` when there is no such item or it has no rating. Several
-    /// ratings (e.g. after a new examination): the highest.
+    /// `Ok(None)` when there is no such item, it has no rating, or one of
+    /// its ratings is not one Tivio knows. Several known ratings (e.g. after
+    /// a new examination): the highest.
     pub async fn fsk(&self, imdb: &str) -> Result<Option<u8>, WikidataFailed> {
         // Checked again: the id goes into the query text.
         let imdb = imdb_id(imdb).ok_or(WikidataFailed)?;
         if self.paused() {
             return Err(WikidataFailed);
         }
-        let _slot = self.slot.acquire().await.map_err(|_| WikidataFailed)?;
+        // A long queue (a cold home screen) is not waited out: the title
+        // stays without a rating for now and is asked on a later request.
+        let _slot = match tokio::time::timeout(WIKIDATA_QUEUE_WAIT, self.slot.acquire()).await {
+            Ok(Ok(slot)) => slot,
+            _ => return Err(WikidataFailed),
+        };
         if self.paused() {
             return Err(WikidataFailed);
         }
@@ -703,16 +826,20 @@ impl Wikidata {
             at - now
         };
         tokio::time::sleep(wait).await;
-        let result = self.query(&imdb).await;
-        if result.is_err() {
-            *locked(&self.paused_until) = Some(Instant::now() + WIKIDATA_PAUSE);
+        match self.query(&imdb).await {
+            Ok(fsk) => Ok(fsk),
+            Err(pause) => {
+                *locked(&self.paused_until) = Some(Instant::now() + pause);
+                Err(WikidataFailed)
+            }
         }
-        result
     }
 
-    async fn query(&self, imdb: &str) -> Result<Option<u8>, WikidataFailed> {
+    /// One query; an error is the time to pause.
+    async fn query(&self, imdb: &str) -> Result<Option<u8>, Duration> {
         let sparql = format!(
-            "SELECT ?ratingLabel WHERE {{ ?item wdt:P345 \"{imdb}\" . ?item wdt:P1981 ?rating . \
+            "SELECT ?rating ?ratingLabel WHERE {{ ?item wdt:P345 \"{imdb}\" . \
+             ?item wdt:P1981 ?rating . \
              SERVICE wikibase:label {{ bd:serviceParam wikibase:language \"de,en\". }} }}"
         );
         let mut url = self.base.clone();
@@ -732,33 +859,60 @@ impl Wikidata {
             .await
             .map_err(|e| {
                 tracing::warn!(error = %e.without_url(), "Wikidata nicht erreichbar");
-                WikidataFailed
+                WIKIDATA_PAUSE
             })?;
         let status = resp.status();
         if !status.is_success() {
             tracing::warn!(%status, "Wikidata-Abfrage fehlgeschlagen");
-            return Err(WikidataFailed);
+            let retry_after = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map(Duration::from_secs)
+                .unwrap_or_default();
+            return Err(retry_after.clamp(WIKIDATA_PAUSE, WIKIDATA_MAX_PAUSE));
         }
         let body: Value = resp.json().await.map_err(|e| {
             tracing::warn!(error = %e.without_url(), "Wikidata-Antwort nicht lesbar");
-            WikidataFailed
+            WIKIDATA_PAUSE
         })?;
         let bindings = body
             .get("results")
             .and_then(|r| r.get("bindings"))
             .and_then(Value::as_array)
-            .ok_or(WikidataFailed)?;
-        Ok(bindings
-            .iter()
-            .filter_map(|b| b.get("ratingLabel")?.get("value")?.as_str())
-            .filter_map(fsk_from_label)
-            .max())
+            .ok_or(WIKIDATA_PAUSE)?;
+        let mut highest = None;
+        for binding in bindings {
+            let value = |name: &str| binding.get(name)?.get("value")?.as_str();
+            // Unknown rating among them: not guessed from the others.
+            let fsk = value("rating")
+                .and_then(fsk_from_item)
+                .or_else(|| value("ratingLabel").and_then(fsk_from_label))
+                .map(Some);
+            let Some(fsk) = fsk else {
+                return Ok(None);
+            };
+            highest = highest.max(fsk);
+        }
+        Ok(highest)
     }
+}
+
+/// The FSK value of a Wikidata rating item by its address
+/// (`http://www.wikidata.org/entity/Q20644796`) or id.
+pub fn fsk_from_item(item: &str) -> Option<u8> {
+    let id = item.rsplit('/').next()?;
+    FSK_ITEMS
+        .iter()
+        .find(|(q, _)| *q == id)
+        .map(|(_, fsk)| *fsk)
 }
 
 /// The FSK value of a Wikidata rating item by its label (`FSK 12`,
 /// `FSK ab 16`, `Freigegeben ab 6 Jahren`, `keine Jugendfreigabe`,
-/// `ohne Altersbeschränkung`); others (`Infoprogramm`) are none.
+/// `ohne Altersbeschränkung`); others (`Infoprogramm`) are none. Several
+/// ages in one label: the highest.
 pub fn fsk_from_label(label: &str) -> Option<u8> {
     let label = label.trim().to_lowercase();
     if label.contains("keine jugendfreigabe") {
@@ -774,5 +928,6 @@ pub fn fsk_from_label(label: &str) -> Option<u8> {
         .split(|c: char| !c.is_ascii_digit())
         .filter(|part| !part.is_empty())
         .filter_map(|part| part.parse::<u8>().ok())
-        .find(|fsk| FSK_VALUES.contains(fsk))
+        .filter(|fsk| FSK_VALUES.contains(fsk))
+        .max()
 }

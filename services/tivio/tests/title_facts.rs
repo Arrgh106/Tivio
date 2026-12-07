@@ -5,6 +5,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use jiff::civil::{Date, date};
 use serde_json::{Value, json};
@@ -12,8 +13,8 @@ use tivio::AppState;
 use tivio::home_source::ReleaseStatus;
 use tivio::net::NetPolicy;
 use tivio::title_facts::{
-    self, Facts, FskSource, Release, ReleaseState, Wikidata, fsk_from_label, release_matches,
-    release_status,
+    self, Facts, FskSource, Release, ReleaseState, Wikidata, fsk_from_item, fsk_from_label,
+    release_matches, release_status, settled,
 };
 use tivio::tmdb::Tmdb;
 use tivio::tmdb_discover::{Kind, TmdbError};
@@ -36,22 +37,21 @@ async fn state(db_url: &str, tmdb: &MockServer, wikidata: &MockServer) -> AppSta
     state
 }
 
-/// A TMDB id no other test uses, its row cleared.
+/// A TMDB id no other test uses, its facts and ratings cleared.
 async fn fresh_id(state: &AppState) -> u64 {
     let id = 900_000_000 + u64::from(rand::random::<u32>() % 99_000_000);
     for kind in [Kind::Movie, Kind::Series] {
         title_facts::forget(&state.db, kind, id).await.unwrap();
+        title_facts::clear_rating(&state.db, kind, id)
+            .await
+            .unwrap();
     }
     id
 }
 
-/// An IMDb id no other test uses, without a rating.
-async fn fresh_imdb(state: &AppState, kind: Kind) -> String {
-    let id = format!("tt{}", 800_000_000 + rand::random::<u32>() % 99_000_000);
-    title_facts::clear_rating(&state.db, kind, &id)
-        .await
-        .unwrap();
-    id
+/// An IMDb id no other test uses.
+fn fresh_imdb() -> String {
+    format!("tt{}", 800_000_000 + rand::random::<u32>() % 99_000_000)
 }
 
 fn movie_body(de: Value) -> Value {
@@ -85,15 +85,44 @@ async fn mount_movie(server: &MockServer, id: u64, body: Value) {
         .await;
 }
 
-fn wikidata_answer(labels: &[&str]) -> ResponseTemplate {
-    let bindings: Vec<Value> = labels
+/// An answer with the rating items `(Q-id, label)`.
+fn wikidata_answer(ratings: &[(&str, &str)]) -> ResponseTemplate {
+    let bindings: Vec<Value> = ratings
         .iter()
-        .map(|l| json!({"ratingLabel": {"type": "literal", "xml:lang": "de", "value": l}}))
+        .map(|(q, l)| {
+            json!({
+                "rating": {"type": "uri", "value": format!("http://www.wikidata.org/entity/{q}")},
+                "ratingLabel": {"type": "literal", "xml:lang": "de", "value": l}
+            })
+        })
         .collect();
     ResponseTemplate::new(200).set_body_json(json!({
-        "head": {"vars": ["ratingLabel"]},
+        "head": {"vars": ["rating", "ratingLabel"]},
         "results": {"bindings": bindings}
     }))
+}
+
+/// Makes the stored TMDB part `days` old.
+async fn age(state: &AppState, kind: Kind, id: u64, days: i32) {
+    sqlx::query(
+        "UPDATE tivio.title_facts SET fetched_at = now() - make_interval(days => $3)
+          WHERE kind = $1 AND tmdb = $2",
+    )
+    .bind(kind.as_stremio())
+    .bind(i64::try_from(id).unwrap())
+    .bind(days)
+    .execute(&state.db)
+    .await
+    .unwrap();
+}
+
+/// Mounts TMDB's external ids of a movie.
+async fn mount_imdb(server: &MockServer, id: u64, imdb: Option<&str>) {
+    Mock::given(method("GET"))
+        .and(path(format!("/3/movie/{id}/external_ids")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"imdb_id": imdb})))
+        .mount(server)
+        .await;
 }
 
 async fn stored_facts(state: &AppState, kind: Kind, id: u64) -> Option<Value> {
@@ -249,7 +278,8 @@ async fn rating_order_manual_then_tmdb_then_wikidata() {
     let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
     let s = state(&db, &tmdb, &wiki).await;
     let id = fresh_id(&s).await;
-    let imdb = fresh_imdb(&s, Kind::Movie).await;
+    let imdb = fresh_imdb();
+    let tmdb_id = format!("tmdb:{id}");
     mount_movie(
         &tmdb,
         id,
@@ -260,7 +290,7 @@ async fn rating_order_manual_then_tmdb_then_wikidata() {
     .await;
     Mock::given(method("GET"))
         .and(path("/sparql"))
-        .respond_with(wikidata_answer(&["FSK 16"]))
+        .respond_with(wikidata_answer(&[("Q20644797", "FSK 16")]))
         .expect(0)
         .mount(&wiki)
         .await;
@@ -269,23 +299,26 @@ async fn rating_order_manual_then_tmdb_then_wikidata() {
         title_facts::fsk_with_source(&s, Kind::Movie, &imdb, id).await,
         Some((12, FskSource::Tmdb))
     );
-    title_facts::set_rating(&s.db, Kind::Movie, &imdb, 6, "root")
+    title_facts::set_rating(&s.db, Kind::Movie, id, 6, "root")
         .await
         .unwrap();
+    // One rating per title, whichever id the apps use.
+    for stremio_id in [&imdb, &tmdb_id] {
+        assert_eq!(
+            title_facts::fsk_with_source(&s, Kind::Movie, stremio_id, id).await,
+            Some((6, FskSource::Manual)),
+            "Root's rating wins at once ({stremio_id})"
+        );
+    }
+    // The same TMDB id of the other kind is another title.
     assert_eq!(
-        title_facts::fsk_with_source(&s, Kind::Movie, &imdb, id).await,
-        Some((6, FskSource::Manual)),
-        "Root's rating wins at once"
-    );
-    // A rating of the same id for the other kind does not count.
-    assert_eq!(
-        title_facts::manual_rating(&s.db, Kind::Series, &imdb)
+        title_facts::manual_rating(&s.db, Kind::Series, id)
             .await
             .unwrap(),
         None
     );
     assert!(
-        title_facts::clear_rating(&s.db, Kind::Movie, &imdb)
+        title_facts::clear_rating(&s.db, Kind::Movie, id)
             .await
             .unwrap()
     );
@@ -300,16 +333,80 @@ async fn invalid_manual_ratings_are_refused() {
     let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
     let s = state(&db, &tmdb, &wiki).await;
     for (id, fsk, by) in [
-        ("tt123", 7, "root"),
-        ("nm123", 12, "root"),
-        ("tt123", 12, "  "),
-        ("tmdb:", 12, "root"),
+        (123, 7, "root"),
+        (0, 12, "root"),
+        (123, 12, "  "),
+        (1_000_000_000_000, 12, "root"),
     ] {
         assert!(matches!(
             title_facts::set_rating(&s.db, Kind::Movie, id, fsk, by).await,
             Err(title_facts::RatingError::Invalid)
         ));
     }
+}
+
+#[tokio::test]
+async fn settled_facts_last_30_days_unsettled_3() {
+    let Some(db) = common::db_url("settled_facts_last_30_days_unsettled_3") else {
+        return;
+    };
+    let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
+    let s = state(&db, &tmdb, &wiki).await;
+    let rated = fresh_id(&s).await;
+    let unrated = fresh_id(&s).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/movie/{rated}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(movie_body(json!([
+            {"certification": "12", "release_date": "1999-06-17T00:00:00.000Z", "type": 3}
+        ]))))
+        .expect(1)
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/movie/{unrated}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(movie_body(json!([]))))
+        .expect(2)
+        .mount(&tmdb)
+        .await;
+    for id in [rated, unrated] {
+        title_facts::facts(&s, Kind::Movie, id).await.unwrap();
+        age(&s, Kind::Movie, id, 4).await;
+        title_facts::facts(&s, Kind::Movie, id).await.unwrap();
+    }
+}
+
+#[test]
+fn settled_needs_a_rating_and_an_old_release() {
+    let old = with(&[("DE", 3, "2000-01-01"), ("DE", 5, "2000-06-01")]);
+    let rated = Facts {
+        fsk_de: Some(12),
+        ..old.clone()
+    };
+    assert!(settled(Kind::Movie, &rated, None, TODAY));
+    assert!(
+        settled(Kind::Movie, &old, Some(16), TODAY),
+        "Wikidata's rating"
+    );
+    assert!(!settled(Kind::Movie, &old, None, TODAY), "no rating");
+    let recent = Facts {
+        fsk_de: Some(12),
+        ..with(&[("DE", 3, "2026-05-01"), ("DE", 4, "2026-10-01")])
+    };
+    assert!(
+        !settled(Kind::Movie, &recent, None, TODAY),
+        "released lately"
+    );
+    let cinema = Facts {
+        fsk_de: Some(12),
+        ..with(&[("DE", 3, "2026-11-01")])
+    };
+    assert!(!settled(Kind::Movie, &cinema, None, TODAY), "not released");
+    let series = Facts {
+        fsk_de: Some(12),
+        ..Facts::default()
+    };
+    assert!(settled(Kind::Series, &series, None, TODAY));
+    assert!(!settled(Kind::Series, &Facts::default(), None, TODAY));
 }
 
 #[tokio::test]
@@ -320,14 +417,17 @@ async fn wikidata_hit_is_used_and_stored() {
     let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
     let s = state(&db, &tmdb, &wiki).await;
     let id = fresh_id(&s).await;
-    let imdb = fresh_imdb(&s, Kind::Movie).await;
+    let imdb = fresh_imdb();
     // No German rating at TMDB.
     mount_movie(&tmdb, id, movie_body(json!([]))).await;
     Mock::given(method("GET"))
         .and(path("/sparql"))
         .and(query_param("format", "json"))
         .and(header("user-agent", UA))
-        .respond_with(wikidata_answer(&["FSK 12", "FSK 16", "Infoprogramm"]))
+        .respond_with(wikidata_answer(&[
+            ("Q20644796", "FSK 12"),
+            ("Q20644797", "FSK 16"),
+        ]))
         .expect(1)
         .mount(&wiki)
         .await;
@@ -357,14 +457,7 @@ async fn wikidata_hit_is_used_and_stored() {
     assert!(query.contains("wdt:P1981"), "{query}");
 
     // A new TMDB fetch keeps Wikidata's answer.
-    sqlx::query(
-        "UPDATE tivio.title_facts SET fetched_at = now() - interval '31 days'
-          WHERE kind = 'movie' AND tmdb = $1",
-    )
-    .bind(i64::try_from(id).unwrap())
-    .execute(&s.db)
-    .await
-    .unwrap();
+    age(&s, Kind::Movie, id, 31).await;
     title_facts::facts(&s, Kind::Movie, id).await.unwrap();
     let stored = stored_facts(&s, Kind::Movie, id).await.unwrap();
     assert_eq!(stored["wikidata"]["fsk"], json!(16));
@@ -375,19 +468,43 @@ async fn wikidata_hit_is_used_and_stored() {
 }
 
 #[tokio::test]
-async fn wikidata_miss_is_stored_as_none() {
-    let Some(db) = common::db_url("wikidata_miss_is_stored_as_none") else {
+async fn wikidata_unknown_rating_among_others_is_none() {
+    let Some(db) = common::db_url("wikidata_unknown_rating_among_others_is_none") else {
         return;
     };
     let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
     let s = state(&db, &tmdb, &wiki).await;
     let id = fresh_id(&s).await;
-    let imdb = fresh_imdb(&s, Kind::Movie).await;
+    mount_movie(&tmdb, id, movie_body(json!([]))).await;
+    Mock::given(method("GET"))
+        .and(path("/sparql"))
+        .respond_with(wikidata_answer(&[
+            ("Q20644796", "FSK 12"),
+            ("Q4711", "Infoprogramm"),
+        ]))
+        .expect(1)
+        .mount(&wiki)
+        .await;
+    assert_eq!(
+        title_facts::fsk(&s, Kind::Movie, &fresh_imdb(), id).await,
+        None
+    );
+}
+
+#[tokio::test]
+async fn wikidata_miss_is_stored_and_asked_again_after_3_days() {
+    let Some(db) = common::db_url("wikidata_miss_is_stored_and_asked_again_after_3_days") else {
+        return;
+    };
+    let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
+    let s = state(&db, &tmdb, &wiki).await;
+    let id = fresh_id(&s).await;
+    let imdb = fresh_imdb();
     mount_movie(&tmdb, id, movie_body(json!([]))).await;
     Mock::given(method("GET"))
         .and(path("/sparql"))
         .respond_with(wikidata_answer(&[]))
-        .expect(1)
+        .expect(2)
         .mount(&wiki)
         .await;
     assert_eq!(title_facts::fsk(&s, Kind::Movie, &imdb, id).await, None);
@@ -395,6 +512,18 @@ async fn wikidata_miss_is_stored_as_none() {
     assert_eq!(stored["wikidata"]["fsk"], Value::Null);
     assert_eq!(stored["wikidata"]["imdb"], json!(imdb));
     // Confirmed: not asked again.
+    assert_eq!(title_facts::fsk(&s, Kind::Movie, &imdb, id).await, None);
+    // Four days later: asked again.
+    sqlx::query(
+        "UPDATE tivio.title_facts
+            SET facts = jsonb_set(facts, '{wikidata,checked_at}',
+                                  to_jsonb((facts->'wikidata'->>'checked_at')::bigint - 4 * 86400))
+          WHERE kind = 'movie' AND tmdb = $1",
+    )
+    .bind(i64::try_from(id).unwrap())
+    .execute(&s.db)
+    .await
+    .unwrap();
     assert_eq!(title_facts::fsk(&s, Kind::Movie, &imdb, id).await, None);
 }
 
@@ -406,19 +535,72 @@ async fn wikidata_error_is_none_and_not_stored() {
     let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
     let s = state(&db, &tmdb, &wiki).await;
     let id = fresh_id(&s).await;
-    let imdb = fresh_imdb(&s, Kind::Movie).await;
+    let imdb = fresh_imdb();
     mount_movie(&tmdb, id, movie_body(json!([]))).await;
     Mock::given(method("GET"))
         .and(path("/sparql"))
-        .respond_with(ResponseTemplate::new(503))
+        .respond_with(ResponseTemplate::new(500))
         .expect(1)
         .mount(&wiki)
         .await;
     assert_eq!(title_facts::fsk(&s, Kind::Movie, &imdb, id).await, None);
     let stored = stored_facts(&s, Kind::Movie, id).await.unwrap();
     assert!(stored.get("wikidata").is_none(), "{stored}");
+    assert!(s.wikidata.pause_left() > Duration::from_secs(55));
     // Paused after the failure: not asked again at once.
     assert_eq!(title_facts::fsk(&s, Kind::Movie, &imdb, id).await, None);
+}
+
+#[tokio::test]
+async fn wikidata_retry_after_is_honoured_at_least_60_s() {
+    for (status, retry_after, least, most) in [(429, "600", 590, 600), (503, "5", 55, 60)] {
+        let wiki = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/sparql"))
+            .respond_with(ResponseTemplate::new(status).insert_header("retry-after", retry_after))
+            .expect(1)
+            .mount(&wiki)
+            .await;
+        let w = Wikidata::new(
+            format!("{}/sparql", wiki.uri()).parse().unwrap(),
+            NetPolicy::AllowPrivate,
+        );
+        assert!(w.fsk("tt0133093").await.is_err());
+        let left = w.pause_left();
+        assert!(
+            left > Duration::from_secs(least) && left <= Duration::from_secs(most),
+            "{status}: {left:?}"
+        );
+        assert!(w.fsk("tt0133093").await.is_err(), "paused");
+    }
+}
+
+#[tokio::test]
+async fn wikidata_queue_wait_is_capped_without_pause() {
+    let wiki = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/sparql"))
+        .respond_with(wikidata_answer(&[("Q20644795", "FSK 6")]).set_delay(Duration::from_secs(3)))
+        .mount(&wiki)
+        .await;
+    let w = Arc::new(Wikidata::new(
+        format!("{}/sparql", wiki.uri()).parse().unwrap(),
+        NetPolicy::AllowPrivate,
+    ));
+    let first = tokio::spawn({
+        let w = Arc::clone(&w);
+        async move { w.fsk("tt0133093").await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = Instant::now();
+    assert!(w.fsk("tt0234215").await.is_err(), "queue too long");
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(1900) && waited < Duration::from_millis(2800),
+        "{waited:?}"
+    );
+    assert_eq!(w.pause_left(), Duration::ZERO, "no pause for a long queue");
+    assert_eq!(first.await.unwrap(), Ok(Some(6)));
 }
 
 #[tokio::test]
@@ -429,7 +611,6 @@ async fn wikidata_unreadable_answer_is_an_error() {
     let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
     let s = state(&db, &tmdb, &wiki).await;
     let id = fresh_id(&s).await;
-    let imdb = fresh_imdb(&s, Kind::Series).await;
     // TMDB does not know the series: Wikidata is asked.
     Mock::given(method("GET"))
         .and(path(format!("/3/tv/{id}")))
@@ -442,8 +623,36 @@ async fn wikidata_unreadable_answer_is_an_error() {
         .expect(1)
         .mount(&wiki)
         .await;
-    assert_eq!(title_facts::fsk(&s, Kind::Series, &imdb, id).await, None);
+    assert_eq!(
+        title_facts::fsk(&s, Kind::Series, &fresh_imdb(), id).await,
+        None
+    );
     assert!(stored_facts(&s, Kind::Series, id).await.is_none());
+}
+
+#[tokio::test]
+async fn tmdb_ids_are_resolved_for_wikidata() {
+    let Some(db) = common::db_url("tmdb_ids_are_resolved_for_wikidata") else {
+        return;
+    };
+    let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
+    let s = state(&db, &tmdb, &wiki).await;
+    let id = fresh_id(&s).await;
+    let imdb = fresh_imdb();
+    mount_movie(&tmdb, id, movie_body(json!([]))).await;
+    mount_imdb(&tmdb, id, Some(&imdb)).await;
+    Mock::given(method("GET"))
+        .and(path("/sparql"))
+        .respond_with(wikidata_answer(&[("Q20644795", "FSK 6")]))
+        .expect(1)
+        .mount(&wiki)
+        .await;
+    assert_eq!(
+        title_facts::fsk(&s, Kind::Movie, &format!("tmdb:{id}"), id).await,
+        Some(6)
+    );
+    let stored = stored_facts(&s, Kind::Movie, id).await.unwrap();
+    assert_eq!(stored["wikidata"]["imdb"], json!(imdb));
 }
 
 #[tokio::test]
@@ -455,8 +664,8 @@ async fn no_wikidata_without_imdb_id_or_when_tmdb_fails() {
     let s = state(&db, &tmdb, &wiki).await;
     let id = fresh_id(&s).await;
     let failing = fresh_id(&s).await;
-    let imdb = fresh_imdb(&s, Kind::Movie).await;
     mount_movie(&tmdb, id, movie_body(json!([]))).await;
+    mount_imdb(&tmdb, id, None).await;
     Mock::given(method("GET"))
         .and(path(format!("/3/movie/{failing}")))
         .respond_with(ResponseTemplate::new(500))
@@ -464,40 +673,50 @@ async fn no_wikidata_without_imdb_id_or_when_tmdb_fails() {
         .await;
     Mock::given(method("GET"))
         .and(path("/sparql"))
-        .respond_with(wikidata_answer(&["FSK 6"]))
+        .respond_with(wikidata_answer(&[("Q20644795", "FSK 6")]))
         .expect(0)
         .mount(&wiki)
         .await;
-    assert_eq!(
-        title_facts::fsk(&s, Kind::Movie, &format!("tmdb:{id}"), id).await,
-        None
-    );
-    assert_eq!(
-        title_facts::fsk(&s, Kind::Movie, &imdb, failing).await,
-        None
-    );
-    // Root's rating of a `tmdb:` id counts.
     let tmdb_id = format!("tmdb:{id}");
-    title_facts::set_rating(&s.db, Kind::Movie, &tmdb_id, 0, "root")
+    assert_eq!(title_facts::fsk(&s, Kind::Movie, &tmdb_id, id).await, None);
+    assert_eq!(
+        title_facts::fsk(&s, Kind::Movie, &fresh_imdb(), failing).await,
+        None
+    );
+    // Root's rating counts without any other source.
+    title_facts::set_rating(&s.db, Kind::Movie, id, 0, "root")
         .await
         .unwrap();
     assert_eq!(
         title_facts::fsk(&s, Kind::Movie, &tmdb_id, id).await,
         Some(0)
     );
-    title_facts::clear_rating(&s.db, Kind::Movie, &tmdb_id)
+    title_facts::clear_rating(&s.db, Kind::Movie, id)
         .await
         .unwrap();
 }
 
 #[test]
-fn wikidata_labels() {
+fn wikidata_items_and_labels() {
+    for (item, want) in [
+        ("http://www.wikidata.org/entity/Q20644794", Some(0)),
+        ("http://www.wikidata.org/entity/Q20644795", Some(6)),
+        ("http://www.wikidata.org/entity/Q20644796", Some(12)),
+        ("http://www.wikidata.org/entity/Q20644797", Some(16)),
+        ("http://www.wikidata.org/entity/Q20644798", Some(18)),
+        ("Q20644796", Some(12)),
+        ("http://www.wikidata.org/entity/Q4711", None),
+    ] {
+        assert_eq!(fsk_from_item(item), want, "{item}");
+    }
     for (label, want) in [
         ("FSK 0", Some(0)),
         ("FSK 6", Some(6)),
         ("FSK 12", Some(12)),
         ("FSK ab 16", Some(16)),
         ("Freigegeben ab 18 Jahren", Some(18)),
+        ("FSK 12 (ab 6 in Begleitung)", Some(12)),
+        ("ab 6, später ab 16", Some(16)),
         ("keine Jugendfreigabe", Some(18)),
         ("ohne Altersbeschränkung", Some(0)),
         ("FSK 14", None),
@@ -531,10 +750,10 @@ const TODAY: Date = date(2026, 12, 7);
 
 #[test]
 fn release_status_matrix() {
-    let cases: [(&[Dated], ReleaseState); 9] = [
-        (&[], ReleaseState::Upcoming),
+    let cases: [(&[Dated], ReleaseState); 12] = [
         (&[("DE", 1, "2026-01-01")], ReleaseState::Upcoming),
         (&[("DE", 3, "2027-01-01")], ReleaseState::Upcoming),
+        (&[("DE", 4, "2027-01-01")], ReleaseState::Upcoming),
         (&[("DE", 2, "2026-12-07")], ReleaseState::Cinema),
         (&[("DE", 3, "2026-11-01")], ReleaseState::Cinema),
         (
@@ -547,6 +766,14 @@ fn release_status_matrix() {
             &[("DE", 3, "2026-01-01"), ("DE", 6, "2026-06-01")],
             ReleaseState::Released,
         ),
+        // Cinema run ended (CINEMA_RUN_DAYS = 365) without any other date.
+        (&[("DE", 3, "2025-12-07")], ReleaseState::Released),
+        (&[("DE", 3, "2025-12-08")], ReleaseState::Cinema),
+        // The last cinema start counts (a wide start after a limited one).
+        (
+            &[("DE", 2, "2025-01-01"), ("DE", 3, "2026-06-01")],
+            ReleaseState::Cinema,
+        ),
     ];
     for (dates, want) in cases {
         assert_eq!(release_status(&with(dates), TODAY), want, "{dates:?}");
@@ -554,17 +781,43 @@ fn release_status_matrix() {
 }
 
 #[test]
-fn release_status_country_fallback() {
-    // German dates decide, even when the US is further.
-    let de = with(&[("DE", 3, "2026-11-20"), ("US", 4, "2026-10-01")]);
-    assert_eq!(release_status(&de, TODAY), ReleaseState::Cinema);
+fn release_status_without_dates_by_year() {
+    for (year, want) in [
+        (None, ReleaseState::Upcoming),
+        (Some(1975), ReleaseState::Released),
+        (Some(2024), ReleaseState::Released),
+        (Some(2025), ReleaseState::Upcoming),
+        (Some(2027), ReleaseState::Upcoming),
+    ] {
+        let facts = Facts {
+            year,
+            ..Facts::default()
+        };
+        assert_eq!(release_status(&facts, TODAY), want, "{year:?}");
+    }
+    // Premieres alone are no dates.
+    let premiere = Facts {
+        year: Some(1975),
+        ..with(&[("DE", 1, "1975-01-01")])
+    };
+    assert_eq!(release_status(&premiere, TODAY), ReleaseState::Released);
+}
+
+#[test]
+fn release_status_country_fallback_per_kind() {
+    // Germany only in the cinema, the US out on disc: the US's disc date.
+    let split = with(&[("DE", 3, "2026-11-20"), ("US", 4, "2026-10-01")]);
+    assert_eq!(release_status(&split, TODAY), ReleaseState::Released);
+    // A German digital date decides over an earlier American one.
+    let later_de = with(&[("DE", 4, "2027-01-01"), ("US", 4, "2026-01-01")]);
+    assert_eq!(release_status(&later_de, TODAY), ReleaseState::Upcoming);
     // A German premiere only does not count: the US decides.
     let premiere = with(&[("DE", 1, "2026-01-01"), ("US", 4, "2026-10-01")]);
     assert_eq!(release_status(&premiere, TODAY), ReleaseState::Released);
-    // No German dates: the US.
-    let us = with(&[("US", 3, "2026-12-01"), ("FR", 4, "2026-01-01")]);
+    // No German cinema dates: the American ones.
+    let us = with(&[("US", 3, "2026-12-01"), ("FR", 3, "2025-01-01")]);
     assert_eq!(release_status(&us, TODAY), ReleaseState::Cinema);
-    // Neither: the earliest of any country.
+    // Neither: every country together.
     let any = with(&[("FR", 3, "2026-01-01"), ("GB", 4, "2026-12-01")]);
     assert_eq!(release_status(&any, TODAY), ReleaseState::Released);
     let later = with(&[("FR", 3, "2026-01-01"), ("GB", 4, "2027-01-01")]);
