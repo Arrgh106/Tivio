@@ -55,6 +55,7 @@
           {%- include "service_brand.html" %}
           <p class="int-access-usage">{{ group.usage }}{% if let Some(badge) = group.badge %}<span class="fixed-badge">{{ badge }}</span>{% endif %}</p>
           {% if let Some(help) = group.help %}<p class="int-access-help">{{ help }}</p>{% endif %}
+          {% if let Some((url, text)) = group.help_link %}<p class="int-access-help"><a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ text }}</a></p>{% endif %}
         </div>
         <div class="int-access-keys">
           {% for f in group.keys %}

@@ -901,6 +901,13 @@ pub struct Texts {
     pub tvdb_test_unexpected: &'static str,
     /// Connection tests of TMDB and MDBList (Root's standard key;
     /// `{service}` the service, `{name}` the account).
+    pub trakt_client_id: &'static str,
+    pub trakt_help: &'static str,
+    pub trakt_link: &'static str,
+    pub trakt_unreadable_hint: &'static str,
+    pub trakt_test_no_key: &'static str,
+    pub trakt_test_unreadable: &'static str,
+    pub trakt_test_unauthorized: &'static str,
     pub key_test_hint: &'static str,
     pub key_test_ok: &'static str,
     pub key_test_ok_named: &'static str,

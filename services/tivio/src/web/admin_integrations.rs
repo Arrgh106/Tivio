@@ -94,15 +94,17 @@ use super::sources::see_other;
 use super::{Root, STATIC_PREFIX, asset_version};
 use crate::AppState;
 use crate::db::{self, MAX_PROFILES, UserId};
+use crate::home_source::ListProvider;
 use crate::i18n::{Lang, Texts};
 use crate::integrations::decide::Standards;
 use crate::integrations::reconcile::{self, Deviation, Report};
 use crate::integrations::store;
 use crate::key_check::CheckError;
+use crate::lists;
 use crate::settings_schema::services::{self, Item, Section, ServiceGroup, ServiceSetting};
 use crate::settings_schema::{self as schema, CondOp, InputError, Kind, Platform};
 use crate::subtitles;
-use crate::tivio_keys::{self, KeyState, TVDB_APIKEY, TVDB_PIN};
+use crate::tivio_keys::{self, KeyState, TRAKT_CLIENT_ID, TVDB_APIKEY, TVDB_PIN};
 use crate::tivio_settings::{self, SERVE_SERIES_META, SERVE_SUBTITLES, SUBTITLE_LANGUAGES};
 use crate::tvdb::{Credentials, TvdbError};
 
@@ -111,6 +113,10 @@ const RESET_PATH: &str = "/manage/verwaltung/integrationen/zuruecksetzen";
 const TVDB_TEST_PATH: &str = "/manage/verwaltung/integrationen/tvdb/test";
 const TMDB_TEST_PATH: &str = "/manage/verwaltung/integrationen/tmdb/test";
 const MDBLIST_TEST_PATH: &str = "/manage/verwaltung/integrationen/mdblist/test";
+const TRAKT_TEST_PATH: &str = "/manage/verwaltung/integrationen/trakt/test";
+/// Where Root creates the Trakt app whose client id Tivio needs.
+const TRAKT_APPS_URL: &str = "https://trakt.tv/oauth/applications/new";
+const TRAKT_LOGO: &str = include_str!("../../assets/logos/trakt.svg");
 
 /// TheTVDB's logo, inline: the lettering in the text colour (NOTICE).
 const TVDB_LOGO: &str = include_str!("../../assets/logos/tvdb.svg");
@@ -129,6 +135,7 @@ pub fn routes() -> Router<AppState> {
         .route(TVDB_TEST_PATH, post(tvdb_test))
         .route(TMDB_TEST_PATH, post(tmdb_test))
         .route(MDBLIST_TEST_PATH, post(mdblist_test))
+        .route(TRAKT_TEST_PATH, post(trakt_test))
 }
 
 /// The groups of the integrations section.
@@ -291,6 +298,8 @@ struct AccessRow {
     /// "nur Handy" (IntroDB).
     badge: Option<&'static str>,
     help: Option<&'static str>,
+    /// A link below the help: its address and text.
+    help_link: Option<(&'static str, &'static str)>,
     keys: Vec<FieldView>,
     test: Option<GroupTest>,
 }
@@ -437,6 +446,7 @@ fn sections(
                     _ => None,
                 },
                 help: None,
+                help_link: None,
                 keys,
                 test: KeyTest::of(key.provider).map(|test| test.view(t)),
             });
@@ -528,10 +538,44 @@ fn tvdb_row(states: &[KeyState; 2], shown: &Shown, t: &'static Texts) -> AccessR
         usage: t.tvdb_tivio_only,
         badge: None,
         help: Some(t.tvdb_help),
+        help_link: None,
         keys: fields,
         test: Some(GroupTest {
             url: TVDB_TEST_PATH,
             result: "tvdb-test-result",
+            hint: Some(t.tvdb_test_hint),
+        }),
+    }
+}
+
+/// Trakt's row on the tab "Zugänge": the client id for reading lists
+/// (write-only, "nur Tivio") and the connection test.
+fn trakt_row(state: &KeyState, shown: &Shown, t: &'static Texts) -> AccessRow {
+    let mut field = FieldView::blank(TRAKT_CLIENT_ID, t.trakt_client_id, "secret");
+    field.maxlen = schema::CREDENTIAL_MAX_CHARS;
+    field.secret_stored = *state != KeyState::Missing;
+    field.secret_unreadable = *state == KeyState::Unreadable;
+    field.unreadable_hint = Some(t.trakt_unreadable_hint);
+    if let KeyState::Present(plain) = state {
+        field.secret_hint_tail = key_tail(plain);
+    }
+    if let Shown::Submitted(_, errors) = shown {
+        field.error = errors.get(TRAKT_CLIENT_ID).cloned();
+    }
+    AccessRow {
+        label: "Trakt (Listen)",
+        logo: Some(TRAKT_LOGO),
+        icon: None,
+        image: None,
+        monogram: None,
+        usage: t.tvdb_tivio_only,
+        badge: None,
+        help: Some(t.trakt_help),
+        help_link: Some((TRAKT_APPS_URL, t.trakt_link)),
+        keys: vec![field],
+        test: Some(GroupTest {
+            url: TRAKT_TEST_PATH,
+            result: "trakt-test-result",
             hint: Some(t.tvdb_test_hint),
         }),
     }
@@ -923,8 +967,13 @@ async fn render(
         Ok(states) => states,
         Err(e) => return internal(lang, e),
     };
+    let trakt = match tivio_keys::get(&state.db, secret, TRAKT_CLIENT_ID).await {
+        Ok(state) => state,
+        Err(e) => return internal(lang, e),
+    };
     let (mut access, standard_cards) = sections(&standards, shown, t, lang);
     access.push(tvdb_row(&tvdb, shown, t));
+    access.push(trakt_row(&trakt, shown, t));
     let serve_meta = tivio_settings::enabled(&state.db, SERVE_SERIES_META).await;
     let serve_subtitles = tivio_settings::enabled(&state.db, SERVE_SUBTITLES).await;
     let languages = tivio_settings::subtitle_languages(&state.db).await;
@@ -1019,6 +1068,10 @@ async fn save(
         Ok(states) => states,
         Err(e) => return internal(lang, e),
     };
+    let trakt = match tivio_keys::get(&state.db, secret, TRAKT_CLIENT_ID).await {
+        Ok(state) => state,
+        Err(e) => return internal(lang, e),
+    };
     let mut values: Vec<(String, Option<Value>)> = Vec::new();
     let mut keys: Vec<(&'static str, &'static str, Option<String>)> = Vec::new();
     // Tivio's own keys (TVDB): name, new value or removal.
@@ -1072,7 +1125,11 @@ async fn save(
             }
         }
     }
-    for (name, stored) in TVDB_KEYS.into_iter().zip(&tvdb) {
+    let own_stored = TVDB_KEYS
+        .into_iter()
+        .zip(&tvdb)
+        .chain(std::iter::once((TRAKT_CLIENT_ID, &trakt)));
+    for (name, stored) in own_stored {
         match key_change(&submitted, name) {
             Ok(Some(KeyChange::Set(key))) => own_keys.push((name, Some(key))),
             Ok(Some(KeyChange::Remove)) if *stored != KeyState::Missing => {
@@ -1254,6 +1311,13 @@ async fn save(
     if delete_addons {
         tokio::spawn(crate::catalog::warm_up(state.clone()));
     }
+    // A new key may fix what lists remembered as refused (60 s memo).
+    if keys.iter().any(|(provider, _, _)| *provider == "mdblist") {
+        lists::forget_failures(ListProvider::Mdblist);
+    }
+    if own_keys.iter().any(|(name, _)| *name == TRAKT_CLIENT_ID) {
+        lists::forget_failures(ListProvider::Trakt);
+    }
     // Only Tivio's own keys and switches: nothing to hand out.
     if values.is_empty() && keys.is_empty() {
         return see_other(&format!("{INTEGRATIONS_PATH}?ergebnis=tivio"));
@@ -1411,6 +1475,37 @@ async fn key_test(state: &AppState, lang: Lang, which: KeyTest) -> Response {
         Ok(Some(name)) => answer(true, t.key_test_ok_named.replace("{name}", &name)),
         Ok(None) => answer(true, t.key_test_ok.to_owned()),
         Err(e) => answer(false, which.error_text(t, e)),
+    }
+    .into_response()
+}
+
+/// Tests the saved Trakt client id (never what the form holds): one
+/// request for a trending list. Answers the htmx fragment.
+async fn trakt_test(State(state): State<AppState>, lang: Lang, Admin(_root): Admin) -> Response {
+    let t = lang.texts();
+    let answer = |ok: bool, text: &str| {
+        Html(layout::render(&TestTemplate {
+            ok,
+            text: text.to_owned(),
+        }))
+    };
+    let id = match tivio_keys::get(&state.db, &state.config.secret_key, TRAKT_CLIENT_ID).await {
+        Ok(KeyState::Present(id)) if !id.trim().is_empty() => id,
+        Ok(KeyState::Unreadable) => {
+            return answer(false, t.trakt_test_unreadable).into_response();
+        }
+        Ok(_) => return answer(false, t.trakt_test_no_key).into_response(),
+        Err(e) => return internal(lang, e),
+    };
+    match state.lists.check_trakt(&id).await {
+        Ok(()) => answer(true, t.key_test_ok),
+        Err(CheckError::Unauthorized) => answer(false, t.trakt_test_unauthorized),
+        Err(CheckError::Unreachable) => {
+            answer(false, &t.key_test_unreachable.replace("{service}", "Trakt"))
+        }
+        Err(CheckError::Unexpected) => {
+            answer(false, &t.key_test_unexpected.replace("{service}", "Trakt"))
+        }
     }
     .into_response()
 }

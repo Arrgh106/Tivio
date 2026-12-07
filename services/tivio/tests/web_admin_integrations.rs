@@ -16,11 +16,12 @@ use sqlx::PgPool;
 use std::sync::Arc;
 
 use tivio::integrations::{reconcile, store};
+use tivio::lists::Lists;
 use tivio::mdblist::Mdblist;
 use tivio::net::NetPolicy;
 use tivio::session::{self, SessionData, Tokens};
 use tivio::settings_schema::{self as schema, Platform};
-use tivio::tivio_keys::{self, KeyState, TVDB_APIKEY, TVDB_PIN};
+use tivio::tivio_keys::{self, KeyState, TRAKT_CLIENT_ID, TVDB_APIKEY, TVDB_PIN};
 use tivio::tmdb::Tmdb;
 use tivio::tvdb::Tvdb;
 use tivio::{UserId, web};
@@ -33,6 +34,7 @@ const PAGE: &str = "/manage/verwaltung/integrationen";
 const RESET: &str = "/manage/verwaltung/integrationen/zuruecksetzen";
 const LANG: &str = "tmdb_settings.tmdb_language";
 const TVDB_TEST: &str = "/manage/verwaltung/integrationen/tvdb/test";
+const TRAKT_TEST: &str = "/manage/verwaltung/integrationen/trakt/test";
 const TMDB_TEST: &str = "/manage/verwaltung/integrationen/tmdb/test";
 const MDBLIST_TEST: &str = "/manage/verwaltung/integrationen/mdblist/test";
 
@@ -139,6 +141,11 @@ async fn setup_keys(test: &str, base: &str) -> Option<Ctx> {
     setup_with(test, move |state| {
         state.tmdb = Arc::new(Tmdb::with_base_url(None, tmdb, NetPolicy::AllowPrivate));
         state.mdblist = Arc::new(Mdblist::new(mdblist, NetPolicy::AllowPrivate));
+        state.lists = Arc::new(Lists::new(
+            base.parse().unwrap(),
+            base.parse().unwrap(),
+            NetPolicy::AllowPrivate,
+        ));
     })
     .await
 }
@@ -182,7 +189,7 @@ async fn clear_standards(pool: &PgPool) {
         .await
         .unwrap();
     let mut conn = pool.acquire().await.unwrap();
-    for name in [TVDB_APIKEY, TVDB_PIN] {
+    for name in [TVDB_APIKEY, TVDB_PIN, TRAKT_CLIENT_ID] {
         tivio_keys::set_in(&mut conn, &common::SECRET_KEY, name, None)
             .await
             .unwrap();
@@ -1880,6 +1887,7 @@ async fn access_tab_has_tests_for_tmdb_and_mdblist() {
         (TMDB_TEST, "tmdb-test-result"),
         (MDBLIST_TEST, "mdblist-test-result"),
         (TVDB_TEST, "tvdb-test-result"),
+        (TRAKT_TEST, "trakt-test-result"),
     ] {
         let button = format!(r##"hx-post="{url}" hx-params="none" hx-target="#{result}""##);
         assert!(access.contains(&button), "{button}: {access}");
@@ -1892,7 +1900,7 @@ async fn access_tab_has_tests_for_tmdb_and_mdblist() {
     assert!(at(r#"name="k:mdblist""#) < at(MDBLIST_TEST));
     assert!(at(MDBLIST_TEST) < at(r#"name="k:animeskip""#));
     // Anime Skip and IntroDB have none.
-    assert_eq!(access.matches("hx-post=").count(), 3, "{access}");
+    assert_eq!(access.matches("hx-post=").count(), 4, "{access}");
     assert!(access.contains("Prüft den gespeicherten Standardschlüssel."));
     ctx.done().await;
 }
@@ -2135,6 +2143,206 @@ async fn non_root_cannot_test_keys() {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
     }
+    ctx.done().await;
+}
+
+// ---------------------------------------------------------------------------
+// Trakt (Listen): client id for lists, Tivio only
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn trakt_card_saved_sealed_never_echoed_audited() {
+    let Some(ctx) = setup("trakt_card_saved_sealed_never_echoed_audited").await else {
+        return;
+    };
+    const ID: &str = "trakt-client-geheim-4711abcd";
+    let (_, html, _) = send(&ctx.app, ctx.root.get(PAGE)).await;
+    assert!(html.contains("Trakt (Listen)"), "{html}");
+    assert!(html.contains(r#"name="k:trakt_client_id""#), "{html}");
+    assert!(
+        html.contains("https://trakt.tv/oauth/applications/new"),
+        "{html}"
+    );
+    assert!(html.contains("urn:ietf:wg:oauth:2.0:oob"), "{html}");
+    assert!(html.contains(TRAKT_TEST), "{html}");
+    assert!(!item_of(&html, TRAKT_CLIENT_ID).contains("data-secret-stored"));
+
+    let (status, _, location) = ctx.save(&[("k:trakt_client_id", ID)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        tivio_keys::get(&ctx.pool, &common::SECRET_KEY, TRAKT_CLIENT_ID)
+            .await
+            .unwrap(),
+        KeyState::Present(ID.to_owned())
+    );
+    let plain: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tivio.tivio_keys WHERE position(convert_to($1, 'UTF8') in sealed) > 0",
+    )
+    .bind(ID)
+    .fetch_one(&ctx.pool)
+    .await
+    .unwrap();
+    assert_eq!(plain, 0);
+    // Tivio only: nothing handed out to the standards.
+    let standards = store::load(&ctx.pool, &common::SECRET_KEY).await.unwrap();
+    assert!(standards.keys.keys().all(|k| !k.contains("trakt")));
+
+    let (_, html, _) = send(&ctx.app, ctx.root.get(&location.unwrap())).await;
+    assert!(html.contains("data-own-keys-saved"), "{html}");
+    assert!(!html.contains(ID), "{html}");
+    let item = item_of(&html, TRAKT_CLIENT_ID);
+    assert!(item.contains("data-secret-stored"), "{item}");
+    assert!(item.contains(r#"name="entfernen" value="trakt_client_id""#));
+
+    // A refused form does not echo it either.
+    let (status, html, _) = ctx
+        .save(&[
+            ("k:trakt_client_id", "trakt-neu-9999"),
+            ("f:tmdb_language", "xx-nope"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!html.contains("trakt-neu-9999") && !html.contains(ID));
+
+    let (status, _, _) = ctx.save(&[("entfernen", TRAKT_CLIENT_ID)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        tivio_keys::get(&ctx.pool, &common::SECRET_KEY, TRAKT_CLIENT_ID)
+            .await
+            .unwrap(),
+        KeyState::Missing
+    );
+    let audit = ctx.audit().await;
+    assert!(
+        !audit.iter().any(|(_, _, d)| d.to_string().contains(ID)),
+        "{audit:?}"
+    );
+    let keys: Vec<&Value> = audit
+        .iter()
+        .filter(|(a, _, _)| a == "integrations.update")
+        .map(|(_, _, d)| &d["keys"])
+        .collect();
+    assert_eq!(
+        keys.first(),
+        Some(&&json!({"trakt_client_id": "set"})),
+        "{audit:?}"
+    );
+    assert_eq!(
+        keys.last(),
+        Some(&&json!({"trakt_client_id": "removed"})),
+        "{audit:?}"
+    );
+    // English texts.
+    let (_, en, _) = send(
+        &ctx.app,
+        Request::get(PAGE)
+            .header(header::COOKIE, &ctx.root.cookie)
+            .header(header::ACCEPT_LANGUAGE, "en")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert!(en.contains("Create a Trakt app"), "{en}");
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn trakt_test_ok_and_error() {
+    let mock = MockServer::start().await;
+    let Some(ctx) = setup_keys("trakt_test_ok_and_error", &mock.uri()).await else {
+        return;
+    };
+    const ID: &str = "trakt-richtig-4711";
+    Mock::given(method("GET"))
+        .and(path("/lists/trending"))
+        .and(query_param("limit", "1"))
+        .and(wiremock::matchers::header("trakt-api-key", ID))
+        .and(wiremock::matchers::header("trakt-api-version", "2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/lists/trending"))
+        .respond_with(ResponseTemplate::new(401))
+        .with_priority(10)
+        .mount(&mock)
+        .await;
+
+    // Nothing stored: Trakt is not asked.
+    let html = key_test(&ctx, TRAKT_TEST).await;
+    assert!(html.contains("Keine Client-ID hinterlegt"), "{html}");
+    assert!(mock.received_requests().await.unwrap().is_empty());
+
+    let (status, _, _) = ctx.save(&[("k:trakt_client_id", ID)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let html = key_test(&ctx, TRAKT_TEST).await;
+    assert!(html.contains("test-ok"), "{html}");
+    assert!(!html.contains(ID), "{html}");
+
+    let (status, _, _) = ctx
+        .save(&[("k:trakt_client_id", "trakt-falsch-0815")])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let html = key_test(&ctx, TRAKT_TEST).await;
+    assert!(html.contains("test-error"), "{html}");
+    assert!(
+        html.contains("Trakt hat die Client-ID nicht akzeptiert"),
+        "{html}"
+    );
+    assert!(!html.contains("trakt-falsch-0815"), "{html}");
+    let en = key_test_en(&ctx, TRAKT_TEST).await;
+    assert!(en.contains("Trakt did not accept the client ID"), "{en}");
+
+    // Another error status: unexpected.
+    mock.reset().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&mock)
+        .await;
+    let html = key_test(&ctx, TRAKT_TEST).await;
+    assert!(html.contains("Unerwartete Antwort von Trakt"), "{html}");
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn trakt_test_root_only_and_csrf() {
+    let mock = MockServer::start().await;
+    let Some(ctx) = setup_keys("trakt_test_root_only_and_csrf", &mock.uri()).await else {
+        return;
+    };
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(0)
+        .mount(&mock)
+        .await;
+    let (status, _, _) = ctx.save(&[("k:trakt_client_id", "trakt-x-12345")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (user, _) = ctx.user().await;
+    let (status, html, _) = send(&ctx.app, user_browser(user).post(TRAKT_TEST, &[])).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!html.contains("Verbunden"));
+    // The save of a non-Root account is refused as well.
+    let (status, _, _) = send(
+        &ctx.app,
+        user_browser(user).post(PAGE, &[("k:trakt_client_id", "trakt-y-12345")]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = send(
+        &ctx.app,
+        Request::post(TRAKT_TEST)
+            .header(header::COOKIE, &ctx.root.cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        tivio_keys::get(&ctx.pool, &common::SECRET_KEY, TRAKT_CLIENT_ID)
+            .await
+            .unwrap(),
+        KeyState::Present("trakt-x-12345".to_owned())
+    );
     ctx.done().await;
 }
 

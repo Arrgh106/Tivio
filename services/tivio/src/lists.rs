@@ -120,6 +120,29 @@ impl Lists {
             client: crate::net::client(policy, TIMEOUT),
         }
     }
+
+    /// The connection test of a Trakt client id: one trending list with the
+    /// id as header. Errors are logged and returned without the id.
+    pub async fn check_trakt(&self, client_id: &str) -> Result<(), crate::key_check::CheckError> {
+        use crate::key_check::{self, CheckError};
+        let client_id = client_id.trim();
+        let mut value = HeaderValue::from_str(client_id)
+            .ok()
+            .filter(|_| !client_id.is_empty())
+            .ok_or(CheckError::Unauthorized)?;
+        value.set_sensitive(true);
+        let url = address(&self.trakt, &["lists", "trending"], &[("limit", "1")])
+            .map_err(|_| CheckError::Unexpected)?;
+        let resp = self
+            .client
+            .get(url)
+            .header("trakt-api-key", value)
+            .header("trakt-api-version", "2")
+            .send()
+            .await
+            .map_err(|e| key_check::unreachable("Trakt", e))?;
+        key_check::check_status("Trakt", resp.status())
+    }
 }
 
 #[derive(Clone)]
