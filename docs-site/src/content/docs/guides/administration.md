@@ -16,7 +16,7 @@ from the container log; see [First setup](#first-setup).
 
 | Role | Can |
 | --- | --- |
-| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Connect Radarr and Sonarr and decide which profiles may request titles. Set the defaults of the integrations (TMDB, MDBList, Anime Skip, IntroDB) for all profiles and enter Tivio's TVDB access. Decide what Tivio delivers to the apps (info with catalogs and search, subtitles), and maintain the home screen rows (Catalogs) and the seasonal collections. Root cannot sign in to the Tivio apps. |
+| Root | Create, ban and delete accounts, create invitation and reset links. Create its own sources (Root sources), add their accesses and grant them to any account. Accept or reject submitted sources and grant their accesses. Manage the profiles, sources, grants and profile assignments of every account, and read the audit log. Connect Radarr and Sonarr and decide which profiles may request titles. Set the defaults of the integrations (TMDB, MDBList, Anime Skip, IntroDB) for all profiles and enter Tivio's TVDB access. Decide what Tivio delivers to the apps (info with catalogs and search, subtitles), and maintain the home screen (rows, lists, filters, collections). Root cannot sign in to the Tivio apps. |
 | Account owner | Manage their own profiles and sources, add accesses, grant them to themselves and assign them to their profiles, submit a source to Root or withdraw it, and assign sources granted to them to their profiles. |
 | Profile (in the app) | Gets streams only from the accesses assigned to it, through the add-on. |
 
@@ -231,6 +231,25 @@ item, which every profile had to maintain on its own.
   into existing profiles only once Root changes it. New profiles and new
   devices get the current defaults.
 
+### Trakt (lists)
+
+The **Trakt (lists)** card on **Access** holds the **client ID** of your own
+Trakt API application. Tivio uses it only to read public Trakt lists for the
+[home screen](#home-screen); it is not distributed to apps or profiles and is
+independent of the profiles' Trakt sign-in. Create it for free:
+
+1. Sign in at [trakt.tv](https://trakt.tv) and open
+   <https://trakt.tv/oauth/applications/new>.
+2. Give it a **name** (for example "Tivio") and enter
+   `urn:ietf:wg:oauth:2.0:oob` as **Redirect URI**; the other fields can stay
+   empty. Save.
+3. Copy the application's **Client ID** into the card. Tivio does not need
+   the client secret.
+
+The client ID is write-only like the other keys and has **Test connection**.
+The **MDBList key** is now also used to read MDBList lists, and the TMDB key
+for TMDB lists. After saving, Tivio retries lists that failed before at once.
+
 ### Deviations
 
 Under **Differences** the page shows per integration which profiles are
@@ -282,7 +301,7 @@ later always delivers everything and the switches go away.
   (see [Series episode lists](/Tivio/guides/sources/#series-episode-lists)).
   Series TVDB does not know – or all series, without a TVDB access – get
   TMDB's episode list. With the info Tivio always also gives the home screen
-  rows (page [Catalogs](#catalogs)), the search for movies and series and
+  rows (page [Home screen](#home-screen)), the search for movies and series and
   the seasonal [collections](#collections); they need the info and have no
   switch of their own. Tivio is then the apps' only add-on, see the warning
   below. Off: the manifest names neither `meta` nor `catalog`, info
@@ -350,7 +369,7 @@ takes a little longer.
 
 Tivio itself (requests, mapping IMDb ids) takes the TMDB key in this order:
 the profile's key, Root's central key, the key of profile 1 of the same
-account, `TMDB_API_KEY`. Info, catalogs, search and collections (see above)
+account, `TMDB_API_KEY`. Info, home screen, search and collections (see above)
 use only Root's central key, else `TMDB_API_KEY`.
 
 The audit log has `integrations.update` (Root saved) and `integrations.reset`
@@ -382,61 +401,178 @@ can fix it for all accounts.
   series anew the next time it is opened (until then the previous order
   applies); orders set stay. Audit log: `series_order.redetect`.
 
-## Catalogs
+## Home screen
 
-The page **Catalogs** (`/manage/verwaltung/kataloge`, under Administration)
-sets the rows of the apps' home screen. They are the same for all profiles
-and appear only while **Serve info** is on (see
-[What Tivio delivers to the apps](#what-tivio-delivers-to-the-apps)); the
-content comes from TMDB, not from your libraries (those deliver the
-streams).
+The **Home screen** page (`/manage/verwaltung/startseite`, under
+Administration) decides what the apps show on their home screen. It replaces
+the former **Catalogs** and **Collections** pages; the old addresses
+(`/manage/verwaltung/kataloge` and `…/sammlungen`) redirect to the matching
+tab. Everything applies to all profiles and only appears while **Serve info**
+is on (see [What Tivio delivers to the apps](#what-tivio-delivers-to-the-apps));
+the content comes from TMDB or from lists, not from your libraries (those
+provide the streams). Three tabs, each with its own address, all usable
+without JavaScript:
 
-- Two cards, **Movies** and **Series**, each with its rows in the order of
-  the apps. Ten default rows come with Tivio (trending, popular, in cinemas,
-  upcoming, top rated; for series also on the air and airing today).
-- Per row: **Name** (as the apps show it), **Show** (switch), arrows to move
-  it within its card, and **Delete** (after a confirmation). Default rows
-  cannot be deleted, only switched off.
-- **Add row** from a template: **Year** (from/to), **Language** (original
-  language, two-letter code such as `ko` or `ja`), **Provider** (streaming
-  service in Germany, from TMDB's list) or **Genre**, each for movies or
-  series. Only the field of the chosen template counts. At most 100 rows.
-- The apps can narrow every row by genre, except the lists with a date
-  window (in cinemas, upcoming, airing today, on the air).
-- A row holds at most 500 titles, a page 100. Saving works through the bar
-  of unsaved changes; every change drops the row's cached pages and is
-  logged (`catalog_row.update`, `.create`, `.delete`).
+- **Rows:** the rows of the home screen.
+- **Collections:** seasonal collections with folders.
+- **Without rating:** titles whose age rating Tivio does not know (see
+  [Age rating](#age-rating-fsk)).
 
-## Collections
+### Rows
 
-The page **Collections** (`/manage/verwaltung/sammlungen`, under
-Administration) holds seasonal collections, for example Christmas in
-December. They appear in the apps as a collection on the home screen with
-folders, only while **Serve info** is on, and only inside
-their window.
+- Rows are grouped by **Movies**, **Series** and, only when there are any,
+  **Mixed**, each a foldable card in the apps' order. Tivio ships ten default
+  rows (trending, popular, in cinemas, upcoming, top rated; for series also
+  airing and airing today).
+- Per row: **name** (as the apps show it), **Show** (switch), the **source**,
+  the **filters**, a **preview** of the first 20 titles, arrows to move it
+  within its group and **Delete** (after confirmation). Default rows cannot
+  be deleted, only switched off.
+- **Source.** For default rows and rows from a TMDB template the source is
+  fixed; only the filters can be changed. For another source, create the row
+  again. For a row from a list you can change the address (Tivio checks it
+  before saving).
+- **Add row** either from a **list** or from a **TMDB template**: **Year**
+  (from/to), **Language** (original language, two-letter code such as `ko`
+  or `ja`), **Provider** (streaming service in Germany, from TMDB's list) or
+  **Genre**, each for movies or series. At most 100 rows.
+- The apps can narrow every row by genre, except the date-window lists (in
+  cinemas, upcoming, airing today, on the air).
+- A row has at most 500 titles, a page 100. Saving goes through the bar for
+  unsaved changes; every change drops the row's cached pages and is logged
+  (`catalog_row.update`, `.create`, `.delete`; a changed source and filters
+  are recorded).
+
+### Lists from MDBList, Trakt and TMDB
+
+Instead of a template, a row (and a collection folder) can show a list that
+somebody else maintains. You paste the list's **address**:
+
+| Provider | Address | Access (Integrations → Access) |
+| --- | --- | --- |
+| MDBList | `mdblist.com/lists/<user>/<list>` | MDBList key |
+| Trakt | `trakt.tv/users/<user>/lists/<list>` | Trakt (lists): client ID |
+| TMDB | `themoviedb.org/list/<number>` | TMDB key |
+
+Tivio recognises the provider from the address (with or without `https://`
+and `www.`), checks the list when saving and shows its name, a link and a
+preview. It says so explicitly when the address is unknown, the access is
+missing (with a link to **Integrations → Access**), the list is not found or
+does not answer, is empty, or has no titles of the chosen kind; nothing is
+saved then. The list must be readable by Tivio; at most the first 500
+entries are read.
+
+You choose the row's **kind** when creating it; it stays fixed afterwards
+(to change it, delete the row and add it again):
+
+- **Movie** or **Series:** only titles of that kind; a list with both kinds
+  is filtered accordingly.
+- **Movies and series apart:** Tivio creates two rows, "Name (Filme)" and
+  "Name (Serien)", with the same source.
+- **Movies and series mixed:** one row with both kinds together, in the
+  list's order. The apps only show mixed rows after an app update (a hint on
+  the page; see the
+  [app contract](/Tivio/reference/app-contract-teil-c/#catalog)).
+
+"Apart" and "mixed" exist for lists only, not for templates. Without a name,
+Tivio takes the list's name. Third-party lists change when their owner
+changes them: Tivio keeps a list for 3 hours and, when the provider is down,
+serves the last good state for up to 7 days.
+
+### Filters
+
+Every row (and every collection folder) has the same filters, whether the
+source is a TMDB template or a list. Empty fields do not filter; default rows
+without filters behave as before. What a card does not offer (for example
+release on a series row) is left unchanged. The page refuses invalid input
+with a message and keeps what you typed.
+
+- **Release** (movies only): **Any** (including future titles), **Already
+  released** (digital, Blu-ray/DVD or TV), **Released or in cinemas** and
+  **Cinema only**. Tivio reads TMDB's release dates for Germany first, then
+  the US if Germany has none, then any country. A cinema release more than
+  365 days ago with no other release counts as released, no longer as "in
+  cinemas".
+- **Highest age rating:** FSK 0, 6, 12, 16 or 18; see
+  [Age rating](#age-rating-fsk). Titles without a known rating are hidden.
+- **Minimum rating** (0-10, TMDB) and **minimum votes**.
+- **Release year from / to.**
+- **Original language:** two-letter code such as `ko`, `ja` or `de`.
+- **Genres:** per genre **with** (the title has at least one of the chosen
+  genres) or **without** (it has none of them).
+- **At most titles** (1 to 500).
+- **Hide titles without a poster.**
+- **Sort** (As the source, Popularity, Rating, Release date): only for rows
+  from a TMDB discover template (year, language, provider, genre). Fixed
+  lists (trending, popular, ...) and third-party lists keep their order, so
+  the page does not offer sorting there.
+
+**Filling up.** Filters remove titles from the source. So that a page still
+fills, Tivio keeps reading the source until enough titles are left, the
+source ends or the cap is reached: at most 25 TMDB pages for a filtered TMDB
+row, at most 500 entries for a list. If a filter lets almost nothing through,
+the row is short or empty; that is not an error.
+
+**Time budget.** One app request may work on building a filtered row for
+about 8 seconds; Tivio returns what is ready by then and carries on with the
+next request. A freshly created or changed filtered row therefore fills over
+a few requests (paging appends at the end, nothing shifts); in the
+background Tivio has up to a minute. The page's preview shows what is there
+after at most 10 seconds and then asks you to try again.
+
+### Age rating (FSK)
+
+The **Highest age rating** filter needs a known rating for every title.
+Tivio takes the first one it finds in this order:
+
+1. Root's own entry (tab **Without rating**),
+2. the German rating from TMDB,
+3. the rating from Wikidata (only through the title's IMDb identifier).
+
+A title with no known rating counts as "unknown" and is hidden by this
+filter; when in doubt a child rather sees too little. The **Without rating**
+tab (with a count on the tab) lists the titles most recently hidden for that
+reason, with poster, name and year. There you choose FSK 0, 6, 12, 16 or 18
+per title; the entry applies at once in all rows and folders. A TMDB search
+(movies or series) lets you rate any title, and your entries (up to 100) can
+be changed or removed with **Reset**. The list of unrated titles is kept in
+memory and only refills after a restart once the filtered rows are rebuilt.
+The entries themselves stay (audit `title_rating.set` and `.clear`).
+
+### Collections
+
+The **Collections** tab (formerly the *Collections* page) holds seasonal
+collections, for example Christmas in December. They appear in the apps as a
+collection with folders on the home screen - only while **Serve info** is
+on, and only in their period.
 
 - **Collection:** **Title**, **Background picture** (an `https://` or
   `http://` address, optional), **From** and **To** as `DD.MM.` (every year
-  between these two days, inclusive, also across the turn of the year, such
-  as 01.12. to 06.01.; both empty: always) and **Show**. The days follow the
-  server's time zone (`TIVIO_TIMEZONE`). A collection without folders does
-  not appear.
-- **Folder:** **Name** and **Type** (movies or series; fixed once created –
-  to change it, create the folder again). Its rule: **Year from/to**,
-  **Order** (popularity, rating – only titles with enough votes – or newest,
-  up to today), **Genres** and **Keywords** (search TMDB's keywords such as
-  “christmas” on the page; a title must have all chosen keywords).
+  between these two days inclusive, also across New Year, for example 01.12.
+  to 06.01.; both empty: always) and **Show**. The days follow the server's
+  time zone (`TIVIO_TIMEZONE`). A collection without folders does not appear.
+- **Folder:** **Name** and **Kind** (movies, series or, for a list, also
+  apart and mixed; fixed after creation - to change it, create the folder
+  again). You choose the source when adding it, as for rows: a **TMDB rule**
+  or a **list** by address. The rule has **Year from/to**, **Sort**
+  (popularity, rating - only titles with enough votes - or newest, up to
+  today), **Genres** and **Keywords** (search TMDB keywords such as
+  "christmas" on the page; a title must have all chosen keywords). For a
+  folder with a rule, years, wanted genres and sort stay in the rule; the
+  filters then offer only the others.
+- **Filters** as for rows, but only for the source's titles: added titles
+  always appear, excluded ones never.
 - **Add titles** (always first, in this order) and **Exclude titles** (never
-  shown): search a title on the page; at most 100 each. A folder lists at
+  appear): search for titles on the page; at most 100 each. A folder shows at
   most 300 titles.
 - **Preview** shows the first 20 titles of the saved state.
 - Limits: 50 collections, 30 folders per collection, 20 keywords per folder.
 - Saving puts the collections into all profiles at once (later changes
   within a minute). Tivio owns these collections in the profiles: the web UI
-  of the accounts shows them as “Managed by the server” and read-only, and a
-  change an app makes to them is replaced in the next round. Everything is logged
-  (`central_collection.create`, `.update`, `.delete`, `.folder_create`,
-  `.folder_update`, `.folder_delete`).
+  of the accounts shows them as "Managed by the server" and view-only, and a
+  change made by an app is replaced by Tivio in the next round. Everything is
+  logged (`central_collection.create`, `.update`, `.delete`,
+  `.folder_create`, `.folder_update`, `.folder_delete`).
 
 ## Audit log
 

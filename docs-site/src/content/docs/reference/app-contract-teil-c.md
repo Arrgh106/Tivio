@@ -71,7 +71,14 @@ not), so the manifest tells nothing about a key. With all switches on:
   today, on the air). `options` are TMDB's genre names in Root's TMDB
   language; while TMDB does not answer (and no list is known yet) the
   `genre` extra comes without `options`. A folder has `skip` only. Nothing
-  is `isRequired` except `search`.
+  is `isRequired` except `search`. Rows from third-party lists never have
+  `genre`.
+- **Mixed rows** (movies and series in one list from MDBList, Trakt or
+  TMDB): the manifest announces them with `type: "movie"` (there is no
+  separate kind). The row answers under `movie` **and** under `series` with
+  the same list; each entry carries its own `type` (`movie` or `series`), and
+  `meta` opens both. The app therefore follows the entry's `type`, not the
+  row's. Nothing else changes for apps.
 - `behaviorHints.tivio.only_tivio`: `true` exactly while **Serve info** is
   on, see [Add-on rules](#add-on-rules).
 - The manifest changes when Root changes rows or a collection's window
@@ -219,6 +226,11 @@ Each entry has `id`, `type`, `name`, and `poster`, `releaseInfo`,
   3 hours the next request starts a new list (it may be ordered
   differently); an app that pages for longer than that may see a title
   twice.
+- Rows may come from TMDB or from third-party lists and may have filters
+  set by Root; for the app this is the same interface. A row can be
+  **empty** (everything filtered out, list unreachable), and a filtered row
+  fills over a few requests; the paging rules apply unchanged. An empty row
+  is not an error (the app hides it or shows it empty).
 - **Genre** (`genre=<name>`): only for rows whose manifest entry offers it;
   ignored by the others. The name is compared with TMDB's genre names
   (case ignored); an unknown name gives an empty list. Each genre is its own

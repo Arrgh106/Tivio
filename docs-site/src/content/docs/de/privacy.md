@@ -72,8 +72,10 @@ Die Software verarbeitet typischerweise
   Werbe-Cookies).
 
 Je nach deiner Einrichtung fragt dein Server Informationen bei TMDB und
-TheTVDB und Untertitel über OpenSubtitles ab (übermittelt werden Kennungen
-von Titeln, keine Nutzerdaten); Bilder und Untertiteldateien laden die Apps
+TheTVDB, Untertitel über OpenSubtitles, Listen von MDBList, Trakt und TMDB
+für die Startseite und Altersfreigaben bei Wikidata ab (übermittelt werden Kennungen
+von Titeln und die Adressen der Listen, die du einträgst, keine
+Nutzerdaten); Bilder und Untertiteldateien laden die Apps
 direkt bei diesen Diensten. Optional verknüpfen Nutzer selbst Dienste wie
 Trakt. Was davon auf deinem Server zutrifft, wie lange du Daten und
 Sicherungen aufbewahrst und wo dein Server steht, bestimmst du.

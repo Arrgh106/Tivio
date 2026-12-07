@@ -72,8 +72,9 @@ software typically processes
   advertising cookies).
 
 Depending on your setup, your server fetches information from TMDB and
-TheTVDB and subtitles through OpenSubtitles (sending identifiers of titles,
-no user data); the apps load images and subtitle files directly from these
+TheTVDB, subtitles through OpenSubtitles, lists from MDBList, Trakt and TMDB
+for the home screen, and age ratings from Wikidata (sending identifiers of titles and
+the addresses of the lists you enter, no user data); the apps load images and subtitle files directly from these
 services. Users may optionally link services such as Trakt themselves. Which
 of this applies to your server, how long you keep data and backups, and
 where your server is located is up to you.

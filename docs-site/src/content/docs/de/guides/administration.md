@@ -18,7 +18,7 @@ Einrichtungscode aus dem Container-Log; siehe
 
 | Rolle | Darf |
 | --- | --- |
-| Root | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen. Eigene Quellen (Root-Quellen) anlegen, ihre Zugänge anlegen und an beliebige Konten vergeben. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Radarr und Sonarr anbinden und festlegen, welche Profile Titel anfragen dürfen. Standards für die Integrationen (TMDB, MDBList, Anime Skip, IntroDB) für alle Profile festlegen und Tivios TVDB-Zugang eintragen. Festlegen, was Tivio den Apps liefert (Infos samt Katalogen und Suche, Untertitel), und die Reihen der Startseite (Kataloge) und die saisonalen Sammlungen pflegen. Root kann sich nicht in den Tivio-Apps anmelden. |
+| Root | Konten anlegen, sperren und löschen, Einladungs- und Reset-Links erstellen. Eigene Quellen (Root-Quellen) anlegen, ihre Zugänge anlegen und an beliebige Konten vergeben. Eingereichte Quellen annehmen oder ablehnen und ihre Zugänge vergeben. Profile, Quellen, Vergaben und Profilzuweisungen jedes Kontos verwalten und das Protokoll lesen. Radarr und Sonarr anbinden und festlegen, welche Profile Titel anfragen dürfen. Standards für die Integrationen (TMDB, MDBList, Anime Skip, IntroDB) für alle Profile festlegen und Tivios TVDB-Zugang eintragen. Festlegen, was Tivio den Apps liefert (Infos samt Katalogen und Suche, Untertitel), und die Startseite (Reihen, Listen, Filter, Sammlungen) pflegen. Root kann sich nicht in den Tivio-Apps anmelden. |
 | Kontoinhaber | Die eigenen Profile und Quellen verwalten, Zugänge anlegen, an sich selbst vergeben und den eigenen Profilen zuweisen, eine Quelle bei Root einreichen oder zurückziehen und ihm vergebene Quellen den eigenen Profilen zuweisen. |
 | Profil (in der App) | Bekommt über das Add-on nur Streams aus den Zugängen, die ihm zugewiesen sind. |
 
@@ -246,6 +246,27 @@ jedes Profil einzeln pflegen musste.
   einen Wert oder Schlüssel ändert, schreibt Tivio ihn in bestehende Profile.
   Neue Profile und neue Geräte bekommen die aktuellen Standards.
 
+### Trakt (Listen)
+
+Die Karte **Trakt (Listen)** auf **Zugänge** trägt die **Client-ID** einer
+eigenen Trakt-API-Anwendung ein. Tivio nutzt sie nur, um öffentliche
+Trakt-Listen für die [Startseite](#startseite) zu lesen; sie wird nicht an
+Apps oder Profile verteilt und ist unabhängig von der Trakt-Anmeldung der
+Profile. So legst du sie kostenlos an:
+
+1. Bei [trakt.tv](https://trakt.tv) anmelden und
+   <https://trakt.tv/oauth/applications/new> öffnen.
+2. Einen **Namen** vergeben (zum Beispiel „Tivio“) und bei **Redirect URI**
+   `urn:ietf:wg:oauth:2.0:oob` eintragen; die übrigen Felder dürfen leer
+   bleiben. Speichern.
+3. Die **Client-ID** der Anwendung kopieren und in die Karte eintragen. Das
+   **Client Secret** braucht Tivio nicht.
+
+Die Client-ID ist nur schreibbar wie die anderen Schlüssel und hat **Verbindung
+testen**. Der **MDBList-Schlüssel** wird jetzt auch zum Lesen von
+MDBList-Listen genutzt, der TMDB-Schlüssel für TMDB-Listen. Nach dem
+Speichern versucht Tivio zuvor gescheiterte Listen sofort wieder.
+
 ### Abweichungen
 
 Unter **Abweichungen** zeigt die Seite je Integration, welche Profile gerade
@@ -300,7 +321,7 @@ Tivio später immer alles liefert und die Schalter wegfallen.
   [Folgenlisten von Serien](/Tivio/de/guides/sources/#folgenlisten-von-serien)).
   Serien, die TVDB nicht kennt – ohne TVDB-Zugang alle Serien –, bekommen
   TMDBs Folgenliste. Mit den Infos liefert Tivio immer auch die Reihen der
-  Startseite (Seite [Kataloge](#kataloge)), die Suche nach Filmen und Serien
+  Startseite (Seite [Startseite](#startseite)), die Suche nach Filmen und Serien
   und die saisonalen [Sammlungen](#sammlungen); sie brauchen die Infos und
   haben keinen eigenen Schalter. Tivio ist dann das einzige Add-on der Apps,
   siehe die Warnung unten. Aus: Das Manifest nennt weder `meta` noch
@@ -373,7 +394,7 @@ etwas länger.
 
 Tivio selbst (Anfragen, Umrechnen von IMDb-IDs) nimmt den TMDB-Schlüssel in
 dieser Reihenfolge: Schlüssel des Profils, zentraler Schlüssel von Root,
-Schlüssel von Profil 1 desselben Kontos, `TMDB_API_KEY`. Infos, Kataloge,
+Schlüssel von Profil 1 desselben Kontos, `TMDB_API_KEY`. Infos, Startseite,
 Suche und Sammlungen (siehe oben) nutzen nur Roots zentralen Schlüssel,
 sonst `TMDB_API_KEY`.
 
@@ -410,39 +431,159 @@ hier kann Root sie für alle Konten festlegen.
   Reihenfolge); festgelegte Reihenfolgen bleiben. Protokoll:
   `series_order.redetect`.
 
-## Kataloge
+## Startseite
 
-Die Seite **Kataloge** (`/manage/verwaltung/kataloge`, unter Verwaltung) legt
-die Reihen der Startseite in den Apps fest. Sie sind für alle Profile gleich
-und erscheinen nur, solange **Infos liefern** an ist (siehe
+Die Seite **Startseite** (`/manage/verwaltung/startseite`, unter Verwaltung)
+legt fest, was auf der Startseite der Apps steht. Sie ersetzt die früheren
+Seiten **Kataloge** und **Sammlungen**; die alten Adressen
+(`/manage/verwaltung/kataloge` und `…/sammlungen`) leiten auf den passenden
+Reiter weiter. Alles gilt für alle Profile und erscheint nur, solange
+**Infos liefern** an ist (siehe
 [Was Tivio an die Apps liefert](#was-tivio-an-die-apps-liefert)); die Inhalte
-kommen aus TMDB, nicht aus euren Bibliotheken (die liefern die Streams).
+kommen aus TMDB oder aus Listen, nicht aus euren Bibliotheken (die liefern
+die Streams). Drei Reiter, jeweils mit eigener Adresse und auch ohne
+JavaScript bedienbar:
 
-- Zwei Karten, **Filme** und **Serien**, jede mit ihren Reihen in der
-  Reihenfolge der Apps. Zehn Standardreihen bringt Tivio mit (im Trend,
-  beliebt, im Kino, demnächst, bestbewertet; bei Serien auch laufende Serien
-  und heute im TV).
+- **Reihen:** die Reihen der Startseite.
+- **Sammlungen:** saisonale Sammlungen mit Ordnern.
+- **Ohne Freigabe:** Titel, deren Altersfreigabe Tivio nicht kennt (siehe
+  [Altersfreigabe](#altersfreigabe-fsk)).
+
+### Reihen
+
+- Die Reihen stehen gruppiert nach **Filme**, **Serien** und – nur wenn es
+  welche gibt – **Gemischt**, jede als aufklappbare Karte in der Reihenfolge
+  der Apps. Zehn Standardreihen bringt Tivio mit (im Trend, beliebt, im Kino,
+  demnächst, bestbewertet; bei Serien auch laufende Serien und heute im TV).
 - Je Reihe: **Name** (wie die Apps ihn zeigen), **Anzeigen** (Schalter),
-  Pfeile zum Verschieben innerhalb der Karte und **Löschen** (nach
+  die **Quelle**, die **Filter**, eine **Vorschau** der ersten 20 Titel,
+  Pfeile zum Verschieben innerhalb der Gruppe und **Löschen** (nach
   Rückfrage). Standardreihen lassen sich nicht löschen, nur ausschalten.
-- **Reihe hinzufügen** aus einer Vorlage: **Jahr** (von/bis), **Sprache**
-  (Originalsprache, zweistelliger Code wie `ko` oder `ja`), **Anbieter**
-  (Streamingdienst in Deutschland, aus TMDBs Liste) oder **Genre**, jeweils
-  für Filme oder Serien. Nur die Angabe zur gewählten Vorlage zählt.
-  Höchstens 100 Reihen.
+- **Quelle.** Bei den Standardreihen und bei Reihen aus einer TMDB-Vorlage
+  ist die Quelle fest; nur die Filter lassen sich ändern. Für eine andere
+  Quelle legst du die Reihe neu an. Bei einer Reihe aus einer Liste kannst du
+  die Adresse ändern (Tivio prüft sie vor dem Speichern).
+- **Reihe hinzufügen** entweder aus einer **Liste** oder aus einer
+  **TMDB-Vorlage**: **Jahr** (von/bis), **Sprache** (Originalsprache,
+  zweistelliger Code wie `ko` oder `ja`), **Anbieter** (Streamingdienst in
+  Deutschland, aus TMDBs Liste) oder **Genre**, jeweils für Filme oder
+  Serien. Höchstens 100 Reihen.
 - Die Apps können jede Reihe nach Genre einschränken, außer den Listen mit
   Zeitfenster (im Kino, demnächst, heute im TV, laufende Serien).
 - Eine Reihe hat höchstens 500 Titel, eine Seite 100. Gespeichert wird über
   die Leiste für ungespeicherte Änderungen; jede Änderung verwirft die
   zwischengespeicherten Seiten der Reihe und steht im Protokoll
-  (`catalog_row.update`, `.create`, `.delete`).
+  (`catalog_row.update`, `.create`, `.delete`; geänderte Quelle und Filter
+  stehen dabei).
 
-## Sammlungen
+### Listen von MDBList, Trakt und TMDB
 
-Die Seite **Sammlungen** (`/manage/verwaltung/sammlungen`, unter Verwaltung)
-enthält saisonale Sammlungen, zum Beispiel Weihnachten im Dezember. Sie
-erscheinen in den Apps als Sammlung mit Ordnern auf der Startseite – nur,
-solange **Infos liefern** an ist, und nur in ihrem Zeitraum.
+Statt einer Vorlage kann eine Reihe (und ein Sammlungsordner) eine Liste
+zeigen, die jemand anderes pflegt. Du fügst die **Adresse** der Liste ein:
+
+| Anbieter | Adresse | Zugang (Integrationen → Zugänge) |
+| --- | --- | --- |
+| MDBList | `mdblist.com/lists/<Benutzer>/<Liste>` | MDBList-Schlüssel |
+| Trakt | `trakt.tv/users/<Benutzer>/lists/<Liste>` | Trakt (Listen): Client-ID |
+| TMDB | `themoviedb.org/list/<Nummer>` | TMDB-Schlüssel |
+
+Tivio erkennt den Anbieter an der Adresse (mit oder ohne `https://` und
+`www.`), prüft die Liste beim Speichern und zeigt ihren Namen, einen Link und
+eine Vorschau. Es meldet ausdrücklich, wenn die Adresse unbekannt ist, der
+Zugang fehlt (mit Link zu **Integrationen → Zugänge**), die Liste nicht
+gefunden wird oder nicht antwortet, leer ist oder keine Titel der gewählten
+Art enthält; dann wird nichts gespeichert. Die Liste muss für Tivio lesbar sein;
+Tivio liest höchstens die ersten 500 Einträge.
+
+Die **Art** der Reihe legst du beim Anlegen fest; sie bleibt danach fest
+(zum Ändern Reihe löschen und neu anlegen):
+
+- **Film** oder **Serie:** nur Titel dieser Art; eine Liste mit beiden Arten
+  wird entsprechend gefiltert.
+- **Filme und Serien getrennt:** Tivio legt zwei Reihen an, „Name (Filme)“
+  und „Name (Serien)“, mit derselben Quelle.
+- **Filme und Serien gemischt:** eine Reihe mit beiden Arten durcheinander,
+  in der Reihenfolge der Liste. Die Apps zeigen gemischte Reihen erst nach
+  einem App-Update (Hinweis auf der Seite; siehe
+  [App-Vertrag](/Tivio/de/reference/app-contract-teil-c/#katalog)).
+
+„Getrennt“ und „gemischt“ gibt es nur bei Listen, nicht bei Vorlagen. Ohne
+Namen übernimmt Tivio den Namen der Liste. Fremde Listen ändern sich, wenn
+ihr Besitzer sie ändert: Tivio behält eine Liste 3 Stunden und liefert bei
+einem Ausfall des Anbieters bis zu 7 Tage lang den letzten guten Stand.
+
+### Filter
+
+Jede Reihe (und jeder Sammlungsordner) hat dieselben Filter, gleich ob die
+Quelle eine TMDB-Vorlage oder eine Liste ist. Leere Felder filtern nicht;
+bei den Standardreihen ist ohne Filter alles wie zuvor. Was eine Karte nicht
+anbietet (zum Beispiel Erscheinen bei einer Serienreihe), lässt sie
+unverändert. Ungültige Eingaben lehnt die Seite mit einer Meldung ab und
+behält deine Eingabe.
+
+- **Erscheinen** (nur Filme): **Egal** (auch künftige Titel), **Schon
+  erschienen** (digital, Blu-ray/DVD oder TV), **Erschienen oder im Kino**
+  und **Nur im Kino**. Tivio liest TMDBs Erscheinungsdaten zuerst für
+  Deutschland, fehlen sie dort für die USA, sonst für irgendein Land. Ein
+  Kinostart, der länger als 365 Tage zurückliegt und zu dem es keine andere
+  Veröffentlichung gibt, gilt als erschienen, nicht mehr als „im Kino“.
+- **Höchste Altersfreigabe:** FSK 0, 6, 12, 16 oder 18; siehe
+  [Altersfreigabe](#altersfreigabe-fsk). Titel ohne bekannte Freigabe werden
+  ausgeblendet.
+- **Mindestbewertung** (0–10, TMDB) und **Mindestzahl Stimmen**.
+- **Erscheinungsjahr von / bis.**
+- **Originalsprache:** zweistelliger Code wie `ko`, `ja` oder `de`.
+- **Genres:** je Genre **mit** (der Titel hat mindestens eines der gewählten
+  Genres) oder **ohne** (er hat keines davon).
+- **Höchstens Titel** (1 bis 500).
+- **Titel ohne Poster ausblenden.**
+- **Sortierung** (Wie die Quelle, Beliebtheit, Bewertung, Erscheinungsdatum):
+  nur bei Reihen aus einer TMDB-Suchvorlage (Jahr, Sprache, Anbieter, Genre).
+  Feste Listen (im Trend, beliebt, …) und fremde Listen behalten ihre
+  Reihenfolge, deshalb bietet die Seite die Sortierung dort nicht an.
+
+**Auffüllen.** Filter streichen Titel aus der Quelle. Damit eine Seite
+trotzdem voll wird, liest Tivio weiter in der Quelle, bis genug Titel übrig
+sind, die Quelle zu Ende ist oder die Obergrenze erreicht ist: höchstens 25
+TMDB-Seiten bei gefilterten TMDB-Reihen, höchstens 500
+Einträge bei Listen. Lässt ein Filter fast nichts durch, ist die Reihe also
+kurz oder leer; das ist kein Fehler.
+
+**Zeitbudget.** Eine Anfrage der App darf höchstens etwa 8 Sekunden am Aufbau
+einer gefilterten Reihe arbeiten; was bis dahin fertig ist, liefert Tivio und
+baut beim nächsten Abruf weiter. Eine frisch angelegte oder geänderte
+gefilterte Reihe füllt sich deshalb über einige Anfragen (das Blättern
+ergänzt sie hinten, es rutscht nichts), im Hintergrund hat Tivio bis zu einer
+Minute. Die Vorschau der Seite zeigt nach höchstens 10 Sekunden, was bis
+dahin da ist, und bittet dann, es gleich noch einmal zu versuchen.
+
+### Altersfreigabe (FSK)
+
+Der Filter **Höchste Altersfreigabe** braucht zu jedem Titel eine bekannte
+Freigabe. Tivio nimmt in dieser Reihenfolge die erste, die es findet:
+
+1. Roots eigene Eintragung (Reiter **Ohne Freigabe**),
+2. die deutsche Freigabe aus TMDB,
+3. die Freigabe aus Wikidata (nur über die IMDb-Kennung des Titels).
+
+Ohne bekannte Freigabe gilt ein Titel als „unbekannt“ und wird bei diesem
+Filter ausgeblendet; im Zweifel sieht ein Kind also lieber zu wenig. Der
+Reiter **Ohne Freigabe** (mit Zahl am Reiter) listet die Titel, die zuletzt
+deshalb ausgeblendet wurden, mit Poster, Name und Jahr. Dort wählst du je
+Titel FSK 0, 6, 12, 16 oder 18; die Eintragung gilt sofort in allen Reihen
+und Ordnern. Du kannst auch über eine TMDB-Suche (Filme oder Serien) die
+Freigabe eines beliebigen Titels eintragen, und deine Eintragungen (bis zu
+100) lassen sich ändern oder mit **Zurücksetzen** entfernen. Die Liste der
+Titel ohne Freigabe liegt im Arbeitsspeicher und füllt sich nach einem
+Neustart erst wieder, wenn die gefilterten Reihen neu aufgebaut werden. Die
+Eintragungen selbst bleiben (Protokoll `title_rating.set` und `.clear`).
+
+### Sammlungen
+
+Der Reiter **Sammlungen** (früher die Seite *Sammlungen*) enthält saisonale
+Sammlungen, zum Beispiel Weihnachten im Dezember. Sie erscheinen in den Apps
+als Sammlung mit Ordnern auf der Startseite – nur, solange **Infos liefern**
+an ist, und nur in ihrem Zeitraum.
 
 - **Sammlung:** **Titel**, **Hintergrundbild** (Adresse mit `https://` oder
   `http://`, optional), **Von** und **Bis** als `TT.MM.` (jedes Jahr zwischen
@@ -450,12 +591,18 @@ solange **Infos liefern** an ist, und nur in ihrem Zeitraum.
   01.12. bis 06.01.; beide leer: immer) und **Anzeigen**. Die Tage richten
   sich nach der Zeitzone des Servers (`TIVIO_TIMEZONE`). Eine Sammlung ohne
   Ordner erscheint nicht.
-- **Ordner:** **Name** und **Art** (Filme oder Serien; nach dem Anlegen fest –
-  zum Ändern den Ordner neu anlegen). Seine Regel: **Jahr von/bis**,
-  **Sortierung** (Beliebtheit, Bewertung – nur Titel mit genug Stimmen – oder
-  Neu, bis heute), **Genres** und **Stichwörter** (TMDB-Stichwörter wie
-  „christmas“ auf der Seite suchen; ein Titel muss alle gewählten
-  Stichwörter haben).
+- **Ordner:** **Name** und **Art** (Filme, Serien oder bei einer Liste auch
+  getrennt und gemischt; nach dem Anlegen fest – zum Ändern den Ordner neu
+  anlegen). Die Quelle wählst du beim Anlegen wie bei den Reihen: eine
+  **TMDB-Regel** oder eine **Liste** per Adresse. Die Regel hat **Jahr
+  von/bis**, **Sortierung** (Beliebtheit, Bewertung – nur Titel mit genug
+  Stimmen – oder Neu, bis heute), **Genres** und **Stichwörter**
+  (TMDB-Stichwörter wie „christmas“ auf der Seite suchen; ein Titel muss
+  alle gewählten Stichwörter haben). Bei einem Ordner mit Regel bleiben
+  Jahre, gewünschte Genres und Sortierung in der Regel; die Filter bieten
+  dann nur die übrigen an.
+- **Filter** wie bei den Reihen, aber nur für die Titel der Quelle: Ergänzte
+  Titel erscheinen immer, ausgeschlossene nie.
 - **Titel ergänzen** (stehen immer vorn, in dieser Reihenfolge) und **Titel
   ausschließen** (erscheinen nie): Titel auf der Seite suchen; je höchstens
   100. Ein Ordner zeigt höchstens 300 Titel.

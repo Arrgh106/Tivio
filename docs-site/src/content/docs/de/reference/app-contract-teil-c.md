@@ -73,7 +73,15 @@ allen Schaltern an:
   demnächst, heute im TV, laufende Serien). `options` sind die Genre-Namen von
   TMDB in Roots TMDB-Sprache; antwortet TMDB nicht (und ist noch keine Liste
   bekannt), kommt `genre` ohne `options`. Ein Ordner hat nur `skip`. Außer
-  `search` ist nichts `isRequired`.
+  `search` ist nichts `isRequired`. Reihen aus fremden Listen haben nie
+  `genre`.
+- **Gemischte Reihen** (Filme und Serien in einer Liste von MDBList, Trakt
+  oder TMDB): Das Manifest nennt sie mit `type: "movie"` (eine eigene Art
+  gibt es nicht). Die Reihe antwortet unter `movie` **und** unter `series`
+  mit derselben Liste; jeder Eintrag trägt seinen eigenen `type` (`movie`
+  oder `series`), und `meta` öffnet beide. Die App richtet sich daher nach
+  dem `type` des Eintrags, nicht nach dem der Reihe. Sonst ändert sich für
+  Apps nichts.
 - `behaviorHints.tivio.only_tivio`: `true` genau dann, wenn **Infos
   liefern** an ist, siehe [Add-on-Regeln](#add-on-regeln).
 - Das Manifest ändert sich, wenn Root Reihen ändert oder der Zeitraum einer
@@ -225,6 +233,12 @@ Jeder Eintrag hat `id`, `type`, `name` sowie `poster`, `releaseInfo`,
   weder Wiederholungen noch Lücken. Nach 3 Stunden beginnt die nächste
   Anfrage eine neue Liste (eventuell anders sortiert); wer länger blättert,
   kann einen Titel doppelt sehen.
+- Reihen können aus TMDB oder aus fremden Listen stammen und Filter von Root
+  haben; für die App ist das dieselbe Schnittstelle. Eine Reihe kann
+  **leer** sein (alles herausgefiltert, Liste nicht erreichbar), und eine
+  gefilterte Reihe füllt sich über einige Anfragen; die Regeln zum Blättern
+  gelten unverändert. Eine leere Reihe ist kein Fehler (die App blendet sie
+  aus oder zeigt sie leer).
 - **Genre** (`genre=<Name>`): nur bei Reihen, deren Manifest-Eintrag es
   anbietet; die anderen ignorieren es. Der Name wird mit TMDBs Genre-Namen
   verglichen (Groß-/Kleinschreibung egal); ein unbekannter Name ergibt eine
