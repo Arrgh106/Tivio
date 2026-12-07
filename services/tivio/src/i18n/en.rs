@@ -1040,7 +1040,7 @@ pub const TEXTS: Texts = Texts {
     order_absolute: "Absolute",
     link_title: "Connect a device",
     link_tv_title: "Connect a TV",
-    link_subtitle: "Confirm the sign-in of a Tivio app with your account.",
+    link_subtitle: "Confirm the sign-in of a Tivio app with your account. Only confirm if the device is right in front of you.",
     link_code_label: "Code",
     link_code_hint: "The app shows the code.",
     link_tv_code_hint: "The TV app shows the code (also in the address it offers to open).",

@@ -1040,7 +1040,7 @@ pub const TEXTS: Texts = Texts {
     order_absolute: "Absolut",
     link_title: "Gerät verbinden",
     link_tv_title: "Fernseher verbinden",
-    link_subtitle: "Bestätige die Anmeldung einer Tivio-App mit deinem Konto.",
+    link_subtitle: "Bestätige die Anmeldung einer Tivio-App mit deinem Konto. Nur bestätigen, wenn das Gerät gerade vor dir liegt.",
     link_code_label: "Code",
     link_code_hint: "Die App zeigt den Code an.",
     link_tv_code_hint: "Die TV-App zeigt den Code an (auch in der Adresse, die sie zum Öffnen anbietet).",
