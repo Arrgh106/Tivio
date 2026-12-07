@@ -1226,3 +1226,53 @@ async fn folder_address_and_filters_are_saved_or_refused() {
     assert_eq!(folders[1].2["name"], "Nur Filme");
     ctx.done().await;
 }
+
+/// A folder whose stored filters cannot be read is never overwritten; the
+/// rest of the same save is saved, the page names the folder.
+#[tokio::test]
+async fn unreadable_folder_settings_are_never_overwritten() {
+    let Some(ctx) = setup("kc_unreadable").await else {
+        return;
+    };
+    let id = ctx.add_collection("Alpha").await;
+    let folder = ctx.add_folder(id, "Filme", "movie").await;
+    sqlx::query(
+        "UPDATE tivio.central_collection_folders SET filters = '{\"max_fks\": 12}' WHERE id = $1",
+    )
+    .bind(folder)
+    .execute(&ctx.pool)
+    .await
+    .unwrap();
+    let names = collection_names(id);
+    let id_text = id.to_string();
+    let mut fields = collection_fields(&id_text, &names, ["Beta", "", "", "", "1"]);
+    let (f, t, ff, ffsk) = (
+        folder.to_string(),
+        format!("ftitle:{folder}"),
+        format!("ff:{folder}"),
+        format!("ffsk:{folder}"),
+    );
+    fields.extend([
+        ("folder", f.as_str()),
+        (t.as_str(), "Neu"),
+        (ff.as_str(), "1"),
+        (ffsk.as_str(), "16"),
+    ]);
+    let location = ctx.post_ok(&fields).await;
+    assert!(
+        location.contains(&format!("unlesbar={folder}")),
+        "{location}"
+    );
+    assert_eq!(ctx.collection(id).await.0, "Beta");
+    let (title, filters): (String, Value) =
+        sqlx::query_as("SELECT title, filters FROM tivio.central_collection_folders WHERE id = $1")
+            .bind(folder)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+    assert_eq!((title.as_str(), filters), ("Filme", json!({"max_fks": 12})));
+    let html = ctx.page_at(&location).await;
+    assert!(html.contains("nicht lesbar"), "{html}");
+    assert!(html.contains("data-unreadable"), "{html}");
+    ctx.done().await;
+}

@@ -85,6 +85,10 @@ struct PageQuery {
     /// The row to show open.
     #[serde(default)]
     offen: String,
+    /// A row whose stored settings could not be read (its edits were not
+    /// saved).
+    #[serde(default)]
+    unlesbar: String,
 }
 
 /// A list row's source as shown.
@@ -100,8 +104,10 @@ struct ListView {
 }
 
 struct RowView {
-    /// The source's mark (inline SVG).
-    logo: &'static str,
+    /// The source's mark (trusted HTML, see [`super::source_logo`]).
+    logo: String,
+    /// The stored source or filters cannot be read (edits are not saved).
+    unreadable: bool,
     id: String,
     /// The stored name (the card's head).
     heading: String,
@@ -432,7 +438,8 @@ async fn page(
         "deleted" => Some(t.catalogs_deleted.to_owned()),
         _ => None,
     };
-    let open: Vec<String> = [&params.offen, &params.vorschau]
+    let error = (!params.unlesbar.is_empty()).then_some(t.home_err_unreadable);
+    let open: Vec<String> = [&params.offen, &params.vorschau, &params.unlesbar]
         .into_iter()
         .filter(|id| !id.is_empty())
         .cloned()
@@ -443,6 +450,7 @@ async fn page(
         &root,
         View {
             notice,
+            error,
             preview: Some(params.vorschau).filter(|v| !v.is_empty()),
             open,
             ..View::default()
@@ -572,6 +580,7 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
             });
             views.push(RowView {
                 logo,
+                unreadable: row.home_filters().is_err() || row.home_source().is_err(),
                 id: row.id.clone(),
                 heading: row.name.clone(),
                 confirm: t.catalogs_delete_confirm.replace("{name}", &row.name),
@@ -740,6 +749,9 @@ async fn save(
     };
     // The submitted rows: name, switch, filters and list address.
     let mut wanted: Vec<RowEdit> = Vec::new();
+    // Rows whose stored source or filters cannot be read: never overwritten
+    // (not with "no filters", not with a derived source); the others save.
+    let mut unreadable: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
     for (name, id) in &form {
         if name != "row" {
@@ -749,6 +761,10 @@ async fn save(
             return refuse(t.catalogs_err_row_gone, Vec::new()).await;
         };
         if !seen.insert(id.as_str()) {
+            continue;
+        }
+        if row.home_filters().is_err() || row.home_source().is_err() {
+            unreadable.push(id.clone());
             continue;
         }
         let open = vec![id.clone()];
@@ -825,23 +841,37 @@ async fn save(
             Err(e) => return internal(lang, e),
         }
     }
+    // The first unreadable row is named to the page (shown open, with the
+    // reason).
+    let flag = |location: String| match unreadable.first() {
+        Some(id) => {
+            let (path, anchor) = location.split_once('#').unwrap_or((&location, ""));
+            let anchor = if anchor.is_empty() {
+                format!("row-{id}")
+            } else {
+                anchor.to_owned()
+            };
+            format!("{path}&unlesbar={id}#{anchor}")
+        }
+        None => location,
+    };
     if let Some(id) = step_delete {
         if let Err(e) = delete_row(&state, &root, &id).await {
             return internal(lang, e);
         }
-        return see_other(&format!("{HOME_PATH}?hinweis=deleted"));
+        return see_other(&flag(format!("{HOME_PATH}?hinweis=deleted")));
     }
     if let Some((up, id)) = step_move {
         return match move_row(&state, &root, &rows, &id, up).await {
             // Back to the row, so the page keeps its place.
-            Ok(_) => see_other(&format!("{HOME_PATH}?hinweis=moved#row-{id}")),
+            Ok(_) => see_other(&flag(format!("{HOME_PATH}?hinweis=moved#row-{id}"))),
             Err(e) => internal(lang, e),
         };
     }
     if let Some(id) = step_preview {
-        return see_other(&format!("{HOME_PATH}?vorschau={id}#row-{id}"));
+        return see_other(&flag(format!("{HOME_PATH}?vorschau={id}#row-{id}")));
     }
-    see_other(&format!("{HOME_PATH}?hinweis=saved&n={changed}"))
+    see_other(&flag(format!("{HOME_PATH}?hinweis=saved&n={changed}")))
 }
 
 /// Writes a row's edits when they change it; `true` when they did.
@@ -860,12 +890,12 @@ async fn update_row(
     {
         return Ok(false);
     }
-    // TMDB rows keep their source; its stored copy is written along.
-    let source = match &edit.list {
-        Some(list) => list.source(),
-        None => row
-            .home_source()
-            .unwrap_or_else(|_| Source::of_row(&row.template, &row.params)),
+    // TMDB rows keep their source; its stored copy is written along. (A row
+    // whose source cannot be read never gets here, see `save`.)
+    let source = match (&edit.list, row.home_source()) {
+        (Some(list), _) => list.source(),
+        (None, Ok(source)) => source,
+        (None, Err(_)) => return Ok(false),
     };
     let id = &row.id;
     let mut tx = state.db.begin().await?;

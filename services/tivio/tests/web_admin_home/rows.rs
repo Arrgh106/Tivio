@@ -1115,3 +1115,64 @@ async fn old_addresses_lead_to_the_tabs() {
     );
     ctx.done().await;
 }
+
+/// A row whose stored filters cannot be read is never overwritten (neither
+/// with "no filters" nor with a derived source); the other rows of the same
+/// save are saved, the page names the row.
+#[tokio::test]
+async fn unreadable_settings_are_never_overwritten() {
+    let Some(ctx) = setup("kt_unreadable").await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO tivio.catalog_rows (id, kind, template, params, name, position, builtin, filters)
+         VALUES ('year-kaputt', 'movie', 'year', '{\"year_from\": 1990}', 'Kaputt', 99, false,
+                 '{\"max_fks\": 12}')",
+    )
+    .execute(&ctx.pool)
+    .await
+    .unwrap();
+    let (status, location) = ctx
+        .post(&[
+            ("row", "movie-trending"),
+            ("name:movie-trending", "Angesagt"),
+            ("on:movie-trending", "1"),
+            ("row", "year-kaputt"),
+            ("name:year-kaputt", "Neu"),
+            ("on:year-kaputt", "1"),
+            ("ff:year-kaputt", "1"),
+            ("ffsk:year-kaputt", "16"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let location = location.unwrap();
+    assert!(location.contains("unlesbar=year-kaputt"), "{location}");
+    let (name, filters, source): (String, Value, Option<Value>) = sqlx::query_as(
+        "SELECT name, filters, source FROM tivio.catalog_rows WHERE id = 'year-kaputt'",
+    )
+    .fetch_one(&ctx.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (name.as_str(), filters, source),
+        ("Kaputt", json!({"max_fks": 12}), None)
+    );
+    assert_eq!(ctx.manifest_rows().await[0].1, "Angesagt");
+    let html = ctx.page_at(&location).await;
+    assert!(html.contains("nicht lesbar"), "{html}");
+    assert!(html.contains("data-unreadable"), "{html}");
+    // A move elsewhere neither writes it.
+    ctx.post(&[
+        ("row", "year-kaputt"),
+        ("name:year-kaputt", "Neu"),
+        ("move", "down:movie-trending"),
+    ])
+    .await;
+    let name: String =
+        sqlx::query_scalar("SELECT name FROM tivio.catalog_rows WHERE id = 'year-kaputt'")
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+    assert_eq!(name, "Kaputt");
+    ctx.done().await;
+}

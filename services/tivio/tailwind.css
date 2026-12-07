@@ -1121,10 +1121,13 @@
      their rating form. */
   /* A card head: the source's mark (as on Integrationen) before the name. */
   .home-brand {
-    @apply flex shrink-0 items-center;
+    @apply flex h-4 w-20 shrink-0 items-center;
   }
-  .home-brand .service-logo {
-    @apply max-w-none;
+  /* A fixed box: the mark fits it, aligned left (names stay in line). */
+  .home-brand .service-logo,
+  .home-brand .service-icon,
+  .home-brand .home-logo {
+    @apply h-4 w-auto max-w-20 object-contain object-left;
   }
   /* The add-a-folder part of a collection: its button bottom right. */
   .home-add-actions {

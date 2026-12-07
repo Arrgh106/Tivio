@@ -199,18 +199,21 @@ impl CheckedList {
     }
 }
 
-/// The marks of the sources (inline, as on Integrationen).
-const TMDB_LOGO: &str = include_str!("../../../assets/logos/tmdb.svg");
+/// The marks of the list providers, inline (they take the text colour).
 const MDBLIST_LOGO: &str = include_str!("../../../assets/logos/mdblist.svg");
 const TRAKT_LOGO: &str = include_str!("../../../assets/logos/trakt.svg");
 
-/// The mark of a card's source: the list's provider, else TMDB (templates
-/// and rules).
-pub(crate) fn source_logo(provider: Option<ListProvider>) -> &'static str {
+/// The mark of a card's source as HTML: the list's provider, else TMDB
+/// (templates and rules). TMDB's own colours come as an image file (its SVG
+/// has ids, which inline copies would repeat on the page).
+pub(crate) fn source_logo(provider: Option<ListProvider>) -> String {
     match provider {
-        Some(ListProvider::Mdblist) => MDBLIST_LOGO,
-        Some(ListProvider::Trakt) => TRAKT_LOGO,
-        Some(ListProvider::Tmdb) | None => TMDB_LOGO,
+        Some(ListProvider::Mdblist) => MDBLIST_LOGO.to_owned(),
+        Some(ListProvider::Trakt) => TRAKT_LOGO.to_owned(),
+        Some(ListProvider::Tmdb) | None => format!(
+            r#"<img class="home-logo" src="{}/logos/tmdb.svg" alt="" width="80" height="16">"#,
+            super::STATIC_PREFIX
+        ),
     }
 }
 

@@ -112,6 +112,10 @@ struct PageQuery {
     /// The collection or folder to show open.
     #[serde(default)]
     offen: String,
+    /// A folder whose stored settings could not be read (its edits were not
+    /// saved).
+    #[serde(default)]
+    unlesbar: String,
 }
 
 // --- What a request may do -----------------------------------------------------
@@ -486,6 +490,9 @@ struct FolderEdit {
 struct Edits {
     collections: Vec<CollectionEdit>,
     folders: Vec<FolderEdit>,
+    /// Folders whose stored source or filters cannot be read: never
+    /// overwritten, left out (the other edits save).
+    unreadable: Vec<Uuid>,
     error: Option<(Option<Uuid>, &'static str)>,
 }
 
@@ -501,6 +508,7 @@ fn read_edits(
     let mut edits = Edits {
         collections: Vec::new(),
         folders: Vec::new(),
+        unreadable: Vec::new(),
         error: None,
     };
     let mut seen = HashSet::new();
@@ -534,6 +542,10 @@ fn read_edits(
                 fail(None, t.ccoll_err_gone);
                 continue;
             };
+            if unreadable(folder) {
+                edits.unreadable.push(id);
+                continue;
+            }
             match read_folder(t, form, folder, genres) {
                 Ok(edit) => edits.folders.push(edit),
                 Err(message) => {
@@ -703,6 +715,11 @@ fn read_folder(
     })
 }
 
+/// Whether a folder's stored source or filters cannot be read.
+fn unreadable(folder: &Folder) -> bool {
+    folder.home_filters().is_err() || folder.home_source().is_err()
+}
+
 /// The stored address of a list folder; `None` for a TMDB rule.
 fn list_url_of(folder: &Folder) -> Option<String> {
     match folder.home_source() {
@@ -782,8 +799,10 @@ struct GenreView {
 }
 
 struct FolderView {
-    /// The source's mark (inline SVG).
-    logo: &'static str,
+    /// The source's mark (trusted HTML, see [`super::source_logo`]).
+    logo: String,
+    /// The stored source or filters cannot be read (edits are not saved).
+    unreadable: bool,
     id: String,
     kind_label: &'static str,
     heading: String,
@@ -935,7 +954,11 @@ async fn page(
             notice,
             search,
             preview: Uuid::parse_str(&params.vorschau).ok(),
-            open: Uuid::parse_str(&params.offen).into_iter().collect(),
+            open: [&params.offen, &params.unlesbar]
+                .into_iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect(),
+            error: (!params.unlesbar.is_empty()).then_some(t.home_err_unreadable_folder),
             ..View::default()
         },
     )
@@ -1287,6 +1310,7 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
             });
             folders.push(FolderView {
                 logo,
+                unreadable: unreadable(f),
                 summary,
                 open,
                 id: key,
@@ -1605,6 +1629,9 @@ async fn save(
     if let Some(open) = done.open {
         location = with_param(&location, "offen", &open.to_string());
     }
+    if let Some(id) = edits.unreadable.first() {
+        location = with_param(&location, "unlesbar", &id.to_string());
+    }
     if done.wrote
         && let Err(e) = central_collections::deliver_now(&state).await
     {
@@ -1707,12 +1734,12 @@ async fn write(
         }
         // A TMDB folder keeps its rule as source; its stored copy is written
         // along.
-        let source = match &edit.list {
-            Some(list) => list.source(),
-            None => match old.home_source() {
-                Ok(list @ Source::List { .. }) => list,
-                _ => Source::of_folder(&edit.rule),
-            },
+        let source = match (&edit.list, old.home_source()) {
+            (Some(list), _) => list.source(),
+            (None, Ok(list @ Source::List { .. })) => list,
+            (None, Ok(Source::Tmdb { .. })) => Source::of_folder(&edit.rule),
+            // Unreadable: left out in `read_edits`, never overwritten here.
+            (None, Err(_)) => continue,
         };
         sqlx::query(
             "UPDATE tivio.central_collection_folders

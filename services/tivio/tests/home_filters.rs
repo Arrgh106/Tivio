@@ -523,8 +523,120 @@ async fn build_out_of_time_resumes_with_the_next_request() {
     forget_titles(&s, t).await;
 }
 
-/// A title whose check failed (TMDB down for it) is left out for now, and
-/// the list is built again within a minute, not kept for hours.
+/// An incomplete filtered list (out of time) is resumed, not built anew,
+/// also after a minute: the titles delivered keep their places.
+#[tokio::test]
+async fn incomplete_list_resumes_after_a_minute_keeping_its_prefix() {
+    let _lock = LOCK.lock().await;
+    let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
+    let Some(s) = state(
+        "incomplete_list_resumes_after_a_minute_keeping_its_prefix",
+        &tmdb,
+        &wiki,
+    )
+    .await
+    else {
+        return;
+    };
+    let base = 6_113_000_u64;
+    let t: Vec<u64> = (1..=20).map(|i| base + i).collect();
+    forget_titles(&s, t.clone()).await;
+    mount_trending(&tmdb, base, 1).await;
+    mount_no_imdb(&tmdb).await;
+    let old = days_ago(&s, 900);
+    for id in &t {
+        let body = {
+            let mut b = json!({"id": id, "title": "Film"});
+            b["release_dates"] = german(&[(4, &old, "12")])["release_dates"].clone();
+            b
+        };
+        Mock::given(method("GET"))
+            .and(path(format!("/3/movie/{id}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(body)
+                    .set_delay(std::time::Duration::from_millis(400)),
+            )
+            .mount(&tmdb)
+            .await;
+    }
+    catalog::set_build_budget(std::time::Duration::from_millis(300));
+    let r = row(
+        &row_id("resume"),
+        "movie",
+        "trending",
+        json!({}),
+        json!({"release": "released"}),
+    );
+    let now = Instant::now();
+    let at = |secs: u64| now + std::time::Duration::from_secs(secs);
+    let first = ids(&catalog::page_at(&s, &r, 0, None, LANG, at(0)).await);
+    let second = ids(&catalog::page_at(&s, &r, 0, None, LANG, at(61)).await);
+    let third = ids(&catalog::page_at(&s, &r, 0, None, LANG, at(130)).await);
+    catalog::set_build_budget(std::time::Duration::from_secs(8));
+    let want: Vec<String> = t.iter().map(|id| format!("tmdb:{id}")).collect();
+    assert_eq!(first, want[..8]);
+    assert_eq!(second, want[..16]);
+    assert_eq!(third, want);
+    forget_titles(&s, t).await;
+}
+
+/// A list kept elsewhere (unfiltered) gets the request's time too: what was
+/// looked up is served, the next request goes on from there.
+#[tokio::test]
+async fn list_row_out_of_time_resumes_with_the_next_request() {
+    let _lock = LOCK.lock().await;
+    let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
+    let Some(s) = state(
+        "list_row_out_of_time_resumes_with_the_next_request",
+        &tmdb,
+        &wiki,
+    )
+    .await
+    else {
+        return;
+    };
+    let base = 6_114_000_u64;
+    let t: Vec<u64> = (1..=20).map(|i| base + i).collect();
+    forget_titles(&s, t.clone()).await;
+    let list = list_id();
+    let items: Vec<Value> = t
+        .iter()
+        .map(|id| json!({"id": id, "media_type": "movie"}))
+        .collect();
+    mount_list(&tmdb, &list, json!(items)).await;
+    mount_no_imdb(&tmdb).await;
+    for id in &t {
+        Mock::given(method("GET"))
+            .and(path(format!("/3/movie/{id}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id": id, "title": "Film"}))
+                    .set_delay(std::time::Duration::from_millis(400)),
+            )
+            .mount(&tmdb)
+            .await;
+    }
+    catalog::set_build_budget(std::time::Duration::from_millis(300));
+    let mut r = row(&row_id("slowlist"), "movie", "list", json!({}), json!({}));
+    r.source = Some(list_source(&list));
+    let now = Instant::now();
+    let at = |secs: u64| now + std::time::Duration::from_secs(secs);
+    let first = ids(&catalog::page_at(&s, &r, 0, None, LANG, at(0)).await);
+    let second = ids(&catalog::page_at(&s, &r, 0, None, LANG, at(61)).await);
+    let third = ids(&catalog::page_at(&s, &r, 0, None, LANG, at(62)).await);
+    catalog::set_build_budget(std::time::Duration::from_secs(8));
+    let want: Vec<String> = t.iter().map(|id| format!("tmdb:{id}")).collect();
+    assert_eq!(first, want[..8]);
+    assert_eq!(second, want[..16]);
+    assert_eq!(third, want);
+    forget_titles(&s, t).await;
+}
+
+/// A title whose check failed (TMDB down for it) is left out for now. The
+/// filtered list is never built anew before its three hours (an app may
+/// have paged through it): after the minute it stands, then the rebuild in
+/// the background brings the title.
 #[tokio::test]
 async fn failed_check_marks_the_list_for_a_soon_rebuild() {
     let _lock = LOCK.lock().await;
@@ -580,19 +692,28 @@ async fn failed_check_marks_the_list_for_a_soon_rebuild() {
     assert_eq!(ids(&first), [format!("tmdb:{ok}")]);
     tmdb.reset().await;
     mount(200).await;
-    // Within the minute the list stands; after it the list is built anew.
+    // Within the minute and after it the list stands (nothing shifts).
     let soon = catalog::page_at(&s, &r, 0, None, LANG, at(30)).await;
     assert_eq!(ids(&soon), [format!("tmdb:{ok}")]);
     let later = catalog::page_at(&s, &r, 0, None, LANG, at(61)).await;
-    assert_eq!(
-        ids(&later),
-        [format!("tmdb:{ok}"), format!("tmdb:{broken}")]
-    );
+    assert_eq!(ids(&later), [format!("tmdb:{ok}")]);
+    // Past its three hours: served as it was, rebuilt in the background.
+    let want = [format!("tmdb:{ok}"), format!("tmdb:{broken}")];
+    let mut got = Vec::new();
+    for _ in 0..50 {
+        got = ids(&catalog::page_at(&s, &r, 0, None, LANG, at(3 * 3600 + 1)).await);
+        if got == want {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(got, want);
     forget_titles(&s, [ok, broken]).await;
 }
 
-/// A Wikidata failure is not "no rating": the title is left out for now
-/// and the list is built again within a minute.
+/// A Wikidata failure is not "no rating": the title is left out for now;
+/// the list is not built anew before its time (Root's rating drops the
+/// age-filtered lists, see `age_filter_hides_unrated_titles_...`).
 #[tokio::test]
 async fn wikidata_failure_is_not_taken_as_no_rating() {
     let _lock = LOCK.lock().await;
@@ -650,12 +771,16 @@ async fn wikidata_failure_is_not_taken_as_no_rating() {
         catalog::page_at(&s, &r, 0, None, LANG, now).await,
         json!({"metas": []})
     );
-    // Root rates it meanwhile (no cache dropped here): the list is built
-    // again after a minute anyway, because the check had failed.
+    // Root rates it meanwhile (no cache dropped here): the list stands after
+    // the minute (nothing shifts); the page drops the age-filtered lists,
+    // then the next request shows the title.
     title_facts::set_rating(&s.db, Kind::Movie, id, 6, "test")
         .await
         .unwrap();
     let later = now + std::time::Duration::from_secs(61);
+    let got = catalog::page_at(&s, &r, 0, None, LANG, later).await;
+    assert_eq!(got, json!({"metas": []}));
+    catalog::forget_age_filtered();
     let got = catalog::page_at(&s, &r, 0, None, LANG, later).await;
     assert_eq!(ids(&got), ["tt6111001"]);
     forget_titles(&s, [id]).await;

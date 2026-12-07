@@ -437,7 +437,8 @@ without JavaScript:
   or `ja`), **Provider** (streaming service in Germany, from TMDB's list) or
   **Genre**, each for movies or series. At most 100 rows.
 - The apps can narrow every row by genre, except the date-window lists (in
-  cinemas, upcoming, airing today, on the air).
+  cinemas, upcoming, airing today, on the air) and rows from lists at
+  MDBList, Trakt or TMDB.
 - A row has at most 500 titles, a page 100. Saving goes through the bar for
   unsaved changes; every change drops the row's cached pages and is logged
   (`catalog_row.update`, `.create`, `.delete`; a changed source and filters
@@ -499,7 +500,10 @@ with a message and keeps what you typed.
 - **Release year from / to.**
 - **Original language:** two-letter code such as `ko`, `ja` or `de`.
 - **Genres:** per genre **with** (the title has at least one of the chosen
-  genres) or **without** (it has none of them).
+  genres) or **without** (it has none of them). A mixed row offers the genres of
+  movies and of series (TMDB numbers them apart, e.g. "Action" for movies,
+  "Action & Adventure" for series): movie genres act on the movies, series
+  genres on the series - for both, choose both.
 - **At most titles** (1 to 500).
 - **Hide titles without a poster.**
 - **Sort** (As the source, Popularity, Rating, Release date): only for rows
@@ -513,11 +517,14 @@ source ends or the cap is reached: at most 25 TMDB pages for a filtered TMDB
 row, at most 500 entries for a list. If a filter lets almost nothing through,
 the row is short or empty; that is not an error.
 
-**Time budget.** One app request may work on building a filtered row for
-about 8 seconds; Tivio returns what is ready by then and carries on with the
-next request. A freshly created or changed filtered row therefore fills over
-a few requests (paging appends at the end, nothing shifts); in the
-background Tivio has up to a minute. The page's preview shows what is there
+**Time budget.** One app request may work on building a filtered row or a
+row from a list for about 8 seconds (also fetching the list and looking up
+its titles); Tivio returns what is ready by then and carries on with the
+next request - also after a minute it only appends, nothing is rebuilt. A
+freshly created or changed row therefore fills over a few requests (paging
+appends at the end, nothing shifts). A title whose check just failed is
+missing until the next rebuild after three hours (in the background, with up
+to a minute). The page's preview shows what is there
 after at most 10 seconds and then asks you to try again.
 
 ### Age rating (FSK)

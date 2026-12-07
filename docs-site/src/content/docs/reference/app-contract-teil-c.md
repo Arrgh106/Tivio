@@ -280,6 +280,11 @@ collection and on each folder:
 `backdropImageUrl` only when Root set a picture. A collection without
 folders is not delivered.
 
+**Mixed folders** (movies and series from one list in one folder) appear in
+`sources`/`catalogSources` with `type: "movie"`; their catalog answers under
+`movie` and `series` with the same list, and each entry carries its own
+`type` - as with mixed rows.
+
 Rules for the app:
 
 1. **Tivio owns every entry whose id starts with `tivio-`.** Show it, but do

@@ -469,7 +469,8 @@ JavaScript bedienbar:
   Deutschland, aus TMDBs Liste) oder **Genre**, jeweils für Filme oder
   Serien. Höchstens 100 Reihen.
 - Die Apps können jede Reihe nach Genre einschränken, außer den Listen mit
-  Zeitfenster (im Kino, demnächst, heute im TV, laufende Serien).
+  Zeitfenster (im Kino, demnächst, heute im TV, laufende Serien) und den
+  Reihen aus Listen von MDBList, Trakt oder TMDB.
 - Eine Reihe hat höchstens 500 Titel, eine Seite 100. Gespeichert wird über
   die Leiste für ungespeicherte Änderungen; jede Änderung verwirft die
   zwischengespeicherten Seiten der Reihe und steht im Protokoll
@@ -534,7 +535,10 @@ behält deine Eingabe.
 - **Erscheinungsjahr von / bis.**
 - **Originalsprache:** zweistelliger Code wie `ko`, `ja` oder `de`.
 - **Genres:** je Genre **mit** (der Titel hat mindestens eines der gewählten
-  Genres) oder **ohne** (er hat keines davon).
+  Genres) oder **ohne** (er hat keines davon). Eine gemischte Reihe bietet die Genres
+  der Filme und der Serien an (TMDB nummeriert sie getrennt, etwa „Action“
+  bei Filmen, „Action & Adventure“ bei Serien): Film-Genres wirken auf die
+  Filme, Serien-Genres auf die Serien – für beide also beide wählen.
 - **Höchstens Titel** (1 bis 500).
 - **Titel ohne Poster ausblenden.**
 - **Sortierung** (Wie die Quelle, Beliebtheit, Bewertung, Erscheinungsdatum):
@@ -550,11 +554,14 @@ Einträge bei Listen. Lässt ein Filter fast nichts durch, ist die Reihe also
 kurz oder leer; das ist kein Fehler.
 
 **Zeitbudget.** Eine Anfrage der App darf höchstens etwa 8 Sekunden am Aufbau
-einer gefilterten Reihe arbeiten; was bis dahin fertig ist, liefert Tivio und
-baut beim nächsten Abruf weiter. Eine frisch angelegte oder geänderte
-gefilterte Reihe füllt sich deshalb über einige Anfragen (das Blättern
-ergänzt sie hinten, es rutscht nichts), im Hintergrund hat Tivio bis zu einer
-Minute. Die Vorschau der Seite zeigt nach höchstens 10 Sekunden, was bis
+einer gefilterten Reihe oder einer Reihe aus einer Liste arbeiten (auch das
+Abrufen der Liste und das Nachschlagen ihrer Titel); was bis dahin fertig
+ist, liefert Tivio und baut beim nächsten Abruf weiter – auch nach einer
+Minute wird nur hinten angefügt, nichts neu aufgebaut. Eine frisch angelegte
+oder geänderte Reihe füllt sich deshalb über einige Anfragen (das Blättern
+ergänzt sie hinten, es rutscht nichts). Ein Titel, dessen Prüfung gerade
+fehlschlug, fehlt bis zum nächsten Neuaufbau nach drei Stunden (im
+Hintergrund, mit bis zu einer Minute Zeit). Die Vorschau der Seite zeigt nach höchstens 10 Sekunden, was bis
 dahin da ist, und bittet dann, es gleich noch einmal zu versuchen.
 
 ### Altersfreigabe (FSK)

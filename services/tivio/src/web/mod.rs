@@ -159,6 +159,11 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../../assets/logos/animeskip.svg"),
     ),
     (
+        "logos/tmdb.svg",
+        "image/svg+xml",
+        include_bytes!("../../assets/logos/tmdb.svg"),
+    ),
+    (
         "fonts/InterVariable.woff2",
         "font/woff2",
         include_bytes!("../../assets/fonts/InterVariable.woff2"),

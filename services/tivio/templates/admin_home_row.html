@@ -18,6 +18,7 @@
       {% endif %}
     </div>
   </div>
+  {% if r.unreadable %}<p role="alert" class="alert-danger mx-4 mb-2 sm:mx-5" data-unreadable>{{ t.home_err_unreadable }}</p>{% endif %}
   <div class="settings-rows int-rows">
     <div class="setting-row" data-setting>
       <input type="hidden" name="row" value="{{ r.id }}">

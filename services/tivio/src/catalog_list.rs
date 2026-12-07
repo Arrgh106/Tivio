@@ -419,12 +419,15 @@ where
     if let Some(e) = &failed {
         fail(&key, spec, now, e);
     }
-    // A `tmdb:<id>` of a failed lookup may be a `tt...` soon, a title whose
-    // check failed may pass soon, a build out of time goes on: rebuilt after
-    // a minute, extended by the next request meanwhile. (A failure is
-    // remembered above; the list as far as it got stays fresh, and is
-    // extended once the failure has passed.)
-    if !conclusive {
+    // An unfiltered TMDB list whose id lookup failed is built anew after a
+    // minute (a `tmdb:<id>` may be a `tt...` soon; same titles, same order).
+    // A filtered list or a list kept elsewhere is never built anew before
+    // its time: an app may have paged through it, and a new build could
+    // shift its titles. When incomplete (out of time, a check or lookup
+    // failed) it stays fresh and the next request appends to it; the titles
+    // delivered keep their places. (A failure is remembered above, the list
+    // goes on once it has passed.)
+    if !conclusive && !appends_only(spec) {
         entry.fresh_until = entry.fresh_until.min(now + FAILURE_TTL);
     }
     if entry.age_filtered && entry.generation != AGE_GENERATION.load(Ordering::SeqCst) {
@@ -442,6 +445,12 @@ fn fail(key: &ListKey, spec: &Spec<'_>, now: Instant, e: &TmdbError) {
     locked(&FAILURES)
         .get_or_insert_with(|| TtlCache::new(CACHE_MAX))
         .insert(key.clone(), age_filtered(spec), FAILURE_TTL, now);
+}
+
+/// Whether a list is only ever appended to until its [`FRESH_TTL`]: one
+/// with filters or kept elsewhere (see `refresh`).
+fn appends_only(spec: &Spec<'_>) -> bool {
+    spec.check.is_some() || matches!(spec.origin, Origin::List { .. })
 }
 
 fn age_filtered(spec: &Spec<'_>) -> bool {
@@ -493,9 +502,9 @@ async fn extend(
     let mut conclusive = true;
     let mut first = true;
     while !entry.done && entry.metas.len() < need {
-        // Only filtered lists are cut short: an unfiltered one costs what it
-        // always did, and is built as before.
-        if spec.check.is_some() && !first && Instant::now() >= deadline {
+        // Only filtered lists and lists kept elsewhere are cut short: an
+        // unfiltered TMDB list costs what it always did, built as before.
+        if appends_only(spec) && !first && Instant::now() >= deadline {
             conclusive = false;
             break;
         }
@@ -506,7 +515,12 @@ async fn extend(
             entry.done = true;
             break;
         }
-        let Some(chunk) = source_chunk(state, spec, entry.next_skip).await? else {
+        let Some(Chunk {
+            items: chunk,
+            advance,
+            complete,
+        }) = source_chunk(state, spec, entry.next_skip, deadline).await?
+        else {
             // The source ended.
             entry.done = true;
             break;
@@ -533,7 +547,13 @@ async fn extend(
                 break;
             }
             conclusive &= append(state, spec, entry, new, true).await;
-            entry.next_skip += PAGE_SIZE;
+            entry.next_skip += advance;
+            if !complete {
+                // Out of time within a list's entries: the next request
+                // goes on from the first entry not looked up.
+                conclusive = false;
+                break;
+            }
             continue;
         };
         let mut once = HashSet::new();
@@ -561,7 +581,11 @@ async fn extend(
             conclusive = false;
             break;
         }
-        entry.next_skip += PAGE_SIZE;
+        entry.next_skip += advance;
+        if !complete {
+            conclusive = false;
+            break;
+        }
     }
     if entry.metas.len() >= spec.max {
         entry.done = true;
@@ -569,25 +593,41 @@ async fn extend(
     Ok(conclusive)
 }
 
+/// A chunk of the source: its titles, how far it moves the source on, and
+/// whether it is whole (`false`: the time ran out within a list's entries).
+struct Chunk {
+    items: Vec<Item>,
+    advance: u32,
+    complete: bool,
+}
+
 /// The source's titles from `skip` on: a chunk of [`PAGE_SIZE`] titles
 /// (TMDB's pages, or the list's entries of the row's kind); `None` past the
-/// end of the source.
+/// end of the source. A list kept elsewhere is waited for and looked up at
+/// most until `deadline` (a catalog request's budget); its first
+/// [`MAX_CONCURRENT`] entries are always looked up, so every call gets on.
 async fn source_chunk(
     state: &AppState,
     spec: &Spec<'_>,
     skip: u32,
-) -> Result<Option<Vec<Item>>, TmdbError> {
+    deadline: Instant,
+) -> Result<Option<Chunk>, TmdbError> {
     match &spec.origin {
         Origin::Tmdb { kind, source, .. } => {
             match catalog::fetch_items(state, *kind, source, skip, spec.lang).await {
-                Ok(chunk) => Ok(Some(chunk)),
+                Ok(items) => Ok(Some(Chunk {
+                    items,
+                    advance: PAGE_SIZE,
+                    complete: true,
+                })),
                 // Past the last page TMDB may answer 404: the list ends there.
                 Err(TmdbError::NotFound) if skip > 0 => Ok(None),
                 Err(e) => Err(e),
             }
         }
         Origin::List { provider, id, kind } => {
-            let list = crate::lists::fetch(state, *provider, id, Instant::now() + LIST_WAIT)
+            let wait = deadline.min(Instant::now() + LIST_WAIT);
+            let list = crate::lists::fetch(state, *provider, id, wait)
                 .await
                 .map_err(|e| match e {
                     ListError::NoAccess => TmdbError::Unauthorized,
@@ -598,45 +638,73 @@ async fn source_chunk(
             if start >= list.items.len() {
                 return Ok(None);
             }
-            let entries: Vec<&ListItem> = list.items[start..]
+            let window: Vec<&ListItem> = list.items[start..]
                 .iter()
                 .take(PAGE_SIZE as usize)
-                .filter(|i| kind.is_none_or(|k| i.kind == k))
                 .collect();
-            items_of_list(state, &entries, spec.lang).await.map(Some)
+            let (items, looked_at) =
+                items_of_list(state, &window, *kind, spec.lang, deadline).await?;
+            Ok(Some(Chunk {
+                items,
+                advance: u32::try_from(looked_at).unwrap_or(PAGE_SIZE),
+                complete: looked_at == window.len(),
+            }))
         }
     }
 }
 
-/// The titles of list entries, in order: looked up at TMDB by their TMDB
-/// id, else their IMDb id (an entry TMDB does not know is left out). Any
-/// other failure fails them all.
+/// The titles of list entries of `kind` (all kinds with `None`), in order:
+/// looked up at TMDB by their TMDB id, else their IMDb id (an entry TMDB
+/// does not know is left out). Stops after the first [`MAX_CONCURRENT`]
+/// once `deadline` has passed; returns the titles and how many of the
+/// entries were dealt with (a prefix). Any other failure fails them all.
 async fn items_of_list(
     state: &AppState,
     entries: &[&ListItem],
+    kind: Option<Kind>,
     lang: &str,
-) -> Result<Vec<Item>, TmdbError> {
+    deadline: Instant,
+) -> Result<(Vec<Item>, usize), TmdbError> {
     let now = Instant::now();
     let lookups: Vec<_> = entries
         .iter()
-        .filter_map(|e| {
+        .enumerate()
+        .map(|(at, e)| {
             let id = match (e.tmdb, &e.imdb) {
-                (Some(tmdb), _) => format!("tmdb:{tmdb}"),
-                (None, Some(imdb)) => imdb.clone(),
-                (None, None) => return None,
+                _ if kind.is_some_and(|k| e.kind != k) => None,
+                (Some(tmdb), _) => Some(format!("tmdb:{tmdb}")),
+                (None, Some(imdb)) => Some(imdb.clone()),
+                (None, None) => None,
             };
-            Some(item_of(state, e.kind, id, lang, now))
+            lookup(state, at, e.kind, id, lang, now)
         })
         .collect();
-    let found: Vec<Result<Option<Item>, TmdbError>> = futures_util::stream::iter(lookups)
-        .buffered(MAX_CONCURRENT)
-        .collect()
-        .await;
+    let mut found = futures_util::stream::iter(lookups).buffered(MAX_CONCURRENT);
     let mut items = Vec::new();
-    for item in found {
+    let mut done = 0;
+    while let Some((at, item)) = found.next().await {
         items.extend(item?);
+        done = at + 1;
+        if done >= MAX_CONCURRENT && done < entries.len() && Instant::now() >= deadline {
+            break;
+        }
     }
-    Ok(items)
+    Ok((items, done))
+}
+
+/// The title of entry `at` ([`item_of`]); nothing for an entry left out.
+async fn lookup(
+    state: &AppState,
+    at: usize,
+    kind: Kind,
+    id: Option<String>,
+    lang: &str,
+    now: Instant,
+) -> (usize, Result<Option<Item>, TmdbError>) {
+    match id {
+        Some(id) => (at, item_of(state, kind, id, lang, now).await),
+        None => (at, Ok(None)),
+    }
 }
 
 type ItemKey = (Kind, String, String);

@@ -1007,6 +1007,8 @@ pub const TEXTS: Texts = Texts {
     home_rate_search_placeholder: "Titel suchen",
     home_rate_fsk: "Freigabe",
     home_rate_choose: "— Freigabe wählen —",
+    home_err_unreadable: "Gespeicherte Einstellungen nicht lesbar – bitte Reihe neu anlegen. Die Änderungen an dieser Reihe wurden nicht gespeichert.",
+    home_err_unreadable_folder: "Gespeicherte Einstellungen nicht lesbar – bitte Ordner neu anlegen. Die Änderungen an diesem Ordner wurden nicht gespeichert.",
     home_rate_save: "Speichern",
     home_rate_clear: "Zurücksetzen",
     home_names_late: "Einige Namen kamen nicht rechtzeitig von TMDB; sie stehen als TMDB-Nummer da.",

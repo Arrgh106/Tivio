@@ -1007,6 +1007,8 @@ pub const TEXTS: Texts = Texts {
     home_rate_search_placeholder: "Search a title",
     home_rate_fsk: "Rating",
     home_rate_choose: "— Choose a rating —",
+    home_err_unreadable: "Stored settings cannot be read – please add the row anew. The changes to this row were not saved.",
+    home_err_unreadable_folder: "Stored settings cannot be read – please add the folder anew. The changes to this folder were not saved.",
     home_rate_save: "Save",
     home_rate_clear: "Reset",
     home_names_late: "Some names did not arrive from TMDB in time; they show as TMDB numbers.",

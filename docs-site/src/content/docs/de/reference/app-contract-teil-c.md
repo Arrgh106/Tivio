@@ -290,6 +290,11 @@ bei jedem Ordner:
 `backdropImageUrl` nur, wenn Root ein Bild gesetzt hat. Eine Sammlung ohne
 Ordner wird nicht geliefert.
 
+**Gemischte Ordner** (Filme und Serien aus einer Liste in einem Ordner)
+stehen in `sources`/`catalogSources` mit `type: "movie"`; ihr Katalog
+antwortet unter `movie` und `series` mit derselben Liste, und jeder Eintrag
+trägt seinen eigenen `type` – wie bei gemischten Reihen.
+
 Regeln für die App:
 
 1. **Jeder Eintrag, dessen ID mit `tivio-` beginnt, gehört Tivio.** Anzeigen

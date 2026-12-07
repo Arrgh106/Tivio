@@ -18,6 +18,7 @@
       <button type="submit" name="step" value="del:f:{{ f.id }}" class="btn btn-sm btn-danger ml-2" data-confirm="{{ f.confirm }}" aria-label="{{ t.catalogs_delete }}: {{ f.heading }}">{{ t.catalogs_delete }}</button>
     </div>
   </div>
+  {% if f.unreadable %}<p role="alert" class="alert-danger mx-4 mb-2 sm:mx-5" data-unreadable>{{ t.home_err_unreadable_folder }}</p>{% endif %}
   <div class="settings-rows int-rows">
     <div class="setting-row" data-setting>
       <input type="hidden" name="folder" value="{{ f.id }}">
