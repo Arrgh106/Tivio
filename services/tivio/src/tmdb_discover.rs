@@ -103,20 +103,15 @@ pub struct DiscoverQuery {
     pub any_genre: bool,
     /// TMDB genre ids none of which a title may have (`without_genres`).
     pub without_genres: Vec<u32>,
-    /// Movies only: a release of one of these TMDB release types in
-    /// [`REGION`] on or before today (`with_release_type`, `region`,
-    /// `release_date.lte`; the primary release on or before today too).
+    /// Movies only: a release of one of these TMDB release types in any
+    /// country on or before today (`with_release_type`, `release_date.lte`;
+    /// the primary release on or before today too). Which country counts is
+    /// decided per title (see [`crate::title_facts::release_status`]).
     pub release_types: Vec<u8>,
-    /// With `release_types`: the release at most this many days ago
-    /// (`release_date.gte`).
-    pub release_within_days: Option<i32>,
     /// Lowest TMDB rating (`vote_average.gte`).
     pub min_rating: Option<f64>,
     /// Fewest TMDB votes (`vote_count.gte`).
     pub min_votes: Option<u32>,
-    /// Movies only: highest German certification (`certification_country`
-    /// DE, `certification.lte`).
-    pub max_certification: Option<u8>,
 }
 
 /// A list of titles. `NowPlaying` and `Upcoming` exist for movies only,
@@ -353,13 +348,7 @@ fn request_of(
             }
             if released_only {
                 query.push(("with_release_type".to_owned(), join("|", &d.release_types)));
-                query.push(("region".to_owned(), REGION.to_owned()));
                 query.push(("release_date.lte".to_owned(), today.to_string()));
-                if let Some(days) = d.release_within_days
-                    && let Ok(since) = today.checked_sub(jiff::Span::new().days(days))
-                {
-                    query.push(("release_date.gte".to_owned(), since.to_string()));
-                }
             }
             if let Some(l) = d.language.as_deref().filter(|l| !l.is_empty()) {
                 query.push(("with_original_language".to_owned(), l.to_owned()));
@@ -384,12 +373,6 @@ fn request_of(
             }
             if let Some(rating) = d.min_rating {
                 query.push(("vote_average.gte".to_owned(), rating.to_string()));
-            }
-            if kind == Kind::Movie
-                && let Some(fsk) = d.max_certification
-            {
-                query.push(("certification_country".to_owned(), REGION.to_owned()));
-                query.push(("certification.lte".to_owned(), fsk.to_string()));
             }
             vec!["3", "discover", t]
         }

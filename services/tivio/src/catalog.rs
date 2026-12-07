@@ -127,6 +127,13 @@ pub fn forget_row(id: &str) {
     crate::catalog_list::forget(id);
 }
 
+/// Sets the time a catalog request gives a row's or folder's build (8 s by
+/// default). For tests.
+#[doc(hidden)]
+pub fn set_build_budget(budget: Duration) {
+    crate::catalog_list::set_build_budget(budget);
+}
+
 /// Drops the cached lists (also the last good ones) of every row and folder
 /// filtered by age rating: called when Root sets or clears a title's rating,
 /// which may move it into or out of any of them.

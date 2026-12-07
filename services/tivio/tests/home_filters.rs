@@ -49,9 +49,10 @@ async fn state(test: &str, tmdb: &MockServer, wikidata: &MockServer) -> Option<A
     // Wikidata knows nothing.
     Mock::given(method("GET"))
         .and(path("/sparql"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(
-            json!({"head": {"vars": []}, "results": {"bindings": []}}),
-        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"head": {"vars": []}, "results": {"bindings": []}})),
+        )
         .mount(wikidata)
         .await;
     Some(state)
@@ -77,7 +78,10 @@ async fn forget_titles(state: &AppState, ids: impl IntoIterator<Item = u64>) {
 
 /// A row id no other test (or run) uses.
 fn row_id(name: &str) -> String {
-    format!("hf-{name}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
+    format!(
+        "hf-{name}-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    )
 }
 
 fn row(id: &str, kind: &str, template: &str, params: Value, filters: Value) -> CatalogRow {
@@ -282,12 +286,31 @@ async fn unfiltered_rows_and_folders_are_unchanged() {
 
 // --- TMDB discover rows: the filters as query parameters ---------------------------
 
+/// Releases `(country, type, date, certification)`.
+fn releases(list: &[(&str, u8, &str, &str)]) -> Value {
+    let mut countries: Vec<Value> = Vec::new();
+    for (country, kind, date, cert) in list {
+        let release = json!({"type": kind, "release_date": format!("{date}T00:00:00.000Z"),
+                             "certification": cert});
+        match countries.iter_mut().find(|c| c["iso_3166_1"] == *country) {
+            Some(c) => c["release_dates"].as_array_mut().unwrap().push(release),
+            None => countries.push(json!({"iso_3166_1": country, "release_dates": [release]})),
+        }
+    }
+    json!({"release_dates": {"results": countries}})
+}
+
+/// The filters TMDB can apply go out as parameters; the release (by
+/// Germany, else the USA, else any country) and the age rating are checked
+/// per title, so a title with only Root's rating (no German rating at TMDB)
+/// is shown, and one in German cinemas but out on disc in the USA counts as
+/// released.
 #[tokio::test]
-async fn discover_row_sends_filters_and_still_checks_the_age_rating() {
+async fn discover_row_sends_filters_and_checks_release_and_age_per_title() {
     let _lock = LOCK.lock().await;
     let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
     let Some(s) = state(
-        "discover_row_sends_filters_and_still_checks_the_age_rating",
+        "discover_row_sends_filters_and_checks_release_and_age_per_title",
         &tmdb,
         &wiki,
     )
@@ -296,8 +319,8 @@ async fn discover_row_sends_filters_and_still_checks_the_age_rating() {
         return;
     };
     let base = 6_101_000_u64;
-    let (a, b, c) = (base + 1, base + 2, base + 3);
-    forget_titles(&s, [a, b, c]).await;
+    let t: Vec<u64> = (1..=5).map(|i| base + i).collect();
+    forget_titles(&s, t.clone()).await;
     let today = central_collections::today(&s).to_string();
     Mock::given(method("GET"))
         .and(path("/3/discover/movie"))
@@ -306,31 +329,43 @@ async fn discover_row_sends_filters_and_still_checks_the_age_rating() {
         .and(query_param("without_genres", "27"))
         .and(query_param("primary_release_date.gte", "2000-01-01"))
         .and(query_param("primary_release_date.lte", "2010-12-31"))
-        .and(query_param("with_release_type", "4|5|6"))
-        .and(query_param("region", "DE"))
+        .and(query_param("with_release_type", "2|3|4|5|6"))
         .and(query_param("release_date.lte", today.as_str()))
         .and(query_param("vote_average.gte", "7"))
         .and(query_param("vote_count.gte", "100"))
         .and(query_param("with_original_language", "en"))
-        .and(query_param("certification_country", "DE"))
-        .and(query_param("certification.lte", "12"))
         .and(query_param("sort_by", "popularity.desc"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
-            listed(a, 8.0, json!({})), listed(b, 8.0, json!({})), listed(c, 8.0, json!({}))
-        ]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results": t.iter().map(|id| listed(*id, 8.0, json!({}))).collect::<Vec<_>>()
+        })))
         .expect(1)
         .mount(&tmdb)
         .await;
     mount_no_imdb(&tmdb).await;
-    // A: Root's 12; B: Root's 16 (TMDB's certification filter let it pass);
-    // C: no rating anywhere.
-    title_facts::set_rating(&s.db, Kind::Movie, a, 12, "test")
+    let old = days_ago(&s, 900);
+    let recently = days_ago(&s, 20);
+    // 0: out in Germany, no German rating at TMDB, Root's 12.
+    mount_movie(&tmdb, t[0], None, releases(&[("DE", 4, &old, "")])).await;
+    title_facts::set_rating(&s.db, Kind::Movie, t[0], 12, "test")
         .await
         .unwrap();
-    title_facts::set_rating(&s.db, Kind::Movie, b, 16, "test")
+    // 1: out, Root's 16.
+    mount_movie(&tmdb, t[1], None, releases(&[("DE", 4, &old, "12")])).await;
+    title_facts::set_rating(&s.db, Kind::Movie, t[1], 16, "test")
         .await
         .unwrap();
-    mount_movie(&tmdb, c, None, json!({})).await;
+    // 2: out, no rating anywhere.
+    mount_movie(&tmdb, t[2], None, releases(&[("DE", 4, &old, "")])).await;
+    // 3: in German cinemas, on disc in the USA: released.
+    mount_movie(
+        &tmdb,
+        t[3],
+        None,
+        releases(&[("DE", 3, &recently, "12"), ("US", 5, &old, "PG")]),
+    )
+    .await;
+    // 4: only in German cinemas: not released.
+    mount_movie(&tmdb, t[4], None, releases(&[("DE", 3, &recently, "12")])).await;
     let filters = json!({
         "release": "released", "min_rating": 7.0, "min_votes": 100,
         "year_from": 2000, "year_to": 2010, "language": "en",
@@ -338,15 +373,22 @@ async fn discover_row_sends_filters_and_still_checks_the_age_rating() {
     });
     let r = row(&row_id("disc"), "movie", "genre", json!({}), filters);
     let got = page(&s, &r, 0).await;
-    assert_eq!(ids(&got), [format!("tmdb:{a}")], "{got}");
-    // Released was asked of TMDB: no release facts were needed for A and B.
-    assert!(requests_to(&tmdb, &format!("/3/movie/{a}")).await.is_empty());
-    title_facts::clear_rating(&s.db, Kind::Movie, a).await.unwrap();
-    title_facts::clear_rating(&s.db, Kind::Movie, b).await.unwrap();
+    assert_eq!(
+        ids(&got),
+        [format!("tmdb:{}", t[0]), format!("tmdb:{}", t[3])],
+        "{got}"
+    );
+    // Neither the region nor the age rating went to TMDB.
+    for req in requests_to(&tmdb, "/3/discover/movie").await {
+        let q = req.url.query().unwrap_or_default();
+        assert!(!q.contains("region"), "{q}");
+        assert!(!q.contains("certification"), "{q}");
+    }
+    forget_titles(&s, t).await;
 }
 
-/// "Only in the cinema": TMDB narrows to a recent cinema start, each title's
-/// German dates decide (one already out on disc is left out).
+/// "Only in the cinema": TMDB narrows to titles with a cinema start; each
+/// title's dates decide (one already out on disc is left out).
 #[tokio::test]
 async fn cinema_only_asks_cinema_starts_and_checks_each_title() {
     let _lock = LOCK.lock().await;
@@ -368,9 +410,7 @@ async fn cinema_only_asks_cinema_starts_and_checks_each_title() {
         .and(path("/3/discover/movie"))
         .and(query_param("page", "1"))
         .and(query_param("with_release_type", "2|3"))
-        .and(query_param("region", "DE"))
         .and(query_param("release_date.lte", today.as_str()))
-        .and(query_param("release_date.gte", days_ago(&s, 365).as_str()))
         .and(query_param("primary_release_date.lte", today.as_str()))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
             listed(out, 7.0, json!({})), listed(running, 7.0, json!({}))
@@ -397,6 +437,284 @@ async fn cinema_only_asks_cinema_starts_and_checks_each_title() {
         json!({"release": "cinema_only"}),
     );
     assert_eq!(ids(&page(&s, &r, 0).await), [format!("tmdb:{running}")]);
+}
+
+// --- Time budget, failed checks and Root's ratings during a build ---------------------
+
+/// Trending pages of 20 titles each, ids `base + 20 * (page - 1) + 1 ..`.
+async fn mount_trending(tmdb: &MockServer, base: u64, pages: u64) {
+    Mock::given(method("GET"))
+        .and(path("/3/trending/movie/week"))
+        .respond_with(move |req: &MockRequest| {
+            let page: u64 = req
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "page")
+                .unwrap()
+                .1
+                .parse()
+                .unwrap();
+            let titles: Vec<Value> = if page <= pages {
+                (1..=20)
+                    .map(|i| listed(base + 20 * (page - 1) + i, 7.0, json!({})))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            ResponseTemplate::new(200).set_body_json(json!({"results": titles}))
+        })
+        .mount(tmdb)
+        .await;
+}
+
+/// A build that runs out of time keeps what passed and goes on with the
+/// next request (not frozen for hours).
+#[tokio::test]
+async fn build_out_of_time_resumes_with_the_next_request() {
+    let _lock = LOCK.lock().await;
+    let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
+    let Some(s) = state(
+        "build_out_of_time_resumes_with_the_next_request",
+        &tmdb,
+        &wiki,
+    )
+    .await
+    else {
+        return;
+    };
+    let base = 6_109_000_u64;
+    let t: Vec<u64> = (1..=20).map(|i| base + i).collect();
+    forget_titles(&s, t.clone()).await;
+    mount_trending(&tmdb, base, 1).await;
+    mount_no_imdb(&tmdb).await;
+    let old = days_ago(&s, 900);
+    for id in &t {
+        let body = {
+            let mut b = json!({"id": id, "title": "Film"});
+            b["release_dates"] = german(&[(4, &old, "12")])["release_dates"].clone();
+            b
+        };
+        Mock::given(method("GET"))
+            .and(path(format!("/3/movie/{id}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(body)
+                    .set_delay(std::time::Duration::from_millis(400)),
+            )
+            .mount(&tmdb)
+            .await;
+    }
+    catalog::set_build_budget(std::time::Duration::from_millis(300));
+    let r = row(
+        &row_id("slow"),
+        "movie",
+        "trending",
+        json!({}),
+        json!({"release": "released"}),
+    );
+    let first = ids(&page(&s, &r, 0).await);
+    let second = ids(&page(&s, &r, 0).await);
+    let third = ids(&page(&s, &r, 0).await);
+    catalog::set_build_budget(std::time::Duration::from_secs(8));
+    let want: Vec<String> = t.iter().map(|id| format!("tmdb:{id}")).collect();
+    assert_eq!(first, want[..8]);
+    assert_eq!(second, want[..16]);
+    assert_eq!(third, want);
+    forget_titles(&s, t).await;
+}
+
+/// A title whose check failed (TMDB down for it) is left out for now, and
+/// the list is built again within a minute, not kept for hours.
+#[tokio::test]
+async fn failed_check_marks_the_list_for_a_soon_rebuild() {
+    let _lock = LOCK.lock().await;
+    let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
+    let Some(s) = state(
+        "failed_check_marks_the_list_for_a_soon_rebuild",
+        &tmdb,
+        &wiki,
+    )
+    .await
+    else {
+        return;
+    };
+    let base = 6_110_000_u64;
+    let (ok, broken) = (base + 1, base + 2);
+    forget_titles(&s, [ok, broken]).await;
+    let mount = |broken_status: u16| {
+        let tmdb = &tmdb;
+        let old = days_ago(&s, 900);
+        async move {
+            Mock::given(method("GET"))
+                .and(path("/3/trending/movie/week"))
+                .and(query_param("page", "1"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+                    listed(ok, 7.0, json!({})), listed(broken, 7.0, json!({}))
+                ]})))
+                .mount(tmdb)
+                .await;
+            mount_no_imdb(tmdb).await;
+            mount_movie(tmdb, ok, None, german(&[(4, &old, "12")])).await;
+            if broken_status == 200 {
+                mount_movie(tmdb, broken, None, german(&[(4, &old, "12")])).await;
+            } else {
+                Mock::given(method("GET"))
+                    .and(path(format!("/3/movie/{broken}")))
+                    .respond_with(ResponseTemplate::new(broken_status))
+                    .mount(tmdb)
+                    .await;
+            }
+        }
+    };
+    mount(500).await;
+    let r = row(
+        &row_id("broken"),
+        "movie",
+        "trending",
+        json!({}),
+        json!({"release": "released"}),
+    );
+    let now = Instant::now();
+    let at = |later: u64| now + std::time::Duration::from_secs(later);
+    let first = catalog::page_at(&s, &r, 0, None, LANG, at(0)).await;
+    assert_eq!(ids(&first), [format!("tmdb:{ok}")]);
+    tmdb.reset().await;
+    mount(200).await;
+    // Within the minute the list stands; after it the list is built anew.
+    let soon = catalog::page_at(&s, &r, 0, None, LANG, at(30)).await;
+    assert_eq!(ids(&soon), [format!("tmdb:{ok}")]);
+    let later = catalog::page_at(&s, &r, 0, None, LANG, at(61)).await;
+    assert_eq!(
+        ids(&later),
+        [format!("tmdb:{ok}"), format!("tmdb:{broken}")]
+    );
+    forget_titles(&s, [ok, broken]).await;
+}
+
+/// A Wikidata failure is not "no rating": the title is left out for now
+/// and the list is built again within a minute.
+#[tokio::test]
+async fn wikidata_failure_is_not_taken_as_no_rating() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    let wiki = MockServer::start().await;
+    let Some(url) = common::db_url("wikidata_failure_is_not_taken_as_no_rating") else {
+        return;
+    };
+    let mut s = common::state(&url, "http://127.0.0.1:9").await;
+    s.tmdb = Arc::new(tivio::tmdb::Tmdb::with_base_url(
+        Some("tmdb-key".to_owned()),
+        tmdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    s.wikidata = Arc::new(title_facts::Wikidata::new(
+        format!("{}/sparql", wiki.uri()).parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    Mock::given(method("GET"))
+        .and(path("/sparql"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&wiki)
+        .await;
+    let id = 6_111_001_u64;
+    forget_titles(&s, [id]).await;
+    Mock::given(method("GET"))
+        .and(path("/3/trending/movie/week"))
+        .and(query_param("page", "1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"results": [listed(id, 7.0, json!({}))]})),
+        )
+        .mount(&tmdb)
+        .await;
+    mount_movie(
+        &tmdb,
+        id,
+        Some("tt6111001"),
+        german(&[(3, "2000-01-01", "")]),
+    )
+    .await;
+    assert_eq!(
+        title_facts::fsk_checked(&s, Kind::Movie, "tt6111001", id).await,
+        Err(title_facts::FskUnknown)
+    );
+    let r = row(
+        &row_id("wiki"),
+        "movie",
+        "trending",
+        json!({}),
+        json!({"max_fsk": 12}),
+    );
+    let now = Instant::now();
+    assert_eq!(
+        catalog::page_at(&s, &r, 0, None, LANG, now).await,
+        json!({"metas": []})
+    );
+    // Root rates it meanwhile (no cache dropped here): the list is built
+    // again after a minute anyway, because the check had failed.
+    title_facts::set_rating(&s.db, Kind::Movie, id, 6, "test")
+        .await
+        .unwrap();
+    let later = now + std::time::Duration::from_secs(61);
+    let got = catalog::page_at(&s, &r, 0, None, LANG, later).await;
+    assert_eq!(ids(&got), ["tt6111001"]);
+    forget_titles(&s, [id]).await;
+}
+
+/// A build filtered by age rating that is under way when Root changes a
+/// rating is not stored: the next request builds the list anew.
+#[tokio::test]
+async fn build_under_way_when_a_rating_changes_is_not_stored() {
+    let _lock = LOCK.lock().await;
+    let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
+    let Some(s) = state(
+        "build_under_way_when_a_rating_changes_is_not_stored",
+        &tmdb,
+        &wiki,
+    )
+    .await
+    else {
+        return;
+    };
+    let id = 6_112_001_u64;
+    forget_titles(&s, [id]).await;
+    Mock::given(method("GET"))
+        .and(path("/3/trending/movie/week"))
+        .and(query_param("page", "1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"results": [listed(id, 7.0, json!({}))]}))
+                .set_delay(std::time::Duration::from_millis(600)),
+        )
+        .mount(&tmdb)
+        .await;
+    mount_no_imdb(&tmdb).await;
+    // No German rating at TMDB, none at Wikidata: hidden until Root rates.
+    mount_movie(&tmdb, id, None, german(&[(3, "2000-01-01", "")])).await;
+    let r = row(
+        &row_id("race"),
+        "movie",
+        "trending",
+        json!({}),
+        json!({"max_fsk": 12}),
+    );
+    let build = {
+        let (s, r) = (s.clone(), r.clone());
+        tokio::spawn(async move { page(&s, &r, 0).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // While TMDB answers the list slowly, Root rates the title.
+    title_facts::set_rating(&s.db, Kind::Movie, id, 6, "test")
+        .await
+        .unwrap();
+    catalog::forget_age_filtered();
+    // The slow build decided before the rating was there (or after): either
+    // way it is not kept, and the next request shows the title.
+    let _ = build.await.unwrap();
+    let asked = requests_to(&tmdb, "/3/trending/movie/week").await.len();
+    assert_eq!(ids(&page(&s, &r, 0).await), [format!("tmdb:{id}")]);
+    assert!(requests_to(&tmdb, "/3/trending/movie/week").await.len() > asked);
+    forget_titles(&s, [id]).await;
 }
 
 // --- Fixed lists: filtered per title -----------------------------------------------
@@ -649,7 +967,13 @@ async fn list_row_is_filtered_and_limited() {
         mount_movie(&tmdb, id, None, json!({"vote_count": votes})).await;
     }
     let id = row_id("list");
-    let mut r = row(&id, "movie", "list", json!({}), json!({"min_votes": 100, "limit": 2}));
+    let mut r = row(
+        &id,
+        "movie",
+        "list",
+        json!({}),
+        json!({"min_votes": 100, "limit": 2}),
+    );
     r.source = Some(list_source(&list));
     // The series is left out of a movie row; the limit cuts the list.
     assert_eq!(
@@ -812,10 +1136,12 @@ async fn mixed_row_entries_carry_their_type_and_open_by_meta() {
         .await;
     Mock::given(method("GET"))
         .and(path(format!("/3/tv/{series}/season/1")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"episodes": [
-            {"id": 61070011, "season_number": 1, "episode_number": 1, "name": "Eins",
-             "air_date": "2020-01-05"}
-        ]})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"episodes": [
+                {"id": 61070011, "season_number": 1, "episode_number": 1, "name": "Eins",
+                 "air_date": "2020-01-05"}
+            ]})),
+        )
         .mount(&tmdb)
         .await;
     Mock::given(method("GET"))
@@ -866,7 +1192,12 @@ async fn mixed_row_entries_carry_their_type_and_open_by_meta() {
     for m in as_movie["metas"].as_array().unwrap() {
         let (kind, id) = (m["type"].as_str().unwrap(), m["id"].as_str().unwrap());
         let (status, meta) = get(&a.app, format!("/addon/{}/meta/{kind}/{id}.json", a.key)).await;
-        metas.push((kind.to_owned(), id.to_owned(), status, meta["meta"]["type"].clone()));
+        metas.push((
+            kind.to_owned(),
+            id.to_owned(),
+            status,
+            meta["meta"]["type"].clone(),
+        ));
     }
     sqlx::query("DELETE FROM tivio.catalog_rows WHERE id = $1")
         .bind(&id)

@@ -557,18 +557,37 @@ pub async fn fsk_with_source(
     stremio_id: &str,
     tmdb: u64,
 ) -> Option<(u8, FskSource)> {
+    fsk_checked(state, kind, stremio_id, tmdb)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// A source of the age rating could not be asked (the database, TMDB, the
+/// IMDb id lookup or Wikidata failed): the rating may be known later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FskUnknown;
+
+/// [`fsk_with_source`] that tells "no source has a rating" (`Ok(None)`)
+/// from "a source could not be asked" (`Err`).
+pub async fn fsk_checked(
+    state: &AppState,
+    kind: Kind,
+    stremio_id: &str,
+    tmdb: u64,
+) -> Result<Option<(u8, FskSource)>, FskUnknown> {
     match manual_rating(&state.db, kind, tmdb).await {
-        Ok(Some(fsk)) => return Some((fsk, FskSource::Manual)),
+        Ok(Some(fsk)) => return Ok(Some((fsk, FskSource::Manual))),
         Ok(None) => {}
         Err(_) => {
             tracing::warn!(error = "database", "Altersfreigaben nicht lesbar");
-            return None;
+            return Err(FskUnknown);
         }
     }
     match facts(state, kind, tmdb).await {
         Ok(facts) => {
             if let Some(fsk) = facts.fsk_de {
-                return Some((fsk, FskSource::Tmdb));
+                return Ok(Some((fsk, FskSource::Tmdb)));
             }
         }
         // TMDB does not know the title, or there is no TMDB at all: Wikidata
@@ -576,19 +595,27 @@ pub async fn fsk_with_source(
         Err(TmdbError::NotFound | TmdbError::NoKey) => {}
         // TMDB may have a rating it cannot tell now: none rather than one
         // from a later source.
-        Err(_) => return None,
+        Err(_) => return Err(FskUnknown),
     }
-    db_id(tmdb)?;
+    if db_id(tmdb).is_none() {
+        return Ok(None);
+    }
     let imdb = match imdb_id(stremio_id) {
         Some(imdb) => imdb,
         None => {
-            let (id, _) = discover::stremio_id_checked(state, Lane::Bulk, kind, tmdb).await;
-            imdb_id(&id)?
+            let (id, conclusive) =
+                discover::stremio_id_checked(state, Lane::Bulk, kind, tmdb).await;
+            match imdb_id(&id) {
+                Some(imdb) => imdb,
+                // The IMDb id may be known once TMDB answers.
+                None if !conclusive => return Err(FskUnknown),
+                None => return Ok(None),
+            }
         }
     };
-    wikidata_fsk(state, kind, tmdb, &imdb)
-        .await
-        .map(|fsk| (fsk, FskSource::Wikidata))
+    Ok(wikidata_fsk(state, kind, tmdb, &imdb)
+        .await?
+        .map(|fsk| (fsk, FskSource::Wikidata)))
 }
 
 /// An IMDb title id (`tt` and 1-12 digits), lower case.
@@ -698,8 +725,15 @@ struct WikidataEntry {
 /// younger than [`REFRESH_AFTER_DAYS`] days (a rating) or
 /// [`UNSETTLED_REFRESH_DAYS`] days (none), else asked (and stored). `None`
 /// also when Wikidata cannot be asked (nothing stored then).
-async fn wikidata_fsk(state: &AppState, kind: Kind, tmdb: u64, imdb: &str) -> Option<u8> {
-    let id = db_id(tmdb)?;
+async fn wikidata_fsk(
+    state: &AppState,
+    kind: Kind,
+    tmdb: u64,
+    imdb: &str,
+) -> Result<Option<u8>, FskUnknown> {
+    let Some(id) = db_id(tmdb) else {
+        return Ok(None);
+    };
     let fresh = |entry: &WikidataEntry| {
         let age = jiff::Timestamp::now().as_second() - entry.checked_at;
         let days = if entry.fsk.is_some() {
@@ -710,20 +744,20 @@ async fn wikidata_fsk(state: &AppState, kind: Kind, tmdb: u64, imdb: &str) -> Op
         entry.imdb == imdb && (0..i64::from(days) * 86_400).contains(&age)
     };
     if let Some(entry) = load_wikidata(&state.db, kind, id).await.filter(fresh) {
-        return entry.fsk;
+        return Ok(entry.fsk);
     }
     let _flight = crate::flight::single_flight(format!("wikidata:{imdb}")).await;
     if let Some(entry) = load_wikidata(&state.db, kind, id).await.filter(fresh) {
-        return entry.fsk;
+        return Ok(entry.fsk);
     }
-    let fsk = state.wikidata.fsk(imdb).await.ok()?;
+    let fsk = state.wikidata.fsk(imdb).await.map_err(|_| FskUnknown)?;
     let entry = WikidataEntry {
         imdb: imdb.to_owned(),
         fsk,
         checked_at: jiff::Timestamp::now().as_second(),
     };
     store_part(&state.db, kind, id, "wikidata", &entry, false).await;
-    fsk
+    Ok(fsk)
 }
 
 async fn load_wikidata(db: &PgPool, kind: Kind, id: i64) -> Option<WikidataEntry> {
