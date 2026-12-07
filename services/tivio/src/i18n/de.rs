@@ -1005,6 +1005,7 @@ pub const TEXTS: Texts = Texts {
     home_rate_search_title: "Freigabe für einen Titel setzen",
     home_rate_search_placeholder: "Titel suchen",
     home_rate_fsk: "Freigabe",
+    home_rate_choose: "— Freigabe wählen —",
     home_rate_save: "Speichern",
     home_rate_clear: "Zurücksetzen",
     home_names_late: "Einige Namen kamen nicht rechtzeitig von TMDB; sie stehen als TMDB-Nummer da.",

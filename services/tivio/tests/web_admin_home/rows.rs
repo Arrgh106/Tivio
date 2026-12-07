@@ -30,6 +30,9 @@ const PUBLIC_URL: &str = "https://tivio.example";
 async fn tmdb_server() -> MockServer {
     let server = MockServer::start().await;
     for kind in ["movie", "tv"] {
+        // TMDB's genre lists are cached process-wide (not per mock server):
+        // every module of this test binary must serve the same list, else the
+        // module that filled the cache first decides for all.
         Mock::given(method("GET"))
             .and(path(format!("/3/genre/{kind}/list")))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"genres": [

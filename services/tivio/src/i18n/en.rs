@@ -1005,6 +1005,7 @@ pub const TEXTS: Texts = Texts {
     home_rate_search_title: "Set the rating of a title",
     home_rate_search_placeholder: "Search a title",
     home_rate_fsk: "Rating",
+    home_rate_choose: "— Choose a rating —",
     home_rate_save: "Save",
     home_rate_clear: "Reset",
     home_names_late: "Some names did not arrive from TMDB in time; they show as TMDB numbers.",

@@ -69,6 +69,17 @@ async fn unrated_titles_can_be_rated_and_reset() {
     );
     // The tab shows how many there are.
     assert!(html.contains("data-unrated-count"), "{html}");
+    // No rating is preselected for an unrated title (never FSK 0 by mistake).
+    let row = html
+        .split(&format!("data-title=\"movie:{TMDB}\""))
+        .nth(1)
+        .and_then(|rest| rest.split("</li>").next())
+        .unwrap();
+    assert!(
+        row.contains(r#"<option value="" selected disabled>"#),
+        "{row}"
+    );
+    assert!(!row.contains(r#"" selected>FSK"#), "{row}");
 
     // Root only, with CSRF.
     let tmdb = TMDB.to_string();
@@ -103,6 +114,24 @@ async fn unrated_titles_can_be_rated_and_reset() {
     assert!(html.contains("Zurücksetzen"), "{html}");
     assert!(
         html.contains(&format!("data-title=\"movie:{TMDB}\"")),
+        "{html}"
+    );
+
+    // No rating chosen: refused, the search stays.
+    let none = [
+        ("aktion", "set"),
+        ("kind", "movie"),
+        ("tmdb", tmdb.as_str()),
+        ("fsk", ""),
+        ("q", "matrix"),
+        ("art", "series"),
+    ];
+    let (status, html, _) = send(&ctx.app, ctx.root.post_to(PAGE, &none, true)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("FSK 0, 6, 12, 16 oder 18"), "{html}");
+    assert!(html.contains(r#"value="matrix""#), "{html}");
+    assert!(
+        html.contains(r#"<option value="series" selected>"#),
         "{html}"
     );
 

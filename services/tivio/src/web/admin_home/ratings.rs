@@ -295,7 +295,9 @@ async fn render(
         .into_response()
 }
 
-/// `set` (with `fsk`) or `clear` the rating of `kind`/`tmdb`.
+/// `set` (with `fsk`) or `clear` the rating of `kind`/`tmdb`; the rating
+/// and its audit entry in one transaction. A refused request shows the page
+/// again with the search it came from (`q`, `art`).
 async fn save(
     State(state): State<AppState>,
     lang: Lang,
@@ -303,7 +305,11 @@ async fn save(
     Form(form): Form<Vec<(String, String)>>,
 ) -> Response {
     let t = lang.texts();
-    let params = PageQuery::default();
+    let params = PageQuery {
+        q: form_value(&form, "q").unwrap_or_default().to_owned(),
+        art: form_value(&form, "art").unwrap_or_default().to_owned(),
+        ..PageQuery::default()
+    };
     let refuse = |error| render(&state, lang, &root, None, Some(error), &params);
     let kind = form_value(&form, "kind").and_then(kind_of);
     let tmdb = form_value(&form, "tmdb")
@@ -313,7 +319,9 @@ async fn save(
         return refuse(t.home_rating_err_bad).await;
     };
     let target = format!("title:{}:tmdb:{tmdb}", kind.as_stremio());
-    let hint = match form_value(&form, "aktion") {
+    let action = form_value(&form, "aktion");
+    // A rating to set must be chosen: no default (never FSK 0 by mistake).
+    let fsk = match action {
         Some("set") => {
             let fsk = form_value(&form, "fsk")
                 .and_then(|v| v.parse::<u8>().ok())
@@ -321,7 +329,18 @@ async fn save(
             let Some(fsk) = fsk else {
                 return refuse(t.home_filter_err_fsk).await;
             };
-            match title_facts::set_rating(&state.db, kind, tmdb, fsk, db::ROOT_LABEL).await {
+            Some(fsk)
+        }
+        Some("clear") => None,
+        _ => return refuse(t.home_rating_err_bad).await,
+    };
+    let mut tx = match state.db.begin().await {
+        Ok(tx) => tx,
+        Err(e) => return internal(lang, e),
+    };
+    let hint = match fsk {
+        Some(fsk) => {
+            match title_facts::set_rating(&mut *tx, kind, tmdb, fsk, db::ROOT_LABEL).await {
                 Ok(()) => {}
                 Err(title_facts::RatingError::Invalid) => {
                     return refuse(t.home_rating_err_bad).await;
@@ -329,7 +348,7 @@ async fn save(
                 Err(e) => return internal(lang, e),
             }
             if let Err(e) = db::audit(
-                &state.db,
+                &mut *tx,
                 &root.actor,
                 AUDIT_SET,
                 &target,
@@ -339,14 +358,13 @@ async fn save(
             {
                 return internal(lang, e);
             }
-            title_facts::forget_unrated(kind, tmdb);
             "set"
         }
-        Some("clear") => {
-            match title_facts::clear_rating(&state.db, kind, tmdb).await {
+        None => {
+            match title_facts::clear_rating(&mut *tx, kind, tmdb).await {
                 Ok(true) => {
                     if let Err(e) =
-                        db::audit(&state.db, &root.actor, AUDIT_CLEAR, &target, json!({})).await
+                        db::audit(&mut *tx, &root.actor, AUDIT_CLEAR, &target, json!({})).await
                     {
                         return internal(lang, e);
                     }
@@ -356,8 +374,13 @@ async fn save(
             }
             "cleared"
         }
-        _ => return refuse(t.home_rating_err_bad).await,
     };
+    if let Err(e) = tx.commit().await {
+        return internal(lang, e);
+    }
+    if fsk.is_some() {
+        title_facts::forget_unrated(kind, tmdb);
+    }
     // The rating may move the title into or out of any age-filtered list.
     catalog::forget_age_filtered();
     see_other(&format!("{RATINGS_PATH}?hinweis={hint}"))

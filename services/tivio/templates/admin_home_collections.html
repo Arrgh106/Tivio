@@ -112,7 +112,7 @@
               <option value="tmdb"{% if c.new_folder_src == "tmdb" %} selected{% endif %}>{{ t.home_source_rule }}</option>
               <option value="list"{% if c.new_folder_src == "list" %} selected{% endif %}>{{ t.home_source_list }}</option>
             </select>
-            <input class="field-input min-w-0 flex-1" name="newf_url:{{ c.id }}" type="url" inputmode="url" autocapitalize="none" spellcheck="false" value="{{ c.new_folder_url }}" maxlength="500" placeholder="https://trakt.tv/users/…/lists/…" aria-label="{{ t.home_list_url }}">
+            <input class="field-input min-w-0 flex-1" name="newf_url:{{ c.id }}" type="text" inputmode="url" autocapitalize="none" spellcheck="false" value="{{ c.new_folder_url }}" maxlength="500" placeholder="https://trakt.tv/users/…/lists/…" aria-label="{{ t.home_list_url }}">
           </div>
         </div>
         <div class="setting-row">

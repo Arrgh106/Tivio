@@ -29,6 +29,9 @@ const PAGE: &str = "/manage/verwaltung/startseite/sammlungen";
 async fn tmdb_server() -> MockServer {
     let server = MockServer::start().await;
     for kind in ["movie", "tv"] {
+        // TMDB's genre lists are cached process-wide (not per mock server):
+        // every module of this test binary must serve the same list, else the
+        // module that filled the cache first decides for all.
         Mock::given(method("GET"))
             .and(path(format!("/3/genre/{kind}/list")))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"genres": [
@@ -70,6 +73,30 @@ async fn tmdb_server() -> MockServer {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
             {"id": 880103, "title": "Kevin allein zu Haus", "release_date": "1990-11-16"}
         ]})))
+        .mount(&server)
+        .await;
+    // TMDB lists: movies and series; empty; movies only. Others are 404.
+    Mock::given(method("GET"))
+        .and(path("/3/list/4242"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "Oscars", "items": [
+                {"id": 603, "media_type": "movie"}, {"id": 1396, "media_type": "tv"}
+            ]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/list/4243"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"name": "Leer", "items": []})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/list/4245"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "Nur Filme", "items": [{"id": 603, "media_type": "movie"}]
+        })))
         .mount(&server)
         .await;
     Mock::given(method("GET"))
@@ -164,6 +191,12 @@ async fn setup(test: &str) -> Option<Ctx> {
     let mut state = common::state(&url, "http://127.0.0.1:9").await;
     state.tmdb = Arc::new(tivio::tmdb::Tmdb::with_base_url(
         Some("tmdb-key".to_owned()),
+        tmdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    // MDBList and Trakt are never reached for real.
+    state.lists = Arc::new(tivio::lists::Lists::new(
+        tmdb.uri().parse().unwrap(),
         tmdb.uri().parse().unwrap(),
         tivio::net::NetPolicy::AllowPrivate,
     ));
@@ -910,5 +943,246 @@ async fn cards_are_folded_unless_they_matter() {
         .post_ok(&[("step", "addcoll"), ("newc_title", "Gamma")])
         .await;
     assert!(location.contains("offen="), "{location}");
+    ctx.done().await;
+}
+
+/// (title, kind, source, filters) of the folders of `collection`, in order.
+async fn folders_of(pool: &PgPool, collection: Uuid) -> Vec<(String, String, Value, Value)> {
+    sqlx::query_as(
+        "SELECT title, kind, source, filters FROM tivio.central_collection_folders
+          WHERE collection_id = $1 ORDER BY position, id",
+    )
+    .bind(collection)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// The fields of a new folder of `collection` from the list `url`.
+fn new_list_folder(collection: Uuid, title: &str, url: &str, kind: &str) -> Vec<(String, String)> {
+    [
+        ("step", format!("addfolder:{collection}")),
+        (&*format!("newf_title:{collection}"), title.to_owned()),
+        (&*format!("newf_src:{collection}"), "list".to_owned()),
+        (&*format!("newf_url:{collection}"), url.to_owned()),
+        (&*format!("newf_kind:{collection}"), kind.to_owned()),
+    ]
+    .into_iter()
+    .map(|(n, v)| (n.to_owned(), v))
+    .collect()
+}
+
+fn borrowed(fields: &[(String, String)]) -> Vec<(&str, &str)> {
+    fields
+        .iter()
+        .map(|(n, v)| (n.as_str(), v.as_str()))
+        .collect()
+}
+
+#[tokio::test]
+async fn list_folders_are_checked_split_and_mixed() {
+    let Some(ctx) = setup("kc_list_folders").await else {
+        return;
+    };
+    let id = ctx.add_collection("Preise").await;
+    // Refused: the reason, the typed values kept, nothing written.
+    for (url, kind, message) in [
+        (
+            "https://example.com/lists/a/b",
+            "movie",
+            "keine bekannte Liste",
+        ),
+        (
+            "https://www.themoviedb.org/list/4243",
+            "movie",
+            "Die Liste ist leer",
+        ),
+        (
+            "https://www.themoviedb.org/list/4244",
+            "movie",
+            "gibt es beim Anbieter nicht",
+        ),
+        (
+            "https://www.themoviedb.org/list/4245",
+            "split",
+            "enthält keine Serien",
+        ),
+    ] {
+        let fields = new_list_folder(id, "Meine Liste", url, kind);
+        let (status, html, _) = ctx.post(&borrowed(&fields)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{url}");
+        assert!(html.contains(message), "{url}: {html}");
+        assert!(html.contains(&format!(r#"value="{url}""#)), "{html}");
+        assert!(html.contains(r#"value="Meine Liste""#), "{html}");
+    }
+    // "Apart" and "mixed" are for lists only.
+    let (step, title, kind) = (
+        format!("addfolder:{id}"),
+        format!("newf_title:{id}"),
+        format!("newf_kind:{id}"),
+    );
+    let (status, html, _) = ctx
+        .post(&[("step", &step), (&title, "Regel"), (&kind, "mixed")])
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("nur bei Listen"), "{html}");
+    assert!(folders_of(&ctx.pool, id).await.is_empty());
+
+    // Apart: two folders with the list's name and the same source.
+    let fields = new_list_folder(id, "", "themoviedb.org/list/4242", "split");
+    ctx.post_ok(&borrowed(&fields)).await;
+    let source = json!({
+        "type": "list", "provider": "tmdb", "id": "4242",
+        "url": "themoviedb.org/list/4242", "name": "Oscars"
+    });
+    let folders = folders_of(&ctx.pool, id).await;
+    assert_eq!(
+        folders,
+        [
+            (
+                "Oscars (Filme)".into(),
+                "movie".into(),
+                source.clone(),
+                json!({})
+            ),
+            (
+                "Oscars (Serien)".into(),
+                "series".into(),
+                source.clone(),
+                json!({})
+            ),
+        ]
+    );
+    // Mixed: one folder; the card shows the list and the hint for the apps.
+    let fields = new_list_folder(id, "Alles", "themoviedb.org/list/4242", "mixed");
+    ctx.post_ok(&borrowed(&fields)).await;
+    let folders = folders_of(&ctx.pool, id).await;
+    assert_eq!(folders.len(), 3);
+    assert_eq!(
+        (folders[2].0.as_str(), folders[2].1.as_str()),
+        ("Alles", "mixed")
+    );
+    let html = ctx.page().await;
+    assert!(html.contains("data-list-detected"), "{html}");
+    assert!(html.contains("TMDB · „Oscars“"), "{html}");
+    assert!(html.contains("data-mixed-hint"), "{html}");
+    let created = ctx
+        .audit()
+        .await
+        .into_iter()
+        .filter(|(a, _)| a == "central_collection.folder_create")
+        .count();
+    assert_eq!(created, 3);
+    ctx.done().await;
+}
+
+#[tokio::test]
+async fn folder_address_and_filters_are_saved_or_refused() {
+    let Some(ctx) = setup("kc_folder_filters").await else {
+        return;
+    };
+    let id = ctx.add_collection("Immer").await;
+    let rule_folder = ctx.add_folder(id, "Regel", "movie").await;
+    let fields = new_list_folder(id, "Liste", "themoviedb.org/list/4242", "movie");
+    ctx.post_ok(&borrowed(&fields)).await;
+    let list_folder: Uuid =
+        sqlx::query_scalar("SELECT id FROM tivio.central_collection_folders WHERE title = 'Liste'")
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+    // A TMDB rule has its own years, order and wanted genres; a list does not.
+    let html = ctx.page().await;
+    assert!(
+        html.contains(&format!("name=\"ffsk:{rule_folder}\"")),
+        "{html}"
+    );
+    assert!(
+        !html.contains(&format!("name=\"fyf:{rule_folder}\"")),
+        "{html}"
+    );
+    assert!(
+        !html.contains(&format!("name=\"fso:{rule_folder}\"")),
+        "{html}"
+    );
+    assert!(
+        !html.contains(&format!("name=\"fso:{list_folder}\"")),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!("name=\"fyf:{list_folder}\"")),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!("name=\"fyfrom:{rule_folder}\"")),
+        "{html}"
+    );
+    assert!(
+        !html.contains(&format!("name=\"fyfrom:{list_folder}\"")),
+        "{html}"
+    );
+
+    // Filters of the rule folder: saved, its source copy written along.
+    let (f, t, ff, ffsk, fmr) = (
+        rule_folder.to_string(),
+        format!("ftitle:{rule_folder}"),
+        format!("ff:{rule_folder}"),
+        format!("ffsk:{rule_folder}"),
+        format!("fmr:{rule_folder}"),
+    );
+    ctx.post_ok(&[
+        ("folder", &f),
+        (&t, "Regel"),
+        (&ff, "1"),
+        (&ffsk, "12"),
+        (&fmr, "7"),
+    ])
+    .await;
+    let folders = folders_of(&ctx.pool, id).await;
+    assert_eq!(folders[0].3, json!({"max_fsk": 12, "min_rating": 7.0}));
+    assert_eq!(folders[0].2["type"], "tmdb");
+    assert_eq!(folders[0].2["template"], "discover");
+    // Refused: message, input kept, the folder open, nothing written.
+    let (status, html, _) = ctx
+        .post(&[("folder", &f), (&t, "Regel neu"), (&ff, "1"), (&fmr, "11")])
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("zwischen 0 und 10"), "{html}");
+    assert!(html.contains(r#"value="11""#), "{html}");
+    assert!(html.contains(r#"value="Regel neu""#), "{html}");
+    assert!(
+        html.contains(&format!("data-folder=\"{rule_folder}\" open")),
+        "{html}"
+    );
+    assert_eq!(folders_of(&ctx.pool, id).await[0].0, "Regel");
+
+    // The list folder's address: an empty list is refused, the typed
+    // address stays; a list with movies is taken.
+    let (lf, lt, lu) = (
+        list_folder.to_string(),
+        format!("ftitle:{list_folder}"),
+        format!("furl:{list_folder}"),
+    );
+    let (status, html, _) = ctx
+        .post(&[
+            ("folder", &lf),
+            (&lt, "Liste"),
+            (&lu, "https://www.themoviedb.org/list/4243"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("Die Liste ist leer"), "{html}");
+    assert!(
+        html.contains(r#"value="https://www.themoviedb.org/list/4243""#),
+        "{html}"
+    );
+    ctx.post_ok(&[
+        ("folder", &lf),
+        (&lt, "Liste"),
+        (&lu, "https://www.themoviedb.org/list/4245"),
+    ])
+    .await;
+    let folders = folders_of(&ctx.pool, id).await;
+    assert_eq!(folders[1].2["id"], "4245");
+    assert_eq!(folders[1].2["name"], "Nur Filme");
     ctx.done().await;
 }

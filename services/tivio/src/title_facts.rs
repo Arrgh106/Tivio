@@ -666,9 +666,10 @@ impl std::fmt::Display for RatingError {
 impl std::error::Error for RatingError {}
 
 /// Sets Root's rating of a title (it wins over TMDB and Wikidata at once:
-/// [`fsk`] reads it on every call). `set_by` names who set it.
-pub async fn set_rating(
-    db: &PgPool,
+/// [`fsk`] reads it on every call). `set_by` names who set it. `db` may be
+/// a transaction (Root's page writes the audit entry in the same one).
+pub async fn set_rating<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     kind: Kind,
     tmdb: u64,
     fsk: u8,
@@ -696,7 +697,11 @@ pub async fn set_rating(
 }
 
 /// Removes Root's rating of a title; `true` when there was one.
-pub async fn clear_rating(db: &PgPool, kind: Kind, tmdb: u64) -> Result<bool, sqlx::Error> {
+pub async fn clear_rating<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    kind: Kind,
+    tmdb: u64,
+) -> Result<bool, sqlx::Error> {
     let Some(id) = rating_id(tmdb) else {
         return Ok(false);
     };

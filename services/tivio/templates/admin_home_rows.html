@@ -76,7 +76,7 @@
             <p class="setting-help">{{ t.home_list_url_help }}</p>
             {% for hint in access_hints %}<p class="setting-help text-warning" role="status" data-access-hint>{{ hint }} <a href="{{ access_path }}">{{ t.home_access_link }}</a></p>{% endfor %}
           </div>
-          <input class="field-input w-full" id="add-url" name="url" type="url" inputmode="url" autocapitalize="none" spellcheck="false" value="{{ add.url }}" maxlength="500" placeholder="https://mdblist.com/lists/…">
+          <input class="field-input w-full" id="add-url" name="url" type="text" inputmode="url" autocapitalize="none" spellcheck="false" value="{{ add.url }}" maxlength="500" placeholder="https://mdblist.com/lists/…">
         </div>
         <div class="setting-row">
           <label class="setting-label" for="add-name">{{ t.catalogs_name }}</label>

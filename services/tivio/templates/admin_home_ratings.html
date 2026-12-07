@@ -2,7 +2,7 @@
     age-filtered rows for want of a rating, a search to rate any title, and
     Root's own ratings. Every title is a small form of its own (works
     without script). -#}
-{%- macro title_row(t, csrf, action, x) -%}
+{%- macro title_row(t, csrf, action, q, art, x) -%}
 <li class="home-title" data-title="{{ x.kind }}:{{ x.tmdb }}">
   {% if let Some(poster) = x.poster %}<img class="home-poster" src="{{ poster }}" alt="" loading="lazy" width="40" height="60">{% else %}<span class="home-poster home-poster-none" aria-hidden="true"></span>{% endif %}
   <div class="min-w-0 flex-1">
@@ -13,7 +13,10 @@
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="kind" value="{{ x.kind }}">
     <input type="hidden" name="tmdb" value="{{ x.tmdb }}">
-    <select class="field-input field-select home-fsk" name="fsk" aria-label="{{ t.home_rate_fsk }}: {{ x.name }}">
+    <input type="hidden" name="q" value="{{ q }}">
+    <input type="hidden" name="art" value="{{ art }}">
+    <select class="field-input field-select home-fsk" name="fsk" required aria-label="{{ t.home_rate_fsk }}: {{ x.name }}">
+      {% if x.manual.is_none() %}<option value="" selected disabled>{{ t.home_rate_choose }}</option>{% endif %}
       {% for c in x.fsks %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>FSK {{ c.value }}</option>{% endfor %}
     </select>
     <button type="submit" name="aktion" value="set" class="btn btn-sm">{{ t.home_rate_save }}</button>
@@ -40,7 +43,7 @@
     <p class="int-hint px-4 pb-4 sm:px-5" data-unrated-empty>{{ t.home_unrated_empty }}</p>
     {% else %}
     <ul class="home-titles">
-      {% for x in unrated %}{% call title_row(t, csrf, action, x) %}{% endfor %}
+      {% for x in unrated %}{% call title_row(t, csrf, action, q, art, x) %}{% endfor %}
     </ul>
     {% endif %}
   </div>
@@ -50,11 +53,11 @@
   <div class="int-card">
     <h2 class="settings-group-head settings-group-title" id="rate-search-title">{{ t.home_rate_search_title }}</h2>
     <form method="get" action="{{ action }}" class="home-search" role="search">
-      <select class="field-input field-select" name="art" aria-label="{{ t.catalogs_kind }}">
+      <select class="field-input field-select home-search-kind" name="art" aria-label="{{ t.catalogs_kind }}">
         <option value="movie"{% if art == "movie" %} selected{% endif %}>{{ t.catalogs_kind_movie }}</option>
         <option value="series"{% if art == "series" %} selected{% endif %}>{{ t.catalogs_kind_series }}</option>
       </select>
-      <input class="field-input min-w-0 flex-1" name="q" type="search" value="{{ q }}" maxlength="100" placeholder="{{ t.home_rate_search_placeholder }}" aria-label="{{ t.home_rate_search_placeholder }}">
+      <input class="field-input home-search-q" name="q" type="search" value="{{ q }}" maxlength="100" placeholder="{{ t.home_rate_search_placeholder }}" aria-label="{{ t.home_rate_search_placeholder }}">
       <button type="submit" class="btn btn-sm">{{ t.ccoll_search }}</button>
     </form>
     {% if let Some(results) = results %}
@@ -65,7 +68,7 @@
       <p class="int-hint px-4 pb-4 sm:px-5">{{ t.ccoll_no_results }}</p>
       {% else %}
       <ul class="home-titles">
-        {% for x in results %}{% call title_row(t, csrf, action, x) %}{% endfor %}
+        {% for x in results %}{% call title_row(t, csrf, action, q, art, x) %}{% endfor %}
       </ul>
       {% endif %}
     </div>
@@ -81,7 +84,7 @@
     <p class="int-hint px-4 pb-4 sm:px-5" data-manual-empty>{{ t.home_manual_empty }}</p>
     {% else %}
     <ul class="home-titles">
-      {% for x in manual %}{% call title_row(t, csrf, action, x) %}{% endfor %}
+      {% for x in manual %}{% call title_row(t, csrf, action, q, art, x) %}{% endfor %}
     </ul>
     {% endif %}
   </div>

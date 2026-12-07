@@ -1060,6 +1060,7 @@ pub struct Texts {
     pub home_rate_search_title: &'static str,
     pub home_rate_search_placeholder: &'static str,
     pub home_rate_fsk: &'static str,
+    pub home_rate_choose: &'static str,
     pub home_rate_save: &'static str,
     pub home_rate_clear: &'static str,
     pub home_names_late: &'static str,

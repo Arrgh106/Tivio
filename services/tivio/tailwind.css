@@ -1147,14 +1147,19 @@
   .home-title-form {
     @apply flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap;
   }
+  /* Wide enough for the placeholder "— Freigabe wählen —". */
   .home-fsk {
-    @apply w-28;
+    @apply w-auto max-w-full min-w-28;
   }
+  /* The search field takes its own line on phones (kind and button below). */
   .home-search {
     @apply flex flex-wrap items-center gap-2 px-4 pb-4 sm:flex-nowrap sm:px-5;
   }
-  .home-search select {
-    @apply w-32;
+  .home-search-q {
+    @apply order-first min-w-0 basis-full sm:order-none sm:flex-1 sm:basis-auto;
+  }
+  .home-search-kind {
+    @apply w-auto min-w-32 flex-1 sm:w-32 sm:flex-none;
   }
   .template-card {
     @apply flex min-w-0 flex-col rounded-2xl border border-line bg-panel p-5 sm:p-6;

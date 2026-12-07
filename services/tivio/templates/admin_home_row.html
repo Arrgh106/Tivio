@@ -33,7 +33,7 @@
         <p class="setting-help" data-list-detected>{{ l.provider }} · {% if l.name.is_empty() %}{{ t.home_list_unnamed }}{% else %}„{{ l.name }}“{% endif %} · <a href="{{ l.link }}" target="_blank" rel="noopener noreferrer">{{ t.home_list_open }}</a></p>
         {% if let Some(hint) = l.access_hint %}<p class="setting-help text-warning" role="status">{{ hint }} <a href="{{ access_path }}">{{ t.home_access_link }}</a></p>{% endif %}
       </div>
-      <input class="field-input w-full" id="url-{{ r.id }}" name="url:{{ r.id }}" type="url" inputmode="url" autocapitalize="none" spellcheck="false" value="{{ l.url }}" maxlength="500">
+      <input class="field-input w-full" id="url-{{ r.id }}" name="url:{{ r.id }}" type="text" inputmode="url" autocapitalize="none" spellcheck="false" value="{{ l.url }}" maxlength="500">
     </div>
     {% else %}
     <div class="setting-row">
