@@ -67,7 +67,7 @@
       </div>
       <div class="ccoll-tile ccoll-tile-{{ f.tile_shape }}" role="img" aria-labelledby="ftile-{{ f.id }}" data-tile-preview>
         <svg class="ccoll-tile-bg" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1" fill="{{ f.tile_fill }}" data-tile-fill></rect></svg>
-        <img class="ccoll-tile-img" src="{{ f.tile_image }}" alt="" data-tile-img{% if f.tile_image.is_empty() %} hidden{% endif %}>
+        <img class="ccoll-tile-img" src="{{ f.tile_image }}" alt="" referrerpolicy="no-referrer" data-tile-img{% if f.tile_image.is_empty() %} hidden{% endif %}>
         <span class="ccoll-tile-title" data-tile-title{% if !f.tile_image.is_empty() %} hidden{% endif %}>{{ f.title }}</span>
       </div>
     </div>

@@ -1692,7 +1692,9 @@ async fn tile_preview_is_rendered() {
     assert!(html.contains("ccoll-tile ccoll-tile-landscape"), "{html}");
     assert!(html.contains(r##"fill="#E50914""##), "{html}");
     assert!(
-        html.contains(&format!(r#"src="{cover}" alt="" data-tile-img>"#)),
+        html.contains(&format!(
+            r#"src="{cover}" alt="" referrerpolicy="no-referrer" data-tile-img>"#
+        )),
         "{html}"
     );
     assert!(html.contains(r##"value="#e50914""##), "{html}");
@@ -1953,5 +1955,173 @@ async fn rule_row_provider_is_saved_shown_and_refused() {
             >= 2,
         "{audit:?}"
     );
+    ctx.done().await;
+}
+
+/// One save with a folder and two of its rows: all three are written; a
+/// save whose second row is invalid writes nothing at all.
+#[tokio::test]
+async fn one_save_writes_folder_and_rows_or_nothing() {
+    let Some(ctx) = setup("kc_save_all_or_nothing").await else {
+        return;
+    };
+    let id = ctx.add_collection("Streamingdienste").await;
+    let folder = ctx.add_folder(id, "Netflix", "movie").await;
+    let first = ctx.first_row(folder).await;
+    let second = ctx.add_row(folder, "Bestbewertet", "movie").await;
+    let f = folder.to_string();
+    let tn = tile_names(folder);
+    let (r1, r1t, r1y) = (
+        first.to_string(),
+        format!("rtitle:{first}"),
+        format!("fyfrom:{first}"),
+    );
+    let (r2, r2t, r2y) = (
+        second.to_string(),
+        format!("rtitle:{second}"),
+        format!("fyfrom:{second}"),
+    );
+    let fields = |second_year: &'static str| {
+        let mut fields = tile_fields(&f, &tn, ["Netflix", "", "", "LANDSCAPE", "#E50914"]);
+        fields.extend([
+            ("row", r1.as_str()),
+            (r1t.as_str(), "Filme"),
+            (r1y.as_str(), "2000"),
+            ("row", r2.as_str()),
+            (r2t.as_str(), "Top"),
+            (r2y.as_str(), second_year),
+        ]);
+        fields
+    };
+    // The second row's year is invalid: refused, nothing written.
+    let (status, html, _) = ctx.post(&fields("1800")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("1900 und 2100"), "{html}");
+    assert_eq!(
+        ctx.tile(folder).await,
+        ("Netflix".into(), None, "POSTER".into(), None)
+    );
+    let rows = ctx.rows(folder).await;
+    assert_eq!((rows[0].1.as_str(), &rows[0].3), ("Netflix", &json!({})));
+    assert_eq!(
+        (rows[1].1.as_str(), &rows[1].3),
+        ("Bestbewertet", &json!({}))
+    );
+    let before = ctx.audit().await.len();
+    // Valid: folder and both rows at once.
+    let location = ctx.post_ok(&fields("1990")).await;
+    assert!(location.contains("n=3"), "{location}");
+    assert_eq!(
+        ctx.tile(folder).await,
+        (
+            "Netflix".into(),
+            None,
+            "LANDSCAPE".into(),
+            Some("#E50914".into())
+        )
+    );
+    let rows = ctx.rows(folder).await;
+    assert_eq!(
+        (rows[0].1.as_str(), &rows[0].3["year_from"]),
+        ("Filme", &json!(2000))
+    );
+    assert_eq!(
+        (rows[1].1.as_str(), &rows[1].3["year_from"]),
+        ("Top", &json!(1990))
+    );
+    assert_eq!(ctx.audit().await.len(), before + 3);
+    ctx.done().await;
+}
+
+/// The server's country decides the region of the provider logos and of a
+/// row's provider: with `AT`, TMDB is asked with `watch_region=AT` (the
+/// requests are checked, the lists are cached per region).
+#[tokio::test]
+async fn country_at_is_the_region_of_logos_and_providers() {
+    let Some(ctx) = setup("kc_country_at").await else {
+        return;
+    };
+    let set_country = |country: Option<&'static str>| {
+        let pool = ctx.pool.clone();
+        async move {
+            sqlx::query("DELETE FROM tivio.tivio_settings WHERE name = 'country'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            if let Some(country) = country {
+                sqlx::query(
+                    "INSERT INTO tivio.tivio_settings (name, value) VALUES ('country', $1)",
+                )
+                .bind(json!(country))
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            tivio::locale::forget();
+            tivio::tmdb_discover::expire_list_caches();
+        }
+    };
+    for kind in ["movie", "tv"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/3/watch/providers/{kind}")))
+            .and(query_param("watch_region", "AT"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+                {"provider_id": 1899, "provider_name": "Flimmit", "display_priority": 1,
+                 "logo_path": "/flimmit.jpg"}
+            ]})))
+            .mount(&ctx._tmdb)
+            .await;
+    }
+    set_country(Some("AT")).await;
+    let id = ctx.add_collection("Streamingdienste").await;
+    let folder = ctx.add_folder(id, "Flimmit", "movie").await;
+    let row = ctx.first_row(folder).await;
+    let html = ctx.page().await;
+    assert!(
+        html.contains(r#"<option value="/flimmit.jpg">Flimmit</option>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<option value="1899">Flimmit</option>"#),
+        "{html}"
+    );
+    assert!(!html.contains(r#"<option value="/netflix.jpg">"#), "{html}");
+    let (r, rt, ps, p) = (
+        row.to_string(),
+        format!("rtitle:{row}"),
+        format!("fprovs:{row}"),
+        format!("fprov:{row}"),
+    );
+    ctx.post_ok(&[("row", &r), (&rt, "Filme"), (&ps, "1"), (&p, "1899")])
+        .await;
+    let location = ctx.post_ok(&[("step", &format!("preview:{row}"))]).await;
+    ctx.page_at(&location).await;
+    let asked = ctx._tmdb.received_requests().await.unwrap();
+    let query_of = |path: &str| -> Vec<String> {
+        asked
+            .iter()
+            .filter(|q| q.url.path() == path)
+            .map(|q| q.url.query().unwrap_or_default().to_owned())
+            .collect()
+    };
+    for kind in ["movie", "tv"] {
+        let queries = query_of(&format!("/3/watch/providers/{kind}"));
+        assert!(
+            queries.iter().any(|q| q.contains("watch_region=AT")),
+            "{kind}: {queries:?}"
+        );
+    }
+    let discover = query_of("/3/discover/movie");
+    assert!(
+        discover
+            .iter()
+            .any(|q| q.contains("with_watch_providers=1899") && q.contains("watch_region=AT")),
+        "{discover:?}"
+    );
+    assert!(
+        !discover.iter().any(|q| q.contains("watch_region=DE")),
+        "{discover:?}"
+    );
+    set_country(None).await;
     ctx.done().await;
 }

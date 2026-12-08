@@ -887,6 +887,11 @@ fn read_row(
                     .get(row.kind.as_str())
                     .is_some_and(|l| l.iter().any(|(p, _)| *p == chosen));
                 if !stored.contains(&chosen) {
+                    // Without TMDB's list nothing can be checked: the stored
+                    // provider stays (the page says why).
+                    if !providers.contains_key(row.kind.as_str()) {
+                        return Err(t.ccoll_providers_unavailable);
+                    }
                     if !listed {
                         return Err(t.catalogs_err_provider);
                     }
@@ -1797,6 +1802,13 @@ async fn folder_view(
     };
     let color = field("fcolor", f.tile_color.as_deref().unwrap_or_default());
     let valid = valid_color(&color);
+    // The chosen logo: the one a refused request chose (without script the
+    // address field may not show it), else the one that is the picture.
+    let picked = Some(field("flogo", "")).filter(|p| submitted && !p.is_empty());
+    let is_chosen = |path: &str| match &picked {
+        Some(picked) => picked == path,
+        None => cover == format!("{}{path}", discover::LOGO_BASE),
+    };
     let image = valid_cover(&cover).unwrap_or_default();
     let mut rows = Vec::new();
     let count = f.rows.len();
@@ -1813,16 +1825,13 @@ async fn folder_view(
         logos: logos.map(|list| {
             list.iter()
                 .map(|(name, path)| LogoView {
-                    selected: cover == format!("{}{path}", discover::LOGO_BASE),
+                    selected: is_chosen(path),
                     name: name.clone(),
                     path: path.clone(),
                 })
                 .collect()
         }),
-        logo_chosen: logos.is_some_and(|list| {
-            list.iter()
-                .any(|(_, path)| cover == format!("{}{path}", discover::LOGO_BASE))
-        }),
+        logo_chosen: logos.is_some_and(|list| list.iter().any(|(_, path)| is_chosen(path))),
         cover,
         shapes: [
             (SHAPE_POSTER, t.ccoll_shape_poster),
@@ -2299,6 +2308,117 @@ fn step_entries(step: &Step) -> Vec<Uuid> {
     }
 }
 
+/// The keys of a row's rule the form sets (the rest, such as keywords and
+/// their names, only the steps change).
+const FORM_KEYS: [&str; 5] = ["year_from", "year_to", "sort", "genres", "providers"];
+
+/// `fresh` (the rule as stored now) with the form's changes: each of
+/// [`FORM_KEYS`] that `edited` has other than `old` (the rule the page was
+/// sent from) is taken from `edited`.
+fn merge_form_keys(fresh: &Value, old: &Value, edited: &Value) -> Value {
+    let mut rule = fresh.as_object().cloned().unwrap_or_default();
+    for key in FORM_KEYS {
+        let new = edited.get(key);
+        if new == old.get(key) {
+            continue;
+        }
+        match new {
+            Some(value) => rule.insert(key.to_owned(), value.clone()),
+            None => rule.remove(key),
+        };
+    }
+    Value::Object(rule)
+}
+
+/// The collections and folders a request writes to (or below), to be
+/// locked at its start, in one order (see [`lock_all`]). A move locks all
+/// its neighbours, a collection's delete its folders too.
+fn entries_to_lock(stored: &[Collection], edits: &Edits, step: &Step) -> (Vec<Uuid>, Vec<Uuid>) {
+    let mut collections: Vec<Uuid> = edits.collections.iter().map(|e| e.id).collect();
+    let mut folders: Vec<Uuid> = edits.folders.iter().map(|e| e.id).collect();
+    folders.extend(edits.rows.iter().map(|e| e.folder));
+    let folder_of_row = |id: Uuid| find_row(stored, id).map(|(f, _)| f.id);
+    match step {
+        Step::Save | Step::AddCollection | Step::Search { .. } | Step::Preview(_) => {}
+        Step::AddFolder(c) => collections.push(*c),
+        Step::AddRow(f) => folders.push(*f),
+        Step::Move {
+            what: Target::Collection,
+            ..
+        } => collections.extend(stored.iter().map(|c| c.id)),
+        Step::Delete {
+            what: Target::Collection,
+            id,
+        } => {
+            collections.push(*id);
+            folders.extend(
+                stored
+                    .iter()
+                    .filter(|c| c.id == *id)
+                    .flat_map(|c| c.folders.iter().map(|f| f.id)),
+            );
+        }
+        Step::Move {
+            what: Target::Folder,
+            id,
+            ..
+        } => folders.extend(
+            find_folder(stored, *id)
+                .into_iter()
+                .flat_map(|(c, _)| c.folders.iter().map(|f| f.id)),
+        ),
+        Step::Delete {
+            what: Target::Folder,
+            id,
+        } => folders.push(*id),
+        Step::Move {
+            what: Target::Row,
+            id,
+            ..
+        }
+        | Step::Delete {
+            what: Target::Row,
+            id,
+        }
+        | Step::Add { row: id, .. }
+        | Step::Remove { row: id, .. } => folders.extend(folder_of_row(*id)),
+    }
+    for ids in [&mut collections, &mut folders] {
+        ids.sort_unstable();
+        ids.dedup();
+    }
+    (collections, folders)
+}
+
+/// Locks `collections`, then `folders`, each in the order of their ids
+/// (two requests never wait for each other the other way round); one gone
+/// meanwhile refuses the request.
+async fn lock_all(
+    tx: &mut PgConnection,
+    t: &'static Texts,
+    collections: &[Uuid],
+    folders: &[Uuid],
+) -> Result<(), Fail> {
+    for (table, ids) in [
+        ("tivio.central_collections", collections),
+        ("tivio.central_collection_folders", folders),
+    ] {
+        if ids.is_empty() {
+            continue;
+        }
+        let found: Vec<Uuid> = sqlx::query_scalar(&format!(
+            "SELECT id FROM {table} WHERE id = ANY($1) ORDER BY id FOR UPDATE"
+        ))
+        .bind(ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        if found.len() != ids.len() {
+            return Err(Fail::Refuse(t.ccoll_err_gone));
+        }
+    }
+    Ok(())
+}
+
 /// The edits and the step in one transaction. A refusal rolls everything
 /// back. `new` are the checked rows of a new folder or a new row.
 #[allow(clippy::too_many_arguments)]
@@ -2313,6 +2433,8 @@ async fn write(
     new: Option<&NewRows>,
 ) -> Result<Done, Fail> {
     let mut tx = state.db.begin().await?;
+    let (collections, folders) = entries_to_lock(stored, edits, step);
+    lock_all(&mut tx, t, &collections, &folders).await?;
     let mut forget = Vec::new();
     let mut changed = 0u32;
     for edit in &edits.collections {
@@ -2415,39 +2537,60 @@ async fn write(
         {
             continue;
         }
-        // A TMDB row keeps its rule as source; its stored copy is written
-        // along.
-        let source = match (&edit.list, old.home_source()) {
-            (Some(list), _) => list.source(),
-            (None, Ok(list @ Source::List { .. })) => list,
-            (None, Ok(Source::Tmdb { .. })) => Source::of_folder(&edit.rule),
-            // Unreadable: left out in `read_edits`, never overwritten here.
-            (None, Err(_)) => continue,
+        // Unreadable: left out in `read_edits`, never overwritten here.
+        let Ok(old_source) = old.home_source() else {
+            continue;
         };
-        lock_folder(&mut tx, t, edit.folder).await?;
-        let n = sqlx::query(
-            "UPDATE tivio.central_collection_rows
-                SET title = $3, rule = $4, filters = $5, source = $6
-              WHERE id = $1 AND folder_id = $2",
+        // The row as it is now (its folder is locked): what the form
+        // changed against the page it was sent from goes onto it, so a
+        // keyword or title chosen meanwhile stays.
+        let fresh: Option<(String, Value, Value, Option<Value>)> = sqlx::query_as(
+            "SELECT title, rule, filters, source FROM tivio.central_collection_rows
+              WHERE id = $1 AND folder_id = $2 FOR UPDATE",
         )
         .bind(edit.id)
         .bind(edit.folder)
-        .bind(&edit.title)
-        .bind(&edit.rule)
-        .bind(&filters)
-        .bind(source.to_json())
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if n == 0 {
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((fresh_title, fresh_rule, fresh_filters, fresh_source)) = fresh else {
             return Err(Fail::Refuse(t.ccoll_err_gone));
-        }
-        let mut details = json!({"folder": edit.folder, "title": edit.title, "rule": edit.rule});
+        };
+        let title = if edit.title == old.title {
+            fresh_title
+        } else {
+            edit.title.clone()
+        };
+        let rule = merge_form_keys(&fresh_rule, &old.rule, &edit.rule);
+        let filters = if filters_changed {
+            filters
+        } else {
+            fresh_filters
+        };
+        // A TMDB row keeps its rule as source; its stored copy is written
+        // along.
+        let source = match (&edit.list, old_source) {
+            (Some(list), _) => list.source().to_json(),
+            (None, Source::List { .. }) => fresh_source.unwrap_or(Value::Null),
+            (None, Source::Tmdb { .. }) => Source::of_folder(&rule).to_json(),
+        };
+        sqlx::query(
+            "UPDATE tivio.central_collection_rows
+                SET title = $2, rule = $3, filters = $4, source = $5
+              WHERE id = $1",
+        )
+        .bind(edit.id)
+        .bind(&title)
+        .bind(&rule)
+        .bind(&filters)
+        .bind(&source)
+        .execute(&mut *tx)
+        .await?;
+        let mut details = json!({"folder": edit.folder, "title": title, "rule": rule});
         if filters_changed {
             details["filters"] = filters;
         }
         if edit.list.is_some() {
-            details["source"] = source.to_json();
+            details["source"] = source;
         }
         db::audit(
             &mut *tx,
@@ -3001,6 +3144,27 @@ mod tests {
         }
         let long = format!("https://img.example/{}", "a".repeat(2000));
         assert_eq!(valid_cover(&long), None);
+    }
+
+    #[test]
+    fn form_keys_merge_onto_the_fresh_rule() {
+        // The page was sent from `old`; meanwhile a keyword was chosen
+        // (`fresh`); the form changed the years and dropped the order.
+        let old = json!({"year_from": 1990, "sort": "vote_average.desc", "genres": [35]});
+        let fresh = json!({"year_from": 1990, "sort": "vote_average.desc", "genres": [35],
+                           "keywords": [207317], "labels": {"k:207317": "christmas"}});
+        let edited = json!({"year_from": 2000, "year_to": 2010, "genres": [35]});
+        assert_eq!(
+            merge_form_keys(&fresh, &old, &edited),
+            json!({"year_from": 2000, "year_to": 2010, "genres": [35],
+                   "keywords": [207317], "labels": {"k:207317": "christmas"}})
+        );
+        // Keys the form left alone keep a value changed meanwhile.
+        let fresh = json!({"year_from": 1995, "providers": [8]});
+        assert_eq!(
+            merge_form_keys(&fresh, &old, &old),
+            json!({"year_from": 1995, "providers": [8]})
+        );
     }
 
     #[test]

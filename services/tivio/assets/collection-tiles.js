@@ -27,7 +27,13 @@
     if (!/^https:\/\/[^\s]+$/.test(text)) return null;
     try {
       var url = new URL(text);
-      return url.protocol === "https:" && url.hostname ? text : null;
+      // As the server checks it: a host right after "https://", no user
+      // or password.
+      var rest = text.slice("https://".length);
+      if (rest.charAt(0) === "/" || rest.charAt(0) === String.fromCharCode(92)) return null;
+      return url.protocol === "https:" && url.hostname && !url.username && !url.password
+        ? text
+        : null;
     } catch (e) {
       return null;
     }
