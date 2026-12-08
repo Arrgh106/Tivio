@@ -290,7 +290,8 @@ async fn details_with_logo(
 ) -> Result<Vec<NetworkDetails>, TmdbError> {
     let ids = &ids[..ids.len().min(MAX_DETAILS)];
     let results: Vec<Result<Option<NetworkDetails>, TmdbError>> =
-        futures_util::stream::iter(ids.iter().map(|&id| network_details(state, id)))
+        futures_util::stream::iter(ids.to_vec())
+            .map(|id| network_details(state, id))
             .buffered(CONCURRENT_DETAILS)
             .collect()
             .await;

@@ -70,6 +70,42 @@ async fn tmdb_server() -> MockServer {
     // The streaming providers of the server's country, with their logos
     // (cached process-wide like the genres: the same lists as in `rows`).
     mount_providers(&server).await;
+    // TMDB's network export (any day): Netflix twice (one without logo),
+    // and ZDF; their details; a logo as PNG.
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"^/exports/tv_network_ids_\d{2}_\d{2}_\d{4}\.json\.gz$",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(network_export(&[
+            json!({"id": 213, "name": "Netflix"}),
+            json!({"id": 9213, "name": "Netflix"}),
+            json!({"id": 31, "name": "ZDF"}),
+        ])))
+        .mount(&server)
+        .await;
+    for (id, name, logo, country) in [
+        (
+            213,
+            "Netflix",
+            Some("/wwemzKWzjKYJFfCeiB57q3r4Bcm.png"),
+            "US",
+        ),
+        (9213, "Netflix", None, "DE"),
+        (31, "ZDF", Some("/zdf.svg"), "DE"),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/3/network/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": id, "name": name, "logo_path": logo, "origin_country": country
+            })))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/t/p/w500/wwemzKWzjKYJFfCeiB57q3r4Bcm.png"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(logo_png()))
+        .mount(&server)
+        .await;
     // The discover query behind a folder's preview.
     Mock::given(method("GET"))
         .and(path("/3/discover/movie"))
@@ -110,6 +146,30 @@ async fn tmdb_server() -> MockServer {
         .mount(&server)
         .await;
     server
+}
+
+/// A gzip export of TMDB's networks, one JSON object per line.
+fn network_export(lines: &[Value]) -> Vec<u8> {
+    use std::io::Write;
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    for line in lines {
+        writeln!(gz, "{line}").unwrap();
+    }
+    gz.finish().unwrap()
+}
+
+/// A small transparent PNG with a white bar (a stand-in for a wordmark).
+fn logo_png() -> Vec<u8> {
+    let mut img = image::RgbaImage::from_pixel(200, 60, image::Rgba([0, 0, 0, 0]));
+    for y in 20..40 {
+        for x in 20..180 {
+            img.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+        }
+    }
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    png
 }
 
 /// The providers of both kinds in Germany, with logos: the same lists in
@@ -224,6 +284,16 @@ async fn setup(test: &str) -> Option<Ctx> {
         Some("tmdb-key".to_owned()),
         tmdb.uri().parse().unwrap(),
         tivio::net::NetPolicy::AllowPrivate,
+    ));
+    // TMDB's network export and the logo images on the mock too.
+    state.network_logos = Arc::new(tivio::network_logos::NetworkLogos::new(
+        format!("{}/exports/", tmdb.uri()).parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    state.tiles = Arc::new(tivio::tile_image::Tiles::new(
+        tmdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+        std::env::temp_dir().join(format!("tivio-tiles-admin-{}", Uuid::new_v4())),
     ));
     // MDBList and Trakt are never reached for real.
     state.lists = Arc::new(tivio::lists::Lists::new(
@@ -365,6 +435,15 @@ impl Ctx {
         .fetch_all(&self.pool)
         .await
         .unwrap()
+    }
+
+    /// The folder's logo (`tile_logo`).
+    async fn logo(&self, folder: Uuid) -> Option<String> {
+        sqlx::query_scalar("SELECT tile_logo FROM tivio.central_collection_folders WHERE id = $1")
+            .bind(folder)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
     }
 
     /// The folder's tile: (title, cover, shape, color).
@@ -1579,71 +1658,51 @@ async fn view_and_tile_are_saved_or_refused() {
     ctx.done().await;
 }
 
-/// The TMDB logos of the server's country fill the picture; without
-/// script the chosen logo wins over an unchanged address. Without the
-/// logos only the address field shows, with a note.
+const NETFLIX_NETWORK: &str = "https://image.tmdb.org/t/p/original/wwemzKWzjKYJFfCeiB57q3r4Bcm.png";
+
+/// The logos to pick: without a search term the providers of the server's
+/// country A–Z, each after its network's wordmark (Netflix); the brand
+/// color comes along. Without TMDB's lists a note.
 #[tokio::test]
-async fn provider_logos_fill_the_picture() {
+async fn logos_are_offered_a_to_z_with_networks() {
     let Some(ctx) = setup("kc_logos").await else {
         return;
     };
     let id = ctx.add_collection("Streamingdienste").await;
     let folder = ctx.add_folder(id, "Netflix", "movie").await;
     let html = ctx.page().await;
-    assert!(html.contains(&format!("name=\"flogo:{folder}\"")), "{html}");
-    // Both kinds' lists, each provider once, by priority.
-    let netflix = html.find(r#"<option value="/netflix.jpg">Netflix</option>"#);
-    let disney = html.find(r#"<option value="/disney.jpg">Disney Plus</option>"#);
-    let wow = html.find(r#"<option value="/wow.jpg">WOW</option>"#);
+    let radio = |url: &str| format!(r#"name="flogo:{folder}" value="{url}""#);
+    let at = |url: &str| html.find(&radio(url));
+    let disney = at("https://image.tmdb.org/t/p/original/disney.jpg");
+    let network = at(NETFLIX_NETWORK);
+    let netflix = at("https://image.tmdb.org/t/p/original/netflix.jpg");
+    let wow = at("https://image.tmdb.org/t/p/original/wow.jpg");
     assert!(
-        netflix.is_some() && disney.is_some() && wow.is_some(),
+        disney.is_some() && network.is_some() && netflix.is_some() && wow.is_some(),
         "{html}"
     );
-    assert!(netflix < disney && disney < wow, "{html}");
-    assert_eq!(html.matches("/netflix.jpg\"").count(), 1, "{html}");
-    assert!(!html.contains("data-logos-unavailable"), "{html}");
-    let requests = ctx._tmdb.received_requests().await.unwrap();
     assert!(
-        requests
-            .iter()
-            .any(|r| r.url.path() == "/3/watch/providers/tv"
-                && r.url
-                    .query()
-                    .unwrap_or_default()
-                    .contains("watch_region=DE"))
-            || requests
-                .iter()
-                .all(|r| !r.url.path().contains("watch/providers")),
-        "asked for another region"
-    );
-
-    // Chosen without script: the logo's address is the picture.
-    let f = folder.to_string();
-    let tn = tile_names(folder);
-    ctx.post_ok(&tile_fields(
-        &f,
-        &tn,
-        ["Netflix", "", "/netflix.jpg", "LANDSCAPE", "#000000"],
-    ))
-    .await;
-    let logo = "https://image.tmdb.org/t/p/original/netflix.jpg";
-    assert_eq!(ctx.tile(folder).await.1.as_deref(), Some(logo));
-    let html = ctx.page().await;
-    assert!(
-        html.contains(r#"<option value="/netflix.jpg" selected>Netflix</option>"#),
+        disney < network && network < netflix && netflix < wow,
         "{html}"
     );
-    // The same logo still chosen, another address typed: the address.
-    let own = "https://img.example/netflix-kachel.png";
-    ctx.post_ok(&tile_fields(
-        &f,
-        &tn,
-        ["Netflix", own, "/netflix.jpg", "LANDSCAPE", "#000000"],
-    ))
-    .await;
-    assert_eq!(ctx.tile(folder).await.1.as_deref(), Some(own));
+    // The brand color, the origin and the network's country.
+    assert!(
+        html.contains(&format!(
+            r##"{} data-color="#000000">"##,
+            radio(NETFLIX_NETWORK)
+        )),
+        "{html}"
+    );
+    assert!(html.contains("Netzwerk · US"), "{html}");
+    assert!(html.contains(">Anbieter</span>"), "{html}");
+    // The way to the picture: a logo is offered first.
+    assert!(
+        html.contains(&format!(r#"name="fmode:{folder}" value="logo" checked"#)),
+        "{html}"
+    );
+    assert!(html.contains("data-logos-unavailable hidden"), "{html}");
 
-    // TMDB without the lists: only the address field, with a note.
+    // TMDB without the lists: a note, the address field still there.
     tivio::tmdb_discover::expire_list_caches();
     Mock::given(method("GET"))
         .and(path_regex("^/3/watch/providers/"))
@@ -1652,16 +1711,298 @@ async fn provider_logos_fill_the_picture() {
         .mount(&ctx._tmdb)
         .await;
     let html = ctx.page().await;
-    assert!(html.contains("data-logos-unavailable"), "{html}");
-    assert!(
-        !html.contains(&format!("name=\"flogo:{folder}\"")),
-        "{html}"
-    );
+    assert!(html.contains("data-logos-unavailable>"), "{html}");
     assert!(
         html.contains(&format!("name=\"fcover:{folder}\"")),
         "{html}"
     );
     tivio::tmdb_discover::expire_list_caches();
+    ctx.done().await;
+}
+
+/// Posts the tile of `folder`: title, way, logo, address, shape, color.
+async fn post_tile(
+    ctx: &Ctx,
+    folder: Uuid,
+    values: [&str; 6],
+) -> (StatusCode, String, Option<String>) {
+    let f = folder.to_string();
+    let names =
+        ["ftitle", "fmode", "flogo", "fcover", "fshape", "fcolor"].map(|n| format!("{n}:{folder}"));
+    let mut fields = vec![("folder", f.as_str())];
+    for (name, value) in names.iter().zip(values) {
+        fields.push((name.as_str(), value));
+    }
+    ctx.post(&fields).await
+}
+
+/// Saving a logo sets `tile_logo` and drops the address; an address of
+/// one's own drops the logo; "none" drops both. Logged, delivered as the
+/// picture Tivio makes; invalid input is refused with a message.
+#[tokio::test]
+async fn tile_logo_address_or_none_are_saved() {
+    let Some(ctx) = setup("kc_tile_logo").await else {
+        return;
+    };
+    let id = ctx.add_collection("Streamingdienste").await;
+    let folder = ctx.add_folder(id, "Netflix", "movie").await;
+    let post = |values: [&'static str; 6]| post_tile(&ctx, folder, values);
+    let own = "https://img.example/netflix-kachel.png";
+
+    // A logo: kept as tile_logo, the address dropped.
+    sqlx::query("UPDATE tivio.central_collection_folders SET cover_url = $2 WHERE id = $1")
+        .bind(folder)
+        .bind(own)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+    let (status, body, _) = post([
+        "Netflix",
+        "logo",
+        NETFLIX_NETWORK,
+        "https://img.example/netflix-kachel.png",
+        "LANDSCAPE",
+        "#000000",
+    ])
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    assert_eq!(ctx.logo(folder).await.as_deref(), Some(NETFLIX_NETWORK));
+    assert_eq!(ctx.tile(folder).await.1, None);
+    // Delivered as the picture Tivio makes.
+    let delivered: Value = sqlx::query_scalar(
+        "SELECT collections_json FROM public.collections WHERE user_id = $1 AND profile_id = 1",
+    )
+    .bind(ctx.owner)
+    .fetch_one(&ctx.admin)
+    .await
+    .unwrap();
+    let expected = tivio::tile_image::tile_url(
+        "https://tivio.example",
+        folder,
+        NETFLIX_NETWORK,
+        Some("#000000"),
+        "LANDSCAPE",
+    );
+    assert_eq!(delivered[0]["folders"][0]["coverImageUrl"], json!(expected));
+    // The page shows the saved picture from /tiles/ and the choice.
+    let html = ctx.page().await;
+    let saved =
+        tivio::tile_image::tile_url("", folder, NETFLIX_NETWORK, Some("#000000"), "LANDSCAPE");
+    assert!(html.contains(&format!(r#"src="{saved}""#)), "{html}");
+    assert!(
+        html.contains(&format!(
+            r#"name="flogo:{folder}" value="{NETFLIX_NETWORK}" checked"#
+        )),
+        "{html}"
+    );
+    // The audit entry names the logo.
+    let details: Value = sqlx::query_scalar(
+        "SELECT details FROM tivio.audit_log WHERE action = 'central_collection.folder_update'
+            AND target = $1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(format!("central_collection_folder:{folder}"))
+    .fetch_one(&ctx.pool)
+    .await
+    .unwrap();
+    assert_eq!(details["tile_logo"], NETFLIX_NETWORK, "{details}");
+
+    // An address of one's own: the logo dropped.
+    let (status, body, _) = post([
+        "Netflix",
+        "url",
+        NETFLIX_NETWORK,
+        "https://img.example/netflix-kachel.png",
+        "LANDSCAPE",
+        "#000000",
+    ])
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    assert_eq!(ctx.logo(folder).await, None);
+    assert_eq!(ctx.tile(folder).await.1.as_deref(), Some(own));
+
+    // None: both dropped.
+    let (status, body, _) = post([
+        "Netflix",
+        "none",
+        NETFLIX_NETWORK,
+        "https://img.example/netflix-kachel.png",
+        "LANDSCAPE",
+        "",
+    ])
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    assert_eq!(ctx.logo(folder).await, None);
+    assert_eq!(ctx.tile(folder).await.1, None);
+
+    // Refused, each with its message and the input kept; nothing written.
+    for (values, message, kept) in [
+        (
+            [
+                "Netflix",
+                "url",
+                "",
+                "http://img.example/a.png",
+                "POSTER",
+                "",
+            ],
+            "https-Adresse",
+            "http://img.example/a.png",
+        ),
+        (
+            [
+                "Netflix",
+                "logo",
+                "https://img.example/logo.png",
+                "",
+                "POSTER",
+                "",
+            ],
+            "Logo ist ungültig",
+            "",
+        ),
+        (
+            ["Netflix", "kachel", "", "", "POSTER", ""],
+            "Weg für das Kachelbild",
+            "",
+        ),
+    ] {
+        let (status, html, _) = post(values).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{values:?}");
+        assert!(html.contains(message), "{values:?}: {html}");
+        if !kept.is_empty() {
+            assert!(html.contains(&format!("value=\"{kept}\"")), "{html}");
+        }
+        assert_eq!(ctx.logo(folder).await, None);
+        assert_eq!(ctx.tile(folder).await.1, None);
+    }
+    // A refused request keeps the chosen way and logo.
+    let (_, html, _) = post(["", "logo", NETFLIX_NETWORK, "", "POSTER", ""]).await;
+    assert!(
+        html.contains(&format!(
+            r#"name="flogo:{folder}" value="{NETFLIX_NETWORK}" checked"#
+        )),
+        "{html}"
+    );
+    // Unsaved: the preview comes from Root's preview route.
+    assert!(
+        html.contains("/manage/verwaltung/startseite/sammlungen/kachel?logo="),
+        "{html}"
+    );
+    ctx.done().await;
+}
+
+/// Without script the search button saves the edits and shows the page
+/// again with the hits (networks first, A–Z) as choices; picking one and
+/// saving keeps it.
+#[tokio::test]
+async fn logo_search_works_without_script() {
+    let Some(ctx) = setup("kc_logo_search").await else {
+        return;
+    };
+    let id = ctx.add_collection("Sender").await;
+    let folder = ctx.add_folder(id, "ZDF", "movie").await;
+    let (step, q, title) = (
+        format!("logos:{folder}"),
+        format!("flq:{folder}"),
+        format!("ftitle:{folder}"),
+    );
+    let location = ctx
+        .post_ok(&[
+            ("folder", &folder.to_string()),
+            (&title, "ZDF neu"),
+            ("step", &step),
+            (&q, "zdf"),
+        ])
+        .await;
+    assert!(
+        location.contains(&format!("logos={folder}&lq=zdf")),
+        "{location}"
+    );
+    assert!(
+        location.ends_with(&format!("#folder-{folder}")),
+        "{location}"
+    );
+    // The edits were saved on the way.
+    assert_eq!(ctx.tile(folder).await.0, "ZDF neu");
+    let html = ctx.page_at(&location).await;
+    assert!(html.contains("Treffer für „zdf“"), "{html}");
+    assert!(html.contains(r#"value="zdf""#), "{html}");
+    let zdf = "https://image.tmdb.org/t/p/original/zdf.svg";
+    assert!(
+        html.contains(&format!(r#"name="flogo:{folder}" value="{zdf}""#)),
+        "{html}"
+    );
+    // Providers without "zdf" are not among the hits.
+    assert!(!html.contains("/netflix.jpg"), "{html}");
+    // Picked and saved.
+    let (mode, logo) = (format!("fmode:{folder}"), format!("flogo:{folder}"));
+    ctx.post_ok(&[
+        ("folder", &folder.to_string()),
+        (&title, "ZDF"),
+        (&mode, "logo"),
+        (&logo, zdf),
+    ])
+    .await;
+    assert_eq!(ctx.logo(folder).await.as_deref(), Some(zdf));
+    ctx.done().await;
+}
+
+/// The JSON search and the preview are Root's only; the search answers the
+/// hits, the preview the picture (or 400 for a foreign address).
+#[tokio::test]
+async fn logo_routes_are_roots_only() {
+    let Some(ctx) = setup("kc_logo_routes").await else {
+        return;
+    };
+    let logos = "/manage/verwaltung/startseite/sammlungen/logos?q=netflix";
+    let preview_url = format!(
+        "/manage/verwaltung/startseite/sammlungen/kachel?logo={}&color=%23E50914&shape=LANDSCAPE",
+        form_urlencoded::byte_serialize(NETFLIX_NETWORK.as_bytes()).collect::<String>()
+    );
+    let user = user_browser(ctx.owner);
+    for uri in [logos, preview_url.as_str()] {
+        let (status, ..) = send(&ctx.app, user.get(uri)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        let (status, ..) = send(&ctx.app, Request::get(uri).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{uri}");
+    }
+    let (status, body, _) = send(&ctx.app, ctx.root.get(logos)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["failed"], false);
+    let names: Vec<(&str, &str)> = answer["logos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| (l["name"].as_str().unwrap(), l["origin"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        names,
+        [("Netflix", "Netzwerk"), ("Netflix", "Anbieter")],
+        "{body}"
+    );
+    assert_eq!(answer["logos"][0]["color"], "#000000");
+    assert_eq!(answer["logos"][0]["url"], NETFLIX_NETWORK);
+
+    let response = ctx
+        .app
+        .clone()
+        .oneshot(ctx.root.get(&preview_url))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+    let png = response.into_body().collect().await.unwrap().to_bytes();
+    let tile = image::load_from_memory(&png).unwrap().to_rgb8();
+    assert_eq!(tile.dimensions(), (1280, 720));
+    assert_eq!(tile.get_pixel(0, 0).0, [0xE5, 0x09, 0x14]);
+    for bad in [
+        "/manage/verwaltung/startseite/sammlungen/kachel?logo=https%3A%2F%2Fimg.example%2Fx.png",
+        "/manage/verwaltung/startseite/sammlungen/kachel?logo=x&color=red",
+    ] {
+        let (status, ..) = send(&ctx.app, ctx.root.get(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
     ctx.done().await;
 }
 
@@ -2078,14 +2419,16 @@ async fn country_at_is_the_region_of_logos_and_providers() {
     let row = ctx.first_row(folder).await;
     let html = ctx.page().await;
     assert!(
-        html.contains(r#"<option value="/flimmit.jpg">Flimmit</option>"#),
+        html.contains(&format!(
+            r#"name="flogo:{folder}" value="https://image.tmdb.org/t/p/original/flimmit.jpg""#
+        )),
         "{html}"
     );
     assert!(
         html.contains(r#"<option value="1899">Flimmit</option>"#),
         "{html}"
     );
-    assert!(!html.contains(r#"<option value="/netflix.jpg">"#), "{html}");
+    assert!(!html.contains("/netflix.jpg"), "{html}");
     let (r, rt, ps, p) = (
         row.to_string(),
         format!("rtitle:{row}"),

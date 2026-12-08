@@ -84,15 +84,27 @@ pub async fn state(db_url: &str, gotrue_url: &str) -> AppState {
     ))
 }
 
-/// Marks Root as existing in `state` (see [`state`]) and points TVDB at an
-/// address where nothing listens: a TVDB key another test stored in the
-/// shared database must never lead to the real TVDB. Tests of the TVDB
-/// matching set their own wiremock.
+/// Marks Root as existing in `state` (see [`state`]) and points TVDB, TMDB's
+/// network export and the logo images at an address where nothing
+/// listens: a TVDB key another test stored in the shared database must
+/// never lead to the real TVDB. Tests of the TVDB matching set their own
+/// wiremock.
 pub fn set_up(mut state: AppState) -> AppState {
     state.root.mark_exists();
     state.tvdb = std::sync::Arc::new(tivio::tvdb::Tvdb::new(
         "http://127.0.0.1:9/".parse().unwrap(),
         tivio::net::NetPolicy::AllowPrivate,
+    ));
+    // TMDB's network export and logo images are never reached for real
+    // either; the tests of the tile logos set their own wiremock.
+    state.network_logos = std::sync::Arc::new(tivio::network_logos::NetworkLogos::new(
+        "http://127.0.0.1:9/".parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    state.tiles = std::sync::Arc::new(tivio::tile_image::Tiles::new(
+        "http://127.0.0.1:9/".parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+        std::env::temp_dir().join("tivio-tiles-tests"),
     ));
     state
 }

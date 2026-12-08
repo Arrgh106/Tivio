@@ -1126,6 +1126,39 @@
   .ccoll-logo-pick {
     @apply flex flex-wrap items-center gap-2;
   }
+  /* The ways to a tile picture (logo, address, none), as a row of choices. */
+  .ccoll-modes {
+    @apply flex flex-wrap gap-x-5 gap-y-2 text-sm;
+  }
+  .ccoll-mode {
+    @apply inline-flex cursor-pointer items-center gap-2;
+  }
+  /* The logo grid: a thumbnail on a checkerboard (transparent logos stay
+     visible), the name and where it comes from; the chosen one ringed. */
+  .ccoll-logo-grid {
+    @apply grid max-h-96 grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-2 overflow-y-auto p-0.5;
+  }
+  .ccoll-logo-choice {
+    @apply flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg border border-line-soft p-1.5 text-xs hover:border-line;
+  }
+  .ccoll-logo-choice:has(:checked) {
+    @apply border-accent ring-2 ring-accent;
+  }
+  .ccoll-logo-choice:has(:focus-visible) {
+    @apply outline-2 outline-offset-2 outline-accent;
+  }
+  .ccoll-logo-thumb {
+    @apply grid aspect-video place-items-center overflow-hidden rounded-md bg-[conic-gradient(#d4d4d8_25%,#f4f4f5_0_50%,#d4d4d8_0_75%,#f4f4f5_0)] bg-[length:16px_16px] p-1.5;
+  }
+  .ccoll-logo-thumb img {
+    @apply max-h-full max-w-full object-contain;
+  }
+  .ccoll-logo-name {
+    @apply truncate font-semibold;
+  }
+  .ccoll-logo-origin {
+    @apply truncate text-muted;
+  }
   .ccoll-color-pick {
     @apply h-9 w-12 shrink-0 cursor-pointer rounded-md border border-line bg-transparent p-0.5;
   }

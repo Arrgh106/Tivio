@@ -1,6 +1,7 @@
 {#- One folder of a collection (`f`: FolderView, in the loop over `c.folders`):
-    its title and tile (picture address, a provider logo to fill it, shape,
-    color, a preview kept in step by collection-tiles.js), then its rows
+    its title and tile (the way to the picture: a logo from TMDB, an address
+    of one's own or none; the logo grid with its search, shape, color and a
+    preview kept in step by collection-tiles.js), then its rows
     (admin_home_collrow.html) and the fields of a new row. The buttons submit
     the whole form, so edits are saved with the step. The preview's color is
     an SVG fill (the Content-Security-Policy allows no style attributes). -#}
@@ -25,22 +26,38 @@
     </div>
     <div class="setting-row ccoll-wide" data-setting>
       <div class="min-w-0">
-        <label class="setting-label" for="fcover-{{ f.id }}">{{ t.ccoll_cover }}</label>
-        <p class="setting-help">{{ t.ccoll_cover_help }}</p>
-        {% if f.logos.is_none() %}<p class="setting-help" role="status" data-logos-unavailable>{{ t.ccoll_logos_unavailable }}</p>{% endif %}
+        <span class="setting-label" id="fmode-label-{{ f.id }}">{{ t.ccoll_tile_mode }}</span>
+        <p class="setting-help">{{ t.ccoll_tile_mode_help }}</p>
       </div>
-      <div class="min-w-0 space-y-2">
-        <input class="field-input w-full" id="fcover-{{ f.id }}" name="fcover:{{ f.id }}" type="url" inputmode="url" autocapitalize="none" spellcheck="false" value="{{ f.cover }}" maxlength="2000" placeholder="https://" data-tile-cover>
-        {% if let Some(logos) = f.logos %}{% if !logos.is_empty() %}
-        <div class="ccoll-logo-pick">
-          <label class="text-xs text-muted" for="flogo-{{ f.id }}">{{ t.ccoll_logo }}</label>
-          <select class="field-input field-select min-w-0 flex-1" id="flogo-{{ f.id }}" name="flogo:{{ f.id }}" data-tile-logo data-logo-base="{{ logo_base }}" aria-describedby="flogo-help-{{ f.id }}">
-            <option value=""{% if !f.logo_chosen %} selected{% endif %}>{{ t.ccoll_logo_choose }}</option>
-            {% for l in logos %}<option value="{{ l.path }}"{% if l.selected %} selected{% endif %}>{{ l.name }}</option>{% endfor %}
-          </select>
+      <div class="min-w-0 space-y-3">
+        <div class="ccoll-modes" role="radiogroup" aria-labelledby="fmode-label-{{ f.id }}">
+          {% for m in f.modes %}<label class="ccoll-mode"><input type="radio" name="fmode:{{ f.id }}" value="{{ m.value }}"{% if m.selected %} checked{% endif %} data-tile-mode> <span>{{ m.label }}</span></label>{% endfor %}
         </div>
-        <p class="setting-help" id="flogo-help-{{ f.id }}">{{ t.ccoll_logo_help }}</p>
-        {% endif %}{% endif %}
+        <div class="ccoll-mode-part space-y-2" data-mode-part="logo">
+          <p class="setting-help">{{ t.ccoll_logo_help }}</p>
+          <p class="setting-help text-danger" role="status" data-logos-unavailable{% if !f.logos_failed %} hidden{% endif %}>{{ t.ccoll_logos_unavailable }}</p>
+          <div class="flex flex-wrap items-center gap-2">
+            <input class="field-input min-w-0 flex-1" id="flq-{{ f.id }}" name="flq:{{ f.id }}" type="search" value="{{ f.logo_query }}" maxlength="100" placeholder="{{ t.ccoll_logo_search_placeholder }}" aria-label="{{ t.ccoll_logo_search }}" autocomplete="off" data-logo-q>
+            <button type="submit" name="step" value="logos:{{ f.id }}" class="btn btn-sm" data-logo-search>{{ t.ccoll_logo_search_button }}</button>
+          </div>
+          <p class="text-xs font-semibold text-muted" data-logo-heading{% if f.logo_heading.is_none() %} hidden{% endif %}>{% if let Some(h) = f.logo_heading %}{{ h }}{% endif %}</p>
+          <div class="ccoll-logo-grid" role="radiogroup" aria-label="{{ t.ccoll_logo }}" data-logo-grid data-name="flogo:{{ f.id }}">
+            {% for l in f.logos %}
+            <label class="ccoll-logo-choice" title="{{ l.name }}" data-logo-choice>
+              <input type="radio" class="sr-only" name="flogo:{{ f.id }}" value="{{ l.url }}"{% if l.selected %} checked{% endif %} data-color="{{ l.color }}">
+              <span class="ccoll-logo-thumb"><img src="{{ l.thumb }}" alt="" loading="lazy" referrerpolicy="no-referrer"></span>
+              <span class="ccoll-logo-name">{{ l.name }}</span>
+              <span class="ccoll-logo-origin">{{ l.origin }}{% if !l.country.is_empty() %} · {{ l.country }}{% endif %}</span>
+            </label>
+            {% endfor %}
+          </div>
+          <p class="text-xs text-muted" data-logo-empty{% if !f.logos.is_empty() || f.logos_failed %} hidden{% endif %}>{{ t.ccoll_logo_no_results }}</p>
+        </div>
+        <div class="ccoll-mode-part space-y-1" data-mode-part="url">
+          <label class="text-xs font-semibold text-muted" for="fcover-{{ f.id }}">{{ t.ccoll_cover }}</label>
+          <input class="field-input w-full" id="fcover-{{ f.id }}" name="fcover:{{ f.id }}" type="url" inputmode="url" autocapitalize="none" spellcheck="false" value="{{ f.cover }}" maxlength="2000" placeholder="https://" data-tile-cover>
+          <p class="setting-help">{{ t.ccoll_cover_help }}</p>
+        </div>
       </div>
     </div>
     <div class="setting-row" data-setting>
@@ -56,7 +73,7 @@
       </div>
       <div class="ccoll-ctl flex items-center gap-2">
         <input class="ccoll-color-pick" type="color" value="{{ f.picker }}" aria-label="{{ t.ccoll_color_pick }}" data-tile-picker hidden>
-        <input class="field-input w-32" id="fcolor-{{ f.id }}" name="fcolor:{{ f.id }}" type="text" maxlength="7" autocapitalize="none" spellcheck="false" value="{{ f.color }}" placeholder="#E50914" data-tile-color>
+        <input class="field-input w-32" id="fcolor-{{ f.id }}" name="fcolor:{{ f.id }}" type="text" maxlength="7" autocapitalize="none" spellcheck="false" value="{{ f.color }}" placeholder="#E50914" data-tile-color data-suggested="">
         <button type="button" class="btn btn-sm" data-tile-nocolor hidden>{{ t.ccoll_color_none }}</button>
       </div>
     </div>
@@ -65,7 +82,7 @@
         <span class="setting-label" id="ftile-{{ f.id }}">{{ t.ccoll_tile_preview }}</span>
         <p class="setting-help">{{ t.ccoll_tile_preview_help }}</p>
       </div>
-      <div class="ccoll-tile ccoll-tile-{{ f.tile_shape }}" role="img" aria-labelledby="ftile-{{ f.id }}" data-tile-preview>
+      <div class="ccoll-tile ccoll-tile-{{ f.tile_shape }}{% if f.generated %} is-full{% endif %}" role="img" aria-labelledby="ftile-{{ f.id }}" data-tile-preview data-saved-src="{{ f.saved_src }}" data-saved-key="{{ f.saved_key }}">
         <svg class="ccoll-tile-bg" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1" fill="{{ f.tile_fill }}" data-tile-fill></rect></svg>
         <img class="ccoll-tile-img" src="{{ f.tile_image }}" alt="" referrerpolicy="no-referrer" data-tile-img{% if f.tile_image.is_empty() %} hidden{% endif %}>
         <span class="ccoll-tile-title" data-tile-title{% if !f.tile_image.is_empty() %} hidden{% endif %}>{{ f.title }}</span>

@@ -24,12 +24,20 @@
 //! both in one (mixed). A new folder gets its first row (two for "apart")
 //! the same way.
 //!
-//! The tile's picture is an absolute https address; the provider logos of
-//! the server's country ([`discover::provider_logos`]) fill it
-//! (`collection-tiles.js`; without script the chosen logo wins over an
-//! unchanged address). The preview (`collection-tiles.js` keeps it in step)
-//! shows the tile as the apps do: the logo centred on the color, a picture
-//! of the tile's aspect ratio edge to edge.
+//! The tile's picture comes one of three ways (`fmode:<id>`): a logo
+//! (`flogo:<id>`, an address on TMDB's image server, kept in `tile_logo`:
+//! Tivio makes the picture, [`crate::tile_image`]), a picture address of
+//! one's own (`fcover:<id>`, kept in `cover_url`) or none (the app shows
+//! the title). The logos to pick from ([`network_logos::search_logos`]):
+//! without a search term the streaming services of the server's country
+//! with their networks' wordmarks, else the networks and services whose
+//! name holds the term, A–Z, networks first. `collection-tiles.js` searches
+//! as one types (Root's JSON route [`LOGOS_PATH`]) and suggests the brand's
+//! color when a logo is picked; without script the search button
+//! (`step=logos:<folder>`) saves the edits and shows the page again with
+//! the hits as choices. The preview shows the real picture: the saved one
+//! from `/tiles/…`, unsaved changes from Root's route [`TILE_PREVIEW_PATH`]
+//! (drawn, not kept); a picture address of one's own as the apps show it.
 //!
 //! Deleting asks first (`confirm()` with script, else a confirmation step on
 //! the page). Every change has an audit entry (`central_collection.create`,
@@ -68,6 +76,8 @@ use crate::central_collections::{self, Folder, Row, VIEW_HOME, VIEW_TABBED_GRID}
 use crate::db;
 use crate::home_source::{ListProvider, Source};
 use crate::i18n::{Lang, Texts};
+use crate::network_logos::{self, LogoChoice, LogoOrigin};
+use crate::tile_image;
 use crate::tivio_settings;
 use crate::tmdb_discover::{self as discover, Kind};
 use crate::web::admin::{Admin, internal};
@@ -101,6 +111,15 @@ const YEARS: std::ops::RangeInclusive<u16> = 1900..=2100;
 /// The tile shapes (`tileShape`).
 const SHAPE_POSTER: &str = "POSTER";
 const SHAPE_LANDSCAPE: &str = "LANDSCAPE";
+/// The ways to a tile picture (`fmode:<id>`).
+const MODE_LOGO: &str = "logo";
+const MODE_URL: &str = "url";
+const MODE_NONE: &str = "none";
+/// Root's logo search as JSON (`?q=`), for `collection-tiles.js`.
+pub const LOGOS_PATH: &str = "/manage/verwaltung/startseite/sammlungen/logos";
+/// Root's preview of a tile picture (`?logo=&color=&shape=`): drawn now,
+/// nothing kept.
+pub const TILE_PREVIEW_PATH: &str = "/manage/verwaltung/startseite/sammlungen/kachel";
 
 const AUDIT_CREATE: &str = "central_collection.create";
 const AUDIT_UPDATE: &str = "central_collection.update";
@@ -113,7 +132,10 @@ const AUDIT_ROW_UPDATE: &str = "central_collection.row_update";
 const AUDIT_ROW_DELETE: &str = "central_collection.row_delete";
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(COLLECTIONS_PATH, get(page).post(save))
+    Router::new()
+        .route(COLLECTIONS_PATH, get(page).post(save))
+        .route(LOGOS_PATH, get(logos_json))
+        .route(TILE_PREVIEW_PATH, get(tile_preview))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -137,6 +159,12 @@ struct PageQuery {
     /// The collection, folder or row to show open.
     #[serde(default)]
     offen: String,
+    /// The folder whose logo search to show (the search without script).
+    #[serde(default)]
+    logos: String,
+    /// Its search term.
+    #[serde(default)]
+    lq: String,
     /// A row whose stored settings could not be read (its edits were not
     /// saved).
     #[serde(default)]
@@ -232,6 +260,8 @@ enum Step {
         row: Uuid,
     },
     Preview(Uuid),
+    /// The logo search of a folder (without script).
+    Logos(Uuid),
 }
 
 /// `kw:<row>:<item>` as (list, row, item).
@@ -255,6 +285,7 @@ fn parse_step(value: &str) -> Option<Step> {
         "addfolder" => Uuid::parse_str(rest).ok().map(Step::AddFolder),
         "addrow" => Uuid::parse_str(rest).ok().map(Step::AddRow),
         "preview" => Uuid::parse_str(rest).ok().map(Step::Preview),
+        "logos" => Uuid::parse_str(rest).ok().map(Step::Logos),
         "up" | "down" | "del" => {
             let (what, id) = rest.split_once(':')?;
             let what = Target::of(what)?;
@@ -617,6 +648,8 @@ struct CollectionEdit {
 struct FolderEdit {
     id: Uuid,
     title: String,
+    /// `tile_logo`: the logo Tivio makes the picture from.
+    logo: Option<String>,
     cover: Option<String>,
     shape: &'static str,
     color: Option<String>,
@@ -745,9 +778,11 @@ fn read_collection(
 }
 
 /// One submitted folder: its title and its tile. A field the form does not
-/// carry keeps the stored value. A chosen provider logo (`flogo:<id>`, a
-/// TMDB logo path) is the picture unless it is already the stored one
-/// (then the address field says what is wanted).
+/// carry keeps the stored value. The way to the picture (`fmode:<id>`):
+/// `logo` keeps the chosen logo (`flogo:<id>`; none chosen: no picture) and
+/// drops the address, `url` the address (`fcover:<id>`) and drops the logo,
+/// `none` drops both. Without the field (an older form) a chosen logo wins,
+/// else the address decides.
 fn read_folder(
     t: &'static Texts,
     form: &[(String, String)],
@@ -756,18 +791,31 @@ fn read_folder(
     let id = stored.id;
     let field = |name: &str| form_value(form, &format!("{name}:{id}")).map(str::trim);
     let title = clean_title(field("ftitle").unwrap_or_default()).ok_or(t.ccoll_err_title)?;
-    let logo = match field("flogo") {
+    let chosen = match field("flogo") {
         None | Some("") => None,
+        Some(url) if tile_image::is_logo_url(url) => Some(url.to_owned()),
+        // The value of older pages: a TMDB logo path.
         Some(path) if discover::is_logo_path(path) => {
             Some(format!("{}{path}", discover::LOGO_BASE))
         }
         Some(_) => return Err(t.ccoll_err_logo),
     };
-    let cover = match (logo, field("fcover")) {
-        (Some(logo), _) if stored.cover_url.as_deref() != Some(logo.as_str()) => Some(logo),
-        (_, None) => stored.cover_url.clone(),
-        (_, Some("")) => None,
-        (_, Some(text)) => Some(valid_cover(text).ok_or(t.ccoll_err_cover)?),
+    let address = || -> Result<Option<String>, &'static str> {
+        match field("fcover") {
+            None | Some("") => Ok(None),
+            Some(text) => Ok(Some(valid_cover(text).ok_or(t.ccoll_err_cover)?)),
+        }
+    };
+    let (logo, cover) = match field("fmode") {
+        Some(MODE_LOGO) => (chosen, None),
+        Some(MODE_URL) => (None, address()?),
+        Some(MODE_NONE) => (None, None),
+        Some(_) => return Err(t.ccoll_err_mode),
+        None => match (chosen, field("fcover")) {
+            (Some(logo), _) => (Some(logo), None),
+            (None, None) => (stored.tile_logo.clone(), stored.cover_url.clone()),
+            (None, Some(_)) => (None, address()?),
+        },
     };
     let shape = match field("fshape") {
         None if stored.tile_shape == SHAPE_LANDSCAPE => SHAPE_LANDSCAPE,
@@ -784,6 +832,7 @@ fn read_folder(
     Ok(FolderEdit {
         id,
         title,
+        logo,
         cover,
         shape,
         color,
@@ -1088,10 +1137,19 @@ struct RowList {
 }
 
 /// A provider logo to choose for a tile.
+/// One logo to pick for a tile.
 struct LogoView {
     name: String,
-    /// TMDB's logo path (the choice's value).
-    path: String,
+    /// The logo's address (the choice's value).
+    url: String,
+    /// A smaller rendition for the grid.
+    thumb: String,
+    /// "Netzwerk" or "Anbieter".
+    origin: &'static str,
+    /// A network's country, else empty.
+    country: String,
+    /// The brand color suggested with it (`#RRGGBB`), else empty.
+    color: String,
     selected: bool,
 }
 
@@ -1112,11 +1170,22 @@ struct FolderView {
     title: String,
     /// The picture address field's value.
     cover: String,
-    /// The logos to choose from; `None` when TMDB did not deliver them.
-    logos: Option<Vec<LogoView>>,
-    /// One of the logos is the picture (else the empty choice is selected,
-    /// so the unchanged choice is no change for the bar of unsaved changes).
-    logo_chosen: bool,
+    /// The ways to the picture (logo, address, none).
+    modes: Vec<ChoiceView>,
+    /// The logos to choose from (the chosen one first when not among them).
+    logos: Vec<LogoView>,
+    /// TMDB did not deliver the logos.
+    logos_failed: bool,
+    /// The search term shown in the field.
+    logo_query: String,
+    /// "Treffer für …" after a search.
+    logo_heading: Option<String>,
+    /// The preview is a picture Tivio makes (edge to edge).
+    generated: bool,
+    /// The preview's saved picture and what it was made of
+    /// (`logo|color|shape`), for `collection-tiles.js`.
+    saved_src: String,
+    saved_key: String,
     shapes: Vec<ChoiceView>,
     /// The color field's value.
     color: String,
@@ -1172,8 +1241,12 @@ struct CollectionsTemplate<'a> {
     action: &'static str,
     static_prefix: &'static str,
     asset_version: &'static str,
-    /// Where TMDB's logos are ([`discover::LOGO_BASE`]; the logo path follows).
-    logo_base: &'static str,
+    /// Root's logo search ([`LOGOS_PATH`]) and tile preview
+    /// ([`TILE_PREVIEW_PATH`]).
+    logos_path: &'static str,
+    preview_path: &'static str,
+    /// "Treffer für „{q}“" for the script.
+    logo_heading_template: &'static str,
     collections: Vec<CollectionView>,
     notice: Option<String>,
     error: Option<&'static str>,
@@ -1204,6 +1277,8 @@ struct View<'a> {
     status: Option<StatusCode>,
     search: Option<SearchAsk>,
     preview: Option<Uuid>,
+    /// The folder whose logo search to show, and its term.
+    logo_search: Option<(Uuid, String)>,
     /// Collections, folders and rows shown open (the rest is folded).
     open: Vec<Uuid>,
 }
@@ -1248,7 +1323,10 @@ async fn page(
             notice,
             search,
             preview: Uuid::parse_str(&params.vorschau).ok(),
-            open: [&params.offen, &params.unlesbar]
+            logo_search: Uuid::parse_str(&params.logos)
+                .ok()
+                .map(|id| (id, params.lq.trim().chars().take(100).collect())),
+            open: [&params.offen, &params.unlesbar, &params.logos]
                 .into_iter()
                 .filter_map(|id| Uuid::parse_str(id).ok())
                 .collect(),
@@ -1365,23 +1443,147 @@ async fn genre_lists(
     lists
 }
 
-/// The provider logos for the tiles (only when there is a folder);
-/// `None` when TMDB did not deliver them.
-async fn logo_list(state: &AppState, collections: &[Collection]) -> Option<Vec<(String, String)>> {
+/// The logos for the tiles without a search term (only when there is a
+/// folder); `None` when TMDB did not deliver them.
+async fn logo_list(state: &AppState, collections: &[Collection]) -> Option<Vec<LogoChoice>> {
     if collections.iter().all(|c| c.folders.is_empty()) {
         return Some(Vec::new());
     }
-    match discover::provider_logos(state).await {
-        Ok(list) => Some(
-            list.into_iter()
-                .filter_map(|p| Some((p.name, p.logo_path?)))
-                .collect(),
-        ),
+    logo_search(state, None).await
+}
+
+/// [`network_logos::search_logos`]; `None` when TMDB did not deliver.
+async fn logo_search(state: &AppState, q: Option<&str>) -> Option<Vec<LogoChoice>> {
+    match network_logos::search_logos(state, q).await {
+        Ok(list) => Some(list),
         Err(e) => {
-            tracing::debug!(error = %e, "Sammlungen: Anbieterlogos nicht lesbar");
+            tracing::debug!(error = %e, "Sammlungen: Logos nicht lesbar");
             None
         }
     }
+}
+
+/// A smaller rendition of a logo on TMDB's image server for the grid (an
+/// SVG stays as it is).
+fn logo_thumb(url: &str) -> String {
+    match url.strip_prefix("https://image.tmdb.org/t/p/original/") {
+        Some(file) if !file.ends_with(".svg") => format!("https://image.tmdb.org/t/p/w300/{file}"),
+        _ => url.to_owned(),
+    }
+}
+
+fn origin_label(t: &'static Texts, origin: LogoOrigin) -> &'static str {
+    match origin {
+        LogoOrigin::Network => t.ccoll_logo_network,
+        LogoOrigin::Provider => t.ccoll_logo_provider,
+    }
+}
+
+#[derive(Deserialize)]
+struct LogoQuery {
+    #[serde(default)]
+    q: String,
+}
+
+/// Root's logo search as JSON: `{"failed": bool, "logos": [{name, url,
+/// thumb, origin, country, color}]}` (see [`network_logos::search_logos`]).
+async fn logos_json(
+    State(state): State<AppState>,
+    lang: Lang,
+    Admin(_root): Admin,
+    Query(query): Query<LogoQuery>,
+) -> Response {
+    let t = lang.texts();
+    let q: String = query.q.trim().chars().take(100).collect();
+    let found = logo_search(&state, Some(q.as_str()).filter(|q| !q.is_empty())).await;
+    let logos: Vec<Value> = found
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|c| {
+            json!({
+                "name": c.name,
+                "url": c.url,
+                "thumb": logo_thumb(&c.url),
+                "origin": origin_label(t, c.origin),
+                "country": c.country.clone().unwrap_or_default(),
+                "color": c.suggested_color.clone().unwrap_or_default(),
+            })
+        })
+        .collect();
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        axum::Json(json!({"failed": found.is_none(), "logos": logos})),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct PreviewQuery {
+    #[serde(default)]
+    logo: String,
+    #[serde(default)]
+    color: String,
+    #[serde(default)]
+    shape: String,
+}
+
+/// Root's preview of a tile picture: the logo (an address on TMDB's image
+/// server only) drawn on the color (empty: automatic) in the shape; `400`
+/// for anything else, `502` when the logo cannot be loaded.
+async fn tile_preview(
+    State(state): State<AppState>,
+    Admin(_root): Admin,
+    Query(query): Query<PreviewQuery>,
+) -> Response {
+    use axum::http::header;
+    let logo = query.logo.trim();
+    let color = match query.color.trim() {
+        "" => None,
+        text => match valid_color(text)
+            .as_deref()
+            .and_then(tile_image::parse_color)
+        {
+            Some(rgb) => Some(rgb),
+            None => return StatusCode::BAD_REQUEST.into_response(),
+        },
+    };
+    let shape = match query.shape.as_str() {
+        SHAPE_LANDSCAPE => tile_image::Shape::Landscape,
+        SHAPE_POSTER | "" => tile_image::Shape::Poster,
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    if !tile_image::is_logo_url(logo) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match state.tiles.preview(logo, color, shape).await {
+        Ok(png) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "private, max-age=600"),
+            ],
+            png,
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::debug!(error = %e, "Sammlungen: Kachelvorschau nicht erzeugt");
+            (
+                StatusCode::BAD_GATEWAY,
+                [(header::CACHE_CONTROL, "no-store")],
+            )
+                .into_response()
+        }
+    }
+}
+
+/// The address of the preview of `logo` on `color` in `shape`.
+fn preview_src(logo: &str, color: Option<&str>, shape: &str) -> String {
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    query.append_pair("logo", logo);
+    query.append_pair("color", color.unwrap_or_default());
+    query.append_pair("shape", shape);
+    format!("{TILE_PREVIEW_PATH}?{}", query.finish())
 }
 
 /// A search's results for the page: (results, failed).
@@ -1787,7 +1989,7 @@ async fn folder_view(
     s: &Shown<'_>,
     view: &View<'_>,
     f: &Folder,
-    logos: Option<&[(String, String)]>,
+    logos: Option<&[LogoChoice]>,
     first: bool,
     last: bool,
 ) -> FolderView {
@@ -1802,14 +2004,80 @@ async fn folder_view(
     };
     let color = field("fcolor", f.tile_color.as_deref().unwrap_or_default());
     let valid = valid_color(&color);
-    // The chosen logo: the one a refused request chose (without script the
-    // address field may not show it), else the one that is the picture.
-    let picked = Some(field("flogo", "")).filter(|p| submitted && !p.is_empty());
-    let is_chosen = |path: &str| match &picked {
-        Some(picked) => picked == path,
-        None => cover == format!("{}{path}", discover::LOGO_BASE),
+    let stored_mode = match (&f.tile_logo, &f.cover_url) {
+        (Some(_), _) => MODE_LOGO,
+        (None, Some(_)) => MODE_URL,
+        // The way offered first.
+        (None, None) => MODE_LOGO,
     };
-    let image = valid_cover(&cover).unwrap_or_default();
+    let mode = match field("fmode", stored_mode).as_str() {
+        MODE_URL => MODE_URL,
+        MODE_NONE => MODE_NONE,
+        _ => MODE_LOGO,
+    };
+    let logo = field("flogo", f.tile_logo.as_deref().unwrap_or_default());
+    let logo = if tile_image::is_logo_url(&logo) {
+        logo
+    } else {
+        String::new()
+    };
+    // The saved picture: the one Tivio made (from `/tiles/…`, the address
+    // without the public origin) or the folder's own.
+    let (saved_src, saved_key) = match &f.tile_logo {
+        Some(l) => (
+            tile_image::tile_url("", fid, l, f.tile_color.as_deref(), &f.tile_shape),
+            format!(
+                "{l}|{}|{}",
+                f.tile_color.as_deref().unwrap_or_default(),
+                f.tile_shape
+            ),
+        ),
+        None => (String::new(), String::new()),
+    };
+    let (image, generated) = match mode {
+        MODE_LOGO if !logo.is_empty() => {
+            let key = format!("{logo}|{}|{shape}", valid.as_deref().unwrap_or_default());
+            if key == saved_key {
+                (saved_src.clone(), true)
+            } else {
+                (preview_src(&logo, valid.as_deref(), shape), true)
+            }
+        }
+        MODE_URL => (valid_cover(&cover).unwrap_or_default(), false),
+        _ => (String::new(), false),
+    };
+    let searched = view
+        .logo_search
+        .as_ref()
+        .filter(|(id, _)| *id == fid)
+        .map(|(_, q)| q.as_str());
+    let mut choices: Vec<LogoView> = logos
+        .unwrap_or_default()
+        .iter()
+        .map(|c| LogoView {
+            name: c.name.clone(),
+            thumb: logo_thumb(&c.url),
+            url: c.url.clone(),
+            origin: origin_label(t, c.origin),
+            country: c.country.clone().unwrap_or_default(),
+            color: c.suggested_color.clone().unwrap_or_default(),
+            selected: !logo.is_empty() && c.url == logo,
+        })
+        .collect();
+    if !logo.is_empty() && !choices.iter().any(|c| c.selected) {
+        choices.insert(
+            0,
+            LogoView {
+                name: t.ccoll_logo_current.to_owned(),
+                thumb: logo_thumb(&logo),
+                url: logo.clone(),
+                origin: "",
+                country: String::new(),
+                color: String::new(),
+                selected: true,
+            },
+        );
+    }
     let mut rows = Vec::new();
     let count = f.rows.len();
     for (i, r) in f.rows.iter().enumerate() {
@@ -1822,16 +2090,27 @@ async fn folder_view(
         summary: folder_summary(t, f),
         open,
         title: field("ftitle", &f.title),
-        logos: logos.map(|list| {
-            list.iter()
-                .map(|(name, path)| LogoView {
-                    selected: is_chosen(path),
-                    name: name.clone(),
-                    path: path.clone(),
-                })
-                .collect()
-        }),
-        logo_chosen: logos.is_some_and(|list| list.iter().any(|(_, path)| is_chosen(path))),
+        modes: [
+            (MODE_LOGO, t.ccoll_mode_logo),
+            (MODE_URL, t.ccoll_mode_url),
+            (MODE_NONE, t.ccoll_mode_none),
+        ]
+        .into_iter()
+        .map(|(value, label)| ChoiceView {
+            value,
+            label,
+            selected: value == mode,
+        })
+        .collect(),
+        logos: choices,
+        logos_failed: logos.is_none(),
+        logo_query: searched.unwrap_or_default().to_owned(),
+        logo_heading: searched
+            .filter(|q| !q.is_empty())
+            .map(|q| t.ccoll_logo_results_for.replace("{q}", q)),
+        generated,
+        saved_src,
+        saved_key,
         cover,
         shapes: [
             (SHAPE_POSTER, t.ccoll_shape_poster),
@@ -1870,12 +2149,22 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
         Err(e) => return internal(lang, e),
     };
     let tmdb_lang = discover::central_language(state).await;
-    let (genres, providers, missing, ratings, logos) = tokio::join!(
+    let searched = view
+        .logo_search
+        .as_ref()
+        .filter(|(id, q)| !q.is_empty() && find_folder(&collections, *id).is_some());
+    let (genres, providers, missing, ratings, logos, found) = tokio::join!(
         genre_lists(state, &tmdb_lang, &collections),
         provider_lists(state, &collections),
         super::missing_access(state, t),
         filter_form::Ratings::load(state),
         logo_list(state, &collections),
+        async {
+            match searched {
+                Some((_, q)) => Some(logo_search(state, Some(q)).await),
+                None => None,
+            }
+        },
     );
     let s = Shown {
         state,
@@ -1900,7 +2189,10 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
                     &s,
                     &view,
                     f,
-                    logos.as_deref(),
+                    match (&found, searched) {
+                        (Some(found), Some((id, _))) if *id == f.id => found.as_deref(),
+                        _ => logos.as_deref(),
+                    },
                     fi == 0,
                     fi + 1 == folder_count,
                 )
@@ -1996,7 +2288,9 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
         action: COLLECTIONS_PATH,
         static_prefix: STATIC_PREFIX,
         asset_version: asset_version(),
-        logo_base: discover::LOGO_BASE,
+        logos_path: LOGOS_PATH,
+        preview_path: TILE_PREVIEW_PATH,
+        logo_heading_template: t.ccoll_logo_results_for,
         collections: views,
         notice: view.notice,
         error: view.error,
@@ -2156,6 +2450,7 @@ async fn save(
             id,
         } => stored.iter().any(|c| c.id == *id),
         Step::AddRow(id)
+        | Step::Logos(id)
         | Step::Move {
             what: Target::Folder,
             id,
@@ -2300,7 +2595,9 @@ fn with_param(location: &str, name: &str, value: &str) -> String {
 fn step_entries(step: &Step) -> Vec<Uuid> {
     match step {
         Step::Save | Step::AddCollection => Vec::new(),
-        Step::AddFolder(id) | Step::AddRow(id) | Step::Preview(id) => vec![*id],
+        Step::AddFolder(id) | Step::AddRow(id) | Step::Preview(id) | Step::Logos(id) => {
+            vec![*id]
+        }
         Step::Move { id, .. } | Step::Delete { id, .. } => vec![*id],
         Step::Add { row, .. } | Step::Remove { row, .. } | Step::Search { row, .. } => {
             vec![*row]
@@ -2339,7 +2636,11 @@ fn entries_to_lock(stored: &[Collection], edits: &Edits, step: &Step) -> (Vec<Uu
     folders.extend(edits.rows.iter().map(|e| e.folder));
     let folder_of_row = |id: Uuid| find_row(stored, id).map(|(f, _)| f.id);
     match step {
-        Step::Save | Step::AddCollection | Step::Search { .. } | Step::Preview(_) => {}
+        Step::Save
+        | Step::AddCollection
+        | Step::Search { .. }
+        | Step::Preview(_)
+        | Step::Logos(_) => {}
         Step::AddFolder(c) => collections.push(*c),
         Step::AddRow(f) => folders.push(*f),
         Step::Move {
@@ -2490,6 +2791,7 @@ async fn write(
             continue;
         };
         if old.title == edit.title
+            && old.tile_logo == edit.logo
             && old.cover_url == edit.cover
             && old.tile_shape == edit.shape
             && old.tile_color == edit.color
@@ -2499,7 +2801,8 @@ async fn write(
         lock_folder(&mut tx, t, edit.id).await?;
         sqlx::query(
             "UPDATE tivio.central_collection_folders
-                SET title = $2, cover_url = $3, tile_shape = $4, tile_color = $5
+                SET title = $2, cover_url = $3, tile_shape = $4, tile_color = $5,
+                    tile_logo = $6
               WHERE id = $1",
         )
         .bind(edit.id)
@@ -2507,6 +2810,7 @@ async fn write(
         .bind(&edit.cover)
         .bind(edit.shape)
         .bind(&edit.color)
+        .bind(&edit.logo)
         .execute(&mut *tx)
         .await?;
         db::audit(
@@ -2516,6 +2820,7 @@ async fn write(
             &format!("central_collection_folder:{}", edit.id),
             json!({
                 "title": edit.title,
+                "tile_logo": edit.logo,
                 "cover_url": edit.cover,
                 "tile_shape": edit.shape,
                 "tile_color": edit.color,
@@ -2695,6 +3000,15 @@ async fn write(
         Step::Preview(row) => {
             open = Some(*row);
             format!("{COLLECTIONS_PATH}?vorschau={row}#row-{row}")
+        }
+        Step::Logos(folder) => {
+            let q = form_value(form, &format!("flq:{folder}"))
+                .map(str::trim)
+                .unwrap_or_default();
+            let q: String = q.chars().take(100).collect();
+            let q: String = form_urlencoded::byte_serialize(q.as_bytes()).collect();
+            open = Some(*folder);
+            format!("{COLLECTIONS_PATH}?logos={folder}&lq={q}#folder-{folder}")
         }
     };
     tx.commit().await?;

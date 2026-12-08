@@ -20,6 +20,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -60,6 +61,10 @@ pub const CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 pub const FAILURE_TTL: Duration = Duration::from_secs(60);
 /// Failed pictures remembered at most.
 const MAX_FAILURES: usize = 1024;
+/// How long a logo loaded for a preview is kept in memory.
+pub const PREVIEW_LOGO_TTL: Duration = Duration::from_secs(600);
+/// Logos kept for previews at most.
+const MAX_PREVIEW_LOGOS: usize = 16;
 
 /// The tile's shape (`tile_shape`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,6 +314,9 @@ pub fn render_tile(
     Ok(png)
 }
 
+/// A logo loaded for a preview, and when.
+type PreviewLogo = (Instant, Arc<Vec<u8>>);
+
 /// Loading logos and keeping the pictures.
 pub struct Tiles {
     client: reqwest::Client,
@@ -320,6 +328,8 @@ pub struct Tiles {
     drawing: tokio::sync::Semaphore,
     /// Pictures whose logo failed, and when (see [`FAILURE_TTL`]).
     failures: std::sync::Mutex<HashMap<String, Instant>>,
+    /// Logos loaded for Root's previews ([`Tiles::preview`]), and when.
+    preview_logos: std::sync::Mutex<HashMap<String, PreviewLogo>>,
 }
 
 impl std::fmt::Debug for Tiles {
@@ -352,11 +362,69 @@ impl Tiles {
             cache_dir,
             drawing: tokio::sync::Semaphore::new(1),
             failures: std::sync::Mutex::default(),
+            preview_logos: std::sync::Mutex::default(),
         }
     }
 
     pub fn cache_dir(&self) -> &Path {
         &self.cache_dir
+    }
+
+    /// The picture for `logo`, `color` and `shape` drawn now, for Root's
+    /// preview of unsaved changes: nothing is kept on disk; the logo is
+    /// kept in memory for [`PREVIEW_LOGO_TTL`] (a few at most), a failed
+    /// one for [`FAILURE_TTL`].
+    pub async fn preview(
+        &self,
+        logo: &str,
+        color: Option<[u8; 3]>,
+        shape: Shape,
+    ) -> Result<Vec<u8>, TileError> {
+        if !is_logo_url(logo) {
+            return Err(TileError::BadAddress);
+        }
+        let now = Instant::now();
+        let failure_key = format!("preview:{logo}");
+        let cached = {
+            let mut logos = self
+                .preview_logos
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            logos.retain(|_, (at, _)| now.saturating_duration_since(*at) < PREVIEW_LOGO_TTL);
+            logos.get(logo).map(|(_, bytes)| bytes.clone())
+        };
+        let bytes = match cached {
+            Some(bytes) => bytes,
+            None => {
+                if self.failed_recently(&failure_key, now) {
+                    return Err(TileError::RecentlyFailed);
+                }
+                let bytes = match self.fetch_logo(logo).await {
+                    Ok(bytes) => Arc::new(bytes),
+                    Err(e) => {
+                        self.remember_failure(&failure_key, Instant::now());
+                        return Err(e);
+                    }
+                };
+                let mut logos = self
+                    .preview_logos
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if logos.len() >= MAX_PREVIEW_LOGOS {
+                    logos.clear();
+                }
+                logos.insert(logo.to_owned(), (Instant::now(), bytes.clone()));
+                bytes
+            }
+        };
+        let _drawing = self
+            .drawing
+            .acquire()
+            .await
+            .map_err(|_| TileError::Encode)?;
+        tokio::task::spawn_blocking(move || render_tile(&bytes, color, shape))
+            .await
+            .map_err(|_| TileError::Encode)?
     }
 
     /// Loads the logo as PNG (see the module documentation).
