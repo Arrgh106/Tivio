@@ -779,9 +779,9 @@ fn read_collection(
 
 /// One submitted folder: its title and its tile. A field the form does not
 /// carry keeps the stored value. The way to the picture (`fmode:<id>`):
-/// `logo` keeps the chosen logo (`flogo:<id>`; none chosen: no picture) and
-/// drops the address, `url` the address (`fcover:<id>`) and drops the logo,
-/// `none` drops both. Without the field (an older form) a chosen logo wins,
+/// `logo` keeps the chosen logo (`flogo:<id>`) and drops the address (no
+/// logo chosen: the stored picture stays), `url` the address (`fcover:<id>`)
+/// and drops the logo, `none` drops both. Without the field (an older form) a chosen logo wins,
 /// else the address decides.
 fn read_folder(
     t: &'static Texts,
@@ -807,7 +807,12 @@ fn read_folder(
         }
     };
     let (logo, cover) = match field("fmode") {
-        Some(MODE_LOGO) => (chosen, None),
+        Some(MODE_LOGO) => match chosen {
+            Some(logo) => (Some(logo), None),
+            // No logo chosen (yet): the stored picture stays, so switching
+            // to the logo search never drops an address of one's own.
+            None => (stored.tile_logo.clone(), stored.cover_url.clone()),
+        },
         Some(MODE_URL) => (None, address()?),
         Some(MODE_NONE) => (None, None),
         Some(_) => return Err(t.ccoll_err_mode),

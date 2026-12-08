@@ -266,7 +266,8 @@
         timer = setTimeout(runSearch, DEBOUNCE);
       });
       search.addEventListener("keydown", function (event) {
-        if (event.key !== "Enter") return;
+        // Without the JSON search, Enter keeps its default (the form).
+        if (event.key !== "Enter" || !grid || !logosPath || !window.fetch) return;
         event.preventDefault();
         runSearch();
       });

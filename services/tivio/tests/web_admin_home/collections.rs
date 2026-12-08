@@ -1891,6 +1891,53 @@ async fn tile_logo_address_or_none_are_saved() {
     ctx.done().await;
 }
 
+/// Switching to the logo way without picking a logo (a plain save, or the
+/// search button without script) keeps an address of one's own.
+#[tokio::test]
+async fn logo_way_without_logo_keeps_the_picture() {
+    let Some(ctx) = setup("kc_logo_keep").await else {
+        return;
+    };
+    let id = ctx.add_collection("Streamingdienste").await;
+    let folder = ctx.add_folder(id, "Netflix", "movie").await;
+    let own = "https://img.example/netflix-kachel.png";
+    sqlx::query("UPDATE tivio.central_collection_folders SET cover_url = $2 WHERE id = $1")
+        .bind(folder)
+        .bind(own)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+    let f = folder.to_string();
+    let (title, mode, cover, q, step) = (
+        format!("ftitle:{folder}"),
+        format!("fmode:{folder}"),
+        format!("fcover:{folder}"),
+        format!("flq:{folder}"),
+        format!("logos:{folder}"),
+    );
+    ctx.post_ok(&[
+        ("folder", &f),
+        (&title, "Netflix"),
+        (&mode, "logo"),
+        (&cover, own),
+    ])
+    .await;
+    assert_eq!(ctx.tile(folder).await.1.as_deref(), Some(own));
+    assert_eq!(ctx.logo(folder).await, None);
+    ctx.post_ok(&[
+        ("folder", &f),
+        (&title, "Netflix"),
+        (&mode, "logo"),
+        (&cover, own),
+        (&q, "netflix"),
+        ("step", &step),
+    ])
+    .await;
+    assert_eq!(ctx.tile(folder).await.1.as_deref(), Some(own));
+    assert_eq!(ctx.logo(folder).await, None);
+    ctx.done().await;
+}
+
 /// Without script the search button saves the edits and shows the page
 /// again with the hits (networks first, A–Z) as choices; picking one and
 /// saving keeps it.
