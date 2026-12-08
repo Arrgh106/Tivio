@@ -964,3 +964,211 @@ async fn library_episode_without_air_date_gives_no_stream() {
     assert!(enemy.is_empty(), "{enemy:?}");
     assert_eq!(emancipation, ["b3.mkv"]);
 }
+
+// --- IMDb ids from Tivio's own catalogs (Fehlermeldung tt0203259) ---------
+
+/// "Law & Order: Special Victims Unit": the search gives `tt0203259`
+/// (TMDB's `external_ids` of 2734), but TMDB's IMDb lookup (`/3/find`)
+/// does not find it again.
+const SVU_IMDB: &str = "tt0203259";
+const SVU_TMDB: u64 = 2734;
+
+/// TMDB's series search for `query` with one hit `tmdb`, whose
+/// `external_ids` name `imdb` and `tvdb`; `/3/find/{imdb}` finds nothing.
+async fn mount_search_hit(tmdb: &MockServer, query: &str, id: u64, imdb: &str, tvdb: Option<u64>) {
+    Mock::given(method("GET"))
+        .and(path("/3/search/tv"))
+        .and(query_param("query", query))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+            {"id": id, "name": format!("Serie {id}"), "first_air_date": "1999-09-20"}
+        ]})))
+        .mount(tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/tv/{id}/external_ids")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": id, "imdb_id": imdb, "tvdb_id": tvdb})),
+        )
+        .mount(tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/find/{imdb}")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"tv_results": [], "movie_results": []})),
+        )
+        .mount(tmdb)
+        .await;
+}
+
+/// The ids the series search catalog gives for `query` (URL-encoded).
+async fn search_ids(app: &Router, key: &str, query: &str) -> Vec<String> {
+    let req = Request::builder()
+        .uri(format!(
+            "/addon/{key}/catalog/series/tivio-search/search={query}.json"
+        ))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    body["metas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+async fn forget_tmdb_ids(pool: &PgPool, ids: &[u64]) {
+    for id in ids {
+        sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb = $1")
+            .bind(*id as i64)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+}
+
+/// The `tt…` id the search gives resolves like the TMDB id it came from,
+/// also when TVDB's remote-id search fails for it (an error status): the
+/// mapping the catalog stored (TMDB's `external_ids`: IMDb and TVDB id)
+/// names the series. The answer carries the IMDb id.
+#[tokio::test]
+async fn search_imdb_id_resolves_when_tvdb_remote_id_fails() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    Mock::given(method("GET"))
+        .and(path(format!("/search/remoteid/{SVU_IMDB}")))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&tvdb)
+        .await;
+    mount_search_hit(&tmdb, "Law Order Special", SVU_TMDB, SVU_IMDB, Some(SG1)).await;
+    let x = xtream(SVU_TMDB, 1).await;
+    let Some(s) = setup(
+        "search_imdb_id_resolves_when_tvdb_remote_id_fails",
+        &tvdb,
+        &tmdb,
+        &x,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    forget_tmdb_ids(&s.pool, &[SVU_TMDB]).await;
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let ids = search_ids(&s.app, &s.key, "Law%20Order%20Special").await;
+    let (by_tmdb, by_tmdb_body) = meta(&s.app, &s.key, "tmdb:2734").await;
+    let (status, body) = meta(&s.app, &s.key, SVU_IMDB).await;
+    set_tvdb_key(&s.pool, None).await;
+    tivio::series_order::forget(SG1);
+    assert_eq!(ids, [SVU_IMDB]);
+    assert_eq!(by_tmdb, StatusCode::OK, "{by_tmdb_body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["meta"]["id"], SVU_IMDB);
+    assert_eq!(body["meta"]["imdb_id"], SVU_IMDB);
+    assert_eq!(
+        video_ids(&body),
+        [
+            "tt0203259:tvdb:85750",
+            "tt0203259:tvdb:85751",
+            "tt0203259:tvdb:85752",
+            "tt0203259:tvdb:85753"
+        ]
+    );
+    assert_eq!(body["meta"]["behaviorHints"]["tivio"]["order"], "aired");
+}
+
+/// TVDB's remote-id search names a series TVDB then does not know (404 for
+/// its details) and TMDB's `/3/find` finds nothing: the stored mapping of
+/// the search names the series TVDB does know.
+#[tokio::test]
+async fn search_imdb_id_resolves_when_tvdb_remote_id_is_stale() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    Mock::given(method("GET"))
+        .and(path("/search/remoteid/tt0203260"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data": [{"series": {"id": 999_999_901u64}}]})),
+        )
+        .mount(&tvdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/series/999999901/extended"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&tvdb)
+        .await;
+    mount_search_hit(&tmdb, "Stale Remote", 27342, "tt0203260", Some(SG1)).await;
+    let x = xtream(27342, 1).await;
+    let Some(s) = setup(
+        "search_imdb_id_resolves_when_tvdb_remote_id_is_stale",
+        &tvdb,
+        &tmdb,
+        &x,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    forget_tmdb_ids(&s.pool, &[27342]).await;
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let ids = search_ids(&s.app, &s.key, "Stale%20Remote").await;
+    let (status, body) = meta(&s.app, &s.key, "tt0203260").await;
+    set_tvdb_key(&s.pool, None).await;
+    tivio::series_order::forget(SG1);
+    assert_eq!(ids, ["tt0203260"]);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["meta"]["id"], "tt0203260");
+    assert_eq!(video_ids(&body)[0], "tt0203260:tvdb:85750");
+}
+
+/// A series neither TVDB nor TMDB's `/3/find` knows by its IMDb id, but the
+/// search found it at TMDB (without TVDB id): TMDB's list by the stored
+/// mapping, with the IMDb id.
+#[tokio::test]
+async fn search_imdb_id_without_tvdb_gets_tmdb_list() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    Mock::given(method("GET"))
+        .and(path("/search/remoteid/tt0203261"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+        .mount(&tvdb)
+        .await;
+    mount_search_hit(&tmdb, "Nur TMDB", 27343, "tt0203261", None).await;
+    series(
+        &tmdb,
+        27343,
+        json!({"name": "Nur bei TMDB", "external_ids": {"imdb_id": "tt0203261", "tvdb_id": null}}),
+        json!([{"id": 273431, "season_number": 1, "episode_number": 1, "name": "Eins",
+                "air_date": "2020-01-01"}]),
+    )
+    .await;
+    let x = xtream(27343, 1).await;
+    let Some(s) = setup(
+        "search_imdb_id_without_tvdb_gets_tmdb_list",
+        &tvdb,
+        &tmdb,
+        &x,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    forget_tmdb_ids(&s.pool, &[27343]).await;
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let ids = search_ids(&s.app, &s.key, "Nur%20TMDB").await;
+    let (status, body) = meta(&s.app, &s.key, "tt0203261").await;
+    set_tvdb_key(&s.pool, None).await;
+    assert_eq!(ids, ["tt0203261"]);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["meta"]["id"], "tt0203261");
+    assert_eq!(body["meta"]["imdb_id"], "tt0203261");
+    assert_eq!(video_ids(&body), ["tt0203261:tmdb:273431"]);
+    assert_eq!(body["meta"]["behaviorHints"], tmdb_hints());
+}

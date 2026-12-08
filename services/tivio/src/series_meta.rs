@@ -27,9 +27,12 @@
 //! A `tmdb:<id>` series is looked up at TVDB through TMDB's `external_ids`
 //! ([`crate::tmdb_discover::tvdb_for_tmdb_series`]); with a TVDB id it gets
 //! TVDB's list like any other series (ids `tmdb:<id>:tvdb:<episode>`). A
-//! `tt…` series TVDB's remote-id search does not find is looked up the same
-//! way after TMDB's IMDb lookup
-//! ([`crate::tmdb_discover::tvdb_for_imdb_series_checked`]).
+//! `tt…` series is looked up first by the mapping a Tivio catalog stored
+//! when it gave out the id (TMDB's `external_ids`), then by TVDB's
+//! remote-id search, then by TMDB's IMDb lookup
+//! ([`crate::tmdb_discover::tvdb_for_imdb_series_checked`]); see
+//! `fresh_imdb`. So every `tt…` id of a catalog or the search names the
+//! series its `tmdb:` id does. The answer carries `imdb_id` when known.
 //!
 //! `logo` comes from TMDB with Root's central key only; without it, it is
 //! left out. No key, token or address reaches logs or answers.
@@ -533,37 +536,91 @@ async fn fresh(
     lang: Lang,
     deadline: Instant,
 ) -> (Option<u64>, Result<Built, MetaError>) {
-    let (tvdb_series, imdb) = match series_key {
-        SeriesKey::Tvdb(id) => (*id, None),
+    let tvdb_series = match series_key {
+        SeriesKey::Tvdb(id) => *id,
         // TMDB's `external_ids` (stored for good once known). Only a
         // confirmed "no TVDB id" is "not found" (TMDB's list then); a
         // failure is no answer (the ids must not flip between the lists).
         SeriesKey::Tmdb(id) => {
             match crate::tmdb_discover::tvdb_for_tmdb_series_checked(state, *id).await {
-                Ok(Some(tvdb)) => (tvdb, None),
+                Ok(Some(tvdb)) => tvdb,
                 Ok(None) => return (None, Err(MetaError::NotFound)),
                 Err(_) => return (None, Err(MetaError::Unavailable)),
             }
         }
-        // TVDB's remote-id search first; when it finds nothing, the TVDB id
-        // TMDB names (as for a `tmdb:` series). Only a confirmed "none" from
-        // both is "not found" (TMDB's list then); a failure of either is no
-        // answer (the ids must not flip between the lists).
-        SeriesKey::Imdb(imdb) => match state.tvdb.series_for_remote_id(creds, imdb, deadline).await
-        {
-            Ok(Some(id)) => (id, Some(imdb.clone())),
-            Ok(None) => {
-                match crate::tmdb_discover::tvdb_for_imdb_series_checked(state, imdb).await {
-                    Ok(Some(id)) => (id, Some(imdb.clone())),
-                    Ok(None) => return (None, Err(MetaError::NotFound)),
-                    Err(_) => return (None, Err(MetaError::Unavailable)),
-                }
-            }
-            Err(_) => return (None, Err(MetaError::Unavailable)),
-        },
+        SeriesKey::Imdb(imdb) => {
+            return fresh_imdb(state, creds, series_key, imdb, lang, deadline).await;
+        }
     };
-    let result = series_meta(state, creds, series_key, tvdb_series, imdb, lang, deadline).await;
+    let result = series_meta(state, creds, series_key, tvdb_series, None, lang, deadline).await;
     (Some(tvdb_series), result)
+}
+
+/// [`fresh`] for a `tt…` series. The TVDB series is looked for in turn:
+///
+/// 1. the mapping a Tivio catalog stored when it gave out this IMDb id
+///    (TMDB's `external_ids` of the title, database only), so every `tt…`
+///    id of a catalog or the search names the series its `tmdb:` id does;
+/// 2. TVDB's remote-id search;
+/// 3. the TVDB id TMDB names after its IMDb lookup
+///    ([`crate::tmdb_discover::tvdb_for_imdb_series_checked`]).
+///
+/// A series TVDB does not know (404 for its details) lets the next way
+/// try; a failure of TVDB's remote-id search does too, but then only a
+/// series found is an answer (a "none" is no answer: TVDB might know it).
+/// Only a confirmed "none" from every way is "not found" (TMDB's list
+/// then); any other failure is no answer (the ids must not flip between
+/// the lists).
+async fn fresh_imdb(
+    state: &AppState,
+    creds: &Credentials,
+    series_key: &SeriesKey,
+    imdb: &str,
+    lang: Lang,
+    deadline: Instant,
+) -> (Option<u64>, Result<Built, MetaError>) {
+    let mut tried: Vec<u64> = Vec::new();
+    // Builds the list of `id` unless it was tried; `None`: TVDB does not
+    // know it (the next way tries), else the outcome.
+    let mut attempt = async |id: u64| -> Option<(Option<u64>, Result<Built, MetaError>)> {
+        if tried.contains(&id) {
+            return None;
+        }
+        tried.push(id);
+        let imdb = Some(imdb.to_owned());
+        match series_meta(state, creds, series_key, id, imdb, lang, deadline).await {
+            Err(MetaError::NotFound) => None,
+            result => Some((Some(id), result)),
+        }
+    };
+    // A database failure is no answer here: the other ways follow.
+    if let Ok(Some(stored)) =
+        crate::tmdb_discover::stored_for_imdb(state, crate::tmdb_discover::Kind::Series, imdb).await
+        && let Some(tvdb) = stored.tvdb
+        && let Some(outcome) = attempt(tvdb).await
+    {
+        return outcome;
+    }
+    let remote = state.tvdb.series_for_remote_id(creds, imdb, deadline).await;
+    if let Ok(Some(id)) = remote
+        && let Some(outcome) = attempt(id).await
+    {
+        return outcome;
+    }
+    match crate::tmdb_discover::tvdb_for_imdb_series_checked(state, imdb).await {
+        Ok(Some(id)) => {
+            if let Some(outcome) = attempt(id).await {
+                return outcome;
+            }
+        }
+        Ok(None) => {}
+        Err(_) => return (tried.last().copied(), Err(MetaError::Unavailable)),
+    }
+    let last = tried.last().copied();
+    match remote {
+        Ok(_) => (last, Err(MetaError::NotFound)),
+        Err(_) => (last, Err(MetaError::Unavailable)),
+    }
 }
 
 /// The series' details: only TVDB's 404 is "not found" (TMDB's list then);
@@ -617,6 +674,7 @@ async fn series_meta(
         shown: &shown,
         aired: &aired,
         logo: logo.as_deref(),
+        imdb: imdb.as_deref(),
         lang,
     });
     Ok(Built {
@@ -651,6 +709,8 @@ struct Parts<'a> {
     shown: &'a [Episode],
     aired: &'a [Episode],
     logo: Option<&'a str>,
+    /// The request's IMDb id, else TVDB's.
+    imdb: Option<&'a str>,
     lang: Lang,
 }
 
@@ -678,6 +738,7 @@ fn meta_json(p: &Parts) -> Value {
     put("poster", p.info.poster.as_ref().map(|u| json!(u)));
     put("background", p.info.background.as_ref().map(|u| json!(u)));
     put("logo", p.logo.map(|u| json!(u)));
+    put("imdb_id", p.imdb.map(|i| json!(i)));
     put("releaseInfo", p.info.year.as_ref().map(|y| json!(y)));
     put("genres", Some(json!(p.info.genres)));
     put(

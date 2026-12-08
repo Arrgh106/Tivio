@@ -392,3 +392,70 @@ async fn movie_meta_bad_key_serves_last_good() {
     let (status, _) = meta(&s.app, &s.key, "tmdb:999").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// A movie the search gives as `tt…` (TMDB's `external_ids`) that TMDB's
+/// IMDb lookup (`/3/find`) does not find again: the meta follows the
+/// mapping the search stored, not 404.
+#[tokio::test]
+async fn movie_meta_search_imdb_id_resolves_without_find() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    let (id, imdb) = (880_301u64, "tt0880301");
+    Mock::given(method("GET"))
+        .and(path("/3/search/movie"))
+        .and(query_param("query", "Nicht auffindbar"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+            {"id": id, "title": "Nicht auffindbar", "release_date": "2001-01-01"}
+        ]})))
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/movie/{id}/external_ids")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": id, "imdb_id": imdb})))
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/find/{imdb}")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"movie_results": [], "tv_results": []})),
+        )
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/movie/{id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": id, "imdb_id": imdb, "title": "Nicht auffindbar", "release_date": "2001-01-01"
+        })))
+        .mount(&tmdb)
+        .await;
+    let Some(s) = setup(
+        "movie_meta_search_imdb_id_resolves_without_find",
+        &tmdb,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    tivio::movie_meta::forget_all();
+    sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb = $1")
+        .bind(id as i64)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let (status, search) = get(
+        &s.app,
+        format!(
+            "/addon/{}/catalog/movie/tivio-search/search=Nicht%20auffindbar.json",
+            s.key
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(search["metas"][0]["id"], imdb, "{search}");
+    let (status, body) = meta(&s.app, &s.key, imdb).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["meta"]["id"], imdb);
+    assert_eq!(body["meta"]["name"], "Nicht auffindbar");
+}

@@ -320,13 +320,21 @@ fn is_imdb(id: &str) -> bool {
 async fn tmdb_series(state: &AppState, series_key: &SeriesKey, key: &str) -> Shared<u64> {
     match series_key {
         SeriesKey::Tmdb(id) => Ok(*id),
-        SeriesKey::Imdb(imdb) => state
-            .tmdb
-            .scoped(Some(key.to_owned()))
-            .imdb_to_tmdb_checked(imdb, MediaKind::Series)
-            .await
-            .map_err(|_| MetaError::Unavailable)?
-            .ok_or(MetaError::NotFound),
+        // The mapping a Tivio catalog stored when it gave out this id
+        // (TMDB's own `external_ids`, database only) first: TMDB's IMDb
+        // lookup does not find every IMDb id its titles name.
+        SeriesKey::Imdb(imdb) => {
+            match tmdb_discover::stored_for_imdb(state, tmdb_discover::Kind::Series, imdb).await {
+                Ok(Some(stored)) => Ok(stored.tmdb),
+                _ => state
+                    .tmdb
+                    .scoped(Some(key.to_owned()))
+                    .imdb_to_tmdb_checked(imdb, MediaKind::Series)
+                    .await
+                    .map_err(|_| MetaError::Unavailable)?
+                    .ok_or(MetaError::NotFound),
+            }
+        }
         SeriesKey::Tvdb(tvdb) => {
             let id = tvdb.to_string();
             let found: Found = state
@@ -411,8 +419,11 @@ async fn fresh(state: &AppState, series_key: &SeriesKey, lang: &str) -> Result<B
         SeriesKey::Tvdb(tvdb) => Some(*tvdb),
         _ => details.external_ids.tvdb_id.filter(|t| *t > 0),
     };
-    let (meta, episodes) =
+    let (mut meta, episodes) =
         meta_json(series_key, details, episodes, &iso).ok_or(MetaError::NotFound)?;
+    if let Some(imdb) = &imdb {
+        meta["meta"]["imdb_id"] = json!(imdb);
+    }
     Ok(Built {
         meta,
         tmdb,

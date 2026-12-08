@@ -927,6 +927,45 @@ pub async fn tvdb_for_tmdb_series_checked(
         .ok_or(TmdbError::Unreachable)
 }
 
+/// A title a stored mapping (`tivio.tmdb_ids`, written from TMDB's own
+/// `external_ids` whenever a catalog or the search gave out its IMDb id)
+/// names for an IMDb id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoredImdb {
+    pub tmdb: u64,
+    /// Series only: TMDB's TVDB id of the series.
+    pub tvdb: Option<u64>,
+}
+
+/// The stored mapping of the title of `kind` with IMDb id `imdb` (one with
+/// a TVDB id first, then the newest), from the database only: never asks
+/// TMDB. `Err` when the database cannot be read.
+pub(crate) async fn stored_for_imdb(
+    state: &AppState,
+    kind: Kind,
+    imdb: &str,
+) -> Result<Option<StoredImdb>, ()> {
+    let row: Option<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT tmdb, tvdb FROM tivio.tmdb_ids
+          WHERE kind = $1 AND imdb = $2
+          ORDER BY (tvdb IS NULL), checked_at DESC
+          LIMIT 1",
+    )
+    .bind(kind.as_stremio())
+    .bind(imdb.trim().to_ascii_lowercase())
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| {
+        tracing::warn!(error = "database", "IMDb-Zuordnung nicht lesbar");
+    })?;
+    Ok(row.and_then(|(tmdb, tvdb)| {
+        Some(StoredImdb {
+            tmdb: u64::try_from(tmdb).ok().filter(|t| *t > 0)?,
+            tvdb: tvdb.and_then(|t| u64::try_from(t).ok()).filter(|t| *t > 0),
+        })
+    }))
+}
+
 /// The TVDB id TMDB names for the series with IMDb id `imdb`: a stored
 /// mapping first, else TMDB's IMDb lookup (`/3/find`) and
 /// [`tvdb_for_tmdb_series_checked`]. `Ok(None)`: TMDB does not know the
@@ -937,22 +976,14 @@ pub async fn tvdb_for_imdb_series_checked(
     imdb: &str,
 ) -> Result<Option<u64>, TmdbError> {
     // A stored mapping with a TVDB id first; else the TMDB id it names.
-    let row: Option<(i64, Option<i64>)> = sqlx::query_as(
-        "SELECT tmdb, tvdb FROM tivio.tmdb_ids
-          WHERE kind = 'series' AND imdb = $1
-          ORDER BY (tvdb IS NULL), checked_at DESC
-          LIMIT 1",
-    )
-    .bind(imdb)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|_| {
-        tracing::warn!(error = "database", "IMDb-Zuordnung nicht lesbar");
-        TmdbError::Unreachable
-    })?;
+    let row = stored_for_imdb(state, Kind::Series, imdb)
+        .await
+        .map_err(|()| TmdbError::Unreachable)?;
     let tmdb = match row {
-        Some((_, Some(tvdb))) => return Ok(u64::try_from(tvdb).ok()),
-        Some((tmdb, None)) => u64::try_from(tmdb).map_err(|_| TmdbError::Unreachable)?,
+        Some(StoredImdb {
+            tvdb: Some(tvdb), ..
+        }) => return Ok(Some(tvdb)),
+        Some(StoredImdb { tmdb, tvdb: None }) => tmdb,
         None => {
             let key = api_key(state).await?;
             match state

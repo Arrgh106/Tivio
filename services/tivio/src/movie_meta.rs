@@ -287,13 +287,21 @@ async fn fresh(state: &AppState, movie: &MovieKey, lang: &str) -> Result<Built, 
     let key = tmdb_discover::api_key(state).await?;
     let tmdb = match movie {
         MovieKey::Tmdb(id) => *id,
-        MovieKey::Imdb(imdb) => state
-            .tmdb
-            .scoped(Some(key.clone()))
-            .imdb_to_tmdb_checked(imdb, MediaKind::Movie)
-            .await
-            .map_err(|_| MetaError::Unavailable)?
-            .ok_or(MetaError::NotFound)?,
+        // The mapping a Tivio catalog stored when it gave out this id
+        // (TMDB's own `external_ids`, database only) first: TMDB's IMDb
+        // lookup does not find every IMDb id its titles name.
+        MovieKey::Imdb(imdb) => {
+            match tmdb_discover::stored_for_imdb(state, tmdb_discover::Kind::Movie, imdb).await {
+                Ok(Some(stored)) => stored.tmdb,
+                _ => state
+                    .tmdb
+                    .scoped(Some(key.clone()))
+                    .imdb_to_tmdb_checked(imdb, MediaKind::Movie)
+                    .await
+                    .map_err(|_| MetaError::Unavailable)?
+                    .ok_or(MetaError::NotFound)?,
+            }
+        }
     };
     let iso = lang.split(['-', '_']).next().unwrap_or(lang);
     let images = format!("{iso},null");
