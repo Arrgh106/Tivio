@@ -27,9 +27,9 @@ struct Setup {
     admin: PgPool,
     user: Uuid,
     christmas: Uuid,
-    christmas_folder: Uuid,
+    christmas_folder: (Uuid, Uuid),
     always: Uuid,
-    always_folder: Uuid,
+    always_folder: (Uuid, Uuid),
 }
 
 async fn set_switch(pool: &PgPool, name: &str, on: bool) {
@@ -60,14 +60,30 @@ async fn add_collection(
     .unwrap()
 }
 
-async fn add_folder(pool: &PgPool, collection: Uuid, title: &str, kind: &str) -> Uuid {
-    sqlx::query_scalar(
-        "INSERT INTO tivio.central_collection_folders (collection_id, title, kind, rule)
-         VALUES ($1, $2, $3, '{}') RETURNING id",
+/// A folder with one row (titled like the folder): (folder, row).
+async fn add_folder(pool: &PgPool, collection: Uuid, title: &str, kind: &str) -> (Uuid, Uuid) {
+    let folder: Uuid = sqlx::query_scalar(
+        "INSERT INTO tivio.central_collection_folders (collection_id, title)
+         VALUES ($1, $2) RETURNING id",
     )
     .bind(collection)
     .bind(title)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let row = add_row(pool, folder, title, kind, 0).await;
+    (folder, row)
+}
+
+async fn add_row(pool: &PgPool, folder: Uuid, title: &str, kind: &str, position: i32) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO tivio.central_collection_rows (folder_id, title, kind, rule, position)
+         VALUES ($1, $2, $3, '{}', $4) RETURNING id",
+    )
+    .bind(folder)
+    .bind(title)
     .bind(kind)
+    .bind(position)
     .fetch_one(pool)
     .await
     .unwrap()
@@ -147,7 +163,7 @@ impl Setup {
         &self,
         collection: Uuid,
         title: &str,
-        folder: Uuid,
+        (folder, row): (Uuid, Uuid),
         folder_title: &str,
         kind: &str,
     ) -> Value {
@@ -155,7 +171,8 @@ impl Setup {
             "provider": "addon",
             "addonId": "org.tivio.sources",
             "type": kind,
-            "catalogId": format!("tivio-coll-{folder}"),
+            "catalogId": format!("tivio-collrow-{row}"),
+            "title": folder_title,
         });
         json!({
             "id": format!("tivio-{collection}"),
@@ -174,7 +191,7 @@ impl Setup {
                 "catalogSources": [{
                     "addonId": "org.tivio.sources",
                     "type": kind,
-                    "catalogId": format!("tivio-coll-{folder}"),
+                    "catalogId": format!("tivio-collrow-{row}"),
                 }],
             }],
         })
@@ -406,5 +423,119 @@ async fn unserved_profile_loses_managed_entries() {
     .unwrap();
     deliver(&s.pool, DECEMBER).await.unwrap();
     let (_, updated_at) = s.stored().await;
+    assert_eq!(updated_at, "2020-01-01 00:00:00+00");
+}
+
+/// A collection opened as home pages (`viewMode: "HOME"`) whose folder has
+/// a tile (picture, color, shape) and two rows: delivered with exactly
+/// these fields, a row per source with its title (`catalogSources` without
+/// it); a folder without picture and color has neither field (never
+/// `null`); a folder without rows is left out. The next round writes
+/// nothing.
+#[tokio::test]
+async fn home_collection_with_tiles_and_rows() {
+    let _guard = LOCK.lock().await;
+    let Some(s) = setup("home_collection_with_tiles_and_rows").await else {
+        return;
+    };
+    let streaming = add_collection(&s.pool, "Streamingdienste", None, 2, None).await;
+    sqlx::query("UPDATE tivio.central_collections SET view_mode = 'HOME' WHERE id = $1")
+        .bind(streaming)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let (netflix, movies) = add_folder(&s.pool, streaming, "Netflix", "movie").await;
+    sqlx::query(
+        "UPDATE tivio.central_collection_folders
+            SET cover_url = 'https://image.tmdb.org/t/p/original/netflix.png',
+                tile_color = '#E50914', tile_shape = 'LANDSCAPE', position = 0
+          WHERE id = $1",
+    )
+    .bind(netflix)
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE tivio.central_collection_rows SET title = 'Filme' WHERE id = $1")
+        .bind(movies)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let series = add_row(&s.pool, netflix, "Serien", "series", 1).await;
+    let (plain, plain_row) = add_folder(&s.pool, streaming, "Ohne Kachel", "mixed").await;
+    sqlx::query("UPDATE tivio.central_collection_folders SET position = 1 WHERE id = $1")
+        .bind(plain)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO tivio.central_collection_folders (collection_id, title, position)
+         VALUES ($1, 'Leer', 2)",
+    )
+    .bind(streaming)
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    s.store(json!([user_entry("a")])).await;
+
+    deliver(&s.pool, MARCH).await.unwrap();
+
+    let source = |kind: &str, row: Uuid, title: &str| {
+        json!({"provider": "addon", "addonId": "org.tivio.sources", "type": kind,
+               "catalogId": format!("tivio-collrow-{row}"), "title": title})
+    };
+    let catalog = |kind: &str, row: Uuid| {
+        json!({"addonId": "org.tivio.sources", "type": kind,
+               "catalogId": format!("tivio-collrow-{row}")})
+    };
+    let expected = json!({
+        "id": format!("tivio-{streaming}"),
+        "title": "Streamingdienste",
+        "focusGlowEnabled": false,
+        "pinToTop": false,
+        "viewMode": "HOME",
+        "showAllTab": true,
+        "folders": [
+            {
+                "id": format!("tivio-{netflix}"),
+                "title": "Netflix",
+                "coverImageUrl": "https://image.tmdb.org/t/p/original/netflix.png",
+                "tileColor": "#E50914",
+                "tileShape": "LANDSCAPE",
+                "hideTitle": false,
+                "focusGifEnabled": false,
+                "sources": [source("movie", movies, "Filme"), source("series", series, "Serien")],
+                "catalogSources": [catalog("movie", movies), catalog("series", series)],
+            },
+            {
+                "id": format!("tivio-{plain}"),
+                "title": "Ohne Kachel",
+                "tileShape": "POSTER",
+                "hideTitle": false,
+                "focusGifEnabled": false,
+                // A mixed row is a movie catalog (as the home rows).
+                "sources": [source("movie", plain_row, "Ohne Kachel")],
+                "catalogSources": [catalog("movie", plain_row)],
+            },
+        ],
+    });
+    let (stored, _) = s.stored().await;
+    assert_eq!(
+        stored,
+        json!([s.always_entry(), expected, user_entry("a")]),
+        "{stored:#}"
+    );
+
+    // Byte for byte the same: the next round writes nothing.
+    sqlx::query(
+        "UPDATE public.collections SET updated_at = '2020-01-01T00:00:00Z'
+          WHERE user_id = $1 AND profile_id = 1",
+    )
+    .bind(s.user)
+    .execute(&s.admin)
+    .await
+    .unwrap();
+    deliver(&s.pool, MARCH).await.unwrap();
+    let (again, updated_at) = s.stored().await;
+    assert_eq!(again, stored);
     assert_eq!(updated_at, "2020-01-01 00:00:00+00");
 }

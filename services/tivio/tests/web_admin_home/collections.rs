@@ -300,10 +300,11 @@ impl Ctx {
         .unwrap()
     }
 
-    /// The folder row: (rule, include, exclude).
+    /// The folder's (first) row: (rule, include, exclude).
     async fn folder(&self, id: Uuid) -> (Value, Vec<String>, Vec<String>) {
         sqlx::query_as(
-            "SELECT rule, include, exclude FROM tivio.central_collection_folders WHERE id = $1",
+            "SELECT rule, include, exclude FROM tivio.central_collection_rows
+              WHERE folder_id = $1 ORDER BY position, id LIMIT 1",
         )
         .bind(id)
         .fetch_one(&self.pool)
@@ -562,7 +563,7 @@ async fn include_is_capped_at_100() {
     let id = ctx.add_collection("Immer").await;
     let folder = ctx.add_folder(id, "Filme", "movie").await;
     let many: Vec<String> = (1..=100).map(|n| format!("tmdb:{n}")).collect();
-    sqlx::query("UPDATE tivio.central_collection_folders SET include = $2 WHERE id = $1")
+    sqlx::query("UPDATE tivio.central_collection_rows SET include = $2 WHERE folder_id = $1")
         .bind(folder)
         .bind(&many)
         .execute(&ctx.pool)
@@ -946,11 +947,14 @@ async fn cards_are_folded_unless_they_matter() {
     ctx.done().await;
 }
 
-/// (title, kind, source, filters) of the folders of `collection`, in order.
+/// (title, kind, source, filters) of the folders of `collection` (kind,
+/// source and filters of their one row), in order.
 async fn folders_of(pool: &PgPool, collection: Uuid) -> Vec<(String, String, Value, Value)> {
     sqlx::query_as(
-        "SELECT title, kind, source, filters FROM tivio.central_collection_folders
-          WHERE collection_id = $1 ORDER BY position, id",
+        "SELECT f.title, r.kind, r.source, r.filters
+           FROM tivio.central_collection_folders AS f
+           JOIN tivio.central_collection_rows AS r ON r.folder_id = f.id
+          WHERE f.collection_id = $1 ORDER BY f.position, f.id",
     )
     .bind(collection)
     .fetch_all(pool)
@@ -1241,7 +1245,7 @@ async fn unreadable_folder_settings_are_never_overwritten() {
     let id = ctx.add_collection("Alpha").await;
     let folder = ctx.add_folder(id, "Filme", "movie").await;
     sqlx::query(
-        "UPDATE tivio.central_collection_folders SET filters = '{\"max_fks\": 12}' WHERE id = $1",
+        "UPDATE tivio.central_collection_rows SET filters = '{\"max_fks\": 12}' WHERE folder_id = $1",
     )
     .bind(folder)
     .execute(&ctx.pool)
@@ -1268,12 +1272,14 @@ async fn unreadable_folder_settings_are_never_overwritten() {
         "{location}"
     );
     assert_eq!(ctx.collection(id).await.0, "Beta");
-    let (title, filters): (String, Value) =
-        sqlx::query_as("SELECT title, filters FROM tivio.central_collection_folders WHERE id = $1")
-            .bind(folder)
-            .fetch_one(&ctx.pool)
-            .await
-            .unwrap();
+    let (title, filters): (String, Value) = sqlx::query_as(
+        "SELECT f.title, r.filters FROM tivio.central_collection_folders AS f
+               JOIN tivio.central_collection_rows AS r ON r.folder_id = f.id WHERE f.id = $1",
+    )
+    .bind(folder)
+    .fetch_one(&ctx.pool)
+    .await
+    .unwrap();
     assert_eq!((title.as_str(), filters), ("Filme", json!({"max_fks": 12})));
     let html = ctx.page_at(&location).await;
     assert!(html.contains("nicht lesbar"), "{html}");

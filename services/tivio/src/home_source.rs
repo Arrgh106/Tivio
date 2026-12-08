@@ -1,6 +1,7 @@
-//! Source and filters of a home-screen row or collection folder
-//! (`source` and `filters` of `tivio.catalog_rows` and
-//! `tivio.central_collection_folders`, migration 38).
+//! Source and filters of a home-screen row or collection row
+//! (`source` and `filters` of `tivio.catalog_rows`, migration 38, and
+//! `tivio.central_collection_rows`, migration 40; before it they were a
+//! collection folder's).
 //!
 //! A [`Source`] is either a TMDB template with its parameters (as before:
 //! a row's `template`/`params`, a folder's discover rule under the template

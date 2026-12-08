@@ -186,6 +186,15 @@ impl Source {
         }))
     }
 
+    /// The same source with `title` (a Tivio collection row's title, shown
+    /// by the apps above the row; `catalogSources` never carries it).
+    pub fn with_title(mut self, title: &str) -> Source {
+        if let Value::Object(map) = &mut self.0 {
+            map.insert("title".into(), json!(title));
+        }
+        self
+    }
+
     /// A TMDB feed, normalised like the dashboard saves it: networks are
     /// series, lists and movie collections are movies in their own order.
     pub fn tmdb(source_type: &str, id: Option<u64>, media: &str, title: &str) -> Source {
@@ -316,6 +325,16 @@ impl Folder {
         set_optional(&mut self.extra, "coverImageUrl", url);
     }
 
+    /// `tileColor` (`#RRGGBB`; empty when unset).
+    pub fn tile_color(&self) -> String {
+        text(&self.extra, "tileColor")
+    }
+
+    /// Sets `tileColor`; `None` or empty removes the field (never `null`).
+    pub fn set_tile_color(&mut self, color: Option<String>) {
+        set_optional(&mut self.extra, "tileColor", color);
+    }
+
     /// The tile shape as the dashboard reads it (`LANDSCAPE` when unknown).
     pub fn tile_shape(&self) -> &'static str {
         normalise_tile_shape(&text(&self.extra, "tileShape")).unwrap_or("LANDSCAPE")
@@ -377,6 +396,10 @@ impl Collection {
         } else {
             mode
         }
+    }
+
+    pub fn set_view_mode(&mut self, mode: &str) {
+        self.extra.insert("viewMode".into(), json!(mode));
     }
 
     pub fn pinned(&self) -> bool {
@@ -821,6 +844,31 @@ mod tests {
         assert_eq!(folder.extra["tileShape"], "poster");
         folder.set_tile_shape("SQUARE");
         assert_eq!(folder.extra["tileShape"], "SQUARE");
+    }
+
+    #[test]
+    fn tile_color_view_mode_and_row_title() {
+        let source = Source::addon("a", "movie", "c").with_title("Filme");
+        let mut folder = Folder::new("F", "LANDSCAPE", vec![source]);
+        let value = serde_json::to_value(&folder).unwrap();
+        assert_eq!(value["sources"][0]["title"], "Filme");
+        // catalogSources is the older form: no title.
+        assert_eq!(
+            value["catalogSources"],
+            json!([{"addonId": "a", "type": "movie", "catalogId": "c"}])
+        );
+        // Unset: the field is missing, never null.
+        assert!(!value.as_object().unwrap().contains_key("tileColor"));
+        folder.set_tile_color(Some("#E50914".to_owned()));
+        assert_eq!(folder.tile_color(), "#E50914");
+        folder.set_tile_color(None);
+        assert!(!folder.extra.contains_key("tileColor"));
+        folder.set_tile_color(Some(String::new()));
+        assert!(!folder.extra.contains_key("tileColor"));
+        let mut collection = Collection::new("C", vec![folder]);
+        assert_eq!(collection.view_mode(), "TABBED_GRID");
+        collection.set_view_mode("HOME");
+        assert_eq!(collection.view_mode(), "HOME");
     }
 
     #[test]

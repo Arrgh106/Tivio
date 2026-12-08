@@ -523,7 +523,7 @@ async fn stored_rows_and_folders_keep_their_source() {
         assert!(row.home_filters().unwrap().is_empty());
     }
 
-    // A folder written the old way (without source) reads its rule.
+    // A folder's row written the old way (without source) reads its rule.
     let mut tx = pool.begin().await.unwrap();
     let collection: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO tivio.central_collections (title) VALUES ('Startseite-Test') RETURNING id",
@@ -531,19 +531,27 @@ async fn stored_rows_and_folders_keep_their_source() {
     .fetch_one(&mut *tx)
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO tivio.central_collection_folders (collection_id, title, kind, rule)
-         VALUES ($1, 'Filme', 'movie', '{\"keywords\": [207317]}')",
+    let folder_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO tivio.central_collection_folders (collection_id, title)
+         VALUES ($1, 'Filme') RETURNING id",
     )
     .bind(collection)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO tivio.central_collection_rows (folder_id, title, kind, rule)
+         VALUES ($1, 'Filme', 'movie', '{\"keywords\": [207317]}')",
+    )
+    .bind(folder_id)
     .execute(&mut *tx)
     .await
     .unwrap();
-    let folder: tivio::central_collections::Folder = sqlx::query_as(
-        "SELECT id, collection_id, title, kind, rule, include, exclude, position, source, filters
-           FROM tivio.central_collection_folders WHERE collection_id = $1",
+    let folder: tivio::central_collections::Row = sqlx::query_as(
+        "SELECT id, folder_id, title, kind, rule, include, exclude, position, source, filters
+           FROM tivio.central_collection_rows WHERE folder_id = $1",
     )
-    .bind(collection)
+    .bind(folder_id)
     .fetch_one(&mut *tx)
     .await
     .unwrap();

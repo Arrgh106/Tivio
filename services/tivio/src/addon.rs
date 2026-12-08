@@ -309,7 +309,13 @@ async fn catalog(State(state): State<AppState>, params: axum::extract::RawPathPa
     let folder_id = id
         .strip_prefix(crate::central_collections::FOLDER_PREFIX)
         .and_then(|f| f.parse::<uuid::Uuid>().ok());
-    if (id != crate::catalog::SEARCH_ID && row_id.is_none() && folder_id.is_none())
+    let coll_row_id = id
+        .strip_prefix(crate::central_collections::ROW_PREFIX)
+        .and_then(|r| r.parse::<uuid::Uuid>().ok());
+    if (id != crate::catalog::SEARCH_ID
+        && row_id.is_none()
+        && folder_id.is_none()
+        && coll_row_id.is_none())
         || !serve_meta(&state).await
     {
         return Json(crate::catalog::empty()).into_response();
@@ -329,10 +335,19 @@ async fn catalog(State(state): State<AppState>, params: axum::extract::RawPathPa
     }
     let extra = crate::catalog::parse_extra(&extra);
     let lang = crate::tmdb_discover::central_language(&state).await;
-    if let Some(folder_id) = folder_id {
-        let folder = match crate::central_collections::active_folder(&state, folder_id, kind).await
-        {
-            Ok(Some(folder)) => folder,
+    // A folder's older catalog serves its first row.
+    let coll_row = match (folder_id, coll_row_id) {
+        (Some(folder_id), _) => {
+            Some(crate::central_collections::active_folder(&state, folder_id, kind).await)
+        }
+        (None, Some(coll_row_id)) => {
+            Some(crate::central_collections::active_row(&state, coll_row_id, kind).await)
+        }
+        (None, None) => None,
+    };
+    if let Some(found) = coll_row {
+        let coll_row = match found {
+            Ok(Some(row)) => row,
             Ok(None) => return Json(crate::catalog::empty()).into_response(),
             Err(_) => {
                 tracing::warn!(error = "database", "Add-on: Sammlungen nicht lesbar");
@@ -340,7 +355,7 @@ async fn catalog(State(state): State<AppState>, params: axum::extract::RawPathPa
             }
         };
         let skip = extra.get("skip").and_then(|s| s.parse().ok()).unwrap_or(0);
-        return Json(crate::central_collections::page(&state, &folder, skip, &lang).await)
+        return Json(crate::central_collections::page(&state, &coll_row, skip, &lang).await)
             .into_response();
     }
     if let Some(row_id) = row_id {

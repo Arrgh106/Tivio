@@ -297,16 +297,53 @@ async fn collection(
     .fetch_one(pool)
     .await
     .unwrap();
-    sqlx::query_scalar(
-        "INSERT INTO tivio.central_collection_folders
-             (collection_id, title, kind, rule, include, exclude)
-         VALUES ($1, $2, 'movie', $3, $4, $5) RETURNING id",
+    let folder: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO tivio.central_collection_folders (collection_id, title)
+         VALUES ($1, $2) RETURNING id",
     )
     .bind(id)
     .bind(format!("Ordner {title}"))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    add_row(
+        pool,
+        folder,
+        &format!("Ordner {title}"),
+        "movie",
+        rule,
+        include,
+        exclude,
+        0,
+    )
+    .await;
+    folder
+}
+
+/// A row of `folder` and its id.
+#[allow(clippy::too_many_arguments)]
+async fn add_row(
+    pool: &PgPool,
+    folder: uuid::Uuid,
+    title: &str,
+    kind: &str,
+    rule: Value,
+    include: &[&str],
+    exclude: &[&str],
+    position: i32,
+) -> uuid::Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO tivio.central_collection_rows
+             (folder_id, title, kind, rule, include, exclude, position)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+    )
+    .bind(folder)
+    .bind(title)
+    .bind(kind)
     .bind(rule)
     .bind(include.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
     .bind(exclude.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+    .bind(position)
     .fetch_one(pool)
     .await
     .unwrap()
@@ -689,5 +726,153 @@ async fn folder_looks_up_only_titles_it_can_keep() {
     // 300 titles, plus a few that may give way to the 2 excluded ones in
     // the last chunk (not the ~100 of a whole further chunk).
     assert!((302..=304).contains(&lookups), "{lookups}");
+    clear(&s.pool).await;
+}
+
+fn catalog_uri(s: &Setup, kind: &str, id: &str) -> String {
+    format!("/addon/{}/catalog/{kind}/{id}.json", s.key)
+}
+
+/// A folder with rows: each row is its own catalog `tivio-collrow-<row>`,
+/// the folder's older catalog `tivio-coll-<folder>` serves the first row,
+/// a folder without rows serves nothing, and a row id is never taken for a
+/// folder id (nor the other way round). The manifest lists both kinds.
+#[tokio::test]
+async fn rows_are_catalogs_and_the_folder_serves_the_first() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    mount_folder_tmdb(&tmdb).await;
+    let Some(s) = setup("rows_are_catalogs_and_the_folder_serves_the_first", &tmdb).await else {
+        return;
+    };
+    // The helper's folder has its row "Ordner Dienste" at position 0.
+    let folder = collection(&s.pool, "Dienste", None, json!({}), &["tt7000500"], &[]).await;
+    let first: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM tivio.central_collection_rows WHERE folder_id = $1")
+            .bind(folder)
+            .fetch_one(&s.pool)
+            .await
+            .unwrap();
+    let second = add_row(
+        &s.pool,
+        folder,
+        "Komödien",
+        "movie",
+        json!({"genres": [35]}),
+        &["tmdb:7000003"],
+        &[],
+        1,
+    )
+    .await;
+    let series = add_row(&s.pool, folder, "Serien", "series", json!({}), &[], &[], 2).await;
+    let collection: uuid::Uuid = sqlx::query_scalar(
+        "SELECT collection_id FROM tivio.central_collection_folders WHERE id = $1",
+    )
+    .bind(folder)
+    .fetch_one(&s.pool)
+    .await
+    .unwrap();
+    let empty: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO tivio.central_collection_folders (collection_id, title, position)
+         VALUES ($1, 'Leer', 1) RETURNING id",
+    )
+    .bind(collection)
+    .fetch_one(&s.pool)
+    .await
+    .unwrap();
+
+    // Each row is its own catalog.
+    let (status, first_page) = get(
+        &s.app,
+        catalog_uri(&s, "movie", &format!("tivio-collrow-{first}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids_of(&first_page)[0], "tt7000500");
+    assert_eq!(ids_of(&first_page).len(), 100);
+    let (_, second_page) = get(
+        &s.app,
+        catalog_uri(&s, "movie", &format!("tivio-collrow-{second}")),
+    )
+    .await;
+    assert_eq!(ids_of(&second_page)[0], "tt7000003");
+    assert!(!ids_of(&second_page).contains(&"tt7000500"));
+    // The folder's older catalog is its first row.
+    let (status, folder_page) = get(&s.app, folder_uri(&s, folder, "")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(folder_page, first_page);
+    // Paging works the same way for a row.
+    let (_, rest) = get(
+        &s.app,
+        format!(
+            "/addon/{}/catalog/movie/tivio-collrow-{first}/skip=100.json",
+            s.key
+        ),
+    )
+    .await;
+    let (_, folder_rest) = get(&s.app, folder_uri(&s, folder, "skip=100")).await;
+    assert_eq!(rest, folder_rest);
+
+    let none = json!({"metas": []});
+    // Another type than the row's: empty (a series row answers series).
+    let (_, page) = get(
+        &s.app,
+        catalog_uri(&s, "series", &format!("tivio-collrow-{first}")),
+    )
+    .await;
+    assert_eq!(page, none);
+    let (status, _) = get(
+        &s.app,
+        catalog_uri(&s, "series", &format!("tivio-collrow-{series}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // A folder without rows serves nothing.
+    let (status, page) = get(&s.app, folder_uri(&s, empty, "")).await;
+    assert_eq!((status, page), (StatusCode::OK, none.clone()));
+    // A row id is no folder id and a folder id no row id.
+    let (_, page) = get(
+        &s.app,
+        catalog_uri(&s, "movie", &format!("tivio-coll-{first}")),
+    )
+    .await;
+    assert_eq!(page, none);
+    let (_, page) = get(
+        &s.app,
+        catalog_uri(&s, "movie", &format!("tivio-collrow-{folder}")),
+    )
+    .await;
+    assert_eq!(page, none);
+    let (_, page) = get(
+        &s.app,
+        catalog_uri(
+            &s,
+            "movie",
+            &format!("tivio-collrow-{}", uuid::Uuid::new_v4()),
+        ),
+    )
+    .await;
+    assert_eq!(page, none);
+
+    // The manifest: the folder's catalog, then its rows; none for the empty
+    // folder.
+    let m = manifest(&s).await;
+    let coll: Vec<Value> = m["catalogs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["id"].as_str().unwrap().starts_with("tivio-coll"))
+        .cloned()
+        .collect();
+    let skip = json!([{"name": "skip"}]);
+    assert_eq!(
+        coll,
+        vec![
+            json!({"type": "movie", "id": format!("tivio-coll-{folder}"), "name": "Ordner Dienste", "extra": skip}),
+            json!({"type": "movie", "id": format!("tivio-collrow-{first}"), "name": "Ordner Dienste", "extra": skip}),
+            json!({"type": "movie", "id": format!("tivio-collrow-{second}"), "name": "Ordner Dienste – Komödien", "extra": skip}),
+            json!({"type": "series", "id": format!("tivio-collrow-{series}"), "name": "Ordner Dienste – Serien", "extra": skip}),
+        ]
+    );
     clear(&s.pool).await;
 }

@@ -20,7 +20,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tivio::AppState;
 use tivio::catalog::{self, CatalogRow};
-use tivio::central_collections::{self, Folder};
+use tivio::central_collections::{self, Row};
 use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, SourceType};
 use tivio::title_facts::{self, ManualRating};
 use tivio::tmdb_discover::Kind;
@@ -238,9 +238,9 @@ async fn unfiltered_rows_and_folders_are_unchanged() {
 
     // A folder: its rule, derived and as the stored copy.
     let rule = json!({"genres": [28], "sort": "popularity.desc"});
-    let mut folder = Folder {
+    let mut folder = Row {
         id: uuid::Uuid::new_v4(),
-        collection_id: uuid::Uuid::new_v4(),
+        folder_id: uuid::Uuid::new_v4(),
         title: "Ordner".to_owned(),
         kind: "movie".to_owned(),
         rule: rule.clone(),
@@ -1426,9 +1426,9 @@ async fn folder_filters_skip_included_titles_and_excludes_apply() {
     mount_no_imdb(&tmdb).await;
     // Rated 3, but included by Root.
     mount_movie(&tmdb, included, None, json!({"vote_average": 3.0})).await;
-    let folder = Folder {
+    let folder = Row {
         id: uuid::Uuid::new_v4(),
-        collection_id: uuid::Uuid::new_v4(),
+        folder_id: uuid::Uuid::new_v4(),
         title: "Ordner".to_owned(),
         kind: "movie".to_owned(),
         rule: json!({"genres": [28]}),

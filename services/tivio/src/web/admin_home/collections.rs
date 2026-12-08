@@ -49,7 +49,7 @@ use super::filter_form::{self, FilterView, Shape};
 use super::{COLLECTIONS_PATH, CheckedList, KindChoice, PreviewItem, Tab, check_list};
 use crate::AppState;
 use crate::catalog;
-use crate::central_collections::{self, Collection, Folder};
+use crate::central_collections;
 use crate::db;
 use crate::home_source::{Filters, Source};
 use crate::i18n::{Lang, Texts};
@@ -256,6 +256,88 @@ impl From<db::Error> for Fail {
 
 // --- Reading the stored state --------------------------------------------------
 
+/// A collection as this page edits it.
+#[derive(Debug, Clone)]
+struct Collection {
+    id: Uuid,
+    title: String,
+    backdrop_url: Option<String>,
+    window_start: Option<String>,
+    window_end: Option<String>,
+    enabled: bool,
+    folders: Vec<Folder>,
+}
+
+/// A folder as this page edits it: the folder with the values of its first
+/// row (`tivio.central_collection_rows`, migration 40), which this page
+/// reads and writes where the folder held them before. A folder without a
+/// row shows an empty movie rule; saving it gives it its row.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct Folder {
+    id: Uuid,
+    collection_id: Uuid,
+    title: String,
+    /// The first row; `None` for a folder without rows.
+    row_id: Option<Uuid>,
+    kind: String,
+    rule: Value,
+    include: Vec<String>,
+    exclude: Vec<String>,
+    source: Option<Value>,
+    filters: Value,
+}
+
+impl Folder {
+    /// The first row as [`central_collections`] serves it.
+    fn row(&self) -> central_collections::Row {
+        central_collections::Row {
+            id: self.row_id.unwrap_or(self.id),
+            folder_id: self.id,
+            title: self.title.clone(),
+            kind: self.kind.clone(),
+            rule: self.rule.clone(),
+            include: self.include.clone(),
+            exclude: self.exclude.clone(),
+            position: 0,
+            source: self.source.clone(),
+            filters: self.filters.clone(),
+        }
+    }
+
+    fn home_source(&self) -> Result<Source, serde_json::Error> {
+        self.row().home_source()
+    }
+
+    fn home_filters(&self) -> Result<Filters, serde_json::Error> {
+        self.row().home_filters()
+    }
+}
+
+/// The first row of `folder` (locked), created when the folder has none:
+/// an empty movie rule titled like the folder.
+async fn first_row(tx: &mut PgConnection, folder: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
+    let row: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM tivio.central_collection_rows WHERE folder_id = $1
+          ORDER BY position, id LIMIT 1 FOR UPDATE",
+    )
+    .bind(folder)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if row.is_some() {
+        return Ok(row);
+    }
+    sqlx::query_scalar(
+        "INSERT INTO tivio.central_collection_rows (folder_id, title, kind, rule, source)
+         SELECT id, title, 'movie', '{}'::jsonb, $2 FROM tivio.central_collection_folders
+          WHERE id = $1
+         RETURNING id",
+    )
+    .bind(folder)
+    .bind(Source::of_folder(&json!({})).to_json())
+    .fetch_optional(&mut *tx)
+    .await
+}
+
 type CollectionRow = (
     Uuid,
     String,
@@ -275,15 +357,23 @@ async fn load(db: &PgPool) -> Result<Vec<Collection>, sqlx::Error> {
     .fetch_all(db)
     .await?;
     let folders: Vec<Folder> = sqlx::query_as(
-        "SELECT id, collection_id, title, kind, rule, include, exclude, position, source, filters
-           FROM tivio.central_collection_folders ORDER BY position, id",
+        "SELECT f.id, f.collection_id, f.title, r.id AS row_id,
+                coalesce(r.kind, 'movie') AS kind, coalesce(r.rule, '{}'::jsonb) AS rule,
+                coalesce(r.include, '{}') AS include, coalesce(r.exclude, '{}') AS exclude,
+                r.source, coalesce(r.filters, '{}'::jsonb) AS filters
+           FROM tivio.central_collection_folders AS f
+           LEFT JOIN LATERAL (
+                SELECT * FROM tivio.central_collection_rows AS x
+                 WHERE x.folder_id = f.id ORDER BY x.position, x.id LIMIT 1
+           ) AS r ON true
+          ORDER BY f.position, f.id",
     )
     .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()
         .map(
-            |(id, title, backdrop_url, window_start, window_end, position, enabled)| Collection {
+            |(id, title, backdrop_url, window_start, window_end, _position, enabled)| Collection {
                 folders: folders
                     .iter()
                     .filter(|f| f.collection_id == id)
@@ -294,7 +384,6 @@ async fn load(db: &PgPool) -> Result<Vec<Collection>, sqlx::Error> {
                 backdrop_url,
                 window_start,
                 window_end,
-                position,
                 enabled,
             },
         )
@@ -1237,10 +1326,11 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
             }
             let preview_asked = view.preview == Some(fid);
             let preview = if preview_asked {
+                let row = f.row();
                 super::preview(
                     t,
                     f.kind == "mixed",
-                    central_collections::page_at(state, f, 0, &tmdb_lang, Instant::now()),
+                    central_collections::page_at(state, &row, 0, &tmdb_lang, Instant::now()),
                 )
                 .await
             } else {
@@ -1749,12 +1839,21 @@ async fn write(
             // Unreadable: left out in `read_edits`, never overwritten here.
             (None, Err(_)) => continue,
         };
+        sqlx::query("UPDATE tivio.central_collection_folders SET title = $2 WHERE id = $1")
+            .bind(edit.id)
+            .bind(&edit.title)
+            .execute(&mut *tx)
+            .await?;
+        // The values of the first row (its title follows the folder's).
+        let Some(row) = first_row(&mut tx, edit.id).await? else {
+            return Err(Fail::Refuse(t.ccoll_err_gone));
+        };
         sqlx::query(
-            "UPDATE tivio.central_collection_folders
+            "UPDATE tivio.central_collection_rows
                 SET title = $2, rule = $3, filters = $4, source = $5
               WHERE id = $1",
         )
-        .bind(edit.id)
+        .bind(row)
         .bind(&edit.title)
         .bind(&edit.rule)
         .bind(&filters)
@@ -1958,19 +2057,25 @@ async fn add_folder(
     let mut first = None;
     for (title, kind, source) in new {
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO tivio.central_collection_folders
-                    (collection_id, title, kind, rule, position, source, filters)
-             VALUES ($1, $2, $3, '{}'::jsonb,
+            "INSERT INTO tivio.central_collection_folders (collection_id, title, position)
+             VALUES ($1, $2,
                      (SELECT coalesce(max(position), 0) + 1
-                        FROM tivio.central_collection_folders WHERE collection_id = $1),
-                     $4, '{}'::jsonb)
+                        FROM tivio.central_collection_folders WHERE collection_id = $1))
              RETURNING id",
         )
         .bind(collection)
         .bind(&title)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO tivio.central_collection_rows (folder_id, title, kind, rule, source, filters)
+             VALUES ($1, $2, $3, '{}'::jsonb, $4, '{}'::jsonb)",
+        )
+        .bind(id)
+        .bind(&title)
         .bind(kind)
         .bind(source.to_json())
-        .fetch_one(&mut *tx)
+        .execute(&mut *tx)
         .await?;
         let mut details = json!({"collection": collection, "title": title, "kind": kind});
         if let Source::List { .. } = source {
@@ -2134,16 +2239,15 @@ async fn change_list(
     label: Option<String>,
     add: bool,
 ) -> Result<(), Fail> {
-    let row: Option<(Value, Vec<String>, Vec<String>)> = sqlx::query_as(
-        "SELECT rule, include, exclude FROM tivio.central_collection_folders
-          WHERE id = $1 FOR UPDATE",
-    )
-    .bind(folder)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((rule, mut include, mut exclude)) = row else {
+    let Some(row_id) = first_row(&mut *tx, folder).await? else {
         return Err(Fail::Refuse(t.ccoll_err_gone));
     };
+    let (rule, mut include, mut exclude): (Value, Vec<String>, Vec<String>) = sqlx::query_as(
+        "SELECT rule, include, exclude FROM tivio.central_collection_rows WHERE id = $1",
+    )
+    .bind(row_id)
+    .fetch_one(&mut *tx)
+    .await?;
     let mut rule = rule.as_object().cloned().unwrap_or_default();
     let mut labels: Map<String, Value> = rule
         .get("labels")
@@ -2203,10 +2307,10 @@ async fn change_list(
     }
     let rule = Value::Object(rule);
     sqlx::query(
-        "UPDATE tivio.central_collection_folders SET rule = $2, include = $3, exclude = $4
+        "UPDATE tivio.central_collection_rows SET rule = $2, include = $3, exclude = $4
           WHERE id = $1",
     )
-    .bind(folder)
+    .bind(row_id)
     .bind(&rule)
     .bind(&include)
     .bind(&exclude)

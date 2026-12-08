@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-39) against one database:
+# Checks the tivio schema (migrations 12-40) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -1713,7 +1713,8 @@ SQL
 ok "Katalog-Reihen"
 
 # 20. Sammlungen (migration 34): both tables exist, only tivio_app reaches
-# them, the checks hold and folders go with their collection.
+# them, the checks hold and folders go with their collection. (Since
+# migration 40 kind and rule are a row's, see 27.)
 psql_admin -q >/dev/null <<'SQL'
 BEGIN;
 DO $$
@@ -1754,11 +1755,11 @@ BEGIN
   INSERT INTO tivio.central_collections (title, window_start, window_end) VALUES ('Weihnachten', '12-01', '01-06')
     RETURNING id INTO v_id;
   BEGIN
-    INSERT INTO tivio.central_collection_folders (collection_id, title, kind, rule) VALUES (v_id, 'X', 'episode', '{}');
-    RAISE EXCEPTION 'FAIL folders accepted an unknown kind';
+    INSERT INTO tivio.central_collection_folders (collection_id, title) VALUES (v_id, ' ');
+    RAISE EXCEPTION 'FAIL folders accepted a blank title';
   EXCEPTION WHEN check_violation THEN NULL;
   END;
-  INSERT INTO tivio.central_collection_folders (collection_id, title, kind, rule) VALUES (v_id, 'Filme', 'movie', '{"keywords": [207317]}');
+  INSERT INTO tivio.central_collection_folders (collection_id, title) VALUES (v_id, 'Filme');
   DELETE FROM tivio.central_collections WHERE id = v_id;
   IF EXISTS (SELECT 1 FROM tivio.central_collection_folders WHERE collection_id = v_id) THEN
     RAISE EXCEPTION 'FAIL folders survived their collection';
@@ -2449,12 +2450,33 @@ ok "Klarer Schnitt Tivio statt Nuvio (migration 37)"
 #     a folder without source (written by an older service) get the source
 #     of their template/params resp. rule and no filters, a stored list
 #     source stays, and a further run changes nothing.
+# The folders as before migration 40 (with the values that are a row's
+# since then), so migrations 38 and 39 can run again below.
+FOLDERS_BEFORE_40=$(cat <<'SQL'
+ALTER TABLE tivio.central_collection_folders
+    ADD COLUMN kind text NOT NULL DEFAULT 'movie'
+        CONSTRAINT central_collection_folders_kind_check CHECK (kind IN ('movie', 'series', 'mixed')),
+    ADD COLUMN rule jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(rule) = 'object'),
+    ADD COLUMN include text[] NOT NULL DEFAULT '{}',
+    ADD COLUMN exclude text[] NOT NULL DEFAULT '{}',
+    ADD COLUMN source jsonb
+        CONSTRAINT central_collection_folders_source_check CHECK (
+            source IS NULL OR (jsonb_typeof(source) = 'object' AND source->>'type' IN ('tmdb', 'list'))),
+    ADD COLUMN filters jsonb NOT NULL DEFAULT '{}'::jsonb
+        CONSTRAINT central_collection_folders_filters_check CHECK (jsonb_typeof(filters) = 'object');
+ALTER TABLE tivio.central_collection_folders ALTER COLUMN kind DROP DEFAULT, ALTER COLUMN rule DROP DEFAULT;
+SQL
+)
+
 MIGRATION_38="$ROOT/database/migrations/00000000000038_startseite.sql"
 migration_38_body() { sed -e '/^BEGIN;$/d' -e '/^COMMIT;$/d' "$MIGRATION_38"; }
 {
 cat <<'SQL'
 BEGIN;
 SET LOCAL client_min_messages = warning;
+SQL
+echo "$FOLDERS_BEFORE_40"
+cat <<'SQL'
 DO $$
 DECLARE
   v_priv text;
@@ -2649,6 +2671,9 @@ migration_39_body() { sed -e '/^BEGIN;$/d' -e '/^COMMIT;$/d' "$MIGRATION_39"; }
 cat <<'SQL'
 BEGIN;
 SET LOCAL client_min_messages = warning;
+SQL
+echo "$FOLDERS_BEFORE_40"
+cat <<'SQL'
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM tivio_migrations.schema_migrations WHERE version = '00000000000039') THEN
@@ -2762,5 +2787,224 @@ ROLLBACK;
 SQL
 } | psql_admin -q >/dev/null || fail "Land und Sprache (migration 39)"
 ok "Land und Sprache (migration 39)"
+
+# 27. Sammlungen als eigene Startseiten (migration 40): collections have a
+#     view mode (TABBED_GRID or HOME), folders a tile (https picture up to
+#     2000 characters, POSTER or LANDSCAPE, #RRGGBB color) and no longer
+#     kind, rule, source, filters, include, exclude: those are the rows'
+#     (tivio.central_collection_rows, only tivio_app reaches it, the checks
+#     hold, rows go with their folder, a folder may have none). Then,
+#     inside a rolled-back transaction, the tables are put back as before
+#     migration 40 and it runs: every folder becomes exactly one row with
+#     its title and values, the new columns get their defaults; a further
+#     run changes nothing, and neither does one with the old columns back
+#     (a folder that has a row gets no further one).
+MIGRATION_40="$ROOT/database/migrations/00000000000040_sammlungen_startseiten.sql"
+migration_40_body() { sed -e '/^BEGIN;$/d' -e '/^COMMIT;$/d' "$MIGRATION_40"; }
+{
+cat <<'SQL'
+BEGIN;
+SET LOCAL client_min_messages = warning;
+DO $$
+DECLARE
+  v_priv text;
+  v_id uuid;
+  v_folder uuid;
+  v_bad text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM tivio_migrations.schema_migrations WHERE version = '00000000000040') THEN
+    RAISE EXCEPTION 'FAIL migration 40 not recorded';
+  END IF;
+  FOREACH v_priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] LOOP
+    IF NOT has_table_privilege('tivio_app', 'tivio.central_collection_rows', v_priv) THEN
+      RAISE EXCEPTION 'FAIL tivio_app lacks % on tivio.central_collection_rows', v_priv;
+    END IF;
+  END LOOP;
+  IF has_table_privilege('anon', 'tivio.central_collection_rows', 'SELECT')
+     OR has_table_privilege('authenticated', 'tivio.central_collection_rows', 'SELECT') THEN
+    RAISE EXCEPTION 'FAIL anon or authenticated may read tivio.central_collection_rows';
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'tivio' AND table_name = 'central_collection_folders'
+                AND column_name IN ('kind', 'rule', 'source', 'filters', 'include', 'exclude')) THEN
+    RAISE EXCEPTION 'FAIL central_collection_folders still has row columns';
+  END IF;
+  INSERT INTO tivio.central_collections (title) VALUES ('M40') RETURNING id INTO v_id;
+  IF (SELECT view_mode FROM tivio.central_collections WHERE id = v_id) <> 'TABBED_GRID' THEN
+    RAISE EXCEPTION 'FAIL view_mode is not TABBED_GRID by default';
+  END IF;
+  UPDATE tivio.central_collections SET view_mode = 'HOME' WHERE id = v_id;
+  BEGIN
+    UPDATE tivio.central_collections SET view_mode = 'GRID' WHERE id = v_id;
+    RAISE EXCEPTION 'FAIL central_collections accepted the view mode GRID';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  INSERT INTO tivio.central_collection_folders (collection_id, title) VALUES (v_id, 'Netflix')
+    RETURNING id INTO v_folder;
+  IF (SELECT tile_shape || coalesce(cover_url, '-') || coalesce(tile_color, '-')
+        FROM tivio.central_collection_folders WHERE id = v_folder) <> 'POSTER--' THEN
+    RAISE EXCEPTION 'FAIL folder tile defaults are not POSTER without picture and color';
+  END IF;
+  UPDATE tivio.central_collection_folders
+     SET cover_url = 'https://image.tmdb.org/t/p/original/x.png', tile_color = '#e50914', tile_shape = 'LANDSCAPE'
+   WHERE id = v_folder;
+  FOREACH v_bad IN ARRAY ARRAY['http://img.example/x.png', '/x.png', 'https://', 'https://a b',
+                               'https://img.example/' || repeat('x', 2000)] LOOP
+    BEGIN
+      UPDATE tivio.central_collection_folders SET cover_url = v_bad WHERE id = v_folder;
+      RAISE EXCEPTION 'FAIL folders accepted the picture %', left(v_bad, 40);
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+  END LOOP;
+  FOREACH v_bad IN ARRAY ARRAY['E50914', '#E5091', '#E50914FF', '#G50914', 'red'] LOOP
+    BEGIN
+      UPDATE tivio.central_collection_folders SET tile_color = v_bad WHERE id = v_folder;
+      RAISE EXCEPTION 'FAIL folders accepted the color %', v_bad;
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+  END LOOP;
+  BEGIN
+    UPDATE tivio.central_collection_folders SET tile_shape = 'SQUARE' WHERE id = v_folder;
+    RAISE EXCEPTION 'FAIL folders accepted the shape SQUARE';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  INSERT INTO tivio.central_collection_rows (folder_id, title, kind) VALUES (v_folder, 'Filme', 'movie');
+  INSERT INTO tivio.central_collection_rows (folder_id, title, kind, position, source)
+  VALUES (v_folder, 'Gemischt', 'mixed', 1,
+          '{"type": "list", "provider": "trakt", "id": "u/x", "url": "https://trakt.tv/users/u/lists/x", "name": "X"}');
+  BEGIN
+    INSERT INTO tivio.central_collection_rows (folder_id, title, kind) VALUES (v_folder, 'X', 'episode');
+    RAISE EXCEPTION 'FAIL rows accepted an unknown kind';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.central_collection_rows (folder_id, title, kind) VALUES (v_folder, ' ', 'movie');
+    RAISE EXCEPTION 'FAIL rows accepted a blank title';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.central_collection_rows (folder_id, title, kind) VALUES (v_folder, repeat('x', 101), 'movie');
+    RAISE EXCEPTION 'FAIL rows accepted a title of 101 characters';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.central_collection_rows (folder_id, title, kind, source) VALUES (v_folder, 'X', 'movie', '{"type": "addon"}');
+    RAISE EXCEPTION 'FAIL rows accepted an unknown source type';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.central_collection_rows (folder_id, title, kind, filters) VALUES (v_folder, 'X', 'movie', '"x"');
+    RAISE EXCEPTION 'FAIL rows accepted non-object filters';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.central_collection_rows (folder_id, title, kind, rule) VALUES (v_folder, 'X', 'movie', '[]');
+    RAISE EXCEPTION 'FAIL rows accepted a non-object rule';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.central_collection_rows (folder_id, title, kind) VALUES (gen_random_uuid(), 'X', 'movie');
+    RAISE EXCEPTION 'FAIL rows accepted an unknown folder';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+  -- A folder without rows is fine.
+  INSERT INTO tivio.central_collection_folders (collection_id, title) VALUES (v_id, 'Leer');
+  DELETE FROM tivio.central_collection_folders WHERE id = v_folder;
+  IF EXISTS (SELECT 1 FROM tivio.central_collection_rows WHERE folder_id = v_folder) THEN
+    RAISE EXCEPTION 'FAIL rows survived their folder';
+  END IF;
+END $$;
+
+-- The tables as before migration 40, with two folders.
+DELETE FROM tivio.central_collections;
+DROP TABLE tivio.central_collection_rows;
+ALTER TABLE tivio.central_collections DROP COLUMN view_mode;
+ALTER TABLE tivio.central_collection_folders
+    DROP COLUMN cover_url, DROP COLUMN tile_shape, DROP COLUMN tile_color;
+SQL
+echo "$FOLDERS_BEFORE_40"
+cat <<'SQL'
+INSERT INTO tivio.central_collections (title) VALUES ('M40');
+INSERT INTO tivio.central_collection_folders
+       (collection_id, title, kind, rule, include, exclude, position, source, filters)
+SELECT id, 'Weihnachtsfilme', 'movie', '{"keywords": [207317], "sort": "popularity.desc"}',
+       '{tt0099785,tmdb:771}', '{tt0104431}', 3,
+       '{"type": "tmdb", "template": "discover", "params": {"keywords": [207317], "sort": "popularity.desc"}}',
+       '{"min_rating": 6.5}'
+  FROM tivio.central_collections WHERE title = 'M40';
+INSERT INTO tivio.central_collection_folders (collection_id, title, kind, rule, position, source)
+SELECT id, 'Liste', 'mixed', '{}', 4,
+       '{"type": "list", "provider": "trakt", "id": "u/x", "url": "https://trakt.tv/users/u/lists/x", "name": "X"}'
+  FROM tivio.central_collections WHERE title = 'M40';
+SQL
+migration_40_body
+cat <<'SQL'
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM tivio.central_collection_rows) <> 2
+     OR EXISTS (SELECT 1 FROM tivio.central_collection_folders AS f
+                 WHERE (SELECT count(*) FROM tivio.central_collection_rows AS r WHERE r.folder_id = f.id) <> 1) THEN
+    RAISE EXCEPTION 'FAIL migration 40 did not make exactly one row per folder';
+  END IF;
+  IF (SELECT jsonb_agg(jsonb_build_array(f.title, r.title, r.kind, r.rule, r.include, r.exclude, r.position, r.source, r.filters)
+                       ORDER BY f.position)
+        FROM tivio.central_collection_folders AS f
+        JOIN tivio.central_collection_rows AS r ON r.folder_id = f.id)
+     IS DISTINCT FROM jsonb_build_array(
+       jsonb_build_array('Weihnachtsfilme', 'Weihnachtsfilme', 'movie',
+         '{"keywords": [207317], "sort": "popularity.desc"}'::jsonb,
+         '["tt0099785", "tmdb:771"]'::jsonb, '["tt0104431"]'::jsonb, 0,
+         '{"type": "tmdb", "template": "discover", "params": {"keywords": [207317], "sort": "popularity.desc"}}'::jsonb,
+         '{"min_rating": 6.5}'::jsonb),
+       jsonb_build_array('Liste', 'Liste', 'mixed', '{}'::jsonb, '[]'::jsonb, '[]'::jsonb, 0,
+         '{"type": "list", "provider": "trakt", "id": "u/x", "url": "https://trakt.tv/users/u/lists/x", "name": "X"}'::jsonb,
+         '{}'::jsonb)) THEN
+    RAISE EXCEPTION 'FAIL migration 40 made the rows %',
+      (SELECT jsonb_agg(to_jsonb(r)) FROM tivio.central_collection_rows AS r);
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'tivio' AND table_name = 'central_collection_folders'
+                AND column_name IN ('kind', 'rule', 'source', 'filters', 'include', 'exclude')) THEN
+    RAISE EXCEPTION 'FAIL migration 40 kept row columns on the folders';
+  END IF;
+  IF EXISTS (SELECT 1 FROM tivio.central_collections WHERE view_mode <> 'TABBED_GRID')
+     OR EXISTS (SELECT 1 FROM tivio.central_collection_folders
+                 WHERE tile_shape <> 'POSTER' OR cover_url IS NOT NULL OR tile_color IS NOT NULL) THEN
+    RAISE EXCEPTION 'FAIL migration 40 set other defaults';
+  END IF;
+END $$;
+CREATE TEMP TABLE m40 (state jsonb) ON COMMIT DROP;
+INSERT INTO m40 SELECT jsonb_build_array(
+  (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM tivio.central_collection_rows AS r),
+  (SELECT jsonb_agg(to_jsonb(f) ORDER BY f.id) FROM tivio.central_collection_folders AS f),
+  (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM tivio.central_collections AS c));
+SQL
+migration_40_body
+cat <<'SQL'
+DO $$
+BEGIN
+  IF jsonb_build_array(
+       (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM tivio.central_collection_rows AS r),
+       (SELECT jsonb_agg(to_jsonb(f) ORDER BY f.id) FROM tivio.central_collection_folders AS f),
+       (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM tivio.central_collections AS c))
+     IS DISTINCT FROM (SELECT state FROM m40) THEN
+    RAISE EXCEPTION 'FAIL migration 40 changed something on a further run';
+  END IF;
+END $$;
+SQL
+echo "$FOLDERS_BEFORE_40"
+migration_40_body
+cat <<'SQL'
+DO $$
+BEGIN
+  IF (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM tivio.central_collection_rows AS r)
+     IS DISTINCT FROM (SELECT state->0 FROM m40) THEN
+    RAISE EXCEPTION 'FAIL migration 40 gave a folder with a row a further one';
+  END IF;
+END $$;
+ROLLBACK;
+SQL
+} | psql_admin -q >/dev/null || fail "Sammlungen als eigene Startseiten (migration 40)"
+ok "Sammlungen als eigene Startseiten (migration 40)"
 
 echo "tivio schema checks passed"

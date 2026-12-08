@@ -1,14 +1,18 @@
 //! Seasonal collections (`tivio.central_collections`): a titled group of
 //! folders that is active inside a yearly window (`MM-DD`, inclusive, may
-//! span the year change; no window = always). Each folder of an active
-//! collection is one catalog of the add-on manifest (`tivio-coll-<folder
-//! id>`), served only while Root's switch "Infos liefern" is on.
+//! span the year change; no window = always). A folder has a tile (picture,
+//! shape, color) and rows (`tivio.central_collection_rows`, migration 40);
+//! each row of an active collection is one catalog of the add-on manifest
+//! (`tivio-collrow-<row id>`), served only while Root's switch "Infos
+//! liefern" is on. The older folder catalog `tivio-coll-<folder id>` stays
+//! and serves the folder's first row (for app versions that know no rows);
+//! a folder without rows serves nothing.
 //!
-//! A folder page is built from the folder's source (its rule, a TMDB
-//! discover query stored as JSON, or a list kept elsewhere) and two lists of
+//! A row page is built from the row's source (its rule, a TMDB discover
+//! query stored as JSON, or a list kept elsewhere) and two lists of
 //! Stremio ids: `include` titles come first, in their order; the source's
 //! titles follow without the `exclude` titles and without anything already
-//! listed. The folder's filters apply to the source's titles only, never to
+//! listed. The row's filters apply to the source's titles only, never to
 //! the included ones. The rule's pages and the last good
 //! state use the cache of [`crate::catalog`] (3 h, last good 7 days); a TMDB
 //! failure gives `{"metas": []}`, never an error status.
@@ -33,8 +37,15 @@ use crate::db::Error;
 use crate::home_source;
 use crate::tmdb_discover::{self as discover, DiscoverQuery, Item, Kind, Source, TmdbError};
 
-/// The first part of a folder's catalog id.
+/// The first part of a folder's catalog id (serves the folder's first row).
 pub const FOLDER_PREFIX: &str = "tivio-coll-";
+/// The first part of a row's catalog id. Not a [`FOLDER_PREFIX`] id:
+/// `"tivio-collrow-…".strip_prefix(FOLDER_PREFIX)` is `None`.
+pub const ROW_PREFIX: &str = "tivio-collrow-";
+/// `view_mode` of a collection whose folders open as home pages of their own.
+pub const VIEW_HOME: &str = "HOME";
+/// `view_mode` of a collection as the apps showed it so far.
+pub const VIEW_TABBED_GRID: &str = "TABBED_GRID";
 /// The first part of the ids of the collections and folders Tivio delivers
 /// into the profiles (`tivio-<id>`).
 pub const MANAGED_PREFIX: &str = "tivio-";
@@ -51,14 +62,48 @@ pub struct Collection {
     pub window_end: Option<String>,
     pub position: i32,
     pub enabled: bool,
+    /// `viewMode` of the delivered collection: [`VIEW_TABBED_GRID`] or
+    /// [`VIEW_HOME`].
+    pub view_mode: String,
     pub folders: Vec<Folder>,
 }
 
-/// One folder (`tivio.central_collection_folders`).
+/// One folder (`tivio.central_collection_folders`) with its rows in
+/// `position` order.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Folder {
     pub id: Uuid,
     pub collection_id: Uuid,
+    pub title: String,
+    pub position: i32,
+    /// `coverImageUrl`: an absolute https address, `None` = no picture.
+    pub cover_url: Option<String>,
+    /// `tileShape`: `POSTER` or `LANDSCAPE`.
+    pub tile_shape: String,
+    /// `tileColor`: `#RRGGBB`, `None` = no color.
+    pub tile_color: Option<String>,
+    #[sqlx(skip)]
+    pub rows: Vec<Row>,
+}
+
+impl Folder {
+    /// The folder's older catalog id in the manifest (serves
+    /// [`Folder::first_row`]).
+    pub fn catalog_id(&self) -> String {
+        format!("{FOLDER_PREFIX}{}", self.id)
+    }
+
+    /// The row the folder's catalog serves: the first one.
+    pub fn first_row(&self) -> Option<&Row> {
+        self.rows.first()
+    }
+}
+
+/// One row of a folder (`tivio.central_collection_rows`): one catalog.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct Row {
+    pub id: Uuid,
+    pub folder_id: Uuid,
     pub title: String,
     /// `movie`, `series` or `mixed` (a list's movies and series).
     pub kind: String,
@@ -74,22 +119,28 @@ pub struct Folder {
     pub filters: Value,
 }
 
-impl Folder {
+impl Row {
     fn kind(&self) -> Option<RowKind> {
         RowKind::parse(&self.kind)
     }
 
-    /// The `type` of the folder's catalog (a mixed folder's is `movie`).
-    fn catalog_type(&self) -> Option<&'static str> {
+    /// The `type` of the row's catalog (a mixed row's is `movie`).
+    pub fn catalog_type(&self) -> Option<&'static str> {
         self.kind().map(RowKind::catalog_type)
     }
 
-    /// The folder's catalog id in the manifest.
+    /// The row's catalog id in the manifest.
     pub fn catalog_id(&self) -> String {
-        format!("{FOLDER_PREFIX}{}", self.id)
+        format!("{ROW_PREFIX}{}", self.id)
     }
 
-    /// The folder's source: a list when one is stored; else the TMDB source
+    /// Whether the row's catalog answers `kind` (a mixed row answers
+    /// either).
+    fn serves(&self, kind: Kind) -> bool {
+        self.kind().is_some_and(|k| k.serves(kind))
+    }
+
+    /// The row's source: a list when one is stored; else the TMDB source
     /// of `rule`, which stays authoritative for TMDB folders (Root's page
     /// writes it, a stored TMDB source is only its copy). An unreadable
     /// stored source is an error.
@@ -101,7 +152,7 @@ impl Folder {
         }
     }
 
-    /// The folder's filters (`{}` = none); they apply to the source's titles
+    /// The row's filters (`{}` = none); they apply to the source's titles
     /// only, never to the included ones. Unreadable stored filters are an
     /// error, never "no filters".
     pub fn home_filters(&self) -> Result<home_source::Filters, serde_json::Error> {
@@ -118,6 +169,7 @@ struct CollectionRow {
     window_end: Option<String>,
     position: i32,
     enabled: bool,
+    view_mode: String,
 }
 
 /// Whether `text` is a real day of the yearly window (`MM-DD`; 29 February
@@ -172,10 +224,10 @@ pub fn today(state: &AppState) -> Date {
 }
 
 /// The enabled collections whose window contains `today`, in `position`
-/// order, with their folders in `position` order.
+/// order, with their folders and the folders' rows in `position` order.
 pub async fn active(db: &PgPool, today: Date) -> Result<Vec<Collection>, sqlx::Error> {
     let collections: Vec<CollectionRow> = sqlx::query_as(
-        "SELECT id, title, backdrop_url, window_start, window_end, position, enabled
+        "SELECT id, title, backdrop_url, window_start, window_end, position, enabled, view_mode
            FROM tivio.central_collections WHERE enabled ORDER BY position, id",
     )
     .fetch_all(db)
@@ -185,14 +237,7 @@ pub async fn active(db: &PgPool, today: Date) -> Result<Vec<Collection>, sqlx::E
         .filter(|c| in_window(c.window_start.as_deref(), c.window_end.as_deref(), today))
         .collect();
     let ids: Vec<Uuid> = active.iter().map(|c| c.id).collect();
-    let folders: Vec<Folder> = sqlx::query_as(
-        "SELECT id, collection_id, title, kind, rule, include, exclude, position, source, filters
-           FROM tivio.central_collection_folders
-          WHERE collection_id = ANY($1) ORDER BY position, id",
-    )
-    .bind(&ids)
-    .fetch_all(db)
-    .await?;
+    let folders = folders_of(db, &ids).await?;
     Ok(active
         .into_iter()
         .map(|c| Collection {
@@ -208,12 +253,45 @@ pub async fn active(db: &PgPool, today: Date) -> Result<Vec<Collection>, sqlx::E
             window_end: c.window_end,
             position: c.position,
             enabled: c.enabled,
+            view_mode: c.view_mode,
         })
         .collect())
 }
 
-/// The manifest entries of the folders of the active collections (type of
-/// the folder, name = folder title, only `skip`).
+/// The folders of the collections `ids` with their rows, each in
+/// `position` order.
+pub async fn folders_of(db: &PgPool, ids: &[Uuid]) -> Result<Vec<Folder>, sqlx::Error> {
+    let mut folders: Vec<Folder> = sqlx::query_as(
+        "SELECT id, collection_id, title, position, cover_url, tile_shape, tile_color
+           FROM tivio.central_collection_folders
+          WHERE collection_id = ANY($1) ORDER BY position, id",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    let folder_ids: Vec<Uuid> = folders.iter().map(|f| f.id).collect();
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT id, folder_id, title, kind, rule, include, exclude, position, source, filters
+           FROM tivio.central_collection_rows
+          WHERE folder_id = ANY($1) ORDER BY position, id",
+    )
+    .bind(&folder_ids)
+    .fetch_all(db)
+    .await?;
+    for folder in &mut folders {
+        folder.rows = rows
+            .iter()
+            .filter(|r| r.folder_id == folder.id)
+            .cloned()
+            .collect();
+    }
+    Ok(folders)
+}
+
+/// The manifest entries of the active collections, only `skip`: per folder
+/// its older catalog (type of the first row, name = folder title; none
+/// without a row), then one per row (type of the row, name = row title,
+/// with the folder title before it when the two differ).
 pub async fn manifest_catalogs(state: &AppState) -> Vec<Value> {
     let collections = match active(&state.db, today(state)).await {
         Ok(collections) => collections,
@@ -222,39 +300,73 @@ pub async fn manifest_catalogs(state: &AppState) -> Vec<Value> {
             return Vec::new();
         }
     };
-    collections
-        .iter()
-        .flat_map(|c| &c.folders)
-        .filter_map(|f| Some((f, f.catalog_type()?)))
-        .map(|(f, kind)| {
-            json!({
-                "type": kind,
-                "id": f.catalog_id(),
-                "name": f.title,
-                "extra": [{"name": "skip"}],
-            })
+    let entry = |kind: &str, id: String, name: &str| {
+        json!({
+            "type": kind,
+            "id": id,
+            "name": name,
+            "extra": [{"name": "skip"}],
         })
-        .collect()
+    };
+    let mut catalogs = Vec::new();
+    for folder in collections.iter().flat_map(|c| &c.folders) {
+        if let Some(kind) = folder.first_row().and_then(Row::catalog_type) {
+            catalogs.push(entry(kind, folder.catalog_id(), &folder.title));
+        }
+        for row in &folder.rows {
+            let Some(kind) = row.catalog_type() else {
+                continue;
+            };
+            let name = if row.title == folder.title {
+                row.title.clone()
+            } else {
+                format!("{} – {}", folder.title, row.title)
+            };
+            catalogs.push(entry(kind, row.catalog_id(), &name));
+        }
+    }
+    catalogs
 }
 
-/// The folder `id` of an active collection, when it serves `kind` (a mixed
-/// folder serves either).
+/// The first row of the folder `id` of an active collection, when it
+/// serves `kind` (a mixed row serves either): what `tivio-coll-<id>`
+/// serves. `None` also for a folder without rows.
 pub async fn active_folder(
     state: &AppState,
     id: Uuid,
     kind: Kind,
-) -> Result<Option<Folder>, sqlx::Error> {
+) -> Result<Option<Row>, sqlx::Error> {
     Ok(active(&state.db, today(state))
         .await?
         .into_iter()
         .flat_map(|c| c.folders)
-        .find(|f| f.id == id && f.kind().is_some_and(|k| k.serves(kind))))
+        .find(|f| f.id == id)
+        .and_then(|f| f.rows.into_iter().next())
+        .filter(|r| r.serves(kind)))
+}
+
+/// The row `id` of a folder of an active collection, when it serves `kind`
+/// (a mixed row serves either): what `tivio-collrow-<id>` serves.
+pub async fn active_row(
+    state: &AppState,
+    id: Uuid,
+    kind: Kind,
+) -> Result<Option<Row>, sqlx::Error> {
+    Ok(active(&state.db, today(state))
+        .await?
+        .into_iter()
+        .flat_map(|c| c.folders)
+        .flat_map(|f| f.rows)
+        .find(|r| r.id == id && r.serves(kind)))
 }
 
 /// The profile entries for `collections` in the shape of
-/// [`crate::collections_model`]: ids `tivio-<id>`, poster tiles, each
-/// folder with its catalog of the Tivio add-on as its one source. Folders of
-/// an unknown kind are left out, and so are collections without folders.
+/// [`crate::collections_model`]: ids `tivio-<id>`, the collection's
+/// `viewMode`, each folder with its tile (`tileShape`; `coverImageUrl` and
+/// `tileColor` only when set, never `null`) and one source per row, in
+/// order: the row's catalog of the Tivio add-on with the row's `title`
+/// (`catalogSources` the same without `title`). Rows of an unknown kind are
+/// left out, so are folders without rows and collections without folders.
 pub fn managed_entries(collections: &[Collection]) -> Value {
     let entries: Vec<model::Collection> = collections
         .iter()
@@ -262,13 +374,25 @@ pub fn managed_entries(collections: &[Collection]) -> Value {
             let folders: Vec<model::Folder> = c
                 .folders
                 .iter()
-                .filter_map(|f| Some((f, f.catalog_type()?)))
-                .map(|(f, kind)| {
-                    let source =
-                        model::Source::addon(crate::addon::ADDON_ID, kind, &f.catalog_id());
-                    let mut folder = model::Folder::new(&f.title, "POSTER", vec![source]);
+                .filter_map(|f| {
+                    let sources: Vec<model::Source> = f
+                        .rows
+                        .iter()
+                        .filter_map(|r| {
+                            let kind = r.catalog_type()?;
+                            let source =
+                                model::Source::addon(crate::addon::ADDON_ID, kind, &r.catalog_id());
+                            Some(source.with_title(&r.title))
+                        })
+                        .collect();
+                    if sources.is_empty() {
+                        return None;
+                    }
+                    let mut folder = model::Folder::new(&f.title, &f.tile_shape, sources);
                     folder.id = format!("{MANAGED_PREFIX}{}", f.id);
-                    folder
+                    folder.set_cover(f.cover_url.clone());
+                    folder.set_tile_color(f.tile_color.clone());
+                    Some(folder)
                 })
                 .collect();
             if folders.is_empty() {
@@ -277,6 +401,7 @@ pub fn managed_entries(collections: &[Collection]) -> Value {
             let mut entry = model::Collection::new(&c.title, folders);
             entry.id = format!("{MANAGED_PREFIX}{}", c.id);
             entry.set_backdrop(c.backdrop_url.clone());
+            entry.set_view_mode(&c.view_mode);
             Some(entry)
         })
         .collect();
@@ -365,8 +490,8 @@ pub async fn deliver_now(state: &AppState) -> Result<u32, Error> {
     deliver(&state.db, today(state)).await
 }
 
-/// Drops the cached pages of a folder (also the last good ones): called
-/// when Root changes or deletes the folder.
+/// Drops the cached pages of every row of a folder (also the last good
+/// ones): called when Root changes or deletes the folder or one of its rows.
 pub fn forget_folder(id: Uuid) {
     catalog::forget_row(&cache_name(id));
 }
@@ -413,46 +538,40 @@ pub fn query_of(rule: &Value) -> DiscoverQuery {
     }
 }
 
-/// Titles of a whole folder: the included ones, then the rule's result.
+/// Titles of a whole row: the included ones, then the rule's result.
 const MAX_TITLES: usize = 300;
-/// Included titles taken into account (the rest is ignored; saving a folder
+/// Included titles taken into account (the rest is ignored; saving a row
 /// refuses more).
 const MAX_INCLUDE: usize = 100;
 
-/// One page (100 titles, from `skip`) of a folder as `{"metas": [...]}`.
-/// The folder is one ordered list (see [`page_at`]); `skip` counts into it,
+/// One page (100 titles, from `skip`) of a row as `{"metas": [...]}`.
+/// The row is one ordered list (see [`page_at`]); `skip` counts into it,
 /// so a page is exactly `[skip, skip + 100)`, empty past the end.
-pub async fn page(state: &AppState, folder: &Folder, skip: u32, lang: &str) -> Value {
-    page_at(state, folder, skip, lang, Instant::now()).await
+pub async fn page(state: &AppState, row: &Row, skip: u32, lang: &str) -> Value {
+    page_at(state, row, skip, lang, Instant::now()).await
 }
 
-/// [`page`] at the time `now`. The folder is at most [`MAX_TITLES`] titles:
+/// [`page`] at the time `now`. The row is at most [`MAX_TITLES`] titles:
 /// the included ones in their order, then the source's titles (passing the
-/// folder's filters, at most `limit` of them) without excluded titles and
+/// row's filters, at most `limit` of them) without excluded titles and
 /// without duplicates, built lazily and kept as described in
 /// [`crate::catalog_list`] (an included title that cannot be looked up
 /// fails the build: the last list is served, else the empty one). A source
 /// or filters that cannot be read, and filters no title can pass, leave
 /// the included titles only.
-pub async fn page_at(
-    state: &AppState,
-    folder: &Folder,
-    skip: u32,
-    lang: &str,
-    now: Instant,
-) -> Value {
-    let Some(row_kind) = folder.kind() else {
+pub async fn page_at(state: &AppState, row: &Row, skip: u32, lang: &str, now: Instant) -> Value {
+    let Some(row_kind) = row.kind() else {
         return catalog::empty();
     };
-    let (source, filters, readable) = match (folder.home_source(), folder.home_filters()) {
+    let (source, filters, readable) = match (row.home_source(), row.home_filters()) {
         (Ok(source), Ok(filters)) => (source, filters, true),
         _ => {
-            tracing::warn!(folder = %folder.id, "Sammlung: Quelle oder Filter des Ordners nicht lesbar");
+            tracing::warn!(row = %row.id, "Sammlung: Quelle oder Filter der Reihe nicht lesbar");
             let none = home_source::Filters::default();
-            (home_source::Source::of_folder(&folder.rule), none, false)
+            (home_source::Source::of_folder(&row.rule), none, false)
         }
     };
-    let included = distinct(&folder.include).len();
+    let included = distinct(&row.include).len();
     let max = filters.limit.map_or(MAX_TITLES, |l| {
         (l as usize).saturating_add(included).min(MAX_TITLES)
     });
@@ -470,7 +589,7 @@ pub async fn page_at(
             let RowKind::One(kind) = row_kind else {
                 return catalog::empty();
             };
-            let mut tmdb = Source::Discover(query_of(&folder.rule));
+            let mut tmdb = Source::Discover(query_of(&row.rule));
             if !readable {
                 // Nothing of the source: the included titles only.
                 (
@@ -490,7 +609,7 @@ pub async fn page_at(
                         max_pages: discover::MAX_PAGE,
                     },
                     None,
-                    folder.rule.clone(),
+                    row.rule.clone(),
                 )
             } else {
                 let rest = crate::catalog_list::push_filters(kind, &mut tmdb, &filters);
@@ -507,16 +626,17 @@ pub async fn page_at(
                         max_pages: pages,
                     },
                     rest.filter(|r| !r.is_empty()),
-                    json!([folder.rule, filters.to_json()]),
+                    json!([row.rule, filters.to_json()]),
                 )
             }
         }
     };
+    // Under the folder's name, so [`forget_folder`] reaches every row.
     let key: crate::catalog_list::ListKey = (
-        cache_name(folder.id),
-        folder.kind.clone(),
-        "folder".to_owned(),
-        json!([part, folder.include, folder.exclude]).to_string(),
+        cache_name(row.folder_id),
+        row.kind.clone(),
+        format!("row-{}", row.id),
+        json!([part, row.include, row.exclude]).to_string(),
         0,
         String::new(),
         lang.to_owned(),
@@ -526,19 +646,19 @@ pub async fn page_at(
         check,
         lang,
         max,
-        include: &folder.include,
-        exclude: &folder.exclude,
+        include: &row.include,
+        exclude: &row.exclude,
     };
     // Owned: a rebuild may run in the background ([`crate::catalog_list`]).
-    let (owned_state, owned_folder, owned_lang) = (state.clone(), folder.clone(), lang.to_owned());
+    let (owned_state, owned_row, owned_lang) = (state.clone(), row.clone(), lang.to_owned());
     crate::catalog_list::page(state, key, &spec, skip as usize, now, move || async move {
-        included_items(&owned_state, &owned_folder, row_kind, &owned_lang, now).await
+        included_items(&owned_state, &owned_row, row_kind, &owned_lang, now).await
     })
     .await
 }
 
-/// The first page of every folder of the active collections (see
-/// [`catalog::warm_up`]); the number of folders.
+/// The first page of every row of the active collections (see
+/// [`catalog::warm_up`]); the number of rows.
 pub(crate) async fn warm_up(state: &AppState, lang: &str) -> u32 {
     let collections = match active(&state.db, today(state)).await {
         Ok(collections) => collections,
@@ -548,8 +668,12 @@ pub(crate) async fn warm_up(state: &AppState, lang: &str) -> u32 {
         }
     };
     let mut count = 0;
-    for folder in collections.iter().flat_map(|c| &c.folders) {
-        page(state, folder, 0, lang).await;
+    for row in collections
+        .iter()
+        .flat_map(|c| &c.folders)
+        .flat_map(|f| &f.rows)
+    {
+        page(state, row, 0, lang).await;
         count += 1;
     }
     count
@@ -566,7 +690,7 @@ fn distinct(ids: &[String]) -> Vec<&str> {
 }
 
 /// An included title (details cached, see [`crate::catalog_list::item_of`]);
-/// in a mixed folder the movie of that id, else the series.
+/// in a mixed row the movie of that id, else the series.
 async fn include_item(
     state: &AppState,
     kind: RowKind,
@@ -585,18 +709,18 @@ async fn include_item(
 }
 
 /// The included titles in their order (those TMDB does not know are left
-/// out); any failure fails the folder's build: a list without an included
+/// out); any failure fails the row's build: a list without an included
 /// title would be wrong.
 async fn included_items(
     state: &AppState,
-    folder: &Folder,
+    row: &Row,
     kind: RowKind,
     lang: &str,
     now: Instant,
 ) -> Result<Vec<Item>, TmdbError> {
     use futures_util::StreamExt;
     let lookups = futures_util::stream::iter(
-        distinct(&folder.include)
+        distinct(&row.include)
             .into_iter()
             .map(|id| include_item(state, kind, id, lang, now))
             .collect::<Vec<_>>(),
@@ -609,4 +733,242 @@ async fn included_items(
         }
     }
     Ok(included)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn uuid(text: &str) -> Uuid {
+        text.parse().unwrap()
+    }
+
+    fn row(id: &str, folder: &str, title: &str, kind: &str, position: i32) -> Row {
+        Row {
+            id: uuid(id),
+            folder_id: uuid(folder),
+            title: title.to_owned(),
+            kind: kind.to_owned(),
+            rule: json!({}),
+            include: Vec::new(),
+            exclude: Vec::new(),
+            position,
+            source: None,
+            filters: json!({}),
+        }
+    }
+
+    fn folder(
+        id: &str,
+        title: &str,
+        cover: Option<&str>,
+        color: Option<&str>,
+        shape: &str,
+        rows: Vec<Row>,
+    ) -> Folder {
+        Folder {
+            id: uuid(id),
+            collection_id: uuid("6f1c2a8e-0000-4000-8000-000000000001"),
+            title: title.to_owned(),
+            position: 0,
+            cover_url: cover.map(str::to_owned),
+            tile_shape: shape.to_owned(),
+            tile_color: color.map(str::to_owned),
+            rows,
+        }
+    }
+
+    /// The collection "Streamingdienste" of the answer to the apps
+    /// (`nuvio/antwort-backend-sammlungen-startseiten.md`).
+    fn streaming() -> Collection {
+        let (netflix, prime) = (
+            "6f1c2a8e-0000-4000-8000-0000000000a1",
+            "6f1c2a8e-0000-4000-8000-0000000000a2",
+        );
+        Collection {
+            id: uuid("6f1c2a8e-0000-4000-8000-000000000001"),
+            title: "Streamingdienste".to_owned(),
+            backdrop_url: None,
+            window_start: None,
+            window_end: None,
+            position: 0,
+            enabled: true,
+            view_mode: VIEW_HOME.to_owned(),
+            folders: vec![
+                folder(
+                    netflix,
+                    "Netflix",
+                    Some("https://image.tmdb.org/t/p/original/BEISPIEL-netflix-logo.png"),
+                    Some("#E50914"),
+                    "LANDSCAPE",
+                    vec![
+                        row(
+                            "6f1c2a8e-0000-4000-8000-0000000001a1",
+                            netflix,
+                            "Filme",
+                            "movie",
+                            0,
+                        ),
+                        row(
+                            "6f1c2a8e-0000-4000-8000-0000000001a2",
+                            netflix,
+                            "Serien",
+                            "series",
+                            1,
+                        ),
+                    ],
+                ),
+                folder(
+                    prime,
+                    "Prime Video",
+                    Some("https://image.tmdb.org/t/p/original/BEISPIEL-prime-logo.png"),
+                    Some("#00A8E1"),
+                    "LANDSCAPE",
+                    vec![
+                        row(
+                            "6f1c2a8e-0000-4000-8000-0000000002a1",
+                            prime,
+                            "Aktuell beliebt",
+                            "movie",
+                            0,
+                        ),
+                        row(
+                            "6f1c2a8e-0000-4000-8000-0000000002a2",
+                            prime,
+                            "Bestbewertet",
+                            "movie",
+                            1,
+                        ),
+                    ],
+                ),
+            ],
+        }
+    }
+
+    #[test]
+    fn row_and_folder_catalogs_are_never_confused() {
+        let id = "6f1c2a8e-0000-4000-8000-0000000001a1";
+        let row_catalog = format!("{ROW_PREFIX}{id}");
+        let folder_catalog = format!("{FOLDER_PREFIX}{id}");
+        assert_eq!(row_catalog, format!("tivio-collrow-{id}"));
+        assert_eq!(folder_catalog, format!("tivio-coll-{id}"));
+        assert_eq!(row_catalog.strip_prefix(FOLDER_PREFIX), None);
+        assert_eq!(folder_catalog.strip_prefix(ROW_PREFIX), None);
+        assert_eq!(row_catalog.strip_prefix(crate::catalog::ROW_PREFIX), None);
+        assert_eq!(
+            folder_catalog.strip_prefix(crate::catalog::ROW_PREFIX),
+            None
+        );
+    }
+
+    #[test]
+    fn managed_entries_match_the_answer_to_the_apps() {
+        let expected = json!([{
+          "id": "tivio-6f1c2a8e-0000-4000-8000-000000000001",
+          "title": "Streamingdienste",
+          "focusGlowEnabled": false,
+          "pinToTop": false,
+          "viewMode": "HOME",
+          "showAllTab": true,
+          "folders": [
+            {
+              "id": "tivio-6f1c2a8e-0000-4000-8000-0000000000a1",
+              "title": "Netflix",
+              "coverImageUrl": "https://image.tmdb.org/t/p/original/BEISPIEL-netflix-logo.png",
+              "tileColor": "#E50914",
+              "tileShape": "LANDSCAPE",
+              "hideTitle": false,
+              "focusGifEnabled": false,
+              "sources": [
+                { "provider": "addon", "addonId": "org.tivio.sources", "type": "movie",
+                  "catalogId": "tivio-collrow-6f1c2a8e-0000-4000-8000-0000000001a1", "title": "Filme" },
+                { "provider": "addon", "addonId": "org.tivio.sources", "type": "series",
+                  "catalogId": "tivio-collrow-6f1c2a8e-0000-4000-8000-0000000001a2", "title": "Serien" }
+              ],
+              "catalogSources": [
+                { "addonId": "org.tivio.sources", "type": "movie",
+                  "catalogId": "tivio-collrow-6f1c2a8e-0000-4000-8000-0000000001a1" },
+                { "addonId": "org.tivio.sources", "type": "series",
+                  "catalogId": "tivio-collrow-6f1c2a8e-0000-4000-8000-0000000001a2" }
+              ]
+            },
+            {
+              "id": "tivio-6f1c2a8e-0000-4000-8000-0000000000a2",
+              "title": "Prime Video",
+              "coverImageUrl": "https://image.tmdb.org/t/p/original/BEISPIEL-prime-logo.png",
+              "tileColor": "#00A8E1",
+              "tileShape": "LANDSCAPE",
+              "hideTitle": false,
+              "focusGifEnabled": false,
+              "sources": [
+                { "provider": "addon", "addonId": "org.tivio.sources", "type": "movie",
+                  "catalogId": "tivio-collrow-6f1c2a8e-0000-4000-8000-0000000002a1", "title": "Aktuell beliebt" },
+                { "provider": "addon", "addonId": "org.tivio.sources", "type": "movie",
+                  "catalogId": "tivio-collrow-6f1c2a8e-0000-4000-8000-0000000002a2", "title": "Bestbewertet" }
+              ],
+              "catalogSources": [
+                { "addonId": "org.tivio.sources", "type": "movie",
+                  "catalogId": "tivio-collrow-6f1c2a8e-0000-4000-8000-0000000002a1" },
+                { "addonId": "org.tivio.sources", "type": "movie",
+                  "catalogId": "tivio-collrow-6f1c2a8e-0000-4000-8000-0000000002a2" }
+              ]
+            }
+          ]
+        }]);
+        let got = managed_entries(&[streaming()]);
+        assert_eq!(got, expected);
+        // Byte for byte the same in every round.
+        assert_eq!(
+            serde_json::to_string(&got).unwrap(),
+            serde_json::to_string(&managed_entries(&[streaming()])).unwrap()
+        );
+    }
+
+    #[test]
+    fn unset_tile_fields_are_left_out_never_null() {
+        let mut collection = streaming();
+        collection.view_mode = VIEW_TABBED_GRID.to_owned();
+        let netflix = &mut collection.folders[0];
+        netflix.cover_url = None;
+        netflix.tile_color = None;
+        netflix.tile_shape = "POSTER".to_owned();
+        // A row of an unknown kind is left out; a folder without rows too.
+        netflix.rows[1].kind = "episode".to_owned();
+        collection.folders[1].rows.clear();
+        let got = managed_entries(&[collection]);
+        assert_eq!(got[0]["viewMode"], "TABBED_GRID");
+        let folders = got[0]["folders"].as_array().unwrap();
+        assert_eq!(folders.len(), 1, "{got}");
+        let folder = folders[0].as_object().unwrap();
+        assert!(!folder.contains_key("coverImageUrl"), "{got}");
+        assert!(!folder.contains_key("tileColor"), "{got}");
+        assert_eq!(folder["tileShape"], "POSTER");
+        assert_eq!(folder["sources"].as_array().unwrap().len(), 1);
+        // A collection without any served folder is left out.
+        let mut empty = streaming();
+        for f in &mut empty.folders {
+            f.rows.clear();
+        }
+        assert_eq!(managed_entries(&[empty]), json!([]));
+    }
+
+    #[test]
+    fn a_folder_serves_its_first_row() {
+        let collection = streaming();
+        let netflix = &collection.folders[0];
+        assert_eq!(netflix.first_row().unwrap().title, "Filme");
+        assert_eq!(
+            netflix.catalog_id(),
+            "tivio-coll-6f1c2a8e-0000-4000-8000-0000000000a1"
+        );
+        let mut empty = netflix.clone();
+        empty.rows.clear();
+        assert!(empty.first_row().is_none());
+        // A mixed row is a movie catalog and answers both types.
+        let mut mixed = netflix.rows[0].clone();
+        mixed.kind = "mixed".to_owned();
+        assert_eq!(mixed.catalog_type(), Some("movie"));
+        assert!(mixed.serves(Kind::Movie) && mixed.serves(Kind::Series));
+        assert!(!netflix.rows[1].serves(Kind::Movie));
+    }
 }
