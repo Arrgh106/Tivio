@@ -344,7 +344,7 @@ Fields:
   app shows all Tivio collections in this order as one block right under
   “Continue watching”.
 
-**Mixed folders** (movies and series from one list in one folder) appear in
+**Mixed rows** of a folder (movies and series from one list in one row) appear in
 `sources`/`catalogSources` with `type: "movie"`; their catalog answers under
 `movie` and `series` with the same list, and each entry carries its own
 `type` - as with mixed rows.

@@ -644,8 +644,12 @@ in the apps as a collection with folders on the home screen - only while
   logged (`central_collection.create`, `.update`, `.delete`,
   `.folder_create`, `.folder_update`, `.folder_delete`, `.row_create`,
   `.row_update`, `.row_delete`).
-- Apps need an update to show the own home screens; older apps keep showing
-  the folders as before (each folder's first row).
+- Apps need an update to show the own home screens; older apps show the
+  folders in the grid as before, with all rows as sources. The old folder
+  catalog (`tivio-coll-…`, for other Stremio apps) always serves the folder's
+  first row, so moving or deleting that row changes what it shows.
+- This update cannot be undone in place: migration 40 turns the folders'
+  rules into rows. Going back needs the backup made before the update.
 
 ## Audit log
 

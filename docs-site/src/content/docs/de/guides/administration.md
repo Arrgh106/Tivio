@@ -693,7 +693,13 @@ an ist, und nur in ihrem Zeitraum (ohne Zeitraum: immer).
   `.delete`, `.folder_create`, `.folder_update`, `.folder_delete`,
   `.row_create`, `.row_update`, `.row_delete`).
 - Für die eigenen Startseiten brauchen die Apps ein Update; ältere Apps zeigen
-  die Ordner wie bisher (jeweils die erste Reihe).
+  die Ordner wie bisher im Raster, mit allen Reihen als Quellen. Der alte
+  Ordnerkatalog (`tivio-coll-…`, für andere Stremio-Apps) liefert immer die
+  erste Reihe des Ordners; wer sie verschiebt oder löscht, ändert also, was er
+  zeigt.
+- Dieses Update lässt sich nicht an Ort und Stelle zurücknehmen: Migration 40
+  macht aus den Regeln der Ordner Reihen. Zurück geht es nur mit der Sicherung
+  von vor dem Update.
 
 ## Protokoll
 

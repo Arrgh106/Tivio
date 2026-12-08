@@ -355,7 +355,7 @@ Felder:
   Reihenfolge; die App zeigt alle Tivio-Sammlungen in dieser Reihenfolge als
   Block direkt unter „Weiterschauen“.
 
-**Gemischte Ordner** (Filme und Serien aus einer Liste in einem Ordner)
+**Gemischte Reihen** eines Ordners (Filme und Serien aus einer Liste in einer Reihe)
 stehen in `sources`/`catalogSources` mit `type: "movie"`; ihr Katalog
 antwortet unter `movie` und `series` mit derselben Liste, und jeder Eintrag
 trägt seinen eigenen `type` – wie bei gemischten Reihen.
