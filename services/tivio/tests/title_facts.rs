@@ -13,8 +13,8 @@ use tivio::AppState;
 use tivio::home_source::ReleaseStatus;
 use tivio::net::NetPolicy;
 use tivio::title_facts::{
-    self, Facts, FskSource, Release, ReleaseState, Wikidata, fsk_from_item, fsk_from_label,
-    release_matches, release_status, settled,
+    self, Facts, ManualRating, RatingSource, Release, ReleaseState, Wikidata, fsk_from_item,
+    fsk_from_label, release_matches, release_status, settled,
 };
 use tivio::tmdb::Tmdb;
 use tivio::tmdb_discover::{Kind, TmdbError};
@@ -35,6 +35,25 @@ async fn state(db_url: &str, tmdb: &MockServer, wikidata: &MockServer) -> AppSta
         NetPolicy::AllowPrivate,
     ));
     state
+}
+
+/// The German rating as an FSK number (a German server, as before
+/// migration 39), with its source.
+async fn fsk_with_source(
+    state: &AppState,
+    kind: Kind,
+    stremio_id: &str,
+    tmdb: u64,
+) -> Option<(u8, RatingSource)> {
+    let (rating, source) = title_facts::rating(state, kind, stremio_id, tmdb, "DE").await?;
+    Some((rating.parse().expect("a German rating is a number"), source))
+}
+
+/// [`fsk_with_source`] without the source.
+async fn fsk(state: &AppState, kind: Kind, stremio_id: &str, tmdb: u64) -> Option<u8> {
+    fsk_with_source(state, kind, stremio_id, tmdb)
+        .await
+        .map(|(fsk, _)| fsk)
 }
 
 /// A TMDB id no other test uses, its facts and ratings cleared.
@@ -157,6 +176,14 @@ async fn movie_facts_are_read_and_stored() {
 
     let facts = title_facts::facts(&s, Kind::Movie, id).await.unwrap();
     assert_eq!(facts.fsk_de, Some(16), "the highest German rating");
+    let certifications = facts.certifications.clone().unwrap();
+    assert_eq!(
+        certifications["DE"],
+        ["16", "FSK 12"],
+        "every rating as given"
+    );
+    assert_eq!(certifications["US"], ["R"], "empty ones left out");
+    assert_eq!(certifications.len(), 2);
     assert_eq!(facts.rating, Some(7.4));
     assert_eq!(facts.votes, 1234);
     assert_eq!(facts.genres, vec![28, 878]);
@@ -212,6 +239,9 @@ async fn series_facts_use_content_ratings() {
         .await;
     let facts = title_facts::facts(&s, Kind::Series, id).await.unwrap();
     assert_eq!(facts.fsk_de, Some(16));
+    let certifications = facts.certifications.clone().unwrap();
+    assert_eq!(certifications["US"], ["TV-MA"]);
+    assert_eq!(certifications["DE"], ["16"]);
     assert_eq!(facts.year, Some(2008));
     assert!(!facts.poster);
     assert!(facts.genres.is_empty());
@@ -296,17 +326,23 @@ async fn rating_order_manual_then_tmdb_then_wikidata() {
         .await;
 
     assert_eq!(
-        title_facts::fsk_with_source(&s, Kind::Movie, &imdb, id).await,
-        Some((12, FskSource::Tmdb))
+        fsk_with_source(&s, Kind::Movie, &imdb, id).await,
+        Some((12, RatingSource::Tmdb))
     );
-    title_facts::set_rating(&s.db, Kind::Movie, id, 6, "root")
-        .await
-        .unwrap();
+    title_facts::set_rating(
+        &s.db,
+        Kind::Movie,
+        id,
+        &ManualRating::new("DE", "6"),
+        "root",
+    )
+    .await
+    .unwrap();
     // One rating per title, whichever id the apps use.
     for stremio_id in [&imdb, &tmdb_id] {
         assert_eq!(
-            title_facts::fsk_with_source(&s, Kind::Movie, stremio_id, id).await,
-            Some((6, FskSource::Manual)),
+            fsk_with_source(&s, Kind::Movie, stremio_id, id).await,
+            Some((6, RatingSource::Manual)),
             "Root's rating wins at once ({stremio_id})"
         );
     }
@@ -317,12 +353,26 @@ async fn rating_order_manual_then_tmdb_then_wikidata() {
             .unwrap(),
         None
     );
+    // A rating set for another country does not count.
+    title_facts::set_rating(
+        &s.db,
+        Kind::Movie,
+        id,
+        &ManualRating::new("US", "R"),
+        "root",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fsk_with_source(&s, Kind::Movie, &imdb, id).await,
+        Some((12, RatingSource::Tmdb))
+    );
     assert!(
         title_facts::clear_rating(&s.db, Kind::Movie, id)
             .await
             .unwrap()
     );
-    assert_eq!(title_facts::fsk(&s, Kind::Movie, &imdb, id).await, Some(12));
+    assert_eq!(fsk(&s, Kind::Movie, &imdb, id).await, Some(12));
 }
 
 #[tokio::test]
@@ -332,14 +382,19 @@ async fn invalid_manual_ratings_are_refused() {
     };
     let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
     let s = state(&db, &tmdb, &wiki).await;
-    for (id, fsk, by) in [
-        (123, 7, "root"),
-        (0, 12, "root"),
-        (123, 12, "  "),
-        (1_000_000_000_000, 12, "root"),
+    for (id, country, certification, by) in [
+        (123, "DE", "7", "root"),
+        (123, "DE", "PG-13", "root"),
+        (123, "us", "PG-13", "root"),
+        (123, "US", " R", "root"),
+        (123, "US", "", "root"),
+        (0, "DE", "12", "root"),
+        (123, "DE", "12", "  "),
+        (1_000_000_000_000, "DE", "12", "root"),
     ] {
+        let rating = ManualRating::new(country, certification);
         assert!(matches!(
-            title_facts::set_rating(&s.db, Kind::Movie, id, fsk, by).await,
+            title_facts::set_rating(&s.db, Kind::Movie, id, &rating, by).await,
             Err(title_facts::RatingError::Invalid)
         ));
     }
@@ -382,31 +437,34 @@ fn settled_needs_a_rating_and_an_old_release() {
         fsk_de: Some(12),
         ..old.clone()
     };
-    assert!(settled(Kind::Movie, &rated, None, TODAY));
+    assert!(settled(Kind::Movie, &rated, None, TODAY, "DE"));
     assert!(
-        settled(Kind::Movie, &old, Some(16), TODAY),
+        settled(Kind::Movie, &old, Some(16), TODAY, "DE"),
         "Wikidata's rating"
     );
-    assert!(!settled(Kind::Movie, &old, None, TODAY), "no rating");
+    assert!(!settled(Kind::Movie, &old, None, TODAY, "DE"), "no rating");
     let recent = Facts {
         fsk_de: Some(12),
         ..with(&[("DE", 3, "2026-05-01"), ("DE", 4, "2026-10-01")])
     };
     assert!(
-        !settled(Kind::Movie, &recent, None, TODAY),
+        !settled(Kind::Movie, &recent, None, TODAY, "DE"),
         "released lately"
     );
     let cinema = Facts {
         fsk_de: Some(12),
         ..with(&[("DE", 3, "2026-11-01")])
     };
-    assert!(!settled(Kind::Movie, &cinema, None, TODAY), "not released");
+    assert!(
+        !settled(Kind::Movie, &cinema, None, TODAY, "DE"),
+        "not released"
+    );
     let series = Facts {
         fsk_de: Some(12),
         ..Facts::default()
     };
-    assert!(settled(Kind::Series, &series, None, TODAY));
-    assert!(!settled(Kind::Series, &Facts::default(), None, TODAY));
+    assert!(settled(Kind::Series, &series, None, TODAY, "DE"));
+    assert!(!settled(Kind::Series, &Facts::default(), None, TODAY, "DE"));
 }
 
 #[tokio::test]
@@ -433,8 +491,8 @@ async fn wikidata_hit_is_used_and_stored() {
         .await;
 
     assert_eq!(
-        title_facts::fsk_with_source(&s, Kind::Movie, &imdb, id).await,
-        Some((16, FskSource::Wikidata)),
+        fsk_with_source(&s, Kind::Movie, &imdb, id).await,
+        Some((16, RatingSource::Wikidata)),
         "several ratings: the highest"
     );
     let stored = stored_facts(&s, Kind::Movie, id).await.unwrap();
@@ -442,7 +500,7 @@ async fn wikidata_hit_is_used_and_stored() {
     assert_eq!(stored["wikidata"]["imdb"], json!(imdb));
     assert!(stored["tmdb"].is_object(), "the TMDB part stays");
     // Stored: not asked again.
-    assert_eq!(title_facts::fsk(&s, Kind::Movie, &imdb, id).await, Some(16));
+    assert_eq!(fsk(&s, Kind::Movie, &imdb, id).await, Some(16));
 
     // The query names the IMDb id and P1981.
     let requests = wiki.received_requests().await.unwrap();
@@ -485,10 +543,7 @@ async fn wikidata_unknown_rating_among_others_is_none() {
         .expect(1)
         .mount(&wiki)
         .await;
-    assert_eq!(
-        title_facts::fsk(&s, Kind::Movie, &fresh_imdb(), id).await,
-        None
-    );
+    assert_eq!(fsk(&s, Kind::Movie, &fresh_imdb(), id).await, None);
 }
 
 #[tokio::test]
@@ -507,12 +562,12 @@ async fn wikidata_miss_is_stored_and_asked_again_after_3_days() {
         .expect(2)
         .mount(&wiki)
         .await;
-    assert_eq!(title_facts::fsk(&s, Kind::Movie, &imdb, id).await, None);
+    assert_eq!(fsk(&s, Kind::Movie, &imdb, id).await, None);
     let stored = stored_facts(&s, Kind::Movie, id).await.unwrap();
     assert_eq!(stored["wikidata"]["fsk"], Value::Null);
     assert_eq!(stored["wikidata"]["imdb"], json!(imdb));
     // Confirmed: not asked again.
-    assert_eq!(title_facts::fsk(&s, Kind::Movie, &imdb, id).await, None);
+    assert_eq!(fsk(&s, Kind::Movie, &imdb, id).await, None);
     // Four days later: asked again.
     sqlx::query(
         "UPDATE tivio.title_facts
@@ -524,7 +579,7 @@ async fn wikidata_miss_is_stored_and_asked_again_after_3_days() {
     .execute(&s.db)
     .await
     .unwrap();
-    assert_eq!(title_facts::fsk(&s, Kind::Movie, &imdb, id).await, None);
+    assert_eq!(fsk(&s, Kind::Movie, &imdb, id).await, None);
 }
 
 #[tokio::test]
@@ -543,12 +598,12 @@ async fn wikidata_error_is_none_and_not_stored() {
         .expect(1)
         .mount(&wiki)
         .await;
-    assert_eq!(title_facts::fsk(&s, Kind::Movie, &imdb, id).await, None);
+    assert_eq!(fsk(&s, Kind::Movie, &imdb, id).await, None);
     let stored = stored_facts(&s, Kind::Movie, id).await.unwrap();
     assert!(stored.get("wikidata").is_none(), "{stored}");
     assert!(s.wikidata.pause_left() > Duration::from_secs(55));
     // Paused after the failure: not asked again at once.
-    assert_eq!(title_facts::fsk(&s, Kind::Movie, &imdb, id).await, None);
+    assert_eq!(fsk(&s, Kind::Movie, &imdb, id).await, None);
 }
 
 #[tokio::test]
@@ -623,10 +678,7 @@ async fn wikidata_unreadable_answer_is_an_error() {
         .expect(1)
         .mount(&wiki)
         .await;
-    assert_eq!(
-        title_facts::fsk(&s, Kind::Series, &fresh_imdb(), id).await,
-        None
-    );
+    assert_eq!(fsk(&s, Kind::Series, &fresh_imdb(), id).await, None);
     assert!(stored_facts(&s, Kind::Series, id).await.is_none());
 }
 
@@ -648,7 +700,7 @@ async fn tmdb_ids_are_resolved_for_wikidata() {
         .mount(&wiki)
         .await;
     assert_eq!(
-        title_facts::fsk(&s, Kind::Movie, &format!("tmdb:{id}"), id).await,
+        fsk(&s, Kind::Movie, &format!("tmdb:{id}"), id).await,
         Some(6)
     );
     let stored = stored_facts(&s, Kind::Movie, id).await.unwrap();
@@ -678,19 +730,19 @@ async fn no_wikidata_without_imdb_id_or_when_tmdb_fails() {
         .mount(&wiki)
         .await;
     let tmdb_id = format!("tmdb:{id}");
-    assert_eq!(title_facts::fsk(&s, Kind::Movie, &tmdb_id, id).await, None);
-    assert_eq!(
-        title_facts::fsk(&s, Kind::Movie, &fresh_imdb(), failing).await,
-        None
-    );
+    assert_eq!(fsk(&s, Kind::Movie, &tmdb_id, id).await, None);
+    assert_eq!(fsk(&s, Kind::Movie, &fresh_imdb(), failing).await, None);
     // Root's rating counts without any other source.
-    title_facts::set_rating(&s.db, Kind::Movie, id, 0, "root")
-        .await
-        .unwrap();
-    assert_eq!(
-        title_facts::fsk(&s, Kind::Movie, &tmdb_id, id).await,
-        Some(0)
-    );
+    title_facts::set_rating(
+        &s.db,
+        Kind::Movie,
+        id,
+        &ManualRating::new("DE", "0"),
+        "root",
+    )
+    .await
+    .unwrap();
+    assert_eq!(fsk(&s, Kind::Movie, &tmdb_id, id).await, Some(0));
     title_facts::clear_rating(&s.db, Kind::Movie, id)
         .await
         .unwrap();

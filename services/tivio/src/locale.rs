@@ -15,7 +15,8 @@
 //! drops the copy at once ([`forget`]). The choice lists of the page come
 //! from TMDB (`configuration/countries`, `configuration/primary_translations`,
 //! cached for a day) and fall back to a short fixed list while TMDB cannot
-//! be asked ([`choices`]).
+//! be asked ([`choices`]; a code TMDB's list would hold is then accepted
+//! when it is well formed).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,7 +38,7 @@ pub const DEFAULT_LANGUAGE: &str = "de-DE";
 const TTL: Duration = Duration::from_secs(60);
 /// How long TMDB's choice lists are reused.
 const CHOICES_TTL: Duration = Duration::from_secs(24 * 3600);
-/// How long unreachable TMDB is not asked again for the choice lists.
+/// How long TMDB is not asked again for the choice lists after a failure.
 const CHOICES_FAILURE_TTL: Duration = Duration::from_secs(120);
 /// Longest wait of the page for TMDB's choice lists.
 const CHOICES_WAIT: Duration = Duration::from_secs(3);
@@ -263,7 +264,7 @@ fn fold(text: &str) -> String {
 
 /// The choice lists, named in `ui`: TMDB's (cached for a day), else the
 /// fixed ones (without a key, while TMDB fails or does not answer within
-/// [`CHOICES_WAIT`]; an unreachable TMDB is not asked again for
+/// [`CHOICES_WAIT`]; after any failure TMDB is not asked again for
 /// [`CHOICES_FAILURE_TTL`]).
 pub async fn choices(state: &AppState, ui: Lang) -> Choices {
     let now = Instant::now();
@@ -288,12 +289,12 @@ pub async fn choices(state: &AppState, ui: Lang) -> Choices {
                 .insert(ui, choices.clone(), CHOICES_TTL, Instant::now());
             choices
         }
-        Err(e) => {
-            if e == TmdbError::Unreachable {
-                locked(&CHOICE_FAILURES)
-                    .get_or_insert_with(|| TtlCache::new(4))
-                    .insert(ui, (), CHOICES_FAILURE_TTL, Instant::now());
-            }
+        Err(_) => {
+            // Any failure (also no key or a refused key): the page does not
+            // wait for TMDB again meanwhile.
+            locked(&CHOICE_FAILURES)
+                .get_or_insert_with(|| TtlCache::new(4))
+                .insert(ui, (), CHOICES_FAILURE_TTL, Instant::now());
             fallback_choices(ui)
         }
     }

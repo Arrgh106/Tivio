@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-38) against one database:
+# Checks the tivio schema (migrations 12-39) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -2542,19 +2542,20 @@ BEGIN
     RAISE EXCEPTION 'FAIL folders accepted non-object filters';
   EXCEPTION WHEN check_violation THEN NULL;
   END;
-  INSERT INTO tivio.title_ratings (kind, stremio_id, fsk, set_by) VALUES ('movie', 'tt0111161', 12, 'root'), ('series', 'tmdb:1399', 16, 'root');
+  -- (Since migration 39 a rating is a certification of a country.)
+  INSERT INTO tivio.title_ratings (kind, stremio_id, certification, set_by) VALUES ('movie', 'tt0111161', '12', 'root'), ('series', 'tmdb:1399', '16', 'root');
   BEGIN
-    INSERT INTO tivio.title_ratings (kind, stremio_id, fsk, set_by) VALUES ('movie', 'tt0068646', 7, 'root');
+    INSERT INTO tivio.title_ratings (kind, stremio_id, certification, set_by) VALUES ('movie', 'tt0068646', '7', 'root');
     RAISE EXCEPTION 'FAIL title_ratings accepted FSK 7';
   EXCEPTION WHEN check_violation THEN NULL;
   END;
   BEGIN
-    INSERT INTO tivio.title_ratings (kind, stremio_id, fsk, set_by) VALUES ('movie', 'imdb:x', 12, 'root');
+    INSERT INTO tivio.title_ratings (kind, stremio_id, certification, set_by) VALUES ('movie', 'imdb:x', '12', 'root');
     RAISE EXCEPTION 'FAIL title_ratings accepted a malformed id';
   EXCEPTION WHEN check_violation THEN NULL;
   END;
   BEGIN
-    INSERT INTO tivio.title_ratings (kind, stremio_id, fsk, set_by) VALUES ('movie', 'tt0111161', 16, 'root');
+    INSERT INTO tivio.title_ratings (kind, stremio_id, certification, set_by) VALUES ('movie', 'tt0111161', '16', 'root');
     RAISE EXCEPTION 'FAIL title_ratings accepted a second rating of one title';
   EXCEPTION WHEN unique_violation THEN NULL;
   END;
@@ -2633,5 +2634,133 @@ ROLLBACK;
 SQL
 } | psql_admin -q >/dev/null || fail "Startseite (migration 38)"
 ok "Startseite (migration 38)"
+
+# 26. Land und Sprache (migration 39): Root's ratings carry a country and a
+#     certification of its system (a German one is an FSK value), the column
+#     fsk is gone. Then, inside a rolled-back transaction, the tables are put
+#     back as before migration 39 (fsk, filters with max_fsk) and migration
+#     39 runs: the ratings become German certifications, "max_fsk": n
+#     becomes "max_rating": {"country": "DE", "certification": "n"} in rows
+#     and folders (other keys kept; filters that already carry max_rating,
+#     or both, stay as they are), and a further run changes nothing.
+MIGRATION_39="$ROOT/database/migrations/00000000000039_land_sprache.sql"
+migration_39_body() { sed -e '/^BEGIN;$/d' -e '/^COMMIT;$/d' "$MIGRATION_39"; }
+{
+cat <<'SQL'
+BEGIN;
+SET LOCAL client_min_messages = warning;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM tivio_migrations.schema_migrations WHERE version = '00000000000039') THEN
+    RAISE EXCEPTION 'FAIL migration 39 not recorded';
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'tivio' AND table_name = 'title_ratings' AND column_name = 'fsk') THEN
+    RAISE EXCEPTION 'FAIL tivio.title_ratings.fsk still exists';
+  END IF;
+  DELETE FROM tivio.title_ratings;
+  INSERT INTO tivio.title_ratings (kind, stremio_id, certification, set_by) VALUES ('movie', 'tt0111161', '12', 'root');
+  IF (SELECT country FROM tivio.title_ratings WHERE stremio_id = 'tt0111161') <> 'DE' THEN
+    RAISE EXCEPTION 'FAIL title_ratings.country is not DE by default';
+  END IF;
+  INSERT INTO tivio.title_ratings (kind, stremio_id, country, certification, set_by) VALUES ('movie', 'tt0068646', 'US', 'PG-13', 'root');
+  BEGIN
+    INSERT INTO tivio.title_ratings (kind, stremio_id, country, certification, set_by) VALUES ('movie', 'tt0000001', 'DE', 'PG-13', 'root');
+    RAISE EXCEPTION 'FAIL title_ratings accepted a German PG-13';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.title_ratings (kind, stremio_id, country, certification, set_by) VALUES ('movie', 'tt0000001', 'us', 'R', 'root');
+    RAISE EXCEPTION 'FAIL title_ratings accepted the country us';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.title_ratings (kind, stremio_id, country, certification, set_by) VALUES ('movie', 'tt0000001', 'US', ' R', 'root');
+    RAISE EXCEPTION 'FAIL title_ratings accepted a certification with a blank';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.title_ratings (kind, stremio_id, country, certification, set_by) VALUES ('movie', 'tt0000001', 'US', '', 'root');
+    RAISE EXCEPTION 'FAIL title_ratings accepted an empty certification';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO tivio.title_ratings (kind, stremio_id, country, set_by) VALUES ('movie', 'tt0000001', 'US', 'root');
+    RAISE EXCEPTION 'FAIL title_ratings accepted no certification';
+  EXCEPTION WHEN not_null_violation THEN NULL;
+  END;
+END $$;
+
+-- The tables as before migration 39.
+DELETE FROM tivio.title_ratings;
+ALTER TABLE tivio.title_ratings DROP COLUMN country, DROP COLUMN certification;
+ALTER TABLE tivio.title_ratings ADD COLUMN fsk smallint NOT NULL CHECK (fsk IN (0, 6, 12, 16, 18));
+INSERT INTO tivio.title_ratings (kind, stremio_id, fsk, set_by)
+VALUES ('movie', 'tt0111161', 12, 'root'), ('series', 'tmdb:1399', 0, 'root');
+INSERT INTO tivio.catalog_rows (id, kind, template, name, position, builtin, filters) VALUES
+  ('m39-fsk', 'movie', 'popular', 'A', 97, false, '{"max_fsk": 16, "min_rating": 7.5}'),
+  ('m39-new', 'movie', 'popular', 'B', 96, false, '{"max_rating": {"country": "US", "certification": "PG-13"}}'),
+  ('m39-both', 'movie', 'popular', 'C', 95, false, '{"max_fsk": 12, "max_rating": {"country": "DE", "certification": "6"}}'),
+  ('m39-none', 'movie', 'popular', 'D', 94, false, '{"min_votes": 10}');
+INSERT INTO tivio.central_collections (title) VALUES ('M39');
+INSERT INTO tivio.central_collection_folders (collection_id, title, kind, rule, filters)
+SELECT id, 'M39-Ordner', 'movie', '{}', '{"max_fsk": 0, "release": "released"}'
+  FROM tivio.central_collections WHERE title = 'M39';
+SQL
+migration_39_body
+cat <<'SQL'
+DO $$
+BEGIN
+  IF (SELECT string_agg(kind || '/' || stremio_id || '=' || country || ':' || certification, ', ' ORDER BY stremio_id)
+        FROM tivio.title_ratings)
+     IS DISTINCT FROM 'series/tmdb:1399=DE:0, movie/tt0111161=DE:12' THEN
+    RAISE EXCEPTION 'FAIL migration 39 converted the ratings to %',
+      (SELECT string_agg(stremio_id || '=' || country || ':' || certification, ', ') FROM tivio.title_ratings);
+  END IF;
+  IF (SELECT filters FROM tivio.catalog_rows WHERE id = 'm39-fsk')
+     IS DISTINCT FROM '{"max_rating": {"country": "DE", "certification": "16"}, "min_rating": 7.5}'::jsonb THEN
+    RAISE EXCEPTION 'FAIL migration 39 converted the row filters to %',
+      (SELECT filters FROM tivio.catalog_rows WHERE id = 'm39-fsk');
+  END IF;
+  IF (SELECT filters FROM tivio.catalog_rows WHERE id = 'm39-new')
+       IS DISTINCT FROM '{"max_rating": {"country": "US", "certification": "PG-13"}}'::jsonb
+     OR (SELECT filters FROM tivio.catalog_rows WHERE id = 'm39-both')
+       IS DISTINCT FROM '{"max_fsk": 12, "max_rating": {"country": "DE", "certification": "6"}}'::jsonb
+     OR (SELECT filters FROM tivio.catalog_rows WHERE id = 'm39-none')
+       IS DISTINCT FROM '{"min_votes": 10}'::jsonb THEN
+    RAISE EXCEPTION 'FAIL migration 39 changed filters without (only) max_fsk';
+  END IF;
+  IF (SELECT f.filters FROM tivio.central_collection_folders AS f WHERE f.title = 'M39-Ordner')
+     IS DISTINCT FROM '{"max_rating": {"country": "DE", "certification": "0"}, "release": "released"}'::jsonb THEN
+    RAISE EXCEPTION 'FAIL migration 39 converted the folder filters to %',
+      (SELECT f.filters FROM tivio.central_collection_folders AS f WHERE f.title = 'M39-Ordner');
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+              WHERE table_schema = 'tivio' AND table_name = 'title_ratings' AND column_name = 'fsk') THEN
+    RAISE EXCEPTION 'FAIL migration 39 kept the column fsk';
+  END IF;
+END $$;
+CREATE TEMP TABLE m39 (state jsonb) ON COMMIT DROP;
+INSERT INTO m39 SELECT jsonb_build_array(
+  (SELECT jsonb_agg(jsonb_build_array(id, filters) ORDER BY id) FROM tivio.catalog_rows),
+  (SELECT jsonb_agg(jsonb_build_array(id, filters) ORDER BY id) FROM tivio.central_collection_folders),
+  (SELECT jsonb_agg(jsonb_build_array(kind, stremio_id, country, certification) ORDER BY kind, stremio_id) FROM tivio.title_ratings));
+SQL
+migration_39_body
+cat <<'SQL'
+DO $$
+BEGIN
+  IF jsonb_build_array(
+       (SELECT jsonb_agg(jsonb_build_array(id, filters) ORDER BY id) FROM tivio.catalog_rows),
+       (SELECT jsonb_agg(jsonb_build_array(id, filters) ORDER BY id) FROM tivio.central_collection_folders),
+       (SELECT jsonb_agg(jsonb_build_array(kind, stremio_id, country, certification) ORDER BY kind, stremio_id) FROM tivio.title_ratings))
+     IS DISTINCT FROM (SELECT state FROM m39) THEN
+    RAISE EXCEPTION 'FAIL migration 39 changed something on a further run';
+  END IF;
+END $$;
+ROLLBACK;
+SQL
+} | psql_admin -q >/dev/null || fail "Land und Sprache (migration 39)"
+ok "Land und Sprache (migration 39)"
 
 echo "tivio schema checks passed"

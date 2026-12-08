@@ -37,6 +37,7 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::catalog::{self, PAGE_SIZE};
+use crate::certifications;
 use crate::home_source::{Filters, ListProvider, ReleaseStatus, Sort};
 use crate::lists::{ListError, ListItem};
 use crate::title_facts;
@@ -400,6 +401,8 @@ where
     Fut: std::future::Future<Output = Result<Vec<Item>, TmdbError>>,
 {
     let _flight = crate::flight::single_flight(format!("list:{key:?}")).await;
+    // A failure of a build that began before `forget_all` is not kept.
+    let all_generation = ALL_GENERATION.load(Ordering::SeqCst);
     // The build this request waited for may have answered meanwhile.
     let (stored, fresh, settled) = look(&key, need, now);
     if settled {
@@ -410,7 +413,7 @@ where
         None => match begin(state, spec, now, start).await {
             Ok(begun) => begun,
             Err(e) => {
-                fail(&key, spec, now, &e);
+                fail(&key, spec, now, &e, all_generation);
                 return stored;
             }
         },
@@ -428,11 +431,11 @@ where
         && is_new
         && entry.metas.is_empty()
     {
-        fail(&key, spec, now, e);
+        fail(&key, spec, now, e, entry.all_generation);
         return stored;
     }
     if let Some(e) = &failed {
-        fail(&key, spec, now, e);
+        fail(&key, spec, now, e, entry.all_generation);
     }
     // An unfiltered TMDB list whose id lookup failed is built anew after a
     // minute (a `tmdb:<id>` may be a `tt...` soon; same titles, same order).
@@ -458,9 +461,16 @@ where
     Some(entry)
 }
 
-fn fail(key: &ListKey, spec: &Spec<'_>, now: Instant, e: &TmdbError) {
+/// Remembers a failure of the list `key` for [`FAILURE_TTL`], unless
+/// [`forget_all`] ran since its build began (`all_generation`): the
+/// failure may belong to the former country or language.
+fn fail(key: &ListKey, spec: &Spec<'_>, now: Instant, e: &TmdbError, all_generation: u64) {
     tracing::debug!(error = %e, list = %key.0, "Katalog: Liste nicht lesbar");
-    locked(&FAILURES)
+    let mut failures = locked(&FAILURES);
+    if all_generation != ALL_GENERATION.load(Ordering::SeqCst) {
+        return;
+    }
+    failures
         .get_or_insert_with(|| TtlCache::new(CACHE_MAX))
         .insert(key.clone(), age_filtered(spec), FAILURE_TTL, now);
 }
@@ -472,7 +482,7 @@ fn appends_only(spec: &Spec<'_>) -> bool {
 }
 
 fn age_filtered(spec: &Spec<'_>) -> bool {
-    spec.check.as_ref().is_some_and(|f| f.max_fsk.is_some())
+    spec.check.as_ref().is_some_and(|f| f.max_rating.is_some())
 }
 
 /// A new list with the included titles; `true` when their ids are sure.
@@ -920,9 +930,21 @@ impl Known {
 /// answer told (poster, rating, votes, year, language, genres); then, when
 /// still needed, by the title's facts ([`title_facts::facts`]: the release
 /// of a movie and what the answer lacked); last by the age rating
-/// ([`title_facts::fsk_checked`]; a title without any known rating never
-/// passes an age filter). [`Verdict::Unknown`] when a source failed.
+/// ([`title_facts::rating_checked`] in the server's country, compared on
+/// the country's ladder, [`certifications::allows`]). A title without a
+/// known rating, with one not on the ladder, or under a limit of another
+/// country than the server's never passes an age filter.
+/// [`Verdict::Unknown`] when a source (or the ladder) failed.
 async fn passes(state: &AppState, f: &Filters, item: &Item, today: jiff::civil::Date) -> Verdict {
+    let country = crate::locale::country(state).await;
+    // A limit of another country cannot be compared: nothing passes (the
+    // lists are dropped when the country changes, `forget_all`).
+    if f.max_rating
+        .as_ref()
+        .is_some_and(|max| max.country != country)
+    {
+        return Verdict::Fail;
+    }
     if f.hide_without_poster && item.poster.is_none() {
         return Verdict::Fail;
     }
@@ -947,19 +969,27 @@ async fn passes(state: &AppState, f: &Filters, item: &Item, today: jiff::civil::
             return Verdict::Fail;
         }
         if release {
-            let country = crate::locale::country(state).await;
             let status = title_facts::release_status(&facts, today, &country);
             if !title_facts::release_matches(f.release, status) {
                 return Verdict::Fail;
             }
         }
     }
-    if let Some(max) = f.max_fsk {
+    if let Some(max) = &f.max_rating {
+        let ladder = match certifications::ladder(state, item.kind, &country).await {
+            Ok(ladder) => ladder,
+            // No system known for the country: nothing can pass.
+            Err(TmdbError::NotFound) => return Verdict::Fail,
+            Err(_) => return Verdict::Unknown,
+        };
         // By TMDB id: the rating resolves the IMDb id itself (Wikidata).
         let id = format!("tmdb:{}", item.tmdb);
-        match title_facts::fsk_checked(state, item.kind, &id, item.tmdb).await {
-            Ok(Some((fsk, _))) if fsk <= max => {}
-            Ok(Some(_)) => return Verdict::Fail,
+        match title_facts::rating_checked(state, item.kind, &id, item.tmdb, &country).await {
+            Ok(Some((have, _))) => {
+                if certifications::allows(&ladder, &have, &max.certification) != Some(true) {
+                    return Verdict::Fail;
+                }
+            }
             // No source has a rating: never shown, and listed for Root.
             Ok(None) => {
                 title_facts::note_unrated(title_facts::Unrated {
@@ -971,7 +1001,7 @@ async fn passes(state: &AppState, f: &Filters, item: &Item, today: jiff::civil::
                 });
                 return Verdict::Fail;
             }
-            Err(title_facts::FskUnknown) => return Verdict::Unknown,
+            Err(title_facts::RatingUnknown) => return Verdict::Unknown,
         }
     }
     Verdict::Pass

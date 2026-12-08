@@ -1300,7 +1300,8 @@ async fn save(
         }
     }
     // Country and language: only a change is saved, and only one TMDB's
-    // list (else the fixed one) holds.
+    // list holds. While the fixed list stands in for TMDB's, any
+    // well-formed code is accepted (TMDB's list may hold it).
     let stored_locale = locale::stored(&state).await;
     let country_now = submitted_code(&submitted, COUNTRY).filter(|c| *c != stored_locale.country);
     let language_now =
@@ -1310,14 +1311,18 @@ async fn save(
     if country_now.is_some() || language_now.is_some() {
         let choices = locale::choices(&state, lang).await;
         if let Some(country) = country_now {
-            if locale::valid_country(&country) && choices.has_country(&country) {
+            if locale::valid_country(&country)
+                && (!choices.from_tmdb || choices.has_country(&country))
+            {
                 new_country = Some(country);
             } else {
                 errors.insert(COUNTRY.to_owned(), t.locale_country_invalid.to_owned());
             }
         }
         if let Some(language) = language_now {
-            if locale::valid_language(&language) && choices.has_language(&language) {
+            if locale::valid_language(&language)
+                && (!choices.from_tmdb || choices.has_language(&language))
+            {
                 new_language = Some(language);
             } else {
                 errors.insert(

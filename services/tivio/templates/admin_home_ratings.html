@@ -7,7 +7,7 @@
   {% if let Some(poster) = x.poster %}<img class="home-poster" src="{{ poster }}" alt="" loading="lazy" width="40" height="60">{% else %}<span class="home-poster home-poster-none" aria-hidden="true"></span>{% endif %}
   <div class="min-w-0 flex-1">
     <p class="truncate text-sm font-semibold">{{ x.name }}</p>
-    <p class="text-xs text-muted">{{ x.detail }}{% if let Some(fsk) = x.manual %} · FSK {{ fsk }}{% if !x.set_info.is_empty() %}, {{ x.set_info }}{% endif %}{% endif %}</p>
+    <p class="text-xs text-muted">{{ x.detail }}{% if let Some(manual) = x.manual %} · {{ manual }}{% if !x.set_info.is_empty() %}, {{ x.set_info }}{% endif %}{% endif %}</p>
   </div>
   <form method="post" action="{{ action }}" class="home-title-form">
     <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -16,8 +16,8 @@
     <input type="hidden" name="q" value="{{ q }}">
     <input type="hidden" name="art" value="{{ art }}">
     <select class="field-input field-select home-control home-fsk" name="fsk" required aria-label="{{ t.home_rate_fsk }}: {{ x.name }}">
-      {% if x.manual.is_none() %}<option value="" selected disabled>{{ t.home_rate_choose }}</option>{% endif %}
-      {% for c in x.fsks %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>FSK {{ c.value }}</option>{% endfor %}
+      {% if !x.chosen %}<option value="" selected disabled>{{ t.home_rate_choose }}</option>{% endif %}
+      {% for c in x.fsks %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}
     </select>
     <button type="submit" name="aktion" value="set" class="btn btn-sm">{{ t.home_rate_save }}</button>
     {% if x.manual.is_some() %}<button type="submit" name="aktion" value="clear" class="btn btn-sm btn-danger">{{ t.home_rate_clear }}</button>{% endif %}
@@ -28,6 +28,7 @@
 {{ head|safe }}
 
 <p class="int-hint max-w-2xl">{{ t.home_ratings_intro }}</p>
+{% if ratings_unavailable %}<p role="status" class="alert-danger" data-ratings-unavailable>{{ t.home_ratings_unavailable }}</p>{% endif %}
 
 {% if let Some(notice) = notice %}
 <p role="status" class="alert-ok" data-ratings-notice>{{ notice }}</p>

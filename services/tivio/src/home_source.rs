@@ -22,6 +22,45 @@ pub const FOLDER_TEMPLATE: &str = "discover";
 /// The German age ratings (FSK).
 pub const FSK_VALUES: [u8; 5] = [0, 6, 12, 16, 18];
 
+/// The highest age rating a row or folder shows: a certification of
+/// `country`'s system ([`crate::certifications`]). A title passes only with
+/// a known rating of the same country at most this high; a limit of
+/// another country than the server's hides every title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaxRating {
+    /// ISO 3166-1, two upper-case letters.
+    pub country: String,
+    /// As TMDB writes it (`12`, `PG-13`).
+    pub certification: String,
+}
+
+impl MaxRating {
+    pub fn new(country: &str, certification: &str) -> MaxRating {
+        MaxRating {
+            country: country.to_owned(),
+            certification: certification.to_owned(),
+        }
+    }
+
+    /// A German limit (FSK `fsk`).
+    pub fn fsk(fsk: u8) -> MaxRating {
+        MaxRating::new(crate::certifications::GERMANY, &fsk.to_string())
+    }
+
+    /// Whether the country's code and the certification are well formed
+    /// (and a German one is an FSK value).
+    pub fn is_valid(&self) -> bool {
+        crate::locale::valid_country(&self.country)
+            && crate::certifications::valid_certification(&self.certification)
+            && (self.country != crate::certifications::GERMANY
+                || self
+                    .certification
+                    .parse::<u8>()
+                    .is_ok_and(|f| FSK_VALUES.contains(&f) && f.to_string() == self.certification))
+    }
+}
+
 /// Earliest and latest year a filter accepts.
 const YEAR_MIN: u16 = 1870;
 const YEAR_MAX: u16 = 2100;
@@ -201,9 +240,12 @@ pub enum Sort {
 
 /// The filters of a row or folder. The default filters nothing and is
 /// stored as `{}` (fields at their default are left out). An unknown field
-/// is an error, so a misspelled filter never reads as "no filter".
+/// is an error, so a misspelled filter never reads as "no filter". The
+/// former `max_fsk: n` (before migration 39) is read as the German limit
+/// `max_rating: {"country": "DE", "certification": "n"}`; both at once are
+/// refused.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(try_from = "StoredFilters")]
 pub struct Filters {
     #[serde(skip_serializing_if = "is_default")]
     pub release: ReleaseStatus,
@@ -226,9 +268,9 @@ pub struct Filters {
     pub genres_in: Vec<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub genres_out: Vec<u32>,
-    /// Highest German age rating (one of [`FSK_VALUES`]).
+    /// Highest age rating ([`MaxRating`]).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_fsk: Option<u8>,
+    pub max_rating: Option<MaxRating>,
     #[serde(skip_serializing_if = "is_default")]
     pub sort: Sort,
     #[serde(skip_serializing_if = "is_default")]
@@ -236,6 +278,53 @@ pub struct Filters {
     /// Most titles of the row (1-500).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+}
+
+/// [`Filters`] as stored, also in the form before migration 39
+/// (`max_fsk`).
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct StoredFilters {
+    release: ReleaseStatus,
+    min_rating: Option<f64>,
+    min_votes: Option<u32>,
+    year_from: Option<u16>,
+    year_to: Option<u16>,
+    language: Option<String>,
+    genres_in: Vec<u32>,
+    genres_out: Vec<u32>,
+    max_rating: Option<MaxRating>,
+    max_fsk: Option<u8>,
+    sort: Sort,
+    hide_without_poster: bool,
+    limit: Option<u32>,
+}
+
+impl TryFrom<StoredFilters> for Filters {
+    type Error = &'static str;
+
+    fn try_from(s: StoredFilters) -> Result<Self, Self::Error> {
+        let max_rating = match (s.max_rating, s.max_fsk) {
+            (Some(_), Some(_)) => return Err("both max_rating and max_fsk"),
+            (Some(max), None) => Some(max),
+            (None, Some(fsk)) => Some(MaxRating::fsk(fsk)),
+            (None, None) => None,
+        };
+        Ok(Filters {
+            release: s.release,
+            min_rating: s.min_rating,
+            min_votes: s.min_votes,
+            year_from: s.year_from,
+            year_to: s.year_to,
+            language: s.language,
+            genres_in: s.genres_in,
+            genres_out: s.genres_out,
+            max_rating,
+            sort: s.sort,
+            hide_without_poster: s.hide_without_poster,
+            limit: s.limit,
+        })
+    }
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -255,7 +344,9 @@ pub enum FilterError {
     Language,
     #[error("a genre is both wanted and excluded")]
     GenreBoth,
-    #[error("the age rating must be 0, 6, 12, 16 or 18")]
+    /// Not a country code or certification, or a German one that is no
+    /// FSK value (0, 6, 12, 16, 18).
+    #[error("the age rating is not valid")]
     Fsk,
     #[error("the limit must lie between 1 and 500")]
     Limit,
@@ -297,8 +388,8 @@ impl Filters {
         if self.genres_in.iter().any(|g| self.genres_out.contains(g)) {
             return Err(FilterError::GenreBoth);
         }
-        if let Some(fsk) = self.max_fsk
-            && !FSK_VALUES.contains(&fsk)
+        if let Some(max) = &self.max_rating
+            && !max.is_valid()
         {
             return Err(FilterError::Fsk);
         }

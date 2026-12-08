@@ -1,8 +1,10 @@
 //! The tab "Ohne Freigabe" of Root's page "Startseite" ([`RATINGS_PATH`]):
-//! German age ratings (FSK) set by Root.
+//! age ratings set by Root, certifications of the server's country
+//! ([`crate::certifications`]; a rating set for another country is shown
+//! as such and does not count).
 //!
 //! A row or folder filtered by age rating leaves out every title no source
-//! rates (TMDB DE, Wikidata, Root); those seen lately are listed here
+//! rates (TMDB, in Germany Wikidata, Root); those seen lately are listed here
 //! ([`title_facts::unrated`], the latest [`title_facts::UNRATED_MAX`], kept
 //! in memory: after a restart the list fills again as the filtered rows are
 //! built). Root can rate them, rate any title found by a TMDB search, and
@@ -24,13 +26,14 @@ use axum::{Form, Router};
 use serde::Deserialize;
 use serde_json::json;
 
+use super::filter_form::{RatingChoice, Ratings};
 use super::{RATINGS_PATH, Tab, form_value};
 use crate::AppState;
 use crate::catalog;
+use crate::certifications;
 use crate::db;
-use crate::home_source::FSK_VALUES;
 use crate::i18n::{Lang, Texts};
-use crate::title_facts;
+use crate::title_facts::{self, ManualRating};
 use crate::tmdb::Lane;
 use crate::tmdb_discover::{self as discover, Kind};
 use crate::web::admin::{Admin, internal};
@@ -62,11 +65,6 @@ struct PageQuery {
     art: String,
 }
 
-struct FskChoice {
-    value: u8,
-    selected: bool,
-}
-
 /// One title with its rating form.
 struct TitleView {
     kind: &'static str,
@@ -75,9 +73,13 @@ struct TitleView {
     /// "1999 · Film".
     detail: String,
     poster: Option<String>,
-    fsks: Vec<FskChoice>,
-    /// Root's rating (then "zurücksetzen" is offered).
-    manual: Option<u8>,
+    /// The country's ladder for the title's kind (empty: not known now).
+    fsks: Vec<RatingChoice>,
+    /// One of `fsks` is chosen (else the select asks for a choice first).
+    chosen: bool,
+    /// Root's rating as shown (then "zurücksetzen" is offered); one of
+    /// another country says that it does not count.
+    manual: Option<String>,
     /// "gesetzt am 07.12.2026".
     set_info: String,
 }
@@ -100,6 +102,8 @@ struct RatingsTemplate<'a> {
     search_failed: bool,
     /// Root's ratings could not all be named in time.
     names_late: bool,
+    /// A ladder of the server's country is not known now.
+    ratings_unavailable: bool,
 }
 
 fn kind_of(value: &str) -> Option<Kind> {
@@ -117,38 +121,62 @@ fn kind_label(t: &'static Texts, kind: Kind) -> &'static str {
     }
 }
 
-fn fsks(current: Option<u8>) -> Vec<FskChoice> {
-    FSK_VALUES
+/// The ladder of `kind` with `current` chosen.
+fn fsks(ratings: &Ratings, kind: Kind, current: Option<&str>) -> Vec<RatingChoice> {
+    ratings
+        .of(kind)
+        .unwrap_or_default()
         .iter()
-        .map(|v| FskChoice {
-            value: *v,
-            selected: Some(*v) == current,
+        .map(|c| RatingChoice {
+            value: c.certification.clone(),
+            label: certifications::label(&ratings.country, &c.certification),
+            selected: Some(c.certification.as_str()) == current,
         })
         .collect()
 }
 
+/// Root's rating as shown: its label, or for another country the label
+/// with the note that it does not count.
+fn manual_label(t: &'static Texts, ratings: &Ratings, manual: &ManualRating) -> String {
+    let label = certifications::label(&manual.country, &manual.certification);
+    if manual.country == ratings.country {
+        label
+    } else {
+        t.home_rating_foreign_manual
+            .replace("{label}", &label)
+            .replace("{country}", &manual.country)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn title_view(
     t: &'static Texts,
+    ratings: &Ratings,
     kind: Kind,
     tmdb: u64,
     name: String,
     year: Option<&str>,
     poster: Option<String>,
-    manual: Option<u8>,
+    manual: Option<&ManualRating>,
 ) -> TitleView {
     let mut detail = Vec::new();
     if let Some(year) = year.filter(|y| !y.is_empty()) {
         detail.push(year.to_owned());
     }
     detail.push(kind_label(t, kind).to_owned());
+    let current = manual
+        .filter(|m| m.country == ratings.country)
+        .map(|m| m.certification.as_str());
+    let fsks = fsks(ratings, kind, current);
     TitleView {
         kind: kind.as_stremio(),
         tmdb,
         name,
         detail: detail.join(" · "),
         poster,
-        fsks: fsks(manual),
-        manual,
+        chosen: fsks.iter().any(|c| c.selected),
+        fsks,
+        manual: manual.map(|m| manual_label(t, ratings, m)),
         set_info: String::new(),
     }
 }
@@ -182,11 +210,12 @@ async fn render(
         Err(e) => return internal(lang, e),
     };
     let tmdb_lang = discover::central_language(state).await;
+    let ratings = Ratings::load(state).await;
     // The names of Root's ratings (cached details), all within NAMES_WAIT.
     let deadline = Instant::now() + NAMES_WAIT;
     let mut names_late = false;
     let mut manual = Vec::new();
-    for (kind, tmdb, fsk, _by, at) in &manual_rows {
+    for (kind, tmdb, manual_rating, _by, at) in &manual_rows {
         let left = deadline.saturating_duration_since(Instant::now());
         let item = if left.is_zero() {
             None
@@ -212,7 +241,16 @@ async fn render(
             Some(item) => (item.name, item.year, item.poster),
             None => (format!("TMDB {tmdb}"), None, None),
         };
-        let mut view = title_view(t, *kind, *tmdb, name, year.as_deref(), poster, Some(*fsk));
+        let mut view = title_view(
+            t,
+            &ratings,
+            *kind,
+            *tmdb,
+            name,
+            year.as_deref(),
+            poster,
+            Some(manual_rating),
+        );
         view.set_info = jiff::Timestamp::from_second(*at)
             .map(|ts| {
                 let day = ts.to_zoned(jiff::tz::TimeZone::UTC).date();
@@ -226,7 +264,18 @@ async fn render(
     }
     let unrated = title_facts::unrated()
         .into_iter()
-        .map(|u| title_view(t, u.kind, u.tmdb, u.name, u.year.as_deref(), u.poster, None))
+        .map(|u| {
+            title_view(
+                t,
+                &ratings,
+                u.kind,
+                u.tmdb,
+                u.name,
+                u.year.as_deref(),
+                u.poster,
+                None,
+            )
+        })
         .collect();
     let art = match kind_of(&params.art) {
         Some(Kind::Series) => "series",
@@ -248,12 +297,13 @@ async fn render(
                         .flatten();
                     views.push(title_view(
                         t,
+                        &ratings,
                         kind,
                         item.tmdb,
                         item.name,
                         item.year.as_deref(),
                         item.poster,
-                        current,
+                        current.as_ref(),
                     ));
                 }
                 (Some(views), false)
@@ -278,6 +328,7 @@ async fn render(
         results,
         search_failed,
         names_late,
+        ratings_unavailable: ratings.movie.is_none() || ratings.series.is_none(),
     });
     (
         if error.is_some() {
@@ -320,16 +371,19 @@ async fn save(
     };
     let target = format!("title:{}:tmdb:{tmdb}", kind.as_stremio());
     let action = form_value(&form, "aktion");
-    // A rating to set must be chosen: no default (never FSK 0 by mistake).
+    // A rating to set must be chosen: no default (never FSK 0 by mistake),
+    // and on the ladder of the server's country.
     let fsk = match action {
         Some("set") => {
-            let fsk = form_value(&form, "fsk")
-                .and_then(|v| v.parse::<u8>().ok())
-                .filter(|v| FSK_VALUES.contains(v));
-            let Some(fsk) = fsk else {
-                return refuse(t.home_filter_err_fsk).await;
-            };
-            Some(fsk)
+            let ratings = Ratings::load(&state).await;
+            let value = form_value(&form, "fsk").map(str::trim).unwrap_or_default();
+            let on_ladder = ratings
+                .of(kind)
+                .is_some_and(|l| certifications::order_of(l, value).is_some());
+            if !on_ladder {
+                return refuse(ratings.refusal(t)).await;
+            }
+            Some(ManualRating::new(&ratings.country, value))
         }
         Some("clear") => None,
         _ => return refuse(t.home_rating_err_bad).await,
@@ -338,9 +392,9 @@ async fn save(
         Ok(tx) => tx,
         Err(e) => return internal(lang, e),
     };
-    let hint = match fsk {
-        Some(fsk) => {
-            match title_facts::set_rating(&mut *tx, kind, tmdb, fsk, db::ROOT_LABEL).await {
+    let hint = match &fsk {
+        Some(rating) => {
+            match title_facts::set_rating(&mut *tx, kind, tmdb, rating, db::ROOT_LABEL).await {
                 Ok(()) => {}
                 Err(title_facts::RatingError::Invalid) => {
                     return refuse(t.home_rating_err_bad).await;
@@ -352,7 +406,7 @@ async fn save(
                 &root.actor,
                 AUDIT_SET,
                 &target,
-                json!({"fsk": fsk}),
+                json!({"country": rating.country, "certification": rating.certification}),
             )
             .await
             {

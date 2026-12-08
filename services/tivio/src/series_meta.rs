@@ -173,9 +173,10 @@ const LANGS: &[(&str, &str)] = &[
     ("zh", "zho"),
 ];
 
-const GERMAN: Lang = Lang {
-    iso: "de",
-    tvdb: "deu",
+/// The language of a content language TVDB has no code for here.
+const ENGLISH: Lang = Lang {
+    iso: "en",
+    tvdb: "eng",
 };
 
 /// TVDB's language for a TMDB language (`de`, `de-DE`, `pt_BR`); `None`
@@ -193,7 +194,8 @@ fn lang_of(tmdb: &str) -> Option<Lang> {
 }
 
 /// Root's TMDB language standard, else the server's content language
-/// ([`crate::locale::content_language`]), else German.
+/// ([`crate::locale::content_language`], `de-DE` by default), else (a
+/// language TVDB has no code for here) English.
 async fn central_language(state: &AppState) -> Lang {
     let value: Result<Option<Value>, sqlx::Error> = sqlx::query_scalar(
         "SELECT value FROM tivio.integration_standards WHERE setting_id = 'tmdb_language'",
@@ -207,7 +209,7 @@ async fn central_language(state: &AppState) -> Lang {
     if let Some(lang) = value.as_ref().and_then(Value::as_str).and_then(lang_of) {
         return lang;
     }
-    lang_of(&crate::locale::content_language(state).await).unwrap_or(GERMAN)
+    lang_of(&crate::locale::content_language(state).await).unwrap_or(ENGLISH)
 }
 
 // --- Caches -----------------------------------------------------------------

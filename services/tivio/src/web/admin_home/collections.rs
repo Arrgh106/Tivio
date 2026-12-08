@@ -504,6 +504,7 @@ fn read_edits(
     form: &[(String, String)],
     stored: &[Collection],
     genres: &HashMap<&'static str, Vec<(u32, String)>>,
+    ratings: &filter_form::Ratings,
 ) -> Edits {
     let mut edits = Edits {
         collections: Vec::new(),
@@ -546,7 +547,7 @@ fn read_edits(
                 edits.unreadable.push(id);
                 continue;
             }
-            match read_folder(t, form, folder, genres) {
+            match read_folder(t, form, folder, genres, ratings) {
                 Ok(edit) => edits.folders.push(edit),
                 Err(message) => {
                     edits.error.get_or_insert((Some(id), message));
@@ -587,6 +588,7 @@ fn read_folder(
     form: &[(String, String)],
     folder: &Folder,
     genres: &HashMap<&'static str, Vec<(u32, String)>>,
+    ratings: &filter_form::Ratings,
 ) -> Result<FolderEdit, &'static str> {
     let id = folder.id;
     let text = |name: &str| form_value(form, name).map(str::trim).unwrap_or_default();
@@ -602,6 +604,8 @@ fn read_folder(
             &stored_filters,
             shape_of(folder),
             list.as_deref(),
+            ratings,
+            ratings.of_card(&folder.kind),
         )?
     } else {
         stored_filters
@@ -1081,9 +1085,10 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
         Err(e) => return internal(lang, e),
     };
     let tmdb_lang = discover::central_language(state).await;
-    let (genres, missing) = tokio::join!(
+    let (genres, missing, ratings) = tokio::join!(
         genre_lists(state, &tmdb_lang, &collections),
-        super::missing_access(state, t)
+        super::missing_access(state, t),
+        filter_form::Ratings::load(state)
     );
     let form = view.submitted;
     // The value a field shows: the one of a refused request, else the stored.
@@ -1252,6 +1257,8 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
                 shape_of(f),
                 filter_genres.as_deref(),
                 form.filter(|_| submitted),
+                &ratings,
+                ratings.of_card(&f.kind),
             );
             let list_view = match f.home_source() {
                 Ok(Source::List {
@@ -1561,7 +1568,8 @@ async fn save(
     } else {
         HashMap::new()
     };
-    let mut edits = read_edits(t, &form, &stored, &genres);
+    let ratings = filter_form::Ratings::load(&state).await;
+    let mut edits = read_edits(t, &form, &stored, &genres, &ratings);
     // A move or a delete does not wait for an invalid edit elsewhere on the
     // form: that edit is simply not saved.
     let lenient = matches!(step, Step::Move { .. } | Step::Delete { .. });

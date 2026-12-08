@@ -2741,11 +2741,11 @@ async fn locale_card_defaults_saving_and_refusal() {
         json!({"content_language": "de-DE"})
     );
 
-    // Not in the list, or no code at all: refused, the input kept, the
-    // card open, nothing saved.
+    // No code at all: refused, the input kept, the card open, nothing
+    // saved.
     let before = ctx.audit().await.len();
     let (status, body, _) = ctx
-        .save(&[("f:country", "JP"), ("f:content_language", "de_AT")])
+        .save(&[("f:country", "J1"), ("f:content_language", "de_AT")])
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(
@@ -2756,7 +2756,7 @@ async fn locale_card_defaults_saving_and_refusal() {
         body.contains("Diese Sprache steht nicht zur Auswahl."),
         "{body}"
     );
-    assert_eq!(selected(&body, "country"), "JP");
+    assert_eq!(selected(&body, "country"), "J1");
     assert_eq!(selected(&body, "content_language"), "de_AT");
     assert!(locale_card(&body).starts_with(r#"<details class="int-card" data-int-card open>"#));
     let (status, body, _) = ctx.save(&[("f:country", "at")]).await;
@@ -2767,6 +2767,19 @@ async fn locale_card_defaults_saving_and_refusal() {
         [
             ("content_language".to_owned(), json!("de-DE")),
             ("country".to_owned(), json!("AT"))
+        ]
+    );
+    // The fixed list stands in for TMDB's: a well-formed code it lacks is
+    // accepted (TMDB's list may hold it).
+    let (status, body, _) = ctx
+        .save(&[("f:country", "JP"), ("f:content_language", "ja-JP")])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    assert_eq!(
+        stored_locale(&ctx.pool).await,
+        [
+            ("content_language".to_owned(), json!("ja-JP")),
+            ("country".to_owned(), json!("JP"))
         ]
     );
     clear_locale(&ctx.pool).await;

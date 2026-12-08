@@ -51,6 +51,29 @@ async fn tmdb_server() -> MockServer {
             .mount(&server)
             .await;
     }
+    // The age-rating systems (cached process-wide like the genres: the same
+    // lists for every module).
+    Mock::given(method("GET"))
+        .and(path("/3/certification/movie/list"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"certifications": {"US": [
+                {"certification": "G", "order": 1}, {"certification": "PG", "order": 2},
+                {"certification": "PG-13", "order": 3}, {"certification": "R", "order": 4},
+                {"certification": "NC-17", "order": 5}
+            ]}})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/certification/tv/list"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"certifications": {"US": [
+                {"certification": "TV-Y", "order": 1}, {"certification": "TV-PG", "order": 4},
+                {"certification": "TV-14", "order": 5}, {"certification": "TV-MA", "order": 6}
+            ]}})),
+        )
+        .mount(&server)
+        .await;
     // The popular movies behind a preview.
     Mock::given(method("GET"))
         .and(path("/3/movie/popular"))
@@ -165,8 +188,14 @@ pub(crate) struct Ctx {
     _lock: tokio::sync::MutexGuard<'static, ()>,
 }
 
-/// The ten builtin rows in their order, all on; no other rows.
+/// The ten builtin rows in their order, all on; no other rows; the server
+/// in Germany (a test that set another country may have failed).
 async fn reset_rows(pool: &PgPool) {
+    sqlx::query("DELETE FROM tivio.tivio_settings WHERE name = 'country'")
+        .execute(pool)
+        .await
+        .unwrap();
+    tivio::locale::forget();
     sqlx::query("DELETE FROM tivio.catalog_rows WHERE NOT builtin")
         .execute(pool)
         .await
@@ -967,7 +996,8 @@ async fn filters_are_saved_validated_and_refused() {
     let (_, _, source, filters) = row_named(&ctx.pool, "Beliebte Filme").await;
     assert_eq!(
         filters,
-        json!({"release": "released", "min_rating": 7.5, "max_fsk": 12,
+        json!({"release": "released", "min_rating": 7.5,
+               "max_rating": {"country": "DE", "certification": "12"},
                "hide_without_poster": true, "limit": 40, "genres_out": [878]})
     );
     // The builtin row keeps its TMDB source; its copy is written along.
@@ -977,7 +1007,10 @@ async fn filters_are_saved_validated_and_refused() {
     );
     let audit = ctx.audit().await;
     assert_eq!(audit.len(), 1);
-    assert_eq!(audit[0].2["filters"]["max_fsk"], 12);
+    assert_eq!(
+        audit[0].2["filters"]["max_rating"],
+        json!({"country": "DE", "certification": "12"})
+    );
     // The card shows them; a fixed TMDB list offers no order.
     let html = ctx.page().await;
     assert!(html.contains("bis FSK 12"), "{html}");

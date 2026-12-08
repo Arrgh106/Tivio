@@ -1,5 +1,6 @@
 //! Facts of a title for the home-screen filters (release dates, rating,
-//! votes, genres, language, poster, year) and its German age rating (FSK).
+//! votes, genres, language, poster, year) and its age rating in the
+//! server's country ([`crate::locale::country`]).
 //!
 //! The facts come from TMDB's details (`movie/{id}?append_to_response=
 //! release_dates`, `tv/{id}?append_to_response=content_ratings`) through the
@@ -10,10 +11,13 @@
 //! released or released within [`RECENT_RELEASE_DAYS`] days); while TMDB
 //! fails, the stored facts are used however old they are.
 //!
-//! The age rating ([`fsk`]) comes, in this order, from Root's own rating
-//! (`tivio.title_ratings`, one per kind and TMDB id, stored under the id
-//! `tmdb:<id>`), TMDB's German rating, and Wikidata's FSK rating (P1981) of
-//! the item with the title's IMDb id (P345). Wikidata's answer, also "no
+//! The age rating ([`rating_checked`]) comes, in this order, from Root's own
+//! rating (`tivio.title_ratings`, one per kind and TMDB id, stored under the
+//! id `tmdb:<id>` with its country; one of another country does not count),
+//! TMDB's rating of the country, and, only in Germany, Wikidata's FSK
+//! rating (P1981) of the item with the title's IMDb id (P345). Germany
+//! behaves exactly as before migration 39 (TMDB's German rating as an FSK
+//! value, [`Facts::fsk_de`]). Wikidata's answer, also "no
 //! rating", is kept in the title's `title_facts` row next to the TMDB facts
 //! and asked again after [`REFRESH_AFTER_DAYS`] days (a rating) or
 //! [`UNSETTLED_REFRESH_DAYS`] days (none); a failed query is not kept, and
@@ -35,6 +39,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::AppState;
+use crate::certifications::{self, GERMANY};
 use crate::home_source::{FSK_VALUES, ReleaseStatus};
 use crate::net::NetPolicy;
 use crate::tmdb::Lane;
@@ -64,6 +69,8 @@ const WIKIDATA_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_DATES_PER_COUNTRY: usize = 20;
 /// Most genres kept.
 const MAX_GENRES: usize = 20;
+/// Most certifications kept per country.
+const MAX_CERTIFICATIONS_PER_COUNTRY: usize = 10;
 
 pub const WIKIDATA_BASE: &str = "https://query.wikidata.org/sparql";
 pub const WIKIDATA_USER_AGENT: &str = "Tivio (+https://github.com/Arrgh106/Tivio)";
@@ -93,6 +100,12 @@ pub struct Facts {
     /// TMDB's German age rating (the highest one given, for movies over all
     /// German releases).
     pub fsk_de: Option<u8>,
+    /// TMDB's age ratings per country (ISO 3166-1, upper case), as TMDB
+    /// writes them (for movies those of every release, without empty
+    /// ones). `None`: facts stored before migration 39 (asked again for a
+    /// server outside Germany).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certifications: Option<BTreeMap<String, Vec<String>>>,
     /// TMDB's average rating (0-10).
     pub rating: Option<f64>,
     pub votes: u32,
@@ -113,13 +126,14 @@ pub struct Facts {
 pub async fn facts(state: &AppState, kind: Kind, tmdb: u64) -> Result<Facts, TmdbError> {
     let id = db_id(tmdb).ok_or(TmdbError::NotFound)?;
     let today = crate::central_collections::today(state);
-    if let Some((Some(facts), true)) = load_tmdb(&state.db, kind, id, today).await {
+    let country = crate::locale::country(state).await;
+    if let Some((Some(facts), true)) = load_tmdb(&state.db, kind, id, today, &country).await {
         return Ok(facts);
     }
     let _flight =
         crate::flight::single_flight(format!("title-facts:{}:{tmdb}", kind.as_stremio())).await;
     // The request we waited for may have stored them.
-    let stored = load_tmdb(&state.db, kind, id, today).await;
+    let stored = load_tmdb(&state.db, kind, id, today, &country).await;
     if let Some((Some(facts), true)) = &stored {
         return Ok(facts.clone());
     }
@@ -171,8 +185,16 @@ async fn load_row(db: &PgPool, kind: Kind, id: i64) -> Option<Row> {
 }
 
 /// The stored TMDB facts (`None` when missing or unreadable) and whether
-/// they are fresh on `today`; `None` without a row.
-async fn load_tmdb(db: &PgPool, kind: Kind, id: i64, today: Date) -> Option<(Option<Facts>, bool)> {
+/// they are fresh on `today` in `country`; `None` without a row. Facts
+/// stored before migration 39 lack the ratings of other countries than
+/// Germany: outside Germany they are never fresh.
+async fn load_tmdb(
+    db: &PgPool,
+    kind: Kind,
+    id: i64,
+    today: Date,
+    country: &str,
+) -> Option<(Option<Facts>, bool)> {
     let row = load_row(db, kind, id).await?;
     let tmdb = row
         .facts
@@ -184,18 +206,35 @@ async fn load_tmdb(db: &PgPool, kind: Kind, id: i64, today: Date) -> Option<(Opt
         .and_then(|v| serde_json::from_value::<WikidataEntry>(v.clone()).ok())
         .and_then(|e| e.fsk);
     let fresh = match &tmdb {
-        Some(facts) if settled(kind, facts, wikidata_fsk, today) => row.fresh,
+        Some(facts) if country != GERMANY && facts.certifications.is_none() => false,
+        Some(facts) if settled(kind, facts, wikidata_fsk, today, country) => row.fresh,
         Some(_) => row.fresh_unsettled,
         None => false,
     };
     Some((tmdb, fresh))
 }
 
-/// Whether facts are unlikely to change soon: an age rating is known (from
-/// TMDB or Wikidata) and a movie has been released for more than
+/// Whether facts are unlikely to change soon: an age rating of `country`
+/// is known (from TMDB, in Germany also from Wikidata) and a movie has been
+/// released (in `country`'s view, [`release_status`]) for more than
 /// [`RECENT_RELEASE_DAYS`] days (no release date of any country since).
-pub fn settled(kind: Kind, facts: &Facts, wikidata_fsk: Option<u8>, today: Date) -> bool {
-    if facts.fsk_de.is_none() && wikidata_fsk.is_none() {
+pub fn settled(
+    kind: Kind,
+    facts: &Facts,
+    wikidata_fsk: Option<u8>,
+    today: Date,
+    country: &str,
+) -> bool {
+    let rated = if country == GERMANY {
+        facts.fsk_de.is_some() || wikidata_fsk.is_some()
+    } else {
+        facts
+            .certifications
+            .as_ref()
+            .and_then(|c| c.get(country))
+            .is_some_and(|c| !c.is_empty())
+    };
+    if !rated {
         return false;
     }
     match kind {
@@ -204,8 +243,7 @@ pub fn settled(kind: Kind, facts: &Facts, wikidata_fsk: Option<u8>, today: Date)
             let since = today
                 .checked_sub(jiff::Span::new().days(RECENT_RELEASE_DAYS))
                 .unwrap_or(today);
-            // Germany's view: the refresh pace only, never a filter.
-            release_status(facts, today, crate::locale::DEFAULT_COUNTRY) == ReleaseState::Released
+            release_status(facts, today, country) == ReleaseState::Released
                 && !facts
                     .release
                     .values()
@@ -252,7 +290,7 @@ async fn store_part<T: Serialize>(
 }
 
 /// Drops what is stored of a title (TMDB facts and Wikidata's answer), so
-/// the next [`facts`] and [`fsk`] ask again.
+/// the next [`facts`] and [`rating_checked`] ask again.
 pub async fn forget(db: &PgPool, kind: Kind, tmdb: u64) -> Result<(), sqlx::Error> {
     let Some(id) = db_id(tmdb) else {
         return Ok(());
@@ -343,6 +381,19 @@ async fn fetch_facts(state: &AppState, kind: Kind, tmdb: u64) -> Result<Facts, T
 fn facts_of(kind: Kind, raw: RawDetails) -> Facts {
     let mut release = ReleaseDates::new();
     let mut fsk_de = None;
+    let mut certifications: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut keep_certification = |code: &str, value: Option<&str>| {
+        let Some(value) = value.map(str::trim) else {
+            return;
+        };
+        if !certifications::valid_certification(value) {
+            return;
+        }
+        let list = certifications.entry(code.to_owned()).or_default();
+        if list.len() < MAX_CERTIFICATIONS_PER_COUNTRY && !list.iter().any(|c| c == value) {
+            list.push(value.to_owned());
+        }
+    };
     match kind {
         Kind::Movie => {
             for country in raw
@@ -354,6 +405,9 @@ fn facts_of(kind: Kind, raw: RawDetails) -> Facts {
                     continue;
                 };
                 let dates = country.release_dates.unwrap_or_default();
+                for d in &dates {
+                    keep_certification(&code, d.certification.as_deref());
+                }
                 if code == "DE" {
                     fsk_de = dates
                         .iter()
@@ -381,10 +435,16 @@ fn facts_of(kind: Kind, raw: RawDetails) -> Facts {
             }
         }
         Kind::Series => {
-            fsk_de = raw
+            let ratings = raw
                 .content_ratings
                 .and_then(|r| r.results)
-                .unwrap_or_default()
+                .unwrap_or_default();
+            for r in &ratings {
+                if let Some(code) = r.iso_3166_1.as_deref().and_then(country_code) {
+                    keep_certification(&code, r.rating.as_deref());
+                }
+            }
+            fsk_de = ratings
                 .iter()
                 .filter(|r| r.iso_3166_1.as_deref().and_then(country_code).as_deref() == Some("DE"))
                 .filter_map(|r| r.rating.as_deref().and_then(parse_fsk))
@@ -399,6 +459,7 @@ fn facts_of(kind: Kind, raw: RawDetails) -> Facts {
     Facts {
         release,
         fsk_de,
+        certifications: Some(certifications),
         rating: raw
             .vote_average
             .filter(|r| r.is_finite() && (0.0..=10.0).contains(r)),
@@ -533,64 +594,57 @@ pub fn release_matches(filter: ReleaseStatus, state: ReleaseState) -> bool {
 
 /// Where an age rating came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FskSource {
-    /// Set by Root (`tivio.title_ratings`).
+pub enum RatingSource {
+    /// Set by Root (`tivio.title_ratings`) for the server's country.
     Manual,
-    /// TMDB's German rating.
+    /// TMDB's rating of the country.
     Tmdb,
-    /// Wikidata's FSK rating (P1981).
+    /// Wikidata's FSK rating (P1981), Germany only.
     Wikidata,
 }
 
-/// The German age rating of a title, `None` when no source has one (or
-/// Root's ratings cannot be read, or TMDB cannot be asked): such a title is
-/// hidden by an FSK filter. `stremio_id` is the title's id in the apps
+/// A source of the age rating could not be asked (the database, TMDB, the
+/// IMDb id lookup, the country's ladder or Wikidata failed): the rating may
+/// be known later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RatingUnknown;
+
+/// The age rating of a title in `country` (the server's,
+/// [`crate::locale::country`]) as a certification of the country's system
+/// ([`crate::certifications`]): `Ok(None)` when no source has one, `Err`
+/// when a source could not be asked. A title without a known rating is
+/// hidden by an age filter. `stremio_id` is the title's id in the apps
 /// (`tt…` or `tmdb:…`); for a `tmdb:` id the IMDb id Wikidata needs is
 /// looked up ([`discover`]'s stored mapping, else TMDB's external ids).
-pub async fn fsk(state: &AppState, kind: Kind, stremio_id: &str, tmdb: u64) -> Option<u8> {
-    fsk_with_source(state, kind, stremio_id, tmdb)
-        .await
-        .map(|(fsk, _)| fsk)
-}
-
-/// [`fsk`] with the source of the rating.
-pub async fn fsk_with_source(
+///
+/// The sources in order: Root's rating when set for `country` (one of
+/// another country does not count); TMDB's rating of `country` (for a
+/// movie the highest over its releases; in Germany the FSK value as
+/// before); in Germany only, Wikidata. Outside Germany a rating TMDB gives
+/// that is not on the country's ladder is returned as it is (an age filter
+/// cannot place it, so the title stays hidden).
+pub async fn rating_checked(
     state: &AppState,
     kind: Kind,
     stremio_id: &str,
     tmdb: u64,
-) -> Option<(u8, FskSource)> {
-    fsk_checked(state, kind, stremio_id, tmdb)
-        .await
-        .ok()
-        .flatten()
-}
-
-/// A source of the age rating could not be asked (the database, TMDB, the
-/// IMDb id lookup or Wikidata failed): the rating may be known later.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FskUnknown;
-
-/// [`fsk_with_source`] that tells "no source has a rating" (`Ok(None)`)
-/// from "a source could not be asked" (`Err`).
-pub async fn fsk_checked(
-    state: &AppState,
-    kind: Kind,
-    stremio_id: &str,
-    tmdb: u64,
-) -> Result<Option<(u8, FskSource)>, FskUnknown> {
+    country: &str,
+) -> Result<Option<(String, RatingSource)>, RatingUnknown> {
     match manual_rating(&state.db, kind, tmdb).await {
-        Ok(Some(fsk)) => return Ok(Some((fsk, FskSource::Manual))),
-        Ok(None) => {}
+        Ok(Some(manual)) if manual.country == country => {
+            return Ok(Some((manual.certification, RatingSource::Manual)));
+        }
+        // None, or one of another country (not applied).
+        Ok(_) => {}
         Err(_) => {
             tracing::warn!(error = "database", "Altersfreigaben nicht lesbar");
-            return Err(FskUnknown);
+            return Err(RatingUnknown);
         }
     }
     match facts(state, kind, tmdb).await {
         Ok(facts) => {
-            if let Some(fsk) = facts.fsk_de {
-                return Ok(Some((fsk, FskSource::Tmdb)));
+            if let Some(rating) = tmdb_rating(state, kind, &facts, country).await? {
+                return Ok(Some((rating, RatingSource::Tmdb)));
             }
         }
         // TMDB does not know the title, or there is no TMDB at all: Wikidata
@@ -598,9 +652,9 @@ pub async fn fsk_checked(
         Err(TmdbError::NotFound | TmdbError::NoKey) => {}
         // TMDB may have a rating it cannot tell now: none rather than one
         // from a later source.
-        Err(_) => return Err(FskUnknown),
+        Err(_) => return Err(RatingUnknown),
     }
-    if db_id(tmdb).is_none() {
+    if country != GERMANY || db_id(tmdb).is_none() {
         return Ok(None);
     }
     let imdb = match imdb_id(stremio_id) {
@@ -611,14 +665,58 @@ pub async fn fsk_checked(
             match imdb_id(&id) {
                 Some(imdb) => imdb,
                 // The IMDb id may be known once TMDB answers.
-                None if !conclusive => return Err(FskUnknown),
+                None if !conclusive => return Err(RatingUnknown),
                 None => return Ok(None),
             }
         }
     };
     Ok(wikidata_fsk(state, kind, tmdb, &imdb)
         .await?
-        .map(|fsk| (fsk, FskSource::Wikidata)))
+        .map(|fsk| (fsk.to_string(), RatingSource::Wikidata)))
+}
+
+/// [`rating_checked`] without telling "unknown" from "none".
+pub async fn rating(
+    state: &AppState,
+    kind: Kind,
+    stremio_id: &str,
+    tmdb: u64,
+    country: &str,
+) -> Option<(String, RatingSource)> {
+    rating_checked(state, kind, stremio_id, tmdb, country)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// TMDB's rating of `country` in `facts`: in Germany [`Facts::fsk_de`];
+/// elsewhere the highest of the country's ratings on its ladder (one not on
+/// it wins, see [`certifications::highest`]). `Err` when facts stored
+/// before migration 39 lack the ratings or the ladder is not known.
+async fn tmdb_rating(
+    state: &AppState,
+    kind: Kind,
+    facts: &Facts,
+    country: &str,
+) -> Result<Option<String>, RatingUnknown> {
+    if country == GERMANY {
+        return Ok(facts.fsk_de.map(|f| f.to_string()));
+    }
+    let Some(all) = &facts.certifications else {
+        // Old facts kept while TMDB fails.
+        return Err(RatingUnknown);
+    };
+    let found = all.get(country).map(Vec::as_slice).unwrap_or_default();
+    match found {
+        [] => Ok(None),
+        [one] => Ok(Some(one.clone())),
+        several => {
+            let ladder = certifications::ladder(state, kind, country)
+                .await
+                .map_err(|_| RatingUnknown)?;
+            Ok(certifications::highest(&ladder, several).map(str::to_owned))
+        }
+    }
 }
 
 /// An IMDb title id (`tt` and 1-12 digits), lower case.
@@ -635,24 +733,49 @@ fn rating_id(tmdb: u64) -> Option<String> {
     (tmdb > 0 && tmdb < 1_000_000_000_000).then(|| format!("tmdb:{tmdb}"))
 }
 
-/// Root's rating of a title.
-pub async fn manual_rating(db: &PgPool, kind: Kind, tmdb: u64) -> Result<Option<u8>, sqlx::Error> {
+/// Root's rating of a title: a certification of `country`'s system.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualRating {
+    pub country: String,
+    pub certification: String,
+}
+
+impl ManualRating {
+    pub fn new(country: &str, certification: &str) -> ManualRating {
+        ManualRating {
+            country: country.to_owned(),
+            certification: certification.to_owned(),
+        }
+    }
+}
+
+/// Root's rating of a title (of whichever country it was set for).
+pub async fn manual_rating(
+    db: &PgPool,
+    kind: Kind,
+    tmdb: u64,
+) -> Result<Option<ManualRating>, sqlx::Error> {
     let Some(id) = rating_id(tmdb) else {
         return Ok(None);
     };
-    let fsk: Option<i16> = sqlx::query_scalar(
-        "SELECT fsk FROM tivio.title_ratings WHERE kind = $1 AND stremio_id = $2",
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT country, certification FROM tivio.title_ratings
+          WHERE kind = $1 AND stremio_id = $2",
     )
     .bind(kind.as_stremio())
     .bind(id)
     .fetch_optional(db)
     .await?;
-    Ok(fsk.and_then(|f| u8::try_from(f).ok()))
+    Ok(row.map(|(country, certification)| ManualRating {
+        country,
+        certification,
+    }))
 }
 
 #[derive(Debug)]
 pub enum RatingError {
-    /// Not a TMDB id, not an FSK value, or no name of who set it.
+    /// Not a TMDB id, not a country code or certification (in Germany not
+    /// an FSK value), or no name of who set it.
     Invalid,
     Database(sqlx::Error),
 }
@@ -669,29 +792,35 @@ impl std::fmt::Display for RatingError {
 impl std::error::Error for RatingError {}
 
 /// Sets Root's rating of a title (it wins over TMDB and Wikidata at once:
-/// [`fsk`] reads it on every call). `set_by` names who set it. `db` may be
-/// a transaction (Root's page writes the audit entry in the same one).
+/// [`rating_checked`] reads it on every call), replacing one of any
+/// country. Only the form is checked here (Root's page offers the
+/// country's ladder). `set_by` names who set it. `db` may be a transaction
+/// (Root's page writes the audit entry in the same one).
 pub async fn set_rating<'e>(
     db: impl sqlx::PgExecutor<'e>,
     kind: Kind,
     tmdb: u64,
-    fsk: u8,
+    rating: &ManualRating,
     set_by: &str,
 ) -> Result<(), RatingError> {
     let id = rating_id(tmdb).ok_or(RatingError::Invalid)?;
     let set_by = set_by.trim();
-    if !FSK_VALUES.contains(&fsk) || set_by.is_empty() || set_by.chars().count() > 100 {
+    let valid =
+        crate::home_source::MaxRating::new(&rating.country, &rating.certification).is_valid();
+    if !valid || set_by.is_empty() || set_by.chars().count() > 100 {
         return Err(RatingError::Invalid);
     }
     sqlx::query(
-        "INSERT INTO tivio.title_ratings (kind, stremio_id, fsk, set_by, set_at)
-         VALUES ($1, $2, $3, $4, now())
+        "INSERT INTO tivio.title_ratings (kind, stremio_id, country, certification, set_by, set_at)
+         VALUES ($1, $2, $3, $4, $5, now())
          ON CONFLICT (kind, stremio_id) DO UPDATE
-            SET fsk = EXCLUDED.fsk, set_by = EXCLUDED.set_by, set_at = now()",
+            SET country = EXCLUDED.country, certification = EXCLUDED.certification,
+                set_by = EXCLUDED.set_by, set_at = now()",
     )
     .bind(kind.as_stremio())
     .bind(id)
-    .bind(i16::from(fsk))
+    .bind(&rating.country)
+    .bind(&rating.certification)
     .bind(set_by)
     .execute(db)
     .await
@@ -760,9 +889,10 @@ pub fn forget_unrated(kind: Kind, tmdb: u64) {
 pub async fn manual_ratings(
     db: &PgPool,
     limit: i64,
-) -> Result<Vec<(Kind, u64, u8, String, i64)>, sqlx::Error> {
-    let rows: Vec<(String, String, i16, String, i64)> = sqlx::query_as(
-        "SELECT kind, stremio_id, fsk, set_by, extract(epoch FROM set_at)::bigint
+) -> Result<Vec<(Kind, u64, ManualRating, String, i64)>, sqlx::Error> {
+    let rows: Vec<(String, String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT kind, stremio_id, country, certification, set_by,
+                extract(epoch FROM set_at)::bigint
            FROM tivio.title_ratings ORDER BY set_at DESC, stremio_id LIMIT $1",
     )
     .bind(limit)
@@ -770,14 +900,18 @@ pub async fn manual_ratings(
     .await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(kind, id, fsk, by, at)| {
+        .filter_map(|(kind, id, country, certification, by, at)| {
             let kind = match kind.as_str() {
                 "movie" => Kind::Movie,
                 "series" => Kind::Series,
                 _ => return None,
             };
             let tmdb = id.strip_prefix("tmdb:")?.parse().ok()?;
-            Some((kind, tmdb, u8::try_from(fsk).ok()?, by, at))
+            let rating = ManualRating {
+                country,
+                certification,
+            };
+            Some((kind, tmdb, rating, by, at))
         })
         .collect())
 }
@@ -797,14 +931,14 @@ struct WikidataEntry {
 
 /// Wikidata's rating of the title, from the stored answer while it is
 /// younger than [`REFRESH_AFTER_DAYS`] days (a rating) or
-/// [`UNSETTLED_REFRESH_DAYS`] days (none), else asked (and stored). `None`
-/// also when Wikidata cannot be asked (nothing stored then).
+/// [`UNSETTLED_REFRESH_DAYS`] days (none), else asked (and stored). `Err`
+/// when Wikidata cannot be asked (nothing stored then).
 async fn wikidata_fsk(
     state: &AppState,
     kind: Kind,
     tmdb: u64,
     imdb: &str,
-) -> Result<Option<u8>, FskUnknown> {
+) -> Result<Option<u8>, RatingUnknown> {
     let Some(id) = db_id(tmdb) else {
         return Ok(None);
     };
@@ -824,7 +958,7 @@ async fn wikidata_fsk(
     if let Some(entry) = load_wikidata(&state.db, kind, id).await.filter(fresh) {
         return Ok(entry.fsk);
     }
-    let fsk = state.wikidata.fsk(imdb).await.map_err(|_| FskUnknown)?;
+    let fsk = state.wikidata.fsk(imdb).await.map_err(|_| RatingUnknown)?;
     let entry = WikidataEntry {
         imdb: imdb.to_owned(),
         fsk,

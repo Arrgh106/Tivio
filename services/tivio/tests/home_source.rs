@@ -6,7 +6,7 @@ mod common;
 use serde_json::{Value, json};
 use tivio::catalog::CatalogRow;
 use tivio::home_source::{
-    FilterError, Filters, ListProvider, ReleaseStatus, Sort, Source, parse_list_url,
+    FilterError, Filters, ListProvider, MaxRating, ReleaseStatus, Sort, Source, parse_list_url,
 };
 
 #[test]
@@ -140,7 +140,7 @@ fn filters_are_checked() {
         language: Some("ko".to_owned()),
         genres_in: vec![28, 12],
         genres_out: vec![27],
-        max_fsk: Some(12),
+        max_rating: Some(MaxRating::fsk(12)),
         sort: Sort::Rating,
         hide_without_poster: true,
         limit: Some(40),
@@ -161,10 +161,19 @@ fn filters_are_checked() {
     }
     for fsk in [0, 6, 12, 16, 18] {
         let f = Filters {
-            max_fsk: Some(fsk),
+            max_rating: Some(MaxRating::fsk(fsk)),
             ..Filters::default()
         };
         assert_eq!(f.validate(), Ok(()), "FSK {fsk}");
+    }
+    // Another country: any well-formed certification (its ladder is
+    // checked where it is chosen).
+    for (country, certification) in [("US", "PG-13"), ("FR", "Tous publics"), ("AT", "12")] {
+        let f = Filters {
+            max_rating: Some(MaxRating::new(country, certification)),
+            ..Filters::default()
+        };
+        assert_eq!(f.validate(), Ok(()), "{country} {certification}");
     }
 
     let refused = |f: Filters| f.validate().unwrap_err();
@@ -188,11 +197,28 @@ fn filters_are_checked() {
     for fsk in [1, 7, 15, 17, 21] {
         assert_eq!(
             refused(Filters {
-                max_fsk: Some(fsk),
+                max_rating: Some(MaxRating::fsk(fsk)),
                 ..Filters::default()
             }),
             FilterError::Fsk,
             "FSK {fsk}"
+        );
+    }
+    for (country, certification) in [
+        ("DE", "PG-13"),
+        ("DE", "012"),
+        ("us", "R"),
+        ("USA", "R"),
+        ("US", ""),
+        ("US", " R"),
+    ] {
+        assert_eq!(
+            refused(Filters {
+                max_rating: Some(MaxRating::new(country, certification)),
+                ..Filters::default()
+            }),
+            FilterError::Fsk,
+            "{country} {certification:?}"
         );
     }
     for rating in [-0.1, 10.1, f64::NAN, f64::INFINITY] {
@@ -249,7 +275,7 @@ fn filters_round_trip_and_none_is_empty_object() {
         language: Some("de".to_owned()),
         genres_in: vec![35],
         genres_out: vec![16, 99],
-        max_fsk: Some(16),
+        max_rating: Some(MaxRating::new("US", "PG-13")),
         sort: Sort::ReleaseDate,
         hide_without_poster: true,
         limit: Some(100),
@@ -266,7 +292,7 @@ fn filters_round_trip_and_none_is_empty_object() {
             "language": "de",
             "genres_in": [35],
             "genres_out": [16, 99],
-            "max_fsk": 16,
+            "max_rating": {"country": "US", "certification": "PG-13"},
             "sort": "release_date",
             "hide_without_poster": true,
             "limit": 100
@@ -294,6 +320,29 @@ fn filters_round_trip_and_none_is_empty_object() {
     // A value this version does not know is an error, not "no filter".
     assert!(serde_json::from_value::<Filters>(json!({"release": "soon"})).is_err());
     assert!(serde_json::from_value::<Filters>(json!({"max_fsk": "12"})).is_err());
+    assert!(serde_json::from_value::<Filters>(json!({"max_rating": 12})).is_err());
+    assert!(
+        serde_json::from_value::<Filters>(
+            json!({"max_rating": {"country": "DE", "certification": "12", "x": 1}})
+        )
+        .is_err()
+    );
+    // The former form is still read, as a German limit; both at once are
+    // refused.
+    assert_eq!(
+        serde_json::from_value::<Filters>(json!({"max_fsk": 16, "min_votes": 5})).unwrap(),
+        Filters {
+            max_rating: Some(MaxRating::fsk(16)),
+            min_votes: Some(5),
+            ..Filters::default()
+        }
+    );
+    assert!(
+        serde_json::from_value::<Filters>(json!({
+            "max_fsk": 16, "max_rating": {"country": "DE", "certification": "16"}
+        }))
+        .is_err()
+    );
     // A misspelled key is an error too.
     assert!(serde_json::from_value::<Filters>(json!({"max_fks": 12})).is_err());
     assert!(serde_json::from_value::<Filters>(json!({"sort": "rating", "limt": 10})).is_err());
@@ -435,9 +484,17 @@ fn a_row_reads_its_source_and_filters() {
     assert_eq!(
         row(None, json!({"max_fsk": 12})).home_filters().unwrap(),
         Filters {
-            max_fsk: Some(12),
+            max_rating: Some(MaxRating::fsk(12)),
             ..Filters::default()
         }
+    );
+    // Written back in the new form.
+    assert_eq!(
+        row(None, json!({"max_fsk": 12}))
+            .home_filters()
+            .unwrap()
+            .to_json(),
+        json!({"max_rating": {"country": "DE", "certification": "12"}})
     );
     assert!(row(None, json!({"max_fsk": "x"})).home_filters().is_err());
 }

@@ -1154,7 +1154,10 @@ async fn folder_address_and_filters_are_saved_or_refused() {
     ])
     .await;
     let folders = folders_of(&ctx.pool, id).await;
-    assert_eq!(folders[0].3, json!({"max_fsk": 12, "min_rating": 7.0}));
+    assert_eq!(
+        folders[0].3,
+        json!({"max_rating": {"country": "DE", "certification": "12"}, "min_rating": 7.0})
+    );
     // The rule's genre row: "mit" → the rule, "ohne" → the filters.
     let (fgs, g_in, g_out) = (
         format!("fgenres:{rule_folder}"),
@@ -1177,7 +1180,8 @@ async fn folder_address_and_filters_are_saved_or_refused() {
     let folders = folders_of(&ctx.pool, id).await;
     assert_eq!(
         folders[0].3,
-        json!({"max_fsk": 12, "min_rating": 7.0, "genres_out": [10751]})
+        json!({"max_rating": {"country": "DE", "certification": "12"}, "min_rating": 7.0,
+               "genres_out": [10751]})
     );
     assert_eq!(folders[0].2["type"], "tmdb");
     assert_eq!(folders[0].2["template"], "discover");

@@ -467,9 +467,10 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
         Err(e) => return internal(lang, e),
     };
     let tmdb_lang = discover::central_language(state).await;
-    let (lists, missing) = tokio::join!(
+    let (lists, missing, ratings) = tokio::join!(
         tmdb_lists(state, &tmdb_lang),
-        super::missing_access(state, t)
+        super::missing_access(state, t),
+        filter_form::Ratings::load(state)
     );
     let count = rows.len();
     let form = view.submitted;
@@ -497,6 +498,8 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
                 shape_of(row),
                 genres.as_deref(),
                 sent,
+                &ratings,
+                ratings.of_card(&row.kind),
             );
             let list = match row.home_source() {
                 Ok(Source::List {
@@ -747,6 +750,8 @@ async fn save(
     } else {
         None
     };
+    // The server's country and its age ratings (the filters' choice).
+    let ratings = filter_form::Ratings::load(&state).await;
     // The submitted rows: name, switch, filters and list address.
     let mut wanted: Vec<RowEdit> = Vec::new();
     // Rows whose stored source or filters cannot be read: never overwritten
@@ -785,6 +790,8 @@ async fn save(
                 &stored_filters,
                 shape_of(row),
                 genres.as_deref(),
+                &ratings,
+                ratings.of_card(&row.kind),
             ) {
                 Ok(filters) => filters,
                 Err(_) if lenient => continue,

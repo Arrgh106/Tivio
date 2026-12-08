@@ -8,6 +8,7 @@ pub mod avatars;
 pub mod catalog;
 pub(crate) mod catalog_list;
 pub mod central_collections;
+pub mod certifications;
 pub mod collections_model;
 pub mod config;
 pub mod crypto;

@@ -22,7 +22,7 @@ use tivio::AppState;
 use tivio::catalog::{self, CatalogRow};
 use tivio::central_collections::{self, Folder};
 use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, SourceType};
-use tivio::title_facts;
+use tivio::title_facts::{self, ManualRating};
 use tivio::tmdb_discover::Kind;
 use tower::ServiceExt;
 use wiremock::matchers::{method, path, path_regex, query_param};
@@ -346,14 +346,26 @@ async fn discover_row_sends_filters_and_checks_release_and_age_per_title() {
     let recently = days_ago(&s, 20);
     // 0: out in Germany, no German rating at TMDB, Root's 12.
     mount_movie(&tmdb, t[0], None, releases(&[("DE", 4, &old, "")])).await;
-    title_facts::set_rating(&s.db, Kind::Movie, t[0], 12, "test")
-        .await
-        .unwrap();
+    title_facts::set_rating(
+        &s.db,
+        Kind::Movie,
+        t[0],
+        &ManualRating::new("DE", "12"),
+        "test",
+    )
+    .await
+    .unwrap();
     // 1: out, Root's 16.
     mount_movie(&tmdb, t[1], None, releases(&[("DE", 4, &old, "12")])).await;
-    title_facts::set_rating(&s.db, Kind::Movie, t[1], 16, "test")
-        .await
-        .unwrap();
+    title_facts::set_rating(
+        &s.db,
+        Kind::Movie,
+        t[1],
+        &ManualRating::new("DE", "16"),
+        "test",
+    )
+    .await
+    .unwrap();
     // 2: out, no rating anywhere.
     mount_movie(&tmdb, t[2], None, releases(&[("DE", 4, &old, "")])).await;
     // 3: in German cinemas, on disc in the USA: released.
@@ -756,8 +768,8 @@ async fn wikidata_failure_is_not_taken_as_no_rating() {
     )
     .await;
     assert_eq!(
-        title_facts::fsk_checked(&s, Kind::Movie, "tt6111001", id).await,
-        Err(title_facts::FskUnknown)
+        title_facts::rating_checked(&s, Kind::Movie, "tt6111001", id, "DE").await,
+        Err(title_facts::RatingUnknown)
     );
     let r = row(
         &row_id("wiki"),
@@ -774,9 +786,15 @@ async fn wikidata_failure_is_not_taken_as_no_rating() {
     // Root rates it meanwhile (no cache dropped here): the list stands after
     // the minute (nothing shifts); the page drops the age-filtered lists,
     // then the next request shows the title.
-    title_facts::set_rating(&s.db, Kind::Movie, id, 6, "test")
-        .await
-        .unwrap();
+    title_facts::set_rating(
+        &s.db,
+        Kind::Movie,
+        id,
+        &ManualRating::new("DE", "6"),
+        "test",
+    )
+    .await
+    .unwrap();
     let later = now + std::time::Duration::from_secs(61);
     let got = catalog::page_at(&s, &r, 0, None, LANG, later).await;
     assert_eq!(got, json!({"metas": []}));
@@ -829,9 +847,15 @@ async fn build_under_way_when_a_rating_changes_is_not_stored() {
     };
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     // While TMDB answers the list slowly, Root rates the title.
-    title_facts::set_rating(&s.db, Kind::Movie, id, 6, "test")
-        .await
-        .unwrap();
+    title_facts::set_rating(
+        &s.db,
+        Kind::Movie,
+        id,
+        &ManualRating::new("DE", "6"),
+        "test",
+    )
+    .await
+    .unwrap();
     catalog::forget_age_filtered();
     // The slow build decided before the rating was there (or after): either
     // way it is not kept, and the next request shows the title.
@@ -949,18 +973,30 @@ async fn age_filter_hides_unrated_titles_and_roots_rating_applies_at_once() {
 
     // Root rates the unrated title 6: it shows once the filtered lists are
     // dropped (what Root's page does on saving).
-    title_facts::set_rating(&s.db, Kind::Movie, unrated, 6, "test")
-        .await
-        .unwrap();
+    title_facts::set_rating(
+        &s.db,
+        Kind::Movie,
+        unrated,
+        &ManualRating::new("DE", "6"),
+        "test",
+    )
+    .await
+    .unwrap();
     catalog::forget_age_filtered();
     assert_eq!(
         ids(&page(&s, &r, 0).await),
         [format!("tmdb:{twelve}"), format!("tmdb:{unrated}")]
     );
     // Root's 18 hides a title TMDB rates 12.
-    title_facts::set_rating(&s.db, Kind::Movie, twelve, 18, "test")
-        .await
-        .unwrap();
+    title_facts::set_rating(
+        &s.db,
+        Kind::Movie,
+        twelve,
+        &ManualRating::new("DE", "18"),
+        "test",
+    )
+    .await
+    .unwrap();
     catalog::forget_age_filtered();
     assert_eq!(ids(&page(&s, &r, 0).await), [format!("tmdb:{unrated}")]);
     // The unfiltered row was kept (not asked again).
@@ -1414,4 +1450,207 @@ async fn folder_filters_skip_included_titles_and_excludes_apply() {
             format!("tmdb:{high}")
         ]
     );
+}
+
+// --- Land und Sprache: age ratings of the server's country -------------------------
+
+/// Stores the server's country (`None`: no row, Germany) and drops what
+/// depends on it.
+async fn set_country(state: &AppState, country: Option<&str>) {
+    sqlx::query("DELETE FROM tivio.tivio_settings WHERE name = 'country'")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    if let Some(country) = country {
+        sqlx::query("INSERT INTO tivio.tivio_settings (name, value) VALUES ('country', $1)")
+            .bind(json!(country))
+            .execute(&state.db)
+            .await
+            .unwrap();
+    }
+    tivio::locale::forget();
+    catalog::forget_all_lists();
+    tivio::certifications::forget();
+}
+
+/// TMDB's movie ladders: the USA (given out of order) and Germany.
+async fn mount_movie_ladders(tmdb: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/3/certification/movie/list"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"certifications": {
+                "US": [
+                    {"certification": "R", "meaning": "Restricted", "order": 4},
+                    {"certification": "G", "meaning": "All ages", "order": 1},
+                    {"certification": "NC-17", "meaning": "Adults only", "order": 5},
+                    {"certification": "PG-13", "meaning": "Parents strongly cautioned", "order": 3},
+                    {"certification": "PG", "meaning": "Parental guidance", "order": 2}
+                ],
+                "DE": [{"certification": "12", "meaning": "", "order": 3}]
+            }})),
+        )
+        .mount(tmdb)
+        .await;
+}
+
+/// Releases `(country, certification)`, all on disc long ago.
+fn rated(certs: &[(&str, &str)]) -> Value {
+    let results: Vec<Value> = certs
+        .iter()
+        .map(|(country, cert)| {
+            json!({"iso_3166_1": country, "release_dates": [
+                {"type": 5, "release_date": "2001-01-01T00:00:00.000Z", "certification": cert}
+            ]})
+        })
+        .collect();
+    json!({"release_dates": {"results": results}})
+}
+
+/// A server in the USA compares on the US ladder: TMDB's US rating (the
+/// highest over the releases), Root's US rating first; a rating not on
+/// the ladder, a title without a US rating and Root's rating of another
+/// country do not let a title through, and Wikidata is not asked. A limit
+/// of another country (the German one of before) hides everything.
+#[tokio::test]
+async fn us_server_compares_on_the_us_ladder() {
+    let _lock = LOCK.lock().await;
+    let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
+    let Some(s) = state("us_server_compares_on_the_us_ladder", &tmdb, &wiki).await else {
+        return;
+    };
+    let base = 6_120_000_u64;
+    let t: Vec<u64> = (1..=7).map(|i| base + i).collect();
+    forget_titles(&s, t.clone()).await;
+    set_country(&s, Some("US")).await;
+    mount_movie_ladders(&tmdb).await;
+    mount_no_imdb(&tmdb).await;
+    Mock::given(method("GET"))
+        .and(path("/3/trending/movie/week"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results": t.iter().map(|id| listed(*id, 7.0, json!({}))).collect::<Vec<_>>()
+        })))
+        .mount(&tmdb)
+        .await;
+    // 0: PG passes PG-13.
+    mount_movie(
+        &tmdb,
+        t[0],
+        Some("tt6120001"),
+        rated(&[("US", "PG"), ("DE", "18")]),
+    )
+    .await;
+    // 1: R does not.
+    mount_movie(&tmdb, t[1], None, rated(&[("US", "R")])).await;
+    // 2: PG and R over two releases: the highest, R.
+    mount_movie(
+        &tmdb,
+        t[2],
+        None,
+        json!({"release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [
+            {"type": 3, "release_date": "2001-01-01T00:00:00.000Z", "certification": "PG"},
+            {"type": 5, "release_date": "2001-06-01T00:00:00.000Z", "certification": "R"}
+        ]}]}}),
+    )
+    .await;
+    // 3: only a German rating (and an IMDb id): none in the USA, Wikidata
+    // is not asked.
+    mount_movie(&tmdb, t[3], Some("tt6120004"), rated(&[("DE", "6")])).await;
+    // 4: a US rating not on the ladder.
+    mount_movie(&tmdb, t[4], None, rated(&[("US", "Unrated")])).await;
+    // 5: TMDB's R, Root's US PG-13 wins.
+    mount_movie(&tmdb, t[5], None, rated(&[("US", "R")])).await;
+    title_facts::set_rating(
+        &s.db,
+        Kind::Movie,
+        t[5],
+        &ManualRating::new("US", "PG-13"),
+        "test",
+    )
+    .await
+    .unwrap();
+    // 6: TMDB's PG, Root's German 18 does not count in the USA.
+    mount_movie(&tmdb, t[6], None, rated(&[("US", "PG")])).await;
+    title_facts::set_rating(
+        &s.db,
+        Kind::Movie,
+        t[6],
+        &ManualRating::new("DE", "18"),
+        "test",
+    )
+    .await
+    .unwrap();
+
+    let us = row(
+        &row_id("us"),
+        "movie",
+        "trending",
+        json!({}),
+        json!({"max_rating": {"country": "US", "certification": "PG-13"}}),
+    );
+    assert_eq!(
+        ids(&page(&s, &us, 0).await),
+        [t[0], t[5], t[6]].map(|id| format!("tmdb:{id}"))
+    );
+    assert!(
+        wiki.received_requests().await.unwrap().is_empty(),
+        "Wikidata only in Germany"
+    );
+    let unrated = title_facts::unrated();
+    assert!(unrated.iter().any(|u| u.tmdb == t[3]), "listed for Root");
+
+    // The German limit of before: nothing passes on a US server (not even
+    // the title rated 6 in Germany).
+    let german = row(
+        &row_id("us-de"),
+        "movie",
+        "trending",
+        json!({}),
+        json!({"max_fsk": 18}),
+    );
+    assert_eq!(page(&s, &german, 0).await, json!({"metas": []}));
+
+    set_country(&s, None).await;
+    forget_titles(&s, t).await;
+}
+
+/// The US ladder cannot be fetched and none is known: a US limit hides
+/// every title (never lets one through), also one with a single rating.
+#[tokio::test]
+async fn ladder_unavailable_hides_titles() {
+    let _lock = LOCK.lock().await;
+    let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
+    let Some(s) = state("ladder_unavailable_hides_titles", &tmdb, &wiki).await else {
+        return;
+    };
+    let id = 6_121_001_u64;
+    forget_titles(&s, [id]).await;
+    set_country(&s, Some("US")).await;
+    Mock::given(method("GET"))
+        .and(path("/3/certification/movie/list"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&tmdb)
+        .await;
+    mount_no_imdb(&tmdb).await;
+    Mock::given(method("GET"))
+        .and(path("/3/trending/movie/week"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"results": [listed(id, 7.0, json!({}))]})),
+        )
+        .mount(&tmdb)
+        .await;
+    mount_movie(&tmdb, id, None, rated(&[("US", "G")])).await;
+    let r = row(
+        &row_id("us-down"),
+        "movie",
+        "trending",
+        json!({}),
+        json!({"max_rating": {"country": "US", "certification": "R"}}),
+    );
+    assert_eq!(page(&s, &r, 0).await, json!({"metas": []}));
+    // The unfiltered row is not affected.
+    let all = row(&row_id("us-all"), "movie", "trending", json!({}), json!({}));
+    assert_eq!(ids(&page(&s, &all, 0).await), [format!("tmdb:{id}")]);
+    set_country(&s, None).await;
+    forget_titles(&s, [id]).await;
 }

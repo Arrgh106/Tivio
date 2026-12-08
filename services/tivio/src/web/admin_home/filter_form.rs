@@ -5,7 +5,8 @@
 //! marks that the form carries the filters, then `frel:<k>` (release),
 //! `fmr:<k>` (lowest rating), `fmv:<k>` (fewest votes), `fyf:<k>`/`fyt:<k>`
 //! (years), `flang:<k>`, `fg:<k>:<genre>` (`in`, `out` or empty; only when
-//! `fgs:<k>` says the genre list was shown), `ffsk:<k>`, `fso:<k>` (order),
+//! `fgs:<k>` says the genre list was shown), `ffsk:<k>` (highest age
+//! rating: a certification of the server's country, or [`KEEP`]), `fso:<k>` (order),
 //! `fnp:<k>` (hide titles without poster) and `flim:<k>` (most titles).
 //!
 //! What a card offers depends on its source ([`Shape`]): the order only for
@@ -13,10 +14,89 @@
 //! and genres not in a folder's TMDB rule's filters (the rule's own genre
 //! row offers wanted and excluded genres).
 //! A field a card does not offer keeps its stored value.
+//!
+//! The age ratings offered are the server country's ladder
+//! ([`crate::certifications`]; [`Ratings`]). A stored limit of another
+//! country (or one no longer on the ladder) is offered as [`KEEP`], so
+//! saving the card keeps it, and the card warns that it hides everything.
+
+use std::time::Duration;
 
 use super::form_value;
-use crate::home_source::{FSK_VALUES, FilterError, Filters, ReleaseStatus, Sort};
+use crate::AppState;
+use crate::certifications::{self, Cert};
+use crate::home_source::{FilterError, Filters, MaxRating, ReleaseStatus, Sort};
 use crate::i18n::Texts;
+use crate::tmdb_discover::Kind;
+
+/// The value of the age-rating choice that keeps the stored limit (one of
+/// another country or no longer on the ladder).
+pub(crate) const KEEP: &str = "keep";
+/// Longest wait of the page for a country's ladder.
+const LADDER_WAIT: Duration = Duration::from_secs(3);
+
+/// The server's country and its ladders (`None`: not known now).
+pub(crate) struct Ratings {
+    pub country: String,
+    pub movie: Option<Vec<Cert>>,
+    pub series: Option<Vec<Cert>>,
+}
+
+impl Ratings {
+    /// The country ([`crate::locale::country`]) and its ladders, each
+    /// waited for at most [`LADDER_WAIT`].
+    pub(crate) async fn load(state: &AppState) -> Ratings {
+        let country = crate::locale::country(state).await;
+        let get = |kind| {
+            let country = country.clone();
+            async move {
+                tokio::time::timeout(LADDER_WAIT, certifications::ladder(state, kind, &country))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            }
+        };
+        let (movie, series) = tokio::join!(get(Kind::Movie), get(Kind::Series));
+        Ratings {
+            country,
+            movie,
+            series,
+        }
+    }
+
+    /// The ladder of a title of `kind`.
+    pub(crate) fn of(&self, kind: Kind) -> Option<&[Cert]> {
+        match kind {
+            Kind::Movie => self.movie.as_deref(),
+            Kind::Series => self.series.as_deref(),
+        }
+    }
+
+    /// The ladder a card of `kind` (`movie`, `series`, `mixed`) offers: a
+    /// mixed card offers the movie ladder (in Germany the same).
+    pub(crate) fn of_card(&self, kind: &str) -> Option<&[Cert]> {
+        match kind {
+            "series" => self.of(Kind::Series),
+            _ => self.of(Kind::Movie),
+        }
+    }
+
+    /// The message of a refused choice.
+    pub(crate) fn refusal(&self, t: &'static Texts) -> &'static str {
+        if self.country == certifications::GERMANY {
+            t.home_filter_err_fsk
+        } else {
+            t.home_filter_err_cert
+        }
+    }
+}
+
+/// A choice of the age-rating select.
+pub(crate) struct RatingChoice {
+    pub value: String,
+    pub label: String,
+    pub selected: bool,
+}
 
 /// Which fields a card offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +139,11 @@ pub(crate) struct FilterView {
     /// The genre list is known (else the stored genres stay).
     pub genres_shown: bool,
     pub genres: Vec<GenreChoice>,
-    pub fsks: Vec<Choice>,
+    pub fsks: Vec<RatingChoice>,
+    /// The stored limit is of another country: the warning shown.
+    pub rating_foreign: Option<String>,
+    /// The country's ladder is not known now.
+    pub ratings_unavailable: bool,
     pub sorts: Vec<Choice>,
     pub no_poster: bool,
     pub limit: String,
@@ -94,7 +178,10 @@ fn rating_text(r: f64) -> String {
 
 /// Reads the filters of card `key` from `form`, on top of `stored` (fields
 /// the card does not offer keep their value). `genres` is the genre list
-/// shown (`None`: not shown, the stored genres stay). `Err` is the message.
+/// shown (`None`: not shown, the stored genres stay). The age rating must
+/// be on `ladder` (the server country's for the card's kind, see
+/// [`Ratings::of_card`]), or [`KEEP`] the stored one. `Err` is the message.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn read(
     t: &'static Texts,
     form: &[(String, String)],
@@ -102,6 +189,8 @@ pub(crate) fn read(
     stored: &Filters,
     shape: Shape,
     genres: Option<&[(u32, String)]>,
+    ratings: &Ratings,
+    ladder: Option<&[Cert]>,
 ) -> Result<Filters, &'static str> {
     let text = |name: &str| {
         form_value(form, &format!("{name}:{key}"))
@@ -170,14 +259,21 @@ pub(crate) fn read(
         }
         f.genres_out = excluded;
     }
-    f.max_fsk = match text("ffsk") {
+    f.max_rating = match text("ffsk") {
         "" => None,
-        v => Some(
-            v.parse::<u8>()
-                .ok()
-                .filter(|v| FSK_VALUES.contains(v))
-                .ok_or(t.home_filter_err_fsk)?,
+        KEEP => Some(
+            stored
+                .max_rating
+                .clone()
+                .ok_or_else(|| ratings.refusal(t))?,
         ),
+        v => {
+            let on_ladder = ladder.is_some_and(|l| certifications::order_of(l, v).is_some());
+            if !on_ladder {
+                return Err(ratings.refusal(t));
+            }
+            Some(MaxRating::new(&ratings.country, v))
+        }
     };
     f.sort = if shape.sort {
         match text("fso") {
@@ -207,8 +303,8 @@ pub(crate) fn read(
     Ok(f)
 }
 
-/// A short summary of `f` for a card's head.
-pub(crate) fn summary(t: &'static Texts, f: &Filters) -> String {
+/// A short summary of `f` for a card's head; `country` is the server's.
+pub(crate) fn summary(t: &'static Texts, f: &Filters, country: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     match f.release {
         ReleaseStatus::Any => {}
@@ -216,8 +312,15 @@ pub(crate) fn summary(t: &'static Texts, f: &Filters) -> String {
         ReleaseStatus::ReleasedOrCinema => parts.push(t.home_rel_released_or_cinema.to_owned()),
         ReleaseStatus::CinemaOnly => parts.push(t.home_rel_cinema_only.to_owned()),
     }
-    if let Some(fsk) = f.max_fsk {
-        parts.push(t.home_sum_fsk.replace("{n}", &fsk.to_string()));
+    if let Some(max) = &f.max_rating {
+        let label = certifications::label(&max.country, &max.certification);
+        parts.push(if max.country == country {
+            t.home_sum_fsk.replace("{label}", &label)
+        } else {
+            t.home_sum_rating_foreign
+                .replace("{label}", &label)
+                .replace("{country}", &max.country)
+        });
     }
     if let Some(r) = f.min_rating {
         parts.push(t.home_sum_rating.replace("{n}", &rating_text(r)));
@@ -240,7 +343,9 @@ pub(crate) fn summary(t: &'static Texts, f: &Filters) -> String {
 }
 
 /// The fields of card `key` as shown: the submitted values of a refused
-/// form (`submitted`), else `stored`.
+/// form (`submitted`), else `stored`. The age ratings offered are `ladder`
+/// (see [`read`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn view(
     t: &'static Texts,
     key: &str,
@@ -248,6 +353,8 @@ pub(crate) fn view(
     shape: Shape,
     genres: Option<&[(u32, String)]>,
     submitted: Option<&[(String, String)]>,
+    ratings: &Ratings,
+    ladder: Option<&[Cert]>,
 ) -> FilterView {
     let form = submitted.filter(|f| super::form_has(f, &format!("ff:{key}")));
     let shown = |name: &str, stored: String| match form {
@@ -258,7 +365,19 @@ pub(crate) fn view(
     };
     let opt = |v: Option<String>| v.unwrap_or_default();
     let release = shown("frel", release_value(stored.release).to_owned());
-    let fsk = shown("ffsk", opt(stored.max_fsk.map(|f| f.to_string())));
+    let country = ratings.country.as_str();
+    // A stored limit the ladder offers is chosen as such, any other is kept.
+    let stored_max = stored.max_rating.as_ref();
+    let offered = stored_max.is_some_and(|max| {
+        max.country == country
+            && ladder.is_some_and(|l| certifications::order_of(l, &max.certification).is_some())
+    });
+    let stored_value = match stored_max {
+        None => String::new(),
+        Some(max) if offered => max.certification.clone(),
+        Some(_) => KEEP.to_owned(),
+    };
+    let fsk = shown("ffsk", stored_value);
     let sort = shown("fso", sort_value(stored.sort).to_owned());
     let genre_state = |id: u32| -> &'static str {
         let value = match form {
@@ -284,14 +403,34 @@ pub(crate) fn view(
             })
             .collect()
     };
-    let mut fsk_list: Vec<(&'static str, &'static str)> = vec![("", t.home_fsk_any)];
-    fsk_list.extend([
-        ("0", "FSK 0"),
-        ("6", "FSK 6"),
-        ("12", "FSK 12"),
-        ("16", "FSK 16"),
-        ("18", "FSK 18"),
-    ]);
+    let mut fsks = vec![RatingChoice {
+        value: String::new(),
+        label: t.home_fsk_any.to_owned(),
+        selected: fsk.is_empty(),
+    }];
+    for c in ladder.unwrap_or_default() {
+        fsks.push(RatingChoice {
+            value: c.certification.clone(),
+            label: certifications::label(country, &c.certification),
+            selected: c.certification == fsk,
+        });
+    }
+    if let Some(max) = stored_max.filter(|_| !offered) {
+        let label = certifications::label(&max.country, &max.certification);
+        let label = if max.country == country {
+            label
+        } else {
+            format!("{label} ({}): {}", max.country, t.home_rating_other_country)
+        };
+        fsks.push(RatingChoice {
+            value: KEEP.to_owned(),
+            label,
+            selected: fsk == KEEP,
+        });
+    }
+    let rating_foreign = stored_max
+        .filter(|max| max.country != country)
+        .map(|max| t.home_f_rating_foreign.replace("{country}", &max.country));
     FilterView {
         key: key.to_owned(),
         shape,
@@ -319,7 +458,9 @@ pub(crate) fn view(
                 state: genre_state(*id),
             })
             .collect(),
-        fsks: choices(&fsk_list, &fsk),
+        fsks,
+        rating_foreign,
+        ratings_unavailable: ladder.is_none(),
         sorts: choices(
             &[
                 ("source", t.home_sort_source),
@@ -334,7 +475,7 @@ pub(crate) fn view(
             None => stored.hide_without_poster,
         },
         limit: shown("flim", opt(stored.limit.map(|l| l.to_string()))),
-        summary: summary(t, stored),
+        summary: summary(t, stored, country),
     }
 }
 
@@ -350,6 +491,28 @@ mod tests {
             .collect()
     }
 
+    fn de() -> Ratings {
+        Ratings {
+            country: "DE".to_owned(),
+            movie: Some(certifications::fsk_ladder()),
+            series: Some(certifications::fsk_ladder()),
+        }
+    }
+
+    /// [`read`] on a German server.
+    fn rd(
+        t: &'static Texts,
+        form: &[(String, String)],
+        key: &str,
+        stored: &Filters,
+        shape: Shape,
+        genres: Option<&[(u32, String)]>,
+    ) -> Result<Filters, &'static str> {
+        let ratings = de();
+        let ladder = ratings.of_card("movie");
+        read(t, form, key, stored, shape, genres, &ratings, ladder)
+    }
+
     const ALL: Shape = Shape {
         release: true,
         sort: true,
@@ -362,7 +525,7 @@ mod tests {
     fn reads_all_fields() {
         let t = Lang::De.texts();
         let genres = vec![(35, "Komödie".to_owned()), (27, "Horror".to_owned())];
-        let f = read(
+        let f = rd(
             t,
             &form(&[
                 ("ff:r", "1"),
@@ -391,12 +554,13 @@ mod tests {
             serde_json::json!({
                 "release": "released", "min_rating": 7.5, "min_votes": 100,
                 "year_from": 1990, "year_to": 1999, "language": "ko",
-                "genres_in": [35], "genres_out": [27], "max_fsk": 12,
+                "genres_in": [35], "genres_out": [27],
+                "max_rating": {"country": "DE", "certification": "12"},
                 "sort": "rating", "hide_without_poster": true, "limit": 50
             })
         );
         // Empty fields are no filter at all (genres only when they were shown).
-        let none = read(
+        let none = rd(
             t,
             &form(&[("ff:r", "1"), ("fgs:r", "1")]),
             "r",
@@ -406,7 +570,7 @@ mod tests {
         )
         .unwrap();
         assert!(none.is_empty(), "{none:?}");
-        let kept = read(t, &form(&[("ff:r", "1")]), "r", &f, ALL, Some(&genres)).unwrap();
+        let kept = rd(t, &form(&[("ff:r", "1")]), "r", &f, ALL, Some(&genres)).unwrap();
         assert_eq!((kept.genres_in, kept.genres_out), (vec![35], vec![27]));
     }
 
@@ -421,7 +585,7 @@ mod tests {
             ("flim:r", "0", t.home_filter_err_limit),
             ("fmv:r", "-1", t.home_filter_err_votes),
         ] {
-            let got = read(
+            let got = rd(
                 t,
                 &form(&[(field, value)]),
                 "r",
@@ -431,7 +595,7 @@ mod tests {
             );
             assert_eq!(got.unwrap_err(), message, "{field}={value}");
         }
-        let got = read(
+        let got = rd(
             t,
             &form(&[("fyf:r", "2000"), ("fyt:r", "1990")]),
             "r",
@@ -440,6 +604,126 @@ mod tests {
             None,
         );
         assert_eq!(got.unwrap_err(), t.home_filter_err_year_order);
+    }
+
+    fn us() -> Ratings {
+        let ladder: Vec<Cert> = ["G", "PG", "PG-13", "R", "NC-17"]
+            .iter()
+            .zip(1u32..)
+            .map(|(c, order)| Cert {
+                certification: (*c).to_owned(),
+                meaning: String::new(),
+                order,
+            })
+            .collect();
+        Ratings {
+            country: "US".to_owned(),
+            movie: Some(ladder),
+            series: None,
+        }
+    }
+
+    #[test]
+    fn age_rating_of_the_country() {
+        let t = Lang::De.texts();
+        let ratings = us();
+        let ladder = ratings.of_card("movie");
+        let read_us = |value: &str, stored: &Filters, ladder| {
+            read(
+                t,
+                &form(&[("ffsk:r", value)]),
+                "r",
+                stored,
+                ALL,
+                None,
+                &ratings,
+                ladder,
+            )
+        };
+        let f = read_us("PG-13", &Filters::default(), ladder).unwrap();
+        assert_eq!(f.max_rating, Some(MaxRating::new("US", "PG-13")));
+        // Not on the ladder (also an FSK value), or no ladder known.
+        for value in ["12", "TV-14"] {
+            assert_eq!(
+                read_us(value, &Filters::default(), ladder).unwrap_err(),
+                t.home_filter_err_cert
+            );
+        }
+        assert_eq!(
+            read_us("PG", &Filters::default(), None).unwrap_err(),
+            t.home_filter_err_cert
+        );
+        // A German limit of before is offered as "keep" and kept.
+        let german = Filters {
+            max_rating: Some(MaxRating::fsk(12)),
+            ..Filters::default()
+        };
+        assert_eq!(read_us(KEEP, &german, ladder).unwrap(), german);
+        assert!(read_us(KEEP, &Filters::default(), ladder).is_err());
+        let v = view(t, "r", &german, ALL, None, None, &ratings, ladder);
+        let values: Vec<&str> = v.fsks.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(values, ["", "G", "PG", "PG-13", "R", "NC-17", KEEP]);
+        let keep = v.fsks.last().unwrap();
+        assert!(keep.selected);
+        assert_eq!(keep.label, "FSK 12 (DE): andere Land-Einstellung");
+        assert!(v.rating_foreign.as_deref().unwrap().contains("(DE)"));
+        assert_eq!(
+            v.summary,
+            "bis FSK 12 (DE): anderes Land, alles ausgeblendet"
+        );
+        // A US limit: chosen as such, no warning.
+        let own = Filters {
+            max_rating: Some(MaxRating::new("US", "R")),
+            ..Filters::default()
+        };
+        let v = view(t, "r", &own, ALL, None, None, &ratings, ladder);
+        assert!(v.rating_foreign.is_none());
+        let chosen: Vec<&str> = v
+            .fsks
+            .iter()
+            .filter(|c| c.selected)
+            .map(|c| c.label.as_str())
+            .collect();
+        assert_eq!(chosen, ["R"]);
+        assert_eq!(v.summary, "bis R");
+        assert!(!v.fsks.iter().any(|c| c.value == KEEP));
+        // The series ladder is not known: nothing to choose but "any".
+        let v = view(
+            t,
+            "r",
+            &own,
+            ALL,
+            None,
+            None,
+            &ratings,
+            ratings.of_card("series"),
+        );
+        assert!(v.ratings_unavailable);
+        let values: Vec<&str> = v.fsks.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(values, ["", KEEP]);
+    }
+
+    #[test]
+    fn german_choices_as_before() {
+        let t = Lang::De.texts();
+        let ratings = de();
+        let v = view(
+            t,
+            "r",
+            &Filters::default(),
+            ALL,
+            None,
+            None,
+            &ratings,
+            ratings.of_card("mixed"),
+        );
+        let labels: Vec<&str> = v.fsks.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Egal", "FSK 0", "FSK 6", "FSK 12", "FSK 16", "FSK 18"]
+        );
+        assert!(v.fsks[0].selected);
+        assert!(v.rating_foreign.is_none() && !v.ratings_unavailable);
     }
 
     #[test]
@@ -459,7 +743,7 @@ mod tests {
             genres_in: false,
         };
         let genres = vec![(35, "Komödie".to_owned())];
-        let f = read(
+        let f = rd(
             t,
             &form(&[("fgs:r", "1"), ("fyf:r", "1700"), ("fg:r:35", "in")]),
             "r",
@@ -469,7 +753,7 @@ mod tests {
         );
         // A wanted genre where only excluding is offered is refused.
         assert!(f.is_err());
-        let f = read(t, &form(&[("fyf:r", "1700")]), "r", &stored, shape, None).unwrap();
+        let f = rd(t, &form(&[("fyf:r", "1700")]), "r", &stored, shape, None).unwrap();
         assert_eq!(f.year_from, Some(1980));
         assert_eq!(f.genres_in, vec![35]);
         assert_eq!(f.sort, Sort::Source);
