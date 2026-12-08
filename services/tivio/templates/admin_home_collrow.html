@@ -57,6 +57,19 @@
         {% for s in r.sorts %}<option value="{{ s.value }}"{% if s.selected %} selected{% endif %}>{{ s.label }}</option>{% endfor %}
       </select>
     </div>
+    <div class="setting-row" data-setting>
+      <div class="min-w-0">
+        <label class="setting-label" for="fprov-{{ r.id }}">{{ t.catalogs_provider }}</label>
+        <p class="setting-help">{{ t.ccoll_provider_help }}</p>
+        {% if r.providers.is_none() %}<p class="setting-help" role="status" data-providers-unavailable>{{ t.ccoll_providers_unavailable }}</p>{% endif %}
+      </div>
+      {% if let Some(options) = r.providers %}
+      <input type="hidden" name="fprovs:{{ r.id }}" value="1">
+      <select class="field-input field-select" id="fprov-{{ r.id }}" name="fprov:{{ r.id }}">
+        {% for o in options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+      </select>
+      {% endif %}
+    </div>
     <div class="setting-row ccoll-wide" data-setting>
       <div class="min-w-0">
         <span class="setting-label" id="fgenres-{{ r.id }}">{{ t.ccoll_genres }}</span>

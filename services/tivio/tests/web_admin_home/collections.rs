@@ -1876,3 +1876,82 @@ async fn edits_touch_only_their_row() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     ctx.done().await;
 }
+
+/// A TMDB rule's streaming provider: offered from TMDB's list of the
+/// server's country, saved, shown in the summary, used by the preview,
+/// refused when unknown (input kept) and cleared.
+#[tokio::test]
+async fn rule_row_provider_is_saved_shown_and_refused() {
+    let Some(ctx) = setup("kc_row_provider").await else {
+        return;
+    };
+    let id = ctx.add_collection("Streamingdienste").await;
+    let folder = ctx.add_folder(id, "Netflix", "movie").await;
+    let row = ctx.first_row(folder).await;
+    let html = ctx.page().await;
+    assert!(html.contains(&format!("name=\"fprov:{row}\"")), "{html}");
+    assert!(
+        html.contains(r#"<option value="8">Netflix</option>"#),
+        "{html}"
+    );
+    let (r, rt, ps, p) = (
+        row.to_string(),
+        format!("rtitle:{row}"),
+        format!("fprovs:{row}"),
+        format!("fprov:{row}"),
+    );
+    ctx.post_ok(&[("row", &r), (&rt, "Filme"), (&ps, "1"), (&p, "8")])
+        .await;
+    assert_eq!(ctx.rows(folder).await[0].3["providers"], json!([8]));
+    let html = ctx.page().await;
+    assert!(
+        html.contains(r#"<option value="8" selected>Netflix</option>"#),
+        "{html}"
+    );
+    assert!(html.contains("Filme · Netflix · Beliebtheit"), "{html}");
+    // The preview asks TMDB for the provider in the server's country.
+    let location = ctx.post_ok(&[("step", &format!("preview:{row}"))]).await;
+    ctx.page_at(&location).await;
+    let asked = ctx._tmdb.received_requests().await.unwrap();
+    assert!(
+        asked.iter().any(|q| q.url.path() == "/3/discover/movie"
+            && q.url.query().is_some_and(
+                |q| q.contains("with_watch_providers=8") && q.contains("watch_region=DE")
+            )),
+        "no discover request with the provider"
+    );
+    // Not on TMDB's list: refused, the typed title kept, nothing written.
+    let (status, html, _) = ctx
+        .post(&[("row", &r), (&rt, "Filme neu"), (&ps, "1"), (&p, "999")])
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        html.contains("Bitte einen Anbieter aus der Liste wählen"),
+        "{html}"
+    );
+    assert!(html.contains(r#"value="Filme neu""#), "{html}");
+    assert!(html.contains(&format!("data-row=\"{row}\" open")), "{html}");
+    let (status, ..) = ctx
+        .post(&[("row", &r), (&rt, "Filme"), (&ps, "1"), (&p, "x")])
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let rows = ctx.rows(folder).await;
+    assert_eq!(
+        (rows[0].1.as_str(), &rows[0].3["providers"]),
+        ("Filme", &json!([8]))
+    );
+    // Delivered as a catalog of the row; "all providers" clears it.
+    ctx.post_ok(&[("row", &r), (&rt, "Filme"), (&ps, "1"), (&p, "")])
+        .await;
+    assert!(ctx.rows(folder).await[0].3.get("providers").is_none());
+    let audit = ctx.audit().await;
+    assert!(
+        audit
+            .iter()
+            .filter(|(a, _)| a == "central_collection.row_update")
+            .count()
+            >= 2,
+        "{audit:?}"
+    );
+    ctx.done().await;
+}

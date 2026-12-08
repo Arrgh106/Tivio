@@ -950,3 +950,49 @@ async fn rows_are_catalogs_and_the_folder_serves_the_first() {
     );
     clear(&s.pool).await;
 }
+
+/// A row whose rule names a streaming provider asks TMDB's discover with
+/// that provider in the server's country.
+#[tokio::test]
+async fn provider_rule_asks_discover_with_the_provider() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    mount_folder_tmdb(&tmdb).await;
+    let Some(s) = setup("provider_rule_asks_discover_with_the_provider", &tmdb).await else {
+        return;
+    };
+    let folder = collection(
+        &s.pool,
+        "Netflix",
+        None,
+        json!({"providers": [8]}),
+        &[],
+        &[],
+    )
+    .await;
+    let row: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM tivio.central_collection_rows WHERE folder_id = $1")
+            .bind(folder)
+            .fetch_one(&s.pool)
+            .await
+            .unwrap();
+    let (status, page) = get(
+        &s.app,
+        catalog_uri(&s, "movie", &format!("tivio-collrow-{row}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!ids_of(&page).is_empty(), "{page}");
+    let asked = tmdb.received_requests().await.unwrap();
+    let discover: Vec<String> = asked
+        .iter()
+        .filter(|r| r.url.path() == "/3/discover/movie")
+        .map(|r| r.url.query().unwrap_or_default().to_owned())
+        .collect();
+    assert!(!discover.is_empty());
+    for query in &discover {
+        assert!(query.contains("with_watch_providers=8"), "{query}");
+        assert!(query.contains("watch_region=DE"), "{query}");
+    }
+    clear(&s.pool).await;
+}

@@ -582,6 +582,19 @@ fn labels_of(rule: &Value) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
+/// The TMDB provider ids of a rule (`with_watch_providers`).
+fn rule_providers(rule: &Value) -> Vec<u32> {
+    rule.get("providers")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_u64)
+                .filter_map(|n| u32::try_from(n).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn rule_keywords(rule: &Value) -> Vec<u64> {
     rule.get("keywords")
         .and_then(Value::as_array)
@@ -640,6 +653,7 @@ fn read_edits(
     form: &[(String, String)],
     stored: &[Collection],
     genres: &HashMap<&'static str, Vec<(u32, String)>>,
+    providers: &HashMap<&'static str, Vec<(u32, String)>>,
     ratings: &filter_form::Ratings,
 ) -> Edits {
     let mut edits = Edits {
@@ -682,7 +696,7 @@ fn read_edits(
                     continue;
                 }
                 Some((_, row)) => {
-                    read_row(t, form, row, genres, ratings).map(|e| edits.rows.push(e))
+                    read_row(t, form, row, genres, providers, ratings).map(|e| edits.rows.push(e))
                 }
                 None => {
                     edits.error.get_or_insert((None, t.ccoll_err_gone));
@@ -783,6 +797,7 @@ fn read_row(
     form: &[(String, String)],
     row: &Row,
     genres: &HashMap<&'static str, Vec<(u32, String)>>,
+    providers: &HashMap<&'static str, Vec<(u32, String)>>,
     ratings: &filter_form::Ratings,
 ) -> Result<RowEdit, &'static str> {
     let id = row.id;
@@ -855,6 +870,29 @@ fn read_row(
         let stored = rule.get("sort").and_then(Value::as_str).unwrap_or_default();
         if choice_of(stored) != sort {
             rule.insert("sort".to_owned(), json!(new));
+        }
+    }
+    // The streaming provider (only when the form showed the list): one of
+    // TMDB's list for the server's country, or none. A choice that is in the
+    // stored rule keeps the stored list as it is.
+    if form_has(form, &format!("fprovs:{id}")) {
+        match text(&format!("fprov:{id}")) {
+            "" => {
+                rule.remove("providers");
+            }
+            value => {
+                let stored = rule_providers(&Value::Object(rule.clone()));
+                let chosen: u32 = value.parse().map_err(|_| t.catalogs_err_provider)?;
+                let listed = providers
+                    .get(row.kind.as_str())
+                    .is_some_and(|l| l.iter().any(|(p, _)| *p == chosen));
+                if !stored.contains(&chosen) {
+                    if !listed {
+                        return Err(t.catalogs_err_provider);
+                    }
+                    rule.insert("providers".to_owned(), json!([chosen]));
+                }
+            }
         }
     }
     // Genres: only what the form showed, only what TMDB lists. A choice per
@@ -981,6 +1019,13 @@ struct ChoiceView {
     selected: bool,
 }
 
+/// A choice of a select with a value of its own.
+struct OptionView {
+    value: String,
+    label: String,
+    selected: bool,
+}
+
 struct GenreView {
     id: u32,
     name: String,
@@ -1004,6 +1049,9 @@ struct RowView {
     year_from: String,
     year_to: String,
     sorts: Vec<ChoiceView>,
+    /// The streaming-provider choice of a TMDB rule; `None` when TMDB did
+    /// not deliver the list (the stored choice stays).
+    providers: Option<Vec<OptionView>>,
     genres: Vec<GenreView>,
     /// The genre list was read (the form then submits the genres).
     genres_shown: bool,
@@ -1242,6 +1290,41 @@ fn folder_summary(t: &'static Texts, f: &Folder) -> String {
     parts.join(" · ")
 }
 
+/// The streaming providers of the server's country
+/// ([`discover::providers`]) for the kinds of the TMDB-rule rows (a kind
+/// that fails is missing).
+async fn provider_lists(
+    state: &AppState,
+    collections: &[Collection],
+) -> HashMap<&'static str, Vec<(u32, String)>> {
+    let used = |kind: Kind| {
+        collections
+            .iter()
+            .flat_map(|c| &c.folders)
+            .flat_map(|f| &f.rows)
+            .any(|r| r.kind == kind.as_stremio() && list_url_of(r).is_none())
+    };
+    let list_of = |kind: Kind| async move {
+        if used(kind) {
+            Some(discover::providers(state, kind).await)
+        } else {
+            None
+        }
+    };
+    let (movie, series) = tokio::join!(list_of(Kind::Movie), list_of(Kind::Series));
+    let mut lists = HashMap::new();
+    for (kind, list) in [(Kind::Movie, movie), (Kind::Series, series)] {
+        match list {
+            Some(Ok(list)) => {
+                lists.insert(kind.as_stremio(), list);
+            }
+            Some(Err(e)) => tracing::debug!(error = %e, "Sammlungen: Anbieter nicht lesbar"),
+            None => {}
+        }
+    }
+    lists
+}
+
 /// The TMDB genre lists of the kinds in use (a kind that fails is missing).
 async fn genre_lists(
     state: &AppState,
@@ -1356,6 +1439,8 @@ struct Shown<'a> {
     t: &'static Texts,
     tmdb_lang: &'a str,
     genres: &'a HashMap<&'static str, Vec<(u32, String)>>,
+    /// The streaming providers by kind ([`provider_lists`]).
+    providers: &'a HashMap<&'static str, Vec<(u32, String)>>,
     missing: &'a [(ListProvider, &'static str)],
     ratings: &'a filter_form::Ratings,
     /// The submitted form of a refused request.
@@ -1418,6 +1503,50 @@ async fn row_view(s: &Shown<'_>, view: &View<'_>, r: &Row, first: bool, last: bo
         Some(Some(_)) => "popularity",
         _ => choice_of(stored_sort),
     };
+    let stored_providers = rule_providers(&r.rule);
+    let provider_list = s.providers.get(r.kind.as_str());
+    let provider_name = |id: u32| {
+        provider_list
+            .and_then(|l| l.iter().find(|(p, _)| *p == id))
+            .map_or_else(|| format!("#{id}"), |(_, name)| name.clone())
+    };
+    let provider_choice = match form.map(|f| form_value(f, &format!("fprov:{rid}"))) {
+        Some(Some(value)) => value.to_owned(),
+        _ => stored_providers
+            .first()
+            .map(u32::to_string)
+            .unwrap_or_default(),
+    };
+    let providers = provider_list.map(|list| {
+        let mut options = vec![OptionView {
+            value: String::new(),
+            label: t.ccoll_provider_any.to_owned(),
+            selected: provider_choice.is_empty(),
+        }];
+        // A stored provider TMDB no longer lists stays choosable.
+        for id in &stored_providers {
+            if !list.iter().any(|(p, _)| p == id) {
+                options.push(OptionView {
+                    value: id.to_string(),
+                    label: format!("#{id}"),
+                    selected: provider_choice == id.to_string(),
+                });
+            }
+        }
+        options.extend(list.iter().map(|(id, name)| OptionView {
+            selected: provider_choice == id.to_string(),
+            value: id.to_string(),
+            label: name.clone(),
+        }));
+        options
+    });
+    let provider_text = (!stored_providers.is_empty()).then(|| {
+        stored_providers
+            .iter()
+            .map(|id| provider_name(*id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
     let list = s.genres.get(r.kind.as_str());
     let stored_genres: Vec<u64> = r
         .rule
@@ -1578,7 +1707,13 @@ async fn row_view(s: &Shown<'_>, view: &View<'_>, r: &Row, first: bool, last: bo
             };
             format!("{kind_text} · {name} · {}", filters.summary)
         }
-        None => format!("{kind_text} · {sort_text} · {counts} · {}", filters.summary),
+        None => match &provider_text {
+            Some(names) => format!(
+                "{kind_text} · {names} · {sort_text} · {counts} · {}",
+                filters.summary
+            ),
+            None => format!("{kind_text} · {sort_text} · {counts} · {}", filters.summary),
+        },
     };
     let logo = super::source_logo(match r.home_source() {
         Ok(Source::List { provider, .. }) => Some(provider),
@@ -1613,6 +1748,7 @@ async fn row_view(s: &Shown<'_>, view: &View<'_>, r: &Row, first: bool, last: bo
             selected: value == sort,
         })
         .collect(),
+        providers,
         genres: list
             .map(|l| {
                 l.iter()
@@ -1725,8 +1861,9 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
         Err(e) => return internal(lang, e),
     };
     let tmdb_lang = discover::central_language(state).await;
-    let (genres, missing, ratings, logos) = tokio::join!(
+    let (genres, providers, missing, ratings, logos) = tokio::join!(
         genre_lists(state, &tmdb_lang, &collections),
+        provider_lists(state, &collections),
         super::missing_access(state, t),
         filter_form::Ratings::load(state),
         logo_list(state, &collections),
@@ -1736,6 +1873,7 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
         t,
         tmdb_lang: &tmdb_lang,
         genres: &genres,
+        providers: &providers,
         missing: &missing,
         ratings: &ratings,
         form: view.submitted,
@@ -2060,8 +2198,13 @@ async fn save(
     } else {
         HashMap::new()
     };
+    let providers = if form.iter().any(|(n, _)| n.starts_with("fprovs:")) {
+        provider_lists(&state, &stored).await
+    } else {
+        HashMap::new()
+    };
     let ratings = filter_form::Ratings::load(&state).await;
-    let mut edits = read_edits(t, &form, &stored, &genres, &ratings);
+    let mut edits = read_edits(t, &form, &stored, &genres, &providers, &ratings);
     // A move or a delete does not wait for an invalid edit elsewhere on the
     // form: that edit is simply not saved.
     let lenient = matches!(step, Step::Move { .. } | Step::Delete { .. });
