@@ -1556,8 +1556,8 @@ async fn us_server_compares_on_the_us_ladder() {
     // 3: only a German rating (and an IMDb id): none in the USA, Wikidata
     // is not asked.
     mount_movie(&tmdb, t[3], Some("tt6120004"), rated(&[("DE", "6")])).await;
-    // 4: a US rating not on the ladder.
-    mount_movie(&tmdb, t[4], None, rated(&[("US", "Unrated")])).await;
+    // 4: a US rating not on the ladder (listed for Root with it).
+    mount_movie(&tmdb, t[4], None, rated(&[("US", "M/PG")])).await;
     // 5: TMDB's R, Root's US PG-13 wins.
     mount_movie(&tmdb, t[5], None, rated(&[("US", "R")])).await;
     title_facts::set_rating(
@@ -1603,10 +1603,16 @@ async fn us_server_compares_on_the_us_ladder() {
     let unrated = title_facts::unrated();
     for i in [3, 7, 8] {
         assert!(
-            unrated.iter().any(|u| u.tmdb == t[i]),
+            unrated.iter().any(|u| u.tmdb == t[i] && u.found.is_none()),
             "{i} listed for Root"
         );
     }
+    assert!(
+        unrated
+            .iter()
+            .any(|u| u.tmdb == t[4] && u.found.as_deref() == Some("M/PG")),
+        "off the ladder: listed with its rating"
+    );
     // Not even the highest limit lets "no rating" through.
     let any = row(
         &row_id("us-nc17"),
@@ -1632,7 +1638,12 @@ async fn us_server_compares_on_the_us_ladder() {
     );
     assert_eq!(page(&s, &german, 0).await, json!({"metas": []}));
 
+    // Back to Germany: the titles seen without a US rating are forgotten.
     set_country(&s, None).await;
+    assert!(
+        !title_facts::unrated().iter().any(|u| t.contains(&u.tmdb)),
+        "the register was judged in the former country"
+    );
     forget_titles(&s, t).await;
 }
 
@@ -1675,5 +1686,50 @@ async fn ladder_unavailable_hides_titles() {
     let all = row(&row_id("us-all"), "movie", "trending", json!({}), json!({}));
     assert_eq!(ids(&page(&s, &all, 0).await), [format!("tmdb:{id}")]);
     set_country(&s, None).await;
+    forget_titles(&s, [id]).await;
+}
+
+/// The country cannot be read (the database fails): the cinema list built
+/// with the default region is served but not kept, so the next request
+/// builds it again.
+#[tokio::test]
+async fn list_built_without_the_locale_is_not_kept() {
+    let _lock = LOCK.lock().await;
+    let (tmdb, wiki) = (MockServer::start().await, MockServer::start().await);
+    let Some(s) = state("list_built_without_the_locale_is_not_kept", &tmdb, &wiki).await else {
+        return;
+    };
+    let id = 6_122_001_u64;
+    forget_titles(&s, [id]).await;
+    mount_no_imdb(&tmdb).await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/now_playing"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"results": [listed(id, 7.0, json!({}))]})),
+        )
+        .mount(&tmdb)
+        .await;
+    let r = row(
+        &row_id("nolocale"),
+        "movie",
+        "now_playing",
+        json!({}),
+        json!({}),
+    );
+    let mut broken = s.clone();
+    broken.db = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(300))
+        .connect_lazy("postgres://nobody:x@127.0.0.1:1/none")
+        .unwrap();
+    tivio::locale::forget();
+    let failures = tivio::locale::read_failures();
+    page(&broken, &r, 0).await;
+    assert!(tivio::locale::read_failures() > failures);
+    let asked = requests_to(&tmdb, "/3/movie/now_playing").await.len();
+    assert!(asked >= 1);
+    // Not kept: built again (now with the stored country).
+    assert_eq!(ids(&page(&s, &r, 0).await), [format!("tmdb:{id}")]);
+    assert!(requests_to(&tmdb, "/3/movie/now_playing").await.len() > asked);
     forget_titles(&s, [id]).await;
 }

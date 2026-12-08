@@ -60,6 +60,7 @@ async fn unrated_titles_can_be_rated_and_reset() {
         name: "Ohne Freigabe Film".to_owned(),
         year: Some("2024".to_owned()),
         poster: None,
+        found: None,
     });
     let html = ctx.page_at(PAGE).await;
     assert!(html.contains("Ohne Freigabe Film"), "{html}");
@@ -338,6 +339,7 @@ async fn page_offers_the_ladder_of_the_country() {
         name: "Ohne Freigabe Film".to_owned(),
         year: None,
         poster: None,
+        found: Some("M/PG".to_owned()),
     });
     let html = ctx.page_at(PAGE).await;
     let row = title_row(&html, "movie", TMDB);
@@ -346,6 +348,10 @@ async fn page_offers_the_ladder_of_the_country() {
         "{row}"
     );
     assert!(row.contains(r#"<option value="R">R</option>"#), "{row}");
+    assert!(
+        row.contains("Freigabe „M/PG“ steht nicht in der Liste des Landes"),
+        "{row}"
+    );
     assert!(!row.contains("FSK"), "{row}");
     let row = title_row(&html, "movie", TMDB + 1);
     assert!(

@@ -880,7 +880,8 @@ pub async fn clear_rating<'e>(
 pub const UNRATED_MAX: usize = 200;
 
 /// A title an age-filtered row or folder left out because no source has a
-/// rating for it (Root's page "Ohne Freigabe" lists them).
+/// rating for it, or only one the country's ladder does not hold (Root's
+/// page "Ohne Freigabe" lists them).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unrated {
     pub kind: Kind,
@@ -888,6 +889,9 @@ pub struct Unrated {
     pub name: String,
     pub year: Option<String>,
     pub poster: Option<String>,
+    /// The rating it has that is not on the country's ladder (`None`: no
+    /// rating at all).
+    pub found: Option<String>,
 }
 
 static UNRATED: Mutex<std::collections::VecDeque<Unrated>> =
@@ -906,6 +910,11 @@ pub fn note_unrated(title: Unrated) {
 /// The remembered titles without a rating, the most recent first.
 pub fn unrated() -> Vec<Unrated> {
     locked(&UNRATED).iter().cloned().collect()
+}
+
+/// Forgets every remembered title (the server's country changed).
+pub fn forget_all_unrated() {
+    locked(&UNRATED).clear();
 }
 
 /// Forgets a remembered title (Root rated it).

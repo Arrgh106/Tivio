@@ -253,7 +253,8 @@ Die erste Karte auf dem Reiter **Einstellungen** legt das **Land** und die
 wählst du aus den Listen von TMDB; ist TMDB nicht erreichbar, gibt es eine
 kurze feste Auswahl mit Hinweis.
 
-- **Land** bestimmt bei TMDB die Streaming-Anbieter und den
+- **Land** bestimmt bei TMDB die Region der Kinolisten (im Kino,
+  demnächst), die Streaming-Anbieter und den
   Erscheinungsstatus eines Films (erst die Erscheinungsdaten dieses Landes,
   dann die der USA, sonst irgendeines) sowie die **Altersfreigabe**: Tivio
   nimmt die Freigaben dieses Landes aus TMDB und ordnet sie nach der Reihenfolge,
@@ -267,13 +268,16 @@ kurze feste Auswahl mit Hinweis.
   gesetzt ist. Schickt eine App ihre Sprache mit, bleibt es dabei.
 
 **Beim Wechsel des Landes** leert Tivio die betroffenen Zwischenspeicher
-(Freigaben, Erscheinungsstatus, Anbieter). Filter und von Hand eingetragene
-Freigaben eines anderen Landes bleiben gespeichert, gelten aber nicht mehr:
-sie blenden Titel aus, und die Karte zeigt eine Warnung. Gemischte Reihen
-(Filme und Serien) blenden außerhalb Deutschlands Serien unter einer
-Höchstgrenze aus, weil die Leiter der Serien eine andere ist. Ist die
-Datenbank kurz nicht lesbar, nimmt der Server für diesen Moment Deutschland
-und `de-DE`.
+(Freigaben, Erscheinungsstatus, Anbieter, die Liste „Ohne Freigabe“).
+Altersgrenzen von Reihen und Ordnern für ein anderes Land bleiben
+gespeichert, blenden aber alle Titel aus, bis du eine Stufe des neuen Landes
+wählst; die Karte zeigt eine Warnung. Von Hand eingetragene Freigaben eines
+anderen Landes bleiben gespeichert, werden aber nicht beachtet: es gilt die
+TMDB-Freigabe des neuen Landes. Außerhalb Deutschlands ist die Grenze einer
+gemischten Reihe (Filme und Serien) eine Filmstufe: Serien werden
+ausgeblendet, außer die gleiche Stufe gibt es auch in der Leiter der Serien.
+Ist die Datenbank kurz nicht lesbar, nimmt der Server für diesen Moment
+Deutschland und `de-DE` und behält keine Liste, die in dieser Zeit entsteht.
 
 ### Trakt (Listen)
 

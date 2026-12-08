@@ -69,14 +69,17 @@ struct Cached {
 static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
 /// Bumped by [`forget`]: a read that began before stores nothing.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Bumped by every read of [`current`] that failed (see [`read_failures`]).
+static READ_FAILURES: AtomicU64 = AtomicU64::new(0);
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The stored country and language (each its default when missing or not
-/// valid; both defaults when the database cannot be read, logged and not
-/// kept).
+/// valid; both defaults when the database cannot be read: logged, not kept,
+/// and counted in [`read_failures`], so a catalog list built meanwhile with
+/// the defaults is not stored).
 pub async fn current(state: &AppState) -> Locale {
     let now = Instant::now();
     if let Some(cached) = locked(&CACHE).as_ref().filter(|c| c.until > now) {
@@ -84,6 +87,7 @@ pub async fn current(state: &AppState) -> Locale {
     }
     let generation = GENERATION.load(Ordering::SeqCst);
     let Ok(locale) = read(state).await else {
+        READ_FAILURES.fetch_add(1, Ordering::SeqCst);
         return Locale::default();
     };
     let mut cache = locked(&CACHE);
@@ -119,6 +123,14 @@ async fn read(state: &AppState) -> Result<Locale, ()> {
         }
     }
     Ok(locale)
+}
+
+/// How many reads of [`current`] failed so far: a work that used the
+/// country or language and sees this number change meanwhile may have used
+/// the defaults instead of the stored values (the catalog lists are then
+/// not kept).
+pub fn read_failures() -> u64 {
+    READ_FAILURES.load(Ordering::SeqCst)
 }
 
 /// The server's country (`DE` by default).

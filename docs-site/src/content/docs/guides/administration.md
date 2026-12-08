@@ -237,7 +237,8 @@ The first card on the **Settings** tab sets the server's **country** and
 **content language** (default Germany and `de-DE`). You pick both from TMDB's
 lists; when TMDB cannot be reached, a short fixed choice with a note is shown.
 
-- **Country** decides TMDB's streaming providers and a movie's release
+- **Country** decides TMDB's region of the cinema lists (in cinemas,
+  upcoming), the streaming providers and a movie's release
   status (this country's release dates first, then the USA, then any) and the
   **age rating**: Tivio takes the ratings of this country from TMDB and
   orders them by the sequence TMDB gives for the country (the ladder).
@@ -250,11 +251,14 @@ lists; when TMDB cannot be reached, a short fixed choice with a note is shown.
   sends its own language keeps it.
 
 **When the country changes**, Tivio clears the affected caches (ratings,
-release status, providers). Filters and manual ratings of another country stay
-stored but no longer apply: they hide titles, and the card shows a warning.
-Outside Germany, mixed rows (movies and series) hide series under a limit,
-because the series' ladder differs. If the database cannot be read briefly,
-the server uses Germany and `de-DE` for that moment.
+release status, providers, the list "Without rating"). Age limits of rows and
+folders set for another country stay stored but hide every title until you
+choose a rating of the new country; the card shows a warning. Manual ratings
+of another country stay stored but are ignored: the new country's TMDB rating
+applies. Outside Germany a limit of a mixed row (movies and series) is a
+movie rating: series are hidden unless the same rating also exists on the
+series' ladder. If the database cannot be read briefly, the server uses
+Germany and `de-DE` for that moment and keeps no list built meanwhile.
 
 ### Trakt (lists)
 

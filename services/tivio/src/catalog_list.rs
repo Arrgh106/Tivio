@@ -216,6 +216,8 @@ pub(crate) fn forget_age_filtered() {
 pub(crate) fn forget_all() {
     // Builds under way store nothing (see `refresh`).
     ALL_GENERATION.fetch_add(1, Ordering::SeqCst);
+    // The titles seen without a rating were judged in the former country.
+    title_facts::forget_all_unrated();
     *locked(&LISTS) = None;
     *locked(&FAILURES) = None;
 }
@@ -403,6 +405,9 @@ where
     let _flight = crate::flight::single_flight(format!("list:{key:?}")).await;
     // A failure of a build that began before `forget_all` is not kept.
     let all_generation = ALL_GENERATION.load(Ordering::SeqCst);
+    // A build that may have used the default country and language (the
+    // database could not be read) is served but not kept.
+    let locale_failures = crate::locale::read_failures();
     // The build this request waited for may have answered meanwhile.
     let (stored, fresh, settled) = look(&key, need, now);
     if settled {
@@ -448,16 +453,23 @@ where
     if !conclusive && !appends_only(spec) {
         entry.fresh_until = entry.fresh_until.min(now + FAILURE_TTL);
     }
+    if crate::locale::read_failures() != locale_failures {
+        return Some(entry);
+    }
+    let ttl = LAST_GOOD_TTL.saturating_sub(now.saturating_duration_since(entry.built));
+    // Checked under the lock: `forget_all` and `forget_age_filtered` bump
+    // their generation before they take it, so none slips in between.
+    let mut lists = locked(&LISTS);
     if entry.age_filtered && entry.generation != AGE_GENERATION.load(Ordering::SeqCst) {
         return Some(entry);
     }
     if entry.all_generation != ALL_GENERATION.load(Ordering::SeqCst) {
         return Some(entry);
     }
-    let ttl = LAST_GOOD_TTL.saturating_sub(now.saturating_duration_since(entry.built));
-    locked(&LISTS)
+    lists
         .get_or_insert_with(|| TtlCache::new(CACHE_MAX))
         .insert(key, entry.clone(), ttl, now);
+    drop(lists);
     Some(entry)
 }
 
@@ -986,25 +998,38 @@ async fn passes(state: &AppState, f: &Filters, item: &Item, today: jiff::civil::
         let id = format!("tmdb:{}", item.tmdb);
         match title_facts::rating_checked(state, item.kind, &id, item.tmdb, &country).await {
             Ok(Some((have, _))) => {
+                if certifications::order_of(&ladder, &have).is_none() {
+                    // A rating the country's ladder does not hold: never
+                    // shown, and listed for Root (who can rate it).
+                    note_unrated(item, Some(have));
+                    return Verdict::Fail;
+                }
                 if certifications::allows(&ladder, &have, &max.certification) != Some(true) {
                     return Verdict::Fail;
                 }
             }
             // No source has a rating: never shown, and listed for Root.
             Ok(None) => {
-                title_facts::note_unrated(title_facts::Unrated {
-                    kind: item.kind,
-                    tmdb: item.tmdb,
-                    name: item.name.clone(),
-                    year: item.year.clone(),
-                    poster: item.poster.clone(),
-                });
+                note_unrated(item, None);
                 return Verdict::Fail;
             }
             Err(title_facts::RatingUnknown) => return Verdict::Unknown,
         }
     }
     Verdict::Pass
+}
+
+/// Lists `item` on Root's page "Ohne Freigabe" (`found`: the rating it has
+/// that is not on the country's ladder).
+fn note_unrated(item: &Item, found: Option<String>) {
+    title_facts::note_unrated(title_facts::Unrated {
+        kind: item.kind,
+        tmdb: item.tmdb,
+        name: item.name.clone(),
+        year: item.year.clone(),
+        poster: item.poster.clone(),
+        found,
+    });
 }
 
 /// The filters of a row or folder whose source is a list kept elsewhere,

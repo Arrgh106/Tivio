@@ -265,7 +265,7 @@ async fn render(
     let unrated = title_facts::unrated()
         .into_iter()
         .map(|u| {
-            title_view(
+            let mut view = title_view(
                 t,
                 &ratings,
                 u.kind,
@@ -274,7 +274,16 @@ async fn render(
                 u.year.as_deref(),
                 u.poster,
                 None,
-            )
+            );
+            // A rating the country's ladder does not hold.
+            if let Some(found) = &u.found {
+                view.detail.push_str(" · ");
+                view.detail.push_str(
+                    &t.home_unrated_off_ladder
+                        .replace("{label}", &certifications::label(&ratings.country, found)),
+                );
+            }
+            view
         })
         .collect();
     let art = match kind_of(&params.art) {

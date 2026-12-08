@@ -141,6 +141,7 @@ async fn write_static_preview() {
             name: name.to_owned(),
             year: Some(year.to_owned()),
             poster: None,
+            found: None,
         });
     }
     post(
