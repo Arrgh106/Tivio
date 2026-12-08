@@ -19,7 +19,7 @@ use tivio::session::{self, SessionData, Tokens};
 use tivio::{UserId, web};
 use tower::ServiceExt;
 use uuid::Uuid;
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const PAGE: &str = "/manage/verwaltung/startseite/sammlungen";
@@ -67,6 +67,9 @@ async fn tmdb_server() -> MockServer {
             .mount(&server)
             .await;
     }
+    // The streaming providers of the server's country, with their logos
+    // (cached process-wide like the genres: the same lists as in `rows`).
+    mount_providers(&server).await;
     // The discover query behind a folder's preview.
     Mock::given(method("GET"))
         .and(path("/3/discover/movie"))
@@ -107,6 +110,34 @@ async fn tmdb_server() -> MockServer {
         .mount(&server)
         .await;
     server
+}
+
+/// The providers of both kinds in Germany, with logos: the same lists in
+/// every module of this test binary (the cache is process-wide).
+pub(crate) async fn mount_providers(server: &MockServer) {
+    for (kind, third) in [
+        (
+            "movie",
+            json!({"provider_id": 30, "provider_name": "WOW", "display_priority": 9, "logo_path": "/wow.jpg"}),
+        ),
+        (
+            "tv",
+            json!({"provider_id": 30, "provider_name": "WOW", "display_priority": 3, "logo_path": "/wow.jpg"}),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/3/watch/providers/{kind}")))
+            .and(query_param("watch_region", "DE"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+                {"provider_id": 8, "provider_name": "Netflix", "display_priority": 1,
+                 "logo_path": "/netflix.jpg"},
+                {"provider_id": 337, "provider_name": "Disney Plus", "display_priority": 2,
+                 "logo_path": "/disney.jpg"},
+                third
+            ]})))
+            .mount(server)
+            .await;
+    }
 }
 
 struct Browser {
@@ -312,6 +343,63 @@ impl Ctx {
         .unwrap()
     }
 
+    /// The folder's first row.
+    async fn first_row(&self, folder: Uuid) -> Uuid {
+        sqlx::query_scalar(
+            "SELECT id FROM tivio.central_collection_rows
+              WHERE folder_id = $1 ORDER BY position, id LIMIT 1",
+        )
+        .bind(folder)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// The folder's rows in order: (id, title, kind, rule).
+    async fn rows(&self, folder: Uuid) -> Vec<(Uuid, String, String, Value)> {
+        sqlx::query_as(
+            "SELECT id, title, kind, rule FROM tivio.central_collection_rows
+              WHERE folder_id = $1 ORDER BY position, id",
+        )
+        .bind(folder)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// The folder's tile: (title, cover, shape, color).
+    async fn tile(&self, folder: Uuid) -> (String, Option<String>, String, Option<String>) {
+        sqlx::query_as(
+            "SELECT title, cover_url, tile_shape, tile_color
+               FROM tivio.central_collection_folders WHERE id = $1",
+        )
+        .bind(folder)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// A new row of `folder` from TMDB (`kind`); returns the first new row.
+    async fn add_row(&self, folder: Uuid, title: &str, kind: &str) -> Uuid {
+        let step = format!("addrow:{folder}");
+        let (t, k) = (
+            format!("newr_title:{folder}"),
+            format!("newr_kind:{folder}"),
+        );
+        let location = self
+            .post_ok(&[("step", &step), (&t, title), (&k, kind)])
+            .await;
+        assert!(location.contains("hinweis=added_row"), "{location}");
+        sqlx::query_scalar(
+            "SELECT id FROM tivio.central_collection_rows WHERE folder_id = $1 AND title = $2",
+        )
+        .bind(folder)
+        .bind(title)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
     async fn audit(&self) -> Vec<(String, String)> {
         sqlx::query_as(
             "SELECT action, target FROM tivio.audit_log
@@ -416,17 +504,18 @@ async fn create_christmas_collection_with_keyword() {
             "1",
         ],
     );
-    let folder_text = folder.to_string();
+    let row = ctx.first_row(folder).await;
+    let row_text = row.to_string();
     let (ft, fy1, fy2, fs, fg, fgs) = (
-        format!("ftitle:{folder}"),
-        format!("fyfrom:{folder}"),
-        format!("fyto:{folder}"),
-        format!("fsort:{folder}"),
-        format!("fgenre:{folder}"),
-        format!("fgenres:{folder}"),
+        format!("rtitle:{row}"),
+        format!("fyfrom:{row}"),
+        format!("fyto:{row}"),
+        format!("fsort:{row}"),
+        format!("fgenre:{row}"),
+        format!("fgenres:{row}"),
     );
     fields.extend([
-        ("folder", folder_text.as_str()),
+        ("row", row_text.as_str()),
         (ft.as_str(), "Filme zum Fest"),
         (fy1.as_str(), "1980"),
         (fy2.as_str(), "2024"),
@@ -451,25 +540,19 @@ async fn create_christmas_collection_with_keyword() {
     assert_eq!(rule["sort"], "vote_average.desc");
 
     // Search a keyword: the step saves, then leads to the results.
-    let search = format!("search:kw:{folder}");
-    let q = format!("q:kw:{folder}");
+    let search = format!("search:kw:{row}");
+    let q = format!("q:kw:{row}");
     let location = ctx.post_ok(&[("step", &search), (&q, "christmas")]).await;
     assert!(location.contains("suche="), "{location}");
-    assert!(
-        location.contains(&format!("#folder-{folder}")),
-        "{location}"
-    );
+    assert!(location.contains(&format!("#row-{row}")), "{location}");
     let html = ctx.page_at(&location).await;
     assert!(html.contains("christmas tree"), "{html}");
 
     // Choose it: stored as a number, with its name for the page.
-    let add = format!("add:kw:{folder}:207317");
-    let label = format!("lbl:kw:{folder}:207317");
+    let add = format!("add:kw:{row}:207317");
+    let label = format!("lbl:kw:{row}:207317");
     let location = ctx.post_ok(&[("step", &add), (&label, "christmas")]).await;
-    assert!(
-        location.contains(&format!("#folder-{folder}")),
-        "{location}"
-    );
+    assert!(location.contains(&format!("#row-{row}")), "{location}");
     let (rule, ..) = ctx.folder(folder).await;
     assert_eq!(rule["keywords"], json!([207317]));
     // The rest of the rule stays.
@@ -482,7 +565,7 @@ async fn create_christmas_collection_with_keyword() {
     assert_eq!(ctx.folder(folder).await.0["keywords"], json!([207317]));
 
     // Remove it.
-    let remove = format!("rm:kw:{folder}:207317");
+    let remove = format!("rm:kw:{row}:207317");
     ctx.post_ok(&[("step", &remove)]).await;
     let (rule, ..) = ctx.folder(folder).await;
     assert_eq!(rule["keywords"], json!([]));
@@ -501,7 +584,11 @@ async fn create_christmas_collection_with_keyword() {
         "{actions:?}"
     );
     assert!(
-        actions.contains(&"central_collection.folder_update".to_owned()),
+        actions.contains(&"central_collection.row_create".to_owned()),
+        "{actions:?}"
+    );
+    assert!(
+        actions.contains(&"central_collection.row_update".to_owned()),
         "{actions:?}"
     );
     ctx.done().await;
@@ -514,19 +601,20 @@ async fn include_exclude_saved() {
     };
     let id = ctx.add_collection("Immer").await;
     let folder = ctx.add_folder(id, "Filme", "movie").await;
-    let search = format!("search:in:{folder}");
-    let q = format!("q:in:{folder}");
+    let row = ctx.first_row(folder).await;
+    let search = format!("search:in:{row}");
+    let q = format!("q:in:{row}");
     let location = ctx.post_ok(&[("step", &search), (&q, "matrix")]).await;
     let html = ctx.page_at(&location).await;
     assert!(html.contains("Matrix Reloaded"), "{html}");
     // The results carry the Stremio id the title is stored under.
     assert!(html.contains("tt0234215"), "{html}");
 
-    let add = format!("add:in:{folder}:tt0133093");
-    let label = format!("lbl:in:{folder}:tt0133093");
+    let add = format!("add:in:{row}:tt0133093");
+    let label = format!("lbl:in:{row}:tt0133093");
     ctx.post_ok(&[("step", &add), (&label, "Matrix (1999)")])
         .await;
-    let add = format!("add:in:{folder}:tmdb:880102");
+    let add = format!("add:in:{row}:tmdb:880102");
     ctx.post_ok(&[("step", &add)]).await;
     let (rule, include, exclude) = ctx.folder(folder).await;
     assert_eq!(include, ["tt0133093", "tmdb:880102"]);
@@ -536,18 +624,18 @@ async fn include_exclude_saved() {
     assert!(html.contains("Matrix (1999)"), "{html}");
 
     // Excluding a listed title takes it out of the other list.
-    let add = format!("add:ex:{folder}:tt0133093");
+    let add = format!("add:ex:{row}:tt0133093");
     ctx.post_ok(&[("step", &add)]).await;
     let (_, include, exclude) = ctx.folder(folder).await;
     assert_eq!(include, ["tmdb:880102"]);
     assert_eq!(exclude, ["tt0133093"]);
 
     // Something that is no Stremio id is refused.
-    let add = format!("add:ex:{folder}:../x");
+    let add = format!("add:ex:{row}:../x");
     let (status, body, _) = ctx.post(&[("step", &add)]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
-    let remove = format!("rm:ex:{folder}:tt0133093");
+    let remove = format!("rm:ex:{row}:tt0133093");
     ctx.post_ok(&[("step", &remove)]).await;
     let (_, include, exclude) = ctx.folder(folder).await;
     assert_eq!(include, ["tmdb:880102"]);
@@ -562,6 +650,7 @@ async fn include_is_capped_at_100() {
     };
     let id = ctx.add_collection("Immer").await;
     let folder = ctx.add_folder(id, "Filme", "movie").await;
+    let row = ctx.first_row(folder).await;
     let many: Vec<String> = (1..=100).map(|n| format!("tmdb:{n}")).collect();
     sqlx::query("UPDATE tivio.central_collection_rows SET include = $2 WHERE folder_id = $1")
         .bind(folder)
@@ -569,7 +658,7 @@ async fn include_is_capped_at_100() {
         .execute(&ctx.pool)
         .await
         .unwrap();
-    let add = format!("add:in:{folder}:tmdb:101");
+    let add = format!("add:in:{row}:tmdb:101");
     let (status, body, _) = ctx.post(&[("step", &add)]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("100"), "{body}");
@@ -640,13 +729,14 @@ async fn invalid_input_keeps_everything() {
     let folder = ctx.add_folder(id, "Filme", "movie").await;
     let names = collection_names(id);
     let id_text = id.to_string();
-    let folder_text = folder.to_string();
+    let row = ctx.first_row(folder).await;
+    let folder_text = row.to_string();
     let (ft, fy1, fy2, fg, fgs) = (
-        format!("ftitle:{folder}"),
-        format!("fyfrom:{folder}"),
-        format!("fyto:{folder}"),
-        format!("fgenre:{folder}"),
-        format!("fgenres:{folder}"),
+        format!("rtitle:{row}"),
+        format!("fyfrom:{row}"),
+        format!("fyto:{row}"),
+        format!("fgenre:{row}"),
+        format!("fgenres:{row}"),
     );
     let attempts: Vec<(Vec<(&str, &str)>, &str)> = vec![
         // No title.
@@ -662,7 +752,7 @@ async fn invalid_input_keeps_everything() {
         // Years out of order, years out of range, a genre TMDB does not list.
         (
             vec![
-                ("folder", &folder_text),
+                ("row", &folder_text),
                 (&ft, "Filme"),
                 (&fy1, "2020"),
                 (&fy2, "1999"),
@@ -670,12 +760,12 @@ async fn invalid_input_keeps_everything() {
             "2020",
         ),
         (
-            vec![("folder", &folder_text), (&ft, "Filme"), (&fy1, "1800")],
+            vec![("row", &folder_text), (&ft, "Filme"), (&fy1, "1800")],
             "1800",
         ),
         (
             vec![
-                ("folder", &folder_text),
+                ("row", &folder_text),
                 (&ft, "Filme"),
                 (&fgs, "1"),
                 (&fg, "999999"),
@@ -857,7 +947,9 @@ async fn preview_lists_first_titles() {
     };
     let id = ctx.add_collection("Immer").await;
     let folder = ctx.add_folder(id, "Filme", "movie").await;
-    let location = ctx.post_ok(&[("step", &format!("preview:{folder}"))]).await;
+    let row = ctx.first_row(folder).await;
+    let location = ctx.post_ok(&[("step", &format!("preview:{row}"))]).await;
+    assert!(location.contains(&format!("#row-{row}")), "{location}");
     assert!(location.contains("vorschau="), "{location}");
     let html = ctx.page_at(&location).await;
     assert!(html.contains("Kevin allein zu Haus"), "{html}");
@@ -908,7 +1000,8 @@ async fn cards_are_folded_unless_they_matter() {
     let f = ctx.add_folder(a, "Filme", "movie").await;
     let b = ctx.add_collection("Beta").await;
     let html = ctx.page().await;
-    assert_eq!(html.matches("<details").count(), 3, "{html}");
+    // Alpha, its folder, the folder's row, Beta.
+    assert_eq!(html.matches("<details").count(), 4, "{html}");
     assert!(!html.contains("<details class=\"int-card\" open"), "{html}");
     assert!(
         !html.contains(&format!("data-folder=\"{f}\" open")),
@@ -947,14 +1040,14 @@ async fn cards_are_folded_unless_they_matter() {
     ctx.done().await;
 }
 
-/// (title, kind, source, filters) of the folders of `collection` (kind,
-/// source and filters of their one row), in order.
+/// (row title, kind, source, filters) of the rows of the folders of
+/// `collection`, in order.
 async fn folders_of(pool: &PgPool, collection: Uuid) -> Vec<(String, String, Value, Value)> {
     sqlx::query_as(
-        "SELECT f.title, r.kind, r.source, r.filters
+        "SELECT r.title, r.kind, r.source, r.filters
            FROM tivio.central_collection_folders AS f
            JOIN tivio.central_collection_rows AS r ON r.folder_id = f.id
-          WHERE f.collection_id = $1 ORDER BY f.position, f.id",
+          WHERE f.collection_id = $1 ORDER BY f.position, f.id, r.position, r.id",
     )
     .bind(collection)
     .fetch_all(pool)
@@ -1032,9 +1125,17 @@ async fn list_folders_are_checked_split_and_mixed() {
     assert!(html.contains("nur bei Listen"), "{html}");
     assert!(folders_of(&ctx.pool, id).await.is_empty());
 
-    // Apart: two folders with the list's name and the same source.
+    // Apart: one folder with the list's name, two rows with the same source.
     let fields = new_list_folder(id, "", "themoviedb.org/list/4242", "split");
     ctx.post_ok(&borrowed(&fields)).await;
+    let titles: Vec<String> = sqlx::query_scalar(
+        "SELECT title FROM tivio.central_collection_folders WHERE collection_id = $1",
+    )
+    .bind(id)
+    .fetch_all(&ctx.pool)
+    .await
+    .unwrap();
+    assert_eq!(titles, ["Oscars"]);
     let source = json!({
         "type": "list", "provider": "tmdb", "id": "4242",
         "url": "themoviedb.org/list/4242", "name": "Oscars"
@@ -1057,7 +1158,8 @@ async fn list_folders_are_checked_split_and_mixed() {
             ),
         ]
     );
-    // Mixed: one folder; the card shows the list and the hint for the apps.
+    // Mixed: one folder with one row; the card shows the list and the hint
+    // for the apps.
     let fields = new_list_folder(id, "Alles", "themoviedb.org/list/4242", "mixed");
     ctx.post_ok(&borrowed(&fields)).await;
     let folders = folders_of(&ctx.pool, id).await;
@@ -1070,13 +1172,18 @@ async fn list_folders_are_checked_split_and_mixed() {
     assert!(html.contains("data-list-detected"), "{html}");
     assert!(html.contains("TMDB · „Oscars“"), "{html}");
     assert!(html.contains("data-mixed-hint"), "{html}");
-    let created = ctx
-        .audit()
-        .await
-        .into_iter()
-        .filter(|(a, _)| a == "central_collection.folder_create")
-        .count();
-    assert_eq!(created, 3);
+    let count = |action: &'static str| {
+        let ctx = &ctx;
+        async move {
+            ctx.audit()
+                .await
+                .into_iter()
+                .filter(|(a, _)| a == action)
+                .count()
+        }
+    };
+    assert_eq!(count("central_collection.folder_create").await, 2);
+    assert_eq!(count("central_collection.row_create").await, 3);
     ctx.done().await;
 }
 
@@ -1094,6 +1201,11 @@ async fn folder_address_and_filters_are_saved_or_refused() {
             .fetch_one(&ctx.pool)
             .await
             .unwrap();
+    // The settings of a source are a row's.
+    let (rule_folder, list_folder) = (
+        ctx.first_row(rule_folder).await,
+        ctx.first_row(list_folder).await,
+    );
     // A TMDB rule has its own years, order and wanted genres; a list does not.
     let html = ctx.page().await;
     assert!(
@@ -1144,13 +1256,13 @@ async fn folder_address_and_filters_are_saved_or_refused() {
     // Filters of the rule folder: saved, its source copy written along.
     let (f, t, ff, ffsk, fmr) = (
         rule_folder.to_string(),
-        format!("ftitle:{rule_folder}"),
+        format!("rtitle:{rule_folder}"),
         format!("ff:{rule_folder}"),
         format!("ffsk:{rule_folder}"),
         format!("fmr:{rule_folder}"),
     );
     ctx.post_ok(&[
-        ("folder", &f),
+        ("row", &f),
         (&t, "Regel"),
         (&ff, "1"),
         (&ffsk, "12"),
@@ -1169,7 +1281,7 @@ async fn folder_address_and_filters_are_saved_or_refused() {
         format!("fgsel:{rule_folder}:10751"),
     );
     ctx.post_ok(&[
-        ("folder", &f),
+        ("row", &f),
         (&t, "Regel"),
         (&ff, "1"),
         (&ffsk, "12"),
@@ -1179,7 +1291,12 @@ async fn folder_address_and_filters_are_saved_or_refused() {
         (&g_out, "out"),
     ])
     .await;
-    let (rule, ..) = ctx.folder(rule_folder).await;
+    let (rule,): (Value,) =
+        sqlx::query_as("SELECT rule FROM tivio.central_collection_rows WHERE id = $1")
+            .bind(rule_folder)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
     assert_eq!(rule["genres"], json!([35]));
     let folders = folders_of(&ctx.pool, id).await;
     assert_eq!(
@@ -1191,14 +1308,14 @@ async fn folder_address_and_filters_are_saved_or_refused() {
     assert_eq!(folders[0].2["template"], "discover");
     // Refused: message, input kept, the folder open, nothing written.
     let (status, html, _) = ctx
-        .post(&[("folder", &f), (&t, "Regel neu"), (&ff, "1"), (&fmr, "11")])
+        .post(&[("row", &f), (&t, "Regel neu"), (&ff, "1"), (&fmr, "11")])
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(html.contains("zwischen 0 und 10"), "{html}");
     assert!(html.contains(r#"value="11""#), "{html}");
     assert!(html.contains(r#"value="Regel neu""#), "{html}");
     assert!(
-        html.contains(&format!("data-folder=\"{rule_folder}\" open")),
+        html.contains(&format!("data-row=\"{rule_folder}\" open")),
         "{html}"
     );
     assert_eq!(folders_of(&ctx.pool, id).await[0].0, "Regel");
@@ -1207,12 +1324,12 @@ async fn folder_address_and_filters_are_saved_or_refused() {
     // address stays; a list with movies is taken.
     let (lf, lt, lu) = (
         list_folder.to_string(),
-        format!("ftitle:{list_folder}"),
+        format!("rtitle:{list_folder}"),
         format!("furl:{list_folder}"),
     );
     let (status, html, _) = ctx
         .post(&[
-            ("folder", &lf),
+            ("row", &lf),
             (&lt, "Liste"),
             (&lu, "https://www.themoviedb.org/list/4243"),
         ])
@@ -1224,7 +1341,7 @@ async fn folder_address_and_filters_are_saved_or_refused() {
         "{html}"
     );
     ctx.post_ok(&[
-        ("folder", &lf),
+        ("row", &lf),
         (&lt, "Liste"),
         (&lu, "https://www.themoviedb.org/list/4245"),
     ])
@@ -1235,54 +1352,527 @@ async fn folder_address_and_filters_are_saved_or_refused() {
     ctx.done().await;
 }
 
-/// A folder whose stored filters cannot be read is never overwritten; the
-/// rest of the same save is saved, the page names the folder.
+/// A row whose stored filters cannot be read is never overwritten; the
+/// rest of the same save is saved (also its folder's title), the page names
+/// the row.
 #[tokio::test]
-async fn unreadable_folder_settings_are_never_overwritten() {
+async fn unreadable_row_settings_are_never_overwritten() {
     let Some(ctx) = setup("kc_unreadable").await else {
         return;
     };
     let id = ctx.add_collection("Alpha").await;
     let folder = ctx.add_folder(id, "Filme", "movie").await;
+    let row = ctx.first_row(folder).await;
     sqlx::query(
-        "UPDATE tivio.central_collection_rows SET filters = '{\"max_fks\": 12}' WHERE folder_id = $1",
+        "UPDATE tivio.central_collection_rows SET filters = '{\"max_fks\": 12}' WHERE id = $1",
     )
-    .bind(folder)
+    .bind(row)
     .execute(&ctx.pool)
     .await
     .unwrap();
     let names = collection_names(id);
     let id_text = id.to_string();
     let mut fields = collection_fields(&id_text, &names, ["Beta", "", "", "", "1"]);
-    let (f, t, ff, ffsk) = (
+    let (f, ft, r, rt, ff, ffsk) = (
         folder.to_string(),
         format!("ftitle:{folder}"),
-        format!("ff:{folder}"),
-        format!("ffsk:{folder}"),
+        row.to_string(),
+        format!("rtitle:{row}"),
+        format!("ff:{row}"),
+        format!("ffsk:{row}"),
     );
     fields.extend([
         ("folder", f.as_str()),
-        (t.as_str(), "Neu"),
+        (ft.as_str(), "Neuer Ordner"),
+        ("row", r.as_str()),
+        (rt.as_str(), "Neu"),
         (ff.as_str(), "1"),
         (ffsk.as_str(), "16"),
     ]);
     let location = ctx.post_ok(&fields).await;
-    assert!(
-        location.contains(&format!("unlesbar={folder}")),
-        "{location}"
-    );
+    assert!(location.contains(&format!("unlesbar={row}")), "{location}");
     assert_eq!(ctx.collection(id).await.0, "Beta");
-    let (title, filters): (String, Value) = sqlx::query_as(
-        "SELECT f.title, r.filters FROM tivio.central_collection_folders AS f
-               JOIN tivio.central_collection_rows AS r ON r.folder_id = f.id WHERE f.id = $1",
-    )
-    .bind(folder)
-    .fetch_one(&ctx.pool)
-    .await
-    .unwrap();
+    assert_eq!(ctx.tile(folder).await.0, "Neuer Ordner");
+    let (title, filters): (String, Value) =
+        sqlx::query_as("SELECT title, filters FROM tivio.central_collection_rows WHERE id = $1")
+            .bind(row)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
     assert_eq!((title.as_str(), filters), ("Filme", json!({"max_fks": 12})));
     let html = ctx.page_at(&location).await;
     assert!(html.contains("nicht lesbar"), "{html}");
     assert!(html.contains("data-unreadable"), "{html}");
+    ctx.done().await;
+}
+
+/// The fields of folder `id`'s tile: title, picture, logo, shape, color.
+fn tile_fields<'a>(
+    id: &'a str,
+    names: &'a [String; 5],
+    values: [&'a str; 5],
+) -> Vec<(&'a str, &'a str)> {
+    let mut fields = vec![("folder", id)];
+    for (name, value) in names.iter().zip(values) {
+        fields.push((name.as_str(), value));
+    }
+    fields
+}
+
+fn tile_names(id: Uuid) -> [String; 5] {
+    [
+        format!("ftitle:{id}"),
+        format!("fcover:{id}"),
+        format!("flogo:{id}"),
+        format!("fshape:{id}"),
+        format!("fcolor:{id}"),
+    ]
+}
+
+/// The view of a collection and the tile of a folder are saved, delivered
+/// and logged; invalid values are refused with the input kept.
+#[tokio::test]
+async fn view_and_tile_are_saved_or_refused() {
+    let Some(ctx) = setup("kc_tile").await else {
+        return;
+    };
+    let id = ctx.add_collection("Streamingdienste").await;
+    let folder = ctx.add_folder(id, "Netflix", "movie").await;
+    assert_eq!(
+        ctx.tile(folder).await,
+        ("Netflix".into(), None, "POSTER".into(), None)
+    );
+    // The view: "Eigene Startseite".
+    let names = collection_names(id);
+    let id_text = id.to_string();
+    let view = format!("cview:{id}");
+    let mut fields = collection_fields(&id_text, &names, ["Streamingdienste", "", "", "", "1"]);
+    fields.push((&view, "HOME"));
+    ctx.post_ok(&fields).await;
+    let mode: String =
+        sqlx::query_scalar("SELECT view_mode FROM tivio.central_collections WHERE id = $1")
+            .bind(id)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+    assert_eq!(mode, "HOME");
+    // A form without the field keeps it.
+    let fields = collection_fields(&id_text, &names, ["Streamingdienste", "", "", "", "1"]);
+    ctx.post_ok(&fields).await;
+    let mode: String =
+        sqlx::query_scalar("SELECT view_mode FROM tivio.central_collections WHERE id = $1")
+            .bind(id)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+    assert_eq!(mode, "HOME");
+
+    // The tile: picture, shape, color (typed in small letters).
+    let f = folder.to_string();
+    let tn = tile_names(folder);
+    let cover = "https://image.tmdb.org/t/p/original/netflix.jpg";
+    let location = ctx
+        .post_ok(&tile_fields(
+            &f,
+            &tn,
+            ["Netflix", cover, "", "LANDSCAPE", "#e50914"],
+        ))
+        .await;
+    assert!(location.contains("n=1"), "{location}");
+    assert_eq!(
+        ctx.tile(folder).await,
+        (
+            "Netflix".into(),
+            Some(cover.into()),
+            "LANDSCAPE".into(),
+            Some("#E50914".into())
+        )
+    );
+    // Delivered at once.
+    let delivered: Value = sqlx::query_scalar(
+        "SELECT collections_json FROM public.collections WHERE user_id = $1 AND profile_id = 1",
+    )
+    .bind(ctx.owner)
+    .fetch_one(&ctx.admin)
+    .await
+    .unwrap();
+    let entry = &delivered[0];
+    assert_eq!(entry["viewMode"], "HOME", "{delivered}");
+    assert_eq!(entry["folders"][0]["coverImageUrl"], cover);
+    assert_eq!(entry["folders"][0]["tileShape"], "LANDSCAPE");
+    assert_eq!(entry["folders"][0]["tileColor"], "#E50914");
+
+    // Refused, each: the message, the input kept, nothing written.
+    let long = format!("https://img.example/{}", "a".repeat(2000));
+    for (values, message, kept) in [
+        (
+            ["Netflix", "http://img.example/a.png", "", "POSTER", ""],
+            "https-Adresse",
+            "http://img.example/a.png",
+        ),
+        (
+            ["Netflix", "https://", "", "POSTER", ""],
+            "https-Adresse",
+            "https://",
+        ),
+        (
+            ["Netflix", "https://img.example/a b.png", "", "POSTER", ""],
+            "https-Adresse",
+            "https://img.example/a b.png",
+        ),
+        (
+            ["Netflix", long.as_str(), "", "POSTER", ""],
+            "https-Adresse",
+            "",
+        ),
+        (
+            ["Netflix", "", "../etc/passwd", "POSTER", ""],
+            "Logo ist ungültig",
+            "",
+        ),
+        (
+            ["Netflix", "", "", "SQUARE", ""],
+            "Hoch- oder Querformat",
+            "",
+        ),
+        (["Netflix", "", "", "POSTER", "#E5091"], "#RRGGBB", "#E5091"),
+        (["Netflix", "", "", "POSTER", "red"], "#RRGGBB", "red"),
+        (["", "", "", "POSTER", ""], "Titel", ""),
+    ] {
+        let (status, html, _) = ctx.post(&tile_fields(&f, &tn, values)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{values:?}");
+        assert!(html.contains(message), "{values:?}: {html}");
+        if !kept.is_empty() {
+            assert!(
+                html.contains(&format!("value=\"{kept}\"")),
+                "{kept}: {html}"
+            );
+        }
+        assert!(
+            html.contains(&format!("data-folder=\"{folder}\" open")),
+            "{html}"
+        );
+        assert_eq!(ctx.tile(folder).await.1.as_deref(), Some(cover));
+    }
+    let mut fields = collection_fields(&id_text, &names, ["Streamingdienste", "", "", "", "1"]);
+    fields.push((&view, "LIST"));
+    let (status, html, _) = ctx.post(&fields).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("Ansicht aus der Liste"), "{html}");
+
+    // Empty fields clear picture and color.
+    ctx.post_ok(&tile_fields(&f, &tn, ["Netflix", "", "", "POSTER", ""]))
+        .await;
+    assert_eq!(
+        ctx.tile(folder).await,
+        ("Netflix".into(), None, "POSTER".into(), None)
+    );
+    let actions: Vec<String> = ctx.audit().await.into_iter().map(|(a, _)| a).collect();
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|a| *a == "central_collection.folder_update")
+            .count(),
+        2,
+        "{actions:?}"
+    );
+    ctx.done().await;
+}
+
+/// The TMDB logos of the server's country fill the picture; without
+/// script the chosen logo wins over an unchanged address. Without the
+/// logos only the address field shows, with a note.
+#[tokio::test]
+async fn provider_logos_fill_the_picture() {
+    let Some(ctx) = setup("kc_logos").await else {
+        return;
+    };
+    let id = ctx.add_collection("Streamingdienste").await;
+    let folder = ctx.add_folder(id, "Netflix", "movie").await;
+    let html = ctx.page().await;
+    assert!(html.contains(&format!("name=\"flogo:{folder}\"")), "{html}");
+    // Both kinds' lists, each provider once, by priority.
+    let netflix = html.find(r#"<option value="/netflix.jpg">Netflix</option>"#);
+    let disney = html.find(r#"<option value="/disney.jpg">Disney Plus</option>"#);
+    let wow = html.find(r#"<option value="/wow.jpg">WOW</option>"#);
+    assert!(
+        netflix.is_some() && disney.is_some() && wow.is_some(),
+        "{html}"
+    );
+    assert!(netflix < disney && disney < wow, "{html}");
+    assert_eq!(html.matches("/netflix.jpg\"").count(), 1, "{html}");
+    assert!(!html.contains("data-logos-unavailable"), "{html}");
+    let requests = ctx._tmdb.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.url.path() == "/3/watch/providers/tv"
+                && r.url
+                    .query()
+                    .unwrap_or_default()
+                    .contains("watch_region=DE"))
+            || requests
+                .iter()
+                .all(|r| !r.url.path().contains("watch/providers")),
+        "asked for another region"
+    );
+
+    // Chosen without script: the logo's address is the picture.
+    let f = folder.to_string();
+    let tn = tile_names(folder);
+    ctx.post_ok(&tile_fields(
+        &f,
+        &tn,
+        ["Netflix", "", "/netflix.jpg", "LANDSCAPE", "#000000"],
+    ))
+    .await;
+    let logo = "https://image.tmdb.org/t/p/original/netflix.jpg";
+    assert_eq!(ctx.tile(folder).await.1.as_deref(), Some(logo));
+    let html = ctx.page().await;
+    assert!(
+        html.contains(r#"<option value="/netflix.jpg" selected>Netflix</option>"#),
+        "{html}"
+    );
+    // The same logo still chosen, another address typed: the address.
+    let own = "https://img.example/netflix-kachel.png";
+    ctx.post_ok(&tile_fields(
+        &f,
+        &tn,
+        ["Netflix", own, "/netflix.jpg", "LANDSCAPE", "#000000"],
+    ))
+    .await;
+    assert_eq!(ctx.tile(folder).await.1.as_deref(), Some(own));
+
+    // TMDB without the lists: only the address field, with a note.
+    tivio::tmdb_discover::expire_list_caches();
+    Mock::given(method("GET"))
+        .and(path_regex("^/3/watch/providers/"))
+        .respond_with(ResponseTemplate::new(404))
+        .with_priority(1)
+        .mount(&ctx._tmdb)
+        .await;
+    let html = ctx.page().await;
+    assert!(html.contains("data-logos-unavailable"), "{html}");
+    assert!(
+        !html.contains(&format!("name=\"flogo:{folder}\"")),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!("name=\"fcover:{folder}\"")),
+        "{html}"
+    );
+    tivio::tmdb_discover::expire_list_caches();
+    ctx.done().await;
+}
+
+/// The tile preview as the app shows it: shape, color, picture.
+#[tokio::test]
+async fn tile_preview_is_rendered() {
+    let Some(ctx) = setup("kc_tile_preview").await else {
+        return;
+    };
+    let id = ctx.add_collection("Streamingdienste").await;
+    let folder = ctx.add_folder(id, "Netflix", "movie").await;
+    let html = ctx.page().await;
+    // No picture, no color: the title on a neutral poster tile.
+    assert!(html.contains("ccoll-tile ccoll-tile-poster"), "{html}");
+    assert!(html.contains(r#"fill="none""#), "{html}");
+    assert!(html.contains(r#"data-tile-title>Netflix</span>"#), "{html}");
+    assert!(html.contains("collection-tiles.js"), "{html}");
+    let f = folder.to_string();
+    let tn = tile_names(folder);
+    let cover = "https://image.tmdb.org/t/p/original/netflix.jpg";
+    ctx.post_ok(&tile_fields(
+        &f,
+        &tn,
+        ["Netflix", cover, "", "LANDSCAPE", "#E50914"],
+    ))
+    .await;
+    let html = ctx.page().await;
+    assert!(html.contains("ccoll-tile ccoll-tile-landscape"), "{html}");
+    assert!(html.contains(r##"fill="#E50914""##), "{html}");
+    assert!(
+        html.contains(&format!(r#"src="{cover}" alt="" data-tile-img>"#)),
+        "{html}"
+    );
+    assert!(html.contains(r##"value="#e50914""##), "{html}");
+    assert!(
+        html.contains("2 Reihen") || html.contains("1 Reihe"),
+        "{html}"
+    );
+    assert!(
+        html.contains("1 Reihe · Querformat (16:9) · #E50914"),
+        "{html}"
+    );
+    ctx.done().await;
+}
+
+/// Rows of a folder: added (two for "apart"), renamed, moved and deleted;
+/// each with its audit entry and the folder's cached pages dropped.
+#[tokio::test]
+async fn rows_are_added_renamed_moved_and_deleted() {
+    let Some(ctx) = setup("kc_rows").await else {
+        return;
+    };
+    let id = ctx.add_collection("Streamingdienste").await;
+    let folder = ctx.add_folder(id, "Netflix", "movie").await;
+    let first = ctx.first_row(folder).await;
+    let second = ctx.add_row(folder, "Serien", "series").await;
+    // "Apart" from a list: two rows with the list's name.
+    let (step, src, url, kind) = (
+        format!("addrow:{folder}"),
+        format!("newr_src:{folder}"),
+        format!("newr_url:{folder}"),
+        format!("newr_kind:{folder}"),
+    );
+    let location = ctx
+        .post_ok(&[
+            ("step", &step),
+            (&src, "list"),
+            (&url, "themoviedb.org/list/4242"),
+            (&kind, "split"),
+        ])
+        .await;
+    assert!(location.contains("#row-"), "{location}");
+    let titles = |rows: Vec<(Uuid, String, String, Value)>| -> Vec<(String, String)> {
+        rows.into_iter().map(|(_, t, k, _)| (t, k)).collect()
+    };
+    assert_eq!(
+        titles(ctx.rows(folder).await),
+        [
+            ("Netflix".into(), "movie".into()),
+            ("Serien".into(), "series".into()),
+            ("Oscars (Filme)".into(), "movie".into()),
+            ("Oscars (Serien)".into(), "series".into()),
+        ]
+    );
+    // "Apart" and "mixed" are for lists only; a refused row keeps the input.
+    let (title, kind_field) = (format!("newr_title:{folder}"), kind.clone());
+    let (status, html, _) = ctx
+        .post(&[
+            ("step", &step),
+            (&title, "Gemischt"),
+            (&kind_field, "mixed"),
+        ])
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("nur bei Listen"), "{html}");
+    assert!(html.contains(r#"value="Gemischt""#), "{html}");
+    assert_eq!(ctx.rows(folder).await.len(), 4);
+
+    // Rename the first row; the folder keeps its title.
+    let (r, rt) = (first.to_string(), format!("rtitle:{first}"));
+    ctx.post_ok(&[("row", &r), (&rt, "Filme")]).await;
+    assert_eq!(ctx.rows(folder).await[0].1, "Filme");
+    assert_eq!(ctx.tile(folder).await.0, "Netflix");
+    let (status, ..) = ctx.post(&[("row", &r), (&rt, " ")]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Move the second row up, then down again; the last cannot go down.
+    let location = ctx.post_ok(&[("step", &format!("up:r:{second}"))]).await;
+    assert!(location.contains(&format!("#row-{second}")), "{location}");
+    assert_eq!(ctx.rows(folder).await[0].0, second);
+    ctx.post_ok(&[("step", &format!("down:r:{second}"))]).await;
+    assert_eq!(ctx.rows(folder).await[1].0, second);
+
+    // Delete asks first; then the row is gone, the others stay.
+    let del = format!("del:r:{second}");
+    let (status, body, _) = ctx.post(&[("step", &del)]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Reihe „Serien“ wirklich löschen?"), "{body}");
+    assert_eq!(ctx.rows(folder).await.len(), 4);
+    let location = ctx.post_ok(&[("step", &del), ("confirmed", "1")]).await;
+    assert!(location.contains("hinweis=deleted_row"), "{location}");
+    assert!(
+        location.contains(&format!("#folder-{folder}")),
+        "{location}"
+    );
+    let rows = ctx.rows(folder).await;
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|(id, ..)| *id != second));
+    // Gone: a second delete, and an edit of it, are refused cleanly.
+    let (status, html, _) = ctx.post(&[("step", &del), ("confirmed", "1")]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("gibt es nicht mehr"), "{html}");
+    let (s2, s2t) = (second.to_string(), format!("rtitle:{second}"));
+    let (status, ..) = ctx.post(&[("row", &s2), (&s2t, "X")]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let audit = ctx.audit().await;
+    let count = |action: &str| audit.iter().filter(|(a, _)| a == action).count();
+    // The folder's first row, "Serien", the two list rows.
+    assert_eq!(count("central_collection.row_create"), 4, "{audit:?}");
+    // The rename and the two moves.
+    assert_eq!(count("central_collection.row_update"), 3, "{audit:?}");
+    assert_eq!(count("central_collection.row_delete"), 1, "{audit:?}");
+    assert!(
+        audit
+            .iter()
+            .any(|(a, t)| a == "central_collection.row_delete"
+                && *t == format!("central_collection_row:{second}")),
+        "{audit:?}"
+    );
+    ctx.done().await;
+}
+
+/// Saving a folder never renames its rows; an edit of one row, a step on
+/// one row's lists, change only that row.
+#[tokio::test]
+async fn edits_touch_only_their_row() {
+    let Some(ctx) = setup("kc_one_row").await else {
+        return;
+    };
+    let id = ctx.add_collection("Streamingdienste").await;
+    let folder = ctx.add_folder(id, "Netflix", "movie").await;
+    let first = ctx.first_row(folder).await;
+    let second = ctx.add_row(folder, "Bestbewertet", "movie").await;
+    let before = ctx.rows(folder).await;
+    // The folder's title: the rows keep theirs.
+    let f = folder.to_string();
+    let tn = tile_names(folder);
+    ctx.post_ok(&tile_fields(&f, &tn, ["Netflix neu", "", "", "POSTER", ""]))
+        .await;
+    assert_eq!(ctx.tile(folder).await.0, "Netflix neu");
+    assert_eq!(ctx.rows(folder).await, before);
+    // Years and order of the second row.
+    let (r, rt, y1, so) = (
+        second.to_string(),
+        format!("rtitle:{second}"),
+        format!("fyfrom:{second}"),
+        format!("fsort:{second}"),
+    );
+    ctx.post_ok(&[
+        ("row", &r),
+        (&rt, "Bestbewertet"),
+        (&y1, "1990"),
+        (&so, "rating"),
+    ])
+    .await;
+    let rows = ctx.rows(folder).await;
+    assert_eq!(rows[0], before[0]);
+    assert_eq!(rows[1].3["year_from"], 1990);
+    assert_eq!(rows[1].3["sort"], "vote_average.desc");
+    // A keyword for the first row only.
+    let add = format!("add:kw:{first}:207317");
+    let label = format!("lbl:kw:{first}:207317");
+    ctx.post_ok(&[("step", &add), (&label, "christmas")]).await;
+    let after = ctx.rows(folder).await;
+    assert_eq!(after[0].3["keywords"], json!([207317]));
+    assert_eq!(after[1], rows[1]);
+    // A row of a folder deleted meanwhile is gone, never a server error.
+    sqlx::query("DELETE FROM tivio.central_collection_folders WHERE id = $1")
+        .bind(folder)
+        .execute(&ctx.pool)
+        .await
+        .unwrap();
+    let (status, html, _) = ctx.post(&[("step", &add), (&label, "christmas")]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html.contains("gibt es nicht mehr"), "{html}");
+    let (status, ..) = ctx.post(&[("row", &r), (&rt, "X")]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, ..) = ctx
+        .post(&tile_fields(&f, &tn, ["Netflix", "", "", "POSTER", ""]))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     ctx.done().await;
 }

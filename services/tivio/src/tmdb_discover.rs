@@ -974,8 +974,43 @@ pub async fn tvdb_for_imdb_series_checked(
 
 /// The kind and the region the list is for.
 type ProviderKey = (Kind, String);
-/// (TMDB provider id, name), most important first.
-type ProviderList = Vec<(u32, String)>;
+/// The providers of a kind and region, most important first.
+type ProviderList = Vec<WatchProvider>;
+
+/// Where TMDB serves a provider's logo in its original size (the logo path
+/// follows, it starts with `/`).
+pub const LOGO_BASE: &str = "https://image.tmdb.org/t/p/original";
+
+/// A streaming provider TMDB lists for a region.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchProvider {
+    pub id: u32,
+    pub name: String,
+    /// TMDB's logo path (`/abc.jpg`), only when it is a plain file path.
+    pub logo_path: Option<String>,
+    /// TMDB's display priority in the region (`u32::MAX`: none).
+    pub priority: u32,
+}
+
+impl WatchProvider {
+    /// The address of the provider's logo ([`LOGO_BASE`]).
+    pub fn logo_url(&self) -> Option<String> {
+        self.logo_path.as_ref().map(|p| format!("{LOGO_BASE}{p}"))
+    }
+}
+
+/// Whether `path` is a logo path as TMDB gives it: `/` and a file name of
+/// letters, digits, `.`, `_` and `-`.
+pub fn is_logo_path(path: &str) -> bool {
+    path.len() <= 200
+        && path.strip_prefix('/').is_some_and(|name| {
+            !name.is_empty()
+                && !name.starts_with('.')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+}
 
 static PROVIDERS: Mutex<Option<TtlCache<ProviderKey, ProviderList>>> = Mutex::new(None);
 /// Provider lists that failed recently (see [`FAILURE_TTL`]).
@@ -983,8 +1018,44 @@ static PROVIDER_FAILURES: Mutex<Option<TtlCache<ProviderKey, TmdbError>>> = Mute
 
 /// The streaming providers TMDB lists for `kind` in the server's country
 /// ([`crate::locale::country`]), cached for a day (only answers; a failure is remembered for
-/// [`FAILURE_TTL`]), most important first.
+/// [`FAILURE_TTL`]), most important first: (TMDB provider id, name).
 pub async fn providers(state: &AppState, kind: Kind) -> Result<Vec<(u32, String)>, TmdbError> {
+    Ok(watch_providers(state, kind)
+        .await?
+        .into_iter()
+        .map(|p| (p.id, p.name))
+        .collect())
+}
+
+/// The providers of both kinds in the server's country with a logo, each
+/// once (the more important priority of the two lists), most important
+/// first; for picking a folder's tile picture. An error only when neither
+/// list could be read.
+pub async fn provider_logos(state: &AppState) -> Result<Vec<WatchProvider>, TmdbError> {
+    let (movie, series) = tokio::join!(
+        watch_providers(state, Kind::Movie),
+        watch_providers(state, Kind::Series)
+    );
+    let lists: Vec<ProviderList> = match (movie, series) {
+        (Err(e), Err(_)) => return Err(e),
+        (movie, series) => [movie, series].into_iter().filter_map(Result::ok).collect(),
+    };
+    let mut all: Vec<WatchProvider> = Vec::new();
+    for provider in lists.into_iter().flatten() {
+        if provider.logo_path.is_none() {
+            continue;
+        }
+        match all.iter_mut().find(|p| p.id == provider.id) {
+            Some(known) => known.priority = known.priority.min(provider.priority),
+            None => all.push(provider),
+        }
+    }
+    all.sort_by(|a, b| (a.priority, &a.name).cmp(&(b.priority, &b.name)));
+    Ok(all)
+}
+
+/// [`providers`] with logos and priorities (the cached form).
+async fn watch_providers(state: &AppState, kind: Kind) -> Result<ProviderList, TmdbError> {
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct Providers {
@@ -996,6 +1067,8 @@ pub async fn providers(state: &AppState, kind: Kind) -> Result<Vec<(u32, String)
         provider_name: String,
         #[serde(default)]
         display_priority: Option<u32>,
+        #[serde(default)]
+        logo_path: Option<String>,
     }
     let region = crate::locale::country(state).await;
     let cache_key = (kind, region);
@@ -1032,15 +1105,17 @@ pub async fn providers(state: &AppState, kind: Kind) -> Result<Vec<(u32, String)
             return Err(e);
         }
     };
-    let mut list = body.results;
-    list.sort_by(|a, b| {
-        (a.display_priority.unwrap_or(u32::MAX), &a.provider_name)
-            .cmp(&(b.display_priority.unwrap_or(u32::MAX), &b.provider_name))
-    });
-    let list: ProviderList = list
+    let mut list: ProviderList = body
+        .results
         .into_iter()
-        .map(|p| (p.provider_id, p.provider_name))
+        .map(|p| WatchProvider {
+            id: p.provider_id,
+            name: p.provider_name,
+            logo_path: p.logo_path.filter(|path| is_logo_path(path)),
+            priority: p.display_priority.unwrap_or(u32::MAX),
+        })
         .collect();
+    list.sort_by(|a, b| (a.priority, &a.name).cmp(&(b.priority, &b.name)));
     PROVIDERS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1052,6 +1127,17 @@ pub async fn providers(state: &AppState, kind: Kind) -> Result<Vec<(u32, String)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logo_paths_are_plain_file_names() {
+        assert!(is_logo_path("/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg"));
+        assert!(is_logo_path("/a-b_c.png"));
+        for bad in [
+            "", "/", "a.png", "/../x", "/a/b.png", "/.hidden", "/a b.png", "/a?x=1",
+        ] {
+            assert!(!is_logo_path(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn kind_names() {

@@ -1,11 +1,14 @@
 //! The tab "Sammlungen" of Root's page "Startseite" ([`COLLECTIONS_PATH`]):
-//! the seasonal collections ([`crate::central_collections`], tables
-//! `tivio.central_collections` and `.central_collection_folders`).
+//! the collections ([`crate::central_collections`], tables
+//! `tivio.central_collections`, `.central_collection_folders` and
+//! `.central_collection_rows`).
 //!
 //! One form holds every collection (title, picture, yearly window `MM-DD`
-//! to `MM-DD`, switch) and every folder (title; for a TMDB rule years, order,
-//! genres and keywords; for a list its address; the filters of
-//! [`super::filter_form`], which never apply to added titles); it
+//! to `MM-DD`, view in the apps, switch), every folder (title and its tile:
+//! picture address, a TMDB provider logo to fill it, shape, color, with a
+//! preview of the tile) and every row of a folder (title; for a TMDB rule
+//! years, order, genres and keywords; for a list its address; the filters
+//! of [`super::filter_form`], which never apply to added titles); it
 //! saves through the bar of unsaved changes (`settings-form.js`; without
 //! script it has a save button of its own). All other buttons (`step`:
 //! move, delete, choose or drop a keyword or title, search, preview, add)
@@ -13,20 +16,31 @@
 //! so nothing typed is lost. A search leads to the page again with its
 //! results; choosing a result stores a number (keyword) or a Stremio id
 //! (`tt...`, `tmdb:<id>`; titles) together with its name, kept in the
-//! folder's rule (`labels`) so the page needs no lookup to show it.
+//! row's rule (`labels`) so the page needs no lookup to show it.
 //!
-//! A folder's source is chosen when it is added: a TMDB rule (filled from
+//! A row's source is chosen when it is added: a TMDB rule (filled from
 //! TMDB as before) or a list address (MDBList, Trakt, TMDB), checked at its
-//! provider; a list can be shown as movies, series, both as two folders or
-//! both in one (mixed).
+//! provider; a list can be shown as movies, series, both as two rows or
+//! both in one (mixed). A new folder gets its first row (two for "apart")
+//! the same way.
+//!
+//! The tile's picture is an absolute https address; the provider logos of
+//! the server's country ([`discover::provider_logos`]) fill it
+//! (`collection-tiles.js`; without script the chosen logo wins over an
+//! unchanged address). The preview (`collection-tiles.js` keeps it in step)
+//! shows the tile as the apps do: the logo centred on the color, a picture
+//! of the tile's aspect ratio edge to edge.
 //!
 //! Deleting asks first (`confirm()` with script, else a confirmation step on
 //! the page). Every change has an audit entry (`central_collection.create`,
 //! `.update`, `.delete`, `.folder_create`, `.folder_update`,
-//! `.folder_delete`; target `central_collection:{id}` or
-//! `central_collection_folder:{id}`); a changed folder drops its cached
+//! `.folder_delete`, `.row_create`, `.row_update`, `.row_delete`; target
+//! `central_collection:{id}`, `central_collection_folder:{id}` or
+//! `central_collection_row:{id}`); a changed row drops its folder's cached
 //! pages ([`central_collections::forget_folder`]) and a save puts the
 //! collections into the profiles at once ([`central_collections::deliver_now`]).
+//! Every write to a folder or its rows locks the folder first, so a folder
+//! deleted meanwhile gives the message "gone", never a half write.
 //! Nothing is written unless the whole request is valid; an invalid request
 //! shows the page again (status 400) with a message and the entered values.
 //! Root only ([`Admin`]): `404` for user sessions.
@@ -43,15 +57,16 @@ use axum::{Form, Router};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
+use url::Url;
 use uuid::Uuid;
 
-use super::filter_form::{self, FilterView, Shape};
+use super::filter_form::{self, Shape};
 use super::{COLLECTIONS_PATH, CheckedList, KindChoice, PreviewItem, Tab, check_list};
 use crate::AppState;
 use crate::catalog;
-use crate::central_collections;
+use crate::central_collections::{self, Folder, Row, VIEW_HOME, VIEW_TABBED_GRID};
 use crate::db;
-use crate::home_source::{Filters, Source};
+use crate::home_source::{ListProvider, Source};
 use crate::i18n::{Lang, Texts};
 use crate::tivio_settings;
 use crate::tmdb_discover::{self as discover, Kind};
@@ -65,9 +80,11 @@ use crate::web::{STATIC_PREFIX, asset_version};
 const MAX_COLLECTIONS: usize = 50;
 /// Folders a collection may have at most.
 const MAX_FOLDERS: usize = 30;
-/// Keywords a folder may have at most.
+/// Rows a folder may have at most.
+const MAX_ROWS: usize = 20;
+/// Keywords a row may have at most.
 const MAX_KEYWORDS: usize = 20;
-/// Included titles, and excluded titles, a folder may have at most.
+/// Included titles, and excluded titles, a row may have at most.
 const MAX_TITLES: usize = 100;
 /// Longest title (characters; the tables allow the same).
 const MAX_TITLE_CHARS: usize = 100;
@@ -75,10 +92,15 @@ const MAX_TITLE_CHARS: usize = 100;
 const MAX_LABEL_CHARS: usize = 100;
 /// Longest Stremio id taken.
 const MAX_REF_CHARS: usize = 40;
+/// Longest tile picture address (the table allows the same).
+const MAX_COVER_CHARS: usize = 2000;
 /// Form fields a request may carry at most.
-const MAX_FIELDS: usize = 4000;
-/// Years a folder accepts.
+const MAX_FIELDS: usize = 6000;
+/// Years a row accepts.
 const YEARS: std::ops::RangeInclusive<u16> = 1900..=2100;
+/// The tile shapes (`tileShape`).
+const SHAPE_POSTER: &str = "POSTER";
+const SHAPE_LANDSCAPE: &str = "LANDSCAPE";
 
 const AUDIT_CREATE: &str = "central_collection.create";
 const AUDIT_UPDATE: &str = "central_collection.update";
@@ -86,6 +108,9 @@ const AUDIT_DELETE: &str = "central_collection.delete";
 const AUDIT_FOLDER_CREATE: &str = "central_collection.folder_create";
 const AUDIT_FOLDER_UPDATE: &str = "central_collection.folder_update";
 const AUDIT_FOLDER_DELETE: &str = "central_collection.folder_delete";
+const AUDIT_ROW_CREATE: &str = "central_collection.row_create";
+const AUDIT_ROW_UPDATE: &str = "central_collection.row_update";
+const AUDIT_ROW_DELETE: &str = "central_collection.row_delete";
 
 pub fn routes() -> Router<AppState> {
     Router::new().route(COLLECTIONS_PATH, get(page).post(save))
@@ -101,18 +126,18 @@ struct PageQuery {
     /// Delivering to the profiles failed (`1`).
     #[serde(default)]
     warn: Option<u8>,
-    /// A search's list and folder: `kw:<folder>`, `in:<folder>`, `ex:<folder>`.
+    /// A search's list and row: `kw:<row>`, `in:<row>`, `ex:<row>`.
     #[serde(default)]
     suche: String,
     #[serde(default)]
     q: String,
-    /// The folder whose preview to show.
+    /// The row whose preview to show.
     #[serde(default)]
     vorschau: String,
-    /// The collection or folder to show open.
+    /// The collection, folder or row to show open.
     #[serde(default)]
     offen: String,
-    /// A folder whose stored settings could not be read (its edits were not
+    /// A row whose stored settings could not be read (its edits were not
     /// saved).
     #[serde(default)]
     unlesbar: String,
@@ -120,7 +145,7 @@ struct PageQuery {
 
 // --- What a request may do -----------------------------------------------------
 
-/// The three lists of a folder that are chosen from search results.
+/// The three lists of a row that are chosen from search results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum List {
     Keywords,
@@ -147,6 +172,34 @@ impl List {
     }
 }
 
+/// What a move or a delete is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Collection,
+    Folder,
+    Row,
+}
+
+impl Target {
+    fn of(key: &str) -> Option<Target> {
+        match key {
+            "c" => Some(Target::Collection),
+            "f" => Some(Target::Folder),
+            "r" => Some(Target::Row),
+            _ => None,
+        }
+    }
+
+    /// The page's anchor prefix (`coll-<id>`, `folder-<id>`, `row-<id>`).
+    fn anchor(self) -> &'static str {
+        match self {
+            Target::Collection => "coll",
+            Target::Folder => "folder",
+            Target::Row => "row",
+        }
+    }
+}
+
 /// The button of a request (`step`).
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
@@ -154,39 +207,40 @@ enum Step {
     Save,
     AddCollection,
     AddFolder(Uuid),
+    AddRow(Uuid),
     Move {
-        folder: bool,
+        what: Target,
         up: bool,
         id: Uuid,
     },
     Delete {
-        folder: bool,
+        what: Target,
         id: Uuid,
     },
     Add {
         list: List,
-        folder: Uuid,
+        row: Uuid,
         item: String,
     },
     Remove {
         list: List,
-        folder: Uuid,
+        row: Uuid,
         item: String,
     },
     Search {
         list: List,
-        folder: Uuid,
+        row: Uuid,
     },
     Preview(Uuid),
 }
 
-/// `kw:<folder>:<item>` as (list, folder, item).
+/// `kw:<row>:<item>` as (list, row, item).
 fn list_item(value: &str) -> Option<(List, Uuid, String)> {
     let mut parts = value.splitn(3, ':');
     let list = List::of(parts.next()?)?;
-    let folder = Uuid::parse_str(parts.next()?).ok()?;
+    let row = Uuid::parse_str(parts.next()?).ok()?;
     let item = parts.next()?;
-    (!item.is_empty()).then(|| (list, folder, item.to_owned()))
+    (!item.is_empty()).then(|| (list, row, item.to_owned()))
 }
 
 fn parse_step(value: &str) -> Option<Step> {
@@ -199,37 +253,34 @@ fn parse_step(value: &str) -> Option<Step> {
     let (head, rest) = value.split_once(':')?;
     match head {
         "addfolder" => Uuid::parse_str(rest).ok().map(Step::AddFolder),
+        "addrow" => Uuid::parse_str(rest).ok().map(Step::AddRow),
         "preview" => Uuid::parse_str(rest).ok().map(Step::Preview),
         "up" | "down" | "del" => {
             let (what, id) = rest.split_once(':')?;
-            let folder = match what {
-                "c" => false,
-                "f" => true,
-                _ => return None,
-            };
+            let what = Target::of(what)?;
             let id = Uuid::parse_str(id).ok()?;
             Some(match head {
-                "del" => Step::Delete { folder, id },
+                "del" => Step::Delete { what, id },
                 _ => Step::Move {
-                    folder,
+                    what,
                     up: head == "up",
                     id,
                 },
             })
         }
         "add" | "rm" => {
-            let (list, folder, item) = list_item(rest)?;
+            let (list, row, item) = list_item(rest)?;
             Some(if head == "add" {
-                Step::Add { list, folder, item }
+                Step::Add { list, row, item }
             } else {
-                Step::Remove { list, folder, item }
+                Step::Remove { list, row, item }
             })
         }
         "search" => {
-            let (key, folder) = rest.split_once(':')?;
+            let (key, row) = rest.split_once(':')?;
             Some(Step::Search {
                 list: List::of(key)?,
-                folder: Uuid::parse_str(folder).ok()?,
+                row: Uuid::parse_str(row).ok()?,
             })
         }
         _ => None,
@@ -256,7 +307,8 @@ impl From<db::Error> for Fail {
 
 // --- Reading the stored state --------------------------------------------------
 
-/// A collection as this page edits it.
+/// A collection as this page edits it, with its folders and their rows
+/// ([`central_collections::folders_of`]).
 #[derive(Debug, Clone)]
 struct Collection {
     id: Uuid,
@@ -265,77 +317,8 @@ struct Collection {
     window_start: Option<String>,
     window_end: Option<String>,
     enabled: bool,
+    view_mode: String,
     folders: Vec<Folder>,
-}
-
-/// A folder as this page edits it: the folder with the values of its first
-/// row (`tivio.central_collection_rows`, migration 40), which this page
-/// reads and writes where the folder held them before. A folder without a
-/// row shows an empty movie rule; saving it gives it its row.
-#[derive(Debug, Clone, sqlx::FromRow)]
-struct Folder {
-    id: Uuid,
-    collection_id: Uuid,
-    title: String,
-    /// The first row; `None` for a folder without rows.
-    row_id: Option<Uuid>,
-    kind: String,
-    rule: Value,
-    include: Vec<String>,
-    exclude: Vec<String>,
-    source: Option<Value>,
-    filters: Value,
-}
-
-impl Folder {
-    /// The first row as [`central_collections`] serves it.
-    fn row(&self) -> central_collections::Row {
-        central_collections::Row {
-            id: self.row_id.unwrap_or(self.id),
-            folder_id: self.id,
-            title: self.title.clone(),
-            kind: self.kind.clone(),
-            rule: self.rule.clone(),
-            include: self.include.clone(),
-            exclude: self.exclude.clone(),
-            position: 0,
-            source: self.source.clone(),
-            filters: self.filters.clone(),
-        }
-    }
-
-    fn home_source(&self) -> Result<Source, serde_json::Error> {
-        self.row().home_source()
-    }
-
-    fn home_filters(&self) -> Result<Filters, serde_json::Error> {
-        self.row().home_filters()
-    }
-}
-
-/// The first row of `folder` (locked), created when the folder has none:
-/// an empty movie rule titled like the folder.
-async fn first_row(tx: &mut PgConnection, folder: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
-    let row: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM tivio.central_collection_rows WHERE folder_id = $1
-          ORDER BY position, id LIMIT 1 FOR UPDATE",
-    )
-    .bind(folder)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if row.is_some() {
-        return Ok(row);
-    }
-    sqlx::query_scalar(
-        "INSERT INTO tivio.central_collection_rows (folder_id, title, kind, rule, source)
-         SELECT id, title, 'movie', '{}'::jsonb, $2 FROM tivio.central_collection_folders
-          WHERE id = $1
-         RETURNING id",
-    )
-    .bind(folder)
-    .bind(Source::of_folder(&json!({})).to_json())
-    .fetch_optional(&mut *tx)
-    .await
 }
 
 type CollectionRow = (
@@ -344,36 +327,24 @@ type CollectionRow = (
     Option<String>,
     Option<String>,
     Option<String>,
-    i32,
     bool,
+    String,
 );
 
-/// Every collection with its folders, in their order.
+/// Every collection with its folders and rows, in their order.
 async fn load(db: &PgPool) -> Result<Vec<Collection>, sqlx::Error> {
     let rows: Vec<CollectionRow> = sqlx::query_as(
-        "SELECT id, title, backdrop_url, window_start, window_end, position, enabled
+        "SELECT id, title, backdrop_url, window_start, window_end, enabled, view_mode
            FROM tivio.central_collections ORDER BY position, id",
     )
     .fetch_all(db)
     .await?;
-    let folders: Vec<Folder> = sqlx::query_as(
-        "SELECT f.id, f.collection_id, f.title, r.id AS row_id,
-                coalesce(r.kind, 'movie') AS kind, coalesce(r.rule, '{}'::jsonb) AS rule,
-                coalesce(r.include, '{}') AS include, coalesce(r.exclude, '{}') AS exclude,
-                r.source, coalesce(r.filters, '{}'::jsonb) AS filters
-           FROM tivio.central_collection_folders AS f
-           LEFT JOIN LATERAL (
-                SELECT * FROM tivio.central_collection_rows AS x
-                 WHERE x.folder_id = f.id ORDER BY x.position, x.id LIMIT 1
-           ) AS r ON true
-          ORDER BY f.position, f.id",
-    )
-    .fetch_all(db)
-    .await?;
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
+    let folders = central_collections::folders_of(db, &ids).await?;
     Ok(rows
         .into_iter()
         .map(
-            |(id, title, backdrop_url, window_start, window_end, _position, enabled)| Collection {
+            |(id, title, backdrop_url, window_start, window_end, enabled, view_mode)| Collection {
                 folders: folders
                     .iter()
                     .filter(|f| f.collection_id == id)
@@ -385,6 +356,7 @@ async fn load(db: &PgPool) -> Result<Vec<Collection>, sqlx::Error> {
                 window_start,
                 window_end,
                 enabled,
+                view_mode,
             },
         )
         .collect())
@@ -394,6 +366,33 @@ fn find_folder(collections: &[Collection], id: Uuid) -> Option<(&Collection, &Fo
     collections
         .iter()
         .find_map(|c| c.folders.iter().find(|f| f.id == id).map(|f| (c, f)))
+}
+
+fn find_row(collections: &[Collection], id: Uuid) -> Option<(&Folder, &Row)> {
+    collections
+        .iter()
+        .flat_map(|c| &c.folders)
+        .find_map(|f| f.rows.iter().find(|r| r.id == id).map(|r| (f, r)))
+}
+
+/// Locks the folder `id` for the rest of the transaction, before its rows
+/// are read or written; a folder deleted meanwhile is "gone".
+async fn lock_folder(tx: &mut PgConnection, t: &'static Texts, id: Uuid) -> Result<(), Fail> {
+    let found: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM tivio.central_collection_folders WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    found.map(|_| ()).ok_or(Fail::Refuse(t.ccoll_err_gone))
+}
+
+/// The folder of the row `id` (`None`: the row is gone).
+async fn folder_of_row(tx: &mut PgConnection, id: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar("SELECT folder_id FROM tivio.central_collection_rows WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
 }
 
 fn form_value<'a>(form: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -449,6 +448,35 @@ fn valid_ref(item: &str) -> bool {
 /// A keyword's TMDB number.
 fn keyword_id(item: &str) -> Option<u64> {
     item.parse::<u64>().ok().filter(|n| *n > 0)
+}
+
+/// A tile picture address as stored: trimmed, at most [`MAX_COVER_CHARS`],
+/// starting with `https://`, without spaces or control characters, a real
+/// address with a host and without user or password.
+fn valid_cover(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.len() > MAX_COVER_CHARS
+        || !text.starts_with("https://")
+        // `https:///a.png` would be read as the host `a.png`.
+        || text["https://".len()..].starts_with(['/', '\\'])
+        || text.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let url = Url::parse(text).ok()?;
+    let ok = url.scheme() == "https"
+        && url.host_str().is_some_and(|h| !h.is_empty())
+        && url.username().is_empty()
+        && url.password().is_none();
+    ok.then(|| text.to_owned())
+}
+
+/// A tile color as stored: `#RRGGBB` in capitals (also typed without `#`).
+fn valid_color(text: &str) -> Option<String> {
+    let text = text.trim();
+    let hex = text.strip_prefix('#').unwrap_or(text);
+    (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| format!("#{}", hex.to_ascii_uppercase()))
 }
 
 /// A day typed as `TT.MM.` (also `1.12.`, `01.12`, `1.12`) as the stored
@@ -527,8 +555,16 @@ fn kind_label(t: &'static Texts, kind: &str) -> &'static str {
     }
 }
 
-fn kind_of(folder: &Folder) -> Kind {
-    if folder.kind == "series" {
+fn shape_label(t: &'static Texts, shape: &str) -> &'static str {
+    if shape == SHAPE_LANDSCAPE {
+        t.ccoll_shape_landscape
+    } else {
+        t.ccoll_shape_poster
+    }
+}
+
+fn kind_of(row: &Row) -> Kind {
+    if row.kind == "series" {
         Kind::Series
     } else {
         Kind::Movie
@@ -562,32 +598,43 @@ struct CollectionEdit {
     start: Option<String>,
     end: Option<String>,
     enabled: bool,
+    view_mode: &'static str,
 }
 
 struct FolderEdit {
     id: Uuid,
     title: String,
+    cover: Option<String>,
+    shape: &'static str,
+    color: Option<String>,
+}
+
+struct RowEdit {
+    id: Uuid,
+    folder: Uuid,
+    title: String,
     rule: Value,
-    filters: Filters,
+    filters: crate::home_source::Filters,
     /// A new list address (checked in [`save`] before anything is written).
     list_url: Option<String>,
     list: Option<CheckedList>,
 }
 
-/// The checked edits of a request, and the first row (if known) that failed
-/// with its message. A row that fails is left out.
+/// The checked edits of a request, and the first entry (if known) that
+/// failed with its message. An entry that fails is left out.
 struct Edits {
     collections: Vec<CollectionEdit>,
     folders: Vec<FolderEdit>,
-    /// Folders whose stored source or filters cannot be read: never
+    rows: Vec<RowEdit>,
+    /// Rows whose stored source or filters cannot be read: never
     /// overwritten, left out (the other edits save).
     unreadable: Vec<Uuid>,
     error: Option<(Option<Uuid>, &'static str)>,
 }
 
-/// The submitted collections and folders, checked. Rows the form does not
-/// carry are left alone. `genres` holds the TMDB lists by kind (a kind
-/// without a list keeps its folders' stored genres).
+/// The submitted collections, folders and rows, checked. Entries the form
+/// does not carry are left alone. `genres` holds the TMDB lists by kind (a
+/// kind without a list keeps its rows' stored genres).
 fn read_edits(
     t: &'static Texts,
     form: &[(String, String)],
@@ -598,61 +645,65 @@ fn read_edits(
     let mut edits = Edits {
         collections: Vec::new(),
         folders: Vec::new(),
+        rows: Vec::new(),
         unreadable: Vec::new(),
         error: None,
     };
     let mut seen = HashSet::new();
     for (name, value) in form {
-        if name != "coll" && name != "folder" {
+        if !matches!(name.as_str(), "coll" | "folder" | "row") {
             continue;
         }
-        let mut fail = |row: Option<Uuid>, message: &'static str| {
-            edits.error.get_or_insert((row, message));
-        };
         let Ok(id) = Uuid::parse_str(value) else {
-            fail(None, t.ccoll_err_bad);
+            edits.error.get_or_insert((None, t.ccoll_err_bad));
             continue;
         };
         if !seen.insert(id) {
             continue;
         }
-        if name == "coll" {
-            if !stored.iter().any(|c| c.id == id) {
-                fail(None, t.ccoll_err_gone);
-                continue;
-            }
-            match read_collection(t, form, id) {
-                Ok(edit) => edits.collections.push(edit),
-                Err(message) => {
-                    edits.error.get_or_insert((Some(id), message));
+        let read = match name.as_str() {
+            "coll" => match stored.iter().find(|c| c.id == id) {
+                Some(c) => read_collection(t, form, c).map(|e| edits.collections.push(e)),
+                None => {
+                    edits.error.get_or_insert((None, t.ccoll_err_gone));
+                    continue;
                 }
-            }
-        } else {
-            let Some((_, folder)) = find_folder(stored, id) else {
-                fail(None, t.ccoll_err_gone);
-                continue;
-            };
-            if unreadable(folder) {
-                edits.unreadable.push(id);
-                continue;
-            }
-            match read_folder(t, form, folder, genres, ratings) {
-                Ok(edit) => edits.folders.push(edit),
-                Err(message) => {
-                    edits.error.get_or_insert((Some(id), message));
+            },
+            "folder" => match find_folder(stored, id) {
+                Some((_, f)) => read_folder(t, form, f).map(|e| edits.folders.push(e)),
+                None => {
+                    edits.error.get_or_insert((None, t.ccoll_err_gone));
+                    continue;
                 }
-            }
+            },
+            _ => match find_row(stored, id) {
+                Some((_, row)) if unreadable(row) => {
+                    edits.unreadable.push(id);
+                    continue;
+                }
+                Some((_, row)) => {
+                    read_row(t, form, row, genres, ratings).map(|e| edits.rows.push(e))
+                }
+                None => {
+                    edits.error.get_or_insert((None, t.ccoll_err_gone));
+                    continue;
+                }
+            },
+        };
+        if let Err(message) = read {
+            edits.error.get_or_insert((Some(id), message));
         }
     }
     edits
 }
 
-/// One submitted collection: title, picture, window and switch.
+/// One submitted collection: title, picture, window, view and switch.
 fn read_collection(
     t: &'static Texts,
     form: &[(String, String)],
-    id: Uuid,
+    stored: &Collection,
 ) -> Result<CollectionEdit, &'static str> {
+    let id = stored.id;
     let text = |name: &str| form_value(form, name).map(str::trim).unwrap_or_default();
     let title = clean_title(text(&format!("ctitle:{id}"))).ok_or(t.ccoll_err_title)?;
     let backdrop = match text(&format!("cimg:{id}")) {
@@ -660,6 +711,14 @@ fn read_collection(
         url => Some(valid_url(url, false).ok_or(t.ccoll_err_backdrop)?),
     };
     let (start, end) = window(t, text(&format!("cfrom:{id}")), text(&format!("cto:{id}")))?;
+    // The view: a form without the field keeps the stored one.
+    let view_mode = match form_value(form, &format!("cview:{id}")) {
+        None if stored.view_mode == VIEW_HOME => VIEW_HOME,
+        None => VIEW_TABBED_GRID,
+        Some(VIEW_HOME) => VIEW_HOME,
+        Some(VIEW_TABBED_GRID) => VIEW_TABBED_GRID,
+        Some(_) => return Err(t.ccoll_err_view),
+    };
     Ok(CollectionEdit {
         id,
         title,
@@ -667,52 +726,104 @@ fn read_collection(
         start,
         end,
         enabled: form_has(form, &format!("con:{id}")),
+        view_mode,
     })
 }
 
-/// One submitted folder: its title and its rule with the years, the order
-/// and the genres of the form.
+/// One submitted folder: its title and its tile. A field the form does not
+/// carry keeps the stored value. A chosen provider logo (`flogo:<id>`, a
+/// TMDB logo path) is the picture unless it is already the stored one
+/// (then the address field says what is wanted).
 fn read_folder(
     t: &'static Texts,
     form: &[(String, String)],
-    folder: &Folder,
+    stored: &Folder,
+) -> Result<FolderEdit, &'static str> {
+    let id = stored.id;
+    let field = |name: &str| form_value(form, &format!("{name}:{id}")).map(str::trim);
+    let title = clean_title(field("ftitle").unwrap_or_default()).ok_or(t.ccoll_err_title)?;
+    let logo = match field("flogo") {
+        None | Some("") => None,
+        Some(path) if discover::is_logo_path(path) => {
+            Some(format!("{}{path}", discover::LOGO_BASE))
+        }
+        Some(_) => return Err(t.ccoll_err_logo),
+    };
+    let cover = match (logo, field("fcover")) {
+        (Some(logo), _) if stored.cover_url.as_deref() != Some(logo.as_str()) => Some(logo),
+        (_, None) => stored.cover_url.clone(),
+        (_, Some("")) => None,
+        (_, Some(text)) => Some(valid_cover(text).ok_or(t.ccoll_err_cover)?),
+    };
+    let shape = match field("fshape") {
+        None if stored.tile_shape == SHAPE_LANDSCAPE => SHAPE_LANDSCAPE,
+        None => SHAPE_POSTER,
+        Some(SHAPE_POSTER) => SHAPE_POSTER,
+        Some(SHAPE_LANDSCAPE) => SHAPE_LANDSCAPE,
+        Some(_) => return Err(t.ccoll_err_shape),
+    };
+    let color = match field("fcolor") {
+        None => stored.tile_color.clone(),
+        Some("") => None,
+        Some(text) => Some(valid_color(text).ok_or(t.ccoll_err_color)?),
+    };
+    Ok(FolderEdit {
+        id,
+        title,
+        cover,
+        shape,
+        color,
+    })
+}
+
+/// One submitted row: its title and its rule with the years, the order
+/// and the genres of the form, its filters, a list's new address.
+fn read_row(
+    t: &'static Texts,
+    form: &[(String, String)],
+    row: &Row,
     genres: &HashMap<&'static str, Vec<(u32, String)>>,
     ratings: &filter_form::Ratings,
-) -> Result<FolderEdit, &'static str> {
-    let id = folder.id;
+) -> Result<RowEdit, &'static str> {
+    let id = row.id;
     let text = |name: &str| form_value(form, name).map(str::trim).unwrap_or_default();
-    let title = clean_title(text(&format!("ftitle:{id}"))).ok_or(t.ccoll_err_title)?;
+    let title = match form_value(form, &format!("rtitle:{id}")) {
+        Some(typed) => clean_title(typed).ok_or(t.ccoll_err_title)?,
+        None => row.title.clone(),
+    };
     let key = id.to_string();
-    let stored_filters = folder.home_filters().unwrap_or_default();
+    let stored_filters = row.home_filters().unwrap_or_default();
     let mut filters = if form_has(form, &format!("ff:{id}")) {
-        let list = genres_of(genres, &folder.kind);
+        let list = genres_of(genres, &row.kind);
         filter_form::read(
             t,
             form,
             &key,
             &stored_filters,
-            shape_of(folder),
+            shape_of(row),
             list.as_deref(),
             ratings,
-            &folder.kind,
+            &row.kind,
         )?
     } else {
         stored_filters
     };
-    // A list folder: its address (checked later), the rule stays.
-    if let Some(url) = list_url_of(folder) {
+    let edit = |rule: Value, filters, list_url| RowEdit {
+        id,
+        folder: row.folder_id,
+        title: title.clone(),
+        rule,
+        filters,
+        list_url,
+        list: None,
+    };
+    // A list row: its address (checked later), the rule stays.
+    if let Some(url) = list_url_of(row) {
         let list_url = form_value(form, &format!("furl:{id}"))
             .map(str::trim)
             .filter(|new| *new != url)
             .map(str::to_owned);
-        return Ok(FolderEdit {
-            id,
-            title,
-            rule: folder.rule.clone(),
-            filters,
-            list_url,
-            list: None,
-        });
+        return Ok(edit(row.rule.clone(), filters, list_url));
     }
     let year = |name: &str| -> Result<Option<u16>, &'static str> {
         match text(&format!("{name}:{id}")) {
@@ -729,7 +840,7 @@ fn read_folder(
     if from.zip(to).is_some_and(|(a, b)| a > b) {
         return Err(t.ccoll_err_year_order);
     }
-    let mut rule = folder.rule.as_object().cloned().unwrap_or_default();
+    let mut rule = row.rule.as_object().cloned().unwrap_or_default();
     for (key, year) in [("year_from", from), ("year_to", to)] {
         match year {
             Some(y) => rule.insert(key.to_owned(), json!(y)),
@@ -740,18 +851,18 @@ fn read_folder(
     // text (an empty sort is TMDB's default, the same as "popularity").
     let sort = text(&format!("fsort:{id}"));
     if !sort.is_empty() {
-        let new = sort_of(sort, &folder.kind).ok_or(t.ccoll_err_bad)?;
+        let new = sort_of(sort, &row.kind).ok_or(t.ccoll_err_bad)?;
         let stored = rule.get("sort").and_then(Value::as_str).unwrap_or_default();
         if choice_of(stored) != sort {
             rule.insert("sort".to_owned(), json!(new));
         }
     }
     // Genres: only what the form showed, only what TMDB lists. A choice per
-    // genre (`fgsel:<folder>:<genre>`: `in` → the rule's wanted genres, `out`
-    // → the filters' excluded ones); the older ticks (`fgenre:<folder>`,
+    // genre (`fgsel:<row>:<genre>`: `in` → the rule's wanted genres, `out`
+    // → the filters' excluded ones); the older ticks (`fgenre:<row>`,
     // wanted only) are still read.
     if form_has(form, &format!("fgenres:{id}"))
-        && let Some(list) = genres.get(folder.kind.as_str())
+        && let Some(list) = genres.get(row.kind.as_str())
     {
         let prefix = format!("fgsel:{id}:");
         if form.iter().any(|(n, _)| n.starts_with(&prefix)) {
@@ -770,14 +881,7 @@ fn read_folder(
                 rule.insert("genres".to_owned(), json!(wanted));
             }
             filters.genres_out = excluded;
-            return Ok(FolderEdit {
-                id,
-                title,
-                rule: Value::Object(rule),
-                filters,
-                list_url: None,
-                list: None,
-            });
+            return Ok(edit(Value::Object(rule), filters, None));
         }
         let mut chosen: Vec<u32> = Vec::new();
         for (name, value) in form {
@@ -798,35 +902,28 @@ fn read_folder(
             rule.insert("genres".to_owned(), json!(chosen));
         }
     }
-    Ok(FolderEdit {
-        id,
-        title,
-        rule: Value::Object(rule),
-        filters,
-        list_url: None,
-        list: None,
-    })
+    Ok(edit(Value::Object(rule), filters, None))
 }
 
-/// Whether a folder's stored source or filters cannot be read.
-fn unreadable(folder: &Folder) -> bool {
-    folder.home_filters().is_err() || folder.home_source().is_err()
+/// Whether a row's stored source or filters cannot be read.
+fn unreadable(row: &Row) -> bool {
+    row.home_filters().is_err() || row.home_source().is_err()
 }
 
-/// The stored address of a list folder; `None` for a TMDB rule.
-fn list_url_of(folder: &Folder) -> Option<String> {
-    match folder.home_source() {
+/// The stored address of a list row; `None` for a TMDB rule.
+fn list_url_of(row: &Row) -> Option<String> {
+    match row.home_source() {
         Ok(Source::List { url, .. }) => Some(url),
         _ => None,
     }
 }
 
-/// The filter fields a folder offers: a TMDB rule has its own years, order
+/// The filter fields a row offers: a TMDB rule has its own years, order
 /// and genres; the order is only a rule's.
-fn shape_of(folder: &Folder) -> Shape {
-    let list = list_url_of(folder).is_some();
+fn shape_of(row: &Row) -> Shape {
+    let list = list_url_of(row).is_some();
     Shape {
-        release: folder.kind != "series",
+        release: row.kind != "series",
         sort: false,
         years: list,
         genres: list,
@@ -834,7 +931,7 @@ fn shape_of(folder: &Folder) -> Shape {
     }
 }
 
-/// The genres a folder of `kind` can filter by (both lists for a mixed one).
+/// The genres a row of `kind` can filter by (both lists for a mixed one).
 fn genres_of(
     genres: &HashMap<&'static str, Vec<(u32, String)>>,
     kind: &str,
@@ -891,7 +988,8 @@ struct GenreView {
     state: &'static str,
 }
 
-struct FolderView {
+/// One row of a folder.
+struct RowView {
     /// The source's mark (trusted HTML, see [`super::source_logo`]).
     logo: String,
     /// The stored source or filters cannot be read (edits are not saved).
@@ -899,7 +997,7 @@ struct FolderView {
     id: String,
     kind_label: &'static str,
     heading: String,
-    /// "Filme · Bewertung · 1 Stichwort, ...", the line of the folded folder.
+    /// "Filme · Bewertung · 1 Stichwort, ...", the line of the folded row.
     summary: String,
     open: bool,
     title: String,
@@ -914,18 +1012,18 @@ struct FolderView {
     first: bool,
     last: bool,
     confirm: String,
-    /// A list folder's source.
-    list: Option<FolderList>,
+    /// A list row's source.
+    list: Option<RowList>,
     mixed: bool,
-    filters: FilterView,
+    filters: filter_form::FilterView,
     preview_shown: bool,
     /// The preview took too long.
     preview_late: bool,
     preview: Vec<PreviewItem>,
 }
 
-/// A list folder's source as shown.
-struct FolderList {
+/// A list row's source as shown.
+struct RowList {
     provider: &'static str,
     name: String,
     /// The address field's value.
@@ -934,6 +1032,54 @@ struct FolderList {
     link: String,
     /// The provider lacks its key.
     access_hint: Option<&'static str>,
+}
+
+/// A provider logo to choose for a tile.
+struct LogoView {
+    name: String,
+    /// TMDB's logo path (the choice's value).
+    path: String,
+    selected: bool,
+}
+
+/// The fields of a new row (or of a new folder's first row).
+struct NewRowView {
+    title: String,
+    kind: String,
+    src: String,
+    url: String,
+}
+
+struct FolderView {
+    id: String,
+    heading: String,
+    /// "2 Reihen · Querformat (16:9) · #E50914", the line of the folded folder.
+    summary: String,
+    open: bool,
+    title: String,
+    /// The picture address field's value.
+    cover: String,
+    /// The logos to choose from; `None` when TMDB did not deliver them.
+    logos: Option<Vec<LogoView>>,
+    /// One of the logos is the picture (else the empty choice is selected,
+    /// so the unchanged choice is no change for the bar of unsaved changes).
+    logo_chosen: bool,
+    shapes: Vec<ChoiceView>,
+    /// The color field's value.
+    color: String,
+    /// The color picker's value (`#rrggbb`; black when none is set).
+    picker: String,
+    /// The preview: `poster` or `landscape`, the fill (`none` without a
+    /// color), the picture (only a valid address).
+    tile_shape: &'static str,
+    tile_fill: String,
+    tile_image: String,
+    rows: Vec<RowView>,
+    first: bool,
+    last: bool,
+    confirm: String,
+    can_add_row: bool,
+    new_row: NewRowView,
 }
 
 struct CollectionView {
@@ -946,15 +1092,13 @@ struct CollectionView {
     from: String,
     to: String,
     enabled: bool,
+    views: Vec<ChoiceView>,
     first: bool,
     last: bool,
     confirm: String,
     folders: Vec<FolderView>,
     can_add_folder: bool,
-    new_folder_title: String,
-    new_folder_kind: String,
-    new_folder_src: String,
-    new_folder_url: String,
+    new_folder: NewRowView,
 }
 
 /// A delete waiting for its confirmation (the no-script step).
@@ -975,6 +1119,8 @@ struct CollectionsTemplate<'a> {
     action: &'static str,
     static_prefix: &'static str,
     asset_version: &'static str,
+    /// Where TMDB's logos are ([`discover::LOGO_BASE`]; the logo path follows).
+    logo_base: &'static str,
     collections: Vec<CollectionView>,
     notice: Option<String>,
     error: Option<&'static str>,
@@ -987,10 +1133,10 @@ struct CollectionsTemplate<'a> {
     refused: bool,
 }
 
-/// A search asked for: its list and folder, and what was typed.
+/// A search asked for: its list and row, and what was typed.
 struct SearchAsk {
     list: List,
-    folder: Uuid,
+    row: Uuid,
     q: String,
 }
 
@@ -1005,7 +1151,7 @@ struct View<'a> {
     status: Option<StatusCode>,
     search: Option<SearchAsk>,
     preview: Option<Uuid>,
-    /// Collections and folders shown open (the rest is folded).
+    /// Collections, folders and rows shown open (the rest is folded).
     open: Vec<Uuid>,
 }
 
@@ -1024,18 +1170,20 @@ async fn page(
         "moved" => Some(t.ccoll_moved.to_owned()),
         "added_coll" => Some(t.ccoll_added_coll.to_owned()),
         "added_folder" => Some(t.ccoll_added_folder.to_owned()),
+        "added_row" => Some(t.ccoll_added_row.to_owned()),
         "deleted_coll" => Some(t.ccoll_deleted_coll.to_owned()),
         "deleted_folder" => Some(t.ccoll_deleted_folder.to_owned()),
+        "deleted_row" => Some(t.ccoll_deleted_row.to_owned()),
         "changed" => Some(t.ccoll_changed.to_owned()),
         _ => None,
     };
     if params.warn == Some(1) {
         notice = Some(t.ccoll_delivery_failed.to_owned());
     }
-    let search = params.suche.split_once(':').and_then(|(key, folder)| {
+    let search = params.suche.split_once(':').and_then(|(key, row)| {
         Some(SearchAsk {
             list: List::of(key)?,
-            folder: Uuid::parse_str(folder).ok()?,
+            row: Uuid::parse_str(row).ok()?,
             q: params.q.clone(),
         })
     });
@@ -1051,7 +1199,7 @@ async fn page(
                 .into_iter()
                 .filter_map(|id| Uuid::parse_str(id).ok())
                 .collect(),
-            error: (!params.unlesbar.is_empty()).then_some(t.home_err_unreadable_folder),
+            error: (!params.unlesbar.is_empty()).then_some(t.ccoll_err_unreadable_row),
             ..View::default()
         },
     )
@@ -1075,7 +1223,23 @@ fn summary(t: &'static Texts, c: &Collection) -> String {
     } else {
         t.settings_switch_off
     };
-    format!("{when} · {folders} · {on}")
+    if c.view_mode == VIEW_HOME {
+        format!("{when} · {folders} · {on} · {}", t.ccoll_view_home)
+    } else {
+        format!("{when} · {folders} · {on}")
+    }
+}
+
+fn folder_summary(t: &'static Texts, f: &Folder) -> String {
+    let rows = match f.rows.len() {
+        1 => t.ccoll_rows_count_one.to_owned(),
+        n => t.ccoll_rows_count.replace("{n}", &n.to_string()),
+    };
+    let mut parts = vec![rows, shape_label(t, &f.tile_shape).to_owned()];
+    if let Some(color) = &f.tile_color {
+        parts.push(color.clone());
+    }
+    parts.join(" · ")
 }
 
 /// The TMDB genre lists of the kinds in use (a kind that fails is missing).
@@ -1088,7 +1252,8 @@ async fn genre_lists(
         collections
             .iter()
             .flat_map(|c| &c.folders)
-            .any(|f| f.kind == kind.as_stremio() || f.kind == "mixed")
+            .flat_map(|f| &f.rows)
+            .any(|r| r.kind == kind.as_stremio() || r.kind == "mixed")
     };
     // Both kinds at once (each cached, a failure for two minutes).
     let list_of = |kind: Kind| async move {
@@ -1112,12 +1277,31 @@ async fn genre_lists(
     lists
 }
 
+/// The provider logos for the tiles (only when there is a folder);
+/// `None` when TMDB did not deliver them.
+async fn logo_list(state: &AppState, collections: &[Collection]) -> Option<Vec<(String, String)>> {
+    if collections.iter().all(|c| c.folders.is_empty()) {
+        return Some(Vec::new());
+    }
+    match discover::provider_logos(state).await {
+        Ok(list) => Some(
+            list.into_iter()
+                .filter_map(|p| Some((p.name, p.logo_path?)))
+                .collect(),
+        ),
+        Err(e) => {
+            tracing::debug!(error = %e, "Sammlungen: Anbieterlogos nicht lesbar");
+            None
+        }
+    }
+}
+
 /// A search's results for the page: (results, failed).
 async fn search_results(
     state: &AppState,
     lang: &str,
     ask: &SearchAsk,
-    folder: &Folder,
+    row: &Row,
 ) -> (Vec<ResultView>, bool) {
     let q = ask.q.trim();
     if q.is_empty() {
@@ -1142,7 +1326,7 @@ async fn search_results(
             }
         },
         List::Include | List::Exclude => {
-            let answer = catalog::search(state, kind_of(folder), q, lang).await;
+            let answer = catalog::search(state, kind_of(row), q, lang).await;
             let results = answer
                 .get("metas")
                 .and_then(Value::as_array)
@@ -1166,6 +1350,373 @@ async fn search_results(
     }
 }
 
+/// What every row of the page is shown with.
+struct Shown<'a> {
+    state: &'a AppState,
+    t: &'static Texts,
+    tmdb_lang: &'a str,
+    genres: &'a HashMap<&'static str, Vec<(u32, String)>>,
+    missing: &'a [(ListProvider, &'static str)],
+    ratings: &'a filter_form::Ratings,
+    /// The submitted form of a refused request.
+    form: Option<&'a [(String, String)]>,
+}
+
+impl Shown<'_> {
+    /// The value of the field `name`: the refused request's (empty when it
+    /// lacks it) when `submitted`, else `stored`.
+    fn field(&self, submitted: bool, name: &str, stored: &str) -> String {
+        match self.form {
+            Some(form) if submitted => form_value(form, name).unwrap_or_default().to_owned(),
+            _ => stored.to_owned(),
+        }
+    }
+
+    /// Whether the refused request carried `marker=<id>`.
+    fn submitted(&self, marker: &str, id: Uuid) -> bool {
+        self.form.is_some_and(|f| form_value_is(f, marker, id))
+    }
+
+    /// The fields of a new row with `prefix` (`newf`, `newr`) of `id`.
+    fn new_row(&self, prefix: &str, id: Uuid) -> NewRowView {
+        let value = |name: &str, default: &str| {
+            self.form
+                .and_then(|f| form_value(f, &format!("{prefix}_{name}:{id}")))
+                .unwrap_or(default)
+                .to_owned()
+        };
+        NewRowView {
+            title: value("title", ""),
+            kind: value("kind", "movie"),
+            src: value("src", "tmdb"),
+            url: value("url", ""),
+        }
+    }
+}
+
+/// The view of one row.
+async fn row_view(s: &Shown<'_>, view: &View<'_>, r: &Row, first: bool, last: bool) -> RowView {
+    let t = s.t;
+    let rid = r.id;
+    let submitted = s.submitted("row", rid);
+    let form = s.form.filter(|_| submitted);
+    let year = |name: &str| {
+        r.rule
+            .get(name)
+            .and_then(Value::as_u64)
+            .map(|y| y.to_string())
+            .unwrap_or_default()
+    };
+    let stored_sort = r
+        .rule
+        .get("sort")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let sort = match form.map(|f| form_value(f, &format!("fsort:{rid}"))) {
+        Some(Some("rating")) => "rating",
+        Some(Some("new")) => "new",
+        Some(Some(_)) => "popularity",
+        _ => choice_of(stored_sort),
+    };
+    let list = s.genres.get(r.kind.as_str());
+    let stored_genres: Vec<u64> = r
+        .rule
+        .get("genres")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_u64).collect())
+        .unwrap_or_default();
+    let excluded = r.home_filters().unwrap_or_default().genres_out;
+    let chosen = |genre: u32| -> &'static str {
+        let value = match form.filter(|f| form_has(f, &format!("fgenres:{rid}"))) {
+            Some(form) => form_value(form, &format!("fgsel:{rid}:{genre}")).unwrap_or_default(),
+            None if stored_genres.contains(&u64::from(genre)) => "in",
+            None if excluded.contains(&genre) => "out",
+            None => "",
+        };
+        match value {
+            "in" => "in",
+            "out" => "out",
+            _ => "",
+        }
+    };
+    let labels = labels_of(&r.rule);
+    let chips = |list: List| -> Vec<Chip> {
+        let items: Vec<String> = match list {
+            List::Keywords => rule_keywords(&r.rule).iter().map(u64::to_string).collect(),
+            List::Include => r.include.clone(),
+            List::Exclude => r.exclude.clone(),
+        };
+        items
+            .into_iter()
+            .map(|item| {
+                let key = match list {
+                    List::Keywords => format!("k:{item}"),
+                    _ => item.clone(),
+                };
+                Chip {
+                    label: labels.get(&key).cloned().unwrap_or_else(|| item.clone()),
+                    item,
+                }
+            })
+            .collect()
+    };
+    let mut lists = Vec::new();
+    for (list, label, help, search_label) in [
+        (
+            List::Keywords,
+            t.ccoll_keywords,
+            t.ccoll_keywords_help,
+            t.ccoll_search_kw,
+        ),
+        (
+            List::Include,
+            t.ccoll_include,
+            t.ccoll_include_help,
+            t.ccoll_search_title,
+        ),
+        (
+            List::Exclude,
+            t.ccoll_exclude,
+            t.ccoll_exclude_help,
+            t.ccoll_search_title,
+        ),
+    ] {
+        let asked = view
+            .search
+            .as_ref()
+            .filter(|a| a.row == rid && a.list == list);
+        let (results, failed) = match asked {
+            Some(ask) => {
+                let (found, failed) = search_results(s.state, s.tmdb_lang, ask, r).await;
+                let have: HashSet<String> = chips(list).into_iter().map(|c| c.item).collect();
+                let found: Vec<ResultView> = found
+                    .into_iter()
+                    .filter(|r| !have.contains(&r.item))
+                    .collect();
+                (Some(found), failed)
+            }
+            None => (None, false),
+        };
+        lists.push(ListView {
+            key: list.key(),
+            label,
+            help,
+            search_label,
+            chips: chips(list),
+            q: asked.map(|a| a.q.clone()).unwrap_or_default(),
+            results,
+            results_heading: asked
+                .map(|a| t.ccoll_results.replace("{q}", a.q.trim()))
+                .unwrap_or_default(),
+            failed,
+        });
+    }
+    let preview_asked = view.preview == Some(rid);
+    let preview = if preview_asked {
+        super::preview(
+            t,
+            r.kind == "mixed",
+            central_collections::page_at(s.state, r, 0, s.tmdb_lang, Instant::now()),
+        )
+        .await
+    } else {
+        None
+    };
+    let kind_text = kind_label(t, &r.kind);
+    let key = rid.to_string();
+    let stored_filters = r.home_filters().unwrap_or_default();
+    let filter_genres = genres_of(s.genres, &r.kind);
+    let filters = filter_form::view(
+        t,
+        &key,
+        &stored_filters,
+        shape_of(r),
+        filter_genres.as_deref(),
+        form,
+        s.ratings,
+        &r.kind,
+    );
+    let list_view = match r.home_source() {
+        Ok(Source::List {
+            provider,
+            url,
+            name,
+            ..
+        }) => Some(RowList {
+            provider: super::provider_label(provider),
+            name,
+            url: s.field(submitted, &format!("furl:{rid}"), &url),
+            link: if url.starts_with("http") {
+                url
+            } else {
+                format!("https://{url}")
+            },
+            access_hint: s
+                .missing
+                .iter()
+                .find(|(p, _)| *p == provider)
+                .map(|(_, m)| *m),
+        }),
+        _ => None,
+    };
+    let sort_text = match sort {
+        "rating" => t.ccoll_sort_rating,
+        "new" => t.ccoll_sort_new,
+        _ => t.ccoll_sort_popularity,
+    };
+    let counts = t
+        .ccoll_sum_counts
+        .replace("{k}", &rule_keywords(&r.rule).len().to_string())
+        .replace("{i}", &r.include.len().to_string())
+        .replace("{e}", &r.exclude.len().to_string());
+    let summary = match &list_view {
+        Some(l) => {
+            let name = if l.name.is_empty() {
+                l.provider.to_owned()
+            } else {
+                format!("{} · {}", l.provider, l.name)
+            };
+            format!("{kind_text} · {name} · {}", filters.summary)
+        }
+        None => format!("{kind_text} · {sort_text} · {counts} · {}", filters.summary),
+    };
+    let logo = super::source_logo(match r.home_source() {
+        Ok(Source::List { provider, .. }) => Some(provider),
+        _ => None,
+    });
+    let field = |name: &str, stored: &str| s.field(submitted, &format!("{name}:{rid}"), stored);
+    RowView {
+        logo,
+        unreadable: unreadable(r),
+        summary,
+        open: row_open(view, rid),
+        id: key,
+        kind_label: kind_text,
+        mixed: r.kind == "mixed",
+        list: list_view,
+        filters,
+        preview_shown: preview_asked,
+        preview_late: preview_asked && preview.is_none(),
+        heading: r.title.clone(),
+        title: field("rtitle", &r.title),
+        year_from: field("fyfrom", &year("year_from")),
+        year_to: field("fyto", &year("year_to")),
+        sorts: [
+            ("popularity", t.ccoll_sort_popularity),
+            ("rating", t.ccoll_sort_rating),
+            ("new", t.ccoll_sort_new),
+        ]
+        .into_iter()
+        .map(|(value, label)| ChoiceView {
+            value,
+            label,
+            selected: value == sort,
+        })
+        .collect(),
+        genres: list
+            .map(|l| {
+                l.iter()
+                    .map(|(id, name)| GenreView {
+                        id: *id,
+                        name: name.clone(),
+                        state: chosen(*id),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        genres_shown: list.is_some(),
+        genres_unavailable: list.is_none(),
+        lists,
+        first,
+        last,
+        confirm: t.ccoll_delete_row_confirm.replace("{name}", &r.title),
+        preview: preview.unwrap_or_default(),
+    }
+}
+
+/// Whether the page shows the row `id` open.
+fn row_open(view: &View<'_>, id: Uuid) -> bool {
+    view.open.contains(&id)
+        || view.search.as_ref().is_some_and(|a| a.row == id)
+        || view.preview == Some(id)
+}
+
+/// The view of one folder (its tile and rows).
+async fn folder_view(
+    s: &Shown<'_>,
+    view: &View<'_>,
+    f: &Folder,
+    logos: Option<&[(String, String)]>,
+    first: bool,
+    last: bool,
+) -> FolderView {
+    let t = s.t;
+    let fid = f.id;
+    let submitted = s.submitted("folder", fid);
+    let field = |name: &str, stored: &str| s.field(submitted, &format!("{name}:{fid}"), stored);
+    let cover = field("fcover", f.cover_url.as_deref().unwrap_or_default());
+    let shape = match field("fshape", &f.tile_shape).as_str() {
+        SHAPE_LANDSCAPE => SHAPE_LANDSCAPE,
+        _ => SHAPE_POSTER,
+    };
+    let color = field("fcolor", f.tile_color.as_deref().unwrap_or_default());
+    let valid = valid_color(&color);
+    let image = valid_cover(&cover).unwrap_or_default();
+    let mut rows = Vec::new();
+    let count = f.rows.len();
+    for (i, r) in f.rows.iter().enumerate() {
+        rows.push(row_view(s, view, r, i == 0, i + 1 == count).await);
+    }
+    let open = view.open.contains(&fid) || rows.iter().any(|r| r.open);
+    FolderView {
+        id: fid.to_string(),
+        heading: f.title.clone(),
+        summary: folder_summary(t, f),
+        open,
+        title: field("ftitle", &f.title),
+        logos: logos.map(|list| {
+            list.iter()
+                .map(|(name, path)| LogoView {
+                    selected: cover == format!("{}{path}", discover::LOGO_BASE),
+                    name: name.clone(),
+                    path: path.clone(),
+                })
+                .collect()
+        }),
+        logo_chosen: logos.is_some_and(|list| {
+            list.iter()
+                .any(|(_, path)| cover == format!("{}{path}", discover::LOGO_BASE))
+        }),
+        cover,
+        shapes: [
+            (SHAPE_POSTER, t.ccoll_shape_poster),
+            (SHAPE_LANDSCAPE, t.ccoll_shape_landscape),
+        ]
+        .into_iter()
+        .map(|(value, label)| ChoiceView {
+            value,
+            label,
+            selected: value == shape,
+        })
+        .collect(),
+        picker: valid.as_deref().unwrap_or("#000000").to_ascii_lowercase(),
+        tile_fill: valid.unwrap_or_else(|| "none".to_owned()),
+        color,
+        tile_shape: if shape == SHAPE_LANDSCAPE {
+            "landscape"
+        } else {
+            "poster"
+        },
+        tile_image: image,
+        rows,
+        first,
+        last,
+        confirm: t.ccoll_delete_folder_confirm.replace("{name}", &f.title),
+        can_add_row: count < MAX_ROWS,
+        new_row: s.new_row("newr", fid),
+    }
+}
+
 /// The page with `view`.
 async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: View<'_>) -> Response {
     let t = lang.texts();
@@ -1174,290 +1725,47 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
         Err(e) => return internal(lang, e),
     };
     let tmdb_lang = discover::central_language(state).await;
-    let (genres, missing, ratings) = tokio::join!(
+    let (genres, missing, ratings, logos) = tokio::join!(
         genre_lists(state, &tmdb_lang, &collections),
         super::missing_access(state, t),
-        filter_form::Ratings::load(state)
+        filter_form::Ratings::load(state),
+        logo_list(state, &collections),
     );
-    let form = view.submitted;
-    // The value a field shows: the one of a refused request, else the stored.
-    let shown = |name: &str, stored: &str| -> String {
-        form.and_then(|f| form_value(f, name))
-            .unwrap_or(stored)
-            .to_owned()
+    let s = Shown {
+        state,
+        t,
+        tmdb_lang: &tmdb_lang,
+        genres: &genres,
+        missing: &missing,
+        ratings: &ratings,
+        form: view.submitted,
     };
-    let in_form = |marker: &str, id: Uuid| form.is_some_and(|f| form_value_is(f, marker, id));
     let mut views = Vec::new();
     let count = collections.len();
     for (ci, c) in collections.iter().enumerate() {
         let cid = c.id;
-        let submitted = in_form("coll", cid);
+        let submitted = s.submitted("coll", cid);
         let folder_count = c.folders.len();
         let mut folders = Vec::new();
-        let mut folder_open = false;
         for (fi, f) in c.folders.iter().enumerate() {
-            let fid = f.id;
-            let submitted = in_form("folder", fid);
-            let show = |name: &str, stored: &str| {
-                if submitted {
-                    shown(&format!("{name}:{fid}"), "")
-                } else {
-                    stored.to_owned()
-                }
-            };
-            let year = |name: &str| {
-                f.rule
-                    .get(name)
-                    .and_then(Value::as_u64)
-                    .map(|y| y.to_string())
-                    .unwrap_or_default()
-            };
-            let stored_sort = f
-                .rule
-                .get("sort")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let sort = if submitted {
-                match form.and_then(|f| form_value(f, &format!("fsort:{fid}"))) {
-                    Some("rating") => "rating",
-                    Some("new") => "new",
-                    Some(_) => "popularity",
-                    None => choice_of(stored_sort),
-                }
-            } else {
-                choice_of(stored_sort)
-            };
-            let list = genres.get(f.kind.as_str());
-            let stored_genres: Vec<u64> = f
-                .rule
-                .get("genres")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_u64).collect())
-                .unwrap_or_default();
-            let excluded = f.home_filters().unwrap_or_default().genres_out;
-            let chosen = |genre: u32| -> &'static str {
-                let value =
-                    match form.filter(|f| submitted && form_has(f, &format!("fgenres:{fid}"))) {
-                        Some(form) => {
-                            form_value(form, &format!("fgsel:{fid}:{genre}")).unwrap_or_default()
-                        }
-                        None if stored_genres.contains(&u64::from(genre)) => "in",
-                        None if excluded.contains(&genre) => "out",
-                        None => "",
-                    };
-                match value {
-                    "in" => "in",
-                    "out" => "out",
-                    _ => "",
-                }
-            };
-            let labels = labels_of(&f.rule);
-            let chips = |list: List| -> Vec<Chip> {
-                let items: Vec<String> = match list {
-                    List::Keywords => rule_keywords(&f.rule).iter().map(u64::to_string).collect(),
-                    List::Include => f.include.clone(),
-                    List::Exclude => f.exclude.clone(),
-                };
-                items
-                    .into_iter()
-                    .map(|item| {
-                        let key = match list {
-                            List::Keywords => format!("k:{item}"),
-                            _ => item.clone(),
-                        };
-                        Chip {
-                            label: labels.get(&key).cloned().unwrap_or_else(|| item.clone()),
-                            item,
-                        }
-                    })
-                    .collect()
-            };
-            let mut lists = Vec::new();
-            for (list, label, help, search_label) in [
-                (
-                    List::Keywords,
-                    t.ccoll_keywords,
-                    t.ccoll_keywords_help,
-                    t.ccoll_search_kw,
-                ),
-                (
-                    List::Include,
-                    t.ccoll_include,
-                    t.ccoll_include_help,
-                    t.ccoll_search_title,
-                ),
-                (
-                    List::Exclude,
-                    t.ccoll_exclude,
-                    t.ccoll_exclude_help,
-                    t.ccoll_search_title,
-                ),
-            ] {
-                let asked = view
-                    .search
-                    .as_ref()
-                    .filter(|a| a.folder == fid && a.list == list);
-                let (results, failed) = match asked {
-                    Some(ask) => {
-                        let (found, failed) = search_results(state, &tmdb_lang, ask, f).await;
-                        let have: HashSet<String> =
-                            chips(list).into_iter().map(|c| c.item).collect();
-                        let found: Vec<ResultView> = found
-                            .into_iter()
-                            .filter(|r| !have.contains(&r.item))
-                            .collect();
-                        (Some(found), failed)
-                    }
-                    None => (None, false),
-                };
-                lists.push(ListView {
-                    key: list.key(),
-                    label,
-                    help,
-                    search_label,
-                    chips: chips(list),
-                    q: asked.map(|a| a.q.clone()).unwrap_or_default(),
-                    results,
-                    results_heading: asked
-                        .map(|a| t.ccoll_results.replace("{q}", a.q.trim()))
-                        .unwrap_or_default(),
-                    failed,
-                });
-            }
-            let preview_asked = view.preview == Some(fid);
-            let preview = if preview_asked {
-                let row = f.row();
-                super::preview(
-                    t,
-                    f.kind == "mixed",
-                    central_collections::page_at(state, &row, 0, &tmdb_lang, Instant::now()),
+            folders.push(
+                folder_view(
+                    &s,
+                    &view,
+                    f,
+                    logos.as_deref(),
+                    fi == 0,
+                    fi + 1 == folder_count,
                 )
-                .await
-            } else {
-                None
-            };
-            let kind_text = kind_label(t, &f.kind);
-            let key = fid.to_string();
-            let stored_filters = f.home_filters().unwrap_or_default();
-            let filter_genres = genres_of(&genres, &f.kind);
-            let filters = filter_form::view(
-                t,
-                &key,
-                &stored_filters,
-                shape_of(f),
-                filter_genres.as_deref(),
-                form.filter(|_| submitted),
-                &ratings,
-                &f.kind,
+                .await,
             );
-            let list_view = match f.home_source() {
-                Ok(Source::List {
-                    provider,
-                    url,
-                    name,
-                    ..
-                }) => Some(FolderList {
-                    provider: super::provider_label(provider),
-                    name,
-                    url: if submitted {
-                        shown(&format!("furl:{fid}"), &url)
-                    } else {
-                        url.clone()
-                    },
-                    link: if url.starts_with("http") {
-                        url
-                    } else {
-                        format!("https://{url}")
-                    },
-                    access_hint: missing
-                        .iter()
-                        .find(|(p, _)| *p == provider)
-                        .map(|(_, m)| *m),
-                }),
-                _ => None,
-            };
-            let sort_text = match sort {
-                "rating" => t.ccoll_sort_rating,
-                "new" => t.ccoll_sort_new,
-                _ => t.ccoll_sort_popularity,
-            };
-            let counts = t
-                .ccoll_sum_counts
-                .replace("{k}", &rule_keywords(&f.rule).len().to_string())
-                .replace("{i}", &f.include.len().to_string())
-                .replace("{e}", &f.exclude.len().to_string());
-            let open = view.open.contains(&fid)
-                || view.search.as_ref().is_some_and(|a| a.folder == fid)
-                || view.preview == Some(fid);
-            folder_open |= open;
-            let summary = match &list_view {
-                Some(l) => {
-                    let name = if l.name.is_empty() {
-                        l.provider.to_owned()
-                    } else {
-                        format!("{} · {}", l.provider, l.name)
-                    };
-                    format!("{kind_text} · {name} · {}", filters.summary)
-                }
-                None => format!("{kind_text} · {sort_text} · {counts} · {}", filters.summary),
-            };
-            let logo = super::source_logo(match f.home_source() {
-                Ok(Source::List { provider, .. }) => Some(provider),
-                _ => None,
-            });
-            folders.push(FolderView {
-                logo,
-                unreadable: unreadable(f),
-                summary,
-                open,
-                id: key,
-                kind_label: kind_text,
-                mixed: f.kind == "mixed",
-                list: list_view,
-                filters,
-                preview_shown: preview_asked,
-                preview_late: preview_asked && preview.is_none(),
-                heading: f.title.clone(),
-                title: show("ftitle", &f.title),
-                year_from: show("fyfrom", &year("year_from")),
-                year_to: show("fyto", &year("year_to")),
-                sorts: [
-                    ("popularity", t.ccoll_sort_popularity),
-                    ("rating", t.ccoll_sort_rating),
-                    ("new", t.ccoll_sort_new),
-                ]
-                .into_iter()
-                .map(|(value, label)| ChoiceView {
-                    value,
-                    label,
-                    selected: value == sort,
-                })
-                .collect(),
-                genres: list
-                    .map(|l| {
-                        l.iter()
-                            .map(|(id, name)| GenreView {
-                                id: *id,
-                                name: name.clone(),
-                                state: chosen(*id),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                genres_shown: list.is_some(),
-                genres_unavailable: list.is_none(),
-                lists,
-                first: fi == 0,
-                last: fi + 1 == folder_count,
-                confirm: t.ccoll_delete_folder_confirm.replace("{name}", &f.title),
-                preview: preview.unwrap_or_default(),
-            });
         }
+        let field = |name: &str, stored: &str| s.field(submitted, &format!("{name}:{cid}"), stored);
         let (from, to, enabled) = if submitted {
             (
-                shown(&format!("cfrom:{cid}"), ""),
-                shown(&format!("cto:{cid}"), ""),
-                form.is_some_and(|f| form_has(f, &format!("con:{cid}"))),
+                field("cfrom", ""),
+                field("cto", ""),
+                s.form.is_some_and(|f| form_has(f, &format!("con:{cid}"))),
             )
         } else {
             (
@@ -1472,44 +1780,58 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
                 c.enabled,
             )
         };
+        let view_mode = field("cview", &c.view_mode);
         views.push(CollectionView {
             id: cid.to_string(),
             heading: c.title.clone(),
             summary: summary(t, c),
-            open: folder_open || view.open.contains(&cid),
-            title: if submitted {
-                shown(&format!("ctitle:{cid}"), "")
-            } else {
-                c.title.clone()
-            },
-            backdrop: if submitted {
-                shown(&format!("cimg:{cid}"), "")
-            } else {
-                c.backdrop_url.clone().unwrap_or_default()
-            },
+            open: folders.iter().any(|f| f.open) || view.open.contains(&cid),
+            title: field("ctitle", &c.title),
+            backdrop: field("cimg", c.backdrop_url.as_deref().unwrap_or_default()),
             from,
             to,
             enabled,
+            views: [
+                (VIEW_TABBED_GRID, t.ccoll_view_grid),
+                (VIEW_HOME, t.ccoll_view_home),
+            ]
+            .into_iter()
+            .map(|(value, label)| ChoiceView {
+                value,
+                label,
+                selected: value == view_mode,
+            })
+            .collect(),
             first: ci == 0,
             last: ci + 1 == count,
             confirm: t.ccoll_delete_coll_confirm.replace("{name}", &c.title),
             can_add_folder: folder_count < MAX_FOLDERS,
-            new_folder_title: shown(&format!("newf_title:{cid}"), ""),
-            new_folder_kind: shown(&format!("newf_kind:{cid}"), "movie"),
-            new_folder_src: shown(&format!("newf_src:{cid}"), "tmdb"),
-            new_folder_url: shown(&format!("newf_url:{cid}"), ""),
+            new_folder: s.new_row("newf", cid),
             folders,
         });
     }
     let confirm = view.confirm.as_ref().and_then(|step| {
         let message = match parse_step(step)? {
-            Step::Delete { folder: false, id } => {
+            Step::Delete {
+                what: Target::Collection,
+                id,
+            } => {
                 let c = collections.iter().find(|c| c.id == id)?;
                 t.ccoll_delete_coll_confirm.replace("{name}", &c.title)
             }
-            Step::Delete { folder: true, id } => {
+            Step::Delete {
+                what: Target::Folder,
+                id,
+            } => {
                 let (_, f) = find_folder(&collections, id)?;
                 t.ccoll_delete_folder_confirm.replace("{name}", &f.title)
+            }
+            Step::Delete {
+                what: Target::Row,
+                id,
+            } => {
+                let (_, r) = find_row(&collections, id)?;
+                t.ccoll_delete_row_confirm.replace("{name}", &r.title)
             }
             _ => return None,
         };
@@ -1527,17 +1849,19 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
         action: COLLECTIONS_PATH,
         static_prefix: STATIC_PREFIX,
         asset_version: asset_version(),
+        logo_base: discover::LOGO_BASE,
         collections: views,
         notice: view.notice,
         error: view.error,
         confirm,
         catalogs_off: !tivio_settings::enabled(&state.db, tivio_settings::SERVE_SERIES_META).await,
         can_add: count < MAX_COLLECTIONS,
-        new_title: form
+        new_title: view
+            .submitted
             .and_then(|f| form_value(f, "newc_title"))
             .unwrap_or_default()
             .to_owned(),
-        refused: form.is_some(),
+        refused: view.submitted.is_some(),
     });
     (
         view.status.unwrap_or(StatusCode::OK),
@@ -1551,7 +1875,7 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
         .into_response()
 }
 
-/// Whether the form carries `marker=<id>` (a row it submits).
+/// Whether the form carries `marker=<id>` (an entry it submits).
 fn form_value_is(form: &[(String, String)], marker: &str, id: Uuid) -> bool {
     let id = id.to_string();
     form.iter().any(|(n, v)| n == marker && *v == id)
@@ -1587,12 +1911,70 @@ async fn refuse(
 struct Done {
     /// `hinweis` and anchor of the page that follows.
     location: String,
-    /// The collection or folder the page shows open.
+    /// The collection, folder or row the page shows open.
     open: Option<Uuid>,
     /// The edits or the step wrote something.
     wrote: bool,
     /// Folders whose cached pages are dropped.
     forget: Vec<Uuid>,
+}
+
+/// A new folder's first rows or a new row (two for "apart"): the source
+/// asked for, checked before anything is written.
+struct NewRows {
+    title: String,
+    rows: Vec<(String, &'static str, Source)>,
+}
+
+/// The rows asked for by the fields `<prefix>_title|src|url|kind:<id>`
+/// (`newf` for a new folder, `newr` for a new row). A list is checked at its
+/// provider; with no title typed a list gives its name. "Apart" makes a
+/// movie row and a series row, titled with "(Filme)" and "(Serien)".
+async fn new_rows(
+    state: &AppState,
+    t: &'static Texts,
+    form: &[(String, String)],
+    prefix: &str,
+    id: Uuid,
+) -> Result<NewRows, &'static str> {
+    let value = |name: &str| form_value(form, &format!("{prefix}_{name}:{id}")).unwrap_or_default();
+    let typed = value("title");
+    if value("src") == "list" {
+        let kind = KindChoice::parse(value("kind")).ok_or(t.ccoll_err_kind)?;
+        let list = check_list(state, t, value("url"), kind).await?;
+        let title = if typed.trim().is_empty() {
+            clean_title(&list.name)
+                .unwrap_or_else(|| format!("{} {}", super::provider_label(list.provider), list.id))
+        } else {
+            clean_title(typed).ok_or(t.ccoll_err_title)?
+        };
+        let source = list.source();
+        let rows = match kind {
+            KindChoice::Movie => vec![(title.clone(), "movie", source)],
+            KindChoice::Series => vec![(title.clone(), "series", source)],
+            KindChoice::Mixed => vec![(title.clone(), "mixed", source)],
+            KindChoice::Split => vec![
+                (
+                    with_suffix(&title, t.home_suffix_movies),
+                    "movie",
+                    source.clone(),
+                ),
+                (with_suffix(&title, t.home_suffix_series), "series", source),
+            ],
+        };
+        return Ok(NewRows { title, rows });
+    }
+    let title = clean_title(typed).ok_or(t.ccoll_err_title)?;
+    let kind = match value("kind") {
+        "movie" => "movie",
+        "series" => "series",
+        "split" | "mixed" => return Err(t.home_err_kind_list),
+        _ => return Err(t.ccoll_err_kind),
+    };
+    Ok(NewRows {
+        rows: vec![(title.clone(), kind, Source::of_folder(&json!({})))],
+        title,
+    })
 }
 
 async fn save(
@@ -1613,22 +1995,42 @@ async fn save(
         Ok(stored) => stored,
         Err(e) => return internal(lang, e),
     };
-    // The rows the step names must exist.
+    // The entries the step names must exist.
     let known = match &step {
         Step::Save | Step::AddCollection => true,
-        Step::AddFolder(id) => stored.iter().any(|c| c.id == *id),
-        Step::Move {
-            folder: false, id, ..
+        Step::AddFolder(id)
+        | Step::Move {
+            what: Target::Collection,
+            id,
+            ..
         }
-        | Step::Delete { folder: false, id } => stored.iter().any(|c| c.id == *id),
-        Step::Move {
-            folder: true, id, ..
+        | Step::Delete {
+            what: Target::Collection,
+            id,
+        } => stored.iter().any(|c| c.id == *id),
+        Step::AddRow(id)
+        | Step::Move {
+            what: Target::Folder,
+            id,
+            ..
         }
-        | Step::Delete { folder: true, id } => find_folder(&stored, *id).is_some(),
-        Step::Add { folder, .. }
-        | Step::Remove { folder, .. }
-        | Step::Search { folder, .. }
-        | Step::Preview(folder) => find_folder(&stored, *folder).is_some(),
+        | Step::Delete {
+            what: Target::Folder,
+            id,
+        } => find_folder(&stored, *id).is_some(),
+        Step::Move {
+            what: Target::Row,
+            id,
+            ..
+        }
+        | Step::Delete {
+            what: Target::Row,
+            id,
+        }
+        | Step::Add { row: id, .. }
+        | Step::Remove { row: id, .. }
+        | Step::Search { row: id, .. }
+        | Step::Preview(id) => find_row(&stored, *id).is_some(),
     };
     if !known {
         return refuse(t.ccoll_err_gone, Vec::new()).await;
@@ -1663,46 +2065,39 @@ async fn save(
     // A move or a delete does not wait for an invalid edit elsewhere on the
     // form: that edit is simply not saved.
     let lenient = matches!(step, Step::Move { .. } | Step::Delete { .. });
-    if let Some((row, message)) = edits.error
+    if let Some((entry, message)) = edits.error
         && !lenient
     {
-        return refuse(message, row.into_iter().collect()).await;
+        return refuse(message, entry.into_iter().collect()).await;
     }
     // Changed list addresses are checked at their provider (not for a move
     // or a delete: those keep the stored address).
-    for edit in &mut edits.folders {
+    for edit in &mut edits.rows {
         let Some(url) = edit.list_url.take() else {
             continue;
         };
         if lenient {
             continue;
         }
-        let kind = find_folder(&stored, edit.id)
-            .and_then(|(_, f)| KindChoice::parse(&f.kind))
+        let kind = find_row(&stored, edit.id)
+            .and_then(|(_, r)| KindChoice::parse(&r.kind))
             .unwrap_or(KindChoice::Mixed);
         match check_list(&state, t, &url, kind).await {
             Ok(checked) => edit.list = Some(checked),
             Err(message) => return refuse(message, vec![edit.id]).await,
         }
     }
-    // A new folder from a list: the list is checked before anything is
+    // A new folder's first rows or a new row: checked before anything is
     // written.
-    let new_list = match &step {
-        Step::AddFolder(collection)
-            if form_value(&form, &format!("newf_src:{collection}")) == Some("list") =>
-        {
-            let kind =
-                form_value(&form, &format!("newf_kind:{collection}")).and_then(KindChoice::parse);
-            let Some(kind) = kind else {
-                return refuse(t.ccoll_err_kind, vec![*collection]).await;
-            };
-            let url = form_value(&form, &format!("newf_url:{collection}")).unwrap_or_default();
-            match check_list(&state, t, url, kind).await {
-                Ok(checked) => Some((checked, kind)),
-                Err(message) => return refuse(message, vec![*collection]).await,
-            }
-        }
+    let new = match &step {
+        Step::AddFolder(id) => Some(new_rows(&state, t, &form, "newf", *id).await),
+        Step::AddRow(id) => Some(new_rows(&state, t, &form, "newr", *id).await),
         _ => None,
+    };
+    let new = match new {
+        Some(Ok(new)) => Some(new),
+        Some(Err(message)) => return refuse(message, step_entries(&step)).await,
+        None => None,
     };
     let result = write(
         &state,
@@ -1710,14 +2105,14 @@ async fn save(
         &root,
         &form,
         &stored,
-        (&edits.collections, &edits.folders),
+        &edits,
         &step,
-        new_list.as_ref(),
+        new.as_ref(),
     )
     .await;
     let done = match result {
         Ok(done) => done,
-        Err(Fail::Refuse(message)) => return refuse(message, step_rows(&step)).await,
+        Err(Fail::Refuse(message)) => return refuse(message, step_entries(&step)).await,
         Err(Fail::Db(e)) => return internal(lang, e),
     };
     for id in &done.forget {
@@ -1749,20 +2144,20 @@ fn with_param(location: &str, name: &str, value: &str) -> String {
     format!("{path}{join}{name}={value}{anchor}")
 }
 
-/// The collection or folder a step is about (shown open).
-fn step_rows(step: &Step) -> Vec<Uuid> {
+/// The collection, folder or row a step is about (shown open).
+fn step_entries(step: &Step) -> Vec<Uuid> {
     match step {
         Step::Save | Step::AddCollection => Vec::new(),
-        Step::AddFolder(id) | Step::Preview(id) => vec![*id],
+        Step::AddFolder(id) | Step::AddRow(id) | Step::Preview(id) => vec![*id],
         Step::Move { id, .. } | Step::Delete { id, .. } => vec![*id],
-        Step::Add { folder, .. } | Step::Remove { folder, .. } | Step::Search { folder, .. } => {
-            vec![*folder]
+        Step::Add { row, .. } | Step::Remove { row, .. } | Step::Search { row, .. } => {
+            vec![*row]
         }
     }
 }
 
 /// The edits and the step in one transaction. A refusal rolls everything
-/// back. `new_list` is the checked list of a new folder from a list.
+/// back. `new` are the checked rows of a new folder or a new row.
 #[allow(clippy::too_many_arguments)]
 async fn write(
     state: &AppState,
@@ -1770,14 +2165,14 @@ async fn write(
     root: &crate::web::Root,
     form: &[(String, String)],
     stored: &[Collection],
-    (collection_edits, folder_edits): (&[CollectionEdit], &[FolderEdit]),
+    edits: &Edits,
     step: &Step,
-    new_list: Option<&(CheckedList, KindChoice)>,
+    new: Option<&NewRows>,
 ) -> Result<Done, Fail> {
     let mut tx = state.db.begin().await?;
     let mut forget = Vec::new();
     let mut changed = 0u32;
-    for edit in collection_edits {
+    for edit in &edits.collections {
         let Some(old) = stored.iter().find(|c| c.id == edit.id) else {
             continue;
         };
@@ -1786,12 +2181,14 @@ async fn write(
             && old.window_start == edit.start
             && old.window_end == edit.end
             && old.enabled == edit.enabled
+            && old.view_mode == edit.view_mode
         {
             continue;
         }
-        sqlx::query(
+        let n = sqlx::query(
             "UPDATE tivio.central_collections
-                SET title = $2, backdrop_url = $3, window_start = $4, window_end = $5, enabled = $6
+                SET title = $2, backdrop_url = $3, window_start = $4, window_end = $5,
+                    enabled = $6, view_mode = $7
               WHERE id = $1",
         )
         .bind(edit.id)
@@ -1800,8 +2197,13 @@ async fn write(
         .bind(&edit.start)
         .bind(&edit.end)
         .bind(edit.enabled)
+        .bind(edit.view_mode)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+        if n == 0 {
+            return Err(Fail::Refuse(t.ccoll_err_gone));
+        }
         db::audit(
             &mut *tx,
             &root.actor,
@@ -1812,13 +2214,53 @@ async fn write(
                 "backdrop_url": edit.backdrop,
                 "window": [edit.start, edit.end],
                 "enabled": edit.enabled,
+                "view_mode": edit.view_mode,
             }),
         )
         .await?;
         changed += 1;
     }
-    for edit in folder_edits {
+    for edit in &edits.folders {
         let Some((_, old)) = find_folder(stored, edit.id) else {
+            continue;
+        };
+        if old.title == edit.title
+            && old.cover_url == edit.cover
+            && old.tile_shape == edit.shape
+            && old.tile_color == edit.color
+        {
+            continue;
+        }
+        lock_folder(&mut tx, t, edit.id).await?;
+        sqlx::query(
+            "UPDATE tivio.central_collection_folders
+                SET title = $2, cover_url = $3, tile_shape = $4, tile_color = $5
+              WHERE id = $1",
+        )
+        .bind(edit.id)
+        .bind(&edit.title)
+        .bind(&edit.cover)
+        .bind(edit.shape)
+        .bind(&edit.color)
+        .execute(&mut *tx)
+        .await?;
+        db::audit(
+            &mut *tx,
+            &root.actor,
+            AUDIT_FOLDER_UPDATE,
+            &format!("central_collection_folder:{}", edit.id),
+            json!({
+                "title": edit.title,
+                "cover_url": edit.cover,
+                "tile_shape": edit.shape,
+                "tile_color": edit.color,
+            }),
+        )
+        .await?;
+        changed += 1;
+    }
+    for edit in &edits.rows {
+        let Some((_, old)) = find_row(stored, edit.id) else {
             continue;
         };
         let filters = edit.filters.to_json();
@@ -1830,7 +2272,7 @@ async fn write(
         {
             continue;
         }
-        // A TMDB folder keeps its rule as source; its stored copy is written
+        // A TMDB row keeps its rule as source; its stored copy is written
         // along.
         let source = match (&edit.list, old.home_source()) {
             (Some(list), _) => list.source(),
@@ -1839,28 +2281,25 @@ async fn write(
             // Unreadable: left out in `read_edits`, never overwritten here.
             (None, Err(_)) => continue,
         };
-        sqlx::query("UPDATE tivio.central_collection_folders SET title = $2 WHERE id = $1")
-            .bind(edit.id)
-            .bind(&edit.title)
-            .execute(&mut *tx)
-            .await?;
-        // The values of the first row (its title follows the folder's).
-        let Some(row) = first_row(&mut tx, edit.id).await? else {
-            return Err(Fail::Refuse(t.ccoll_err_gone));
-        };
-        sqlx::query(
+        lock_folder(&mut tx, t, edit.folder).await?;
+        let n = sqlx::query(
             "UPDATE tivio.central_collection_rows
-                SET title = $2, rule = $3, filters = $4, source = $5
-              WHERE id = $1",
+                SET title = $3, rule = $4, filters = $5, source = $6
+              WHERE id = $1 AND folder_id = $2",
         )
-        .bind(row)
+        .bind(edit.id)
+        .bind(edit.folder)
         .bind(&edit.title)
         .bind(&edit.rule)
         .bind(&filters)
         .bind(source.to_json())
         .execute(&mut *tx)
-        .await?;
-        let mut details = json!({"title": edit.title, "rule": edit.rule});
+        .await?
+        .rows_affected();
+        if n == 0 {
+            return Err(Fail::Refuse(t.ccoll_err_gone));
+        }
+        let mut details = json!({"folder": edit.folder, "title": edit.title, "rule": edit.rule});
         if filters_changed {
             details["filters"] = filters;
         }
@@ -1870,12 +2309,12 @@ async fn write(
         db::audit(
             &mut *tx,
             &root.actor,
-            AUDIT_FOLDER_UPDATE,
-            &format!("central_collection_folder:{}", edit.id),
+            AUDIT_ROW_UPDATE,
+            &format!("central_collection_row:{}", edit.id),
             details,
         )
         .await?;
-        forget.push(edit.id);
+        forget.push(edit.folder);
         changed += 1;
     }
     let mut wrote = changed > 0;
@@ -1889,50 +2328,71 @@ async fn write(
             format!("{COLLECTIONS_PATH}?hinweis=added_coll#coll-{id}")
         }
         Step::AddFolder(collection) => {
-            let id = add_folder(&mut tx, t, root, form, *collection, new_list).await?;
+            let new = new.ok_or(Fail::Refuse(t.ccoll_err_bad))?;
+            let id = add_folder(&mut tx, t, root, *collection, new).await?;
             wrote = true;
             open = Some(id);
             format!("{COLLECTIONS_PATH}?hinweis=added_folder#folder-{id}")
         }
-        Step::Move { folder, up, id } => {
-            let moved = move_row(&mut tx, root, *folder, *up, *id).await?;
+        Step::AddRow(folder) => {
+            let new = new.ok_or(Fail::Refuse(t.ccoll_err_bad))?;
+            lock_folder(&mut tx, t, *folder).await?;
+            let id = add_rows(&mut tx, t, root, *folder, &new.rows).await?;
+            forget.push(*folder);
+            wrote = true;
+            open = Some(id);
+            format!("{COLLECTIONS_PATH}?hinweis=added_row#row-{id}")
+        }
+        Step::Move { what, up, id } => {
+            let moved = move_entry(&mut tx, t, root, *what, *up, *id).await?;
+            if moved && *what == Target::Row {
+                forget.extend(find_row(stored, *id).map(|(f, _)| f.id));
+            }
             wrote |= moved;
             open = Some(*id);
-            let anchor = if *folder { "folder" } else { "coll" };
-            format!("{COLLECTIONS_PATH}?hinweis=moved#{anchor}-{id}")
+            format!("{COLLECTIONS_PATH}?hinweis=moved#{}-{id}", what.anchor())
         }
-        Step::Delete { folder, id } => {
-            forget.extend(delete_row(&mut tx, t, root, stored, *folder, *id).await?);
+        Step::Delete { what, id } => {
+            forget.extend(delete_entry(&mut tx, t, root, stored, *what, *id).await?);
             wrote = true;
-            if *folder {
-                let collection = find_folder(stored, *id).map(|(c, _)| c.id);
-                open = collection;
-                match collection {
-                    Some(c) => format!("{COLLECTIONS_PATH}?hinweis=deleted_folder#coll-{c}"),
-                    None => format!("{COLLECTIONS_PATH}?hinweis=deleted_folder"),
+            match what {
+                Target::Collection => format!("{COLLECTIONS_PATH}?hinweis=deleted_coll"),
+                Target::Folder => {
+                    let collection = find_folder(stored, *id).map(|(c, _)| c.id);
+                    open = collection;
+                    match collection {
+                        Some(c) => format!("{COLLECTIONS_PATH}?hinweis=deleted_folder#coll-{c}"),
+                        None => format!("{COLLECTIONS_PATH}?hinweis=deleted_folder"),
+                    }
                 }
-            } else {
-                format!("{COLLECTIONS_PATH}?hinweis=deleted_coll")
+                Target::Row => {
+                    let folder = find_row(stored, *id).map(|(f, _)| f.id);
+                    open = folder;
+                    match folder {
+                        Some(f) => format!("{COLLECTIONS_PATH}?hinweis=deleted_row#folder-{f}"),
+                        None => format!("{COLLECTIONS_PATH}?hinweis=deleted_row"),
+                    }
+                }
             }
         }
-        Step::Add { list, folder, item } => {
-            let label = form_value(form, &format!("lbl:{}:{folder}:{item}", list.key()))
-                .and_then(clean_label);
-            change_list(&mut tx, t, root, *list, *folder, item, label, true).await?;
-            forget.push(*folder);
+        Step::Add { list, row, item } => {
+            let label =
+                form_value(form, &format!("lbl:{}:{row}:{item}", list.key())).and_then(clean_label);
+            let folder = change_list(&mut tx, t, root, *list, *row, item, label, true).await?;
+            forget.push(folder);
             wrote = true;
-            open = Some(*folder);
-            format!("{COLLECTIONS_PATH}?hinweis=changed#folder-{folder}")
+            open = Some(*row);
+            format!("{COLLECTIONS_PATH}?hinweis=changed#row-{row}")
         }
-        Step::Remove { list, folder, item } => {
-            change_list(&mut tx, t, root, *list, *folder, item, None, false).await?;
-            forget.push(*folder);
+        Step::Remove { list, row, item } => {
+            let folder = change_list(&mut tx, t, root, *list, *row, item, None, false).await?;
+            forget.push(folder);
             wrote = true;
-            open = Some(*folder);
-            format!("{COLLECTIONS_PATH}?hinweis=changed#folder-{folder}")
+            open = Some(*row);
+            format!("{COLLECTIONS_PATH}?hinweis=changed#row-{row}")
         }
-        Step::Search { list, folder } => {
-            let q = form_value(form, &format!("q:{}:{folder}", list.key()))
+        Step::Search { list, row } => {
+            let q = form_value(form, &format!("q:{}:{row}", list.key()))
                 .map(str::trim)
                 .unwrap_or_default();
             if q.is_empty() {
@@ -1940,15 +2400,15 @@ async fn write(
             }
             let q: String = q.chars().take(100).collect();
             let q: String = form_urlencoded::byte_serialize(q.as_bytes()).collect();
-            open = Some(*folder);
+            open = Some(*row);
             format!(
-                "{COLLECTIONS_PATH}?suche={}:{folder}&q={q}#folder-{folder}",
+                "{COLLECTIONS_PATH}?suche={}:{row}&q={q}#row-{row}",
                 list.key()
             )
         }
-        Step::Preview(folder) => {
-            open = Some(*folder);
-            format!("{COLLECTIONS_PATH}?vorschau={folder}#folder-{folder}")
+        Step::Preview(row) => {
+            open = Some(*row);
+            format!("{COLLECTIONS_PATH}?vorschau={row}#row-{row}")
         }
     };
     tx.commit().await?;
@@ -1995,97 +2455,99 @@ async fn add_collection(
     Ok(id)
 }
 
-/// "Ordner anlegen": a new folder at the end of `collection`, with an empty
-/// rule (TMDB's default order), or from the checked list `new_list` (two
-/// folders, "… (Filme)" and "… (Serien)", for a list shown as both apart).
-/// Returns the (first) new folder.
+/// "Ordner anlegen": a new folder at the end of `collection` with its
+/// first rows (`new`). Returns the new folder.
 async fn add_folder(
     tx: &mut PgConnection,
     t: &'static Texts,
     root: &crate::web::Root,
-    form: &[(String, String)],
     collection: Uuid,
-    new_list: Option<&(CheckedList, KindChoice)>,
+    new: &NewRows,
 ) -> Result<Uuid, Fail> {
-    let typed = form_value(form, &format!("newf_title:{collection}")).unwrap_or_default();
-    let new: Vec<(String, &str, Source)> = match new_list {
-        Some((list, kind)) => {
-            // No title typed: the list's name.
-            let title = if typed.trim().is_empty() {
-                clean_title(&list.name).unwrap_or_else(|| {
-                    format!("{} {}", super::provider_label(list.provider), list.id)
-                })
-            } else {
-                clean_title(typed).ok_or(Fail::Refuse(t.ccoll_err_title))?
-            };
-            let source = list.source();
-            match kind {
-                KindChoice::Movie => vec![(title, "movie", source)],
-                KindChoice::Series => vec![(title, "series", source)],
-                KindChoice::Mixed => vec![(title, "mixed", source)],
-                KindChoice::Split => vec![
-                    (
-                        with_suffix(&title, t.home_suffix_movies),
-                        "movie",
-                        source.clone(),
-                    ),
-                    (with_suffix(&title, t.home_suffix_series), "series", source),
-                ],
-            }
-        }
-        None => {
-            let title = clean_title(typed).ok_or(Fail::Refuse(t.ccoll_err_title))?;
-            let kind = form_value(form, &format!("newf_kind:{collection}")).unwrap_or_default();
-            let kind = match kind {
-                "movie" => "movie",
-                "series" => "series",
-                "split" | "mixed" => return Err(Fail::Refuse(t.home_err_kind_list)),
-                _ => return Err(Fail::Refuse(t.ccoll_err_kind)),
-            };
-            vec![(title, kind, Source::of_folder(&json!({})))]
-        }
-    };
+    // The collection, locked: its folder count holds until the end.
+    let found: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM tivio.central_collections WHERE id = $1 FOR UPDATE")
+            .bind(collection)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if found.is_none() {
+        return Err(Fail::Refuse(t.ccoll_err_gone));
+    }
     let total: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM tivio.central_collection_folders WHERE collection_id = $1",
     )
     .bind(collection)
     .fetch_one(&mut *tx)
     .await?;
-    if usize::try_from(total).unwrap_or(usize::MAX) + new.len() > MAX_FOLDERS {
+    if usize::try_from(total).unwrap_or(usize::MAX) >= MAX_FOLDERS {
         return Err(Fail::Refuse(t.ccoll_err_limit_folder));
     }
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tivio.central_collection_folders (collection_id, title, position)
+         VALUES ($1, $2,
+                 (SELECT coalesce(max(position), 0) + 1
+                    FROM tivio.central_collection_folders WHERE collection_id = $1))
+         RETURNING id",
+    )
+    .bind(collection)
+    .bind(&new.title)
+    .fetch_one(&mut *tx)
+    .await?;
+    db::audit(
+        &mut *tx,
+        &root.actor,
+        AUDIT_FOLDER_CREATE,
+        &format!("central_collection_folder:{id}"),
+        json!({"collection": collection, "title": new.title}),
+    )
+    .await?;
+    add_rows(tx, t, root, id, &new.rows).await?;
+    Ok(id)
+}
+
+/// New rows at the end of `folder` (locked by the caller). Returns the
+/// first new row.
+async fn add_rows(
+    tx: &mut PgConnection,
+    t: &'static Texts,
+    root: &crate::web::Root,
+    folder: Uuid,
+    rows: &[(String, &'static str, Source)],
+) -> Result<Uuid, Fail> {
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tivio.central_collection_rows WHERE folder_id = $1",
+    )
+    .bind(folder)
+    .fetch_one(&mut *tx)
+    .await?;
+    if usize::try_from(total).unwrap_or(usize::MAX) + rows.len() > MAX_ROWS {
+        return Err(Fail::Refuse(t.ccoll_err_limit_row));
+    }
     let mut first = None;
-    for (title, kind, source) in new {
+    for (title, kind, source) in rows {
         let id: Uuid = sqlx::query_scalar(
-            "INSERT INTO tivio.central_collection_folders (collection_id, title, position)
-             VALUES ($1, $2,
+            "INSERT INTO tivio.central_collection_rows
+                    (folder_id, title, kind, rule, source, filters, position)
+             VALUES ($1, $2, $3, '{}'::jsonb, $4, '{}'::jsonb,
                      (SELECT coalesce(max(position), 0) + 1
-                        FROM tivio.central_collection_folders WHERE collection_id = $1))
+                        FROM tivio.central_collection_rows WHERE folder_id = $1))
              RETURNING id",
         )
-        .bind(collection)
-        .bind(&title)
-        .fetch_one(&mut *tx)
-        .await?;
-        sqlx::query(
-            "INSERT INTO tivio.central_collection_rows (folder_id, title, kind, rule, source, filters)
-             VALUES ($1, $2, $3, '{}'::jsonb, $4, '{}'::jsonb)",
-        )
-        .bind(id)
-        .bind(&title)
+        .bind(folder)
+        .bind(title)
         .bind(kind)
         .bind(source.to_json())
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
-        let mut details = json!({"collection": collection, "title": title, "kind": kind});
+        let mut details = json!({"folder": folder, "title": title, "kind": kind});
         if let Source::List { .. } = source {
             details["source"] = source.to_json();
         }
         db::audit(
             &mut *tx,
             &root.actor,
-            AUDIT_FOLDER_CREATE,
-            &format!("central_collection_folder:{id}"),
+            AUDIT_ROW_CREATE,
+            &format!("central_collection_row:{id}"),
             details,
         )
         .await?;
@@ -2101,43 +2563,62 @@ fn with_suffix(title: &str, suffix: &str) -> String {
     format!("{} {suffix}", head.trim_end())
 }
 
-/// Moves a collection (or a folder within its collection) one step and
-/// renumbers its neighbours 1..n. Returns whether the order changed.
-async fn move_row(
+/// Moves a collection, a folder within its collection or a row within its
+/// folder one step and renumbers its neighbours 1..n. Returns whether the
+/// order changed.
+async fn move_entry(
     tx: &mut PgConnection,
+    t: &'static Texts,
     root: &crate::web::Root,
-    folder: bool,
+    what: Target,
     up: bool,
     id: Uuid,
 ) -> Result<bool, Fail> {
-    let (table, group): (&str, Option<Uuid>) = if folder {
-        let collection: Option<Uuid> = sqlx::query_scalar(
-            "SELECT collection_id FROM tivio.central_collection_folders WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        ("tivio.central_collection_folders", collection)
-    } else {
-        ("tivio.central_collections", None)
+    let (table, siblings): (&str, Vec<(Uuid, i32)>) = match what {
+        Target::Collection => {
+            let table = "tivio.central_collections";
+            let rows = sqlx::query_as(&format!(
+                "SELECT id, position FROM {table} ORDER BY position, id FOR UPDATE"
+            ))
+            .fetch_all(&mut *tx)
+            .await?;
+            (table, rows)
+        }
+        Target::Folder => {
+            let table = "tivio.central_collection_folders";
+            let collection: Option<Uuid> =
+                sqlx::query_scalar(&format!("SELECT collection_id FROM {table} WHERE id = $1"))
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let rows = sqlx::query_as(&format!(
+                "SELECT id, position FROM {table} WHERE collection_id = $1
+                  ORDER BY position, id FOR UPDATE"
+            ))
+            .bind(collection)
+            .fetch_all(&mut *tx)
+            .await?;
+            (table, rows)
+        }
+        Target::Row => {
+            let table = "tivio.central_collection_rows";
+            let Some(folder) = folder_of_row(tx, id).await? else {
+                return Err(Fail::Refuse(t.ccoll_err_gone));
+            };
+            lock_folder(tx, t, folder).await?;
+            let rows = sqlx::query_as(&format!(
+                "SELECT id, position FROM {table} WHERE folder_id = $1
+                  ORDER BY position, id FOR UPDATE"
+            ))
+            .bind(folder)
+            .fetch_all(&mut *tx)
+            .await?;
+            (table, rows)
+        }
     };
-    let rows: Vec<(Uuid, i32)> = if folder {
-        sqlx::query_as(&format!(
-            "SELECT id, position FROM {table} WHERE collection_id = $1 ORDER BY position, id FOR UPDATE"
-        ))
-        .bind(group)
-        .fetch_all(&mut *tx)
-        .await?
-    } else {
-        sqlx::query_as(&format!(
-            "SELECT id, position FROM {table} ORDER BY position, id FOR UPDATE"
-        ))
-        .fetch_all(&mut *tx)
-        .await?
-    };
-    let mut order: Vec<(Uuid, i32)> = rows;
+    let mut order = siblings;
     let Some(at) = order.iter().position(|(i, _)| *i == id) else {
-        return Ok(false);
+        return Err(Fail::Refuse(t.ccoll_err_gone));
     };
     let to = if up {
         at.checked_sub(1)
@@ -2147,26 +2628,26 @@ async fn move_row(
     let Some(to) = to else { return Ok(false) };
     order.swap(at, to);
     let mut position_of_moved = 0;
-    for (i, (row, old)) in order.iter().enumerate() {
+    for (i, (entry, old)) in order.iter().enumerate() {
         let position = i32::try_from(i + 1).unwrap_or(i32::MAX);
-        if *row == id {
+        if *entry == id {
             position_of_moved = position;
         }
         if *old != position {
             sqlx::query(&format!("UPDATE {table} SET position = $2 WHERE id = $1"))
-                .bind(row)
+                .bind(entry)
                 .bind(position)
                 .execute(&mut *tx)
                 .await?;
         }
     }
-    let (action, target) = if folder {
-        (
+    let (action, target) = match what {
+        Target::Collection => (AUDIT_UPDATE, format!("central_collection:{id}")),
+        Target::Folder => (
             AUDIT_FOLDER_UPDATE,
             format!("central_collection_folder:{id}"),
-        )
-    } else {
-        (AUDIT_UPDATE, format!("central_collection:{id}"))
+        ),
+        Target::Row => (AUDIT_ROW_UPDATE, format!("central_collection_row:{id}")),
     };
     db::audit(
         &mut *tx,
@@ -2179,75 +2660,100 @@ async fn move_row(
     Ok(true)
 }
 
-/// Deletes a collection (with its folders) or a folder. Returns the folders
-/// gone, whose cached pages are to be dropped.
-async fn delete_row(
+/// Deletes a collection (with its folders), a folder (with its rows) or a
+/// row. Returns the folders whose cached pages are to be dropped.
+async fn delete_entry(
     tx: &mut PgConnection,
     t: &'static Texts,
     root: &crate::web::Root,
     stored: &[Collection],
-    folder: bool,
+    what: Target,
     id: Uuid,
 ) -> Result<Vec<Uuid>, Fail> {
-    let (gone, deleted) = if folder {
-        let n = sqlx::query("DELETE FROM tivio.central_collection_folders WHERE id = $1")
+    let (forget, deleted) = match what {
+        Target::Collection => {
+            let n = sqlx::query("DELETE FROM tivio.central_collections WHERE id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+            let gone = stored
+                .iter()
+                .filter(|c| c.id == id)
+                .flat_map(|c| c.folders.iter().map(|f| f.id))
+                .collect();
+            (gone, n)
+        }
+        Target::Folder => {
+            let n = sqlx::query("DELETE FROM tivio.central_collection_folders WHERE id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+            (vec![id], n)
+        }
+        Target::Row => {
+            let Some(folder) = folder_of_row(tx, id).await? else {
+                return Err(Fail::Refuse(t.ccoll_err_gone));
+            };
+            lock_folder(tx, t, folder).await?;
+            let n = sqlx::query(
+                "DELETE FROM tivio.central_collection_rows WHERE id = $1 AND folder_id = $2",
+            )
             .bind(id)
+            .bind(folder)
             .execute(&mut *tx)
             .await?
             .rows_affected();
-        (vec![id], n)
-    } else {
-        let n = sqlx::query("DELETE FROM tivio.central_collections WHERE id = $1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-        let gone = stored
-            .iter()
-            .filter(|c| c.id == id)
-            .flat_map(|c| c.folders.iter().map(|f| f.id))
-            .collect();
-        (gone, n)
+            (vec![folder], n)
+        }
     };
     if deleted == 0 {
         return Err(Fail::Refuse(t.ccoll_err_gone));
     }
-    let (action, target) = if folder {
-        (
+    let (action, target) = match what {
+        Target::Collection => (AUDIT_DELETE, format!("central_collection:{id}")),
+        Target::Folder => (
             AUDIT_FOLDER_DELETE,
             format!("central_collection_folder:{id}"),
-        )
-    } else {
-        (AUDIT_DELETE, format!("central_collection:{id}"))
+        ),
+        Target::Row => (AUDIT_ROW_DELETE, format!("central_collection_row:{id}")),
     };
     db::audit(&mut *tx, &root.actor, action, &target, json!({})).await?;
-    Ok(gone)
+    Ok(forget)
 }
 
 /// Chooses (`add`) or drops a keyword, an included or an excluded title of
-/// a folder. A title is in one of the two lists only: choosing it for one
+/// a row. A title is in one of the two lists only: choosing it for one
 /// takes it out of the other. Keywords are stored as numbers, titles as
-/// Stremio ids; `label` is the name kept for the page.
+/// Stremio ids; `label` is the name kept for the page. Returns the row's
+/// folder.
 #[allow(clippy::too_many_arguments)]
 async fn change_list(
     tx: &mut PgConnection,
     t: &'static Texts,
     root: &crate::web::Root,
     list: List,
-    folder: Uuid,
+    row: Uuid,
     item: &str,
     label: Option<String>,
     add: bool,
-) -> Result<(), Fail> {
-    let Some(row_id) = first_row(&mut *tx, folder).await? else {
+) -> Result<Uuid, Fail> {
+    let Some(folder) = folder_of_row(tx, row).await? else {
         return Err(Fail::Refuse(t.ccoll_err_gone));
     };
-    let (rule, mut include, mut exclude): (Value, Vec<String>, Vec<String>) = sqlx::query_as(
-        "SELECT rule, include, exclude FROM tivio.central_collection_rows WHERE id = $1",
+    lock_folder(tx, t, folder).await?;
+    let stored: Option<(Value, Vec<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT rule, include, exclude FROM tivio.central_collection_rows
+          WHERE id = $1 AND folder_id = $2 FOR UPDATE",
     )
-    .bind(row_id)
-    .fetch_one(&mut *tx)
+    .bind(row)
+    .bind(folder)
+    .fetch_optional(&mut *tx)
     .await?;
+    let Some((rule, mut include, mut exclude)) = stored else {
+        return Err(Fail::Refuse(t.ccoll_err_gone));
+    };
     let mut rule = rule.as_object().cloned().unwrap_or_default();
     let mut labels: Map<String, Value> = rule
         .get("labels")
@@ -2310,7 +2816,7 @@ async fn change_list(
         "UPDATE tivio.central_collection_rows SET rule = $2, include = $3, exclude = $4
           WHERE id = $1",
     )
-    .bind(row_id)
+    .bind(row)
     .bind(&rule)
     .bind(&include)
     .bind(&exclude)
@@ -2319,10 +2825,69 @@ async fn change_list(
     db::audit(
         &mut *tx,
         &root.actor,
-        AUDIT_FOLDER_UPDATE,
-        &format!("central_collection_folder:{folder}"),
-        json!({"list": list.key(), "item": item, "added": add}),
+        AUDIT_ROW_UPDATE,
+        &format!("central_collection_row:{row}"),
+        json!({"folder": folder, "list": list.key(), "item": item, "added": add}),
     )
     .await?;
-    Ok(())
+    Ok(folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cover_must_be_a_full_https_address() {
+        assert_eq!(
+            valid_cover(" https://image.tmdb.org/t/p/original/a.png "),
+            Some("https://image.tmdb.org/t/p/original/a.png".to_owned())
+        );
+        for bad in [
+            "http://img.example/a.png",
+            "https://",
+            "https:///a.png",
+            "https:img.example/a.png",
+            "HTTPS://img.example/a.png",
+            "https://img.example/a b.png",
+            "https://user:pw@img.example/a.png",
+            "javascript:alert(1)",
+            "//img.example/a.png",
+        ] {
+            assert_eq!(valid_cover(bad), None, "{bad}");
+        }
+        let long = format!("https://img.example/{}", "a".repeat(2000));
+        assert_eq!(valid_cover(&long), None);
+    }
+
+    #[test]
+    fn color_is_six_hex_digits() {
+        assert_eq!(valid_color("#e50914"), Some("#E50914".to_owned()));
+        assert_eq!(valid_color("00A8E1"), Some("#00A8E1".to_owned()));
+        for bad in ["#E5091", "#E509144", "#GGGGGG", "red", "#E50914FF", ""] {
+            assert_eq!(valid_color(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn steps_name_their_target() {
+        let id = Uuid::nil();
+        assert_eq!(
+            parse_step(&format!("up:r:{id}")),
+            Some(Step::Move {
+                what: Target::Row,
+                up: true,
+                id
+            })
+        );
+        assert_eq!(
+            parse_step(&format!("del:f:{id}")),
+            Some(Step::Delete {
+                what: Target::Folder,
+                id
+            })
+        );
+        assert_eq!(parse_step(&format!("addrow:{id}")), Some(Step::AddRow(id)));
+        assert_eq!(parse_step(&format!("up:x:{id}")), None);
+    }
 }

@@ -1,0 +1,145 @@
+{#- One row of a folder (`r`: RowView, in the loop over `f.rows`): its
+    settings (a TMDB rule's years, order and genres, or a list's address),
+    the lists (keywords of a rule, added and excluded titles) with their
+    search, the filters and the preview. The buttons submit the whole form,
+    so edits are saved with the step. -#}
+<details class="ccoll-row" id="row-{{ r.id }}" data-row="{{ r.id }}"{% if r.open %} open{% endif %}>
+  <summary class="ccoll-fsum">
+    <span class="ccoll-chev" aria-hidden="true"></span>
+    <span class="home-brand" aria-hidden="true">{{ r.logo|safe }}</span>
+    <h5 class="min-w-0 text-sm font-semibold">{{ r.heading }}</h5>
+    <span class="int-summary">{{ r.summary }}</span>
+  </summary>
+  <div class="ccoll-head ccoll-actions">
+    <div class="flex shrink-0 items-center gap-2">
+      <button type="submit" name="step" value="preview:{{ r.id }}" class="btn btn-sm">{{ t.ccoll_preview }}</button>
+      <button type="submit" name="step" value="up:r:{{ r.id }}" class="btn btn-sm" aria-label="{{ t.catalogs_up }}: {{ r.heading }}" title="{{ t.catalogs_up }}"{% if r.first %} disabled{% endif %}>&uarr;</button>
+      <button type="submit" name="step" value="down:r:{{ r.id }}" class="btn btn-sm" aria-label="{{ t.catalogs_down }}: {{ r.heading }}" title="{{ t.catalogs_down }}"{% if r.last %} disabled{% endif %}>&darr;</button>
+      <button type="submit" name="step" value="del:r:{{ r.id }}" class="btn btn-sm btn-danger ml-2" data-confirm="{{ r.confirm }}" aria-label="{{ t.catalogs_delete }}: {{ r.heading }}">{{ t.catalogs_delete }}</button>
+    </div>
+  </div>
+  {% if r.unreadable %}<p role="alert" class="alert-danger mx-4 mb-2 sm:mx-5" data-unreadable>{{ t.ccoll_err_unreadable_row }}</p>{% endif %}
+  <div class="settings-rows int-rows">
+    <div class="setting-row" data-setting>
+      <input type="hidden" name="row" value="{{ r.id }}">
+      <label class="setting-label" for="rtitle-{{ r.id }}">{{ t.ccoll_title_label }}</label>
+      <input class="field-input w-full" id="rtitle-{{ r.id }}" name="rtitle:{{ r.id }}" type="text" value="{{ r.title }}" maxlength="100" required>
+    </div>
+    <div class="setting-row">
+      <div class="min-w-0">
+        <span class="setting-label">{{ t.ccoll_kind }}</span>
+        <p class="setting-help">{{ t.ccoll_kind_fixed }}</p>
+        {% if r.mixed %}<p class="setting-help" role="note" data-mixed-hint>{{ t.home_mixed_hint }}</p>{% endif %}
+      </div>
+      <span class="tag" data-kind-fixed>{{ r.kind_label }}</span>
+    </div>
+    {% if let Some(l) = r.list %}
+    <div class="setting-row" data-setting>
+      <div class="min-w-0">
+        <label class="setting-label" for="furl-{{ r.id }}">{{ t.home_list_url }}</label>
+        <p class="setting-help" data-list-detected>{{ l.provider }} · {% if l.name.is_empty() %}{{ t.home_list_unnamed }}{% else %}„{{ l.name }}“{% endif %} · <a href="{{ l.link }}" target="_blank" rel="noopener noreferrer">{{ t.home_list_open }}</a></p>
+        {% if let Some(hint) = l.access_hint %}<p class="setting-help text-warning" role="status">{{ hint }} <a href="{{ access_path }}">{{ t.home_access_link }}</a></p>{% endif %}
+      </div>
+      <input class="field-input w-full" id="furl-{{ r.id }}" name="furl:{{ r.id }}" type="text" inputmode="url" autocapitalize="none" spellcheck="false" value="{{ l.url }}" maxlength="500">
+    </div>
+    {% else %}
+    <div class="setting-row" data-setting>
+      <span class="setting-label" id="fyears-{{ r.id }}">{{ t.ccoll_year_from }} / {{ t.ccoll_year_to }}</span>
+      <div class="ccoll-ctl flex items-center gap-2" role="group" aria-labelledby="fyears-{{ r.id }}">
+        <input class="field-input w-32" name="fyfrom:{{ r.id }}" type="text" inputmode="numeric" maxlength="4" value="{{ r.year_from }}" placeholder="{{ t.ccoll_eg }} 1980" aria-label="{{ t.ccoll_year_from }}">
+        <span aria-hidden="true">&ndash;</span>
+        <input class="field-input w-32" name="fyto:{{ r.id }}" type="text" inputmode="numeric" maxlength="4" value="{{ r.year_to }}" placeholder="{{ t.ccoll_eg }} 2024" aria-label="{{ t.ccoll_year_to }}">
+      </div>
+    </div>
+    <div class="setting-row" data-setting>
+      <label class="setting-label" for="fsort-{{ r.id }}">{{ t.ccoll_sort }}</label>
+      <select class="field-input field-select" id="fsort-{{ r.id }}" name="fsort:{{ r.id }}">
+        {% for s in r.sorts %}<option value="{{ s.value }}"{% if s.selected %} selected{% endif %}>{{ s.label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="setting-row ccoll-wide" data-setting>
+      <div class="min-w-0">
+        <span class="setting-label" id="fgenres-{{ r.id }}">{{ t.ccoll_genres }}</span>
+        <p class="setting-help">{{ t.home_f_genres_rule_help }}</p>
+        {% if r.genres_unavailable %}<p class="setting-help" role="status">{{ t.ccoll_genres_unavailable }}</p>{% endif %}
+      </div>
+      {% if r.genres_shown %}
+      <div class="home-genres" role="group" aria-labelledby="fgenres-{{ r.id }}">
+        <input type="hidden" name="fgenres:{{ r.id }}" value="1">
+        {% for g in r.genres %}
+        <label class="home-genre"><span class="min-w-0 truncate">{{ g.name }}</span>
+          <select class="field-input field-select home-genre-select" name="fgsel:{{ r.id }}:{{ g.id }}" aria-label="{{ g.name }}">
+            <option value=""{% if g.state == "" %} selected{% endif %}>{{ t.home_genre_any }}</option>
+            <option value="in"{% if g.state == "in" %} selected{% endif %}>{{ t.home_genre_in }}</option>
+            <option value="out"{% if g.state == "out" %} selected{% endif %}>{{ t.home_genre_out }}</option>
+          </select>
+        </label>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+    {% endif %}
+    {% for l in r.lists %}
+    {% if r.list.is_none() || l.key != "kw" %}
+    <div class="setting-row ccoll-wide" data-list="{{ l.key }}">
+      <div class="min-w-0">
+        <label class="setting-label" for="q-{{ l.key }}-{{ r.id }}">{{ l.label }}</label>
+        <p class="setting-help">{{ l.help }}</p>
+      </div>
+      <div class="min-w-0 space-y-3">
+        {% if l.chips.is_empty() %}
+        <p class="text-xs text-muted">{{ t.ccoll_none }}</p>
+        {% else %}
+        <div class="flex min-w-0 flex-wrap gap-2">
+          {% for chip in l.chips %}
+          <span class="folder-chip ccoll-chip">{{ chip.label }}<button type="submit" name="step" value="rm:{{ l.key }}:{{ r.id }}:{{ chip.item }}" aria-label="{{ t.ccoll_remove }}: {{ chip.label }}" title="{{ t.ccoll_remove }}">&times;</button></span>
+          {% endfor %}
+        </div>
+        {% endif %}
+        <div class="flex flex-wrap items-center gap-2">
+          <input class="field-input min-w-0 flex-1" id="q-{{ l.key }}-{{ r.id }}" name="q:{{ l.key }}:{{ r.id }}" type="search" value="{{ l.q }}" maxlength="100" placeholder="{{ l.search_label }}" data-search-input>
+          <button type="submit" name="step" value="search:{{ l.key }}:{{ r.id }}" class="btn btn-sm" data-search-button>{{ t.ccoll_search }}</button>
+        </div>
+        {% if let Some(results) = l.results %}
+        <div class="ccoll-results" role="region" aria-label="{{ l.results_heading }}" data-results="{{ l.key }}">
+          <p class="text-xs font-semibold text-muted">{{ l.results_heading }}</p>
+          {% if l.failed %}
+          <p class="text-xs text-danger" role="status">{{ t.ccoll_search_failed }}</p>
+          {% else if results.is_empty() %}
+          <p class="text-xs text-muted">{{ t.ccoll_no_results }}</p>
+          {% else %}
+          <ul class="source-list">
+            {% for res in results %}
+            <li class="source-row">
+              <span class="min-w-0 truncate text-sm">{{ res.label }}</span>
+              <input type="hidden" name="lbl:{{ l.key }}:{{ r.id }}:{{ res.item }}" value="{{ res.label }}">
+              <button type="submit" name="step" value="add:{{ l.key }}:{{ r.id }}:{{ res.item }}" class="btn btn-sm shrink-0" aria-label="{{ t.ccoll_add }}: {{ res.label }}">{{ t.ccoll_add }}</button>
+            </li>
+            {% endfor %}
+          </ul>
+          {% endif %}
+        </div>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+    {% endfor %}
+    {% let fl = r.filters %}
+    {% include "admin_home_filters.html" %}
+    <p class="int-hint px-4 sm:px-5">{{ t.home_filters_folder_help }}</p>
+  </div>
+  {% if r.preview_shown %}
+  <div class="ccoll-preview" role="region" aria-label="{{ t.home_preview_title }}" data-preview>
+    <p class="text-xs font-semibold text-muted">{{ t.home_preview_title }}</p>
+    {% if r.preview_late %}
+    <p class="text-xs text-muted" role="status">{{ t.home_preview_late }}</p>
+    {% else if r.preview.is_empty() %}
+    <p class="text-xs text-muted">{{ t.home_preview_empty }}</p>
+    {% else %}
+    <ol class="ccoll-titles">
+      {% for p in r.preview %}<li>{{ p.name }}{% if !p.detail.is_empty() %} <span class="text-muted">({{ p.detail }})</span>{% endif %}</li>{% endfor %}
+    </ol>
+    {% endif %}
+  </div>
+  {% endif %}
+</details>

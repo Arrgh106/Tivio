@@ -1116,6 +1116,44 @@
   .ccoll-titles {
     @apply list-decimal space-y-0.5 pl-5 text-sm;
   }
+  /* A folder's rows: indented cards inside the folder. */
+  .ccoll-rows {
+    @apply mx-4 mb-2 space-y-0 rounded-xl border border-line-soft sm:mx-5;
+  }
+  .ccoll-row + .ccoll-row {
+    @apply border-t border-line-soft;
+  }
+  .ccoll-logo-pick {
+    @apply flex flex-wrap items-center gap-2;
+  }
+  .ccoll-color-pick {
+    @apply h-9 w-12 shrink-0 cursor-pointer rounded-md border border-line bg-transparent p-0.5;
+  }
+  /* The tile preview as the apps show it: the color (an SVG fill, no style
+     attribute) behind the picture, fitted with a margin, or edge to edge
+     when it has the tile's aspect ratio (is-full); without a picture the
+     title. */
+  .ccoll-tile {
+    @apply relative grid place-items-center overflow-hidden rounded-xl bg-[#24262d] shadow-sm ring-1 ring-fg/10;
+  }
+  .ccoll-tile-landscape {
+    @apply aspect-video w-64;
+  }
+  .ccoll-tile-poster {
+    @apply aspect-[2/3] w-32;
+  }
+  .ccoll-tile-bg {
+    @apply absolute inset-0 size-full;
+  }
+  .ccoll-tile-img {
+    @apply relative max-h-[70%] max-w-[80%] object-contain;
+  }
+  .ccoll-tile.is-full .ccoll-tile-img {
+    @apply absolute inset-0 size-full max-h-none max-w-none object-cover;
+  }
+  .ccoll-tile-title {
+    @apply relative px-3 text-center text-sm font-semibold text-white;
+  }
   /* Root's page "Startseite": the filter part of a card, the genre grid
      (a choice per genre), and the titles of the tab "Ohne Freigabe" with
      their rating form. */

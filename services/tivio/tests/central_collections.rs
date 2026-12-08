@@ -447,6 +447,80 @@ async fn inactive_collection_not_in_manifest() {
     clear(&s.pool).await;
 }
 
+/// A row of an inactive collection (switched off, or outside its window)
+/// serves nothing, nor does any row while "Infos liefern" is off; TMDB is
+/// not asked.
+#[tokio::test]
+async fn collrow_of_inactive_collection_is_empty() {
+    let _lock = LOCK.lock().await;
+    let tmdb = MockServer::start().await;
+    mount_folder_tmdb(&tmdb).await;
+    let Some(s) = setup("collrow_of_inactive_collection_is_empty", &tmdb).await else {
+        return;
+    };
+    let now = today();
+    let around = |days: i64| {
+        let day = now.checked_add(jiff::Span::new().days(days)).unwrap();
+        mmdd(day)
+    };
+    let row_of = |folder: uuid::Uuid| {
+        let pool = s.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, uuid::Uuid>(
+                "SELECT id FROM tivio.central_collection_rows WHERE folder_id = $1",
+            )
+            .bind(folder)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let always = collection(&s.pool, "Immer", None, json!({}), &["tt7000500"], &[]).await;
+    let later = collection(
+        &s.pool,
+        "Spaeter",
+        Some((around(100), around(110))),
+        json!({}),
+        &["tt7000500"],
+        &[],
+    )
+    .await;
+    let off = collection(&s.pool, "Aus", None, json!({}), &["tt7000500"], &[]).await;
+    sqlx::query("UPDATE tivio.central_collections SET enabled = false WHERE title = 'Aus'")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let (always, later, off) = (row_of(always).await, row_of(later).await, row_of(off).await);
+    let empty = json!({"metas": []});
+    let asked = tmdb.received_requests().await.unwrap().len();
+    for row in [later, off] {
+        let (status, body) = get(
+            &s.app,
+            catalog_uri(&s, "movie", &format!("tivio-collrow-{row}")),
+        )
+        .await;
+        assert_eq!((status, &body), (StatusCode::OK, &empty), "{row}");
+    }
+    assert_eq!(tmdb.received_requests().await.unwrap().len(), asked);
+    // The active one serves (its included title first) ...
+    let (_, page) = get(
+        &s.app,
+        catalog_uri(&s, "movie", &format!("tivio-collrow-{always}")),
+    )
+    .await;
+    assert_eq!(ids_of(&page)[0], "tt7000500");
+    // ... but not while "Infos liefern" is off.
+    set_switch(&s.pool, tivio::tivio_settings::SERVE_SERIES_META, false).await;
+    let (status, body) = get(
+        &s.app,
+        catalog_uri(&s, "movie", &format!("tivio-collrow-{always}")),
+    )
+    .await;
+    assert_eq!((status, body), (StatusCode::OK, empty));
+    set_switch(&s.pool, tivio::tivio_settings::SERVE_SERIES_META, true).await;
+    clear(&s.pool).await;
+}
+
 /// Discover pages 1..=5 (ids 7000001..7000100) and the lookups of the
 /// included titles: `find` for `tt7000500`, `details` for `7000003`.
 async fn mount_folder_tmdb(tmdb: &MockServer) {

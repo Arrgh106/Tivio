@@ -88,7 +88,8 @@ async fn write_static_preview() {
         .replace("data-builtin=\"false\">", "data-builtin=\"false\" open>");
     std::fs::write(dir.join("reihen.html"), local(&html)).unwrap();
 
-    // A collection with a folder, open.
+    // "Streamingdienste" as its own home page: a Netflix folder (landscape
+    // tile in Netflix red with the TMDB logo) with two rows, open.
     sqlx::query("DELETE FROM tivio.central_collections")
         .execute(&ctx.pool)
         .await
@@ -96,14 +97,15 @@ async fn write_static_preview() {
     post(
         &ctx,
         COLLECTIONS,
-        &[("step", "addcoll"), ("newc_title", "Weihnachten")],
+        &[("step", "addcoll"), ("newc_title", "Streamingdienste")],
     )
     .await;
-    let coll: Uuid =
-        sqlx::query_scalar("SELECT id FROM tivio.central_collections WHERE title = 'Weihnachten'")
-            .fetch_one(&ctx.pool)
-            .await
-            .unwrap();
+    let coll: Uuid = sqlx::query_scalar(
+        "SELECT id FROM tivio.central_collections WHERE title = 'Streamingdienste'",
+    )
+    .fetch_one(&ctx.pool)
+    .await
+    .unwrap();
     let (step, title, kind) = (
         format!("addfolder:{coll}"),
         format!("newf_title:{coll}"),
@@ -112,11 +114,7 @@ async fn write_static_preview() {
     post(
         &ctx,
         COLLECTIONS,
-        &[
-            ("step", &step),
-            (&title, "Filme zum Fest"),
-            (&kind, "movie"),
-        ],
+        &[("step", &step), (&title, "Netflix"), (&kind, "movie")],
     )
     .await;
     let folder: Uuid = sqlx::query_scalar(
@@ -126,6 +124,47 @@ async fn write_static_preview() {
     .fetch_one(&ctx.pool)
     .await
     .unwrap();
+    let first: Uuid =
+        sqlx::query_scalar("SELECT id FROM tivio.central_collection_rows WHERE folder_id = $1")
+            .bind(folder)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+    let (step, title, kind) = (
+        format!("addrow:{folder}"),
+        format!("newr_title:{folder}"),
+        format!("newr_kind:{folder}"),
+    );
+    post(
+        &ctx,
+        COLLECTIONS,
+        &[("step", &step), (&title, "Serien"), (&kind, "series")],
+    )
+    .await;
+    let names = [
+        ("coll", coll.to_string()),
+        (&*format!("ctitle:{coll}"), "Streamingdienste".to_owned()),
+        (&*format!("con:{coll}"), "1".to_owned()),
+        (&*format!("cview:{coll}"), "HOME".to_owned()),
+        ("folder", folder.to_string()),
+        (&*format!("ftitle:{folder}"), "Netflix".to_owned()),
+        (
+            &*format!("fcover:{folder}"),
+            "https://image.tmdb.org/t/p/original/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg".to_owned(),
+        ),
+        (&*format!("fshape:{folder}"), "LANDSCAPE".to_owned()),
+        (&*format!("fcolor:{folder}"), "#E50914".to_owned()),
+        ("row", first.to_string()),
+        (&*format!("rtitle:{first}"), "Filme".to_owned()),
+    ]
+    .into_iter()
+    .map(|(n, v)| (n.to_owned(), v))
+    .collect::<Vec<(String, String)>>();
+    let fields: Vec<(&str, &str)> = names
+        .iter()
+        .map(|(n, v)| (n.as_str(), v.as_str()))
+        .collect();
+    post(&ctx, COLLECTIONS, &fields).await;
     let html = ctx.page_at(&format!("{COLLECTIONS}?offen={folder}")).await;
     std::fs::write(dir.join("sammlungen.html"), local(&html)).unwrap();
 

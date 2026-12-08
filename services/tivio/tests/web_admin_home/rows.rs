@@ -19,7 +19,7 @@ use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, SourceType
 use tivio::session::{self, SessionData, Tokens};
 use tivio::{UserId, web};
 use tower::ServiceExt;
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const PAGE: &str = "/manage/verwaltung/startseite";
@@ -41,16 +41,9 @@ async fn tmdb_server() -> MockServer {
             ]})))
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .and(path(format!("/3/watch/providers/{kind}")))
-            .and(query_param("watch_region", "DE"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
-                {"provider_id": 8, "provider_name": "Netflix", "display_priority": 1},
-                {"provider_id": 337, "provider_name": "Disney Plus", "display_priority": 2}
-            ]})))
-            .mount(&server)
-            .await;
     }
+    // The provider lists (cached process-wide: the same in every module).
+    crate::collections::mount_providers(&server).await;
     // The age-rating systems (cached process-wide like the genres: the same
     // lists for every module).
     Mock::given(method("GET"))
