@@ -90,6 +90,13 @@ code from the container log, see
 `TIVIO_BOOTSTRAP_ADMIN_EMAIL` no longer exists and is ignored; remove it
 from the container settings.
 
+The tile pictures Tivio makes for collection folders from a logo (see
+[Collections](/Tivio/guides/administration/#collections)) are kept in
+`/config/tivio/tiles`. The container sets this itself
+(`TIVIO_TILE_CACHE_DIR`, not a setting of this page); the folder is a cache:
+deleting it is harmless, Tivio draws the pictures again when the apps ask
+for them.
+
 Only Root sources may reach private (LAN) addresses. The container has no
 setting that lifts this for all accounts, see
 [Which addresses Tivio may reach](/Tivio/guides/sources/#which-addresses-tivio-may-reach).

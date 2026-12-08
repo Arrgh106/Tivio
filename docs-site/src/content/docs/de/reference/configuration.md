@@ -95,6 +95,13 @@ Einrichtungscode aus dem Container-Log eingerichtet, siehe
 frühere `TIVIO_BOOTSTRAP_ADMIN_EMAIL` gibt es nicht mehr und wird ignoriert;
 entferne es aus den Container-Einstellungen.
 
+Die Kachelbilder, die Tivio für Sammlungsordner aus einem Logo erzeugt
+(siehe [Sammlungen](/Tivio/de/guides/administration/#sammlungen)), liegen in
+`/config/tivio/tiles`. Das setzt der Container selbst
+(`TIVIO_TILE_CACHE_DIR`, keine Einstellung dieser Seite); der Ordner ist ein
+Zwischenspeicher: Löschen schadet nicht, Tivio zeichnet die Bilder neu, wenn
+die Apps sie abrufen.
+
 Nur Root-Quellen dürfen private Adressen (LAN) erreichen. Der Container hat
 keine Einstellung, die das für alle Konten aufhebt, siehe
 [Welche Adressen Tivio erreichen darf](/Tivio/de/guides/sources/#welche-adressen-tivio-erreichen-darf).

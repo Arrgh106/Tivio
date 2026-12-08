@@ -318,6 +318,15 @@ Fields:
   `backdropImageUrl` only when Root set a picture.
 - **Folder:** `coverImageUrl` (an absolute https address), `tileColor`
   (`#RRGGBB`, no transparency) and `tileShape` (`POSTER` or `LANDSCAPE`).
+  When Root picked a logo, `coverImageUrl` is a **tile picture Tivio
+  makes**: `<backend_url>/tiles/<folder uuid>-<hash>.png`, a PNG in the
+  tile's aspect ratio (1280×720 for `LANDSCAPE`, 600×900 for `POSTER`, the
+  logo centred on the tile colour). The app shows it **edge to edge**, like
+  every picture of the tile's aspect ratio; no change is needed. The
+  address changes whenever logo, colour or shape change (it is cached for a
+  year, `immutable`), needs no sign-in, and answers `404` for an outdated
+  address; if the picture cannot be made the app shows the title as for
+  any picture that fails to load.
   `coverImageUrl` and `tileColor` are **omitted** when Root set none, never
   `null`; without a picture the app shows the title, without a color the
   neutral tile. `tileShape` is always present (default `POSTER`).

@@ -329,7 +329,17 @@ Felder:
   Sammlung ein. `backdropImageUrl` nur, wenn Root ein Bild gesetzt hat.
 - **Ordner:** `coverImageUrl` (absolute https-Adresse), `tileColor`
   (`#RRGGBB`, keine Transparenz) und `tileShape` (`POSTER` oder
-  `LANDSCAPE`). `coverImageUrl` und `tileColor` **fehlen**, wenn Root nichts
+  `LANDSCAPE`). Hat Root ein Logo gewählt, ist `coverImageUrl` ein
+  **Kachelbild, das Tivio erzeugt**:
+  `<backend_url>/tiles/<Ordner-UUID>-<Hash>.png`, ein PNG im
+  Seitenverhältnis der Kachel (1280×720 bei `LANDSCAPE`, 600×900 bei
+  `POSTER`, das Logo mittig auf der Kachelfarbe). Die App zeigt es
+  **randlos**, wie jedes Bild im Seitenverhältnis der Kachel; eine Änderung
+  der App ist nicht nötig. Die Adresse ändert sich mit Logo, Farbe oder Form
+  (sie wird ein Jahr zwischengespeichert, `immutable`), braucht keine
+  Anmeldung und antwortet bei einer veralteten Adresse `404`; lässt sich das
+  Bild nicht erzeugen, zeigt die App wie bei jedem nicht ladbaren Bild den
+  Titel. `coverImageUrl` und `tileColor` **fehlen**, wenn Root nichts
   gesetzt hat, nie `null`; ohne Bild zeigt die App den Titel, ohne Farbe die
   neutrale Kachel. `tileShape` ist immer da (Standard `POSTER`).
 - **`sources`:** **ein Eintrag pro Reihe** des Ordners, in Roots Reihenfolge.

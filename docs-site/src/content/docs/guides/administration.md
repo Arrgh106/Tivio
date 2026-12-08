@@ -598,15 +598,35 @@ in the apps as a collection with folders on the home screen - only while
 - **View in the apps:** **Grid** - the folders open as a grid, as before - or
   **Own home page** - every folder opens as its own home screen with its
   rows, for example a streaming service.
-- **Folder tile:** every folder has a tile. **Name**; **Tile picture
-  (address)**, a full `https://` address (without a picture the app shows the
-  title); **Provider logo** - **Choose a logo …** lists the streaming services'
-  logos in the configured country (TMDB) and fills the address; if TMDB does
-  not answer, the address can still be typed. **Tile shape**: portrait (2:3)
-  or landscape (16:9). **Tile colour** as `#RRGGBB` with a color picker
-  (**No color** gives the neutral tile) - useful for dark logos. The **tile
-  preview** shows the tile as the apps do: the logo centred on the color; a
-  picture that already has the tile's aspect ratio edge to edge.
+- **Folder tile:** every folder has a tile with a **Name**, a **Tile
+  shape** - portrait (2:3) or landscape (16:9) - and a **Tile picture**,
+  which comes one of three ways:
+  - **Choose a logo** (the default): Tivio makes the tile picture itself -
+    the logo centred on the tile colour, in the tile's aspect ratio, so the
+    tile is always filled edge to edge. The logos come from TMDB: the
+    wordmarks of the TV networks first, the app icons of the streaming
+    services as a fallback. Without a search term the grid shows the
+    streaming services of the configured country A–Z, each with the
+    wordmark of the network of the same name when there is one; the
+    **search field** finds networks and services by name (as you type; A–Z,
+    networks first, with their country). Without JavaScript the **Search**
+    button saves the page and shows the hits as choices.
+  - **Own picture address:** a finished picture as a full `https://`
+    address, ideally in the tile's aspect ratio.
+  - **None:** the app shows the title.
+
+  **Tile colour** as `#RRGGBB` with a color picker; **No color** lets Tivio
+  choose dark or light grey to suit the logo. Choosing a logo suggests the
+  **brand colour** of well-known services (for example Netflix black,
+  Disney+ dark blue, ZDF orange) when the field is empty or still holds the
+  last suggestion; a colour you typed is never replaced. The **tile preview**
+  shows the real picture - the saved one, or for unsaved changes one drawn
+  just for the preview.
+
+  The logos are trademarks of their providers. Tivio does not ship them: it
+  loads them from TMDB when it draws a picture and keeps the finished
+  pictures in `/config/tivio/tiles`. If TMDB cannot deliver a logo, the
+  apps show the folder's title until it can.
 - **Rows of a folder:** a folder holds up to 20 rows, which the app shows one
   below the other. A row has its own **Title** (shown in the app), one
   source, optional filters and can be **moved up or down** and **deleted**.

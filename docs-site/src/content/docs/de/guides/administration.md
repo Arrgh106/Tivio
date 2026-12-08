@@ -644,16 +644,36 @@ an ist, und nur in ihrem Zeitraum (ohne Zeitraum: immer).
 - **Ansicht in den Apps:** **Raster** – die Ordner öffnen sich wie bisher als
   Raster – oder **Eigene Startseite** – jeder Ordner öffnet sich als eigene
   Startseite mit seinen Reihen, zum Beispiel ein Streamingdienst.
-- **Kachel des Ordners:** Jeder Ordner hat eine Kachel. **Name**;
-  **Kachelbild (Adresse)**, eine vollständige `https://`-Adresse (ohne Bild
-  zeigt die App den Titel); **Anbieterlogo** – **Logo wählen …** listet die
-  Logos der Streamingdienste im eingestellten Land (TMDB) und füllt die
-  Adresse; antwortet TMDB nicht, lässt sich die Adresse trotzdem eintragen.
-  **Kachelform**: Hochformat (2:3) oder Querformat (16:9). **Kachelfarbe** als
-  `#RRGGBB` mit Farbwähler (**Keine Farbe** ergibt die neutrale Kachel) –
-  nützlich bei dunklen Logos. Die **Vorschau der Kachel** zeigt sie so, wie
-  die Apps es tun: das Logo mittig auf der Farbe; ein Bild, das schon das
-  Seitenverhältnis der Kachel hat, randlos.
+- **Kachel des Ordners:** Jeder Ordner hat eine Kachel mit **Name**,
+  **Kachelform** – Hochformat (2:3) oder Querformat (16:9) – und einem
+  **Kachelbild**, das auf einem von drei Wegen entsteht:
+  - **Logo wählen** (Standard): Tivio erzeugt das Kachelbild selbst – das
+    Logo mittig auf der Kachelfarbe, im Seitenverhältnis der Kachel, so dass
+    die Kachel immer randlos gefüllt ist. Die Logos kommen von TMDB: zuerst
+    die Schriftzüge der TV-Netzwerke, als Rückfall die App-Symbole der
+    Streamingdienste. Ohne Suchbegriff zeigt das Raster die Streamingdienste
+    des eingestellten Landes A–Z, jeweils mit dem Schriftzug des
+    gleichnamigen Netzwerks, wenn es einen gibt; das **Suchfeld** findet
+    Netzwerke und Dienste nach Namen (schon beim Tippen; A–Z, Netzwerke
+    zuerst, mit ihrem Land). Ohne JavaScript speichert der Knopf **Suchen**
+    die Seite und zeigt die Treffer zur Auswahl.
+  - **Eigene Bildadresse:** ein fertiges Bild als vollständige
+    `https://`-Adresse, am besten im Seitenverhältnis der Kachel.
+  - **Keins:** Die App zeigt den Titel.
+
+  **Kachelfarbe** als `#RRGGBB` mit Farbwähler; mit **Keine Farbe** wählt
+  Tivio passend zum Logo dunkles oder helles Grau. Beim Wählen eines Logos
+  schlägt Tivio die **Markenfarbe** bekannter Dienste vor (zum Beispiel
+  Netflix Schwarz, Disney+ Dunkelblau, ZDF Orange), wenn das Feld leer ist
+  oder noch den letzten Vorschlag enthält; eine selbst eingetragene Farbe
+  wird nie ersetzt. Die **Vorschau der Kachel** zeigt das echte Bild – das
+  gespeicherte oder, bei ungespeicherten Änderungen, eines, das nur für die
+  Vorschau gezeichnet wird.
+
+  Die Logos sind Marken der jeweiligen Anbieter. Tivio liefert sie nicht mit:
+  Es lädt sie beim Zeichnen bei TMDB und legt die fertigen Bilder in
+  `/config/tivio/tiles` ab. Kann TMDB ein Logo nicht liefern, zeigen die
+  Apps bis dahin den Titel des Ordners.
 - **Reihen eines Ordners:** Ein Ordner hat bis zu 20 Reihen, die die App
   untereinander zeigt. Eine Reihe hat einen eigenen **Titel** (so steht sie in
   der App), eine Quelle, optional Filter und lässt sich nach oben oder unten
