@@ -231,6 +231,31 @@ item, which every profile had to maintain on its own.
   into existing profiles only once Root changes it. New profiles and new
   devices get the current defaults.
 
+### Country and language
+
+The first card on the **Settings** tab sets the server's **country** and
+**content language** (default Germany and `de-DE`). You pick both from TMDB's
+lists; when TMDB cannot be reached, a short fixed choice with a note is shown.
+
+- **Country** decides TMDB's streaming providers and a movie's release
+  status (this country's release dates first, then the USA, then any) and the
+  **age rating**: Tivio takes the ratings of this country from TMDB and
+  orders them by the sequence TMDB gives for the country (the ladder).
+  Placeholders such as `NR`, `Unrated`, `Not Rated` or `Exempt` never count as
+  a rating. A title that has a real rating and also an "Unrated" or `NR`
+  release counts by its real rating. Tivio asks Wikidata (FSK) only for
+  Germany.
+- **Content language** is the language of TMDB's titles and descriptions
+  where the app sends none and no TMDB language standard is set. An app that
+  sends its own language keeps it.
+
+**When the country changes**, Tivio clears the affected caches (ratings,
+release status, providers). Filters and manual ratings of another country stay
+stored but no longer apply: they hide titles, and the card shows a warning.
+Outside Germany, mixed rows (movies and series) hide series under a limit,
+because the series' ladder differs. If the database cannot be read briefly,
+the server uses Germany and `de-DE` for that moment.
+
 ### Trakt (lists)
 
 The **Trakt (lists)** card on **Access** holds the **client ID** of your own
@@ -416,7 +441,8 @@ without JavaScript:
 - **Rows:** the rows of the home screen.
 - **Collections:** seasonal collections with folders.
 - **Without rating:** titles whose age rating Tivio does not know (see
-  [Age rating](#age-rating-fsk)).
+  [Age rating](#age-rating-fsk)); this means the rating of the configured
+  country.
 
 ### Rows
 
@@ -490,11 +516,12 @@ with a message and keeps what you typed.
 
 - **Release** (movies only): **Any** (including future titles), **Already
   released** (digital, Blu-ray/DVD or TV), **Released or in cinemas** and
-  **Cinema only**. Tivio reads TMDB's release dates for Germany first, then
-  the US if Germany has none, then any country. A cinema release more than
+  **Cinema only**. Tivio reads TMDB's release dates for the configured country
+  (default Germany) first, then the US if it has none, then any country. A cinema release more than
   365 days ago with no other release counts as released, no longer as "in
   cinemas".
-- **Highest age rating:** FSK 0, 6, 12, 16 or 18; see
+- **Highest age rating:** the rating of the configured country (in Germany
+  FSK 0, 6, 12, 16 or 18); see
   [Age rating](#age-rating-fsk). Titles without a known rating are hidden.
 - **Minimum rating** (0-10, TMDB) and **minimum votes**.
 - **Release year from / to.**
@@ -529,18 +556,23 @@ after at most 10 seconds and then asks you to try again.
 
 ### Age rating (FSK)
 
+The rating follows the configured [country](#country-and-language); FSK
+applies to Germany only, elsewhere the ratings of that country (such as MPA in
+the USA).
+
 The **Highest age rating** filter needs a known rating for every title.
 Tivio takes the first one it finds in this order:
 
 1. Root's own entry (tab **Without rating**),
-2. the German rating from TMDB,
-3. the rating from Wikidata (only through the title's IMDb identifier).
+2. the rating of the configured country from TMDB (in Germany the FSK),
+3. Germany only: the rating from Wikidata (only through the title's IMDb
+   identifier).
 
 A title with no known rating counts as "unknown" and is hidden by this
 filter; when in doubt a child rather sees too little. The **Without rating**
 tab (with a count on the tab) lists the titles most recently hidden for that
-reason, with poster, name and year. There you choose FSK 0, 6, 12, 16 or 18
-per title; the entry applies at once in all rows and folders. A TMDB search
+reason, with poster, name and year. There you choose a rating from the country's ladder (in Germany FSK 0, 6, 12,
+16 or 18) per title; the entry applies at once in all rows and folders. A TMDB search
 (movies or series) lets you rate any title, and your entries (up to 100) can
 be changed or removed with **Reset**. The list of unrated titles is kept in
 memory and only refills after a restart once the filtered rows are rebuilt.

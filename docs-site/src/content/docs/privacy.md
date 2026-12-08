@@ -73,7 +73,7 @@ software typically processes
 
 Depending on your setup, your server fetches information from TMDB and
 TheTVDB, subtitles through OpenSubtitles, lists from MDBList, Trakt and TMDB
-for the home screen, and age ratings from Wikidata (sending identifiers of titles and
+for the home screen, and age ratings from Wikidata (Germany only; the countries' certification lists come from TMDB, no user data; sending identifiers of titles and
 the addresses of the lists you enter, no user data); the apps load images and subtitle files directly from these
 services. Users may optionally link services such as Trakt themselves. Which
 of this applies to your server, how long you keep data and backups, and

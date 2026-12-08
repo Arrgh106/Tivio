@@ -246,6 +246,35 @@ jedes Profil einzeln pflegen musste.
   einen Wert oder Schlüssel ändert, schreibt Tivio ihn in bestehende Profile.
   Neue Profile und neue Geräte bekommen die aktuellen Standards.
 
+### Land und Sprache
+
+Die erste Karte auf dem Reiter **Einstellungen** legt das **Land** und die
+**Inhaltssprache** des Servers fest (Vorgabe Deutschland und `de-DE`). Beide
+wählst du aus den Listen von TMDB; ist TMDB nicht erreichbar, gibt es eine
+kurze feste Auswahl mit Hinweis.
+
+- **Land** bestimmt bei TMDB die Streaming-Anbieter und den
+  Erscheinungsstatus eines Films (erst die Erscheinungsdaten dieses Landes,
+  dann die der USA, sonst irgendeines) sowie die **Altersfreigabe**: Tivio
+  nimmt die Freigaben dieses Landes aus TMDB und ordnet sie nach der Reihenfolge,
+  die TMDB für das Land angibt (die Leiter). Platzhalter wie `NR`,
+  `Unrated`, `Not Rated` oder `Exempt` zählen nie als Freigabe. Hat ein Titel
+  neben einer echten Freigabe auch eine Veröffentlichung „Unrated“ oder
+  `NR`, gilt seine echte Freigabe. Wikidata fragt Tivio nur für Deutschland
+  (FSK) ab.
+- **Inhaltssprache** ist die Sprache der Titel und Beschreibungen von TMDB, wo
+  die App keine eigene Sprache mitschickt und kein TMDB-Sprachstandard
+  gesetzt ist. Schickt eine App ihre Sprache mit, bleibt es dabei.
+
+**Beim Wechsel des Landes** leert Tivio die betroffenen Zwischenspeicher
+(Freigaben, Erscheinungsstatus, Anbieter). Filter und von Hand eingetragene
+Freigaben eines anderen Landes bleiben gespeichert, gelten aber nicht mehr:
+sie blenden Titel aus, und die Karte zeigt eine Warnung. Gemischte Reihen
+(Filme und Serien) blenden außerhalb Deutschlands Serien unter einer
+Höchstgrenze aus, weil die Leiter der Serien eine andere ist. Ist die
+Datenbank kurz nicht lesbar, nimmt der Server für diesen Moment Deutschland
+und `de-DE`.
+
 ### Trakt (Listen)
 
 Die Karte **Trakt (Listen)** auf **Zugänge** trägt die **Client-ID** einer
@@ -447,7 +476,8 @@ JavaScript bedienbar:
 - **Reihen:** die Reihen der Startseite.
 - **Sammlungen:** saisonale Sammlungen mit Ordnern.
 - **Ohne Freigabe:** Titel, deren Altersfreigabe Tivio nicht kennt (siehe
-  [Altersfreigabe](#altersfreigabe-fsk)).
+  [Altersfreigabe](#altersfreigabe-fsk)); gemeint ist die Freigabe des
+  eingestellten Landes.
 
 ### Reihen
 
@@ -525,10 +555,12 @@ behält deine Eingabe.
 - **Erscheinen** (nur Filme): **Egal** (auch künftige Titel), **Schon
   erschienen** (digital, Blu-ray/DVD oder TV), **Erschienen oder im Kino**
   und **Nur im Kino**. Tivio liest TMDBs Erscheinungsdaten zuerst für
-  Deutschland, fehlen sie dort für die USA, sonst für irgendein Land. Ein
+  das eingestellte Land (Vorgabe Deutschland), fehlen sie dort für die USA,
+  sonst für irgendein Land. Ein
   Kinostart, der länger als 365 Tage zurückliegt und zu dem es keine andere
   Veröffentlichung gibt, gilt als erschienen, nicht mehr als „im Kino“.
-- **Höchste Altersfreigabe:** FSK 0, 6, 12, 16 oder 18; siehe
+- **Höchste Altersfreigabe:** die Freigabe des eingestellten Landes (in
+  Deutschland FSK 0, 6, 12, 16 oder 18); siehe
   [Altersfreigabe](#altersfreigabe-fsk). Titel ohne bekannte Freigabe werden
   ausgeblendet.
 - **Mindestbewertung** (0–10, TMDB) und **Mindestzahl Stimmen**.
@@ -566,18 +598,24 @@ dahin da ist, und bittet dann, es gleich noch einmal zu versuchen.
 
 ### Altersfreigabe (FSK)
 
+Die Freigabe richtet sich nach dem eingestellten [Land](#land-und-sprache);
+FSK gilt nur für Deutschland, anderswo die Freigaben dieses Landes (etwa
+MPA in den USA).
+
 Der Filter **Höchste Altersfreigabe** braucht zu jedem Titel eine bekannte
 Freigabe. Tivio nimmt in dieser Reihenfolge die erste, die es findet:
 
 1. Roots eigene Eintragung (Reiter **Ohne Freigabe**),
-2. die deutsche Freigabe aus TMDB,
-3. die Freigabe aus Wikidata (nur über die IMDb-Kennung des Titels).
+2. die Freigabe des eingestellten Landes aus TMDB (in Deutschland die FSK),
+3. nur in Deutschland: die Freigabe aus Wikidata (nur über die IMDb-Kennung
+   des Titels).
 
 Ohne bekannte Freigabe gilt ein Titel als „unbekannt“ und wird bei diesem
 Filter ausgeblendet; im Zweifel sieht ein Kind also lieber zu wenig. Der
 Reiter **Ohne Freigabe** (mit Zahl am Reiter) listet die Titel, die zuletzt
 deshalb ausgeblendet wurden, mit Poster, Name und Jahr. Dort wählst du je
-Titel FSK 0, 6, 12, 16 oder 18; die Eintragung gilt sofort in allen Reihen
+Titel eine Freigabe der Leiter des Landes (in Deutschland FSK 0, 6, 12, 16
+oder 18); die Eintragung gilt sofort in allen Reihen
 und Ordnern. Du kannst auch über eine TMDB-Suche (Filme oder Serien) die
 Freigabe eines beliebigen Titels eintragen, und deine Eintragungen (bis zu
 100) lassen sich ändern oder mit **Zurücksetzen** entfernen. Die Liste der

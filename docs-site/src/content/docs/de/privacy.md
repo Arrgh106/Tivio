@@ -73,7 +73,7 @@ Die Software verarbeitet typischerweise
 
 Je nach deiner Einrichtung fragt dein Server Informationen bei TMDB und
 TheTVDB, Untertitel über OpenSubtitles, Listen von MDBList, Trakt und TMDB
-für die Startseite und Altersfreigaben bei Wikidata ab (übermittelt werden Kennungen
+für die Startseite und Altersfreigaben bei Wikidata ab (nur für Deutschland; die Freigabelisten der Länder kommen von TMDB, ohne Nutzerdaten; übermittelt werden Kennungen
 von Titeln und die Adressen der Listen, die du einträgst, keine
 Nutzerdaten); Bilder und Untertiteldateien laden die Apps
 direkt bei diesen Diensten. Optional verknüpfen Nutzer selbst Dienste wie
