@@ -125,13 +125,13 @@ pub async fn facts(state: &AppState, kind: Kind, tmdb: u64) -> Result<Facts, Tmd
     let id = db_id(tmdb).ok_or(TmdbError::NotFound)?;
     let today = crate::central_collections::today(state);
     let country = crate::locale::country(state).await;
-    if let Some((Some(facts), true)) = load_tmdb(&state.db, kind, id, today, &country).await {
+    if let Some((Some(facts), true)) = load_tmdb(state, kind, id, today, &country).await {
         return Ok(facts);
     }
     let _flight =
         crate::flight::single_flight(format!("title-facts:{}:{tmdb}", kind.as_stremio())).await;
     // The request we waited for may have stored them.
-    let stored = load_tmdb(&state.db, kind, id, today, &country).await;
+    let stored = load_tmdb(state, kind, id, today, &country).await;
     if let Some((Some(facts), true)) = &stored {
         return Ok(facts.clone());
     }
@@ -187,13 +187,13 @@ async fn load_row(db: &PgPool, kind: Kind, id: i64) -> Option<Row> {
 /// stored before migration 39 lack the ratings of other countries than
 /// Germany: outside Germany they are never fresh.
 async fn load_tmdb(
-    db: &PgPool,
+    state: &AppState,
     kind: Kind,
     id: i64,
     today: Date,
     country: &str,
 ) -> Option<(Option<Facts>, bool)> {
-    let row = load_row(db, kind, id).await?;
+    let row = load_row(&state.db, kind, id).await?;
     let tmdb = row
         .facts
         .get("tmdb")
@@ -205,8 +205,22 @@ async fn load_tmdb(
         .and_then(|e| e.fsk);
     let fresh = match &tmdb {
         Some(facts) if country != GERMANY && facts.certifications.is_none() => false,
-        Some(facts) if settled(kind, facts, wikidata_fsk, today, country) => row.fresh,
-        Some(_) => row.fresh_unsettled,
+        Some(facts) => {
+            // Placeholders of the country's list (best effort: the fixed
+            // names still count when the list is unknown).
+            let no_ratings = if country == GERMANY {
+                Vec::new()
+            } else {
+                certifications::no_ratings(state, kind, country)
+                    .await
+                    .unwrap_or_default()
+            };
+            if settled(kind, facts, wikidata_fsk, today, country, &no_ratings) {
+                row.fresh
+            } else {
+                row.fresh_unsettled
+            }
+        }
         None => false,
     };
     Some((tmdb, fresh))
@@ -222,6 +236,7 @@ pub fn settled(
     wikidata_fsk: Option<u8>,
     today: Date,
     country: &str,
+    no_ratings: &[String],
 ) -> bool {
     let rated = if country == GERMANY {
         facts.fsk_de.is_some() || wikidata_fsk.is_some()
@@ -230,7 +245,10 @@ pub fn settled(
             .certifications
             .as_ref()
             .and_then(|c| c.get(country))
-            .is_some_and(|c| !c.is_empty())
+            .is_some_and(|c| {
+                c.iter()
+                    .any(|c| !certifications::is_placeholder(c, "") && !no_ratings.contains(c))
+            })
     };
     if !rated {
         return false;

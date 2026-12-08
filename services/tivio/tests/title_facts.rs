@@ -431,24 +431,82 @@ async fn settled_facts_last_30_days_unsettled_3() {
 }
 
 #[test]
+fn settled_outside_germany_ignores_placeholders() {
+    let with_certs = |certs: &[&str]| Facts {
+        certifications: Some(
+            [(
+                "US".to_owned(),
+                certs.iter().map(|c| (*c).to_owned()).collect(),
+            )]
+            .into(),
+        ),
+        ..with(&[("US", 3, "2000-01-01"), ("US", 5, "2000-06-01")])
+    };
+    let no = ["E".to_owned()];
+    assert!(settled(
+        Kind::Movie,
+        &with_certs(&["PG"]),
+        None,
+        TODAY,
+        "US",
+        &[]
+    ));
+    assert!(!settled(
+        Kind::Movie,
+        &with_certs(&["NR"]),
+        None,
+        TODAY,
+        "US",
+        &[]
+    ));
+    assert!(!settled(
+        Kind::Movie,
+        &with_certs(&["Unrated", ""]),
+        None,
+        TODAY,
+        "US",
+        &[]
+    ));
+    assert!(!settled(
+        Kind::Movie,
+        &with_certs(&["E"]),
+        None,
+        TODAY,
+        "US",
+        &no
+    ));
+    assert!(settled(
+        Kind::Movie,
+        &with_certs(&["NR", "R"]),
+        None,
+        TODAY,
+        "US",
+        &no
+    ));
+}
+
+#[test]
 fn settled_needs_a_rating_and_an_old_release() {
     let old = with(&[("DE", 3, "2000-01-01"), ("DE", 5, "2000-06-01")]);
     let rated = Facts {
         fsk_de: Some(12),
         ..old.clone()
     };
-    assert!(settled(Kind::Movie, &rated, None, TODAY, "DE"));
+    assert!(settled(Kind::Movie, &rated, None, TODAY, "DE", &[]));
     assert!(
-        settled(Kind::Movie, &old, Some(16), TODAY, "DE"),
+        settled(Kind::Movie, &old, Some(16), TODAY, "DE", &[]),
         "Wikidata's rating"
     );
-    assert!(!settled(Kind::Movie, &old, None, TODAY, "DE"), "no rating");
+    assert!(
+        !settled(Kind::Movie, &old, None, TODAY, "DE", &[]),
+        "no rating"
+    );
     let recent = Facts {
         fsk_de: Some(12),
         ..with(&[("DE", 3, "2026-05-01"), ("DE", 4, "2026-10-01")])
     };
     assert!(
-        !settled(Kind::Movie, &recent, None, TODAY, "DE"),
+        !settled(Kind::Movie, &recent, None, TODAY, "DE", &[]),
         "released lately"
     );
     let cinema = Facts {
@@ -456,15 +514,22 @@ fn settled_needs_a_rating_and_an_old_release() {
         ..with(&[("DE", 3, "2026-11-01")])
     };
     assert!(
-        !settled(Kind::Movie, &cinema, None, TODAY, "DE"),
+        !settled(Kind::Movie, &cinema, None, TODAY, "DE", &[]),
         "not released"
     );
     let series = Facts {
         fsk_de: Some(12),
         ..Facts::default()
     };
-    assert!(settled(Kind::Series, &series, None, TODAY, "DE"));
-    assert!(!settled(Kind::Series, &Facts::default(), None, TODAY, "DE"));
+    assert!(settled(Kind::Series, &series, None, TODAY, "DE", &[]));
+    assert!(!settled(
+        Kind::Series,
+        &Facts::default(),
+        None,
+        TODAY,
+        "DE",
+        &[]
+    ));
 }
 
 #[tokio::test]
