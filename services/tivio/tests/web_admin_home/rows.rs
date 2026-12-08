@@ -57,6 +57,7 @@ async fn tmdb_server() -> MockServer {
         .and(path("/3/certification/movie/list"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(json!({"certifications": {"US": [
+                {"certification": "NR", "meaning": "No rating information.", "order": 0},
                 {"certification": "G", "order": 1}, {"certification": "PG", "order": 2},
                 {"certification": "PG-13", "order": 3}, {"certification": "R", "order": 4},
                 {"certification": "NC-17", "order": 5}
@@ -68,6 +69,7 @@ async fn tmdb_server() -> MockServer {
         .and(path("/3/certification/tv/list"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(json!({"certifications": {"US": [
+                {"certification": "NR", "meaning": "No rating information.", "order": 0},
                 {"certification": "TV-Y", "order": 1}, {"certification": "TV-PG", "order": 4},
                 {"certification": "TV-14", "order": 5}, {"certification": "TV-MA", "order": 6}
             ]}})),

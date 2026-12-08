@@ -44,6 +44,8 @@ fn names(ladder: &[Cert]) -> Vec<&str> {
 fn movie_ladders() -> Value {
     json!({"certifications": {
         "US": [
+            {"certification": "NR", "meaning": "No rating information.", "order": 0},
+            {"certification": "Unrated", "meaning": "", "order": 0},
             {"certification": "NC-17", "meaning": "Adults only", "order": 5},
             {"certification": "G", "meaning": "All ages", "order": 1},
             {"certification": "R", "meaning": "Restricted", "order": 4},
@@ -51,6 +53,18 @@ fn movie_ladders() -> Value {
             {"certification": "PG", "meaning": "Parental guidance", "order": 2},
             {"certification": "", "meaning": "empty", "order": 9},
             {"certification": "G", "meaning": "twice", "order": 7}
+        ],
+        "GB": [
+            {"certification": "U", "meaning": "Universal: suitable for all.", "order": 1},
+            {"certification": "E", "meaning": "Exempt from classification.", "order": 0},
+            {"certification": "PG", "meaning": "Parental guidance.", "order": 2},
+            {"certification": "18", "meaning": "Adults only.", "order": 6}
+        ],
+        "FR": [
+            {"certification": "NR", "meaning": "No rating information.", "order": 0},
+            {"certification": "U", "meaning": "Tous publics.", "order": 1},
+            {"certification": "12", "meaning": "", "order": 2},
+            {"certification": "18", "meaning": "", "order": 4}
         ],
         "xx": [{"certification": "A", "order": 1}],
         "DE": [{"certification": "99", "order": 1}]
@@ -80,6 +94,21 @@ async fn us_ladder_in_order_and_cached() {
     assert_eq!(allows(&us, "PG-13", "PG-13"), Some(true));
     assert_eq!(allows(&us, "R", "PG-13"), Some(false));
     assert_eq!(allows(&us, "TV-14", "PG-13"), None);
+    // "No rating" entries are never on a ladder (NR has order 0 at TMDB).
+    for no in ["NR", "Unrated", ""] {
+        assert_eq!(allows(&us, no, "PG-13"), None, "{no:?}");
+        assert_eq!(allows(&us, no, "NC-17"), None, "{no:?}");
+    }
+    let gb = ladder(&s, Kind::Movie, "GB").await.unwrap();
+    assert_eq!(names(&gb), ["U", "PG", "18"], "the exempt E is left out");
+    let fr = ladder(&s, Kind::Movie, "FR").await.unwrap();
+    assert_eq!(names(&fr), ["U", "12", "18"]);
+    assert_eq!(
+        certifications::no_ratings(&s, Kind::Movie, "GB")
+            .await
+            .unwrap(),
+        ["E"]
+    );
     // Cached: no second request.
     assert_eq!(ladder(&s, Kind::Movie, "US").await.unwrap(), us);
     // A country TMDB lists no system for.
@@ -126,9 +155,14 @@ async fn unavailable_ladder_uses_the_last_good_one() {
         .respond_with(
             ResponseTemplate::new(200).set_body_json(json!({"certifications": {
                 "US": [
+                    {"certification": "NR", "meaning": "No rating information.", "order": 0},
                     {"certification": "TV-MA", "order": 6},
                     {"certification": "TV-14", "order": 5},
                     {"certification": "TV-Y", "order": 1}
+                ],
+                "GB": [
+                    {"certification": "U", "meaning": "Suitable for all.", "order": 0},
+                    {"certification": "18", "meaning": "Adults only.", "order": 5}
                 ]
             }})),
         )
@@ -137,7 +171,12 @@ async fn unavailable_ladder_uses_the_last_good_one() {
         .await;
     certifications::expire();
     let tv = ladder(&s, Kind::Series, "US").await.unwrap();
-    assert_eq!(names(&tv), ["TV-Y", "TV-14", "TV-MA"]);
+    assert_eq!(names(&tv), ["TV-Y", "TV-14", "TV-MA"], "NR is no rating");
+    assert_eq!(allows(&tv, "NR", "TV-Y"), None);
+    // Order 0 alone is no placeholder: the British U is a real rating.
+    let gb = ladder(&s, Kind::Series, "GB").await.unwrap();
+    assert_eq!(names(&gb), ["U", "18"]);
+    assert_eq!(allows(&gb, "U", "18"), Some(true));
     tmdb.verify().await;
     tmdb.reset().await;
 
@@ -264,10 +303,39 @@ async fn rating_sources_by_country() {
         ]}]),
     )
     .await;
+    // "No rating" entries do not count: only them is no rating at all
+    // (an age filter hides the title and lists it for Root).
     assert_eq!(
         title_facts::rating(&s, Kind::Movie, "tmdb:1", odd, "US").await,
-        Some(("Unrated".to_owned(), RatingSource::Tmdb))
+        Some(("G".to_owned(), RatingSource::Tmdb)),
+        "Unrated beside G: G"
     );
+    let unrated = fresh_id(&s).await;
+    mount_movie(
+        &tmdb,
+        unrated,
+        json!([
+            {"iso_3166_1": "US", "release_dates": [
+                {"type": 1, "release_date": "2001-01-01T00:00:00.000Z", "certification": "NR"},
+                {"type": 3, "release_date": "2001-02-01T00:00:00.000Z", "certification": "Unrated"},
+                {"type": 4, "release_date": "2001-03-01T00:00:00.000Z", "certification": "Not Rated"}
+            ]},
+            {"iso_3166_1": "GB", "release_dates": [
+                {"type": 3, "release_date": "2001-01-01T00:00:00.000Z", "certification": "E"}
+            ]},
+            {"iso_3166_1": "FR", "release_dates": [
+                {"type": 3, "release_date": "2001-01-01T00:00:00.000Z", "certification": "NR"}
+            ]}
+        ]),
+    )
+    .await;
+    for country in ["US", "GB", "FR"] {
+        assert_eq!(
+            title_facts::rating_checked(&s, Kind::Movie, "tmdb:1", unrated, country).await,
+            Ok(None),
+            "{country}"
+        );
+    }
 
     // Root's rating counts for its country only.
     title_facts::set_rating(
@@ -293,7 +361,21 @@ async fn rating_sources_by_country() {
             .unwrap(),
         Some(ManualRating::new("US", "G"))
     );
-    for id in [none, several, odd] {
+    // The British U is a real rating (not mistaken for "no rating").
+    let universal = fresh_id(&s).await;
+    mount_movie(
+        &tmdb,
+        universal,
+        json!([{"iso_3166_1": "GB", "release_dates": [
+            {"type": 3, "release_date": "2001-01-01T00:00:00.000Z", "certification": "U"}
+        ]}]),
+    )
+    .await;
+    assert_eq!(
+        title_facts::rating(&s, Kind::Movie, "tmdb:1", universal, "GB").await,
+        Some(("U".to_owned(), RatingSource::Tmdb))
+    );
+    for id in [none, several, odd, unrated, universal] {
         title_facts::forget(&s.db, Kind::Movie, id).await.unwrap();
         title_facts::clear_rating(&s.db, Kind::Movie, id)
             .await

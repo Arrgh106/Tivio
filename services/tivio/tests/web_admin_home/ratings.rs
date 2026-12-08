@@ -242,12 +242,14 @@ async fn page_offers_the_ladder_of_the_country() {
         "{movies}"
     );
     assert!(!movies.contains("FSK"), "{movies}");
+    assert!(!movies.contains("NR"), "no \"no rating\" entry: {movies}");
     let series = select("series-popular");
     assert!(
         series.contains(r#"<option value="TV-14">TV-14</option>"#),
         "{series}"
     );
     assert!(!series.contains("PG-13"), "{series}");
+    assert!(!series.contains("NR"), "{series}");
     // The German limit: kept as such, with a warning on the row.
     let german = select("movie-trending");
     assert!(

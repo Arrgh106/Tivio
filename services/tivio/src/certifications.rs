@@ -10,6 +10,14 @@
 //! old it is, and a failure is not asked again for [`FAILURE_PAUSE`].
 //! Without any list a title cannot be compared: an age filter then hides it
 //! (child protection, never let through).
+//!
+//! TMDB's lists also hold entries that are no rating at all ("NR", "Not
+//! Rated", "Unrated", "Exempt", empty ones; some with order 0, below every
+//! real rating). They are never on a ladder ([`is_placeholder`]): a limit
+//! cannot be one, and a title rated only with them counts as not rated (an
+//! age filter hides it). The placeholders a country's list held are kept
+//! ([`no_ratings`]), so a title's rating is recognised as one even where
+//! only the meaning tells (e.g. the British "E", exempt).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -46,8 +54,13 @@ pub struct Cert {
     pub order: u32,
 }
 
-/// The certifications of every country, lowest first.
-type Ladders = BTreeMap<String, Vec<Cert>>;
+/// The certifications of every country, lowest first, and the
+/// placeholders (no rating) each country's list held.
+#[derive(Default)]
+struct Ladders {
+    ladders: BTreeMap<String, Vec<Cert>>,
+    placeholders: BTreeMap<String, Vec<String>>,
+}
 
 struct Known {
     fetched: Instant,
@@ -94,10 +107,70 @@ pub async fn ladder(state: &AppState, kind: Kind, country: &str) -> Result<Vec<C
     }
     let ladders = ladders(state, kind).await?;
     ladders
+        .ladders
         .get(country)
         .filter(|l| !l.is_empty())
         .cloned()
         .ok_or(TmdbError::NotFound)
+}
+
+/// The certifications of `country`'s list for `kind` that are no rating
+/// (see [`is_placeholder`]); none in Germany. Errors as [`ladder`].
+pub async fn no_ratings(
+    state: &AppState,
+    kind: Kind,
+    country: &str,
+) -> Result<Vec<String>, TmdbError> {
+    if country == GERMANY {
+        return Ok(Vec::new());
+    }
+    let ladders = ladders(state, kind).await?;
+    Ok(ladders
+        .placeholders
+        .get(country)
+        .cloned()
+        .unwrap_or_default())
+}
+
+/// Whether a list entry is no rating: by its name (empty, `NR`, `N/A`,
+/// `Unrated`, `Not Rated`, `UR`, `Exempt`, `TBC`, `RP`, ..., case, blanks,
+/// dots and dashes ignored) or by TMDB's meaning ("not rated", "unrated",
+/// "no rating", "exempt", "not yet rated", "rating pending", ...).
+pub fn is_placeholder(certification: &str, meaning: &str) -> bool {
+    const NAMES: [&str; 14] = [
+        "",
+        "nr",
+        "tvnr",
+        "na",
+        "nonrated",
+        "notrated",
+        "unrated",
+        "ur",
+        "exempt",
+        "tbc",
+        "tba",
+        "rp",
+        "ratingpending",
+        "pending",
+    ];
+    const MEANINGS: [&str; 9] = [
+        "not rated",
+        "unrated",
+        "no rating",
+        "not yet rated",
+        "not been rated",
+        "exempt",
+        "rating pending",
+        "pending classification",
+        "not classified",
+    ];
+    let name: String = certification
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    let meaning = meaning.to_lowercase();
+    NAMES.contains(&name.as_str()) || MEANINGS.iter().any(|m| meaning.contains(m))
 }
 
 async fn ladders(state: &AppState, kind: Kind) -> Result<Arc<Ladders>, TmdbError> {
@@ -205,17 +278,26 @@ async fn fetch(state: &AppState, kind: Kind) -> Result<Ladders, TmdbError> {
         .await?
         // NotFound is kept for "no system of the country".
         .ok_or(TmdbError::Unreachable)?;
-    let mut ladders = Ladders::new();
+    let mut ladders = Ladders::default();
     for (country, raw) in body.certifications {
         if !crate::locale::valid_country(&country) {
             continue;
         }
         let mut certs: Vec<Cert> = Vec::new();
+        let mut placeholders: Vec<String> = Vec::new();
         for c in raw {
-            let (Some(certification), Some(order)) = (c.certification, c.order) else {
+            let certification = c.certification.unwrap_or_default().trim().to_owned();
+            // No rating: never on the ladder (it would sort below the real
+            // ones and let unrated titles through).
+            if is_placeholder(&certification, c.meaning.as_deref().unwrap_or_default()) {
+                if valid_certification(&certification) && !placeholders.contains(&certification) {
+                    placeholders.push(certification);
+                }
+                continue;
+            }
+            let Some(order) = c.order else {
                 continue;
             };
-            let certification = certification.trim().to_owned();
             if !valid_certification(&certification)
                 || certs.iter().any(|k| k.certification == certification)
             {
@@ -236,11 +318,14 @@ async fn fetch(state: &AppState, kind: Kind) -> Result<Ladders, TmdbError> {
         // Stable: equal orders keep TMDB's order.
         certs.sort_by_key(|c| c.order);
         certs.truncate(MAX_PER_COUNTRY);
+        if !placeholders.is_empty() {
+            ladders.placeholders.insert(country.clone(), placeholders);
+        }
         if !certs.is_empty() {
-            ladders.insert(country, certs);
+            ladders.ladders.insert(country, certs);
         }
     }
-    if ladders.is_empty() {
+    if ladders.ladders.is_empty() {
         return Err(TmdbError::Unreachable);
     }
     Ok(ladders)
@@ -333,6 +418,41 @@ mod tests {
         assert_eq!(allows(&us, "PG-13", "R"), Some(true));
         assert_eq!(allows(&us, "Unrated", "R"), None);
         assert_eq!(allows(&us, "PG", "TV-14"), None);
+    }
+
+    #[test]
+    fn placeholders_are_no_rating() {
+        for (c, m) in [
+            ("NR", ""),
+            ("nr", "No rating information."),
+            ("Unrated", ""),
+            ("Not Rated", ""),
+            ("N/A", ""),
+            ("UR", ""),
+            ("", ""),
+            ("Exempt", ""),
+            ("E", "Exempt from classification."),
+            ("TV-NR", ""),
+            ("X", "This title has not been rated."),
+        ] {
+            assert!(is_placeholder(c, m), "{c:?} {m:?}");
+        }
+        for (c, m) in [
+            ("G", "All ages admitted."),
+            (
+                "PG-13",
+                "Some material may be inappropriate for children under 13.",
+            ),
+            ("U", "Universal: suitable for all."),
+            ("0", "No age restriction."),
+            (
+                "TV-Y",
+                "This program is designed to be appropriate for all children.",
+            ),
+            ("E", "Everyone"),
+        ] {
+            assert!(!is_placeholder(c, m), "{c:?} {m:?}");
+        }
     }
 
     #[test]

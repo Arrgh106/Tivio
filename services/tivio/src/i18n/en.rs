@@ -985,6 +985,8 @@ pub const TEXTS: Texts = Texts {
     home_f_fsk_help: "Titles without a known rating are then left out and listed under “Without rating”.",
     home_f_rating_foreign: "This age limit belongs to another country setting ({country}). While it applies, nothing is shown here. Choose a rating of the server's country or “Any”.",
     home_rating_other_country: "other country setting",
+    home_f_rating_off_ladder: "The age limit “{label}” is no longer on the country's list. While it applies, nothing is shown here. Choose a rating from the list or “Any”.",
+    home_f_rating_mixed: "The age limit is a movie rating: series are hidden with it. Add a series row of its own for series.",
     home_ratings_unavailable: "The age ratings of the server's country cannot be fetched right now (TMDB).",
     home_f_rating: "Lowest rating (0–10)",
     home_f_votes: "Fewest votes",

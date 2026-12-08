@@ -1480,6 +1480,7 @@ async fn mount_movie_ladders(tmdb: &MockServer) {
         .respond_with(
             ResponseTemplate::new(200).set_body_json(json!({"certifications": {
                 "US": [
+                    {"certification": "NR", "meaning": "No rating information.", "order": 0},
                     {"certification": "R", "meaning": "Restricted", "order": 4},
                     {"certification": "G", "meaning": "All ages", "order": 1},
                     {"certification": "NC-17", "meaning": "Adults only", "order": 5},
@@ -1519,7 +1520,7 @@ async fn us_server_compares_on_the_us_ladder() {
         return;
     };
     let base = 6_120_000_u64;
-    let t: Vec<u64> = (1..=7).map(|i| base + i).collect();
+    let t: Vec<u64> = (1..=9).map(|i| base + i).collect();
     forget_titles(&s, t.clone()).await;
     set_country(&s, Some("US")).await;
     mount_movie_ladders(&tmdb).await;
@@ -1568,6 +1569,10 @@ async fn us_server_compares_on_the_us_ladder() {
     )
     .await
     .unwrap();
+    // 7, 8: only "no rating" entries (NR sorts below G at TMDB): hidden
+    // under any limit, listed for Root.
+    mount_movie(&tmdb, t[7], None, rated(&[("US", "NR")])).await;
+    mount_movie(&tmdb, t[8], None, rated(&[("US", "Not Rated"), ("US", "")])).await;
     // 6: TMDB's PG, Root's German 18 does not count in the USA.
     mount_movie(&tmdb, t[6], None, rated(&[("US", "PG")])).await;
     title_facts::set_rating(
@@ -1596,7 +1601,25 @@ async fn us_server_compares_on_the_us_ladder() {
         "Wikidata only in Germany"
     );
     let unrated = title_facts::unrated();
-    assert!(unrated.iter().any(|u| u.tmdb == t[3]), "listed for Root");
+    for i in [3, 7, 8] {
+        assert!(
+            unrated.iter().any(|u| u.tmdb == t[i]),
+            "{i} listed for Root"
+        );
+    }
+    // Not even the highest limit lets "no rating" through.
+    let any = row(
+        &row_id("us-nc17"),
+        "movie",
+        "trending",
+        json!({}),
+        json!({"max_rating": {"country": "US", "certification": "NC-17"}}),
+    );
+    let shown = ids(&page(&s, &any, 0).await);
+    for i in [3, 4, 7, 8] {
+        assert!(!shown.contains(&format!("tmdb:{}", t[i])), "{i}: {shown:?}");
+    }
+    assert!(shown.contains(&format!("tmdb:{}", t[1])), "{shown:?}");
 
     // The German limit of before: nothing passes on a US server (not even
     // the title rated 6 in Germany).

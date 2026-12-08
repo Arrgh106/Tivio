@@ -605,7 +605,7 @@ fn read_folder(
             shape_of(folder),
             list.as_deref(),
             ratings,
-            ratings.of_card(&folder.kind),
+            &folder.kind,
         )?
     } else {
         stored_filters
@@ -1258,7 +1258,7 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
                 filter_genres.as_deref(),
                 form.filter(|_| submitted),
                 &ratings,
-                ratings.of_card(&f.kind),
+                &f.kind,
             );
             let list_view = match f.home_source() {
                 Ok(Source::List {

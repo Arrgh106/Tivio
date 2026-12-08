@@ -499,7 +499,7 @@ async fn render(state: &AppState, lang: Lang, root: &crate::web::Root, view: Vie
                 genres.as_deref(),
                 sent,
                 &ratings,
-                ratings.of_card(&row.kind),
+                &row.kind,
             );
             let list = match row.home_source() {
                 Ok(Source::List {
@@ -791,7 +791,7 @@ async fn save(
                 shape_of(row),
                 genres.as_deref(),
                 &ratings,
-                ratings.of_card(&row.kind),
+                &row.kind,
             ) {
                 Ok(filters) => filters,
                 Err(_) if lenient => continue,

@@ -19,6 +19,7 @@
     <label class="setting-label" for="ffsk-{{ fl.key }}">{{ t.home_f_fsk }}</label>
     <p class="setting-help">{{ t.home_f_fsk_help }}</p>
     {% if let Some(warning) = fl.rating_foreign %}<p class="alert-danger mt-2" role="alert" data-rating-foreign>{{ warning }}</p>{% endif %}
+    {% if fl.mixed_series_hidden %}<p class="setting-help" role="status" data-rating-mixed>{{ t.home_f_rating_mixed }}</p>{% endif %}
     {% if fl.ratings_unavailable %}<p class="setting-help" role="status" data-ratings-unavailable>{{ t.home_ratings_unavailable }}</p>{% endif %}
   </div>
   <select class="field-input field-select" id="ffsk-{{ fl.key }}" name="ffsk:{{ fl.key }}">

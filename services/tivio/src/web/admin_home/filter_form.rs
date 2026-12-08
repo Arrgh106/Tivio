@@ -140,8 +140,12 @@ pub(crate) struct FilterView {
     pub genres_shown: bool,
     pub genres: Vec<GenreChoice>,
     pub fsks: Vec<RatingChoice>,
-    /// The stored limit is of another country: the warning shown.
+    /// The stored limit hides every title (another country's, or no longer
+    /// on the ladder): the warning shown.
     pub rating_foreign: Option<String>,
+    /// A mixed card outside Germany: its limit is on the movie ladder, so
+    /// series are hidden.
+    pub mixed_series_hidden: bool,
     /// The country's ladder is not known now.
     pub ratings_unavailable: bool,
     pub sorts: Vec<Choice>,
@@ -179,8 +183,8 @@ fn rating_text(r: f64) -> String {
 /// Reads the filters of card `key` from `form`, on top of `stored` (fields
 /// the card does not offer keep their value). `genres` is the genre list
 /// shown (`None`: not shown, the stored genres stay). The age rating must
-/// be on `ladder` (the server country's for the card's kind, see
-/// [`Ratings::of_card`]), or [`KEEP`] the stored one. `Err` is the message.
+/// be on the server country's ladder for the card's `kind` ([`Ratings::of_card`]),
+/// or [`KEEP`] the stored one. `Err` is the message.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn read(
     t: &'static Texts,
@@ -190,8 +194,9 @@ pub(crate) fn read(
     shape: Shape,
     genres: Option<&[(u32, String)]>,
     ratings: &Ratings,
-    ladder: Option<&[Cert]>,
+    kind: &str,
 ) -> Result<Filters, &'static str> {
+    let ladder = ratings.of_card(kind);
     let text = |name: &str| {
         form_value(form, &format!("{name}:{key}"))
             .map(str::trim)
@@ -343,8 +348,8 @@ pub(crate) fn summary(t: &'static Texts, f: &Filters, country: &str) -> String {
 }
 
 /// The fields of card `key` as shown: the submitted values of a refused
-/// form (`submitted`), else `stored`. The age ratings offered are `ladder`
-/// (see [`read`]).
+/// form (`submitted`), else `stored`. The age ratings offered are the
+/// ladder of the card's `kind` (see [`read`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn view(
     t: &'static Texts,
@@ -354,8 +359,9 @@ pub(crate) fn view(
     genres: Option<&[(u32, String)]>,
     submitted: Option<&[(String, String)]>,
     ratings: &Ratings,
-    ladder: Option<&[Cert]>,
+    kind: &str,
 ) -> FilterView {
+    let ladder = ratings.of_card(kind);
     let form = submitted.filter(|f| super::form_has(f, &format!("ff:{key}")));
     let shown = |name: &str, stored: String| match form {
         Some(f) => form_value(f, &format!("{name}:{key}"))
@@ -428,9 +434,18 @@ pub(crate) fn view(
             selected: fsk == KEEP,
         });
     }
-    let rating_foreign = stored_max
-        .filter(|max| max.country != country)
-        .map(|max| t.home_f_rating_foreign.replace("{country}", &max.country));
+    // A limit of another country, or one the ladder no longer holds, hides
+    // every title.
+    let rating_foreign = match stored_max {
+        Some(max) if max.country != country => {
+            Some(t.home_f_rating_foreign.replace("{country}", &max.country))
+        }
+        Some(max) if !offered && ladder.is_some() => Some(t.home_f_rating_off_ladder.replace(
+            "{label}",
+            &certifications::label(country, &max.certification),
+        )),
+        _ => None,
+    };
     FilterView {
         key: key.to_owned(),
         shape,
@@ -460,6 +475,9 @@ pub(crate) fn view(
             .collect(),
         fsks,
         rating_foreign,
+        mixed_series_hidden: kind == "mixed"
+            && country != certifications::GERMANY
+            && stored_max.is_some(),
         ratings_unavailable: ladder.is_none(),
         sorts: choices(
             &[
@@ -509,8 +527,7 @@ mod tests {
         genres: Option<&[(u32, String)]>,
     ) -> Result<Filters, &'static str> {
         let ratings = de();
-        let ladder = ratings.of_card("movie");
-        read(t, form, key, stored, shape, genres, &ratings, ladder)
+        read(t, form, key, stored, shape, genres, &ratings, "movie")
     }
 
     const ALL: Shape = Shape {
@@ -627,8 +644,12 @@ mod tests {
     fn age_rating_of_the_country() {
         let t = Lang::De.texts();
         let ratings = us();
-        let ladder = ratings.of_card("movie");
-        let read_us = |value: &str, stored: &Filters, ladder| {
+        let no_ladder = Ratings {
+            country: "US".to_owned(),
+            movie: None,
+            series: None,
+        };
+        let read_us = |value: &str, stored: &Filters, ratings: &Ratings| {
             read(
                 t,
                 &form(&[("ffsk:r", value)]),
@@ -636,21 +657,21 @@ mod tests {
                 stored,
                 ALL,
                 None,
-                &ratings,
-                ladder,
+                ratings,
+                "movie",
             )
         };
-        let f = read_us("PG-13", &Filters::default(), ladder).unwrap();
+        let f = read_us("PG-13", &Filters::default(), &ratings).unwrap();
         assert_eq!(f.max_rating, Some(MaxRating::new("US", "PG-13")));
         // Not on the ladder (also an FSK value), or no ladder known.
         for value in ["12", "TV-14"] {
             assert_eq!(
-                read_us(value, &Filters::default(), ladder).unwrap_err(),
+                read_us(value, &Filters::default(), &ratings).unwrap_err(),
                 t.home_filter_err_cert
             );
         }
         assert_eq!(
-            read_us("PG", &Filters::default(), None).unwrap_err(),
+            read_us("PG", &Filters::default(), &no_ladder).unwrap_err(),
             t.home_filter_err_cert
         );
         // A German limit of before is offered as "keep" and kept.
@@ -658,9 +679,9 @@ mod tests {
             max_rating: Some(MaxRating::fsk(12)),
             ..Filters::default()
         };
-        assert_eq!(read_us(KEEP, &german, ladder).unwrap(), german);
-        assert!(read_us(KEEP, &Filters::default(), ladder).is_err());
-        let v = view(t, "r", &german, ALL, None, None, &ratings, ladder);
+        assert_eq!(read_us(KEEP, &german, &ratings).unwrap(), german);
+        assert!(read_us(KEEP, &Filters::default(), &ratings).is_err());
+        let v = view(t, "r", &german, ALL, None, None, &ratings, "movie");
         let values: Vec<&str> = v.fsks.iter().map(|c| c.value.as_str()).collect();
         assert_eq!(values, ["", "G", "PG", "PG-13", "R", "NC-17", KEEP]);
         let keep = v.fsks.last().unwrap();
@@ -676,7 +697,7 @@ mod tests {
             max_rating: Some(MaxRating::new("US", "R")),
             ..Filters::default()
         };
-        let v = view(t, "r", &own, ALL, None, None, &ratings, ladder);
+        let v = view(t, "r", &own, ALL, None, None, &ratings, "movie");
         assert!(v.rating_foreign.is_none());
         let chosen: Vec<&str> = v
             .fsks
@@ -688,19 +709,25 @@ mod tests {
         assert_eq!(v.summary, "bis R");
         assert!(!v.fsks.iter().any(|c| c.value == KEEP));
         // The series ladder is not known: nothing to choose but "any".
-        let v = view(
-            t,
-            "r",
-            &own,
-            ALL,
-            None,
-            None,
-            &ratings,
-            ratings.of_card("series"),
-        );
+        let v = view(t, "r", &own, ALL, None, None, &ratings, "series");
         assert!(v.ratings_unavailable);
         let values: Vec<&str> = v.fsks.iter().map(|c| c.value.as_str()).collect();
         assert_eq!(values, ["", KEEP]);
+        // A US limit no longer on the ladder: kept, with a warning.
+        let gone = Filters {
+            max_rating: Some(MaxRating::new("US", "X")),
+            ..Filters::default()
+        };
+        let v = view(t, "r", &gone, ALL, None, None, &ratings, "movie");
+        assert!(v.fsks.last().unwrap().selected);
+        assert!(
+            v.rating_foreign.as_deref().unwrap().contains("„X“"),
+            "{:?}",
+            v.rating_foreign
+        );
+        // A mixed card outside Germany says that series are hidden.
+        let v = view(t, "r", &own, ALL, None, None, &ratings, "mixed");
+        assert!(v.mixed_series_hidden);
     }
 
     #[test]
@@ -715,7 +742,7 @@ mod tests {
             None,
             None,
             &ratings,
-            ratings.of_card("mixed"),
+            "mixed",
         );
         let labels: Vec<&str> = v.fsks.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(
@@ -724,6 +751,7 @@ mod tests {
         );
         assert!(v.fsks[0].selected);
         assert!(v.rating_foreign.is_none() && !v.ratings_unavailable);
+        assert!(!v.mixed_series_hidden);
     }
 
     #[test]

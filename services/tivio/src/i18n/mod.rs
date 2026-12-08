@@ -1041,6 +1041,8 @@ pub struct Texts {
     pub home_f_fsk: &'static str,
     pub home_f_fsk_help: &'static str,
     pub home_f_rating_foreign: &'static str,
+    pub home_f_rating_off_ladder: &'static str,
+    pub home_f_rating_mixed: &'static str,
     pub home_rating_other_country: &'static str,
     pub home_ratings_unavailable: &'static str,
     pub home_f_rating: &'static str,

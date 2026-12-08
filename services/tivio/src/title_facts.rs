@@ -69,8 +69,6 @@ const WIKIDATA_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_DATES_PER_COUNTRY: usize = 20;
 /// Most genres kept.
 const MAX_GENRES: usize = 20;
-/// Most certifications kept per country.
-const MAX_CERTIFICATIONS_PER_COUNTRY: usize = 10;
 
 pub const WIKIDATA_BASE: &str = "https://query.wikidata.org/sparql";
 pub const WIKIDATA_USER_AGENT: &str = "Tivio (+https://github.com/Arrgh106/Tivio)";
@@ -390,7 +388,8 @@ fn facts_of(kind: Kind, raw: RawDetails) -> Facts {
             return;
         }
         let list = certifications.entry(code.to_owned()).or_default();
-        if list.len() < MAX_CERTIFICATIONS_PER_COUNTRY && !list.iter().any(|c| c == value) {
+        // All of them (deduplicated): cutting could lose the highest.
+        if !list.iter().any(|c| c == value) {
             list.push(value.to_owned());
         }
     };
@@ -691,8 +690,11 @@ pub async fn rating(
 
 /// TMDB's rating of `country` in `facts`: in Germany [`Facts::fsk_de`];
 /// elsewhere the highest of the country's ratings on its ladder (one not on
-/// it wins, see [`certifications::highest`]). `Err` when facts stored
-/// before migration 39 lack the ratings or the ladder is not known.
+/// it wins, see [`certifications::highest`]). Entries that are no rating
+/// ("NR", "Unrated", "Exempt", ..., [`certifications::is_placeholder`] and
+/// the placeholders of the country's list) are left out: a title with only
+/// those has no rating. `Err` when facts stored before migration 39 lack
+/// the ratings or the ladder is not known.
 async fn tmdb_rating(
     state: &AppState,
     kind: Kind,
@@ -707,16 +709,25 @@ async fn tmdb_rating(
         return Err(RatingUnknown);
     };
     let found = all.get(country).map(Vec::as_slice).unwrap_or_default();
-    match found {
-        [] => Ok(None),
-        [one] => Ok(Some(one.clone())),
-        several => {
-            let ladder = certifications::ladder(state, kind, country)
-                .await
-                .map_err(|_| RatingUnknown)?;
-            Ok(certifications::highest(&ladder, several).map(str::to_owned))
-        }
+    if found.is_empty() {
+        return Ok(None);
     }
+    // No system known for the country: no placeholders of its list either
+    // (an age filter hides every title anyway).
+    let (ladder, no_ratings) = match tokio::try_join!(
+        certifications::ladder(state, kind, country),
+        certifications::no_ratings(state, kind, country)
+    ) {
+        Ok(both) => both,
+        Err(TmdbError::NotFound) => (Vec::new(), Vec::new()),
+        Err(_) => return Err(RatingUnknown),
+    };
+    let rated: Vec<String> = found
+        .iter()
+        .filter(|c| !certifications::is_placeholder(c, "") && !no_ratings.contains(c))
+        .cloned()
+        .collect();
+    Ok(certifications::highest(&ladder, &rated).map(str::to_owned))
 }
 
 /// An IMDb title id (`tt` and 1-12 digits), lower case.

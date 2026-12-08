@@ -985,6 +985,8 @@ pub const TEXTS: Texts = Texts {
     home_f_fsk_help: "Titel ohne bekannte Freigabe werden dann ausgeblendet und unter „Ohne Freigabe“ gelistet.",
     home_f_rating_foreign: "Diese Altersgrenze gehört zu einer anderen Land-Einstellung ({country}). Solange sie gilt, wird hier nichts angezeigt. Wähle eine Stufe des eingestellten Landes oder „Egal“.",
     home_rating_other_country: "andere Land-Einstellung",
+    home_f_rating_off_ladder: "Die Altersgrenze „{label}“ steht nicht mehr in der Liste des Landes. Solange sie gilt, wird hier nichts angezeigt. Wähle eine Stufe aus der Liste oder „Egal“.",
+    home_f_rating_mixed: "Die Altersgrenze ist eine Filmstufe: Serien werden mit ihr ausgeblendet. Für Serien eine eigene Serien-Reihe anlegen.",
     home_ratings_unavailable: "Die Altersstufen des eingestellten Landes sind gerade nicht abrufbar (TMDB).",
     home_f_rating: "Mindestbewertung (0–10)",
     home_f_votes: "Mindestzahl Stimmen",
