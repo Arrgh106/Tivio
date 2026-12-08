@@ -329,7 +329,10 @@ async fn fresh(state: &AppState, movie: &MovieKey, lang: &str) -> Result<Built, 
             .map(|i| i.trim().to_ascii_lowercase())
             .filter(|i| is_imdb(i)),
     };
-    let meta = meta_json(movie, details, iso).ok_or(MetaError::NotFound)?;
+    let mut meta = meta_json(movie, details, iso).ok_or(MetaError::NotFound)?;
+    if let Some(imdb) = &imdb {
+        meta["meta"]["imdb_id"] = json!(imdb);
+    }
     Ok(Built { meta, imdb, tmdb })
 }
 

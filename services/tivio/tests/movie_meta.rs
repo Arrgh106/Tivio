@@ -278,6 +278,7 @@ async fn movie_meta_tmdb_id_form() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["meta"]["id"], "tmdb:603");
     assert_eq!(body["meta"]["name"], "Matrix");
+    assert_eq!(body["meta"]["imdb_id"], MATRIX_IMDB);
     // Unusable ids are 404.
     for bad in ["tmdb:0", "tmdb:x", "tvdb:1", "tt", "foo"] {
         assert_eq!(
@@ -458,4 +459,5 @@ async fn movie_meta_search_imdb_id_resolves_without_find() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["meta"]["id"], imdb);
     assert_eq!(body["meta"]["name"], "Nicht auffindbar");
+    assert_eq!(body["meta"]["imdb_id"], imdb);
 }

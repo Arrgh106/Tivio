@@ -19,7 +19,7 @@ use sqlx::PgPool;
 use tivio::db::{self, AccessCredential, Actor, NewSource, ProfileRef, SourceType};
 use tivio::tivio_keys::{self, TVDB_APIKEY, TVDB_PIN};
 use tower::ServiceExt;
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const KEY: [u8; 32] = common::SECRET_KEY;
@@ -1065,6 +1065,15 @@ async fn search_imdb_id_resolves_when_tvdb_remote_id_fails() {
     let (status, body) = meta(&s.app, &s.key, SVU_IMDB).await;
     set_tvdb_key(&s.pool, None).await;
     tivio::series_order::forget(SG1);
+    // TVDB's remote-id search was asked (and failed) before the mapping.
+    let remote_asked = tvdb
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == format!("/search/remoteid/{SVU_IMDB}"))
+        .count();
+    assert_eq!(remote_asked, 1);
     assert_eq!(ids, [SVU_IMDB]);
     assert_eq!(by_tmdb, StatusCode::OK, "{by_tmdb_body}");
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1171,4 +1180,122 @@ async fn search_imdb_id_without_tvdb_gets_tmdb_list() {
     assert_eq!(body["meta"]["imdb_id"], "tt0203261");
     assert_eq!(video_ids(&body), ["tt0203261:tmdb:273431"]);
     assert_eq!(body["meta"]["behaviorHints"], tmdb_hints());
+}
+
+/// TVDB's remote-id search names a series TVDB knows: that series, even
+/// when the mapping the search stored names another TVDB id (TMDB's
+/// `external_ids`). A `tt…` series found so far keeps its episode ids.
+#[tokio::test]
+async fn imdb_series_remote_id_wins_over_stored_mapping() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    const OTHER: u64 = 999_999_902;
+    Mock::given(method("GET"))
+        .and(path("/search/remoteid/tt0203262"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": [{"series": {"id": SG1}}]})),
+        )
+        .mount(&tvdb)
+        .await;
+    // The other series TVDB knows as well (one episode).
+    Mock::given(method("GET"))
+        .and(path(format!("/series/{OTHER}/extended")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {
+            "id": OTHER, "name": "Andere Serie", "seasonTypes": [{"type": "default"}]
+        }})))
+        .mount(&tvdb)
+        .await;
+    for order in ["default", "dvd", "absolute"] {
+        let eps = if order == "default" {
+            json!([{"id": 990_001, "seasonNumber": 1, "number": 1, "name": "Eins"}])
+        } else {
+            json!([])
+        };
+        Mock::given(method("GET"))
+            .and(path_regex(format!("^/series/{OTHER}/episodes/{order}/")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"data": {"episodes": eps}, "links": {"next": null}})),
+            )
+            .mount(&tvdb)
+            .await;
+    }
+    mount_search_hit(&tmdb, "Zwei Zuordnungen", 27344, "tt0203262", Some(OTHER)).await;
+    let x = xtream(27344, 1).await;
+    let Some(s) = setup(
+        "imdb_series_remote_id_wins_over_stored_mapping",
+        &tvdb,
+        &tmdb,
+        &x,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    forget_tmdb_ids(&s.pool, &[27344]).await;
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let ids = search_ids(&s.app, &s.key, "Zwei%20Zuordnungen").await;
+    let (status, body) = meta(&s.app, &s.key, "tt0203262").await;
+    set_tvdb_key(&s.pool, None).await;
+    tivio::series_order::forget(SG1);
+    tivio::series_order::forget(OTHER);
+    assert_eq!(ids, ["tt0203262"]);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(video_ids(&body)[0], "tt0203262:tvdb:85750");
+}
+
+/// TVDB's remote-id search fails and no other way finds a TVDB series
+/// (no stored mapping, TMDB names no TVDB id): no answer (404), never
+/// TMDB's list, although TMDB has one (the ids must not flip).
+#[tokio::test]
+async fn imdb_series_remote_id_failure_without_tvdb_is_no_tmdb_list() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    Mock::given(method("GET"))
+        .and(path("/search/remoteid/tt0203263"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&tvdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0203263"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"tv_results": [{"id": 27345}], "movie_results": []})),
+        )
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/27345/external_ids"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"imdb_id": "tt0203263", "tvdb_id": null})),
+        )
+        .mount(&tmdb)
+        .await;
+    series(
+        &tmdb,
+        27345,
+        json!({"name": "Nur TMDB", "external_ids": {"imdb_id": "tt0203263", "tvdb_id": null}}),
+        json!([{"id": 273451, "season_number": 1, "episode_number": 1, "name": "Eins",
+                "air_date": "2020-01-01"}]),
+    )
+    .await;
+    let x = xtream(27345, 1).await;
+    let Some(s) = setup(
+        "imdb_series_remote_id_failure_without_tvdb_is_no_tmdb_list",
+        &tvdb,
+        &tmdb,
+        &x,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    forget_tmdb_ids(&s.pool, &[27345]).await;
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let (status, body) = meta(&s.app, &s.key, "tt0203263").await;
+    set_tvdb_key(&s.pool, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }

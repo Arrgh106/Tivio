@@ -27,12 +27,13 @@
 //! A `tmdb:<id>` series is looked up at TVDB through TMDB's `external_ids`
 //! ([`crate::tmdb_discover::tvdb_for_tmdb_series`]); with a TVDB id it gets
 //! TVDB's list like any other series (ids `tmdb:<id>:tvdb:<episode>`). A
-//! `tt…` series is looked up first by the mapping a Tivio catalog stored
-//! when it gave out the id (TMDB's `external_ids`), then by TVDB's
-//! remote-id search, then by TMDB's IMDb lookup
+//! `tt…` series is looked up first by TVDB's remote-id search, then by the
+//! mapping a Tivio catalog stored when it gave out the id (TMDB's
+//! `external_ids`), then by TMDB's IMDb lookup
 //! ([`crate::tmdb_discover::tvdb_for_imdb_series_checked`]); see
-//! `fresh_imdb`. So every `tt…` id of a catalog or the search names the
-//! series its `tmdb:` id does. The answer carries `imdb_id` when known.
+//! `fresh_imdb`. A series TVDB's search finds keeps its episode ids; one it
+//! does not find (or a failing search) still resolves when a catalog or the
+//! search gave out its `tt…` id. The answer carries `imdb_id` when known.
 //!
 //! `logo` comes from TMDB with Root's central key only; without it, it is
 //! left out. No key, token or address reaches logs or answers.
@@ -558,10 +559,12 @@ async fn fresh(
 
 /// [`fresh`] for a `tt…` series. The TVDB series is looked for in turn:
 ///
-/// 1. the mapping a Tivio catalog stored when it gave out this IMDb id
+/// 1. TVDB's remote-id search (first: a series found this way keeps its
+///    episode ids `tt…:tvdb:<episode>`, even when TMDB names another TVDB
+///    id);
+/// 2. the mapping a Tivio catalog stored when it gave out this IMDb id
 ///    (TMDB's `external_ids` of the title, database only), so every `tt…`
-///    id of a catalog or the search names the series its `tmdb:` id does;
-/// 2. TVDB's remote-id search;
+///    id of a catalog or the search resolves;
 /// 3. the TVDB id TMDB names after its IMDb lookup
 ///    ([`crate::tmdb_discover::tvdb_for_imdb_series_checked`]).
 ///
@@ -593,17 +596,17 @@ async fn fresh_imdb(
             result => Some((Some(id), result)),
         }
     };
-    // A database failure is no answer here: the other ways follow.
+    let remote = state.tvdb.series_for_remote_id(creds, imdb, deadline).await;
+    if let Ok(Some(id)) = remote
+        && let Some(outcome) = attempt(id).await
+    {
+        return outcome;
+    }
+    // A database failure is no answer here: TMDB's lookup follows.
     if let Ok(Some(stored)) =
         crate::tmdb_discover::stored_for_imdb(state, crate::tmdb_discover::Kind::Series, imdb).await
         && let Some(tvdb) = stored.tvdb
         && let Some(outcome) = attempt(tvdb).await
-    {
-        return outcome;
-    }
-    let remote = state.tvdb.series_for_remote_id(creds, imdb, deadline).await;
-    if let Ok(Some(id)) = remote
-        && let Some(outcome) = attempt(id).await
     {
         return outcome;
     }
