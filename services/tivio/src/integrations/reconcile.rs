@@ -492,10 +492,16 @@ pub async fn run_once(db: &PgPool, secret: &[u8; 32]) -> Result<Report, Error> {
 /// on `today` ([`crate::central_collections::deliver`]): the round every
 /// [`INTEGRATIONS_EVERY`]. The collections are delivered even when the
 /// integrations failed for a profile; the first error is returned.
-pub async fn run_once_at(db: &PgPool, secret: &[u8; 32], today: Date) -> Result<Report, Error> {
+/// `public_url` is `TIVIO_PUBLIC_URL` (the addresses of the tile pictures).
+pub async fn run_once_at(
+    db: &PgPool,
+    secret: &[u8; 32],
+    today: Date,
+    public_url: &str,
+) -> Result<Report, Error> {
     let _turn = lock_rounds().await;
     let round = round(db, secret, None).await;
-    let collections = crate::central_collections::deliver(db, today).await;
+    let collections = crate::central_collections::deliver(db, today, public_url).await;
     if let Err(e) = &collections {
         tracing::warn!(
             error = %error_class(e),

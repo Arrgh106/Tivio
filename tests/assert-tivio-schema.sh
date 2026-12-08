@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the tivio schema (migrations 12-40) against one database:
+# Checks the tivio schema (migrations 12-41) against one database:
 #  - with TIVIO_AIO_CONTAINER and TIVIO_ENV_FILE (tests/lib/target.sh): the
 #    database of that All-in-One container (tests/smoke-aio.sh);
 #  - else psql with $TEST_DATABASE_ADMIN_URL when both exist;
@@ -3006,5 +3006,58 @@ ROLLBACK;
 SQL
 } | psql_admin -q >/dev/null || fail "Sammlungen als eigene Startseiten (migration 40)"
 ok "Sammlungen als eigene Startseiten (migration 40)"
+
+# 28. Kachelbilder (migration 41): folders have a logo (tile_logo, an https
+#     address on image.tmdb.org up to 2000 characters, NULL by default);
+#     a further run of the migration changes nothing.
+MIGRATION_41="$ROOT/database/migrations/00000000000041_kachelbilder.sql"
+{
+cat <<'SQL'
+BEGIN;
+SET LOCAL client_min_messages = warning;
+DO $$
+DECLARE
+  v_id uuid;
+  v_folder uuid;
+  v_bad text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM tivio_migrations.schema_migrations WHERE version = '00000000000041') THEN
+    RAISE EXCEPTION 'FAIL migration 41 not recorded';
+  END IF;
+  INSERT INTO tivio.central_collections (title) VALUES ('M41') RETURNING id INTO v_id;
+  INSERT INTO tivio.central_collection_folders (collection_id, title) VALUES (v_id, 'Netflix')
+    RETURNING id INTO v_folder;
+  IF (SELECT tile_logo FROM tivio.central_collection_folders WHERE id = v_folder) IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL folders have a logo by default';
+  END IF;
+  UPDATE tivio.central_collection_folders
+     SET tile_logo = 'https://image.tmdb.org/t/p/original/wwemzKWzjKYJFfCeiB57q3r4Bcm.svg'
+   WHERE id = v_folder;
+  FOREACH v_bad IN ARRAY ARRAY['http://image.tmdb.org/t/p/original/x.png', 'https://img.example/x.png',
+                               'https://image.tmdb.org.evil/x.png', 'https://image.tmdb.org/a b.png',
+                               'https://image.tmdb.org/' || repeat('x', 2000)] LOOP
+    BEGIN
+      UPDATE tivio.central_collection_folders SET tile_logo = v_bad WHERE id = v_folder;
+      RAISE EXCEPTION 'FAIL folders accepted the logo %', left(v_bad, 40);
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+  END LOOP;
+END $$;
+CREATE TEMP TABLE m41 (state jsonb) ON COMMIT DROP;
+INSERT INTO m41 SELECT (SELECT jsonb_agg(to_jsonb(f) ORDER BY f.id) FROM tivio.central_collection_folders AS f);
+SQL
+sed -e '/^BEGIN;$/d' -e '/^COMMIT;$/d' "$MIGRATION_41"
+cat <<'SQL'
+DO $$
+BEGIN
+  IF (SELECT jsonb_agg(to_jsonb(f) ORDER BY f.id) FROM tivio.central_collection_folders AS f)
+     IS DISTINCT FROM (SELECT state FROM m41) THEN
+    RAISE EXCEPTION 'FAIL migration 41 changed something on a further run';
+  END IF;
+END $$;
+ROLLBACK;
+SQL
+} | psql_admin -q >/dev/null || fail "Kachelbilder (migration 41)"
+ok "Kachelbilder (migration 41)"
 
 echo "tivio schema checks passed"

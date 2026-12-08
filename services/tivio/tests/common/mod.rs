@@ -62,6 +62,7 @@ pub fn config(db_url: &str, gotrue_url: &str) -> Config {
         home_networks: Vec::new(),
         terms_url: tivio::config::DEFAULT_TERMS_URL.to_owned(),
         privacy_url: tivio::config::DEFAULT_PRIVACY_URL.to_owned(),
+        tile_cache_dir: None,
     }
 }
 

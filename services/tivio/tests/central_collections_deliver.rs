@@ -16,6 +16,7 @@ use tivio::central_collections::deliver;
 use uuid::Uuid;
 
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+const PUBLIC_URL: &str = "https://tivio.example";
 
 /// Inside the Christmas window (12-01 .. 01-06).
 const DECEMBER: Date = date(2026, 12, 10);
@@ -234,7 +235,7 @@ async fn adds_active_collection_keeps_user_entries() {
     };
     s.store(json!([user_entry("a"), user_entry("b")])).await;
 
-    deliver(&s.pool, DECEMBER).await.unwrap();
+    deliver(&s.pool, DECEMBER, PUBLIC_URL).await.unwrap();
 
     let (stored, updated_at) = s.stored().await;
     // No earlier tivio- entries: the managed ones go to the front, in order.
@@ -255,7 +256,7 @@ async fn adds_active_collection_keeps_user_entries() {
         .execute(&s.admin)
         .await
         .unwrap();
-    deliver(&s.pool, DECEMBER).await.unwrap();
+    deliver(&s.pool, DECEMBER, PUBLIC_URL).await.unwrap();
     let (stored, _) = s.stored().await;
     assert_eq!(stored, json!([s.christmas_entry(), s.always_entry()]));
 }
@@ -275,7 +276,7 @@ async fn removes_out_of_window() {
     ]))
     .await;
 
-    deliver(&s.pool, MARCH).await.unwrap();
+    deliver(&s.pool, MARCH, PUBLIC_URL).await.unwrap();
 
     let (stored, _) = s.stored().await;
     assert_eq!(
@@ -296,7 +297,7 @@ async fn removes_out_of_window() {
         .execute(&s.pool)
         .await
         .unwrap();
-    deliver(&s.pool, MARCH).await.unwrap();
+    deliver(&s.pool, MARCH, PUBLIC_URL).await.unwrap();
     let (stored, _) = s.stored().await;
     assert_eq!(stored, json!([user_entry("a"), user_entry("b")]));
 }
@@ -314,7 +315,7 @@ async fn app_edit_of_managed_entry_overwritten() {
     s.store(json!([user_entry("a"), edited, s.always_entry()]))
         .await;
 
-    deliver(&s.pool, DECEMBER).await.unwrap();
+    deliver(&s.pool, DECEMBER, PUBLIC_URL).await.unwrap();
 
     let (stored, _) = s.stored().await;
     assert_eq!(
@@ -330,7 +331,7 @@ async fn second_round_writes_nothing() {
         return;
     };
     s.store(json!([user_entry("a")])).await;
-    deliver(&s.pool, DECEMBER).await.unwrap();
+    deliver(&s.pool, DECEMBER, PUBLIC_URL).await.unwrap();
     let first = s.stored().await;
 
     // Pin the time stamp back: a write would move it.
@@ -342,14 +343,14 @@ async fn second_round_writes_nothing() {
     .execute(&s.admin)
     .await
     .unwrap();
-    let written = deliver(&s.pool, DECEMBER).await.unwrap();
+    let written = deliver(&s.pool, DECEMBER, PUBLIC_URL).await.unwrap();
 
     let (stored, updated_at) = s.stored().await;
     assert_eq!(stored, first.0);
     assert_eq!(updated_at, "2020-01-01 00:00:00+00");
     // Other profiles of the shared database may still take their first
     // delivery; this one did not count.
-    let again = deliver(&s.pool, DECEMBER).await.unwrap();
+    let again = deliver(&s.pool, DECEMBER, PUBLIC_URL).await.unwrap();
     assert_eq!(
         again, 0,
         "a third round wrote {again} profiles (second: {written})"
@@ -370,7 +371,7 @@ async fn catalogs_off_removes_managed() {
     .await;
     set_switch(&s.pool, tivio::tivio_settings::SERVE_SERIES_META, false).await;
 
-    deliver(&s.pool, DECEMBER).await.unwrap();
+    deliver(&s.pool, DECEMBER, PUBLIC_URL).await.unwrap();
 
     let (stored, _) = s.stored().await;
     assert_eq!(stored, json!([user_entry("a")]));
@@ -396,7 +397,7 @@ async fn unserved_profile_loses_managed_entries() {
         .execute(&s.pool)
         .await
         .unwrap();
-    deliver(&s.pool, DECEMBER).await.unwrap();
+    deliver(&s.pool, DECEMBER, PUBLIC_URL).await.unwrap();
     let (stored, _) = s.stored().await;
     assert_eq!(stored, json!([user_entry("a"), user_entry("b")]));
 
@@ -407,7 +408,7 @@ async fn unserved_profile_loses_managed_entries() {
         .execute(&s.pool)
         .await
         .unwrap();
-    deliver(&s.pool, DECEMBER).await.unwrap();
+    deliver(&s.pool, DECEMBER, PUBLIC_URL).await.unwrap();
     let (stored, updated_at) = s.stored().await;
     assert_eq!(stored, json!([user_entry("a")]));
     assert_ne!(updated_at, "2020-01-01 00:00:00+00");
@@ -421,7 +422,7 @@ async fn unserved_profile_loses_managed_entries() {
     .execute(&s.admin)
     .await
     .unwrap();
-    deliver(&s.pool, DECEMBER).await.unwrap();
+    deliver(&s.pool, DECEMBER, PUBLIC_URL).await.unwrap();
     let (_, updated_at) = s.stored().await;
     assert_eq!(updated_at, "2020-01-01 00:00:00+00");
 }
@@ -477,7 +478,7 @@ async fn home_collection_with_tiles_and_rows() {
     .unwrap();
     s.store(json!([user_entry("a")])).await;
 
-    deliver(&s.pool, MARCH).await.unwrap();
+    deliver(&s.pool, MARCH, PUBLIC_URL).await.unwrap();
 
     let source = |kind: &str, row: Uuid, title: &str| {
         json!({"provider": "addon", "addonId": "org.tivio.sources", "type": kind,
@@ -534,8 +535,63 @@ async fn home_collection_with_tiles_and_rows() {
     .execute(&s.admin)
     .await
     .unwrap();
-    deliver(&s.pool, MARCH).await.unwrap();
+    deliver(&s.pool, MARCH, PUBLIC_URL).await.unwrap();
     let (again, updated_at) = s.stored().await;
     assert_eq!(again, stored);
     assert_eq!(updated_at, "2020-01-01 00:00:00+00");
+}
+
+#[tokio::test]
+async fn folder_with_logo_gets_the_tile_picture() {
+    let _guard = LOCK.lock().await;
+    let Some(s) = setup("folder_with_logo_gets_the_tile_picture").await else {
+        return;
+    };
+    let logo = "https://image.tmdb.org/t/p/original/wwemzKWzjKYJFfCeiB57q3r4Bcm.svg";
+    let (folder, _) = s.always_folder;
+    // The logo wins over an own picture.
+    sqlx::query(
+        "UPDATE tivio.central_collection_folders
+            SET tile_logo = $2, cover_url = 'https://img.example/own.png',
+                tile_color = '#E50914', tile_shape = 'LANDSCAPE'
+          WHERE id = $1",
+    )
+    .bind(folder)
+    .bind(logo)
+    .execute(&s.pool)
+    .await
+    .unwrap();
+
+    deliver(&s.pool, MARCH, PUBLIC_URL).await.unwrap();
+
+    let (stored, _) = s.stored().await;
+    let delivered = &stored[0]["folders"][0];
+    let expected =
+        tivio::tile_image::tile_url(PUBLIC_URL, folder, logo, Some("#E50914"), "LANDSCAPE");
+    assert_eq!(delivered["coverImageUrl"], json!(expected), "{stored:#}");
+    assert!(expected.starts_with(&format!("{PUBLIC_URL}/tiles/{folder}-")));
+    assert_eq!(delivered["tileColor"], "#E50914");
+    assert_eq!(delivered["tileShape"], "LANDSCAPE");
+
+    // A logo that is not on TMDB's image server is refused.
+    let refused = sqlx::query(
+        "UPDATE tivio.central_collection_folders SET tile_logo = 'https://img.example/x.png' WHERE id = $1",
+    )
+    .bind(folder)
+    .execute(&s.pool)
+    .await;
+    assert!(refused.is_err());
+
+    // Without the logo, the own picture again.
+    sqlx::query("UPDATE tivio.central_collection_folders SET tile_logo = NULL WHERE id = $1")
+        .bind(folder)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    deliver(&s.pool, MARCH, PUBLIC_URL).await.unwrap();
+    let (stored, _) = s.stored().await;
+    assert_eq!(
+        stored[0]["folders"][0]["coverImageUrl"],
+        "https://img.example/own.png"
+    );
 }

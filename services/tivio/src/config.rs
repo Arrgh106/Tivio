@@ -56,6 +56,10 @@ pub struct Config {
     /// Where `/privacy` redirects (`TIVIO_PRIVACY_URL`; default
     /// [`DEFAULT_PRIVACY_URL`]).
     pub privacy_url: String,
+    /// Where the tile pictures Tivio makes are kept (`TIVIO_TILE_CACHE_DIR`;
+    /// unset: `tivio-tiles` in the system's temporary directory). See
+    /// [`crate::tile_image`].
+    pub tile_cache_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -133,6 +137,7 @@ impl Config {
                 optional("TIVIO_PRIVACY_URL"),
                 DEFAULT_PRIVACY_URL,
             )?,
+            tile_cache_dir: optional("TIVIO_TILE_CACHE_DIR").map(PathBuf::from),
         })
     }
 }
@@ -199,6 +204,7 @@ impl fmt::Debug for Config {
             .field("home_networks", &self.home_networks)
             .field("terms_url", &self.terms_url)
             .field("privacy_url", &self.privacy_url)
+            .field("tile_cache_dir", &self.tile_cache_dir)
             .finish_non_exhaustive()
     }
 }
@@ -251,6 +257,16 @@ mod tests {
             Some(PathBuf::from("/config/tivio/setup-code"))
         );
         assert_eq!(load(&env(&[])).unwrap().setup_code_file, None);
+    }
+
+    #[test]
+    fn tile_cache_dir_optional() {
+        assert_eq!(load(&env(&[])).unwrap().tile_cache_dir, None);
+        let config = load(&env(&[("TIVIO_TILE_CACHE_DIR", "/config/tivio/tiles")])).unwrap();
+        assert_eq!(
+            config.tile_cache_dir,
+            Some(PathBuf::from("/config/tivio/tiles"))
+        );
     }
 
     #[test]

@@ -180,7 +180,7 @@ their path variables are `readonly`.
 | `storage/` | `tivio-storage` | 0750 |
 | `caddy/` (ACME data) | `tivio-caddy` | 0700 |
 | `cache/functions` (Deno cache) | `tivio-functions` | 0700 |
-| `tivio/` (`setup-code`: the setup code of the Root account, 0600, only until Root is set up) | `tivio-tivio` | 0700 |
+| `tivio/` (`setup-code`: the setup code of the Root account, 0600, only until Root is set up; `tiles/`: the tile pictures Tivio makes from logos, a cache) | `tivio-tivio` | 0700 |
 | `backups/`, `exports/` | `PUID:PGID` | 0700 |
 
 Owners are corrected on every start (recursively only where something

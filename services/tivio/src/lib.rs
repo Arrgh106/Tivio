@@ -26,6 +26,7 @@ pub mod locale;
 pub mod mdblist;
 pub mod movie_meta;
 pub mod net;
+pub mod network_logos;
 pub mod providers;
 pub mod redact;
 pub mod requests;
@@ -36,6 +37,7 @@ pub mod session;
 pub mod settings_schema;
 pub mod subtitles;
 pub mod sync_api;
+pub mod tile_image;
 pub mod time;
 pub mod title_facts;
 pub mod tivio_keys;
@@ -102,6 +104,10 @@ pub struct AppState {
     pub index_warm_up: Arc<tokio::sync::Notify>,
     /// Protection of the request links (autoplay, lock, rate limit).
     pub requests: Arc<requests::Requests>,
+    /// TMDB's network list and network details, for the tile logos.
+    pub network_logos: Arc<network_logos::NetworkLogos>,
+    /// The tile pictures Tivio makes (logo loading, disk cache).
+    pub tiles: Arc<tile_image::Tiles>,
     /// Set on shutdown: ends the integrations task
     /// ([`AppState::spawn_integrations`]).
     pub integrations_stop: Arc<tokio::sync::watch::Sender<bool>>,
@@ -126,6 +132,12 @@ impl AppState {
         let sync_api = SyncClient::new(&config.gateway_url, &config.anon_key);
         let root = Arc::new(RootState::new(config.setup_code_file.clone()));
         let home = Arc::new(home::HomeNet::new(config.home_networks.clone()));
+        let tiles = Arc::new(tile_image::Tiles::standard(
+            config
+                .tile_cache_dir
+                .clone()
+                .unwrap_or_else(|| std::env::temp_dir().join("tivio-tiles")),
+        ));
         AppState {
             config: Arc::new(config),
             db,
@@ -146,6 +158,8 @@ impl AppState {
             home,
             index_warm_up: Arc::default(),
             requests: Arc::default(),
+            network_logos: Arc::new(network_logos::NetworkLogos::standard()),
+            tiles,
             integrations_stop: Arc::new(tokio::sync::watch::channel(false).0),
         }
     }
@@ -207,6 +221,7 @@ impl AppState {
                     &state.db,
                     &state.config.secret_key,
                     central_collections::today(&state),
+                    &state.config.public_url,
                 );
                 let result = tokio::select! {
                     result = round => result,
@@ -276,6 +291,7 @@ pub fn app(state: AppState, manage: Router<AppState>) -> Router {
         .merge(web::storage_routes())
         .merge(addon::routes())
         .merge(web::public::routes())
+        .merge(tile_image::routes())
         // The domain root belongs to Tivio (spec 7.9); Caddy redirects it
         // too, this covers the local mode without Caddy.
         .route("/", get(|| async { Redirect::to(web::OVERVIEW_PATH) }))

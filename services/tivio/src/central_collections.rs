@@ -82,6 +82,10 @@ pub struct Folder {
     pub tile_shape: String,
     /// `tileColor`: `#RRGGBB`, `None` = no color.
     pub tile_color: Option<String>,
+    /// A logo on TMDB's image server (migration 41): when set, the folder's
+    /// `coverImageUrl` is the tile picture Tivio makes from it
+    /// ([`crate::tile_image::tile_url`]) and `cover_url` is not used.
+    pub tile_logo: Option<String>,
     #[sqlx(skip)]
     pub rows: Vec<Row>,
 }
@@ -262,7 +266,7 @@ pub async fn active(db: &PgPool, today: Date) -> Result<Vec<Collection>, sqlx::E
 /// `position` order.
 pub async fn folders_of(db: &PgPool, ids: &[Uuid]) -> Result<Vec<Folder>, sqlx::Error> {
     let mut folders: Vec<Folder> = sqlx::query_as(
-        "SELECT id, collection_id, title, position, cover_url, tile_shape, tile_color
+        "SELECT id, collection_id, title, position, cover_url, tile_shape, tile_color, tile_logo
            FROM tivio.central_collection_folders
           WHERE collection_id = ANY($1) ORDER BY position, id",
     )
@@ -367,7 +371,9 @@ pub async fn active_row(
 /// order: the row's catalog of the Tivio add-on with the row's `title`
 /// (`catalogSources` the same without `title`). Rows of an unknown kind are
 /// left out, so are folders without rows and collections without folders.
-pub fn managed_entries(collections: &[Collection]) -> Value {
+/// A folder with a logo gets the address of its tile picture under
+/// `public_url` (`TIVIO_PUBLIC_URL`) as `coverImageUrl`.
+pub fn managed_entries(collections: &[Collection], public_url: &str) -> Value {
     let entries: Vec<model::Collection> = collections
         .iter()
         .filter_map(|c| {
@@ -390,7 +396,16 @@ pub fn managed_entries(collections: &[Collection]) -> Value {
                     }
                     let mut folder = model::Folder::new(&f.title, &f.tile_shape, sources);
                     folder.id = format!("{MANAGED_PREFIX}{}", f.id);
-                    folder.set_cover(f.cover_url.clone());
+                    folder.set_cover(match &f.tile_logo {
+                        Some(logo) => Some(crate::tile_image::tile_url(
+                            public_url,
+                            f.id,
+                            logo,
+                            f.tile_color.as_deref(),
+                            &f.tile_shape,
+                        )),
+                        None => f.cover_url.clone(),
+                    });
                     folder.set_tile_color(f.tile_color.clone());
                     Some(folder)
                 })
@@ -434,10 +449,11 @@ async fn serving_catalogs(db: &PgPool) -> Result<bool, sqlx::Error> {
 ///
 /// The caller holds the turn of the rounds
 /// ([`crate::integrations::reconcile::lock_rounds`]), so an older list
-/// never overwrites a newer one.
-pub async fn deliver(db: &PgPool, today: Date) -> Result<u32, Error> {
+/// never overwrites a newer one. `public_url` is `TIVIO_PUBLIC_URL` (see
+/// [`managed_entries`]).
+pub async fn deliver(db: &PgPool, today: Date, public_url: &str) -> Result<u32, Error> {
     let managed = if serving_catalogs(db).await? {
-        managed_entries(&active(db, today).await?)
+        managed_entries(&active(db, today).await?, public_url)
     } else {
         Value::Array(Vec::new())
     };
@@ -487,7 +503,7 @@ pub async fn deliver(db: &PgPool, today: Date) -> Result<u32, Error> {
 /// the rounds.
 pub async fn deliver_now(state: &AppState) -> Result<u32, Error> {
     let _turn = crate::integrations::reconcile::lock_rounds().await;
-    deliver(&state.db, today(state)).await
+    deliver(&state.db, today(state), &state.config.public_url).await
 }
 
 /// Drops the cached pages of every row of a folder (also the last good
@@ -739,6 +755,8 @@ async fn included_items(
 mod tests {
     use super::*;
 
+    const PUBLIC_URL: &str = "https://tivio.example";
+
     fn uuid(text: &str) -> Uuid {
         text.parse().unwrap()
     }
@@ -774,6 +792,7 @@ mod tests {
             cover_url: cover.map(str::to_owned),
             tile_shape: shape.to_owned(),
             tile_color: color.map(str::to_owned),
+            tile_logo: None,
             rows,
         }
     }
@@ -915,12 +934,12 @@ mod tests {
             }
           ]
         }]);
-        let got = managed_entries(&[streaming()]);
+        let got = managed_entries(&[streaming()], PUBLIC_URL);
         assert_eq!(got, expected);
         // Byte for byte the same in every round.
         assert_eq!(
             serde_json::to_string(&got).unwrap(),
-            serde_json::to_string(&managed_entries(&[streaming()])).unwrap()
+            serde_json::to_string(&managed_entries(&[streaming()], PUBLIC_URL)).unwrap()
         );
     }
 
@@ -935,7 +954,7 @@ mod tests {
         // A row of an unknown kind is left out; a folder without rows too.
         netflix.rows[1].kind = "episode".to_owned();
         collection.folders[1].rows.clear();
-        let got = managed_entries(&[collection]);
+        let got = managed_entries(&[collection], PUBLIC_URL);
         assert_eq!(got[0]["viewMode"], "TABBED_GRID");
         let folders = got[0]["folders"].as_array().unwrap();
         assert_eq!(folders.len(), 1, "{got}");
@@ -949,7 +968,37 @@ mod tests {
         for f in &mut empty.folders {
             f.rows.clear();
         }
-        assert_eq!(managed_entries(&[empty]), json!([]));
+        assert_eq!(managed_entries(&[empty], PUBLIC_URL), json!([]));
+    }
+
+    #[test]
+    fn a_folder_with_a_logo_gets_its_tile_picture() {
+        let mut collection = streaming();
+        let logo = "https://image.tmdb.org/t/p/original/wwemzKWzjKYJFfCeiB57q3r4Bcm.png";
+        collection.folders[0].tile_logo = Some(logo.to_owned());
+        let got = managed_entries(&[collection.clone()], PUBLIC_URL);
+        let netflix = &collection.folders[0];
+        assert_eq!(
+            got[0]["folders"][0]["coverImageUrl"],
+            crate::tile_image::tile_url(
+                PUBLIC_URL,
+                netflix.id,
+                logo,
+                netflix.tile_color.as_deref(),
+                &netflix.tile_shape
+            )
+        );
+        let url = got[0]["folders"][0]["coverImageUrl"].as_str().unwrap();
+        assert!(
+            url.starts_with("https://tivio.example/tiles/6f1c2a8e-0000-4000-8000-0000000000a1-")
+                && url.ends_with(".png"),
+            "{url}"
+        );
+        // The other folder keeps its own picture.
+        assert_eq!(
+            got[0]["folders"][1]["coverImageUrl"],
+            "https://image.tmdb.org/t/p/original/BEISPIEL-prime-logo.png"
+        );
     }
 
     #[test]

@@ -245,6 +245,9 @@ case "$name" in
         # "tivio setup-code". In tivio-tivio's own tree, outside the backups
         # (tivio backup holds only the database and Storage).
         export TIVIO_SETUP_CODE_FILE=/config/tivio/setup-code
+        # The tile pictures Tivio makes from logos (a cache: made again
+        # when missing), also in tivio-tivio's own tree.
+        export TIVIO_TILE_CACHE_DIR=/config/tivio/tiles
         notify /command/s6-setuidgid tivio-tivio \
             /opt/tivio/glibc/ld.so --library-path /opt/tivio/glibc /opt/tivio/bin/tivio
         ;;
