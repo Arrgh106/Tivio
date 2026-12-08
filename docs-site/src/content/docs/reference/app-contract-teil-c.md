@@ -62,8 +62,10 @@ not), so the manifest tells nothing about a key. With all switches on:
 - `resources`: `stream` always. `meta` and `catalog` only while **Serve
   info** is on. `subtitles` only while **Serve subtitles** is on.
 - `catalogs`: empty unless `catalog` is listed. Order: the enabled rows in
-  Root's order (`tivio-row-<row id>`), then the folders of the collections
-  active today (`tivio-coll-<folder uuid>`), then one search per type
+  Root's order (`tivio-row-<row id>`), then the catalogs of the collections
+  active today (per folder first its older catalog `tivio-coll-<folder uuid>`,
+  then one `tivio-collrow-<row uuid>` per row, see
+  [Collections](#collections)), then one search per type
   (`tivio-search`, the same id for `movie` and `series`). Names are Root's
   (the search is always called `Suche`).
 - `extra` of a row: `skip`, and `genre` only for rows that can be narrowed
@@ -235,10 +237,12 @@ Each entry has `id`, `type`, `name`, and `poster`, `releaseInfo`,
   ignored by the others. The name is compared with TMDB's genre names
   (case ignored); an unknown name gives an empty list. Each genre is its own
   list with its own paging.
-- **Collection folders** (`tivio-coll-<uuid>`): the same paging rules, at most
-  300 titles: first Root's added titles in Root's order, then the rule's
-  result without the excluded titles. Only while the collection is active;
-  otherwise empty.
+- **Collection rows** (`tivio-collrow-<row uuid>`) and **folder catalogs**
+  (`tivio-coll-<folder uuid>`, serves the folder's *first* row): the same
+  paging rules, at most 300 titles: first Root's added titles in Root's
+  order, then the source's result without the excluded titles and without
+  titles already listed. Root's filters apply to the source's titles only.
+  Only while the collection is active; otherwise empty. A row may be empty.
 - **Search** (`tivio-search`, `search=<text>`): TMDB's best 20 matches for
   that type, in TMDB's order. There is no further page: `skip` is ignored
   (the manifest offers none). A blank text gives an empty list; at most 200
@@ -252,8 +256,8 @@ Each entry has `id`, `type`, `name`, and `poster`, `releaseInfo`,
 
 ## Collections
 
-While **Serve info** is on, Tivio writes Root's seasonal
-collections into `collections_json` of every profile that has the enabled
+While **Serve info** is on, Tivio writes Root's
+collections (seasonal ones with a window, permanent ones without) into `collections_json` of every profile that has the enabled
 Tivio add-on row, about once a minute and right after Root saves. Outside a
 collection's window (Root's dates, every year, time zone of the server) the
 collection is taken out again; so is everything when the switch goes off.
@@ -263,22 +267,82 @@ collection and on each folder:
 
 ```json
 {
-  "id": "tivio-9d3c…", "title": "Weihnachten",
-  "backdropImageUrl": "https://…",
-  "focusGlowEnabled": false, "pinToTop": false, "viewMode": "TABBED_GRID", "showAllTab": true,
-  "folders": [{
-    "id": "tivio-0b6f…", "title": "Weihnachtsfilme",
-    "tileShape": "POSTER", "hideTitle": false, "focusGifEnabled": false,
-    "sources": [{"provider": "addon", "addonId": "org.tivio.sources",
-                 "type": "movie", "catalogId": "tivio-coll-0b6f…"}],
-    "catalogSources": [{"addonId": "org.tivio.sources", "type": "movie",
-                        "catalogId": "tivio-coll-0b6f…"}]
-  }]
+  "id": "tivio-6f1c2a8e-…", "title": "Streamingdienste",
+  "focusGlowEnabled": false, "pinToTop": false, "viewMode": "HOME", "showAllTab": true,
+  "folders": [
+    {
+      "id": "tivio-6f1c2a8e-…-00a1", "title": "Netflix",
+      "coverImageUrl": "https://image.tmdb.org/t/p/original/EXAMPLE-netflix-logo.png",
+      "tileColor": "#E50914", "tileShape": "LANDSCAPE",
+      "hideTitle": false, "focusGifEnabled": false,
+      "sources": [
+        {"provider": "addon", "addonId": "org.tivio.sources", "type": "movie",
+         "catalogId": "tivio-collrow-6f1c2a8e-…-01a1", "title": "Filme"},
+        {"provider": "addon", "addonId": "org.tivio.sources", "type": "series",
+         "catalogId": "tivio-collrow-6f1c2a8e-…-01a2", "title": "Serien"}
+      ],
+      "catalogSources": [
+        {"addonId": "org.tivio.sources", "type": "movie",
+         "catalogId": "tivio-collrow-6f1c2a8e-…-01a1"},
+        {"addonId": "org.tivio.sources", "type": "series",
+         "catalogId": "tivio-collrow-6f1c2a8e-…-01a2"}
+      ]
+    },
+    {
+      "id": "tivio-6f1c2a8e-…-00a2", "title": "Prime Video",
+      "coverImageUrl": "https://image.tmdb.org/t/p/original/EXAMPLE-prime-logo.png",
+      "tileColor": "#00A8E1", "tileShape": "LANDSCAPE",
+      "hideTitle": false, "focusGifEnabled": false,
+      "sources": [
+        {"provider": "addon", "addonId": "org.tivio.sources", "type": "movie",
+         "catalogId": "tivio-collrow-6f1c2a8e-…-02a1", "title": "Aktuell beliebt"},
+        {"provider": "addon", "addonId": "org.tivio.sources", "type": "movie",
+         "catalogId": "tivio-collrow-6f1c2a8e-…-02a2", "title": "Bestbewertet"}
+      ],
+      "catalogSources": [
+        {"addonId": "org.tivio.sources", "type": "movie",
+         "catalogId": "tivio-collrow-6f1c2a8e-…-02a1"},
+        {"addonId": "org.tivio.sources", "type": "movie",
+         "catalogId": "tivio-collrow-6f1c2a8e-…-02a2"}
+      ]
+    }
+  ]
 }
 ```
 
-`backdropImageUrl` only when Root set a picture. A collection without
-folders is not delivered.
+Fields:
+
+- **Collection:** `viewMode` is `TABBED_GRID` (the folders open as a grid, as
+  before) or **`HOME`**: every folder of the collection opens as its own home
+  screen (for example a streaming service). Root sets it per collection.
+  `backdropImageUrl` only when Root set a picture.
+- **Folder:** `coverImageUrl` (an absolute https address), `tileColor`
+  (`#RRGGBB`, no transparency) and `tileShape` (`POSTER` or `LANDSCAPE`).
+  `coverImageUrl` and `tileColor` are **omitted** when Root set none, never
+  `null`; without a picture the app shows the title, without a color the
+  neutral tile. `tileShape` is always present (default `POSTER`).
+- **`sources`:** **one entry per row** of the folder, in Root's order. Each
+  has `provider: "addon"`, `addonId: "org.tivio.sources"`, `type`
+  (`movie`/`series`), `catalogId` and `title` (the row's title). The older
+  `catalogSources` has the same entries **without `title`**; the app reads
+  row titles from `sources`.
+- **Catalog ids:** `tivio-collrow-<row uuid>` per row. The older folder
+  catalog `tivio-coll-<folder uuid>` stays valid for the time being and
+  serves the folder's **first** row (for app versions that know no rows);
+  new entries use only `tivio-collrow-…`.
+- **Left out:** rows of an unknown kind, folders without a row and
+  collections without a folder are not delivered.
+- **Manifest names:** `tivio-collrow-…` is named after the row; when the row
+  title differs from the folder title the name is “Folder – Row”. The older
+  `tivio-coll-…` is named after the folder. Both stay in the manifest (for
+  other Stremio apps).
+- **Hero:** the app builds the hero of a service's home screen itself from
+  the first titles of the folder's rows; Tivio delivers nothing for it.
+- **Country:** rows that depend on a provider (for example “on Netflix”)
+  follow the server's country; the app does nothing for it.
+- The order of the Tivio entries in `collections_json` is Root's order; the
+  app shows all Tivio collections in this order as one block right under
+  “Continue watching”.
 
 **Mixed folders** (movies and series from one list in one folder) appear in
 `sources`/`catalogSources` with `type: "movie"`; their catalog answers under
@@ -301,9 +365,26 @@ Rules for the app:
 4. When the app pushes `collections_json`, it pushes Tivio's entries along
    unchanged. Do not prefer the server's list over local edits that are not
    pushed yet; merge as for any other change.
-5. The folder's source points at a Tivio catalog. If the manifest no longer
-   lists that catalog (window just ended), the folder shows an empty list
-   until the next round removes the collection.
+5. The folder's sources point at Tivio catalogs. If the manifest no longer
+   lists a catalog (window just ended), the row shows an empty list until the
+   next round removes the collection.
+6. **Apps with collection support must not show catalogs whose id starts
+   with `tivio-coll` (that is `tivio-coll-` and `tivio-collrow-`) as separate
+   home rows**, only through the collection. They stay in the manifest for
+   other Stremio apps. Without this filter every folder would appear several
+   times (once as `tivio-coll-`, once per `tivio-collrow-`).
+7. With `viewMode: "HOME"` a folder opens as its own home screen (hero,
+   “Continue watching”, the tiles of the collection to switch, one row per
+   `sources` entry with its `title`); other `viewMode` values behave as
+   before. For older servers: no `title` in `sources` falls back to the
+   folder title, no `tileShape` to `POSTER`.
+
+**Rollout:** the server with these fields is deployed only after the app
+version that filters `tivio-coll…` catalogs (rule 6) is out. After the update
+every folder is in the manifest twice (`tivio-coll-` and `tivio-collrow-`,
+at first with the same name); an app without the filter would show it twice
+or more. The filter works with the older server too, so ship it first and on
+its own.
 
 ## Subtitles
 
@@ -467,7 +548,7 @@ points; the operator decided so:
    `order: "tmdb"`.
 5. Show `rating` as TMDB, `available` as given, and the attribution (for
    both see [Operator decisions](#operator-decisions-mobile-app)).
-6. Keep `tivio-` collections verbatim and read-only.
+6. Keep `tivio-` collections verbatim and read-only; do not show `tivio-coll…` catalogs as home rows.
 7. With `only_tivio`, hide the add-on management; always hide
    “use the add-ons of profile 1”.
 8. Honour 429 and `Retry-After`; never treat an empty catalog as an error.

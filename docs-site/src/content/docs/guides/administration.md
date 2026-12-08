@@ -443,7 +443,7 @@ provide the streams). Three tabs, each with its own address, all usable
 without JavaScript:
 
 - **Rows:** the rows of the home screen.
-- **Collections:** seasonal collections with folders.
+- **Collections:** collections with folders and rows (seasonal or permanent, also as own home screens).
 - **Without rating:** titles whose age rating Tivio does not know (see
   [Age rating](#age-rating-fsk)); this means the rating of the configured
   country.
@@ -584,39 +584,68 @@ The entries themselves stay (audit `title_rating.set` and `.clear`).
 
 ### Collections
 
-The **Collections** tab (formerly the *Collections* page) holds seasonal
-collections, for example Christmas in December. They appear in the apps as a
-collection with folders on the home screen - only while **Serve info** is
-on, and only in their period.
+The **Collections** tab (formerly the *Collections* page) holds the
+collections of the home screen: seasonal ones, for example Christmas in
+December, and permanent ones, for example “Streaming services”. They appear
+in the apps as a collection with folders on the home screen - only while
+**Serve info** is on, and only in their period (without a period: always).
 
 - **Collection:** **Title**, **Background picture** (an `https://` or
   `http://` address, optional), **From** and **To** as `DD.MM.` (every year
   between these two days inclusive, also across New Year, for example 01.12.
   to 06.01.; both empty: always) and **Show**. The days follow the server's
   time zone (`TIVIO_TIMEZONE`). A collection without folders does not appear.
-- **Folder:** **Name** and **Kind** (movies, series or, for a list, also
-  apart and mixed; fixed after creation - to change it, create the folder
-  again). You choose the source when adding it, as for rows: a **TMDB rule**
-  or a **list** by address. The rule has **Year from/to**, **Sort**
-  (popularity, rating - only titles with enough votes - or newest, up to
-  today), **Genres** (per genre **with** - the title has all genres chosen
-  so - or **without**) and **Keywords** (search TMDB keywords such as
-  "christmas" on the page; a title must have all chosen keywords). For a
-  folder with a rule, years, genres and sort appear only in the rule; the
-  filters then offer only the others.
+- **View in the apps:** **Grid** - the folders open as a grid, as before - or
+  **Own home page** - every folder opens as its own home screen with its
+  rows, for example a streaming service.
+- **Folder tile:** every folder has a tile. **Name**; **Tile picture
+  (address)**, a full `https://` address (without a picture the app shows the
+  title); **Provider logo** - **Choose a logo …** lists the streaming services'
+  logos in the configured country (TMDB) and fills the address; if TMDB does
+  not answer, the address can still be typed. **Tile shape**: portrait (2:3)
+  or landscape (16:9). **Tile colour** as `#RRGGBB` with a color picker
+  (**No color** gives the neutral tile) - useful for dark logos. The **tile
+  preview** shows the tile as the apps do: the logo centred on the color; a
+  picture that already has the tile's aspect ratio edge to edge.
+- **Rows of a folder:** a folder holds up to 20 rows, which the app shows one
+  below the other. A row has its own **Title** (shown in the app), one
+  source, optional filters and can be **moved up or down** and **deleted**.
+  **Add row** adds one. A new folder gets its first row straight away
+  (**Kind** and source as below); a folder without a row shows nothing in the
+  apps.
+- **Source of a row** (chosen when adding it): a **TMDB rule** or a **list**
+  by address. The rule has **Year from/to**, **Sort** (popularity, rating -
+  only titles with enough votes - or newest, up to today), **Genres** (per
+  genre **with** - the title has all genres chosen so - or **without**) and
+  **Keywords** (search TMDB keywords such as "christmas" on the page; a title
+  must have all chosen keywords). With a rule, years, genres and sort appear
+  only in the rule; the filters then offer only the others. **Kind**: movies
+  or series; for a list also **movies and series apart** (two rows in one
+  folder, titled “… (Movies)” and “… (Series)”) or **mixed** (one row with
+  both). A row's kind is fixed after creation; to change it, add the row
+  again. Without a title typed, a list gives its own name.
+- **Provider:** a TMDB rule can be narrowed to one streaming service
+  (**All providers** otherwise): only titles that run there in the
+  configured country (TMDB). With it, one folder per service gives a service
+  home screen such as “Netflix” with rows “Movies”, “Series” or “Currently
+  popular”.
 - **Filters** as for rows, but only for the source's titles: added titles
   always appear, excluded ones never.
 - **Add titles** (always first, in this order) and **Exclude titles** (never
-  appear): search for titles on the page; at most 100 each. A folder shows at
+  appear): search for titles on the page; at most 100 each. A row shows at
   most 300 titles.
 - **Preview** shows the first 20 titles of the saved state.
-- Limits: 50 collections, 30 folders per collection, 20 keywords per folder.
+- Limits: 50 collections, 30 folders per collection, 20 rows per folder, 20
+  keywords per row.
 - Saving puts the collections into all profiles at once (later changes
   within a minute). Tivio owns these collections in the profiles: the web UI
   of the accounts shows them as "Managed by the server" and view-only, and a
   change made by an app is replaced by Tivio in the next round. Everything is
   logged (`central_collection.create`, `.update`, `.delete`,
-  `.folder_create`, `.folder_update`, `.folder_delete`).
+  `.folder_create`, `.folder_update`, `.folder_delete`, `.row_create`,
+  `.row_update`, `.row_delete`).
+- Apps need an update to show the own home screens; older apps keep showing
+  the folders as before (each folder's first row).
 
 ## Audit log
 

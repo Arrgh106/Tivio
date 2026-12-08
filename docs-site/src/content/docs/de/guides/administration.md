@@ -478,7 +478,7 @@ die Streams). Drei Reiter, jeweils mit eigener Adresse und auch ohne
 JavaScript bedienbar:
 
 - **Reihen:** die Reihen der Startseite.
-- **Sammlungen:** saisonale Sammlungen mit Ordnern.
+- **Sammlungen:** Sammlungen mit Ordnern und Reihen (saisonal oder dauerhaft, auch als eigene Startseiten).
 - **Ohne Freigabe:** Titel, deren Altersfreigabe Tivio nicht kennt (siehe
   [Altersfreigabe](#altersfreigabe-fsk)); gemeint ist die Freigabe des
   eingestellten Landes.
@@ -629,10 +629,11 @@ Eintragungen selbst bleiben (Protokoll `title_rating.set` und `.clear`).
 
 ### Sammlungen
 
-Der Reiter **Sammlungen** (früher die Seite *Sammlungen*) enthält saisonale
-Sammlungen, zum Beispiel Weihnachten im Dezember. Sie erscheinen in den Apps
+Der Reiter **Sammlungen** (früher die Seite *Sammlungen*) enthält die
+Sammlungen der Startseite: saisonale, zum Beispiel Weihnachten im Dezember,
+und dauerhafte, zum Beispiel „Streamingdienste“. Sie erscheinen in den Apps
 als Sammlung mit Ordnern auf der Startseite – nur, solange **Infos liefern**
-an ist, und nur in ihrem Zeitraum.
+an ist, und nur in ihrem Zeitraum (ohne Zeitraum: immer).
 
 - **Sammlung:** **Titel**, **Hintergrundbild** (Adresse mit `https://` oder
   `http://`, optional), **Von** und **Bis** als `TT.MM.` (jedes Jahr zwischen
@@ -640,30 +641,59 @@ an ist, und nur in ihrem Zeitraum.
   01.12. bis 06.01.; beide leer: immer) und **Anzeigen**. Die Tage richten
   sich nach der Zeitzone des Servers (`TIVIO_TIMEZONE`). Eine Sammlung ohne
   Ordner erscheint nicht.
-- **Ordner:** **Name** und **Art** (Filme, Serien oder bei einer Liste auch
-  getrennt und gemischt; nach dem Anlegen fest – zum Ändern den Ordner neu
-  anlegen). Die Quelle wählst du beim Anlegen wie bei den Reihen: eine
-  **TMDB-Regel** oder eine **Liste** per Adresse. Die Regel hat **Jahr
-  von/bis**, **Sortierung** (Beliebtheit, Bewertung – nur Titel mit genug
-  Stimmen – oder Neu, bis heute), **Genres** (je Genre **mit** – der Titel
-  hat alle so gewählten – oder **ohne**) und **Stichwörter**
-  (TMDB-Stichwörter wie „christmas“ auf der Seite suchen; ein Titel muss
-  alle gewählten Stichwörter haben). Bei einem Ordner mit Regel stehen
-  Jahre, Genres und Sortierung nur in der Regel; die Filter bieten dann nur
-  die übrigen an.
+- **Ansicht in den Apps:** **Raster** – die Ordner öffnen sich wie bisher als
+  Raster – oder **Eigene Startseite** – jeder Ordner öffnet sich als eigene
+  Startseite mit seinen Reihen, zum Beispiel ein Streamingdienst.
+- **Kachel des Ordners:** Jeder Ordner hat eine Kachel. **Name**;
+  **Kachelbild (Adresse)**, eine vollständige `https://`-Adresse (ohne Bild
+  zeigt die App den Titel); **Anbieterlogo** – **Logo wählen …** listet die
+  Logos der Streamingdienste im eingestellten Land (TMDB) und füllt die
+  Adresse; antwortet TMDB nicht, lässt sich die Adresse trotzdem eintragen.
+  **Kachelform**: Hochformat (2:3) oder Querformat (16:9). **Kachelfarbe** als
+  `#RRGGBB` mit Farbwähler (**Keine Farbe** ergibt die neutrale Kachel) –
+  nützlich bei dunklen Logos. Die **Vorschau der Kachel** zeigt sie so, wie
+  die Apps es tun: das Logo mittig auf der Farbe; ein Bild, das schon das
+  Seitenverhältnis der Kachel hat, randlos.
+- **Reihen eines Ordners:** Ein Ordner hat bis zu 20 Reihen, die die App
+  untereinander zeigt. Eine Reihe hat einen eigenen **Titel** (so steht sie in
+  der App), eine Quelle, optional Filter und lässt sich nach oben oder unten
+  **verschieben** und **löschen**. **Reihe anlegen** fügt eine hinzu. Ein
+  neuer Ordner bekommt gleich seine erste Reihe (**Art** und Quelle wie
+  unten); ein Ordner ohne Reihe zeigt in den Apps nichts.
+- **Quelle einer Reihe** (beim Anlegen gewählt): eine **TMDB-Regel** oder eine
+  **Liste** per Adresse. Die Regel hat **Jahr von/bis**, **Sortierung**
+  (Beliebtheit, Bewertung – nur Titel mit genug Stimmen – oder Neu, bis
+  heute), **Genres** (je Genre **mit** – der Titel hat alle so gewählten –
+  oder **ohne**) und **Stichwörter** (TMDB-Stichwörter wie „christmas“ auf der
+  Seite suchen; ein Titel muss alle gewählten Stichwörter haben). Bei einer
+  Regel stehen Jahre, Genres und Sortierung nur in der Regel; die Filter
+  bieten dann nur die übrigen an. **Art**: Filme oder Serien; bei einer Liste
+  auch **Filme und Serien getrennt** (zwei Reihen in einem Ordner, mit den
+  Zusätzen „(Filme)“ und „(Serien)“) oder **gemischt** (eine Reihe mit
+  beidem). Die Art einer Reihe ist nach dem Anlegen fest; zum Ändern die Reihe
+  neu anlegen. Ohne eingetippten Titel nimmt eine Liste ihren eigenen Namen.
+- **Anbieter:** Eine TMDB-Regel lässt sich auf einen Streamingdienst
+  einschränken (sonst **Alle Anbieter**): nur Titel, die dort im
+  eingestellten Land laufen (TMDB). So ergibt ein Ordner je Dienst eine
+  Dienst-Startseite wie „Netflix“ mit den Reihen „Filme“, „Serien“ oder
+  „Aktuell beliebt“.
 - **Filter** wie bei den Reihen, aber nur für die Titel der Quelle: Ergänzte
   Titel erscheinen immer, ausgeschlossene nie.
 - **Titel ergänzen** (stehen immer vorn, in dieser Reihenfolge) und **Titel
   ausschließen** (erscheinen nie): Titel auf der Seite suchen; je höchstens
-  100. Ein Ordner zeigt höchstens 300 Titel.
+  100. Eine Reihe zeigt höchstens 300 Titel.
 - **Vorschau** zeigt die ersten 20 Titel des gespeicherten Stands.
-- Grenzen: 50 Sammlungen, 30 Ordner je Sammlung, 20 Stichwörter je Ordner.
+- Grenzen: 50 Sammlungen, 30 Ordner je Sammlung, 20 Reihen je Ordner, 20
+  Stichwörter je Reihe.
 - Speichern bringt die Sammlungen sofort in alle Profile (spätere Änderungen
   binnen einer Minute). Diese Sammlungen gehören in den Profilen Tivio: Die
   Weboberfläche der Konten zeigt sie als „Vom Server verwaltet“ und nur zum
   Ansehen, und eine Änderung durch eine App ersetzt Tivio in der nächsten
   Runde. Alles steht im Protokoll (`central_collection.create`, `.update`,
-  `.delete`, `.folder_create`, `.folder_update`, `.folder_delete`).
+  `.delete`, `.folder_create`, `.folder_update`, `.folder_delete`,
+  `.row_create`, `.row_update`, `.row_delete`).
+- Für die eigenen Startseiten brauchen die Apps ein Update; ältere Apps zeigen
+  die Ordner wie bisher (jeweils die erste Reihe).
 
 ## Protokoll
 
