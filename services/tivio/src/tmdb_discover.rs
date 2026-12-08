@@ -34,12 +34,8 @@ const GENRES_TTL: Duration = Duration::from_secs(24 * 3600);
 const FAILURE_TTL: Duration = Duration::from_secs(120);
 /// A title TMDB has no IMDb id for is asked again after this many days.
 const RECHECK_AFTER_DAYS: i32 = 30;
-/// Used when Root has set no TMDB language.
-const DEFAULT_LANGUAGE: &str = "de-DE";
 /// Longest overview and title kept (characters).
 const MAX_TEXT_CHARS: usize = 1000;
-/// Region of the cinema lists and the streaming-provider filter.
-const REGION: &str = "DE";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -163,7 +159,9 @@ impl From<Failure> for TmdbError {
     }
 }
 
-/// Root's TMDB language standard (`tmdb_language`), else `de-DE`.
+/// Root's TMDB language standard (`tmdb_language`), else the server's
+/// content language ([`crate::locale::content_language`], `de-DE` by
+/// default).
 pub async fn central_language(state: &AppState) -> String {
     let value: Result<Option<serde_json::Value>, sqlx::Error> = sqlx::query_scalar(
         "SELECT value FROM tivio.integration_standards WHERE setting_id = 'tmdb_language'",
@@ -174,12 +172,16 @@ pub async fn central_language(state: &AppState) -> String {
         tracing::warn!(error = "database", "TMDB-Sprache nicht lesbar");
         None
     });
-    value
+    let standard = value
         .as_ref()
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .filter(|l| !l.is_empty() && l.len() <= 10)
-        .map_or_else(|| DEFAULT_LANGUAGE.to_owned(), str::to_owned)
+        .map(str::to_owned);
+    match standard {
+        Some(language) => language,
+        None => crate::locale::content_language(state).await,
+    }
 }
 
 /// The key of the instance-wide lookups: Root's standard key, else
@@ -287,11 +289,14 @@ impl Raw {
     }
 }
 
-/// Path segments and extra query of a source.
+/// Path segments and extra query of a source; `region` is the server's
+/// country ([`crate::locale::country`]) for the cinema lists and the
+/// streaming-provider filter.
 fn request_of(
     kind: Kind,
     source: &Source,
     today: jiff::civil::Date,
+    region: &str,
 ) -> (Vec<&'static str>, Vec<(String, String)>) {
     let t = kind.tmdb_path();
     let mut query = Vec::new();
@@ -299,11 +304,11 @@ fn request_of(
         Source::Trending => vec!["3", "trending", t, "week"],
         Source::Popular => vec!["3", t, "popular"],
         Source::NowPlaying => {
-            query.push(("region".to_owned(), REGION.to_owned()));
+            query.push(("region".to_owned(), region.to_owned()));
             vec!["3", t, "now_playing"]
         }
         Source::Upcoming => {
-            query.push(("region".to_owned(), REGION.to_owned()));
+            query.push(("region".to_owned(), region.to_owned()));
             vec!["3", t, "upcoming"]
         }
         Source::TopRated => vec!["3", t, "top_rated"],
@@ -355,7 +360,7 @@ fn request_of(
             }
             if !d.providers.is_empty() {
                 query.push(("with_watch_providers".to_owned(), join("|", &d.providers)));
-                query.push(("watch_region".to_owned(), REGION.to_owned()));
+                query.push(("watch_region".to_owned(), region.to_owned()));
             }
             if !d.sort.is_empty() {
                 query.push(("sort_by".to_owned(), d.sort.clone()));
@@ -417,7 +422,8 @@ pub(crate) async fn list_in(
     let today = jiff::Timestamp::now()
         .to_zoned(state.config.timezone.clone())
         .date();
-    let (path, extra) = request_of(kind, source, today);
+    let region = crate::locale::country(state).await;
+    let (path, extra) = request_of(kind, source, today, &region);
     let page = page.clamp(1, MAX_PAGE).to_string();
     let mut query: Vec<(&str, &str)> = vec![("language", lang), ("page", &page)];
     query.extend(extra.iter().map(|(k, v)| (k.as_str(), v.as_str())));
@@ -966,7 +972,8 @@ pub async fn tvdb_for_imdb_series_checked(
 
 // --- Streaming providers ---------------------------------------------------------
 
-type ProviderKey = Kind;
+/// The kind and the region the list is for.
+type ProviderKey = (Kind, String);
 /// (TMDB provider id, name), most important first.
 type ProviderList = Vec<(u32, String)>;
 
@@ -974,8 +981,8 @@ static PROVIDERS: Mutex<Option<TtlCache<ProviderKey, ProviderList>>> = Mutex::ne
 /// Provider lists that failed recently (see [`FAILURE_TTL`]).
 static PROVIDER_FAILURES: Mutex<Option<TtlCache<ProviderKey, TmdbError>>> = Mutex::new(None);
 
-/// The streaming providers TMDB lists for `kind` in the region [`REGION`],
-/// cached for a day (only answers; a failure is remembered for
+/// The streaming providers TMDB lists for `kind` in the server's country
+/// ([`crate::locale::country`]), cached for a day (only answers; a failure is remembered for
 /// [`FAILURE_TTL`]), most important first.
 pub async fn providers(state: &AppState, kind: Kind) -> Result<Vec<(u32, String)>, TmdbError> {
     #[derive(Deserialize, Default)]
@@ -990,11 +997,18 @@ pub async fn providers(state: &AppState, kind: Kind) -> Result<Vec<(u32, String)
         #[serde(default)]
         display_priority: Option<u32>,
     }
-    if let Some(known) = cached_or_failed(&PROVIDERS, &PROVIDER_FAILURES, &kind, Instant::now()) {
+    let region = crate::locale::country(state).await;
+    let cache_key = (kind, region);
+    let region = cache_key.1.as_str();
+    if let Some(known) =
+        cached_or_failed(&PROVIDERS, &PROVIDER_FAILURES, &cache_key, Instant::now())
+    {
         return known;
     }
-    let _flight = crate::flight::single_flight(format!("providers:{kind:?}")).await;
-    if let Some(known) = cached_or_failed(&PROVIDERS, &PROVIDER_FAILURES, &kind, Instant::now()) {
+    let _flight = crate::flight::single_flight(format!("providers:{kind:?}:{region}")).await;
+    if let Some(known) =
+        cached_or_failed(&PROVIDERS, &PROVIDER_FAILURES, &cache_key, Instant::now())
+    {
         return known;
     }
     let fetched = async {
@@ -1004,7 +1018,7 @@ pub async fn providers(state: &AppState, kind: Kind) -> Result<Vec<(u32, String)
             .get_json_in::<Providers>(
                 Lane::Bulk,
                 &["3", "watch", "providers", kind.tmdb_path()],
-                &[("watch_region", REGION)],
+                &[("watch_region", region)],
                 &key,
             )
             .await?
@@ -1014,7 +1028,7 @@ pub async fn providers(state: &AppState, kind: Kind) -> Result<Vec<(u32, String)
     let body = match fetched {
         Ok(body) => body,
         Err(e) => {
-            remember_failure(&PROVIDER_FAILURES, kind, e);
+            remember_failure(&PROVIDER_FAILURES, cache_key, e);
             return Err(e);
         }
     };
@@ -1031,7 +1045,7 @@ pub async fn providers(state: &AppState, kind: Kind) -> Result<Vec<(u32, String)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get_or_insert_with(|| TtlCache::new(8))
-        .insert(kind, list.clone(), GENRES_TTL, Instant::now());
+        .insert(cache_key, list.clone(), GENRES_TTL, Instant::now());
     Ok(list)
 }
 

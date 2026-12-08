@@ -15,7 +15,10 @@
 //! anchors and all three parts are shown one below the other): "Zugänge"
 //! (only credentials: every access key in one card, a row per provider,
 //! TVDB last, with their connection tests), "Einstellungen" (folding
-//! cards for Tivio's own switches (TVDB, OpenSubtitles), then one per
+//! cards: first "Land und Sprache", the server's country and content
+//! language ([`locale`], choices from TMDB, validated, audited, and a change
+//! drops every catalog list), then Tivio's own switches (TVDB,
+//! OpenSubtitles), then one per
 //! integration with its standards for the apps, closed with a summary) and
 //! "Abweichungen" (the differing profiles, with a badge). The tab
 //! "Einstellungen" was called "Standards für Apps" (`#standards`); that
@@ -101,11 +104,14 @@ use crate::integrations::reconcile::{self, Deviation, Report};
 use crate::integrations::store;
 use crate::key_check::CheckError;
 use crate::lists;
+use crate::locale::{self, Choices, Locale};
 use crate::settings_schema::services::{self, Item, Section, ServiceGroup, ServiceSetting};
 use crate::settings_schema::{self as schema, CondOp, InputError, Kind, Platform};
 use crate::subtitles;
 use crate::tivio_keys::{self, KeyState, TRAKT_CLIENT_ID, TVDB_APIKEY, TVDB_PIN};
-use crate::tivio_settings::{self, SERVE_SERIES_META, SERVE_SUBTITLES, SUBTITLE_LANGUAGES};
+use crate::tivio_settings::{
+    self, CONTENT_LANGUAGE, COUNTRY, SERVE_SERIES_META, SERVE_SUBTITLES, SUBTITLE_LANGUAGES,
+};
 use crate::tvdb::{Credentials, TvdbError};
 
 pub const INTEGRATIONS_PATH: &str = "/manage/verwaltung/integrationen";
@@ -121,6 +127,10 @@ const TRAKT_LOGO: &str = include_str!("../../assets/logos/trakt.svg");
 /// TheTVDB's logo, inline: the lettering in the text colour (NOTICE).
 const TVDB_LOGO: &str = include_str!("../../assets/logos/tvdb.svg");
 const OPENSUBTITLES_ICON: &str = include_str!("../../assets/logos/opensubtitles.svg");
+/// The symbol of the card "Land und Sprache" (a globe).
+const LOCALE_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" class="service-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.25"/><path d="M2.75 12h18.5"/><path d="M12 2.75c2.5 2.6 3.75 5.7 3.75 9.25S14.5 18.65 12 21.25C9.5 18.65 8.25 15.55 8.25 12S9.5 5.35 12 2.75Z"/></svg>"#;
+/// Longest submitted code shown again in a refused form.
+const MAX_CODE_SHOWN: usize = 16;
 
 /// TVDB's keys, as named in the store and the form.
 const TVDB_KEYS: [&str; 2] = [TVDB_APIKEY, TVDB_PIN];
@@ -710,6 +720,111 @@ fn known_languages(stored: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The submitted value of `name` (trimmed), `None` when the form did not
+/// hold it.
+fn submitted_code(submitted: &Submitted, name: &str) -> Option<String> {
+    submitted.has(name).then(|| {
+        submitted
+            .inputs(name)
+            .first()
+            .map_or_else(String::new, |v| v.trim().to_owned())
+    })
+}
+
+/// A choice list of the card "Land und Sprache": `options` (code, label),
+/// the stored code (kept as an option of its own when the list lacks it, as
+/// is a refused submitted one) and what the form shows.
+fn locale_select(
+    name: &str,
+    label: &'static str,
+    help: &'static str,
+    options: &[(String, String)],
+    stored: &str,
+    shown: &Shown,
+) -> FieldView {
+    let chosen = match shown {
+        Shown::Submitted(submitted, _) => submitted_code(submitted, name)
+            .map(|c| c.chars().take(MAX_CODE_SHOWN).collect::<String>()),
+        Shown::Stored => None,
+    }
+    .unwrap_or_else(|| stored.to_owned());
+    let mut options = options.to_vec();
+    for code in [stored, chosen.as_str()] {
+        if !options.iter().any(|(c, _)| c == code) {
+            options.insert(0, (code.to_owned(), code.to_owned()));
+        }
+    }
+    let mut field = FieldView::blank(name, label, "select");
+    field.help = Some(help);
+    field.options = options
+        .into_iter()
+        .map(|(code, label)| OptionView {
+            id: format!("{}-{code}", field.id),
+            checked: code == chosen,
+            value: code,
+            label,
+            help: None,
+            color: None,
+            hidden: false,
+        })
+        .collect();
+    field.originals = vec![stored.to_owned()];
+    if let Shown::Submitted(_, errors) = shown {
+        field.error = errors.get(name).cloned();
+    }
+    field
+}
+
+/// The card "Land und Sprache" (first on the tab "Einstellungen"): the
+/// server's country and content language ([`locale`]), chosen from TMDB's
+/// lists (else the short fixed ones, with a note). Closed it shows both
+/// names ("Deutschland · Deutsch (Deutschland) – de-DE"), as
+/// `integrations.js` builds it from the chosen options.
+fn locale_card(
+    stored: &Locale,
+    choices: &Choices,
+    shown: &Shown,
+    t: &'static Texts,
+) -> StandardCard {
+    let mut country = locale_select(
+        COUNTRY,
+        t.locale_country,
+        t.locale_country_help,
+        &choices.countries,
+        &stored.country,
+        shown,
+    );
+    if !choices.from_tmdb {
+        country.note = Some(t.locale_fallback_note);
+    }
+    let language = locale_select(
+        CONTENT_LANGUAGE,
+        t.locale_language,
+        t.locale_language_help,
+        &choices.languages,
+        &stored.language,
+        shown,
+    );
+    let chosen = |f: &FieldView| {
+        f.options
+            .iter()
+            .find(|o| o.checked)
+            .map(|o| o.label.clone())
+            .unwrap_or_default()
+    };
+    let summary = format!("{} · {}", chosen(&country), chosen(&language));
+    StandardCard {
+        label: t.locale_title,
+        logo: None,
+        icon: Some(LOCALE_ICON),
+        image: None,
+        monogram: None,
+        open: country.error.is_some() || language.error.is_some(),
+        parts: vec![PartView::new(None, false, vec![country, language])],
+        summary,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Differences
 // ---------------------------------------------------------------------------
@@ -987,6 +1102,10 @@ async fn render(
         at..at,
         serve_cards(serve_meta, serve_subtitles, &languages, shown, t),
     );
+    // "Land und Sprache" first.
+    let stored_locale = locale::stored(state).await;
+    let choices = locale::choices(state, lang).await;
+    cards.insert(0, locale_card(&stored_locale, &choices, shown, t));
     let deviation_badge = deviations
         .as_deref()
         .and_then(|rows| deviation_badge(rows, t));
@@ -1180,6 +1299,35 @@ async fn save(
             new_languages = Some(now);
         }
     }
+    // Country and language: only a change is saved, and only one TMDB's
+    // list (else the fixed one) holds.
+    let stored_locale = locale::stored(&state).await;
+    let country_now = submitted_code(&submitted, COUNTRY).filter(|c| *c != stored_locale.country);
+    let language_now =
+        submitted_code(&submitted, CONTENT_LANGUAGE).filter(|l| *l != stored_locale.language);
+    let mut new_country: Option<String> = None;
+    let mut new_language: Option<String> = None;
+    if country_now.is_some() || language_now.is_some() {
+        let choices = locale::choices(&state, lang).await;
+        if let Some(country) = country_now {
+            if locale::valid_country(&country) && choices.has_country(&country) {
+                new_country = Some(country);
+            } else {
+                errors.insert(COUNTRY.to_owned(), t.locale_country_invalid.to_owned());
+            }
+        }
+        if let Some(language) = language_now {
+            if locale::valid_language(&language) && choices.has_language(&language) {
+                new_language = Some(language);
+            } else {
+                errors.insert(
+                    CONTENT_LANGUAGE.to_owned(),
+                    t.locale_language_invalid.to_owned(),
+                );
+            }
+        }
+    }
+    let locale_changed = new_country.is_some() || new_language.is_some();
     if !errors.is_empty() {
         let shown = Shown::Submitted(Box::new(submitted), errors);
         return render(
@@ -1219,6 +1367,7 @@ async fn save(
         && own_keys.is_empty()
         && own_switches.is_empty()
         && new_languages.is_none()
+        && !locale_changed
     {
         return see_other(INTEGRATIONS_PATH);
     }
@@ -1237,13 +1386,19 @@ async fn save(
             })
             .collect::<serde_json::Map<String, Value>>(),
     });
-    if !own_switches.is_empty() || new_languages.is_some() {
+    if !own_switches.is_empty() || new_languages.is_some() || locale_changed {
         let mut own: serde_json::Map<String, Value> = own_switches
             .iter()
             .map(|(name, on)| ((*name).to_owned(), json!(on)))
             .collect();
         if let Some(languages) = &new_languages {
             own.insert(SUBTITLE_LANGUAGES.to_owned(), json!(languages));
+        }
+        if let Some(country) = &new_country {
+            own.insert(COUNTRY.to_owned(), json!(country));
+        }
+        if let Some(language) = &new_language {
+            own.insert(CONTENT_LANGUAGE.to_owned(), json!(language));
         }
         details["tivio_settings"] = own.into();
     }
@@ -1262,6 +1417,12 @@ async fn save(
         }
         if let Some(languages) = &new_languages {
             tivio_settings::set_subtitle_languages_in(&mut tx, languages).await?;
+        }
+        if let Some(country) = &new_country {
+            tivio_settings::set_text_in(&mut tx, COUNTRY, country).await?;
+        }
+        if let Some(language) = &new_language {
+            tivio_settings::set_text_in(&mut tx, CONTENT_LANGUAGE, language).await?;
         }
         if delete_addons {
             let deleted = crate::addon_rows::delete_foreign_in(&mut tx).await?;
@@ -1305,6 +1466,12 @@ async fn save(
         }
         return internal(lang, e);
     }
+    // A new country or language: the kept values and every catalog list
+    // (their cache keys hold neither region nor release status) go.
+    if locale_changed {
+        locale::forget();
+        crate::catalog::forget_all_lists();
+    }
     // "Infos liefern" just switched on, and the catalogs with it: the first
     // page of every row and folder is built in the background (paced), the
     // save does not wait for it.
@@ -1329,7 +1496,8 @@ async fn save(
         );
     });
     let mut url = Outcome::url("gespeichert", &round);
-    if !own_keys.is_empty() || !own_switches.is_empty() || new_languages.is_some() {
+    if !own_keys.is_empty() || !own_switches.is_empty() || new_languages.is_some() || locale_changed
+    {
         url.push_str("&tivio=1");
     }
     see_other(&url)

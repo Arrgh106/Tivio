@@ -1729,14 +1729,17 @@ async fn cards_show_a_summary() {
         .execute(&ctx.pool)
         .await
         .unwrap();
+    clear_locale(&ctx.pool).await;
     let html = ctx.page().await;
-    // TMDB, TVDB, OpenSubtitles, MDBList, Anime Skip (IntroDB has only its
-    // key); closed. Nothing set: the defaults.
-    assert_eq!(summaries(&html), vec!["aus"; 5]);
+    // Land und Sprache, TMDB, TVDB, OpenSubtitles, MDBList, Anime Skip
+    // (IntroDB has only its key); closed. Nothing set: the defaults.
+    let mut want = vec![GERMANY.to_owned()];
+    want.extend(vec!["aus".to_owned(); 5]);
+    assert_eq!(summaries(&html), want);
     assert_eq!(
         html.matches(r#"<details class="int-card" data-int-card>"#)
             .count(),
-        5
+        6
     );
     let (status, _, _) = ctx
         .save(&[
@@ -1751,6 +1754,7 @@ async fn cards_show_a_summary() {
     assert_eq!(
         summaries(&html),
         vec![
+            GERMANY.to_owned(),
             "an · Deutsch".to_owned(),
             "aus".to_owned(),
             "aus".to_owned(),
@@ -1774,7 +1778,14 @@ async fn cards_show_a_summary() {
     .await;
     assert_eq!(
         summaries(&en),
-        vec!["on · German", "off", "off", "off", "on"]
+        vec![
+            "Germany · Deutsch (Germany) – de-DE",
+            "on · German",
+            "off",
+            "off",
+            "off",
+            "on"
+        ]
     );
     // A refused value: its card comes back open.
     let (status, html, _) = ctx.save(&[("f:mdblist_enabled", "ja")]).await;
@@ -2622,5 +2633,234 @@ async fn subtitles_switch_and_languages() {
         .execute(&ctx.pool)
         .await
         .unwrap();
+    ctx.done().await;
+}
+
+// ---------------------------------------------------------------------------
+// Land und Sprache
+// ---------------------------------------------------------------------------
+
+/// The summary of the card "Land und Sprache" without a stored setting.
+const GERMANY: &str = "Deutschland · Deutsch (Deutschland) – de-DE";
+
+/// Takes the stored country and language away (and the kept choice lists:
+/// another test's TMDB may have filled them).
+async fn clear_locale(pool: &PgPool) {
+    sqlx::query("DELETE FROM tivio.tivio_settings WHERE name IN ('country', 'content_language')")
+        .execute(pool)
+        .await
+        .unwrap();
+    tivio::locale::forget();
+    tivio::locale::forget_choices();
+}
+
+async fn stored_locale(pool: &PgPool) -> Vec<(String, Value)> {
+    sqlx::query_as(
+        "SELECT name, value FROM tivio.tivio_settings
+          WHERE name IN ('country', 'content_language') ORDER BY name",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// The card "Land und Sprache": the first on the tab "Einstellungen".
+fn locale_card(html: &str) -> &str {
+    let panel = part_of(html, "einstellungen");
+    let start = panel.find("<details").expect("a card");
+    let end = start + panel[start..].find("</details>").unwrap();
+    &panel[start..end]
+}
+
+/// First on "Einstellungen", `DE` / `de-DE` without a setting (the short
+/// list while TMDB cannot be asked); a change is saved, audited and shown;
+/// a code not in the list is refused with the input kept.
+#[tokio::test]
+async fn locale_card_defaults_saving_and_refusal() {
+    let Some(ctx) = setup("locale_card_defaults_saving_and_refusal").await else {
+        return;
+    };
+    clear_locale(&ctx.pool).await;
+    let html = ctx.page().await;
+    let card = locale_card(&html);
+    assert!(card.contains("Land und Sprache"), "{card}");
+    assert!(card.contains("TMDB ist gerade nicht erreichbar"), "{card}");
+    assert!(
+        card.contains(&format!("data-int-summary>{GERMANY}<")),
+        "{card}"
+    );
+    assert_eq!(selected(&html, "country"), "DE");
+    assert_eq!(selected(&html, "content_language"), "de-DE");
+    assert!(select_of(&html, "country").contains(r#"value="AT""#));
+
+    // Saved unchanged: nothing stored, nothing audited.
+    let before = ctx.audit().await.len();
+    let (status, _, location) = ctx.save(&[]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(location.as_deref(), Some(PAGE));
+    assert!(stored_locale(&ctx.pool).await.is_empty());
+    assert_eq!(ctx.audit().await.len(), before);
+
+    // Austria, Austrian German.
+    let (status, _, location) = ctx
+        .save(&[("f:country", "AT"), ("f:content_language", "de-AT")])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        location.as_deref(),
+        Some(&*format!("{PAGE}?ergebnis=tivio"))
+    );
+    assert_eq!(
+        stored_locale(&ctx.pool).await,
+        [
+            ("content_language".to_owned(), json!("de-AT")),
+            ("country".to_owned(), json!("AT"))
+        ]
+    );
+    let audit = ctx.audit().await;
+    let last = audit.last().unwrap();
+    assert_eq!(last.0, "integrations.update");
+    assert_eq!(
+        last.2["tivio_settings"],
+        json!({"country": "AT", "content_language": "de-AT"}),
+        "{audit:?}"
+    );
+    let html = ctx.page().await;
+    assert_eq!(selected(&html, "country"), "AT");
+    assert_eq!(selected(&html, "content_language"), "de-AT");
+    assert!(
+        locale_card(&html).contains("data-int-summary>Österreich · Deutsch (Österreich) – de-AT<"),
+        "{html}"
+    );
+
+    // Only the language: only it is audited.
+    let (status, ..) = ctx.save(&[("f:content_language", "de-DE")]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        ctx.audit().await.last().unwrap().2["tivio_settings"],
+        json!({"content_language": "de-DE"})
+    );
+
+    // Not in the list, or no code at all: refused, the input kept, the
+    // card open, nothing saved.
+    let before = ctx.audit().await.len();
+    let (status, body, _) = ctx
+        .save(&[("f:country", "JP"), ("f:content_language", "de_AT")])
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body.contains("Dieses Land steht nicht zur Auswahl."),
+        "{body}"
+    );
+    assert!(
+        body.contains("Diese Sprache steht nicht zur Auswahl."),
+        "{body}"
+    );
+    assert_eq!(selected(&body, "country"), "JP");
+    assert_eq!(selected(&body, "content_language"), "de_AT");
+    assert!(locale_card(&body).starts_with(r#"<details class="int-card" data-int-card open>"#));
+    let (status, body, _) = ctx.save(&[("f:country", "at")]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(ctx.audit().await.len(), before);
+    assert_eq!(
+        stored_locale(&ctx.pool).await,
+        [
+            ("content_language".to_owned(), json!("de-DE")),
+            ("country".to_owned(), json!("AT"))
+        ]
+    );
+    clear_locale(&ctx.pool).await;
+    ctx.done().await;
+}
+
+/// With TMDB the lists are TMDB's (a country the short list lacks can be
+/// chosen).
+#[tokio::test]
+async fn locale_choices_from_tmdb() {
+    let mock = MockServer::start().await;
+    let Some(ctx) = setup_keys("locale_choices_from_tmdb", &mock.uri()).await else {
+        return;
+    };
+    Mock::given(method("GET"))
+        .and(path("/3/configuration/countries"))
+        .and(query_param("api_key", "tmdb-land-4711"))
+        .and(query_param("language", "de-DE"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"iso_3166_1": "DE", "english_name": "Germany", "native_name": "Deutschland"},
+            {"iso_3166_1": "JP", "english_name": "Japan", "native_name": "Japan"}
+        ])))
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/configuration/primary_translations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!(["de-DE", "ja-JP"])))
+        .mount(&mock)
+        .await;
+    store::save_key(
+        &ctx.pool,
+        &common::SECRET_KEY,
+        "tmdb",
+        "api_key",
+        Some("tmdb-land-4711"),
+    )
+    .await
+    .unwrap();
+    clear_locale(&ctx.pool).await;
+    let html = ctx.page().await;
+    let card = locale_card(&html);
+    assert!(!card.contains("TMDB ist gerade nicht erreichbar"), "{card}");
+    assert!(select_of(&html, "country").contains(r#"value="JP""#));
+    assert!(!select_of(&html, "country").contains(r#"value="AT""#));
+    let (status, _, _) = ctx
+        .save(&[("f:country", "JP"), ("f:content_language", "ja-JP")])
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        stored_locale(&ctx.pool).await,
+        [
+            ("content_language".to_owned(), json!("ja-JP")),
+            ("country".to_owned(), json!("JP"))
+        ]
+    );
+    // Austria is not in TMDB's list here: refused.
+    let (status, body, _) = ctx.save(&[("f:country", "AT")]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    clear_locale(&ctx.pool).await;
+    ctx.done().await;
+}
+
+/// Saving the country is Root's only, and only with the CSRF token.
+#[tokio::test]
+async fn locale_save_root_only_and_csrf() {
+    let Some(ctx) = setup("locale_save_root_only_and_csrf").await else {
+        return;
+    };
+    clear_locale(&ctx.pool).await;
+    let (user, _) = ctx.user().await;
+    let fields = [("feld", "country"), ("f:country", "AT")];
+    let (status, _, _) = send(&ctx.app, user_browser(user).post(PAGE, &fields)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, html, _) = send(&ctx.app, user_browser(user).get(PAGE)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!html.contains("Land und Sprache"));
+    let (status, _, _) = send(
+        &ctx.app,
+        Request::post(PAGE)
+            .header(header::COOKIE, &ctx.root.cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from("feld=country&f%3Acountry=AT"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(stored_locale(&ctx.pool).await.is_empty());
+    // With the token it goes through.
+    let (status, _, _) = send(&ctx.app, ctx.root.post(PAGE, &fields)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        stored_locale(&ctx.pool).await,
+        [("country".to_owned(), json!("AT"))]
+    );
+    clear_locale(&ctx.pool).await;
     ctx.done().await;
 }

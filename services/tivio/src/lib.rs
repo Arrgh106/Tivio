@@ -21,6 +21,7 @@ pub mod i18n;
 pub mod integrations;
 pub mod key_check;
 pub mod lists;
+pub mod locale;
 pub mod mdblist;
 pub mod movie_meta;
 pub mod net;

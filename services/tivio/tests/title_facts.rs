@@ -786,7 +786,7 @@ fn release_status_matrix() {
         ),
     ];
     for (dates, want) in cases {
-        assert_eq!(release_status(&with(dates), TODAY), want, "{dates:?}");
+        assert_eq!(release_status(&with(dates), TODAY, "DE"), want, "{dates:?}");
     }
 }
 
@@ -803,35 +803,80 @@ fn release_status_without_dates_by_year() {
             year,
             ..Facts::default()
         };
-        assert_eq!(release_status(&facts, TODAY), want, "{year:?}");
+        assert_eq!(release_status(&facts, TODAY, "DE"), want, "{year:?}");
     }
     // Premieres alone are no dates.
     let premiere = Facts {
         year: Some(1975),
         ..with(&[("DE", 1, "1975-01-01")])
     };
-    assert_eq!(release_status(&premiere, TODAY), ReleaseState::Released);
+    assert_eq!(
+        release_status(&premiere, TODAY, "DE"),
+        ReleaseState::Released
+    );
 }
 
 #[test]
 fn release_status_country_fallback_per_kind() {
     // Germany only in the cinema, the US out on disc: the US's disc date.
     let split = with(&[("DE", 3, "2026-11-20"), ("US", 4, "2026-10-01")]);
-    assert_eq!(release_status(&split, TODAY), ReleaseState::Released);
+    assert_eq!(release_status(&split, TODAY, "DE"), ReleaseState::Released);
     // A German digital date decides over an earlier American one.
     let later_de = with(&[("DE", 4, "2027-01-01"), ("US", 4, "2026-01-01")]);
-    assert_eq!(release_status(&later_de, TODAY), ReleaseState::Upcoming);
+    assert_eq!(
+        release_status(&later_de, TODAY, "DE"),
+        ReleaseState::Upcoming
+    );
     // A German premiere only does not count: the US decides.
     let premiere = with(&[("DE", 1, "2026-01-01"), ("US", 4, "2026-10-01")]);
-    assert_eq!(release_status(&premiere, TODAY), ReleaseState::Released);
+    assert_eq!(
+        release_status(&premiere, TODAY, "DE"),
+        ReleaseState::Released
+    );
     // No German cinema dates: the American ones.
     let us = with(&[("US", 3, "2026-12-01"), ("FR", 3, "2025-01-01")]);
-    assert_eq!(release_status(&us, TODAY), ReleaseState::Cinema);
+    assert_eq!(release_status(&us, TODAY, "DE"), ReleaseState::Cinema);
     // Neither: every country together.
     let any = with(&[("FR", 3, "2026-01-01"), ("GB", 4, "2026-12-01")]);
-    assert_eq!(release_status(&any, TODAY), ReleaseState::Released);
+    assert_eq!(release_status(&any, TODAY, "DE"), ReleaseState::Released);
     let later = with(&[("FR", 3, "2026-01-01"), ("GB", 4, "2027-01-01")]);
-    assert_eq!(release_status(&later, TODAY), ReleaseState::Cinema);
+    assert_eq!(release_status(&later, TODAY, "DE"), ReleaseState::Cinema);
+}
+
+/// The server's country decides first (here Austria), then the USA, then any
+/// country; Germany's dates no longer count first.
+#[test]
+fn release_status_follows_the_server_country() {
+    // Austria out digitally, Germany in the cinema with a digital date
+    // still to come: released in AT, cinema in DE.
+    let at_first = with(&[
+        ("AT", 4, "2026-11-01"),
+        ("DE", 3, "2026-11-20"),
+        ("DE", 4, "2027-02-01"),
+    ]);
+    assert_eq!(
+        release_status(&at_first, TODAY, "AT"),
+        ReleaseState::Released
+    );
+    assert_eq!(release_status(&at_first, TODAY, "DE"), ReleaseState::Cinema);
+    // No Austrian dates: the American ones, not the German ones.
+    let us = with(&[("DE", 4, "2026-11-01"), ("US", 4, "2027-01-01")]);
+    assert_eq!(release_status(&us, TODAY, "AT"), ReleaseState::Upcoming);
+    assert_eq!(release_status(&us, TODAY, "DE"), ReleaseState::Released);
+    // Neither: every country together.
+    let any = with(&[("DE", 3, "2026-11-01"), ("FR", 3, "2026-10-01")]);
+    assert_eq!(release_status(&any, TODAY, "AT"), ReleaseState::Cinema);
+    // The USA as the server's country: its dates, then any.
+    let us_only = with(&[
+        ("US", 3, "2026-11-01"),
+        ("US", 4, "2027-03-01"),
+        ("DE", 4, "2026-10-01"),
+    ]);
+    assert_eq!(release_status(&us_only, TODAY, "US"), ReleaseState::Cinema);
+    assert_eq!(
+        release_status(&us_only, TODAY, "DE"),
+        ReleaseState::Released
+    );
 }
 
 #[test]

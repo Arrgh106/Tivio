@@ -66,6 +66,8 @@ static BUDGET_MS: AtomicU64 = AtomicU64::new(0);
 /// Bumped by [`forget_age_filtered`]: a list filtered by age rating that
 /// began before is not stored.
 static AGE_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Bumped by [`forget_all`]: a list that began before is not stored.
+static ALL_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// Longest wait for a list kept at a provider.
 const LIST_WAIT: Duration = Duration::from_secs(30);
 /// How long the details of a title named by a Stremio id are reused.
@@ -91,6 +93,8 @@ struct Entry {
     age_filtered: bool,
     /// [`AGE_GENERATION`] when the build began.
     generation: u64,
+    /// [`ALL_GENERATION`] when the build began.
+    all_generation: u64,
 }
 
 static LISTS: Mutex<Option<TtlCache<ListKey, Entry>>> = Mutex::new(None);
@@ -202,6 +206,17 @@ pub(crate) fn forget_age_filtered() {
     if let Some(cache) = locked(&FAILURES).as_mut() {
         cache.retain(|_, age_filtered| !age_filtered);
     }
+}
+
+/// Drops every list (also the last good ones) and every failure: the
+/// server's country or language changed, which the cache keys do not hold
+/// (region of the cinema lists and the provider filter, release status).
+/// The next request builds them anew.
+pub(crate) fn forget_all() {
+    // Builds under way store nothing (see `refresh`).
+    ALL_GENERATION.fetch_add(1, Ordering::SeqCst);
+    *locked(&LISTS) = None;
+    *locked(&FAILURES) = None;
 }
 
 /// Sets the time a catalog request gives a build or extension (tests).
@@ -433,6 +448,9 @@ where
     if entry.age_filtered && entry.generation != AGE_GENERATION.load(Ordering::SeqCst) {
         return Some(entry);
     }
+    if entry.all_generation != ALL_GENERATION.load(Ordering::SeqCst) {
+        return Some(entry);
+    }
     let ttl = LAST_GOOD_TTL.saturating_sub(now.saturating_duration_since(entry.built));
     locked(&LISTS)
         .get_or_insert_with(|| TtlCache::new(CACHE_MAX))
@@ -469,6 +487,7 @@ where
     Fut: std::future::Future<Output = Result<Vec<Item>, TmdbError>>,
 {
     let generation = AGE_GENERATION.load(Ordering::SeqCst);
+    let all_generation = ALL_GENERATION.load(Ordering::SeqCst);
     let included = start().await?;
     let mut entry = Entry {
         metas: Arc::new(Vec::new()),
@@ -480,6 +499,7 @@ where
         fresh_until: now + FRESH_TTL,
         age_filtered: age_filtered(spec),
         generation,
+        all_generation,
     };
     let conclusive = append(state, spec, &mut entry, included, false).await;
     Ok((entry, conclusive))
@@ -926,10 +946,12 @@ async fn passes(state: &AppState, f: &Filters, item: &Item, today: jiff::civil::
         if known.complete(&facts).fails(f, true) {
             return Verdict::Fail;
         }
-        if release
-            && !title_facts::release_matches(f.release, title_facts::release_status(&facts, today))
-        {
-            return Verdict::Fail;
+        if release {
+            let country = crate::locale::country(state).await;
+            let status = title_facts::release_status(&facts, today, &country);
+            if !title_facts::release_matches(f.release, status) {
+                return Verdict::Fail;
+            }
         }
     }
     if let Some(max) = f.max_fsk {
@@ -992,7 +1014,7 @@ pub(crate) fn push_filters(kind: Kind, source: &mut Source, filters: &Filters) -
 fn push_into(kind: Kind, query: &mut DiscoverQuery, rest: &mut Filters, sort: Sort) -> Option<()> {
     // TMDB narrows to titles with a fitting release in any country by now
     // (a cinema run that has ended counts as released, so cinema starts
-    // count for every status); which country counts (Germany, else the USA,
+    // count for every status); which country counts (the server's, else the USA,
     // else any) is checked per title. The age rating is never sent: TMDB
     // knows only its own German rating, not Root's or Wikidata's.
     if kind == Kind::Movie {

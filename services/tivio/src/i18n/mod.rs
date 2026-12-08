@@ -889,6 +889,16 @@ pub struct Texts {
     pub subtitle_languages: &'static str,
     pub subtitle_languages_help: &'static str,
     pub subtitle_languages_none: &'static str,
+    /// Root's card "Land und Sprache" (country and content language).
+    pub locale_title: &'static str,
+    pub locale_country: &'static str,
+    pub locale_country_help: &'static str,
+    pub locale_language: &'static str,
+    pub locale_language_help: &'static str,
+    /// The choice lists are the short fixed ones (TMDB not reachable).
+    pub locale_fallback_note: &'static str,
+    pub locale_country_invalid: &'static str,
+    pub locale_language_invalid: &'static str,
     pub tvdb_apikey: &'static str,
     pub tvdb_pin: &'static str,
     pub tvdb_pin_help: &'static str,
@@ -1234,7 +1244,7 @@ pub struct Texts {
     pub link_back: &'static str,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Lang {
     #[default]
     De,

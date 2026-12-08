@@ -12,7 +12,7 @@
 //! deleted (only switched off).
 //!
 //! A second form adds a row: from a TMDB template (`year` from/to,
-//! `language`, `provider` (region DE) or `genre`) for movies or series, or
+//! `language`, `provider` (the server's country) or `genre`) for movies or series, or
 //! from a list address (MDBList, Trakt, TMDB) for movies, series, both as
 //! two rows ("… (Filme)", "… (Serien)") or both in one (mixed). A list is
 //! checked when it is saved: reachable within a few seconds, not empty,

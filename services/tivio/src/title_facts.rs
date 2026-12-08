@@ -204,7 +204,8 @@ pub fn settled(kind: Kind, facts: &Facts, wikidata_fsk: Option<u8>, today: Date)
             let since = today
                 .checked_sub(jiff::Span::new().days(RECENT_RELEASE_DAYS))
                 .unwrap_or(today);
-            release_status(facts, today) == ReleaseState::Released
+            // Germany's view: the refresh pace only, never a filter.
+            release_status(facts, today, crate::locale::DEFAULT_COUNTRY) == ReleaseState::Released
                 && !facts
                     .release
                     .values()
@@ -459,9 +460,10 @@ pub enum ReleaseState {
     Upcoming,
 }
 
-/// The dates of the release types `kinds`: the German ones; without any,
-/// the American ones; without those, the ones of every country together.
-fn dates_of(facts: &Facts, kinds: &[u8]) -> Vec<Date> {
+/// The dates of the release types `kinds`: the ones of `country`; without
+/// any, the American ones; without those, the ones of every country
+/// together ([`crate::locale::release_countries`]).
+fn dates_of(facts: &Facts, kinds: &[u8], country: &str) -> Vec<Date> {
     let of = |releases: &[Release]| -> Vec<Date> {
         releases
             .iter()
@@ -469,28 +471,29 @@ fn dates_of(facts: &Facts, kinds: &[u8]) -> Vec<Date> {
             .filter_map(|r| day(&r.date))
             .collect()
     };
-    ["DE", "US"]
-        .iter()
-        .filter_map(|c| facts.release.get(*c))
+    crate::locale::release_countries(country)
+        .into_iter()
+        .filter_map(|c| facts.release.get(c))
         .map(|r| of(r))
         .find(|dates| !dates.is_empty())
         .unwrap_or_else(|| facts.release.values().flat_map(|r| of(r)).collect())
 }
 
-/// A movie's state on `today`. The country is chosen per kind of release
-/// ([`dates_of`]: Germany, else the USA, else any): digital (4), disc (5)
+/// A movie's state on `today` in `country` (the server's,
+/// [`crate::locale::country`]). The country of the dates is chosen per kind
+/// of release ([`dates_of`]: `country`, else the USA, else any): digital (4), disc (5)
 /// or TV (6) on or before `today` is released; else a cinema start (2, 3)
 /// on or before `today` is cinema, or released when the last cinema start
 /// on or before `today` is [`CINEMA_RUN_DAYS`] days or more ago (the run has
 /// ended; a future re-release does not count). Premieres (1)
 /// do not count. Without any such date the year decides: before last year
 /// released, else upcoming.
-pub fn release_status(facts: &Facts, today: Date) -> ReleaseState {
-    let released = dates_of(facts, &[4, 5, 6]);
+pub fn release_status(facts: &Facts, today: Date, country: &str) -> ReleaseState {
+    let released = dates_of(facts, &[4, 5, 6], country);
     if released.iter().any(|d| *d <= today) {
         return ReleaseState::Released;
     }
-    let cinema = dates_of(facts, &[2, 3]);
+    let cinema = dates_of(facts, &[2, 3], country);
     if !cinema.is_empty() {
         // The last start on or before today: a re-release still to come
         // does not reopen (or prolong) a run.

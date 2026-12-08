@@ -141,6 +141,13 @@ pub fn forget_age_filtered() {
     crate::catalog_list::forget_age_filtered();
 }
 
+/// Drops the cached lists (also the last good ones) of every row and
+/// folder: called when Root changes the server's country or language
+/// ([`crate::locale`]).
+pub fn forget_all_lists() {
+    crate::catalog_list::forget_all();
+}
+
 /// The manifest's catalogs: the enabled rows in `position` order (with the
 /// genre names of TMDB as options: the current ones when TMDB answers
 /// within [`GENRES_WAIT`], else the last known ones, else none), the

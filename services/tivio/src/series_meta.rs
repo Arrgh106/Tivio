@@ -192,7 +192,8 @@ fn lang_of(tmdb: &str) -> Option<Lang> {
         .map(|(iso, tvdb)| Lang { iso, tvdb })
 }
 
-/// Root's TMDB language standard, else German.
+/// Root's TMDB language standard, else the server's content language
+/// ([`crate::locale::content_language`]), else German.
 async fn central_language(state: &AppState) -> Lang {
     let value: Result<Option<Value>, sqlx::Error> = sqlx::query_scalar(
         "SELECT value FROM tivio.integration_standards WHERE setting_id = 'tmdb_language'",
@@ -203,11 +204,10 @@ async fn central_language(state: &AppState) -> Lang {
         tracing::warn!(error = "database", "Serien-Meta: Sprache nicht lesbar");
         None
     });
-    value
-        .as_ref()
-        .and_then(Value::as_str)
-        .and_then(lang_of)
-        .unwrap_or(GERMAN)
+    if let Some(lang) = value.as_ref().and_then(Value::as_str).and_then(lang_of) {
+        return lang;
+    }
+    lang_of(&crate::locale::content_language(state).await).unwrap_or(GERMAN)
 }
 
 // --- Caches -----------------------------------------------------------------
