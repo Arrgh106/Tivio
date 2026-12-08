@@ -10,16 +10,17 @@
 //! apps load pictures without headers) and answers only a known folder with
 //! a logo and the matching hash, everything else is `404`.
 //!
-//! The logo is loaded as PNG from TMDB's image server (width 500, see
-//! [`logo_png_url`]) within [`FETCH_TIMEOUT`], at most [`MAX_LOGO_BYTES`]
+//! The logo is loaded from TMDB's image server (width 500, PNG or JPEG, an
+//! SVG as its PNG rendition, see [`logo_png_url`]) within [`FETCH_TIMEOUT`], at most [`MAX_LOGO_BYTES`]
 //! and [`MAX_LOGO_SIDE`] pixels per side (checked before decoding). The
 //! finished picture is kept on disk (`TIVIO_TILE_CACHE_DIR`); a logo that
-//! cannot be loaded or read gives `502`, nothing is kept, the next request
-//! tries again.
+//! cannot be loaded or read gives `502`, nothing is kept; the same picture
+//! is asked again from TMDB only after [`FAILURE_TTL`].
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{Path as UrlPath, State};
@@ -55,6 +56,10 @@ pub const DARK: [u8; 3] = [0x14, 0x14, 0x14];
 pub const LIGHT: [u8; 3] = [0xF2, 0xF2, 0xF2];
 /// `Cache-Control` of a picture: its address changes with its content.
 pub const CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
+/// How long a picture whose logo failed answers `502` without asking TMDB.
+pub const FAILURE_TTL: Duration = Duration::from_secs(60);
+/// Failed pictures remembered at most.
+const MAX_FAILURES: usize = 1024;
 
 /// The tile's shape (`tile_shape`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +95,21 @@ impl Shape {
     }
 }
 
+/// Removes the temporary files `.{file}.{uuid}` an interrupted write left
+/// in `dir` (errors are ignored: the directory may not exist yet).
+fn sweep_temporary(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') && name.contains(".png.") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum TileError {
     #[error("Logo-Adresse nicht erlaubt")]
@@ -102,6 +122,8 @@ pub enum TileError {
     Unreadable,
     #[error("Kachelbild nicht schreibbar")]
     Encode,
+    #[error("Logo kürzlich nicht ladbar")]
+    RecentlyFailed,
 }
 
 /// `#RRGGBB` as bytes; anything else `None`.
@@ -176,12 +198,18 @@ fn logo_file(url: &str) -> Option<&str> {
     (size_ok && crate::tmdb_discover::is_logo_path(&format!("/{file}"))).then_some(file)
 }
 
-/// Where the logo is loaded from: the same file in width 500 as PNG (an
-/// `.svg` or `.jpg` becomes `.png`; TMDB converts it), under `base`.
+/// Where the logo is loaded from: the same file in width 500 under `base`;
+/// `.png`, `.jpg` and `.jpeg` as they are, an `.svg` as its PNG rendition
+/// (`.png`). Other files: `None`.
 pub fn logo_png_url(base: &Url, logo: &str) -> Option<Url> {
     let file = logo_file(logo)?;
-    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    base.join(&format!("t/p/w500/{stem}.png")).ok()
+    let (stem, ext) = file.rsplit_once('.')?;
+    let ext = match ext.to_ascii_lowercase().as_str() {
+        "svg" => "png".to_owned(),
+        ext @ ("png" | "jpg" | "jpeg") => ext.to_owned(),
+        _ => return None,
+    };
+    base.join(&format!("t/p/w500/{stem}.{ext}")).ok()
 }
 
 /// The average lightness of the logo's opaque pixels decides: light logo →
@@ -201,10 +229,15 @@ pub fn auto_color(logo: &RgbaImage) -> [u8; 3] {
     }
 }
 
-/// Reads a PNG, refusing more than [`MAX_LOGO_SIDE`] pixels per side
-/// before decoding.
-fn decode_logo(png: &[u8]) -> Result<RgbaImage, TileError> {
-    let mut reader = ImageReader::with_format(Cursor::new(png), ImageFormat::Png);
+/// Reads a PNG or JPEG (by its content), refusing more than
+/// [`MAX_LOGO_SIDE`] pixels per side before decoding.
+fn decode_logo(bytes: &[u8]) -> Result<RgbaImage, TileError> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| TileError::Unreadable)?;
+    if !matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Jpeg)) {
+        return Err(TileError::Unreadable);
+    }
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_LOGO_SIDE);
     limits.max_image_height = Some(MAX_LOGO_SIDE);
@@ -232,7 +265,7 @@ fn trimmed(logo: &RgbaImage) -> Option<RgbaImage> {
     (x0 <= x1).then(|| image::imageops::crop_imm(logo, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image())
 }
 
-/// Draws the tile: `logo_png` (a PNG) centred on `color` (else
+/// Draws the tile: `logo_png` (a PNG or JPEG) centred on `color` (else
 /// [`auto_color`]), scaled to the largest size inside the shape's
 /// [`Shape::logo_box`] (Lanczos3). Answers the PNG.
 pub fn render_tile(
@@ -285,6 +318,8 @@ pub struct Tiles {
     cache_dir: PathBuf,
     /// One picture is drawn at a time (drawing is CPU work).
     drawing: tokio::sync::Semaphore,
+    /// Pictures whose logo failed, and when (see [`FAILURE_TTL`]).
+    failures: std::sync::Mutex<HashMap<String, Instant>>,
 }
 
 impl std::fmt::Debug for Tiles {
@@ -307,12 +342,16 @@ impl Tiles {
     }
 
     /// Logos from `image_base` (tests: a mock with `AllowPrivate`).
+    /// Leftover temporary files of an interrupted write in `cache_dir` are
+    /// removed.
     pub fn new(image_base: Url, policy: NetPolicy, cache_dir: PathBuf) -> Tiles {
+        sweep_temporary(&cache_dir);
         Tiles {
             client: crate::net::client(policy, FETCH_TIMEOUT),
             image_base,
             cache_dir,
             drawing: tokio::sync::Semaphore::new(1),
+            failures: std::sync::Mutex::default(),
         }
     }
 
@@ -368,19 +407,61 @@ impl Tiles {
         if let Ok(png) = tokio::fs::read(&path).await {
             return Ok(png);
         }
-        let logo_png = self.fetch_logo(logo).await?;
+        if self.failed_recently(file, Instant::now()) {
+            return Err(TileError::RecentlyFailed);
+        }
+        let logo_png = match self.fetch_logo(logo).await {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.remember_failure(file, Instant::now());
+                return Err(e);
+            }
+        };
         let _drawing = self
             .drawing
             .acquire()
             .await
             .map_err(|_| TileError::Encode)?;
-        let png = tokio::task::spawn_blocking(move || render_tile(&logo_png, color, shape))
+        let drawn = tokio::task::spawn_blocking(move || render_tile(&logo_png, color, shape))
             .await
-            .map_err(|_| TileError::Encode)??;
+            .map_err(|_| TileError::Encode)
+            .and_then(|r| r);
+        let png = match drawn {
+            Ok(png) => png,
+            Err(e) => {
+                self.remember_failure(file, Instant::now());
+                return Err(e);
+            }
+        };
         if let Err(e) = self.keep(file, folder, &png).await {
             tracing::warn!(error = %e, "Kachelbild nicht zwischengespeichert");
         }
         Ok(png)
+    }
+
+    /// Whether the picture `file` failed less than [`FAILURE_TTL`] ago.
+    pub fn failed_recently(&self, file: &str, now: Instant) -> bool {
+        let failures = self
+            .failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        failures
+            .get(file)
+            .is_some_and(|at| now.saturating_duration_since(*at) < FAILURE_TTL)
+    }
+
+    fn remember_failure(&self, file: &str, now: Instant) {
+        let mut failures = self
+            .failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if failures.len() >= MAX_FAILURES {
+            failures.retain(|_, at| now.saturating_duration_since(*at) < FAILURE_TTL);
+            if failures.len() >= MAX_FAILURES {
+                failures.clear();
+            }
+        }
+        failures.insert(file.to_owned(), now);
     }
 
     /// Writes the picture (through a temporary file) and removes the
@@ -502,7 +583,11 @@ mod tests {
             ),
             (
                 "https://image.tmdb.org/t/p/w92/abc.jpg",
-                "https://image.tmdb.org/t/p/w500/abc.png",
+                "https://image.tmdb.org/t/p/w500/abc.jpg",
+            ),
+            (
+                "https://image.tmdb.org/t/p/original/abc.jpeg",
+                "https://image.tmdb.org/t/p/w500/abc.jpeg",
             ),
         ] {
             assert_eq!(logo_png_url(&base, logo).unwrap().as_str(), want, "{logo}");
@@ -517,6 +602,7 @@ mod tests {
         ] {
             assert!(!is_logo_url(bad), "{bad}");
         }
+        assert!(logo_png_url(&base, "https://image.tmdb.org/t/p/original/abc.gif").is_none());
     }
 
     #[test]

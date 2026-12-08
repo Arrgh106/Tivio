@@ -33,7 +33,7 @@ url = "2"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 flate2 = "1.1.11"
 
 [dev-dependencies]

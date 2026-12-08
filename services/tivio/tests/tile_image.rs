@@ -120,6 +120,56 @@ fn unreadable_and_huge_logos_are_refused() {
     ));
 }
 
+/// The same logo as a JPEG (opaque: black around a white rectangle).
+fn logo_jpeg(w: u32, h: u32) -> Vec<u8> {
+    let mut img = image::RgbImage::from_pixel(w, h, image::Rgb([0, 0, 0]));
+    for y in h / 4..h / 4 + h / 2 {
+        for x in w / 4..w / 4 + w / 2 {
+            img.put_pixel(x, y, image::Rgb([255, 255, 255]));
+        }
+    }
+    let mut jpeg = Vec::new();
+    img.write_to(&mut Cursor::new(&mut jpeg), ImageFormat::Jpeg)
+        .unwrap();
+    jpeg
+}
+
+#[test]
+fn jpeg_logos_are_drawn() {
+    let tile = decode(
+        &render_tile(
+            &logo_jpeg(200, 200),
+            Some([0x10, 0x20, 0x30]),
+            Shape::Poster,
+        )
+        .unwrap(),
+    );
+    assert_eq!(tile.dimensions(), (600, 900));
+    assert_eq!(tile.get_pixel(0, 0).0, [0x10, 0x20, 0x30]);
+    // The opaque square fills 30 % of the height, centred.
+    let (x0, y0, x1, y1) = logo_box(&tile);
+    assert!((y1 - y0 + 1).abs_diff(270) <= 2, "{y0}..{y1}");
+    assert!((x0 + x1).abs_diff(599) <= 3 && (y0 + y1).abs_diff(899) <= 3);
+}
+
+#[test]
+fn leftover_temporary_files_are_swept() {
+    let dir = std::env::temp_dir().join(format!("tivio-tiles-sweep-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let kept = format!("{}-0123456789ab.png", Uuid::new_v4());
+    let temp = format!(".{kept}.{}", Uuid::new_v4());
+    std::fs::write(dir.join(&kept), b"x").unwrap();
+    std::fs::write(dir.join(&temp), b"x").unwrap();
+    let _tiles = Tiles::new(
+        "http://127.0.0.1:9/".parse().unwrap(),
+        NetPolicy::AllowPrivate,
+        dir.clone(),
+    );
+    assert!(dir.join(&kept).is_file());
+    assert!(!dir.join(&temp).exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn hash_changes_with_logo_color_and_shape() {
     let base = tile_hash(LOGO, Some("#E50914"), "LANDSCAPE");
@@ -275,6 +325,30 @@ async fn route_serves_and_keeps_the_picture() {
 }
 
 #[tokio::test]
+async fn jpeg_logo_is_requested_as_jpeg() {
+    let Some(env) = env("jpeg_logo_is_requested_as_jpeg").await else {
+        return;
+    };
+    let logo = "https://image.tmdb.org/t/p/original/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg";
+    Mock::given(method("GET"))
+        .and(path("/t/p/w500/pbpMk2JmcoNnQwx5JGpXngfoWtp.jpg"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "image/jpeg")
+                .set_body_bytes(logo_jpeg(300, 300)),
+        )
+        .expect(1)
+        .mount(&env.images)
+        .await;
+    let folder = env.folder(Some(logo), None, "LANDSCAPE").await;
+    let (status, headers, body) = env.get(&tile_path(folder, logo, None, "LANDSCAPE")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "image/png");
+    assert_eq!(decode(&body).dimensions(), (1280, 720));
+    env.cleanup().await;
+}
+
+#[tokio::test]
 async fn route_refuses_unknown_folders_and_hashes() {
     let Some(env) = env("route_refuses_unknown_folders_and_hashes").await else {
         return;
@@ -312,7 +386,8 @@ async fn route_answers_502_without_keeping_on_logo_errors() {
     Mock::given(method("GET"))
         .and(path("/t/p/w500/broken.png"))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(b"kein Bild".to_vec()))
-        .expect(2)
+        // Once: the failure is remembered for a minute.
+        .expect(1)
         .mount(&env.images)
         .await;
     Mock::given(method("GET"))
@@ -333,9 +408,11 @@ async fn route_answers_502_without_keeping_on_logo_errors() {
         assert_eq!(headers[header::CACHE_CONTROL], "no-store");
         assert!(!env.dir.join(&uri["/tiles/".len()..]).exists());
         if logo == broken {
-            // Not kept: the next request tries again.
+            // Nothing kept; within a minute the next request answers 502
+            // without asking TMDB again.
             let (status, _, _) = env.get(&uri).await;
             assert_eq!(status, StatusCode::BAD_GATEWAY);
+            assert!(!env.dir.join(&uri["/tiles/".len()..]).exists());
         }
     }
     env.cleanup().await;
