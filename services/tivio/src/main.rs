@@ -153,8 +153,24 @@ async fn serve() -> anyhow::Result<()> {
         state.mediathek_index.clone(),
         tivio::mediathek::index::http_client(),
         state.config.mediathek_list_url.clone(),
-        // Task 6: DB-Prüfung auf Quelle vom Typ mediathek
-        || Box::pin(async { false }),
+        {
+            let db = state.db.clone();
+            move || {
+                let db = db.clone();
+                Box::pin(async move {
+                    match tivio::db::mediathek_source_exists(&db).await {
+                        Ok(exists) => exists,
+                        Err(e) => {
+                            tracing::warn!(
+                                error = %e,
+                                "Mediathek: Quelle konnte nicht geprüft werden"
+                            );
+                            false
+                        }
+                    }
+                })
+            }
+        },
     ));
     // Root's integration standards for every profile, now and every minute.
     state.spawn_integrations();

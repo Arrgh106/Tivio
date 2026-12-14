@@ -28,6 +28,9 @@ pub enum SourceType {
     Plex,
     Xtream,
     M3u,
+    /// The film list of the public broadcasters: one source per installation,
+    /// Root's, with one access that is never granted to an account.
+    Mediathek,
 }
 
 /// A media source. The encrypted credential (`secret_enc`) is deliberately not part of it.
@@ -281,7 +284,7 @@ impl SourceSecret {
                     password: j.password,
                 }
             }
-            SourceType::Plex | SourceType::M3u => {
+            SourceType::Plex | SourceType::M3u | SourceType::Mediathek => {
                 return Err(Error::Invalid(
                     "dieser Quellentyp hat keinen Quellen-Zugang",
                 ));
@@ -304,9 +307,19 @@ impl std::fmt::Debug for SourceSecret {
 /// stored), Plex `{"token":"…"}`, Xtream `{"username":"…","password":"…"}`.
 #[derive(Clone, PartialEq, Eq)]
 pub enum AccessCredential {
-    Jellyfin { user_id: String, token: String },
-    Plex { token: String },
-    Xtream { username: String, password: String },
+    Jellyfin {
+        user_id: String,
+        token: String,
+    },
+    Plex {
+        token: String,
+    },
+    Xtream {
+        username: String,
+        password: String,
+    },
+    /// The one access of the Mediathek source: content is `{}`.
+    Mediathek,
 }
 
 impl AccessCredential {
@@ -323,6 +336,7 @@ impl AccessCredential {
                 username: username.clone(),
                 password: password.clone(),
             }),
+            AccessCredential::Mediathek => b"{}".to_vec(),
         }
     }
 
@@ -332,6 +346,7 @@ impl AccessCredential {
             AccessCredential::Jellyfin { .. } => SourceType::Jellyfin,
             AccessCredential::Plex { .. } => SourceType::Plex,
             AccessCredential::Xtream { .. } => SourceType::Xtream,
+            AccessCredential::Mediathek => SourceType::Mediathek,
         }
     }
 
@@ -358,6 +373,11 @@ impl AccessCredential {
                 }
             }
             SourceType::M3u => return Err(Error::Invalid("M3U-Quellen haben keinen Zugang")),
+            SourceType::Mediathek => {
+                let _: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_slice(plain).map_err(invalid)?;
+                AccessCredential::Mediathek
+            }
         })
     }
 }
@@ -368,6 +388,7 @@ impl std::fmt::Debug for AccessCredential {
             AccessCredential::Jellyfin { .. } => "AccessCredential::Jellyfin(<redacted>)",
             AccessCredential::Plex { .. } => "AccessCredential::Plex(<redacted>)",
             AccessCredential::Xtream { .. } => "AccessCredential::Xtream(<redacted>)",
+            AccessCredential::Mediathek => "AccessCredential::Mediathek",
         })
     }
 }
@@ -563,6 +584,11 @@ pub async fn create_source_in(
     if !actor.is_root() && !actor.owns(owner) {
         return Err(Error::Forbidden);
     }
+    if new.kind == SourceType::Mediathek {
+        return Err(Error::Invalid(
+            "die Mediathek-Quelle wird nur mit create_mediathek_source angelegt",
+        ));
+    }
     let id = uuid::Uuid::new_v4();
     let secret_enc = match &new.secret {
         Some(plain) => seal_source_secret(key, id, new.kind, plain)?,
@@ -592,6 +618,85 @@ pub async fn create_source_in(
     .bind(status)
     .fetch_one(conn)
     .await?;
+    Ok(source)
+}
+
+/// Name of the Mediathek source and of its one access.
+pub const MEDIATHEK_NAME: &str = "Mediathek";
+/// `public_url` of the Mediathek source: the column is `NOT NULL`, the
+/// address is never used for streams (the database pins it).
+pub const MEDIATHEK_PUBLIC_URL: &str = "https://liste.mediathekview.de/";
+
+/// Whether a source of type `mediathek` exists; serves the refresh loop of
+/// the film list, which only fetches it while there is one.
+pub async fn mediathek_source_exists(db: &PgPool) -> Result<bool, Error> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tivio.sources WHERE type = 'mediathek')")
+            .fetch_one(db)
+            .await?,
+    )
+}
+
+/// Creates the Mediathek source (Root only, one per installation) with its
+/// one access "Mediathek" (content `{}`), in one transaction. The source is
+/// Root's own and accepted; its access is never granted to an account, Root
+/// assigns it to profiles. A second one is `Invalid`.
+pub async fn create_mediathek_source(
+    db: &PgPool,
+    key: &[u8; 32],
+    actor: &Actor,
+) -> Result<Source, Error> {
+    if !actor.is_root() {
+        return Err(Error::Forbidden);
+    }
+    let mut tx = db.begin().await?;
+    let id = uuid::Uuid::new_v4();
+    let inserted = sqlx::query_as::<_, Source>(&format!(
+        "INSERT INTO tivio.sources (id, owner_user_id, type, name, public_url, config, status)
+         VALUES ($1, NULL, 'mediathek', $2, $3, '{{}}'::jsonb, 'accepted')
+         RETURNING {SOURCE_COLUMNS}"
+    ))
+    .bind(id)
+    .bind(MEDIATHEK_NAME)
+    .bind(MEDIATHEK_PUBLIC_URL)
+    .fetch_one(&mut *tx)
+    .await;
+    let source = match inserted {
+        Ok(source) => source,
+        Err(e) if is_unique_violation(&e) => {
+            return Err(Error::Invalid("Es gibt bereits eine Mediathek-Quelle"));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let access_id = uuid::Uuid::new_v4();
+    let sealed = crate::crypto::seal(
+        key,
+        &access_aad(access_id),
+        &AccessCredential::Mediathek.to_json(),
+    );
+    sqlx::query(
+        "INSERT INTO tivio.source_accesses (id, source_id, label, credential_enc)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(access_id)
+    .bind(source.id)
+    .bind(MEDIATHEK_NAME)
+    .bind(sealed)
+    .execute(&mut *tx)
+    .await?;
+    audit(
+        &mut *tx,
+        actor,
+        "source.create",
+        &format!("source:{}", source.id),
+        serde_json::json!({
+            "name": source.name,
+            "type": "mediathek",
+            "status": "accepted",
+        }),
+    )
+    .await?;
+    tx.commit().await?;
     Ok(source)
 }
 
@@ -1185,6 +1290,9 @@ pub async fn create_access_in(
     may_edit_accesses(actor, &source)?;
     let label = check_label(label)?;
     check_credential(&source, credential)?;
+    if source.kind == SourceType::Mediathek {
+        return Err(Error::Invalid("die Mediathek hat genau einen Zugang"));
+    }
     let id = uuid::Uuid::new_v4();
     let sealed = crate::crypto::seal(key, &access_aad(id), &credential.to_json());
     let inserted = sqlx::query(
@@ -1388,6 +1496,11 @@ pub async fn grant_access_in(
     if !crate::authz::can_manage_source(actor, &source) {
         return Err(Error::NotFound);
     }
+    if source.kind == SourceType::Mediathek {
+        return Err(Error::Invalid(
+            "Zugänge der Mediathek werden nicht an Konten vergeben",
+        ));
+    }
     let owner = source.owner_user_id;
     let allowed =
         (actor.owns(owner) && Some(to_user) == owner) || root_may_distribute(actor, &source);
@@ -1536,7 +1649,8 @@ pub async fn assign_profile_in(
     if !visible {
         return Err(Error::NotFound);
     }
-    if access.granted_to != Some(profile.user_id) {
+    // The access of the Mediathek is never granted: Root assigns it directly.
+    if access.granted_to != Some(profile.user_id) && source.kind != SourceType::Mediathek {
         return Err(Error::Forbidden);
     }
     // Grants to other accounts only exist at accepted sources; checked again.
@@ -1631,7 +1745,7 @@ pub async fn assignments_for_profile(
            JOIN tivio.sources s ON s.id = ps.source_id
            JOIN tivio.source_accesses a ON a.id = ps.access_id
           WHERE ps.user_id = $1 AND ps.profile_index = $2 AND ps.enabled
-            AND a.granted_to = ps.user_id
+            AND (a.granted_to = ps.user_id OR s.type = 'mediathek')
             AND (s.owner_user_id = ps.user_id OR s.status = 'accepted')
           ORDER BY ps.sort_order, s.name, s.id",
     )
@@ -1665,7 +1779,7 @@ pub async fn active_assignments(db: &PgPool, key: &[u8; 32]) -> Result<Vec<Assig
            JOIN auth.users u ON u.id = ps.user_id
            LEFT JOIN tivio.accounts_meta m ON m.user_id = ps.user_id
           WHERE ps.enabled
-            AND a.granted_to = ps.user_id
+            AND (a.granted_to = ps.user_id OR s.type = 'mediathek')
             AND (s.owner_user_id = ps.user_id OR s.status = 'accepted')
             AND u.deleted_at IS NULL
             AND (u.banned_until IS NULL OR u.banned_until <= now())
@@ -1718,7 +1832,7 @@ pub async fn assigned_source(
            JOIN tivio.source_accesses a ON a.id = ps.access_id
           WHERE ps.user_id = $1 AND ps.profile_index = $2 AND ps.source_id = $3
             AND ps.access_id = $4 AND ps.enabled
-            AND a.granted_to = ps.user_id
+            AND (a.granted_to = ps.user_id OR s.type = 'mediathek')
             AND (s.owner_user_id = ps.user_id OR s.status = 'accepted')",
     )
     .bind(profile.user_id)
@@ -2288,7 +2402,7 @@ pub async fn profile_source_names(
            JOIN tivio.sources s ON s.id = ps.source_id
            JOIN tivio.source_accesses a ON a.id = ps.access_id
           WHERE ps.user_id = $1 AND ps.enabled
-            AND a.granted_to = ps.user_id
+            AND (a.granted_to = ps.user_id OR s.type = 'mediathek')
             AND (s.owner_user_id = ps.user_id OR s.status = 'accepted')
           ORDER BY ps.profile_index, ps.sort_order, s.name, s.id",
     )

@@ -1040,7 +1040,8 @@ impl ByIdLookup {
                     (n.at, n.series_ids.clone(), None, n.own_order)
                 }),
             SourceType::Xtream => (self.xtream, None, self.tmdb_series, false),
-            SourceType::M3u => (None, None, None, false),
+            // Task 7: Mediathek-Anbieter
+            SourceType::M3u | SourceType::Mediathek => (None, None, None, false),
         };
         let mut media = self.base.clone();
         if let MediaRef::Episode {
@@ -1466,6 +1467,10 @@ pub(crate) fn provider_for(
     a: &Assignment,
     tmdb: ScopedTmdb,
 ) -> Result<Option<Box<dyn StreamProvider>>, &'static str> {
+    // Task 7: Mediathek-Anbieter (before credential parsing and URL checks).
+    if a.source.kind == SourceType::Mediathek {
+        return Ok(None);
+    }
     let credential =
         AccessCredential::parse(a.source.kind, &a.credential.0).map_err(|_| "credential")?;
     let public: Url = a.source.public_url.parse().map_err(|_| "url")?;
@@ -1499,6 +1504,8 @@ pub(crate) fn provider_for(
             cache: state.xtream_index.clone(),
             policy,
         }),
+        // Handled before the credential is parsed.
+        AccessCredential::Mediathek => return Ok(None),
     }))
 }
 

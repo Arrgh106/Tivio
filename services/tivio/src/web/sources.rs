@@ -104,6 +104,7 @@ pub(super) fn kind_value(kind: SourceType) -> &'static str {
         SourceType::Plex => "plex",
         SourceType::Xtream => "xtream",
         SourceType::M3u => "m3u",
+        SourceType::Mediathek => "mediathek",
     }
 }
 
@@ -746,7 +747,7 @@ impl SourceForm {
                 .admin_key(t)
                 .map_err(invalid)?
                 .map(|admin_key| SourceSecret::JellyfinAdmin { admin_key }),
-            SourceType::Plex | SourceType::Xtream | SourceType::M3u => None,
+            SourceType::Plex | SourceType::Xtream | SourceType::M3u | SourceType::Mediathek => None,
         };
         Ok(db::NewSource {
             kind,
@@ -1105,7 +1106,9 @@ pub async fn update(
                 }
                 None => SecretChange::Keep,
             },
-            SourceType::Plex | SourceType::Xtream | SourceType::M3u => SecretChange::Keep,
+            SourceType::Plex | SourceType::Xtream | SourceType::M3u | SourceType::Mediathek => {
+                SecretChange::Keep
+            }
         };
         Ok((common, secret))
     })();
@@ -1362,7 +1365,8 @@ async fn probe(
             Some(Probe::Connected | Probe::AuthFailed) => return (true, t.test_reachable),
             other => other,
         },
-        SourceType::M3u => Some(Probe::NoCredential),
+        // Task 7/8: no server to test
+        SourceType::M3u | SourceType::Mediathek => Some(Probe::NoCredential),
     };
     let outcome = outcome.unwrap_or(Probe::Unreachable);
     tracing::info!(source = %source.id, ?outcome, "Verbindungstest");
@@ -1536,7 +1540,7 @@ pub(super) async fn check_access(
                 None => Invalid(t.test_unreachable),
             }
         }
-        SourceType::M3u => Invalid(t.error_source_kind),
+        SourceType::M3u | SourceType::Mediathek => Invalid(t.error_source_kind),
     }
 }
 

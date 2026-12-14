@@ -2248,3 +2248,154 @@ async fn home_url_only_on_root_sources() {
     .unwrap_err();
     assert!(matches!(err, Error::Db(_)), "{err:?}");
 }
+
+// ---------------------------------------------------------------------------
+// Mediathek source
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn mediathek_source_lifecycle() {
+    let Some((url, pool)) = setup("mediathek_source_lifecycle").await else {
+        return;
+    };
+    // Shared test database: no Mediathek source of an earlier run.
+    sqlx::query("DELETE FROM tivio.sources WHERE type = 'mediathek'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!db::mediathek_source_exists(&pool).await.unwrap());
+    let (user, _) = common::create_user(&url).await;
+
+    // An account may not create it.
+    let err = db::create_mediathek_source(&pool, &KEY, &actor(user))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Forbidden), "{err:?}");
+    assert!(!db::mediathek_source_exists(&pool).await.unwrap());
+
+    // Root creates it: its own, accepted, with exactly one access.
+    let source = db::create_mediathek_source(&pool, &KEY, &Actor::Root)
+        .await
+        .unwrap();
+    assert_eq!(source.kind, SourceType::Mediathek);
+    assert_eq!(source.name, "Mediathek");
+    assert_eq!(source.owner_user_id, None);
+    assert_eq!(source.status, SourceStatus::Accepted);
+    assert_eq!(source.public_url, "https://liste.mediathekview.de/");
+    assert!(db::mediathek_source_exists(&pool).await.unwrap());
+    let accesses = db::list_accesses(&pool, &Actor::Root, source.id)
+        .await
+        .unwrap();
+    assert_eq!(accesses.len(), 1);
+    assert_eq!(accesses[0].label, "Mediathek");
+    let access = accesses[0].id;
+
+    // The access holds an encrypted `{}`.
+    let enc: Vec<u8> =
+        sqlx::query_scalar("SELECT credential_enc FROM tivio.source_accesses WHERE id = $1")
+            .bind(access)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let plain = tivio::crypto::open(&KEY, &format!("access:{access}"), &enc).unwrap();
+    assert_eq!(plain, b"{}");
+    assert!(matches!(
+        AccessCredential::parse(SourceType::Mediathek, &plain).unwrap(),
+        AccessCredential::Mediathek
+    ));
+
+    // A second one is refused (nothing left behind).
+    let err = db::create_mediathek_source(&pool, &KEY, &Actor::Root)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Invalid("Es gibt bereits eine Mediathek-Quelle")),
+        "{err:?}"
+    );
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tivio.sources WHERE type = 'mediathek'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 1);
+
+    // The access cannot be granted to an account (not by the API, not by SQL)...
+    let err = db::grant_access_in(
+        &mut pool.acquire().await.unwrap(),
+        &Actor::Root,
+        access,
+        user,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    let direct = sqlx::query("UPDATE tivio.source_accesses SET granted_to = $2 WHERE id = $1")
+        .bind(access)
+        .bind(user)
+        .execute(&pool)
+        .await;
+    assert!(direct.is_err());
+    assert_eq!(granted_to(&pool, access).await, None);
+
+    // ...but Root assigns it to a profile like any other access.
+    let p = profile(user, 1);
+    db::assign_profile(&pool, PUBLIC_URL, &Actor::Root, p, access)
+        .await
+        .unwrap();
+    assert_eq!(assigned_sources(&pool, p).await, vec![source.id]);
+    let names = db::profile_source_names(&pool, &actor(user), user)
+        .await
+        .unwrap();
+    assert_eq!(names.len(), 1);
+    db::unassign_profile(&pool, PUBLIC_URL, &Actor::Root, p, source.id)
+        .await
+        .unwrap();
+    assert!(assigned_sources(&pool, p).await.is_empty());
+
+    // The database refuses a non-Root owner and another list address.
+    sqlx::query("DELETE FROM tivio.sources WHERE type = 'mediathek'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let owned = sqlx::query(
+        "INSERT INTO tivio.sources (owner_user_id, type, name, public_url, status)
+         VALUES ($1, 'mediathek', 'x', 'https://liste.mediathekview.de/', 'private')",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await;
+    assert!(owned.is_err());
+    let other_url = sqlx::query(
+        "INSERT INTO tivio.sources (type, name, public_url, status)
+         VALUES ('mediathek', 'x', 'https://other.example', 'accepted')",
+    )
+    .execute(&pool)
+    .await;
+    assert!(other_url.is_err());
+    assert!(!db::mediathek_source_exists(&pool).await.unwrap());
+}
+
+/// The migrations are in place (they are applied twice by hand and in the
+/// start-up runner; running DDL here would race with the other tests).
+#[tokio::test]
+async fn mediathek_migration_objects_exist() {
+    let Some((url, pool)) = setup("mediathek_migration_objects_exist").await else {
+        return;
+    };
+    let admin = common::admin_pool(&url).await;
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT version FROM tivio_migrations.schema_migrations
+          WHERE version IN ('00000000000042', '00000000000043') ORDER BY version",
+    )
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    assert_eq!(rows, ["00000000000042", "00000000000043"]);
+    let index: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_indexes WHERE indexname = 'sources_one_mediathek'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(index, 1);
+}
