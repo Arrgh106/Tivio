@@ -29,7 +29,8 @@ pub enum SourceType {
     Xtream,
     M3u,
     /// The film list of the public broadcasters: one source per installation,
-    /// Root's, with one access that is never granted to an account.
+    /// Root's, whose accesses (content `{}`) Root grants to accounts like
+    /// any other.
     Mediathek,
 }
 
@@ -664,8 +665,9 @@ async fn insert_mediathek_access(
     }
 }
 
-/// Adds a further access (content `{}`, granted to nobody) to the Mediathek
-/// source; Root only. The label is unique per source. Returns its id.
+/// Adds a further access (content `{}`) to the Mediathek source; Root only.
+/// Like any new access it starts ungranted; Root grants it to accounts. The
+/// label is unique per source. Returns its id.
 pub async fn create_mediathek_access(
     db: &PgPool,
     key: &[u8; 32],
