@@ -637,10 +637,68 @@ pub async fn mediathek_source_exists(db: &PgPool) -> Result<bool, Error> {
     )
 }
 
+async fn insert_mediathek_access(
+    conn: &mut sqlx::PgConnection,
+    key: &[u8; 32],
+    source_id: uuid::Uuid,
+    label: &str,
+) -> Result<uuid::Uuid, Error> {
+    let id = uuid::Uuid::new_v4();
+    let sealed = crate::crypto::seal(key, &access_aad(id), &AccessCredential::Mediathek.to_json());
+    let inserted = sqlx::query(
+        "INSERT INTO tivio.source_accesses (id, source_id, label, credential_enc)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(id)
+    .bind(source_id)
+    .bind(label)
+    .bind(sealed)
+    .execute(conn)
+    .await;
+    match inserted {
+        Ok(_) => Ok(id),
+        Err(e) if is_unique_violation(&e) => {
+            Err(Error::Invalid("diese Bezeichnung hat die Quelle schon"))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Adds a further access (content `{}`, granted to nobody) to the Mediathek
+/// source; Root only. The label is unique per source. Returns its id.
+pub async fn create_mediathek_access(
+    db: &PgPool,
+    key: &[u8; 32],
+    actor: &Actor,
+    label: &str,
+) -> Result<uuid::Uuid, Error> {
+    if !actor.is_root() {
+        return Err(Error::Forbidden);
+    }
+    let label = check_label(label)?;
+    let mut tx = db.begin().await?;
+    let source_id: Option<uuid::Uuid> =
+        sqlx::query_scalar("SELECT id FROM tivio.sources WHERE type = 'mediathek' FOR SHARE")
+            .fetch_optional(&mut *tx)
+            .await?;
+    let source_id = source_id.ok_or(Error::NotFound)?;
+    let id = insert_mediathek_access(&mut tx, key, source_id, label).await?;
+    audit(
+        &mut *tx,
+        actor,
+        "access.create",
+        &access_audit_target(id),
+        serde_json::json!({ "source": source_id, "label": label }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
 /// Creates the Mediathek source (Root only, one per installation) with its
-/// one access "Mediathek" (content `{}`), in one transaction. The source is
-/// Root's own and accepted; its access is never granted to an account, Root
-/// assigns it to profiles. A second one is `Invalid`.
+/// first access "Mediathek" (content `{}`), in one transaction. The source is
+/// Root's own and accepted; the access is an ordinary one (ungranted, Root
+/// grants it to accounts like any other). A second source is `Invalid`.
 pub async fn create_mediathek_source(
     db: &PgPool,
     key: &[u8; 32],
@@ -668,22 +726,7 @@ pub async fn create_mediathek_source(
         }
         Err(e) => return Err(e.into()),
     };
-    let access_id = uuid::Uuid::new_v4();
-    let sealed = crate::crypto::seal(
-        key,
-        &access_aad(access_id),
-        &AccessCredential::Mediathek.to_json(),
-    );
-    sqlx::query(
-        "INSERT INTO tivio.source_accesses (id, source_id, label, credential_enc)
-         VALUES ($1, $2, $3, $4)",
-    )
-    .bind(access_id)
-    .bind(source.id)
-    .bind(MEDIATHEK_NAME)
-    .bind(sealed)
-    .execute(&mut *tx)
-    .await?;
+    insert_mediathek_access(&mut tx, key, source.id, MEDIATHEK_NAME).await?;
     audit(
         &mut *tx,
         actor,
@@ -1291,7 +1334,9 @@ pub async fn create_access_in(
     let label = check_label(label)?;
     check_credential(&source, credential)?;
     if source.kind == SourceType::Mediathek {
-        return Err(Error::Invalid("die Mediathek hat genau einen Zugang"));
+        return Err(Error::Invalid(
+            "Zugänge der Mediathek werden mit create_mediathek_access angelegt",
+        ));
     }
     let id = uuid::Uuid::new_v4();
     let sealed = crate::crypto::seal(key, &access_aad(id), &credential.to_json());
@@ -1496,11 +1541,6 @@ pub async fn grant_access_in(
     if !crate::authz::can_manage_source(actor, &source) {
         return Err(Error::NotFound);
     }
-    if source.kind == SourceType::Mediathek {
-        return Err(Error::Invalid(
-            "Zugänge der Mediathek werden nicht an Konten vergeben",
-        ));
-    }
     let owner = source.owner_user_id;
     let allowed =
         (actor.owns(owner) && Some(to_user) == owner) || root_may_distribute(actor, &source);
@@ -1649,8 +1689,7 @@ pub async fn assign_profile_in(
     if !visible {
         return Err(Error::NotFound);
     }
-    // The access of the Mediathek is never granted: Root assigns it directly.
-    if access.granted_to != Some(profile.user_id) && source.kind != SourceType::Mediathek {
+    if access.granted_to != Some(profile.user_id) {
         return Err(Error::Forbidden);
     }
     // Grants to other accounts only exist at accepted sources; checked again.
@@ -1745,7 +1784,7 @@ pub async fn assignments_for_profile(
            JOIN tivio.sources s ON s.id = ps.source_id
            JOIN tivio.source_accesses a ON a.id = ps.access_id
           WHERE ps.user_id = $1 AND ps.profile_index = $2 AND ps.enabled
-            AND (a.granted_to = ps.user_id OR s.type = 'mediathek')
+            AND a.granted_to = ps.user_id
             AND (s.owner_user_id = ps.user_id OR s.status = 'accepted')
           ORDER BY ps.sort_order, s.name, s.id",
     )
@@ -1779,7 +1818,7 @@ pub async fn active_assignments(db: &PgPool, key: &[u8; 32]) -> Result<Vec<Assig
            JOIN auth.users u ON u.id = ps.user_id
            LEFT JOIN tivio.accounts_meta m ON m.user_id = ps.user_id
           WHERE ps.enabled
-            AND (a.granted_to = ps.user_id OR s.type = 'mediathek')
+            AND a.granted_to = ps.user_id
             AND (s.owner_user_id = ps.user_id OR s.status = 'accepted')
             AND u.deleted_at IS NULL
             AND (u.banned_until IS NULL OR u.banned_until <= now())
@@ -1832,7 +1871,7 @@ pub async fn assigned_source(
            JOIN tivio.source_accesses a ON a.id = ps.access_id
           WHERE ps.user_id = $1 AND ps.profile_index = $2 AND ps.source_id = $3
             AND ps.access_id = $4 AND ps.enabled
-            AND (a.granted_to = ps.user_id OR s.type = 'mediathek')
+            AND a.granted_to = ps.user_id
             AND (s.owner_user_id = ps.user_id OR s.status = 'accepted')",
     )
     .bind(profile.user_id)
@@ -2402,7 +2441,7 @@ pub async fn profile_source_names(
            JOIN tivio.sources s ON s.id = ps.source_id
            JOIN tivio.source_accesses a ON a.id = ps.access_id
           WHERE ps.user_id = $1 AND ps.enabled
-            AND (a.granted_to = ps.user_id OR s.type = 'mediathek')
+            AND a.granted_to = ps.user_id
             AND (s.owner_user_id = ps.user_id OR s.status = 'accepted')
           ORDER BY ps.profile_index, ps.sort_order, s.name, s.id",
     )

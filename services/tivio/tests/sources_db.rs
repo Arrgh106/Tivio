@@ -2253,6 +2253,8 @@ async fn home_url_only_on_root_sources() {
 // Mediathek source
 // ---------------------------------------------------------------------------
 
+/// One test function for everything that needs the (single) Mediathek
+/// source, so tests never fight over it.
 #[tokio::test]
 async fn mediathek_source_lifecycle() {
     let Some((url, pool)) = setup("mediathek_source_lifecycle").await else {
@@ -2265,15 +2267,16 @@ async fn mediathek_source_lifecycle() {
         .unwrap();
     assert!(!db::mediathek_source_exists(&pool).await.unwrap());
     let (user, _) = common::create_user(&url).await;
+    let (other, _) = common::create_user(&url).await;
 
-    // An account may not create it.
+    // An account may neither create the source nor an access.
     let err = db::create_mediathek_source(&pool, &KEY, &actor(user))
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Forbidden), "{err:?}");
     assert!(!db::mediathek_source_exists(&pool).await.unwrap());
 
-    // Root creates it: its own, accepted, with exactly one access.
+    // Root creates it: its own, accepted, with a first, ungranted access.
     let source = db::create_mediathek_source(&pool, &KEY, &Actor::Root)
         .await
         .unwrap();
@@ -2289,6 +2292,7 @@ async fn mediathek_source_lifecycle() {
     assert_eq!(accesses.len(), 1);
     assert_eq!(accesses[0].label, "Mediathek");
     let access = accesses[0].id;
+    assert_eq!(granted_to(&pool, access).await, None);
 
     // The access holds an encrypted `{}`.
     let enc: Vec<u8> =
@@ -2304,7 +2308,7 @@ async fn mediathek_source_lifecycle() {
         AccessCredential::Mediathek
     ));
 
-    // A second one is refused (nothing left behind).
+    // A second source is refused (nothing left behind).
     let err = db::create_mediathek_source(&pool, &KEY, &Actor::Root)
         .await
         .unwrap_err();
@@ -2319,38 +2323,60 @@ async fn mediathek_source_lifecycle() {
             .unwrap();
     assert_eq!(count, 1);
 
-    // The access cannot be granted to an account (not by the API, not by SQL)...
-    let err = db::grant_access_in(
-        &mut pool.acquire().await.unwrap(),
+    // Further accesses: Root only, unique label; the generic path refuses.
+    let err = db::create_mediathek_access(&pool, &KEY, &actor(user), "Gast")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Forbidden), "{err:?}");
+    let second = db::create_mediathek_access(&pool, &KEY, &Actor::Root, "Gast")
+        .await
+        .unwrap();
+    let err = db::create_mediathek_access(&pool, &KEY, &Actor::Root, "Gast")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    let err = db::create_access(
+        &pool,
+        &KEY,
         &Actor::Root,
-        access,
-        user,
+        source.id,
+        "Roh",
+        &AccessCredential::Mediathek,
     )
     .await
     .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err:?}");
-    let direct = sqlx::query("UPDATE tivio.source_accesses SET granted_to = $2 WHERE id = $1")
-        .bind(access)
-        .bind(user)
-        .execute(&pool)
-        .await;
-    assert!(direct.is_err());
-    assert_eq!(granted_to(&pool, access).await, None);
+    assert_eq!(
+        db::list_accesses(&pool, &Actor::Root, source.id)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
 
-    // ...but Root assigns it to a profile like any other access.
+    // Ordinary access model: grant to an account, assign to its profile.
+    db::grant_access(&pool, &Actor::Root, access, user)
+        .await
+        .unwrap();
     let p = profile(user, 1);
-    db::assign_profile(&pool, PUBLIC_URL, &Actor::Root, p, access)
+    db::assign_profile(&pool, PUBLIC_URL, &actor(user), p, access)
         .await
         .unwrap();
     assert_eq!(assigned_sources(&pool, p).await, vec![source.id]);
-    let names = db::profile_source_names(&pool, &actor(user), user)
+    // Not granted to this account: no assignment.
+    let err = db::assign_profile(&pool, PUBLIC_URL, &actor(other), profile(other, 1), second)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::NotFound | Error::Forbidden), "{err:?}");
+
+    // Deleting the account holding the grant works; the access is free again.
+    let superuser = common::admin_pool(&url).await;
+    sqlx::query("DELETE FROM auth.users WHERE id = $1")
+        .bind(user)
+        .execute(&superuser)
         .await
         .unwrap();
-    assert_eq!(names.len(), 1);
-    db::unassign_profile(&pool, PUBLIC_URL, &Actor::Root, p, source.id)
-        .await
-        .unwrap();
-    assert!(assigned_sources(&pool, p).await.is_empty());
+    assert_eq!(granted_to(&pool, access).await, None);
 
     // The database refuses a non-Root owner and another list address.
     sqlx::query("DELETE FROM tivio.sources WHERE type = 'mediathek'")
@@ -2361,7 +2387,7 @@ async fn mediathek_source_lifecycle() {
         "INSERT INTO tivio.sources (owner_user_id, type, name, public_url, status)
          VALUES ($1, 'mediathek', 'x', 'https://liste.mediathekview.de/', 'private')",
     )
-    .bind(user)
+    .bind(other)
     .execute(&pool)
     .await;
     assert!(owned.is_err());
