@@ -2467,6 +2467,29 @@ pub async fn profile_tmdb_keys(
     )
 }
 
+/// Whether any TMDB key exists besides `TMDB_API_KEY`: Root's standard key
+/// or a key an app synced for any profile of an account that is not deleted
+/// (`tivio.profile_tmdb_keys`, which the app role may call; the table itself
+/// it may not read). The check stops at the first key found.
+pub async fn any_tmdb_key(db: &PgPool, secret: &[u8; 32]) -> Result<bool, Error> {
+    if crate::integrations::store::tmdb_key(db, secret)
+        .await?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM auth.users u
+              CROSS JOIN generate_series(1, 6) p(profile)
+              CROSS JOIN LATERAL tivio.profile_tmdb_keys(u.id, p.profile) k
+              WHERE u.deleted_at IS NULL
+                AND (k.own IS NOT NULL OR k.primary_key IS NOT NULL))",
+    )
+    .fetch_one(db)
+    .await?)
+}
+
 // ---------------------------------------------------------------------------
 // Source pages
 // ---------------------------------------------------------------------------

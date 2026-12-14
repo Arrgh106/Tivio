@@ -1365,8 +1365,16 @@ async fn probe(
             Some(Probe::Connected | Probe::AuthFailed) => return (true, t.test_reachable),
             other => other,
         },
-        // Task 7/8: no server to test
-        SourceType::M3u | SourceType::Mediathek => Some(Probe::NoCredential),
+        SourceType::M3u => Some(Probe::NoCredential),
+        // No server of its own: the state of the film list.
+        SourceType::Mediathek => {
+            let status = state.mediathek_index.status();
+            return if status.loaded_at.is_some() || status.entries > 0 {
+                (true, t.mediathek_list_loaded)
+            } else {
+                (false, t.mediathek_not_loaded)
+            };
+        }
     };
     let outcome = outcome.unwrap_or(Probe::Unreachable);
     tracing::info!(source = %source.id, ?outcome, "Verbindungstest");

@@ -692,9 +692,12 @@ struct SourceView {
 
 #[derive(Template)]
 #[template(path = "admin_sources.html")]
-struct SourcesTemplate {
+struct SourcesTemplate<'a> {
     t: &'static Texts,
+    csrf: &'a str,
     sources: Vec<SourceView>,
+    /// Root may add the Mediathek: there is none yet.
+    mediathek_addable: bool,
 }
 
 pub async fn sources(State(state): State<AppState>, lang: Lang, Admin(root): Admin) -> Response {
@@ -703,6 +706,7 @@ pub async fn sources(State(state): State<AppState>, lang: Lang, Admin(root): Adm
         Ok(rows) => rows,
         Err(e) => return internal(lang, e),
     };
+    let mediathek_addable = !rows.iter().any(|s| s.kind == db::SourceType::Mediathek);
     let sources = rows
         .into_iter()
         .map(|s| SourceView {
@@ -717,7 +721,12 @@ pub async fn sources(State(state): State<AppState>, lang: Lang, Admin(root): Adm
             root: s.root,
         })
         .collect();
-    let body = layout::render(&SourcesTemplate { t, sources });
+    let body = layout::render(&SourcesTemplate {
+        t,
+        csrf: &root.csrf,
+        sources,
+        mediathek_addable,
+    });
     layout::page(
         lang,
         t.nav_admin_sources,
