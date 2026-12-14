@@ -257,6 +257,9 @@ impl Xtream {
             languages: Vec::new(),
             size_bytes: None,
             filename: None,
+            channel: None,
+            notes: Vec::new(),
+            geo: None,
         }
     }
 

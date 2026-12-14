@@ -474,6 +474,9 @@ fn candidate_debug_redacts_tokens() {
         languages: vec![],
         size_bytes: None,
         filename: None,
+        channel: None,
+        notes: Vec::new(),
+        geo: None,
     };
     let d = format!("{c:?} {:#?}", vec![c.clone()]);
     assert!(!d.contains("SECRET"), "{d}");
@@ -494,6 +497,9 @@ fn label_format() {
         languages: vec!["de".into(), "en".into()],
         size_bytes: None,
         filename: None,
+        channel: None,
+        notes: Vec::new(),
+        geo: None,
     };
     assert_eq!(label("Jellyfin", &c), "Jellyfin · 2160p DV · DE, EN");
     let plain = StreamCandidate {

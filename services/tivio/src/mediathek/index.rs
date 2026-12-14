@@ -338,6 +338,12 @@ impl MediathekIndexCache {
         self.meta.lock().expect("status lock").status.clone()
     }
 
+    /// Puts `index` in place as if a refresh had built it (tests only).
+    #[doc(hidden)]
+    pub fn set_for_test(&self, index: MediathekIndex) {
+        *self.current.write().expect("index lock") = Some(Arc::new(index));
+    }
+
     /// Asks [`run_refresh_loop`] for a refresh now (a source was created).
     pub fn wake(&self) {
         self.wake.notify_one();
