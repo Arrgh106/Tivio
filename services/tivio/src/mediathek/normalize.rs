@@ -48,6 +48,24 @@ pub fn key(s: &str) -> String {
     out
 }
 
+/// Words that make an episode name a mere number (`Folge 1`, `Episode 3`,
+/// `Teil 2`, `Part 2`).
+const NUMBER_WORDS: &[&str] = &["folge", "episode", "teil", "part"];
+
+/// Whether the normalised episode name `key` (see [`key`]) only counts
+/// (`folge 1`, `folge1`, `episode 3`, `teil 2`, `part 2`, `4`): such names
+/// recur in every season and series, so they never identify an episode.
+pub fn is_generic_episode(key: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if digits(key) {
+        return true;
+    }
+    NUMBER_WORDS.iter().any(|w| {
+        key.strip_prefix(w)
+            .is_some_and(|rest| digits(rest.strip_prefix(' ').unwrap_or(rest)))
+    })
+}
+
 /// The title without what the film list appends: the cut version
 /// (`(Audiodeskription)`, `(klare Sprache)`, ...), `- Spielfilm, <Land> <Jahr>`
 /// and `(<Jahr>)`. A dash inside the title stays.

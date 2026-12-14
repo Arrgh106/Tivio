@@ -51,7 +51,13 @@ pub struct EpisodeRequest {
 pub struct EpisodeFacts {
     pub series_titles: Vec<String>,
     pub episode_titles: Vec<String>,
-    pub year: Option<u16>,
+    /// The years the episode first aired in: TMDB's (by its numbers) and
+    /// TVDB's (by its episode), each once. Never the series' first year
+    /// (a Tatort of 2024 is no series of 1970). Empty when neither service
+    /// knows the episode's date: then no year is checked. Two years that
+    /// disagree are both kept, and an entry's year must fit one of them
+    /// (a check that stays, rather than none).
+    pub years: Vec<u16>,
 }
 
 type Cached<K, V> = Mutex<Option<TtlCache<K, Option<V>>>>;
@@ -157,7 +163,7 @@ pub async fn tmdb_same_title_movies(tmdb: &ScopedTmdb, title: &str, lang: &str) 
     .await
 }
 
-/// Series titles, episode names and year from TMDB (by `tmdb_series` and
+/// Series titles, episode names and the episode's air years from TMDB (by `tmdb_series` and
 /// `tmdb_numbers`) and from TVDB (by `tvdb_series` and `tvdb_episode`, else
 /// `tvdb_aired_numbers`), united without duplicates. `None` when neither
 /// service gave a title or name.
@@ -169,7 +175,7 @@ pub async fn episode_facts(
     let mut facts = EpisodeFacts {
         series_titles: Vec::new(),
         episode_titles: Vec::new(),
-        year: None,
+        years: Vec::new(),
     };
     if let Some(series) = req.tmdb_series {
         tmdb_part(tmdb, series, req, &mut facts).await;
@@ -184,17 +190,30 @@ async fn tmdb_part(tmdb: &ScopedTmdb, series: u64, req: &EpisodeRequest, out: &m
     if let Some(d) = details(tmdb, MediaKind::Series, series, &req.lang).await {
         push_title(&mut out.series_titles, d.title);
         push_title(&mut out.series_titles, d.original_title);
-        out.year = out.year.or(d.year);
     }
     let Some((season_no, number)) = req.tmdb_numbers else {
         return;
     };
     for lang in [req.lang.as_str(), ENGLISH] {
-        let name = season(tmdb, series, season_no, lang)
+        let found = season(tmdb, series, season_no, lang)
             .await
-            .and_then(|list| list.into_iter().find(|e| e.number == number))
-            .and_then(|e| e.name);
-        push_title(&mut out.episode_titles, name);
+            .and_then(|list| list.into_iter().find(|e| e.number == number));
+        if let Some(e) = found {
+            push_year(&mut out.years, e.air_date.as_deref());
+            push_title(&mut out.episode_titles, e.name);
+        }
+    }
+}
+
+/// Adds the year of the date `date` (`2024-03-10`) unless it is there.
+fn push_year(years: &mut Vec<u16>, date: Option<&str>) {
+    let year = date
+        .and_then(|d| d.trim().get(..4))
+        .and_then(super::normalize::parse_year);
+    if let Some(y) = year
+        && !years.contains(&y)
+    {
+        years.push(y);
     }
 }
 
@@ -226,16 +245,16 @@ async fn tvdb_part(
             (None, Some((s, n))) => list.into_iter().find(|e| e.season == s && e.number == n),
             (None, None) => None,
         };
-        push_title(&mut out.episode_titles, found.and_then(|e| e.name));
+        if let Some(e) = found {
+            push_year(&mut out.years, e.aired.as_deref());
+            push_title(&mut out.episode_titles, e.name);
+        }
     }
     let own = tvdb_language(&req.lang).unwrap_or("eng");
     for lang in [own, "eng"] {
         let deadline = Instant::now() + TVDB_WAIT;
         if let Ok(info) = tvdb.series_info(creds, series, lang, deadline).await {
             push_title(&mut out.series_titles, Some(info.name));
-            out.year = out
-                .year
-                .or_else(|| info.year.as_deref().and_then(|y| y.trim().parse().ok()));
         }
     }
 }

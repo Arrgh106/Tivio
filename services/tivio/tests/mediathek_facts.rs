@@ -121,7 +121,7 @@ async fn tmdb_series_server(id: u64) -> MockServer {
         &server,
         &format!("/3/tv/{id}/season/5"),
         Some("de-DE"),
-        json!({"episodes": [{"episode_number": 7, "name": "Der Test"}]}),
+        json!({"episodes": [{"episode_number": 7, "name": "Der Test", "air_date": "2023-04-02"}]}),
     )
     .await;
     get_json(
@@ -135,6 +135,11 @@ async fn tmdb_series_server(id: u64) -> MockServer {
 }
 
 async fn tvdb_server(series: u64) -> MockServer {
+    tvdb_server_aired(series, "2023-04-02").await
+}
+
+/// [`tvdb_server`] with the wanted episode aired on `aired`.
+async fn tvdb_server_aired(series: u64, aired: &str) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/login"))
@@ -147,8 +152,8 @@ async fn tvdb_server(series: u64) -> MockServer {
             &format!("/series/{series}/episodes/default/{lang}"),
             None,
             json!({"data": {"episodes": [
-                {"id": 900, "seasonNumber": 1, "number": 1, "name": "Falsch"},
-                {"id": 901, "seasonNumber": 2, "number": 3, "name": name}
+                {"id": 900, "seasonNumber": 1, "number": 1, "name": "Falsch", "aired": "1999-01-01"},
+                {"id": 901, "seasonNumber": 2, "number": 3, "name": name, "aired": aired}
             ]}, "links": {"next": null}}),
         )
         .await;
@@ -175,7 +180,8 @@ async fn episode_facts_from_tmdb_only() {
         .unwrap();
     assert_eq!(facts.series_titles, vec!["Beispielserie", "Example Show"]);
     assert_eq!(facts.episode_titles, vec!["Der Test", "The Test"]);
-    assert_eq!(facts.year, Some(2010));
+    // The episode's own air year, not the series' first one (2010).
+    assert_eq!(facts.years, vec![2023]);
 }
 
 #[tokio::test]
@@ -190,6 +196,7 @@ async fn episode_facts_from_tvdb_only_by_aired_numbers_and_by_id() {
         .unwrap();
     assert_eq!(facts.episode_titles, vec!["Der Test", "A Different Test"]);
     assert!(facts.series_titles.is_empty());
+    assert_eq!(facts.years, vec![2023]);
     assert!(tmdb_srv.received_requests().await.unwrap().is_empty());
 
     // By id, the aired numbers (which would find "Falsch") are not used.
@@ -218,6 +225,49 @@ async fn episode_facts_from_both_are_united_without_duplicates() {
         facts.episode_titles,
         vec!["Der Test", "The Test", "A Different Test"]
     );
+    // Both aired in 2023: one year.
+    assert_eq!(facts.years, vec![2023]);
+}
+
+#[tokio::test]
+async fn episode_air_years_that_disagree_are_both_kept() {
+    let tmdb_srv = tmdb_series_server(6006).await;
+    let tvdb_srv = tvdb_server_aired(6007, "2019-10-01").await;
+    let client = tvdb(&tvdb_srv);
+    let c = creds();
+    let facts = episode_facts(
+        &tmdb(&tmdb_srv, Some("k")),
+        Some((&client, &c)),
+        &request(Some(6006), Some(6007)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(facts.years, vec![2023, 2019]);
+}
+
+#[tokio::test]
+async fn series_year_alone_gives_no_year() {
+    let server = MockServer::start().await;
+    get_json(
+        &server,
+        "/3/tv/7007",
+        Some("de-DE"),
+        json!({"name": "Alte Serie", "first_air_date": "1970-11-29"}),
+    )
+    .await;
+    for lang in ["de-DE", "en-US"] {
+        get_json(
+            &server,
+            "/3/tv/7007/season/5",
+            Some(lang),
+            json!({"episodes": [{"episode_number": 7, "name": "Ohne Datum"}]}),
+        )
+        .await;
+    }
+    let facts = episode_facts(&tmdb(&server, Some("k")), None, &request(Some(7007), None))
+        .await
+        .unwrap();
+    assert!(facts.years.is_empty(), "{:?}", facts.years);
 }
 
 #[tokio::test]
