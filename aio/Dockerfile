@@ -125,6 +125,21 @@ RUN set -eu; \
         -o /out/fs-xattr/build/Release/xattr.node package/src/*.c; \
     cp package/index.js package/package.json package/LICENSE /out/fs-xattr/
 
+# DB-IP Lite Country for the geo restriction of the Mediathek source: the
+# pinned monthly file (DBIP_COUNTRY_LITE), checked against
+# DBIP_COUNTRY_LITE_SHA256 (of the .gz; DB-IP publishes no checksum).
+FROM ${DB_IMAGE} AS dbip
+ARG DBIP_COUNTRY_LITE
+ARG DBIP_COUNTRY_LITE_SHA256
+RUN set -eu; \
+    [ -n "$DBIP_COUNTRY_LITE" ] || { echo "DBIP_COUNTRY_LITE is not set (versions.env)" >&2; exit 1; }; \
+    [ -n "$DBIP_COUNTRY_LITE_SHA256" ] || { echo "DBIP_COUNTRY_LITE_SHA256 is not set (versions.env)" >&2; exit 1; }; \
+    mkdir -p /tmp/dbip /out; cd /tmp/dbip; \
+    curl -fsSLo dbip.mmdb.gz "https://download.db-ip.com/free/dbip-country-lite-${DBIP_COUNTRY_LITE}.mmdb.gz"; \
+    echo "${DBIP_COUNTRY_LITE_SHA256}  dbip.mmdb.gz" | sha256sum -c -; \
+    gzip -dc dbip.mmdb.gz > /out/dbip-country-lite.mmdb; \
+    [ -s /out/dbip-country-lite.mmdb ]
+
 # --- All-in-One image ---------------------------------------------------------
 
 FROM ${DB_IMAGE}
@@ -182,6 +197,8 @@ COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
 COPY --from=caddy /out/image.env /usr/local/lib/tivio-aio/image-env/caddy.env
 # Tivio.
 COPY --from=tivio /tivio /opt/tivio/bin/tivio
+# Read by the tivio service (TIVIO_GEO_DB); world-readable, owned by root.
+COPY --from=dbip --chown=0:0 --chmod=0644 /out/dbip-country-lite.mmdb /usr/share/tivio/dbip-country-lite.mmdb
 COPY --from=tivio-glibc /out/glibc /opt/tivio/glibc
 
 # The database initialisation (the same files and names as

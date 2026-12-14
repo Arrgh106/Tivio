@@ -44,6 +44,7 @@ The build context is the repository root, narrowed by
 | `tivio` | bake target `tivio` (distroless) | `/tivio`, glibc loader + libraries (listed via chroot) |
 | `s6` | `DB_IMAGE` | s6-overlay `S6_OVERLAY_VERSION`, SHA-256 checked |
 | `xattr` | `DB_IMAGE` (+ Node-API headers of `storage`) | `fs-xattr` `FS_XATTR_VERSION` from npm, SHA-512 checked (`FS_XATTR_SHA512`), compiled for the final base: `/usr/local/lib/tivio-aio/node_modules/fs-xattr` (root's, read-only for the services) for Tivio's own scripts |
+| `dbip` | `DB_IMAGE` | DB-IP Lite Country `DBIP_COUNTRY_LITE` (monthly file, SHA-256 of the .gz checked against `DBIP_COUNTRY_LITE_SHA256`), unpacked to `/usr/share/tivio/dbip-country-lite.mmdb` for the geo restriction of the Mediathek source |
 
 The glibc programs (imgproxy, Edge Runtime, Tivio, PostgREST on arm64) run unchanged through the
 loader of their own image: `/opt/X/glibc/ld.so --library-path /opt/X/glibc

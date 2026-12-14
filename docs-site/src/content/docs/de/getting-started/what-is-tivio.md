@@ -55,10 +55,18 @@ von deinem Medienserver ab. Das Video läuft nie über Tivio.
 In der App erscheinen diese Streams unter dem Namen **Tivio**, mit dem Namen
 der Quelle und der Qualität, zum Beispiel `Jellyfin · 1080p · DE`.
 
+Hat Root die Quelle **Mediathek** angelegt, bietet das Add-on zusätzlich die
+Streams der deutschsprachigen öffentlich-rechtlichen Sender zu Filmen und
+Folgen an, die es sicher zuordnen kann, zum Beispiel
+`Mediathek · 3sat · 1080p`. Auch sie spielen direkt vom Server des Senders,
+und nicht jeder läuft in jedem Land (siehe
+[Quellen](/Tivio/de/guides/sources/#mediathek)).
+
 ## Was Tivio nicht macht
 
 - Kein Debrid, keine Torrents, kein Usenet. Tivio kennt nur die Server, die du
-  hinzufügst.
+  hinzufügst, und, wenn Root sie anlegt, die Mediathek der öffentlich-rechtlichen
+  Sender.
 - Kein Transcoding und kein Stream-Proxy. Dein Medienserver liefert das Video.
 - Kein Medien-Hosting. Tivio stellt keine Medien bereit.
 - Keine E-Mails. Einladungs- und Reset-Links zeigt die Weboberfläche einmal

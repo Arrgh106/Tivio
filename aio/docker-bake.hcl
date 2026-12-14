@@ -12,6 +12,8 @@ variable "CADDY_IMAGE" {}
 variable "S6_OVERLAY_VERSION" {}
 variable "FS_XATTR_VERSION" {}
 variable "FS_XATTR_SHA512" {}
+variable "DBIP_COUNTRY_LITE" {}
+variable "DBIP_COUNTRY_LITE_SHA256" {}
 variable "TIVIO_GIT_COMMIT" {
   default = "unknown"
 }
@@ -53,6 +55,8 @@ target "aio" {
     S6_OVERLAY_VERSION = S6_OVERLAY_VERSION
     FS_XATTR_VERSION   = FS_XATTR_VERSION
     FS_XATTR_SHA512    = FS_XATTR_SHA512
+    DBIP_COUNTRY_LITE  = DBIP_COUNTRY_LITE
+    DBIP_COUNTRY_LITE_SHA256 = DBIP_COUNTRY_LITE_SHA256
     TIVIO_GIT_COMMIT   = TIVIO_GIT_COMMIT
   }
   tags      = split(",", AIO_TAGS)
