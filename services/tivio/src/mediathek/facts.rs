@@ -13,9 +13,8 @@ use crate::series_order::Order;
 use crate::tmdb::{Details, MediaKind, ScopedTmdb, SeasonEpisode, TtlCache};
 use crate::tvdb::{Credentials, Tvdb};
 
-/// How long an answer is kept; a failure only briefly.
+/// How long an answer is kept.
 const TTL: Duration = Duration::from_secs(24 * 3600);
-const FAILURE_TTL: Duration = Duration::from_secs(120);
 const MAX_CACHED: usize = 2_000;
 /// How long TVDB may take for one lookup.
 const TVDB_WAIT: Duration = Duration::from_secs(10);
@@ -61,8 +60,7 @@ static DETAILS: Cached<(MediaKind, u64, String), Details> = Mutex::new(None);
 static SEASONS: Cached<(u64, u32, String), Vec<SeasonEpisode>> = Mutex::new(None);
 static SEARCHES: Cached<(String, String), usize> = Mutex::new(None);
 
-/// The cached answer of `fetch`; an unanswered lookup (`None`) is only
-/// remembered briefly. Nothing is remembered without a TMDB key.
+/// The cached answer of `fetch`; a failed lookup (`None`) is not cached.
 async fn cached<K, V, F>(cache: &Cached<K, V>, key: K, fetch: F) -> Option<V>
 where
     K: std::hash::Hash + Eq + Clone,
@@ -79,11 +77,14 @@ where
         return hit;
     }
     let value = fetch.await;
-    let ttl = if value.is_some() { TTL } else { FAILURE_TTL };
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    guard
-        .get_or_insert_with(|| TtlCache::new(MAX_CACHED))
-        .insert(key, value.clone(), ttl, Instant::now());
+    // Only answers are kept (public TMDB data, the same for every key). A
+    // failure may be down to one profile's key, so it must not reach others.
+    if value.is_some() {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get_or_insert_with(|| TtlCache::new(MAX_CACHED))
+            .insert(key, value.clone(), TTL, Instant::now());
+    }
     value
 }
 

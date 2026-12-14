@@ -108,8 +108,6 @@ async fn same_title_movies_counts_exact_normalized_titles() {
     assert_eq!(n, Some(3));
 }
 
-const NO_NUMBERS: Option<(u32, u32)> = None;
-
 async fn tmdb_series_server(id: u64) -> MockServer {
     let server = MockServer::start().await;
     get_json(
@@ -121,16 +119,16 @@ async fn tmdb_series_server(id: u64) -> MockServer {
     .await;
     get_json(
         &server,
-        &format!("/3/tv/{id}/season/2"),
+        &format!("/3/tv/{id}/season/5"),
         Some("de-DE"),
-        json!({"episodes": [{"episode_number": 3, "name": "Der Test"}]}),
+        json!({"episodes": [{"episode_number": 7, "name": "Der Test"}]}),
     )
     .await;
     get_json(
         &server,
-        &format!("/3/tv/{id}/season/2"),
+        &format!("/3/tv/{id}/season/5"),
         Some("en-US"),
-        json!({"episodes": [{"episode_number": 3, "name": "The Test"}]}),
+        json!({"episodes": [{"episode_number": 7, "name": "The Test"}]}),
     )
     .await;
     server
@@ -161,7 +159,7 @@ async fn tvdb_server(series: u64) -> MockServer {
 fn request(tmdb_series: Option<u64>, tvdb_series: Option<u64>) -> EpisodeRequest {
     EpisodeRequest {
         tmdb_series,
-        tmdb_numbers: Some((2, 3)),
+        tmdb_numbers: Some((5, 7)),
         tvdb_series,
         tvdb_episode: None,
         tvdb_aired_numbers: Some((2, 3)),
@@ -224,17 +222,10 @@ async fn episode_facts_from_both_are_united_without_duplicates() {
 
 #[tokio::test]
 async fn tvdb_numbers_never_reach_tmdb() {
-    let tmdb_srv = MockServer::start().await;
-    get_json(
-        &tmdb_srv,
-        "/3/tv/4004",
-        Some("de-DE"),
-        json!({"name": "Serie"}),
-    )
-    .await;
-    // Any season request would be answered; none must arrive.
+    let tmdb_srv = tmdb_series_server(4004).await;
+    // TVDB's (2, 3) must never be asked of TMDB.
     Mock::given(method("GET"))
-        .and(wiremock::matchers::path_regex(r"^/3/tv/4004/season/"))
+        .and(path("/3/tv/4004/season/2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"episodes": []})))
         .expect(0)
         .mount(&tmdb_srv)
@@ -242,11 +233,40 @@ async fn tvdb_numbers_never_reach_tmdb() {
     let tvdb_srv = tvdb_server(4005).await;
     let client = tvdb(&tvdb_srv);
     let c = creds();
-    let mut req = request(Some(4004), Some(4005));
-    req.tmdb_numbers = NO_NUMBERS;
-    let facts = episode_facts(&tmdb(&tmdb_srv, Some("k")), Some((&client, &c)), &req)
-        .await
-        .unwrap();
-    assert_eq!(facts.episode_titles, vec!["Der Test", "A Different Test"]);
+    let facts = episode_facts(
+        &tmdb(&tmdb_srv, Some("k")),
+        Some((&client, &c)),
+        &request(Some(4004), Some(4005)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        facts.episode_titles,
+        vec!["Der Test", "The Test", "A Different Test"]
+    );
     tmdb_srv.verify().await;
+}
+
+#[tokio::test]
+async fn failure_under_one_key_does_not_leak_to_another() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/5005"))
+        .and(query_param("api_key", "bad"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/movie/5005"))
+        .and(query_param("api_key", "good"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"title": "Film"})))
+        .mount(&server)
+        .await;
+    assert!(
+        movie_facts(&tmdb(&server, Some("bad")), 5005, "de-DE")
+            .await
+            .is_none()
+    );
+    let facts = movie_facts(&tmdb(&server, Some("good")), 5005, "de-DE").await;
+    assert_eq!(facts.unwrap().titles, vec!["Film"]);
 }
