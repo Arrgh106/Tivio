@@ -87,6 +87,8 @@ pub struct AppState {
     pub jellyfin_index: Arc<JellyfinIndexCache>,
     pub plex_index: Arc<PlexIndexCache>,
     pub xtream_index: Arc<XtreamIndexCache>,
+    /// The film list index of the Mediathek source.
+    pub mediathek_index: Arc<mediathek::index::MediathekIndexCache>,
     pub tmdb: Arc<Tmdb>,
     /// Tivio's own TVDB connection (token and episode lists).
     pub tvdb: Arc<Tvdb>,
@@ -150,6 +152,7 @@ impl AppState {
             jellyfin_index: Arc::default(),
             plex_index: Arc::default(),
             xtream_index: Arc::default(),
+            mediathek_index: Arc::default(),
             tmdb,
             tvdb,
             mdblist,

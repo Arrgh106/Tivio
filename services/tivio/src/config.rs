@@ -60,6 +60,10 @@ pub struct Config {
     /// unset: `tivio-tiles` in the system's temporary directory). See
     /// [`crate::tile_image`].
     pub tile_cache_dir: Option<PathBuf>,
+    /// Where the Mediathek film list is fetched from
+    /// (`TIVIO_MEDIATHEK_LIST_URL`, default
+    /// [`crate::mediathek::index::DEFAULT_LIST_URL`]); only for tests.
+    pub mediathek_list_url: reqwest::Url,
 }
 
 impl Config {
@@ -138,6 +142,11 @@ impl Config {
                 DEFAULT_PRIVACY_URL,
             )?,
             tile_cache_dir: optional("TIVIO_TILE_CACHE_DIR").map(PathBuf::from),
+            mediathek_list_url: optional("TIVIO_MEDIATHEK_LIST_URL")
+                .as_deref()
+                .unwrap_or(crate::mediathek::index::DEFAULT_LIST_URL)
+                .parse()
+                .context("TIVIO_MEDIATHEK_LIST_URL ist keine gültige Adresse")?,
         })
     }
 }

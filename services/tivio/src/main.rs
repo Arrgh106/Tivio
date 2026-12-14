@@ -147,6 +147,15 @@ async fn serve() -> anyhow::Result<()> {
     // Library indexes of all assigned sources, so the first stream request
     // after the start does not wait for them.
     state.spawn_index_warm_up();
+    // Film list of the Mediathek source: only fetched while a source of that
+    // type exists.
+    tokio::spawn(tivio::mediathek::index::run_refresh_loop(
+        state.mediathek_index.clone(),
+        tivio::mediathek::index::http_client(),
+        state.config.mediathek_list_url.clone(),
+        // Task 6: DB-Prüfung auf Quelle vom Typ mediathek
+        || Box::pin(async { false }),
+    ));
     // Root's integration standards for every profile, now and every minute.
     state.spawn_integrations();
     // Catalogs served: their first pages in the background (paced), so the

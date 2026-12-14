@@ -4,6 +4,7 @@
 use std::io::Read;
 
 pub mod filmliste;
+pub mod index;
 pub mod normalize;
 
 /// Wraps an `.xz` stream into a reader of the unpacked bytes. The film list is
