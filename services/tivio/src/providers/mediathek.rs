@@ -12,6 +12,7 @@
 //! country ([`drop_blocked`]).
 
 use std::net::IpAddr;
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -25,6 +26,11 @@ use crate::mediathek::index::MediathekIndex;
 use crate::mediathek::matcher::{match_episode, match_movie};
 use crate::mediathek::normalize::key;
 use crate::tmdb::{MediaKind, ScopedTmdb};
+
+/// How long the Mediathek may look a title up (TMDB, TVDB): past it, it
+/// answers "nothing found", so it never holds up the other sources' answer
+/// or turns it into "no answer" (well within [`crate::addon::SOURCE_TIMEOUT`]).
+pub const LOOKUP_BUDGET: Duration = Duration::from_millis(1500);
 
 pub struct Mediathek {
     /// The film list index ([`AppState::mediathek_index`]), the server's
@@ -40,14 +46,22 @@ impl StreamProvider for Mediathek {
         let Some(index) = self.state.mediathek_index.current() else {
             return Ok(Vec::new());
         };
-        let lang = crate::locale::content_language(&self.state).await;
-        let entries = match m {
-            MediaRef::Movie { imdb, tmdb } => {
-                self.movie(&index, imdb.as_deref(), *tmdb, &lang).await
+        let find = async {
+            let lang = crate::locale::content_language(&self.state).await;
+            match m {
+                MediaRef::Movie { imdb, tmdb } => {
+                    self.movie(&index, imdb.as_deref(), *tmdb, &lang).await
+                }
+                MediaRef::Episode { .. } => self.episode(&index, m, &lang).await,
             }
-            MediaRef::Episode { .. } => self.episode(&index, m, &lang).await,
         };
-        Ok(candidates(&entries))
+        match tokio::time::timeout(LOOKUP_BUDGET, find).await {
+            Ok(entries) => Ok(candidates(&entries)),
+            Err(_) => {
+                tracing::debug!("Mediathek: Zuordnung zu langsam, nichts gefunden");
+                Ok(Vec::new())
+            }
+        }
     }
 
     /// Asks the refresh loop for the film list while there is none; never

@@ -74,14 +74,17 @@ fn profile(user_id: UserId) -> ProfileRef {
     }
 }
 
-fn jellyfin_fixture(name: &str) -> String {
+fn raw_jellyfin_fixture(name: &str) -> String {
     let p = format!(
         "{}/tests/fixtures/jellyfin/{name}",
         env!("CARGO_MANIFEST_DIR")
     );
+    std::fs::read_to_string(p).unwrap()
+}
+
+fn jellyfin_fixture(name: &str) -> String {
     // The Matrix of the fixtures becomes 8 Mile.
-    std::fs::read_to_string(p)
-        .unwrap()
+    raw_jellyfin_fixture(name)
         .replace("tt0133093", EIGHT_MILE)
         .replace(
             "\"Tmdb\": \"603\"",
@@ -91,8 +94,13 @@ fn jellyfin_fixture(name: &str) -> String {
 
 /// A Jellyfin server that knows 8 Mile in two versions for `token`.
 async fn jellyfin_server(token: &str) -> MockServer {
+    jellyfin_server_of(token, jellyfin_fixture).await
+}
+
+/// A Jellyfin server with the movie of `fixture` in two versions.
+async fn jellyfin_server_of(token: &str, fixture: fn(&str) -> String) -> MockServer {
     let server = MockServer::start().await;
-    let json = |name: &str| serde_json::from_str::<Value>(&jellyfin_fixture(name)).unwrap();
+    let json = |name: &str| serde_json::from_str::<Value>(&fixture(name)).unwrap();
     Mock::given(method("GET"))
         .and(path("/Items"))
         .and(query_param("includeItemTypes", "Movie,Series"))
@@ -607,6 +615,134 @@ fn labels_with_and_without_channel() {
         label("Mediathek", &unknown_height),
         "Mediathek · 3sat · nur DACH"
     );
+}
+
+/// The movie of the raw Jellyfin fixture.
+const MATRIX: &str = "tt0133093";
+const MATRIX_TMDB: u64 = 603;
+/// A movie no source has.
+const UNKNOWN_TMDB: u64 = 7777;
+
+/// TMDB that answers the profile key (the Mediathek's facts) only after
+/// `slow` and every other key at once.
+async fn slow_tmdb_for_profiles(slow: Duration) -> MockServer {
+    let server = MockServer::start().await;
+    let ok = |v: Value| ResponseTemplate::new(200).set_body_json(v);
+    for id in [MATRIX_TMDB, UNKNOWN_TMDB] {
+        Mock::given(method("GET"))
+            .and(path(format!("/3/movie/{id}")))
+            .and(query_param("api_key", "tmdb-key"))
+            .respond_with(ok(json!({"id": id, "title": "Matrix", "runtime": 136})).set_delay(slow))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path(format!("/3/find/{MATRIX}")))
+        .respond_with(ok(json!({
+            "movie_results": [{"id": MATRIX_TMDB, "title": "Matrix"}],
+            "tv_results": [],
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/movie/{MATRIX_TMDB}")))
+        .respond_with(ok(json!({
+            "id": MATRIX_TMDB,
+            "imdb_id": MATRIX,
+            "title": "Matrix",
+            "original_title": "The Matrix",
+            "release_date": "1999-03-30",
+            "runtime": 136,
+        })))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Radarr without the unknown movie.
+async fn radarr_without_unknown(server: &MockServer) {
+    let api = |verb: &str, p: &str| {
+        Mock::given(method(verb))
+            .and(path(format!("/api/v3/{p}")))
+            .and(header_is("x-api-key", RADARR_KEY))
+    };
+    api("GET", "movie")
+        .and(query_param("tmdbId", UNKNOWN_TMDB.to_string()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(server)
+        .await;
+    api("GET", "movie/lookup/tmdb")
+        .and(query_param("tmdbId", UNKNOWN_TMDB.to_string()))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"title": "Unbekannt", "tmdbId": UNKNOWN_TMDB})),
+        )
+        .mount(server)
+        .await;
+}
+
+/// A slow TMDB makes the Mediathek answer "nothing found" in time: the
+/// request entries stay, and another source's hit stays available.
+#[tokio::test]
+async fn slow_mediathek_answers_nothing_found() {
+    let Some(url) = common::db_url("slow_mediathek_answers_nothing_found") else {
+        return;
+    };
+    let _turn = LOCK.lock().await;
+    let pool = common::pool(&url).await;
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    let tmdb = slow_tmdb_for_profiles(Duration::from_secs(8)).await;
+    state.tmdb = Arc::new(Tmdb::with_base_url(
+        None,
+        tmdb.uri().parse().unwrap(),
+        NetPolicy::AllowPrivate,
+    ));
+    state.mediathek_index.set_for_test(sample_index());
+    let app = tivio::app(state, Router::new());
+    delete_mediathek(&pool).await;
+    db::create_mediathek_source(&pool, &KEY, &Actor::Root)
+        .await
+        .unwrap();
+    let radarr = radarr_server().await;
+    radarr_without_unknown(&radarr).await;
+    only_radarr(&pool, &radarr).await;
+    let jelly = jellyfin_server_of("TOK", raw_jellyfin_fixture).await;
+    let jellyfin = root_jellyfin(&pool, &jelly).await;
+    let (_, both) = account(&url, &pool, Some(&jellyfin)).await;
+
+    // Nobody has it, the Mediathek is slow: still the request entry (the
+    // Mediathek counts as answered, nothing found).
+    let list = movie_streams(&app, &both, &format!("tmdb:{UNKNOWN_TMDB}"), None).await;
+    assert!(list.iter().any(is_request_entry), "{list:?}");
+    assert!(mediathek_streams(&list).is_empty(), "{list:?}");
+
+    // Jellyfin has it, the Mediathek is slow: available, and in time (the
+    // sources are given 3 s; the Mediathek gives up well before).
+    let serve_meta =
+        tivio::tivio_settings::enabled(&pool, tivio::tivio_settings::SERVE_SERIES_META).await;
+    let central = tivio::integrations::store::tmdb_key(&pool, &KEY)
+        .await
+        .unwrap();
+    set_central_tmdb_key(&pool, Some("central-key")).await;
+    set_serve_meta(&pool, true).await;
+    let started = Instant::now();
+    let (status, meta) = call(
+        &app,
+        Method::GET,
+        &format!("/addon/{both}/meta/movie/{MATRIX}.json"),
+        None,
+    )
+    .await;
+    let took = started.elapsed();
+    set_serve_meta(&pool, serve_meta).await;
+    set_central_tmdb_key(&pool, central.as_deref()).await;
+    delete_mediathek(&pool).await;
+    assert_eq!(status, StatusCode::OK, "{meta}");
+    assert_eq!(
+        meta["meta"]["behaviorHints"]["tivio"]["available"], true,
+        "{meta}"
+    );
+    assert!(took < Duration::from_millis(2700), "{took:?}");
 }
 
 // --- Episodes ----------------------------------------------------------------

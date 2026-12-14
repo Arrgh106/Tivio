@@ -1505,6 +1505,14 @@ async fn lookup(
             tracing::warn!(%source_id, error = "provider", "Add-on: Quelle übersprungen");
             SourceAnswer::Failed
         }
+        // The Mediathek only ever finds what TMDB/TVDB confirm in time
+        // ([`crate::providers::mediathek::LOOKUP_BUDGET`]): too slow is
+        // "nothing found", never "no answer" (that would hide the request
+        // entries and another source's hit).
+        Err(_) if a.source.kind == SourceType::Mediathek => {
+            tracing::debug!(%source_id, "Add-on: Mediathek zu langsam, nichts gefunden");
+            SourceAnswer::Streams(Vec::new())
+        }
         Err(_) => {
             tracing::warn!(%source_id, error = "timeout", "Add-on: Quelle übersprungen");
             SourceAnswer::Failed
