@@ -104,6 +104,8 @@ pub struct AppState {
     pub avatar_catalog: Arc<avatars::CatalogCache>,
     /// Home network detection (private, own public IPs, `TIVIO_HOME_NETWORKS`).
     pub home: Arc<home::HomeNet>,
+    /// Country of an address, offline (`TIVIO_GEO_DB`), for geo restrictions.
+    pub geo: Arc<geo::CountryLookup>,
     /// Wakes the index warm-up task (see [`AppState::request_index_warm_up`]).
     pub index_warm_up: Arc<tokio::sync::Notify>,
     /// Protection of the request links (autoplay, lock, rate limit).
@@ -136,6 +138,7 @@ impl AppState {
         let sync_api = SyncClient::new(&config.gateway_url, &config.anon_key);
         let root = Arc::new(RootState::new(config.setup_code_file.clone()));
         let home = Arc::new(home::HomeNet::new(config.home_networks.clone()));
+        let geo = Arc::new(geo::CountryLookup::open(&config.geo_db));
         let tiles = Arc::new(tile_image::Tiles::standard(
             config
                 .tile_cache_dir
@@ -161,6 +164,7 @@ impl AppState {
             subtitles: Arc::new(subtitles::Upstream::standard()),
             avatar_catalog: Arc::default(),
             home,
+            geo,
             index_warm_up: Arc::default(),
             requests: Arc::default(),
             network_logos: Arc::new(network_logos::NetworkLogos::standard()),

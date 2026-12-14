@@ -64,6 +64,7 @@ pub fn config(db_url: &str, gotrue_url: &str) -> Config {
         privacy_url: tivio::config::DEFAULT_PRIVACY_URL.to_owned(),
         tile_cache_dir: None,
         mediathek_list_url: tivio::mediathek::index::DEFAULT_LIST_URL.parse().unwrap(),
+        geo_db: "/nonexistent/dbip-country-lite.mmdb".into(),
     }
 }
 

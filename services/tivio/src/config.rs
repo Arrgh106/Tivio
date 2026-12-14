@@ -14,6 +14,8 @@ const DEFAULT_PROXY_HOPS: u8 = 1;
 pub const DEFAULT_TERMS_URL: &str = "https://arrgh106.github.io/Tivio/de/terms/";
 /// Where `/privacy` leads without `TIVIO_PRIVACY_URL`.
 pub const DEFAULT_PRIVACY_URL: &str = "https://arrgh106.github.io/Tivio/de/privacy/";
+/// Where the country database (DB-IP Lite Country) lies in the image.
+pub const DEFAULT_GEO_DB: &str = "/usr/share/tivio/dbip-country-lite.mmdb";
 
 pub struct Config {
     pub database_url: String,
@@ -64,6 +66,9 @@ pub struct Config {
     /// (`TIVIO_MEDIATHEK_LIST_URL`, default
     /// [`crate::mediathek::index::DEFAULT_LIST_URL`]); only for tests.
     pub mediathek_list_url: reqwest::Url,
+    /// The offline country database (`TIVIO_GEO_DB`, default
+    /// [`DEFAULT_GEO_DB`]), for geo restrictions. See [`crate::geo`].
+    pub geo_db: PathBuf,
 }
 
 impl Config {
@@ -147,6 +152,8 @@ impl Config {
                 .unwrap_or(crate::mediathek::index::DEFAULT_LIST_URL)
                 .parse()
                 .context("TIVIO_MEDIATHEK_LIST_URL ist keine gültige Adresse")?,
+            geo_db: optional("TIVIO_GEO_DB")
+                .map_or_else(|| PathBuf::from(DEFAULT_GEO_DB), PathBuf::from),
         })
     }
 }
@@ -214,6 +221,7 @@ impl fmt::Debug for Config {
             .field("terms_url", &self.terms_url)
             .field("privacy_url", &self.privacy_url)
             .field("tile_cache_dir", &self.tile_cache_dir)
+            .field("geo_db", &self.geo_db)
             .finish_non_exhaustive()
     }
 }
@@ -276,6 +284,16 @@ mod tests {
             config.tile_cache_dir,
             Some(PathBuf::from("/config/tivio/tiles"))
         );
+    }
+
+    #[test]
+    fn geo_db_default_and_override() {
+        assert_eq!(
+            load(&env(&[])).unwrap().geo_db,
+            PathBuf::from("/usr/share/tivio/dbip-country-lite.mmdb")
+        );
+        let config = load(&env(&[("TIVIO_GEO_DB", "/data/c.mmdb")])).unwrap();
+        assert_eq!(config.geo_db, PathBuf::from("/data/c.mmdb"));
     }
 
     #[test]
