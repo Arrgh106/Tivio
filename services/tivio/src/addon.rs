@@ -919,12 +919,22 @@ async fn search_sources_in(
         .await;
     let (mut aired, mut shown) = (None, None);
     let answers = if matches!(media, MediaRef::Episode { by_id: Some(_), .. }) {
-        // Resolved once (TVDB, episode order, TMDB); every source waits for
-        // it and gets the episode in its own counting.
+        // Resolved once (TVDB, episode order, Xtream's TMDB mapping); every
+        // source waits for it and gets the episode in its own counting. The
+        // Mediathek's TMDB mapping follows on top of it, awaited by the
+        // Mediathek alone: the other sources never wait for it.
         let resolved = resolve_by_id(state, &assignments, &tmdb, media).shared();
+        let for_mediathek = with_tmdb_mapping(state, &tmdb, resolved.clone()).shared();
         let answers = join_all(assignments.iter().map(|a| {
             let resolved = resolved.clone();
-            lookup(state, a, &tmdb, async move { resolved.await.for_source(a) })
+            let for_mediathek = for_mediathek.clone();
+            lookup(state, a, &tmdb, async move {
+                if a.source.kind == SourceType::Mediathek {
+                    for_mediathek.await.for_source(a)
+                } else {
+                    resolved.await.for_source(a)
+                }
+            })
         }))
         .await;
         let resolved = resolved.await;
@@ -1040,6 +1050,7 @@ async fn with_tvdb_ids(
 
 /// What a search knows of a request by fixed id ([`ById`]) for each of its
 /// sources ([`resolve_by_id`]).
+#[derive(Clone)]
 struct ByIdLookup {
     /// The request with the series' TVDB id and the episode's aired-order
     /// data (Step A's fields), numbers still 0.
@@ -1059,8 +1070,31 @@ struct ByIdLookup {
     /// The episode's numbers in the order the series is shown in (the
     /// labels of the request entries).
     shown: Option<(u32, u32)>,
+    /// What the TMDB mapping needs when it was left out (no Xtream): the
+    /// Mediathek's own step ([`with_tmdb_mapping`]).
+    unmapped: Option<Arc<MappingInput>>,
 }
 
+/// What [`tmdb_mapping`] works from: what [`by_id_numbers`] found.
+struct MappingInput {
+    creds: Credentials,
+    series: u64,
+    wanted: u64,
+    /// TVDB's aired list and the wanted episode in it.
+    aired: Option<Vec<crate::tvdb::Episode>>,
+    found: Option<crate::tvdb::Episode>,
+    /// The series' IMDb id, and whether it was looked up already.
+    imdb: Option<String>,
+    imdb_asked: bool,
+    /// The request's TMDB series, and with its numbers (`<series>:tmdb:…`).
+    request_tmdb: Option<u64>,
+    tmdb_numbers: Option<(u64, (u32, u32))>,
+    /// The end of the single steps, and of the whole resolution.
+    steps_until: Instant,
+    until: Instant,
+}
+
+#[derive(Clone)]
 struct SourceNumbers {
     at: Option<(u32, u32)>,
     series_ids: Option<Arc<[u64]>>,
@@ -1079,6 +1113,7 @@ impl ByIdLookup {
             tmdb_series: None,
             aired: None,
             shown: None,
+            unmapped: None,
         }
     }
 
@@ -1156,7 +1191,7 @@ async fn resolve_by_id(
         tmdb,
         &creds,
         media,
-        deadline - BY_ID_MARGIN,
+        (deadline - BY_ID_MARGIN, deadline),
     );
     let resolved = tokio::time::timeout_at(deadline.into(), steps)
         .await
@@ -1167,14 +1202,17 @@ async fn resolve_by_id(
     Arc::new(resolved)
 }
 
-/// The steps of [`resolve_by_id`], each ending by `deadline`.
+/// The steps of [`resolve_by_id`], each ending by `deadline` (the whole
+/// resolution by `until`). Xtream's TMDB mapping is part of it only with an
+/// Xtream source; else what it needs is kept for the Mediathek
+/// ([`with_tmdb_mapping`]).
 async fn by_id_numbers(
     state: &AppState,
     assignments: &[Assignment],
     tmdb: &ScopedTmdb,
     creds: &Credentials,
     media: &MediaRef,
-    deadline: Instant,
+    (deadline, until): (Instant, Instant),
 ) -> ByIdLookup {
     use crate::series_order::{self, Order};
     let mut out = ByIdLookup::unresolved(media);
@@ -1275,12 +1313,12 @@ async fn by_id_numbers(
         }
     }
 
-    // Xtream and a loaded Mediathek (TMDB's numbers and names).
     let has_xtream = assignments
         .iter()
-        .any(|a| a.source.kind == SourceType::Xtream || mediathek_ready(state, a));
+        .any(|a| a.source.kind == SourceType::Xtream);
     // The series' IMDb id: the request's, else TVDB's (request entries of
     // the aired numbers, Xtream's TMDB mapping).
+    let imdb_asked = imdb.is_some() || found.is_some() || has_xtream;
     let imdb = match imdb {
         Some(imdb) => Some(imdb.clone()),
         None if found.is_some() || has_xtream => state
@@ -1303,11 +1341,103 @@ async fn by_id_numbers(
             .and_then(|l| l.iter().find(|e| e.id == wanted))
             .map(|e| (e.season, e.number));
     }
-    if let (true, Some((t, numbers))) = (has_xtream, tmdb_numbers) {
+    let input = MappingInput {
+        creds: creds.clone(),
+        series,
+        wanted,
+        found: found.cloned(),
+        aired,
+        imdb,
+        imdb_asked,
+        request_tmdb: *request_tmdb,
+        tmdb_numbers,
+        steps_until: deadline,
+        until,
+    };
+    if has_xtream {
+        tmdb_mapping(state, tmdb, &input, &mut out).await;
+    } else {
+        out.unmapped = Some(Arc::new(input));
+    }
+    out
+}
+
+/// `resolved` with the TMDB mapping ([`tmdb_mapping`]) the Mediathek asks
+/// TMDB by, when it was left out (no Xtream source) and a loaded Mediathek
+/// is assigned; within the same time limit as `resolved`
+/// ([`TVDB_LOOKUP_BUDGET`]), past it `resolved` as it is. Only the
+/// Mediathek waits for this.
+async fn with_tmdb_mapping(
+    state: &AppState,
+    tmdb: &ScopedTmdb,
+    resolved: impl Future<Output = Arc<ByIdLookup>>,
+) -> Arc<ByIdLookup> {
+    let resolved = resolved.await;
+    let Some(input) = resolved.unmapped.clone() else {
+        return resolved;
+    };
+    if state.mediathek_index.current().is_none() {
+        return resolved;
+    }
+    let mut out = (*resolved).clone();
+    let steps = async {
+        tmdb_mapping(state, tmdb, &input, &mut out).await;
+        out
+    };
+    match tokio::time::timeout_at(input.until.into(), steps).await {
+        Ok(out) => Arc::new(out),
+        Err(_) => {
+            tracing::debug!("Folgen-Kennung: TMDB-Zuordnung zu langsam");
+            resolved
+        }
+    }
+}
+
+/// The episode's TMDB numbers for Xtream and the Mediathek: the request's
+/// own (`<series>:tmdb:…`), else mapped by air date
+/// ([`crate::tmdb_episode_map`]), else the aired ones (Xtream only).
+async fn tmdb_mapping(
+    state: &AppState,
+    tmdb: &ScopedTmdb,
+    input: &MappingInput,
+    out: &mut ByIdLookup,
+) {
+    use crate::series_order::Order;
+    let MappingInput {
+        creds,
+        series,
+        wanted,
+        aired,
+        found,
+        request_tmdb,
+        tmdb_numbers,
+        steps_until: deadline,
+        ..
+    } = input;
+    let (series, wanted, deadline) = (*series, *wanted, *deadline);
+    let imdb = match (&input.imdb, input.imdb_asked) {
+        (Some(imdb), _) => Some(imdb.clone()),
+        (None, true) => None,
+        (None, false) => state
+            .tvdb
+            .series_info(creds, series, "eng", deadline)
+            .await
+            .ok()
+            .and_then(|info| info.imdb),
+    };
+    let found = found.as_ref();
+    let list = |order: Order| async move {
+        state
+            .tvdb
+            .series_episodes(creds, series, order.as_tvdb(), "eng", deadline)
+            .await
+            .ok()
+    };
+    if let Some((t, numbers)) = *tmdb_numbers {
         out.tmdb_series = Some(t);
         out.xtream = Some(numbers);
         out.xtream_is_tmdb = true;
-    } else if let (true, Some(aired)) = (has_xtream, aired.as_deref()) {
+    } else if let Some(aired) = aired.as_deref() {
         // A record of another order only (DVD, absolute) maps by its own
         // air date there.
         let own = match found {
@@ -1359,7 +1489,6 @@ async fn by_id_numbers(
             Mapping::Unclear | Mapping::Failed => None,
         };
     }
-    out
 }
 
 /// The ids of the episodes of `a` and `b`, sorted, each once.

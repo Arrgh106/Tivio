@@ -2068,6 +2068,112 @@ async fn tvdb_step_counts_into_the_source_limit() {
     }
 }
 
+/// Answers with `body` and notes when it was first asked.
+struct Stamped {
+    body: Value,
+    at: std::sync::Arc<std::sync::Mutex<Option<Instant>>>,
+}
+
+impl wiremock::Respond for Stamped {
+    fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+        self.at.lock().unwrap().get_or_insert_with(Instant::now);
+        ResponseTemplate::new(200).set_body_json(self.body.clone())
+    }
+}
+
+/// A request by fixed id with Plex and a loaded Mediathek: Plex does not
+/// wait for the Mediathek's TMDB mapping (TMDB never answers in time, the
+/// mapping gives up after 1.75 s); it asks for its episode at once.
+#[tokio::test]
+async fn library_does_not_wait_for_the_mediathek_mapping() {
+    let _keys = TVDB_KEYS.lock().await;
+    let Some(url) = common::db_url("library_does_not_wait_for_the_mediathek_mapping") else {
+        return;
+    };
+    let pool = common::pool(&url).await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let tmdb = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"tv_results": [{"id": 1396}]}))
+                .set_delay(Duration::from_secs(10)),
+        )
+        .mount(&tmdb)
+        .await;
+    let plex = MockServer::start().await;
+    mount_plex_index(&plex, "TOK-T", Duration::ZERO).await;
+    plex_api("/library/metadata/700/allLeaves", "TOK-T")
+        .and(query_param("includeGuids", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture("all_leaves_guids.json")))
+        .with_priority(1)
+        .mount(&plex)
+        .await;
+    plex_api("/library/metadata/700/allLeaves", "TOK-T")
+        .respond_with(ResponseTemplate::new(200).set_body_json(fixture("all_leaves.json")))
+        .mount(&plex)
+        .await;
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(None));
+    plex_api("/library/metadata/805", "TOK-T")
+        .respond_with(Stamped {
+            body: fixture("episode_detail.json"),
+            at: asked.clone(),
+        })
+        .mount(&plex)
+        .await;
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    state.tvdb = std::sync::Arc::new(tivio::tvdb::Tvdb::new(
+        tvdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    state.tmdb = std::sync::Arc::new(tivio::tmdb::Tmdb::with_base_url(
+        None,
+        tmdb.uri().parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    state
+        .mediathek_index
+        .set_for_test(tivio::mediathek::index::MediathekIndex::default());
+    let app = tivio::app(state, Router::new());
+    let (a, _) = common::create_user(&url).await;
+    common::set_tmdb_key(&url, a, 1, "tmdb-key").await;
+    let s = plex_source(&pool, a, "keller", &plex).await;
+    let p = profile(a, 1);
+    assign(&pool, &s, p, "TOK-T", 0).await;
+    // One Mediathek per database; `addon_mediathek.rs` and `sources_db.rs`
+    // run in other binaries.
+    sqlx::query("DELETE FROM tivio.sources WHERE type = 'mediathek'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    db::create_mediathek_source(&pool, &KEY, &Actor::Root)
+        .await
+        .unwrap();
+    let access = db::create_mediathek_access(&pool, &KEY, &Actor::Root, "Mediathek-Test")
+        .await
+        .unwrap();
+    db::grant_access(&pool, &Actor::Root, access, a)
+        .await
+        .unwrap();
+    db::assign_profile(&pool, PUBLIC_URL, &Actor::User(a), p, access)
+        .await
+        .unwrap();
+    let key = addon_key(&pool, p).await;
+    // Builds the index first, so only the by-id step and the detail count.
+    assert!(streams(&app, &key, "movie", "tt0000001").await.is_empty());
+    set_tvdb_key(&pool, &KEY, Some("tvdb-key")).await;
+    let started = Instant::now();
+    let list = streams(&app, &key, "series", "tt0903747:tvdb:3004").await;
+    set_tvdb_key(&pool, &KEY, None).await;
+    sqlx::query("DELETE FROM tivio.sources WHERE type = 'mediathek'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(urls(&list).len(), 1, "{list:?}");
+    let waited = asked.lock().unwrap().expect("Plex asked") - started;
+    assert!(waited < Duration::from_millis(1000), "{waited:?}");
+}
+
 /// A movie never asks TVDB, even with the access stored.
 #[tokio::test]
 async fn movie_never_asks_tvdb() {
