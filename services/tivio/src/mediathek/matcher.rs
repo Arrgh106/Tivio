@@ -58,8 +58,7 @@ pub fn match_movie(idx: &MediathekIndex, f: &MovieFacts, title_unique: bool) -> 
                 (f64::from(e.duration_secs) - runtime).abs() <= runtime * RUNTIME_TOLERANCE;
             let year_ok = match (e.year, f.year) {
                 (Some(ey), Some(fy)) => years_close(ey, fy),
-                (Some(_), None) => true,
-                (None, _) => title_unique,
+                (None, _) | (Some(_), None) => title_unique,
             };
             if runtime_ok && year_ok {
                 found.push(e);

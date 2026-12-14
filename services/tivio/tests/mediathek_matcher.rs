@@ -302,3 +302,62 @@ fn episode_year_is_a_cross_check_and_unknown_series_matches_nothing() {
     let f = episode(&["Andere"], &["Folge Eins"], None);
     assert!(match_episode(&idx, &f).is_empty());
 }
+
+#[test]
+fn movie_without_year_only_matches_when_the_title_is_unique() {
+    let idx = MediathekIndex::new([made(
+        "ZDF",
+        "Filme",
+        "Der Film",
+        Some(1999),
+        5400,
+        Variant::Normal,
+        "u1",
+    )]);
+    let f = movie(&["Der Film"], None, Some(90));
+    assert!(match_movie(&idx, &f, false).is_empty());
+    assert_eq!(urls(&match_movie(&idx, &f, true)), ["u1"]);
+}
+
+#[test]
+fn tatort_episode_lists_exactly_its_cuts_normal_first() {
+    let mut all = entries();
+    // Expected: every fixture entry of the episode (Normal, AD, sign language,
+    // and the ORF "Tatort: ..." title), plus the clone below.
+    let mut ad2 = all
+        .iter()
+        .find(|e| e.key_episode == "lucys geburtstag" && e.variant == Variant::AudioDescription)
+        .expect("AD in der Fixture")
+        .clone();
+    ad2.url = "https://example.invalid/ad2.mp4".into();
+    all.push(ad2);
+    let got = match_episode(
+        &MediathekIndex::new(all.clone()),
+        &episode(&["Tatort"], &["Lucys Geburtstag"], None),
+    );
+    let mut want: Vec<&Entry> = all
+        .iter()
+        .filter(|e| e.key_topic == "tatort" && e.key_episode == "lucys geburtstag")
+        .collect();
+    want.sort_by_key(|e| match e.variant {
+        Variant::Normal => 0,
+        Variant::AudioDescription => 1,
+        Variant::PlainLanguage => 2,
+        Variant::SignLanguage => 3,
+        Variant::Original => 4,
+    });
+    let want_urls: Vec<&str> = want.iter().map(|e| e.url.as_str()).collect();
+    assert_eq!(urls(&got), want_urls);
+    let variants: Vec<_> = got.iter().map(|e| e.variant).collect();
+    assert_eq!(variants[0], Variant::Normal);
+    // ORF's own Normal entry and the 3sat/ZDF one, then the other cuts.
+    assert_eq!(
+        variants.iter().filter(|v| **v == Variant::Normal).count(),
+        2
+    );
+    assert_eq!(variants[1], Variant::Normal);
+    assert!(variants.contains(&Variant::AudioDescription));
+    assert!(variants.contains(&Variant::SignLanguage));
+    // Nothing of other episodes or the trailer sneaks in.
+    assert!(got.iter().all(|e| e.key_episode == "lucys geburtstag"));
+}
