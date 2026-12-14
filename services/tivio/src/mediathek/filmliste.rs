@@ -270,7 +270,8 @@ pub fn is_candidate(channel: &str, topic: &str, title: &str, duration_secs: u32)
 /// Cut variant a title names, and the title without that addition. Recognised
 /// are `(Audiodeskription)`, `(klare Sprache)`, `(mit Gebärdensprache)`,
 /// `(DGS)`, `(OV)`, `(Originalversion)`, `(OmU)` and ` - Audiodeskription`;
-/// other parentheses stay. With several, the first names the variant.
+/// other parentheses stay. With several, audio description wins over sign language over plain
+/// language over original; all of them are removed.
 pub fn variant_of(title: &str) -> (Variant, String) {
     let mut variant = Variant::Normal;
     let mut out = String::with_capacity(title.len());
@@ -284,9 +285,7 @@ pub fn variant_of(title: &str) -> (Variant, String) {
         let end = open + 1 + len + 1;
         match marker(inner) {
             Some(v) => {
-                if variant == Variant::Normal {
-                    variant = v;
-                }
+                variant = stronger(variant, v);
                 out.push_str(&rest[..open]);
                 removed = true;
             }
@@ -300,12 +299,24 @@ pub fn variant_of(title: &str) -> (Variant, String) {
     }
     let out = out.trim();
     if let Some(head) = out.strip_suffix(" - Audiodeskription") {
-        if variant == Variant::Normal {
-            variant = Variant::AudioDescription;
-        }
+        variant = stronger(variant, Variant::AudioDescription);
         return (variant, head.trim_end().to_owned());
     }
     (variant, out.to_owned())
+}
+
+/// Of two variants named in one title the one that sets the stream furthest
+/// from the normal cut: audio description, sign language, plain language,
+/// original. A combined cut must never pass as the plain one.
+fn stronger(a: Variant, b: Variant) -> Variant {
+    let rank = |v: Variant| match v {
+        Variant::Normal => 0,
+        Variant::Original => 1,
+        Variant::PlainLanguage => 2,
+        Variant::SignLanguage => 3,
+        Variant::AudioDescription => 4,
+    };
+    if rank(b) > rank(a) { b } else { a }
 }
 
 /// The variant a parenthesised addition stands for.

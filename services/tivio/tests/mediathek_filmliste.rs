@@ -85,6 +85,27 @@ fn tatort_variants_share_the_episode_key() {
 }
 
 #[test]
+fn combined_markers_are_audio_description() {
+    let (entries, _) = read_sample();
+    let both = find(
+        &entries,
+        "Tatort: Diesmal ist es anders (klare Sprache) (Audiodeskription)",
+    );
+    let plain = find(&entries, "Tatort: Diesmal ist es anders (klare Sprache)");
+    assert_eq!(both.variant, Variant::AudioDescription);
+    assert_eq!(plain.variant, Variant::PlainLanguage);
+    assert_eq!(both.key_episode, plain.key_episode);
+    assert_eq!(
+        variant_of("Film (Audiodeskription) (klare Sprache)"),
+        (Variant::AudioDescription, "Film".into())
+    );
+    assert_eq!(
+        variant_of("Film (OV) (DGS)"),
+        (Variant::SignLanguage, "Film".into())
+    );
+}
+
+#[test]
 fn news_and_trailers_are_dropped() {
     let (entries, _) = read_sample();
     assert!(entries.iter().all(|e| !e.title.contains("tagesschau")));
