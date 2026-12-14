@@ -350,7 +350,14 @@ impl MediathekIndexCache {
         self.meta.lock().expect("status lock").status = status;
     }
 
-    /// Asks [`run_refresh_loop`] for a refresh now (a source was created).
+    /// Drops the index and what is known about it (the source is gone).
+    pub fn clear(&self) {
+        *self.current.write().expect("index lock") = None;
+        *self.meta.lock().expect("status lock") = Meta::default();
+    }
+
+    /// Asks [`run_refresh_loop`] for a refresh now (a source was created or
+    /// deleted).
     pub fn wake(&self) {
         self.wake.notify_one();
     }
@@ -467,27 +474,86 @@ pub fn http_client() -> reqwest::Client {
         .expect("reqwest client")
 }
 
+/// The waits of [`run_refresh_loop_with`].
+#[derive(Debug, Clone)]
+pub struct RefreshTimes {
+    /// Between two refreshes while an index exists.
+    pub every: Duration,
+    /// After a failed refresh while no index exists yet, one after the
+    /// other; the last one repeats. Never longer than `every`.
+    pub retries: Vec<Duration>,
+}
+
+impl Default for RefreshTimes {
+    fn default() -> Self {
+        RefreshTimes {
+            every: REFRESH_EVERY,
+            retries: [5 * 60, 15 * 60, 30 * 60, 3600]
+                .map(Duration::from_secs)
+                .to_vec(),
+        }
+    }
+}
+
 /// Refreshes `cache` at once and then every [`REFRESH_EVERY`] or on
 /// [`MediathekIndexCache::wake`], but only while `has_source` says a source
-/// of type `mediathek` exists; otherwise nothing is downloaded.
+/// of type `mediathek` exists; otherwise nothing is downloaded and an index
+/// that exists is dropped. While no index could be built yet, a failed load
+/// is retried after 5, 15 and 30 minutes, then hourly
+/// ([`RefreshTimes::default`]).
 pub async fn run_refresh_loop(
     cache: Arc<MediathekIndexCache>,
     client: reqwest::Client,
     url: Url,
     has_source: impl Fn() -> BoxFuture<'static, bool> + Send + 'static,
 ) {
+    run_refresh_loop_with(cache, client, url, has_source, RefreshTimes::default()).await;
+}
+
+/// [`run_refresh_loop`] with the waits of `times`.
+pub async fn run_refresh_loop_with(
+    cache: Arc<MediathekIndexCache>,
+    client: reqwest::Client,
+    url: Url,
+    has_source: impl Fn() -> BoxFuture<'static, bool> + Send + 'static,
+    times: RefreshTimes,
+) {
+    // Failed loads in a row while no index exists.
+    let mut failed = 0usize;
     loop {
-        if has_source().await {
+        let wait = if has_source().await {
             match cache.refresh(&client, &url).await {
                 Ok(()) => {
+                    failed = 0;
                     let status = cache.status();
                     tracing::info!(entries = status.entries, "Mediathek: Filmliste aktuell");
+                    times.every
                 }
-                Err(e) => tracing::warn!(error = %e, "Mediathek: Filmliste nicht aufgefrischt"),
+                Err(e) => {
+                    tracing::warn!(error = %e, "Mediathek: Filmliste nicht aufgefrischt");
+                    if cache.current().is_some() {
+                        failed = 0;
+                        times.every
+                    } else {
+                        // No index at all: try again soon, then less often.
+                        let wait = times
+                            .retries
+                            .get(failed)
+                            .or(times.retries.last())
+                            .map_or(times.every, |w| (*w).min(times.every));
+                        failed += 1;
+                        wait
+                    }
+                }
             }
-        }
+        } else {
+            // The source is gone: its index (about 84 MB) goes too.
+            failed = 0;
+            cache.clear();
+            times.every
+        };
         tokio::select! {
-            () = tokio::time::sleep(REFRESH_EVERY) => {}
+            () = tokio::time::sleep(wait) => {}
             () = cache.wake.notified() => {}
         }
     }

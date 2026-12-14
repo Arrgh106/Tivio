@@ -1171,7 +1171,8 @@ pub(super) async fn store_source_update(
 }
 
 /// Deletes a source with its audit entry (`source.delete`); the dropped
-/// grants are audited in [`db::delete_source_in`].
+/// grants are audited in [`db::delete_source_in`]. The Mediathek's film
+/// list index is dropped with its source.
 pub(super) async fn store_source_delete(
     state: &AppState,
     actor: &Actor,
@@ -1189,6 +1190,10 @@ pub(super) async fn store_source_delete(
     )
     .await?;
     tx.commit().await?;
+    if source.kind == db::SourceType::Mediathek {
+        // The refresh loop drops the film list index.
+        state.mediathek_index.wake();
+    }
     Ok(())
 }
 

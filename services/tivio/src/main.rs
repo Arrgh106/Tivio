@@ -147,16 +147,18 @@ async fn serve() -> anyhow::Result<()> {
     // Library indexes of all assigned sources, so the first stream request
     // after the start does not wait for them.
     state.spawn_index_warm_up();
-    // Film list of the Mediathek source: only fetched while a source of that
-    // type exists.
+    // Film list of the Mediathek source: only fetched (and kept) while a
+    // source of that type exists.
     tokio::spawn(tivio::mediathek::index::run_refresh_loop(
         state.mediathek_index.clone(),
         tivio::mediathek::index::http_client(),
         state.config.mediathek_list_url.clone(),
         {
             let db = state.db.clone();
+            let index = state.mediathek_index.clone();
             move || {
                 let db = db.clone();
+                let index = index.clone();
                 Box::pin(async move {
                     match tivio::db::mediathek_source_exists(&db).await {
                         Ok(exists) => exists,
@@ -165,7 +167,9 @@ async fn serve() -> anyhow::Result<()> {
                                 error = %e,
                                 "Mediathek: Quelle konnte nicht geprüft werden"
                             );
-                            false
+                            // Unknown: a loaded index stays (a "no" would
+                            // drop it), none is fetched.
+                            index.current().is_some()
                         }
                     }
                 })

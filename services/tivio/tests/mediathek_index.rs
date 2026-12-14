@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use reqwest::Url;
-use tivio::mediathek::index::{MediathekIndexCache, run_refresh_loop};
+use tivio::mediathek::index::{
+    MediathekIndexCache, RefreshTimes, run_refresh_loop, run_refresh_loop_with,
+};
 use wiremock::matchers::{header_exists, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -290,6 +292,107 @@ async fn loop_loads_at_start_when_a_source_exists() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(cache.current().expect("Index").len(), 30);
+    task.abort();
+}
+
+/// Waits up to 5 s for `done`.
+async fn eventually(done: impl Fn() -> bool) -> bool {
+    for _ in 0..100 {
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    done()
+}
+
+async fn list_requests(server: &MockServer) -> usize {
+    server.received_requests().await.unwrap().len()
+}
+
+/// A failed first load is retried after the short waits (here 100 ms,
+/// 200 ms, then 200 ms again), not only after `every`.
+#[tokio::test]
+async fn failed_first_load_is_retried_with_backoff() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(3)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ok(pack(SAMPLE)))
+        .mount(&server)
+        .await;
+    let cache = Arc::new(MediathekIndexCache::default());
+    let task = tokio::spawn(run_refresh_loop_with(
+        cache.clone(),
+        reqwest::Client::new(),
+        list_url(&server),
+        predicate(Arc::new(AtomicBool::new(true))),
+        RefreshTimes {
+            every: Duration::from_secs(3600),
+            retries: vec![Duration::from_millis(100), Duration::from_millis(200)],
+        },
+    ));
+    assert!(eventually(|| cache.current().is_some()).await, "Index");
+    assert_eq!(list_requests(&server).await, 4);
+    task.abort();
+}
+
+/// Once an index exists, a failed refresh waits the full `every` again.
+#[tokio::test]
+async fn failed_refresh_with_an_index_waits_the_full_time() {
+    let server = MockServer::start().await;
+    serve_once(&server, pack(SAMPLE)).await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let cache = Arc::new(MediathekIndexCache::default());
+    let task = tokio::spawn(run_refresh_loop_with(
+        cache.clone(),
+        reqwest::Client::new(),
+        list_url(&server),
+        predicate(Arc::new(AtomicBool::new(true))),
+        RefreshTimes {
+            every: Duration::from_millis(400),
+            retries: vec![Duration::from_millis(50)],
+        },
+    ));
+    assert!(eventually(|| cache.current().is_some()).await, "Index");
+    // First refresh fails at about 400 ms, the next at 800 ms: with the
+    // 50 ms retries there would be many more.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let n = list_requests(&server).await;
+    assert!((2..=4).contains(&n), "{n}");
+    assert!(cache.current().is_some());
+    task.abort();
+}
+
+/// The source deleted (and the loop woken): the index is dropped.
+#[tokio::test]
+async fn index_is_dropped_when_the_source_is_gone() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ok(pack(SAMPLE)))
+        .mount(&server)
+        .await;
+    let cache = Arc::new(MediathekIndexCache::default());
+    let has_source = Arc::new(AtomicBool::new(true));
+    let task = tokio::spawn(run_refresh_loop(
+        cache.clone(),
+        reqwest::Client::new(),
+        list_url(&server),
+        predicate(has_source.clone()),
+    ));
+    assert!(eventually(|| cache.current().is_some()).await, "Index");
+    has_source.store(false, Ordering::SeqCst);
+    cache.wake();
+    assert!(eventually(|| cache.current().is_none()).await, "verworfen");
+    assert_eq!(cache.status().entries, 0);
+    assert_eq!(list_requests(&server).await, 1);
     task.abort();
 }
 
