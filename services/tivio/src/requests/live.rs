@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -183,7 +184,12 @@ impl Drop for Slot {
 
 /// The live answer for an authorized `statusUrl` of `key`: 429 past the
 /// profile's limit, else the event stream.
-pub(super) fn serve(state: &AppState, key: &str, authorized: Authorized) -> Response {
+pub(super) fn serve(
+    state: &AppState,
+    key: &str,
+    authorized: Authorized,
+    device: Option<IpAddr>,
+) -> Response {
     let Authorized {
         profile, target, ..
     } = authorized;
@@ -192,7 +198,7 @@ pub(super) fn serve(state: &AppState, key: &str, authorized: Authorized) -> Resp
     };
     let live = &state.requests.live;
     let timing = live.timing;
-    let feed = subscribe(state, key, profile, &target);
+    let feed = subscribe(state, key, profile, &target, device);
     let now = Instant::now();
     let mut ping = tokio::time::interval_at(now + timing.ping, timing.ping);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -221,6 +227,7 @@ fn subscribe(
     key: &str,
     profile: ProfileRef,
     target: &RequestTarget,
+    device: Option<IpAddr>,
 ) -> watch::Receiver<Feed> {
     let page: PageKey = (
         crate::crypto::hash_addon_key(key),
@@ -239,6 +246,7 @@ fn subscribe(
         key: key.to_owned(),
         profile,
         target: target.clone(),
+        device,
         page,
         tx,
     };
@@ -256,6 +264,11 @@ struct Poller {
     key: String,
     profile: ProfileRef,
     target: RequestTarget,
+    /// The device of the connection that started the poller: streams it
+    /// may not play (geo restrictions) are no reason for `available`. A
+    /// page is shared by the profile's connections, which nearly always
+    /// are one device.
+    device: Option<IpAddr>,
     page: PageKey,
     tx: Arc<watch::Sender<Feed>>,
 }
@@ -380,7 +393,10 @@ impl Poller {
     ) -> Option<SourceSearch> {
         *searched = Some(Instant::now());
         match search_sources(&self.state, self.profile, media, EpisodeMatch::Numbers).await {
-            Ok(search) => Some(search),
+            Ok(mut search) => {
+                search.drop_blocked(&self.state, self.device).await;
+                Some(search)
+            }
             Err(_) => {
                 tracing::warn!(error = "database", "Anfrage: Quellen nicht ladbar");
                 None

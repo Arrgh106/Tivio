@@ -3,7 +3,7 @@
 //! restriction, dropped for a device outside the allowed countries.
 //!
 //! There is one Mediathek source per database, and `sources_db.rs` deletes
-//! it: every test that needs it runs inside [`mediathek_streams_in_the_addon`].
+//! it: the tests that need it hold [`LOCK`].
 
 mod common;
 
@@ -47,6 +47,10 @@ const EIGHT_MILE_LABEL: &str = "Mediathek · 3sat · 1080p · nur DACH";
 const FRENCH_DEVICE: &str = "2.2.2.2";
 
 const SAMPLE: &str = include_str!("fixtures/mediathek/filmliste-sample.json");
+
+/// The Mediathek source, the request services and Tivio's TVDB and TMDB
+/// keys are one per database: one test at a time.
+static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn sample_index() -> MediathekIndex {
     let mut entries = Vec::new();
@@ -180,7 +184,34 @@ async fn radarr_server() -> MockServer {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
         .mount(&server)
         .await;
+    api("POST", "tag")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 5, "label": "tivio"})))
+        .mount(&server)
+        .await;
+    api("GET", "movie/lookup/tmdb")
+        .and(query_param("tmdbId", EIGHT_MILE_TMDB.to_string()))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"title": "8 Mile", "tmdbId": EIGHT_MILE_TMDB})),
+        )
+        .mount(&server)
+        .await;
+    api("POST", "movie")
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 1})))
+        .mount(&server)
+        .await;
     server
+}
+
+/// How many movies Radarr was asked to add.
+async fn radarr_adds(radarr: &MockServer) -> usize {
+    radarr
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "POST" && r.url.path() == "/api/v3/movie")
+        .count()
 }
 
 async fn only_radarr(pool: &PgPool, server: &MockServer) {
@@ -305,9 +336,26 @@ async fn streams(app: &Router, key: &str, device: Option<&str>) -> Vec<Value> {
 }
 
 async fn movie_streams(app: &Router, key: &str, id: &str, device: Option<&str>) -> Vec<Value> {
-    let mut req = Request::builder()
-        .method(Method::GET)
-        .uri(format!("/addon/{key}/stream/movie/{id}.json"));
+    stream_list(app, key, &format!("movie/{id}"), device).await
+}
+
+async fn stream_list(app: &Router, key: &str, page: &str, device: Option<&str>) -> Vec<Value> {
+    let (status, body) = call(
+        app,
+        Method::GET,
+        &format!("/addon/{key}/stream/{page}.json"),
+        device,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    body["streams"].as_array().unwrap().clone()
+}
+
+/// `uri` (absolute on [`PUBLIC_URL`] or a path) from `device` (through two
+/// proxies; `None`: no peer address at all), the JSON answer.
+async fn call(app: &Router, verb: Method, uri: &str, device: Option<&str>) -> (StatusCode, Value) {
+    let uri = uri.strip_prefix(PUBLIC_URL).unwrap_or(uri);
+    let mut req = Request::builder().method(verb).uri(uri);
     if let Some(d) = device {
         req = req.header("x-forwarded-for", format!("{d}, 172.17.0.1"));
     }
@@ -317,10 +365,25 @@ async fn movie_streams(app: &Router, key: &str, id: &str, device: Option<&str>) 
             .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
     }
     let resp = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    let status = resp.status();
     let body = resp.into_body().collect().await.unwrap().to_bytes();
-    let body: Value = serde_json::from_slice(&body).unwrap();
-    body["streams"].as_array().unwrap().clone()
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// `statusUrl` and `requestUrl` of a request entry.
+fn request_links(entry: &Value) -> (String, String) {
+    let marker = &entry["behaviorHints"]["tivioRequest"];
+    (
+        marker["statusUrl"].as_str().unwrap().to_owned(),
+        marker["requestUrl"].as_str().unwrap().to_owned(),
+    )
+}
+
+async fn set_serve_meta(pool: &PgPool, on: bool) {
+    let mut conn = pool.acquire().await.unwrap();
+    tivio::tivio_settings::set_in(&mut conn, tivio::tivio_settings::SERVE_SERIES_META, on)
+        .await
+        .unwrap();
 }
 
 fn titles(list: &[Value]) -> Vec<String> {
@@ -351,6 +414,7 @@ async fn mediathek_streams_in_the_addon() {
     let Some(url) = common::db_url("mediathek_streams_in_the_addon") else {
         return;
     };
+    let _turn = LOCK.lock().await;
     let pool = common::pool(&url).await;
     let mut config = common::config(&url, "http://127.0.0.1:9");
     config.proxy_hops = 2;
@@ -416,6 +480,9 @@ async fn mediathek_streams_in_the_addon() {
     let list = streams(&app, &alone, None).await;
     assert_eq!(titles(&list), [EIGHT_MILE_LABEL]);
 
+    let server = tivio::locale::country(&state).await;
+    let at_home = GeoScope::Only(vec!["DE".into(), "AT".into(), "CH".into()]).allows(&server);
+
     // A device in France: the DACH-only stream is left out.
     let list = streams(&app, &both, Some(FRENCH_DEVICE)).await;
     assert_eq!(list.len(), 2, "{list:?}");
@@ -425,13 +492,47 @@ async fn mediathek_streams_in_the_addon() {
     assert_eq!(list.len(), 1, "{list:?}");
     assert!(is_request_entry(&list[0]), "{list:?}");
 
+    // Its state for that device is no "available", and the request is a
+    // real one; for a device that may play the stream it is "available".
+    let (status_url, request_url) = request_links(&list[0]);
+    let (status, body) = call(&app, Method::GET, &status_url, Some(FRENCH_DEVICE)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["state"], "requestable", "{body}");
+    let (_, body) = call(&app, Method::GET, &status_url, None).await;
+    assert_eq!(body["state"], "available", "{body}");
+    let (_, body) = call(&app, Method::GET, &status_url, Some("192.168.1.5")).await;
+    assert_eq!(body["state"] == "available", at_home, "{body}");
+    assert_eq!(radarr_adds(&radarr).await, 0);
+    let (status, body) = call(&app, Method::POST, &request_url, Some(FRENCH_DEVICE)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["state"], "requested", "{body}");
+    assert_eq!(radarr_adds(&radarr).await, 1);
+
+    // The movie's meta: available only where the stream plays.
+    let serve_meta =
+        tivio::tivio_settings::enabled(&pool, tivio::tivio_settings::SERVE_SERIES_META).await;
+    let central = tivio::integrations::store::tmdb_key(&pool, &KEY)
+        .await
+        .unwrap();
+    set_central_tmdb_key(&pool, Some("central-key")).await;
+    set_serve_meta(&pool, true).await;
+    let meta_uri = format!("/addon/{alone}/meta/movie/{EIGHT_MILE}.json");
+    let (status, from_fr) = call(&app, Method::GET, &meta_uri, Some(FRENCH_DEVICE)).await;
+    let (_, unknown) = call(&app, Method::GET, &meta_uri, None).await;
+    set_serve_meta(&pool, serve_meta).await;
+    set_central_tmdb_key(&pool, central.as_deref()).await;
+    assert_eq!(status, StatusCode::OK, "{from_fr}");
+    assert_eq!(
+        from_fr["meta"]["behaviorHints"]["tivio"]["available"],
+        false
+    );
+    assert_eq!(unknown["meta"]["behaviorHints"]["tivio"]["available"], true);
+
     // A country the database does not know: kept (the label names the limit).
     let list = streams(&app, &both, Some("8.8.8.8")).await;
     assert_eq!(mediathek_streams(&list).len(), 1, "{list:?}");
 
     // A device at home is in the server's country (`DE` without a setting).
-    let server = tivio::locale::country(&state).await;
-    let at_home = GeoScope::Only(vec!["DE".into(), "AT".into(), "CH".into()]).allows(&server);
     let list = streams(&app, &both, Some("192.168.1.5")).await;
     assert_eq!(
         mediathek_streams(&list).len(),
@@ -506,4 +607,212 @@ fn labels_with_and_without_channel() {
         label("Mediathek", &unknown_height),
         "Mediathek · 3sat · nur DACH"
     );
+}
+
+// --- Episodes ----------------------------------------------------------------
+
+/// Tatort as TMDB series 7701 (TVDB 9701, TMDB's numbers unknown) and 7702
+/// (TVDB 9702, TMDB counting TVDB's S1E2 as S1E5), and the TMDB-only 7703.
+const TATORT_A: &str = "tt7770001";
+const TATORT_B: &str = "tt7770002";
+
+async fn tmdb_tatort() -> MockServer {
+    let server = MockServer::start().await;
+    let ok = |v: Value| ResponseTemplate::new(200).set_body_json(v);
+    for (imdb, tmdb, tvdb) in [(TATORT_A, 7701, 9701), (TATORT_B, 7702, 9702)] {
+        Mock::given(method("GET"))
+            .and(path(format!("/3/find/{imdb}")))
+            .respond_with(ok(
+                json!({"movie_results": [], "tv_results": [{"id": tmdb}]}),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/3/tv/{tmdb}")))
+            .respond_with(ok(json!({"id": tmdb, "name": "Tatort",
+                                    "external_ids": {"tvdb_id": tvdb}})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/3/tv/{tmdb}/external_ids")))
+            .respond_with(ok(json!({"tvdb_id": tvdb})))
+            .mount(&server)
+            .await;
+    }
+    // TVDB's aired numbers S1E2 are another episode at TMDB: never asked.
+    Mock::given(method("GET"))
+        .and(path("/3/tv/7701/season/1"))
+        .respond_with(ok(json!({"episodes": [
+            {"episode_number": 2, "name": "Das fleißige Lieschen", "air_date": "2022-06-25"}
+        ]})))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/7702/season/1"))
+        .respond_with(ok(json!({"episodes": [
+            {"id": 770205, "season_number": 1, "episode_number": 5,
+             "name": "Lucys Geburtstag", "air_date": "2022-06-25"}
+        ]})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/7703"))
+        .respond_with(ok(json!({"id": 7703, "name": "Tatort",
+                                "seasons": [{"season_number": 1}],
+                                "external_ids": {"imdb_id": null, "tvdb_id": null}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/7703/season/1"))
+        .respond_with(ok(json!({"episodes": [
+            {"id": 770305, "season_number": 1, "episode_number": 5,
+             "name": "Lucys Geburtstag", "air_date": "2022-06-25"}
+        ]})))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// TVDB: 9701's S1E2 (5102) is "Lucys Geburtstag"; 9702's S1E2 (5202) has
+/// a name no entry carries.
+async fn tvdb_tatort() -> MockServer {
+    let server = MockServer::start().await;
+    let ok = |v: Value| ResponseTemplate::new(200).set_body_json(v);
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(ok(json!({"data": {"token": "tvdb-token"}})))
+        .mount(&server)
+        .await;
+    for (imdb, tvdb) in [(TATORT_A, 9701), (TATORT_B, 9702)] {
+        Mock::given(method("GET"))
+            .and(path(format!("/search/remoteid/{imdb}")))
+            .respond_with(ok(json!({"data": [{"series": {"id": tvdb}}]})))
+            .mount(&server)
+            .await;
+    }
+    let list = |eps: Value| ok(json!({"data": {"episodes": eps}, "links": {"next": null}}));
+    for (lang, name) in [("deu", "Lucys Geburtstag"), ("eng", "Lucy's Birthday")] {
+        Mock::given(method("GET"))
+            .and(path(format!("/series/9701/episodes/default/{lang}")))
+            .respond_with(list(json!([
+                {"id": 5101, "seasonNumber": 1, "number": 1, "aired": "2022-06-18", "name": "Eins"},
+                {"id": 5102, "seasonNumber": 1, "number": 2, "aired": "2022-06-25", "name": name}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/series/9702/episodes/default/{lang}")))
+            .respond_with(list(json!([
+                {"id": 5201, "seasonNumber": 1, "number": 1, "aired": "2022-06-18", "name": "Eins"},
+                {"id": 5202, "seasonNumber": 1, "number": 2, "aired": "2022-06-25", "name": "Irgendwas"}
+            ])))
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+/// The addresses the Mediathek offers for Tatort "Lucys Geburtstag".
+fn lucys_geburtstag() -> Vec<String> {
+    let mut urls = Vec::new();
+    read_filmliste(SAMPLE.as_bytes(), |e| {
+        if e.key_topic == "tatort" && e.key_episode == "lucys geburtstag" {
+            urls.push(tivio::providers::mediathek::candidate(&e).url);
+        }
+    })
+    .unwrap();
+    urls.sort();
+    urls.dedup();
+    urls
+}
+
+fn sorted_urls(list: &[Value]) -> Vec<String> {
+    let mut urls: Vec<String> = mediathek_streams(list)
+        .iter()
+        .map(|s| s["url"].as_str().unwrap().to_owned())
+        .collect();
+    urls.sort();
+    urls
+}
+
+async fn set_tvdb_key(pool: &PgPool, apikey: Option<&str>) {
+    let mut conn = pool.acquire().await.unwrap();
+    tivio::tivio_keys::set_in(&mut conn, &KEY, tivio::tivio_keys::TVDB_APIKEY, apikey)
+        .await
+        .unwrap();
+    tivio::tivio_keys::set_in(&mut conn, &KEY, tivio::tivio_keys::TVDB_PIN, None)
+        .await
+        .unwrap();
+}
+
+async fn set_central_tmdb_key(pool: &PgPool, key: Option<&str>) {
+    tivio::integrations::store::save_key(pool, &KEY, "tmdb", "api_key", key)
+        .await
+        .unwrap();
+}
+
+/// Episodes: TMDB is asked only by TMDB's own numbers (an episode of TMDB's
+/// list, or numbers mapped by Root's TMDB key); aired numbers never reach
+/// it, and TVDB's name alone decides then.
+#[tokio::test]
+async fn mediathek_episodes_ask_tmdb_only_by_its_numbers() {
+    let Some(url) = common::db_url("mediathek_episodes_ask_tmdb_only_by_its_numbers") else {
+        return;
+    };
+    let _turn = LOCK.lock().await;
+    let pool = common::pool(&url).await;
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    let tmdb = tmdb_tatort().await;
+    let tvdb = tvdb_tatort().await;
+    state.tmdb = Arc::new(Tmdb::with_base_url(
+        Some("tmdb-key".to_owned()),
+        tmdb.uri().parse().unwrap(),
+        NetPolicy::AllowPrivate,
+    ));
+    state.tvdb = Arc::new(tivio::tvdb::Tvdb::new(
+        tvdb.uri().parse().unwrap(),
+        NetPolicy::AllowPrivate,
+    ));
+    state.mediathek_index.set_for_test(sample_index());
+    let app = tivio::app(state, Router::new());
+    delete_mediathek(&pool).await;
+    db::create_mediathek_source(&pool, &KEY, &Actor::Root)
+        .await
+        .unwrap();
+    let central = tivio::integrations::store::tmdb_key(&pool, &KEY)
+        .await
+        .unwrap();
+    set_central_tmdb_key(&pool, None).await;
+    set_tvdb_key(&pool, Some("tvdb-key")).await;
+    let (_, key) = account(&url, &pool, None).await;
+    let want = lucys_geburtstag();
+    assert!(!want.is_empty());
+
+    // Aired numbers (`tt…:S:E`): TVDB's name decides, TMDB gets no numbers.
+    let plain = stream_list(&app, &key, &format!("series/{TATORT_A}:1:2"), None).await;
+    // By fixed id without Root's TMDB key (no mapping): the same.
+    let by_id = stream_list(&app, &key, &format!("series/{TATORT_A}:tvdb:5102"), None).await;
+    // By fixed id, mapped to TMDB's S1E5: TMDB's name decides (TVDB's
+    // matches nothing).
+    set_central_tmdb_key(&pool, Some("central-key")).await;
+    let mapped = stream_list(&app, &key, &format!("series/{TATORT_B}:tvdb:5202"), None).await;
+    set_central_tmdb_key(&pool, None).await;
+    // An episode of TMDB's list: TMDB's numbers.
+    let tmdb_list = stream_list(&app, &key, "series/tmdb:7703:tmdb:770305", None).await;
+
+    set_tvdb_key(&pool, None).await;
+    set_central_tmdb_key(&pool, central.as_deref()).await;
+    delete_mediathek(&pool).await;
+
+    assert_eq!(sorted_urls(&plain), want, "{plain:?}");
+    assert_eq!(sorted_urls(&by_id), want, "{by_id:?}");
+    assert_eq!(sorted_urls(&mapped), want, "{mapped:?}");
+    assert_eq!(sorted_urls(&tmdb_list), want, "{tmdb_list:?}");
+    let asked = tmdb.received_requests().await.unwrap();
+    let seasons = |p: &str| asked.iter().filter(|r| r.url.path() == p).count();
+    assert!(seasons("/3/tv/7702/season/1") > 0);
+    assert!(seasons("/3/tv/7703/season/1") > 0);
+    // `.expect(0)` on 7701's season.
+    tmdb.verify().await;
 }

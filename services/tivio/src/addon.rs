@@ -399,7 +399,10 @@ async fn serve_meta(state: &AppState) -> bool {
 async fn meta(
     State(state): State<AppState>,
     Path((key, kind, id)): Path<(String, String, String)>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
 ) -> Response {
+    let peer = connect.map(|Extension(ConnectInfo(peer))| peer);
     if !serve_meta(&state).await {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -430,9 +433,11 @@ async fn meta(
         Some(series) => crate::series_meta::build(&state, series, profile)
             .await
             .map_err(|e| e.to_string()),
-        None => crate::movie_meta::build(&state, id, profile)
-            .await
-            .map_err(|e| e.to_string()),
+        None => {
+            crate::movie_meta::build(&state, id, profile, device_address(&state, &headers, peer))
+                .await
+                .map_err(|e| e.to_string())
+        }
     };
     match built {
         Ok(meta) => Json(meta).into_response(),
@@ -464,6 +469,16 @@ async fn stream(
         None => Vec::new(),
     };
     Json(json!({ "streams": streams }))
+}
+
+/// The device behind an add-on request from `peer` (through
+/// `TIVIO_PROXY_HOPS` proxies); `None` without a peer address.
+pub(crate) fn device_address(
+    state: &AppState,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> Option<IpAddr> {
+    peer.and_then(|p| session::device_ip(headers, p, state.config.proxy_hops))
 }
 
 /// What a stream request names.
@@ -580,7 +595,7 @@ async fn streams_for_key(
     let media = &media;
     // TMDB's numbers are no aired numbers: no TVDB lookup by them.
     let episodes = if by_tmdb_numbers {
-        EpisodeMatch::Numbers
+        EpisodeMatch::TmdbNumbers
     } else {
         EpisodeMatch::Tvdb
     };
@@ -605,13 +620,9 @@ async fn streams_for_key(
             shown: None,
         }),
     };
-    let device = peer.and_then(|p| session::device_ip(headers, p, state.config.proxy_hops));
-    crate::providers::mediathek::drop_blocked(
-        state,
-        device,
-        search.hits.iter_mut().map(|(_, candidates)| candidates),
-    )
-    .await;
+    search
+        .drop_blocked(state, device_address(state, headers, peer))
+        .await;
     let nothing_found = search.all_answered && !search.found();
     // Assignments come in profile order; within a source, best quality first.
     let mut streams: Vec<Value> = search
@@ -817,6 +828,18 @@ impl SourceSearch {
         })
     }
 
+    /// Drops the streams the device at `device` may not play (geo
+    /// restrictions, see [`crate::providers::mediathek::drop_blocked`]);
+    /// called before anything counts as found, wherever a device asks.
+    pub async fn drop_blocked(&mut self, state: &AppState, device: Option<IpAddr>) {
+        crate::providers::mediathek::drop_blocked(
+            state,
+            device,
+            self.hits.iter_mut().map(|(_, candidates)| candidates),
+        )
+        .await;
+    }
+
     /// Whether some source has the title.
     pub fn found(&self) -> bool {
         self.hits
@@ -853,6 +876,9 @@ pub(crate) enum EpisodeMatch {
     /// Jellyfin and Plex by TVDB id where it can be resolved
     /// ([`with_tvdb_ids`]), else by numbers (stream lists).
     Tvdb,
+    /// By numbers that are TMDB's (an episode of TMDB's list): as
+    /// [`EpisodeMatch::Numbers`], and the Mediathek may ask TMDB by them.
+    TmdbNumbers,
 }
 
 /// Asks every source assigned to `profile` for `media` at once (with the
@@ -910,11 +936,20 @@ async fn search_sources_in(
         join_all(assignments.iter().map(|a| {
             let enriched = enriched.clone();
             let by_tvdb = episodes == EpisodeMatch::Tvdb && wants_tvdb_ids(state, a);
+            // Only numbers that are TMDB's may reach TMDB (the Mediathek's
+            // episode names); any other request it gets by TVDB id only.
+            let tvdb_only =
+                a.source.kind == SourceType::Mediathek && episodes != EpisodeMatch::TmdbNumbers;
             lookup(state, a, &tmdb, async move {
-                if by_tvdb {
+                let media = if by_tvdb {
                     enriched.await
                 } else {
                     media.clone()
+                };
+                if tvdb_only {
+                    crate::providers::mediathek::by_tvdb_id_only(media)
+                } else {
+                    media
                 }
             })
         }))
@@ -1014,6 +1049,9 @@ struct ByIdLookup {
     library: HashMap<uuid::Uuid, SourceNumbers>,
     /// Xtream's numbers: TMDB's, else the aired ones.
     xtream: Option<(u32, u32)>,
+    /// `xtream` holds TMDB's numbers (the request's own or mapped), not the
+    /// aired ones: only then the Mediathek asks TMDB by them.
+    xtream_is_tmdb: bool,
     /// The TMDB id of the series (looked up for Xtream only).
     tmdb_series: Option<u64>,
     /// The series' IMDb id and the episode's aired numbers (request entries).
@@ -1037,6 +1075,7 @@ impl ByIdLookup {
             base: media.clone(),
             library: HashMap::new(),
             xtream: None,
+            xtream_is_tmdb: false,
             tmdb_series: None,
             aired: None,
             shown: None,
@@ -1053,10 +1092,15 @@ impl ByIdLookup {
                 .map_or((None, None, None, false), |n| {
                     (n.at, n.series_ids.clone(), None, n.own_order)
                 }),
-            // The Mediathek asks TMDB by TMDB's numbers, as Xtream counts.
-            SourceType::Xtream | SourceType::Mediathek => {
-                (self.xtream, None, self.tmdb_series, false)
-            }
+            SourceType::Xtream => (self.xtream, None, self.tmdb_series, false),
+            // The Mediathek asks TMDB by TMDB's numbers only, never by the
+            // aired ones (then it goes by the TVDB id alone).
+            SourceType::Mediathek => (
+                self.xtream.filter(|_| self.xtream_is_tmdb),
+                None,
+                self.tmdb_series,
+                false,
+            ),
             SourceType::M3u => (None, None, None, false),
         };
         let mut media = self.base.clone();
@@ -1262,6 +1306,7 @@ async fn by_id_numbers(
     if let (true, Some((t, numbers))) = (has_xtream, tmdb_numbers) {
         out.tmdb_series = Some(t);
         out.xtream = Some(numbers);
+        out.xtream_is_tmdb = true;
     } else if let (true, Some(aired)) = (has_xtream, aired.as_deref()) {
         // A record of another order only (DVD, absolute) maps by its own
         // air date there.
@@ -1307,6 +1352,7 @@ async fn by_id_numbers(
         out.tmdb_series = tmdb_series.ok().flatten();
         // The aired numbers only without TMDB to compare, and only for an
         // aired-order episode; an unclear match or a failure gives none.
+        out.xtream_is_tmdb = matches!(mapping, Mapping::Mapped(_));
         out.xtream = match mapping {
             Mapping::Mapped(numbers) => Some(numbers),
             Mapping::NoMapping => found.map(|e| (e.season, e.number)),

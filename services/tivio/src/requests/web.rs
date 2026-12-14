@@ -26,12 +26,13 @@
 //! Anything invalid is a 404 without details; keys and links are never
 //! logged.
 
+use std::net::SocketAddr;
 use std::time::Instant;
 
-use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 
 use super::arr::ServiceKind;
 use super::clips::{self, Clip};
@@ -196,8 +197,13 @@ pub async fn request_now(
 pub async fn status_now(
     State(state): State<AppState>,
     Path((key, blob)): Path<(String, String)>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
 ) -> Response {
+    let peer = connect.map(|Extension(ConnectInfo(peer))| peer);
+    // Streams the device may not play (geo restrictions) are no reason
+    // for `available`, as in the stream list.
+    let device = crate::addon::device_address(&state, &headers, peer);
     let Some(authorized) = authorize(&state, &key, &blob).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -205,7 +211,7 @@ pub async fn status_now(
         return StatusCode::NOT_FOUND.into_response();
     };
     if super::live::wants_live(&headers) {
-        return super::live::serve(&state, &key, authorized);
+        return super::live::serve(&state, &key, authorized, device);
     }
     let Authorized {
         profile,
@@ -213,7 +219,10 @@ pub async fn status_now(
         svc,
     } = authorized;
     let search = match search_sources(&state, profile, &media, EpisodeMatch::Numbers).await {
-        Ok(search) => Some(search),
+        Ok(mut search) => {
+            search.drop_blocked(&state, device).await;
+            Some(search)
+        }
         Err(_) => {
             tracing::warn!(error = "database", "Anfrage: Quellen nicht ladbar");
             None

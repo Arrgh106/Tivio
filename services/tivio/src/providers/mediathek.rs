@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use super::index_cache::Warmth;
 use super::{MediaRef, StreamCandidate, StreamProvider};
 use crate::AppState;
+use crate::geo::GeoScope;
 use crate::mediathek::facts::{self, EpisodeRequest};
 use crate::mediathek::filmliste::{Entry, Variant};
 use crate::mediathek::index::MediathekIndex;
@@ -142,11 +143,13 @@ impl Mediathek {
 }
 
 /// What TMDB and TVDB are asked for the episode `m` (`tmdb_series`: TMDB's
-/// id of the series, if known). TMDB gets the numbers as Xtream takes them:
-/// a request by fixed id only with the numbers the add-on resolved to
-/// TMDB's ([`super::ById::numbered`]), any other request with its own.
-/// TVDB gets its series and episode id, and the aired numbers only of a
-/// request whose TVDB ids the add-on looked up by them (never TMDB's).
+/// id of the series, if known); each service only by its own ids. The
+/// add-on hands the Mediathek numbers outside a request by fixed id only
+/// when they are TMDB's (an episode of TMDB's list), and a request by fixed
+/// id carries TMDB's numbers only when resolved to them
+/// ([`super::ById::numbered`]); every other request comes by TVDB id only
+/// ([`by_tvdb_id_only`]). So TMDB gets the numbers in exactly those cases,
+/// TVDB the episode id; TVDB's aired numbers never reach either.
 pub fn episode_request(m: &MediaRef, tmdb_series: Option<u64>, lang: &str) -> EpisodeRequest {
     let MediaRef::Episode {
         season,
@@ -159,22 +162,28 @@ pub fn episode_request(m: &MediaRef, tmdb_series: Option<u64>, lang: &str) -> Ep
     else {
         return EpisodeRequest::default();
     };
-    let numbers = (*season, *episode);
-    let numbered = match by_id {
-        Some(b) => b.numbered,
-        None => true,
-    } && *episode > 0;
-    let tmdb_numbers = numbered.then_some(numbers);
-    let tvdb_aired_numbers =
-        (by_id.is_none() && tvdb_series.is_some() && *episode > 0).then_some(numbers);
+    let numbered = by_id.as_ref().is_none_or(|b| b.numbered) && *episode > 0;
     EpisodeRequest {
         tmdb_series,
-        tmdb_numbers: tmdb_numbers.filter(|_| tmdb_series.is_some()),
+        tmdb_numbers: (numbered && tmdb_series.is_some()).then_some((*season, *episode)),
         tvdb_series: *tvdb_series,
         tvdb_episode: *tvdb_episode,
-        tvdb_aired_numbers,
+        tvdb_aired_numbers: None,
         lang: lang.to_owned(),
     }
+}
+
+/// `media` as the Mediathek gets an episode whose numbers are not TMDB's
+/// (aired ones, or a request's own): a request by its TVDB id alone, the
+/// numbers never used ([`super::ById::numbered`] `false`). Anything else
+/// unchanged.
+pub(crate) fn by_tvdb_id_only(mut media: MediaRef) -> MediaRef {
+    if let MediaRef::Episode { by_id, .. } = &mut media
+        && by_id.is_none()
+    {
+        *by_id = Some(super::ById::default());
+    }
+    media
 }
 
 /// One stream per entry, the normal cut first, then by quality (the add-on
@@ -284,22 +293,77 @@ fn number(s: &str) -> Option<u32> {
 /// "Geosperre"). The device's country is only looked up when some stream
 /// has a restriction, once; when it cannot be told every stream stays (its
 /// label names the restriction). Streams without restriction (every other
-/// source) are never touched.
+/// source) are never touched. The stream list and every "is it available"
+/// answer go by this rule ([`Reach`]).
 pub(crate) async fn drop_blocked<'a>(
     state: &AppState,
     device: Option<IpAddr>,
     lists: impl IntoIterator<Item = &'a mut Vec<StreamCandidate>>,
 ) {
     let mut lists: Vec<&mut Vec<StreamCandidate>> = lists.into_iter().collect();
-    let restricted = lists.iter().flat_map(|l| l.iter()).any(|c| c.geo.is_some());
+    let restricted = lists
+        .iter()
+        .flat_map(|l| l.iter())
+        .any(|c| matches!(c.geo, Some(GeoScope::Only(_))));
     if !restricted {
         return;
     }
-    let Some(country) = crate::geo::device_country(state, device).await else {
-        return;
-    };
+    let country = crate::geo::device_country(state, device).await;
     for list in &mut lists {
-        list.retain(|c| c.geo.as_ref().is_none_or(|g| g.allows(&country)));
+        list.retain(|c| keeps(c.geo.as_ref(), country.as_deref()));
+    }
+}
+
+/// Whether a stream restricted to `geo` (`None`: no restriction) is offered
+/// to a device in `country` (`None`: unknown, then it is).
+fn keeps(geo: Option<&GeoScope>, country: Option<&str>) -> bool {
+    match (geo, country) {
+        (Some(geo), Some(country)) => geo.allows(country),
+        _ => true,
+    }
+}
+
+/// Where the streams a search found may be played, without the streams:
+/// what a cached availability keeps, so the device decides later.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Reach {
+    /// Some stream has no restriction.
+    anywhere: bool,
+    /// The restrictions of the other streams.
+    only: Vec<GeoScope>,
+}
+
+impl Reach {
+    pub(crate) fn of<'a>(lists: impl IntoIterator<Item = &'a Vec<StreamCandidate>>) -> Reach {
+        let mut reach = Reach::default();
+        for c in lists.into_iter().flatten() {
+            match &c.geo {
+                None | Some(GeoScope::Unrestricted) => reach.anywhere = true,
+                Some(geo) if !reach.only.contains(geo) => reach.only.push(geo.clone()),
+                Some(_) => {}
+            }
+        }
+        reach
+    }
+
+    /// Some stream was found at all.
+    pub(crate) fn found(&self) -> bool {
+        self.anywhere || !self.only.is_empty()
+    }
+
+    /// Whether the device at `device` keeps some stream, by the rule of
+    /// [`drop_blocked`]; its country is only looked up when that decides.
+    pub(crate) async fn playable_from(&self, state: &AppState, device: Option<IpAddr>) -> bool {
+        if self.anywhere {
+            return true;
+        }
+        if self.only.is_empty() {
+            return false;
+        }
+        let country = crate::geo::device_country(state, device).await;
+        self.only
+            .iter()
+            .any(|geo| keeps(Some(geo), country.as_deref()))
     }
 }
 
@@ -308,7 +372,6 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::geo::GeoScope;
     use crate::providers::{ById, label};
 
     fn entry(variant: Variant, url: &str, hd: Option<&str>, geo: GeoScope) -> Entry {
@@ -404,6 +467,30 @@ mod tests {
     }
 
     #[test]
+    fn reach_of_found_streams() {
+        let restricted = candidate(&entry(Variant::Normal, "https://x/a.mp4", None, dach()));
+        let free = candidate(&entry(
+            Variant::Normal,
+            "https://x/b.mp4",
+            None,
+            GeoScope::Unrestricted,
+        ));
+        let mut other = free.clone();
+        other.geo = None;
+        assert!(Reach::of([&vec![free]]).anywhere);
+        assert_eq!(Reach::of([&vec![]]), Reach::default());
+        assert!(!Reach::default().found());
+        let only = Reach::of([&vec![restricted.clone()], &vec![restricted.clone()]]);
+        assert!(only.found() && !only.anywhere);
+        assert_eq!(only.only, [dach()]);
+        assert!(Reach::of([&vec![restricted, other]]).anywhere);
+        assert!(keeps(Some(&GeoScope::Unrestricted), Some("US")));
+        assert!(!keeps(Some(&dach()), Some("FR")));
+        assert!(keeps(Some(&dach()), None));
+        assert!(keeps(None, Some("FR")));
+    }
+
+    #[test]
     fn channel_names() {
         assert_eq!(channel_name("3Sat"), "3sat");
         assert_eq!(channel_name("ARTE.DE"), "ARTE");
@@ -433,18 +520,26 @@ mod tests {
 
     #[test]
     fn each_service_gets_its_own_ids() {
-        // By numbers with TVDB's ids looked up by them: both.
-        let r = episode_request(&episode(3, 4, None, Some((10, 20))), Some(7), "de-DE");
+        // TMDB's numbers (an episode of TMDB's list): TMDB by them.
+        let r = episode_request(&episode(3, 4, None, None), Some(7), "de-DE");
         assert_eq!(r.tmdb_series, Some(7));
         assert_eq!(r.tmdb_numbers, Some((3, 4)));
-        assert_eq!((r.tvdb_series, r.tvdb_episode), (Some(10), Some(20)));
-        assert_eq!(r.tvdb_aired_numbers, Some((3, 4)));
-        assert_eq!(r.lang, "de-DE");
-        // By TMDB's numbers (no TVDB ids): TMDB only.
-        let r = episode_request(&episode(3, 4, None, None), Some(7), "de-DE");
-        assert_eq!(r.tmdb_numbers, Some((3, 4)));
         assert_eq!((r.tvdb_series, r.tvdb_aired_numbers), (None, None));
-        // By fixed id, TMDB's numbers resolved: TMDB by them, TVDB by id only.
+        assert_eq!(r.lang, "de-DE");
+        // Aired numbers with TVDB's ids: TVDB by id only, TMDB not by numbers.
+        let aired = by_tvdb_id_only(episode(3, 4, None, Some((10, 20))));
+        let r = episode_request(&aired, Some(7), "de-DE");
+        assert_eq!(r.tmdb_numbers, None);
+        assert_eq!((r.tvdb_series, r.tvdb_episode), (Some(10), Some(20)));
+        assert_eq!(r.tvdb_aired_numbers, None);
+        // Aired numbers without TVDB: nothing to ask by numbers at all.
+        let r = episode_request(
+            &by_tvdb_id_only(episode(3, 4, None, None)),
+            Some(7),
+            "de-DE",
+        );
+        assert_eq!((r.tmdb_numbers, r.tvdb_episode), (None, None));
+        // By fixed id, resolved to TMDB's numbers: TMDB by them, TVDB by id.
         let resolved = ById {
             numbered: true,
             ..ById::default()
@@ -459,14 +554,24 @@ mod tests {
         assert_eq!(r.tvdb_aired_numbers, None);
         // By fixed id without TMDB's numbers: TVDB by id only.
         let r = episode_request(
-            &episode(0, 0, Some(ById::default()), Some((10, 20))),
+            &episode(1, 2, Some(ById::default()), Some((10, 20))),
             Some(7),
             "de-DE",
         );
         assert_eq!(r.tmdb_numbers, None);
-        assert_eq!((r.tvdb_episode, r.tvdb_aired_numbers), (Some(20), None));
+        assert_eq!(r.tvdb_episode, Some(20));
         // Without TMDB's series no TMDB numbers.
         let r = episode_request(&episode(3, 4, None, None), None, "de-DE");
         assert_eq!((r.tmdb_series, r.tmdb_numbers), (None, None));
+        // A request by fixed id stays as it is; a movie too.
+        let fixed = episode(1, 2, Some(resolved_clone()), Some((10, 20)));
+        assert_eq!(by_tvdb_id_only(fixed.clone()), fixed);
+    }
+
+    fn resolved_clone() -> ById {
+        ById {
+            numbered: true,
+            ..ById::default()
+        }
     }
 }
