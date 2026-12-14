@@ -55,7 +55,7 @@ Warum: mehr Auswahl für Titel, die es legal und frei in den Mediatheken gibt, o
 
 - Neuer Wert `mediathek` in `tivio.source_type` (neue Migration).
 - Höchstens **eine** Mediathek-Quelle pro Installation, nur Root legt sie an („Quelle hinzufügen → Mediathek“). Keine Adressen, keine Zugangsdaten, kein Verbindungstest gegen einen Server (der Test zeigt den Stand der Filmliste: geladen am …, Einträge, Fehler).
-- Damit die bestehende Profilzuweisung (`source_accesses`, Zuweisung je Zugang) unverändert funktioniert, bekommt die Quelle genau **einen** automatisch angelegten Zugang „Mediathek“ ohne Zugangsdaten. Root weist ihn Profilen zu wie jeden anderen Zugang. Einreichen/Vergeben an Konten: für diesen Typ nicht angeboten.
+- Damit die bestehende Profilzuweisung (`source_accesses`, Zuweisung je Zugang, Vergabe an Konten) unverändert funktioniert, bekommt die Quelle beim Anlegen automatisch einen Zugang „Mediathek“ ohne Zugangsdaten (`{}`). Mediathek-Zugänge sind gewöhnliche Zugänge: Root vergibt sie an Konten und weist sie Profilen zu wie jeden anderen Zugang; für weitere Konten legt Root weitere Mediathek-Zugänge an (ohne Formularfelder). Einreichen gibt es für diesen Typ nicht. *(Entscheidung Claude beim Bauen: Eine Mediathek ohne Vergabe hätte die Datenbankregel „Zuweisung nur mit Vergabe“ für alle Quellen aufgebrochen.)*
 - Der Index ist installationsweit (eine Filmliste für alle), nicht je Zugang.
 
 ### Filmliste und Index
