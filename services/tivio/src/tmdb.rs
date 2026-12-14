@@ -259,8 +259,110 @@ impl ScopedTmdb {
     /// (see [`crate::tmdb_episode_map`]).
     pub async fn season_episodes(&self, tmdb: u64, season: u32) -> Option<Vec<SeasonEpisode>> {
         let api_key = self.key.as_deref()?;
-        self.tmdb.season_episodes(api_key, tmdb, season).await
+        self.tmdb.season_episodes(api_key, tmdb, season, None).await
     }
+
+    /// [`ScopedTmdb::season_episodes`] with the episode names in `language`
+    /// (`de-DE`). Nothing is cached here.
+    pub(crate) async fn season_episodes_in(
+        &self,
+        tmdb: u64,
+        season: u32,
+        language: &str,
+    ) -> Option<Vec<SeasonEpisode>> {
+        let api_key = self.key.as_deref()?;
+        self.tmdb
+            .season_episodes(api_key, tmdb, season, Some(language))
+            .await
+    }
+
+    /// Titles, year and runtime of a movie or series (`/3/movie/{id}`,
+    /// `/3/tv/{id}`) in `language`. `None` without API key, for unknown ids
+    /// and on failure; nothing is cached here.
+    pub(crate) async fn details(
+        &self,
+        kind: MediaKind,
+        tmdb: u64,
+        language: &str,
+    ) -> Option<Details> {
+        let api_key = self.key.as_deref()?;
+        let segment = match kind {
+            MediaKind::Movie => "movie",
+            MediaKind::Series => "tv",
+        };
+        let id = tmdb.to_string();
+        let body: RawDetails = self
+            .tmdb
+            .get_json(&["3", segment, &id], &[("language", language)], api_key)
+            .await
+            .ok()??;
+        let text = |v: Option<String>| Some(clean(v?, MAX_TITLE_CHARS)).filter(|t| !t.is_empty());
+        Some(Details {
+            title: text(body.title.or(body.name)),
+            original_title: text(body.original_title.or(body.original_name)),
+            year: body
+                .release_date
+                .as_deref()
+                .or(body.first_air_date.as_deref())
+                .and_then(year_of),
+            runtime_min: body.runtime.filter(|r| *r > 0),
+        })
+    }
+
+    /// The `(title, original title)` of the first page of movie search hits
+    /// for `query` in `language`. `None` without API key and on failure;
+    /// nothing is cached here.
+    pub(crate) async fn search_movies(
+        &self,
+        query: &str,
+        language: &str,
+    ) -> Option<Vec<(String, Option<String>)>> {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Hits {
+            results: Vec<RawDetails>,
+        }
+        let api_key = self.key.as_deref()?;
+        let body: Option<Hits> = self
+            .tmdb
+            .get_json(
+                &["3", "search", "movie"],
+                &[("query", query), ("language", language)],
+                api_key,
+            )
+            .await
+            .ok()?;
+        Some(
+            body.unwrap_or_default()
+                .results
+                .into_iter()
+                .filter_map(|r| Some((r.title?, r.original_title)))
+                .collect(),
+        )
+    }
+}
+
+/// What the matching of Mediathek streams needs of a title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Details {
+    /// In the language asked for.
+    pub title: Option<String>,
+    pub original_title: Option<String>,
+    pub year: Option<u16>,
+    /// Minutes; movies only.
+    pub runtime_min: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawDetails {
+    title: Option<String>,
+    original_title: Option<String>,
+    name: Option<String>,
+    original_name: Option<String>,
+    release_date: Option<String>,
+    first_air_date: Option<String>,
+    runtime: Option<u32>,
 }
 
 /// A TMDB lookup failed (not: TMDB does not know the title).
@@ -273,6 +375,9 @@ pub struct SeasonEpisode {
     pub number: u32,
     /// Air date as TMDB gives it (`1997-07-27`).
     pub air_date: Option<String>,
+    /// The episode's name in the language asked for (TMDB's default, English,
+    /// without one).
+    pub name: Option<String>,
 }
 
 impl Tmdb {
@@ -700,6 +805,7 @@ impl Tmdb {
         key: &str,
         tmdb: u64,
         season: u32,
+        language: Option<&str>,
     ) -> Option<Vec<SeasonEpisode>> {
         #[derive(Deserialize, Default)]
         #[serde(default)]
@@ -711,10 +817,12 @@ impl Tmdb {
         struct RawEpisode {
             episode_number: Option<u32>,
             air_date: Option<String>,
+            name: Option<String>,
         }
         let (id, season) = (tmdb.to_string(), season.to_string());
+        let query: Vec<(&str, &str)> = language.map(|l| ("language", l)).into_iter().collect();
         let body: Option<Season> = self
-            .get_json(&["3", "tv", &id, "season", &season], &[], key)
+            .get_json(&["3", "tv", &id, "season", &season], &query, key)
             .await
             .ok()?;
         Some(
@@ -725,6 +833,10 @@ impl Tmdb {
                     Some(SeasonEpisode {
                         number: e.episode_number?,
                         air_date: e.air_date.filter(|d| !d.trim().is_empty()),
+                        name: e
+                            .name
+                            .map(|n| clean(n, MAX_TITLE_CHARS))
+                            .filter(|n| !n.is_empty()),
                     })
                 })
                 .collect(),

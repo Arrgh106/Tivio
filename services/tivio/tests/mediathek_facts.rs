@@ -1,0 +1,252 @@
+//! TMDB and TVDB facts for the Mediathek matching (`tivio::mediathek::facts`)
+//! against wiremock servers. The facts are cached process-wide, so every test
+//! uses its own ids.
+
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use tivio::mediathek::facts::{EpisodeRequest, episode_facts, movie_facts, tmdb_same_title_movies};
+use tivio::net::NetPolicy;
+use tivio::tmdb::{ScopedTmdb, Tmdb};
+use tivio::tvdb::{Credentials, Tvdb};
+use wiremock::matchers::{method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn tmdb(server: &MockServer, key: Option<&str>) -> ScopedTmdb {
+    Arc::new(Tmdb::with_base_url(
+        None,
+        server.uri().parse().unwrap(),
+        NetPolicy::AllowPrivate,
+    ))
+    .scoped(key.map(str::to_owned))
+}
+
+fn tvdb(server: &MockServer) -> Tvdb {
+    Tvdb::new(server.uri().parse().unwrap(), NetPolicy::AllowPrivate)
+}
+
+fn creds() -> Credentials {
+    Credentials {
+        apikey: "key".into(),
+        pin: None,
+    }
+}
+
+async fn get_json(server: &MockServer, p: &str, lang: Option<&str>, body: Value) {
+    let mut m = Mock::given(method("GET")).and(path(p));
+    if let Some(lang) = lang {
+        m = m.and(query_param("language", lang));
+    }
+    m.respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn movie_facts_of_8_mile() {
+    let server = MockServer::start().await;
+    get_json(
+        &server,
+        "/3/movie/65",
+        Some("de-DE"),
+        json!({"id": 65, "title": "8 Mile", "original_title": "8 Mile",
+               "release_date": "2002-11-08", "runtime": 110}),
+    )
+    .await;
+    let facts = movie_facts(&tmdb(&server, Some("k")), 65, "de-DE")
+        .await
+        .unwrap();
+    assert_eq!(facts.titles, vec!["8 Mile"]);
+    assert_eq!(facts.year, Some(2002));
+    assert_eq!(facts.runtime_min, Some(110));
+}
+
+#[tokio::test]
+async fn movie_facts_keep_german_and_original_title() {
+    let server = MockServer::start().await;
+    get_json(
+        &server,
+        "/3/movie/603",
+        Some("de-DE"),
+        json!({"title": "Matrix", "original_title": "The Matrix", "release_date": "1999-03-30"}),
+    )
+    .await;
+    let facts = movie_facts(&tmdb(&server, Some("k")), 603, "de-DE")
+        .await
+        .unwrap();
+    assert_eq!(facts.titles, vec!["Matrix", "The Matrix"]);
+    assert_eq!(facts.runtime_min, None);
+}
+
+#[tokio::test]
+async fn movie_facts_without_key_is_none() {
+    let server = MockServer::start().await;
+    assert!(
+        movie_facts(&tmdb(&server, None), 66, "de-DE")
+            .await
+            .is_none()
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn same_title_movies_counts_exact_normalized_titles() {
+    let server = MockServer::start().await;
+    get_json(
+        &server,
+        "/3/search/movie",
+        Some("de-DE"),
+        json!({"results": [
+            {"title": "Das Boot", "original_title": "Das Boot"},
+            {"title": "Das Boot!", "original_title": "Das Boot"},
+            {"title": "Das Boot 2", "original_title": "Das Boot 2"},
+            {"title": "Das Boot", "original_title": "Das Boot"}
+        ]}),
+    )
+    .await;
+    let n = tmdb_same_title_movies(&tmdb(&server, Some("k")), "Das Boot", "de-DE").await;
+    assert_eq!(n, Some(3));
+}
+
+const NO_NUMBERS: Option<(u32, u32)> = None;
+
+async fn tmdb_series_server(id: u64) -> MockServer {
+    let server = MockServer::start().await;
+    get_json(
+        &server,
+        &format!("/3/tv/{id}"),
+        Some("de-DE"),
+        json!({"name": "Beispielserie", "original_name": "Example Show", "first_air_date": "2010-05-01"}),
+    )
+    .await;
+    get_json(
+        &server,
+        &format!("/3/tv/{id}/season/2"),
+        Some("de-DE"),
+        json!({"episodes": [{"episode_number": 3, "name": "Der Test"}]}),
+    )
+    .await;
+    get_json(
+        &server,
+        &format!("/3/tv/{id}/season/2"),
+        Some("en-US"),
+        json!({"episodes": [{"episode_number": 3, "name": "The Test"}]}),
+    )
+    .await;
+    server
+}
+
+async fn tvdb_server(series: u64) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {"token": "t"}})))
+        .mount(&server)
+        .await;
+    for (lang, name) in [("deu", "Der Test"), ("eng", "A Different Test")] {
+        get_json(
+            &server,
+            &format!("/series/{series}/episodes/default/{lang}"),
+            None,
+            json!({"data": {"episodes": [
+                {"id": 900, "seasonNumber": 1, "number": 1, "name": "Falsch"},
+                {"id": 901, "seasonNumber": 2, "number": 3, "name": name}
+            ]}, "links": {"next": null}}),
+        )
+        .await;
+    }
+    server
+}
+
+fn request(tmdb_series: Option<u64>, tvdb_series: Option<u64>) -> EpisodeRequest {
+    EpisodeRequest {
+        tmdb_series,
+        tmdb_numbers: Some((2, 3)),
+        tvdb_series,
+        tvdb_episode: None,
+        tvdb_aired_numbers: Some((2, 3)),
+        lang: "de-DE".into(),
+    }
+}
+
+#[tokio::test]
+async fn episode_facts_from_tmdb_only() {
+    let server = tmdb_series_server(1001).await;
+    let facts = episode_facts(&tmdb(&server, Some("k")), None, &request(Some(1001), None))
+        .await
+        .unwrap();
+    assert_eq!(facts.series_titles, vec!["Beispielserie", "Example Show"]);
+    assert_eq!(facts.episode_titles, vec!["Der Test", "The Test"]);
+    assert_eq!(facts.year, Some(2010));
+}
+
+#[tokio::test]
+async fn episode_facts_from_tvdb_only_by_aired_numbers_and_by_id() {
+    let tvdb_srv = tvdb_server(2002).await;
+    let tmdb_srv = MockServer::start().await;
+    let client = tvdb(&tvdb_srv);
+    let c = creds();
+    let mut req = request(None, Some(2002));
+    let facts = episode_facts(&tmdb(&tmdb_srv, None), Some((&client, &c)), &req)
+        .await
+        .unwrap();
+    assert_eq!(facts.episode_titles, vec!["Der Test", "A Different Test"]);
+    assert!(facts.series_titles.is_empty());
+    assert!(tmdb_srv.received_requests().await.unwrap().is_empty());
+
+    // By id, the aired numbers (which would find "Falsch") are not used.
+    req.tvdb_episode = Some(901);
+    req.tvdb_aired_numbers = Some((1, 1));
+    let facts = episode_facts(&tmdb(&tmdb_srv, None), Some((&client, &c)), &req)
+        .await
+        .unwrap();
+    assert_eq!(facts.episode_titles, vec!["Der Test", "A Different Test"]);
+}
+
+#[tokio::test]
+async fn episode_facts_from_both_are_united_without_duplicates() {
+    let tmdb_srv = tmdb_series_server(3003).await;
+    let tvdb_srv = tvdb_server(3004).await;
+    let client = tvdb(&tvdb_srv);
+    let c = creds();
+    let facts = episode_facts(
+        &tmdb(&tmdb_srv, Some("k")),
+        Some((&client, &c)),
+        &request(Some(3003), Some(3004)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        facts.episode_titles,
+        vec!["Der Test", "The Test", "A Different Test"]
+    );
+}
+
+#[tokio::test]
+async fn tvdb_numbers_never_reach_tmdb() {
+    let tmdb_srv = MockServer::start().await;
+    get_json(
+        &tmdb_srv,
+        "/3/tv/4004",
+        Some("de-DE"),
+        json!({"name": "Serie"}),
+    )
+    .await;
+    // Any season request would be answered; none must arrive.
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path_regex(r"^/3/tv/4004/season/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"episodes": []})))
+        .expect(0)
+        .mount(&tmdb_srv)
+        .await;
+    let tvdb_srv = tvdb_server(4005).await;
+    let client = tvdb(&tvdb_srv);
+    let c = creds();
+    let mut req = request(Some(4004), Some(4005));
+    req.tmdb_numbers = NO_NUMBERS;
+    let facts = episode_facts(&tmdb(&tmdb_srv, Some("k")), Some((&client, &c)), &req)
+        .await
+        .unwrap();
+    assert_eq!(facts.episode_titles, vec!["Der Test", "A Different Test"]);
+    tmdb_srv.verify().await;
+}

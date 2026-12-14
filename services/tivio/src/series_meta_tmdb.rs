@@ -122,6 +122,7 @@ impl Built {
             .map(|e| SeasonEpisode {
                 number: e.number,
                 air_date: e.air_date.clone(),
+                name: None,
             })
             .collect()
     }

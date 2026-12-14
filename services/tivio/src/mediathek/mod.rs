@@ -3,6 +3,7 @@
 
 use std::io::Read;
 
+pub mod facts;
 pub mod filmliste;
 pub mod index;
 pub mod normalize;
