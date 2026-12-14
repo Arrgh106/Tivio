@@ -3556,30 +3556,79 @@ async fn only_root_sets_home_network() {
 // Mediathek source
 // ---------------------------------------------------------------------------
 
-async fn clear_mediathek_and_tmdb_keys(db_url: &str, pool: &PgPool) {
+/// The TMDB keys of the shared test database this test takes away (every
+/// profile's and Root's standard key), as whole rows, so they can be put
+/// back as they were.
+struct SavedTmdbKeys {
+    profiles: Vec<serde_json::Value>,
+    standard: Vec<serde_json::Value>,
+}
+
+async fn delete_mediathek_source(pool: &PgPool) {
     sqlx::query("DELETE FROM tivio.sources WHERE type = 'mediathek'")
-        .execute(pool)
-        .await
-        .unwrap();
-    let admin = common::admin_pool(db_url).await;
-    sqlx::query("DELETE FROM public.provider_credentials WHERE provider = 'tmdb'")
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
-    sqlx::query("DELETE FROM tivio.integration_standard_keys WHERE provider = 'tmdb'")
         .execute(pool)
         .await
         .unwrap();
 }
 
-async fn clear_mediathek_and_tmdb_keys_only(db_url: &str) {
+/// Deletes the Mediathek source and takes away every TMDB key (the hint
+/// only shows without any); returns them for [`restore_tmdb_keys`].
+async fn take_tmdb_keys(db_url: &str, pool: &PgPool) -> SavedTmdbKeys {
+    delete_mediathek_source(pool).await;
     let admin = common::admin_pool(db_url).await;
-    sqlx::query("DELETE FROM public.provider_credentials WHERE provider = 'tmdb'")
+    let profiles: Vec<serde_json::Value> = sqlx::query_scalar(
+        "DELETE FROM public.provider_credentials p WHERE provider = 'tmdb'
+         RETURNING to_jsonb(p)",
+    )
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
+    let standard: Vec<serde_json::Value> = sqlx::query_scalar(
+        "DELETE FROM tivio.integration_standard_keys k WHERE provider = 'tmdb'
+         RETURNING to_jsonb(k)",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    SavedTmdbKeys { profiles, standard }
+}
+
+/// Removes the TMDB key the test gave `user`.
+async fn remove_tmdb_key_of(db_url: &str, user: UserId) {
+    let admin = common::admin_pool(db_url).await;
+    sqlx::query("DELETE FROM public.provider_credentials WHERE provider = 'tmdb' AND user_id = $1")
+        .bind(user)
         .execute(&admin)
         .await
         .unwrap();
     admin.close().await;
+}
+
+/// Puts back what [`take_tmdb_keys`] took.
+async fn restore_tmdb_keys(db_url: &str, pool: &PgPool, saved: SavedTmdbKeys) {
+    let admin = common::admin_pool(db_url).await;
+    for row in saved.profiles {
+        sqlx::query(
+            "INSERT INTO public.provider_credentials
+             SELECT * FROM jsonb_populate_record(NULL::public.provider_credentials, $1)",
+        )
+        .bind(row)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+    admin.close().await;
+    for row in saved.standard {
+        sqlx::query(
+            "INSERT INTO tivio.integration_standard_keys
+             SELECT * FROM jsonb_populate_record(NULL::tivio.integration_standard_keys, $1)",
+        )
+        .bind(row)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
 }
 
 /// One function: only one Mediathek source can exist per database.
@@ -3592,7 +3641,7 @@ async fn mediathek_source_is_managed_by_root() {
     let admin = root_admin(&state.db).await;
     let a = admin.browser();
     let app = app(state.clone());
-    clear_mediathek_and_tmdb_keys(&db_url, &state.db).await;
+    let saved = take_tmdb_keys(&db_url, &state.db).await;
     let (user, _) = common::create_user(&db_url).await;
     let (bea, _) = common::create_user(&db_url).await;
     let u = browser(user);
@@ -3684,7 +3733,7 @@ async fn mediathek_source_is_managed_by_root() {
     common::set_tmdb_key(&db_url, user, 1, "k").await;
     let (_, html) = send(&app, a.get(&source_url)).await;
     assert!(!html.contains("Ohne TMDB-Schlüssel"), "{html}");
-    clear_mediathek_and_tmdb_keys_only(&db_url).await;
+    remove_tmdb_key_of(&db_url, user).await;
     // So does TMDB_API_KEY of the server.
     let mut config = common::config(&db_url, "http://127.0.0.1:9");
     config.tmdb_api_key = Some("server-key".to_owned());
@@ -3775,5 +3824,7 @@ async fn mediathek_source_is_managed_by_root() {
     assert!(audit.iter().any(|(action, _, _)| action == "source.delete"));
     let (_, html) = send(&app, a.get(list)).await;
     assert!(html.contains("data-mediathek-add"), "{html}");
-    clear_mediathek_and_tmdb_keys(&db_url, &state.db).await;
+    delete_mediathek_source(&state.db).await;
+    remove_tmdb_key_of(&db_url, user).await;
+    restore_tmdb_keys(&db_url, &state.db, saved).await;
 }

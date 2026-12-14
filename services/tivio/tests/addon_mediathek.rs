@@ -566,12 +566,19 @@ async fn mediathek_streams_in_the_addon() {
     }
     assert_eq!(list[2]["url"], EIGHT_MILE_HD);
 
-    // Without any TMDB key the Mediathek gives nothing (and no TMDB call).
+    // Without any TMDB key the Mediathek gives nothing (and no TMDB call);
+    // Root's standard key of the shared database is put back after.
     let (user, _) = common::create_user(&url).await;
     assign_mediathek(&pool, user).await;
     let key = addon_key(&pool, profile(user)).await;
+    let central = tivio::integrations::store::tmdb_key(&pool, &KEY)
+        .await
+        .unwrap();
+    set_central_tmdb_key(&pool, None).await;
     let before = tmdb.received_requests().await.unwrap().len();
-    assert!(streams(&app, &key, None).await.is_empty());
+    let list = streams(&app, &key, None).await;
+    set_central_tmdb_key(&pool, central.as_deref()).await;
+    assert!(list.is_empty(), "{list:?}");
     assert_eq!(tmdb.received_requests().await.unwrap().len(), before);
 
     delete_mediathek(&pool).await;
