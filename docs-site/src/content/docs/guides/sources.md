@@ -1,6 +1,6 @@
 ---
 title: Sources
-description: Add Jellyfin, Plex and Xtream servers, manage their accesses, assign them to profiles, and understand internal addresses.
+description: Add Jellyfin, Plex and Xtream servers and the Mediathek of the public broadcasters, manage their accesses, assign them to profiles, and understand internal addresses.
 ---
 
 A **source** is one of your media servers. Tivio supports **Jellyfin**,
@@ -122,13 +122,15 @@ accounts on the home network.
   magazines or regional programmes. If the match is unclear (several films
   with the same title, a remake, several different episodes), there is no
   stream: no stream beats a wrong one.
-- **Set up.** Only Root adds the source, under **Sources → Add source →
-  Mediathek**. There is at most one per installation, and it needs no
+- **Set up.** Only Root adds the source, with the **Add Mediathek** button
+  under **Administration → All sources** (not via **Add source**). There is
+  at most one per installation, and it needs no
   address and no credentials. Adding it creates an access “Mediathek”. Like
   any other access, Root grants it to accounts and assigns it to profiles;
   for further accounts Root adds further Mediathek accesses. Mediathek
   accesses cannot be submitted. The status of the film list (loaded when,
-  number of entries, last error) is shown by the connection test. A new
+  number of entries, last error) is shown in a panel on the source's page;
+  the Mediathek has no connection test. A new
   assignment goes to the end of the profile's order, and Root can reorder it.
 - **Keys.** The match uses TMDB and TVDB, both optional:
 
@@ -162,7 +164,13 @@ accounts on the home network.
   fetch fails. Only this fetch, plus the usual TMDB and TVDB requests, goes
   to the outside; what your household watches is not sent to a Mediathek
   service. Right after a restart the Mediathek delivers nothing until the
-  list is loaded; the other sources are not delayed.
+  list is loaded; the other sources are not delayed. If the first load
+  fails, Tivio tries again after 5, 15 and 30 minutes, then hourly. When you
+  delete the source, Tivio frees the index.
+- **Request status.** The status page of a request does not always count an
+  episode that only the Mediathek has as available; it may still show it as
+  requestable although the stream list has a Mediathek stream. This is on
+  purpose: cautious rather than wrong.
 - **Image and attribution.** The country database is DB-IP Lite
   (CC BY 4.0): IP Geolocation by [DB-IP](https://db-ip.com). It updates with
   the image; see [NOTICE](https://github.com/Arrgh106/Tivio/blob/main/NOTICE).

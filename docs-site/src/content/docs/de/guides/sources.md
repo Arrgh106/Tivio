@@ -1,6 +1,6 @@
 ---
 title: Quellen
-description: Jellyfin-, Plex- und Xtream-Server hinzufügen, ihre Zugänge verwalten, sie Profilen zuweisen und interne Adressen verstehen.
+description: Jellyfin-, Plex- und Xtream-Server sowie die Mediathek der öffentlich-rechtlichen Sender hinzufügen, ihre Zugänge verwalten, sie Profilen zuweisen und interne Adressen verstehen.
 ---
 
 Eine **Quelle** ist einer deiner Medienserver. Tivio unterstützt **Jellyfin**,
@@ -126,13 +126,15 @@ nichts, das Video läuft nicht über Tivio, auch nicht bei Konten im Heimnetz.
   keine Nachrichten, Magazine oder Regionalsendungen. Ist die Zuordnung
   unklar (mehrere Filme mit gleichem Titel, ein Remake, mehrere verschiedene
   Folgen), gibt es keinen Stream: Lieber kein Stream als ein falscher.
-- **Einrichten.** Nur Root legt die Quelle an, unter **Quellen → Quelle
-  hinzufügen → Mediathek**. Es gibt höchstens eine pro Installation, sie
+- **Einrichten.** Nur Root legt die Quelle an, mit der Schaltfläche
+  **Mediathek hinzufügen** unter **Verwaltung → Alle Quellen** (nicht über
+  **Quelle hinzufügen**). Es gibt höchstens eine pro Installation, sie
   braucht weder Adresse noch Zugangsdaten. Beim Anlegen entsteht ein Zugang
   „Mediathek“. Wie jeden anderen Zugang vergibt Root ihn an Konten und weist
   ihn Profilen zu; für weitere Konten legt Root weitere Mediathek-Zugänge an.
   Mediathek-Zugänge lassen sich nicht einreichen. Den Stand der Filmliste
-  (geladen am, Anzahl Einträge, letzter Fehler) zeigt der Verbindungstest.
+  (geladen am, Anzahl Einträge, letzter Fehler) zeigt ein Feld auf der Seite
+  der Quelle; einen Verbindungstest gibt es für die Mediathek nicht.
   Eine neue Zuweisung kommt ans Ende der Reihenfolge des Profils, Root kann
   sie umsortieren.
 - **Schlüssel.** Die Zuordnung nutzt TMDB und TVDB, beide optional:
@@ -168,6 +170,12 @@ nichts, das Video läuft nicht über Tivio, auch nicht bei Konten im Heimnetz.
   Anfragen an TMDB und TVDB; was dein Haushalt sucht, erfährt kein
   Mediathek-Dienst. Direkt nach einem Neustart liefert die Mediathek nichts,
   bis die Liste geladen ist; die anderen Quellen werden nicht verzögert.
+  Scheitert das erste Laden, versucht Tivio es nach 5, 15 und 30 Minuten und
+  dann stündlich erneut. Löschst du die Quelle, gibt Tivio den Index frei.
+- **Stand einer Anfrage.** Die Stand-Seite einer Anfrage zählt eine Folge,
+  die es nur in der Mediathek gibt, nicht immer als verfügbar; sie kann sie
+  weiter als anfragbar zeigen, obwohl die Stream-Liste einen
+  Mediathek-Stream hat. Das ist Absicht: lieber vorsichtig als falsch.
 - **Image und Namensnennung.** Die Länder-Datenbank ist DB-IP Lite
   (CC BY 4.0): IP Geolocation by [DB-IP](https://db-ip.com). Sie wird mit dem
   Image aktualisiert; siehe
