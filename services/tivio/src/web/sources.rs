@@ -104,6 +104,7 @@ pub(super) fn kind_value(kind: SourceType) -> &'static str {
         SourceType::Plex => "plex",
         SourceType::Xtream => "xtream",
         SourceType::M3u => "m3u",
+        SourceType::Mediathek => "mediathek",
     }
 }
 
@@ -746,7 +747,7 @@ impl SourceForm {
                 .admin_key(t)
                 .map_err(invalid)?
                 .map(|admin_key| SourceSecret::JellyfinAdmin { admin_key }),
-            SourceType::Plex | SourceType::Xtream | SourceType::M3u => None,
+            SourceType::Plex | SourceType::Xtream | SourceType::M3u | SourceType::Mediathek => None,
         };
         Ok(db::NewSource {
             kind,
@@ -1105,7 +1106,9 @@ pub async fn update(
                 }
                 None => SecretChange::Keep,
             },
-            SourceType::Plex | SourceType::Xtream | SourceType::M3u => SecretChange::Keep,
+            SourceType::Plex | SourceType::Xtream | SourceType::M3u | SourceType::Mediathek => {
+                SecretChange::Keep
+            }
         };
         Ok((common, secret))
     })();
@@ -1168,7 +1171,8 @@ pub(super) async fn store_source_update(
 }
 
 /// Deletes a source with its audit entry (`source.delete`); the dropped
-/// grants are audited in [`db::delete_source_in`].
+/// grants are audited in [`db::delete_source_in`]. The Mediathek's film
+/// list index is dropped with its source.
 pub(super) async fn store_source_delete(
     state: &AppState,
     actor: &Actor,
@@ -1186,6 +1190,10 @@ pub(super) async fn store_source_delete(
     )
     .await?;
     tx.commit().await?;
+    if source.kind == db::SourceType::Mediathek {
+        // The refresh loop drops the film list index.
+        state.mediathek_index.wake();
+    }
     Ok(())
 }
 
@@ -1363,6 +1371,15 @@ async fn probe(
             other => other,
         },
         SourceType::M3u => Some(Probe::NoCredential),
+        // No server of its own: the state of the film list.
+        SourceType::Mediathek => {
+            let status = state.mediathek_index.status();
+            return if status.loaded_at.is_some() || status.entries > 0 {
+                (true, t.mediathek_list_loaded)
+            } else {
+                (false, t.mediathek_not_loaded)
+            };
+        }
     };
     let outcome = outcome.unwrap_or(Probe::Unreachable);
     tracing::info!(source = %source.id, ?outcome, "Verbindungstest");
@@ -1536,7 +1553,7 @@ pub(super) async fn check_access(
                 None => Invalid(t.test_unreachable),
             }
         }
-        SourceType::M3u => Invalid(t.error_source_kind),
+        SourceType::M3u | SourceType::Mediathek => Invalid(t.error_source_kind),
     }
 }
 

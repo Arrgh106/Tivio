@@ -55,6 +55,16 @@ endorsement by or affiliation with these providers:
   use. The Sonarr mark belongs to its owners.
 IntroDB is shown with a neutral letter badge.
 
+Mediathek source: the film list (the source of the entries and their
+addresses) is the public list of the MediathekView project
+(https://mediathekview.de, https://liste.mediathekview.de), fetched by
+the Tivio service; the content itself stays with the public broadcasters.
+The offline country database in the image is DB-IP Lite Country
+(https://db-ip.com/db/download/ip-to-country-lite), licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/):
+IP Geolocation by DB-IP (https://db-ip.com)
+Die Mediathek-Quelle geht auf eine Idee aus Mediastrm (https://github.com/chrizzz82/mediastrm, MIT, © 2026 Chrizz) zurück.
+
 This distribution includes modified configuration derived from the Supabase
 self-hosted Docker distribution.
 Copyright 2024 Supabase

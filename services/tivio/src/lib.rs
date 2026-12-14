@@ -14,6 +14,7 @@ pub mod config;
 pub mod crypto;
 pub mod db;
 pub(crate) mod flight;
+pub mod geo;
 pub mod gotrue;
 pub mod healthcheck;
 pub mod home;
@@ -24,6 +25,7 @@ pub mod key_check;
 pub mod lists;
 pub mod locale;
 pub mod mdblist;
+pub mod mediathek;
 pub mod movie_meta;
 pub mod net;
 pub mod network_logos;
@@ -85,6 +87,8 @@ pub struct AppState {
     pub jellyfin_index: Arc<JellyfinIndexCache>,
     pub plex_index: Arc<PlexIndexCache>,
     pub xtream_index: Arc<XtreamIndexCache>,
+    /// The film list index of the Mediathek source.
+    pub mediathek_index: Arc<mediathek::index::MediathekIndexCache>,
     pub tmdb: Arc<Tmdb>,
     /// Tivio's own TVDB connection (token and episode lists).
     pub tvdb: Arc<Tvdb>,
@@ -100,6 +104,8 @@ pub struct AppState {
     pub avatar_catalog: Arc<avatars::CatalogCache>,
     /// Home network detection (private, own public IPs, `TIVIO_HOME_NETWORKS`).
     pub home: Arc<home::HomeNet>,
+    /// Country of an address, offline (`TIVIO_GEO_DB`), for geo restrictions.
+    pub geo: Arc<geo::CountryLookup>,
     /// Wakes the index warm-up task (see [`AppState::request_index_warm_up`]).
     pub index_warm_up: Arc<tokio::sync::Notify>,
     /// Protection of the request links (autoplay, lock, rate limit).
@@ -132,6 +138,7 @@ impl AppState {
         let sync_api = SyncClient::new(&config.gateway_url, &config.anon_key);
         let root = Arc::new(RootState::new(config.setup_code_file.clone()));
         let home = Arc::new(home::HomeNet::new(config.home_networks.clone()));
+        let geo = Arc::new(geo::CountryLookup::open(&config.geo_db));
         let tiles = Arc::new(tile_image::Tiles::standard(
             config
                 .tile_cache_dir
@@ -148,6 +155,7 @@ impl AppState {
             jellyfin_index: Arc::default(),
             plex_index: Arc::default(),
             xtream_index: Arc::default(),
+            mediathek_index: Arc::default(),
             tmdb,
             tvdb,
             mdblist,
@@ -156,6 +164,7 @@ impl AppState {
             subtitles: Arc::new(subtitles::Upstream::standard()),
             avatar_catalog: Arc::default(),
             home,
+            geo,
             index_warm_up: Arc::default(),
             requests: Arc::default(),
             network_logos: Arc::new(network_logos::NetworkLogos::standard()),

@@ -27,6 +27,7 @@ use serde_json::{Map, Value, json};
 use crate::AppState;
 use crate::db::ProfileRef;
 use crate::providers::MediaRef;
+use crate::providers::mediathek::Reach;
 use crate::tmdb::{MediaKind, TtlCache};
 use crate::tmdb_discover::{self, TmdbError};
 
@@ -123,7 +124,7 @@ type Shared = Result<Arc<Built>, MetaError>;
 
 static FRESH: Mutex<Option<TtlCache<MetaKey, Shared>>> = Mutex::new(None);
 static LAST_GOOD: Mutex<Option<TtlCache<MetaKey, Arc<Built>>>> = Mutex::new(None);
-static AVAILABLE: Mutex<Option<TtlCache<AvailableKey, bool>>> = Mutex::new(None);
+static AVAILABLE: Mutex<Option<TtlCache<AvailableKey, Reach>>> = Mutex::new(None);
 
 fn with_cache<K: Eq + std::hash::Hash + Clone, V: Clone, R>(
     cache: &Mutex<Option<TtlCache<K, V>>>,
@@ -149,12 +150,22 @@ pub fn expire_fresh(id: &str) {
 // --- meta -------------------------------------------------------------------
 
 /// The `{"meta": …}` answer for a movie (`tt…` or `tmdb:…`) as `profile`
-/// gets it: the shared details with `available` from the profile's sources.
-pub async fn build(state: &AppState, id: &str, profile: ProfileRef) -> Result<Value, MetaError> {
+/// gets it: the shared details with `available` from the profile's sources
+/// (a stream the device at `device` may not play does not count, as in the
+/// stream list).
+pub async fn build(
+    state: &AppState,
+    id: &str,
+    profile: ProfileRef,
+    device: Option<std::net::IpAddr>,
+) -> Result<Value, MetaError> {
     let movie = MovieKey::parse(id).ok_or(MetaError::BadId)?;
     let lang = tmdb_discover::central_language(state).await;
     let built = shared(state, &movie, &lang).await?;
-    let available = available(state, &movie, &built, profile).await;
+    let available = available(state, &movie, &built, profile)
+        .await
+        .playable_from(state, device)
+        .await;
     let mut meta = built.meta.clone();
     meta["meta"]["behaviorHints"]["tivio"]["available"] = json!(available);
     Ok(meta)
@@ -464,8 +475,15 @@ fn trailers(videos: Vec<Video>) -> Vec<Value> {
 /// Whether a source assigned to `profile` returns a stream for the movie
 /// (the same search the stream list uses). Cached per (id, profile) for
 /// [`AVAILABLE_TTL`]; an incomplete answer (a source failed or was too slow,
-/// nothing found) for [`FAILURE_TTL`].
-async fn available(state: &AppState, movie: &MovieKey, built: &Built, profile: ProfileRef) -> bool {
+/// nothing found) for [`FAILURE_TTL`]. Kept as where the streams found may
+/// be played ([`Reach`]): the device decides later, so one cached answer
+/// serves every device of the profile.
+async fn available(
+    state: &AppState,
+    movie: &MovieKey,
+    built: &Built,
+    profile: ProfileRef,
+) -> Reach {
     let cache_key: AvailableKey = (movie.as_id(), profile);
     if let Some(hit) = with_cache(&AVAILABLE, |c| c.get(&cache_key, Instant::now())) {
         return hit;
@@ -476,23 +494,26 @@ async fn available(state: &AppState, movie: &MovieKey, built: &Built, profile: P
     };
     let search =
         crate::addon::search_sources(state, profile, &media, crate::addon::EpisodeMatch::Tvdb);
-    let (found, complete) = match tokio::time::timeout(AVAILABLE_BUDGET, search).await {
-        Ok(Ok(search)) => (search.found(), search.all_answered),
+    let (reach, complete) = match tokio::time::timeout(AVAILABLE_BUDGET, search).await {
+        Ok(Ok(search)) => (
+            Reach::of(search.hits.iter().map(|(_, candidates)| candidates)),
+            search.all_answered,
+        ),
         Ok(Err(_)) => {
             tracing::warn!(error = "database", "Film-Meta: Quellen nicht ladbar");
-            (false, false)
+            (Reach::default(), false)
         }
-        Err(_) => (false, false),
+        Err(_) => (Reach::default(), false),
     };
-    let ttl = if found || complete {
+    let ttl = if reach.found() || complete {
         AVAILABLE_TTL
     } else {
         FAILURE_TTL
     };
     with_cache(&AVAILABLE, |c| {
-        c.insert(cache_key, found, ttl, Instant::now())
+        c.insert(cache_key, reach.clone(), ttl, Instant::now())
     });
-    found
+    reach
 }
 
 #[cfg(test)]

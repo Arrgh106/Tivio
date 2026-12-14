@@ -282,6 +282,7 @@ pub(super) fn kind_label(kind: SourceType) -> &'static str {
         SourceType::Plex => "Plex",
         SourceType::Xtream => "Xtream",
         SourceType::M3u => "M3U",
+        SourceType::Mediathek => "Mediathek",
     }
 }
 

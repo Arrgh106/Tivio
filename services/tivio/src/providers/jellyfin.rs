@@ -337,6 +337,9 @@ impl Jellyfin {
                         .and_then(|p| p.rsplit(['/', '\\']).next())
                         .filter(|f| !f.is_empty())
                         .map(str::to_string),
+                    channel: None,
+                    notes: Vec::new(),
+                    geo: None,
                 }
             })
             .collect()

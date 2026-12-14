@@ -35,6 +35,10 @@ uuid = { version = "1", features = ["v4", "serde"] }
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 flate2 = "1.1.11"
+# static: the runtime image (distroless cc) has no liblzma.so.
+liblzma = { version = "0.4.9", default-features = false, features = ["static"] }
+unicode-normalization = "0.1.26"
+maxminddb = "0.34.0"
 
 [dev-dependencies]
 http-body-util = "0.1"

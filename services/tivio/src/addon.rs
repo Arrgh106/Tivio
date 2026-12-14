@@ -54,6 +54,7 @@ use crate::db::{AccessCredential, Assignment, ProfileRef, Source, SourceType};
 use crate::net::{self, NetPolicy};
 use crate::providers::index_cache::Warmth;
 use crate::providers::jellyfin::Jellyfin;
+use crate::providers::mediathek::Mediathek;
 use crate::providers::plex::Plex;
 use crate::providers::xtream::Xtream;
 use crate::providers::{ById, MediaRef, StreamCandidate, StreamProvider, label};
@@ -398,7 +399,10 @@ async fn serve_meta(state: &AppState) -> bool {
 async fn meta(
     State(state): State<AppState>,
     Path((key, kind, id)): Path<(String, String, String)>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
 ) -> Response {
+    let peer = connect.map(|Extension(ConnectInfo(peer))| peer);
     if !serve_meta(&state).await {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -429,9 +433,11 @@ async fn meta(
         Some(series) => crate::series_meta::build(&state, series, profile)
             .await
             .map_err(|e| e.to_string()),
-        None => crate::movie_meta::build(&state, id, profile)
-            .await
-            .map_err(|e| e.to_string()),
+        None => {
+            crate::movie_meta::build(&state, id, profile, device_address(&state, &headers, peer))
+                .await
+                .map_err(|e| e.to_string())
+        }
     };
     match built {
         Ok(meta) => Json(meta).into_response(),
@@ -445,8 +451,10 @@ async fn meta(
 async fn stream(
     State(state): State<AppState>,
     Path((key, kind, id)): Path<(String, String, String)>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
 ) -> Json<Value> {
+    let peer = connect.map(|Extension(ConnectInfo(peer))| peer);
     let page = id.strip_suffix(".json").and_then(|id| {
         let wanted = match crate::series_meta_tmdb::parse_video_id(id) {
             Some((series, episode)) if kind == "series" => Wanted::TmdbEpisode(series, episode),
@@ -455,10 +463,22 @@ async fn stream(
         Some((format!("{kind}/{id}"), wanted))
     });
     let streams = match page {
-        Some((title, wanted)) => streams_for_key(&state, &key, &title, wanted, &headers).await,
+        Some((title, wanted)) => {
+            streams_for_key(&state, &key, &title, wanted, (&headers, peer)).await
+        }
         None => Vec::new(),
     };
     Json(json!({ "streams": streams }))
+}
+
+/// The device behind an add-on request from `peer` (through
+/// `TIVIO_PROXY_HOPS` proxies); `None` without a peer address.
+pub(crate) fn device_address(
+    state: &AppState,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> Option<IpAddr> {
+    peer.and_then(|p| session::device_ip(headers, p, state.config.proxy_hops))
 }
 
 /// What a stream request names.
@@ -542,13 +562,15 @@ fn digits(s: &str) -> Option<u64> {
 /// has the title, a profile that may request also gets the request or status
 /// entries ([`request_entries`]). An episode of TMDB's list is resolved only
 /// for a valid key; by TMDB's numbers it gets no request entries (Sonarr
-/// counts like TVDB).
+/// counts like TVDB). `peer` is the address the request came from: streams
+/// with a geo restriction (the Mediathek's) the device may not play are
+/// dropped before anything counts as found.
 async fn streams_for_key(
     state: &AppState,
     key: &str,
     title: &str,
     wanted: Wanted,
-    headers: &HeaderMap,
+    (headers, peer): (&HeaderMap, Option<SocketAddr>),
 ) -> Vec<Value> {
     let KeyProfile {
         profile,
@@ -573,12 +595,12 @@ async fn streams_for_key(
     let media = &media;
     // TMDB's numbers are no aired numbers: no TVDB lookup by them.
     let episodes = if by_tmdb_numbers {
-        EpisodeMatch::Numbers
+        EpisodeMatch::TmdbNumbers
     } else {
         EpisodeMatch::Tvdb
     };
-    let keep = |a: &Assignment| libraries || a.source.kind == SourceType::Xtream;
-    let search = match search_sources_in(state, profile, media, episodes, keep).await {
+    let keep = |a: &Assignment| libraries || counts_by_tmdb(a);
+    let mut search = match search_sources_in(state, profile, media, episodes, keep).await {
         Ok(search) => search,
         Err(_) => {
             tracing::warn!(error = "database", "Add-on: Quellen nicht ladbar");
@@ -598,6 +620,9 @@ async fn streams_for_key(
             shown: None,
         }),
     };
+    search
+        .drop_blocked(state, device_address(state, headers, peer))
+        .await;
     let nothing_found = search.all_answered && !search.found();
     // Assignments come in profile order; within a source, best quality first.
     let mut streams: Vec<Value> = search
@@ -803,6 +828,18 @@ impl SourceSearch {
         })
     }
 
+    /// Drops the streams the device at `device` may not play (geo
+    /// restrictions, see [`crate::providers::mediathek::drop_blocked`]);
+    /// called before anything counts as found, wherever a device asks.
+    pub async fn drop_blocked(&mut self, state: &AppState, device: Option<IpAddr>) {
+        crate::providers::mediathek::drop_blocked(
+            state,
+            device,
+            self.hits.iter_mut().map(|(_, candidates)| candidates),
+        )
+        .await;
+    }
+
     /// Whether some source has the title.
     pub fn found(&self) -> bool {
         self.hits
@@ -839,6 +876,9 @@ pub(crate) enum EpisodeMatch {
     /// Jellyfin and Plex by TVDB id where it can be resolved
     /// ([`with_tvdb_ids`]), else by numbers (stream lists).
     Tvdb,
+    /// By numbers that are TMDB's (an episode of TMDB's list): as
+    /// [`EpisodeMatch::Numbers`], and the Mediathek may ask TMDB by them.
+    TmdbNumbers,
 }
 
 /// Asks every source assigned to `profile` for `media` at once (with the
@@ -879,12 +919,22 @@ async fn search_sources_in(
         .await;
     let (mut aired, mut shown) = (None, None);
     let answers = if matches!(media, MediaRef::Episode { by_id: Some(_), .. }) {
-        // Resolved once (TVDB, episode order, TMDB); every source waits for
-        // it and gets the episode in its own counting.
+        // Resolved once (TVDB, episode order, Xtream's TMDB mapping); every
+        // source waits for it and gets the episode in its own counting. The
+        // Mediathek's TMDB mapping follows on top of it, awaited by the
+        // Mediathek alone: the other sources never wait for it.
         let resolved = resolve_by_id(state, &assignments, &tmdb, media).shared();
+        let for_mediathek = with_tmdb_mapping(state, &tmdb, resolved.clone()).shared();
         let answers = join_all(assignments.iter().map(|a| {
             let resolved = resolved.clone();
-            lookup(state, a, &tmdb, async move { resolved.await.for_source(a) })
+            let for_mediathek = for_mediathek.clone();
+            lookup(state, a, &tmdb, async move {
+                if a.source.kind == SourceType::Mediathek {
+                    for_mediathek.await.for_source(a)
+                } else {
+                    resolved.await.for_source(a)
+                }
+            })
         }))
         .await;
         let resolved = resolved.await;
@@ -895,12 +945,21 @@ async fn search_sources_in(
         let enriched = with_tvdb_ids(state, &assignments, &tmdb, media).shared();
         join_all(assignments.iter().map(|a| {
             let enriched = enriched.clone();
-            let by_tvdb = episodes == EpisodeMatch::Tvdb && matches_by_tvdb(a);
+            let by_tvdb = episodes == EpisodeMatch::Tvdb && wants_tvdb_ids(state, a);
+            // Only numbers that are TMDB's may reach TMDB (the Mediathek's
+            // episode names); any other request it gets by TVDB id only.
+            let tvdb_only =
+                a.source.kind == SourceType::Mediathek && episodes != EpisodeMatch::TmdbNumbers;
             lookup(state, a, &tmdb, async move {
-                if by_tvdb {
+                let media = if by_tvdb {
                     enriched.await
                 } else {
                     media.clone()
+                };
+                if tvdb_only {
+                    crate::providers::mediathek::by_tvdb_id_only(media)
+                } else {
+                    media
                 }
             })
         }))
@@ -926,8 +985,8 @@ async fn search_sources_in(
 }
 
 /// `media` with the TVDB ids of its series and episode (aired order, see
-/// [`tvdb_match::lookup`]) when it is an episode, some source matches
-/// episodes by TVDB (Jellyfin, Plex) and Tivio's TVDB access is stored and
+/// [`tvdb_match::lookup`]) when it is an episode, some source wants them
+/// ([`wants_tvdb_ids`]) and Tivio's TVDB access is stored and
 /// readable; else, and for every failure, `media` unchanged (the sources
 /// match by numbers). Waits for TVDB [`TVDB_LOOKUP_BUDGET`] at most.
 async fn with_tvdb_ids(
@@ -946,7 +1005,7 @@ async fn with_tvdb_ids(
     else {
         return media.clone();
     };
-    if !assignments.iter().any(matches_by_tvdb) {
+    if !assignments.iter().any(|a| wants_tvdb_ids(state, a)) {
         return media.clone();
     }
     let Some(creds) = tvdb_credentials(state).await else {
@@ -991,6 +1050,7 @@ async fn with_tvdb_ids(
 
 /// What a search knows of a request by fixed id ([`ById`]) for each of its
 /// sources ([`resolve_by_id`]).
+#[derive(Clone)]
 struct ByIdLookup {
     /// The request with the series' TVDB id and the episode's aired-order
     /// data (Step A's fields), numbers still 0.
@@ -1000,6 +1060,9 @@ struct ByIdLookup {
     library: HashMap<uuid::Uuid, SourceNumbers>,
     /// Xtream's numbers: TMDB's, else the aired ones.
     xtream: Option<(u32, u32)>,
+    /// `xtream` holds TMDB's numbers (the request's own or mapped), not the
+    /// aired ones: only then the Mediathek asks TMDB by them.
+    xtream_is_tmdb: bool,
     /// The TMDB id of the series (looked up for Xtream only).
     tmdb_series: Option<u64>,
     /// The series' IMDb id and the episode's aired numbers (request entries).
@@ -1007,8 +1070,31 @@ struct ByIdLookup {
     /// The episode's numbers in the order the series is shown in (the
     /// labels of the request entries).
     shown: Option<(u32, u32)>,
+    /// What the TMDB mapping needs when it was left out (no Xtream): the
+    /// Mediathek's own step ([`with_tmdb_mapping`]).
+    unmapped: Option<Arc<MappingInput>>,
 }
 
+/// What [`tmdb_mapping`] works from: what [`by_id_numbers`] found.
+struct MappingInput {
+    creds: Credentials,
+    series: u64,
+    wanted: u64,
+    /// TVDB's aired list and the wanted episode in it.
+    aired: Option<Vec<crate::tvdb::Episode>>,
+    found: Option<crate::tvdb::Episode>,
+    /// The series' IMDb id, and whether it was looked up already.
+    imdb: Option<String>,
+    imdb_asked: bool,
+    /// The request's TMDB series, and with its numbers (`<series>:tmdb:…`).
+    request_tmdb: Option<u64>,
+    tmdb_numbers: Option<(u64, (u32, u32))>,
+    /// The end of the single steps, and of the whole resolution.
+    steps_until: Instant,
+    until: Instant,
+}
+
+#[derive(Clone)]
 struct SourceNumbers {
     at: Option<(u32, u32)>,
     series_ids: Option<Arc<[u64]>>,
@@ -1023,9 +1109,11 @@ impl ByIdLookup {
             base: media.clone(),
             library: HashMap::new(),
             xtream: None,
+            xtream_is_tmdb: false,
             tmdb_series: None,
             aired: None,
             shown: None,
+            unmapped: None,
         }
     }
 
@@ -1040,6 +1128,14 @@ impl ByIdLookup {
                     (n.at, n.series_ids.clone(), None, n.own_order)
                 }),
             SourceType::Xtream => (self.xtream, None, self.tmdb_series, false),
+            // The Mediathek asks TMDB by TMDB's numbers only, never by the
+            // aired ones (then it goes by the TVDB id alone).
+            SourceType::Mediathek => (
+                self.xtream.filter(|_| self.xtream_is_tmdb),
+                None,
+                self.tmdb_series,
+                false,
+            ),
             SourceType::M3u => (None, None, None, false),
         };
         let mut media = self.base.clone();
@@ -1095,7 +1191,7 @@ async fn resolve_by_id(
         tmdb,
         &creds,
         media,
-        deadline - BY_ID_MARGIN,
+        (deadline - BY_ID_MARGIN, deadline),
     );
     let resolved = tokio::time::timeout_at(deadline.into(), steps)
         .await
@@ -1106,14 +1202,17 @@ async fn resolve_by_id(
     Arc::new(resolved)
 }
 
-/// The steps of [`resolve_by_id`], each ending by `deadline`.
+/// The steps of [`resolve_by_id`], each ending by `deadline` (the whole
+/// resolution by `until`). Xtream's TMDB mapping is part of it only with an
+/// Xtream source; else what it needs is kept for the Mediathek
+/// ([`with_tmdb_mapping`]).
 async fn by_id_numbers(
     state: &AppState,
     assignments: &[Assignment],
     tmdb: &ScopedTmdb,
     creds: &Credentials,
     media: &MediaRef,
-    deadline: Instant,
+    (deadline, until): (Instant, Instant),
 ) -> ByIdLookup {
     use crate::series_order::{self, Order};
     let mut out = ByIdLookup::unresolved(media);
@@ -1219,6 +1318,7 @@ async fn by_id_numbers(
         .any(|a| a.source.kind == SourceType::Xtream);
     // The series' IMDb id: the request's, else TVDB's (request entries of
     // the aired numbers, Xtream's TMDB mapping).
+    let imdb_asked = imdb.is_some() || found.is_some() || has_xtream;
     let imdb = match imdb {
         Some(imdb) => Some(imdb.clone()),
         None if found.is_some() || has_xtream => state
@@ -1241,10 +1341,103 @@ async fn by_id_numbers(
             .and_then(|l| l.iter().find(|e| e.id == wanted))
             .map(|e| (e.season, e.number));
     }
-    if let (true, Some((t, numbers))) = (has_xtream, tmdb_numbers) {
+    let input = MappingInput {
+        creds: creds.clone(),
+        series,
+        wanted,
+        found: found.cloned(),
+        aired,
+        imdb,
+        imdb_asked,
+        request_tmdb: *request_tmdb,
+        tmdb_numbers,
+        steps_until: deadline,
+        until,
+    };
+    if has_xtream {
+        tmdb_mapping(state, tmdb, &input, &mut out).await;
+    } else {
+        out.unmapped = Some(Arc::new(input));
+    }
+    out
+}
+
+/// `resolved` with the TMDB mapping ([`tmdb_mapping`]) the Mediathek asks
+/// TMDB by, when it was left out (no Xtream source) and a loaded Mediathek
+/// is assigned; within the same time limit as `resolved`
+/// ([`TVDB_LOOKUP_BUDGET`]), past it `resolved` as it is. Only the
+/// Mediathek waits for this.
+async fn with_tmdb_mapping(
+    state: &AppState,
+    tmdb: &ScopedTmdb,
+    resolved: impl Future<Output = Arc<ByIdLookup>>,
+) -> Arc<ByIdLookup> {
+    let resolved = resolved.await;
+    let Some(input) = resolved.unmapped.clone() else {
+        return resolved;
+    };
+    if state.mediathek_index.current().is_none() {
+        return resolved;
+    }
+    let mut out = (*resolved).clone();
+    let steps = async {
+        tmdb_mapping(state, tmdb, &input, &mut out).await;
+        out
+    };
+    match tokio::time::timeout_at(input.until.into(), steps).await {
+        Ok(out) => Arc::new(out),
+        Err(_) => {
+            tracing::debug!("Folgen-Kennung: TMDB-Zuordnung zu langsam");
+            resolved
+        }
+    }
+}
+
+/// The episode's TMDB numbers for Xtream and the Mediathek: the request's
+/// own (`<series>:tmdb:…`), else mapped by air date
+/// ([`crate::tmdb_episode_map`]), else the aired ones (Xtream only).
+async fn tmdb_mapping(
+    state: &AppState,
+    tmdb: &ScopedTmdb,
+    input: &MappingInput,
+    out: &mut ByIdLookup,
+) {
+    use crate::series_order::Order;
+    let MappingInput {
+        creds,
+        series,
+        wanted,
+        aired,
+        found,
+        request_tmdb,
+        tmdb_numbers,
+        steps_until: deadline,
+        ..
+    } = input;
+    let (series, wanted, deadline) = (*series, *wanted, *deadline);
+    let imdb = match (&input.imdb, input.imdb_asked) {
+        (Some(imdb), _) => Some(imdb.clone()),
+        (None, true) => None,
+        (None, false) => state
+            .tvdb
+            .series_info(creds, series, "eng", deadline)
+            .await
+            .ok()
+            .and_then(|info| info.imdb),
+    };
+    let found = found.as_ref();
+    let list = |order: Order| async move {
+        state
+            .tvdb
+            .series_episodes(creds, series, order.as_tvdb(), "eng", deadline)
+            .await
+            .ok()
+    };
+    if let Some((t, numbers)) = *tmdb_numbers {
         out.tmdb_series = Some(t);
         out.xtream = Some(numbers);
-    } else if let (true, Some(aired)) = (has_xtream, aired.as_deref()) {
+        out.xtream_is_tmdb = true;
+    } else if let Some(aired) = aired.as_deref() {
         // A record of another order only (DVD, absolute) maps by its own
         // air date there.
         let own = match found {
@@ -1289,13 +1482,13 @@ async fn by_id_numbers(
         out.tmdb_series = tmdb_series.ok().flatten();
         // The aired numbers only without TMDB to compare, and only for an
         // aired-order episode; an unclear match or a failure gives none.
+        out.xtream_is_tmdb = matches!(mapping, Mapping::Mapped(_));
         out.xtream = match mapping {
             Mapping::Mapped(numbers) => Some(numbers),
             Mapping::NoMapping => found.map(|e| (e.season, e.number)),
             Mapping::Unclear | Mapping::Failed => None,
         };
     }
-    out
 }
 
 /// The ids of the episodes of `a` and `b`, sorted, each once.
@@ -1309,6 +1502,25 @@ fn sorted_ids(a: &[crate::tvdb::Episode], b: &[crate::tvdb::Episode]) -> Arc<[u6
 /// Whether the source of `a` prefers an episode's TVDB id over its numbers.
 fn matches_by_tvdb(a: &Assignment) -> bool {
     matches!(a.source.kind, SourceType::Jellyfin | SourceType::Plex)
+}
+
+/// Whether the source of `a` gets the request's TVDB ids looked up by its
+/// numbers ([`with_tvdb_ids`]): Jellyfin and Plex, and the Mediathek while
+/// its film list is loaded (episode names from TVDB).
+fn wants_tvdb_ids(state: &AppState, a: &Assignment) -> bool {
+    matches_by_tvdb(a) || mediathek_ready(state, a)
+}
+
+/// Whether `a` is the Mediathek with its film list loaded (a cold one
+/// answers at once, so nothing is looked up for it).
+fn mediathek_ready(state: &AppState, a: &Assignment) -> bool {
+    a.source.kind == SourceType::Mediathek && state.mediathek_index.current().is_some()
+}
+
+/// Whether the source of `a` counts episodes by TMDB's numbers (Xtream) or
+/// asks TMDB by them (the Mediathek's episode names).
+fn counts_by_tmdb(a: &Assignment) -> bool {
+    matches!(a.source.kind, SourceType::Xtream | SourceType::Mediathek)
 }
 
 /// Tivio's TVDB access from [`tivio_keys`]: `None` when the API key is not
@@ -1412,12 +1624,23 @@ async fn lookup(
     match tokio::time::timeout(limit, streams).await {
         Ok(Ok(mut candidates)) => {
             // Stable; `Reverse(None)` sorts after every `Reverse(Some(_))`.
-            candidates.sort_by_key(|c| std::cmp::Reverse(c.height));
+            // The Mediathek keeps its own order (the normal cut first).
+            if a.source.kind != SourceType::Mediathek {
+                candidates.sort_by_key(|c| std::cmp::Reverse(c.height));
+            }
             SourceAnswer::Streams(candidates)
         }
         Ok(Err(_)) => {
             tracing::warn!(%source_id, error = "provider", "Add-on: Quelle übersprungen");
             SourceAnswer::Failed
+        }
+        // The Mediathek only ever finds what TMDB/TVDB confirm in time
+        // ([`crate::providers::mediathek::LOOKUP_BUDGET`]): too slow is
+        // "nothing found", never "no answer" (that would hide the request
+        // entries and another source's hit).
+        Err(_) if a.source.kind == SourceType::Mediathek => {
+            tracing::debug!(%source_id, "Add-on: Mediathek zu langsam, nichts gefunden");
+            SourceAnswer::Streams(Vec::new())
         }
         Err(_) => {
             tracing::warn!(%source_id, error = "timeout", "Add-on: Quelle übersprungen");
@@ -1466,6 +1689,14 @@ pub(crate) fn provider_for(
     a: &Assignment,
     tmdb: ScopedTmdb,
 ) -> Result<Option<Box<dyn StreamProvider>>, &'static str> {
+    // Before credential parsing and URL checks: no credential, and the
+    // film list is no address of the source.
+    if a.source.kind == SourceType::Mediathek {
+        return Ok(Some(Box::new(Mediathek {
+            state: state.clone(),
+            tmdb,
+        })));
+    }
     let credential =
         AccessCredential::parse(a.source.kind, &a.credential.0).map_err(|_| "credential")?;
     let public: Url = a.source.public_url.parse().map_err(|_| "url")?;
@@ -1499,6 +1730,8 @@ pub(crate) fn provider_for(
             cache: state.xtream_index.clone(),
             policy,
         }),
+        // Handled before the credential is parsed.
+        AccessCredential::Mediathek => return Ok(None),
     }))
 }
 

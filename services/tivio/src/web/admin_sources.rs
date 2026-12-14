@@ -47,11 +47,13 @@ use crate::i18n::{Lang, Texts};
 const SUBMISSIONS_PATH: &str = "/manage/verwaltung/einreichungen";
 const SOURCES_PATH: &str = "/manage/verwaltung/quellen";
 const NEW_ROOT_SOURCE_PATH: &str = "/manage/verwaltung/quellen/neu";
+const MEDIATHEK_PATH: &str = "/manage/verwaltung/quellen/mediathek";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(SUBMISSIONS_PATH, get(submissions))
         .route(NEW_ROOT_SOURCE_PATH, get(new_root_form).post(create_root))
+        .route(MEDIATHEK_PATH, post(create_mediathek))
         .route("/manage/verwaltung/quellen/{id}", get(page).post(update))
         .route("/manage/verwaltung/quellen/{id}/annehmen", post(accept))
         .route("/manage/verwaltung/quellen/{id}/ablehnen", post(reject))
@@ -370,6 +372,43 @@ struct AccountOption {
     text: String,
 }
 
+/// The Mediathek's card: the state of the film list instead of address and
+/// connection test.
+struct MediathekView {
+    /// "Filmliste vom …, N Einträge", or that it is not loaded yet.
+    text: String,
+    loaded: bool,
+    /// Why the last refresh failed (the index sanitizes it).
+    error: Option<String>,
+    /// No TMDB key anywhere: the Mediathek then finds no movies.
+    no_tmdb: bool,
+}
+
+async fn mediathek_view(state: &AppState, t: &'static Texts) -> Result<MediathekView, db::Error> {
+    let status = state.mediathek_index.status();
+    let loaded = status.loaded_at.is_some() || status.entries > 0;
+    let text = match (&status.list_created, loaded) {
+        (_, false) => t.mediathek_not_loaded.to_owned(),
+        (Some(created), true) => format!(
+            "{} {created}, {} {}",
+            t.mediathek_list_from, status.entries, t.mediathek_entries
+        ),
+        (None, true) => format!(
+            "{}, {} {}",
+            t.mediathek_list_loaded, status.entries, t.mediathek_entries
+        ),
+    };
+    // `TMDB_API_KEY`, else Root's standard key or any profile's key.
+    let no_tmdb = state.config.tmdb_api_key.is_none()
+        && !db::any_tmdb_key(&state.db, &state.config.secret_key).await?;
+    Ok(MediathekView {
+        text,
+        loaded,
+        error: status.last_error,
+        no_tmdb,
+    })
+}
+
 #[derive(Template)]
 #[template(path = "admin_source.html")]
 struct SourceTemplate<'a> {
@@ -399,6 +438,8 @@ struct SourceTemplate<'a> {
     /// network playback; never the IPs themselves).
     own_ips_unknown: bool,
     label_max: usize,
+    /// The Mediathek has a status card and no address or credentials.
+    mediathek: Option<MediathekView>,
 }
 
 /// What the page shows besides the stored state.
@@ -477,6 +518,14 @@ async fn source_page(
         })
         .collect();
     let rights = Rights::of(actor, source);
+    let mediathek = if source.kind == SourceType::Mediathek {
+        match mediathek_view(state, t).await {
+            Ok(view) => Some(view),
+            Err(e) => return internal(lang, e),
+        }
+    } else {
+        None
+    };
     // The admin key lists Jellyfin users only at the admin's own sources.
     let (jellyfin_users, jellyfin_error) = if source.kind == SourceType::Jellyfin && rights.owner {
         match sources::jellyfin_users(state, t, actor, source).await {
@@ -508,6 +557,7 @@ async fn source_page(
         home_playback: owner.root.then_some(source.home_url.is_some()),
         own_ips_unknown: !state.home.own_ips_known(),
         label_max: db::ACCESS_LABEL_MAX_CHARS,
+        mediathek,
     });
     (
         view.status,
@@ -530,6 +580,26 @@ pub async fn page(
     source_page(&state, lang, &root, &source, PageView::of(&source)).await
 }
 
+/// The Mediathek has a fixed address and no credentials: the page with an
+/// error, `422`, instead of a refusal of the db layer. `None` for every
+/// other source.
+async fn mediathek_fixed(
+    state: &AppState,
+    lang: Lang,
+    root: &Root,
+    source: &Source,
+) -> Option<Response> {
+    if source.kind != SourceType::Mediathek {
+        return None;
+    }
+    let view = PageView::failed(
+        source,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        lang.texts().mediathek_fixed,
+    );
+    Some(source_page(state, lang, root, source, view).await)
+}
+
 /// Name and addresses; the status stays (Root's edits never change it). The
 /// internal address and the admin key only for Root's own sources; at
 /// account sources the internal address and the admin key stay.
@@ -542,6 +612,9 @@ pub async fn update(
 ) -> Response {
     let t = lang.texts();
     let actor = &root.actor;
+    if let Some(response) = mediathek_fixed(&state, lang, &root, &source).await {
+        return response;
+    }
     let root_source = match owner_of(&state, actor, &source).await {
         Ok(owner) => owner.root,
         Err(e) => return refused(lang, e),
@@ -711,6 +784,19 @@ pub async fn create_access(
             return source_page(&state, lang, &root, &source, refuse(message)).await;
         }
     };
+    // The Mediathek takes a label only: no server to check, no credentials.
+    if source.kind == SourceType::Mediathek {
+        return match db::create_mediathek_access(&state.db, &state.config.secret_key, actor, &label)
+            .await
+        {
+            Ok(_) => see_other(&source_path(source.id)),
+            Err(db::Error::Invalid(_)) => {
+                let view = refuse(t.error_access_label_taken);
+                source_page(&state, lang, &root, &source, view).await
+            }
+            Err(e) => refused(lang, e),
+        };
+    }
     // A taken label is refused before the server is asked.
     match db::list_accesses(&state.db, actor, source.id).await {
         Ok(pool) if pool.iter().any(|a| a.label == label) => {
@@ -754,6 +840,9 @@ pub async fn overwrite_access(
     Form(form): Form<AccessForm>,
 ) -> Response {
     let actor = &root.actor;
+    if let Some(response) = mediathek_fixed(&state, lang, &root, &source).await {
+        return response;
+    }
     let view = match access_of(&state, actor, &source, access).await {
         Ok(Some(view)) => view,
         Ok(None) => return not_found(),
@@ -1118,6 +1207,24 @@ pub async fn create_root(
     };
     match sources::store_new_source(&state, &root.actor, None, new).await {
         Ok(id) => see_other(&source_path(id)),
+        Err(e) => refused(lang, e),
+    }
+}
+
+/// Adds the Mediathek source (Root only; there is one per installation) and
+/// wakes the refresh loop to load the film list. Already there: back to the
+/// list.
+pub async fn create_mediathek(
+    State(state): State<AppState>,
+    lang: Lang,
+    Admin(root): Admin,
+) -> Response {
+    match db::create_mediathek_source(&state.db, &state.config.secret_key, &root.actor).await {
+        Ok(source) => {
+            state.mediathek_index.wake();
+            see_other(&source_path(source.id))
+        }
+        Err(db::Error::Invalid(_)) => see_other(SOURCES_PATH),
         Err(e) => refused(lang, e),
     }
 }

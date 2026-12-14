@@ -10,10 +10,12 @@
     </div>
     <p class="page-subtitle">{{ t.source_owner }}: <a href="{{ owner_href }}" class="text-link">{{ owner }}</a></p>
   </div>
+  {% if mediathek.is_none() %}
   <div class="flex flex-col items-start gap-2 sm:items-end">
     <button type="button" class="btn h-10 px-4" hx-post="/manage/verwaltung/quellen/{{ id }}/test" hx-target="#test-result" hx-swap="innerHTML" hx-disabled-elt="this">{{ t.test_connection }}</button>
     <p id="test-result" class="min-h-5 sm:text-right" aria-live="polite"></p>
   </div>
+  {% endif %}
 </div>
 
 {% if let Some(error) = error %}
@@ -45,6 +47,17 @@
   </div>
   {% endif %}
 </div>
+{% if let Some(m) = mediathek %}
+<div class="panel mt-3" data-mediathek-status="{% if m.loaded %}loaded{% else %}empty{% endif %}">
+  <p class="text-sm font-semibold">{{ m.text }}</p>
+  {% if let Some(error) = m.error %}
+  <p class="mt-1 text-sm text-muted" data-mediathek-error>{{ t.mediathek_last_error }}: {{ error }}</p>
+  {% endif %}
+  {% if m.no_tmdb %}
+  <p class="alert-warning mt-3" data-mediathek-no-tmdb>{{ t.mediathek_no_tmdb }}</p>
+  {% endif %}
+</div>
+{% endif %}
 {% if let Some(on) = home_playback %}
 <div class="panel mt-3" data-home-playback="{% if on %}on{% else %}off{% endif %}">
   {% if on %}
@@ -114,7 +127,9 @@
         <button type="submit" class="btn">{{ t.access_grant }}</button>
       </form>
       {% endif %}
+      {% if mediathek.is_none() %}
       <button type="button" class="btn" popovertarget="access-edit-{{ a.item.id }}">{{ t.access_overwrite }}</button>
+      {% endif %}
       {% endif %}
       {% if rights.owner %}
       <button type="button" class="btn btn-danger" popovertarget="access-delete-{{ a.item.id }}">{{ t.access_delete }}</button>
@@ -133,6 +148,7 @@
       </form>
     </div>
     {% endif %}
+    {% if mediathek.is_none() %}
     <div id="access-edit-{{ a.item.id }}" popover class="dialog">
       <h3 class="dialog-title">{{ t.access_overwrite_heading }}</h3>
       <p class="mt-2 text-sm text-muted"><strong class="text-fg">{{ a.item.label }}</strong> · {{ t.access_overwrite_hint }}</p>
@@ -145,6 +161,7 @@
         </div>
       </form>
     </div>
+    {% endif %}
     {% endif %}
 
     {% if rights.owner %}
@@ -173,7 +190,11 @@
       <input id="new-label" name="label" type="text" required maxlength="{{ label_max }}" autocomplete="off" class="field-input">
       <p class="field-hint">{{ t.access_label_hint }}</p>
     </div>
+    {% if mediathek.is_some() %}
+    <p class="text-[0.8125rem] text-muted">{{ t.mediathek_access_hint }}</p>
+    {% else %}
     {% call access::credential_fields(t, "new", kind, jellyfin_users) %}
+    {% endif %}
     <div class="flex justify-end gap-2 pt-2">
       <button type="button" class="btn" popovertarget="access-new" popovertargetaction="hide">{{ t.cancel }}</button>
       <button type="submit" class="btn-primary">{{ t.create }}</button>
@@ -182,6 +203,7 @@
 </div>
 {% endif %}
 
+{% if mediathek.is_none() %}
 <h2 class="section-label mt-10">{{ t.section_settings }}</h2>
 <p class="mt-1 text-xs text-muted">{{ t.admin_source_subtitle }}</p>
 <form method="post" action="/manage/verwaltung/quellen/{{ id }}" class="panel mt-3 space-y-5" autocomplete="off">
@@ -223,6 +245,7 @@
     <button type="submit" class="btn-primary">{{ t.save }}</button>
   </div>
 </form>
+{% endif %}
 
 <h2 class="section-label mt-10">{{ t.source_delete_heading }}</h2>
 <div class="panel mt-3 flex flex-wrap items-center justify-between gap-4">

@@ -3,6 +3,7 @@
 
 pub mod index_cache;
 pub mod jellyfin;
+pub mod mediathek;
 pub mod plex;
 pub mod xtream;
 
@@ -144,6 +145,15 @@ pub struct StreamCandidate {
     pub languages: Vec<String>,
     pub size_bytes: Option<u64>,
     pub filename: Option<String>,
+    /// The broadcaster within the source (the Mediathek's `3sat`), named
+    /// right after the source in the label; `None` for every other source.
+    pub channel: Option<String>,
+    /// Further label parts, appended last (the Mediathek's cut such as `AD`
+    /// and its geo note such as `nur DACH`); empty for every other source.
+    pub notes: Vec<String>,
+    /// Where the stream may be played (the add-on drops it for a device
+    /// elsewhere); `None`: no restriction known (every other source).
+    pub geo: Option<crate::geo::GeoScope>,
 }
 
 impl std::fmt::Debug for StreamCandidate {
@@ -155,6 +165,9 @@ impl std::fmt::Debug for StreamCandidate {
             .field("languages", &self.languages)
             .field("size_bytes", &self.size_bytes)
             .field("filename", &self.filename)
+            .field("channel", &self.channel)
+            .field("notes", &self.notes)
+            .field("geo", &self.geo)
             .finish()
     }
 }
@@ -657,9 +670,14 @@ pub type DatedEpisode = (u32, u32, Option<String>);
 /// An episode of a library: season, episode number, TVDB id when it has one.
 pub type LibraryEpisode = (u32, u32, Option<u64>);
 
-/// `"<Quelle> · <2160p|1080p|720p|SD> <HDR|DV> · <DE, EN>"`; empty parts are omitted.
+/// `"<Quelle> · <Sender> · <2160p|1080p|720p|SD> <HDR|DV> · <DE, EN> · <Hinweise>"`;
+/// empty parts are omitted (only the Mediathek has a channel and notes).
 pub fn label(source_name: &str, c: &StreamCandidate) -> String {
     let mut out = source_name.to_string();
+    if let Some(channel) = &c.channel {
+        out.push_str(" · ");
+        out.push_str(channel);
+    }
     let mut quality = Vec::new();
     if let Some(h) = c.height {
         quality.push(match h {
@@ -680,6 +698,10 @@ pub fn label(source_name: &str, c: &StreamCandidate) -> String {
         out.push_str(" · ");
         let langs: Vec<String> = c.languages.iter().map(|l| l.to_uppercase()).collect();
         out.push_str(&langs.join(", "));
+    }
+    for note in &c.notes {
+        out.push_str(" · ");
+        out.push_str(note);
     }
     out
 }

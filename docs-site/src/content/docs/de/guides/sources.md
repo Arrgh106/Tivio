@@ -1,10 +1,11 @@
 ---
 title: Quellen
-description: Jellyfin-, Plex- und Xtream-Server hinzufügen, ihre Zugänge verwalten, sie Profilen zuweisen und interne Adressen verstehen.
+description: Jellyfin-, Plex- und Xtream-Server sowie die Mediathek der öffentlich-rechtlichen Sender hinzufügen, ihre Zugänge verwalten, sie Profilen zuweisen und interne Adressen verstehen.
 ---
 
 Eine **Quelle** ist einer deiner Medienserver. Tivio unterstützt **Jellyfin**,
-**Plex** und **Xtream** (IPTV-VOD mit Filmen und Serien). Quellen fügst du
+**Plex**, **Xtream** (IPTV-VOD mit Filmen und Serien) und die **Mediathek**
+der öffentlich-rechtlichen Sender. Quellen fügst du
 unter **Quellen → Quelle hinzufügen** hinzu, legst für jede einen oder mehrere
 Zugänge an und weist sie deinen Profilen zu.
 
@@ -66,6 +67,7 @@ wieder angezeigt; du kannst ihn nur überschreiben.
 | Jellyfin | Ein Jellyfin-Benutzer (Tivio behält das Zugangstoken, nicht das Passwort) |
 | Plex | Ein Plex-Token, am besten eines eingeschränkten Benutzers |
 | Xtream | Benutzername und Passwort beim Anbieter |
+| Mediathek | Nichts einzugeben: ein Zugang ohne Zugangsdaten, siehe [Mediathek](#mediathek) |
 
 Klicke auf der Seite der Quelle unter **Zugänge** auf **Zugang anlegen**.
 Jeder Zugang zeigt seinen Zustand:
@@ -108,6 +110,76 @@ eingeben und bestätigen.
 Jeder Zugang ist ein Login beim Anbieter. Tivio prüft ihn vor dem Speichern.
 Erlaubt der Anbieter mehrere Verbindungen, kannst du einen Zugang pro Profil
 anlegen oder einen Zugang für mehrere Profile deines Kontos nutzen.
+
+### Mediathek
+
+Die Quelle **Mediathek** liefert Streams der deutschsprachigen öffentlich-rechtlichen
+Sender (ARD und Landesrundfunkanstalten, ZDF, 3sat, ARTE, ORF, SRF, KiKA,
+Phoenix) als zusätzliche Streams neben denen deiner anderen Quellen, zum
+Beispiel `Mediathek · 3sat · 1080p` neben `Jellyfin · 1080p`. Die App spielt
+direkt vom Server des Senders; Tivio gibt nur die Adresse heraus und hostet
+nichts, das Video läuft nicht über Tivio, auch nicht bei Konten im Heimnetz.
+
+- **Nur zugeordnete Titel.** Die Mediathek liefert nur Streams zu Filmen und
+  Folgen, die Tivio sicher einem Titel bei TMDB oder TVDB zuordnen kann. Es
+  gibt keinen Katalog, keine Reihe auf der Startseite und kein Durchstöbern,
+  keine Nachrichten, Magazine oder Regionalsendungen. Ist die Zuordnung
+  unklar (mehrere Filme mit gleichem Titel, ein Remake, mehrere verschiedene
+  Folgen), gibt es keinen Stream: Lieber kein Stream als ein falscher.
+- **Einrichten.** Nur Root legt die Quelle an, mit der Schaltfläche
+  **Mediathek hinzufügen** unter **Verwaltung → Alle Quellen** (nicht über
+  **Quelle hinzufügen**). Es gibt höchstens eine pro Installation, sie
+  braucht weder Adresse noch Zugangsdaten. Beim Anlegen entsteht ein Zugang
+  „Mediathek“. Wie jeden anderen Zugang vergibt Root ihn an Konten und weist
+  ihn Profilen zu; für weitere Konten legt Root weitere Mediathek-Zugänge an.
+  Mediathek-Zugänge lassen sich nicht einreichen. Den Stand der Filmliste
+  (geladen am, Anzahl Einträge, letzter Fehler) zeigt ein Feld auf der Seite
+  der Quelle; einen Verbindungstest gibt es für die Mediathek nicht.
+  Eine neue Zuweisung kommt ans Ende der Reihenfolge des Profils, Root kann
+  sie umsortieren.
+- **Schlüssel.** Die Zuordnung nutzt TMDB und TVDB, beide optional:
+
+  | Schlüssel | Was die Mediathek liefert |
+  | --- | --- |
+  | TMDB und TVDB | Filme und Folgen; Folgennamen aus beiden Diensten |
+  | Nur TMDB | Filme und Folgen; Folgennamen nur von TMDB |
+  | Nur TVDB | Nur Folgen mit TVDB-ID; keine Filme (Laufzeit und Jahr kommen von TMDB) |
+  | Keiner | Nichts |
+
+  TMDB heißt: der Schlüssel des Profils oder von Root, sonst `TMDB_API_KEY`;
+  TVDB ist Tivios TVDB-Zugang. Die Seite der Quelle zeigt einen Hinweis, wenn
+  kein TMDB-Schlüssel verfügbar ist.
+- **Geosperre.** Viele Sendungen laufen nur in einigen Ländern. Tivio
+  entscheidet nach dem Land des Geräts und bietet einen Stream nur an, wo er
+  läuft. Das Land stammt aus einer Offline-Datenbank, die im Image
+  mitgeliefert wird (keine Abfrage bei Dritten); ein Gerät im Heimnetz gilt
+  als im Land des Servers. Lässt sich das Land nicht bestimmen, wird der
+  Stream angeboten. Ein beschränkter Stream trägt einen Hinweis im Namen,
+  zum Beispiel `Mediathek · 3sat · 1080p · nur DACH` oder `nur DE`; Streams
+  von SRF gelten als `nur CH`.
+- **Fassungen.** Neben der normalen Fassung bietet Tivio weitere mit Hinweis
+  an: `AD` (Audiodeskription), `Klare Sprache`, `DGS` (Gebärdensprache) und
+  `OV` (Originalfassung). Die normale Fassung steht vorn.
+- **Inhalte verschwinden.** Die Sender halten Titel nur befristet online.
+  Läuft die Verfügbarkeit ab, ist der Stream weg, und damit auch der
+  Mediathek-Stream des Titels in der App.
+- **Filmliste.** Tivio ruft die Filmliste des Projekts
+  [MediathekView](https://mediathekview.de) alle 6 Stunden schonend ab (nur
+  bei Änderung), hält einen Index im Speicher und behält den alten, wenn ein
+  Abruf scheitert. Nach außen geht nur dieser Abruf, dazu wie gewohnt die
+  Anfragen an TMDB und TVDB; was dein Haushalt sucht, erfährt kein
+  Mediathek-Dienst. Direkt nach einem Neustart liefert die Mediathek nichts,
+  bis die Liste geladen ist; die anderen Quellen werden nicht verzögert.
+  Scheitert das erste Laden, versucht Tivio es nach 5, 15 und 30 Minuten und
+  dann stündlich erneut. Löschst du die Quelle, gibt Tivio den Index frei.
+- **Stand einer Anfrage.** Die Stand-Seite einer Anfrage zählt eine Folge,
+  die es nur in der Mediathek gibt, nicht immer als verfügbar; sie kann sie
+  weiter als anfragbar zeigen, obwohl die Stream-Liste einen
+  Mediathek-Stream hat. Das ist Absicht: lieber vorsichtig als falsch.
+- **Image und Namensnennung.** Die Länder-Datenbank ist DB-IP Lite
+  (CC BY 4.0): IP Geolocation by [DB-IP](https://db-ip.com). Sie wird mit dem
+  Image aktualisiert; siehe
+  [NOTICE](https://github.com/Arrgh106/Tivio/blob/main/NOTICE).
 
 ## Profile zuweisen
 
@@ -287,6 +359,8 @@ beantworten:
   gerade hinzugefügter Titel erscheint nach spätestens 15 Minuten in den Apps.
 - **Xtream:** Der Katalog wird beim ersten Zugriff geladen und alle 6 Stunden
   im Hintergrund aufgefrischt.
+- **Mediathek:** Die Filmliste wird alle 6 Stunden abgerufen, siehe
+  [Mediathek](#mediathek).
 
 ## Bearbeiten und löschen
 

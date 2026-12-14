@@ -1,0 +1,356 @@
+//! Reading and filtering the MediathekView film list (no database needed).
+
+use std::io::{Read, Write};
+
+use tivio::geo::GeoScope;
+use tivio::mediathek::filmliste::{
+    Entry, Variant, is_candidate, read_filmliste, variant_of, year_of,
+};
+use tivio::mediathek::{normalize, open_xz};
+
+const SAMPLE: &str = include_str!("fixtures/mediathek/filmliste-sample.json");
+
+fn read_sample() -> (Vec<Entry>, String) {
+    let mut entries = Vec::new();
+    let meta = read_filmliste(SAMPLE.as_bytes(), |e| entries.push(e)).expect("Fixture lesbar");
+    (entries, meta.created)
+}
+
+fn find<'a>(entries: &'a [Entry], title: &str) -> &'a Entry {
+    entries
+        .iter()
+        .find(|e| e.title == title)
+        .unwrap_or_else(|| panic!("Eintrag {title:?} fehlt"))
+}
+
+#[test]
+fn counts_candidates_and_reads_the_header() {
+    let (entries, created) = read_sample();
+    // 37 sample rows; 7 are not candidates (two Hörfassung, two tagesschau,
+    // DW, a short trailer, "Trailer Park").
+    assert_eq!(entries.len(), 30);
+    assert_eq!(created, "13.12.2026, 21:11");
+}
+
+#[test]
+fn eight_mile_is_parsed_completely() {
+    let (entries, _) = read_sample();
+    let e = find(&entries, "8 Mile - Spielfilm, USA 2002");
+    assert_eq!(&*e.channel, "3Sat");
+    assert_eq!(&*e.topic, "Spielfilm");
+    assert_eq!(e.year, Some(2002));
+    assert_eq!(e.duration_secs, 6353);
+    assert_eq!(
+        e.geo,
+        GeoScope::Only(vec!["DE".into(), "AT".into(), "CH".into()])
+    );
+    assert_eq!(e.variant, Variant::Normal);
+    assert_eq!(e.key_title, "8 mile");
+    assert_eq!(e.key_topic, "spielfilm");
+    assert!(e.url.starts_with("https://"));
+    // "98|<rest>" resolves to the first 98 characters of `url` plus the rest.
+    let hd = e.url_hd.as_deref().expect("HD-Adresse");
+    assert!(hd.starts_with("https://"), "HD nicht aufgelöst: {hd}");
+    assert_eq!(&hd[..98], &e.url[..98]);
+    assert!(hd.ends_with("6660k_p37v17.mp4"));
+    assert!(!hd.contains('|'));
+    let low = e.url_low.as_deref().expect("Adresse klein");
+    assert!(low.starts_with("https://") && !low.contains('|'));
+}
+
+#[test]
+fn tatort_variants_share_the_episode_key() {
+    let (entries, _) = read_sample();
+    let ad = find(&entries, "Alles kommt zurück (Audiodeskription)");
+    let normal = find(&entries, "Alles kommt zurück");
+    assert_eq!(ad.variant, Variant::AudioDescription);
+    assert_eq!(normal.variant, Variant::Normal);
+    assert_eq!(ad.key_episode, normal.key_episode);
+    assert_eq!(ad.key_title, normal.key_title);
+
+    let plain = find(
+        &entries,
+        "Mord ist die beste Medizin (2014) (klare Sprache)",
+    );
+    let plain_normal = find(&entries, "Mord ist die beste Medizin (2014)");
+    assert_eq!(plain.variant, Variant::PlainLanguage);
+    assert_eq!(plain.key_episode, plain_normal.key_episode);
+    assert_eq!(plain.year, Some(2014));
+
+    let dgs = find(&entries, "Lucys Geburtstag (Gebärdensprache)");
+    assert_eq!(dgs.variant, Variant::SignLanguage);
+    // The ORF version carries a "Tatort: " prefix in the title.
+    let orf = find(&entries, "Tatort: Lucys Geburtstag");
+    assert_eq!(orf.key_episode, dgs.key_episode);
+}
+
+#[test]
+fn combined_markers_are_audio_description() {
+    let (entries, _) = read_sample();
+    let both = find(
+        &entries,
+        "Tatort: Diesmal ist es anders (klare Sprache) (Audiodeskription)",
+    );
+    let plain = find(&entries, "Tatort: Diesmal ist es anders (klare Sprache)");
+    assert_eq!(both.variant, Variant::AudioDescription);
+    assert_eq!(plain.variant, Variant::PlainLanguage);
+    assert_eq!(both.key_episode, plain.key_episode);
+    assert_eq!(
+        variant_of("Film (Audiodeskription) (klare Sprache)"),
+        (Variant::AudioDescription, "Film".into())
+    );
+    assert_eq!(
+        variant_of("Film (OV) (DGS)"),
+        (Variant::SignLanguage, "Film".into())
+    );
+}
+
+#[test]
+fn news_and_trailers_are_dropped() {
+    let (entries, _) = read_sample();
+    assert!(entries.iter().all(|e| !e.title.contains("tagesschau")));
+    assert!(entries.iter().all(|e| !e.title.contains("Trailer")));
+    assert!(entries.iter().all(|e| !e.title.contains("Hörfassung")));
+    assert!(entries.iter().all(|e| &*e.channel != "DW"));
+}
+
+#[test]
+fn empty_channel_and_topic_are_inherited() {
+    let (entries, _) = read_sample();
+    // In the file the second row has neither sender nor topic.
+    let normal = find(&entries, "Alles kommt zurück");
+    assert_eq!(&*normal.channel, "NDR");
+    assert_eq!(&*normal.topic, "Tatort");
+    // Inherited values share one allocation.
+    let ad = find(&entries, "Alles kommt zurück (Audiodeskription)");
+    assert!(std::sync::Arc::ptr_eq(&ad.channel, &normal.channel));
+    assert!(std::sync::Arc::ptr_eq(&ad.topic, &normal.topic));
+}
+
+#[test]
+fn srf_without_geo_field_is_swiss_only() {
+    let (entries, _) = read_sample();
+    let e = find(&entries, "Wie überlebt die Clubkultur die Coronakrise?");
+    assert_eq!(&*e.channel, "SRF");
+    assert_eq!(e.geo, GeoScope::Only(vec!["CH".into()]));
+}
+
+#[test]
+fn geo_parse() {
+    assert_eq!(GeoScope::parse("", "ZDF"), GeoScope::Unrestricted);
+    assert_eq!(
+        GeoScope::parse("DE", "ARD"),
+        GeoScope::Only(vec!["DE".into()])
+    );
+    assert_eq!(
+        GeoScope::parse("DE-AT-CH-EU", "ARTE.DE"),
+        GeoScope::Only(vec!["DE".into(), "AT".into(), "CH".into(), "EU".into()])
+    );
+    assert_eq!(
+        GeoScope::parse("", "SRF"),
+        GeoScope::Only(vec!["CH".into()])
+    );
+    // A field set for SRF wins over the default.
+    assert_eq!(
+        GeoScope::parse("DE", "SRF"),
+        GeoScope::Only(vec!["DE".into()])
+    );
+}
+
+#[test]
+fn candidate_rules() {
+    assert!(is_candidate("ZDF", "Filme", "Heidi", 6382));
+    assert!(is_candidate("ARTE.FR", "Filme", "Heidi", 18 * 60));
+    assert!(
+        !is_candidate("ZDF", "Filme", "Heidi", 18 * 60 - 1),
+        "zu kurz"
+    );
+    assert!(
+        !is_candidate("DW", "Der Tag", "Der Tag", 3000),
+        "Sender nicht gelistet"
+    );
+    assert!(!is_candidate("tagesschau24", "Filme", "Heidi", 3000));
+    assert!(!is_candidate(
+        "ARD",
+        "tagesschau",
+        "tagesschau 20:00 Uhr",
+        3000
+    ));
+    assert!(!is_candidate("ZDF", "heute journal", "Folge", 3000));
+    assert!(
+        !is_candidate("ZDF", "Heute-Journal", "Folge", 3000),
+        "Themen normalisiert"
+    );
+    assert!(!is_candidate(
+        "ZDF",
+        "Theater und Tanz",
+        "Trailer Park",
+        3300
+    ));
+    assert!(!is_candidate("ZDF", "Filme", "Heidi - Teaser", 3300));
+    assert!(!is_candidate(
+        "ARD",
+        "Maus",
+        "Frankreich-Maus - Hörfassung",
+        3000
+    ));
+}
+
+#[test]
+fn variants() {
+    assert_eq!(
+        variant_of("Film (Audiodeskription)"),
+        (Variant::AudioDescription, "Film".into())
+    );
+    assert_eq!(
+        variant_of("Film (klare Sprache)"),
+        (Variant::PlainLanguage, "Film".into())
+    );
+    assert_eq!(
+        variant_of("Film (mit Gebärdensprache)"),
+        (Variant::SignLanguage, "Film".into())
+    );
+    assert_eq!(
+        variant_of("Film (DGS)"),
+        (Variant::SignLanguage, "Film".into())
+    );
+    assert_eq!(variant_of("Film (OV)"), (Variant::Original, "Film".into()));
+    assert_eq!(
+        variant_of("Film (Originalversion)"),
+        (Variant::Original, "Film".into())
+    );
+    assert_eq!(variant_of("Film (OmU)"), (Variant::Original, "Film".into()));
+    assert_eq!(
+        variant_of("Film - Audiodeskription"),
+        (Variant::AudioDescription, "Film".into())
+    );
+    assert_eq!(
+        variant_of("Heilung (2026) (Audiodeskription)"),
+        (Variant::AudioDescription, "Heilung (2026)".into())
+    );
+    assert_eq!(
+        variant_of("Film (mit Untertitel)"),
+        (Variant::Normal, "Film (mit Untertitel)".into())
+    );
+    assert_eq!(variant_of("Film"), (Variant::Normal, "Film".into()));
+}
+
+#[test]
+fn normalisation() {
+    assert_eq!(normalize::key("Amélie"), normalize::key("Amelie"));
+    assert_eq!(normalize::key("Straße"), normalize::key("Strasse"));
+    assert_eq!(
+        normalize::key("M – Eine Stadt sucht einen Mörder"),
+        normalize::key("M - Eine Stadt sucht einen Morder")
+    );
+    assert_eq!(normalize::key("Mörder"), "morder");
+    assert_eq!(
+        normalize::key("  Der   Pate: Teil II!  "),
+        "der pate teil ii"
+    );
+    // Articles stay.
+    assert_eq!(normalize::key("Die Päpstin"), "die papstin");
+}
+
+#[test]
+fn suffix_stripping() {
+    assert_eq!(
+        normalize::strip_suffixes("8 Mile - Spielfilm, USA 2002"),
+        "8 Mile"
+    );
+    assert_eq!(
+        normalize::strip_suffixes(
+            "Die Päpstin - Spielfilm, Deutschland/Spanien/Italien/Großbritannien 2009"
+        ),
+        "Die Päpstin"
+    );
+    assert_eq!(
+        normalize::strip_suffixes("Mord ist die beste Medizin (2014)"),
+        "Mord ist die beste Medizin"
+    );
+    assert_eq!(
+        normalize::strip_suffixes("Heilung (2026) (Audiodeskription)"),
+        "Heilung"
+    );
+    assert_eq!(
+        normalize::strip_suffixes("Das fleißige Lieschen - Audiodeskription"),
+        "Das fleißige Lieschen"
+    );
+    assert_eq!(
+        normalize::strip_suffixes("Alles kommt zurück"),
+        "Alles kommt zurück"
+    );
+    // A dash inside the title is not a suffix.
+    assert_eq!(
+        normalize::strip_suffixes("M - Eine Stadt sucht einen Mörder"),
+        "M - Eine Stadt sucht einen Mörder"
+    );
+}
+
+#[test]
+fn years() {
+    assert_eq!(year_of("8 Mile - Spielfilm, USA 2002", ""), Some(2002));
+    assert_eq!(year_of("Mord ist die beste Medizin (2014)", ""), Some(2014));
+    assert_eq!(year_of("Heilung (2026) (Audiodeskription)", ""), Some(2026));
+    assert_eq!(
+        year_of(
+            "Mord ist die beste Medizin",
+            "Fernsehfilm Deutschland 2014 +++ Es sollte"
+        ),
+        Some(2014)
+    );
+    assert_eq!(
+        year_of("Schachnovelle", "Spielfilm, Österreich 2013 Wien, 1938."),
+        Some(2013)
+    );
+    assert_eq!(
+        year_of(
+            "Schachnovelle",
+            "Spielfilm Deutschland 2021 Österreich, 1938. Der Wiener"
+        ),
+        Some(2021)
+    );
+    assert_eq!(
+        year_of("Titel", "Österreich, 1938. Der Wiener Lebemann"),
+        None
+    );
+    assert_eq!(
+        year_of("Folge (4433)", ""),
+        None,
+        "Folgennummer ist kein Jahr"
+    );
+    assert_eq!(year_of("Titel", ""), None);
+    assert_eq!(
+        year_of("Zukunft (2999)", ""),
+        None,
+        "ausserhalb des Bereichs"
+    );
+    assert_eq!(year_of("Alt (1850)", ""), None);
+}
+
+#[test]
+fn open_xz_round_trips() {
+    let mut packed = Vec::new();
+    {
+        let mut enc = liblzma::write::XzEncoder::new(&mut packed, 1);
+        enc.write_all(SAMPLE.as_bytes()).unwrap();
+        enc.finish().unwrap();
+    }
+    assert!(packed.len() < SAMPLE.len());
+
+    let mut plain = String::new();
+    open_xz(packed.as_slice())
+        .read_to_string(&mut plain)
+        .unwrap();
+    assert_eq!(plain, SAMPLE);
+
+    let mut n = 0;
+    read_filmliste(open_xz(packed.as_slice()), |_| n += 1).unwrap();
+    assert_eq!(n, 30);
+}
+
+#[test]
+fn rejects_input_without_a_list() {
+    assert!(read_filmliste(&b"{}"[..], |_| {}).is_err());
+    assert!(read_filmliste(&b"keine Liste"[..], |_| {}).is_err());
+}

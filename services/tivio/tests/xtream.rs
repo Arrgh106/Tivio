@@ -396,6 +396,9 @@ fn candidate_debug_redacts_xtream_credentials() {
         languages: vec![],
         size_bytes: None,
         filename: None,
+        channel: None,
+        notes: Vec::new(),
+        geo: None,
     };
     let d = format!("{c:?} {:#?}", vec![c.clone()]);
     assert!(

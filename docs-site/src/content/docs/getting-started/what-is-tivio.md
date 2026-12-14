@@ -49,9 +49,16 @@ never passes through Tivio.
 In the app, these streams appear under the name **Tivio**, with the source
 name and the quality, for example `Jellyfin · 1080p · DE`.
 
+If Root has added the **Mediathek** source, the add-on offers in addition the
+streams of the German-language public broadcasters for movies and episodes it
+can match with certainty, for example `Mediathek · 3sat · 1080p`. Those too
+play straight from the broadcaster's server, and not every one is available
+in every country (see [Sources](/Tivio/guides/sources/#mediathek)).
+
 ## What it does not do
 
-- No debrid, torrents or usenet. Tivio only knows the servers you add.
+- No debrid, torrents or usenet. Tivio only knows the servers you add and,
+  if Root enables it, the Mediathek of the public broadcasters.
 - No transcoding or stream proxy. Your media server delivers the video.
 - No media hosting. Tivio does not host or provide media.
 - No e-mail. Invitation and reset links are shown once in the web UI, and you

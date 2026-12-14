@@ -1,0 +1,260 @@
+//! What TMDB and TVDB know about a title (names in the server's language and
+//! the original, year, runtime, episode names): the facts the matcher
+//! compares Mediathek entries with. A wrong match is worse than none, so
+//! each service is only asked with its own ids and numbers, and a fact that
+//! cannot be found is left out rather than guessed.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use super::normalize::key;
+use crate::series_meta::tvdb_language;
+use crate::series_order::Order;
+use crate::tmdb::{Details, MediaKind, ScopedTmdb, SeasonEpisode, TtlCache};
+use crate::tvdb::{Credentials, Tvdb};
+
+/// How long an answer is kept.
+const TTL: Duration = Duration::from_secs(24 * 3600);
+const MAX_CACHED: usize = 2_000;
+/// How long TVDB may take for one lookup.
+const TVDB_WAIT: Duration = Duration::from_secs(10);
+/// TMDB's English, the second language of episode names.
+const ENGLISH: &str = "en-US";
+
+/// A movie as TMDB knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovieFacts {
+    /// Title in the server's language and the original title, without
+    /// duplicates.
+    pub titles: Vec<String>,
+    pub year: Option<u16>,
+    pub runtime_min: Option<u32>,
+}
+
+/// What identifies an episode at TMDB and at TVDB; each service gets only its
+/// own fields.
+#[derive(Debug, Clone, Default)]
+pub struct EpisodeRequest {
+    pub tmdb_series: Option<u64>,
+    /// `(season, episode)` in TMDB's numbering.
+    pub tmdb_numbers: Option<(u32, u32)>,
+    pub tvdb_series: Option<u64>,
+    pub tvdb_episode: Option<u64>,
+    /// `(season, episode)` in TVDB's aired order.
+    pub tvdb_aired_numbers: Option<(u32, u32)>,
+    /// The server's language (`de-DE`).
+    pub lang: String,
+}
+
+/// A series and one of its episodes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpisodeFacts {
+    pub series_titles: Vec<String>,
+    pub episode_titles: Vec<String>,
+    /// The years the episode first aired in: TMDB's (by its numbers) and
+    /// TVDB's (by its episode), each once. Never the series' first year
+    /// (a Tatort of 2024 is no series of 1970). Empty when neither service
+    /// knows the episode's date: then no year is checked. Two years that
+    /// disagree are both kept, and an entry's year must fit one of them
+    /// (a check that stays, rather than none).
+    pub years: Vec<u16>,
+}
+
+type Cached<K, V> = Mutex<Option<TtlCache<K, Option<V>>>>;
+
+static DETAILS: Cached<(MediaKind, u64, String), Details> = Mutex::new(None);
+static SEASONS: Cached<(u64, u32, String), Vec<SeasonEpisode>> = Mutex::new(None);
+static SEARCHES: Cached<(String, String), usize> = Mutex::new(None);
+
+/// The cached answer of `fetch`; a failed lookup (`None`) is not cached.
+async fn cached<K, V, F>(cache: &Cached<K, V>, key: K, fetch: F) -> Option<V>
+where
+    K: std::hash::Hash + Eq + Clone,
+    V: Clone,
+    F: std::future::Future<Output = Option<V>>,
+{
+    let hit = {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get_or_insert_with(|| TtlCache::new(MAX_CACHED))
+            .get(&key, Instant::now())
+    };
+    if let Some(hit) = hit {
+        return hit;
+    }
+    let value = fetch.await;
+    // Only answers are kept (public TMDB data, the same for every key). A
+    // failure may be down to one profile's key, so it must not reach others.
+    if value.is_some() {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get_or_insert_with(|| TtlCache::new(MAX_CACHED))
+            .insert(key, value.clone(), TTL, Instant::now());
+    }
+    value
+}
+
+async fn details(tmdb: &ScopedTmdb, kind: MediaKind, id: u64, lang: &str) -> Option<Details> {
+    if !tmdb.enabled() {
+        return None;
+    }
+    cached(&DETAILS, (kind, id, lang.to_owned()), async {
+        tmdb.details(kind, id, lang).await
+    })
+    .await
+}
+
+async fn season(tmdb: &ScopedTmdb, id: u64, season: u32, lang: &str) -> Option<Vec<SeasonEpisode>> {
+    if !tmdb.enabled() {
+        return None;
+    }
+    cached(&SEASONS, (id, season, lang.to_owned()), async {
+        tmdb.season_episodes_in(id, season, lang).await
+    })
+    .await
+}
+
+/// Adds `text` unless a title with the same normalized form is there.
+fn push_title(list: &mut Vec<String>, text: Option<String>) {
+    let Some(text) = text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()) else {
+        return;
+    };
+    let k = key(&text);
+    if !list.iter().any(|t| key(t) == k) {
+        list.push(text);
+    }
+}
+
+/// Title (in `lang` and original), year and runtime of the TMDB movie `tmdb_id`.
+/// `None` without TMDB key, for an unknown movie and on failure.
+pub async fn movie_facts(tmdb: &ScopedTmdb, tmdb_id: u64, lang: &str) -> Option<MovieFacts> {
+    let d = details(tmdb, MediaKind::Movie, tmdb_id, lang).await?;
+    let mut titles = Vec::new();
+    push_title(&mut titles, d.title);
+    push_title(&mut titles, d.original_title);
+    if titles.is_empty() {
+        return None;
+    }
+    Some(MovieFacts {
+        titles,
+        year: d.year,
+        runtime_min: d.runtime_min,
+    })
+}
+
+/// How many TMDB search hits (first page) for `title` have exactly this
+/// normalized title, as title or original title: "without a year only when
+/// unambiguous". `None` without TMDB key and on failure.
+pub async fn tmdb_same_title_movies(tmdb: &ScopedTmdb, title: &str, lang: &str) -> Option<usize> {
+    let wanted = key(title);
+    if wanted.is_empty() || !tmdb.enabled() {
+        return None;
+    }
+    cached(&SEARCHES, (wanted.clone(), lang.to_owned()), async {
+        let hits = tmdb.search_movies(title, lang).await?;
+        Some(
+            hits.iter()
+                .filter(|(t, original)| {
+                    key(t) == wanted || original.as_deref().is_some_and(|o| key(o) == wanted)
+                })
+                .count(),
+        )
+    })
+    .await
+}
+
+/// Series titles, episode names and the episode's air years from TMDB (by `tmdb_series` and
+/// `tmdb_numbers`) and from TVDB (by `tvdb_series` and `tvdb_episode`, else
+/// `tvdb_aired_numbers`), united without duplicates. `None` when neither
+/// service gave a title or name.
+pub async fn episode_facts(
+    tmdb: &ScopedTmdb,
+    tvdb: Option<(&Tvdb, &Credentials)>,
+    req: &EpisodeRequest,
+) -> Option<EpisodeFacts> {
+    let mut facts = EpisodeFacts {
+        series_titles: Vec::new(),
+        episode_titles: Vec::new(),
+        years: Vec::new(),
+    };
+    if let Some(series) = req.tmdb_series {
+        tmdb_part(tmdb, series, req, &mut facts).await;
+    }
+    if let (Some((tvdb, creds)), Some(series)) = (tvdb, req.tvdb_series) {
+        tvdb_part(tvdb, creds, series, req, &mut facts).await;
+    }
+    (!facts.series_titles.is_empty() || !facts.episode_titles.is_empty()).then_some(facts)
+}
+
+async fn tmdb_part(tmdb: &ScopedTmdb, series: u64, req: &EpisodeRequest, out: &mut EpisodeFacts) {
+    if let Some(d) = details(tmdb, MediaKind::Series, series, &req.lang).await {
+        push_title(&mut out.series_titles, d.title);
+        push_title(&mut out.series_titles, d.original_title);
+    }
+    let Some((season_no, number)) = req.tmdb_numbers else {
+        return;
+    };
+    for lang in [req.lang.as_str(), ENGLISH] {
+        let found = season(tmdb, series, season_no, lang)
+            .await
+            .and_then(|list| list.into_iter().find(|e| e.number == number));
+        if let Some(e) = found {
+            push_year(&mut out.years, e.air_date.as_deref());
+            push_title(&mut out.episode_titles, e.name);
+        }
+    }
+}
+
+/// Adds the year of the date `date` (`2024-03-10`) unless it is there.
+fn push_year(years: &mut Vec<u16>, date: Option<&str>) {
+    let year = date
+        .and_then(|d| d.trim().get(..4))
+        .and_then(super::normalize::parse_year);
+    if let Some(y) = year
+        && !years.contains(&y)
+    {
+        years.push(y);
+    }
+}
+
+async fn tvdb_part(
+    tvdb: &Tvdb,
+    creds: &Credentials,
+    series: u64,
+    req: &EpisodeRequest,
+    out: &mut EpisodeFacts,
+) {
+    if req.tvdb_episode.is_none() && req.tvdb_aired_numbers.is_none() {
+        return;
+    }
+    let mut langs = vec!["eng"];
+    if let Some(own) = tvdb_language(&req.lang) {
+        langs.insert(0, own);
+    }
+    langs.dedup();
+    for lang in langs {
+        let deadline = Instant::now() + TVDB_WAIT;
+        let Ok(list) = tvdb
+            .series_episodes(creds, series, Order::Aired.as_tvdb(), lang, deadline)
+            .await
+        else {
+            continue;
+        };
+        let found = match (req.tvdb_episode, req.tvdb_aired_numbers) {
+            (Some(id), _) => list.into_iter().find(|e| e.id == id),
+            (None, Some((s, n))) => list.into_iter().find(|e| e.season == s && e.number == n),
+            (None, None) => None,
+        };
+        if let Some(e) = found {
+            push_year(&mut out.years, e.aired.as_deref());
+            push_title(&mut out.episode_titles, e.name);
+        }
+    }
+    let own = tvdb_language(&req.lang).unwrap_or("eng");
+    for lang in [own, "eng"] {
+        let deadline = Instant::now() + TVDB_WAIT;
+        if let Ok(info) = tvdb.series_info(creds, series, lang, deadline).await {
+            push_title(&mut out.series_titles, Some(info.name));
+        }
+    }
+}

@@ -3551,3 +3551,280 @@ async fn only_root_sets_home_network() {
     let (status, _) = send(&app, admin.browser().post(&unknown, &[("on", "1")])).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+// ---------------------------------------------------------------------------
+// Mediathek source
+// ---------------------------------------------------------------------------
+
+/// The TMDB keys of the shared test database this test takes away (every
+/// profile's and Root's standard key), as whole rows, so they can be put
+/// back as they were.
+struct SavedTmdbKeys {
+    profiles: Vec<serde_json::Value>,
+    standard: Vec<serde_json::Value>,
+}
+
+async fn delete_mediathek_source(pool: &PgPool) {
+    sqlx::query("DELETE FROM tivio.sources WHERE type = 'mediathek'")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// Deletes the Mediathek source and takes away every TMDB key (the hint
+/// only shows without any); returns them for [`restore_tmdb_keys`].
+async fn take_tmdb_keys(db_url: &str, pool: &PgPool) -> SavedTmdbKeys {
+    delete_mediathek_source(pool).await;
+    let admin = common::admin_pool(db_url).await;
+    let profiles: Vec<serde_json::Value> = sqlx::query_scalar(
+        "DELETE FROM public.provider_credentials p WHERE provider = 'tmdb'
+         RETURNING to_jsonb(p)",
+    )
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    admin.close().await;
+    let standard: Vec<serde_json::Value> = sqlx::query_scalar(
+        "DELETE FROM tivio.integration_standard_keys k WHERE provider = 'tmdb'
+         RETURNING to_jsonb(k)",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    SavedTmdbKeys { profiles, standard }
+}
+
+/// Removes the TMDB key the test gave `user`.
+async fn remove_tmdb_key_of(db_url: &str, user: UserId) {
+    let admin = common::admin_pool(db_url).await;
+    sqlx::query("DELETE FROM public.provider_credentials WHERE provider = 'tmdb' AND user_id = $1")
+        .bind(user)
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+}
+
+/// Puts back what [`take_tmdb_keys`] took.
+async fn restore_tmdb_keys(db_url: &str, pool: &PgPool, saved: SavedTmdbKeys) {
+    let admin = common::admin_pool(db_url).await;
+    for row in saved.profiles {
+        sqlx::query(
+            "INSERT INTO public.provider_credentials
+             SELECT * FROM jsonb_populate_record(NULL::public.provider_credentials, $1)",
+        )
+        .bind(row)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+    admin.close().await;
+    for row in saved.standard {
+        sqlx::query(
+            "INSERT INTO tivio.integration_standard_keys
+             SELECT * FROM jsonb_populate_record(NULL::tivio.integration_standard_keys, $1)",
+        )
+        .bind(row)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+}
+
+/// One function: only one Mediathek source can exist per database.
+#[tokio::test]
+async fn mediathek_source_is_managed_by_root() {
+    let Some((db_url, _gotrue, state)) = setup("mediathek_source_is_managed_by_root").await else {
+        return;
+    };
+    let _lock = SUBMISSIONS.lock().await;
+    let admin = root_admin(&state.db).await;
+    let a = admin.browser();
+    let app = app(state.clone());
+    let saved = take_tmdb_keys(&db_url, &state.db).await;
+    let (user, _) = common::create_user(&db_url).await;
+    let (bea, _) = common::create_user(&db_url).await;
+    let u = browser(user);
+    let list = "/manage/verwaltung/quellen";
+    let add = "/manage/verwaltung/quellen/mediathek";
+
+    // Root sees the add button, an account gets 404 for page and route.
+    let (_, html) = send(&app, a.get(list)).await;
+    assert!(html.contains("data-mediathek-add"), "{html}");
+    let (status, _) = send(&app, u.get(list)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send(&app, u.post(add, &[])).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // CSRF like every form: without the token nothing is created.
+    let no_csrf = Request::post(add)
+        .header(header::COOKIE, &a.cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = send(&app, no_csrf).await;
+    assert!(!status.is_success() && !status.is_redirection(), "{status}");
+    let count = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM tivio.sources WHERE type = 'mediathek'")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(count(state.db.clone()).await, 0);
+
+    // Creating: redirect to the source, audit entry, the button is gone.
+    let response = app.clone().oneshot(a.post(add, &[])).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let source_url = location(&response).to_owned();
+    assert_eq!(count(state.db.clone()).await, 1);
+    let audit = admin.audit(&state.db).await;
+    assert!(
+        audit
+            .iter()
+            .any(|(action, _, details)| action == "source.create" && details["type"] == "mediathek"),
+        "{audit:?}"
+    );
+    let (_, html) = send(&app, a.get(list)).await;
+    assert!(!html.contains("data-mediathek-add"), "{html}");
+    assert!(html.contains("Mediathek"), "{html}");
+    // A second one is not created (the form is gone; a direct post is idempotent).
+    let response = app.clone().oneshot(a.post(add, &[])).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(count(state.db.clone()).await, 1);
+
+    // Source page: status card instead of address and connection test.
+    let (status, html) = send(&app, a.get(&source_url)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("data-mediathek-status"), "{html}");
+    assert!(html.contains("Noch nicht geladen"), "{html}");
+    assert!(!html.contains("/test\""), "{html}");
+    assert!(!html.contains("name=\"public_url\""), "{html}");
+    assert!(!html.contains("name=\"password\""), "{html}");
+    assert!(html.contains("name=\"label\""), "{html}");
+    // TMDB hint without any key.
+    assert!(
+        html.contains("Ohne TMDB-Schlüssel liefert die Mediathek keine Filme"),
+        "{html}"
+    );
+
+    // Loaded list: date and number of entries; error text.
+    state
+        .mediathek_index
+        .set_status_for_test(tivio::mediathek::index::MediathekStatus {
+            loaded_at: Some(jiff::Timestamp::now()),
+            list_created: Some("13.12.2026, 21:11".to_owned()),
+            entries: 1234,
+            last_error: Some("Die Filmliste ist nicht erreichbar".to_owned()),
+        });
+    let (_, html) = send(&app, a.get(&source_url)).await;
+    assert!(
+        html.contains("Filmliste vom 13.12.2026, 21:11, 1234 Einträge"),
+        "{html}"
+    );
+    assert!(
+        html.contains("Die Filmliste ist nicht erreichbar"),
+        "{html}"
+    );
+    state
+        .mediathek_index
+        .set_status_for_test(Default::default());
+
+    // A key of any profile removes the hint.
+    common::set_tmdb_key(&db_url, user, 1, "k").await;
+    let (_, html) = send(&app, a.get(&source_url)).await;
+    assert!(!html.contains("Ohne TMDB-Schlüssel"), "{html}");
+    remove_tmdb_key_of(&db_url, user).await;
+    // So does TMDB_API_KEY of the server.
+    let mut config = common::config(&db_url, "http://127.0.0.1:9");
+    config.tmdb_api_key = Some("server-key".to_owned());
+    let keyed = common::set_up(tivio::AppState::new(config, state.db.clone()));
+    let keyed_app = tivio::app(keyed, web::routes());
+    let (_, html) = send(&keyed_app, a.get(&source_url)).await;
+    assert!(!html.contains("Ohne TMDB-Schlüssel"), "{html}");
+
+    // A further access: a label only.
+    let (status, _) = send(
+        &app,
+        a.post(&format!("{source_url}/zugaenge"), &[("label", "Familie")]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let source_id: uuid::Uuid = source_url.rsplit('/').next().unwrap().parse().unwrap();
+    assert_eq!(
+        access_labels(&state.db, source_id).await,
+        ["Familie", "Mediathek"]
+    );
+    let (status, html) = send(
+        &app,
+        a.post(&format!("{source_url}/zugaenge"), &[("label", "Familie")]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("role=\"alert\""), "{html}");
+    let audit = admin.audit(&state.db).await;
+    assert!(audit.iter().any(|(action, _, _)| action == "access.create"));
+
+    // Granting works like for any source ...
+    let access: uuid::Uuid = sqlx::query_scalar(
+        "SELECT id FROM tivio.source_accesses WHERE source_id = $1 AND label = 'Familie'",
+    )
+    .bind(source_id)
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    let (status, _) = send(
+        &app,
+        a.post(
+            &format!("{source_url}/zugaenge/{access}/vergeben"),
+            &[("account", &bea.to_string())],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(holder(&state.db, access).await, Some(Some(bea)));
+
+    // ... but address and credentials are refused with an error, not a 500.
+    let (status, html) = send(
+        &app,
+        a.post(
+            &source_url,
+            &[("name", "X"), ("public_url", "https://x.example")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("keine Adresse"), "{html}");
+    let (status, html) = send(
+        &app,
+        a.post(
+            &format!("{source_url}/zugaenge/{access}"),
+            &[("username", "x"), ("password", "y")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("keine Adresse"), "{html}");
+    let (status, html) = send(&app, a.post(&format!("{source_url}/test"), &[])).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Noch nicht geladen"), "{html}");
+
+    // Submitting is not offered (it is Root's source: no owner page).
+    let (status, _) = send(
+        &app,
+        u.post(&format!("/manage/quellen/{source_id}/einreichen"), &[]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Deleting like any source; the button is back.
+    let (status, _) = send(&app, a.post(&format!("{source_url}/loeschen"), &[])).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(count(state.db.clone()).await, 0);
+    let audit = admin.audit(&state.db).await;
+    assert!(audit.iter().any(|(action, _, _)| action == "source.delete"));
+    let (_, html) = send(&app, a.get(list)).await;
+    assert!(html.contains("data-mediathek-add"), "{html}");
+    delete_mediathek_source(&state.db).await;
+    remove_tmdb_key_of(&db_url, user).await;
+    restore_tmdb_keys(&db_url, &state.db, saved).await;
+}

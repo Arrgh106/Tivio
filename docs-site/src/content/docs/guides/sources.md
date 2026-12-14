@@ -1,10 +1,11 @@
 ---
 title: Sources
-description: Add Jellyfin, Plex and Xtream servers, manage their accesses, assign them to profiles, and understand internal addresses.
+description: Add Jellyfin, Plex and Xtream servers and the Mediathek of the public broadcasters, manage their accesses, assign them to profiles, and understand internal addresses.
 ---
 
 A **source** is one of your media servers. Tivio supports **Jellyfin**,
-**Plex** and **Xtream** (IPTV VOD movies and series). You add sources under
+**Plex**, **Xtream** (IPTV VOD movies and series) and the **Mediathek** of
+the public broadcasters. You add sources under
 **Sources → Add source**, add one or more accesses to each, and assign them
 to your profiles.
 
@@ -64,6 +65,7 @@ replace it.
 | Jellyfin | A Jellyfin user (Tivio keeps the access token, not the password) |
 | Plex | A Plex token, best of a restricted user |
 | Xtream | The provider's username and password |
+| Mediathek | Nothing to enter: an access without credentials, see [Mediathek](#mediathek) |
 
 On the source page, under **Accesses**, click **Add access**. Each access
 shows its state:
@@ -103,6 +105,75 @@ have to enter the token again and confirm to save it anyway.
 Each access is one provider login. Tivio checks it before it is saved. If the
 provider allows several connections, you can add one access per profile or
 use one access for several profiles of your account.
+
+### Mediathek
+
+The **Mediathek** source adds streams of the German-language public
+broadcasters (ARD and the regional broadcasters, ZDF, 3sat, ARTE, ORF, SRF,
+KiKA, Phoenix) as extra streams next to those of your other sources, for
+example `Mediathek · 3sat · 1080p` beside `Jellyfin · 1080p`. The app plays
+straight from the broadcaster's server; Tivio only hands out the address and
+hosts nothing, and the video does not pass through Tivio, also not for
+accounts on the home network.
+
+- **Only matched titles.** The Mediathek delivers streams only for movies and
+  episodes that Tivio can match with certainty to a title of TMDB or TVDB.
+  There is no catalogue, no home screen row and no browsing, and no news,
+  magazines or regional programmes. If the match is unclear (several films
+  with the same title, a remake, several different episodes), there is no
+  stream: no stream beats a wrong one.
+- **Set up.** Only Root adds the source, with the **Add Mediathek** button
+  under **Administration → All sources** (not via **Add source**). There is
+  at most one per installation, and it needs no
+  address and no credentials. Adding it creates an access “Mediathek”. Like
+  any other access, Root grants it to accounts and assigns it to profiles;
+  for further accounts Root adds further Mediathek accesses. Mediathek
+  accesses cannot be submitted. The status of the film list (loaded when,
+  number of entries, last error) is shown in a panel on the source's page;
+  the Mediathek has no connection test. A new
+  assignment goes to the end of the profile's order, and Root can reorder it.
+- **Keys.** The match uses TMDB and TVDB, both optional:
+
+  | Keys | What the Mediathek delivers |
+  | --- | --- |
+  | TMDB and TVDB | Movies and episodes; episode names from both services |
+  | Only TMDB | Movies and episodes; episode names from TMDB |
+  | Only TVDB | Only episodes that have a TVDB id; no movies (runtime and year come from TMDB) |
+  | Neither | Nothing |
+
+  TMDB means the key of the profile or Root, or `TMDB_API_KEY`; TVDB is the
+  one Tivio's TVDB access provides. The source page shows a notice if no TMDB
+  key is available.
+- **Geo restriction.** Many broadcasts run only in some countries. Tivio
+  decides by the country of the device and offers a stream only where it
+  can play. The country comes from an offline database that ships in the
+  image (no lookup at a third party); a device on the home network counts as
+  being in the country of the server. If the country cannot be determined,
+  the stream is offered. A restricted stream carries a note in its name, for
+  example `Mediathek · 3sat · 1080p · nur DACH` or `nur DE`; SRF streams are
+  treated as `nur CH`.
+- **Versions.** Beside the normal version Tivio offers further ones with a
+  note: `AD` (audio description), `Klare Sprache`, `DGS` (sign language) and
+  `OV` (original version). The normal version comes first.
+- **Contents disappear.** Broadcasters keep titles online only for a limited
+  time. When the availability ends, the stream is gone, and so is the title's
+  Mediathek stream in the app.
+- **Film list.** Tivio fetches the film list of the
+  [MediathekView](https://mediathekview.de) project every 6 hours, gently
+  (only if it changed), keeps an index in memory and keeps the old one if a
+  fetch fails. Only this fetch, plus the usual TMDB and TVDB requests, goes
+  to the outside; what your household watches is not sent to a Mediathek
+  service. Right after a restart the Mediathek delivers nothing until the
+  list is loaded; the other sources are not delayed. If the first load
+  fails, Tivio tries again after 5, 15 and 30 minutes, then hourly. When you
+  delete the source, Tivio frees the index.
+- **Request status.** The status page of a request does not always count an
+  episode that only the Mediathek has as available; it may still show it as
+  requestable although the stream list has a Mediathek stream. This is on
+  purpose: cautious rather than wrong.
+- **Image and attribution.** The country database is DB-IP Lite
+  (CC BY 4.0): IP Geolocation by [DB-IP](https://db-ip.com). It updates with
+  the image; see [NOTICE](https://github.com/Arrgh106/Tivio/blob/main/NOTICE).
 
 ## Assign profiles
 
@@ -270,6 +341,8 @@ Tivio keeps an index of each source's library to answer requests quickly:
   just added appears in the apps after at most 15 minutes.
 - **Xtream:** the catalogue is loaded on first access and refreshed every
   6 hours in the background.
+- **Mediathek:** the film list is fetched every 6 hours, see
+  [Mediathek](#mediathek).
 
 ## Edit and delete
 
